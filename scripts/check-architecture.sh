@@ -137,10 +137,11 @@ grep -rn --include='*.rs' --exclude='instance.rs' -E "wgpu::Instance::new|Instan
 # wgpu-hal's D3D12 backend passes both to the shader itself on every direct
 # draw -- `prepare_draw` -- and only rewrites indirect ones when validation is
 # on.) So: indirect draws are issued in exactly one file, arena.rs, whose shader
-# is mesh.wgsl, and mesh.wgsl reads neither. far.wgsl does read both -- its
-# runs of faces find their patch by instance_index and their faces by
-# vertex_index (issue #422) -- which is sound only while the far
-# terrain's draw stays direct; the first check keeps it that way.
+# is mesh.wgsl, and mesh.wgsl reads neither. far.wgsl does read both -- a
+# patch's draw sets first_instance to its slot, by which the shader finds the
+# patch's quads, and a vertex index is one of its vertices (issue #422) --
+# which is sound only while the far terrain's draws stay direct; the first
+# check keeps it that way.
 grep -rn --include='*.rs' --exclude='arena.rs' -E "\.(multi_)?draw(_indexed)?_indirect(_count)?\(" crates \
     | report "Rule 5" "an indirect draw outside arena.rs -- its shader must not read vertex_index/instance_index (D3D12, instance.rs); check it, then extend this rule to it"
 grep -n -E "^[^/]*@builtin\((vertex_index|instance_index)\)" crates/render/src/shaders/mesh.wgsl \

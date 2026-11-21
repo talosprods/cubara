@@ -98,7 +98,7 @@ const FOV_Y: f64 = std::f64::consts::FRAC_PI_3;
 /// less than the error bound; with blocks (#422) a level coarser is quads
 /// twice as wide, and at the foot of a far mountain a pixel of land turned
 /// to sky until the finer patch came: 26 frames of the low flight showed a
-/// hole at [`FAR_QUAD_SCALE`] 2.5 and 7 at 3, none at either with this.
+/// hole at a quad scale of 2.5 and 7 at 3, none at either with this.
 /// **Chosen, not derived**: #398's "tiny" variant, a third of a second of
 /// walking and two or three frames of flight. It is not that issue's fix --
 /// its plan replaces this constant by the slack `select` can report, and
@@ -115,14 +115,18 @@ const RESELECT_BLOCKS: f64 = 1.0;
 /// `--far-quad-scale F` says otherwise ([`far_view`]).
 ///
 /// Above 1 because the far terrain is blocks now (issue #422): a block
-/// surface costs about nine vertices a quad where the smooth one shared one
-/// among four, and the M3 shades the far terrain's vertices at about 0.4 ns
-/// each whatever the shader does (`docs/PHASE3_ARCHITECTURE.md` §9.8), so at
-/// 1 the gate is not met at any quality. **Chosen, not derived**: 2.5 is the
-/// first size measured to hold 1,000 FPS at Medium on the M3; the owner left
-/// the size to the engine ("as long as it is good", 2026-11-21), and the
-/// candidates' numbers are in §9.8.
-pub const FAR_QUAD_SCALE: f64 = 2.5;
+/// surface costs four vertices a quad where the smooth one shared one among
+/// four, and three times the triangles, and the M3 shades the far terrain's
+/// vertices at about 0.4 ns each whatever the shader does
+/// (`docs/PHASE3_ARCHITECTURE.md` §9.8). It was 2.5 while a quad cost nine
+/// and a half vertices; on shared corners (§9.9) it is 1.5. **Chosen, not
+/// derived, and by a count, not a frame rate**: the smallest size at which
+/// the gate's hill eye is handed no more vertices than it was at 2.5
+/// (488,357 against 595,612 at Medium; `far_census`). The owner left the
+/// size to the engine ("as long as it is good", 2026-11-21); a quiet
+/// `--bench gate` is what confirms it, and §9.9 has the counts at the sizes
+/// either side.
+pub const FAR_QUAD_SCALE: f64 = 1.5;
 
 /// `--far-quad-scale F`: a factor for [`far_view_scaled`] in place of
 /// [`FAR_QUAD_SCALE`], for measuring another size. Only a finite number from
@@ -653,7 +657,7 @@ impl FarStreaming {
                 }
                 None if !self.warned_full => {
                     log::warn!(
-                        "far terrain: out of slots or vertices -- some distant ground is not drawn"
+                        "far terrain: out of slots or indices -- some distant ground is not drawn"
                     );
                     self.warned_full = true;
                 }
@@ -923,9 +927,10 @@ mod tests {
     #[test]
     fn the_renderer_and_the_world_agree_on_the_patch_size() {
         assert_eq!(cubara_render::FAR_QUADS, far::PATCH_QUADS);
-        // A face travels in three words (`FarFace::pack`): every height the
-        // terrain can have, and the tallest step between two of them, must
-        // fit their fields, or a mountain is drawn clamped.
+        // A quad's height travels in 18 bits and so does the foot of a wall
+        // on a patch's edge (`far::dense_patch`): every height the terrain
+        // can have, and the tallest step between two of them, must fit, or a
+        // mountain is drawn clamped.
         let (lo, hi) = far::surface_bounds();
         assert!(cubara_render::FAR_TOP_RANGE.contains(&(lo.floor() as i32 - 1)));
         assert!(cubara_render::FAR_TOP_RANGE.contains(&(hi.ceil() as i32 + 1)));
@@ -957,7 +962,10 @@ mod tests {
                 )
             );
         }
-        assert!(faces.len() <= cubara_render::far::FAR_MAX_FACES);
+        // And it is a patch the renderer can hold: every quad under a top,
+        // every wall on a quad (`dense_patch` refuses one that is not).
+        let words = cubara_render::far::dense_patch(&faces);
+        assert_eq!(words.len(), cubara_render::far::FAR_SLOT_WORDS);
         for (ours, theirs) in faces.iter().zip(&patch.faces) {
             assert_eq!((ours.mix, ours.open), (theirs.mix, theirs.open));
         }
@@ -1262,32 +1270,54 @@ mod tests {
         assert!(sim.shown.len() > 100, "{} patches", sim.shown.len());
     }
 
-    /// **At the game's quad scale the plan settles, on the exact
-    /// selection.** With quads this wide a root of the test's radius is too
-    /// far to be split by distance and is split for its roughness alone;
-    /// its heights were then dropped (`to_keep` kept ancestors only up to
-    /// the coarsest wanted patch), and the plan asked for it, split it and
-    /// dropped it again without end -- "the plan never settled", which this
-    /// was red with. Not vacuous: some root here is split, all of it.
+    /// The widest quads the game has drawn (the scale while a quad cost nine
+    /// and a half vertices, `docs/PHASE3_ARCHITECTURE.md` §9.8), and wide
+    /// enough that a root of [`TEST_RADIUS`] is too far to be split by
+    /// distance. `--far-quad-scale` still asks for it.
+    const WIDE_QUAD_SCALE: f64 = 2.5;
+
+    /// **At the game's quad scale, and with quads wider still, the plan
+    /// settles, on the exact selection.** With quads wide enough a root of
+    /// the test's radius is too far to be split by distance and is split for
+    /// its roughness alone; its heights were then dropped (`to_keep` kept
+    /// ancestors only up to the coarsest wanted patch), and the plan asked
+    /// for it, split it and dropped it again without end -- "the plan never
+    /// settled", which this was red with. Not vacuous: at the wide scale no
+    /// root is split by distance, and every root is split.
     #[test]
     fn a_plan_at_the_games_quad_scale_settles_on_the_exact_selection() {
         let start = low_flight(1)[0];
         let hole = voxel_hole(start.map(|v| v as f32));
-        let mut sim = Sim::at_scale(TEST_RADIUS, hole, PoolModel::new(4, 2), FAR_QUAD_SCALE);
-        sim.settle(start);
-        assert_eq!(sim.shown, sim.exact(start));
         let root_level = far::root_level_for(TEST_RADIUS);
+        // By distance alone -- no patch's roughness known -- the wide scale
+        // leaves a root whole: only its roughness can split it.
+        let by_distance = FarView {
+            radius: TEST_RADIUS,
+            ..far_view_scaled(start, 1080, Some(hole), FarQuality::High, WIDE_QUAD_SCALE).unwrap()
+        };
         assert!(
-            sim.shown.iter().all(|k| k.level < root_level),
-            "a root is drawn whole, so no root's heights were needed"
+            far::select(&by_distance, |_| None)
+                .iter()
+                .any(|k| k.level == root_level),
+            "distance splits every root at x{WIDE_QUAD_SCALE}, so the case is not tried"
         );
-        // And it stays settled: nothing more is selected, asked for or moved.
-        let selects = sim.plan.selects;
-        for _ in 0..20 {
-            let done = sim.pool.tick();
-            assert_eq!(sim.frame(start, done), Step::default());
+        for scale in [FAR_QUAD_SCALE, WIDE_QUAD_SCALE] {
+            let mut sim = Sim::at_scale(TEST_RADIUS, hole, PoolModel::new(4, 2), scale);
+            sim.settle(start);
+            assert_eq!(sim.shown, sim.exact(start), "x{scale}");
+            assert!(
+                sim.shown.iter().all(|k| k.level < root_level),
+                "x{scale}: a root is drawn whole, so no root's heights were needed"
+            );
+            // And it stays settled: nothing more is selected, asked for or
+            // moved.
+            let selects = sim.plan.selects;
+            for _ in 0..20 {
+                let done = sim.pool.tick();
+                assert_eq!(sim.frame(start, done), Step::default(), "x{scale}");
+            }
+            assert_eq!(sim.plan.selects, selects, "x{scale}");
         }
-        assert_eq!(sim.plan.selects, selects);
     }
 
     /// A settled plan at a standing eye costs nothing: no step, no select.

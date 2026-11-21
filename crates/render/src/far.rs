@@ -648,7 +648,7 @@ impl PatchShape {
 
     /// The lowest and highest point of the patch: the foot of its deepest
     /// wall, skirt included, and its highest top.
-    fn min_max(&self) -> (f32, f32) {
+    pub fn min_max(&self) -> (f32, f32) {
         let tops = self.tops.iter().map(|&t| t as f32);
         let feet = self.feet.iter().copied().filter(|f| !f.is_nan());
         tops.chain(feet)
@@ -2577,6 +2577,55 @@ mod tests {
                 assert!(narrow <= named * 1.2, "{narrow} of {named} at 32");
             }
         }
+    }
+
+    /// What a patch costs the CPU on its way to the GPU: its quads from its
+    /// faces, and its triangles for one eye -- which is also what making a
+    /// list again costs when the eye comes round a patch.
+    ///
+    /// ```bash
+    /// cargo test --release -p cubara-render --lib patch_list_cost_report -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "a measurement, not a check: prints what a patch's triangles cost to make"]
+    fn patch_list_cost_report() {
+        let faces = unit_faces(&rough(7), 2);
+        let time = |what: &str, f: &mut dyn FnMut() -> usize| {
+            let start = std::time::Instant::now();
+            let mut n = 0;
+            for _ in 0..2_000 {
+                n = std::hint::black_box(f());
+            }
+            println!(
+                "{what}: {:.1} us ({n})",
+                start.elapsed().as_secs_f64() * 1e6 / 2_000.0
+            );
+        };
+        time("dense_patch, words", &mut || dense_patch(&faces).len());
+        let words = dense_patch(&faces);
+        time("PatchShape::of, quads", &mut || {
+            PatchShape::of(&words, 40.0).tops.len()
+        });
+        let shape = PatchShape::of(&words, 40.0);
+        let mut out = Vec::new();
+        for (name, facing) in [
+            ("every wall", [true; 4]),
+            ("two of four", [true, false, true, false]),
+        ] {
+            time(&format!("patch_indices, {name}, indices"), &mut || {
+                out.clear();
+                patch_indices(&shape, facing, None, &mut out);
+                out.len()
+            });
+        }
+        time("distinct_vertices", &mut || distinct_vertices(&out) as usize);
+        let hole = (Vec3::new(64.0, -1000.0, -500.0), Vec3::splat(1000.0));
+        time("hidden_vertices, hidden", &mut || {
+            hidden_vertices(&shape, 8.0, hole)
+                .iter()
+                .filter(|&&h| h)
+                .count()
+        });
     }
 
     /// Every face is counter-clockwise as seen from the side it looks out

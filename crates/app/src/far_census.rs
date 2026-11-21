@@ -1,17 +1,18 @@
 //! Where the far terrain's triangles are: what `--bench gate` draws at its
-//! three eyes, at every far quality, counted by what a triangle is (a top, a
-//! wall, a wall on a patch's edge), by distance, by how tall its face stands
-//! on screen, and by what becomes of it -- and what the same view cost while
-//! the far terrain was a smooth surface (issue #422).
+//! three eyes, at every far quality and at a range of quad sizes, counted by
+//! what the GPU is handed (patches, triangles, indices, vertices), by what a
+//! triangle is (a top, a wall, a wall on a patch's edge), by distance, by how
+//! tall it stands on screen, and by what becomes of it -- and what the same
+//! view cost while the far terrain was a smooth surface (issue #422).
 //!
-//! Measurement, not a check. The M3 is GPU-bound on these triangles at about a
-//! nanosecond each, and the first lever is knowing which of them earn their
-//! keep. Everything here is the game's own: `far_view`, the bench's eyes,
-//! camera path and hole, `CameraUniform`'s projection, the renderer's
-//! `Frustum`, and the renderer's own functions for which faces are drawn
-//! (`groups_facing`, `facing_runs`), in which draw (`class_of`), and where a
-//! corner ends up (`place`) -- so the patch count it prints is the bench's
-//! `far terrain drawn` line, and can be checked against it.
+//! Measurement, not a check. The M3 is GPU-bound on the vertices it shades
+//! for the far terrain (`docs/PHASE3_ARCHITECTURE.md` §9.8), and the first
+//! lever is knowing how many there are. Everything here is the game's own:
+//! `far_view`, the bench's eyes, camera path and hole, `CameraUniform`'s
+//! projection, the renderer's `Frustum`, and the renderer's own functions
+//! for which triangles a patch is drawn with for an eye (`ListFor`) and
+//! where a corner ends up (`patch_positions`) -- so the patch count it prints
+//! is the bench's `far terrain drawn` line, and can be checked against it.
 //!
 //! ```bash
 //! cargo test --release -p cubara --bin cubara far_census -- --ignored --nocapture
@@ -20,17 +21,17 @@
 use std::collections::BTreeMap;
 
 use cubara_render::far::{
-    class_of, facing_runs, group_counts, groups_facing, hidden_height, issued, lowest_over, place,
-    stored_order, CLASS_FACES, QUAD_INDICES,
+    dense_patch, distinct_vertices, hidden_height, lowest_over, patch_positions,
+    shaded_with_cache, ListFor, PatchShape, FAR_CELL_VERTICES,
 };
-use cubara_render::{Aabb, CameraUniform, FarDir, FarFace, Frustum};
+use cubara_render::{Aabb, CameraUniform, Frustum};
 use cubara_voxel::ChunkCoord;
 use cubara_world::far::{self, PatchHeights, PATCH_QUADS};
 use cubara_world::{node, World, WorldGen};
 use glam::{Vec3, Vec4};
 
 use crate::bench::{GateEye, GATE_EYES};
-use crate::far_streaming::{far_view_scaled, to_far_faces, FarQuality};
+use crate::far_streaming::{far_view_scaled, to_far_faces, FarQuality, FAR_QUAD_SCALE};
 
 const SIZE: (u32, u32) = (1920, 1080);
 
@@ -104,8 +105,8 @@ struct Triangle {
     in_hole: bool,
     /// From the eye to its centroid, in blocks.
     distance: f32,
-    /// Its face's height on screen, in pixels; `None` when a corner is
-    /// behind the eye.
+    /// Its height on screen, in pixels; `None` when a corner is behind the
+    /// eye.
     face_px: Option<f32>,
     part: Part,
 }
@@ -113,16 +114,18 @@ struct Triangle {
 #[derive(Default)]
 struct Census {
     frames: f64,
+    /// Patches in view: one draw each.
     patches: f64,
-    /// Faces of the patches in view, whichever way they look: what would be
-    /// drawn without the direction culling.
-    faces_in_view: f64,
-    /// Runs of faces drawn, by size class (`cubara_render::far::CLASS_FACES`).
-    runs: Vec<f64>,
-    /// Draws issued: a class with a run in it, a frame.
-    draws: f64,
-    /// Vertices issued, the padding of each run up to its class included.
+    /// Triangles of the patches in view with every wall, whichever way it
+    /// looks: what would be drawn without the direction culling.
+    every_wall: f64,
+    /// Indices issued: three a triangle drawn.
+    indices: f64,
+    /// Vertices the draws name, each once a draw.
     vertices: f64,
+    /// Vertices a GPU that remembers only the last 32 it shaded would shade
+    /// (`cubara_render::far::shaded_with_cache`).
+    shaded: f64,
     all: Row,
     by_octave: BTreeMap<i32, Row>,
     by_height: BTreeMap<i32, Row>,
@@ -165,20 +168,27 @@ fn octave_label(k: i32) -> String {
     format!("{}-{}k", kb(k), kb(k + 1))
 }
 
-/// The two triangles of `face` as `far.wgsl` draws them.
+/// One patch as the renderer draws it for the census's eye: its triangles
+/// (`ListFor`), and what they cost to issue.
+struct Drawn {
+    indices: Vec<u16>,
+    /// Triangles it would be with every wall.
+    every_wall: usize,
+    vertices: u32,
+    shaded: u64,
+    /// Where each vertex is, and where it would be with no voxels' box.
+    at: Vec<Vec3>,
+    unjoined: Vec<Vec3>,
+}
+
+/// The fate of each triangle of `drawn`, seen through `view_proj` from `eye`.
 fn triangles(
-    face: &FarFace,
-    patch: ([f32; 2], f32, f32),
-    hole: (Vec3, Vec3),
+    drawn: &Drawn,
     view_proj: glam::Mat4,
-    (eye, hidden): (Vec3, f32),
+    eye: Vec3,
     census: &mut Census,
     mut emit: impl FnMut(Triangle),
 ) {
-    let corners = face.corners();
-    let world = corners.map(|v| place(&v, patch, Some(hole), hidden));
-    let moved = [0, 1, 2, 3].map(|c| world[c] != place(&corners[c], patch, None, 0.0));
-    let clip = world.map(|p| view_proj * Vec4::new(p.x, p.y, p.z, 1.0));
     let outside_one_plane = |c: [Vec4; 3]| {
         let all = |f: &dyn Fn(Vec4) -> bool| c.iter().all(|&v| f(v));
         all(&|v| v.x > v.w)
@@ -188,21 +198,27 @@ fn triangles(
             || all(&|v| v.z > v.w)
             || all(&|v| v.z < 0.0)
     };
-    let face_px = clip.iter().all(|c| c.w > 0.0).then(|| {
-        let ys = clip.map(|c| c.y / c.w * SIZE.1 as f32 / 2.0);
-        let (lo, hi) = ys
-            .iter()
-            .fold((f32::MAX, f32::MIN), |(l, h), &y| (l.min(y), h.max(y)));
-        hi - lo
-    });
-    let part = match (face.dir, face.border) {
-        (FarDir::Top, _) => Part::Top,
-        (_, false) => Part::Wall,
-        (_, true) => Part::EdgeWall,
-    };
-    for t in QUAD_INDICES.chunks(3) {
+    for t in drawn.indices.chunks(3) {
         let [i0, i1, i2] = [t[0] as usize, t[1] as usize, t[2] as usize];
-        let (p0, p1, p2) = (world[i0], world[i1], world[i2]);
+        let (p0, p1, p2) = (drawn.at[i0], drawn.at[i1], drawn.at[i2]);
+        let clip = [p0, p1, p2].map(|p| view_proj * Vec4::new(p.x, p.y, p.z, 1.0));
+        // How tall the triangle stands on screen.
+        let face_px = clip.iter().all(|c| c.w > 0.0).then(|| {
+            let ys = clip.map(|c| c.y / c.w * SIZE.1 as f32 / 2.0);
+            let (lo, hi) = ys
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(l, h), &y| (l.min(y), h.max(y)));
+            hi - lo
+        });
+        // A top is three corners of one quad; a wall on a patch's edge has
+        // a vertex under the edge.
+        let part = if t.iter().any(|&v| v as usize >= FAR_CELL_VERTICES) {
+            Part::EdgeWall
+        } else if t.iter().all(|&v| v / 4 == t[0] / 4) {
+            Part::Top
+        } else {
+            Part::Wall
+        };
         // In f64, where it is exact: the corners are whole blocks
         // (`place`), and so are the gate eyes.
         let [d0, d1, d2] = [p0, p1, p2].map(|p| p.as_dvec3());
@@ -210,7 +226,7 @@ fn triangles(
         let facing = normal.dot(eye.as_dvec3() - d0);
         let fate = if normal.length_squared() == 0.0 {
             Fate::ZeroArea
-        } else if outside_one_plane([clip[i0], clip[i1], clip[i2]]) {
+        } else if outside_one_plane(clip) {
             Fate::OffScreen
         } else if facing == 0.0 {
             Fate::EdgeOn
@@ -225,8 +241,7 @@ fn triangles(
         // not `f32`'s rounding of a sliver's area. An edge-on triangle has
         // no winding to check: its area on screen is rounding noise of
         // either sign (measured at the ground eye: 40% of them positive).
-        if matches!(fate, Fate::Front | Fate::Back) && [i0, i1, i2].iter().all(|&v| clip[v].w > 0.0)
-        {
+        if matches!(fate, Fate::Front | Fate::Back) && clip.iter().all(|c| c.w > 0.0) {
             let m = view_proj.as_dmat4();
             let s = [d0, d1, d2].map(|p| {
                 let c = m * p.extend(1.0);
@@ -240,7 +255,7 @@ fn triangles(
         }
         emit(Triangle {
             fate,
-            in_hole: moved[i0] || moved[i1] || moved[i2],
+            in_hole: [i0, i1, i2].iter().any(|&v| drawn.at[v] != drawn.unjoined[v]),
             distance: ((p0 + p1 + p2) / 3.0 - eye).length(),
             face_px,
             part,
@@ -279,12 +294,9 @@ fn census_of(
     detail: bool,
 ) -> Census {
     let eye = gate_eye.eye;
-    // The renderer's view of them: its faces, in the order it stores them,
-    // its boxes and its hole (`to_far_params`), in f32.
-    let faces: Vec<Vec<FarFace>> = patches
-        .iter()
-        .map(|p| stored_order(&to_far_faces(p)))
-        .collect();
+    let eye_v = Vec3::from(eye);
+    // The renderer's view of them: its quads, its boxes and its hole
+    // (`to_far_params`), in f32.
     let placement = |p: &PatchHeights| {
         let [ox, oz] = p.key.origin();
         (
@@ -293,13 +305,16 @@ fn census_of(
             p.skirt_blocks() as f32,
         )
     };
+    let shapes: Vec<PatchShape> = patches
+        .iter()
+        .map(|p| PatchShape::of(&dense_patch(&to_far_faces(p)), p.skirt_blocks() as f32))
+        .collect();
     let boxes: Vec<Aabb> = patches
         .iter()
-        .zip(&faces)
-        .map(|(p, faces)| {
-            let (origin, quad, skirt) = placement(p);
-            let ys = faces.iter().flat_map(|f| f.corners()).map(|v| v.y(skirt));
-            let (lo, hi) = ys.fold((f32::MAX, f32::MIN), |(l, h), y| (l.min(y), h.max(y)));
+        .zip(&shapes)
+        .map(|(p, shape)| {
+            let (origin, quad, _) = placement(p);
+            let (lo, hi) = shape.min_max();
             let size = quad * PATCH_QUADS as f32;
             Aabb {
                 min: Vec3::new(origin[0], lo, origin[1]),
@@ -307,25 +322,51 @@ fn census_of(
             }
         })
         .collect();
-    let hole_f32 = (
-        Vec3::from(hole.min.map(|v| v as f32)),
-        Vec3::from(hole.max.map(|v| v as f32)),
-    );
-    let in_hole = |b: &Aabb| hole_f32.0.cmple(b.min).all() && b.max.cmple(hole_f32.1).all();
-    // Where the hidden vertices go, as `FarTerrain::prepare` works it out.
     let hole_box = Aabb {
-        min: hole_f32.0,
-        max: hole_f32.1,
+        min: Vec3::from(hole.min.map(|v| v as f32)),
+        max: Vec3::from(hole.max.map(|v| v as f32)),
     };
+    let in_hole = |b: &Aabb| hole_box.min.cmple(b.min).all() && b.max.cmple(hole_box.max).all();
+    // Where the hidden vertices go, as `FarTerrain::prepare` works it out.
     let held: Vec<Option<Aabb>> = boxes.iter().copied().map(Some).collect();
-    let eye_v = Vec3::from(eye);
-    let hidden = hidden_height(hole_f32.0, hole_f32.1, eye_v, lowest_over(&held, &hole_box));
+    let hidden = hidden_height(
+        hole_box.min,
+        hole_box.max,
+        eye_v,
+        lowest_over(&held, &hole_box),
+    );
+    let raised = hidden > hole_box.max.y;
+    // Each patch's triangles for this eye: the eye stands still, so they
+    // are the same in every direction it looks.
+    let drawn: Vec<Drawn> = patches
+        .iter()
+        .zip(&shapes)
+        .zip(&boxes)
+        .map(|((p, shape), b)| {
+            let (_, quad, _) = placement(p);
+            let made_for = ListFor::of(b, Some(&hole_box), raised, eye_v, 0.0);
+            let mut indices = Vec::new();
+            made_for.indices(shape, quad, &mut indices);
+            let every = ListFor {
+                facing: [true; 4],
+                ..made_for
+            };
+            let mut all = Vec::new();
+            every.indices(shape, quad, &mut all);
+            let hole = (hole_box.min, hole_box.max);
+            Drawn {
+                every_wall: all.len() / 3,
+                vertices: distinct_vertices(&indices),
+                shaded: shaded_with_cache(&indices, 32),
+                at: patch_positions(shape, placement(p), Some(hole), hidden),
+                unjoined: patch_positions(shape, placement(p), None, 0.0),
+                indices,
+            }
+        })
+        .collect();
 
     let aspect = SIZE.0 as f32 / SIZE.1 as f32;
-    let mut census = Census {
-        runs: vec![0.0; CLASS_FACES.len()],
-        ..Census::default()
-    };
+    let mut census = Census::default();
     for s in 0..YAWS {
         let frame = 200.0 + (s as f32 + 0.5) * 2000.0 / YAWS as f32;
         let yaw = frame / 240.0 * 0.3;
@@ -333,54 +374,32 @@ fn census_of(
         let view_proj = CameraUniform::look_view_proj(aspect, eye_v, dir);
         let frustum = Frustum::from_view_proj(view_proj);
         census.frames += 1.0;
-        let mut frame_runs = vec![0usize; CLASS_FACES.len()];
-        for (i, p) in patches.iter().enumerate() {
+        for (i, drawn) in drawn.iter().enumerate() {
             if !frustum.intersects_aabb(&boxes[i]) || in_hole(&boxes[i]) {
                 continue;
             }
             census.patches += 1.0;
-            census.faces_in_view += faces[i].len() as f64;
-            let facing = groups_facing(&boxes[i], eye_v);
-            let mut runs = Vec::new();
-            facing_runs(group_counts(&faces[i]), facing, |first, count| {
-                runs.push((first as usize, count as usize));
-            });
-            for (first, count) in runs {
-                frame_runs[class_of(count as u32)] += 1;
-                if !detail {
-                    census.all.total += count as f64 * 2.0;
-                    continue;
-                }
-                for face in &faces[i][first..first + count] {
-                    let mut tris = Vec::with_capacity(2);
-                    triangles(
-                        face,
-                        placement(p),
-                        hole_f32,
-                        view_proj,
-                        (eye_v, hidden),
-                        &mut census,
-                        |t| tris.push(t),
-                    );
-                    for t in &tris {
-                        census.all.add(t);
-                        let octave = t.distance.max(1.0).log2().floor() as i32;
-                        census.by_octave.entry(octave).or_default().add(t);
-                        census
-                            .by_height
-                            .entry(height_bucket(t.face_px))
-                            .or_default()
-                            .add(t);
-                        census.by_part.entry(t.part).or_default().add(t);
-                    }
-                }
+            census.every_wall += drawn.every_wall as f64;
+            census.indices += drawn.indices.len() as f64;
+            census.vertices += drawn.vertices as f64;
+            census.shaded += drawn.shaded as f64;
+            if !detail {
+                census.all.total += (drawn.indices.len() / 3) as f64;
+                continue;
             }
-        }
-        let (draws, vertices) = issued(&frame_runs);
-        census.draws += draws as f64;
-        census.vertices += vertices as f64;
-        for (class, n) in frame_runs.into_iter().enumerate() {
-            census.runs[class] += n as f64;
+            let mut tris = Vec::with_capacity(drawn.indices.len() / 3);
+            triangles(drawn, view_proj, eye_v, &mut census, |t| tris.push(t));
+            for t in &tris {
+                census.all.add(t);
+                let octave = t.distance.max(1.0).log2().floor() as i32;
+                census.by_octave.entry(octave).or_default().add(t);
+                census
+                    .by_height
+                    .entry(height_bucket(t.face_px))
+                    .or_default()
+                    .add(t);
+                census.by_part.entry(t.part).or_default().add(t);
+            }
         }
     }
     census
@@ -425,85 +444,61 @@ fn print_table(title: &str, rows: &[(String, Row)], frames: f64, all: f64) {
     }
 }
 
-/// The table issue #422 is judged by: at every gate eye and every quality,
-/// what the far terrain cost as a smooth surface and what it costs as
-/// blocks -- with every face, and with only those that can face the eye.
+/// The quad sizes the tables below are counted at: the quality's own, the
+/// game's, and what lies between and beyond.
+const SCALES: [f64; 7] = [1.0, 1.25, 1.4, 1.5, 2.0, 2.5, 3.0];
+
+/// The table issue #422 is judged by: at every gate eye, at Medium and High
+/// and at every quad size, what the far terrain costs to issue as blocks --
+/// and what the same patches cost as the smooth surface they replaced.
 #[test]
 #[ignore]
 fn far_census() {
     let gen = WorldGen::new(World::new().seed());
     println!(
-        "{}x{}, 60 deg vertical; {YAWS} directions along the bench's path.",
+        "{}x{}, 60 deg vertical; {YAWS} directions along the bench's path; the game draws at \
+         x{FAR_QUAD_SCALE}.",
         SIZE.0, SIZE.1
     );
     println!();
     println!(
-        "| eye | quality | patches | smooth triangles | blocks, every face | blocks, facing the \
-         eye | against smooth | draws | vertices issued | padding |"
+        "| eye | quality | quads | patches held | in view (= draws) | smooth triangles | \
+         triangles, every wall | triangles drawn | indices | vertices named | vertices shaded, \
+         a cache of 32 |"
     );
-    println!("|---|---|--:|--:|--:|--:|--:|--:|--:|--:|");
+    println!("|---|---|---|--:|--:|--:|--:|--:|--:|--:|--:|");
     for gate_eye in &GATE_EYES {
-        for quality in [FarQuality::Low, FarQuality::Medium, FarQuality::High] {
-            let (hole, patches) = select_at(&gen, gate_eye, quality, 1.0);
-            let c = census_of(gate_eye, hole, &patches, false);
-            let smooth = c.patches * SMOOTH_TRIANGLES;
-            println!(
-                "| {} | {} | {} | {} | {} | {} | {:+.0}% | {:.1} | {} | {:+.0}% |",
-                gate_eye.name,
-                quality.name(),
-                per_frame(c.patches, c.frames),
-                per_frame(smooth, c.frames),
-                per_frame(c.faces_in_view * 2.0, c.frames),
-                per_frame(c.all.total, c.frames),
-                100.0 * (c.all.total / smooth - 1.0),
-                c.draws / c.frames,
-                per_frame(c.vertices, c.frames),
-                100.0 * (c.vertices / (c.all.total * 2.0) - 1.0),
-            );
-        }
-    }
-}
-
-/// The owner's question as numbers (issue #422, decision 3's budget): how
-/// much wider must the quads of each quality be drawn for the blocks to cost
-/// what the smooth surface costs at that quality today? Every pixel size of
-/// the quality -- quad, error bound, floor -- times the same factor.
-#[test]
-#[ignore]
-fn far_census_equal_cost() {
-    let gen = WorldGen::new(World::new().seed());
-    println!("| eye | quality | quads drawn | patches | triangles, facing the eye | against today's smooth |");
-    println!("|---|---|---|--:|--:|--:|");
-    for gate_eye in &GATE_EYES {
-        for quality in [FarQuality::Low, FarQuality::Medium, FarQuality::High] {
-            let (hole, patches) = select_at(&gen, gate_eye, quality, 1.0);
-            let today = census_of(gate_eye, hole, &patches, false);
-            let smooth = today.patches / today.frames * SMOOTH_TRIANGLES;
-            for coarser in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5] {
-                let (hole, patches) = select_at(&gen, gate_eye, quality, coarser);
+        for quality in [FarQuality::Medium, FarQuality::High] {
+            for scale in SCALES {
+                let (hole, patches) = select_at(&gen, gate_eye, quality, scale);
                 let c = census_of(gate_eye, hole, &patches, false);
-                let triangles = c.all.total / c.frames;
                 println!(
-                    "| {} | {} | x{coarser} | {} | {} | {:+.0}% |",
+                    "| {} | {} | x{scale} | {} | {} | {} | {} | {} | {} | {} | {} |",
                     gate_eye.name,
                     quality.name(),
+                    patches.len(),
                     per_frame(c.patches, c.frames),
+                    per_frame(c.patches * SMOOTH_TRIANGLES, c.frames),
+                    per_frame(c.every_wall, c.frames),
                     per_frame(c.all.total, c.frames),
-                    100.0 * (triangles / smooth - 1.0),
+                    per_frame(c.indices, c.frames),
+                    per_frame(c.vertices, c.frames),
+                    per_frame(c.shaded, c.frames),
                 );
             }
         }
     }
 }
 
-/// Where High's triangles are at each gate eye: by what they are, by
-/// distance and by size on screen, and what becomes of each.
+/// Where High's triangles are at each gate eye, at the game's quad size: by
+/// what they are, by distance and by size on screen, and what becomes of
+/// each.
 #[test]
 #[ignore]
 fn far_census_detail() {
     let gen = WorldGen::new(World::new().seed());
     for gate_eye in &GATE_EYES {
-        let (hole, patches) = select_at(&gen, gate_eye, FarQuality::High, 1.0);
+        let (hole, patches) = select_at(&gen, gate_eye, FarQuality::High, FAR_QUAD_SCALE);
         let c = census_of(gate_eye, hole, &patches, true);
         let frames = c.frames;
         println!();
@@ -515,9 +510,9 @@ fn far_census_detail() {
             per_frame(c.all.total, frames),
         );
         println!(
-            "High at {}x{}, 60 deg vertical; {YAWS} directions along the bench's path; \
-             hole {:?}..{:?}; facing checked on screen for {:.0} triangles a frame, \
-             {:.0} disagree; {:.0} a frame are seen exactly edge-on",
+            "High at {}x{}, quads x{FAR_QUAD_SCALE}, 60 deg vertical; {YAWS} directions along \
+             the bench's path; hole {:?}..{:?}; facing checked on screen for {:.0} triangles a \
+             frame, {:.0} disagree; {:.0} a frame are seen exactly edge-on",
             SIZE.0,
             SIZE.1,
             hole.min,
@@ -559,14 +554,6 @@ fn far_census_detail() {
             .iter()
             .map(|(&k, &r)| (height_label(k), r))
             .collect();
-        print_table("face height on screen", &rows, frames, all);
-        println!();
-        println!("| runs of up to (faces) | runs a frame |");
-        println!("|--:|--:|");
-        for (class, runs) in c.runs.iter().enumerate() {
-            if *runs > 0.0 {
-                println!("| {} | {:.1} |", CLASS_FACES[class], runs / frames);
-            }
-        }
+        print_table("triangle height on screen", &rows, frames, all);
     }
 }
