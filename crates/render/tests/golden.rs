@@ -2498,12 +2498,261 @@ fn the_far_terrain_beyond_the_box_is_still_drawn_from_above_ground() {
     }
 }
 
+/// The pixels of `pixels` (RGBA, `width` a row) that show `sky` more than
+/// `band` rows under the highest land in their own column: **holes**, for
+/// an eye well above all the land it sees, looking down on it.
+///
+/// Why: from above, whatever is behind a point of the land is more land,
+/// out to where the far terrain ends -- so under the band of the outline,
+/// where the last ground and its hills stand against the sky, a ray that
+/// reaches the sky has gone through the ground, and the pixel is one the
+/// triangles left open. Inside the band a pixel of sky under land proves
+/// nothing: the camera is pitched, a column of pixels is then a leaning
+/// plane, and the top of a far pillar can stand a pixel to the side of its
+/// foot. (A level camera would make the columns upright and the rule exact
+/// with no band -- and would also stand every upright edge on one column of
+/// pixels, where a T-junction on it cannot show. The pitch is what makes
+/// this able to fail.)
+fn sky_under_land(pixels: &[u8], width: usize, sky: [u8; 4], band: usize) -> Vec<(usize, usize)> {
+    let is_sky = |p: &[u8]| (0..3).all(|c| p[c].abs_diff(sky[c]) <= 2);
+    let height = pixels.len() / 4 / width;
+    let at = |x: usize, y: usize| &pixels[(y * width + x) * 4..][..4];
+    let mut holes = Vec::new();
+    for x in 0..width {
+        let Some(outline) = (0..height).find(|&y| !is_sky(at(x, y))) else {
+            continue;
+        };
+        holes.extend(
+            (outline + band + 1..height)
+                .filter(|&y| is_sky(at(x, y)))
+                .map(|y| (x, y)),
+        );
+    }
+    holes
+}
+
+/// **No sky shows through the far terrain** (issue #422): the far terrain
+/// alone, with no voxels to cover anything, seen from above -- from the
+/// gate's flight eye, 3,000 blocks up, where the first shared corners showed
+/// holes; from over where the low flight starts; and from over the approach
+/// to this seed's highest peak -- each looking down four ways. Every pixel
+/// under the band of the land's outline must be land (`sky_under_land`).
+///
+/// What this is for: the first shared corners (four vertices a quad, a
+/// riser a plain rectangle between its two quads' corners) left a
+/// T-junction wherever risers of different heights met on one upright line,
+/// and the rasteriser left a pixel of sky open there now and then -- some 13
+/// a frame from the flight eye, holes on 22 to 27 of 1,200 frames of
+/// `--bench flight --eye 8,3000,8`. A riser is cut at those corners now
+/// (`far::patch_indices`); `far::tests::
+/// no_vertex_stands_in_the_middle_of_an_edge` says why without a GPU, and
+/// this is what a GPU makes of it.
+#[test]
+fn no_sky_shows_through_the_far_terrain() {
+    use cubara_render::far::FarParams;
+    use cubara_world::far::{build, split_ratio_for, FarView};
+    // The counter counts: land with one pixel of sky in it, sky above, and
+    // a notch in the outline that the band covers.
+    let (sky, land) = ([10, 20, 30, 255], [90, 120, 60, 255]);
+    let mut picture: Vec<u8> = (0..8 * 8)
+        .flat_map(|i| if i / 8 < 3 { sky } else { land })
+        .collect();
+    assert!(sky_under_land(&picture, 8, sky, 1).is_empty());
+    picture[(6 * 8 + 5) * 4..][..4].copy_from_slice(&sky);
+    picture[(4 * 8 + 2) * 4..][..4].copy_from_slice(&sky);
+    assert_eq!(sky_under_land(&picture, 8, sky, 1), vec![(5, 6)]);
+    assert_eq!(sky_under_land(&picture, 8, sky, 0), vec![(2, 4), (5, 6)]);
+
+    const SIZE: (u32, u32) = (1280, 720);
+    // How far the far terrain reaches here, and the rows its last ground and
+    // hills take up against the sky from the lowest of the eyes: hills of 600
+    // blocks at that distance are 10 rows. Chosen, not derived.
+    const RADIUS: f64 = 40_000.0;
+    const BAND: usize = 16;
+    let world = World::new();
+    let gen = cubara_world::WorldGen::new(world.seed());
+    // The approach to the highest peak, as `--bench flight --toward-peak`
+    // finds it: 900 blocks before the summit.
+    let (approach, summit) = {
+        let mut best = (i32::MIN, 0, 0);
+        for x in (-4096..=4096).step_by(32) {
+            for z in (-4096..=4096).step_by(32) {
+                let h = gen.surface_height(x, z);
+                if h > best.0 {
+                    best = (h, x, z);
+                }
+            }
+        }
+        let at = glam::vec2(best.1 as f32, best.2 as f32);
+        (at - at.normalize_or(glam::Vec2::X) * 900.0, best.0 as f32)
+    };
+    // (the eye, how steeply it looks down)
+    let eyes = [
+        ("the flight eye", glam::vec3(8.0, 3000.0, 8.0), -0.15),
+        ("over the low flight", glam::vec3(8.0, 900.0, 8.0), -0.35),
+        (
+            "over the approach to the peak",
+            glam::vec3(approach.x, summit + 600.0, approach.y),
+            -0.5,
+        ),
+    ];
+    let lighting = cubara_render::Lighting {
+        // No haze: far ground must not fade into the sky it is told from.
+        haze: cubara_render::haze::Haze {
+            density: 0.0,
+            ..Default::default()
+        },
+        ..cubara_render::Lighting::default()
+    };
+    let shot = |eye: glam::Vec3, look: glam::Vec3| Shot {
+        width: SIZE.0,
+        height: SIZE.1,
+        camera: Some((eye.as_dvec3(), look)),
+        lighting,
+        ..Shot::default()
+    };
+    let _gpu = gpu_lifecycle::lock();
+    // The sky is one colour whichever way the eye looks: an empty frame's.
+    let Some(empty) =
+        headless::render_with_far(Vec::new(), &[], None, shot(eyes[0].1, glam::Vec3::X))
+    else {
+        headless::skip_or_require_gpu("no_sky_shows_through_the_far_terrain");
+        return;
+    };
+    let sky = *empty.pixels.as_chunks::<4>().0.first().expect("a pixel");
+    assert!(
+        empty.pixels.as_chunks::<4>().0.iter().all(|p| *p == sky),
+        "an empty frame is not one colour, so the sky cannot be told by its colour"
+    );
+    let fov = std::f64::consts::FRAC_PI_3;
+    let pixel = fov / SIZE.1 as f64;
+    for (name, eye, pitch) in eyes {
+        // Quads of 16 pixels, an error bound of 2 and a floor of 4, as the
+        // other far pictures here: more levels, and more joins between
+        // them, than the game draws at once.
+        let view = FarView {
+            eye: [eye.x as f64, eye.y as f64, eye.z as f64],
+            split_ratio: split_ratio_for(16.0, SIZE.1 as f64, fov),
+            max_error: 2.0 * pixel,
+            min_quad: 4.0 * pixel,
+            radius: RADIUS,
+            hole: None,
+        };
+        let far = build(&gen, &view);
+        assert!(far.len() > 100, "{name}: only {} patches", far.len());
+        // Well above everything it sees, or the rule above does not hold.
+        let highest = far.iter().map(|p| p.max).fold(f32::MIN, f32::max);
+        assert!(eye.y > highest + 200.0, "{name}: land up to {highest}");
+        let faces: Vec<_> = far.iter().map(|p| far_faces(&p.faces)).collect();
+        let patches = far_patches(&far, &faces);
+        let params = FarParams {
+            hole: None,
+            materials: far_materials(),
+        };
+        for (dx, dz) in [(1.0, 0.3), (-0.3, 1.0), (-1.0, -0.3), (0.3, -1.0)] {
+            let look = glam::vec3(dx, pitch, dz);
+            let frame =
+                headless::render_with_far(Vec::new(), &patches, Some(params), shot(eye, look))
+                    .expect("the adapter that drew the empty frame");
+            let pixels = frame.pixels.as_chunks::<4>().0;
+            let land = pixels.iter().filter(|p| **p != sky).count();
+            assert!(
+                land > (SIZE.0 * SIZE.1 / 2) as usize,
+                "{name}, looking {look}: land on only {land} pixels, so this proves little"
+            );
+            let holes = sky_under_land(&frame.pixels, SIZE.0 as usize, sky, BAND);
+            if !holes.is_empty() {
+                // The frame, and the holes in magenta, beside the goldens.
+                let mut marked = frame.pixels.clone();
+                for &(x, y) in &holes {
+                    marked[(y * SIZE.0 as usize + x) * 4..][..4]
+                        .copy_from_slice(&[255, 0, 255, 255]);
+                }
+                let file = format!("no_sky_{}_{dx}_{dz}.actual.png", name.replace(' ', "_"));
+                save_png(&golden_dir().join(file), SIZE.0, SIZE.1, &marked);
+            }
+            assert!(
+                holes.is_empty(),
+                "{name}, looking {look}: {} pixels of sky under the land's outline, e.g. at {:?}",
+                holes.len(),
+                &holes[..holes.len().min(8)]
+            );
+        }
+    }
+}
+
+/// One face in the middle of a whole patch, as the far terrain holds one
+/// (issue #422, shared corners): every quad is under a top, and a wall stands
+/// between two of them. A top is the whole patch at its height, wearing what
+/// `face` wears; a wall (`face` standing on a quad line, whatever run it
+/// names) is the line across the whole patch, between the higher ground it
+/// belongs to and ground `face.rise` lower.
+fn far_faces_around(face: cubara_render::FarFace) -> Vec<cubara_render::FarFace> {
+    use cubara_render::{FarDir, FarFace};
+    let n = cubara_render::FAR_QUADS as u8;
+    let rect = |i0: u8, j0: u8, i1: u8, j1: u8, top: i32| FarFace {
+        dir: FarDir::Top,
+        i0,
+        j0,
+        i1,
+        j1,
+        top,
+        rise: 0,
+        border: false,
+        mix: [255, 0],
+        open: face.open,
+    };
+    let low = face.top - face.rise as i32;
+    match face.dir {
+        FarDir::Top => vec![FarFace {
+            mix: face.mix,
+            ..rect(0, 0, n, n, face.top)
+        }],
+        FarDir::PosX | FarDir::NegX => {
+            let line = face.i0;
+            // The wall belongs to the higher side: the low x side for a wall
+            // that faces +x, the high one for a wall that faces -x.
+            let (left, right) = if face.dir == FarDir::PosX {
+                (face.top, low)
+            } else {
+                (low, face.top)
+            };
+            vec![
+                rect(0, 0, line, n, left),
+                rect(line, 0, n, n, right),
+                FarFace {
+                    j0: 0,
+                    j1: n,
+                    ..face
+                },
+            ]
+        }
+        FarDir::PosZ | FarDir::NegZ => {
+            let line = face.j0;
+            let (near, far) = if face.dir == FarDir::PosZ {
+                (face.top, low)
+            } else {
+                (low, face.top)
+            };
+            vec![
+                rect(0, 0, n, line, near),
+                rect(0, line, n, n, far),
+                FarFace {
+                    i0: 0,
+                    i1: n,
+                    ..face
+                },
+            ]
+        }
+    }
+}
+
 /// **The far terrain's shader is the CPU reference** (issue #422): a face is
-/// rendered alone, seen from in front, and the pixel at the centre of the
-/// image must be its colour ([`cubara_render::far::face_colour`]) in the
-/// light a voxel face of its normal gets (`aggregate::face_light`, the CPU's
-/// form of `mesh.wgsl`'s lighting, which `far.wgsl` shares through
-/// `face.wgsl`).
+/// rendered in a patch of its own (`far_faces_around`), seen from in front,
+/// and the pixel at the centre of the image must be its colour
+/// ([`cubara_render::far::face_colour`]) in the light a voxel face of its
+/// normal gets (`aggregate::face_light`, the CPU's form of `mesh.wgsl`'s
+/// lighting, which `far.wgsl` shares through `face.wgsl`).
 ///
 /// The cases are a top, a top that shows a pit's floor (stone), and walls
 /// facing each of the four ways -- the sun's side and the shadow's -- from a
@@ -2600,10 +2849,11 @@ fn far_shading_is_the_face_reference() {
                 open,
             },
         };
+        let faces = far_faces_around(face);
         let patch = FarPatch {
             origin: [0, 0],
             quad: 1.0,
-            faces: &[face],
+            faces: &faces,
             skirt: 0.0,
         };
         let centre = glam::vec3(16.0, 40.0 - rise as f32 / 2.0, 16.0);
@@ -2659,47 +2909,45 @@ fn far_shading_is_the_face_reference() {
     assert!(apart(6, 7), "a step of 3 and of 24: {colours:?}");
 }
 
-/// **A run's padding draws nothing.** Runs of faces are drawn by size class,
-/// each padded to its class's size (`far::CLASS_FACES`), and the padding's
-/// vertex indices run on into whatever faces come next in the buffer --
-/// another patch's. Here a patch of one small face is followed in the buffer
-/// by a patch, far out of sight, whose faces would cover the middle of the
-/// first patch if they were drawn in its place. The middle must be sky.
+/// **A patch draws its own quads and nothing else.** Every patch is drawn
+/// from its own index list over the vertices of its own slot of the cells
+/// buffer; the slot is the draw's instance. Here a small patch (quads of one
+/// block, flat) is held beside one a hundred kilometres away whose ground is
+/// at another height, in either order: the middle of the small patch is its
+/// ground, a point beyond its edge is sky, and the other order draws the same
+/// pixels.
 #[test]
-fn a_far_runs_padding_draws_nothing() {
+fn a_far_patch_draws_its_own_quads_and_no_more() {
     use cubara_render::far::{FarParams, FarPatch};
     use cubara_render::{FarDir, FarFace};
 
-    let top = |i0: u8, i1: u8| FarFace {
-        dir: FarDir::Top,
-        i0,
-        j0: i0,
-        i1,
-        j1: i1,
-        top: 40,
-        rise: 0,
-        border: false,
-        mix: [255, 0],
-        open: 255,
+    let flat = |top: i32| {
+        vec![FarFace {
+            dir: FarDir::Top,
+            i0: 0,
+            j0: 0,
+            i1: 32,
+            j1: 32,
+            top,
+            rise: 0,
+            border: false,
+            mix: [255, 0],
+            open: 255,
+        }]
     };
-    // One face in a corner; and fifteen that cover the middle, a hundred
-    // kilometres away.
-    let small = [top(0, 2)];
-    let elsewhere = [top(4, 28); 15];
-    let patches = [
-        FarPatch {
-            origin: [0, 0],
-            quad: 1.0,
-            faces: &small,
-            skirt: 0.0,
-        },
-        FarPatch {
-            origin: [100_000, 100_000],
-            quad: 1.0,
-            faces: &elsewhere,
-            skirt: 0.0,
-        },
-    ];
+    let (small, elsewhere) = (flat(40), flat(400));
+    let near = FarPatch {
+        origin: [0, 0],
+        quad: 1.0,
+        faces: &small,
+        skirt: 0.0,
+    };
+    let distant = FarPatch {
+        origin: [100_000, 100_000],
+        quad: 1.0,
+        faces: &elsewhere,
+        skirt: 0.0,
+    };
     let v = glam::vec3(0.15, 1.0, 0.1).normalize();
     let shot = |at: glam::Vec3| Shot {
         width: 65,
@@ -2711,28 +2959,31 @@ fn a_far_runs_padding_draws_nothing() {
         hole: None,
         materials: far_materials(),
     };
-    let centre = |at: glam::Vec3| {
+    let centre = |patches: &[FarPatch<'_>], at: glam::Vec3| {
         let _gpu = gpu_lifecycle::lock();
-        let frame = headless::render_with_far(Vec::new(), &patches, Some(params), shot(at))?;
+        let frame = headless::render_with_far(Vec::new(), patches, Some(params), shot(at))?;
         let i = ((32 * frame.width + 32) * 4) as usize;
         Some([frame.pixels[i], frame.pixels[i + 1], frame.pixels[i + 2]])
     };
-    let (Some(middle), Some(face), Some(sky)) = (
-        centre(glam::vec3(16.0, 40.0, 16.0)),
-        centre(glam::vec3(1.0, 40.0, 1.0)),
-        centre(glam::vec3(16.0, 4000.0, 16.0)),
+    let both = [near, distant];
+    let reversed = [distant, near];
+    let (Some(middle), Some(beyond), Some(swapped)) = (
+        centre(&both, glam::vec3(16.0, 40.0, 16.0)),
+        centre(&both, glam::vec3(100.0, 40.0, 100.0)),
+        centre(&reversed, glam::vec3(16.0, 40.0, 16.0)),
     ) else {
-        headless::skip_or_require_gpu("a_far_runs_padding_draws_nothing");
+        headless::skip_or_require_gpu("a_far_patch_draws_its_own_quads_and_no_more");
+        return;
+    };
+    let Some(sky) = centre(&both, glam::vec3(16.0, 4000.0, 16.0)) else {
         return;
     };
     assert_ne!(
-        face, sky,
-        "the one real face is not drawn, so this proves nothing"
-    );
-    assert_eq!(
         middle, sky,
-        "something is drawn where the patch has no face"
+        "the small patch's ground is not drawn, so this proves nothing"
     );
+    assert_eq!(beyond, sky, "something is drawn beyond the patch's edge");
+    assert_eq!(middle, swapped, "the order the patches were held in shows");
 }
 
 /// **The far terrain is behind the same haze as everything else** (F5): a
@@ -2771,10 +3022,11 @@ fn far_faces_are_hazed_by_distance() {
         mix: [0, 0],
         open: 255,
     };
+    let faces = far_faces_around(face);
     let patch = FarPatch {
         origin: [0, 0],
         quad: 64.0,
-        faces: &[face],
+        faces: &faces,
         skirt: 0.0,
     };
     let centre = glam::vec3(1024.0, 325.0, 1024.0);

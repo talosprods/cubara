@@ -1017,9 +1017,36 @@ struct IndexList {
 /// the patch's own corner and y in world blocks, so it is the same numbers
 /// for as long as neither moves.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct ListFor {
-    facing: [bool; 4],
-    cut: Option<[Vec3; 2]>,
+pub struct ListFor {
+    pub facing: [bool; 4],
+    pub cut: Option<[Vec3; 2]>,
+}
+
+impl ListFor {
+    /// What the triangles of a patch whose box is `b` are made for, for an
+    /// eye at `eye`, given the voxels' box `hole` (all three relative to
+    /// one anchor, whose height is `anchor_y`): the walls the eye is shown
+    /// ([`walls_drawn`]), and -- while hidden corners go above the box
+    /// (`raised`), which is while the eye is in it ([`hidden_height`]) --
+    /// the box to leave their triangles out for.
+    pub fn of(b: &Aabb, hole: Option<&Aabb>, raised: bool, eye: Vec3, anchor_y: f32) -> Self {
+        let cut = hole.filter(|h| raised && reaches_into(b, h)).map(|h| {
+            [h.min, h.max].map(|p| Vec3::new(p.x - b.min.x, p.y + anchor_y, p.z - b.min.z))
+        });
+        Self {
+            facing: walls_drawn(b, hole, eye),
+            cut,
+        }
+    }
+
+    /// The triangles of a patch of `shape` with `quad`-wide quads, made for
+    /// this ([`patch_indices`]).
+    pub fn indices(&self, shape: &PatchShape, quad: f32, out: &mut Vec<u16>) {
+        let hidden = self
+            .cut
+            .map(|[min, max]| hidden_vertices(shape, quad, (min, max)));
+        patch_indices(shape, self.facing, hidden.as_deref(), out);
+    }
 }
 
 /// One draw of this frame: a patch's slot (the instance, by which `far.wgsl`
@@ -1198,7 +1225,7 @@ const SLOT_BYTES: u64 = FAR_SLOT_WORDS as u64 * 4;
 /// corners about ([`join`]) and a riser between moved corners faces
 /// whichever way they leave it. The GPU culls those by where they end up,
 /// as it always did.
-fn walls_drawn(b: &Aabb, hole: Option<&Aabb>, eye: Vec3) -> [bool; 4] {
+pub fn walls_drawn(b: &Aabb, hole: Option<&Aabb>, eye: Vec3) -> [bool; 4] {
     if hole.is_some_and(|h| reaches_into(b, h)) {
         [true; 4]
     } else {
@@ -1420,21 +1447,15 @@ impl FarTerrain {
     }
 
     /// What the triangles of a patch whose box is `b` are made for, for an
-    /// eye at `eye`: the walls it is shown, and -- while hidden corners go
-    /// above the box, which is while the eye is in it
-    /// ([`hidden_height`]) -- the box to leave their triangles out for.
+    /// eye at `eye` ([`ListFor::of`]).
     fn list_for(&self, b: &Aabb, eye: Vec3) -> ListFor {
-        let hole = self.hole.as_ref();
-        let dy = self.anchor[1] as f32;
-        let cut = hole
-            .filter(|h| self.raised && reaches_into(b, h))
-            .map(|h| {
-                [h.min, h.max].map(|p| Vec3::new(p.x - b.min.x, p.y + dy, p.z - b.min.z))
-            });
-        ListFor {
-            facing: walls_drawn(b, hole, eye),
-            cut,
-        }
+        ListFor::of(
+            b,
+            self.hole.as_ref(),
+            self.raised,
+            eye,
+            self.anchor[1] as f32,
+        )
     }
 
     /// Make the triangles of `placed` for `made_for` and put them in the
@@ -1446,15 +1467,7 @@ impl FarTerrain {
         made_for: ListFor,
     ) -> Option<IndexList> {
         self.scratch.clear();
-        let hidden = made_for
-            .cut
-            .map(|[min, max]| hidden_vertices(&placed.shape, placed.quad, (min, max)));
-        patch_indices(
-            &placed.shape,
-            made_for.facing,
-            hidden.as_deref(),
-            &mut self.scratch,
-        );
+        made_for.indices(&placed.shape, placed.quad, &mut self.scratch);
         let count = self.scratch.len() as u32;
         let vertices = distinct_vertices(&self.scratch);
         // A whole number of units: the odd index out is drawn by nothing.
