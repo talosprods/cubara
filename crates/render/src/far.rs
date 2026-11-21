@@ -381,14 +381,24 @@ const EDGE_AT: usize = FAR_CELLS * FAR_CELL_WORDS;
 pub const FAR_SLOT_WORDS: usize = EDGE_AT + FAR_EDGE_VERTICES;
 
 /// How near the height of its triangle's first corner a pixel must be for
-/// `far.wgsl` to take it for a top's, in blocks (its `TOP_EPS`). A top is at
-/// that height all over; a wall, a whole number of blocks tall, only along
-/// its own edge -- a strip this wide, which then shows the top beside it.
-/// **Chosen, not derived**: an interpolated height is exact to a few
-/// thousandths of a block at the heights an anchor leaves (under 4,096),
-/// and a thirty-second of a block is a thirty-second of a pixel at the
-/// nearest the far terrain is drawn.
-pub const TOP_EPS: f32 = 0.03125;
+/// `far.wgsl` to take it for a top's: this many blocks, or [`TOP_EPS_OF`] of
+/// that height where that is more. A top is at that height all over; a
+/// wall, a whole number of blocks tall, only along its own edge -- a strip
+/// this wide, which then shows the top beside it.
+///
+/// **Chosen, not derived.** It has to be more than an interpolated height
+/// can be out by, and no more than can be helped: a strip of 1/32 block
+/// was tried first and took 2.2% of the far terrain's riser pixels for
+/// tops (one-block risers, a pixel tall, are most of them). Interpolating
+/// three equal heights is exact on hardware that steps a plane equation and
+/// out by a few units in the last place on hardware that weighs the corners
+/// -- about `height * 2^-21` -- so the strip is 1/256 block near the anchor's
+/// own height, where the land is, and grows to 1/64 at the 4,096 blocks an
+/// anchor can leave.
+pub const TOP_EPS: f32 = 1.0 / 256.0;
+
+/// [`TOP_EPS`]'s share of the height itself: `2^-18`.
+pub const TOP_EPS_OF: f32 = 1.0 / 262_144.0;
 
 /// The bit an edge vertex's word carries when a wall hangs from it.
 const EDGE_HANGS: u32 = 1 << 31;
@@ -1984,6 +1994,7 @@ mod tests {
             format!("const EDGE_AT: u32 = {EDGE_AT}u;"),
             format!("const EDGE_CORNERS: u32 = {FAR_EDGE_CORNERS}u;"),
             format!("const TOP_EPS: f32 = {TOP_EPS};"),
+            format!("const TOP_EPS_OF: f32 = {TOP_EPS_OF};"),
         ] {
             assert!(wgsl.contains(&line), "far.wgsl no longer has: {line}");
         }
@@ -1993,8 +2004,14 @@ mod tests {
         // word for every corner along the four edges.
         assert_eq!(FAR_SLOT_WORDS, 6 * FAR_CELLS + 4 * (FAR_QUADS + 1));
         // A wall is a whole number of blocks tall, so the strip of it that
-        // is taken for a top is a small part of its lowest block.
-        assert!(TOP_EPS > 0.0 && TOP_EPS <= 1.0 / 16.0);
+        // is taken for a top is a small part of a block -- at the anchor's
+        // height and at the furthest an anchor leaves -- and still many
+        // times what an interpolated height is out by there.
+        for height in [0.0f32, 600.0, 4096.0] {
+            let strip = TOP_EPS.max(height * TOP_EPS_OF);
+            assert!(strip <= 1.0 / 64.0, "{strip} blocks at {height}");
+            assert!(strip >= 8.0 * height * 2f32.powi(-21), "{strip} at {height}");
+        }
     }
 
     /// A patch of unit faces over `height`, as the mesher makes them for a
@@ -2706,7 +2723,8 @@ mod tests {
             // a top from a wall goes both ways.
             "@location(1) @interpolate(flat) wall: vec4<f32>,",
             "out.top = vec4<f32>(mix(top, frame.fog_color.rgb, fog), y);",
-            "let on_top = abs(in.top.a - in.wall.a) < TOP_EPS;",
+            "let near = max(TOP_EPS, abs(in.wall.a) * TOP_EPS_OF);",
+            "let on_top = abs(in.top.a - in.wall.a) < near;",
             "return vec4<f32>(select(wall, in.top.rgb, on_top), 1.0);",
         ] {
             assert!(wgsl.contains(line), "far.wgsl no longer has: {line}");

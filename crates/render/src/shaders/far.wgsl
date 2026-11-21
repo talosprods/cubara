@@ -24,7 +24,7 @@
 // a corner that speaks for that wall, and a flat varying is the first
 // vertex's. Which of the two a pixel shows is read off its height: a top is
 // at the height of the corner its triangle started at, all over; a wall is
-// not, but within `TOP_EPS` of its own edge.
+// not, but for a hair's breadth along its own edge (`TOP_EPS`).
 
 // Same `Frame` the other pipelines bind (`render.rs`'s `FrameUniform`): one sun,
 // one fog, one camera.
@@ -86,11 +86,12 @@ const EDGE_AT: u32 = 6144u;
 const EDGE_CORNERS: u32 = 33u;
 
 // How near its triangle's first corner's height a pixel must be to be a
-// top's, in blocks. A wall is at least a block tall, so this is the top
-// thirty-second of its lowest block at most -- which then shows the colour
-// of the top beside it; an interpolated height is exact to a few
-// thousandths (`far.rs`'s `TOP_EPS`).
-const TOP_EPS: f32 = 0.03125;
+// top's: `TOP_EPS` blocks, or `TOP_EPS_OF` of that height where that is
+// more -- what an interpolated height can be out by (`far.rs`'s `TOP_EPS`).
+// A wall is a whole number of blocks tall, so a strip this wide along its
+// edge is all of it that is taken for a top, and shows the top beside it.
+const TOP_EPS: f32 = 0.00390625;
+const TOP_EPS_OF: f32 = 0.0000038146973;
 
 // `far.rs`'s `FarDir`, in its order.
 const DIR_TOP: u32 = 0u;
@@ -324,7 +325,8 @@ fn fog_amount(p: vec3<f32>) -> f32 {
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // A top is at the height of the corner its triangle started at, all
     // over; a wall leaves it.
-    let on_top = abs(in.top.a - in.wall.a) < TOP_EPS;
+    let near = max(TOP_EPS, abs(in.wall.a) * TOP_EPS_OF);
+    let on_top = abs(in.top.a - in.wall.a) < near;
     let wall = mix(in.wall.rgb, frame.fog_color.rgb, in.fog);
     return vec4<f32>(select(wall, in.top.rgb, on_top), 1.0);
 }
