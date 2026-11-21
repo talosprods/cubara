@@ -34,19 +34,23 @@ const NEAR_PLANE: f32 = 0.1;
 // the camera, where the near plane is, not out here.
 const FAR_PLANE: f32 = 1.0e7;
 
-/// Far-terrain patches the window holds at once. The measured selection at
-/// 262 km is about 1,800 (`crates/world/src/far.rs`'s measurement), plus the
-/// ones kept drawn while their replacements generate: room for twice that.
-const FAR_PATCH_CAPACITY: u32 = 4096;
+/// Far-terrain patches the window holds at once: 24 KiB of quads each
+/// (`far::dense_patch`), 36 MiB. High holds about 1,100 patches at the gate
+/// eyes with quads of the quality's own size and about 530 at the game's
+/// (`far_streaming::FAR_QUAD_SCALE`), with a third as much again for the
+/// ones kept drawn while their replacements generate. Chosen from that
+/// measurement, not derived -- and what the buffer of faces this replaced
+/// had room for; a patch that does not fit is not drawn, and
+/// `far_streaming` says so once.
+const FAR_PATCH_CAPACITY: u32 = 1536;
 
-/// Far-terrain faces the window holds at once, eight bytes each
-/// (`far::FarFace::pack`): 32 MiB. Drawn as blocks (issue #422) a patch is
-/// about 2,700 faces wherever the land is not level, and High holds about
-/// 1,100 patches at the gate eyes: 3 million faces, with a third as much
-/// again for the ones kept drawn while their replacements generate. Chosen
-/// from that measurement, not derived; a patch that does not fit is not
-/// drawn, and `far_streaming` says so once.
-const FAR_FACE_CAPACITY: u32 = 4_000_000;
+/// Far-terrain indices the window holds at once, two bytes each: 48 MiB. A
+/// patch's triangles for one eye are about 16,000 indices wherever the land
+/// is not level (`far::patch_indices`: its tops and the walls that can face
+/// the eye) and 24,000 with all four walls, which the patches the eye is
+/// over or beside hold. Chosen from that measurement, not derived, to hold
+/// what [`FAR_PATCH_CAPACITY`] can.
+const FAR_INDEX_CAPACITY: u32 = 24_000_000;
 
 /// What an offscreen [`Renderer`] draws into: the format the headless
 /// screenshots and golden images use, so its pixels read back the same way.
@@ -948,7 +952,7 @@ impl Renderer {
         let far = crate::far::FarTerrain::new(
             &device,
             &queue,
-            (FAR_PATCH_CAPACITY, FAR_FACE_CAPACITY),
+            (FAR_PATCH_CAPACITY, FAR_INDEX_CAPACITY),
             anchor,
         );
 
@@ -2148,8 +2152,7 @@ pub fn build_tree_pipeline(
 }
 
 /// `@group(1)` in `far.wgsl`: the far terrain's patch records, its
-/// parameters, its faces and the runs of them drawn this frame
-/// (`crate::far::FarTerrain` owns all four).
+/// parameters and its quads (`crate::far::FarTerrain` owns all three).
 pub fn far_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     let storage = |binding| wgpu::BindGroupLayoutEntry {
         binding,
@@ -2166,7 +2169,6 @@ pub fn far_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         entries: &[
             storage(0),
             storage(2),
-            storage(3),
             wgpu::BindGroupLayoutEntry {
                 binding: 1,
                 visibility: wgpu::ShaderStages::VERTEX,
@@ -2181,8 +2183,8 @@ pub fn far_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
-/// The far terrain's pipeline (`far.wgsl`): no vertex buffer, one instance
-/// per run of faces, depth-tested against the voxels drawn before it.
+/// The far terrain's pipeline (`far.wgsl`): no vertex buffer, one draw a
+/// patch, depth-tested against the voxels drawn before it.
 pub fn build_far_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
@@ -2220,7 +2222,7 @@ pub fn build_far_pipeline(
             }),
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
-                // Tops face up and walls face out (`far::FarFace::corners`
+                // Tops face up and walls face out (`far::patch_indices`
                 // winds both counter-clockwise from outside), so what faces
                 // away is the underside of the ground and the far side of a
                 // step: measured on the M3 for the smooth surface this

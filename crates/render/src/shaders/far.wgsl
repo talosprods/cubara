@@ -5,12 +5,26 @@
 // mesh`), flat-shaded with the light a voxel face of the same normal gets
 // (`face.wgsl`, shared with `mesh.wgsl`).
 //
-// There is no vertex buffer. A face is three packed words (12 bytes) in a storage buffer
-// (`far.rs`'s `FarFace::pack`); an instance is one run of a patch's faces --
-// those that can face the eye -- and a vertex index is a face of the run and
-// one of its four corners. Runs are drawn by size class, one draw a class,
-// each run padded to the class's size with zero-area faces: at most 17 draws
-// for the whole far terrain, whatever its size.
+// **Shared corners.** The far pass is bound by the vertices the GPU shades,
+// so a quad is four of them: the corners of its top, at its height. The
+// walls between neighbouring quads stand between those corners (`far.rs`'s
+// `patch_indices`, an index list a patch) and need none of their own; only
+// the walls on a patch's edge, which hang a skirt, have a vertex under each
+// corner of the edge.
+//
+// There is no vertex buffer. A patch's quads are `SLOT_WORDS` words in a
+// storage buffer (`far.rs`'s `dense_patch`); an instance is one patch -- its
+// slot -- and a vertex index one of its vertices (`far.rs`'s `PatchVertex`).
+//
+// **How a face gets one colour from shared corners.** A corner knows two
+// things: its own quad's top, and the wall on one side of its quad
+// (`far.rs`'s `CORNER_SIDES`). It hands on the top's colour interpolated --
+// all of a top's corners are its own quad's, so across a top that is one
+// colour -- and the wall's colour flat: every triangle of a wall starts at
+// a corner that speaks for that wall, and a flat varying is the first
+// vertex's. Which of the two a pixel shows is read off its height: a top is
+// at the height of the corner its triangle started at, all over; a wall is
+// not, but within `TOP_EPS` of its own edge.
 
 // Same `Frame` the other pipelines bind (`render.rs`'s `FrameUniform`): one sun,
 // one fog, one camera.
@@ -57,33 +71,33 @@ struct Params {
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(1) @binding(0) var<storage, read> patches: array<Patch>;
 @group(1) @binding(1) var<uniform> params: Params;
-@group(1) @binding(2) var<storage, read> faces: array<Face>;
-@group(1) @binding(3) var<storage, read> runs: array<Run>;
-
-// One face, packed (`far.rs`'s `FarFace::pack`).
-struct Face {
-    // i0:6 j0:6 i1:6 j1:6 dir:3 border:1
-    word0: u32,
-    // top + 131072 : 18, rise : 14
-    word1: u32,
-    // surface:8 soil:8 open:8, each in 255ths
-    word2: u32,
-};
-
-// One run of faces: its patch's slot, its first face, and how many it is.
-struct Run {
-    slot: u32,
-    first: u32,
-    count: u32,
-};
+// Every held patch's quads (`far.rs`'s `dense_patch`), `SLOT_WORDS` a patch.
+@group(1) @binding(2) var<storage, read> cells: array<u32>;
 
 const QUADS: i32 = 32;
+const QUADS_U: u32 = 32u;
+// `far.rs`'s `FAR_CELL_VERTICES`, `FAR_CELL_WORDS`, `FAR_SLOT_WORDS`,
+// `FAR_EDGE_CORNERS` and where in a slot the edge vertices' heights start
+// (`EDGE_AT`).
+const CELL_VERTICES: u32 = 4096u;
+const CELL_WORDS: u32 = 6u;
+const SLOT_WORDS: u32 = 6276u;
+const EDGE_AT: u32 = 6144u;
+const EDGE_CORNERS: u32 = 33u;
+
+// How near its triangle's first corner's height a pixel must be to be a
+// top's, in blocks. A wall is at least a block tall, so this is the top
+// thirty-second of its lowest block at most -- which then shows the colour
+// of the top beside it; an interpolated height is exact to a few
+// thousandths (`far.rs`'s `TOP_EPS`).
+const TOP_EPS: f32 = 0.03125;
 
 // `far.rs`'s `FarDir`, in its order.
 const DIR_TOP: u32 = 0u;
 const DIR_POS_X: u32 = 1u;
 const DIR_NEG_X: u32 = 2u;
 const DIR_POS_Z: u32 = 3u;
+const DIR_NEG_Z: u32 = 4u;
 const FACE_NORMALS = array<vec3<f32>, 5>(
     vec3<f32>(0.0, 1.0, 0.0),
     vec3<f32>(1.0, 0.0, 0.0),
@@ -94,61 +108,91 @@ const FACE_NORMALS = array<vec3<f32>, 5>(
 
 struct VertexOut {
     @builtin(position) clip_pos: vec4<f32>,
-    // The lit, fogged colour. The light is the face's, the same at all four
-    // corners; the fog is worked out per vertex and interpolated.
-    @location(0) color: vec3<f32>,
+    // `rgb`: the top of this corner's quad, lit and fogged. `a`: the height
+    // the corner stands at, in blocks.
+    @location(0) top: vec4<f32>,
+    // `rgb`: the wall this corner speaks for, lit. `a`: the same height.
+    // The first vertex's, for the whole triangle.
+    @location(1) @interpolate(flat) wall: vec4<f32>,
+    // How much of the fog the pixel is in, worked out per vertex.
+    @location(2) fog: f32,
 };
 
 @vertex
 fn vs_main(
     @builtin(vertex_index) vertex: u32,
-    @builtin(instance_index) instance: u32,
+    @builtin(instance_index) slot: u32,
 ) -> VertexOut {
-    let run = runs[instance];
-    let nth = vertex / 4u;
-    if nth >= run.count {
-        // Padding up to the class's size: every corner the same point, so
-        // the face has no area and nothing is rasterised.
-        var none: VertexOut;
-        none.clip_pos = vec4<f32>(0.0, 0.0, 0.0, 1.0);
-        none.color = vec3<f32>(0.0);
-        return none;
+    let base = slot * SLOT_WORDS;
+    let tile = patches[slot];
+    // Which grid corner this is, whose it is and which of that quad's sides
+    // it speaks for (`far.rs`'s `PatchVertex::of`, which a test holds to
+    // these lines): the first `CELL_VERTICES` are the corners of the quads'
+    // tops, bit 0 of the corner the high end of x and bit 1 of z; then one
+    // under every grid corner along each edge, for the walls that hang
+    // there.
+    var ci: u32;
+    var cj: u32;
+    var i: i32;
+    var j: i32;
+    var side: u32;
+    var hangs = false;
+    var foot = 0u;
+    if vertex < CELL_VERTICES {
+        let cell = vertex / 4u;
+        side = vertex % 4u;
+        ci = cell % QUADS_U;
+        cj = cell / QUADS_U;
+        i = i32(ci + (side & 1u));
+        j = i32(cj + (side >> 1u));
+    } else {
+        let n = vertex - CELL_VERTICES;
+        let edge = n / EDGE_CORNERS;
+        let k = n % EDGE_CORNERS;
+        hangs = true;
+        foot = cells[base + EDGE_AT + n];
+        // The quad before this corner along the edge, and the one after.
+        let before = max(k, 1u) - 1u;
+        let after = min(k, QUADS_U - 1u);
+        if edge == 0u {
+            ci = 0u;
+            cj = after;
+            i = 0;
+            j = i32(k);
+            side = 2u;
+        } else if edge == 1u {
+            ci = QUADS_U - 1u;
+            cj = before;
+            i = QUADS;
+            j = i32(k);
+            side = 1u;
+        } else if edge == 2u {
+            ci = before;
+            cj = 0u;
+            i = i32(k);
+            j = 0;
+            side = 0u;
+        } else {
+            ci = after;
+            cj = QUADS_U - 1u;
+            i = i32(k);
+            j = QUADS;
+            side = 3u;
+        }
     }
-    let face = faces[run.first + nth];
-    let word0 = face.word0;
-    let word1 = face.word1;
-    let word2 = face.word2;
-    let dir = (word0 >> 24u) & 0x7u;
-    let border = ((word0 >> 27u) & 1u) != 0u;
-    let wall = dir != DIR_TOP;
-    // Which of the face's four corners (`FarFace::shader_corner` is these
-    // lines, and a test holds it against `FarFace::corners`): bit 0 of the
-    // corner is the high end of the face's ground axis, bit 1 the high end
-    // of the other -- up, for a wall. The two wall directions that would
-    // otherwise wind clockwise run backwards.
-    let k = vertex % 4u;
-    let flip = u32(dir == DIR_NEG_X || dir == DIR_POS_Z);
-    let e = (k & 1u) ^ flip;
-    let u = k >> 1u;
-    let corner = e | (u << 1u);
-    let i0 = word0 & 0x3Fu;
-    let j0 = (word0 >> 6u) & 0x3Fu;
-    let di = ((word0 >> 12u) & 0x3Fu) - i0;
-    let dj = ((word0 >> 18u) & 0x3Fu) - j0;
-    var i = i32(i0 + e * di);
-    var j = i32(j0 + select(u, e, wall) * dj);
-    let tile = patches[run.slot];
+    // Which corner of its quad's footprint it is at or under.
+    let corner = u32(i - i32(ci)) | (u32(j - i32(cj)) << 1u);
+    let record = base + (cj * QUADS_U + ci) * CELL_WORDS;
+    let word0 = cells[record];
     // The heights are absolute world heights; every other position here is
     // relative to the render anchor, so the anchor's y comes off here -- the
     // eye, the hole and the voxels are all measured from it (issue #379,
     // review finding B1).
-    let top = f32(i32(word1 & 0x3FFFFu) - 131072) - frame.anchor.y;
-    let rise = f32(word1 >> 18u);
-    // A wall's lower corners hang the step below its top, and on the patch's
-    // edge a skirt below that.
-    var y = top;
-    if wall && (corner & 2u) == 0u {
-        y = top - rise - select(0.0, tile.skirt, border);
+    var y = f32(i32(word0 & 0x3FFFFu) - 131072) - frame.anchor.y;
+    if hangs {
+        // The foot of the walls that meet under this corner of the edge,
+        // and the patch's skirt below that.
+        y = f32(i32(foot & 0x3FFFFu) - 131072) - frame.anchor.y - tile.skirt;
     }
     var world = vec3<f32>(
         tile.origin.x + f32(i) * tile.quad,
@@ -156,35 +200,15 @@ fn vs_main(
         tile.origin.y + f32(j) * tile.quad,
     );
     // Inside the voxels' box, the ground is theirs, and nothing of this is
-    // seen there. The box's sides fall on chunk edges, no face crosses one of
-    // those lines and a top that touches one is a single quad deep
-    // (`cubara_world::far::JOIN_GRID`). No fragment is ever discarded (on a
-    // tile-based GPU a discard turns off hidden-surface removal for the whole
-    // pipeline); it is all done by moving vertices.
-    let faces_x = dir == DIR_POS_X || dir == DIR_NEG_X;
-    var seal = CRACK_SEAL;
-    if wall {
-        // A wall is in the box or out of it as a whole (`far::wall_in_hole`):
-        // by a point half a quad along it from this corner, which is the same
-        // side of every line for all four corners, and by its top. In the box
-        // it is cut off at the box's floor: nothing of it is left above, and
-        // what the ground shows under the floor is still drawn.
-        let inward = select(0.5, -0.5, (corner & 1u) != 0u) * tile.quad;
-        let middle = world.xz + select(vec2<f32>(inward, 0.0), vec2<f32>(0.0, inward), faces_x);
-        if all(middle > params.hole_min.xz) && all(middle < params.hole_max.xz)
-            && top > params.hole_min.y && top < params.hole_max.y {
-            world.y = min(world.y, params.hole_min.y);
-            // What is left of it, if anything, is under the box. A wall cut
-            // down to nothing must stay nothing: sealed, its corners would
-            // move apart again, and thousands of walls each a tenth of a
-            // pixel tall lie on the box's floor, in sight of an eye
-            // underground (seen as three pixels in `golden.rs`'s curtain
-            // test).
-            seal = 0.0;
-        }
-    } else if all(world > params.hole_min.xyz) && all(world < params.hole_max.xyz) {
-        // A top's corner strictly inside the box (`far::join` is this rule,
-        // and its tests say why).
+    // seen there. The box's sides fall on chunk edges and a corner that
+    // touches one is a single quad deep (`cubara_world::far::JOIN_GRID`). No
+    // fragment is ever discarded (on a tile-based GPU a discard turns off
+    // hidden-surface removal for the whole pipeline); it is all done by
+    // moving vertices.
+    if all(world > params.hole_min.xyz) && all(world < params.hole_max.xyz) {
+        // A corner strictly inside the box (`far::join` is this rule, and
+        // its tests say why). A wall stands between corners, so it follows
+        // them.
         // How many quads to the nearest side of the box along each axis, as
         // a step in the grid: negative towards the low side.
         let lo = (world.xz - params.hole_min.xz) / tile.quad;
@@ -196,8 +220,12 @@ fn vs_main(
         // the corner on the box's side next to it, as far as the patch's own
         // skirt does. That closes the seam to the voxels, as the wall on the
         // edge of a patch that ends on the box's side already does.
-        let snap_x = abs(step.x) == 1 && ti >= 0 && ti <= QUADS;
-        let snap_z = abs(step.y) == 1 && tj >= 0 && tj <= QUADS;
+        // Only along an axis where the corner's own quad touches the side: a
+        // quad's far end is hidden (`far.rs`'s `join` says why).
+        let towards_x = (step.x < 0) == ((corner & 1u) != 0u);
+        let towards_z = (step.y < 0) == ((corner & 2u) != 0u);
+        let snap_x = abs(step.x) == 1 && towards_x && ti >= 0 && ti <= QUADS;
+        let snap_z = abs(step.y) == 1 && towards_z && tj >= 0 && tj <= QUADS;
         if snap_x || snap_z {
             i = select(i, ti, snap_x);
             j = select(j, tj, snap_z);
@@ -218,23 +246,28 @@ fn vs_main(
             world.y = params.hole_min.w;
         }
     }
-    // Seal the T-junctions a greedy mesh leaves, as `mesh.wgsl` does and by
-    // the same amount (`face.wgsl`'s `CRACK_SEAL`): each corner moves out of
-    // its face along the face's two in-plane axes. `corner` bit 0: the high
-    // end of the face's ground axis (x for a top and a wall facing along z,
-    // z for a wall facing along x); bit 1: the high end of the other (z for
-    // a top, up for a wall).
-    let su = select(-1.0, 1.0, (corner & 1u) != 0u);
-    let sv = select(-1.0, 1.0, (corner & 2u) != 0u);
-    var outward = vec3<f32>(su, 0.0, sv);
-    if wall {
-        outward = select(vec3<f32>(su, sv, 0.0), vec3<f32>(0.0, sv, su), faces_x);
-    }
-    let sealed = world + outward * (seal * distance(world, frame.eye.xyz));
+    // No corner is moved to seal a crack, as `mesh.wgsl`'s are: every edge
+    // in a patch is shared end to end by the faces that meet on it
+    // (`far.rs`'s `patch_indices`), from vertices that come out of these
+    // lines bit for bit alike wherever they stand on the same spot, and
+    // between two patches the walls on their edges overlap.
 
     var out: VertexOut;
-    out.clip_pos = frame.view_proj * vec4<f32>(sealed, 1.0);
-    out.color = shade(sealed, face_colour(dir, word2) * face_open(word2), FACE_NORMALS[dir]);
+    out.clip_pos = frame.view_proj * vec4<f32>(world, 1.0);
+    let fog = fog_amount(world);
+    // What this corner knows: its quad's top, and the wall on one side.
+    let top = lit(
+        face_colour(DIR_TOP, cells[record + 1u]) * face_open(word0 >> 18u),
+        FACE_NORMALS[DIR_TOP],
+    );
+    out.top = vec4<f32>(mix(top, frame.fog_color.rgb, fog), y);
+    let wall = cells[record + 2u + side];
+    let dir = (wall >> 24u) & 0x7u;
+    out.wall = vec4<f32>(
+        lit(face_colour(dir, wall) * face_open(wall >> 16u), FACE_NORMALS[dir]),
+        y,
+    );
+    out.fog = fog;
     return out;
 }
 
@@ -244,14 +277,14 @@ fn vs_main(
 // ---------------------------------------------------------------------------
 
 // **The one place a face's colour is decided** (the seam issue #422 asks
-// for): the mix of the surface block, soil and stone its third word carries
-// -- the surface block's side on a wall, its top on a top. A wall's mix is
-// what level 0's risers facing its way are made of (issue #423 decision 2);
-// a top's is the surface block, or the floor of a pit level 0 shows from
-// above there (`WorldGen::top_layer`).
-fn face_colour(dir: u32, word2: u32) -> vec3<f32> {
-    let surface = f32(word2 & 0xFFu) / 255.0;
-    let soil = f32((word2 >> 8u) & 0xFFu) / 255.0;
+// for): the mix of the surface block, soil and stone the low two bytes of
+// `word` carry -- the surface block's side on a wall, its top on a top. A
+// wall's mix is what level 0's risers facing its way are made of (issue #423
+// decision 2); a top's is the surface block, or the floor of a pit level 0
+// shows from above there (`WorldGen::top_layer`).
+fn face_colour(dir: u32, word: u32) -> vec3<f32> {
+    let surface = f32(word & 0xFFu) / 255.0;
+    let soil = f32((word >> 8u) & 0xFFu) / 255.0;
     let shown = select(params.side_color.rgb, params.top_color.rgb, dir == DIR_TOP);
     return shown * surface + params.soil_color.rgb * soil
         + params.stone_color.rgb * (1.0 - surface - soil);
@@ -259,17 +292,17 @@ fn face_colour(dir: u32, word2: u32) -> vec3<f32> {
 
 // How much of its light a face keeps: `mesh.wgsl`'s ambient occlusion,
 // `mix(ao_floor, 1, open)`, for a face as open as level 0's are on average
-// over the same ground.
-fn face_open(word2: u32) -> f32 {
-    let open = f32((word2 >> 16u) & 0xFFu) / 255.0;
+// over the same ground. `bits`: its openness in 255ths, in the low byte.
+fn face_open(bits: u32) -> f32 {
+    let open = f32(bits & 0xFFu) / 255.0;
     return mix(frame.ambient.z, 1.0, open);
 }
 
-// A face of colour `colour` and normal `n` at `p`: lit as `mesh.wgsl` lights
-// a block face (`face.wgsl`'s `face_brightness`, with the terms `mesh.wgsl`
+// A face of colour `colour` and normal `n`: lit as `mesh.wgsl` lights a
+// block face (`face.wgsl`'s `face_brightness`, with the terms `mesh.wgsl`
 // gets as pipeline constants read from the frame here -- both are
-// `Lighting`'s), without texture or ambient occlusion; then the fog.
-fn shade(p: vec3<f32>, colour: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+// `Lighting`'s), without texture or ambient occlusion.
+fn lit(colour: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let brightness = face_brightness(
         n,
         frame.sun_dir.xyz,
@@ -277,15 +310,21 @@ fn shade(p: vec3<f32>, colour: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
         frame.ambient.y,
         frame.sun_color.w,
     );
-    let lit = colour * frame.sun_color.rgb * brightness;
+    return colour * frame.sun_color.rgb * brightness;
+}
 
+// The fog a point is in: distance fog, or the height haze if that is more.
+fn fog_amount(p: vec3<f32>) -> f32 {
     let dist = distance(p, frame.eye.xyz);
     let edge = select(0.0, smoothstep(frame.fog.x, frame.fog.y, dist), frame.fog.y > frame.fog.x);
-    let fog_amount = max(edge, haze_amount(frame.eye.xyz, p, frame.haze, frame.anchor.y));
-    return mix(lit, frame.fog_color.rgb, fog_amount);
+    return max(edge, haze_amount(frame.eye.xyz, p, frame.haze, frame.anchor.y));
 }
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(in.color, 1.0);
+    // A top is at the height of the corner its triangle started at, all
+    // over; a wall leaves it.
+    let on_top = abs(in.top.a - in.wall.a) < TOP_EPS;
+    let wall = mix(in.wall.rgb, frame.fog_color.rgb, in.fog);
+    return vec4<f32>(select(wall, in.top.rgb, on_top), 1.0);
 }
