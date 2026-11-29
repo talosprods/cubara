@@ -48,18 +48,25 @@ impl NodeKey {
     /// their sub-block in it (`x` fastest, then `y`, then `z` -- the order
     /// `visibility::NodeLinks` is in). Empty at level 0.
     pub fn children(self) -> Vec<Self> {
-        let Some(finer) = self.level.checked_sub(1) else {
-            return Vec::new();
-        };
+        self.each_child().collect()
+    }
+
+    /// [`children`](Self::children) one at a time, in the same order, with
+    /// no `Vec`: for the streamer's passes, which ask thousands of nodes for
+    /// theirs in one frame of a burst (#454).
+    pub fn each_child(self) -> impl Iterator<Item = Self> {
         let [x, y, z] = self.pos;
-        (0..8)
-            .map(|i| {
-                Self::new(
-                    finer,
-                    [2 * x + (i & 1), 2 * y + (i >> 1 & 1), 2 * z + (i >> 2)],
-                )
+        self.level
+            .checked_sub(1)
+            .into_iter()
+            .flat_map(move |finer| {
+                (0..8).map(move |i| {
+                    Self::new(
+                        finer,
+                        [2 * x + (i & 1), 2 * y + (i >> 1 & 1), 2 * z + (i >> 2)],
+                    )
+                })
             })
-            .collect()
     }
 
     /// How many chunks this node spans on each axis: `2^level`.

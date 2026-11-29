@@ -12,7 +12,9 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex};
 
 use cubara_render::aggregate::Materials;
-use cubara_render::{FarDir, FarFace, FarParams, FarPatch, FarRole, FarSlot, Renderer};
+use cubara_render::{
+    FarDir, FarFace, FarParams, FarPatch, FarRole, FarSlot, PreparedPatch, Renderer,
+};
 #[cfg(test)]
 use cubara_voxel::ChunkCoord;
 use cubara_world::far::{self, FarView, Hole, PatchHeights, PatchKey};
@@ -296,6 +298,14 @@ pub fn to_far_faces(p: &PatchHeights) -> Vec<FarFace> {
 }
 
 /// The renderer's form of a patch, with its `faces` ([`to_far_faces`]).
+/// `p`'s upload made ready ([`PreparedPatch::of`]): what a far worker
+/// hands over with the heights it generated, so the main thread only writes
+/// (#454).
+pub fn prepare_patch(p: &PatchHeights) -> PreparedPatch {
+    let faces = to_far_faces(p);
+    PreparedPatch::of(to_far_patch(p, &faces))
+}
+
 pub fn to_far_patch<'a>(p: &PatchHeights, faces: &'a [FarFace]) -> FarPatch<'a> {
     FarPatch {
         // The integer it is: the renderer subtracts its anchor from it
@@ -609,7 +619,7 @@ impl Queues {
 /// was asked for in, so a result from before a reset (a new world) is dropped.
 struct Pool {
     queues: Arc<(Mutex<Queues>, Condvar)>,
-    done: Receiver<(u64, PatchHeights)>,
+    done: Receiver<(u64, PatchHeights, PreparedPatch)>,
     _workers: Vec<std::thread::JoinHandle<()>>,
 }
 
@@ -630,7 +640,12 @@ impl Pool {
                     .name("cubara-far".into())
                     .spawn(move || {
                         while let Some((generation, gen, key)) = next_job(&queues) {
-                            if done.send((generation, far::generate(&gen, key))).is_err() {
+                            // The upload made ready here too: sorting and
+                            // walking a patch's faces is a worker's job,
+                            // not the frame's (#454).
+                            let patch = far::generate(&gen, key);
+                            let prepared = prepare_patch(&patch);
+                            if done.send((generation, patch, prepared)).is_err() {
                                 break;
                             }
                         }
@@ -1108,9 +1123,49 @@ pub struct FarStreaming {
     /// ([`standin_keys`]): the same patches as the far terrain's when a key
     /// is both, in slots of their own, cut to the strip.
     standin_slots: HashMap<PatchKey, FarSlot>,
+    /// Each patch's upload, made ready by the worker that generated it
+    /// ([`prepare_patch`]), for as long as the plan holds the patch: it can
+    /// arrive, leave and arrive again, and the main thread only writes.
+    uploads: Uploads,
     materials: Materials,
     /// Said once when the renderer runs out of slots, not every frame.
     warned_full: bool,
+}
+
+/// The far patches' uploads made ready off the main thread (#454), kept
+/// beside the plan's heights and dropped with them.
+#[derive(Default)]
+struct Uploads {
+    ready: HashMap<PatchKey, PreparedPatch>,
+    /// Patches whose upload had to be made ready on the main thread after
+    /// all: none, while every patch comes through the pool.
+    made_here: u64,
+}
+
+impl Uploads {
+    /// What a worker handed over with a patch.
+    fn keep(&mut self, key: PatchKey, prepared: PreparedPatch) {
+        self.ready.insert(key, prepared);
+    }
+
+    /// Drop the uploads of patches the plan no longer holds.
+    fn follow(&mut self, plan: &FarPlan) {
+        self.ready.retain(|k, _| plan.patch(*k).is_some());
+    }
+
+    /// The upload of `key`'s patch `patch`, made ready here if no worker
+    /// did.
+    fn of(&mut self, key: PatchKey, patch: &PatchHeights) -> &PreparedPatch {
+        let made_here = &mut self.made_here;
+        self.ready.entry(key).or_insert_with(|| {
+            *made_here += 1;
+            prepare_patch(patch)
+        })
+    }
+
+    fn clear(&mut self) {
+        self.ready.clear();
+    }
 }
 
 impl FarStreaming {
@@ -1126,6 +1181,7 @@ impl FarStreaming {
             plan: FarPlan::new(quality, FAR_VIEW_RADIUS),
             slots: HashMap::new(),
             standin_slots: HashMap::new(),
+            uploads: Uploads::default(),
             materials: far_materials(),
             warned_full: false,
         }
@@ -1163,6 +1219,7 @@ impl FarStreaming {
             renderer.far_remove(slot);
         }
         self.plan.clear();
+        self.uploads.clear();
         self.pool.clear();
         self.generation += 1;
         self.gen = WorldGen::new(seed);
@@ -1203,11 +1260,12 @@ impl FarStreaming {
         voxels: VoxelBox,
         laps: &mut impl Laps,
     ) {
-        while let Ok((generation, patch)) = self.pool.done.try_recv() {
+        while let Ok((generation, patch, prepared)) = self.pool.done.try_recv() {
             if generation != self.generation {
                 continue;
             }
             laps.count(Count::FarArrivals, 1);
+            self.uploads.keep(patch.key, prepared);
             self.plan.take(patch);
         }
         laps.lap(Phase::FarArrivals);
@@ -1216,6 +1274,7 @@ impl FarStreaming {
         let step = self.plan.step(eye64, renderer.size().1, voxels, || {
             slots.keys().copied().collect()
         });
+        self.uploads.follow(&self.plan);
         laps.lap(Phase::FarPlan);
         // The hole this frame's far terrain is drawn with: the box the
         // voxels want while the stand-in draws the strip, else the box they
@@ -1279,10 +1338,14 @@ impl FarStreaming {
             let Some(patch) = self.plan.patch(key) else {
                 continue;
             };
-            let faces = to_far_faces(patch);
+            // Made ready by the worker: only the write is left.
+            let prepared = self.uploads.of(key, patch);
             laps.count(Count::FarInserts, 1);
-            laps.count(Count::FarBytes, face_bytes(&faces));
-            match renderer.far_insert(to_far_patch(patch, &faces)) {
+            laps.count(
+                Count::FarBytes,
+                (prepared.faces() * std::mem::size_of::<FarFace>()) as u64,
+            );
+            match renderer.far_insert_prepared(prepared, FarRole::Terrain) {
                 Some(slot) => {
                     self.slots.insert(key, slot);
                 }
@@ -1308,6 +1371,56 @@ fn face_bytes(faces: &[FarFace]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A patch comes from the far pool with its upload made ready**
+    /// (#454): the main thread only writes it. What the worker hands over
+    /// is exactly what the upload would have worked out from the heights.
+    #[test]
+    fn the_far_pool_hands_over_each_patch_with_its_upload_made_ready() {
+        let pool = Pool::new(1);
+        let gen = WorldGen::new(7);
+        let keys = [PatchKey::new(3, 0, 0), PatchKey::new(5, -2, 1)];
+        for key in keys {
+            pool.ask((1, gen, key), Urgency::Now);
+        }
+        for _ in keys {
+            let (generation, patch, prepared) = pool
+                .done
+                .recv_timeout(std::time::Duration::from_secs(60))
+                .expect("a patch from the pool");
+            assert_eq!(generation, 1);
+            assert!(prepared.faces() > 0, "{:?} has no faces", patch.key);
+            assert_eq!(prepared, prepare_patch(&patch), "{:?}", patch.key);
+        }
+    }
+
+    /// The uploads made ready follow the plan: kept while it holds the
+    /// patch, so one that leaves and arrives again is written straight
+    /// away; dropped with it; and made ready here only for a patch no
+    /// worker handed over.
+    #[test]
+    fn the_uploads_follow_the_plan() {
+        let gen = WorldGen::new(7);
+        let (held, dropped) = (PatchKey::new(3, 0, 0), PatchKey::new(3, 1, 0));
+        let mut plan = FarPlan::new(FarQuality::High, FAR_VIEW_RADIUS);
+        let mut uploads = Uploads::default();
+        for key in [held, dropped] {
+            let patch = far::generate(&gen, key);
+            uploads.keep(key, prepare_patch(&patch));
+            if key == held {
+                plan.take(patch);
+            }
+        }
+        uploads.follow(&plan);
+        assert!(uploads.ready.contains_key(&held));
+        assert!(!uploads.ready.contains_key(&dropped));
+        let patch = plan.patch(held).expect("held").clone();
+        assert_eq!(uploads.of(held, &patch), &prepare_patch(&patch));
+        assert_eq!(uploads.made_here, 0, "a worker's upload made ready again");
+        let other = far::generate(&gen, dropped);
+        uploads.of(dropped, &other);
+        assert_eq!(uploads.made_here, 1);
+    }
 
     /// **The far terrain's pool runs the budget's workers**, not a number of
     /// its own (issue #454): two machines' budgets, so a pool that sized
@@ -3097,6 +3210,15 @@ mod tests {
                 Worst::default(),
                 Worst::default(),
             );
+            // The uploads as `FarStreaming` keeps them now (#454): made
+            // ready where the patch is generated -- here outside the clock,
+            // as the pool's work -- and only looked up on the main thread.
+            let (mut uploads, mut now_ms) = (Uploads::default(), Worst::default());
+            let mut standin_worst = Worst::default();
+            // The start's patches came through the pool in the game too.
+            for (&key, patch) in &sim.plan.heights {
+                uploads.keep(key, prepare_patch(patch));
+            }
             let (mut busy, mut total_inserts, mut steps) = (0u32, 0u64, 0u32);
             for f in 1..=frames {
                 let t = f as f32 / 60.0;
@@ -3107,28 +3229,47 @@ mod tests {
                 // outside the clock, and taken as `update` takes it.
                 for key in done {
                     let patch = sim.heights(key);
+                    uploads.keep(key, prepare_patch(&patch));
                     sim.plan.take(patch);
                 }
                 let shown = &sim.shown;
                 let began = Instant::now();
                 let step = sim.plan.step(eye(f), 1080, sim.voxels, || shown.clone());
                 let planned = began.elapsed().as_secs_f64() * 1000.0;
-                // The CPU half of the uploads: each patch's faces.
+                // The CPU half of the uploads as it was: every patch's
+                // faces made ready here ([`prepare_patch`]: converted,
+                // sorted, packed, walked for culling).
                 let began = Instant::now();
                 let mut faces = 0usize;
                 for key in &step.arrive {
                     if let Some(p) = sim.plan.patch(*key) {
-                        faces += to_far_faces(p).len();
+                        faces += std::hint::black_box(prepare_patch(p)).faces();
                     }
                 }
+                let standin_began = Instant::now();
                 if let Some(strip) = step.standin_box {
                     for key in &step.standin_arrive {
                         if let Some(p) = sim.plan.patch(*key) {
-                            faces += standin_faces(p, strip).len();
+                            let cut = standin_faces(p, strip);
+                            let prepared = PreparedPatch::of(to_far_patch(p, &cut));
+                            faces += std::hint::black_box(prepared).faces();
                         }
                     }
                 }
+                let standin_ms = standin_began.elapsed().as_secs_f64() * 1000.0;
+                standin_worst.offer(standin_ms, t);
                 let built = began.elapsed().as_secs_f64() * 1000.0;
+                // And now: the arrivals' uploads looked up, the plan's
+                // dropped patches' uploads dropped; the stand-in, cut to the
+                // strip as it is shown, is still made ready here.
+                let began = Instant::now();
+                uploads.follow(&sim.plan);
+                for key in &step.arrive {
+                    if let Some(p) = sim.plan.patch(*key) {
+                        std::hint::black_box(uploads.of(*key, p));
+                    }
+                }
+                now_ms.offer(began.elapsed().as_secs_f64() * 1000.0 + standin_ms, t);
                 let n_in = step.arrive.len() + step.standin_arrive.len();
                 asks.offer(
                     (step.request.len() + step.prefetch.len() + step.promote.len()) as f64,
@@ -3153,8 +3294,11 @@ mod tests {
                 "FAR {name} ({seconds} s, {frames} frames, {steps} that changed something, {busy} \
                  that uploaded, {total_inserts} patches uploaded): per frame, worst: patches \
                  taken {arrivals}, asked {asks}, uploaded {inserts}, their faces {:.2} MB (t \
-                 {:.2} s), freed {freed}; the plan {:.2} ms (t {:.2} s), the uploads' faces \
-                 {:.2} ms (t {:.2} s), both {:.2} ms (t {:.2} s); patches held {heights}",
+                 {:.2} s), freed {freed}; the plan {:.2} ms (t {:.2} s), the uploads made \
+                 ready here {:.2} ms (t {:.2} s), both {:.2} ms (t {:.2} s); patches held \
+                 {heights}; NOW (made ready by the workers, #454) the uploads' main-thread \
+                 work {:.2} ms (t {:.2} s), of which the strip's stand-in, cut as it is shown, at \
+                 most {:.2} ms (t {:.2} s); {} made ready here after all",
                 mb.value,
                 mb.t,
                 plan_ms.value,
@@ -3163,6 +3307,11 @@ mod tests {
                 faces_ms.t,
                 both_ms.value,
                 both_ms.t,
+                now_ms.value,
+                now_ms.t,
+                standin_worst.value,
+                standin_worst.t,
+                uploads.made_here,
             );
         }
     }

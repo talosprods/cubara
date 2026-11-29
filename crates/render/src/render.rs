@@ -1118,6 +1118,17 @@ impl Renderer {
         self.far.insert_as(&self.queue, patch, role)
     }
 
+    /// Upload a patch made ready off the main thread
+    /// ([`crate::far::PreparedPatch::of`]), drawn as `role`: only the write
+    /// is left here (#454); `None` when every slot is taken.
+    pub fn far_insert_prepared(
+        &mut self,
+        prepared: &crate::far::PreparedPatch,
+        role: crate::far::FarRole,
+    ) -> Option<crate::far::FarSlot> {
+        self.far.insert_prepared(&self.queue, prepared, role)
+    }
+
     /// Stop drawing a far-terrain patch and free its slot.
     pub fn far_remove(&mut self, slot: crate::far::FarSlot) {
         self.far.remove(slot);
