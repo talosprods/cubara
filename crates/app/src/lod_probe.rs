@@ -311,10 +311,7 @@ fn mesh_parallel(world: &World, blocks: TerrainBlocks, nodes: &[NodeKey]) -> Vec
     let layer_of = |name: &str| layers.layer_of(name);
     let mut nodes = nodes.to_vec();
     nodes.sort();
-    let threads = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
-        .min(nodes.len().max(1));
+    let threads = crate::threads::hardware_threads().min(nodes.len().max(1));
     let next = std::sync::atomic::AtomicUsize::new(0);
     let mut built: Vec<BuiltNode> = std::thread::scope(|s| {
         let workers: Vec<_> = (0..threads)
@@ -1988,10 +1985,7 @@ mod m4 {
         // found `.max(1)` -> `.min(1)` survive, which runs every case on one
         // thread and changes no result -- the same clamp `mesh_parallel`
         // carries, and no test needs to see it break.
-        let threads = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
-            .min(cases.len().max(1));
+        let threads = crate::threads::hardware_threads().min(cases.len().max(1));
         let mut done: Vec<(usize, T4Row)> = std::thread::scope(|s| {
             let workers: Vec<_> = (0..threads)
                 .map(|_| {

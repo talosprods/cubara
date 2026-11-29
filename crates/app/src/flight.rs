@@ -1375,13 +1375,16 @@ pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkR
     let items = load_item_registry();
     let recipes = load_recipe_book(&items);
     game.set_assets(Arc::clone(&registry), items, recipes);
+    // The game's own budget of threads (issue #454).
+    let threads = crate::threads::ThreadBudget::of_this_machine();
     let mut nodes = NodeStreaming::new(
         registry,
         &crate::game::load_structure_registry(),
         &crate::game::load_ore_registry(),
         move |name: &str| layers.layer_of(name),
+        threads,
     );
-    let mut far = FarStreaming::new(game.world().seed(), FarQuality::High);
+    let mut far = FarStreaming::new(game.world().seed(), FarQuality::High, threads);
     let budget = Duration::from_secs_f64(1.0 / fps.max(1) as f64);
     let mut frame = |game: &mut Game, dt: f32, renderer: &mut Renderer| {
         for cc in game.advance(dt) {
@@ -1488,15 +1491,18 @@ impl Streamed {
         }
         let layers = assets.layers;
         let registry = Arc::new(assets.registry);
+        // The game's own budget of threads (issue #454).
+        let threads = crate::threads::ThreadBudget::of_this_machine();
         let nodes = NodeStreaming::new(
             registry,
             &crate::game::load_structure_registry(),
             &crate::game::load_ore_registry(),
             move |name: &str| layers.layer_of(name),
+            threads,
         );
         let world = Arc::new(World::new());
-        let far =
-            FarStreaming::new(world.seed(), flight.quality).with_quad_scale(flight.far_quad_scale);
+        let far = FarStreaming::new(world.seed(), flight.quality, threads)
+            .with_quad_scale(flight.far_quad_scale);
         Some(Self {
             world,
             nodes,

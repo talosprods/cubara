@@ -782,20 +782,22 @@ pub struct MeshPool {
     /// alone cannot tell the stale mesh from its replacement.
     in_flight: HashMap<NodeKey, u64>,
     next_ticket: u64,
-    _workers: Vec<JoinHandle<()>>,
+    workers: Vec<JoinHandle<()>>,
 }
 
 impl MeshPool {
-    /// Spawn a pool sized to leave the main thread a core to itself.
-    pub fn new() -> Self {
-        let workers = std::thread::available_parallelism()
-            .map(|n| n.get().saturating_sub(1))
-            .unwrap_or(1)
-            .max(1);
-        Self::with_workers(workers)
-    }
-
-    fn with_workers(workers: usize) -> Self {
+    /// Spawn a pool of `workers` threads (at least one, or nothing would
+    /// ever be meshed).
+    ///
+    /// **The caller decides how many**, and does not size it on its own:
+    /// the game hands each of its background pools its share of one budget
+    /// of the machine's threads (the app's `threads::ThreadBudget`, issue
+    /// #454). This pool used to take every hardware thread but one, as
+    /// though it were the only one, while the far terrain's pool and the
+    /// visibility search took more -- and the main thread waited for a core
+    /// behind them.
+    pub fn new(workers: usize) -> Self {
+        assert!(workers >= 1, "a mesh pool with no workers never meshes");
         let (job_tx, job_rx) = std::sync::mpsc::channel::<Job>();
         let (result_tx, result_rx) = std::sync::mpsc::channel::<(u64, BuiltNode)>();
         // One receiver shared by all workers: each grabs the next job under the lock,
@@ -803,7 +805,7 @@ impl MeshPool {
         let job_rx = Arc::new(Mutex::new(job_rx));
 
         let cache = Arc::new(ParentCache::default());
-        let _workers = (0..workers)
+        let workers = (0..workers)
             .map(|_| {
                 let jobs = Arc::clone(&job_rx);
                 let cache = Arc::clone(&cache);
@@ -834,8 +836,13 @@ impl MeshPool {
             result_rx,
             in_flight: HashMap::new(),
             next_ticket: 0,
-            _workers,
+            workers,
         }
+    }
+
+    /// How many worker threads the pool runs: what it was made with.
+    pub fn workers(&self) -> usize {
+        self.workers.len()
     }
 
     /// Queue `node` for meshing against the `world` snapshot, `registry` and
@@ -898,12 +905,6 @@ impl MeshPool {
             }
         }
         done
-    }
-}
-
-impl Default for MeshPool {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -1432,7 +1433,7 @@ mod tests {
             NodeKey::new(2, [-1, 0, 0]),
             NodeKey::new(3, [0, 5, 0]), // high enough to plausibly be empty
         ];
-        let mut pool = MeshPool::with_workers(3);
+        let mut pool = MeshPool::new(3);
         for &n in &nodes {
             pool.request(
                 &world,
@@ -1465,12 +1466,22 @@ mod tests {
         }
     }
 
+    /// The pool runs as many workers as its caller asked for, not a number
+    /// of its own (issue #454: the game's pools share one budget of the
+    /// machine's threads). Two sizes, so a pool that sized itself could not
+    /// pass by matching the machine.
+    #[test]
+    fn the_pool_runs_the_workers_it_was_asked_for() {
+        assert_eq!(MeshPool::new(1).workers(), 1);
+        assert_eq!(MeshPool::new(3).workers(), 3);
+    }
+
     #[test]
     fn cancelled_nodes_are_dropped_by_poll() {
         let world = Arc::new(World::new().snapshot());
         let registry = test_registry();
         let layer_of = zero_layer();
-        let mut pool = MeshPool::with_workers(1);
+        let mut pool = MeshPool::new(1);
         let n = NodeKey::new(0, [0, 0, 0]);
         pool.request(
             &world,
@@ -1521,7 +1532,7 @@ mod tests {
 
         // One worker, so the jobs run in the order they were queued: the stale
         // one always finishes first, which is the case that goes wrong.
-        let mut pool = MeshPool::with_workers(1);
+        let mut pool = MeshPool::new(1);
         pool.request(&old, &registry, &layer_of, node, blocks);
         pool.cancel(node);
         pool.request(&new, &registry, &layer_of, node, blocks);
@@ -1554,7 +1565,7 @@ mod tests {
         let world = Arc::new(World::new().snapshot());
         let registry = test_registry();
         let layer_of = zero_layer();
-        let mut pool = MeshPool::with_workers(1);
+        let mut pool = MeshPool::new(1);
         let n = NodeKey::new(0, [0, 0, 0]);
         pool.request(
             &world,

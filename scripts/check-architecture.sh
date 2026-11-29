@@ -147,6 +147,22 @@ grep -n -E "^[^/]*@builtin\((vertex_index|instance_index)\)" crates/render/src/s
     | sed 's|^|crates/render/src/shaders/mesh.wgsl:|' \
     | report "Rule 5" "an indirectly drawn shader reads vertex_index/instance_index -- wrong on D3D12 without indirect validation (instance.rs)"
 
+# ── Rule 5 — one budget of threads ──────────────────────────────────────────
+# The game's background pools -- the mesh pool, the far terrain's, the
+# visibility search -- take their size from one budget of the machine's
+# hardware threads, `crates/app/src/threads.rs` (issue #454). Sized each on
+# its own guess they asked for 13 threads on an 8-thread M3 and 19 on a
+# 12-thread laptop, and in a streaming burst the main thread waited for a
+# core behind its own workers: frames of 20-47 ms whose work was 2-3 ms. A
+# pool reading `available_parallelism` for itself is how that comes back.
+# `crates/render/src/aggregate.rs` is excluded by path: its one read builds the
+# masking table by hand on every core, with no game running
+# (`MaskingTable::generate`, called only by the ignored `write_the_table`).
+# Integration tests (`crates/*/tests/`) are not scanned.
+grep -rn --include='*.rs' -E "available_parallelism" crates/*/src \
+    | grep -v -E '^crates/app/src/threads\.rs:|^crates/render/src/aggregate\.rs:' \
+    | report "Rule 5" "available_parallelism read outside crates/app/src/threads.rs -- size a pool from its ThreadBudget instead"
+
 if [ -s "$failures" ]; then
     echo
     echo "$(wc -l <"$failures" | tr -d ' ') architecture rule(s) violated."

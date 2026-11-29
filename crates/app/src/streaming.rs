@@ -21,6 +21,7 @@ use cubara_world::World;
 
 use crate::far_streaming::{hole_in_blocks, VoxelBox};
 use crate::frame_work::{Count, Laps, Phase};
+use crate::threads::{ThreadBudget, SEARCH_THREADS};
 
 /// How many times sooner detail coarsens with height and depth than with
 /// horizontal distance (`cubara_world::node::desired_nodes_3d`).
@@ -533,11 +534,21 @@ struct SearchDone {
 }
 
 /// A thread that works out the render distance and what of it is visible.
+///
+/// **One thread**, the [`ThreadBudget`]'s `search` ([`SEARCH_THREADS`]):
+/// only the newest search matters, so a second would only race this one to
+/// an answer nobody waits for. The budget counts it among the threads it
+/// hands out, so the main thread keeps a core while it runs.
 struct Searcher {
     jobs: std::sync::mpsc::Sender<SearchJob>,
     done: std::sync::mpsc::Receiver<SearchDone>,
     _thread: std::thread::JoinHandle<()>,
 }
+
+// The budget counts the search as exactly as many threads as `Searcher`
+// spawns: one. Counting more would hand a core to nobody; this would have
+// to become a pool first.
+const _: () = assert!(SEARCH_THREADS == 1);
 
 impl Searcher {
     fn new() -> Self {
@@ -623,12 +634,21 @@ impl NodeStreaming {
     /// name to an item (block 2.1d, #143), and two loads would be two id
     /// spaces -- ids are assigned per registry by sorted name (§1.2), so the
     /// same number would mean different materials on each side.
+    ///
+    /// `threads` is the game's one budget of threads (issue #454): the mesh
+    /// pool runs `threads.mesh` workers and the search its one thread, never
+    /// a number of their own.
     pub fn new(
         registry: Arc<BlockRegistry>,
         structures: &cubara_voxel::StructureRegistry,
         ores: &cubara_voxel::OreRegistry,
         layer_of: impl Fn(&str) -> u32 + Send + Sync + 'static,
+        threads: ThreadBudget,
     ) -> Self {
+        assert_eq!(
+            threads.search, SEARCH_THREADS,
+            "the visibility search is one thread ({threads:?})"
+        );
         Self {
             // Resolved once, here, and carried with every meshing job.
             // Meshing used to re-derive this per node from the registry, which
@@ -638,7 +658,7 @@ impl NodeStreaming {
                 .with_ores(ores, &registry),
             registry,
             layer_of: Arc::new(layer_of),
-            mesh_pool: MeshPool::new(),
+            mesh_pool: MeshPool::new(threads.mesh),
             resident: HashSet::new(),
             held: HashSet::new(),
             searched: None,
@@ -1201,13 +1221,42 @@ mod tests {
     }
 
     fn real_streaming() -> NodeStreaming {
+        streaming_with(ThreadBudget::of_this_machine())
+    }
+
+    fn streaming_with(threads: ThreadBudget) -> NodeStreaming {
         let registry = Arc::new(cubara_render::load_registry());
         NodeStreaming::new(
             registry,
             &cubara_server::assets::load_structure_registry(),
             &cubara_server::assets::load_ore_registry(),
             |_: &str| 0,
+            threads,
         )
+    }
+
+    /// **The mesh pool runs the budget's workers**, not a number of its own
+    /// (issue #454): two machines' budgets, so a pool that sized itself
+    /// could not pass by matching the one it runs on.
+    #[test]
+    fn the_mesh_pool_takes_its_size_from_the_budget() {
+        for cores in [4, 12] {
+            let threads = ThreadBudget::for_cores(cores);
+            let s = streaming_with(threads);
+            assert_eq!(s.mesh_pool.workers(), threads.mesh, "{threads:?}");
+        }
+    }
+
+    /// The search is one thread, and a budget that counts it as more is
+    /// refused rather than handed a core nobody would use.
+    #[test]
+    #[should_panic(expected = "the visibility search is one thread")]
+    fn a_budget_with_more_than_one_search_thread_is_refused() {
+        let threads = ThreadBudget {
+            search: 2,
+            ..ThreadBudget::for_cores(8)
+        };
+        streaming_with(threads);
     }
 
     /// **What the node streaming asks of the mesh pool, and how long a swap
@@ -1235,9 +1284,9 @@ mod tests {
         use cubara_world::mesh::{build_node_shared, ParentCache};
         use std::time::Instant;
 
-        /// The pool the model runs: the M3's eight cores less the main
-        /// thread's (`MeshPool::new`).
-        const MODEL_WORKERS: usize = 7;
+        /// The pool the model runs: the mesh workers the thread budget
+        /// gives the M3's eight hardware threads (#454).
+        const MODEL_WORKERS: usize = ThreadBudget::for_cores(8).mesh;
         const CLASSES: [&str; 4] = ["sky", "air", "rock", "ground"];
 
         let registry = cubara_render::load_registry();
@@ -2345,9 +2394,18 @@ mod tests {
     /// chunk, and ten frames after new links arrived), its answer applied as
     /// many frames later as the search took here; every node asked for built
     /// on this thread by the pool's own job (`build_node_shared`), timed,
-    /// and run through a modelled pool of `MODEL_WORKERS` workers in the
+    /// and run through a modelled pool of `workers` workers in the
     /// order asked; a finished mesh taken on the first frame after it is
-    /// done. Per frame it counts what [`NodeStreaming::update`] does in
+    /// done. Each flight is replayed once for each pool size of `models`:
+    /// the mesh workers the thread budget gives the M3's 8 hardware threads
+    /// and the Linux laptop's 12, and what `MeshPool` took on its own before
+    /// it (#454) -- the job times measured once and shared, so the sizes
+    /// differ in nothing else -- and the budget's on the M3 a second time,
+    /// for the noise of the searches' measured latency. For each it prints
+    /// the swap lag as [`NodeStreaming`] measures it (the frames from the
+    /// search that first found a node stale to the frame it unloads, with
+    /// the bench's own [`crate::flight::SwapLagStats`]) and the mesh work
+    /// asked. Per frame it counts what [`NodeStreaming::update`] does in
     /// proportion to a burst: the nodes an answer asks for and the stale
     /// ones it sorts, the meshes taken and what they upload, the held nodes
     /// checked against the nodes in flight ([`can_unload`]'s [`beside`]
@@ -2363,10 +2421,21 @@ mod tests {
         use cubara_world::mesh::{build_node_shared, ParentCache};
         use std::time::Instant;
 
-        /// The pool the model runs: the M3's eight cores less the main
-        /// thread's (`MeshPool::new`).
-        const MODEL_WORKERS: usize = 7;
         const FRAME_MS: f64 = 1000.0 / 60.0;
+        // The pools the model runs (#454): the budget's mesh workers on the
+        // M3's 8 hardware threads and the Linux laptop's 12, and what
+        // `MeshPool` took on its own before the budget -- every hardware
+        // thread but one.
+        let models = [
+            ("budget at 8 threads", ThreadBudget::for_cores(8).mesh),
+            ("before at 8 threads", 7),
+            ("budget at 12 threads", ThreadBudget::for_cores(12).mesh),
+            ("before at 12 threads", 11),
+            (
+                "budget at 8 threads, again",
+                ThreadBudget::for_cores(8).mesh,
+            ),
+        ];
 
         /// What a node's job came to: its time on this thread, its links,
         /// and the bytes its mesh uploads (none when nothing is drawn).
@@ -2378,6 +2447,9 @@ mod tests {
         }
         struct Answer {
             due: u32,
+            /// The frame the search started on: what a node it first finds
+            /// stale counts its swap lag from (#378 decision 1).
+            frame: u32,
             center: ChunkCoord,
             desired: HashSet<NodeKey>,
             visible: HashSet<NodeKey>,
@@ -2427,7 +2499,13 @@ mod tests {
             ("down", [8.0, 450.0, 8.0], [0.4, -0.8, 0.2], 15.0),
             ("toward the peak", peak_start, peak_look, 30.0),
         ];
-        for (name, start, look, seconds) in flights {
+        // Every flight once for each pool size.
+        let runs = flights.iter().flat_map(|&(name, start, look, seconds)| {
+            models
+                .iter()
+                .map(move |&(model, pool_size)| (name, start, look, seconds, model, pool_size))
+        });
+        for (name, start, look, seconds, model, pool_size) in runs {
             let flight = Flight {
                 start,
                 look,
@@ -2446,7 +2524,12 @@ mod tests {
             let mut visible: HashSet<NodeKey> = HashSet::new();
             // Each node being meshed, and when its job is done (ms).
             let mut in_flight: HashMap<NodeKey, f64> = HashMap::new();
-            let mut workers = [0.0f64; MODEL_WORKERS];
+            let mut workers = vec![0.0f64; pool_size];
+            // The swap lag as `NodeStreaming` keeps it, and the mesh work
+            // the flight asked for.
+            let mut swap_pending: HashMap<NodeKey, u64> = HashMap::new();
+            let mut lags: Vec<u64> = Vec::new();
+            let (mut asked_ms, mut start_ms) = (0.0f64, 0.0f64);
             let mut answer: Option<Answer> = None;
             let (mut center, mut stale_links, mut since) = (None, false, 0u32);
             let mut report = Report::default();
@@ -2475,6 +2558,7 @@ mod tests {
                     let took = began.elapsed().as_secs_f64() * 1000.0;
                     answer = Some(Answer {
                         due: f + ((took / FRAME_MS).ceil() as u32).max(1),
+                        frame: f,
                         center: here,
                         desired,
                         visible: sight.nodes,
@@ -2502,6 +2586,11 @@ mod tests {
                         .copied()
                         .filter(|n| resident.contains(n))
                         .collect();
+                    // `follow_visibility`'s swap-lag bookkeeping.
+                    forget_visible_again(&mut swap_pending, &visible);
+                    for &n in &resident_stale {
+                        mark_stale(&mut swap_pending, n, &visible, u64::from(a.frame));
+                    }
                     let loading = loading_nodes(&visible, &resident);
                     let (leave, hold): (Vec<NodeKey>, Vec<NodeKey>) = resident_stale
                         .iter()
@@ -2515,6 +2604,11 @@ mod tests {
                     }
                     for n in &leave {
                         resident.remove(n);
+                        if let Some(lag) =
+                            resolve_swap(&mut swap_pending, *n, &visible, u64::from(f))
+                        {
+                            lags.push(lag);
+                        }
                     }
                     held = hold.into_iter().collect();
                     let to_load: Vec<NodeKey> = loading
@@ -2545,11 +2639,16 @@ mod tests {
                                 bytes,
                             }
                         });
-                        let w = (0..MODEL_WORKERS)
+                        let w = (0..pool_size)
                             .min_by(|&x, &y| workers[x].total_cmp(&workers[y]))
                             .unwrap_or(0);
                         workers[w] = workers[w].max(now) + job.ms;
                         in_flight.insert(n, workers[w]);
+                        if count {
+                            asked_ms += job.ms;
+                        } else {
+                            start_ms += job.ms;
+                        }
                     }
                     if count {
                         report.answers += 1;
@@ -2612,6 +2711,11 @@ mod tests {
                     for n in &ready {
                         held.remove(n);
                         resident.remove(n);
+                        if let Some(lag) =
+                            resolve_swap(&mut swap_pending, *n, &visible, u64::from(f))
+                        {
+                            lags.push(lag);
+                        }
                     }
                 }
                 if count {
@@ -2650,10 +2754,25 @@ mod tests {
                 frame(loaded + k, eye, Some(k as f32 / 60.0), &mut report);
             }
             let r = &report;
+            let lag = crate::flight::SwapLagStats::of(&lags, 60.0, FLY_SPEED);
+            println!(
+                "SWAP LAG {name}, {model} ({pool_size} mesh workers): n {}, p50/p90/p99/max \
+                 {:.0}/{:.0}/{:.0}/{:.0} ms, {} still open at the end; mesh work asked {:.0} ms, \
+                 {:.0} ms per second of flight; the start {start_ms:.0} ms of mesh work, {loaded} \
+                 frames to load",
+                lag.count,
+                lag.p50_ms,
+                lag.p90_ms,
+                lag.p99_ms,
+                lag.max_ms,
+                swap_pending.len(),
+                asked_ms,
+                asked_ms / f64::from(seconds),
+            );
             // Seconds of the flight replayed: `t` counts from the start.
             let mb = r.upload_mb;
             println!(
-                "NODES {name} ({seconds} s, {} answers): per frame, worst: nodes asked {}, stale \
+                "NODES {name}, {model} ({seconds} s, {} answers): per frame, worst: nodes asked {}, stale \
                  {}, loading {}; can_unload in an answer {} beside checks, its answer {:.2} ms \
                  (t {:.2} s); meshes taken {}, uploads {} nodes {:.1} MB (t {:.2} s); held {}, in \
                  flight {}, release_held {} beside checks, {:.2} ms (t {:.2} s); links {}, \
