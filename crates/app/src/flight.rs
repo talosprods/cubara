@@ -1470,12 +1470,25 @@ struct Streamed {
     nodes: NodeStreaming,
     far: FarStreaming,
     renderer: Renderer,
+    /// How long a settle may wait for everything to load: a minute, times
+    /// how slow the pools were made ([`crate::threads::ThreadBudget::slow`]).
+    patience: Duration,
 }
 
 impl Streamed {
     /// `sky`: frames clear to the real sky (a video) rather than to
     /// [`NOTHING`] (the hole count, which a sky-cleared run cannot make).
     fn new(flight: &Flight, sky: bool) -> Option<Self> {
+        Self::with_threads(flight, sky, crate::threads::ThreadBudget::of_this_machine())
+    }
+
+    /// [`new`](Self::new), its pools sized and slowed by `threads` -- a slow
+    /// machine's, for #454's test of one.
+    fn with_threads(
+        flight: &Flight,
+        sky: bool,
+        threads: crate::threads::ThreadBudget,
+    ) -> Option<Self> {
         let camera = pose(flight, flight.start);
         let (mut renderer, assets) = Renderer::offscreen(
             flight.size.0,
@@ -1491,8 +1504,6 @@ impl Streamed {
         }
         let layers = assets.layers;
         let registry = Arc::new(assets.registry);
-        // The game's own budget of threads (issue #454).
-        let threads = crate::threads::ThreadBudget::of_this_machine();
         let nodes = NodeStreaming::new(
             registry,
             &crate::game::load_structure_registry(),
@@ -1508,6 +1519,7 @@ impl Streamed {
             nodes,
             far,
             renderer,
+            patience: Duration::from_secs(60) * threads.slow.max(1),
         })
     }
 
@@ -1569,8 +1581,11 @@ impl Streamed {
             if self.settled() {
                 break;
             }
-            if waiting.elapsed() > Duration::from_secs(60) {
-                log::warn!("flight: nothing settled at {stream_eye:?} in a minute");
+            if waiting.elapsed() > self.patience {
+                log::warn!(
+                    "flight: nothing settled at {stream_eye:?} in {:?}",
+                    self.patience
+                );
                 break;
             }
             std::thread::sleep(Duration::from_millis(1));
@@ -1777,10 +1792,27 @@ pub fn fly(
     frames: Option<&Path>,
     video_every: Option<u32>,
 ) -> Option<FlightReport> {
+    fly_with(
+        flight,
+        frames,
+        video_every,
+        crate::threads::ThreadBudget::of_this_machine(),
+    )
+}
+
+/// [`fly`], the real-time pass's pools sized and slowed by `threads`: a slow
+/// machine flies the same flight (#454). The finished frames it is held
+/// against are the machine's own, at full speed, as ever.
+pub fn fly_with(
+    flight: &Flight,
+    frames: Option<&Path>,
+    video_every: Option<u32>,
+    threads: crate::threads::ThreadBudget,
+) -> Option<FlightReport> {
     // The real-time pass: what a player sees -- once the start is loaded, as
     // it is for a player who has been standing there. Loading a world from
     // nothing is a different question, with its own answer.
-    let mut live = Streamed::new(flight, video_every.is_some())?;
+    let mut live = Streamed::with_threads(flight, video_every.is_some(), threads)?;
     live.settle(flight, flight.start);
     // The flight ticks no simulation: nothing here calls `Arc::make_mut` on
     // the world, so this can only count a clone something else makes.
@@ -2430,6 +2462,80 @@ mod tests {
             far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
             morph: true,
         }
+    }
+
+    /// **A slow machine shows no land drawn before as nothing** (#454, the
+    /// owner on 2026-11-29: "houd in gedachten dat het in principe op elke
+    /// pc, en wellicht ook op telefoons moet kunnen draaien. als een traag
+    /// proces doorschijnende pixels oplevert, is dat niet goed. er kan
+    /// namelijk een pc zijn waarop dat proces te traag gaat"). The gate's
+    /// low flight, flown as `--bench flight` flies it -- the start loaded
+    /// first, every frame held against the finished frame at its eye -- by a
+    /// machine with one mesh worker, one far worker and every job of the
+    /// two pools and the search worked out ten times
+    /// ([`ThreadBudget::slow_machine`]). FIRST LOAD, land not drawn yet
+    /// showing through once, may be what it likes; FLICKER -- land drawn
+    /// before showing nothing -- may show only [`SLOW_SKYLINE_PX`] pixels in
+    /// a frame.
+    ///
+    /// Not 0, and not land let go: what is left is the skyline of the old
+    /// detail while a swap is late -- 3.5 s at the median on this machine.
+    /// A coarser node's peak is lower than a finer one's (its tops are the
+    /// mean of what the sky sees of its columns, `docs/PHASE3_ARCHITECTURE.md`
+    /// §9.9), so a pixel just under the finished frame's skyline shows sky
+    /// until the finer node lands. A ray from each such pixel grazes a ridge
+    /// 450 to 1,700 blocks out. Land let go showed far more: 931,256 pixels
+    /// in a frame -- half the screen -- when the search's answer dropped
+    /// every drawn node it did not reach, and 501 along the skyline when the
+    /// far terrain's stand-in was taken down before the next was generated
+    /// (§9.13). GPU-backed; minutes.
+    /// The most pixels of one frame the slow machine's flight may show as
+    /// flicker ([`a_slow_machine_shows_no_land_drawn_before_as_nothing`]):
+    /// the old detail's skyline while a swap is late. **Chosen, not
+    /// derived**: 14 and 16 measured on the M3 (#454), doubled for room --
+    /// still a fifteenth of the least land let go showed.
+    const SLOW_SKYLINE_PX: u32 = 32;
+
+    #[test]
+    #[ignore = "a slow machine flies the gate's low flight, minutes: cargo test --release -p cubara a_slow_machine -- --ignored --nocapture"]
+    fn a_slow_machine_shows_no_land_drawn_before_as_nothing() {
+        let _ = env_logger::builder().is_test(true).try_init();
+        let flight = Flight {
+            start: [8.0, 120.0, 8.0],
+            look: [1.0, -0.15, 0.3],
+            speed: FLY_SPEED,
+            seconds: 20.0,
+            fps: 60,
+            every: 0.25,
+            size: (1920, 1080),
+            quality: FarQuality::High,
+            far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
+            morph: true,
+        };
+        let slow = std::env::var("CUBARA_SLOW")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(10);
+        let threads = crate::threads::ThreadBudget::slow_machine(slow);
+        // `CUBARA_SLOW_FRAMES=DIR`: the flight's hole and flicker dumps
+        // written there, to look at what showed through.
+        let dumps = std::env::var("CUBARA_SLOW_FRAMES")
+            .ok()
+            .map(std::path::PathBuf::from);
+        let Some(report) = fly_with(&flight, dumps.as_deref(), None, threads) else {
+            cubara_render::headless::skip_or_require_gpu(
+                "a_slow_machine_shows_no_land_drawn_before_as_nothing",
+            );
+            return;
+        };
+        println!("SLOW x{slow}: {}", report.line());
+        println!("SLOW x{slow}: {}", report.worst_frames_line());
+        let flicker = report.flicker_frames();
+        assert!(
+            flicker.worst <= SLOW_SKYLINE_PX,
+            "a slow machine (x{slow}) showed land drawn before as nothing: {}",
+            report.line()
+        );
     }
 
     #[test]

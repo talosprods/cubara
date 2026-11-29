@@ -796,7 +796,11 @@ impl MeshPool {
     /// though it were the only one, while the far terrain's pool and the
     /// visibility search took more -- and the main thread waited for a core
     /// behind them.
-    pub fn new(workers: usize) -> Self {
+    ///
+    /// Each job is worked out `slow` times (1 in the game): how a test makes
+    /// a slow machine of a fast one, with the work itself rather than a
+    /// clock this crate may not read (`ARCHITECTURE.md` Rule 1).
+    pub fn new(workers: usize, slow: u32) -> Self {
         assert!(workers >= 1, "a mesh pool with no workers never meshes");
         let (job_tx, job_rx) = std::sync::mpsc::channel::<Job>();
         let (result_tx, result_rx) = std::sync::mpsc::channel::<(u64, BuiltNode)>();
@@ -821,8 +825,13 @@ impl MeshPool {
                                 Err(_) => break,
                             }
                         };
-                        let built =
+                        let mut built =
                             build_node_shared(&world, &registry, &*layer_of, node, blocks, &cache);
+                        for _ in 1..slow {
+                            built = build_node_shared(
+                                &world, &registry, &*layer_of, node, blocks, &cache,
+                            );
+                        }
                         if results.send((ticket, built)).is_err() {
                             break; // caller gone
                         }
@@ -1433,7 +1442,7 @@ mod tests {
             NodeKey::new(2, [-1, 0, 0]),
             NodeKey::new(3, [0, 5, 0]), // high enough to plausibly be empty
         ];
-        let mut pool = MeshPool::new(3);
+        let mut pool = MeshPool::new(3, 1);
         for &n in &nodes {
             pool.request(
                 &world,
@@ -1472,8 +1481,8 @@ mod tests {
     /// pass by matching the machine.
     #[test]
     fn the_pool_runs_the_workers_it_was_asked_for() {
-        assert_eq!(MeshPool::new(1).workers(), 1);
-        assert_eq!(MeshPool::new(3).workers(), 3);
+        assert_eq!(MeshPool::new(1, 1).workers(), 1);
+        assert_eq!(MeshPool::new(3, 1).workers(), 3);
     }
 
     #[test]
@@ -1481,7 +1490,7 @@ mod tests {
         let world = Arc::new(World::new().snapshot());
         let registry = test_registry();
         let layer_of = zero_layer();
-        let mut pool = MeshPool::new(1);
+        let mut pool = MeshPool::new(1, 1);
         let n = NodeKey::new(0, [0, 0, 0]);
         pool.request(
             &world,
@@ -1532,7 +1541,7 @@ mod tests {
 
         // One worker, so the jobs run in the order they were queued: the stale
         // one always finishes first, which is the case that goes wrong.
-        let mut pool = MeshPool::new(1);
+        let mut pool = MeshPool::new(1, 1);
         pool.request(&old, &registry, &layer_of, node, blocks);
         pool.cancel(node);
         pool.request(&new, &registry, &layer_of, node, blocks);
@@ -1565,7 +1574,7 @@ mod tests {
         let world = Arc::new(World::new().snapshot());
         let registry = test_registry();
         let layer_of = zero_layer();
-        let mut pool = MeshPool::new(1);
+        let mut pool = MeshPool::new(1, 1);
         let n = NodeKey::new(0, [0, 0, 0]);
         pool.request(
             &world,

@@ -628,7 +628,10 @@ impl Pool {
     /// game's one budget of threads ([`crate::threads::ThreadBudget`], issue
     /// #454), never a number of its own. It used to take half the hardware
     /// threads on top of the mesh pool's all-but-one.
-    fn new(workers: usize) -> Self {
+    ///
+    /// Each patch generated `slow` times (1 in the game; a slow machine's
+    /// test sets more).
+    fn new(workers: usize, slow: u32) -> Self {
         assert!(workers >= 1, "a far pool with no workers never generates");
         let queues = Arc::new((Mutex::new(Queues::default()), Condvar::new()));
         let (done_tx, done) = std::sync::mpsc::channel();
@@ -643,7 +646,10 @@ impl Pool {
                             // The upload made ready here too: sorting and
                             // walking a patch's faces is a worker's job,
                             // not the frame's (#454).
-                            let patch = far::generate(&gen, key);
+                            let mut patch = far::generate(&gen, key);
+                            for _ in 1..slow {
+                                patch = far::generate(&gen, key);
+                            }
                             let prepared = prepare_patch(&patch);
                             if done.send((generation, patch, prepared)).is_err() {
                                 break;
@@ -903,6 +909,29 @@ impl FarPlan {
         }
     }
 
+    /// Whether everything the stand-in of patches `keys` draws is drawn by
+    /// something else now: by the voxels (`voxels.drawn`) -- or, unless a
+    /// strip `waits` for a stand-in of its own, which will replace this one
+    /// once it is generated, by a patch of the far terrain's selection that
+    /// holds it and is generated.
+    fn replaced(&self, keys: &[PatchKey], voxels: VoxelBox, waits: bool) -> bool {
+        keys.iter().all(|&k| {
+            let [ox, oz] = k.origin();
+            let size = k.size();
+            let d = voxels.drawn;
+            let voxels_draw = d.min[0] <= ox as f64
+                && (ox + size) as f64 <= d.max[0]
+                && d.min[2] <= oz as f64
+                && (oz + size) as f64 <= d.max[2];
+            voxels_draw
+                || !waits
+                    && (k.level..=k.level + 16).any(|level| {
+                        let p = PatchKey::containing(level, ox, oz);
+                        self.wanted.contains(&p) && self.heights.contains_key(&p)
+                    })
+        })
+    }
+
     /// Draw `now` as the stand-in from this frame on, if it is not what is
     /// drawn already: the old one leaves and the new one arrives in the
     /// same frame.
@@ -970,11 +999,24 @@ impl FarPlan {
         } else {
             (voxels.drawn, Vec::new())
         };
-        self.show_standin(
-            (!standin.is_empty()).then_some((voxels, standin)),
-            &mut step,
-        );
         let mut step = self.select(eye, screen_height, hole, drawn, step);
+        // **The stand-in drawn now stays until what replaces it is drawn**
+        // (#454, the owner's rule of 2026-11-29): the next stand-in, or the
+        // voxels -- or, once no strip waits any more, the far terrain's own
+        // patches. The box can move on again before the next stand-in's
+        // patches are generated -- on a slow machine it does, every time --
+        // and taking this one down then left its strip to the far terrain:
+        // to patches nobody had generated, or to its coarser quads, whose
+        // peaks are lower than level 3's (#443). On the low flight with one
+        // far worker ten times slow: a band of sky along the skyline across
+        // the whole screen at t 10.91 s.
+        let waits = standin_keys(voxels).is_some_and(|keys| !keys.is_empty());
+        let now = (!standin.is_empty()).then_some((voxels, standin));
+        let now = match (&self.standin, now) {
+            (Some(old), None) if !self.replaced(&old.1, voxels, waits) => Some(old.clone()),
+            (_, now) => now,
+        };
+        self.show_standin(now, &mut step);
         // Last, so nothing the eye wants now is asked for behind it.
         if on {
             self.ring_round(voxels.wanted, &mut step);
@@ -1177,7 +1219,7 @@ impl FarStreaming {
             gen: WorldGen::new(seed),
             seed,
             generation: 0,
-            pool: Pool::new(threads.far),
+            pool: Pool::new(threads.far, threads.slow),
             plan: FarPlan::new(quality, FAR_VIEW_RADIUS),
             slots: HashMap::new(),
             standin_slots: HashMap::new(),
@@ -1377,7 +1419,7 @@ mod tests {
     /// is exactly what the upload would have worked out from the heights.
     #[test]
     fn the_far_pool_hands_over_each_patch_with_its_upload_made_ready() {
-        let pool = Pool::new(1);
+        let pool = Pool::new(1, 1);
         let gen = WorldGen::new(7);
         let keys = [PatchKey::new(3, 0, 0), PatchKey::new(5, -2, 1)];
         for key in keys {
@@ -2057,6 +2099,82 @@ mod tests {
             "the strip never stood in"
         );
         assert_eq!(sim.plan.hole(), Some(sim.voxels.wanted));
+    }
+
+    /// **The stand-in stays until the next one replaces it** (#454, the
+    /// owner's rule of 2026-11-29). The box moves on again before the
+    /// voxels drew its first strip, and beyond what the ring round it holds,
+    /// so the next strip's stand-in is not generated -- on a slow machine
+    /// that is every move. The first stand-in stays, frame after frame,
+    /// until the next is generated and takes over in the same frame; taking
+    /// it down at once left its strip to far patches nobody had generated,
+    /// or to coarser quads whose peaks are lower than level 3's (#443): the
+    /// low flight's band of sky along the skyline at t 10.91 s with one far
+    /// worker ten times slow.
+    #[test]
+    fn the_stand_in_stays_until_the_next_one_replaces_it() {
+        let voxels = low_flight_move();
+        let mut sim = Sim::at_scale(
+            TEST_RADIUS,
+            voxels.drawn,
+            PoolModel::new(4, 2),
+            FAR_QUAD_SCALE,
+        );
+        let eye = [133.0, 101.0, 45.0];
+        sim.settle(eye);
+        sim.voxels = voxels;
+        let first: HashSet<PatchKey> = standin_keys(voxels).unwrap().into_iter().collect();
+        for _ in 0..400 {
+            let done = sim.pool.tick();
+            sim.frame(eye, done);
+            if sim.standin == first {
+                break;
+            }
+        }
+        assert_eq!(sim.standin, first, "the first strip never stood in");
+        // Two nodes on, the voxels still drawing what they drew.
+        let node = coarsest_node_blocks();
+        let wanted = Hole {
+            min: [
+                voxels.wanted.min[0] + 2.0 * node,
+                voxels.wanted.min[1],
+                voxels.wanted.min[2],
+            ],
+            max: [
+                voxels.wanted.max[0] + 2.0 * node,
+                voxels.wanted.max[1],
+                voxels.wanted.max[2],
+            ],
+        };
+        sim.voxels = VoxelBox {
+            wanted,
+            drawn: overlap(voxels.drawn, wanted).expect("a move keeps most of the box"),
+        };
+        let next: HashSet<PatchKey> = standin_keys(sim.voxels).unwrap().into_iter().collect();
+        let missing = next
+            .iter()
+            .filter(|&&k| sim.plan.patch(k).is_none())
+            .count();
+        assert!(
+            missing > 0,
+            "the next stand-in ({} patches) is generated already: the test tells nothing",
+            next.len()
+        );
+        for frame in 0..3 {
+            sim.frame(eye, Vec::new());
+            assert_eq!(
+                sim.standin, first,
+                "frame {frame}: the strip's stand-in left before the next was generated"
+            );
+        }
+        for _ in 0..400 {
+            let done = sim.pool.tick();
+            sim.frame(eye, done);
+            if sim.standin != first {
+                break;
+            }
+        }
+        assert_eq!(sim.standin, next, "the next stand-in never took over");
     }
 
     // --- The plan without a GPU (#398, rule 6) --------------------------

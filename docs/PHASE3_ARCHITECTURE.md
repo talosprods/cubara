@@ -2914,6 +2914,97 @@ wider than one pixel.
   its cells' width (§9.3's `EXACT_TOP_QUAD`). Where a wider quad stood under
   a level-3 cave row at the join, the cave could open there; not measured.
 
+### 9.13 At any speed: what is drawn stays drawn until what replaces it is drawn (#454)
+
+**The owner's rule (2026-11-29).** *"houd in gedachten dat het in principe
+op elke pc, en wellicht ook op telefoons moet kunnen draaien. als een traag
+proces doorschijnende pixels oplevert, is dat niet goed. er kan namelijk
+een pc zijn waarop dat proces te traag gaat."* §9.10's rule holds at every
+speed of the machine: no rule may hold only because the workers keep up.
+So the thread budget is chosen for frame time alone (`threads::ThreadBudget`:
+the main thread keeps a core), and every hand-over between two things that
+draw the same ground waits for the second to be drawn.
+
+**The check.** `flight::tests::a_slow_machine_shows_no_land_drawn_before_as_nothing`
+flies the gate's low flight as `--bench flight` does, on a machine with one
+mesh worker, one far worker, and every job of the two pools and of the
+search worked out ten times (`ThreadBudget::slow_machine`: the work itself
+repeated, not a clock, Rule 1). On the M3:
+
+| | FLICKER frames | worst px | STALE worst | HOLES frames | loading mean |
+|---|---:|---:|---:|---:|---:|
+| before (#457 + #458) | 603 | 931,256 | 52.4% | 589 / 1,200 | 22.1% |
+| path 1 fixed | 671 | 950,754 | 50.3% | 664 / 1,173 | 20.5% |
+| paths 1 and 2 | 234 | 529 | 0.048% | 229 / 1,164 | 7.5% |
+| paths 1 to 3 | 225 | 14 | 0.005% | 220 / 1,200 | 7.4% |
+
+**Three paths, three rules.**
+
+1. *The strip's stand-in left before the voxels drew all it drew.* The low
+   flight's hole at t 11.14 s, frame 664, pixel (530, 369), in every low
+   flight of #457 and #458: the voxels' box grew back over the strip
+   (`NodeStreaming::voxel_box`) once the nodes the search had seen *so far*
+   in it were drawn, while a node still being meshed hid ground behind it
+   from the search. The stand-in had drawn that ground; nothing drew it
+   until a later search found it. Fewer mesh workers changed which nodes
+   were late, not the rule. Now the box grows back only when the search's
+   view of this chunk is final -- none running or due -- and every node it
+   sees is drawn (`streaming::strip_drawn`). The repro is the flight
+   itself: the low flight at normal speed on the M3's budget shows HOLES 1,
+   FLICKER 1 at that pixel on the old rule, 0 and 0 on this one.
+2. *A search's answer let go of every drawn node it did not reach.* A
+   search can only say what it reached. On the slow machine the camera
+   outruns the meshes, answers land seldom (every chunk crossing restarts
+   the search), the links of held nodes two levels from the selection had
+   been forgotten, and from ground nothing was known about the search
+   reached 7 nodes -- and the answer let go of the 6,292 drawn nodes it did
+   not reach: half the screen sky. A node whose space went two levels finer
+   or coarser between two answers had no replacement one level away and
+   left at once as well. Now (`NodeStreaming::take_answer`) **what is drawn
+   stays drawn while it is selected, seen or not**; a node the selection
+   has moved on from stays until every selected node that draws its space,
+   at any level (`Selection::tiling`), is drawn -- and those are asked for
+   whether seen or not, or it could never go; a node whose space has left
+   the render distance leaves at once, the far terrain drawing there; and a
+   drawn node's links are never forgotten. The search decides what is
+   asked for, never what is taken away.
+3. *The far terrain's stand-in was taken down before the next one was
+   generated.* With one far worker the box moves on before the next strip's
+   stand-in exists, and the strip was left to the far terrain -- to patches
+   nobody had generated, or to its coarser quads, whose peaks are lower
+   than level 3's (§9.11): a band of sky along the skyline across the whole
+   screen at t 10.91 s. Now the stand-in drawn stays until the next one or
+   the voxels draw its strip -- and, once no strip waits, until the far
+   terrain's own patches over it are generated (`FarPlan::step`).
+
+Each rule has a test that fails without it: `drawn_ground_stays_while_it_is_selected_seen_or_not`,
+`a_node_waits_for_all_that_tiles_its_space_however_many_levels_away`,
+`an_answer_forgets_no_drawn_nodes_links`,
+`the_stand_in_stays_until_the_search_is_final_and_all_it_sees_is_drawn`,
+`the_stand_in_stays_until_the_next_one_replaces_it`.
+
+**What it costs.** Ground no longer seen stays drawn while selected: on the
+low flight at normal speed on the M3, 13,226 nodes resident against 9,789
+seen at t 18.3 s, where the old rule kept about the seen ones and those
+held. A swap waits for the unseen nodes of its space too: swap lag
+p50/p90/p99 101/168/268 ms against 84/151/235 ms on the same flight.
+
+**What is left**, measured and not fixed here:
+
+- *The old detail's skyline while a swap is late.* On the slow machine,
+  14 pixels in a frame: a coarser node's peak is lower than a finer one's
+  (its tops are the mean of its columns', §9.9), so pixels just under the
+  finished frame's skyline show sky until the finer node lands -- 3.5 s at
+  the median there. Nothing drawn was let go. FLICKER 0 at any speed would
+  need a coarser skyline never below a finer one: a rendering decision, not
+  a streaming one. The slow test holds it to `SLOW_SKYLINE_PX`.
+- *A voxel node whose space leaves the render distance leaves at once*,
+  and the far terrain draws there once its patches are generated: behind
+  the camera on every gate flight, so no flight measures it.
+- *Ground never drawn because never seen* shows sky when a move reveals it,
+  until it loads. That is §9.10's first load, but a pixel that showed the
+  ground in front of it a frame before counts as flicker.
+
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
 The arena had two constants, 8 million vertices and 12 million indices,

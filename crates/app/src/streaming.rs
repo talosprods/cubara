@@ -76,34 +76,6 @@ pub(crate) fn render_radius_chunks() -> i32 {
         .1
 }
 
-/// The nodes in `visible` that cover the same space `node` does: either its
-/// eight children one level finer (the camera came closer and the node split)
-/// or its parent one level coarser (the camera left and eight merged).
-///
-/// Checking exactly one level each way is enough because the ring schedule
-/// keeps neighbours within one level of each other
-/// (`cubara_world::node::desired_nodes`), and a node is replaced *in place* --
-/// by what the octree puts in its own footprint, which is its children or its
-/// parent and nothing else.
-///
-/// Empty means nothing is taking this space over: the camera walked away from
-/// it, or the visibility search stopped reaching it. Those unload at once;
-/// only a *replacement* is worth waiting for.
-fn replacements_of<S: BuildHasher>(node: NodeKey, visible: &HashSet<NodeKey, S>) -> Vec<NodeKey> {
-    each_replacement(node, visible).collect()
-}
-
-/// [`replacements_of`] one at a time, with no `Vec`: what the answer's and
-/// the held nodes' passes ask of thousands of nodes in a frame (#454).
-fn each_replacement<S: BuildHasher>(
-    node: NodeKey,
-    visible: &HashSet<NodeKey, S>,
-) -> impl Iterator<Item = NodeKey> + '_ {
-    node.each_child()
-        .chain([node.parent()])
-        .filter(|n| visible.contains(n))
-}
-
 /// Whether what `node` joins is worth keeping while `desired` is the render
 /// distance.
 ///
@@ -135,6 +107,86 @@ fn links_to_forget<S: BuildHasher>(
     forget
 }
 
+/// The level the selection's octree starts from
+/// (`cubara_world::node::desired_nodes_3d`): its coarsest ring's. Each node
+/// of it the selection takes, it tiles whole.
+const ROOT_LEVEL: u32 = node::DEFAULT_RING_SCHEDULE[node::DEFAULT_RING_SCHEDULE.len() - 1].0;
+
+/// The node of [`ROOT_LEVEL`] that `node` lies in (`node` itself at that
+/// level or coarser).
+fn root_of(node: NodeKey) -> NodeKey {
+    let mut n = node;
+    while n.level < ROOT_LEVEL {
+        n = n.parent();
+    }
+    n
+}
+
+/// What a search's answer selected: every node of the render distance
+/// around its chunk (`cubara_world::node::desired_nodes_3d`), and the
+/// [`ROOT_LEVEL`] nodes it was split down from -- each tiled whole by it.
+#[derive(Default)]
+struct Selection {
+    nodes: NodeSet,
+    roots: NodeSet,
+}
+
+impl Selection {
+    fn of(nodes: impl IntoIterator<Item = NodeKey>) -> Self {
+        let nodes: NodeSet = nodes.into_iter().collect();
+        let roots = nodes.iter().map(|&n| root_of(n)).collect();
+        Self { nodes, roots }
+    }
+
+    fn contains(&self, node: &NodeKey) -> bool {
+        self.nodes.contains(node)
+    }
+
+    /// Whether something selected draws `node`'s space in its place: it is
+    /// not selected itself and its root is ([`tiling`](Self::tiling) is not
+    /// empty, without working it out).
+    fn replaced(&self, node: NodeKey) -> bool {
+        !self.nodes.contains(&node) && self.roots.contains(&root_of(node))
+    }
+
+    /// **The selected nodes that draw `node`'s space now**, into `out`:
+    /// `node` itself; or the one selected node it lies in, however many
+    /// levels coarser (it merged); or the selected nodes that lie in it,
+    /// however many levels finer (it split); or none, when its space has
+    /// left the render distance (its root is not selected).
+    ///
+    /// Not one level either way, as a swap's replacements were (#262): an
+    /// answer can come several chunks after the last one -- a slow machine's
+    /// search outrun by the camera (#454) -- and a node whose space went from
+    /// level 2 to level 0 between them had no replacement one level away,
+    /// so it was let go as though nothing took its place.
+    fn tiling(&self, node: NodeKey, out: &mut Vec<NodeKey>) {
+        if self.nodes.contains(&node) {
+            out.push(node);
+            return;
+        }
+        if !self.roots.contains(&root_of(node)) {
+            return;
+        }
+        let mut up = node;
+        while up.level < ROOT_LEVEL {
+            up = up.parent();
+            if self.nodes.contains(&up) {
+                out.push(up);
+                return;
+            }
+        }
+        let mut below: Vec<NodeKey> = node.each_child().collect();
+        while let Some(n) = below.pop() {
+            if self.nodes.contains(&n) {
+                out.push(n);
+            } else {
+                below.extend(n.each_child());
+            }
+        }
+    }
+}
+
 /// Record that `node` has just left the visible set, if it is worth
 /// measuring as a swap at all (design decision 1, issue #378): something
 /// still replaces it. A node nothing replaces is not a swap and is never
@@ -142,13 +194,13 @@ fn links_to_forget<S: BuildHasher>(
 /// found stale: a later search re-confirming the same staleness must not
 /// reset the clock, or a node held across several searches would only ever
 /// show the latest one's short remaining wait.
-fn mark_stale<P: BuildHasher, S: BuildHasher>(
+fn mark_stale<P: BuildHasher>(
     pending: &mut HashMap<NodeKey, u64, P>,
     node: NodeKey,
-    visible: &HashSet<NodeKey, S>,
+    selection: &Selection,
     frame: u64,
 ) {
-    if each_replacement(node, visible).next().is_some() {
+    if selection.replaced(node) {
         pending.entry(node).or_insert(frame);
     }
 }
@@ -159,29 +211,25 @@ fn mark_stale<P: BuildHasher, S: BuildHasher>(
 /// frame it was first found stale, when it was a genuine swap; `None` when
 /// it was not pending at all (never went stale, or was dropped by
 /// [`forget_visible_again`]) or nothing replaces it any more.
-fn resolve_swap<P: BuildHasher, S: BuildHasher>(
+fn resolve_swap<P: BuildHasher>(
     pending: &mut HashMap<NodeKey, u64, P>,
     node: NodeKey,
-    visible: &HashSet<NodeKey, S>,
+    selection: &Selection,
     now: u64,
 ) -> Option<u64> {
     let since = pending.remove(&node)?;
-    if replacements_of(node, visible).is_empty() {
-        None
-    } else {
-        Some(now - since)
-    }
+    selection.replaced(node).then(|| now - since)
 }
 
 /// A node seen visible again before its replacement ever landed was not a
 /// swap after all -- the camera came back (issue #378's done-when list).
 /// Dropped silently rather than recorded, and rather than left to linger:
 /// the next time this node goes stale it starts a fresh clock.
-fn forget_visible_again<P: BuildHasher, S: BuildHasher>(
+fn forget_visible_again<P: BuildHasher>(
     pending: &mut HashMap<NodeKey, u64, P>,
-    visible: &HashSet<NodeKey, S>,
+    selection: &Selection,
 ) {
-    pending.retain(|node, _| !visible.contains(node));
+    pending.retain(|node, _| !selection.contains(node));
 }
 
 /// Whether each of `nodes` can leave the arena this frame without leaving a
@@ -224,24 +272,23 @@ fn forget_visible_again<P: BuildHasher, S: BuildHasher>(
 /// node beside at least one. Exactly the verdicts of testing every pair.
 fn can_unload_each<S: BuildHasher>(
     nodes: &[NodeKey],
-    visible: &HashSet<NodeKey, S>,
+    selection: &Selection,
     resident: &HashSet<NodeKey, S>,
     loading: &[NodeKey],
 ) -> Unloads {
     let mut leave = vec![false; nodes.len()];
     let mut waiting = Vec::new();
+    let mut tiling = Vec::new();
     for (i, &node) in nodes.iter().enumerate() {
-        let (mut any, mut all_drawn) = (false, true);
-        for r in each_replacement(node, visible) {
-            any = true;
-            if !resident.contains(&r) {
-                all_drawn = false;
-                break;
-            }
+        // Still selected: drawn where it belongs, whatever else is drawn.
+        if selection.contains(&node) {
+            continue;
         }
-        if !any {
+        tiling.clear();
+        selection.tiling(node, &mut tiling);
+        if tiling.is_empty() {
             leave[i] = true;
-        } else if all_drawn {
+        } else if tiling.iter().all(|r| resident.contains(r)) {
             waiting.push(i);
         }
     }
@@ -274,6 +321,28 @@ struct Unloads {
     /// Read by the replay and the test of the pass's bound, not the game.
     #[cfg_attr(not(test), allow(dead_code))]
     work: UnloadWork,
+}
+
+/// What [`NodeStreaming::take_answer`] leaves the renderer and the pool to
+/// do.
+struct Answered {
+    /// Drawn nodes to drop now.
+    unload: Vec<NodeId>,
+    /// Nodes to ask the pool for, in the order to ask.
+    load: Vec<NodeKey>,
+}
+
+/// [`NodeStreaming::leave_or_hold`]'s answer.
+struct Stale {
+    /// Drawn nodes that leave now.
+    leave: Vec<NodeKey>,
+    /// Drawn nodes kept until what draws their space is drawn.
+    hold: Vec<NodeKey>,
+    /// Seen, not drawn: to ask for.
+    seen: Vec<NodeKey>,
+    /// What draws the held nodes' space at the selection's levels, drawn or
+    /// not: to ask for, seen or not.
+    replacing: NodeSet,
 }
 
 /// What a [`can_unload_each`] pass did: how many nodes had to be checked
@@ -548,6 +617,33 @@ impl HeldBeside {
     }
 }
 
+/// **Whether the voxels draw everything the stand-in over the strip draws**,
+/// so it can go (the box grows back, [`next_far_hole`]): the search's view
+/// is final -- made from `center`, none running, no links arrived since the
+/// last one started (`search.pending`) -- and every node it sees is drawn.
+///
+/// Only then: the stand-in draws all of the strip's ground, the voxels only
+/// what the search sees, and a search not yet final has not seen all it
+/// will. A node being meshed anywhere -- seen, its links not known -- hides
+/// whatever lies behind it from the search, the strip's nodes included.
+/// Letting the stand-in go once the nodes seen *so far* inside the strip
+/// were drawn left ground the stand-in had drawn drawn by nothing, until
+/// the next search found the nodes behind and they were meshed: the low
+/// flight's hole at t 11.15 s, pixel (530, 369) (#454), and what the owner
+/// ruled out on 2026-11-29 at any speed -- "als een traag proces
+/// doorschijnende pixels oplevert, is dat niet goed". Waiting costs only
+/// the stand-in staying up behind the drawn nodes a little longer.
+fn strip_drawn<S: BuildHasher>(
+    search: SearchState,
+    center: ChunkCoord,
+    visible: &HashSet<NodeKey, S>,
+    resident: &HashSet<NodeKey, S>,
+) -> bool {
+    search.searched == Some(center)
+        && !search.pending
+        && visible.iter().all(|n| resident.contains(n))
+}
+
 /// A box in blocks, `(min, max)` with `max` exclusive: what the streamer
 /// reports a node's, or the far hole's, extent as to a measurement.
 pub type BlockBox = ([f32; 3], [f32; 3]);
@@ -590,10 +686,12 @@ fn intersect(a: ([i32; 3], [i32; 3]), b: ([i32; 3], [i32; 3])) -> ([i32; 3], [i3
     }
 }
 
+#[cfg(test)]
 fn overlaps(a: ([i32; 3], [i32; 3]), b: ([i32; 3], [i32; 3])) -> bool {
     (0..3).all(|i| a.0[i] < b.1[i] && b.0[i] < a.1[i])
 }
 
+#[cfg(test)]
 fn contains(outer: ([i32; 3], [i32; 3]), inner: ([i32; 3], [i32; 3])) -> bool {
     (0..3).all(|i| outer.0[i] <= inner.0[i] && inner.1[i] <= outer.1[i])
 }
@@ -715,9 +813,14 @@ pub struct NodeStreaming {
     /// (`min == max`) before the first frame.
     far_hole: ([i32; 3], [i32; 3]),
     far_want: ([i32; 3], [i32; 3]),
-    /// The nodes the camera could see ([`visibility::search`]); the only
-    /// ones meshed and drawn.
+    /// The nodes the camera could see ([`visibility::search`]): what is
+    /// asked for -- ground nothing has drawn yet is meshed only once it is
+    /// seen.
     visible: NodeSet,
+    /// The render distance of the last answer ([`Selection`]): what is drawn
+    /// stays drawn while it is in it, seen or not, until the nodes that
+    /// draw its space at the selection's own levels are drawn (#454).
+    selection: Selection,
     /// Whether that search found a way out to the sky
     /// ([`visibility::Sight::open_to_sky`]): what the far terrain is drawn
     /// for ([`far_in_sight`](Self::far_in_sight)).
@@ -783,6 +886,9 @@ struct SearchDone {
     /// is kept until the next one looks at it; nothing reads a link outside
     /// the render distance and the level either side of it.
     forget: Vec<NodeKey>,
+    /// The render distance around `center`: what is drawn stays drawn while
+    /// it is in it, seen or not (#454).
+    selection: Selection,
     visible: NodeSet,
     open_to_sky: bool,
 }
@@ -805,7 +911,9 @@ struct Searcher {
 const _: () = assert!(SEARCH_THREADS == 1);
 
 impl Searcher {
-    fn new() -> Self {
+    /// Each search worked out `slow` times (1 in the game; a slow machine's
+    /// test sets more).
+    fn new(slow: u32) -> Self {
         let (jobs, job_rx) = std::sync::mpsc::channel::<SearchJob>();
         let (done_tx, done) = std::sync::mpsc::channel();
         let thread = std::thread::Builder::new()
@@ -829,7 +937,11 @@ impl Searcher {
                         center,
                         links,
                     } = job;
-                    let sight = visibility::search(center, &desired, |n| links.get(&n).copied());
+                    let mut sight =
+                        visibility::search(center, &desired, |n| links.get(&n).copied());
+                    for _ in 1..slow {
+                        sight = visibility::search(center, &desired, |n| links.get(&n).copied());
+                    }
                     let forget = links_to_forget(&links, &desired);
                     // Let go of the links before answering: the answer's
                     // `Arc::make_mut` then has no one to copy them for.
@@ -840,6 +952,7 @@ impl Searcher {
                         center,
                         forget,
                         // Into the streamer's own hasher here, off the frame.
+                        selection: Selection::of(desired),
                         visible: sight.nodes.into_iter().collect(),
                         open_to_sky: sight.open_to_sky,
                     };
@@ -921,7 +1034,7 @@ impl NodeStreaming {
                 .with_ores(ores, &registry),
             registry,
             layer_of: Arc::new(layer_of),
-            mesh_pool: MeshPool::new(threads.mesh),
+            mesh_pool: MeshPool::new(threads.mesh, threads.slow),
             resident: NodeSet::default(),
             held: NodeSet::default(),
             searched: None,
@@ -930,10 +1043,11 @@ impl NodeStreaming {
             center: None,
             links: Arc::new(HashMap::new()),
             visible: NodeSet::default(),
+            selection: Selection::default(),
             open_to_sky: true,
             visibility_stale: false,
             frames_since_visibility: 0,
-            searcher: Searcher::new(),
+            searcher: Searcher::new(threads.slow),
             generation: 0,
             searching: false,
             frame: 0,
@@ -1042,6 +1156,7 @@ impl NodeStreaming {
         // What the old world's air joined says nothing about the new one's.
         self.links = Arc::new(HashMap::new());
         self.visible.clear();
+        self.selection = Selection::default();
         self.open_to_sky = true;
         self.visibility_stale = false;
         // A search still running was for the old world's links; moving the
@@ -1071,14 +1186,15 @@ impl NodeStreaming {
         let _ = self.searcher.jobs.send(job);
     }
 
-    /// Apply a search's answer: drop what cannot be seen, and ask for what can
-    /// and is not here yet, nearest first.
+    /// Apply a search's answer ([`take_answer`](Self::take_answer)): let go
+    /// of what the selection has moved on from, and ask for what is seen and
+    /// not drawn yet, nearest first.
     ///
-    /// **Unseen nodes are not meshed, not uploaded and not drawn** -- and a
-    /// node the search has not been able to reach is never even generated. A
-    /// node not yet generated counts as seen but is not searched through until
-    /// its links arrive, so the visible set grows outward along what can be
-    /// seen as meshes come in.
+    /// **Ground nothing has drawn yet is meshed only once it is seen** -- and
+    /// a node the search has not been able to reach is never even generated.
+    /// A node not yet generated counts as seen but is not searched through
+    /// until its links arrive, so the visible set grows outward along what
+    /// can be seen as meshes come in.
     fn follow_visibility(
         &mut self,
         renderer: &mut Renderer,
@@ -1086,40 +1202,60 @@ impl NodeStreaming {
         done: SearchDone,
         laps: &mut impl Laps,
     ) {
+        let Answered { unload, load } = self.take_answer(done);
+        renderer.apply_node_updates(unload, std::iter::empty());
+        laps.count(Count::Asked, load.len() as u64);
+        // One snapshot for the whole batch (issue #387 decision 2): every job
+        // this search starts meshes the same world, and shares the one copy.
+        let snapshot = Arc::new(world.snapshot());
+        for node in load {
+            self.mesh_pool
+                .request(&snapshot, &self.registry, &self.layer_of, node, self.blocks);
+        }
+    }
+
+    /// [`follow_visibility`](Self::follow_visibility)'s bookkeeping, apart
+    /// from the GPU and the world: the answer taken in, what in flight
+    /// nobody asks for any more given up, and what the renderer must drop
+    /// and the pool be asked for, in the order to ask.
+    fn take_answer(&mut self, done: SearchDone) -> Answered {
         self.searched = Some(done.center);
         // What the search found no longer worth remembering, worked out on
-        // its thread: only dropped here.
+        // its thread: only dropped here -- but not a drawn node's. The search
+        // goes through the space a drawn node draws on what is known of it
+        // (`cubara_world::visibility`'s stand-in), however far the selection
+        // has moved on from its level: forgetting a held node two levels from
+        // the selection made the ground around a slow machine's camera
+        // unknown, a wall on every side (#454).
         let links = Arc::make_mut(&mut self.links);
         for n in &done.forget {
-            links.remove(n);
+            if !self.resident.contains(n) {
+                links.remove(n);
+            }
         }
         self.visible = done.visible;
+        self.selection = done.selection;
         self.open_to_sky = done.open_to_sky;
 
-        let stale: Vec<NodeKey> = self
-            .resident
-            .iter()
-            .copied()
-            .chain(self.mesh_pool.in_flight())
-            .filter(|n| !self.visible.contains(n))
-            .collect();
-        // Nothing in flight is worth finishing once it has left the visible
-        // set -- that is work, not geometry, and cancelling it is what keeps
-        // walking back and forth from queueing meshes nobody wants.
-        for &node in &stale {
-            self.mesh_pool.cancel(node);
-        }
+        // **What is drawn stays drawn while it is selected, seen or not**
+        // (#454, the owner's rule of 2026-11-29). The search decides what is
+        // *asked for*; it does not take away what is drawn. A search can only
+        // say what it reached, and on a machine slower than the camera it
+        // reaches little: an answer whose camera had flown into ground no
+        // mesh had arrived for yet reached 7 nodes, and every drawn node it
+        // did not reach was let go at once -- half the screen sky. So a drawn
+        // node leaves only when the selection has moved on from it, and then
+        // only once what draws its space at the selection's levels is drawn
+        // (`leave_or_hold`) -- or its space has left the render distance.
         // A node seen visible again before it ever swapped was not a swap
         // (issue #378's done-when list) -- drop any pending measurement of it
         // before the loop below can start a fresh one for something else.
-        forget_visible_again(&mut self.swap_pending, &self.visible);
-        // ...but what is already *drawn* only leaves once its replacement has
-        // arrived (#262). `held` keeps drawing until then; it is re-checked
-        // here and again as each mesh lands, so the swap happens on the frame
-        // the replacement is ready rather than on the next search.
-        let resident_stale: Vec<NodeKey> = stale
-            .into_iter()
-            .filter(|n| self.resident.contains(n))
+        forget_visible_again(&mut self.swap_pending, &self.selection);
+        let resident_stale: Vec<NodeKey> = self
+            .resident
+            .iter()
+            .copied()
+            .filter(|n| !self.selection.contains(n))
             .collect();
         // This search's answer is what first makes each of these nodes stale
         // (if nothing already had); #378 decision 1 starts the clock here,
@@ -1127,32 +1263,47 @@ impl NodeStreaming {
         // between the two is the search's own latency, which is part of what
         // the player waits for.
         for &node in &resident_stale {
-            mark_stale(&mut self.swap_pending, node, &self.visible, done.frame);
+            mark_stale(&mut self.swap_pending, node, &self.selection, done.frame);
         }
-        let (unload_now, held, loading) = self.leave_or_hold(resident_stale);
+        let Stale {
+            leave: unload_now,
+            hold: held,
+            seen,
+            replacing,
+        } = self.leave_or_hold(resident_stale);
+        // Nothing in flight is worth finishing once nothing asks for it --
+        // not seen, and drawing no held node's space -- that is work, not
+        // geometry, and cancelling it is what keeps walking back and forth
+        // from queueing meshes nobody wants.
+        let unwanted: Vec<NodeKey> = self
+            .mesh_pool
+            .in_flight()
+            .filter(|n| !self.visible.contains(n) && !replacing.contains(n))
+            .collect();
+        for node in unwanted {
+            self.mesh_pool.cancel(node);
+        }
         for &node in &unload_now {
             self.resident.remove(&node);
-            if let Some(lag) = resolve_swap(&mut self.swap_pending, node, &self.visible, self.frame)
+            if let Some(lag) =
+                resolve_swap(&mut self.swap_pending, node, &self.selection, self.frame)
             {
                 self.swap_lags.push(lag);
             }
         }
         self.held = held.into_iter().collect();
-        let to_unload: Vec<NodeId> = unload_now.into_iter().map(to_node_id).collect();
-        renderer.apply_node_updates(to_unload, std::iter::empty());
-
-        let to_load: Vec<NodeKey> = loading
+        // Asked for: what is seen and not drawn, and -- seen or not -- what
+        // draws a held node's space, without which it could never go.
+        let load: Vec<NodeKey> = seen
             .into_iter()
+            .chain(replacing.into_iter().filter(|n| !self.resident.contains(n)))
             .filter(|n| !self.mesh_pool.is_in_flight(*n))
+            .collect::<NodeSet>()
+            .into_iter()
             .collect();
-        let to_load = request_order(to_load, &self.resident, &self.held, done.center);
-        laps.count(Count::Asked, to_load.len() as u64);
-        // One snapshot for the whole batch (issue #387 decision 2): every job
-        // this search starts meshes the same world, and shares the one copy.
-        let snapshot = Arc::new(world.snapshot());
-        for node in to_load {
-            self.mesh_pool
-                .request(&snapshot, &self.registry, &self.layer_of, node, self.blocks);
+        Answered {
+            unload: unload_now.into_iter().map(to_node_id).collect(),
+            load: request_order(load, &self.resident, &self.held, done.center),
         }
     }
 
@@ -1168,10 +1319,11 @@ impl NodeStreaming {
     /// sank the far terrain there while the nodes that draw it were still
     /// being meshed: sky, then the finer ground. So the part they draw
     /// **shrinks at once** (where the voxels stop drawing, the far terrain
-    /// draws again) and **grows only when every node the search wants in the
-    /// new part is drawn**; for those few frames the far terrain stands in
-    /// for the strip (`FarPlan::step`), and there is never a frame of
-    /// neither.
+    /// draws again) and **grows only when the voxels draw everything the
+    /// stand-in draws** ([`strip_drawn`]: the search's view final, every node
+    /// it sees drawn); until then the far terrain stands in for the strip
+    /// (`FarPlan::step`), and there is never a frame of neither -- at any
+    /// speed of the mesh workers.
     ///
     /// With nothing kept -- the first frame, or a jump such as `/tp` that
     /// leaves the old box behind entirely -- the new box is taken at once, as
@@ -1185,9 +1337,7 @@ impl NodeStreaming {
     fn voxel_box_after(&mut self, uploads: usize, eye: [f32; 3]) -> VoxelBox {
         let center = ChunkCoord::from_world_pos(eye);
         let want = node::covered_box_3d(center, node::DEFAULT_RING_SCHEDULE);
-        let hole = next_far_hole(self.far_hole, want, |kept| {
-            self.drawn_within(uploads, center, want, kept)
-        });
+        let hole = next_far_hole(self.far_hole, want, |_| self.drawn_within(uploads, center));
         self.far_hole = hole;
         self.far_want = want;
         VoxelBox {
@@ -1196,42 +1346,29 @@ impl NodeStreaming {
         }
     }
 
-    /// Whether every node the search around `center` wants inside `want` and
-    /// not wholly inside `have` is drawn: arrived from the mesh workers and
-    /// through the renderer's upload queue (`uploads` still in it).
-    fn drawn_within(
-        &self,
-        uploads: usize,
-        center: ChunkCoord,
-        want: ([i32; 3], [i32; 3]),
-        have: ([i32; 3], [i32; 3]),
-    ) -> bool {
-        self.searched == Some(center)
-            && uploads == 0
-            && self
-                .visible
-                .iter()
-                .filter(|n| {
-                    let b = node_box(**n);
-                    overlaps(b, want) && !contains(have, b)
-                })
-                .all(|n| self.resident.contains(n))
+    /// Whether the voxels draw everything the stand-in over the strip draws
+    /// ([`strip_drawn`]), every mesh through the renderer's upload queue
+    /// (`uploads` still in it).
+    fn drawn_within(&self, uploads: usize, center: ChunkCoord) -> bool {
+        uploads == 0 && strip_drawn(self.search_state(), center, &self.visible, &self.resident)
+    }
+
+    /// What is known of the last search ([`SearchState`]).
+    fn search_state(&self) -> SearchState {
+        SearchState {
+            searched: self.searched,
+            // A search running, or due because links arrived or a block
+            // changed, may answer differently from the last one.
+            pending: self.searching || self.visibility_stale,
+            open_to_sky: self.open_to_sky,
+        }
     }
 
     /// Whether any of the far terrain could be seen by an eye at `eye`
     /// ([`far_in_sight`]): what the renderer is told before it draws
     /// (`Renderer::set_far_shown`).
     pub fn far_in_sight(&self, eye: [f32; 3]) -> bool {
-        far_in_sight(
-            SearchState {
-                searched: self.searched,
-                // A search running, or due because links arrived or a block
-                // changed, may answer differently from the last one.
-                pending: self.searching || self.visibility_stale,
-                open_to_sky: self.open_to_sky,
-            },
-            ChunkCoord::from_world_pos(eye),
-        )
+        far_in_sight(self.search_state(), ChunkCoord::from_world_pos(eye))
     }
 
     /// How many nodes are drawn, held for a replacement, being meshed, and
@@ -1285,22 +1422,7 @@ impl NodeStreaming {
     fn drain_meshes(&mut self, renderer: &mut Renderer, laps: &mut impl Laps) {
         let built = self.mesh_pool.poll();
         laps.count(Count::Meshes, built.len() as u64);
-        let meshed: Vec<MeshedNode> = sort_batch(built)
-            .into_iter()
-            .filter_map(|built| {
-                if self.links.get(&built.node) != Some(&built.links) {
-                    Arc::make_mut(&mut self.links).insert(built.node, built.links);
-                    self.visibility_stale = true;
-                }
-                // Went out of sight while it was being meshed: remember what it
-                // joins, but do not upload it.
-                if !self.visible.contains(&built.node) {
-                    return None;
-                }
-                self.resident.insert(built.node);
-                to_meshed_node(built)
-            })
-            .collect();
+        let meshed = self.take_meshes(built);
         laps.lap(Phase::Meshes);
         // The arriving meshes may be exactly what a held node was waiting for
         // (#262). Release those in the *same* call, so the coarse node and the
@@ -1310,6 +1432,32 @@ impl NodeStreaming {
         laps.lap(Phase::Held);
         renderer.apply_node_updates(released, meshed);
         laps.lap(Phase::Meshes);
+    }
+
+    /// [`drain_meshes`](Self::drain_meshes)'s bookkeeping, apart from the
+    /// GPU: the meshes `built` taken in, in a fixed order -- what each joins
+    /// remembered, each node still selected made resident -- and what the
+    /// renderer is to upload.
+    fn take_meshes(&mut self, built: Vec<BuiltNode>) -> Vec<MeshedNode> {
+        sort_batch(built)
+            .into_iter()
+            .filter_map(|built| {
+                if self.links.get(&built.node) != Some(&built.links) {
+                    Arc::make_mut(&mut self.links).insert(built.node, built.links);
+                    self.visibility_stale = true;
+                }
+                // Left the selection while it was being meshed: remember what
+                // it joins, but do not upload it. Out of sight is no reason:
+                // what is drawn stays drawn while it is selected, and a node
+                // still asked for is either seen or draws a held node's
+                // space (`follow_visibility`).
+                if !self.selection.contains(&built.node) {
+                    return None;
+                }
+                self.resident.insert(built.node);
+                to_meshed_node(built)
+            })
+            .collect()
     }
 
     /// Let go of the held nodes that can leave now ([`can_unload_each`]), and
@@ -1327,7 +1475,7 @@ impl NodeStreaming {
         // again after an edit is in it too, and is not bare.
         let loading: Vec<NodeKey> = self.mesh_pool.in_flight().collect();
         let held: Vec<NodeKey> = self.held.iter().copied().collect();
-        let verdicts = can_unload_each(&held, &self.visible, &self.resident, &loading);
+        let verdicts = can_unload_each(&held, &self.selection, &self.resident, &loading);
         let ready: Vec<NodeKey> = held
             .into_iter()
             .zip(verdicts.leave)
@@ -1336,11 +1484,12 @@ impl NodeStreaming {
         laps.count(Count::Held, self.held.len() as u64);
         laps.count(Count::InFlight, loading.len() as u64);
         laps.count(Count::Released, ready.len() as u64);
+
         for node in &ready {
             self.held.remove(node);
             self.resident.remove(node);
             if let Some(lag) =
-                resolve_swap(&mut self.swap_pending, *node, &self.visible, self.frame)
+                resolve_swap(&mut self.swap_pending, *node, &self.selection, self.frame)
             {
                 self.swap_lags.push(lag);
             }
@@ -1348,26 +1497,38 @@ impl NodeStreaming {
         ready.into_iter().map(to_node_id).collect()
     }
 
-    /// Of the drawn nodes a search's answer has made stale: the ones that
-    /// leave at once, the ones held until they can ([`can_unload_each`]), and --
-    /// since both need it -- what the answer sees that is not drawn yet.
+    /// Of the drawn nodes a search's answer has made stale -- no longer
+    /// selected: the ones that leave at once, the ones held until they can
+    /// ([`can_unload_each`]), and -- since both need them -- what the answer
+    /// sees that is not drawn yet, and what draws the held nodes' space at
+    /// the selection's levels ([`Selection::tiling`]): asked for whether
+    /// seen or not, or the held node could never go.
     /// [`follow_visibility`](Self::follow_visibility)'s decision, apart from
     /// the GPU.
-    fn leave_or_hold(&self, stale: Vec<NodeKey>) -> (Vec<NodeKey>, Vec<NodeKey>, Vec<NodeKey>) {
+    fn leave_or_hold(&self, stale: Vec<NodeKey>) -> Stale {
         // Asked for by `follow_visibility` next, or already being meshed. A
         // stale node waits for the bare ones beside it as well as for its
         // replacements.
-        let loading = loading_nodes(&self.visible, &self.resident);
-        let verdicts = can_unload_each(&stale, &self.visible, &self.resident, &loading);
+        let seen = loading_nodes(&self.visible, &self.resident);
+        let verdicts = can_unload_each(&stale, &self.selection, &self.resident, &seen);
         let (leave, hold): (Vec<_>, Vec<_>) = stale
             .into_iter()
             .zip(verdicts.leave)
             .partition(|&(_, leave)| leave);
-        (
-            leave.into_iter().map(|(n, _)| n).collect(),
-            hold.into_iter().map(|(n, _)| n).collect(),
-            loading,
-        )
+        let hold: Vec<NodeKey> = hold.into_iter().map(|(n, _)| n).collect();
+        let mut replacing = NodeSet::default();
+        let mut tiling = Vec::new();
+        for &n in &hold {
+            tiling.clear();
+            self.selection.tiling(n, &mut tiling);
+            replacing.extend(tiling.iter().copied());
+        }
+        Stale {
+            leave: leave.into_iter().map(|(n, _)| n).collect(),
+            hold,
+            seen,
+            replacing,
+        }
     }
 
     /// Every swap's lag so far, in frames (issue #378): a node with a
@@ -1644,26 +1805,35 @@ mod tests {
                 let searched = began.elapsed().as_secs_f64() * 1000.0;
                 links.retain(|&n, _| worth_remembering(n, &desired));
                 let visible = sight.nodes;
-                // Drawn nodes no longer visible: held while something
-                // replaces them, gone at once otherwise.
+                let selection = Selection::of(desired.iter().copied());
+                // Drawn nodes the selection has moved on from: held while
+                // what tiles their space is not all drawn -- and that asked
+                // for, seen or not -- gone at once otherwise.
                 let stale: Vec<NodeKey> = resident
                     .iter()
                     .copied()
-                    .filter(|n| !visible.contains(n))
+                    .filter(|n| !selection.contains(n))
                     .collect();
+                let mut replacing: HashSet<NodeKey> = HashSet::new();
                 let held: HashSet<NodeKey> = stale
                     .iter()
                     .copied()
                     .filter(|&n| {
-                        replacements_of(n, &visible)
-                            .iter()
-                            .any(|r| !resident.contains(r))
+                        let mut tiling = Vec::new();
+                        selection.tiling(n, &mut tiling);
+                        tiling.retain(|r| !resident.contains(r));
+                        let waits = !tiling.is_empty();
+                        replacing.extend(tiling);
+                        waits
                     })
                     .collect();
-                resident.retain(|n| visible.contains(n) || held.contains(n));
+                resident.retain(|n| selection.contains(n) || held.contains(n));
                 let to_load: Vec<NodeKey> = visible
                     .iter()
                     .copied()
+                    .chain(replacing)
+                    .collect::<HashSet<NodeKey>>()
+                    .into_iter()
                     .filter(|n| !resident.contains(n))
                     .collect();
                 let asked = request_order(to_load.clone(), &resident, &held, center);
@@ -1676,8 +1846,8 @@ mod tests {
                             .iter()
                             .copied()
                             .filter(|&n| {
-                                n.parent() == h
-                                    || h.parent() == n
+                                contains(node_box(h), node_box(n))
+                                    || contains(node_box(n), node_box(h))
                                     || (bare(n, &resident) && beside(h, n))
                             })
                             .collect::<Vec<_>>()
@@ -1976,6 +2146,7 @@ mod tests {
             s.resident.insert(kid);
         }
         s.visible.insert(below);
+        s.selection = sel(&s.visible);
         s.resident.insert(parent);
         (parent, below)
     }
@@ -2015,18 +2186,273 @@ mod tests {
         let mut s = real_streaming();
         let (parent, below) = held_parent_beside_a_bare_node(&mut s);
 
-        let (leave, hold, loading) = s.leave_or_hold(vec![parent]);
+        let stale = s.leave_or_hold(vec![parent]);
         assert_eq!(
-            (leave, hold),
+            (stale.leave, stale.hold),
             (Vec::new(), vec![parent]),
             "left with the node beside it not asked for yet"
         );
-        assert_eq!(loading, vec![below], "what is seen and not drawn");
+        assert_eq!(stale.seen, vec![below], "what is seen and not drawn");
         // With that node drawn nothing is loading, and the parent leaves.
         s.resident.insert(below);
+        let stale = s.leave_or_hold(vec![parent]);
         assert_eq!(
-            s.leave_or_hold(vec![parent]),
+            (stale.leave, stale.hold, stale.seen),
             (vec![parent], Vec::new(), Vec::new())
+        );
+    }
+
+    /// An answer from `center` of `s`'s current search that selects
+    /// `selected` and sees `seen`.
+    fn answer_of(
+        s: &NodeStreaming,
+        center: ChunkCoord,
+        selected: impl IntoIterator<Item = NodeKey>,
+        seen: impl IntoIterator<Item = NodeKey>,
+    ) -> SearchDone {
+        SearchDone {
+            generation: s.generation,
+            frame: s.frame,
+            center,
+            forget: Vec::new(),
+            selection: Selection::of(selected),
+            visible: seen.into_iter().collect(),
+            open_to_sky: true,
+        }
+    }
+
+    /// The selection round a chunk near the origin, as the search thread
+    /// works it out.
+    fn selection_round(center: ChunkCoord) -> Vec<NodeKey> {
+        node::desired_nodes_3d(center, VERTICAL_LOD_SQUASH, node::DEFAULT_RING_SCHEDULE)
+    }
+
+    /// **Drawn ground stays while it is selected, seen or not** (#454, the
+    /// owner's rule of 2026-11-29). A search can only say what it reached,
+    /// and on a machine slower than the camera it reaches little: on the
+    /// low flight with one mesh worker ten times slow, the camera flew into
+    /// ground no mesh had arrived for, an answer saw 7 nodes, and every
+    /// drawn node it did not reach was let go at once -- 6,292 of them, half
+    /// the screen sky. Every node of the selection drawn, an answer that
+    /// sees one: nothing leaves, nothing is held, nothing is asked for.
+    #[test]
+    fn drawn_ground_stays_while_it_is_selected_seen_or_not() {
+        let mut s = real_streaming();
+        let center = ChunkCoord::new(3, 4, -2);
+        let selected = selection_round(center);
+        s.resident.extend(selected.iter().copied());
+        let seen = NodeKey::containing(center, 0);
+        assert!(selected.contains(&seen));
+
+        let answered = s.take_answer(answer_of(&s, center, selected.iter().copied(), [seen]));
+        assert!(
+            answered.unload.is_empty(),
+            "{} drawn nodes let go for not being seen",
+            answered.unload.len()
+        );
+        assert!(s.held.is_empty(), "{} held", s.held.len());
+        assert_eq!(s.resident.len(), selected.len());
+        assert!(answered.load.is_empty(), "{:?}", answered.load);
+    }
+
+    /// **A drawn node leaves only once all that draws its space at the
+    /// selection's levels is drawn -- however many levels away, seen or
+    /// not.** A level-2 node round the camera whose space the selection now
+    /// draws as 64 level-0 nodes (the camera came two rings closer between
+    /// two answers, as a slow machine's search lets it): held, every one of
+    /// the 64 asked for though the answer sees one, and let go with the
+    /// last. The swap rule's replacements were one level either way, and
+    /// seen: none here, so it left at once with nothing in its place.
+    #[test]
+    fn a_node_waits_for_all_that_tiles_its_space_however_many_levels_away() {
+        let mut s = real_streaming();
+        let center = ChunkCoord::new(3, 4, -2);
+        let selected = selection_round(center);
+        let coarse = NodeKey::containing(center, 2);
+        let tiles: Vec<NodeKey> = selected
+            .iter()
+            .copied()
+            .filter(|&n| contains(node_box(coarse), node_box(n)))
+            .collect();
+        assert!(
+            tiles.len() == 64 && tiles.iter().all(|n| n.level == 0),
+            "{tiles:?}"
+        );
+        s.resident.insert(coarse);
+
+        let answered = s.take_answer(answer_of(&s, center, selected.iter().copied(), [tiles[0]]));
+        assert!(
+            answered.unload.is_empty(),
+            "let go with nothing drawn in its place"
+        );
+        assert!(s.held.contains(&coarse));
+        for t in &tiles {
+            assert!(answered.load.contains(t), "{t:?} not asked for");
+        }
+        for &t in &tiles[..63] {
+            s.resident.insert(t);
+        }
+        assert!(
+            s.release_held(&mut ()).is_empty(),
+            "let go before the last of its space was drawn"
+        );
+        s.resident.insert(tiles[63]);
+        assert_eq!(s.release_held(&mut ()), vec![to_node_id(coarse)]);
+    }
+
+    /// What a held node waits for is not given up while it waits: the next
+    /// answer, seeing as little, leaves every unseen node of its space in
+    /// the pool. Given up, it would never land, and the node would be held
+    /// for ever.
+    #[test]
+    fn a_held_nodes_unseen_replacements_are_not_given_up() {
+        let mut s = real_streaming();
+        let center = ChunkCoord::new(3, 4, -2);
+        let selected = selection_round(center);
+        let coarse = NodeKey::containing(center, 2);
+        s.resident.insert(coarse);
+        let seen = NodeKey::containing(center, 0);
+        let answered = s.take_answer(answer_of(&s, center, selected.iter().copied(), [seen]));
+        let world = Arc::new(World::new().snapshot());
+        for &n in &answered.load {
+            s.mesh_pool
+                .request(&world, &s.registry, &s.layer_of, n, s.blocks);
+        }
+        assert!(answered.load.len() > 1);
+        s.take_answer(answer_of(&s, center, selected.iter().copied(), [seen]));
+        for n in &answered.load {
+            assert!(
+                s.mesh_pool.is_in_flight(*n),
+                "{n:?} given up while held for"
+            );
+        }
+    }
+
+    /// A mesh that lands is drawn while its node is selected, seen or not --
+    /// a held node's unseen replacement is one -- and not once its node has
+    /// left the selection, though what it joins is remembered.
+    #[test]
+    fn a_mesh_lands_drawn_if_it_is_selected_seen_or_not() {
+        let mut s = real_streaming();
+        let center = ChunkCoord::new(3, 4, -2);
+        s.selection = Selection::of(selection_round(center));
+        let (unseen, gone) = (NodeKey::containing(center, 0), NodeKey::new(0, [500, 4, 0]));
+        let world = Arc::new(World::new().snapshot());
+        for n in [unseen, gone] {
+            s.mesh_pool
+                .request(&world, &s.registry, &s.layer_of, n, s.blocks);
+        }
+        let mut built = Vec::new();
+        for _ in 0..4_000 {
+            built.extend(s.mesh_pool.poll());
+            if built.len() == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(built.len(), 2, "the pool never meshed them");
+        s.take_meshes(built);
+        assert!(
+            s.resident.contains(&unseen),
+            "selected and unseen: not drawn"
+        );
+        assert!(!s.resident.contains(&gone), "drawn out of the selection");
+        assert!(s.links.contains_key(&gone), "what it joins forgotten");
+    }
+
+    /// A drawn node whose space has left the render distance -- nothing
+    /// selected draws any of it -- leaves at once: the far terrain draws
+    /// there.
+    #[test]
+    fn a_node_out_of_the_render_distance_leaves_at_once() {
+        let mut s = real_streaming();
+        let center = ChunkCoord::new(3, 4, -2);
+        let gone = NodeKey::new(3, [40, 0, 40]);
+        s.resident.insert(gone);
+        let answered = s.take_answer(answer_of(&s, center, selection_round(center), []));
+        assert_eq!(answered.unload, vec![to_node_id(gone)]);
+        assert!(s.held.is_empty() && !s.resident.contains(&gone));
+    }
+
+    /// An answer drops the links it found not worth remembering -- but not
+    /// a drawn node's: the search goes through the space a drawn node draws
+    /// on what is known of it (`cubara_world::visibility`'s stand-in), and a
+    /// held node two levels from the selection whose links were forgotten
+    /// left the ground round a slow machine's camera unknown, a wall on
+    /// every side: the 7 nodes above.
+    #[test]
+    fn an_answer_forgets_no_drawn_nodes_links() {
+        let mut s = real_streaming();
+        let center = ChunkCoord::new(3, 4, -2);
+        let (drawn, gone) = (NodeKey::new(2, [50, 0, 50]), NodeKey::new(2, [52, 0, 50]));
+        let links = Arc::make_mut(&mut s.links);
+        links.insert(drawn, visibility::OPEN);
+        links.insert(gone, visibility::OPEN);
+        s.resident.insert(drawn);
+        let mut done = answer_of(&s, center, [NodeKey::containing(center, 0)], []);
+        done.forget = vec![drawn, gone];
+        s.take_answer(done);
+        assert!(
+            s.links.contains_key(&drawn),
+            "a drawn node's links forgotten"
+        );
+        assert!(!s.links.contains_key(&gone));
+    }
+
+    /// **What tiles a node's space is exactly its space**
+    /// ([`Selection::tiling`]): for nodes up to three levels either side of
+    /// a real selection's, the nodes it gives are the selected nodes that
+    /// overlap it -- the one holding it, or those inside it filling it once
+    /// -- and none when no selected node does.
+    #[test]
+    fn the_tiling_is_the_selected_nodes_over_a_nodes_space() {
+        let center = ChunkCoord::new(3, 4, -2);
+        let selected = selection_round(center);
+        let selection = Selection::of(selected.iter().copied());
+        let mut probes: Vec<NodeKey> =
+            vec![NodeKey::new(3, [40, 0, 40]), NodeKey::new(0, [500, 4, 0])];
+        for &n in selected.iter().step_by(400) {
+            let mut up = n;
+            while up.level < ROOT_LEVEL {
+                up = up.parent();
+                probes.push(up);
+            }
+            let mut down = vec![n];
+            for _ in 0..3 {
+                down = down.iter().flat_map(|d| d.each_child()).collect();
+                probes.extend(down.iter().step_by(7).copied());
+            }
+        }
+        let volume = |n: NodeKey| i64::from(n.extent_chunks()).pow(3);
+        let (mut coarser, mut finer, mut none) = (0, 0, 0);
+        for p in probes {
+            let mut tiling = Vec::new();
+            selection.tiling(p, &mut tiling);
+            tiling.sort();
+            let mut over: Vec<NodeKey> = selected
+                .iter()
+                .copied()
+                .filter(|&n| overlaps(node_box(n), node_box(p)))
+                .collect();
+            over.sort();
+            assert_eq!(tiling, over, "{p:?}");
+            match tiling.as_slice() {
+                [] => none += 1,
+                [one] if contains(node_box(*one), node_box(p)) => coarser += 1,
+                _ => {
+                    finer += 1;
+                    assert_eq!(
+                        tiling.iter().map(|&n| volume(n)).sum::<i64>(),
+                        volume(p),
+                        "{p:?}"
+                    );
+                }
+            }
+        }
+        // Not vacuous: every case met.
+        assert!(
+            coarser > 10 && finer > 10 && none >= 2,
+            "{coarser} {finer} {none}"
         );
     }
 
@@ -2251,11 +2677,13 @@ mod tests {
                 resident.insert(n.parent());
             }
             visible.extend(loading.iter().copied());
-            let pass = can_unload_each(&held, &visible, &resident, &loading);
+            let selection = sel(&visible);
+            let pass = can_unload_each(&held, &selection, &resident, &loading);
             for (&h, &leave) in held.iter().zip(&pass.leave) {
-                let rule = can_unload_pairwise(h, &visible, &resident, &loading);
+                let rule = can_unload_pairwise(h, &selection, &resident, &loading);
                 assert_eq!(leave, rule, "round {round}: {h:?}");
-                let replacements = replacements_of(h, &visible);
+                let mut replacements = Vec::new();
+                selection.tiling(h, &mut replacements);
                 if !rule && replacements.iter().all(|r| resident.contains(r)) {
                     kept_by_a_bare_node += 1;
                 }
@@ -2297,7 +2725,7 @@ mod tests {
             }
         }
         let loading: Vec<NodeKey> = loading.into_iter().collect();
-        let pass = can_unload_each(&held, &visible, &resident, &loading);
+        let pass = can_unload_each(&held, &sel(&visible), &resident, &loading);
         assert_eq!(pass.work.waiting, held.len());
         let pairs = held.len() * loading.len();
         assert!(
@@ -2446,6 +2874,52 @@ mod tests {
         assert_eq!(next_far_hole(old, moved, |_| false), moved);
     }
 
+    /// **The strip's stand-in goes only when the voxels draw all it draws**
+    /// ([`strip_drawn`], #454): the search's view of this chunk final --
+    /// none running or due -- and every node it sees drawn, wherever it is.
+    /// The low flight's hole at t 11.14 s (frame 664, pixel (530, 369), on
+    /// #457 and #458): the box grew back once the nodes the search had seen
+    /// *so far* inside the strip were drawn, while a node being meshed
+    /// outside it hid strip ground behind it from the search; the stand-in
+    /// had drawn that ground, and nothing drew it until a later search
+    /// found it.
+    #[test]
+    fn the_stand_in_stays_until_the_search_is_final_and_all_it_sees_is_drawn() {
+        let here = ChunkCoord::new(16, 5, 5);
+        let strip = [NodeKey::new(3, [10, 0, -1]), NodeKey::new(3, [10, 1, -1])];
+        // Seen, outside the strip: what it hides from the search is unknown
+        // until it is meshed.
+        let near = NodeKey::new(0, [17, 5, 5]);
+        let seen: NodeSet = strip.iter().copied().chain([near]).collect();
+        let final_here = SearchState {
+            searched: Some(here),
+            pending: false,
+            open_to_sky: true,
+        };
+        assert!(strip_drawn(final_here, here, &seen, &seen));
+        let strip_only: NodeSet = strip.iter().copied().collect();
+        assert!(
+            !strip_drawn(final_here, here, &seen, &strip_only),
+            "grew back with a node it sees still being meshed"
+        );
+        let running = SearchState {
+            pending: true,
+            ..final_here
+        };
+        assert!(
+            !strip_drawn(running, here, &seen, &seen),
+            "grew back on a view a search still running may change"
+        );
+        let elsewhere = SearchState {
+            searched: Some(ChunkCoord::new(15, 5, 5)),
+            ..final_here
+        };
+        assert!(
+            !strip_drawn(elsewhere, here, &seen, &seen),
+            "grew back on another chunk's view"
+        );
+    }
+
     #[test]
     fn node_residency_names_the_states_that_already_existed() {
         let states = [
@@ -2464,7 +2938,7 @@ mod tests {
     // Issue #378's swap-lag measurement: `mark_stale`/`resolve_swap`/
     // `forget_visible_again` are the pure bookkeeping `follow_visibility` and
     // `drain_meshes` call, kept separate so they can be tested without a GPU
-    // or a `World` -- the same reason `can_unload` and `replacements_of`
+    // or a `World` -- the same reason `can_unload` and `Selection::tiling`
     // above are free functions rather than inlined.
 
     /// Done-when #1: a node swapped on the frame its replacement lands has a
@@ -2476,9 +2950,9 @@ mod tests {
         let replacement: HashSet<NodeKey> = children_of(parent).into_iter().collect();
         let mut pending = HashMap::new();
 
-        mark_stale(&mut pending, parent, &replacement, 10);
+        mark_stale(&mut pending, parent, &sel(&replacement), 10);
         assert_eq!(
-            resolve_swap(&mut pending, parent, &replacement, 42),
+            resolve_swap(&mut pending, parent, &sel(&replacement), 42),
             Some(32),
             "landed 32 frames after the search that first found it stale"
         );
@@ -2493,11 +2967,11 @@ mod tests {
         let replacement: HashSet<NodeKey> = children_of(parent).into_iter().collect();
         let mut pending = HashMap::new();
 
-        mark_stale(&mut pending, parent, &replacement, 5);
-        mark_stale(&mut pending, parent, &replacement, 50);
+        mark_stale(&mut pending, parent, &sel(&replacement), 5);
+        mark_stale(&mut pending, parent, &sel(&replacement), 50);
         assert_eq!(pending[&parent], 5);
         assert_eq!(
-            resolve_swap(&mut pending, parent, &replacement, 60),
+            resolve_swap(&mut pending, parent, &sel(&replacement), 60),
             Some(55)
         );
     }
@@ -2510,7 +2984,7 @@ mod tests {
         let elsewhere: HashSet<NodeKey> = HashSet::from([NodeKey::new(1, [-40, 0, -40])]);
         let mut pending = HashMap::new();
 
-        mark_stale(&mut pending, gone, &elsewhere, 7);
+        mark_stale(&mut pending, gone, &sel(&elsewhere), 7);
         assert!(pending.is_empty());
     }
 
@@ -2523,11 +2997,11 @@ mod tests {
         let parent = NodeKey::new(2, [3, 0, -4]);
         let replacement: HashSet<NodeKey> = children_of(parent).into_iter().collect();
         let mut pending = HashMap::new();
-        mark_stale(&mut pending, parent, &replacement, 3);
+        mark_stale(&mut pending, parent, &sel(&replacement), 3);
 
-        let nothing_replaces_it_now = HashSet::new();
+        let nothing_replaces_it_now: HashSet<NodeKey> = HashSet::new();
         assert_eq!(
-            resolve_swap(&mut pending, parent, &nothing_replaces_it_now, 9),
+            resolve_swap(&mut pending, parent, &sel(&nothing_replaces_it_now), 9),
             None,
             "left because nothing replaces it, not because a replacement landed"
         );
@@ -2544,13 +3018,13 @@ mod tests {
         let parent = NodeKey::new(2, [3, 0, -4]);
         let replacement: HashSet<NodeKey> = children_of(parent).into_iter().collect();
         let mut pending = HashMap::new();
-        mark_stale(&mut pending, parent, &replacement, 1);
+        mark_stale(&mut pending, parent, &sel(&replacement), 1);
 
         let visible_again: HashSet<NodeKey> = HashSet::from([parent]);
-        forget_visible_again(&mut pending, &visible_again);
+        forget_visible_again(&mut pending, &sel(&visible_again));
         assert!(pending.is_empty());
         assert_eq!(
-            resolve_swap(&mut pending, parent, &replacement, 100),
+            resolve_swap(&mut pending, parent, &sel(&replacement), 100),
             None,
             "nothing was pending any more -- it must not silently restart"
         );
@@ -2563,10 +3037,10 @@ mod tests {
         let parent = NodeKey::new(2, [3, 0, -4]);
         let replacement: HashSet<NodeKey> = children_of(parent).into_iter().collect();
         let mut pending = HashMap::new();
-        mark_stale(&mut pending, parent, &replacement, 4);
+        mark_stale(&mut pending, parent, &sel(&replacement), 4);
 
         // `parent` is still not in the visible set -- only its replacement is.
-        forget_visible_again(&mut pending, &replacement);
+        forget_visible_again(&mut pending, &sel(&replacement));
         assert_eq!(
             pending[&parent], 4,
             "still genuinely stale, not visible again"
@@ -2892,14 +3366,20 @@ mod tests {
         }
     }
 
-    /// One node's verdict: [`can_unload_each`] for a pass of one.
+    /// The selection of exactly `nodes` ([`Selection::of`]).
+    fn sel<S: BuildHasher>(nodes: &HashSet<NodeKey, S>) -> Selection {
+        Selection::of(nodes.iter().copied())
+    }
+
+    /// One node's verdict: [`can_unload_each`] for a pass of one, with
+    /// `selected` the selection.
     fn can_unload<S: BuildHasher>(
         node: NodeKey,
-        visible: &HashSet<NodeKey, S>,
+        selected: &HashSet<NodeKey, S>,
         resident: &HashSet<NodeKey, S>,
         loading: &[NodeKey],
     ) -> bool {
-        can_unload_each(&[node], visible, resident, loading).leave[0]
+        can_unload_each(&[node], &sel(selected), resident, loading).leave[0]
     }
 
     /// [`can_unload`]'s rule as it reads, pair by pair: every loading node
@@ -2907,11 +3387,15 @@ mod tests {
     /// which reaches the same verdicts without the pairs (#454).
     fn can_unload_pairwise<S: BuildHasher>(
         node: NodeKey,
-        visible: &HashSet<NodeKey, S>,
+        selection: &Selection,
         resident: &HashSet<NodeKey, S>,
         loading: &[NodeKey],
     ) -> bool {
-        let replacements = replacements_of(node, visible);
+        if selection.contains(&node) {
+            return false;
+        }
+        let mut replacements = Vec::new();
+        selection.tiling(node, &mut replacements);
         replacements.is_empty()
             || (replacements.iter().all(|r| resident.contains(r))
                 && !loading
@@ -2989,6 +3473,9 @@ mod tests {
                 ThreadBudget::for_cores(12).mesh,
                 SLOW,
             ),
+            // The slow machine the owner's rule is for (#454, 2026-11-29):
+            // one mesh worker, every job ten times as long.
+            ("one worker, every job x10", 1, 10.0),
         ];
         // Every this-many frames, the pass's verdicts are checked pair by
         // pair ([`can_unload_pairwise`]): on the replay's real sets, at the
@@ -3017,6 +3504,7 @@ mod tests {
             /// What the search found no longer worth remembering, worked
             /// out with it ([`links_to_forget`]).
             forget: Vec<NodeKey>,
+            selection: Selection,
             visible: NodeSet,
         }
         /// The worst frame of everything counted.
@@ -3108,6 +3596,7 @@ mod tests {
             let mut resident = NodeSet::default();
             let mut held = NodeSet::default();
             let mut visible = NodeSet::default();
+            let mut selection = Selection::default();
             // Each node being meshed, and when its job is done (ms).
             let mut in_flight: HashMap<NodeKey, f64> = HashMap::new();
             let mut workers = vec![0.0f64; pool_size];
@@ -3154,6 +3643,7 @@ mod tests {
                         frame: f,
                         center: here,
                         forget,
+                        selection: Selection::of(desired),
                         visible: sight.nodes.into_iter().collect(),
                     });
                 }
@@ -3172,33 +3662,29 @@ mod tests {
                     };
                     let links_before = links.len();
                     for n in &a.forget {
-                        links.remove(n);
+                        if !resident.contains(n) {
+                            links.remove(n);
+                        }
                     }
                     split(0, &mut lap);
                     visible = a.visible;
-                    let stale: Vec<NodeKey> = resident
+                    selection = a.selection;
+                    let resident_stale: Vec<NodeKey> = resident
                         .iter()
                         .copied()
-                        .chain(in_flight.keys().copied())
-                        .filter(|n| !visible.contains(n))
+                        .filter(|n| !selection.contains(n))
                         .collect();
-                    for n in &stale {
-                        in_flight.remove(n);
-                    }
-                    let resident_stale: Vec<NodeKey> = stale
-                        .iter()
-                        .copied()
-                        .filter(|n| resident.contains(n))
-                        .collect();
+                    let stale = &resident_stale;
                     split(1, &mut lap);
                     // `follow_visibility`'s swap-lag bookkeeping.
-                    forget_visible_again(&mut swap_pending, &visible);
+                    forget_visible_again(&mut swap_pending, &selection);
                     for &n in &resident_stale {
-                        mark_stale(&mut swap_pending, n, &visible, u64::from(a.frame));
+                        mark_stale(&mut swap_pending, n, &selection, u64::from(a.frame));
                     }
                     split(2, &mut lap);
                     let loading = loading_nodes(&visible, &resident);
-                    let verdicts = can_unload_each(&resident_stale, &visible, &resident, &loading);
+                    let verdicts =
+                        can_unload_each(&resident_stale, &selection, &resident, &loading);
                     let (leave, hold): (Vec<NodeKey>, Vec<NodeKey>) = {
                         let (l, h): (Vec<_>, Vec<_>) = resident_stale
                             .iter()
@@ -3209,6 +3695,14 @@ mod tests {
                             h.into_iter().map(|(&n, _)| n).collect(),
                         )
                     };
+                    let mut replacing = NodeSet::default();
+                    let mut tiling = Vec::new();
+                    for &h in &hold {
+                        tiling.clear();
+                        selection.tiling(h, &mut tiling);
+                        replacing.extend(tiling.iter().copied());
+                    }
+                    in_flight.retain(|n, _| visible.contains(n) || replacing.contains(n));
                     split(3, &mut lap);
                     let checks = verdicts.work.probes as u64;
                     // Every answer's verdicts against the pairs, and the pairs
@@ -3216,7 +3710,7 @@ mod tests {
                     let pairs = Instant::now();
                     let rule: Vec<bool> = resident_stale
                         .iter()
-                        .map(|&n| can_unload_pairwise(n, &visible, &resident, &loading))
+                        .map(|&n| can_unload_pairwise(n, &selection, &resident, &loading))
                         .collect();
                     if count {
                         report
@@ -3232,7 +3726,7 @@ mod tests {
                     for n in &leave {
                         resident.remove(n);
                         if let Some(lag) =
-                            resolve_swap(&mut swap_pending, *n, &visible, u64::from(f))
+                            resolve_swap(&mut swap_pending, *n, &selection, u64::from(f))
                         {
                             lags.push(lag);
                         }
@@ -3241,7 +3735,10 @@ mod tests {
                     let to_load: Vec<NodeKey> = loading
                         .iter()
                         .copied()
+                        .chain(replacing.iter().copied().filter(|n| !resident.contains(n)))
                         .filter(|n| !in_flight.contains_key(n))
+                        .collect::<NodeSet>()
+                        .into_iter()
                         .collect();
                     split(4, &mut lap);
                     // The order `follow_visibility` asks in (#451).
@@ -3329,7 +3826,7 @@ mod tests {
                         links.insert(*n, job.links);
                         stale_links = true;
                     }
-                    if !visible.contains(n) {
+                    if !selection.contains(n) {
                         continue;
                     }
                     resident.insert(*n);
@@ -3345,7 +3842,7 @@ mod tests {
                     let began = Instant::now();
                     let loading: Vec<NodeKey> = in_flight.keys().copied().collect();
                     let held_now: Vec<NodeKey> = held.iter().copied().collect();
-                    let verdicts = can_unload_each(&held_now, &visible, &resident, &loading);
+                    let verdicts = can_unload_each(&held_now, &selection, &resident, &loading);
                     let ready: Vec<NodeKey> = held_now
                         .iter()
                         .zip(&verdicts.leave)
@@ -3357,7 +3854,7 @@ mod tests {
                         let pairs = Instant::now();
                         let rule: Vec<bool> = held_now
                             .iter()
-                            .map(|&n| can_unload_pairwise(n, &visible, &resident, &loading))
+                            .map(|&n| can_unload_pairwise(n, &selection, &resident, &loading))
                             .collect();
                         if count {
                             report
@@ -3375,7 +3872,7 @@ mod tests {
                         held.remove(n);
                         resident.remove(n);
                         if let Some(lag) =
-                            resolve_swap(&mut swap_pending, *n, &visible, u64::from(f))
+                            resolve_swap(&mut swap_pending, *n, &selection, u64::from(f))
                         {
                             lags.push(lag);
                         }

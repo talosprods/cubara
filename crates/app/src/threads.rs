@@ -98,6 +98,12 @@ pub struct ThreadBudget {
     pub far: usize,
     /// The visibility search's thread ([`SEARCH_THREADS`]).
     pub search: usize,
+    /// How many times each pool's job is worked out: 1 in the game. A test
+    /// of a slow machine sets more (#454, the owner's rule of 2026-11-29:
+    /// "er kan namelijk een pc zijn waarop dat proces te traag gaat") -- the
+    /// work done again, not a clock, so a job takes `slow` times as long on
+    /// any machine and nothing in a simulation crate reads the time.
+    pub slow: u32,
 }
 
 impl ThreadBudget {
@@ -117,6 +123,7 @@ impl ThreadBudget {
             mesh,
             far,
             search: SEARCH_THREADS,
+            slow: 1,
         }
     }
 
@@ -128,6 +135,19 @@ impl ThreadBudget {
     /// Every background thread the budget hands out.
     pub const fn total(&self) -> usize {
         self.mesh + self.far + self.search
+    }
+
+    /// The slow machine #454's test flies: one mesh worker, one far worker,
+    /// every job of the three worked out `slow` times.
+    #[cfg(test)]
+    pub const fn slow_machine(slow: u32) -> Self {
+        Self {
+            cores: 4,
+            mesh: 1,
+            far: 1,
+            search: SEARCH_THREADS,
+            slow,
+        }
     }
 }
 
