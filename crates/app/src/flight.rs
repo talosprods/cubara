@@ -2500,11 +2500,24 @@ mod tests {
     #[ignore = "a slow machine flies the gate's low flight, minutes: cargo test --release -p cubara a_slow_machine -- --ignored --nocapture"]
     fn a_slow_machine_shows_no_land_drawn_before_as_nothing() {
         let _ = env_logger::builder().is_test(true).try_init();
+        // `CUBARA_SLOW_FLIGHT=high|down|peak`: another of the gate's four
+        // flights, as `--bench flight` flies it (the low one by default).
+        let (start, look, seconds) = match std::env::var("CUBARA_SLOW_FLIGHT").as_deref() {
+            Ok("high") => ([8.0, 400.0, 8.0], [1.0, -0.35, 0.3], 20.0),
+            Ok("down") => ([8.0, 450.0, 8.0], [0.4, -0.8, 0.2], 15.0),
+            Ok("peak") => {
+                let (start, look) = toward_peak(&cubara_world::WorldGen::new(
+                    cubara_world::World::new().seed(),
+                ));
+                (start, look, 30.0)
+            }
+            _ => ([8.0, 120.0, 8.0], [1.0, -0.15, 0.3], 20.0),
+        };
         let flight = Flight {
-            start: [8.0, 120.0, 8.0],
-            look: [1.0, -0.15, 0.3],
+            start,
+            look,
             speed: FLY_SPEED,
-            seconds: 20.0,
+            seconds,
             fps: 60,
             every: 0.25,
             size: (1920, 1080),

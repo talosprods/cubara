@@ -187,9 +187,9 @@ impl Selection {
     }
 }
 
-/// Record that `node` has just left the visible set, if it is worth
+/// Record that `node` has just left the selection, if it is worth
 /// measuring as a swap at all (design decision 1, issue #378): something
-/// still replaces it. A node nothing replaces is not a swap and is never
+/// selected still draws its space ([`Selection::replaced`]). A node nothing replaces is not a swap and is never
 /// added -- it simply leaves. `or_insert` keeps the *first* frame `node` was
 /// found stale: a later search re-confirming the same staleness must not
 /// reset the clock, or a node held across several searches would only ever
@@ -245,6 +245,13 @@ fn forget_visible_again<P: BuildHasher>(
 /// Drawing both meanwhile is not the alternative: a node and its replacement
 /// approximate the same surface, so both in the arena at once is z-fighting
 /// rather than a hole. Hence *swap*, in one `apply_node_updates` call.
+///
+/// **What replaces it is every selected node over its space**, at whatever
+/// level ([`Selection::tiling`]) and seen or not (#454): a node whose space
+/// went two levels finer between two answers has no replacement one level
+/// away, and one whose replacements are not seen yet is not therefore
+/// hidden -- a search can only say what it reached. A node nothing selected
+/// replaces has left the render distance, and leaves at once.
 ///
 /// **Nor does it leave while a bare node beside it is still loading**
 /// (`loading`: the nodes seen and not drawn yet). The nodes replacing this
@@ -800,10 +807,11 @@ pub struct NodeStreaming {
     /// can take a snapshot without copying it; a write while a search holds
     /// one copies once.
     links: Arc<HashMap<NodeKey, visibility::NodeLinks>>,
-    /// Nodes that have left the visible set but are still drawn, because what
-    /// replaces them is not resident yet (#262). Dropping them on time is what
-    /// made mountains flicker; they leave in the same `apply_node_updates` call
-    /// that brings their replacement in.
+    /// Nodes the selection has moved on from but are still drawn, because
+    /// what draws their space at its levels is not all resident yet (#262,
+    /// #454). Dropping them on time is what made mountains flicker; they
+    /// leave in the same `apply_node_updates` call that brings the last of
+    /// it in.
     held: NodeSet,
     /// The centre of the last search applied: what `visible` was worked out
     /// around.
