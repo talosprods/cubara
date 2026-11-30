@@ -3187,6 +3187,32 @@ mod tests {
         assert_eq!(WorldGen::top_over_by(TopRule::Max, &height, 0, 0, 4, 4), 72);
     }
 
+    /// **The switch reaches every cell's top**: `cell_top` and
+    /// `cell_top_sampled` are the rule this build draws by, over cells of
+    /// the owner's mountain where the two rules differ. The default build is
+    /// held to the mean here, a `top-rule-max` build to the max -- run it
+    /// as `cargo test -p cubara-world --features top-rule-max
+    /// the_switch_reaches`.
+    #[test]
+    fn the_switch_reaches_every_cell_top() {
+        let gen = WorldGen::new(DEFAULT_TEST_SEED);
+        let column = |x: i32, z: i32| gen.column_top(x, z);
+        let mut differ = 0;
+        for (x0, z0, w) in [
+            (-3072, -3240, 8),
+            (-3080, -3240, 4),
+            (-3100, -3200, 2),
+            (-3136, -3264, 16),
+            (-3008, -3328, 8),
+        ] {
+            let by = |rule, n| WorldGen::top_over_by(rule, &column, x0, z0, w, n);
+            assert_eq!(gen.cell_top(x0, z0, w), by(TOP_RULE, w), "({x0}, {z0}), {w}");
+            assert_eq!(gen.cell_top_sampled(x0, z0, w, 4), by(TOP_RULE, 4), "({x0}, {z0}), {w}, 4 x 4");
+            differ += (by(TopRule::Max, w) != by(TopRule::Mean, w)) as usize;
+        }
+        assert!(differ >= 4, "the two rules agree on {} of 5 cells: nothing is held", 5 - differ);
+    }
+
     /// **Under the max rule a cell stands at its highest column**, and so a
     /// coarser cell is never under a finer one it covers: what #423
     /// decision 1 names, and the property a slow machine's late swap needs

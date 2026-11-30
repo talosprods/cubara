@@ -29,6 +29,8 @@ mod frame_work;
 mod game;
 #[cfg(test)]
 mod lod_probe;
+#[cfg(test)]
+mod mountain_pixels;
 mod options;
 mod paths;
 mod present;
