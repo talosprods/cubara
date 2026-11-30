@@ -1258,6 +1258,22 @@ impl Renderer {
         self.fades.len()
     }
 
+    /// Leaving nodes still in their hold (#380): drawn at full height
+    /// beside what replaces them -- where a measurement looks for the two
+    /// coplanar.
+    pub fn fades_holding(&self) -> usize {
+        self.fades.holding()
+    }
+
+    /// Hold leaving nodes `bias` blocks below full height instead of
+    /// [`crate::HOLD_BIAS`]: #380 decision 2's 0.01, which the lead's
+    /// amendment of 2026-12-01 set to 0 because it opens a see-through slit.
+    /// Only for the test that shows that slit; never the game.
+    #[doc(hidden)]
+    pub fn set_hold_bias(&mut self, bias: f32) {
+        self.fades.set_bias(bias);
+    }
+
     /// Drop every node at once and forget everything still queued: the
     /// streamed world is gone (New World), so neither what is drawn nor what
     /// is waiting to be drawn may outlive it. **Not** a swap
@@ -1767,7 +1783,7 @@ impl Renderer {
     /// slide begins.
     fn advance_slides(&mut self, spent: &mut RenderWork) {
         let step = std::mem::take(&mut self.fade_step);
-        if self.fades.len() == 0 {
+        if self.fades.is_empty() {
             return;
         }
         self.fades.advance(step, &mut self.fade_events);

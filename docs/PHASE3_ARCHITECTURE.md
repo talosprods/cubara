@@ -3237,6 +3237,103 @@ search leaves both as on main.
   §9.6.3** (#460): not the seal or a latent riser but a wall the morph
   turned over, which the arena dropped by its built direction.
 
+### 9.14 A late swap slides: R6 on the morph (#380)
+
+**What the morph leaves.** The distance morph makes a swap that happens
+where the selection makes it move nothing (§9.6 to §9.6.3): at that frame
+the finer node draws its parent's heights and colours. But a swap happens
+when its meshes have landed, and that is later than the selection asked
+-- on a slow machine, under a fast camera, after a long search (§9.13) --
+and then the finer node arrives at a factor short of 1 and its difference
+from its parent appears on one frame. So does whatever the morph does not
+move at all: ground beside caves and pits, across a node's floor, the
+trees (§9.6's floor). #380's R6 is for those: **a detail swap slides over
+250 ms instead of trading places on one frame**, on top of the morph.
+
+**The rule** (#380 decisions 1 to 6 and amendments A to F; `crates/render/src/fade.rs`):
+
+- **The incoming nodes rise.** A node that replaces drawn ones -- a held
+  node over its space, coarser (it split from it) or finer (they merge into
+  it) -- arrives its swap's `delta` below its place and rises to it over
+  the first half (`MeshedNode::rise`; `streaming::rises_of`).
+- **The outgoing nodes hold, then sink.** A node whose Remove is ready
+  holds at full height for the first half -- everything that replaces it
+  arrived no later, so it finishes rising under it -- then sinks by its
+  `delta` over the second and only then leaves (`Leaving::sink`;
+  `streaming::sink_of`). A node nothing selected replaces (its space left
+  the render distance, or the search is sure it is hidden) leaves at once.
+- **`delta` is one vertical cell of the coarser level** (decision 2): 1
+  block at levels 0 to 2, 4 at level 3 (`NodeKey::cell_height_blocks`),
+  worked out by `cubara-app`, whose level rule it is (amendment A).
+- **Edits never slide** (decision 3): an Insert for a node drawn and not
+  sliding stands at once, whatever its `rise`.
+- **Time is passed in** (decision 4): `Renderer::advance_fades(step)`,
+  the game's `dt`, the flight's real frame time, the pop measure's fixed
+  1/60 s. A node's slide is a pure function of its own times
+  (`fade::lift`).
+- **Overlaps are defined** (decision 5, amendment B): a node asked to
+  leave while still rising rises on through its hold and sinks from full
+  height; a node wanted back while it sinks rises from where it is, over
+  one half; one wanted back while it holds simply stays -- its rise goes
+  on as it was. That last is not the issue's wording ("cancels its sink
+  and returns to full height") made literal but the reading the property
+  test forced: a fresh rise from where it stood ended later than the nodes
+  it had replaced were told, and they sank from under it (seed 1, frame
+  79: a column with nothing at full height over it).
+- **Trees** (amendment C): a node's tree instances go in when its rise is
+  complete and out when its hold ends, so the same oak drawn by old and new
+  hands over at full height.
+- **Cost** (decision 6): only the sliding nodes' origins are rewritten, in
+  one `write_buffer` per frame of the range they span
+  (`ChunkArena::flush_lifts`); nothing on a frame where nothing slides. On a
+  full arena a swap's Remove applies at once.
+
+**Two changes from the issue, and why.**
+
+1. **No node holds below full height** (the lead's amendment of
+   2026-12-01 to decision 2 and amendment B; `fade::HOLD_BIAS = 0`). The
+   issue held a leaving node 0.01 block low to keep it from z-fighting with
+   a replacement that had finished rising. But the held node is the cover
+   over ground whose replacements are still rising under it -- the last of
+   a swap's children lands with its parent's Remove, so for most of every
+   hold -- and a cover a hundredth of a block low opens a slit that high at
+   every seam it shares with a node that is not sliding: two columns of one
+   height draw no face between them, so a grazing ray that passes over the
+   held node and reaches the neighbour's side of the seam below its top is
+   inside the neighbour's ground, where no face looks back, and shows
+   whatever lies beyond. At 0 the cover stands exactly where the node is
+   drawn when nothing slides, so no seam moves. What 0 costs: a
+   replacement that has finished rising is coplanar with the held node
+   until the hold ends -- the coexistence the streaming already had (a
+   swap's first children drawn with their held parent until the last one
+   lands), 125 ms later and never longer. Shown both ways: by geometry
+   (`fade::slit::a_held_node_below_full_height_opens_a_slit_at_its_seam`, a
+   fan of grazing rays over a real slide: the 0.01 lets rays through, 0
+   none), on the GPU
+   (`swap_slide::a_held_node_below_full_height_shows_the_sky_through_its_seam`,
+   the window's renderer: TODO(w380) pixels of sky through the seam at
+   0.01, none at 0), and in the decision-5 property test, where with 0.01 a
+   column has nothing at full height over it for most of a hold
+   (`with_the_issues_bias_a_held_node_is_the_only_cover_and_is_low`). The
+   coexistence against main's, from the issue's fixed-camera setup: below.
+2. **The shaders find a sliding node's floor by rounding** (decision 2 said
+   "no shader change"; it was written before the morph). Since §9.6.3
+   `mesh.wgsl` and `trees.wgsl` find the morph's slab from the node's
+   origin, and a sliding node's origin is lowered by its lift: read as the
+   floor, it would put every sliding node whose floor is a slab's in the
+   slab below, with another factor than its neighbours. `morph.wgsl`'s
+   `node_floor` rounds the lifted height to a multiple of 16 blocks -- a
+   node's floor is one, from an anchor that is a multiple of 4,096 -- which
+   is exact for any lift under 8 blocks (`MAX_LIFT`; the largest `delta`
+   is 4, asserted in `streaming`'s and `fade`'s tests and refused by
+   `ChunkArena::set_lift`). No discard, so hidden-surface removal on the
+   M3 stays on, which is what decision 2's "no shader change" protected.
+   Its CPU twin is `cubara_render::node_floor`
+   (`a_lifted_nodes_slab_is_its_floors`, seen to fail with the unrounded
+   origin).
+
+**Measured.** TODO(w380): the pop measure, the flights, the cost.
+
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
 The arena had two constants, 8 million vertices and 12 million indices,

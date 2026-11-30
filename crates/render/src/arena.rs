@@ -1233,6 +1233,47 @@ pub struct MeshedNode {
 mod tests {
     use super::*;
 
+    /// `node_floor`, the CPU twin of `morph.wgsl`'s (#380): from a sliding
+    /// node's lifted origin, its floor -- and so the slab the morph measures
+    /// the node's vertices from (§9.6.3) -- at every level's floors,
+    /// negative ones included, for every lift a slide can make. Read as the
+    /// floor, the lifted origin puts a node whose floor is a slab's in the
+    /// slab below: counted, so this test is seen to fail without the
+    /// rounding.
+    #[test]
+    fn a_lifted_nodes_slab_is_its_floors() {
+        // `morph.wgsl`'s slab of a row, for a node at `level`.
+        let slab = |row: f32, level: u32| {
+            let h = (32u32 << level) as f32;
+            (row / h).floor() * h
+        };
+        let mut unrounded_wrong = 0;
+        for level in 0..3u32 {
+            let height = 16i32 << level;
+            for k in -40..40 {
+                let floor = (k * height) as f32;
+                for lift in [0.0, -0.001, -0.01, -0.5, -1.0, -3.99, -4.0, -7.99] {
+                    let lifted = floor + lift;
+                    assert_eq!(node_floor(lifted), floor, "level {level}, floor {floor}, lift {lift}");
+                    assert_eq!(slab(node_floor(lifted), level), slab(floor, level));
+                    unrounded_wrong += usize::from(slab(lifted, level) != slab(floor, level));
+                }
+            }
+        }
+        assert!(unrounded_wrong > 0, "the lifted origin finds the floor's slab anyway");
+    }
+
+    /// The shaders read a node's floor through `node_floor`, the function
+    /// [`a_lifted_nodes_slab_is_its_floors`] holds to its CPU twin.
+    #[test]
+    fn the_shaders_find_a_sliding_nodes_slab_from_its_floor() {
+        assert!(include_str!("shaders/morph.wgsl").contains("return round(y / 16.0) * 16.0;"));
+        assert!(include_str!("shaders/mesh.wgsl")
+            .contains("morph_factor(on_lattice, node_floor(node_origin.y), morph_level)"));
+        assert!(include_str!("shaders/trees.wgsl")
+            .contains("let under = node_floor(origin.y) + in.instance_pos.y - 1.0;"));
+    }
+
     /// A usage snapshot with headroom everywhere, so each test below only
     /// has to change the one field it's exercising.
     fn roomy_usage() -> ArenaUsage {

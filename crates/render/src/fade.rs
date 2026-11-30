@@ -189,11 +189,19 @@ impl Fades {
         self.half = fade / 2;
     }
 
-    /// The hold's bias, for the test that shows what the issue's 0.01
-    /// would open ([`HOLD_BIAS`]).
-    #[cfg(test)]
+    /// The hold's bias, for the tests that show what the issue's 0.01
+    /// would open ([`HOLD_BIAS`]; `Renderer::set_hold_bias`).
     pub fn set_bias(&mut self, bias: f32) {
         self.bias = bias;
+    }
+
+    /// Nodes leaving whose hold is not over: drawn at full height beside
+    /// what replaces them.
+    pub fn holding(&self) -> usize {
+        self.slides
+            .values()
+            .filter(|s| s.leaving.is_some() && !s.held(self.half))
+            .count()
     }
 
     pub fn is_on(&self) -> bool {
@@ -203,6 +211,11 @@ impl Fades {
     /// Nodes sliding now: still to settle.
     pub fn len(&self) -> usize {
         self.slides.len()
+    }
+
+    /// Nothing slides.
+    pub fn is_empty(&self) -> bool {
+        self.slides.is_empty()
     }
 
     /// Where `id` stands now, in blocks below full height.
@@ -456,7 +469,7 @@ mod tests {
     fn run_out(f: &mut Fades, step: Duration) -> Vec<FadeStep> {
         let mut steps = Vec::new();
         for _ in 0..1000 {
-            if f.len() == 0 {
+            if f.is_empty() {
                 return steps;
             }
             let mut s = FadeStep::default();
@@ -529,6 +542,43 @@ mod tests {
         f.advance(ms(50), &mut s);
         let at = f.lift_of(id(1));
         assert_eq!(f.arrive(id(1), 1.0, true), at, "an edit mid-rise restarted it");
+    }
+
+    /// **#380's cost, made measurable**: the CPU of one frame's step of
+    /// 2,000 slides -- rising, holding and sinking -- and of handing the
+    /// changed lifts on. Budget, chosen in the issue: 0.05 ms on the M3. A
+    /// report, not a pass mark (a machine's clock is not CI's):
+    ///
+    /// ```text
+    /// cargo test -p cubara-render --release --lib -- --ignored --nocapture fade_cost_report
+    /// ```
+    #[test]
+    #[ignore = "a measurement: cargo test -p cubara-render --release --lib -- --ignored --nocapture fade_cost_report"]
+    fn fade_cost_report() {
+        let mut f = on();
+        for n in 0..2000 {
+            f.arrive(id(n), 1.0, false);
+            if n % 2 == 0 {
+                assert!(!f.leave(id(n), 1.0, true));
+            }
+        }
+        let mut out = FadeStep::default();
+        let mut mirror = vec![0.0f32; 2000];
+        let mut frames = 0u32;
+        let started = std::time::Instant::now();
+        while !f.is_empty() {
+            f.advance(FRAME, &mut out);
+            for &(i, l) in &out.lifts {
+                mirror[i.pos[0] as usize] = l;
+            }
+            frames += 1;
+        }
+        let took = started.elapsed();
+        println!(
+            "2,000 slides over {frames} frames: {:.4} ms a frame (budget 0.05 ms)",
+            took.as_secs_f64() * 1e3 / frames as f64
+        );
+        assert!(mirror.iter().all(|&l| l == 0.0 || l == -1.0));
     }
 
     #[test]
@@ -791,7 +841,7 @@ mod property {
             self.held.is_empty()
                 && self.in_flight.is_empty()
                 && self.queue.len() == 0
-                && self.drawn.fades.len() == 0
+                && self.drawn.fades.is_empty()
         }
     }
 
@@ -840,12 +890,6 @@ mod property {
                 k += 1;
                 delays[k % delays.len()]
             });
-            if std::env::var("FADE_TRACE").is_ok() {
-                eprintln!("seed {seed} frame {} step {step:?}: {:?}", w.frame, w.drawn.lift);
-                for (id, sl) in &w.drawn.fades.slides {
-                    eprintln!("    {id:?}: {sl:?}");
-                }
-            }
             w.assert_covered(0.0);
             // No node moves faster than a delta a half.
             let most = DELTA * step.as_secs_f32() / half.as_secs_f32() + 1e-4;
