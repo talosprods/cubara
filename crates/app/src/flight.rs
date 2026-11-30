@@ -66,6 +66,13 @@ pub(crate) fn land_of(frame: &Frame) -> Vec<bool> {
 /// judged by it on the frame before ([`HoleTracker`]), and a hole and a
 /// stale pixel on the finished frame ([`confirm_holes`], [`stale_pixels`]).
 pub(crate) fn inside_land(land: &[bool], width: usize, i: usize) -> bool {
+    land[i] && land_on_four_sides(land, width, i)
+}
+
+/// Whether pixel `i` of a frame `width` pixels wide has `land` on all four
+/// sides of it, whatever it shows itself: [`inside_land`]'s neighbourhood,
+/// the one rule for both.
+fn land_on_four_sides(land: &[bool], width: usize, i: usize) -> bool {
     let w = width.max(1);
     let (x, y) = (i % w, i / w);
     let rows = land.len() / w;
@@ -73,11 +80,25 @@ pub(crate) fn inside_land(land: &[bool], width: usize, i: usize) -> bool {
         && x + 1 < w
         && y > 0
         && y + 1 < rows
-        && land[i]
         && land[i - 1]
         && land[i + 1]
         && land[i - w]
         && land[i + w]
+}
+
+/// **The see-through pixels of a settled frame** (issue #460): each shows
+/// [`NOTHING`] and has land on all four sides -- by [`inside_land`]'s rule,
+/// a pixel that would be inside land if it showed any. The flight's counters
+/// cannot see one: they hold each frame against the finished frame at its
+/// eye, and a crack the finished frame has too is no difference. In order.
+#[cfg(test)]
+pub(crate) fn see_through_pixels(frame: &Frame) -> Vec<u32> {
+    let land = land_of(frame);
+    let width = frame.width as usize;
+    (0..land.len())
+        .filter(|&i| !land[i] && land_on_four_sides(&land, width, i))
+        .map(|i| i as u32)
+        .collect()
 }
 
 /// The longest run of frames, at the flight's 60 Hz, that a pixel may show
@@ -2552,6 +2573,162 @@ mod tests {
         );
     }
 
+    /// Each of `poses` (a name, an eye, a look) loaded from nothing -- no
+    /// history, every node and far tile the eye's selection wants, drawn as
+    /// the game draws them, cleared to [`NOTHING`] -- and its see-through
+    /// pixels ([`see_through_pixels`]): one line per eye that shows any.
+    /// `CUBARA_SETTLED_ONLY=TEXT` keeps only the eyes whose name holds it;
+    /// `CUBARA_SETTLED_FRAMES=DIR` writes each frame that shows any there,
+    /// the pixels ringed. `None` without a GPU.
+    fn settled_see_through(mut poses: Vec<(String, [f32; 3], [f32; 3])>) -> Option<Vec<String>> {
+        if let Ok(only) = std::env::var("CUBARA_SETTLED_ONLY") {
+            poses.retain(|(name, _, _)| name.contains(&only));
+        }
+        let dumps = std::env::var("CUBARA_SETTLED_FRAMES")
+            .ok()
+            .map(std::path::PathBuf::from);
+        let mut found = Vec::new();
+        for (name, eye, look) in poses {
+            let flight = Flight {
+                start: eye,
+                look,
+                ..gate_flight("down")
+            };
+            let mut settled = Streamed::new(&flight, false)?;
+            settled.far.reselect();
+            settled.settle(&flight, eye);
+            let frame = settled.renderer.read_frame()?;
+            let land = land_of(&frame).iter().filter(|l| **l).count();
+            let through = see_through_pixels(&frame);
+            let width = frame.width;
+            let at: Vec<(u32, u32)> = through.iter().map(|&i| (i % width, i / width)).collect();
+            println!(
+                "{name}: eye {eye:?}, land on {land} pixels, {} see-through {:?}",
+                at.len(),
+                &at[..at.len().min(12)]
+            );
+            if !at.is_empty() {
+                if let Some(dir) = &dumps {
+                    let _ = std::fs::create_dir_all(dir);
+                    let mut marked = frame.clone();
+                    mark_pixels(&mut marked, &through);
+                    let slug: String = name
+                        .chars()
+                        .map(|c| match c {
+                            '+' => 'p',
+                            '-' => 'm',
+                            c if c.is_ascii_alphanumeric() => c,
+                            _ => '_',
+                        })
+                        .collect();
+                    save(&dir.join(format!("settled-{slug}.png")), &marked);
+                }
+                found.push(format!(
+                    "{name}: {} at {:?}",
+                    at.len(),
+                    &at[..at.len().min(12)]
+                ));
+            }
+        }
+        Some(found)
+    }
+
+    /// **The down flight's pit floor shows nothing through it, settled**
+    /// (issue #460). The gate's down flight passes eye (137.11, 191.78,
+    /// 72.55) at about 12.33 s; main draws a line of single see-through
+    /// pixels across a level-1 pit floor 240 blocks out there -- (1902, 925)
+    /// to (1906, 929) at 1920 x 1080 -- in the finished frame too, so the
+    /// flight's counters, which hold a frame against the finished frame,
+    /// never saw it. A wall the morph turned over: its foot, further from
+    /// the eye, moved by a larger factor than its top and passed it, and the
+    /// arena drops a node's walls by the way they face as built
+    /// (`cubara_world::morph::morph_metric`). At the flight's eyes from
+    /// 12.32 to 12.41 s, settled from nothing: no see-through pixel. Red
+    /// with the morph's vertical part taken at each vertex again (9 pixels
+    /// at 12.33 s: the line and four more). GPU-backed; under a minute.
+    #[test]
+    #[ignore = "GPU, settles the down flight's eyes from nothing: cargo test --release -p cubara the_down_flights_pit_floor -- --ignored --nocapture"]
+    fn the_down_flights_pit_floor_shows_nothing_through_it_settled() {
+        let _ = env_logger::builder().is_test(true).try_init();
+        let down = gate_flight("down");
+        let mut poses = vec![(
+            "the down flight at 12.33 s".to_string(),
+            [137.11, 191.78, 72.55],
+            down.look,
+        )];
+        for t in [12.32f32, 12.35, 12.38, 12.41] {
+            poses.push((
+                format!("the down flight at {t:.2} s"),
+                eye_at(&down, t),
+                down.look,
+            ));
+        }
+        let Some(found) = settled_see_through(poses) else {
+            cubara_render::headless::skip_or_require_gpu(
+                "the_down_flights_pit_floor_shows_nothing_through_it_settled",
+            );
+            return;
+        };
+        assert!(
+            found.is_empty(),
+            "the down flight's settled frames show nothing through land: {found:#?}"
+        );
+    }
+
+    /// **A settled frame shows nothing through land** (issue #460), by
+    /// [`see_through_pixels`]' rule -- the flight's `inside_land` -- at the
+    /// gate's three eyes (`bench::GATE_EYES`), four ways each, pitched as
+    /// `--bench gate` turns them; and with `CUBARA_SETTLED_EVERY=S`, every
+    /// `S` seconds along the gate's four flights (`CUBARA_SETTLED_FLIGHTS=low,down`:
+    /// only those). See [`settled_see_through`] for the other switches.
+    ///
+    /// **Red at the time of writing, for a class this test found and #460
+    /// does not fix**: at the ground eye (8, 40, 8), 2 or 3 single pixels a
+    /// direction, 900 to 2,000 blocks out, just under a far ridge's skyline
+    /// -- the far terrain's range (main draws them too). GPU-backed; about
+    /// ten seconds an eye.
+    #[test]
+    #[ignore = "GPU, settles eyes from nothing: cargo test --release -p cubara settled_frames_show -- --ignored --nocapture"]
+    fn settled_frames_show_nothing_through_land() {
+        let _ = env_logger::builder().is_test(true).try_init();
+        let mut poses: Vec<(String, [f32; 3], [f32; 3])> = Vec::new();
+        for gate in crate::bench::GATE_EYES {
+            for k in 0..4 {
+                let yaw = k as f32 * std::f32::consts::FRAC_PI_2;
+                poses.push((
+                    format!("{} looking {}", gate.name, ["+x", "+z", "-x", "-z"][k]),
+                    gate.eye,
+                    [yaw.cos(), -0.25, yaw.sin()],
+                ));
+            }
+        }
+        if let Some(every) = std::env::var("CUBARA_SETTLED_EVERY")
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok())
+        {
+            let names = std::env::var("CUBARA_SETTLED_FLIGHTS")
+                .unwrap_or_else(|_| "low,high,down,peak".into());
+            for name in names.split(',') {
+                let f = gate_flight(name);
+                let mut t = every;
+                while t < f.seconds {
+                    poses.push((format!("{name} at {t:.2} s"), eye_at(&f, t), f.look));
+                    t += every;
+                }
+            }
+        }
+        let Some(found) = settled_see_through(poses) else {
+            cubara_render::headless::skip_or_require_gpu(
+                "settled_frames_show_nothing_through_land",
+            );
+            return;
+        };
+        assert!(
+            found.is_empty(),
+            "settled frames show nothing through land: {found:#?}"
+        );
+    }
+
     /// The most pixels of one frame the slow machine's flight may show as
     /// flicker ([`a_slow_machine_shows_no_land_drawn_before_as_nothing`]):
     /// the old detail's skyline while a swap is late. **Chosen, not
@@ -2997,6 +3174,30 @@ mod tests {
         let mut land = [true; 25];
         land[12] = false;
         assert_eq!(inside(&land, 5), vec![6, 8, 16, 18]);
+    }
+
+    /// **A see-through pixel shows nothing with land on all four sides**
+    /// (issue #460), by `inside_land`'s rule: a line of single pixels
+    /// across land, one a pixel apart diagonally, is three of them; a
+    /// pixel on the border, one with nothing beside it (a skyline, a gap
+    /// two wide) and land itself are none.
+    #[test]
+    fn a_see_through_pixel_shows_nothing_with_land_on_four_sides() {
+        let frame = picture(&[
+            "#.######", // on the border: none
+            "##.#####", // (2,1): land on four sides
+            "###.####", // (3,2)
+            "####.###", // (4,3)
+            "#####..#", // a gap two wide: none
+            "########",
+        ]);
+        let width = frame.width;
+        let at: Vec<(u32, u32)> = see_through_pixels(&frame)
+            .iter()
+            .map(|&i| (i % width, i / width))
+            .collect();
+        assert_eq!(at, vec![(2, 1), (3, 2), (4, 3)]);
+        assert!(see_through_pixels(&picture(&["###", "###", "###"])).is_empty());
     }
 
     /// **Land drawn, then missing, is flicker; land never drawn yet is
