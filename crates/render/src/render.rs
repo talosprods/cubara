@@ -412,8 +412,9 @@ pub struct MorphParams {
     pub squash: f32,
     /// How far, in blocks, the squash moves every ring's vertical reach
     /// from the eye: the metric's vertical part is
-    /// `max(v, squash * (v - shift))`, so height counts once near the eye
-    /// (`cubara_world::morph::squashed_height`, whose
+    /// `max(v, squash * (v - shift))`, `v` the distance to the vertex's
+    /// slab (`cubara_world::morph::slab_gap`), so height counts once near
+    /// the eye (`cubara_world::morph::squashed_height`, whose
     /// `vertical_shift_blocks` gives the selection's own value).
     pub shift: f32,
 }
