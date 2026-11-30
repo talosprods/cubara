@@ -2489,6 +2489,69 @@ mod tests {
     /// every drawn node it did not reach, and 501 along the skyline when the
     /// far terrain's stand-in was taken down before the next was generated
     /// (§9.13). GPU-backed; minutes.
+    /// One of the gate's four flights by name -- `low`, `high`, `down` or
+    /// `peak` (toward it) -- as `--bench flight` flies it (`ROADMAP.md`'s
+    /// gate item 0, the lead's bench commands).
+    fn gate_flight(name: &str) -> Flight {
+        let (start, look, seconds) = match name {
+            "low" => ([8.0, 120.0, 8.0], [1.0, -0.15, 0.3], 20.0),
+            "high" => ([8.0, 400.0, 8.0], [1.0, -0.35, 0.3], 20.0),
+            "down" => ([8.0, 450.0, 8.0], [0.4, -0.8, 0.2], 15.0),
+            "peak" => {
+                let (start, look) = toward_peak(&cubara_world::WorldGen::new(
+                    cubara_world::World::new().seed(),
+                ));
+                (start, look, 30.0)
+            }
+            _ => panic!("no gate flight {name:?}: low, high, down or peak"),
+        };
+        Flight {
+            start,
+            look,
+            speed: FLY_SPEED,
+            seconds,
+            fps: 60,
+            every: 0.25,
+            size: (1920, 1080),
+            quality: FarQuality::High,
+            far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
+            morph: true,
+        }
+    }
+
+    /// **The gate's four flights show no land drawn before as nothing on
+    /// this machine** -- FLICKER, a term of gate item 0 that must be 0 --
+    /// flown as `--bench flight` flies them, with this machine's budget.
+    /// `CUBARA_FLIGHTS=down,high`: only those; `CUBARA_FLIGHT_FRAMES=DIR`:
+    /// the hole and flicker dumps written there. GPU-backed; minutes.
+    #[test]
+    #[ignore = "the gate's four flights, minutes: cargo test --release -p cubara the_gate_flights_show -- --ignored --nocapture"]
+    fn the_gate_flights_show_no_land_drawn_before_as_nothing() {
+        let _ = env_logger::builder().is_test(true).try_init();
+        let names = std::env::var("CUBARA_FLIGHTS").unwrap_or_else(|_| "low,high,down,peak".into());
+        let dumps = std::env::var("CUBARA_FLIGHT_FRAMES")
+            .ok()
+            .map(std::path::PathBuf::from);
+        let threads = crate::threads::ThreadBudget::of_this_machine();
+        let mut flickered = Vec::new();
+        for name in names.split(',') {
+            let Some(report) = fly_with(&gate_flight(name), dumps.as_deref(), None, threads) else {
+                cubara_render::headless::skip_or_require_gpu(
+                    "the_gate_flights_show_no_land_drawn_before_as_nothing",
+                );
+                return;
+            };
+            println!("{name}: {}", report.line());
+            if report.flicker_frames().frames > 0 {
+                flickered.push(format!("{name}: {}", report.line()));
+            }
+        }
+        assert!(
+            flickered.is_empty(),
+            "land drawn before shown as nothing: {flickered:#?}"
+        );
+    }
+
     /// The most pixels of one frame the slow machine's flight may show as
     /// flicker ([`a_slow_machine_shows_no_land_drawn_before_as_nothing`]):
     /// the old detail's skyline while a swap is late. **Chosen, not
@@ -2501,30 +2564,9 @@ mod tests {
     fn a_slow_machine_shows_no_land_drawn_before_as_nothing() {
         let _ = env_logger::builder().is_test(true).try_init();
         // `CUBARA_SLOW_FLIGHT=high|down|peak`: another of the gate's four
-        // flights, as `--bench flight` flies it (the low one by default).
-        let (start, look, seconds) = match std::env::var("CUBARA_SLOW_FLIGHT").as_deref() {
-            Ok("high") => ([8.0, 400.0, 8.0], [1.0, -0.35, 0.3], 20.0),
-            Ok("down") => ([8.0, 450.0, 8.0], [0.4, -0.8, 0.2], 15.0),
-            Ok("peak") => {
-                let (start, look) = toward_peak(&cubara_world::WorldGen::new(
-                    cubara_world::World::new().seed(),
-                ));
-                (start, look, 30.0)
-            }
-            _ => ([8.0, 120.0, 8.0], [1.0, -0.15, 0.3], 20.0),
-        };
-        let flight = Flight {
-            start,
-            look,
-            speed: FLY_SPEED,
-            seconds,
-            fps: 60,
-            every: 0.25,
-            size: (1920, 1080),
-            quality: FarQuality::High,
-            far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
-            morph: true,
-        };
+        // flights (the low one by default).
+        let name = std::env::var("CUBARA_SLOW_FLIGHT").unwrap_or_else(|_| "low".into());
+        let flight = gate_flight(&name);
         let slow = std::env::var("CUBARA_SLOW")
             .ok()
             .and_then(|s| s.parse().ok())

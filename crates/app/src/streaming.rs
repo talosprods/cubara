@@ -187,6 +187,42 @@ impl Selection {
     }
 }
 
+/// **What a search's answer is sure is hidden** (#454): what it did not see
+/// and that lies nearer its camera's node than the nearest node it met that
+/// nothing is known about ([`visibility::Sight::sure_within`]). A search can
+/// only say what it reached; this is the part of the rest it can vouch for.
+/// When the camera outruns the meshes the unknown is all round it and
+/// nothing is sure -- drawn ground stays, seen or not. When the search met
+/// no unknown node, everything it did not see is hidden, as before #454.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Sure {
+    camera: Option<NodeKey>,
+    within: i32,
+}
+
+impl Sure {
+    /// Nothing is sure: what a streamer knows before its first answer.
+    const NOTHING: Sure = Sure {
+        camera: None,
+        within: 0,
+    };
+
+    fn of(camera: Option<NodeKey>, sure_within: Option<i32>) -> Self {
+        Self {
+            camera,
+            within: sure_within.unwrap_or(i32::MAX),
+        }
+    }
+
+    /// Whether `node`, not seen (`seen`), is hidden for sure.
+    fn hidden<S: BuildHasher>(self, node: NodeKey, seen: &HashSet<NodeKey, S>) -> bool {
+        !seen.contains(&node)
+            && self
+                .camera
+                .is_some_and(|c| visibility::reach_chunks(c, node) < self.within)
+    }
+}
+
 /// Record that `node` has just left the selection, if it is worth
 /// measuring as a swap at all (design decision 1, issue #378): something
 /// selected still draws its space ([`Selection::replaced`]). A node nothing replaces is not a swap and is never
@@ -277,9 +313,10 @@ fn forget_visible_again<P: BuildHasher>(
 /// those are found from the loading nodes' side: each is looked up by its
 /// faces in a [`FaceIndex`] of them, and [`bare`] is asked only of a loading
 /// node beside at least one. Exactly the verdicts of testing every pair.
-fn can_unload_each<S: BuildHasher>(
+fn can_unload_each<S: BuildHasher, V: BuildHasher>(
     nodes: &[NodeKey],
     selection: &Selection,
+    (seen, sure): (&HashSet<NodeKey, V>, Sure),
     resident: &HashSet<NodeKey, S>,
     loading: &[NodeKey],
 ) -> Unloads {
@@ -287,15 +324,20 @@ fn can_unload_each<S: BuildHasher>(
     let mut waiting = Vec::new();
     let mut tiling = Vec::new();
     for (i, &node) in nodes.iter().enumerate() {
-        // Still selected: drawn where it belongs, whatever else is drawn.
+        // Still selected: drawn where it belongs, unless the search is sure
+        // nothing of it can be seen.
         if selection.contains(&node) {
+            leave[i] = sure.hidden(node, seen);
             continue;
         }
         tiling.clear();
         selection.tiling(node, &mut tiling);
         if tiling.is_empty() {
             leave[i] = true;
-        } else if tiling.iter().all(|r| resident.contains(r)) {
+        } else if tiling
+            .iter()
+            .all(|&r| resident.contains(&r) || sure.hidden(r, seen))
+        {
             waiting.push(i);
         }
     }
@@ -829,6 +871,9 @@ pub struct NodeStreaming {
     /// stays drawn while it is in it, seen or not, until the nodes that
     /// draw its space at the selection's own levels are drawn (#454).
     selection: Selection,
+    /// What of the selection that search did not see it is sure is hidden
+    /// ([`Sure`]).
+    sure: Sure,
     /// Whether that search found a way out to the sky
     /// ([`visibility::Sight::open_to_sky`]): what the far terrain is drawn
     /// for ([`far_in_sight`](Self::far_in_sight)).
@@ -898,6 +943,8 @@ struct SearchDone {
     /// it is in it, seen or not (#454).
     selection: Selection,
     visible: NodeSet,
+    /// What of the rest it is sure is hidden ([`Sure`]).
+    sure: Sure,
     open_to_sky: bool,
 }
 
@@ -962,6 +1009,7 @@ impl Searcher {
                         // Into the streamer's own hasher here, off the frame.
                         selection: Selection::of(desired),
                         visible: sight.nodes.into_iter().collect(),
+                        sure: Sure::of(sight.camera_node, sight.sure_within),
                         open_to_sky: sight.open_to_sky,
                     };
                     if done_tx.send(answer).is_err() {
@@ -1052,6 +1100,7 @@ impl NodeStreaming {
             links: Arc::new(HashMap::new()),
             visible: NodeSet::default(),
             selection: Selection::default(),
+            sure: Sure::NOTHING,
             open_to_sky: true,
             visibility_stale: false,
             frames_since_visibility: 0,
@@ -1165,6 +1214,7 @@ impl NodeStreaming {
         self.links = Arc::new(HashMap::new());
         self.visible.clear();
         self.selection = Selection::default();
+        self.sure = Sure::NOTHING;
         self.open_to_sky = true;
         self.visibility_stale = false;
         // A search still running was for the old world's links; moving the
@@ -1243,17 +1293,20 @@ impl NodeStreaming {
         }
         self.visible = done.visible;
         self.selection = done.selection;
+        self.sure = done.sure;
         self.open_to_sky = done.open_to_sky;
 
-        // **What is drawn stays drawn while it is selected, seen or not**
-        // (#454, the owner's rule of 2026-11-29). The search decides what is
-        // *asked for*; it does not take away what is drawn. A search can only
-        // say what it reached, and on a machine slower than the camera it
-        // reaches little: an answer whose camera had flown into ground no
-        // mesh had arrived for yet reached 7 nodes, and every drawn node it
-        // did not reach was let go at once -- half the screen sky. So a drawn
-        // node leaves only when the selection has moved on from it, and then
-        // only once what draws its space at the selection's levels is drawn
+        // **What is drawn stays drawn while it is selected -- unless the
+        // search is sure it is hidden** (#454, the owner's rule of
+        // 2026-11-29). A search can only say what it reached, and on a
+        // machine slower than the camera it reaches little: an answer whose
+        // camera had flown into ground no mesh had arrived for yet reached 7
+        // nodes, and every drawn node it did not reach was let go at once --
+        // half the screen sky. What it did not reach is hidden only where it
+        // is sure ([`Sure`]: nearer than any node it met that nothing is
+        // known about); the rest stays drawn. And a drawn node the selection
+        // has moved on from leaves only once what draws its space at the
+        // selection's levels is drawn, where it may be seen
         // (`leave_or_hold`) -- or its space has left the render distance.
         // A node seen visible again before it ever swapped was not a swap
         // (issue #378's done-when list) -- drop any pending measurement of it
@@ -1263,7 +1316,7 @@ impl NodeStreaming {
             .resident
             .iter()
             .copied()
-            .filter(|n| !self.selection.contains(n))
+            .filter(|&n| !self.selection.contains(&n) || self.sure.hidden(n, &self.visible))
             .collect();
         // This search's answer is what first makes each of these nodes stale
         // (if nothing already had); #378 decision 1 starts the clock here,
@@ -1454,12 +1507,14 @@ impl NodeStreaming {
                     Arc::make_mut(&mut self.links).insert(built.node, built.links);
                     self.visibility_stale = true;
                 }
-                // Left the selection while it was being meshed: remember what
-                // it joins, but do not upload it. Out of sight is no reason:
-                // what is drawn stays drawn while it is selected, and a node
-                // still asked for is either seen or draws a held node's
-                // space (`follow_visibility`).
-                if !self.selection.contains(&built.node) {
+                // Left the selection, or found hidden for sure, while it was
+                // being meshed: remember what it joins, but do not upload it.
+                // Merely not seen is no reason: a node still asked for is
+                // seen, or draws a held node's space where the search cannot
+                // tell (`take_answer`).
+                if !self.selection.contains(&built.node)
+                    || self.sure.hidden(built.node, &self.visible)
+                {
                     return None;
                 }
                 self.resident.insert(built.node);
@@ -1483,7 +1538,13 @@ impl NodeStreaming {
         // again after an edit is in it too, and is not bare.
         let loading: Vec<NodeKey> = self.mesh_pool.in_flight().collect();
         let held: Vec<NodeKey> = self.held.iter().copied().collect();
-        let verdicts = can_unload_each(&held, &self.selection, &self.resident, &loading);
+        let verdicts = can_unload_each(
+            &held,
+            &self.selection,
+            (&self.visible, self.sure),
+            &self.resident,
+            &loading,
+        );
         let ready: Vec<NodeKey> = held
             .into_iter()
             .zip(verdicts.leave)
@@ -1518,7 +1579,13 @@ impl NodeStreaming {
         // stale node waits for the bare ones beside it as well as for its
         // replacements.
         let seen = loading_nodes(&self.visible, &self.resident);
-        let verdicts = can_unload_each(&stale, &self.selection, &self.resident, &seen);
+        let verdicts = can_unload_each(
+            &stale,
+            &self.selection,
+            (&self.visible, self.sure),
+            &self.resident,
+            &seen,
+        );
         let (leave, hold): (Vec<_>, Vec<_>) = stale
             .into_iter()
             .zip(verdicts.leave)
@@ -1529,7 +1596,12 @@ impl NodeStreaming {
         for &n in &hold {
             tiling.clear();
             self.selection.tiling(n, &mut tiling);
-            replacing.extend(tiling.iter().copied());
+            replacing.extend(
+                tiling
+                    .iter()
+                    .copied()
+                    .filter(|&r| !self.sure.hidden(r, &self.visible)),
+            );
         }
         Stale {
             leave: leave.into_iter().map(|(n, _)| n).collect(),
@@ -1814,28 +1886,35 @@ mod tests {
                 links.retain(|&n, _| worth_remembering(n, &desired));
                 let visible = sight.nodes;
                 let selection = Selection::of(desired.iter().copied());
-                // Drawn nodes the selection has moved on from: held while
-                // what tiles their space is not all drawn -- and that asked
-                // for, seen or not -- gone at once otherwise.
+                let sure = Sure::of(sight.camera_node, sight.sure_within);
+                // Drawn nodes the selection has moved on from, or hidden for
+                // sure: held while what tiles their space where it may be
+                // seen is not all drawn -- and that asked for, seen or not --
+                // gone at once otherwise.
                 let stale: Vec<NodeKey> = resident
                     .iter()
                     .copied()
-                    .filter(|n| !selection.contains(n))
+                    .filter(|&n| !selection.contains(&n) || sure.hidden(n, &visible))
                     .collect();
                 let mut replacing: HashSet<NodeKey> = HashSet::new();
                 let held: HashSet<NodeKey> = stale
                     .iter()
                     .copied()
                     .filter(|&n| {
+                        if selection.contains(&n) {
+                            return false;
+                        }
                         let mut tiling = Vec::new();
                         selection.tiling(n, &mut tiling);
-                        tiling.retain(|r| !resident.contains(r));
+                        tiling.retain(|&r| !resident.contains(&r) && !sure.hidden(r, &visible));
                         let waits = !tiling.is_empty();
                         replacing.extend(tiling);
                         waits
                     })
                     .collect();
-                resident.retain(|n| selection.contains(n) || held.contains(n));
+                resident.retain(|&n| {
+                    (selection.contains(&n) && !sure.hidden(n, &visible)) || held.contains(&n)
+                });
                 let to_load: Vec<NodeKey> = visible
                     .iter()
                     .copied()
@@ -2211,7 +2290,8 @@ mod tests {
     }
 
     /// An answer from `center` of `s`'s current search that selects
-    /// `selected` and sees `seen`.
+    /// `selected` and sees `seen`, and is sure of nothing else -- the search
+    /// of a camera that has outrun the meshes ([`Sure::NOTHING`]).
     fn answer_of(
         s: &NodeStreaming,
         center: ChunkCoord,
@@ -2225,6 +2305,7 @@ mod tests {
             forget: Vec::new(),
             selection: Selection::of(selected),
             visible: seen.into_iter().collect(),
+            sure: Sure::NOTHING,
             open_to_sky: true,
         }
     }
@@ -2235,14 +2316,16 @@ mod tests {
         node::desired_nodes_3d(center, VERTICAL_LOD_SQUASH, node::DEFAULT_RING_SCHEDULE)
     }
 
-    /// **Drawn ground stays while it is selected, seen or not** (#454, the
-    /// owner's rule of 2026-11-29). A search can only say what it reached,
-    /// and on a machine slower than the camera it reaches little: on the
-    /// low flight with one mesh worker ten times slow, the camera flew into
-    /// ground no mesh had arrived for, an answer saw 7 nodes, and every
-    /// drawn node it did not reach was let go at once -- 6,292 of them, half
-    /// the screen sky. Every node of the selection drawn, an answer that
-    /// sees one: nothing leaves, nothing is held, nothing is asked for.
+    /// **Drawn ground stays while it is selected, seen or not, where the
+    /// search cannot be sure it is hidden** (#454, the owner's rule of
+    /// 2026-11-29). A search can only say what it reached, and on a machine
+    /// slower than the camera it reaches little: on the low flight with one
+    /// mesh worker ten times slow, the camera flew into ground no mesh had
+    /// arrived for, an answer saw 7 nodes, and every drawn node it did not
+    /// reach was let go at once -- 6,292 of them, half the screen sky. Every
+    /// node of the selection drawn, an answer that sees one and is sure of
+    /// nothing else ([`Sure::NOTHING`]): nothing leaves, nothing is held,
+    /// nothing is asked for.
     #[test]
     fn drawn_ground_stays_while_it_is_selected_seen_or_not() {
         let mut s = real_streaming();
@@ -2336,36 +2419,140 @@ mod tests {
         }
     }
 
-    /// A mesh that lands is drawn while its node is selected, seen or not --
-    /// a held node's unseen replacement is one -- and not once its node has
-    /// left the selection, though what it joins is remembered.
+    /// A mesh that lands is drawn while its node is selected and may be
+    /// seen -- a held node's unseen replacement is one -- and not once its
+    /// node has left the selection, or the search is sure it is hidden;
+    /// what it joins is remembered either way.
     #[test]
     fn a_mesh_lands_drawn_if_it_is_selected_seen_or_not() {
         let mut s = real_streaming();
         let center = ChunkCoord::new(3, 4, -2);
-        s.selection = Selection::of(selection_round(center));
-        let (unseen, gone) = (NodeKey::containing(center, 0), NodeKey::new(0, [500, 4, 0]));
+        let selected = selection_round(center);
+        let camera = NodeKey::containing(center, 0);
+        s.selection = Selection::of(selected.iter().copied());
+        s.sure = Sure {
+            camera: Some(camera),
+            within: 6,
+        };
+        let near = NodeKey::containing(ChunkCoord::new(5, 4, -2), 0);
+        let unseen = selected
+            .iter()
+            .copied()
+            .find(|&n| visibility::reach_chunks(camera, n) > 20)
+            .expect("a node far out");
+        let gone = NodeKey::new(0, [500, 4, 0]);
+        assert!(s.selection.contains(&near) && !s.selection.contains(&gone));
         let world = Arc::new(World::new().snapshot());
-        for n in [unseen, gone] {
+        for n in [unseen, near, gone] {
             s.mesh_pool
                 .request(&world, &s.registry, &s.layer_of, n, s.blocks);
         }
         let mut built = Vec::new();
         for _ in 0..4_000 {
             built.extend(s.mesh_pool.poll());
-            if built.len() == 2 {
+            if built.len() == 3 {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert_eq!(built.len(), 2, "the pool never meshed them");
+        assert_eq!(built.len(), 3, "the pool never meshed them");
         s.take_meshes(built);
         assert!(
             s.resident.contains(&unseen),
-            "selected and unseen: not drawn"
+            "selected, unseen, not sure: not drawn"
         );
+        assert!(!s.resident.contains(&near), "hidden for sure, drawn");
         assert!(!s.resident.contains(&gone), "drawn out of the selection");
-        assert!(s.links.contains_key(&gone), "what it joins forgotten");
+        assert!(
+            s.links.contains_key(&gone) && s.links.contains_key(&near),
+            "what they join forgotten"
+        );
+    }
+
+    /// **Ground the search is sure is hidden leaves** (#454): drawn and
+    /// selected, not seen, and nearer the camera's node than any node the
+    /// search met that nothing is known about. What lies as far out as that
+    /// stays, seen or not: the search cannot tell. A search that met no
+    /// unknown node is sure of everything it did not see -- the streamer
+    /// before #454, which keeps a hidden cave drawn behind a crack in the
+    /// ground in front of it out of a finished frame whose frame in flight
+    /// did not draw it (the down flight at t 12.33 s).
+    #[test]
+    fn ground_the_search_is_sure_is_hidden_leaves() {
+        let mut s = real_streaming();
+        let center = ChunkCoord::new(3, 4, -2);
+        let selected = selection_round(center);
+        let camera = NodeKey::containing(center, 0);
+        assert!(selected.contains(&camera));
+        let near = NodeKey::containing(ChunkCoord::new(5, 4, -2), 0);
+        let far = selected
+            .iter()
+            .copied()
+            .find(|&n| visibility::reach_chunks(camera, n) > 20)
+            .expect("a node far out");
+        s.resident.extend([camera, near, far]);
+        let mut done = answer_of(&s, center, selected.iter().copied(), [camera]);
+        done.sure = Sure {
+            camera: Some(camera),
+            within: 6,
+        };
+        let answered = s.take_answer(done);
+        assert_eq!(
+            answered.unload,
+            vec![to_node_id(near)],
+            "hidden for sure, and drawn"
+        );
+        assert!(
+            s.resident.contains(&far),
+            "beyond what it is sure of: stays"
+        );
+        assert!(s.resident.contains(&camera));
+        // Sure of everything: the far one goes too.
+        let mut done = answer_of(&s, center, selected.iter().copied(), [camera]);
+        done.sure = Sure::of(Some(camera), None);
+        let answered = s.take_answer(done);
+        assert_eq!(answered.unload, vec![to_node_id(far)]);
+    }
+
+    /// A node the selection has moved on from waits only for what of its
+    /// space may be seen: the selected nodes over it that the search is
+    /// sure are hidden are neither waited for nor asked for.
+    #[test]
+    fn a_swap_waits_for_none_of_its_space_the_search_is_sure_is_hidden() {
+        let mut s = real_streaming();
+        let center = ChunkCoord::new(3, 4, -2);
+        let selected = selection_round(center);
+        let coarse = NodeKey::containing(center, 2);
+        let tiles: Vec<NodeKey> = selected
+            .iter()
+            .copied()
+            .filter(|&n| contains(node_box(coarse), node_box(n)))
+            .collect();
+        assert_eq!(tiles.len(), 64);
+        s.resident.insert(coarse);
+        // The camera's node is one of them; the search sees it and one more.
+        let camera = NodeKey::containing(center, 0);
+        assert!(tiles.contains(&camera) && tiles[0] != camera);
+        let seen = [camera, tiles[0]];
+        let mut done = answer_of(&s, center, selected.iter().copied(), seen);
+        done.sure = Sure::of(Some(camera), None);
+        let answered = s.take_answer(done);
+        assert!(
+            s.held.contains(&coarse),
+            "let go before what may be seen was drawn"
+        );
+        let mut load = answered.load.clone();
+        load.sort();
+        let mut want = seen.to_vec();
+        want.sort();
+        assert_eq!(load, want, "asked for what is hidden for sure");
+        s.resident.insert(camera);
+        assert!(
+            s.release_held(&mut ()).is_empty(),
+            "let go before what is seen was drawn"
+        );
+        s.resident.insert(tiles[0]);
+        assert_eq!(s.release_held(&mut ()), vec![to_node_id(coarse)]);
     }
 
     /// A drawn node whose space has left the render distance -- nothing
@@ -2686,9 +2873,16 @@ mod tests {
             }
             visible.extend(loading.iter().copied());
             let selection = sel(&visible);
-            let pass = can_unload_each(&held, &selection, &resident, &loading);
+            // Sure, out to a few chunks round a camera at the origin, of
+            // what it did not see: some of the replacements hidden for sure.
+            let seen: HashSet<NodeKey> = loading.iter().copied().step_by(2).collect();
+            let sure = Sure {
+                camera: Some(NodeKey::new(0, [0, 0, 0])),
+                within: 20,
+            };
+            let pass = can_unload_each(&held, &selection, (&seen, sure), &resident, &loading);
             for (&h, &leave) in held.iter().zip(&pass.leave) {
-                let rule = can_unload_pairwise(h, &selection, &resident, &loading);
+                let rule = can_unload_pairwise(h, &selection, (&seen, sure), &resident, &loading);
                 assert_eq!(leave, rule, "round {round}: {h:?}");
                 let mut replacements = Vec::new();
                 selection.tiling(h, &mut replacements);
@@ -2733,7 +2927,14 @@ mod tests {
             }
         }
         let loading: Vec<NodeKey> = loading.into_iter().collect();
-        let pass = can_unload_each(&held, &sel(&visible), &resident, &loading);
+        let unseen: HashSet<NodeKey> = HashSet::new();
+        let pass = can_unload_each(
+            &held,
+            &sel(&visible),
+            (&unseen, Sure::NOTHING),
+            &resident,
+            &loading,
+        );
         assert_eq!(pass.work.waiting, held.len());
         let pairs = held.len() * loading.len();
         assert!(
@@ -3387,25 +3588,36 @@ mod tests {
         resident: &HashSet<NodeKey, S>,
         loading: &[NodeKey],
     ) -> bool {
-        can_unload_each(&[node], &sel(selected), resident, loading).leave[0]
+        let unseen: HashSet<NodeKey> = HashSet::new();
+        can_unload_each(
+            &[node],
+            &sel(selected),
+            (&unseen, Sure::NOTHING),
+            resident,
+            loading,
+        )
+        .leave[0]
     }
 
     /// [`can_unload`]'s rule as it reads, pair by pair: every loading node
     /// tested against `node`. The tests' oracle for [`can_unload_each`],
     /// which reaches the same verdicts without the pairs (#454).
-    fn can_unload_pairwise<S: BuildHasher>(
+    fn can_unload_pairwise<S: BuildHasher, V: BuildHasher>(
         node: NodeKey,
         selection: &Selection,
+        (seen, sure): (&HashSet<NodeKey, V>, Sure),
         resident: &HashSet<NodeKey, S>,
         loading: &[NodeKey],
     ) -> bool {
         if selection.contains(&node) {
-            return false;
+            return sure.hidden(node, seen);
         }
         let mut replacements = Vec::new();
         selection.tiling(node, &mut replacements);
         replacements.is_empty()
-            || (replacements.iter().all(|r| resident.contains(r))
+            || (replacements
+                .iter()
+                .all(|&r| resident.contains(&r) || sure.hidden(r, seen))
                 && !loading
                     .iter()
                     .any(|&n| beside(node, n) && bare(n, resident)))
@@ -3514,6 +3726,7 @@ mod tests {
             forget: Vec<NodeKey>,
             selection: Selection,
             visible: NodeSet,
+            sure: Sure,
         }
         /// The worst frame of everything counted.
         #[derive(Default)]
@@ -3605,6 +3818,7 @@ mod tests {
             let mut held = NodeSet::default();
             let mut visible = NodeSet::default();
             let mut selection = Selection::default();
+            let mut sure = Sure::NOTHING;
             // Each node being meshed, and when its job is done (ms).
             let mut in_flight: HashMap<NodeKey, f64> = HashMap::new();
             let mut workers = vec![0.0f64; pool_size];
@@ -3653,6 +3867,7 @@ mod tests {
                         forget,
                         selection: Selection::of(desired),
                         visible: sight.nodes.into_iter().collect(),
+                        sure: Sure::of(sight.camera_node, sight.sure_within),
                     });
                 }
                 let mut asked = 0usize;
@@ -3677,10 +3892,11 @@ mod tests {
                     split(0, &mut lap);
                     visible = a.visible;
                     selection = a.selection;
+                    sure = a.sure;
                     let resident_stale: Vec<NodeKey> = resident
                         .iter()
                         .copied()
-                        .filter(|n| !selection.contains(n))
+                        .filter(|&n| !selection.contains(&n) || sure.hidden(n, &visible))
                         .collect();
                     let stale = &resident_stale;
                     split(1, &mut lap);
@@ -3691,8 +3907,13 @@ mod tests {
                     }
                     split(2, &mut lap);
                     let loading = loading_nodes(&visible, &resident);
-                    let verdicts =
-                        can_unload_each(&resident_stale, &selection, &resident, &loading);
+                    let verdicts = can_unload_each(
+                        &resident_stale,
+                        &selection,
+                        (&visible, sure),
+                        &resident,
+                        &loading,
+                    );
                     let (leave, hold): (Vec<NodeKey>, Vec<NodeKey>) = {
                         let (l, h): (Vec<_>, Vec<_>) = resident_stale
                             .iter()
@@ -3708,7 +3929,12 @@ mod tests {
                     for &h in &hold {
                         tiling.clear();
                         selection.tiling(h, &mut tiling);
-                        replacing.extend(tiling.iter().copied());
+                        replacing.extend(
+                            tiling
+                                .iter()
+                                .copied()
+                                .filter(|&r| !sure.hidden(r, &visible)),
+                        );
                     }
                     in_flight.retain(|n, _| visible.contains(n) || replacing.contains(n));
                     split(3, &mut lap);
@@ -3718,7 +3944,15 @@ mod tests {
                     let pairs = Instant::now();
                     let rule: Vec<bool> = resident_stale
                         .iter()
-                        .map(|&n| can_unload_pairwise(n, &selection, &resident, &loading))
+                        .map(|&n| {
+                            can_unload_pairwise(
+                                n,
+                                &selection,
+                                (&visible, sure),
+                                &resident,
+                                &loading,
+                            )
+                        })
                         .collect();
                     if count {
                         report
@@ -3834,7 +4068,7 @@ mod tests {
                         links.insert(*n, job.links);
                         stale_links = true;
                     }
-                    if !selection.contains(n) {
+                    if !selection.contains(n) || sure.hidden(*n, &visible) {
                         continue;
                     }
                     resident.insert(*n);
@@ -3850,7 +4084,13 @@ mod tests {
                     let began = Instant::now();
                     let loading: Vec<NodeKey> = in_flight.keys().copied().collect();
                     let held_now: Vec<NodeKey> = held.iter().copied().collect();
-                    let verdicts = can_unload_each(&held_now, &selection, &resident, &loading);
+                    let verdicts = can_unload_each(
+                        &held_now,
+                        &selection,
+                        (&visible, sure),
+                        &resident,
+                        &loading,
+                    );
                     let ready: Vec<NodeKey> = held_now
                         .iter()
                         .zip(&verdicts.leave)
@@ -3862,7 +4102,15 @@ mod tests {
                         let pairs = Instant::now();
                         let rule: Vec<bool> = held_now
                             .iter()
-                            .map(|&n| can_unload_pairwise(n, &selection, &resident, &loading))
+                            .map(|&n| {
+                                can_unload_pairwise(
+                                    n,
+                                    &selection,
+                                    (&visible, sure),
+                                    &resident,
+                                    &loading,
+                                )
+                            })
                             .collect();
                         if count {
                             report
