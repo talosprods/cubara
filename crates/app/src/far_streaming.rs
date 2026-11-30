@@ -12,12 +12,17 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex};
 
 use cubara_render::aggregate::Materials;
-use cubara_render::{FarDir, FarFace, FarParams, FarPatch, FarRole, FarSlot, Renderer};
+use cubara_render::{
+    FarDir, FarFace, FarParams, FarPatch, FarRole, FarSlot, PreparedPatch, Renderer,
+};
 #[cfg(test)]
 use cubara_voxel::ChunkCoord;
 use cubara_world::far::{self, FarView, Hole, PatchHeights, PatchKey, WithTrees};
 use cubara_world::node;
 use cubara_world::{TerrainBlocks, WorldGen};
+
+use crate::frame_work::{Count, Laps, Phase};
+use crate::threads::ThreadBudget;
 
 /// How far the far terrain reaches, in blocks: the owner's "262 km first"
 /// (2026-09-26, `PROPOSAL_FAR_VIEW.md`).
@@ -294,6 +299,14 @@ pub fn to_far_faces(p: &PatchHeights) -> Vec<FarFace> {
 }
 
 /// The renderer's form of a patch, with its `faces` ([`to_far_faces`]).
+/// `p`'s upload made ready ([`PreparedPatch::of`]): what a far worker
+/// hands over with the heights it generated, so the main thread only writes
+/// (#454).
+pub fn prepare_patch(p: &PatchHeights) -> PreparedPatch {
+    let faces = to_far_faces(p);
+    PreparedPatch::of(to_far_patch(p, &faces))
+}
+
 pub fn to_far_patch<'a>(p: &PatchHeights, faces: &'a [FarFace]) -> FarPatch<'a> {
     FarPatch {
         // The integer it is: the renderer subtracts its anchor from it
@@ -635,18 +648,20 @@ impl Queues {
 /// was asked for in, so a result from before a reset (a new world) is dropped.
 struct Pool {
     queues: Arc<(Mutex<Queues>, Condvar)>,
-    done: Receiver<(u64, PatchHeights)>,
+    done: Receiver<(u64, PatchHeights, PreparedPatch)>,
     _workers: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl Pool {
-    fn new() -> Self {
-        // Half the cores: the voxel mesher has the rest, and it is the one the
-        // player is standing in.
-        let workers = std::thread::available_parallelism()
-            .map(|n| n.get() / 2)
-            .unwrap_or(1)
-            .max(1);
+    /// `workers` threads (at least one): the far terrain's share of the
+    /// game's one budget of threads ([`crate::threads::ThreadBudget`], issue
+    /// #454), never a number of its own. It used to take half the hardware
+    /// threads on top of the mesh pool's all-but-one.
+    ///
+    /// Each patch generated `slow` times (1 in the game; a slow machine's
+    /// test sets more).
+    fn new(workers: usize, slow: u32) -> Self {
+        assert!(workers >= 1, "a far pool with no workers never generates");
         let queues = Arc::new((Mutex::new(Queues::default()), Condvar::new()));
         let (done_tx, done) = std::sync::mpsc::channel();
         let _workers = (0..workers)
@@ -657,8 +672,15 @@ impl Pool {
                     .name("cubara-far".into())
                     .spawn(move || {
                         while let Some((generation, (gen, trees), key)) = next_job(&queues) {
-                            let patch = far::generate_with(&gen, key, trees);
-                            if done.send((generation, patch)).is_err() {
+                            // The upload made ready here too: sorting and
+                            // walking a patch's faces is a worker's job,
+                            // not the frame's (#454).
+                            let mut patch = far::generate_with(&gen, key, trees);
+                            for _ in 1..slow {
+                                patch = far::generate_with(&gen, key, trees);
+                            }
+                            let prepared = prepare_patch(&patch);
+                            if done.send((generation, patch, prepared)).is_err() {
                                 break;
                             }
                         }
@@ -671,6 +693,12 @@ impl Pool {
             done,
             _workers,
         }
+    }
+
+    /// How many worker threads the pool runs: what it was made with.
+    #[cfg(test)]
+    fn workers(&self) -> usize {
+        self._workers.len()
     }
 
     fn with_queues(&self, change: impl FnOnce(&mut Queues)) {
@@ -910,6 +938,29 @@ impl FarPlan {
         }
     }
 
+    /// Whether everything the stand-in of patches `keys` draws is drawn by
+    /// something else now: by the voxels (`voxels.drawn`) -- or, unless a
+    /// strip `waits` for a stand-in of its own, which will replace this one
+    /// once it is generated, by a patch of the far terrain's selection that
+    /// holds it and is generated.
+    fn replaced(&self, keys: &[PatchKey], voxels: VoxelBox, waits: bool) -> bool {
+        keys.iter().all(|&k| {
+            let [ox, oz] = k.origin();
+            let size = k.size();
+            let d = voxels.drawn;
+            let voxels_draw = d.min[0] <= ox as f64
+                && (ox + size) as f64 <= d.max[0]
+                && d.min[2] <= oz as f64
+                && (oz + size) as f64 <= d.max[2];
+            voxels_draw
+                || !waits
+                    && (k.level..=k.level + 16).any(|level| {
+                        let p = PatchKey::containing(level, ox, oz);
+                        self.wanted.contains(&p) && self.heights.contains_key(&p)
+                    })
+        })
+    }
+
     /// Draw `now` as the stand-in from this frame on, if it is not what is
     /// drawn already: the old one leaves and the new one arrives in the
     /// same frame.
@@ -977,11 +1028,24 @@ impl FarPlan {
         } else {
             (voxels.drawn, Vec::new())
         };
-        self.show_standin(
-            (!standin.is_empty()).then_some((voxels, standin)),
-            &mut step,
-        );
         let mut step = self.select(eye, screen_height, hole, drawn, step);
+        // **The stand-in drawn now stays until what replaces it is drawn**
+        // (#454, the owner's rule of 2026-11-29): the next stand-in, or the
+        // voxels -- or, once no strip waits any more, the far terrain's own
+        // patches. The box can move on again before the next stand-in's
+        // patches are generated -- on a slow machine it does, every time --
+        // and taking this one down then left its strip to the far terrain:
+        // to patches nobody had generated, or to its coarser quads, whose
+        // peaks are lower than level 3's (#443). On the low flight with one
+        // far worker ten times slow: a band of sky along the skyline across
+        // the whole screen at t 10.91 s.
+        let waits = standin_keys(voxels).is_some_and(|keys| !keys.is_empty());
+        let now = (!standin.is_empty()).then_some((voxels, standin));
+        let now = match (&self.standin, now) {
+            (Some(old), None) if !self.replaced(&old.1, voxels, waits) => Some(old.clone()),
+            (_, now) => now,
+        };
+        self.show_standin(now, &mut step);
         // Last, so nothing the eye wants now is asked for behind it.
         if on {
             self.ring_round(voxels.wanted, &mut step);
@@ -1130,6 +1194,10 @@ pub struct FarStreaming {
     /// ([`standin_keys`]): the same patches as the far terrain's when a key
     /// is both, in slots of their own, cut to the strip.
     standin_slots: HashMap<PatchKey, FarSlot>,
+    /// Each patch's upload, made ready by the worker that generated it
+    /// ([`prepare_patch`]), for as long as the plan holds the patch: it can
+    /// arrive, leave and arrive again, and the main thread only writes.
+    uploads: Uploads,
     materials: Materials,
     /// Said once when the renderer runs out of slots, not every frame.
     warned_full: bool,
@@ -1139,16 +1207,56 @@ pub struct FarStreaming {
     density_told: bool,
 }
 
+/// The far patches' uploads made ready off the main thread (#454), kept
+/// beside the plan's heights and dropped with them.
+#[derive(Default)]
+struct Uploads {
+    ready: HashMap<PatchKey, PreparedPatch>,
+    /// Patches whose upload had to be made ready on the main thread after
+    /// all: none, while every patch comes through the pool.
+    made_here: u64,
+}
+
+impl Uploads {
+    /// What a worker handed over with a patch.
+    fn keep(&mut self, key: PatchKey, prepared: PreparedPatch) {
+        self.ready.insert(key, prepared);
+    }
+
+    /// Drop the uploads of patches the plan no longer holds.
+    fn follow(&mut self, plan: &FarPlan) {
+        self.ready.retain(|k, _| plan.patch(*k).is_some());
+    }
+
+    /// The upload of `key`'s patch `patch`, made ready here if no worker
+    /// did.
+    fn of(&mut self, key: PatchKey, patch: &PatchHeights) -> &PreparedPatch {
+        let made_here = &mut self.made_here;
+        self.ready.entry(key).or_insert_with(|| {
+            *made_here += 1;
+            prepare_patch(patch)
+        })
+    }
+
+    fn clear(&mut self) {
+        self.ready.clear();
+    }
+}
+
 impl FarStreaming {
-    pub fn new(seed: u64, quality: FarQuality) -> Self {
+    /// The far terrain for the world of `seed`, drawn at `quality`, its
+    /// patches generated by `threads.far` workers -- its share of the game's
+    /// one budget of threads (issue #454).
+    pub fn new(seed: u64, quality: FarQuality, threads: ThreadBudget) -> Self {
         Self {
             gen: WorldGen::new(seed),
             seed,
             generation: 0,
-            pool: Pool::new(),
+            pool: Pool::new(threads.far, threads.slow),
             plan: FarPlan::new(quality, FAR_VIEW_RADIUS),
             slots: HashMap::new(),
             standin_slots: HashMap::new(),
+            uploads: Uploads::default(),
             materials: far_materials(),
             warned_full: false,
             trees: None,
@@ -1222,6 +1330,7 @@ impl FarStreaming {
             renderer.far_remove(slot);
         }
         self.plan.clear();
+        self.uploads.clear();
         self.pool.clear();
         self.generation += 1;
         self.gen = WorldGen::new(seed);
@@ -1248,12 +1357,29 @@ impl FarStreaming {
     /// missing -- and, a little ahead, for what will be -- and stand in for
     /// a strip of the box still loading ([`FarPlan::step`]).
     pub fn update(&mut self, renderer: &mut Renderer, eye: [f32; 3], voxels: VoxelBox) {
-        while let Ok((generation, patch)) = self.pool.done.try_recv() {
+        self.update_lapped(renderer, eye, voxels, &mut ());
+    }
+
+    /// [`update`](Self::update), telling `laps` where its work went as it
+    /// goes (issue #454): the patches taken, the plan, the asks, the uploads
+    /// -- and how many of each. No clock in here: the caller's `laps` reads
+    /// one or not, and the game's does not.
+    pub fn update_lapped(
+        &mut self,
+        renderer: &mut Renderer,
+        eye: [f32; 3],
+        voxels: VoxelBox,
+        laps: &mut impl Laps,
+    ) {
+        while let Ok((generation, patch, prepared)) = self.pool.done.try_recv() {
             if generation != self.generation {
                 continue;
             }
+            laps.count(Count::FarArrivals, 1);
+            self.uploads.keep(patch.key, prepared);
             self.plan.take(patch);
         }
+        laps.lap(Phase::FarArrivals);
         if !self.density_told {
             let density = self.trees.map(cubara_world::far_trees::density);
             renderer.set_far_tree_density(&density.unwrap_or_default());
@@ -1269,6 +1395,8 @@ impl FarStreaming {
         let step = self.plan.step(eye64, renderer.size().1, voxels, || {
             slots.keys().copied().collect()
         });
+        self.uploads.follow(&self.plan);
+        laps.lap(Phase::FarPlan);
         // The hole this frame's far terrain is drawn with: the box the
         // voxels want while the stand-in draws the strip, else the box they
         // draw.
@@ -1276,6 +1404,7 @@ impl FarStreaming {
         renderer.set_far_params(to_far_params(hole, self.materials));
         for key in step.standin_leave {
             if let Some(slot) = self.standin_slots.remove(&key) {
+                laps.count(Count::FarFreed, 1);
                 renderer.far_remove(slot);
             }
         }
@@ -1285,6 +1414,8 @@ impl FarStreaming {
                     continue;
                 };
                 let faces = standin_faces(patch, strip);
+                laps.count(Count::FarInserts, 1);
+                laps.count(Count::FarBytes, face_bytes(&faces));
                 match renderer.far_insert_as(to_far_patch(patch, &faces), FarRole::StandIn) {
                     Some(slot) => {
                         let trees = standin_trees(patch, strip);
@@ -1305,6 +1436,11 @@ impl FarStreaming {
             }
         }
 
+        laps.lap(Phase::FarInserts);
+        laps.count(
+            Count::FarAsks,
+            (step.promote.len() + step.request.len() + step.prefetch.len()) as u64,
+        );
         for key in step.promote {
             self.pool.promote(key);
         }
@@ -1316,8 +1452,10 @@ impl FarStreaming {
             self.pool
                 .ask((self.generation, (self.gen, trees), key), Urgency::Ahead);
         }
+        laps.lap(Phase::FarAsks);
         for key in step.leave {
             if let Some(slot) = self.slots.remove(&key) {
+                laps.count(Count::FarFreed, 1);
                 renderer.far_remove(slot);
             }
         }
@@ -1325,7 +1463,14 @@ impl FarStreaming {
             let Some(patch) = self.plan.patch(key) else {
                 continue;
             };
-            match renderer.far_insert(to_far_patch(patch, &to_far_faces(patch))) {
+            // Made ready by the worker: only the write is left.
+            let prepared = self.uploads.of(key, patch);
+            laps.count(Count::FarInserts, 1);
+            laps.count(
+                Count::FarBytes,
+                (prepared.faces() * std::mem::size_of::<FarFace>()) as u64,
+            );
+            match renderer.far_insert_prepared(prepared, FarRole::Terrain) {
                 Some(slot) => {
                     if !patch.trees.is_empty() {
                         renderer.far_trees_insert(slot, crate::far_trees::to_far_trees(patch));
@@ -1341,12 +1486,104 @@ impl FarStreaming {
                 None => {}
             }
         }
+        laps.lap(Phase::FarInserts);
     }
+}
+
+/// What a patch's faces come to, in bytes: what its upload writes
+/// (`Renderer::far_insert`), for a measurement's count.
+fn face_bytes(faces: &[FarFace]) -> u64 {
+    std::mem::size_of_val(faces) as u64
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A patch comes from the far pool with its upload made ready**
+    /// (#454): the main thread only writes it. What the worker hands over
+    /// is exactly what the upload would have worked out from the heights --
+    /// and the heights are the patch as asked for, with the world's trees
+    /// when the job carries them (issue #433 item 1).
+    #[test]
+    fn the_far_pool_hands_over_each_patch_with_its_upload_made_ready() {
+        let pool = Pool::new(1, 1);
+        let bare = WorldGen::new(7);
+        let world = WorldGen::new(cubara_world::World::new().seed());
+        let registry = cubara_render::load_registry();
+        let trees = Some(WithTrees {
+            blocks: TerrainBlocks::from_registry(&registry)
+                .with_oak(&crate::game::load_structure_registry(), &registry),
+            up_to_level: far::FINEST_LEVEL,
+        });
+        let jobs = [
+            (bare, PatchKey::new(3, 0, 0), None),
+            (bare, PatchKey::new(5, -2, 1), None),
+            (world, PatchKey::new(3, 4, -2), trees),
+        ];
+        for (gen, key, trees) in jobs {
+            pool.ask((1, (gen, trees), key), Urgency::Now);
+        }
+        for _ in jobs {
+            let (generation, patch, prepared) = pool
+                .done
+                .recv_timeout(std::time::Duration::from_secs(60))
+                .expect("a patch from the pool");
+            assert_eq!(generation, 1);
+            assert!(prepared.faces() > 0, "{:?} has no faces", patch.key);
+            assert_eq!(prepared, prepare_patch(&patch), "{:?}", patch.key);
+            let (gen, key, trees) = jobs
+                .into_iter()
+                .find(|(_, key, _)| *key == patch.key)
+                .expect("a patch asked for");
+            assert_eq!(patch, far::generate_with(&gen, key, trees), "{key:?}");
+            assert_eq!(
+                patch.trees.is_empty(),
+                trees.is_none(),
+                "{key:?}: the trees asked for, and only those"
+            );
+        }
+    }
+
+    /// The uploads made ready follow the plan: kept while it holds the
+    /// patch, so one that leaves and arrives again is written straight
+    /// away; dropped with it; and made ready here only for a patch no
+    /// worker handed over.
+    #[test]
+    fn the_uploads_follow_the_plan() {
+        let gen = WorldGen::new(7);
+        let (held, dropped) = (PatchKey::new(3, 0, 0), PatchKey::new(3, 1, 0));
+        let mut plan = FarPlan::new(FarQuality::High, FAR_VIEW_RADIUS);
+        let mut uploads = Uploads::default();
+        for key in [held, dropped] {
+            let patch = far::generate(&gen, key);
+            uploads.keep(key, prepare_patch(&patch));
+            if key == held {
+                plan.take(patch);
+            }
+        }
+        uploads.follow(&plan);
+        assert!(uploads.ready.contains_key(&held));
+        assert!(!uploads.ready.contains_key(&dropped));
+        let patch = plan.patch(held).expect("held").clone();
+        assert_eq!(uploads.of(held, &patch), &prepare_patch(&patch));
+        assert_eq!(uploads.made_here, 0, "a worker's upload made ready again");
+        let other = far::generate(&gen, dropped);
+        uploads.of(dropped, &other);
+        assert_eq!(uploads.made_here, 1);
+    }
+
+    /// **The far terrain's pool runs the budget's workers**, not a number of
+    /// its own (issue #454): two machines' budgets, so a pool that sized
+    /// itself could not pass by matching the one it runs on.
+    #[test]
+    fn the_far_pool_takes_its_size_from_the_budget() {
+        for cores in [4, 12] {
+            let threads = ThreadBudget::for_cores(cores);
+            let far = FarStreaming::new(7, FarQuality::High, threads);
+            assert_eq!(far.pool.workers(), threads.far, "{threads:?}");
+        }
+    }
 
     /// Each step down is cheaper and never better: a coarser error bound, a
     /// coarser floor, quads no finer -- so stepping down when frames are
@@ -1914,7 +2151,12 @@ mod tests {
         let blocks = TerrainBlocks::from_registry(&registry)
             .with_oak(&crate::game::load_structure_registry(), &registry);
         let seed = cubara_world::World::new().seed();
-        let mut far = FarStreaming::new(seed, FarQuality::Medium).with_trees(blocks);
+        let mut far = FarStreaming::new(
+            seed,
+            FarQuality::Medium,
+            crate::threads::ThreadBudget::of_this_machine(),
+        )
+        .with_trees(blocks);
         let until = |far: &mut FarStreaming,
                      renderer: &mut Renderer,
                      (eye, voxels): ([f32; 3], VoxelBox),
@@ -2100,6 +2342,82 @@ mod tests {
             "the strip never stood in"
         );
         assert_eq!(sim.plan.hole(), Some(sim.voxels.wanted));
+    }
+
+    /// **The stand-in stays until the next one replaces it** (#454, the
+    /// owner's rule of 2026-11-29). The box moves on again before the
+    /// voxels drew its first strip, and beyond what the ring round it holds,
+    /// so the next strip's stand-in is not generated -- on a slow machine
+    /// that is every move. The first stand-in stays, frame after frame,
+    /// until the next is generated and takes over in the same frame; taking
+    /// it down at once left its strip to far patches nobody had generated,
+    /// or to coarser quads whose peaks are lower than level 3's (#443): the
+    /// low flight's band of sky along the skyline at t 10.91 s with one far
+    /// worker ten times slow.
+    #[test]
+    fn the_stand_in_stays_until_the_next_one_replaces_it() {
+        let voxels = low_flight_move();
+        let mut sim = Sim::at_scale(
+            TEST_RADIUS,
+            voxels.drawn,
+            PoolModel::new(4, 2),
+            FAR_QUAD_SCALE,
+        );
+        let eye = [133.0, 101.0, 45.0];
+        sim.settle(eye);
+        sim.voxels = voxels;
+        let first: HashSet<PatchKey> = standin_keys(voxels).unwrap().into_iter().collect();
+        for _ in 0..400 {
+            let done = sim.pool.tick();
+            sim.frame(eye, done);
+            if sim.standin == first {
+                break;
+            }
+        }
+        assert_eq!(sim.standin, first, "the first strip never stood in");
+        // Two nodes on, the voxels still drawing what they drew.
+        let node = coarsest_node_blocks();
+        let wanted = Hole {
+            min: [
+                voxels.wanted.min[0] + 2.0 * node,
+                voxels.wanted.min[1],
+                voxels.wanted.min[2],
+            ],
+            max: [
+                voxels.wanted.max[0] + 2.0 * node,
+                voxels.wanted.max[1],
+                voxels.wanted.max[2],
+            ],
+        };
+        sim.voxels = VoxelBox {
+            wanted,
+            drawn: overlap(voxels.drawn, wanted).expect("a move keeps most of the box"),
+        };
+        let next: HashSet<PatchKey> = standin_keys(sim.voxels).unwrap().into_iter().collect();
+        let missing = next
+            .iter()
+            .filter(|&&k| sim.plan.patch(k).is_none())
+            .count();
+        assert!(
+            missing > 0,
+            "the next stand-in ({} patches) is generated already: the test tells nothing",
+            next.len()
+        );
+        for frame in 0..3 {
+            sim.frame(eye, Vec::new());
+            assert_eq!(
+                sim.standin, first,
+                "frame {frame}: the strip's stand-in left before the next was generated"
+            );
+        }
+        for _ in 0..400 {
+            let done = sim.pool.tick();
+            sim.frame(eye, done);
+            if sim.standin != first {
+                break;
+            }
+        }
+        assert_eq!(sim.standin, next, "the next stand-in never took over");
     }
 
     // --- The plan without a GPU (#398, rule 6) --------------------------
@@ -2318,6 +2636,13 @@ mod tests {
             }
             let shown = &self.shown;
             let step = self.plan.step(eye, 1080, self.voxels, || shown.clone());
+            self.apply(&step);
+            step
+        }
+
+        /// What the renderer and the pool do with a frame's [`Step`]
+        /// (asserting the renderer's side is consistent).
+        fn apply(&mut self, step: &Step) {
             for key in &step.leave {
                 assert!(self.shown.remove(key), "{key:?} left but was not shown");
             }
@@ -2348,8 +2673,7 @@ mod tests {
                 }
                 self.standin_box = Some(strip);
             }
-            self.pool.apply(&step);
-            step
+            self.pool.apply(step);
         }
 
         /// Fly `eyes` through the modelled pool; `shown` after each frame.
@@ -3158,5 +3482,669 @@ mod tests {
         // Not vacuous: the drawn set really changed while flying.
         let changes = shown.windows(2).filter(|w| w[0] != w[1]).count();
         assert!(changes >= 3, "only {changes} frames changed what is shown");
+    }
+
+    /// **What the far terrain asks of the main thread, frame by frame, along
+    /// the gate's four flights** (issue #454: rare frames of 17-34 ms, and
+    /// which main-thread work grows with a burst). GPU-free, at the game's
+    /// radius, quad scale and screen height (`bench::DEFAULT_SIZE`'s 1080):
+    /// the flight's eye at 60 frames a second, the voxels' box handed over 12
+    /// frames after each move ([`HoleLag`]), and a pool of two and a half
+    /// workers a frame a patch (rounded down) for each of the pool's real
+    /// ones on the M3 ([`ThreadBudget::for_cores`]`(8).far`, #454) -- a
+    /// real worker's rate at the 6-9 ms a patch #398 step 1 measured, which
+    /// a model with whole frames can only give as more workers (it was 10
+    /// for the 4 workers `Pool::new` took on its own before the budget;
+    /// [`far_patch_latency_report`] times every patch instead). Per frame: the patches taken, asked
+    /// for, uploaded (with their faces' bytes) and freed, the plan's own
+    /// time ([`FarPlan::step`], the selection and the prefetch) and the time
+    /// the uploads' faces take to build (`to_far_faces`/`standin_faces`, the
+    /// CPU half of `FarStreaming::update`'s upload; the GPU write is not
+    /// here). The start is settled first, as the bench does. Prints the
+    /// worst frame of each; asserts nothing.
+    #[test]
+    #[ignore = "generates every patch four flights select at the game's radius: cargo test -p cubara --release far_burst_report -- --ignored --nocapture"]
+    fn far_burst_report() {
+        use crate::flight::{eye_at, toward_peak, Flight, FLY_SPEED};
+        use std::time::Instant;
+
+        /// The worst of one quantity, and when.
+        #[derive(Clone, Copy, Default)]
+        struct Worst {
+            value: f64,
+            t: f32,
+        }
+        impl Worst {
+            fn offer(&mut self, value: f64, t: f32) {
+                if value > self.value {
+                    *self = Worst { value, t };
+                }
+            }
+        }
+        impl std::fmt::Display for Worst {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "{:.0} (t {:.2} s)", self.value, self.t)
+            }
+        }
+
+        let seed = cubara_world::World::new().seed();
+        let (peak_start, peak_look) = toward_peak(&WorldGen::new(seed));
+        let flights = [
+            ("low", [8.0, 120.0, 8.0], [1.0, -0.15, 0.3], 20.0f32),
+            ("high", [8.0, 400.0, 8.0], [1.0, -0.35, 0.3], 20.0),
+            ("down", [8.0, 450.0, 8.0], [0.4, -0.8, 0.2], 15.0),
+            ("toward the peak", peak_start, peak_look, 30.0),
+        ];
+        for (name, start, look, seconds) in flights {
+            let flight = Flight {
+                start,
+                look,
+                speed: FLY_SPEED,
+                seconds,
+                fps: 60,
+                every: 1.0,
+                size: (1, 1),
+                quality: FarQuality::High,
+                far_quad_scale: FAR_QUAD_SCALE,
+                far_trees: true,
+                morph: true,
+            };
+            let frames = (seconds * 60.0) as u32;
+            let eye = |f: u32| eye_at(&flight, f as f32 / 60.0).map(f64::from);
+            let mut holes = HoleLag::new(eye(0), 12);
+            let mut sim = Sim::at_scale(
+                FAR_VIEW_RADIUS,
+                holes.wanted,
+                PoolModel::new(ThreadBudget::for_cores(8).far * 5 / 2, 1),
+                FAR_QUAD_SCALE,
+            );
+            sim.settle(eye(0));
+            let (mut arrivals, mut asks, mut inserts, mut mb, mut freed) = (
+                Worst::default(),
+                Worst::default(),
+                Worst::default(),
+                Worst::default(),
+                Worst::default(),
+            );
+            let (mut plan_ms, mut faces_ms, mut both_ms, mut heights) = (
+                Worst::default(),
+                Worst::default(),
+                Worst::default(),
+                Worst::default(),
+            );
+            // The uploads as `FarStreaming` keeps them now (#454): made
+            // ready where the patch is generated -- here outside the clock,
+            // as the pool's work -- and only looked up on the main thread.
+            let (mut uploads, mut now_ms) = (Uploads::default(), Worst::default());
+            let mut standin_worst = Worst::default();
+            // The start's patches came through the pool in the game too.
+            for (&key, patch) in &sim.plan.heights {
+                uploads.keep(key, prepare_patch(patch));
+            }
+            let (mut busy, mut total_inserts, mut steps) = (0u32, 0u64, 0u32);
+            for f in 1..=frames {
+                let t = f as f32 / 60.0;
+                sim.voxels = holes.at(eye(f));
+                let done = sim.pool.tick();
+                arrivals.offer(done.len() as f64, t);
+                // The pool's work, not the main thread's: generated here,
+                // outside the clock, and taken as `update` takes it.
+                for key in done {
+                    let patch = sim.heights(key);
+                    uploads.keep(key, prepare_patch(&patch));
+                    sim.plan.take(patch);
+                }
+                let shown = &sim.shown;
+                let began = Instant::now();
+                let step = sim.plan.step(eye(f), 1080, sim.voxels, || shown.clone());
+                let planned = began.elapsed().as_secs_f64() * 1000.0;
+                // The CPU half of the uploads as it was: every patch's
+                // faces made ready here ([`prepare_patch`]: converted,
+                // sorted, packed, walked for culling).
+                let began = Instant::now();
+                let mut faces = 0usize;
+                for key in &step.arrive {
+                    if let Some(p) = sim.plan.patch(*key) {
+                        faces += std::hint::black_box(prepare_patch(p)).faces();
+                    }
+                }
+                let standin_began = Instant::now();
+                if let Some(strip) = step.standin_box {
+                    for key in &step.standin_arrive {
+                        if let Some(p) = sim.plan.patch(*key) {
+                            let cut = standin_faces(p, strip);
+                            let prepared = PreparedPatch::of(to_far_patch(p, &cut));
+                            faces += std::hint::black_box(prepared).faces();
+                        }
+                    }
+                }
+                let standin_ms = standin_began.elapsed().as_secs_f64() * 1000.0;
+                standin_worst.offer(standin_ms, t);
+                let built = began.elapsed().as_secs_f64() * 1000.0;
+                // And now: the arrivals' uploads looked up, the plan's
+                // dropped patches' uploads dropped; the stand-in, cut to the
+                // strip as it is shown, is still made ready here.
+                let began = Instant::now();
+                uploads.follow(&sim.plan);
+                for key in &step.arrive {
+                    if let Some(p) = sim.plan.patch(*key) {
+                        std::hint::black_box(uploads.of(*key, p));
+                    }
+                }
+                now_ms.offer(began.elapsed().as_secs_f64() * 1000.0 + standin_ms, t);
+                let n_in = step.arrive.len() + step.standin_arrive.len();
+                asks.offer(
+                    (step.request.len() + step.prefetch.len() + step.promote.len()) as f64,
+                    t,
+                );
+                inserts.offer(n_in as f64, t);
+                mb.offer(
+                    (faces * std::mem::size_of::<FarFace>()) as f64 / (1024.0 * 1024.0),
+                    t,
+                );
+                freed.offer((step.leave.len() + step.standin_leave.len()) as f64, t);
+                plan_ms.offer(planned, t);
+                faces_ms.offer(built, t);
+                both_ms.offer(planned + built, t);
+                heights.offer(sim.plan.heights.len() as f64, t);
+                busy += u32::from(n_in > 0);
+                total_inserts += n_in as u64;
+                steps += u32::from(step != Step::default());
+                sim.apply(&step);
+            }
+            println!(
+                "FAR {name} ({seconds} s, {frames} frames, {steps} that changed something, {busy} \
+                 that uploaded, {total_inserts} patches uploaded): per frame, worst: patches \
+                 taken {arrivals}, asked {asks}, uploaded {inserts}, their faces {:.2} MB (t \
+                 {:.2} s), freed {freed}; the plan {:.2} ms (t {:.2} s), the uploads made \
+                 ready here {:.2} ms (t {:.2} s), both {:.2} ms (t {:.2} s); patches held \
+                 {heights}; NOW (made ready by the workers, #454) the uploads' main-thread \
+                 work {:.2} ms (t {:.2} s), of which the strip's stand-in, cut as it is shown, at \
+                 most {:.2} ms (t {:.2} s); {} made ready here after all",
+                mb.value,
+                mb.t,
+                plan_ms.value,
+                plan_ms.t,
+                faces_ms.value,
+                faces_ms.t,
+                both_ms.value,
+                both_ms.t,
+                now_ms.value,
+                now_ms.t,
+                standin_worst.value,
+                standin_worst.t,
+                uploads.made_here,
+            );
+        }
+    }
+
+    /// The far pool in time rather than whole frames, for
+    /// [`far_patch_latency_report`]: `free.len()` workers over the pool's
+    /// two queues ([`Queues`]), each taking the oldest urgent patch, else
+    /// the oldest prefetch, the moment it is free, and taking as long as
+    /// the patch's measured generation. Times in ms from the flight's start.
+    struct TimedPool {
+        free: Vec<f64>,
+        now: VecDeque<PatchKey>,
+        ahead: VecDeque<PatchKey>,
+        busy: Vec<(PatchKey, f64)>,
+        /// The frame each patch wanted now was first asked for (or promoted)
+        /// in: its latency runs from there.
+        wanted_since: HashMap<PatchKey, u32>,
+        /// The same for each patch the prefetch asked for and nothing has
+        /// wanted now yet.
+        ahead_since: HashMap<PatchKey, u32>,
+    }
+
+    impl TimedPool {
+        fn new(workers: usize) -> Self {
+            Self {
+                free: vec![0.0; workers],
+                now: VecDeque::new(),
+                ahead: VecDeque::new(),
+                busy: Vec::new(),
+                wanted_since: HashMap::new(),
+                ahead_since: HashMap::new(),
+            }
+        }
+
+        /// What a [`Step`] asks of the pool in frame `frame`, as
+        /// [`FarStreaming::update`] asks it of [`Pool`].
+        fn apply(&mut self, step: &Step, frame: u32) {
+            for key in &step.promote {
+                if let Some(at) = self.ahead.iter().position(|k| k == key) {
+                    self.ahead.remove(at);
+                    self.now.push_back(*key);
+                }
+                self.ahead_since.remove(key);
+                self.wanted_since.entry(*key).or_insert(frame);
+            }
+            for key in &step.request {
+                self.now.push_back(*key);
+                self.wanted_since.entry(*key).or_insert(frame);
+            }
+            for key in &step.prefetch {
+                self.ahead.push_back(*key);
+                self.ahead_since.entry(*key).or_insert(frame);
+            }
+        }
+
+        /// The workers from `from` to `until`: each, once free, takes the
+        /// next patch and is busy for its `cost`.
+        fn run(&mut self, from: f64, until: f64, mut cost: impl FnMut(PatchKey) -> f64) {
+            for f in &mut self.free {
+                *f = f.max(from);
+            }
+            loop {
+                let (w, at) = self
+                    .free
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .expect("a worker");
+                if at >= until {
+                    return;
+                }
+                let Some(key) = self.now.pop_front().or_else(|| self.ahead.pop_front()) else {
+                    return;
+                };
+                self.free[w] = at + cost(key);
+                self.busy.push((key, self.free[w]));
+            }
+        }
+
+        /// The patches finished by `t`, taken.
+        fn take(&mut self, t: f64) -> Vec<PatchKey> {
+            let (done, busy): (Vec<_>, Vec<_>) = self.busy.drain(..).partition(|b| b.1 <= t);
+            self.busy = busy;
+            done.into_iter().map(|(k, _)| k).collect()
+        }
+    }
+
+    /// **How long the far terrain's patches wait for the pool along the
+    /// gate's four flights, at each pool size the thread budget gives and
+    /// the pool took before it** (issue #454: the pools shared out one
+    /// budget of threads, the far terrain's became smaller). GPU-free, as
+    /// [`far_burst_report`] flies them (the game's radius, quad scale and
+    /// 1,080 rows; the voxels' box 12 frames behind each move), but with a
+    /// pool in time ([`TimedPool`]) whose every patch takes its own measured
+    /// generation (`far::generate` on this thread, once per patch, the times
+    /// shared by every pool size so they differ in nothing else). Prints,
+    /// per flight and size, the latency of every patch the selection wanted
+    /// now -- from the frame it was asked for (or promoted from the
+    /// prefetch) to the frame it was taken -- and the generation work the
+    /// flight asked of the pool. The start is settled first. Asserts
+    /// nothing.
+    #[test]
+    #[ignore = "generates every patch four flights select at the game's radius: cargo test -p cubara --release far_patch_latency_report -- --ignored --nocapture"]
+    fn far_patch_latency_report() {
+        use crate::flight::{eye_at, toward_peak, Flight, FLY_SPEED};
+        use std::time::Instant;
+        const FRAME_MS: f64 = 1000.0 / 60.0;
+
+        // The far workers the budget gives the M3's 8 hardware threads and
+        // the Linux laptop's 12, what `Pool::new` took on its own before it
+        // (half the hardware threads), and the fewest a pool can have.
+        let models = [
+            ("budget at 8 threads", ThreadBudget::for_cores(8).far),
+            ("before at 8 threads", 4),
+            ("budget at 12 threads", ThreadBudget::for_cores(12).far),
+            ("before at 12 threads", 6),
+            ("the fewest", 1),
+        ];
+        let seed = cubara_world::World::new().seed();
+        let (peak_start, peak_look) = toward_peak(&WorldGen::new(seed));
+        let flights = [
+            ("low", [8.0, 120.0, 8.0], [1.0, -0.15, 0.3], 20.0f32),
+            ("high", [8.0, 400.0, 8.0], [1.0, -0.35, 0.3], 20.0),
+            ("down", [8.0, 450.0, 8.0], [0.4, -0.8, 0.2], 15.0),
+            ("toward the peak", peak_start, peak_look, 30.0),
+        ];
+        // Each patch's generation on this thread, measured once, and the
+        // heights it made, handed from one replay's `Sim` to the next.
+        let mut costs: HashMap<PatchKey, f64> = HashMap::new();
+        let mut generated: HashMap<PatchKey, PatchHeights> = HashMap::new();
+        for (name, start, look, seconds) in flights {
+            for (model, workers) in models {
+                let flight = Flight {
+                    start,
+                    look,
+                    speed: FLY_SPEED,
+                    seconds,
+                    fps: 60,
+                    every: 1.0,
+                    size: (1, 1),
+                    quality: FarQuality::High,
+                    far_quad_scale: FAR_QUAD_SCALE,
+                    far_trees: true,
+                    morph: true,
+                };
+                let frames = (seconds * 60.0) as u32;
+                let eye = |f: u32| eye_at(&flight, f as f32 / 60.0).map(f64::from);
+                let mut holes = HoleLag::new(eye(0), 12);
+                let mut sim = Sim::at_scale(
+                    FAR_VIEW_RADIUS,
+                    holes.wanted,
+                    PoolModel::instant(),
+                    FAR_QUAD_SCALE,
+                );
+                std::mem::swap(&mut *sim.memo.borrow_mut(), &mut generated);
+                // The start's patches, generated here the first time a
+                // flight is replayed: what the pool has to do before the
+                // first frame of a game, or after a quality change (one
+                // thread's time; the pool shares it out).
+                let (known, began) = (sim.memo.borrow().len(), Instant::now());
+                sim.settle(eye(0));
+                let start_patches = sim.memo.borrow().len() - known;
+                let start_ms = began.elapsed().as_secs_f64() * 1000.0;
+                let mut pool = TimedPool::new(workers);
+                let (mut latencies, mut jobs, mut work) = (Vec::new(), 0u32, 0.0f64);
+                let (mut ahead_lat, mut prefetched) = (Vec::new(), 0usize);
+                for f in 1..=frames {
+                    let t = f64::from(f) * FRAME_MS;
+                    sim.voxels = holes.at(eye(f));
+                    for key in pool.take(t) {
+                        if let Some(since) = pool.wanted_since.remove(&key) {
+                            latencies.push(u64::from(f - since));
+                        }
+                        if let Some(since) = pool.ahead_since.remove(&key) {
+                            ahead_lat.push(u64::from(f - since));
+                        }
+                        let patch = sim.heights(key);
+                        sim.plan.take(patch);
+                    }
+                    let shown = &sim.shown;
+                    let step = sim.plan.step(eye(f), 1080, sim.voxels, || shown.clone());
+                    sim.apply(&step);
+                    // The frame-quantized model `Sim` carries is not this
+                    // one: forget what was asked of it.
+                    sim.pool.flush();
+                    prefetched += step.prefetch.len();
+                    pool.apply(&step, f);
+                    pool.run(t, t + FRAME_MS, |key| {
+                        let ms = *costs.entry(key).or_insert_with(|| {
+                            let began = Instant::now();
+                            let patch = far::generate(&sim.gen, key);
+                            let ms = began.elapsed().as_secs_f64() * 1000.0;
+                            sim.memo.borrow_mut().entry(key).or_insert(patch);
+                            ms
+                        });
+                        jobs += 1;
+                        work += ms;
+                        ms
+                    });
+                }
+                std::mem::swap(&mut *sim.memo.borrow_mut(), &mut generated);
+                // A patch still waiting when the flight ends has waited at
+                // least this long: counted, so a slower pool's backlog is not
+                // left out of its own latency.
+                let waiting = pool.wanted_since.len();
+                latencies.extend(
+                    pool.wanted_since
+                        .values()
+                        .map(|&since| u64::from(frames + 1 - since)),
+                );
+                let ahead_waiting = pool.ahead_since.len();
+                ahead_lat.extend(
+                    pool.ahead_since
+                        .values()
+                        .map(|&since| u64::from(frames + 1 - since)),
+                );
+                // The latency in frames, through the bench's own quantiles.
+                let lag = crate::flight::SwapLagStats::of(&latencies, 60.0, FLY_SPEED);
+                let ahead = crate::flight::SwapLagStats::of(&ahead_lat, 60.0, FLY_SPEED);
+                println!(
+                    "FAR LATENCY {name}, {model} ({workers} far workers): {} patches wanted \
+                     now ({waiting} still waiting at the end, counted to it), p50/p90/p99/max \
+                     {:.0}/{:.0}/{:.0}/{:.0} ms; {prefetched} prefetched, {} taken before \
+                     anything wanted them ({ahead_waiting} still waiting), p50/p90/p99/max \
+                     {:.0}/{:.0}/{:.0}/{:.0} ms; {jobs} patches generated, {:.0} ms of work, \
+                     {:.2} ms a patch, {:.0} ms per second of flight; the start {start_patches} \
+                     patches, {start_ms:.0} ms on one thread",
+                    lag.count,
+                    lag.p50_ms,
+                    lag.p90_ms,
+                    lag.p99_ms,
+                    lag.max_ms,
+                    ahead.count,
+                    ahead.p50_ms,
+                    ahead.p90_ms,
+                    ahead.p99_ms,
+                    ahead.max_ms,
+                    work,
+                    work / f64::from(jobs.max(1)),
+                    work / f64::from(seconds),
+                );
+            }
+        }
+    }
+
+    /// The voxels' drawn top in the level-3 cell of the box's edge that
+    /// holds the column `(x, z)`: one above the highest block row the cell
+    /// draws solid (`World::certainly_solid_at_v`, the voxels' own rule --
+    /// a cave row under the top leaves the top where it is; a top row a
+    /// cave has opened lowers it).
+    fn edge_cell_top(world: &cubara_world::World, x: i32, z: i32) -> i32 {
+        let level = far::FINEST_LEVEL;
+        let w = 1i32 << level;
+        let cell = world.cell_ground(x.div_euclid(w) * w, z.div_euclid(w) * w, w);
+        (cell.top - 64..=cell.top)
+            .rev()
+            .find(|&y| world.certainly_solid_at_v(y, level, &cell))
+            .map_or(cell.top - 64, |y| y + 1)
+    }
+
+    /// **The seam to the voxels is closed on every side of their box**, at
+    /// any distance and any height (`cubara_render::far::place`, the join of
+    /// `docs/PROPOSAL_FAR_VIEW.md` §3.4). A line of sight from an eye in the
+    /// box that crosses one of its sides between the voxels' ground just
+    /// inside and the far terrain's top just outside must meet a far face
+    /// standing on that side and facing in -- the first ring of tops inside
+    /// folded into a skirt, or the wall between the quads on either side.
+    /// Without one it passes under the far terrain's surface, which has no
+    /// underside: sky, or the far terrain's inside, in a line along the box
+    /// (the static pinholes the 2026-11-27 tour looked for here).
+    ///
+    /// Against the ground the voxels actually draw at the edge (level 3's
+    /// cells, `edge_cell_top`), not the far terrain's idea of it, for the
+    /// game's own box, view and quad scale, at the tour's stands and on the
+    /// steepest ground near the highest peak; every block column of all
+    /// four sides.
+    #[test]
+    fn the_far_terrain_closes_the_seam_to_the_voxels_on_every_side() {
+        use cubara_render::far::{hidden_height, lowest_over, patch_box, place, QUAD_INDICES};
+        use glam::Vec3;
+        let world = cubara_world::World::new();
+        let gen = WorldGen::new(world.seed());
+        // (x, z) of the stand, the eye a player's standing one: the twelve
+        // places of the 2026-11-27 player-view tour (spawn, the highest peak
+        // and the foot of its steepest face, the largest cliff, the densest
+        // forest and its edge, the flattest plain, the largest pit's rim, the
+        // deepest valley, the highest ridge, the owner's spot, a pit under a
+        // tree).
+        let stands = [
+            (0, 0),
+            (-961, -3336),
+            (-887, -3138),
+            (1752, -552),
+            (3298, -2154),
+            (3360, 3834),
+            (176, -1008),
+            (328, 59),
+            (-816, -3616),
+            (-3072, -3232),
+            (5376, 3408),
+            (334, -253),
+        ];
+        let (mut columns, mut needed, mut skirted) = (0usize, 0usize, 0usize);
+        let mut open: Vec<String> = Vec::new();
+        // The gate's screen and the owner's fullscreen one: the far quads at
+        // the box's side are sized by the screen's rows.
+        for ((sx, sz), rows) in stands.into_iter().flat_map(|s| [(s, 1080), (s, 1846)]) {
+            let eye = [
+                sx as f64 + 0.5,
+                gen.column_top(sx, sz) as f64 + 2.62,
+                sz as f64 + 0.5,
+            ];
+            let hole = voxel_hole(eye.map(|v| v as f32));
+            let view = far_view_scaled(eye, rows, Some(hole), FarQuality::High, FAR_QUAD_SCALE)
+                .expect("High draws");
+            // Only the patches over the box's sides, and what they split from.
+            let touches = |k: PatchKey| {
+                let [ox, oz] = k.origin().map(|v| v as f64);
+                let size = k.size() as f64;
+                let (x0, x1, z0, z1) = (ox, ox + size, oz, oz + size);
+                let over = |lo: f64, hi: f64, v: f64| lo <= v && v <= hi;
+                let in_x = x0 <= hole.max[0] && x1 >= hole.min[0];
+                let in_z = z0 <= hole.max[2] && z1 >= hole.min[2];
+                (in_z && (over(x0, x1, hole.min[0]) || over(x0, x1, hole.max[0])))
+                    || (in_x && (over(z0, z1, hole.min[2]) || over(z0, z1, hole.max[2])))
+            };
+            let mut have = HashMap::new();
+            let keys = far::build_where(&gen, &view, None, &mut have, touches);
+            let patches: Vec<&PatchHeights> = keys.iter().map(|k| &have[k]).collect();
+            let faces: Vec<Vec<FarFace>> = patches.iter().map(|p| to_far_faces(p)).collect();
+            let fps: Vec<FarPatch<'_>> = patches
+                .iter()
+                .zip(&faces)
+                .map(|(p, f)| to_far_patch(p, f))
+                .collect();
+            let (min, max) = (
+                Vec3::from(hole.min.map(|v| v as f32)),
+                Vec3::from(hole.max.map(|v| v as f32)),
+            );
+            let boxes: Vec<_> = fps.iter().map(|p| Some(patch_box(p))).collect();
+            let eye_v = Vec3::from(eye.map(|v| v as f32));
+            let hole_box = cubara_render::Aabb { min, max };
+            let hidden = hidden_height(min, max, eye_v, lowest_over(&boxes, &hole_box));
+            // Every far triangle that lies in a side's plane facing into the
+            // box, as (side, its corners as (along, y)).
+            let mut on_sides: Vec<(usize, [[f32; 2]; 3])> = Vec::new();
+            for p in &fps {
+                let placement = ([p.origin[0] as f32, p.origin[1] as f32], p.quad, p.skirt);
+                for f in p.faces {
+                    let c = f
+                        .corners()
+                        .map(|v| place(&v, placement, Some((min, max)), hidden));
+                    for t in QUAD_INDICES.chunks(3) {
+                        let t = [c[t[0] as usize], c[t[1] as usize], c[t[2] as usize]];
+                        let n = (t[1] - t[0]).cross(t[2] - t[0]);
+                        // Sides: x = min (in: +x), x = max (in: -x), z = min, z = max.
+                        for (side, axis, at, inward) in [
+                            (0, 0, min.x, 1.0f32),
+                            (1, 0, max.x, -1.0),
+                            (2, 2, min.z, 1.0),
+                            (3, 2, max.z, -1.0),
+                        ] {
+                            if t.iter().all(|v| v[axis] == at) && n[axis] * inward > 0.0 {
+                                let along = 2 - axis;
+                                on_sides.push((side, t.map(|v| [v[along], v.y])));
+                            }
+                        }
+                    }
+                }
+            }
+            // The heights a triangle on a side covers over `along`, if any.
+            let cut = |t: &[[f32; 2]; 3], along: f32| -> Option<(f32, f32)> {
+                let mut ys = Vec::new();
+                for k in 0..3 {
+                    let (a, b) = (t[k], t[(k + 1) % 3]);
+                    let (lo, hi) = (a[0].min(b[0]), a[0].max(b[0]));
+                    if along < lo || along > hi {
+                        continue;
+                    }
+                    if a[0] == b[0] {
+                        ys.extend([a[1], b[1]]);
+                    } else {
+                        ys.push(a[1] + (b[1] - a[1]) * (along - a[0]) / (b[0] - a[0]));
+                    }
+                }
+                let foot = ys.iter().copied().fold(f32::MAX, f32::min);
+                let top = ys.iter().copied().fold(f32::MIN, f32::max);
+                (!ys.is_empty()).then_some((foot, top))
+            };
+            // The far terrain's top over a column, from the patch holding it.
+            let far_top = |x: i64, z: i64| {
+                patches.iter().find_map(|p| {
+                    let [ox, oz] = p.key.origin();
+                    let (q, n) = (p.key.quad(), p.key.size());
+                    ((ox..ox + n).contains(&x) && (oz..oz + n).contains(&z))
+                        .then(|| p.top(((x - ox) / q) as i32, ((z - oz) / q) as i32))
+                })
+            };
+            for (side, axis, at, inward) in [
+                (0usize, 0usize, hole.min[0] as i64, 1i64),
+                (1, 0, hole.max[0] as i64, -1),
+                (2, 2, hole.min[2] as i64, 1),
+                (3, 2, hole.max[2] as i64, -1),
+            ] {
+                let (lo, hi) = if axis == 0 {
+                    (hole.min[2] as i64, hole.max[2] as i64)
+                } else {
+                    (hole.min[0] as i64, hole.max[0] as i64)
+                };
+                for a in lo..hi {
+                    // The column just inside (the voxels') and just outside.
+                    let inside = if inward > 0 { at } else { at - 1 };
+                    let outside = if inward > 0 { at - 1 } else { at };
+                    let (ix, iz, ox, oz) = if axis == 0 {
+                        (inside, a, outside, a)
+                    } else {
+                        (a, inside, a, outside)
+                    };
+                    let voxels = edge_cell_top(&world, ix as i32, iz as i32);
+                    let far = far_top(ox, oz).expect("the far terrain reaches the box");
+                    columns += 1;
+                    if far <= voxels {
+                        continue;
+                    }
+                    needed += 1;
+                    // The faces over this column, merged from the top down.
+                    let mid = a as f32 + 0.5;
+                    let mut spans: Vec<(f32, f32)> = on_sides
+                        .iter()
+                        .filter(|s| s.0 == side)
+                        .filter_map(|s| cut(&s.1, mid))
+                        .collect();
+                    spans.sort_by(|x, y| y.1.total_cmp(&x.1));
+                    let mut reach = far as f32;
+                    for (foot, top) in spans {
+                        if top >= reach {
+                            reach = reach.min(foot);
+                        }
+                    }
+                    if reach > voxels as f32 {
+                        open.push(format!(
+                            "stand ({sx}, {sz}) at {rows} rows, side {side}, column {a} ({} from the \
+                             corner): the far terrain stands at {far} outside and the voxels at \
+                             {voxels} inside, but the faces on the side reach down only to {reach}",
+                            (a - lo).min(hi - 1 - a)
+                        ));
+                    }
+                    // The far terrain's own top over the edge cell, where a
+                    // patch reaches over the side: above the voxels, only
+                    // the folded first ring can close the seam there.
+                    if far_top(ix, iz).is_some_and(|inner| inner > voxels) {
+                        skirted += 1;
+                    }
+                }
+            }
+        }
+        println!("{columns} columns, {needed} with the far terrain higher, {skirted} closed by the skirt");
+        for o in open.iter().take(20) {
+            println!("OPEN {o}");
+        }
+        assert!(
+            open.is_empty(),
+            "{} columns of the seam are open",
+            open.len()
+        );
+        // Not vacuous: the join had work to do, and the skirt did some of it.
+        assert!(
+            needed > 1_000,
+            "only {needed} columns needed the seam closed"
+        );
+        assert!(skirted > 500, "only {skirted} columns needed the skirt");
     }
 }

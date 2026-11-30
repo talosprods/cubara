@@ -128,7 +128,12 @@ mod tests {
             return;
         };
         let seed = cubara_world::World::new().seed();
-        let mut far = FarStreaming::new(seed, FarQuality::Medium).with_trees(blocks());
+        let mut far = FarStreaming::new(
+            seed,
+            FarQuality::Medium,
+            crate::threads::ThreadBudget::of_this_machine(),
+        )
+        .with_trees(blocks());
         let hole = voxel_hole(eye);
         // A slow runner generates the patches slowly; a few seconds here.
         let started = std::time::Instant::now();

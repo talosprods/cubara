@@ -620,8 +620,12 @@ fn the_games_far_streaming_draws_the_strip_by_the_rule() {
         wanted: hole_in_blocks(want),
         drawn: hole_in_blocks(next_far_hole(before, want, |_| false)),
     };
-    let mut far =
-        FarStreaming::new(world.seed(), flight.quality).with_quad_scale(flight.far_quad_scale);
+    let mut far = FarStreaming::new(
+        world.seed(),
+        flight.quality,
+        crate::threads::ThreadBudget::of_this_machine(),
+    )
+    .with_quad_scale(flight.far_quad_scale);
     let settle = |far: &mut FarStreaming, view: &mut View, voxels: VoxelBox| {
         let started = std::time::Instant::now();
         loop {

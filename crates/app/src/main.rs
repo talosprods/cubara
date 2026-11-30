@@ -28,6 +28,7 @@ mod far_trees;
 #[cfg(test)]
 mod far_trees_census;
 mod flight;
+mod frame_work;
 mod game;
 #[cfg(test)]
 mod lod_probe;
@@ -39,6 +40,7 @@ mod settings;
 mod streaming;
 #[cfg(test)]
 mod strip_standin;
+mod threads;
 mod tick_cost;
 #[cfg(test)]
 mod transition_study;
@@ -626,15 +628,20 @@ impl ApplicationHandler for App {
         }
         let structures = load_structure_registry();
         let ores = load_ore_registry();
+        // Every background pool's size, decided once (issue #454).
+        let threads = threads::ThreadBudget::of_this_machine();
+        log::info!("{threads}");
         self.streaming = Some(NodeStreaming::new(
             registry,
             &structures,
             &ores,
             move |name: &str| layers.layer_of(name),
+            threads,
         ));
         let blocks = self.streaming.as_ref().map(NodeStreaming::blocks);
-        let far = far_streaming::FarStreaming::new(self.game.world().seed(), self.settings.far)
-            .with_quad_scale(self.far_quad_scale);
+        let far =
+            far_streaming::FarStreaming::new(self.game.world().seed(), self.settings.far, threads)
+                .with_quad_scale(self.far_quad_scale);
         self.far = Some(match blocks.filter(|_| !self.no_far_trees) {
             Some(blocks) => far.with_trees(blocks),
             None => far,
@@ -1446,7 +1453,11 @@ fn main() {
                     flag("--frames").map(std::path::Path::new),
                     video_every,
                 ) {
-                    Some(report) => log::info!("{}", report.line()),
+                    Some(report) => {
+                        log::info!("{}", report.line());
+                        log::info!("{}", report.worst_frames_line());
+                        log::info!("{}", threads::ThreadBudget::of_this_machine());
+                    }
                     None => log::error!("FLIGHT: no GPU to fly on"),
                 }
                 return;

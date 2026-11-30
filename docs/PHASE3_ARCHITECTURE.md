@@ -791,6 +791,9 @@ What changed, all of it behind the functions of §9.3:
   the caves under a top). The depth limit nests as well: a row is carved
   only if its lowest block is within `DISTANT_CAVE_DEPTH` of the cell's
   highest column. It replaces a vote (§9.1 item 7; PHASE1 §8.6 is amended).
+  (Since §9.12 a row all of whose ground is cave is drawn as cave only where
+  no level opens it through ground level 0 draws: the tops around it do not
+  nest, and the cave they bared was the owner's floating block.)
   The first block of rock ends the count, so a cell still costs one noise
   sample nearly always.
 - **Material.** `coarse_block` replaces `block_at_on_surface_v`, `top_cell`
@@ -1429,6 +1432,205 @@ real level-0 nodes around eyes on the terraces and above them; every vertex
 with a morph target within `NEAR_EXACT` of the eye, by the metric (the
 vertical part included), has factor 0.
 
+#### 9.6.2 The near field in every direction, and the morph's tilt (acceptance tour, 2026-11-27)
+
+**What the tour found.** 9.6.1 made the near field exact *by the metric*,
+and the metric was `max(horizontal, 2 x vertical)` all the way to the eye:
+96 blocks ahead, but only 48 below or above. Standing on the highest peak
+near the origin and looking down, ground 90 blocks away in a straight line
+and 75 below had metric 149 and was drawn at its parent's heights -- the
+thin brown slivers and grass slabs of 9.6.1 again; morph against no morph
+differed on 12-54% of the pixels of every look from the peak, and 20%
+looking up a face from its foot. The selection had the same shape: level 0
+reached only 80 blocks up and down (5 chunks), so ground 81-96 blocks
+straight down was level 1 whatever the morph did.
+
+**The rule: height counts once in the near field.** The selection's
+vertical distance becomes `max(dy, squash * (dy - shift))` (chunks,
+`node::squashed_gap`), and the morph's is the same line continued between
+chunks (`morph::squashed_height`, blocks; `morph.wgsl` with the shift in
+`MorphParams::shift`). `shift` is the least whole number of chunks for which
+the two parts meet at `NEAR_FIELD_CHUNKS` (6, i.e. `NEAR_EXACT`'s 96 blocks,
+now one constant): 3 at the game's squash of 2, so the metric is `|dy|`
+out to 96 blocks and `2|dy| - 96` beyond. Then:
+
+- **Within 96 blocks in a straight line the metric is at most the
+  distance** (`max(h, |v|) <= sqrt(h^2 + v^2)`), so level 0's band, which
+  starts at 96, never reaches that ground, in any direction.
+- **Every ring's vertical reach moves out by the same whole 48 blocks**:
+  level 0 to 128 (was 80), level 1 to 192 (144), level 2 to 304 (256);
+  the cube of the outer reach is untouched. The rings keep their
+  thickness, so the bands are the same numbers of the metric (96-128,
+  224-256, 416-480) and neighbours stay one level apart at every squash
+  (`in_three_dimensions_the_rings_still_tile_and_stay_balanced`, squash 1 to
+  4: a whole-chunk shift rounds every ring alike).
+- **The morph still ends before every swap.** The margins it is derived
+  from (`outer_margin`, `inner_reach`) bound the metric's steepness, and
+  this metric is never steeper than the squash; the morph and the selection
+  are still one metric, so a swap happens where the morph has finished
+  (`every_node_is_fully_morphed_at_the_frame_it_swaps`,
+  `no_node_beside_a_finer_one_has_started_to_morph`).
+
+**The alternatives, and why not.** Measuring only the *morph* in true
+distance leaves the swaps where the selection makes them: a node would
+swap half-morphed (the pops of #380), and level 1 would still draw the
+ground 81-96 blocks down. Growing only level 0's vertical reach leaves
+level 1 a ring thinner than one of its nodes: a level-2 node beside level 0
+vertically, and level 1's band with no room. Winning the coarse rings'
+reach back with a steeper squash beyond the near field fails the same way:
+the margins scale with the steepness, and at 3x level 1's 32-block band
+is gone. A metric that keeps the bands as they are and the one-level
+balance moves every ring out by what level 0 gains (each ring must stay as
+thick as a node of its level plus its band and margin), so this one -- the
+least whole shift -- is the cheapest that does it.
+
+**What it costs** (the selection meshed in full with the morph,
+`morph_cost_census`, every node seen or not; and the nodes the cave
+culling reaches from the eye, `visibility::visible_nodes`):
+
+| eye | resident nodes | resident triangles | reachable triangles |
+|---|---|---|---|
+| ground (8, 40, 8) | 13,698 -> 17,156 | 1,758,152 -> 1,871,664 (+6.5%) | 1,500,660 -> 1,500,660 (0) |
+| hill (8, 300, 8) | 13,698 -> 17,156 | 1,055,690 -> 1,070,898 (+1.4%) | 1,055,082 -> 1,068,696 (+1.3%) |
+| flight (8, 3000, 8) | 14,265 -> 16,722 | 0 -> 0 | 0 -> 0 |
+| peak (-960.5, 243.62, -3335.5) | 14,300 -> 17,198 | 2,114,632 -> 2,475,094 (+17.0%) | 2,102,388 -> 2,397,122 (+14.0%) |
+
+The added nodes are mostly air and rock (no mesh); at the ground eye the
+added triangles are level 0's caves 80-128 blocks under the eye (level 0
+from 490,758 to 591,866), and the cave culling reaches none of them: the
+ground eye can draw exactly the triangles it could before. At the hill eye,
+280 blocks over the ground, level 2's added reach takes some ground over
+from level 3 (level 2 from 553,002 to 569,040 reachable, level 3 from
+502,080 to 499,656). At the peak the added triangles are the point: level
+0 from 217,510 to 610,010 reachable (level 1 from 729,140 to 660,628) --
+the slope under the peak drawn at full detail instead of morphed to
+level 1.
+
+**The cracks: the morph tilts a top face, and the arena culled it.** At the
+cliff the tour stood under, lines of sky one pixel tall showed along the
+top edges of blocks about 100 blocks away, under the wall behind them --
+inside level 0's band, and gone without the morph. A top face's corners
+move up by `delta * factor`, each at its own factor, so inside a band the
+face tilts: up away from the eye, `delta / 32` per block at level 0. Seen
+from 100 blocks, a face tilted that much faces a camera standing several
+blocks *below* it, and `arena::faces_facing` -- which drops every top face
+of a node the camera stands under, as a face in its axis plane could not
+show -- dropped it: the ray passed over the riser in front, under the foot
+of the riser behind (which starts at the morphed top) and out to the sky
+(traced by a CPU raycast against the morphed mesh, with and without that
+culling). **The fix: a node that may be in its level's band is drawn with
+its top faces whatever the box says** (`arena::morph_may_tilt`,
+`faces_facing_morphed`): a face tilts only where its corners' factors
+differ, which needs one inside the band by horizontal distance, so the test
+is the box's horizontal distances against the band -- conservative, and no
+second copy of the metric. The GPU's back-face culling still drops the
+faces that do face away; what it costs is the vertex stage over those top
+faces, which are back-facing but where the morph tilts them: among the
+triangles the cave culling reaches, none more at the hill, flight and peak
+eyes, 6,290 more at the ground eye (0.4%), and the most where the camera
+stands low among slopes inside a band -- 37,520 at the cliff (3.7%), 85,234
+at the foot of the face (5.7%).
+
+**What the near field costs the streaming, and what pays for it.** The
+quiet M3 bench of this section's first version (main against it, two runs
+each) found the gate within noise but the streaming slower: toward the peak
+the swap lag's p99 224 and 223 ms against main's 152 and 152, the low
+flight's worst frame 18.1 and 20.7 ms against 10.7 and 11.2, and in one of
+two low flights a hole of a pixel under a late swap (FLICKER 2; main 0).
+Replayed without a GPU (`streaming::tests::streaming_work_report`: the
+flights' eye at 60 frames a second, the game's selection and search, every
+node a search asks for built by the pool's own job and timed, each batch run
+through a modelled pool of 7 workers), the bigger rings asked for 28% more
+jobs on the low flight and 36% more toward the peak -- level 0 and 1 ground
+under the flight (the near field itself), rock reached through deeper caves,
+air -- for 54% more job time there, and every search took 15% longer. Three
+changes pay for it, none of them specific to the near field:
+
+- **A node the ground does not reach into skips the morph**
+  (`morph::node_columns`): with every column's top under its rows, or every
+  top and floor over them, the mesher would key nothing in it, so it is
+  built without the morph's purity checks and its parent's generation and
+  mesh -- the same mesh, byte for byte
+  (`a_node_the_ground_does_not_reach_into_has_nothing_to_morph`). A rock
+  node's job: 2.7 to 1.8 ms on the low flight, 8.0 to 5.2 toward the peak.
+  The trees of its footprint still ride the morph (`morph::tree_columns`):
+  such a node draws them when a cave gives it faces, and left without the
+  columns they stayed put while the ground's copy moved -- 7.2% of the
+  trees' pixels changed at the 288 m swap (`a_forest_swaps_nothing_at_its_ring_edges`
+  caught it).
+- **The pool is asked for what a swap waits for first, one swap after
+  another** (`streaming::request_order`): what replaces a drawn node and the
+  bare nodes beside a held one, grouped by the swap they finish, the nearest
+  swap first; then the rest nearest first. By distance alone a swap waited
+  behind the air, rock and new ground a search also asked for, much of it
+  nearer than the ring edges where the swaps are, and its eight children
+  were spread over the batch.
+- **The visibility search answers its neighbours in place**
+  (`visibility::Index::neighbours`, no allocation per step): a search is 24%
+  faster, 43 ms toward the peak where main's takes 49.
+
+Modelled lag of every swap that waits for a job (search plus jobs; ms,
+p50/p90/p99/max; main `f9a83f1`):
+
+| flight | main | this section's first version | now |
+|---|---|---|---|
+| low | 53/110/165/204 | 58/109/180/225 | 45/75/119/130 |
+| toward the peak | 54/64/102/166 | 63/86/142/205 | 49/70/118/145 |
+| down | 55/73/474/699 | 64/90/292/717 | 49/77/206/583 |
+
+The model leaves out the frames between a search and its answer and
+between a mesh and its upload, so its numbers are lower than the bench's;
+its ratio for the first version toward the peak (p99 1.39 times main's) is
+the bench's (1.47) within the noise of two runs. What is left is toward the
+peak, p90 and p99 6 and 16 ms over main's: the swaps the taller rings make
+on a mountain. Not modelled: the main thread's frame time (the low flight's
+worst frames), which the bench measures.
+
+**What this does not fix: a closing step can overshoot where the metric's
+vertical part rules.** The tour's other crack -- four pixels of sky on a
+level-1 top at the ridge (stand -3072,-3232, looking W), 218 blocks away
+and 126 below -- is a different class, traced the same way (a CPU raycast
+against the morphed mesh, under the metric as it was): two neighbouring
+columns whose tops meet at full morph, rows 17 and 15 both going to 18. With
+one factor they meet from below; but the factor is taken at each vertex, and
+where the vertical part of the metric is the larger one the lower corner is
+further from the eye and runs ahead -- factor 1.0 at row 15 against 0.913 at
+row 17 -- so the lower top passes the higher by 0.09 blocks, the riser
+between them turns inside out (culled), and nothing faces the camera across
+the gap. The closure tests hold every vertex at one factor, which is why
+they pass. Under this section's metric that spot is no longer in a band
+(metric 218, level 1's band starts at 224), but the class remains wherever
+the vertical part rules inside a band: looking steeply down or up -- by
+more than 30 to 37 degrees -- at ground in a band (96-112 blocks away
+vertically for level 0, 160-176 for level 1, 256-288 for level 2). The fix proposed, not built: take the
+vertical part from the vertex's parent-level node rather than from the
+vertex -- the distance from the eye to that node's slab of rows. It is the
+unit the selection swaps, so the morph still ends before every swap (the
+swap is decided on that same slab); every vertex of a vertical line inside
+the slab then has one factor, so no step can overshoot; siblings and
+horizontal neighbours share the slab; and a vertex on a slab's floor does
+not move (the knot rule), so the jump between slabs moves nothing. It needs
+the slab in `mesh.wgsl` and `trees.wgsl` (from the node's origin and level)
+and the CPU twin and its tests moved to it.
+
+**Pinned by**: `node::tests::no_coarse_node_comes_into_the_near_field` and
+`height_counts_once_in_the_near_field_and_squashed_beyond`;
+`morph::tests::the_metric_is_the_selections_distance`,
+`level_0_does_not_move_within_the_near_field_in_true_distance` and
+`level_0_stands_exactly_on_the_grid_within_the_near_field_in_true_distance`
+(real nodes from the peak and the foot of the face);
+`arena::tests::a_top_face_the_morph_tilts_toward_the_camera_is_drawn`;
+`morph::tests::a_node_the_ground_does_not_reach_into_has_nothing_to_morph`;
+`streaming::tests::what_a_swap_waits_for_is_asked_for_first` and
+`beside_held_is_every_node_beside_one_of_them` (the streaming's cost is
+measured, not asserted: `streaming_work_report`); and two GPU tests, `the_near_field_is_level_0_in_every_direction` (the peak looking
+down and the face looking up, the game's frame against level 0 alone, a
+knife-edge fog at 94 blocks turning everything further into the sky's
+colour in both: no pixel nearer may differ) and
+`the_morph_opens_no_crack_at_the_cliff` (the tour's own pose and size: no
+pixel of sky between land above and below where a raycast through it finds
+level-0 ground).
+
 ### 9.7 One tree at every distance (#433, items 2 to 4)
 
 The ground was made the same at every level by §9.3 to §9.6; the trees on
@@ -1624,6 +1826,24 @@ more of a summit than the rule does. The thresholds in the study (region
 is the finest far patch level at any screen height and quality: on a 1664-row
 display the pixel floor let quads of 4 reach out to 1,589 blocks, a fine band
 between two coarse ones. `the_far_terrain_is_never_finer_than_the_join`.
+
+**The seam at the join is closed on every side of the box** (2026-11-27,
+`far_streaming::the_far_terrain_closes_the_seam_to_the_voxels_on_every_side`,
+GPU-free): wherever the far terrain just outside the voxels' box stands
+higher than the ground the voxels draw just inside it (level 3's cells, by
+`World::certainly_solid_at_v`), the far faces standing on that side and
+facing in -- the first ring folded into a skirt, the wall between the quads
+on either side -- cover every height between the two, at every block column
+of all four sides, for the game's box, view and quad scale at the
+player-view tour's stands, at 1,080 and 1,846 rows. It found the box's
+corners open (`PROPOSAL_FAR_VIEW.md` §3.4 has the change). The tour's static
+pinholes were not the join: every one of them is either another lane's (a
+level-3 or level-2 cave window, a crack the distance morph opens) or the
+drawn geometry's own outline -- a far or level-3 top a few blocks under
+level 0's, with a nearer edge closing the sky round it -- with no far face,
+tile, seal or skirt missing (a CPU ray cast of the voxels' and the far
+terrain's triangles, placed as the shaders place them, agreed with the GPU
+on 2,012 of 2,013 pixels round one of them).
 
 **What a top wears.** The voxels' rule for it (`top_block`, §9.6), read
 through `WorldGen::top_layer`: what level 0 shows from above one of the
@@ -2095,7 +2315,8 @@ added; what follows from it:
   top is cave where every block of ground in it is, a column's ground being
   what is at or under its own top. The air of a pit is no longer a cave the
   rule has to find; it is where the top is. Caves still nest
-  (`coarse_caves_nest`); tops never did.
+  (`coarse_caves_nest`); tops never did -- which is how a cave under a top
+  could still open through ground level 0 draws, until §9.12.
 - **A riser is level 0's faces**, as before: a column shows a side at every
   row above a neighbour's top and at or under its own, so the wall of a pit
   is among the faces a coarse cell picks from, by its depth below its
@@ -2538,7 +2759,300 @@ cull and the shader in `cubara-render`'s
 `the_shader_draws_a_stand_in_as_this_module_does`); `ground_range` and
 `far::build_where` in `cubara-world`'s.
 
-### 9.12 Trees past the voxel rings (#433 item 1)
+### 9.12 A cave opens only where level 0's does: the owner's floating block
+
+**What the tour found** (the player-view tour of 2026-11-27, at standing
+eye height, 2,560 x 1,664). At the owner's spot -- column (5376, 3408),
+looking north -- a stone-topped block floated over a gap of sky 346 blocks
+away, and every one of the sky pixels under it hits solid level-0 ground
+(`World::raycast`). From 200 blocks (level 1) and 90 (level 0) along the
+same line of sight the hill top is whole: it showed past the 288-block ring
+edge and went as the player came in. The same shape, an arch window where
+level 0 shows the hill behind, stood at the tour's forest edge, 402 blocks
+out.
+
+**Why.** The block is the level-2 cell at (5460, 3068). It holds the hill's
+summit and stands at 140; its rows 135 and 136 are cave, and rightly by
+§9.4's rule -- every block of its ground in them is cave at level 0, a
+pocket under the hill top. At level 0 the pocket is shut toward the viewer
+by the columns of the cell in front, (5460, 3072), which stand at 136 to
+138. At level 2 that cell stands at the mean of its columns, 134 (§9.3: about
+a third to a half of a slope's columns stand above the coarser cell that
+covers them, by design). So the line of sight passes over the cell in front
+at 135, into the cave, and out through the far side of the hill to the sky.
+At the forest edge it is a roof: the cave runs under the high columns of the
+cell beside it, which level 2 draws at their mean, roof and all gone.
+The cave was right and the tops were right; together they opened what level
+0 keeps shut. §9.4's nesting is about a cave's own blocks, and holds: what
+a level carves, every finer level leaves open. Whether the sky *sees* a
+cave depends on the ground around it and over it, which does not nest.
+
+**The class.** *A coarse level never opens a cave through ground that level
+0 draws.* For every block row a level draws as cave (air at or under its
+cell's top), every cell that may be drawn beside it or over it and leaves
+that row open to the sky -- a cell beside it whose top is under the row, of
+the cell's own level or, at its node's edge, of the level finer or coarser
+(rings are one level apart); the cell itself, over its own top; at a node's
+top, the cell over it as the next node's level draws it -- leaves it open
+where the sky sees it at level 0 too: none of that cell's columns stands at
+or over the row. Where one does, level 0 has ground there -- the block
+itself, or a roof over a cave -- and a level that leaves the row open shows
+the cave through it, and the sky where the cave runs through. Level 0 never
+breaks it: it draws its own blocks. (One ground, §9.3 and §9.9: what the sky
+sees at any level is what it sees at level 0.)
+
+**The rule** (`WorldGen::cave_opens_only_where_level_0_does`, asked by
+`coarse_block` and `cell_draws_solid` alike). A cell-row whose ground is all
+cave (§9.4, unchanged) is drawn as cave only where no cell that may be
+drawn around it **unroofs** it: stands under one of its rows while one of
+its columns stands at or over that row. Asked of the cells beside it (of
+every level from 1 to this one, the cells that touch each side, and at the
+node's edge the cell one level coarser), of the finer cells inside it, and
+of the cells over it, these two in the row over its highest (the cell
+itself, and at the node's top the cell one level coarser). The row over is
+enough for the finer cells: a column of the cell that reaches a cave row is
+cave there, and a column's top is never cave, so it stands over the row --
+and a finer cell that unroofs one of the cave's rows unroofs the row over
+its highest too. So the row that holds a cell's top is never cave: the cell's top
+is where the ground is. Otherwise the row stays rock, as a cave too narrow
+for its cell always has (§9.4): it shows when a level that keeps it shut
+where level 0 does is drawn. Past level 3 is the far terrain, whose quads
+at the join are level 3's cells (§9.3): no coarser level stands beside it.
+The rule asks only tops -- the columns' and the cells' -- so it costs no
+noise sample beyond §9.4's.
+
+**Why every finer level, the cells inside, and the seams.** Asking only
+what the cell's own level draws beside it closes every opening of that
+level, but it does not nest -- tops do not, and a finer cell beside or inside
+a cave can stand lower than the coarser one that hid it -- and it does not
+cover a ring's edge, where the cell beside is a level finer or coarser. The
+rule above nests: a finer cell inside this one passes the same test in the
+same row (its own ground is part of this cell's, and the cells beside it,
+inside it and over it are among those this cell asked about, or are this
+cell itself, which stands at or over every row it carves). So
+`coarse_caves_nest` holds as it did. The study that chose it (a throwaway
+`crates/world` example, from the world's own columns; the block rows of
+512 x 512 blocks around the owner's spot, and 1,024 x 1,024 north of the
+spawn in brackets; levels 1 / 2 / 3):
+
+| rule | rows drawn as cave | rows open to the sky | openings through level 0's ground | at a ring's edge | a finer cell draws ground under a coarser cave |
+|---|---|---|---|---|---|
+| §9.4 alone (main) | 47,734 / 7,787 / 380 (150,489 / 24,790 / 1,332) | 5,750 / 1,367 / 99 (20,653 / 4,818 / 454) | **3,349 / 1,139 / 126** (12,028 / 3,907 / 488) | 421 / 88 / 0 (1,644 / 563 / 18) | 0 |
+| the cell's own level only | 44,882 / 6,857 / 276 (140,109 / 21,686 / 884) | 2,898 / 437 / 0 (10,273 / 1,714 / 56) | 0 | 253 / 24 / 0 (873 / 213 / 0) | 0 / 349 / 17 (0 / 1,350 / 133) |
+| **built** | **44,630 / 6,574 / 256** (139,236 / 20,560 / 736) | **2,757 / 247 / 0** (9,830 / 967 / 8) | **0** | **0** | **0** |
+
+What the table says:
+
+- **The class was everywhere**: on main, 3,349, 1,139 and 126 openings
+  through level 0's ground beside 5,750, 1,367 and 99 cave rows open to the
+  sky at all -- most of them the mean's few blocks of lowering beside a
+  cave mouth, the owner's floating block and the forest edge's window the
+  worst of them.
+- **What is left open is what level 0 opens**: about half of level 1's
+  open cave rows (2,757 of 5,750), a fifth of level 2's (247 of 1,367), and
+  next to none of level 3's (0 of 99; 8 of 454 north of the spawn). A cell
+  of 8 blocks beside a cave nearly always has a column at or over the
+  cave's row; it is drawn whole, and the cave mouth arrives at 512 blocks,
+  or 288 -- detail on the way in, which is what may change.
+- **The cave rows it keeps whole are 7, 16 and 33%** (owner) of main's, nearly
+  all of them under ground or behind it: triangles below.
+
+**Measured** (`no_level_opens_a_cave_through_level_0s_ground`, two squares
+of 1,536 blocks: the owner's slopes, the spawn's hills and the mountain
+north of them; block rows, levels 1 / 2 / 3): openings through level 0's
+ground 69,342 / 23,711 / 2,598 on main, **0** now; rows drawn as cave 671,391 / 108,097 / 5,624
+on main, 612,568 / 84,423 / 2,728 now; rows open to the sky 108,278 / 26,778
+/ 2,350 on main (the count that test prints is of the same-level cells), 51,874
+/ 5,036 / 20 now.
+
+**Triangles** (`geometry_census`, every node of the game's selection,
+radius 64, squash 2; main -> now): the ground eye 1,758,152 -> 1,768,696
+(+0.6%; level 1 +2.2%, level 2 +1.4%, level 3 -0.6%), the hill eye
+1,055,690 -> 1,060,558 (+0.5%), the owner's spot 2,733,262 -> 2,751,144
+(+0.7%). The gain is underground (the census's own split: level 1's
+underground share at the ground eye 31.9 -> 33.1%): a row kept whole
+inside a cave that stays open around it has faces of its own. Meshing a
+whole selection on one thread (shared machine, the ratio only) took 6, 11
+and 10% longer at the three: the border and morph paths ask the rule
+through `cell_draws_solid`, which works a neighbour's columns out per call.
+**The lever, not built:** keep each border cell's tops and peaks for the
+meshing job, as `BorderGround` already keeps its `CellGround`.
+
+**Tests.** `crates/world/tests/coarse_cave_openings.rs`:
+`the_owners_floating_block_is_rock_where_level_0_hides_it` (the nodes the
+game generates at levels 1 to 3 around the block and beside them: no
+opening through level 0's ground, and rows 135 and 136 of the cell at
+(5460, 3068) are ground, though every block of them is cave at level 0)
+and `no_level_opens_a_cave_through_level_0s_ground` (above; and the levels
+still draw caves, some of them open). `a_coarse_cell_is_cave_only_where_all_its_ground_is`
+holds the generated nodes to the rule row by row, worked out from the
+columns' and the cells' tops; `coarse_caves_nest` is unchanged and green.
+GPU: `crates/render/tests/sky_through_ground.rs` renders the game's nodes at
+the owner's spot at 2,560 x 1,664 and 2,940 x 1,846: no sky through level
+0's ground wider than a sliver around the block. Main drew 108 such
+pixels in one cluster 23 wide at 2,560 x 1,664 -- the tour's gap, pixel
+for pixel -- and 122, 25 wide, at 2,940 x 1,846; now 22 and 3, no cluster
+wider than one pixel.
+
+**What is left.**
+
+- **A sliver at a tower's edge.** The cell at (5460, 3068) is a summit
+  (§9.3) and now stands whole from the hill to 140, four blocks wide, where
+  level 0's peak is narrower; the cell in front stands at its mean. The
+  tower's vertical edge leans a pixel in perspective and the sky shows under
+  the lean, one pixel wide: the mean's outline (§9.4's 95th percentile is
+  the size of a cell), not a cave. The GPU test lets two pixels through and
+  no more.
+- **Fewer cave mouths from afar.** Level 3 draws next to none open, level 2
+  a fifth of what it did. They arrive on the way in, at the ring that can
+  hold them shut where level 0 does.
+- **A gap at a vertical seam** between nodes of different levels -- a
+  coarser node under a finer one whose cell stands under the finer node's
+  floor -- would be the same picture without a cave. Not found by the tour
+  and not built here.
+- **The far terrain at the join** is taken to meet level 3 with quads of
+  its cells' width (§9.3's `EXACT_TOP_QUAD`). Where a wider quad stood under
+  a level-3 cave row at the join, the cave could open there; not measured.
+
+### 9.13 At any speed: what is drawn stays drawn until what replaces it is drawn (#454)
+
+**The owner's rule (2026-11-29).** *"houd in gedachten dat het in principe
+op elke pc, en wellicht ook op telefoons moet kunnen draaien. als een traag
+proces doorschijnende pixels oplevert, is dat niet goed. er kan namelijk
+een pc zijn waarop dat proces te traag gaat."* §9.10's rule holds at every
+speed of the machine: no rule may hold only because the workers keep up.
+So the thread budget is chosen for frame time alone (`threads::ThreadBudget`:
+the main thread keeps a core), and every hand-over between two things that
+draw the same ground waits for the second to be drawn.
+
+**The check.** `flight::tests::a_slow_machine_shows_no_land_drawn_before_as_nothing`
+flies the gate's low flight as `--bench flight` does, on a machine with one
+mesh worker, one far worker, and every job of the two pools and of the
+search worked out ten times (`ThreadBudget::slow_machine`: the work itself
+repeated, not a clock, Rule 1). On the M3:
+
+| | FLICKER frames | worst px | STALE worst | HOLES frames | loading mean |
+|---|---:|---:|---:|---:|---:|
+| before (#457 + #458) | 603 | 931,256 | 52.4% | 589 / 1,200 | 22.1% |
+| path 1 fixed | 671 | 950,754 | 50.3% | 664 / 1,173 | 20.5% |
+| paths 1 and 2 | 234 | 529 | 0.048% | 229 / 1,164 | 7.5% |
+| paths 1 to 3 | 225 | 14 | 0.005% | 220 / 1,200 | 7.4% |
+
+**Three paths, three rules.**
+
+1. *The strip's stand-in left before the voxels drew all it drew.* The
+   voxels' box grew back over the strip (`NodeStreaming::voxel_box`) once
+   the nodes the search had seen *so far* in it were drawn, while a node
+   still being meshed could hide ground behind it from the search; the
+   stand-in had drawn that ground. Now the box grows back only when the
+   search's view of this chunk is final -- none running or due -- and every
+   node it sees is drawn (`streaming::strip_drawn`). This was first taken
+   for the cause of the low flight's hole at frame ~664, pixel (530, 369),
+   in every low flight of #457 and #458; it is not -- see the stand-in's
+   trees under "what is left".
+2. *A search's answer let go of every drawn node it did not reach.* A
+   search can only say what it reached. On the slow machine the camera
+   outruns the meshes, answers land seldom (every chunk crossing restarts
+   the search), the links of held nodes two levels from the selection had
+   been forgotten, and from ground nothing was known about the search
+   reached 7 nodes -- and the answer let go of the 6,292 drawn nodes it did
+   not reach: half the screen sky. A node whose space went two levels finer
+   or coarser between two answers had no replacement one level away and
+   left at once as well. Now (`NodeStreaming::take_answer`) **what is drawn
+   stays drawn while it is selected, seen or not**; a node the selection
+   has moved on from stays until every selected node that draws its space,
+   at any level (`Selection::tiling`), is drawn -- and those are asked for
+   whether seen or not, or it could never go; a node whose space has left
+   the render distance leaves at once, the far terrain drawing there; and a
+   drawn node's links are never forgotten.
+
+   **But only where the search cannot be sure** (`Sure`). A search knows
+   how far out it is sure: the nearest node it stopped at for lack of
+   links (`visibility::Sight::sure_within`). A line of sight never turns
+   back on an axis, so it gets nowhere behind such a node without first
+   going as far out as it; what the search did not see and that lies
+   nearer is hidden for sure, and leaves as it did before #454 -- and of
+   a swap's space, only what may be seen is waited for and asked for. A
+   search that met no unknown node -- a fast machine's, every finished
+   frame's -- is sure of everything it did not see, so the streamer is
+   main's there. Around a camera that has outrun the meshes, the unknown
+   is all round it and nothing is sure: everything drawn stays.
+
+   Keeping hidden ground everywhere, as this first did, made the down
+   flight show FLICKER 1-6 frames of 1-2 px in the lead's bench (main 0):
+   a crack in a pit's floor (below) showed sky in the frame in flight, and
+   in the finished frame the underground nodes kept behind it -- what the
+   finished frame had drawn from earlier eyes. Measured, not seen by the
+   player: the crack is there on main as well.
+3. *The far terrain's stand-in was taken down before the next one was
+   generated.* With one far worker the box moves on before the next strip's
+   stand-in exists, and the strip was left to the far terrain -- to patches
+   nobody had generated, or to its coarser quads, whose peaks are lower
+   than level 3's (§9.11): a band of sky along the skyline across the whole
+   screen at t 10.91 s. Now the stand-in drawn stays until the next one or
+   the voxels draw its strip -- and, once no strip waits, until the far
+   terrain's own patches over it are generated (`FarPlan::step`).
+
+Each rule has a test that fails without it: `drawn_ground_stays_while_it_is_selected_seen_or_not`,
+`a_node_waits_for_all_that_tiles_its_space_however_many_levels_away`,
+`ground_the_search_is_sure_is_hidden_leaves`,
+`a_swap_waits_for_none_of_its_space_the_search_is_sure_is_hidden`,
+`visibility::a_search_is_sure_out_to_the_first_unknown_node_it_meets`,
+`an_answer_forgets_no_drawn_nodes_links`,
+`the_stand_in_stays_until_the_search_is_final_and_all_it_sees_is_drawn`,
+`the_stand_in_stays_until_the_next_one_replaces_it`. The gate's four
+flights at normal speed, in the flight harness with this machine's budget:
+`the_gate_flights_show_no_land_drawn_before_as_nothing` (ignored, GPU).
+
+**What it costs.** Only where the search is not sure -- a slow machine, a
+moment of a burst -- does hidden ground stay drawn and a swap wait for its
+unseen space. Without the `Sure` limit, the low flight at normal speed on
+the M3 kept 13,226 nodes against 9,789 seen at t 18.3 s, and swap lag
+p50/p90/p99 went from 84/151/235 to 101/168/268 ms; with it, a complete
+search leaves both as on main.
+
+**What is left**, measured and not fixed here:
+
+- *The old detail's skyline while a swap is late.* On the slow machine,
+  14 pixels in a frame: a coarser node's peak is lower than a finer one's
+  (its tops are the mean of its columns', §9.9), so pixels just under the
+  finished frame's skyline show sky until the finer node lands -- 3.5 s at
+  the median there. Nothing drawn was let go. FLICKER 0 at any speed would
+  need a coarser skyline never below a finer one: a rendering decision, not
+  a streaming one. The slow test holds it to `SLOW_SKYLINE_PX`.
+- *A voxel node whose space leaves the render distance leaves at once*,
+  and the far terrain draws there once its patches are generated: behind
+  the camera on every gate flight, so no flight measures it.
+- *Ground never drawn because never seen* shows sky when a move reveals it,
+  until it loads. That is §9.10's first load, but a pixel that showed the
+  ground in front of it a frame before counts as flicker.
+- **The stand-in draws no trees** -- the low flight's hole at frame ~664,
+  pixel (530, 369), deterministic at the M3's budget. When the box moves
+  (t 10.91 s), the far terrain over the new strip -- whose ridges stand
+  above level 3's (§9.11) -- gives way to the stand-in, level 3's ground,
+  which is lower there and has no trees (trees past the voxel rings wait
+  on the far terrain, §9.7). Fifteen frames later the strip's level-3 node
+  lands, with a tree on that pixel: land, sky, land. Main does the same:
+  flown in the same harness at `933c3fa`, that pixel is land to t 10.89 s,
+  sky from t 10.91 s and the tree at t 11.14 s, and one of three main runs
+  counted another pixel of the same move ((426, 293), a one-pixel notch in
+  the stand-in's ridge). Whether a flight counts it depends on its
+  finished frame. Not fixed: it needs the stand-in to draw the strip's
+  trees too (`cubara_world::mesh::node_trees` of its level-3 nodes) and to
+  meet level 3's ridge to the pixel, or the far terrain kept under the
+  stand-in until the strip is drawn -- which §9.11's GPU test rules out
+  (the far terrain's ridges and colours in front of drawn nodes). A
+  decision.
+- **A crack in a level-1 pit's floor.** The down flight's eye at t 12.33 s
+  ([137.11, 191.78, 72.55]) settled from nothing -- only what is seen, no
+  history -- shows a line of single see-through pixels across a pit's
+  floor about 240 blocks off ((1902, 925) to (1908, 932)), and seven more
+  in the frame. The mesh of that node is the same however it is reached,
+  so main draws the crack too; the flight cannot count it while the
+  finished frame has it as well. Not a streaming rule: the mesh or the
+  morph's seal (`mesh.wgsl`'s `CRACK_SEAL`, the latent risers).
+
+### 9.14 Trees past the voxel rings (#433 item 1)
 
 The voxel rings end at 1,024 blocks, and until this section the far terrain
 beyond them drew bare ground: a strip of wood appeared and disappeared at

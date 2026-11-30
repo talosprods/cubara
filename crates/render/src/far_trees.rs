@@ -5,7 +5,7 @@
 //! (Rule 3); this module never decides where a tree is.
 //!
 //! The far terrain reaches 262 km and about 18 million trees stand in view
-//! beyond the voxel rings (`docs/PHASE3_ARCHITECTURE.md` §9.12), so a far
+//! beyond the voxel rings (`docs/PHASE3_ARCHITECTURE.md` §9.14), so a far
 //! tree is drawn one by one only while it is large enough on screen to be
 //! seen as one, and then hands over to a tint of the far terrain's tops:
 //!
@@ -52,7 +52,7 @@ pub const FULL_PX: f32 = 3.5;
 /// the gate's hill eye draws 1,587 far trees a frame (25,386 triangles with
 /// the crossed canopy), at 2.5 892 (14,264) -- the count the 5 to 7% the
 /// hill eye has left over 1,000 FPS can take (`far_trees_census`'s
-/// `far_trees_drawn`, §9.12). Gone at 1.9 to 2.6 km.
+/// `far_trees_drawn`, §9.14). Gone at 1.9 to 2.6 km.
 pub const GONE_PX: f32 = 2.5;
 
 /// How many pixels tall one block stands at a distance of one block, on a
@@ -330,7 +330,7 @@ fn face_corners(min: [f32; 3], max: [f32; 3], d: usize) -> [[f32; 3]; 2] {
 /// canopy, which the oak narrows (`lod_consistency`'s far tree check holds
 /// it): at the voxel rings' edge 12.6% of the trees' pixels change where one
 /// box -- its corners, which the oak trims -- changed 33%, for 16 triangles a
-/// tree where one box is 10 (§9.12).
+/// tree where one box is 10 (§9.14).
 pub fn build_stand_in(
     registry: &BlockRegistry,
     structures: &StructureRegistry,

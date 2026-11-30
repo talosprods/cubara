@@ -24,6 +24,7 @@ use cubara_render::{CameraPose, Frame, Renderer};
 use cubara_world::World;
 
 use crate::far_streaming::{FarQuality, FarStreaming, FAR_VIEW_RADIUS};
+use crate::frame_work::{FrameWork, Laps, Phase, Stopwatch};
 use crate::streaming::{BlockBox, NodeStreaming};
 
 /// Blocks per second: `cubara_sim::player`'s free-fly speed.
@@ -899,6 +900,10 @@ pub struct FlightReport {
     /// measurement's sleep standing in for a display, and a sleep wakes when
     /// it likes -- about 4 ms late at p99 on an idle M3.
     pub work_times: Vec<f32>,
+    /// The same frames' work phase by phase, with what each phase counted
+    /// (issue #454): each one's total is its [`work_times`](Self::work_times)
+    /// entry.
+    pub frame_work: Vec<FrameWork>,
     /// Per frame of the real-time pass, the pixels that were holes: candidates
     /// ([`HoleTracker`]) the finished frame confirmed ([`confirm_holes`]).
     pub holes: Vec<u32>,
@@ -1119,6 +1124,14 @@ impl FlightReport {
             self.world_clones.term(),
             self.arena_overflows.term(),
         )
+    }
+
+    /// The `WORST FRAMES` line ([`crate::frame_work::worst_line`]): which
+    /// phase of the longest frames took the time (issue #454). Printed
+    /// beside [`line`](Self::line), not in it: the gate script parses that
+    /// one.
+    pub fn worst_frames_line(&self) -> String {
+        crate::frame_work::worst_line(&self.frame_work)
     }
 
     /// **The owner's flicker over the flight** (#398): the frames that
@@ -1365,14 +1378,17 @@ pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkR
     let items = load_item_registry();
     let recipes = load_recipe_book(&items);
     game.set_assets(Arc::clone(&registry), items, recipes);
+    // The game's own budget of threads (issue #454).
+    let threads = crate::threads::ThreadBudget::of_this_machine();
     let mut nodes = NodeStreaming::new(
         registry,
         &crate::game::load_structure_registry(),
         &crate::game::load_ore_registry(),
         move |name: &str| layers.layer_of(name),
+        threads,
     );
-    let mut far =
-        FarStreaming::new(game.world().seed(), FarQuality::High).with_trees(nodes.blocks());
+    let mut far = FarStreaming::new(game.world().seed(), FarQuality::High, threads)
+        .with_trees(nodes.blocks());
     let budget = Duration::from_secs_f64(1.0 / fps.max(1) as f64);
     let mut frame = |game: &mut Game, dt: f32, renderer: &mut Renderer| {
         for cc in game.advance(dt) {
@@ -1458,12 +1474,25 @@ struct Streamed {
     nodes: NodeStreaming,
     far: FarStreaming,
     renderer: Renderer,
+    /// How long a settle may wait for everything to load: a minute, times
+    /// how slow the pools were made ([`crate::threads::ThreadBudget::slow`]).
+    patience: Duration,
 }
 
 impl Streamed {
     /// `sky`: frames clear to the real sky (a video) rather than to
     /// [`NOTHING`] (the hole count, which a sky-cleared run cannot make).
     fn new(flight: &Flight, sky: bool) -> Option<Self> {
+        Self::with_threads(flight, sky, crate::threads::ThreadBudget::of_this_machine())
+    }
+
+    /// [`new`](Self::new), its pools sized and slowed by `threads` -- a slow
+    /// machine's, for #454's test of one.
+    fn with_threads(
+        flight: &Flight,
+        sky: bool,
+        threads: crate::threads::ThreadBudget,
+    ) -> Option<Self> {
         let camera = pose(flight, flight.start);
         let (mut renderer, assets) = Renderer::offscreen(
             flight.size.0,
@@ -1484,10 +1513,11 @@ impl Streamed {
             &crate::game::load_structure_registry(),
             &crate::game::load_ore_registry(),
             move |name: &str| layers.layer_of(name),
+            threads,
         );
         let world = Arc::new(World::new());
-        let far =
-            FarStreaming::new(world.seed(), flight.quality).with_quad_scale(flight.far_quad_scale);
+        let far = FarStreaming::new(world.seed(), flight.quality, threads)
+            .with_quad_scale(flight.far_quad_scale);
         let far = if flight.far_trees {
             far.with_trees(nodes.blocks())
         } else {
@@ -1498,6 +1528,7 @@ impl Streamed {
             nodes,
             far,
             renderer,
+            patience: Duration::from_secs(60) * threads.slow.max(1),
         })
     }
 
@@ -1506,13 +1537,26 @@ impl Streamed {
     /// 7/D), which holds the camera still while the streaming centre moves.
     /// [`frame`](Self::frame) is the one-eye case the rest of the module
     /// uses, so there is still one frame path (`ARCHITECTURE.md` Rule 5).
-    fn frame_at(&mut self, flight: &Flight, stream_eye: [f32; 3], camera_eye: [f32; 3]) {
+    ///
+    /// Returns the frame's work, phase by phase (issue #454): the game's
+    /// calls, lapped as they go ([`crate::frame_work`]); its total is the
+    /// frame's work.
+    fn frame_at(
+        &mut self,
+        flight: &Flight,
+        stream_eye: [f32; 3],
+        camera_eye: [f32; 3],
+    ) -> FrameWork {
+        let mut laps = Stopwatch::start();
         self.nodes
-            .update(&mut self.renderer, &self.world, stream_eye);
+            .update_lapped(&mut self.renderer, &self.world, stream_eye, &mut laps);
         let voxels = self.nodes.voxel_box(&self.renderer, stream_eye);
-        self.far.update(&mut self.renderer, stream_eye, voxels);
+        laps.lap(Phase::VoxelBox);
+        self.far
+            .update_lapped(&mut self.renderer, stream_eye, voxels, &mut laps);
         self.renderer
             .set_far_shown(self.nodes.far_in_sight(stream_eye));
+        laps.lap(Phase::VoxelBox);
         self.renderer.render(
             pose(flight, camera_eye),
             None,
@@ -1527,11 +1571,14 @@ impl Streamed {
             },
             FAR_VIEW_RADIUS as f32,
         );
+        laps.lap_render(&self.renderer.last_work());
+        laps.finish()
     }
 
-    /// Stream for `eye` and draw one frame, the way the game's frame does.
-    fn frame(&mut self, flight: &Flight, eye: [f32; 3]) {
-        self.frame_at(flight, eye, eye);
+    /// Stream for `eye` and draw one frame, the way the game's frame does;
+    /// what it did, phase by phase.
+    fn frame(&mut self, flight: &Flight, eye: [f32; 3]) -> FrameWork {
+        self.frame_at(flight, eye, eye)
     }
 
     /// Stream for `stream_eye` and draw from `camera_eye` until nothing is
@@ -1543,8 +1590,11 @@ impl Streamed {
             if self.settled() {
                 break;
             }
-            if waiting.elapsed() > Duration::from_secs(60) {
-                log::warn!("flight: nothing settled at {stream_eye:?} in a minute");
+            if waiting.elapsed() > self.patience {
+                log::warn!(
+                    "flight: nothing settled at {stream_eye:?} in {:?}",
+                    self.patience
+                );
                 break;
             }
             std::thread::sleep(Duration::from_millis(1));
@@ -1751,10 +1801,27 @@ pub fn fly(
     frames: Option<&Path>,
     video_every: Option<u32>,
 ) -> Option<FlightReport> {
+    fly_with(
+        flight,
+        frames,
+        video_every,
+        crate::threads::ThreadBudget::of_this_machine(),
+    )
+}
+
+/// [`fly`], the real-time pass's pools sized and slowed by `threads`: a slow
+/// machine flies the same flight (#454). The finished frames it is held
+/// against are the machine's own, at full speed, as ever.
+pub fn fly_with(
+    flight: &Flight,
+    frames: Option<&Path>,
+    video_every: Option<u32>,
+    threads: crate::threads::ThreadBudget,
+) -> Option<FlightReport> {
     // The real-time pass: what a player sees -- once the start is loaded, as
     // it is for a player who has been standing there. Loading a world from
     // nothing is a different question, with its own answer.
-    let mut live = Streamed::new(flight, video_every.is_some())?;
+    let mut live = Streamed::with_threads(flight, video_every.is_some(), threads)?;
     live.settle(flight, flight.start);
     // The flight ticks no simulation: nothing here calls `Arc::make_mut` on
     // the world, so this can only count a clone something else makes.
@@ -1788,7 +1855,7 @@ pub fn fly(
     let video = frames
         .zip(video_every)
         .map(|(dir, every)| VideoDump::new(dir, every));
-    let mut work_times = Vec::new();
+    let mut frame_work: Vec<FrameWork> = Vec::new();
     let mut holes: Option<HoleTracker> = None;
     let mut pops = Vec::new();
     let start = Instant::now();
@@ -1800,9 +1867,9 @@ pub fn fly(
             break;
         }
         let eye = eye_at(flight, t);
-        let working = Instant::now();
-        live.frame(flight, eye);
-        work_times.push(working.elapsed().as_secs_f32());
+        let mut work = live.frame(flight, eye);
+        work.t = t;
+        frame_work.push(work);
         // Every frame, for the holes: one lasts a few frames, and the kept
         // ones are a quarter of a second apart. Read after the work is timed,
         // so the readback is not counted as the game's.
@@ -1894,7 +1961,7 @@ pub fn fly(
     // The live pass only (#378): the settled pass below jumps the eye around
     // to reconstruct each kept frame, which is not a swap a player ever
     // waits on.
-    let achieved = work_times.len() as f64 / flight.seconds.max(1e-3) as f64;
+    let achieved = frame_work.len() as f64 / flight.seconds.max(1e-3) as f64;
     let swap_lags = SwapLagStats::of(live.nodes.swap_lags(), achieved, flight.speed);
     let world_clones = WorldClones {
         clones: live.world.clone_generation() - clones_before,
@@ -2136,7 +2203,11 @@ pub fn fly(
     let pixels = (flight.size.0 * flight.size.1) as usize;
     Some(FlightReport {
         samples,
-        work_times,
+        // Each frame's work is its phases' sum (issue #454): the same span
+        // as timing the call, from the same clock reads as the parts, so a
+        // breakdown always adds up to the work this reports.
+        work_times: frame_work.iter().map(|w| w.total().as_secs_f32()).collect(),
+        frame_work,
         holes: confirmed,
         holes_late: confirmed_late,
         candidates: counts,
@@ -2403,6 +2474,136 @@ mod tests {
         }
     }
 
+    /// **A slow machine shows no land drawn before as nothing** (#454, the
+    /// owner on 2026-11-29: "houd in gedachten dat het in principe op elke
+    /// pc, en wellicht ook op telefoons moet kunnen draaien. als een traag
+    /// proces doorschijnende pixels oplevert, is dat niet goed. er kan
+    /// namelijk een pc zijn waarop dat proces te traag gaat"). The gate's
+    /// low flight, flown as `--bench flight` flies it -- the start loaded
+    /// first, every frame held against the finished frame at its eye -- by a
+    /// machine with one mesh worker, one far worker and every job of the
+    /// two pools and the search worked out ten times
+    /// ([`ThreadBudget::slow_machine`]). FIRST LOAD, land not drawn yet
+    /// showing through once, may be what it likes; FLICKER -- land drawn
+    /// before showing nothing -- may show only [`SLOW_SKYLINE_PX`] pixels in
+    /// a frame.
+    ///
+    /// Not 0, and not land let go: what is left is the skyline of the old
+    /// detail while a swap is late -- 3.5 s at the median on this machine.
+    /// A coarser node's peak is lower than a finer one's (its tops are the
+    /// mean of what the sky sees of its columns, `docs/PHASE3_ARCHITECTURE.md`
+    /// §9.9), so a pixel just under the finished frame's skyline shows sky
+    /// until the finer node lands. A ray from each such pixel grazes a ridge
+    /// 450 to 1,700 blocks out. Land let go showed far more: 931,256 pixels
+    /// in a frame -- half the screen -- when the search's answer dropped
+    /// every drawn node it did not reach, and 501 along the skyline when the
+    /// far terrain's stand-in was taken down before the next was generated
+    /// (§9.13). GPU-backed; minutes.
+    /// One of the gate's four flights by name -- `low`, `high`, `down` or
+    /// `peak` (toward it) -- as `--bench flight` flies it (`ROADMAP.md`'s
+    /// gate item 0, the lead's bench commands).
+    fn gate_flight(name: &str) -> Flight {
+        let (start, look, seconds) = match name {
+            "low" => ([8.0, 120.0, 8.0], [1.0, -0.15, 0.3], 20.0),
+            "high" => ([8.0, 400.0, 8.0], [1.0, -0.35, 0.3], 20.0),
+            "down" => ([8.0, 450.0, 8.0], [0.4, -0.8, 0.2], 15.0),
+            "peak" => {
+                let (start, look) = toward_peak(&cubara_world::WorldGen::new(
+                    cubara_world::World::new().seed(),
+                ));
+                (start, look, 30.0)
+            }
+            _ => panic!("no gate flight {name:?}: low, high, down or peak"),
+        };
+        Flight {
+            start,
+            look,
+            speed: FLY_SPEED,
+            seconds,
+            fps: 60,
+            every: 0.25,
+            size: (1920, 1080),
+            quality: FarQuality::High,
+            far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
+            far_trees: true,
+            morph: true,
+        }
+    }
+
+    /// **The gate's four flights show no land drawn before as nothing on
+    /// this machine** -- FLICKER, a term of gate item 0 that must be 0 --
+    /// flown as `--bench flight` flies them, with this machine's budget.
+    /// `CUBARA_FLIGHTS=down,high`: only those; `CUBARA_FLIGHT_FRAMES=DIR`:
+    /// the hole and flicker dumps written there. GPU-backed; minutes.
+    #[test]
+    #[ignore = "the gate's four flights, minutes: cargo test --release -p cubara the_gate_flights_show -- --ignored --nocapture"]
+    fn the_gate_flights_show_no_land_drawn_before_as_nothing() {
+        let _ = env_logger::builder().is_test(true).try_init();
+        let names = std::env::var("CUBARA_FLIGHTS").unwrap_or_else(|_| "low,high,down,peak".into());
+        let dumps = std::env::var("CUBARA_FLIGHT_FRAMES")
+            .ok()
+            .map(std::path::PathBuf::from);
+        let threads = crate::threads::ThreadBudget::of_this_machine();
+        let mut flickered = Vec::new();
+        for name in names.split(',') {
+            let Some(report) = fly_with(&gate_flight(name), dumps.as_deref(), None, threads) else {
+                cubara_render::headless::skip_or_require_gpu(
+                    "the_gate_flights_show_no_land_drawn_before_as_nothing",
+                );
+                return;
+            };
+            println!("{name}: {}", report.line());
+            if report.flicker_frames().frames > 0 {
+                flickered.push(format!("{name}: {}", report.line()));
+            }
+        }
+        assert!(
+            flickered.is_empty(),
+            "land drawn before shown as nothing: {flickered:#?}"
+        );
+    }
+
+    /// The most pixels of one frame the slow machine's flight may show as
+    /// flicker ([`a_slow_machine_shows_no_land_drawn_before_as_nothing`]):
+    /// the old detail's skyline while a swap is late. **Chosen, not
+    /// derived**: 14 and 16 measured on the M3 (#454), doubled for room --
+    /// still a fifteenth of the least land let go showed.
+    const SLOW_SKYLINE_PX: u32 = 32;
+
+    #[test]
+    #[ignore = "a slow machine flies the gate's low flight, minutes: cargo test --release -p cubara a_slow_machine -- --ignored --nocapture"]
+    fn a_slow_machine_shows_no_land_drawn_before_as_nothing() {
+        let _ = env_logger::builder().is_test(true).try_init();
+        // `CUBARA_SLOW_FLIGHT=high|down|peak`: another of the gate's four
+        // flights (the low one by default).
+        let name = std::env::var("CUBARA_SLOW_FLIGHT").unwrap_or_else(|_| "low".into());
+        let flight = gate_flight(&name);
+        let slow = std::env::var("CUBARA_SLOW")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(10);
+        let threads = crate::threads::ThreadBudget::slow_machine(slow);
+        // `CUBARA_SLOW_FRAMES=DIR`: the flight's hole and flicker dumps
+        // written there, to look at what showed through.
+        let dumps = std::env::var("CUBARA_SLOW_FRAMES")
+            .ok()
+            .map(std::path::PathBuf::from);
+        let Some(report) = fly_with(&flight, dumps.as_deref(), None, threads) else {
+            cubara_render::headless::skip_or_require_gpu(
+                "a_slow_machine_shows_no_land_drawn_before_as_nothing",
+            );
+            return;
+        };
+        println!("SLOW x{slow}: {}", report.line());
+        println!("SLOW x{slow}: {}", report.worst_frames_line());
+        let flicker = report.flicker_frames();
+        assert!(
+            flicker.worst <= SLOW_SKYLINE_PX,
+            "a slow machine (x{slow}) showed land drawn before as nothing: {}",
+            report.line()
+        );
+    }
+
     #[test]
     fn the_eye_moves_along_the_look_at_the_speed() {
         let f = flight();
@@ -2447,6 +2648,7 @@ mod tests {
         let r = FlightReport {
             samples: vec![sample(0.0), sample(0.02), sample(0.005), sample(0.1)],
             work_times: vec![0.002; 10],
+            frame_work: Vec::new(),
             holes: Vec::new(),
             holes_late: Vec::new(),
             candidates: Vec::new(),
@@ -2901,6 +3103,7 @@ mod tests {
         let r = FlightReport {
             samples: vec![sample(2, 0.002), sample(3, 0.005), sample(4, 0.0)],
             work_times: Vec::new(),
+            frame_work: Vec::new(),
             holes: vec![3, 0, 0, 1, 0],
             holes_late: vec![0; 5],
             candidates: vec![3, 0, 0, 1, 0],
@@ -3304,6 +3507,7 @@ mod tests {
         let report = |samples| FlightReport {
             samples,
             work_times: Vec::new(),
+            frame_work: Vec::new(),
             holes: Vec::new(),
             holes_late: Vec::new(),
             candidates: Vec::new(),
@@ -3406,6 +3610,7 @@ mod tests {
                 sample(3, 0.002, 0.0, 0.0015, 0.0),
             ],
             work_times: vec![0.002; 10],
+            frame_work: Vec::new(),
             holes: vec![0, 4, 0, 0],
             holes_late: vec![0, 1, 0, 0],
             candidates: vec![0, 5, 3, 0],
@@ -3561,5 +3766,65 @@ mod tests {
     #[test]
     fn swap_lag_stats_of_nothing_is_the_default() {
         assert_eq!(SwapLagStats::of(&[], 60.0, 24.0), SwapLagStats::default());
+    }
+
+    /// **A flight frame's work is the game's calls, lapped, with the
+    /// renderer's own split inside it** (issue #454): over the frames that
+    /// load the start, each frame's renderer phases and upload counts are
+    /// the renderer's own [`cubara_render::RenderWork`] for that frame, and
+    /// the phases together lie inside the call. Run until a frame has
+    /// uploaded nodes and an answer has asked for meshes, so it is not
+    /// vacuous. The far terrain off: its patches at the game's radius take
+    /// minutes to generate in a debug build, and its laps are the same
+    /// `Laps`. GPU-backed (the frame is the real one); without an adapter it
+    /// skips.
+    #[test]
+    fn a_flight_frames_work_holds_the_renderers_own_split() {
+        let f = Flight {
+            quality: FarQuality::Off,
+            ..flight()
+        };
+        let Some(mut live) = Streamed::new(&f, false) else {
+            cubara_render::headless::skip_or_require_gpu(
+                "a_flight_frames_work_holds_the_renderers_own_split",
+            );
+            return;
+        };
+        let (mut uploaded, mut asked) = (0u64, 0u64);
+        let waiting = Instant::now();
+        while uploaded == 0 || asked == 0 {
+            assert!(
+                waiting.elapsed() < Duration::from_secs(120),
+                "nothing was asked for and uploaded in two minutes"
+            );
+            let began = Instant::now();
+            let work = live.frame(&f, f.start);
+            let outer = began.elapsed();
+            let r = live.renderer.last_work();
+            assert!(work.total() <= outer, "the phases outlast the frame");
+            for (phase, own) in [
+                (Phase::Rebase, r.rebase),
+                (Phase::Uploads, r.uploads),
+                (Phase::LightingWait, r.lighting_wait),
+                (Phase::Cull, r.cull),
+                (Phase::FarCull, r.far_cull),
+                (Phase::Trees, r.trees),
+                (Phase::Encode, r.encode),
+                (Phase::Submit, r.submit),
+            ] {
+                assert_eq!(work.phase(phase), own, "{phase:?} is not the renderer's");
+            }
+            assert!(
+                work.phase(Phase::Encode) + work.phase(Phase::Submit) > Duration::ZERO,
+                "the renderer's frame was not split"
+            );
+            assert_eq!(
+                work.count(crate::frame_work::Count::Uploaded),
+                u64::from(r.uploaded_nodes)
+            );
+            uploaded += u64::from(r.uploaded_nodes);
+            asked += work.count(crate::frame_work::Count::Asked);
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }

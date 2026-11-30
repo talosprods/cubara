@@ -134,6 +134,7 @@ check_fixture rule8_world_accessor "$ARCH_SCRIPT" crates/server/src/lib.rs offen
 check_fixture rule5_instance "$ARCH_SCRIPT" crates/render/src/scene.rs offending.rs "made outside cubara_render::new_instance"
 check_fixture rule5_indirect_draw "$ARCH_SCRIPT" crates/render/src/scene.rs offending.rs "indirect draw outside arena.rs"
 check_fixture rule5_builtin_read "$ARCH_SCRIPT" crates/render/src/shaders/mesh.wgsl offending.wgsl "reads vertex_index/instance_index"
+check_fixture rule5_thread_budget "$ARCH_SCRIPT" crates/world/src/lib.rs offending.rs "available_parallelism read outside crates/app/src/threads.rs"
 check_fixture single_render_path_build_pipeline "$SRP_SCRIPT" crates/render/src/render.rs offending.rs "build_pipeline"
 check_fixture single_render_path_begin_render_pass "$SRP_SCRIPT" crates/render/src/render.rs offending.rs "begin_render_pass"
 
