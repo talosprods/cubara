@@ -3044,14 +3044,9 @@ search leaves both as on main.
   (the far terrain's ridges and colours in front of drawn nodes). A
   decision.
 
-  *Since §9.14 (#433) the stand-in draws the strip's trees* -- as far
-  trees, the strip's own, at quads of 8 where level 3 will stand them, a
-  hair behind (`far_streaming::standin_trees`). Flown in the same harness
-  on that merge (`the_gate_flights_show_no_land_drawn_before_as_nothing`,
-  the M3's budget), the low flight shows HOLES 0 and FLICKER 0 in
-  FLIGHT_RUNS_PLACEHOLDER, where main showed 2 and 2 (one pixel, at
-  (530, 369)). The notch in the stand-in's ridge ((426, 293)) is not a
-  tree's, and nothing here changes it.
+  *The strip's trees are #459's* (§9.14 says why #433's far trees do not
+  draw them): until it lands, the low flight shows this pixel as main
+  does.
 - **A crack in a level-1 pit's floor.** The down flight's eye at t 12.33 s
   ([137.11, 191.78, 72.55]) settled from nothing -- only what is seen, no
   history -- shows a line of single see-through pixels across a pit's
@@ -3206,8 +3201,9 @@ longer cover, the tint shows.
 | a frame draws the trees in view, in reach and not in the voxels' box | `a_frame_draws_the_trees_in_view_and_in_reach` |
 | the trees handed to the GPU hold every tree a frame from an eye within the margin shows, over random eyes and views at 1080 and 1664 rows | `the_trees_in_reach_hold_every_tree_a_frame_within_the_margin_shows` |
 | they are worked out again only when they can change: never for a standing eye or a patch beyond reach | `the_trees_in_reach_are_worked_out_again_only_when_they_can_change`, `the_far_trees_are_worked_out_again_only_when_they_can_change` |
+| the window's frame hands the trees in reach to the GPU, at the frame's own height | `a_frame_hands_the_far_trees_in_reach_to_the_gpu` |
+| a tree is whole to 1.3 to 1.9 km at 1080 rows and gone at 1.6 to 2.2 km (`FULL_PX`, `GONE_PX`) | `a_tree_fades_between_full_and_gone_by_its_size_on_screen` |
 | the shader drops only trees off screen: never one whose box the frustum can see, at either aspect | `the_shader_drops_only_trees_off_screen` |
-| while a strip loads, its stand-in carries exactly the trees on its tops, drawn inside the voxels' box a hair behind, handed to the renderer with it and taken back with it | `the_stand_in_draws_the_trees_on_its_tops`, `a_stand_in_draws_its_trees_inside_the_box_behind`, `the_stand_in_hands_its_trees_over_and_takes_them_back` |
 
 **What it costs.** The first build culled the trees on the CPU every frame
 (squares of 128 blocks, then each tree) and uploaded the ones in view
@@ -3284,20 +3280,18 @@ for an A/B without a second build, as `--fog off` does.
 **What is left, and why.**
 
 - *A strip handed over* (§9.11). While the strip the voxels' box gained
-  loads, the far terrain is holed at the box the voxels want, so none of its
-  own trees stand in the strip; the stand-in that draws the strip's ground
-  carries the strip's trees instead (`far_streaming::standin_trees`: those
-  on the quads the stand-in draws tops over, by the faces' own rule,
-  `in_strip`), at quads of 8 where level 3 will stand them, drawn inside
-  the box and a hair behind where they stand (`far_trees::STANDIN_TREE`,
-  the stand-in's own `STANDIN_BEHIND`). A node of the strip drawn
-  meanwhile draws its silhouettes in front of them; where a stand-in's
-  crossed boxes reach past a silhouette (the 12.6% above) they show until
-  the strip's last node is drawn and the stand-in leaves. Without them the
-  strip's wood blinked out for the frames it loads
-  (`the_stand_in_draws_the_trees_on_its_tops`,
-  `a_stand_in_draws_its_trees_inside_the_box_behind`,
-  `the_stand_in_hands_its_trees_over_and_takes_them_back`).
+  loads, the far terrain is holed at the box the voxels want, so none of
+  its own trees stand in the strip: the strip's trees are the stand-in's
+  to draw, and they are #459's -- level 3's own silhouettes, through the
+  nodes' pipeline, so the hand-over to the strip's nodes changes no pixel
+  (§9.13). This section's first build drew them as far trees (the crossed
+  boxes at quads of 8 where level 3 stands them, a hair behind); a node of
+  the strip drawn meanwhile kept its silhouettes in front, but where the
+  crossed boxes reach past a silhouette -- an eighth of the trees' pixels,
+  12.6% at the ring's edge above -- they showed until the strip's last
+  node was drawn: a change at the hand-over. They were dropped for #459's (the lead, 2026-11-30: one
+  implementation per concern, and nothing visibly changes at a
+  hand-over).
 - *Trees over walls.* The tint is the tops'; a tree standing behind a wall
   and showing over it is not a wall's colour, so the far terrain's walls
   are never tinted. Measured above as what is left at the low eye.

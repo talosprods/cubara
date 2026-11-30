@@ -133,7 +133,7 @@ mod tests {
             FarQuality::Medium,
             crate::threads::ThreadBudget::of_this_machine(),
         )
-        .with_trees(blocks());
+        .with_far_trees(blocks());
         let hole = voxel_hole(eye);
         // A slow runner generates the patches slowly; a few seconds here.
         let started = std::time::Instant::now();

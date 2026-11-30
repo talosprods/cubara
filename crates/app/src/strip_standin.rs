@@ -80,7 +80,7 @@ fn low_flight() -> Flight {
         quality: FarQuality::High,
         far_quad_scale: FAR_QUAD_SCALE,
         // The strip's ground is what this measures: bare, as it was
-        // measured (the trees on it are #433's, `far_trees`).
+        // measured, without the far terrain's trees (#433).
         far_trees: false,
         morph: true,
     }

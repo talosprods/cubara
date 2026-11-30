@@ -643,7 +643,7 @@ impl ApplicationHandler for App {
             far_streaming::FarStreaming::new(self.game.world().seed(), self.settings.far, threads)
                 .with_quad_scale(self.far_quad_scale);
         self.far = Some(match blocks.filter(|_| !self.no_far_trees) {
-            Some(blocks) => far.with_trees(blocks),
+            Some(blocks) => far.with_far_trees(blocks),
             None => far,
         });
         let mut renderer = renderer;
