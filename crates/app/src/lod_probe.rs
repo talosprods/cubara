@@ -41,11 +41,13 @@ use cubara_render::aggregate::{
     aggregate_colour, face_light, riser_colour, MaskingTable, Materials,
 };
 use cubara_render::materials::TextureLayers;
-use cubara_render::{faces_facing, Aabb, CameraUniform, Frustum, Lighting};
+use cubara_render::{faces_facing, Aabb, CameraUniform, Frustum, Lighting, Viewport};
 use cubara_voxel::ChunkCoord;
 use cubara_world::far::{self as far_world, FarView, Hole as FarHole, PatchHeights};
 use cubara_world::mesh::{build_node, BuiltNode};
-use cubara_world::node::{desired_nodes_3d, NodeKey, RingSchedule, DEFAULT_RING_SCHEDULE};
+use cubara_world::node::{
+    desired_nodes_3d, ring_schedule, NodeKey, RingSchedule, DEFAULT_RING_SCHEDULE, RING_LEVELS,
+};
 use cubara_world::{TerrainBlocks, TreeSite, World, WorldGen};
 
 use crate::bench::{DEFAULT_SIZE, GATE_EYES};
@@ -56,31 +58,33 @@ use crate::streaming::VERTICAL_LOD_SQUASH;
 /// schedules in use stop at 3. Fixed so a table row is an array slot.
 const LEVELS: usize = 4;
 
-/// How a frame is projected: what turns blocks into pixels.
-#[derive(Clone, Copy, Debug)]
-pub struct ViewSpec {
-    /// Vertical field of view, radians.
-    pub fov_y: f32,
-    /// Rows of pixels.
-    pub height_px: u32,
+/// The gate's view: the benchmark's [`DEFAULT_SIZE`] at the renderer's 60
+/// degrees. A sample (issue #394): what the tables of
+/// `docs/PROPOSAL_LOD_TRANSITIONS.md` were measured at, and the viewport the
+/// tests compare today's numbers on; the sweeps below take any other.
+pub fn gate_view() -> Viewport {
+    Viewport::new(DEFAULT_SIZE.0, DEFAULT_SIZE.1)
 }
 
-impl ViewSpec {
-    /// The gate's: 1920 x 1080 at the renderer's 60 degrees
-    /// (`CameraUniform::look_view_proj`).
-    pub fn gate() -> Self {
-        Self {
-            fov_y: 60f32.to_radians(),
-            height_px: DEFAULT_SIZE.1,
-        }
-    }
+/// The angle a pixel covers in this file's measurements: a row's,
+/// [`Viewport::rad_per_px_y`] -- the small-angle figure the proposal's tables
+/// use, within a few percent over the middle of the frame. One adapter, so
+/// every measurement here reads the same number the ring radii are derived
+/// from (`cubara_world::node::ring_schedule`).
+pub trait PixelAngle {
+    fn pixel_angle(self) -> f32;
+}
 
-    /// The angle one pixel covers, radians (0.97 mrad at the gate). The small
-    /// angle figure the proposal's tables use: it is exact on the view axis and
-    /// within a few percent over the middle of the frame.
-    pub fn pixel_angle(self) -> f32 {
-        self.fov_y / self.height_px as f32
+impl PixelAngle for Viewport {
+    fn pixel_angle(self) -> f32 {
+        self.rad_per_px_y() as f32
     }
+}
+
+/// The ring schedule the game draws on `view`: the one [`ring_schedule`]
+/// derives from its rows, at the game's squash.
+pub fn schedule_for(view: Viewport) -> [(u32, i32); RING_LEVELS] {
+    ring_schedule(view.rad_per_px_y(), VERTICAL_LOD_SQUASH)
 }
 
 /// **T1, as a measurement.** The on-screen height, in pixels, of a vertical
@@ -102,7 +106,7 @@ impl ViewSpec {
 /// level 3's rows of four); level 3 still stores rows of four
 /// ([`NodeKey::cell_height_blocks`]) but draws its top row cut off at the
 /// exact top, so that edge is the same step on both sides too.
-pub fn max_step_px(view: ViewSpec, level: u32, distance: f32) -> f32 {
+pub fn max_step_px(view: Viewport, level: u32, distance: f32) -> f32 {
     let v = NodeKey::new(level, [0, 0, 0]).drawn_row_blocks() as f32;
     v / distance / view.pixel_angle()
 }
@@ -137,7 +141,7 @@ pub struct EdgeStep {
 }
 
 /// [`max_step_px`] on both sides of every edge of `schedule`.
-pub fn edge_steps(view: ViewSpec, schedule: &RingSchedule) -> Vec<EdgeStep> {
+pub fn edge_steps(view: Viewport, schedule: &RingSchedule) -> Vec<EdgeStep> {
     ring_edges(schedule)
         .into_iter()
         .map(|edge| {
@@ -153,19 +157,18 @@ pub fn edge_steps(view: ViewSpec, schedule: &RingSchedule) -> Vec<EdgeStep> {
 
 /// The camera at yaw sample `i` of `samples` around a full turn: the bench's
 /// direction (`bench.rs`, `look_view_proj` with `(cos, -0.25, sin)`).
-fn frustum_at(view: ViewSpec, eye: [f32; 3], i: usize, samples: usize) -> Frustum {
+fn frustum_at(view: Viewport, eye: [f32; 3], i: usize, samples: usize) -> Frustum {
     let yaw = std::f32::consts::TAU * i as f32 / samples as f32;
     let dir = glam::vec3(yaw.cos(), -0.25, yaw.sin());
-    let aspect = DEFAULT_SIZE.0 as f32 / view.height_px as f32;
     Frustum::from_view_proj(CameraUniform::look_view_proj(
-        aspect,
+        view.aspect() as f32,
         glam::Vec3::from(eye),
         dir,
     ))
 }
 
 /// Every frustum of the yaw path.
-fn yaw_path(view: ViewSpec, eye: [f32; 3], samples: usize) -> Vec<Frustum> {
+fn yaw_path(view: Viewport, eye: [f32; 3], samples: usize) -> Vec<Frustum> {
     (0..samples)
         .map(|i| frustum_at(view, eye, i, samples))
         .collect()
@@ -253,7 +256,7 @@ pub fn measure_eye(
     blocks: TerrainBlocks,
     eye: [f32; 3],
     schedule: &RingSchedule,
-    view: ViewSpec,
+    view: Viewport,
     yaw_samples: usize,
 ) -> EyeTable {
     let center = ChunkCoord::from_world_pos(eye);
@@ -387,7 +390,7 @@ pub struct TreeRow {
 pub fn tree_rows(
     sites: &[(TreeSite, u32)],
     frustums: &[Frustum],
-    view: ViewSpec,
+    view: Viewport,
 ) -> [TreeRow; LEVELS] {
     let mut rows = [TreeRow::default(); LEVELS];
     let mut px_sum = [0.0f64; LEVELS];
@@ -509,7 +512,7 @@ pub fn format_m6(name: &str, eye: [f32; 3], rows: &[TreeRow; LEVELS]) -> String 
 
 /// The tables, as one string.
 pub fn report(yaw_samples: usize) -> String {
-    let view = ViewSpec::gate();
+    let view = gate_view();
     let schedule = DEFAULT_RING_SCHEDULE;
     let world = World::new();
     let registry = cubara_render::load_registry();
@@ -676,7 +679,7 @@ pub fn format_m2(name: &str, eye: [f32; 3]) -> String {
 // **Row and column mapping is approximate, by design and on purpose.**
 // Columns span the camera's true horizontal FOV (tangent-correct, one-time
 // per column). Rows use the same small-angle approximation
-// [`ViewSpec::pixel_angle`] already stands for everywhere else in this file
+// [`PixelAngle::pixel_angle`] already stands for everywhere else in this file
 // (`max_step_px`, T1): `row = height_px / 2 - (elevation - pitch) /
 // pixel_angle`, not a full perspective divide. That is accurate to a few
 // percent near the frame's middle (documented on `pixel_angle` already) --
@@ -722,8 +725,8 @@ mod m4 {
         pub pitch: f32,
         /// World yaw of the view axis, radians.
         pub yaw: f32,
-        pub view: ViewSpec,
-        pub aspect: f32,
+        /// The viewport: its rows, its field of view and its aspect.
+        pub view: Viewport,
     }
 
     impl Camera {
@@ -732,8 +735,7 @@ mod m4 {
                 eye,
                 pitch,
                 yaw: 0.0,
-                view: ViewSpec::gate(),
-                aspect: DEFAULT_SIZE.0 as f32 / DEFAULT_SIZE.1 as f32,
+                view: gate_view(),
             }
         }
 
@@ -741,17 +743,17 @@ mod m4 {
         /// tangent-correct across the camera's true horizontal FOV, around
         /// the camera's own `yaw`.
         fn azimuth(self, columns: usize, col: usize) -> f32 {
-            let tan_x = (self.view.fov_y * 0.5).tan() * self.aspect;
+            let tan_x = ((self.view.fov_y * 0.5).tan() * self.view.aspect()) as f32;
             let ndc = (col as f32 + 0.5) / columns as f32 * 2.0 - 1.0;
             self.yaw + (ndc * tan_x).atan()
         }
 
         /// Azimuth samples for this camera: one per [`COLUMN_STRIDE_PX`]
-        /// pixels of the viewport's width (`aspect * height_px`), so a
+        /// pixels of the viewport's width, so a
         /// wider or taller viewport gets proportionally more columns --
         /// `COLUMNS` (240) at the gate's 1920 x 1080.
         pub fn columns(self) -> usize {
-            ((self.aspect * self.view.height_px as f32) / COLUMN_STRIDE_PX as f32).round() as usize
+            (self.view.width_px as f32 / COLUMN_STRIDE_PX as f32).round() as usize
         }
 
         /// The screen row a point at ground distance `d` (blocks, along the
@@ -1696,7 +1698,7 @@ mod m4 {
     // to the view axis, the calibration M4 already uses (not between yaws:
     // 0 and 45 degrees look at different terrain, so their difference is
     // scene, not noise). It is measured per case, on the viewport under
-    // test, so a 360p or 4K `ViewSpec` (#394) gets a threshold in its own
+    // test, so a 360p or 4K `Viewport` (#394) gets a threshold in its own
     // pixels rather than the gate's. Measured at the gate viewport (1920 x
     // 1080, 60 degrees; Linux, 2026-11-10, release), the numbers
     // `ring_edges_match_a_finer_ring` was calibrated on -- noise and
@@ -1781,7 +1783,7 @@ mod m4 {
     pub const BAND_HALF_ANGLE: f32 = 5.0 * std::f32::consts::PI / 180.0;
 
     /// [`BAND_HALF_ANGLE`] in rows of `view`.
-    pub fn band_half_rows(view: ViewSpec) -> f32 {
+    pub fn band_half_rows(view: Viewport) -> f32 {
         (BAND_HALF_ANGLE / view.pixel_angle()).round()
     }
 
@@ -1866,12 +1868,11 @@ mod m4 {
     }
 
     /// Where T4 looks from: an eye, a world yaw (radians), and the viewport
-    /// (`view` at `aspect`) whose pixels the measurement is in. The pitch
+    /// (`view`) whose pixels the measurement is in. The pitch
     /// is not here -- `measure_edge` derives it per edge.
     #[derive(Clone, Copy, Debug)]
     pub struct EyeView {
-        pub view: ViewSpec,
-        pub aspect: f32,
+        pub view: Viewport,
         pub eye: [f32; 3],
         pub yaw: f32,
     }
@@ -1885,12 +1886,7 @@ mod m4 {
         edge: usize,
         cell_height: CellHeight,
     ) -> EdgeMeasurement {
-        let EyeView {
-            view,
-            aspect,
-            eye,
-            yaw,
-        } = at;
+        let EyeView { view, eye, yaw } = at;
         let e = ring_edges(schedule)[edge];
         let d = e.edge_blocks as f32;
         let (dx, dz) = (yaw.cos(), yaw.sin());
@@ -1908,7 +1904,6 @@ mod m4 {
             pitch,
             yaw,
             view,
-            aspect,
         };
         let height_px = view.height_px as usize;
         let band = band_rows(height_px as f32 / 2.0, band_half_rows(view), height_px);
@@ -1966,12 +1961,13 @@ mod m4 {
         pub option_a: EdgeMeasurement,
     }
 
-    /// Every T4 case of `DEFAULT_RING_SCHEDULE` on `view` at `aspect`: 3
-    /// edges x 3 eyes x 2 yaws, each under both cell-height rules, in
-    /// edge-major order. The cases are independent, so they run on every
-    /// core; the order of the result is fixed regardless.
-    pub fn t4_rows(gen: &WorldGen, view: ViewSpec, aspect: f32) -> Vec<T4Row> {
-        let schedule = DEFAULT_RING_SCHEDULE;
+    /// One T4 case: an edge of the schedule (an index into
+    /// [`ring_edges`]), an eye by name and position, and a yaw in degrees.
+    pub type T4Case = (usize, &'static str, [f32; 3], f32);
+
+    /// Every T4 case of `schedule`: its edges x 3 eyes x 2 yaws, in
+    /// edge-major order.
+    pub fn t4_cases(schedule: &RingSchedule) -> Vec<T4Case> {
         let mut cases = Vec::new();
         for edge in 0..ring_edges(schedule).len() {
             for (name, eye) in t4_eyes() {
@@ -1980,6 +1976,37 @@ mod m4 {
                 }
             }
         }
+        cases
+    }
+
+    /// One T4 case on `view`, under both cell-height rules.
+    pub fn t4_row(
+        gen: &WorldGen,
+        view: Viewport,
+        schedule: &RingSchedule,
+        (edge, name, eye, yaw_deg): T4Case,
+    ) -> T4Row {
+        let at = EyeView {
+            view,
+            eye,
+            yaw: yaw_deg.to_radians(),
+        };
+        let measure = |cell_height| measure_edge(gen, at, schedule, edge, cell_height);
+        T4Row {
+            eye_name: name,
+            eye,
+            yaw_deg,
+            edge: ring_edges(schedule)[edge],
+            production: measure(production_cell_height),
+            option_a: measure(option_a_cell_height),
+        }
+    }
+
+    /// Every T4 case of `schedule` on `view` ([`t4_cases`]), each under both
+    /// cell-height rules. The cases are independent, so they run on every
+    /// core; the order of the result is fixed regardless.
+    pub fn t4_rows(gen: &WorldGen, view: Viewport, schedule: &RingSchedule) -> Vec<T4Row> {
+        let cases = t4_cases(schedule);
         let next = std::sync::atomic::AtomicUsize::new(0);
         // The clamp is a thread count, nothing more: `check-tests-can-fail.sh`
         // found `.max(1)` -> `.min(1)` survive, which runs every case on one
@@ -1993,28 +2020,10 @@ mod m4 {
                         let mut mine = Vec::new();
                         loop {
                             let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let Some(&(edge, name, eye, yaw_deg)) = cases.get(i) else {
+                            let Some(&case) = cases.get(i) else {
                                 break;
                             };
-                            let at = EyeView {
-                                view,
-                                aspect,
-                                eye,
-                                yaw: yaw_deg.to_radians(),
-                            };
-                            let measure =
-                                |cell_height| measure_edge(gen, at, schedule, edge, cell_height);
-                            mine.push((
-                                i,
-                                T4Row {
-                                    eye_name: name,
-                                    eye,
-                                    yaw_deg,
-                                    edge: ring_edges(schedule)[edge],
-                                    production: measure(production_cell_height),
-                                    option_a: measure(option_a_cell_height),
-                                },
-                            ));
+                            mine.push((i, t4_row(gen, view, schedule, case)));
                         }
                         mine
                     })
@@ -2031,7 +2040,7 @@ mod m4 {
 
     /// T4's table: one line per case, both rules side by side, with the
     /// noise and thresholds the verdict was calibrated on.
-    pub fn format_t4(view: ViewSpec, rows: &[T4Row]) -> String {
+    pub fn format_t4(view: Viewport, rows: &[T4Row]) -> String {
         let mut s = String::new();
         let _ = writeln!(
             s,
@@ -2651,9 +2660,9 @@ mod m4 {
         /// scales with the rows of another: twice the rows, twice the band.
         #[test]
         fn the_t4_band_is_m4s_band_at_the_gate() {
-            let gate = ViewSpec::gate();
+            let gate = gate_view();
             assert_eq!(band_half_rows(gate), BAND_HALF_HEIGHT as f32);
-            let tall = ViewSpec {
+            let tall = Viewport {
                 height_px: 2 * gate.height_px,
                 ..gate
             };
@@ -2668,7 +2677,10 @@ mod m4 {
             let cam = Camera::gate([0.0; 3], 0.0);
             assert_eq!(cam.columns(), COLUMNS);
             let wide = Camera {
-                aspect: 2.0 * cam.aspect,
+                view: Viewport {
+                    width_px: 2 * cam.view.width_px,
+                    ..cam.view
+                },
                 ..cam
             };
             assert_eq!(wide.columns(), 2 * COLUMNS);
@@ -3044,7 +3056,7 @@ mod r6 {
     }
 
     /// `blocks` converted to pixels at `distance` and `pixel_angle`
-    /// (`ViewSpec::pixel_angle`), `distance` floored to 0.01 so a swap
+    /// ([`PixelAngle::pixel_angle`]), `distance` floored to 0.01 so a swap
     /// whose footprint centre lands on the eye does not divide by zero.
     /// Pulled out of [`format_row`] so the floor is something a test can
     /// see without matching the whole printed row.
@@ -3114,7 +3126,7 @@ mod r6 {
     /// Go/no-go per [`height_reachable`] on the **total** across all four
     /// flights, for 0↔1 and 1↔2.
     pub fn format_r6(by_flight: &[(&str, Vec<SwapResidual>)]) -> String {
-        let pixel_angle = ViewSpec::gate().pixel_angle();
+        let pixel_angle = gate_view().pixel_angle();
         let mut s = String::new();
         let _ = writeln!(
             s,
@@ -3310,7 +3322,7 @@ mod r6 {
                 skyline_abs: 0,
                 distance: 10.0,
             };
-            let row = format_row("test", 1, &[a, b], ViewSpec::gate().pixel_angle());
+            let row = format_row("test", 1, &[a, b], gate_view().pixel_angle());
             assert!(
                 // cells_within: (2+1)/(3+1) = 75.0%, not 300.0% (cells.min(1)
                 // instead of .max(1)). height covered: 4/(6+4) = 40.0%, not
@@ -3406,7 +3418,7 @@ mod tests {
     /// there, which is what ended it.
     #[test]
     fn no_ring_edge_doubles_a_step_on_screen() {
-        let steps = edge_steps(ViewSpec::gate(), DEFAULT_RING_SCHEDULE);
+        let steps = edge_steps(gate_view(), DEFAULT_RING_SCHEDULE);
         assert_eq!(steps.len(), 3, "160 m, 288 m and 512 m");
 
         let asserted = [(160, 6.4), (288, 3.6), (512, 2.0)];
@@ -3414,18 +3426,75 @@ mod tests {
             assert_eq!(s.edge.edge_blocks, edge);
             assert!(near(s.inside_px, px), "{edge} m inside {}", s.inside_px);
             assert!(near(s.outside_px, px), "{edge} m outside {}", s.outside_px);
-            assert!(
-                s.outside_px <= 1.25 * s.inside_px + 1e-3,
-                "{edge} m: outside {} is more than 1.25x inside {}",
-                s.outside_px,
-                s.inside_px
-            );
-            assert!(
-                s.outside_px <= 7.0,
-                "{edge} m: outside {} exceeds 7 px",
-                s.outside_px
-            );
         }
+        t1_holds(gate_view(), DEFAULT_RING_SCHEDULE).unwrap();
+    }
+
+    /// T1's bound in pixels **of the viewport under test** (issue #394
+    /// decision 1: 7 px is 7 px on a 360p screen and on a 4K one): at every
+    /// edge of `schedule`, the step drawn just outside is at most 1.25x the
+    /// one just inside, and at most [`T1_MAX_STEP_PX`].
+    fn t1_holds(view: Viewport, schedule: &RingSchedule) -> Result<(), String> {
+        for s in edge_steps(view, schedule) {
+            let edge = s.edge.edge_blocks;
+            if s.outside_px > 1.25 * s.inside_px + 1e-3 {
+                return Err(format!(
+                    "{edge} block edge: outside {} px is more than 1.25x inside {} px",
+                    s.outside_px, s.inside_px
+                ));
+            }
+            if s.outside_px > T1_MAX_STEP_PX {
+                return Err(format!(
+                    "{edge} block edge: outside {} px exceeds {T1_MAX_STEP_PX} px",
+                    s.outside_px
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// T1's bound on a step's height on screen, in pixels of the viewport
+    /// (issue #327's Done-when).
+    const T1_MAX_STEP_PX: f32 = 7.0;
+
+    /// The seed of every viewport sweep in this file (issue #394 decision
+    /// 3: printed on a failure, with the viewport).
+    const SWEEP_SEED: u64 = 0x394_5EED;
+
+    /// **T1 on any screen** (issue #394 decision 3, Done-when (a)): over a
+    /// seeded sweep of viewports from 320 x 180 to 7680 x 2160 and 1:1 to
+    /// 32:9, the schedule the game derives for each holds T1 in that
+    /// viewport's pixels at every edge.
+    ///
+    /// **And the property can tell** -- the positive control, in the test:
+    /// today's fixed radii (`DEFAULT_RING_SCHEDULE`, the gate's) on a
+    /// 2,160-row screen draw the 160-block edge's step at twice the gate's
+    /// pixels, over the bound. Without it a T1 that measured nothing would
+    /// pass the sweep unnoticed.
+    #[test]
+    fn no_ring_edge_doubles_a_step_on_any_screen() {
+        let sweep = cubara_render::viewport::sweep(128, SWEEP_SEED);
+        for (i, view) in sweep.iter().enumerate() {
+            let schedule = schedule_for(*view);
+            if let Err(e) = t1_holds(*view, &schedule) {
+                panic!("seed {SWEEP_SEED:#x}, viewport {i} {view:?}, schedule {schedule:?}: {e}");
+            }
+        }
+        let tall = Viewport::new(3840, 2160);
+        let fixed = t1_holds(tall, DEFAULT_RING_SCHEDULE);
+        assert!(
+            fixed.is_err(),
+            "today's fixed radii pass T1 on a 2,160-row screen: the sweep cannot tell"
+        );
+        let steps = edge_steps(tall, DEFAULT_RING_SCHEDULE);
+        assert!(
+            (steps[2].outside_px / edge_steps(gate_view(), DEFAULT_RING_SCHEDULE)[2].outside_px
+                - 2.0)
+                .abs()
+                < 1e-3,
+            "the 512-block edge is twice the gate's pixels there"
+        );
+        println!("today's radii on 3840 x 2160: {}", fixed.unwrap_err());
     }
 
     /// **T4** (`PROPOSAL_LOD_TRANSITIONS.md` §6, issue #381 as amended):
@@ -3443,14 +3512,13 @@ mod tests {
     /// calibration table and the reasoning.
     ///
     /// Thresholds, band and columns are all in the pixels of the
-    /// `ViewSpec` handed in -- the gate's here; #394 runs this over its
+    /// `Viewport` handed in -- the gate's here; #394 runs this over its
     /// viewport sweep by passing another.
     #[test]
     fn ring_edges_match_a_finer_ring() {
         let gen = WorldGen::new(World::new().seed());
-        let view = ViewSpec::gate();
-        let aspect = DEFAULT_SIZE.0 as f32 / DEFAULT_SIZE.1 as f32;
-        let rows = m4::t4_rows(&gen, view, aspect);
+        let view = gate_view();
+        let rows = m4::t4_rows(&gen, view, DEFAULT_RING_SCHEDULE);
         println!("\n{}", m4::format_t4(view, &rows));
         assert_eq!(rows.len(), 3 * 3 * 2, "3 edges x 3 eyes x 2 yaws");
 
@@ -3528,11 +3596,77 @@ mod tests {
         }
     }
 
+    /// **T4 on any screen** (issue #394 decision 3, as #381's amendment
+    /// asked: "T4's thresholds are expressed in pixels of the viewport under
+    /// test"): over a seeded sweep of 64 viewports, the schedule the game
+    /// derives for each matches a finer ring at its asserted edges -- band
+    /// max and mean within 2.5x the reference-vs-reference noise measured on
+    /// that viewport, and the high-frequency ratio in range. One case per
+    /// viewport, turning through the 12 asserted cases (2 edges x 3 eyes x
+    /// 2 yaws), so the sweep costs about what the gate's own T4 does.
+    ///
+    /// The edges move with the screen (on a 2,160-row screen they are at
+    /// 320, 576 and 1,024 blocks), so the cases are named by the edge's
+    /// index: the first two are asserted, the third measured, as at the
+    /// gate.
+    #[test]
+    fn ring_edges_match_a_finer_ring_on_any_screen() {
+        let gen = WorldGen::new(World::new().seed());
+        let seed = SWEEP_SEED ^ 0x7_4;
+        let sweep = cubara_render::viewport::sweep(64, seed);
+        let mut worst = (0.0f32, String::new());
+        for (i, view) in sweep.iter().enumerate() {
+            let schedule = schedule_for(*view);
+            let cases: Vec<m4::T4Case> = m4::t4_cases(&schedule)
+                .into_iter()
+                .filter(|c| c.0 < 2)
+                .collect();
+            assert_eq!(cases.len(), 12);
+            let (edge, name, eye, yaw_deg) = cases[i % cases.len()];
+            let p = m4::measure_edge(
+                &gen,
+                m4::EyeView {
+                    view: *view,
+                    eye,
+                    yaw: yaw_deg.to_radians(),
+                },
+                &schedule,
+                edge,
+                m4::production_cell_height,
+            );
+            let label = format!(
+                "seed {seed:#x}, viewport {i} {}x{}, schedule {schedule:?}, edge {edge} ({} blocks), \
+                 {name} eye, yaw {yaw_deg}",
+                view.width_px,
+                view.height_px,
+                ring_edges(&schedule)[edge].edge_blocks
+            );
+            assert!(
+                p.within_threshold(),
+                "{label}: band D {:.4} / {:.4} (max / mean) exceeds {:.4} / {:.4}",
+                p.real.max,
+                p.real.mean,
+                p.threshold_max,
+                p.threshold_mean
+            );
+            assert!(
+                p.hf_ratio_in_range(),
+                "{label}: high-frequency ratio {:.3} outside {:?}",
+                p.hf_ratio,
+                m4::HF_RATIO_RANGE
+            );
+            if p.excess() > worst.0 {
+                worst = (p.excess(), label);
+            }
+        }
+        println!("closest to its threshold: {:.2}x, {}", worst.0, worst.1);
+    }
+
     #[test]
     fn a_step_shrinks_with_distance_and_grows_with_resolution() {
-        let v = ViewSpec::gate();
+        let v = gate_view();
         assert!((max_step_px(v, 0, 100.0) / max_step_px(v, 0, 200.0) - 2.0).abs() < 1e-4);
-        let tall = ViewSpec {
+        let tall = Viewport {
             height_px: 2160,
             ..v
         };
@@ -3574,7 +3708,7 @@ mod tests {
     #[test]
     fn counting_buckets_by_level_and_skips_what_cannot_be_drawn() {
         // The camera at the origin looks down +x (yaw 0), pitched down 0.25.
-        let view = ViewSpec::gate();
+        let view = gate_view();
         let f = frustum_at(view, [0.0, 0.0, 0.0], 0, 4);
         let built = vec![
             // Ahead, wholly in front of the camera: its -x faces point at it.
@@ -3638,7 +3772,7 @@ mod tests {
     /// between `Face` order and `Face::DRAW_ORDER` (#313) cannot hide here.
     #[test]
     fn the_faces_counted_are_the_ones_facing_the_camera() {
-        let view = ViewSpec::gate();
+        let view = gate_view();
         let f = frustum_at(view, [0.0, 0.0, 0.0], 0, 4);
         // Ahead (+x), below and to the +z side: the camera sees its -x, +y
         // and -z faces: 6 + 12 + 96 indices = 38 triangles.
@@ -3669,7 +3803,7 @@ mod tests {
         let blocks = TerrainBlocks::from_registry(&registry);
         let schedule: &RingSchedule = &[(0, 2), (1, 4)];
         let eye = [8.0, 40.0, 8.0];
-        let t = measure_eye(&world, blocks, eye, schedule, ViewSpec::gate(), 8);
+        let t = measure_eye(&world, blocks, eye, schedule, gate_view(), 8);
         let nodes = desired_nodes_3d(
             ChunkCoord::from_world_pos(eye),
             VERTICAL_LOD_SQUASH,
@@ -3702,7 +3836,7 @@ mod tests {
 
     #[test]
     fn trees_are_counted_per_level_and_sized_by_distance() {
-        let view = ViewSpec::gate();
+        let view = gate_view();
         // Looking down +x with the first frustum of four.
         let frustums = yaw_path(view, [0.0, 10.0, 0.0], 4);
         let sites = [

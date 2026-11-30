@@ -120,12 +120,13 @@ pub fn capacity_for(schedule: &RingSchedule, squash: i32) -> ArenaCapacity {
     ArenaCapacity::new(vertices, indices)
 }
 
-/// The arena the game itself needs: its ring schedule and its vertical
-/// squash. The game's settings do not change the selection today; when one
-/// does (the start-up check of #434's context), this is called again with
-/// the new schedule and `Renderer::set_arena_capacity` is called with it.
-pub fn game_capacity() -> ArenaCapacity {
-    capacity_for(node::DEFAULT_RING_SCHEDULE, VERTICAL_LOD_SQUASH)
+/// The arena the game itself needs for `schedule` -- the one it derives
+/// from its screen (`crate::streaming::game_schedule`, issue #394) -- at its
+/// vertical squash. Worked out again when the screen changes the schedule;
+/// `Renderer::set_arena_capacity` is called with it only when it needs more
+/// than the arena has (`crate::streaming::NodeStreaming::follow_schedule`).
+pub fn game_capacity(schedule: &RingSchedule) -> ArenaCapacity {
+    capacity_for(schedule, VERTICAL_LOD_SQUASH)
 }
 
 #[cfg(test)]
@@ -422,7 +423,7 @@ mod tests {
             );
             last = need;
         }
-        let game = game_capacity();
+        let game = game_capacity(node::DEFAULT_RING_SCHEDULE);
         assert!(game.vertices >= ArenaCapacity::FLOOR.vertices);
         assert!(game.vertices <= ArenaCapacity::CEILING.vertices);
         assert!(game.indices <= ArenaCapacity::CEILING.indices);
@@ -431,6 +432,31 @@ mod tests {
             capacity_for(&node::schedule_for_radius(1), 2),
             ArenaCapacity::FLOOR
         );
+    }
+
+    /// **Every screen's selection fits one buffer** (issue #394): the
+    /// schedule the game derives for a screen grows with its rows -- twice
+    /// the radii, about four times the nodes, on a 2,160-row screen -- and
+    /// the arena it needs must still be one buffer, or the largest screens
+    /// of the sweep would draw holes. Counted at the sweep's tallest screen
+    /// (its largest schedule), its smallest, the gate's and the owner's
+    /// display; the capacity grows with the rows.
+    #[test]
+    fn every_screens_selection_fits_one_buffer() {
+        let mut last = (0, 0);
+        for rows in [180, 1080, 1846, 2160] {
+            let view = cubara_render::Viewport::new(rows * 16 / 9, rows);
+            let schedule = crate::streaming::game_schedule(&[view]);
+            let need = required_for(&schedule, VERTICAL_LOD_SQUASH);
+            println!("{rows} rows: schedule {schedule:?} needs {need:?} (vertices, indices)");
+            assert!(
+                !ArenaCapacity::needs_more_than_a_buffer(need.0, need.1),
+                "{rows} rows: {schedule:?} needs {need:?}, more than one buffer ({:?})",
+                ArenaCapacity::CEILING
+            );
+            assert!(need >= last, "{rows} rows needs less than a coarser screen");
+            last = need;
+        }
     }
 
     /// Prints what a node of each level costs where the ground is steepest:

@@ -31,6 +31,7 @@ mod scene;
 mod text;
 mod trees;
 mod uploads;
+pub mod viewport;
 
 pub use anchor::Anchor;
 pub use arena::{faces_facing, ArenaCapacity, ArenaUsage, ChunkArena, MeshedNode, NodeId};
@@ -59,6 +60,7 @@ pub use scene::{
     SceneRenderer, TreeDraw,
 };
 pub use text::TextRenderer;
+pub use viewport::Viewport;
 pub use trees::{
     build_oak_mesh, build_silhouette_mesh, tree_model_meshes, TreeArena, TreeInstance, TreeModel,
     TreeModelMesh, TreePlacement, TreeShapes, TreeVertex,

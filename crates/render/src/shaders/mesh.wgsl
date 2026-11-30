@@ -75,10 +75,10 @@ override depth_b: f32 = 5.000250012500625e-05;
 override viewport_width: f32 = 1920.0;
 override viewport_height: f32 = 1080.0;
 override aspect: f32 = 1.7777777777777777;
-// tan(30 deg): half of the fixed 60 deg vertical FOV `CameraUniform::look_view_proj`
-// always builds. A `const`, not an `override` -- this engine has never
-// varied FOV, so there is nothing to rebuild for.
-const TAN_HALF_FOV: f32 = 0.5773502691896257;
+// tan(fov_y / 2) of the view (`Viewport::fov_y`, issue #394): the projection's
+// own half field of view, so the fog's ray direction follows a field of view
+// other than 60 degrees. The default is 60 degrees' tan(30 deg).
+override tan_half_fov: f32 = 0.5773502691896257;
 
 // One origin per resident node, indexed by the node_index packed into word 2
 // of each vertex (see crates/render/src/arena.rs). xyz is the node's min
@@ -298,7 +298,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // shader stays clear of that builtin's `.w`/`.z` components beyond the
     // `.z` already established safe, and never touches `.w` at all. For a
     // symmetric perspective frustum, radial = view_depth * sqrt(1 +
-    // (ndc_x*TAN_HALF_FOV*aspect)^2 + (ndc_y*TAN_HALF_FOV)^2) -- the same
+    // (ndc_x*tan_half_fov*aspect)^2 + (ndc_y*tan_half_fov)^2) -- the same
     // relationship the projection matrix itself encodes, evaluated per
     // fragment instead of carried across as a varying.
     //
@@ -310,8 +310,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let view_depth = depth_a / (in.clip_pos.z + depth_b);
     let ndc_x = (in.clip_pos.x / viewport_width) * 2.0 - 1.0;
     let ndc_y = 1.0 - (in.clip_pos.y / viewport_height) * 2.0;
-    let off_axis_x = ndc_x * TAN_HALF_FOV * aspect;
-    let off_axis_y = ndc_y * TAN_HALF_FOV;
+    let off_axis_x = ndc_x * tan_half_fov * aspect;
+    let off_axis_y = ndc_y * tan_half_fov;
     let radial = view_depth * sqrt(1.0 + off_axis_x * off_axis_x + off_axis_y * off_axis_y);
     let edge = select(0.0, smoothstep(fog_start, fog_end, radial), fog_end > fog_start);
     let fog_amount = max(edge, in.ao_haze.y);

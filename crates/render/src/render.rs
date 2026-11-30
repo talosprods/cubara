@@ -99,6 +99,16 @@ pub fn reverse_z(proj: glam::Mat4) -> glam::Mat4 {
     flip * proj
 }
 
+/// The renderer's projection at vertical field of view `fov_y` (radians) and
+/// `aspect`: right-handed, reversed-Z ([`reverse_z`]), between
+/// [`NEAR_PLANE`] and [`FAR_PLANE`]. The one place a projection is built
+/// ([`CameraUniform::look_view_proj`], [`crate::Viewport::projection`]).
+pub(crate) fn projection(fov_y: f32, aspect: f32) -> glam::Mat4 {
+    reverse_z(glam::Mat4::perspective_rh(
+        fov_y, aspect, NEAR_PLANE, FAR_PLANE,
+    ))
+}
+
 /// The `(A, B)` such that `view_depth = A / (ndc_z + B)` inverts
 /// [`reverse_z`]'s depth -- i.e. `@builtin(position).z` in the fragment
 /// stage, which is exactly `ndc_z` (`perspective_rh`'s clip space is already
@@ -252,14 +262,11 @@ impl CameraUniform {
     }
 
     /// View*projection for a camera at `eye` looking along `look_dir`, with
-    /// reversed-Z depth (see [`reverse_z`]).
+    /// reversed-Z depth (see [`reverse_z`]), at the renderer's vertical field
+    /// of view ([`crate::viewport::FOV_Y`]) and `aspect` (Hor+:
+    /// [`crate::Viewport`]).
     pub fn look_view_proj(aspect: f32, eye: glam::Vec3, look_dir: glam::Vec3) -> glam::Mat4 {
-        let proj = reverse_z(glam::Mat4::perspective_rh(
-            60f32.to_radians(),
-            aspect,
-            NEAR_PLANE,
-            FAR_PLANE,
-        ));
+        let proj = projection(crate::viewport::FOV_Y as f32, aspect);
         let view = glam::Mat4::look_at_rh(eye, eye + look_dir, glam::Vec3::Y);
         proj * view
     }
@@ -1857,10 +1864,10 @@ pub fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu
 /// frame.
 pub fn mesh_pipeline_constants(
     lighting: &Lighting,
-    width: u32,
-    height: u32,
+    viewport: crate::Viewport,
 ) -> Vec<(&'static str, f64)> {
     let (depth_a, depth_b) = reverse_z_depth_constants();
+    let (width, height) = viewport.size();
     vec![
         ("ambient_low", lighting.ambient_low as f64),
         ("ambient_high", lighting.ambient_high as f64),
@@ -1881,7 +1888,11 @@ pub fn mesh_pipeline_constants(
         ("depth_b", depth_b as f64),
         ("viewport_width", width as f64),
         ("viewport_height", height as f64),
-        ("aspect", width as f64 / height as f64),
+        ("aspect", viewport.aspect()),
+        // The view's own field of view, so the fog's ray direction is the
+        // projection's at any field of view (issue #394: one number in
+        // `Viewport`, nothing in the shader).
+        ("tan_half_fov", (viewport.fov_y * 0.5).tan()),
     ]
 }
 
@@ -2918,7 +2929,7 @@ mod tests {
             fog_end: 200.0,
             ..Lighting::default()
         };
-        let c = mesh_pipeline_constants(&lighting, 1920, 1080);
+        let c = mesh_pipeline_constants(&lighting, crate::Viewport::new(1920, 1080));
         // `PipelineCompilationOptions::constants` is `&[(&str, f64)]`, not a
         // map -- a plain lookup rather than indexing keeps this test honest
         // about the same shape the real caller uses.
@@ -2942,9 +2953,22 @@ mod tests {
         assert_eq!(get("viewport_width"), 1920.0);
         assert_eq!(get("viewport_height"), 1080.0);
         assert_eq!(get("aspect"), 1920.0 / 1080.0);
+        // The shader's former `const TAN_HALF_FOV`, to the f32 it was.
+        assert_eq!(get("tan_half_fov") as f32, 0.577_350_26_f32);
         let (depth_a, depth_b) = reverse_z_depth_constants();
         assert_eq!(get("depth_a"), depth_a as f64);
         assert_eq!(get("depth_b"), depth_b as f64);
+
+        // A second sample, 32:9 (issue #394): the constants are the
+        // viewport's, not one screen's. And a field of view that is not the
+        // default reaches the shader.
+        let ultra = crate::Viewport::new(3840, 1080).with_fov_y(70f64.to_radians());
+        let c = mesh_pipeline_constants(&lighting, ultra);
+        let get = |key: &str| c.iter().find(|(k, _)| *k == key).expect(key).1;
+        assert_eq!(get("viewport_width"), 3840.0);
+        assert_eq!(get("viewport_height"), 1080.0);
+        assert_eq!(get("aspect"), 3840.0 / 1080.0);
+        assert!((get("tan_half_fov") - 35f64.to_radians().tan()).abs() < 1e-15);
     }
 
     #[test]

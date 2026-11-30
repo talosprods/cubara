@@ -397,7 +397,8 @@ impl SceneRenderer {
         });
 
         let pipeline_lighting = Lighting::default();
-        let constants = mesh_pipeline_constants(&pipeline_lighting, width, height);
+        let constants =
+            mesh_pipeline_constants(&pipeline_lighting, crate::Viewport::new(width, height));
         let (mesh_shader, mesh_layout, pipeline) = build_pipeline(
             device,
             format,
@@ -470,7 +471,10 @@ impl SceneRenderer {
             self.width = width;
             self.height = height;
             self.depth_view = create_depth_view(device, width, height);
-            let constants = mesh_pipeline_constants(&self.pipeline_lighting, width, height);
+            let constants = mesh_pipeline_constants(
+                &self.pipeline_lighting,
+                crate::Viewport::new(width, height),
+            );
             self.pipeline = build_mesh_pipeline_from_module(
                 device,
                 self.format,
@@ -529,7 +533,7 @@ impl SceneRenderer {
         let layout = self.mesh_layout.clone();
         let (width, height) = (self.width, self.height);
         std::thread::spawn(move || {
-            let constants = mesh_pipeline_constants(&lighting, width, height);
+            let constants = mesh_pipeline_constants(&lighting, crate::Viewport::new(width, height));
             let pipeline =
                 build_mesh_pipeline_from_module(&device, format, &shader, &layout, &constants);
             let _ = tx.send((lighting, pipeline));
