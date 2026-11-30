@@ -1602,7 +1602,7 @@ they pass. Under this section's metric that spot is no longer in a band
 (metric 218, level 1's band starts at 224), but the class remains wherever
 the vertical part rules inside a band: looking steeply down or up -- by
 more than 30 to 37 degrees -- at ground in a band (96-112 blocks away
-vertically for level 0, 160-176 for level 1, 256-288 for level 2). The fix proposed, not built: take the
+vertically for level 0, 160-176 for level 1, 256-288 for level 2). The fix proposed here: take the
 vertical part from the vertex's parent-level node rather than from the
 vertex -- the distance from the eye to that node's slab of rows. It is the
 unit the selection swaps, so the morph still ends before every swap (the
@@ -1611,7 +1611,8 @@ the slab then has one factor, so no step can overshoot; siblings and
 horizontal neighbours share the slab; and a vertex on a slab's floor does
 not move (the knot rule), so the jump between slabs moves nothing. It needs
 the slab in `mesh.wgsl` and `trees.wgsl` (from the node's origin and level)
-and the CPU twin and its tests moved to it.
+and the CPU twin and its tests moved to it. **Built in §9.6.3** (#460),
+when the class showed on the gate's down flight.
 
 **Pinned by**: `node::tests::no_coarse_node_comes_into_the_near_field` and
 `height_counts_once_in_the_near_field_and_squashed_beyond`;
@@ -1630,6 +1631,104 @@ colour in both: no pixel nearer may differ) and
 `the_morph_opens_no_crack_at_the_cliff` (the tour's own pose and size: no
 pixel of sky between land above and below where a raycast through it finds
 level-0 ground).
+
+#### 9.6.3 No wall turns over: the vertical part is the slab's (#460)
+
+**What showed.** The gate's down flight (`--eye 8,450,8 --look
+0.4,-0.8,0.2`) passes eye (137.11, 191.78, 72.55) at about 12.33 s, and
+there a line of single see-through pixels ran across a level-1 pit floor
+240 blocks out -- (1902, 925) to (1906, 929) at 1920 x 1080 -- in the
+frame in flight and in the finished frame alike, so none of the flight's
+counters saw it (they hold a frame against the finished frame at its eye);
+#458's down-flight FLICKER led to it. Settled from nothing with main's
+rule, that frame shows 9 such pixels: the line and four more.
+
+**The cause, traced** (a CPU raycast against the morphed meshes of the
+eye's selection, `mesh.wgsl`'s vertex transform with the crack seal, the
+arena's culling and back-face culling; it reproduces the five pixels
+exactly). Node level 1 (2, 0, 7), rows 0 to 32, 172 blocks under the eye
+-- where the metric's vertical part rules and changes the factor by 1/16 a
+block. A +z wall at z = 226 between a pit-floor column at row 16 and one at
+row 17, both closing to their parent's floor at row 20 (deltas 4 and 3):
+with the factor taken at each vertex the foot, further from the eye, stood
+at 0.986 and the top at 0.924, so the foot came to 19.945 and the top to
+19.771 -- 0.17 blocks under it. The wall turned over: it now faces -z,
+toward the eye. And `arena::faces_facing` keeps a node's walls by the way
+they face as built: with the eye at z 72 and the node from z 224, it drops
+every +z face of the node. Nothing covered the gap. Not the crack seal (the
+same pixels with `CRACK_SEAL` at 0) and not a latent riser (an ordinary
+riser's quad); without the arena's culling, or without the morph, none. It
+is §9.6.2's closing step that overshoots -- there the turned wall was
+culled the same way.
+
+**The rule: the morph metric's vertical part is the distance from the eye
+to the vertex's slab** -- the rows of the parent-level node holding the
+node that draws it (`morph::slab_gap`, `slab_height`: 32, 64 and 128 blocks
+for levels 0, 1 and 2). `morph::morph_metric(at, row, level, eye, squash)`
+takes a row of that node; `morph.wgsl`'s `morph_factor(at, row, level)`
+does the same, `mesh.wgsl` passing the node's floor (its origin, relative to
+the render anchor -- a multiple of 4,096, so every slab is found exactly)
+and `trees.wgsl` the block under the trunk (a row of the node that draws the
+ground's top there, whichever node draws the tree, so a tree and the top
+under it keep one factor). Then:
+
+- **Every vertex of a vertical line inside a slab has one factor**, so the
+  corners of a wall move in the order they were built: the morph is the
+  uniform-factor morph along every line, which the closure tests hold at
+  every factor, and a wall's two edges each keep their order -- each of its
+  triangles keeps its winding. No wall turns over, from any eye, and the
+  arena's culling by built direction stays exact. A top face cannot turn
+  (its corners move only up); it can tilt, which §9.6.2's `morph_may_tilt`
+  already covers.
+- **Watertight where slabs meet.** Two siblings share their parent's slab.
+  At a parent's floor nothing moves that the node below draws: no column
+  morphs across it (its target is clamped into the parent node holding its
+  top, and a top on the floor keeps its height) and a riser vertex on it
+  stays on its row (`riser_in_rows`' knot). What does move at such a row --
+  the foot of a riser whose top rises, the latent riser under it -- is drawn
+  by the node above, in the slab above. So no vertex that moves is drawn
+  by two nodes with two factors.
+- **The morph still ends before every swap and starts after every finer
+  neighbour.** A node is replaced by its parent exactly when the selection
+  finds the parent outside the node's ring, measured to the parent's
+  nearest rows: this gap. The slab's gap is never more than a vertex's own
+  height over or under the eye, so the metric is never more than it was
+  (a factor 0 where it was 0 -- beside a finer node, in the near field),
+  and never less than the selection's distance of the parent (a factor 1 at
+  the swap). `every_node_is_fully_morphed_at_the_frame_it_swaps`,
+  `no_node_beside_a_finer_one_has_started_to_morph` and the near-field
+  tests run unchanged on the new metric and pass.
+
+**What it changes on screen.** Where the vertical part rules, a node's
+deeper rows used to morph ahead of the selection: at the crack's eye the
+pit floor stood at metric 248 to 288 by its own heights -- most of the way
+to level 2 -- while the selection, measuring the node's parent (rows 0 to
+64, 128 blocks under the eye), had it near level 1's inner edge. Now its
+metric is 160 to 197 and it is drawn at its own level, as selected. Nothing
+of the mesher changes (the same vertices and triangles at every eye), and
+no golden moved: all 44 pass against the committed images.
+
+**Pinned by** (each seen to fail with the vertical part taken at the vertex
+again): `morph::tests::the_morph_turns_no_wall_over` (real nodes of levels
+0-2, the steep mountain's and the pits near the spawn, from 1,404 eyes over,
+under and beside them across each band: 12,952 walls moving by a factor of
+their own, none turned) and `the_down_flights_pit_floor_turns_no_wall_over`
+(node (2, 0, 7) from the flight's eyes 12.22 to 12.44 s);
+`the_metric_is_the_selections_distance` (the slab's gap, its height per
+level); and two GPU tests, ignored for their minutes:
+`flight::tests::the_down_flights_pit_floor_shows_nothing_through_it_settled`
+(the flight's eyes 12.32 to 12.41 s settled from nothing: no pixel showing
+nothing with land on its four sides, `flight::see_through_pixels` -- 9 with
+the vertex's own height in `morph.wgsl`) and
+`settled_frames_show_nothing_through_land` (the gate's three eyes four ways,
+and along its four flights with `CUBARA_SETTLED_EVERY`).
+
+**Found by that check and not fixed here**: at the gate's ground eye (8,
+40, 8), 2 or 3 single see-through pixels in each of the four directions
+(10 in all), each just under a far ridge's skyline: a level-0 raycast
+through 8 of them meets ground 915 to 1,984 blocks out, through the other
+2 none within 4,000 -- the far terrain's range, beyond every morph band.
+Another class, for the far terrain's own issue.
 
 ### 9.7 One tree at every distance (#433, items 2 to 4)
 
@@ -3049,8 +3148,9 @@ search leaves both as on main.
   floor about 240 blocks off ((1902, 925) to (1908, 932)), and seven more
   in the frame. The mesh of that node is the same however it is reached,
   so main draws the crack too; the flight cannot count it while the
-  finished frame has it as well. Not a streaming rule: the mesh or the
-  morph's seal (`mesh.wgsl`'s `CRACK_SEAL`, the latent risers).
+  finished frame has it as well. Not a streaming rule. **Fixed in
+  §9.6.3** (#460): not the seal or a latent riser but a wall the morph
+  turned over, which the arena dropped by its built direction.
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
