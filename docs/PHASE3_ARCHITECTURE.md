@@ -1721,14 +1721,18 @@ level); and two GPU tests, ignored for their minutes:
 nothing with land on its four sides, `flight::see_through_pixels` -- 9 with
 the vertex's own height in `morph.wgsl`) and
 `settled_frames_show_nothing_through_land` (the gate's three eyes four ways,
-and along its four flights with `CUBARA_SETTLED_EVERY`).
+and along its four flights with `CUBARA_SETTLED_EVERY`; looking level and
+counting holes in the ground only since #461, §9.8).
 
-**Found by that check and not fixed here**: at the gate's ground eye (8,
-40, 8), 2 or 3 single see-through pixels in each of the four directions
-(10 in all), each just under a far ridge's skyline: a level-0 raycast
-through 8 of them meets ground 915 to 1,984 blocks out, through the other
-2 none within 4,000 -- the far terrain's range, beyond every morph band.
-Another class, for the far terrain's own issue.
+**Found by that check, and what it was** (#461): at the gate's ground eye
+(8, 40, 8), looking as `--bench gate` does, 2 or 3 single see-through pixels
+in each of the four directions (10 in all), each just under a far ridge's
+skyline. Not holes: slivers of sky between two edges at different depths
+that a pitched look leans across one another, the drawn ground's own
+outline, and one pixel under a tree's canopy (§9.8). The settled check now
+looks level, where only a hole can enclose sky, and leaves the trees aside;
+this section's pit floor keeps its own pitched test, which looks down at a
+hole.
 
 ### 9.7 One tree at every distance (#433, items 2 to 4)
 
@@ -1943,6 +1947,87 @@ level 0's, with a nearer edge closing the sky round it -- with no far face,
 tile, seal or skirt missing (a CPU ray cast of the voxels' and the far
 terrain's triangles, placed as the shaders place them, agreed with the GPU
 on 2,012 of 2,013 pixels round one of them).
+
+**The settled check's ten pixels at the ground eye were outline too**
+(#461). Settled from nothing at the gate's ground eye (8, 40, 8), each of
+the four ways pitched as `--bench gate` looks (-0.25), #460's check -- a
+pixel showing nothing with land on all four sides,
+`flight::see_through_pixels` -- found ten, just under far ridges'
+skylines: +x (1807, 214), (149, 267); +z (1831, 147), (1778, 157); -x
+(330, 188), (204, 199), (1778, 215); -z (727, 218), (1481, 225), (1393,
+235). None is a hole. A CPU model in `f64` of what the game draws there --
+the far faces placed as `far.wgsl` places them (join, hidden height,
+seal, the tiles' cull), the level-3 nodes the game's mesher makes --
+draws nine of them with no GPU, seven from the far terrain alone and two
+from level 3 inside the box, 874 and 913 blocks out. Along each far ray a
+march over the drawn tops never goes under them: the ray clears the drawn
+ground by 0.2 to 2.9 blocks. Through the two level-3 ones no face of level
+3's mesh is crossed. No face, wall, skirt, tile or seal is missing: what is
+drawn is closed, and the ray passes over it. Each pixel's centre lies 0.01
+to 0.2 pixel outside two leaning vertical edges at different depths, in a
+sliver of sky between them thinner than a pixel -- at (1807, 214) the x =
+1488 end of a -z wall of the level-4 patch (2, 2) (top 177; the quad
+beyond it stands at 171) and, 2,247 blocks out, the z = 1472 end of a -x
+wall of (3, 2), 0.16 pixel apart. The tenth, (1831, 147), is sky under a
+tree's canopy (below).
+
+**Why a pitched look encloses sky that a level one cannot.** Looking level,
+every column of the screen is a vertical plane through the eye: the ray
+through a pixel and the ray through the pixel above it go the same way
+across the ground, the upper one higher, and ground solid from below up to
+its top -- every level's and the far terrain's -- stops the lower ray
+wherever it stops the upper one. So under a level look a pixel can show
+nothing under land only through a hole, or under an overhang. Pitched, the
+columns tilt, vertical edges lean across them, and two silhouettes at
+different depths can leave a sliver of sky between their edges with land
+on all four sides of the one pixel whose centre it crosses. The far terrain
+alone, rasterised on the CPU from the ground eye four ways: 8 such pixels
+at pitch -0.25, 1 at -0.1, 3 at -0.5, none looking level.
+
+**So the settled check looks level, and counts holes in the ground**
+(`flight::tests::settled_frames_show_nothing_through_land`: the gate's
+three eyes, four ways each, and every `CUBARA_SETTLED_EVERY` seconds along
+the gate's four flights, each look levelled). A pixel it finds counts only
+if the same settled frame drawn without the trees' instances still
+encloses it (`flight::holes_in_the_ground`, `Renderer::set_trees_shown`,
+for measurement only): a hole in the ground is enclosed whatever stands on
+it, and sky under a canopy is a tree's outline, #433's measure. The check
+of #460's hole keeps its pitch (§9.6.3): a hole shows at any pitch, and
+that one is seen looking down. Seen to fail, each injected alone, at the
+gate's twelve poses: a far border wall's skirt left out (8 poses red, 1 to
+53 pixels), every 16th far wall left out (10 poses, 1 to 87), the join's
+skirt off (the hill eye, 2 pixels), every 16th level-3 wall facing along x
+left out (7 poses, 2 to 142). Two holes it does not see from these eyes:
+the far terrain's crack seal off (its T-junctions leave no pixel open
+here), and the morph's old vertical rule (the wall it turns over is seen
+looking down, by §9.6.3's test).
+
+**What the outline is, and what this does not change.** Level 0 stops
+eight of the ten rays: along them its columns stand above the far quad's
+or the level-3 cell's top, which is the mean of the columns (§9.3's
+TopRule) and so under a ridge's tallest -- the consistency of the far
+terrain and level 3 with level 0 (#423), measured in §9.2 to §9.4 and not
+changed here. Through the other two, (727, 218) and (1393, 235), level 0
+sees sky as well.
+
+**The one pixel a level look still enclosed is a tree's.** Looking +z from
+the ground eye, (1772, 396) showed sky with land on all four sides, under
+the canopy of the oak at (-686, 808), 1,059 blocks out -- the same tree as
+(1831, 147) pitched. Level 3 stands a tree on the ground level 3 draws
+(`WorldGen::node_trees`: its foot on its cell's top, here 159, the mean of
+the cell's columns 153 to 162), one block above level 0's column under the
+trunk (158); the tree is the oak's own shape (`TreeModel::Silhouette`), so
+its whole crown stands a block higher -- its lowest leaf layer at y 163,
+level 0's at 162. The ray through that pixel passes at about y 162, under
+level 3's crown, where level 0's stops on the leaf (-686, 162, 806). Drawn
+without the trees' instances, the frame leaves that pixel open to the sky
+above it, so the check does not count it. #433's bounds do not hold this
+difference: the tree harness compares each model with level 0's tree on
+one foot (`lod_consistency/trees.rs`'s `OUTLINE`), and the far trees'
+`FAR_*` bounds (#449) compare the far stand-in with level 3's silhouette,
+also on one foot. Where a coarse tree stands is the ground's rule (§9.3):
+a level-3 cell's top is the mean of its 64 columns, not the column under
+the trunk. Not changed here.
 
 **What a top wears.** The voxels' rule for it (`top_block`, §9.6), read
 through `WorldGen::top_layer`: what level 0 shows from above one of the
