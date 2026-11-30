@@ -1043,10 +1043,47 @@ pub struct FarTerrain {
     raised: bool,
 }
 
+/// A far patch made ready to upload (#454): its faces in [`stored_order`],
+/// packed as the GPU takes them, what culling needs to know of them, and
+/// where the patch is -- everything an upload works out before it writes.
+/// Sorting a patch's faces and walking them was the main thread's, for
+/// every patch that arrived: up to 24 ms in one frame on the Linux laptop,
+/// 22 patches. Built anywhere, it leaves the main thread only the write
+/// ([`FarTerrain::insert_prepared`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreparedPatch {
+    placed: PlacedPatch,
+    packed: Vec<[u32; 3]>,
+    cull: PatchCull,
+}
+
+impl PreparedPatch {
+    /// Everything [`FarTerrain::insert_as`] works out from `patch` before it
+    /// writes; no GPU, so any thread.
+    pub fn of(patch: FarPatch<'_>) -> Self {
+        assert!(
+            patch.faces.len() <= FAR_MAX_FACES,
+            "a patch of {} faces",
+            patch.faces.len()
+        );
+        let stored = stored_order(patch.faces);
+        Self {
+            placed: PlacedPatch::of(&patch),
+            packed: stored.iter().map(FarFace::pack).collect(),
+            cull: PatchCull::of(&stored, patch.skirt),
+        }
+    }
+
+    /// How many faces it uploads.
+    pub fn faces(&self) -> usize {
+        self.packed.len()
+    }
+}
+
 /// A patch as it was inserted, minus its faces (which the anchor does not
 /// touch): enough to rewrite its `PatchGpu` record and its box, and to draw
 /// it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct PlacedPatch {
     /// What it is drawn as.
     role: FarRole,
@@ -1325,27 +1362,33 @@ impl FarTerrain {
         patch: FarPatch<'_>,
         role: FarRole,
     ) -> Option<FarSlot> {
-        assert!(
-            patch.faces.len() <= FAR_MAX_FACES,
-            "a patch of {} faces",
-            patch.faces.len()
-        );
+        self.insert_prepared(queue, &PreparedPatch::of(patch), role)
+    }
+
+    /// Upload a patch [`PreparedPatch::of`] made ready, drawn as `role`:
+    /// only the write is left, so the caller can have the rest done on
+    /// another thread. `None` when every slot is taken or its faces do not
+    /// fit.
+    pub fn insert_prepared(
+        &mut self,
+        queue: &wgpu::Queue,
+        prepared: &PreparedPatch,
+        role: FarRole,
+    ) -> Option<FarSlot> {
         let slot = *self.free.last()?;
-        let first_face = self.face_slab.alloc(patch.faces.len() as u32)?;
+        let first_face = self.face_slab.alloc(prepared.packed.len() as u32)?;
         self.free.pop();
-        let stored = stored_order(patch.faces);
-        if !stored.is_empty() {
-            let packed: Vec<[u32; 3]> = stored.iter().map(FarFace::pack).collect();
+        if !prepared.packed.is_empty() {
             queue.write_buffer(
                 &self.faces,
                 first_face as u64 * FACE_BYTES,
-                bytemuck::cast_slice(&packed),
+                bytemuck::cast_slice(&prepared.packed),
             );
         }
         let placed = PlacedPatch {
             role,
             first_face,
-            ..PlacedPatch::of(&patch)
+            ..prepared.placed
         };
         queue.write_buffer(
             &self.patches,
@@ -1354,7 +1397,7 @@ impl FarTerrain {
         );
         self.boxes[slot as usize] = Some(placed.aabb(self.anchor));
         self.placed[slot as usize] = Some(placed);
-        self.culls[slot as usize] = Some(Box::new(PatchCull::of(&stored, patch.skirt)));
+        self.culls[slot as usize] = Some(Box::new(prepared.cull.clone()));
         Some(FarSlot(slot))
     }
 

@@ -255,7 +255,7 @@ mod tests {
             let centre = ChunkCoord::new(column.0, ground.div_euclid(16), column.1);
             let nodes = node::desired_nodes_3d(centre, squash, schedule);
             let columns = selection_columns(&nodes);
-            let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
+            let workers = crate::threads::hardware_threads();
             std::thread::scope(|scope| {
                 // Every `workers`-th node each: the list is ordered by
                 // level, so a contiguous split would hand one worker all of

@@ -356,6 +356,47 @@ pub struct Sight {
     /// them. A fixed depth below the surface would be wrong at a cave mouth
     /// and under an overhang.
     pub open_to_sky: bool,
+    /// **How far out the search is sure** (#454), in chunks: the least gap,
+    /// on any one axis, between the camera's node and a node the search
+    /// stopped at because nothing is known about it -- `None` when it
+    /// stopped at none. A node no part of which lies that far from the
+    /// camera's node and that the search did not reach is hidden for sure:
+    /// a line of sight never turns back on an axis, so its distance from the
+    /// camera's node on every axis only grows, and one that went through
+    /// an unknown node is that far out before it gets anywhere behind it.
+    /// Anything farther the search cannot tell from what it knows. `Some(0)`
+    /// when the camera is outside the region (nothing is sure).
+    pub sure_within: Option<i32>,
+    /// The camera's node the search started from: what
+    /// [`sure_within`](Self::sure_within) is measured from. `None` when the
+    /// camera is outside the region.
+    pub camera_node: Option<NodeKey>,
+}
+
+/// The gap, in chunks, between the boxes of `a` and `b` on the axis where it
+/// is largest -- 0 where they touch or overlap: [`Sight::sure_within`]'s
+/// measure.
+pub fn gap_chunks(a: NodeKey, b: NodeKey) -> i32 {
+    let (ao, bo) = (a.chunk_origin(), b.chunk_origin());
+    let (ae, be) = (a.extent_chunks(), b.extent_chunks());
+    let gap = |a0: i32, a1: i32, b0: i32, b1: i32| (b0 - a1).max(a0 - b1).max(0);
+    gap(ao.x, ao.x + ae, bo.x, bo.x + be)
+        .max(gap(ao.y, ao.y + ae, bo.y, bo.y + be))
+        .max(gap(ao.z, ao.z + ae, bo.z, bo.z + be))
+}
+
+/// How far, in chunks, the farthest part of `b` lies from the box of `a` on
+/// the axis where it is farthest: no part of `b` is [`Sight::sure_within`] or
+/// more from the camera's node `a` exactly when this is less than it.
+pub fn reach_chunks(a: NodeKey, b: NodeKey) -> i32 {
+    let (ao, bo) = (a.chunk_origin(), b.chunk_origin());
+    let (ae, be) = (a.extent_chunks(), b.extent_chunks());
+    // The farthest a chunk of `b` (by its far edge) stands outside `a`'s
+    // span on one axis.
+    let far = |a0: i32, a1: i32, b0: i32, b1: i32| (b1 - a1).max(a0 - b0).max(0);
+    far(ao.x, ao.x + ae, bo.x, bo.x + be)
+        .max(far(ao.y, ao.y + ae, bo.y, bo.y + be))
+        .max(far(ao.z, ao.z + ae, bo.z, bo.z + be))
 }
 
 /// Every node in `nodes` a line of sight from anywhere in `camera`'s node could
@@ -395,10 +436,14 @@ pub fn search(
         return Sight {
             nodes: visible,
             open_to_sky: true,
+            sure_within: Some(0),
+            camera_node: None,
         };
     }
     // From outside the region the camera is already under the sky.
     let mut open_to_sky = start.is_none();
+    // ...and nothing is sure, as no path's distance from it is known.
+    let mut sure_within = start.is_none().then_some(0);
     let index = Index::new(nodes, start.is_none());
     let subs = GRAIN * GRAIN * GRAIN;
     let known: Vec<Option<NodeLinks>> = index
@@ -469,8 +514,11 @@ pub fn search(
         };
         *slot = taken;
         let Some(inside) = known[n as usize] else {
-            // Nothing is known of it: it may be open air.
+            // Nothing is known of it: it may be open air, and what lies
+            // behind it may be seen.
             open_to_sky = true;
+            let gap = start.map_or(0, |s| gap_chunks(s, index.nodes[n as usize]));
+            sure_within = Some(sure_within.map_or(gap, |g: i32| g.min(gap)));
             continue;
         };
         for out in FACES {
@@ -494,6 +542,8 @@ pub fn search(
     Sight {
         nodes: visible,
         open_to_sky,
+        sure_within,
+        camera_node: start,
     }
 }
 
@@ -732,6 +782,44 @@ mod tests {
             t_max[k] += t_delta[k];
         }
         None
+    }
+
+    /// **How far out a search is sure** (#454): a straight row of air nodes
+    /// from the camera's along +x, the ones from `wall` on unknown -- the
+    /// search stops at the first of them, and is sure of nothing as far out
+    /// as it; with none unknown it is sure of everything; from outside the
+    /// region, of nothing. And what lies nearer is hidden for sure by the
+    /// measure the streamer reads ([`reach_chunks`]).
+    #[test]
+    fn a_search_is_sure_out_to_the_first_unknown_node_it_meets() {
+        let camera = ChunkCoord::new(0, 0, 0);
+        let row: HashSet<NodeKey> = (0..8).map(|x| NodeKey::new(0, [x, 0, 0])).collect();
+        for wall in [3, 5] {
+            // Only the row's own nodes are known: no ancestor stands in.
+            let links = |n: NodeKey| (n.level == 0 && n.pos[0] < wall).then_some(OPEN);
+            let sight = search(camera, &row, links);
+            assert_eq!(sight.camera_node, Some(NodeKey::new(0, [0, 0, 0])));
+            // The wall is `wall - 1` chunks clear of the camera's node.
+            assert_eq!(sight.sure_within, Some(wall - 1), "wall at {wall}");
+            assert!(sight.nodes.contains(&NodeKey::new(0, [wall, 0, 0])));
+            assert!(!sight.nodes.contains(&NodeKey::new(0, [wall + 1, 0, 0])));
+        }
+        let all_known = search(camera, &row, |n: NodeKey| (n.level == 0).then_some(OPEN));
+        assert_eq!(all_known.sure_within, None);
+        // Two unknown nodes, either side: it is sure only out to the nearer.
+        let both: HashSet<NodeKey> = (-8..8).map(|x| NodeKey::new(0, [x, 0, 0])).collect();
+        let links = |n: NodeKey| (n.level == 0 && (-6..3).contains(&n.pos[0])).then_some(OPEN);
+        assert_eq!(search(camera, &both, links).sure_within, Some(2));
+        let outside = search(ChunkCoord::new(0, 50, 0), &row, |_| Some(OPEN));
+        assert_eq!((outside.camera_node, outside.sure_within), (None, Some(0)));
+        // The measures: a node two chunks out reaches 2, the wall 3 chunks out
+        // is 2 clear -- so it is not sure of a node as far out as the wall.
+        let c = NodeKey::new(0, [0, 0, 0]);
+        assert_eq!(gap_chunks(c, NodeKey::new(0, [3, 0, 0])), 2);
+        assert_eq!(reach_chunks(c, NodeKey::new(0, [2, 0, 0])), 2);
+        assert_eq!(reach_chunks(c, NodeKey::new(1, [1, 0, 0])), 3);
+        assert_eq!(gap_chunks(c, NodeKey::new(0, [-1, 0, 0])), 0);
+        assert_eq!(reach_chunks(c, c), 0);
     }
 
     /// A split node is open whatever its ancestor drew in its place: the

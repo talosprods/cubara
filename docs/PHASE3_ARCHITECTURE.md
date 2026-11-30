@@ -2914,6 +2914,144 @@ wider than one pixel.
   its cells' width (§9.3's `EXACT_TOP_QUAD`). Where a wider quad stood under
   a level-3 cave row at the join, the cave could open there; not measured.
 
+### 9.13 At any speed: what is drawn stays drawn until what replaces it is drawn (#454)
+
+**The owner's rule (2026-11-29).** *"houd in gedachten dat het in principe
+op elke pc, en wellicht ook op telefoons moet kunnen draaien. als een traag
+proces doorschijnende pixels oplevert, is dat niet goed. er kan namelijk
+een pc zijn waarop dat proces te traag gaat."* §9.10's rule holds at every
+speed of the machine: no rule may hold only because the workers keep up.
+So the thread budget is chosen for frame time alone (`threads::ThreadBudget`:
+the main thread keeps a core), and every hand-over between two things that
+draw the same ground waits for the second to be drawn.
+
+**The check.** `flight::tests::a_slow_machine_shows_no_land_drawn_before_as_nothing`
+flies the gate's low flight as `--bench flight` does, on a machine with one
+mesh worker, one far worker, and every job of the two pools and of the
+search worked out ten times (`ThreadBudget::slow_machine`: the work itself
+repeated, not a clock, Rule 1). On the M3:
+
+| | FLICKER frames | worst px | STALE worst | HOLES frames | loading mean |
+|---|---:|---:|---:|---:|---:|
+| before (#457 + #458) | 603 | 931,256 | 52.4% | 589 / 1,200 | 22.1% |
+| path 1 fixed | 671 | 950,754 | 50.3% | 664 / 1,173 | 20.5% |
+| paths 1 and 2 | 234 | 529 | 0.048% | 229 / 1,164 | 7.5% |
+| paths 1 to 3 | 225 | 14 | 0.005% | 220 / 1,200 | 7.4% |
+
+**Three paths, three rules.**
+
+1. *The strip's stand-in left before the voxels drew all it drew.* The
+   voxels' box grew back over the strip (`NodeStreaming::voxel_box`) once
+   the nodes the search had seen *so far* in it were drawn, while a node
+   still being meshed could hide ground behind it from the search; the
+   stand-in had drawn that ground. Now the box grows back only when the
+   search's view of this chunk is final -- none running or due -- and every
+   node it sees is drawn (`streaming::strip_drawn`). This was first taken
+   for the cause of the low flight's hole at frame ~664, pixel (530, 369),
+   in every low flight of #457 and #458; it is not -- see the stand-in's
+   trees under "what is left".
+2. *A search's answer let go of every drawn node it did not reach.* A
+   search can only say what it reached. On the slow machine the camera
+   outruns the meshes, answers land seldom (every chunk crossing restarts
+   the search), the links of held nodes two levels from the selection had
+   been forgotten, and from ground nothing was known about the search
+   reached 7 nodes -- and the answer let go of the 6,292 drawn nodes it did
+   not reach: half the screen sky. A node whose space went two levels finer
+   or coarser between two answers had no replacement one level away and
+   left at once as well. Now (`NodeStreaming::take_answer`) **what is drawn
+   stays drawn while it is selected, seen or not**; a node the selection
+   has moved on from stays until every selected node that draws its space,
+   at any level (`Selection::tiling`), is drawn -- and those are asked for
+   whether seen or not, or it could never go; a node whose space has left
+   the render distance leaves at once, the far terrain drawing there; and a
+   drawn node's links are never forgotten.
+
+   **But only where the search cannot be sure** (`Sure`). A search knows
+   how far out it is sure: the nearest node it stopped at for lack of
+   links (`visibility::Sight::sure_within`). A line of sight never turns
+   back on an axis, so it gets nowhere behind such a node without first
+   going as far out as it; what the search did not see and that lies
+   nearer is hidden for sure, and leaves as it did before #454 -- and of
+   a swap's space, only what may be seen is waited for and asked for. A
+   search that met no unknown node -- a fast machine's, every finished
+   frame's -- is sure of everything it did not see, so the streamer is
+   main's there. Around a camera that has outrun the meshes, the unknown
+   is all round it and nothing is sure: everything drawn stays.
+
+   Keeping hidden ground everywhere, as this first did, made the down
+   flight show FLICKER 1-6 frames of 1-2 px in the lead's bench (main 0):
+   a crack in a pit's floor (below) showed sky in the frame in flight, and
+   in the finished frame the underground nodes kept behind it -- what the
+   finished frame had drawn from earlier eyes. Measured, not seen by the
+   player: the crack is there on main as well.
+3. *The far terrain's stand-in was taken down before the next one was
+   generated.* With one far worker the box moves on before the next strip's
+   stand-in exists, and the strip was left to the far terrain -- to patches
+   nobody had generated, or to its coarser quads, whose peaks are lower
+   than level 3's (§9.11): a band of sky along the skyline across the whole
+   screen at t 10.91 s. Now the stand-in drawn stays until the next one or
+   the voxels draw its strip -- and, once no strip waits, until the far
+   terrain's own patches over it are generated (`FarPlan::step`).
+
+Each rule has a test that fails without it: `drawn_ground_stays_while_it_is_selected_seen_or_not`,
+`a_node_waits_for_all_that_tiles_its_space_however_many_levels_away`,
+`ground_the_search_is_sure_is_hidden_leaves`,
+`a_swap_waits_for_none_of_its_space_the_search_is_sure_is_hidden`,
+`visibility::a_search_is_sure_out_to_the_first_unknown_node_it_meets`,
+`an_answer_forgets_no_drawn_nodes_links`,
+`the_stand_in_stays_until_the_search_is_final_and_all_it_sees_is_drawn`,
+`the_stand_in_stays_until_the_next_one_replaces_it`. The gate's four
+flights at normal speed, in the flight harness with this machine's budget:
+`the_gate_flights_show_no_land_drawn_before_as_nothing` (ignored, GPU).
+
+**What it costs.** Only where the search is not sure -- a slow machine, a
+moment of a burst -- does hidden ground stay drawn and a swap wait for its
+unseen space. Without the `Sure` limit, the low flight at normal speed on
+the M3 kept 13,226 nodes against 9,789 seen at t 18.3 s, and swap lag
+p50/p90/p99 went from 84/151/235 to 101/168/268 ms; with it, a complete
+search leaves both as on main.
+
+**What is left**, measured and not fixed here:
+
+- *The old detail's skyline while a swap is late.* On the slow machine,
+  14 pixels in a frame: a coarser node's peak is lower than a finer one's
+  (its tops are the mean of its columns', §9.9), so pixels just under the
+  finished frame's skyline show sky until the finer node lands -- 3.5 s at
+  the median there. Nothing drawn was let go. FLICKER 0 at any speed would
+  need a coarser skyline never below a finer one: a rendering decision, not
+  a streaming one. The slow test holds it to `SLOW_SKYLINE_PX`.
+- *A voxel node whose space leaves the render distance leaves at once*,
+  and the far terrain draws there once its patches are generated: behind
+  the camera on every gate flight, so no flight measures it.
+- *Ground never drawn because never seen* shows sky when a move reveals it,
+  until it loads. That is §9.10's first load, but a pixel that showed the
+  ground in front of it a frame before counts as flicker.
+- **The stand-in draws no trees** -- the low flight's hole at frame ~664,
+  pixel (530, 369), deterministic at the M3's budget. When the box moves
+  (t 10.91 s), the far terrain over the new strip -- whose ridges stand
+  above level 3's (§9.11) -- gives way to the stand-in, level 3's ground,
+  which is lower there and has no trees (trees past the voxel rings wait
+  on the far terrain, §9.7). Fifteen frames later the strip's level-3 node
+  lands, with a tree on that pixel: land, sky, land. Main does the same:
+  flown in the same harness at `933c3fa`, that pixel is land to t 10.89 s,
+  sky from t 10.91 s and the tree at t 11.14 s, and one of three main runs
+  counted another pixel of the same move ((426, 293), a one-pixel notch in
+  the stand-in's ridge). Whether a flight counts it depends on its
+  finished frame. Not fixed: it needs the stand-in to draw the strip's
+  trees too (`cubara_world::mesh::node_trees` of its level-3 nodes) and to
+  meet level 3's ridge to the pixel, or the far terrain kept under the
+  stand-in until the strip is drawn -- which §9.11's GPU test rules out
+  (the far terrain's ridges and colours in front of drawn nodes). A
+  decision.
+- **A crack in a level-1 pit's floor.** The down flight's eye at t 12.33 s
+  ([137.11, 191.78, 72.55]) settled from nothing -- only what is seen, no
+  history -- shows a line of single see-through pixels across a pit's
+  floor about 240 blocks off ((1902, 925) to (1908, 932)), and seven more
+  in the frame. The mesh of that node is the same however it is reached,
+  so main draws the crack too; the flight cannot count it while the
+  finished frame has it as well. Not a streaming rule: the mesh or the
+  morph's seal (`mesh.wgsl`'s `CRACK_SEAL`, the latent risers).
+
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
 The arena had two constants, 8 million vertices and 12 million indices,

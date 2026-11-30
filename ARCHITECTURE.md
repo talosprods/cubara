@@ -112,7 +112,13 @@ rendering what the game renders — which destroyed its value as verification. T
 is not a tidiness problem; it made a whole class of change unverifiable.
 
 **Enforced by:** [`scripts/check-single-render-path.sh`](scripts/check-single-render-path.sh),
-run in CI.
+run in CI, and by `scripts/check-architecture.sh`'s Rule 5 block for the
+other concerns that had (or could grow) a second answer: one wgpu instance,
+indirect draws in one file, and **one budget of threads** -- the background
+pools take their sizes from `crates/app/src/threads.rs`, the one place the
+game reads `available_parallelism` (issue #454: three pools sizing
+themselves asked for more threads than the machine has, and the main
+thread waited behind them).
 
 ## Rule 6 — Behaviour is pinned before it is rewritten
 

@@ -37,6 +37,7 @@ mod settings;
 mod streaming;
 #[cfg(test)]
 mod strip_standin;
+mod threads;
 mod tick_cost;
 #[cfg(test)]
 mod transition_study;
@@ -621,14 +622,18 @@ impl ApplicationHandler for App {
         }
         let structures = load_structure_registry();
         let ores = load_ore_registry();
+        // Every background pool's size, decided once (issue #454).
+        let threads = threads::ThreadBudget::of_this_machine();
+        log::info!("{threads}");
         self.streaming = Some(NodeStreaming::new(
             registry,
             &structures,
             &ores,
             move |name: &str| layers.layer_of(name),
+            threads,
         ));
         self.far = Some(
-            far_streaming::FarStreaming::new(self.game.world().seed(), self.settings.far)
+            far_streaming::FarStreaming::new(self.game.world().seed(), self.settings.far, threads)
                 .with_quad_scale(self.far_quad_scale),
         );
         let mut renderer = renderer;
@@ -1419,6 +1424,7 @@ fn main() {
                     Some(report) => {
                         log::info!("{}", report.line());
                         log::info!("{}", report.worst_frames_line());
+                        log::info!("{}", threads::ThreadBudget::of_this_machine());
                     }
                     None => log::error!("FLIGHT: no GPU to fly on"),
                 }
