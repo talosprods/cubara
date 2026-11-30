@@ -1394,6 +1394,12 @@ mod tests {
     #[test]
     fn the_metric_is_the_selections_distance() {
         let eye = [0.0, 0.5, 0.0];
+        // The slab's gap: 0 with the eye among its rows, else to the
+        // nearer of its floor and ceiling.
+        assert_eq!(slab_gap(16.0, 0, 0.5), 0.0);
+        assert_eq!(slab_gap(-16.0, 0, 0.5), 0.5);
+        assert_eq!(slab_gap(40.0, 0, 0.5), 31.5);
+        assert_eq!(slab_gap(40.0, 1, 0.5), 0.0);
         let metric = |at: [f32; 3], row: f32, level: u32| morph_metric(at, row, level, eye, 2);
         // The eye among a level-0 node's slab (rows 0..32): horizontal only.
         assert_eq!(metric([3.0, 0.0, 4.0], 0.0, 0), 5.0);
