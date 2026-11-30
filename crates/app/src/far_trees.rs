@@ -69,7 +69,7 @@ mod tests {
     }
 
     /// At the game's quad scale the tallest tree is drawn out to about
-    /// 2.6 km at 1080 rows, and patches of quads of 64 (level 6) are kept
+    /// 2.2 km at 1080 rows, and patches of quads of 64 (level 6) are kept
     /// from about 1.5 km and of 128 from 3.1 km: level 6 carries trees, 7
     /// none. Low splits less, so a level more carries them there.
     #[test]

@@ -41,19 +41,25 @@ use crate::trees::{oak_shades, TreeModelMesh, TreeShapes, TreeVertex};
 /// more** (its own height, at the screen's height in pixels). **Chosen, not
 /// derived**: the voxel rings end at 1,024 blocks, where a tree is 4.6 to
 /// 6.4 pixels tall at 1080 rows; whole to 3.5 pixels is 1.3 to 1.9 km, and
-/// a pixel of fade above [`GONE_PX`] lets a tree shrink over some hundred
-/// blocks of flight rather than a few.
+/// half a pixel of fade above [`GONE_PX`] lets a tree shrink over 220 to
+/// 310 blocks of flight rather than a few.
 pub const FULL_PX: f32 = 3.5;
 
 /// **...and is gone at this many pixels**: shrunk to nothing about the foot
 /// of its trunk, its ground's colour then wholly the tint's (which keeps a
-/// wood's colour, `golden.rs`'s `a_fading_wood_keeps_its_colour`).
-/// **Chosen, not derived**: the issue asks for "about 1 to 2 pixels"; at 2
-/// the gate's hill eye draws 1,587 far trees a frame (25,386 triangles with
-/// the crossed canopy), at 2.5 892 (14,264) -- the count the 5 to 7% the
-/// hill eye has left over 1,000 FPS can take (`far_trees_census`'s
-/// `far_trees_drawn`, §9.14). Gone at 1.9 to 2.6 km.
-pub const GONE_PX: f32 = 2.5;
+/// wood's colour, `golden.rs`'s `a_fading_wood_keeps_its_colour`). Gone at
+/// 1.6 to 2.2 km at 1080 rows, for trunks of 4 to 6.
+///
+/// **Chosen, not derived** -- the owner's choice (2026-11-30) between 2.5
+/// and 3, on the lead's quiet bench of both (M3, on AC, Medium, 1920 x
+/// 1080): at the gate's hill eye, the eye that holds 1,000 FPS by the
+/// least, the far trees gone at 2.5 pixels cost 5.6% and left about 1% over
+/// 1,000 FPS (1,011 and 1,006 in two runs); gone at 3 they cost 3.9%
+/// (1,030 and 1,022), and the two pictures look nearly the same. The issue
+/// asked for "about 1 to 2 pixels": gone at 2, the first build drew 1,587
+/// far trees a frame at the hill eye (`far_trees_census`'s
+/// `far_trees_drawn`, §9.14).
+pub const GONE_PX: f32 = 3.0;
 
 /// How many pixels tall one block stands at a distance of one block, on a
 /// screen `screen_height` pixels tall with the game's vertical field of view
