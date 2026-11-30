@@ -140,6 +140,10 @@ pub struct GpuTimestamps<'a> {
 pub struct TreeDraw<'a> {
     pub oak: Option<(&'a wgpu::Buffer, &'a [std::ops::Range<u32>])>,
     pub silhouette: Option<(&'a wgpu::Buffer, &'a [std::ops::Range<u32>])>,
+    /// The trees of the far terrain's stand-in for a strip still loading
+    /// ([`crate::TreeArena::set_standin`], #459): the same pipeline and
+    /// models, through origins of their own.
+    pub standin: Option<crate::trees::StandInDraw<'a>>,
     /// The anchor the tree arena's culling boxes are relative to
     /// ([`crate::TreeArena::anchor`]), checked against
     /// [`SceneFrame::anchor`] in the pass.
@@ -792,7 +796,9 @@ impl SceneRenderer {
             // bind-group binds for zero draws. Measured: the state changes
             // alone cost CPU/frame even with zero instances, which is
             // exactly the fixed cost this skips.
-            if let Some(trees) = trees.filter(|t| t.oak.is_some() || t.silhouette.is_some()) {
+            if let Some(trees) =
+                trees.filter(|t| t.oak.is_some() || t.silhouette.is_some() || t.standin.is_some())
+            {
                 // An instance is relative to its node and indexes the
                 // arena's origins (issue #379 decision 2), so the tree
                 // arena's culling boxes must be against the same anchor as
@@ -806,13 +812,25 @@ impl SceneRenderer {
                 // The arena's origins: this is where an instance's node is.
                 pass.set_bind_group(1, arena.origins_bind_group(), &[]);
                 pass.set_bind_group(2, &self.texture_bind_group, &[]);
-                for (kind, drawn) in [
-                    (TreeModel::Oak, trees.oak),
-                    (TreeModel::Silhouette, trees.silhouette),
-                ] {
+                // The stand-in's last, through its own origins
+                // (`TreeArena::set_standin`): the same models and shader,
+                // so the same pixels as the nodes' own trees (#459).
+                let standin = trees
+                    .standin
+                    .map(|s| (s.model, Some(s.instances), s.origins));
+                for (kind, drawn, origins) in [
+                    (TreeModel::Oak, trees.oak, None::<&wgpu::BindGroup>),
+                    (TreeModel::Silhouette, trees.silhouette, None),
+                ]
+                .into_iter()
+                .chain(standin.map(|(kind, drawn, origins)| (kind, drawn, Some(origins))))
+                {
                     let Some((instances, ranges)) = drawn else {
                         continue;
                     };
+                    if let Some(origins) = origins {
+                        pass.set_bind_group(1, origins, &[]);
+                    }
                     let models = self.tree_models.of(kind);
                     debug_assert_eq!(
                         ranges.len(),

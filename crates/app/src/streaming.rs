@@ -1368,12 +1368,6 @@ impl NodeStreaming {
         }
     }
 
-    /// Which ids the terrain is made of, the oak included: what the far
-    /// terrain's trees are placed with (issue #433 item 1).
-    pub fn blocks(&self) -> TerrainBlocks {
-        self.blocks
-    }
-
     /// The voxels' box this frame, for an eye at `eye`, as the far terrain
     /// must know it (`crate::far_streaming::VoxelBox`): the box the nodes
     /// draw once loaded, and the part of it they draw now -- the owner's
@@ -1661,6 +1655,15 @@ impl NodeStreaming {
     /// measurement's log.
     pub fn search_behind(&self) -> bool {
         self.center.is_some() && self.searched != self.center
+    }
+
+    /// The blocks the terrain and its trees are made of: what the far
+    /// terrain's stand-in grows the strip's trees from (#459,
+    /// `FarStreaming::with_trees`), so they are the nodes' own, and what
+    /// the far terrain's own trees are placed with (issue #433 item 1,
+    /// `FarStreaming::with_far_trees`).
+    pub fn blocks(&self) -> TerrainBlocks {
+        self.blocks
     }
 
     /// The box, in blocks, every node of which is drawn now, and the box the

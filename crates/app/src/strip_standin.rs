@@ -597,15 +597,18 @@ fn the_strip_stands_in_as_the_finished_frame_draws_it() {
 /// waits, settles on what [`far_stand`] says -- the far terrain holed at the
 /// box the voxels want and the stand-in over the strip, cut by
 /// [`standin_faces`] -- frame for frame with a renderer handed exactly that
-/// (`View::far`). What this holds is the wiring: the hole the far streaming
-/// hands the renderer, and the stand-in's patches as stand-ins. No voxel
-/// node is drawn, so the whole frame is the far terrain's.
+/// (`View::far`) -- and the stand-in's trees, the strip's cut from its
+/// patches' ([`standin_trees`], #459). What this holds is the wiring: the
+/// hole the far streaming hands the renderer, the stand-in's patches as
+/// stand-ins, and its trees from the far workers to the renderer. No voxel
+/// node is drawn, so the whole frame is the far terrain's and its trees.
 #[test]
 fn the_games_far_streaming_draws_the_strip_by_the_rule() {
+    use crate::far_streaming::{patch_trees, standin_trees, STANDIN_NODE_LEVEL};
     let flight = low_flight();
     let eye = eye_at(&flight, 5.50);
     let camera = pose(&flight, eye);
-    let (Some((mut game, _)), Some((mut rule, _))) =
+    let (Some((mut game, assets)), Some((mut rule, _))) =
         (View::new(&flight, eye), View::new(&flight, eye))
     else {
         cubara_render::headless::skip_or_require_gpu(
@@ -620,12 +623,15 @@ fn the_games_far_streaming_draws_the_strip_by_the_rule() {
         wanted: hole_in_blocks(want),
         drawn: hole_in_blocks(next_far_hole(before, want, |_| false)),
     };
+    let blocks = TerrainBlocks::from_registry(&assets.registry)
+        .with_oak(&crate::game::load_structure_registry(), &assets.registry);
     let mut far = FarStreaming::new(
         world.seed(),
         flight.quality,
         crate::threads::ThreadBudget::of_this_machine(),
     )
-    .with_quad_scale(flight.far_quad_scale);
+    .with_quad_scale(flight.far_quad_scale)
+    .with_trees(blocks);
     let settle = |far: &mut FarStreaming, view: &mut View, voxels: VoxelBox| {
         let started = std::time::Instant::now();
         loop {
@@ -671,6 +677,25 @@ fn the_games_far_streaming_draws_the_strip_by_the_rule() {
         have.entry(k).or_insert_with(|| far::generate(&gen, k));
     }
     rule.far(&have, (hole, &keys), (&standin, voxels));
+    let sites: Vec<cubara_world::TreeSite> = standin
+        .iter()
+        .flat_map(|&k| patch_trees(&gen, k, blocks))
+        .collect();
+    let trees = standin_trees(voxels, &sites);
+    assert!(
+        !trees.is_empty(),
+        "no trees on the strip: the test tells nothing"
+    );
+    assert_eq!(
+        game.renderer.standin_trees(),
+        trees.len(),
+        "the stand-in's trees"
+    );
+    rule.renderer.set_standin_trees(
+        STANDIN_NODE_LEVEL,
+        tree_model_for(STANDIN_NODE_LEVEL),
+        trees,
+    );
     let expected = rule.frame(camera);
     let differ = shown
         .pixels
@@ -683,6 +708,15 @@ fn the_games_far_streaming_draws_the_strip_by_the_rule() {
     assert_eq!(
         differ, 0,
         "the game's far streaming draws {differ} pixels otherwise than the rule says"
+    );
+    // And they leave with the stand-in: once the voxels draw the strip and
+    // the far terrain's own patches over it are generated, nothing stands
+    // in, and no tree is the stand-in's.
+    settle(&mut far, &mut game, VoxelBox::settled(voxels.wanted));
+    assert_eq!(
+        game.renderer.standin_trees(),
+        0,
+        "the stand-in's trees outlived it"
     );
 }
 
@@ -844,4 +878,127 @@ fn standin_cost_report() {
             crate::far_streaming::standin_ring(voxels.wanted).len()
         );
     }
+}
+
+/// **The stand-in's trees draw the pixels the nodes' own trees do** (#459).
+/// The low flight at t 11.14 s, looking at the tree on node (10, 0, -1)
+/// that pixel (530, 369) shows, and that the stand-in left as nothing
+/// after the box's move at t 10.91 s while it drew no trees. The strip's
+/// column of coarsest nodes there is drawn by the game's renderer with its
+/// own trees; with both its own and the stand-in's, as while the stand-in
+/// hands over; and with only the stand-in's, the far terrain's
+/// (`patch_trees`, cut to the strip by `standin_trees`, drawn by
+/// `Renderer::set_standin_trees`). The three frames are the same, pixel
+/// for pixel. Not vacuous: with no trees at all the frame differs, at
+/// (530, 369) among others.
+#[test]
+fn the_stand_ins_trees_draw_the_pixels_the_nodes_trees_do() {
+    use crate::far_streaming::{patch_trees, standin_trees, STANDIN_NODE_LEVEL};
+    let flight = low_flight();
+    let eye = eye_at(&flight, 11.14);
+    let Some((mut view, assets)) = View::new(&flight, eye) else {
+        cubara_render::headless::skip_or_require_gpu(
+            "the_stand_ins_trees_draw_the_pixels_the_nodes_trees_do",
+        );
+        return;
+    };
+    let camera = pose(&flight, eye);
+    let world = World::new();
+    let gen = WorldGen::new(world.seed());
+    let registry = assets.registry;
+    let layers = assets.layers;
+    let layer_of = |name: &str| layers.layer_of(name);
+    let blocks = TerrainBlocks::from_registry(&registry)
+        .with_oak(&crate::game::load_structure_registry(), &registry)
+        .with_ores(&crate::game::load_ore_registry(), &registry);
+    // The move: the eye crosses into chunk x 16 at t 10.91 s.
+    let (from, to) = (ChunkCoord::new(15, 5, 5), ChunkCoord::new(16, 5, 5));
+    assert_eq!(ChunkCoord::from_world_pos(eye_at(&flight, 10.91)), to);
+    assert_eq!(ChunkCoord::from_world_pos(eye_at(&flight, 10.89)), from);
+    let want = covered_box_3d(to, DEFAULT_RING_SCHEDULE);
+    let voxels = VoxelBox {
+        wanted: hole_in_blocks(want),
+        drawn: hole_in_blocks(next_far_hole(
+            covered_box_3d(from, DEFAULT_RING_SCHEDULE),
+            want,
+            |_| false,
+        )),
+    };
+    // The column of the strip's nodes at (10, -1), every height the box
+    // holds.
+    let span = 1 << STANDIN_NODE_LEVEL;
+    let column: Vec<NodeKey> = (want.0[1].div_euclid(span)..want.1[1].div_euclid(span))
+        .map(|y| NodeKey::new(STANDIN_NODE_LEVEL, [10, y, -1]))
+        .collect();
+    let built = mesh_nodes(&world, &registry, &layer_of, column, blocks);
+    let nodes = |trees: bool| -> Vec<MeshedNode> {
+        built
+            .iter()
+            .filter_map(meshed)
+            .map(|mut n| {
+                if !trees {
+                    n.trees.clear();
+                }
+                n
+            })
+            .collect()
+    };
+    // The stand-in's trees of that column, as the far terrain grows and
+    // cuts them.
+    let footprint = 16i32 << STANDIN_NODE_LEVEL;
+    let patch = PatchKey::containing(far::FINEST_LEVEL, 10 * footprint as i64, -1);
+    let sites = patch_trees(&gen, patch, blocks);
+    let standin: Vec<cubara_render::TreePlacement> = standin_trees(voxels, &sites)
+        .into_iter()
+        .filter(|t| t.base[0].div_euclid(footprint) == 10 && t.base[2].div_euclid(footprint) == -1)
+        .collect();
+    let own: usize = nodes(true).iter().map(|n| n.trees.len()).max().unwrap_or(0);
+    assert!(own > 0, "no trees on the column: the test tells nothing");
+    assert_eq!(standin.len(), own, "the stand-in's trees of the column");
+    let model = tree_model_for(STANDIN_NODE_LEVEL);
+
+    view.renderer
+        .apply_node_updates(std::iter::empty(), nodes(true));
+    let theirs = view.frame(camera);
+    view.renderer
+        .set_standin_trees(STANDIN_NODE_LEVEL, model, standin.clone());
+    let both = view.frame(camera);
+    view.renderer
+        .apply_node_updates(std::iter::empty(), nodes(false));
+    let stand_in = view.frame(camera);
+    view.renderer
+        .set_standin_trees(STANDIN_NODE_LEVEL, model, Vec::new());
+    let none = view.frame(camera);
+
+    let differ = |a: &Frame, b: &Frame| -> Vec<(u32, u32)> {
+        a.pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.pixels.as_chunks::<4>().0)
+            .enumerate()
+            .filter(|(_, (p, q))| p != q)
+            .map(|(i, _)| ((i % a.width as usize) as u32, (i / a.width as usize) as u32))
+            .collect()
+    };
+    let off = differ(&theirs, &both);
+    assert!(
+        off.is_empty(),
+        "with the stand-in's trees as well: {} px, the first at {:?}",
+        off.len(),
+        off.first()
+    );
+    let off = differ(&theirs, &stand_in);
+    assert!(
+        off.is_empty(),
+        "the stand-in's trees in place of the nodes': {} px, the first at {:?}",
+        off.len(),
+        off.first()
+    );
+    let off = differ(&theirs, &none);
+    assert!(
+        off.contains(&(530, 369)),
+        "without trees the frame should lose the tree at (530, 369): {} px differ",
+        off.len()
+    );
 }

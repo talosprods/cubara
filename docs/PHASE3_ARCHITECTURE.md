@@ -2724,6 +2724,56 @@ hills, and a move up or down hands over a slab of ground under all of the
 box; there the far terrain stands in as it did
 (`a_box_whose_floor_cuts_the_ground_has_no_stand_in`).
 
+**Its trees (#459).** The stand-in draws the trees the strip's nodes will
+draw, as well as their ground. Until #459 it drew ground only, and the
+gate's low flight showed why that is not enough. At t 10.91 s the box
+moves and the stand-in takes the new strip from the far terrain, whose
+ridge there stands above level 3's. Pixel (530, 369) had shown that ridge.
+It went to nothing for thirteen frames (main) to fifteen (#458), until the
+strip's node (10, 0, -1) landed with a tree on that pixel: land, sky,
+land. It was the one hole left on the four gate flights at normal speed
+(§9.13).
+
+- *Which trees.* A coarse node's trees are the generator's
+  (`WorldGen::node_trees`): at most one per chunk column of its ground,
+  standing on its own cell's top, and at level 3 nothing morphs them
+  (`morph::MORPH_LEVELS`). So the trees of the nodes over a finest far
+  patch are a function of the patch's ground alone. The far worker that
+  generates the patch grows them too (`far_streaming::patch_trees`), off
+  the main thread. When a stand-in is shown, the ones whose trunk stands
+  in the strip are its trees (`standin_trees`). A tree is drawn by the
+  node whose ground holds its trunk, and the boxes' sides are on that
+  level's node lines, so the trunk says whose it is, as a face's first
+  quad does (`standin_faces`). They go to the renderer through the one
+  conversion the nodes' trees take (`streaming::tree_placements`).
+  `the_stand_in_draws_the_trees_the_strips_nodes_will_draw` holds them to
+  `mesh::node_trees` of every coarsest node over the strip on the low
+  flight's first two moves. On the second move that includes the tree on
+  node (10, 0, -1).
+- *Drawn as the nodes draw theirs, bit for bit.* A node's tree instance is
+  its base less the node's origin, and `trees.wgsl` adds back the origin
+  less the render anchor. Both are exact integer differences, so their
+  `f32` sum is exactly the base less the anchor. A stand-in instance is
+  that difference itself, drawn through an origin of zero
+  (`TreeArena::set_standin`). The pipeline, the models (level 3's
+  silhouette) and the morph word are the same, so the foot is the same
+  `f32`s (`a_stand_in_tree_stands_where_its_node_stands_it`), and so are
+  the pixels. The hand-over from the stand-in's trees to the nodes' changes
+  none: while both are drawn they are the same triangles. On the GPU
+  (`strip_standin::the_stand_ins_trees_draw_the_pixels_the_nodes_trees_do`),
+  the strip's column of nodes under that tree, at t 11.14 s, gives the same
+  frame pixel for pixel three ways: with its own trees, with the
+  stand-in's as well, and with the stand-in's alone. With no trees the
+  frame loses the tree at (530, 369). The stand-in's
+  trees change with it in the same frame (`FarStreaming::update_lapped`),
+  so they stay while the stand-in stays (§9.13).
+- *Not meshing the strip's nodes ahead instead.* That would draw the same
+  ground with the same pipeline as well. But it moves the stand-in into
+  the voxel streamer, whose drawn-stays rules (§9.13) would then have to
+  hold a node the search has not seen. The far stand-in's ground is
+  level 3's cells already, top for top and wall for wall (§9.8). Its trees
+  were what was missing.
+
 **What it costs.** At a standing eye nothing waits, and the far terrain is
 the same selection with the same hole, triangle for triangle: **0 at the
 gate's eyes**. While a strip waits, the far terrain is the finished frame's
@@ -2739,10 +2789,24 @@ every 5.3 s at flight speed. The ring is 36 patches of generation a box
 move on the far workers (6 to 9 ms each), held on the CPU, about 3 MB,
 uploaded only while a strip waits.
 
-**What it does not do.** It is ground. A tree of a strip node not drawn
-yet is land not drawn yet -- first load, as before -- and arrives with its
-node. A cave mouth level 3 opens (a cell-row all of whose ground is cave)
-shows as ground until its node is drawn: land, never sky.
+**What its trees cost** (#459): nothing at a standing eye either, so **0
+at the gate's eyes**. While a strip waits, the stand-in draws its trees,
+uncut by the frustum: on the low flight's first move 95 trees on the
+strip's 17 columns of nodes (of 184 on its nine patches), and on its
+second 105 (of 211) (`the_stand_in_draws_the_trees_the_strips_nodes_will_draw`
+prints them). At level 3's silhouette, 110 triangles each (§9.7), that
+is 10,450 and 11,550 triangles more for those frames, in one draw per
+trunk height. The far workers grow the trees of four coarsest nodes with
+every finest patch they generate (`patch_trees`: a chunk column's hash,
+and a cell top where it has a tree). The trees are held beside the patch,
+a few dozen sites of 20 bytes.
+
+**What it does not do.** A cave mouth level 3 opens (a cell-row all of
+whose ground is cave) shows as ground until its node is drawn: land,
+never sky. A tree of a node the search does not draw at all (hidden
+behind nearer ground, its canopy over the ridge) is drawn by the stand-in
+and not by the finished frame: land where that frame has sky, a change of
+detail when the stand-in leaves, never a hole.
 
 **Tests.** The GPU test above holds every frame of the low flight's strip
 against its finished frame -- no flicker by the flight's own measure, no
@@ -2752,12 +2816,17 @@ drawing only the 71 nodes and 36 far patches that reach the region, which
 draw it pixel for pixel as the whole scene does
 (`the_cut_draws_the_region_as_the_whole_scene_does`, ignored: minutes).
 `the_games_far_streaming_draws_the_strip_by_the_rule` holds the game's
-`FarStreaming` to `far_stand`, frame for frame. The rules: `standin_keys`,
-`standin_faces`, `far_stand` and the ring in `far_streaming`'s tests; the
-cull and the shader in `cubara-render`'s
+`FarStreaming` to `far_stand`, frame for frame -- its trees too, and none
+left once the voxels draw the strip (#459). The rules: `standin_keys`,
+`standin_faces`, `far_stand`, the ring and the trees
+(`the_stand_in_draws_the_trees_the_strips_nodes_will_draw`,
+`only_a_finest_patch_grows_the_stand_ins_trees`) in `far_streaming`'s
+tests; the cull and the shader in `cubara-render`'s
 (`a_stand_in_is_drawn_inside_the_hole_and_culled_as_it_stands`,
-`the_shader_draws_a_stand_in_as_this_module_does`); `ground_range` and
-`far::build_where` in `cubara-world`'s.
+`the_shader_draws_a_stand_in_as_this_module_does`), and the trees' foot
+(`a_stand_in_tree_stands_where_its_node_stands_it`); their pixels on the
+GPU (`the_stand_ins_trees_draw_the_pixels_the_nodes_trees_do`);
+`ground_range` and `far::build_where` in `cubara-world`'s.
 
 ### 9.12 A cave opens only where level 0's does: the owner's floating block
 
@@ -3026,27 +3095,42 @@ search leaves both as on main.
 - *Ground never drawn because never seen* shows sky when a move reveals it,
   until it loads. That is §9.10's first load, but a pixel that showed the
   ground in front of it a frame before counts as flicker.
-- **The stand-in draws no trees** -- the low flight's hole at frame ~664,
+- **The stand-in drew no trees** -- the low flight's hole at frame ~664,
   pixel (530, 369), deterministic at the M3's budget. When the box moves
   (t 10.91 s), the far terrain over the new strip -- whose ridges stand
   above level 3's (§9.11) -- gives way to the stand-in, level 3's ground,
-  which is lower there and has no trees (trees past the voxel rings wait
-  on the far terrain, §9.7). Fifteen frames later the strip's level-3 node
-  lands, with a tree on that pixel: land, sky, land. Main does the same:
-  flown in the same harness at `933c3fa`, that pixel is land to t 10.89 s,
-  sky from t 10.91 s and the tree at t 11.14 s, and one of three main runs
-  counted another pixel of the same move ((426, 293), a one-pixel notch in
-  the stand-in's ridge). Whether a flight counts it depends on its
-  finished frame. Not fixed: it needs the stand-in to draw the strip's
-  trees too (`cubara_world::mesh::node_trees` of its level-3 nodes) and to
-  meet level 3's ridge to the pixel, or the far terrain kept under the
-  stand-in until the strip is drawn -- which §9.11's GPU test rules out
-  (the far terrain's ridges and colours in front of drawn nodes). A
-  decision.
+  which is lower there and had no trees. The strip's level-3 node then
+  lands with a tree on that pixel: land, sky, land. Fixed by #459: the
+  stand-in draws the strip's trees, as its nodes will draw them (§9.11, its
+  trees).
 
-  *The strip's trees are #459's* (§9.14 says why #433's far trees do not
-  draw them): until it lands, the low flight shows this pixel as main
-  does.
+  **Why main's counter missed it** (a probe of the finished frame at that
+  pixel, every node and patch loaded, t 10.89 to 11.20 s). FLICKER
+  counts a pixel that showed nothing only where the finished frame at that
+  eye shows it *inside* land, on it and on all four sides (`confirm_holes`,
+  #384 decision 1, `BENCHMARKS.md` ⁸⁰). Main's thirteen frames of nothing
+  fall in two parts:
+
+  | t (s) | the finished frame at (530, 369) | counted |
+  |---|---|---|
+  | 10.89 | the far ridge, inside land | -- |
+  | 10.91 to 11.03 | sky: level 3's ground is lower, and the tree is still to the right | no, and rightly: the finished frame changes too |
+  | 11.06 to 11.12 | the tree's left edge: land, with sky at (529, 369) | no: on the finished frame's silhouette |
+  | 11.14 on | inside the tree | yes |
+
+  The first part is the change of detail #459 allows: what the far terrain
+  drew higher than level 3 goes to sky at the move, in the finished frame
+  as well. The second is the gap. Land that is drawn before, and that
+  shows as nothing where the finished frame has land on the pixel and sky
+  beside it, is not counted. A tree a kilometre off is a few pixels
+  across, so nearly every pixel of it is its own silhouette. Main's tree
+  landed at 11.14 s, the first frame the counter could have confirmed.
+  #458's landed two frames later and was confirmed at 11.14 and 11.16 s.
+  Closing the gap means counting pixels on the finished frame's edge too.
+  That would also count what the rule exists to leave out: a skyline drawn
+  a pixel differently, such as a coarser level's lower peak while a swap is
+  late, which is a pop held to `POP_P99_PX`. That changes what gate item
+  0's FLICKER counts, which is the owner's call. It is not changed here.
 - **A crack in a level-1 pit's floor.** The down flight's eye at t 12.33 s
   ([137.11, 191.78, 72.55]) settled from nothing -- only what is seen, no
   history -- shows a line of single see-through pixels across a pit's
@@ -3282,14 +3366,15 @@ for an A/B without a second build, as `--fog off` does.
 - *A strip handed over* (§9.11). While the strip the voxels' box gained
   loads, the far terrain is holed at the box the voxels want, so none of
   its own trees stand in the strip: the strip's trees are the stand-in's
-  to draw, and they are #459's -- level 3's own silhouettes, through the
-  nodes' pipeline, so the hand-over to the strip's nodes changes no pixel
-  (§9.13). This section's first build drew them as far trees (the crossed
-  boxes at quads of 8 where level 3 stands them, a hair behind); a node of
-  the strip drawn meanwhile kept its silhouettes in front, but where the
-  crossed boxes reach past a silhouette -- an eighth of the trees' pixels,
-  12.6% at the ring's edge above -- they showed until the strip's last
-  node was drawn: a change at the hand-over. They were dropped for #459's (the lead, 2026-11-30: one
+  to draw, and they are #459's (§9.11, "its trees") -- level 3's own
+  silhouettes, through the nodes' pipeline, so the hand-over to the
+  strip's nodes changes no pixel. This section's first build drew them as
+  far trees (the crossed boxes at quads of 8 where level 3 stands them, a
+  hair behind); a node of the strip drawn meanwhile kept its silhouettes
+  in front, but where the crossed boxes reach past a silhouette -- an
+  eighth of the trees' pixels, 12.6% at the ring's edge above -- they
+  showed until the strip's last node was drawn: a change at the
+  hand-over. They were dropped for #459's (the lead, 2026-11-30: one
   implementation per concern, and nothing visibly changes at a
   hand-over).
 - *Trees over walls.* The tint is the tops'; a tree standing behind a wall

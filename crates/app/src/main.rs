@@ -631,21 +631,25 @@ impl ApplicationHandler for App {
         // Every background pool's size, decided once (issue #454).
         let threads = threads::ThreadBudget::of_this_machine();
         log::info!("{threads}");
-        self.streaming = Some(NodeStreaming::new(
+        let streaming = NodeStreaming::new(
             registry,
             &structures,
             &ores,
             move |name: &str| layers.layer_of(name),
             threads,
-        ));
-        let blocks = self.streaming.as_ref().map(NodeStreaming::blocks);
+        );
         let far =
             far_streaming::FarStreaming::new(self.game.world().seed(), self.settings.far, threads)
-                .with_quad_scale(self.far_quad_scale);
-        self.far = Some(match blocks.filter(|_| !self.no_far_trees) {
-            Some(blocks) => far.with_far_trees(blocks),
-            None => far,
+                .with_quad_scale(self.far_quad_scale)
+                .with_trees(streaming.blocks());
+        // The far terrain's own trees (issue #433 item 1), unless `--far-trees
+        // off` asks for the same commit's bare far ground.
+        self.far = Some(if self.no_far_trees {
+            far
+        } else {
+            far.with_far_trees(streaming.blocks())
         });
+        self.streaming = Some(streaming);
         let mut renderer = renderer;
         renderer.set_icons(self.game.item_icons());
         self.renderer = Some(renderer);

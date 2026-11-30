@@ -1388,6 +1388,7 @@ pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkR
         threads,
     );
     let mut far = FarStreaming::new(game.world().seed(), FarQuality::High, threads)
+        .with_trees(nodes.blocks())
         .with_far_trees(nodes.blocks());
     let budget = Duration::from_secs_f64(1.0 / fps.max(1) as f64);
     let mut frame = |game: &mut Game, dt: f32, renderer: &mut Renderer| {
@@ -1517,7 +1518,8 @@ impl Streamed {
         );
         let world = Arc::new(World::new());
         let far = FarStreaming::new(world.seed(), flight.quality, threads)
-            .with_quad_scale(flight.far_quad_scale);
+            .with_quad_scale(flight.far_quad_scale)
+            .with_trees(nodes.blocks());
         let far = if flight.far_trees {
             far.with_far_trees(nodes.blocks())
         } else {
