@@ -272,6 +272,48 @@ struct NodeSlot {
     /// ([`Mesh::group_by_face`](cubara_voxel::Mesh::group_by_face)), or `None`
     /// for a mesh that was not grouped and is always drawn whole.
     face_indices: Option<[u32; 6]>,
+    /// How far below its place the node is drawn while a detail swap slides
+    /// (issue #380, R6; [`crate::fade`]), in blocks, `<= 0`: added to its
+    /// origin's `y` in the origins buffer, and to the bottom of its culling
+    /// box. 0 for every node not sliding. Lives here, beside `place`, so a
+    /// rebase rewrites the lifted origin rather than undoing the lift
+    /// (`docs/PHASE3_ARCHITECTURE.md` §7, review finding S2).
+    lift: f32,
+}
+
+impl NodeSlot {
+    /// This slot's culling box against `anchor`: its place, grown down by
+    /// its lift, so a node drawn below its place is never culled where it
+    /// shows (nor a face of it dropped that could face the camera there --
+    /// [`faces_facing`] is conservative over the whole box).
+    fn culling_box(&self, anchor: Anchor) -> Aabb {
+        let mut b = self.place.relative_to(anchor);
+        b.min.y += self.lift.min(0.0);
+        b
+    }
+
+    /// This slot's entry in the origins buffer against `anchor`: its
+    /// origin, lowered by its lift, and its scale.
+    fn origin_entry(&self, anchor: Anchor) -> [f32; 4] {
+        let o = anchor::offset(self.place.origin(), anchor);
+        [o.x, o.y + self.lift, o.z, self.scale]
+    }
+}
+
+/// The floor of the node whose lifted origin is `lifted_y` (anchor-relative,
+/// blocks): `mesh.wgsl`'s and `trees.wgsl`'s `node_floor` (`morph.wgsl`),
+/// on the CPU. A node's floor is a multiple of 16 blocks from the anchor (a
+/// node is 16 x 2^level blocks tall and stands on its own grid; the anchor
+/// is a multiple of 4,096), and a sliding node is drawn at most
+/// [`MAX_LIFT`](crate::fade::MAX_LIFT) = 8 blocks below it (exclusive), so
+/// the nearest multiple of 16 is the floor, exactly -- what the morph's slab
+/// is found from (`docs/PHASE3_ARCHITECTURE.md` §9.6.3): a lifted origin
+/// read as the floor would put the node's vertices in the slab below
+/// whenever its floor is a slab's (`a_lifted_nodes_slab_is_its_floors`).
+/// Rounds a half to the even one, as WGSL's `round` does (never reached:
+/// a half is a lift of exactly 8).
+pub fn node_floor(lifted_y: f32) -> f32 {
+    (lifted_y / 16.0).round_ties_even() * 16.0
 }
 
 /// How far behind a face's plane the camera may be and still have the face
@@ -526,6 +568,9 @@ pub struct ChunkArena {
     /// (anchor-relative), for [`morph_may_tilt`] in [`prepare`](Self::prepare):
     /// set every frame with the camera ([`set_morph`](Self::set_morph)).
     morph: [(Option<(f32, f32)>, glam::Vec3); 4],
+    /// The range of origin slots [`set_lift`](Self::set_lift) changed since
+    /// the last [`flush_lifts`](Self::flush_lifts), inclusive.
+    lifted: Option<(u32, u32)>,
 }
 
 impl ChunkArena {
@@ -611,6 +656,7 @@ impl ChunkArena {
             refused: 0,
             refused_nodes: std::collections::BTreeSet::new(),
             morph: [(None, glam::Vec3::ZERO); 4],
+            lifted: None,
         }
     }
 
@@ -655,23 +701,24 @@ impl ChunkArena {
     /// arena already has.
     ///
     /// **`origins` is the truth for `origins_buffer`.** This rewrites every
-    /// resident entry from `NodeSlot`, so anything that later modifies a
-    /// node's origin per frame -- #380's R6 cross-fade lifts
-    /// `node_origins[i].y` by up to a cell -- must live in `NodeSlot` and be
-    /// applied here *and* in [`insert`](Self::insert) through an arena
-    /// method (say `set_origin_lift(id, dy)` writing `origins[i]` and the
-    /// buffer); a `write_buffer` into `origins_buffer` from outside would
-    /// be silently undone by the next rebase and leave the mirror stale.
+    /// resident entry from `NodeSlot`, lift included: #380's R6 slide
+    /// lowers `node_origins[i].y` by up to a cell, and that lift lives in
+    /// `NodeSlot` and reaches the buffer only through
+    /// [`set_lift`](Self::set_lift), [`insert`](Self::insert) and this
+    /// (`docs/PHASE3_ARCHITECTURE.md` §7, S2) -- a `write_buffer` into
+    /// `origins_buffer` from outside would be silently undone by the next
+    /// rebase and leave the mirror stale.
     pub fn rebase(&mut self, queue: &wgpu::Queue, anchor: Anchor) {
         if anchor == self.anchor {
             return;
         }
         self.anchor = anchor;
         for slot in self.slots.values_mut() {
-            slot.aabb = slot.place.relative_to(anchor);
-            let o = anchor::offset(slot.place.origin(), anchor);
-            self.origins[slot.node_index as usize] = [o.x, o.y, o.z, slot.scale];
+            slot.aabb = slot.culling_box(anchor);
+            self.origins[slot.node_index as usize] = slot.origin_entry(anchor);
         }
+        // The used prefix goes up whole below, lifts and all.
+        self.lifted = None;
         // Every slot ever handed out, in one write; an empty arena writes
         // zero bytes, which wgpu ignores.
         let used = self.nodes.next as usize;
@@ -798,6 +845,7 @@ impl ChunkArena {
         // subtraction, then a small number the GPU's `f32` holds exactly.
         let place = NodeBox::new(origin, local_aabb);
         let o = anchor::offset(origin, self.anchor);
+        // Placed at its place: a slide lowers it with `set_lift`.
         self.origins[node_index as usize] = [o.x, o.y, o.z, scale];
         queue.write_buffer(
             &self.origins_buffer,
@@ -820,9 +868,53 @@ impl ChunkArena {
                 scale,
                 node_index,
                 face_indices: mesh.is_grouped_by_face().then_some(mesh.face_indices),
+                lift: 0.0,
             },
         );
         true
+    }
+
+    /// Draw `id` `lift` blocks below its place (`<= 0`, over `-MAX_LIFT`;
+    /// issue #380, R6): its origin's `y` in the CPU copy of the origins and
+    /// its culling box. The buffer catches up in one write per frame,
+    /// [`flush_lifts`](Self::flush_lifts). A no-op for a node not resident.
+    pub fn set_lift(&mut self, id: NodeId, lift: f32) {
+        let Some(slot) = self.slots.get_mut(&id) else {
+            return;
+        };
+        debug_assert!(
+            lift <= 0.0 && lift > -crate::fade::MAX_LIFT,
+            "a lift of {lift} blocks: the shaders find a node's floor only under MAX_LIFT"
+        );
+        slot.lift = lift;
+        slot.aabb = slot.culling_box(self.anchor);
+        let i = slot.node_index;
+        self.origins[i as usize] = slot.origin_entry(self.anchor);
+        self.lifted = Some(match self.lifted {
+            Some((lo, hi)) => (lo.min(i), hi.max(i)),
+            None => (i, i),
+        });
+    }
+
+    /// Where `id` is drawn now, in blocks below its place (0 for a node not
+    /// sliding, or not resident).
+    pub fn lift(&self, id: NodeId) -> f32 {
+        self.slots.get(&id).map_or(0.0, |slot| slot.lift)
+    }
+
+    /// Upload the origins [`set_lift`](Self::set_lift) changed since the last
+    /// call, in one `write_buffer` of the range they span (#380's cost: "the
+    /// lifts are flushed in one write_buffer per frame from the arena's own
+    /// mirror, not one per node"). Nothing when none changed.
+    pub fn flush_lifts(&mut self, queue: &wgpu::Queue) {
+        let Some((lo, hi)) = self.lifted.take() else {
+            return;
+        };
+        queue.write_buffer(
+            &self.origins_buffer,
+            lo as u64 * 16,
+            bytemuck::cast_slice(&self.origins[lo as usize..=hi as usize]),
+        );
     }
 
     /// Free a node's slots back to the arenas, returning the bounds it was
@@ -1129,6 +1221,12 @@ pub struct MeshedNode {
     /// silhouette from level 3 (decision 3, #433). Meaningless when `trees`
     /// is empty.
     pub tree_model: crate::trees::TreeModel,
+    /// How far below its place this node comes in, in blocks, when it
+    /// replaces drawn nodes -- its swap's `delta`, which it rises from over
+    /// the first half of the fade (issue #380, R6; [`crate::fade`]) -- and 0
+    /// when it replaces nothing drawn. Ignored while no fade is set, and for
+    /// a node already drawn and not sliding (an edit stands at once).
+    pub rise: f32,
 }
 
 #[cfg(test)]

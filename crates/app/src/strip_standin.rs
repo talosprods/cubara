@@ -156,6 +156,7 @@ fn meshed(built: &BuiltNode) -> Option<MeshedNode> {
         local_aabb: g.local_aabb,
         trees: tree_placements(&built.trees),
         tree_model: tree_model_for(built.node.level),
+        rise: 0.0,
     })
 }
 

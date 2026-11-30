@@ -34,3 +34,16 @@ fn morph_factor(at: vec3<f32>, row: f32, level: u32) -> f32 {
     let metric = max(length(at.xz - eye.xz), vertical);
     return clamp((metric - band.x) / max(band.y - band.x, 1e-6), 0.0, 1.0);
 }
+
+// The floor of the node whose origin, relative to the anchor, is `y` --
+// **what a node's origin says of its slab while a detail swap slides it**
+// (issue #380, R6): a sliding node is drawn below its place, its origin
+// lowered by the lift (`crates/render/src/arena.rs`'s `set_lift`), and
+// read as the floor that origin would put half the sliding nodes -- every
+// node whose floor is a slab's -- in the slab below. A node's floor is a
+// multiple of 16 blocks from the anchor and a lift is under 8
+// (`cubara_render::MAX_LIFT`), so the nearest multiple of 16 is the floor, exactly.
+// `cubara_render::node_floor` is its CPU twin.
+fn node_floor(y: f32) -> f32 {
+    return round(y / 16.0) * 16.0;
+}

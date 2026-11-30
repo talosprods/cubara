@@ -17,6 +17,7 @@ pub mod anchor;
 mod arena;
 pub mod crack;
 pub mod culling;
+mod fade;
 pub mod far;
 pub mod figure;
 mod gpu_timer;
@@ -33,8 +34,11 @@ mod trees;
 mod uploads;
 
 pub use anchor::Anchor;
-pub use arena::{faces_facing, ArenaCapacity, ArenaUsage, ChunkArena, MeshedNode, NodeId};
+pub use arena::{
+    faces_facing, node_floor, ArenaCapacity, ArenaUsage, ChunkArena, MeshedNode, NodeId,
+};
 pub use culling::{Aabb, Frustum};
+pub use fade::{FADE, HOLD_BIAS, MAX_LIFT};
 pub use far::{
     FarCulling, FarDir, FarFace, FarParams, FarPatch, FarRole, FarSlot, FarTerrain, FarVertex,
     PreparedPatch, FAR_MAX_RISE, FAR_QUADS, FAR_TOP_RANGE,
@@ -63,3 +67,4 @@ pub use trees::{
     build_oak_mesh, build_silhouette_mesh, tree_model_meshes, TreeArena, TreeInstance, TreeModel,
     TreeModelMesh, TreePlacement, TreeShapes, TreeVertex,
 };
+pub use uploads::Leaving;

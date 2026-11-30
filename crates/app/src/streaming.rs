@@ -798,6 +798,7 @@ pub(crate) fn to_meshed_node(built: BuiltNode) -> Option<MeshedNode> {
         local_aabb: geometry.local_aabb,
         trees: tree_placements(&built.trees),
         tree_model,
+        rise: 0.0,
     })
 }
 
