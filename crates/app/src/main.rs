@@ -1112,6 +1112,14 @@ impl ApplicationHandler for App {
 fn main() {
     let process_start = std::time::Instant::now();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    // A measurement build says so before anything it measures (issue #423:
+    // the coarse levels' top rule is the owner's open decision).
+    if cubara_world::TOP_RULE != cubara_world::TopRule::Mean {
+        eprintln!(
+            "TOP RULE: {:?} -- built with `top-rule-max`, a measurement build: coarse tops are their highest column",
+            cubara_world::TOP_RULE
+        );
+    }
 
     let args: Vec<String> = std::env::args().collect();
     let paths = match paths::SavePaths::from_args(&args) {
