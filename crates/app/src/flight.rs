@@ -589,6 +589,10 @@ pub struct Flight {
     /// (issue #380's study, the game's default) or swap as before
     /// (`--no-morph`), so one binary flies both.
     pub morph: bool,
+    /// How long a detail swap slides (issue #380, R6): the game's
+    /// `cubara_render::FADE`, or `--swap-fade-ms N` (0: at once, as before
+    /// R6), so one binary flies both.
+    pub swap_fade: Duration,
 }
 
 /// Where the eye is `t` seconds into `flight`.
@@ -1408,6 +1412,7 @@ pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkR
         crate::arena_capacity::game_capacity(),
     )?;
     renderer.set_morph(crate::streaming::morph_params());
+    renderer.set_swap_fade(cubara_render::FADE);
     let layers = assets.layers;
     let registry = Arc::new(assets.registry);
     let items = load_item_registry();
@@ -1428,6 +1433,7 @@ pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkR
         for cc in game.advance(dt) {
             nodes.invalidate(game.world(), cc);
         }
+        renderer.advance_fades(Duration::from_secs_f32(dt.max(0.0)));
         let camera = game.camera_pose();
         let eye = camera.eye.as_vec3().to_array();
         nodes.update(renderer, game.world(), eye);
@@ -1449,7 +1455,10 @@ pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkR
             FAR_VIEW_RADIUS as f32,
         );
         let _ = renderer.device().poll(wgpu::PollType::wait_indefinitely());
-        nodes.settled() && far.settled() && renderer.uploads_pending() == 0
+        nodes.settled()
+            && far.settled()
+            && renderer.uploads_pending() == 0
+            && renderer.fades_pending() == 0
     };
     // Load the spawn first, standing still: what the walk measures is
     // walking through a loaded world, not loading one.
@@ -1540,6 +1549,7 @@ impl Streamed {
         if flight.morph {
             renderer.set_morph(crate::streaming::morph_params());
         }
+        renderer.set_swap_fade(flight.swap_fade);
         let layers = assets.layers;
         let registry = Arc::new(assets.registry);
         let nodes = NodeStreaming::new(
@@ -1570,13 +1580,19 @@ impl Streamed {
     /// Returns the frame's work, phase by phase (issue #454): the game's
     /// calls, lapped as they go ([`crate::frame_work`]); its total is the
     /// frame's work.
+    ///
+    /// `step` is the frame's wall-clock step, for the detail swaps' slides
+    /// (#380 decision 4): the time since the last frame in a real-time
+    /// pass, a fixed one in a measurement.
     fn frame_at(
         &mut self,
         flight: &Flight,
         stream_eye: [f32; 3],
         camera_eye: [f32; 3],
+        step: Duration,
     ) -> FrameWork {
         let mut laps = Stopwatch::start();
+        self.renderer.advance_fades(step);
         self.nodes
             .update_lapped(&mut self.renderer, &self.world, stream_eye, &mut laps);
         let voxels = self.nodes.voxel_box(&self.renderer, stream_eye);
@@ -1604,18 +1620,21 @@ impl Streamed {
         laps.finish()
     }
 
-    /// Stream for `eye` and draw one frame, the way the game's frame does;
-    /// what it did, phase by phase.
-    fn frame(&mut self, flight: &Flight, eye: [f32; 3]) -> FrameWork {
-        self.frame_at(flight, eye, eye)
+    /// Stream for `eye` and draw one frame `step` after the last, the way
+    /// the game's frame does; what it did, phase by phase.
+    fn frame(&mut self, flight: &Flight, eye: [f32; 3], step: Duration) -> FrameWork {
+        self.frame_at(flight, eye, eye, step)
     }
 
     /// Stream for `stream_eye` and draw from `camera_eye` until nothing is
     /// left to load, then once more so what arrived last is drawn.
     fn settle_at(&mut self, flight: &Flight, stream_eye: [f32; 3], camera_eye: [f32; 3]) {
         let waiting = Instant::now();
+        // Each frame a frame of the flight's display rate on, so a slide
+        // under way finishes in its own frames whatever this machine's speed.
+        let step = Duration::from_secs_f64(1.0 / flight.fps.max(1) as f64);
         loop {
-            self.frame_at(flight, stream_eye, camera_eye);
+            self.frame_at(flight, stream_eye, camera_eye, step);
             if self.settled() {
                 break;
             }
@@ -1628,7 +1647,7 @@ impl Streamed {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
-        self.frame_at(flight, stream_eye, camera_eye);
+        self.frame_at(flight, stream_eye, camera_eye, step);
     }
 
     /// Stream and draw at `eye` until nothing is left to load, then once more
@@ -1637,8 +1656,12 @@ impl Streamed {
         self.settle_at(flight, eye, eye);
     }
 
+    /// Nothing left to load, and no detail swap still sliding (#380).
     fn settled(&self) -> bool {
-        self.nodes.settled() && self.far.settled() && self.renderer.uploads_pending() == 0
+        self.nodes.settled()
+            && self.far.settled()
+            && self.renderer.uploads_pending() == 0
+            && self.renderer.fades_pending() == 0
     }
 }
 
@@ -1890,13 +1913,18 @@ pub fn fly_with(
     let start = Instant::now();
     let mut next_frame = start;
     let mut next_keep = 0.0;
+    // The real-time pass's clock: the detail swaps slide by the time each
+    // frame really took, as in the game (#380 decision 4).
+    let mut last_t = 0.0f32;
     loop {
         let t = start.elapsed().as_secs_f32();
         if t > flight.seconds {
             break;
         }
         let eye = eye_at(flight, t);
-        let mut work = live.frame(flight, eye);
+        let step = Duration::from_secs_f32((t - last_t).max(0.0));
+        last_t = t;
+        let mut work = live.frame(flight, eye, step);
         work.t = t;
         frame_work.push(work);
         // Every frame, for the holes: one lasts a few frames, and the kept
@@ -2283,6 +2311,12 @@ const SWAP_POP_STEP_BLOCKS: f32 = 16.0;
 #[cfg(test)]
 const SWAP_POP_STEPS: u32 = 8;
 
+/// The frame step [`swap_pop_run`] hands the renderer for the slides,
+/// whatever the machine's speed (#380 amendment D): 1/60 s, the flights'
+/// display rate -- "never shorter, never changed to pass".
+#[cfg(test)]
+const POP_STEP: Duration = Duration::from_nanos(16_666_667);
+
 /// One #380 pop-measure run (decision 7/D). **PR 1 is measurement only**
 /// (the issue's "Delivery" note), so this is always today's code -- the
 /// fade-off arm the fade will be measured against once PR 2 builds it.
@@ -2341,7 +2375,7 @@ fn draw_and_collect(
 ) {
     let (width, height) = flight.size;
     let aspect = aspect_of(flight.size);
-    live.frame_at(flight, stream_eye, camera_eye);
+    live.frame_at(flight, stream_eye, camera_eye, POP_STEP);
     let vp = pose(flight, camera_eye).view_proj(aspect, live.renderer.anchor());
     boxes.extend(
         live.renderer
@@ -2499,6 +2533,7 @@ mod tests {
             quality: FarQuality::High,
             far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
             morph: true,
+            swap_fade: cubara_render::FADE,
         }
     }
 
@@ -2554,6 +2589,7 @@ mod tests {
             quality: FarQuality::High,
             far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
             morph: true,
+            swap_fade: cubara_render::FADE,
         }
     }
 
@@ -3154,6 +3190,7 @@ mod tests {
             quality: FarQuality::High,
             far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
             morph: true,
+            swap_fade: cubara_render::FADE,
         };
         let mut runs = Vec::new();
         for _ in 0..3 {
@@ -4107,7 +4144,7 @@ mod tests {
                 "nothing was asked for and uploaded in two minutes"
             );
             let began = Instant::now();
-            let work = live.frame(&f, f.start);
+            let work = live.frame(&f, f.start, Duration::from_millis(16));
             let outer = began.elapsed();
             let r = live.renderer.last_work();
             assert!(work.total() <= outer, "the phases outlast the frame");

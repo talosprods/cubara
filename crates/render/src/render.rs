@@ -2671,6 +2671,10 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
         // A swap's leaver holds and sinks first (#380): `Renderer::
         // advance_slides` drops it once it has.
         if !self.fades.leave(id, sink, self.room) {
+            let lift = self.fades.lift_of(id);
+            if lift != self.arena.lift(id) {
+                self.arena.set_lift(id, lift);
+            }
             return;
         }
         self.removed += 1;

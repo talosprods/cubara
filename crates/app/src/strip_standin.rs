@@ -80,6 +80,7 @@ fn low_flight() -> Flight {
         quality: FarQuality::High,
         far_quad_scale: FAR_QUAD_SCALE,
         morph: true,
+        swap_fade: cubara_render::FADE,
     }
 }
 

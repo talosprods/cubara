@@ -3304,6 +3304,7 @@ mod tests {
                 quality: FarQuality::High,
                 far_quad_scale: FAR_QUAD_SCALE,
                 morph: true,
+                swap_fade: cubara_render::FADE,
             };
             let frames = (seconds * 60.0) as u32;
             let eye = |f: u32| eye_at(&flight, f as f32 / 60.0).map(f64::from);
@@ -3574,6 +3575,7 @@ mod tests {
                     quality: FarQuality::High,
                     far_quad_scale: FAR_QUAD_SCALE,
                     morph: true,
+                    swap_fade: cubara_render::FADE,
                 };
                 let frames = (seconds * 60.0) as u32;
                 let eye = |f: u32| eye_at(&flight, f as f32 / 60.0).map(f64::from);

@@ -221,9 +221,11 @@ impl Fades {
     /// replaces drawn nodes (0 if not); `resident`: whether `id` was in the
     /// arena already. Returns where it stands now.
     ///
-    /// - Leaving, and handed over again: it is wanted back, and rises from
+    /// - Sinking, and handed over again: it is wanted back, and rises from
     ///   where it is, over one half (decision 5).
-    /// - Rising: it goes on rising as it was -- new geometry, the same slide.
+    /// - Holding or rising: it goes on as it was, the leave undone -- new
+    ///   geometry, the same rise. A fresh one would end later than the
+    ///   nodes it replaced were told, and they would sink from under it.
     /// - Drawn and not sliding: an edit, and stands at once (decision 3),
     ///   whatever `rise` says.
     /// - New: `rise` below its place, rising; at its place if `rise` is 0.
@@ -232,15 +234,25 @@ impl Fades {
             self.slides.remove(&id);
             return 0.0;
         }
-        let half = self.half;
-        let back = match self.slides.get(&id) {
-            Some(s) if s.leaving.is_some() => Some(self.lift_of(id)),
-            Some(_) => None,
+        let (half, bias) = (self.half, self.bias);
+        let from = match self.slides.get_mut(&id) {
+            // Sinking: back up from where it is, over one half -- what it
+            // replaced again holds that long after this lands.
+            Some(s) if s.held(half) => Some(lift(s.from, s.rising, s.leaving, half, bias)),
+            // Holding, or rising: what it was doing goes on, the leave
+            // undone. Not a new rise: whatever it replaced began to sink
+            // when this one's first rise was due to end (#380 decision 5).
+            Some(s) => {
+                s.leaving = None;
+                None
+            }
             None if resident || rise <= 0.0 => return 0.0,
-            None => Some(-rise.min(MAX_LIFT - 1.0)),
+            None => {
+                debug_assert!(rise < MAX_LIFT, "a swap's rise of {rise} blocks is past MAX_LIFT");
+                Some(-rise.min(MAX_LIFT - 1.0))
+            }
         };
-        if let Some(from) = back {
-            debug_assert!(rise < MAX_LIFT, "a swap's rise of {rise} blocks is past MAX_LIFT");
+        if let Some(from) = from {
             self.slides.insert(
                 id,
                 Slide {
@@ -601,6 +613,8 @@ mod property {
             }
             if self.fades.leave(id, sink, true) {
                 self.lift.remove(&id);
+            } else {
+                self.lift.insert(id, self.fades.lift_of(id));
             }
         }
     }
@@ -877,11 +891,16 @@ mod property {
     /// Decision 9, by name: a node rising in as a child is asked to leave
     /// as a parent before its rise is over -- O splits into N, and N into
     /// N' while N still rises. N keeps rising through its hold (amendment
-    /// B) and O has gone by the time N sinks.
+    /// B): it is at full height by the frame O begins to sink, and sinks
+    /// itself only from there.
     #[test]
     fn a_child_still_rising_that_splits_again_rises_on_and_sinks_from_full_height() {
         let mut w = World::new(0.0);
-        let o = node(1, 0);
+        // O: a level-2 node, settled.
+        w.merge(node(1, 0));
+        run(&mut w, 40, FRAME, 0);
+        assert!(w.settled());
+        let o = node(2, 0);
         let n = children(o)[0];
         w.split(o);
         run(&mut w, 1, FRAME, 0);
@@ -889,18 +908,22 @@ mod property {
         w.split(n);
         run(&mut w, 2, FRAME, 0);
         assert!(
-            w.drawn.fades.slides[&n].leaving.is_some(),
+            w.drawn.fades.slides[&n].leaving.is_some() && w.drawn.lift[&n] < 0.0,
             "N was not asked to leave while rising"
         );
         let mut last = w.drawn.lift[&n];
-        while let Some(&l) = w.drawn.lift.get(&n) {
-            if w.drawn.fades.slides.get(&n).is_some_and(|s| s.held(FADE / 2)) {
-                break;
-            }
+        let mut o_sank = false;
+        while !w.drawn.fades.slides[&n].held(FADE / 2) {
+            let l = w.drawn.lift[&n];
             assert!(l >= last, "N sank or froze in its hold: {last} -> {l}");
+            if !o_sank && w.drawn.lift.get(&o).is_some_and(|&lo| lo < 0.0) {
+                assert_eq!(l, 0.0, "O began to sink with N below its place");
+                o_sank = true;
+            }
             last = l;
             run(&mut w, 1, FRAME, 0);
         }
+        assert!(o_sank, "O did not sink during N's hold");
         assert_eq!(last, 0.0, "N's hold ended below full height");
         run(&mut w, 30, FRAME, 0);
         assert!(w.settled());
@@ -975,15 +998,13 @@ mod slit {
     use super::{FadeStep, Fades, FADE};
     use crate::arena::NodeId;
 
-    const GROUND: f32 = 10.0;
-
     /// Whether a ray descending `k` blocks a block, which crosses the
     /// ground's height at `x10`, passes `x = 32` without meeting a top
     /// face: the old node's at `old`, the new one's at `new` (offsets from
-    /// `GROUND`; `None`: not drawn) over `[0, 16)`, the neighbour's at 0
-    /// over `[16, 32)`, and ground at 0 before 0.
+    /// the ground's height; `None`: not drawn) over `[0, 16)`, the
+    /// neighbour's at 0 over `[16, 32)`, and ground at 0 before 0.
     fn sees_through(x10: f32, k: f32, old: Option<f32>, new: Option<f32>) -> bool {
-        // Where the ray is at height GROUND + off.
+        // Where the ray is at the ground's height plus `off`.
         let at = |off: f32| x10 - off / k;
         let tops = [
             (f32::NEG_INFINITY, 0.0, Some(0.0)),
