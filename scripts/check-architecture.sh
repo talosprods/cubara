@@ -163,6 +163,39 @@ grep -rn --include='*.rs' -E "available_parallelism" crates/*/src \
     | grep -v -E '^crates/app/src/threads\.rs:|^crates/render/src/aggregate\.rs:' \
     | report "Rule 5" "available_parallelism read outside crates/app/src/threads.rs -- size a pool from its ThreadBudget instead"
 
+# ── Rule 5 — no resolution is special ───────────────────────────────────────
+# Every screen-dependent decision -- the voxel rings, the far terrain's
+# bounds, a test's pixels -- comes from the `Viewport` it is drawn for
+# (`crates/render/src/viewport.rs`, issue #394), at runtime. One screen's
+# rows written into the engine (the 1,080 the rings and the far terrain were
+# tuned at) is the second answer to "how big is the screen" this rule
+# forbids: it held the rings at the gate's radii on a 2,160-row display,
+# where every step showed twice as many pixels. The benchmark's own
+# `DEFAULT_SIZE` (one history of rows, decision 6) and test samples are the
+# exceptions: integration tests (`crates/*/tests/`), the modules a crate
+# declares `#[cfg(test)]`, and a file's own `#[cfg(test)] mod tests` at its
+# end are not scanned.
+test_only=$(for f in crates/*/src/main.rs crates/*/src/lib.rs; do [ -f "$f" ] || continue
+    awk -v d="$(dirname "$f")" '
+        /^#\[cfg\(test\)\]/ { t = 1; next }
+        t && /^(pub(\(crate\))? )?mod [a-z_0-9]+;/ {
+            m = $0; sub(/^(pub(\(crate\))? )?mod /, "", m); sub(/;.*/, "", m)
+            print d "/" m ".rs"
+        }
+        { t = 0 }
+    ' "$f"
+done)
+find crates -path '*/src/*' -name '*.rs' | sort | while read -r f; do
+    case " $(echo $test_only) " in *" $f "*) continue ;; esac
+    awk -v f="$f" '
+        /^#\[cfg\(test\)\]/ { pending = 1; next }
+        pending && /^(pub(\(crate\))? )?mod tests/ { exit }
+        { pending = 0 }
+        /(^|[^0-9A-Za-z_.])(1080|1920)([^0-9A-Za-z_]|$)/ { print f ":" NR ": " $0 }
+    ' "$f"
+done | grep -v -E '^crates/app/src/bench\.rs:[0-9]+: pub const DEFAULT_SIZE: \(u32, u32\) = \(1920, 1080\);$' \
+    | report "Rule 5" "a screen size written into the engine -- derive it from the Viewport it is drawn for (issue #394); only bench.rs's DEFAULT_SIZE and test samples name one"
+
 if [ -s "$failures" ]; then
     echo
     echo "$(wc -l <"$failures" | tr -d ' ') architecture rule(s) violated."

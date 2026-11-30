@@ -906,7 +906,7 @@ mod m4 {
                     eye[2] + hole_radius_blocks,
                 ],
             };
-            let base = far_streaming::far_view(eye, DEFAULT_SIZE.1, Some(hole), FarQuality::High)
+            let base = far_streaming::far_view(eye, gate_view(), Some(hole), FarQuality::High)
                 .expect("FarQuality::High always returns a view");
             let view = FarView {
                 radius: scan_radius,

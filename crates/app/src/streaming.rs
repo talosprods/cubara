@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 use std::sync::Arc;
 
-use cubara_render::{MeshedNode, NodeId, Renderer};
+use cubara_render::{MeshedNode, NodeId, Renderer, Viewport};
 use cubara_voxel::{BlockRegistry, ChunkCoord};
 use cubara_world::mesh::{sort_batch, BuiltNode, MeshPool};
 use cubara_world::node::{self, NodeKey};
@@ -46,11 +46,35 @@ use crate::threads::{ThreadBudget, SEARCH_THREADS};
 /// would put it: level 0 now 128 blocks (`docs/PHASE3_ARCHITECTURE.md` §9.6.2).
 pub(crate) const VERTICAL_LOD_SQUASH: i32 = 2;
 
-/// The distance morph's bands for the game's ring schedule and squash
+/// The ring schedule the game streams: one ring per level, 0 to 3
+/// ([`node::RING_LEVELS`]), its radii worked out from the screen
+/// ([`game_schedule`]).
+pub(crate) type Schedule = [(u32, i32); node::RING_LEVELS];
+
+/// **The ring schedule the game draws on `views`** (issue #394: no
+/// resolution is special): [`node::ring_schedule`] at the angle of a row of
+/// the finest of them -- a frame on several views shares one selection
+/// (decision 2a), so its rings are the ones the finest view needs -- at the
+/// game's squash. The one place the game turns a screen into rings: the
+/// window, the flights, the benchmark and the screenshot all ask here.
+///
+/// On the gate's screen (1,080 rows at 60 degrees) this is
+/// [`node::DEFAULT_RING_SCHEDULE`]; on a screen of twice the rows every
+/// radius doubles.
+pub(crate) fn game_schedule(views: &[Viewport]) -> Schedule {
+    let p = views
+        .iter()
+        .map(|v| v.rad_per_px_y())
+        .reduce(f64::min)
+        .expect("a frame is drawn on at least one view");
+    node::ring_schedule(p, VERTICAL_LOD_SQUASH)
+}
+
+/// The distance morph's bands for the game's ring `schedule` and squash
 /// (issue #380's study; `cubara_world::morph`): what the renderer moves
 /// each level's vertices to their parent's height over.
-pub(crate) fn morph_params() -> cubara_render::MorphParams {
-    morph_params_for(node::DEFAULT_RING_SCHEDULE, VERTICAL_LOD_SQUASH)
+pub(crate) fn morph_params(schedule: &node::RingSchedule) -> cubara_render::MorphParams {
+    morph_params_for(schedule, VERTICAL_LOD_SQUASH)
 }
 
 /// [`morph_params`] for any ring schedule.
@@ -67,10 +91,10 @@ pub(crate) fn morph_params_for(
 }
 
 /// How far the voxel nodes reach, in chunks: the outer edge of
-/// [`node::DEFAULT_RING_SCHEDULE`]'s last (coarsest) ring. Beyond it the far
-/// terrain takes over (`crate::far_streaming`).
-pub(crate) fn render_radius_chunks() -> i32 {
-    node::DEFAULT_RING_SCHEDULE
+/// `schedule`'s last (coarsest) ring. Beyond it the far terrain takes over
+/// (`crate::far_streaming`).
+pub(crate) fn render_radius_chunks(schedule: &node::RingSchedule) -> i32 {
+    schedule
         .last()
         .expect("the ring schedule is never empty")
         .1
@@ -108,9 +132,10 @@ fn links_to_forget<S: BuildHasher>(
 }
 
 /// The level the selection's octree starts from
-/// (`cubara_world::node::desired_nodes_3d`): its coarsest ring's. Each node
-/// of it the selection takes, it tiles whole.
-const ROOT_LEVEL: u32 = node::DEFAULT_RING_SCHEDULE[node::DEFAULT_RING_SCHEDULE.len() - 1].0;
+/// (`cubara_world::node::desired_nodes_3d`): its coarsest ring's -- level 3
+/// on every screen ([`node::ring_schedule`] moves the radii, never the
+/// levels). Each node of it the selection takes, it tiles whole.
+const ROOT_LEVEL: u32 = (node::RING_LEVELS - 1) as u32;
 
 /// The node of [`ROOT_LEVEL`] that `node` lies in (`node` itself at that
 /// level or coarser).
@@ -909,6 +934,10 @@ pub struct NodeStreaming {
     /// (issue #378 decision 1) -- a node simply left behind, or one that
     /// became visible again first, never adds one.
     swap_lags: Vec<u64>,
+    /// The rings streamed: the screen's ([`game_schedule`], issue #394),
+    /// handed to every search and to the voxels' box. A new screen size
+    /// changes them ([`follow_schedule`](Self::follow_schedule)).
+    schedule: Schedule,
 }
 
 /// One search to run: the camera's chunk and a snapshot of what is known.
@@ -922,6 +951,8 @@ struct SearchJob {
     frame: u64,
     center: ChunkCoord,
     links: Arc<HashMap<NodeKey, visibility::NodeLinks>>,
+    /// The rings to select by ([`NodeStreaming::schedule`]).
+    schedule: Schedule,
 }
 
 /// A search's answer: the whole render distance around `center`, and what of it
@@ -979,18 +1010,16 @@ impl Searcher {
                     while let Ok(newer) = job_rx.try_recv() {
                         job = newer;
                     }
-                    let desired: HashSet<NodeKey> = node::desired_nodes_3d(
-                        job.center,
-                        VERTICAL_LOD_SQUASH,
-                        node::DEFAULT_RING_SCHEDULE,
-                    )
-                    .into_iter()
-                    .collect();
+                    let desired: HashSet<NodeKey> =
+                        node::desired_nodes_3d(job.center, VERTICAL_LOD_SQUASH, &job.schedule)
+                            .into_iter()
+                            .collect();
                     let SearchJob {
                         generation,
                         frame,
                         center,
                         links,
+                        schedule: _,
                     } = job;
                     let mut sight =
                         visibility::search(center, &desired, |n| links.get(&n).copied());
@@ -1069,13 +1098,15 @@ impl NodeStreaming {
     ///
     /// `threads` is the game's one budget of threads (issue #454): the mesh
     /// pool runs `threads.mesh` workers and the search its one thread, never
-    /// a number of their own.
+    /// a number of their own. `schedule` is the rings the screen asks for
+    /// ([`game_schedule`]).
     pub fn new(
         registry: Arc<BlockRegistry>,
         structures: &cubara_voxel::StructureRegistry,
         ores: &cubara_voxel::OreRegistry,
         layer_of: impl Fn(&str) -> u32 + Send + Sync + 'static,
         threads: ThreadBudget,
+        schedule: Schedule,
     ) -> Self {
         assert_eq!(
             threads.search, SEARCH_THREADS,
@@ -1110,7 +1141,40 @@ impl NodeStreaming {
             frame: 0,
             swap_pending: HashMap::default(),
             swap_lags: Vec::new(),
+            schedule,
         }
+    }
+
+    /// The rings streamed now.
+    pub fn schedule(&self) -> Schedule {
+        self.schedule
+    }
+
+    /// **Stream `schedule` from now on** -- the window changed size, and its
+    /// rings with it (issue #394). The next [`update`](Self::update) starts
+    /// a search with the new rings; what is drawn stays drawn until what
+    /// replaces it is (#454), as for any change of detail over the same
+    /// terrain. Only when the new selection needs more than the renderer's
+    /// arena holds is the arena made over for it
+    /// (`crate::arena_capacity::game_capacity`), which empties it: then the
+    /// world streams in again, as after a new world. Whether the rings
+    /// changed; the caller hands the renderer their morph
+    /// ([`morph_params`]).
+    pub fn follow_schedule(&mut self, renderer: &mut Renderer, schedule: Schedule) -> bool {
+        if schedule == self.schedule {
+            return false;
+        }
+        self.schedule = schedule;
+        let need = crate::arena_capacity::game_capacity(&schedule);
+        let has = renderer.arena_usage();
+        if need.vertices > has.vertices_capacity || need.indices > has.indices_capacity {
+            renderer.set_arena_capacity(need);
+            self.reset(renderer);
+        } else {
+            // No centre: the next update searches, as on the first frame.
+            self.center = None;
+        }
+        true
     }
 
     /// Bring the streamed set in line with the camera's current chunk (if it
@@ -1238,6 +1302,7 @@ impl NodeStreaming {
             frame: self.frame,
             center,
             links: Arc::clone(&self.links),
+            schedule: self.schedule,
         };
         // A closed channel means the thread died with a panic, which it
         // reports itself; drawing what is already loaded is the best left.
@@ -1397,7 +1462,7 @@ impl NodeStreaming {
     /// way to the renderer.
     fn voxel_box_after(&mut self, uploads: usize, eye: [f32; 3]) -> VoxelBox {
         let center = ChunkCoord::from_world_pos(eye);
-        let want = node::covered_box_3d(center, node::DEFAULT_RING_SCHEDULE);
+        let want = node::covered_box_3d(center, &self.schedule);
         let hole = next_far_hole(self.far_hole, want, |_| self.drawn_within(uploads, center));
         self.far_hole = hole;
         self.far_want = want;
@@ -1750,7 +1815,55 @@ mod tests {
             &cubara_server::assets::load_ore_registry(),
             |_: &str| 0,
             threads,
+            gate_schedule(),
         )
+    }
+
+    /// The gate's rings, as the game streams them on the gate's screen
+    /// (`game_schedule_is_the_gates_on_the_gates_screen`).
+    fn gate_schedule() -> Schedule {
+        node::DEFAULT_RING_SCHEDULE
+            .try_into()
+            .expect("the gate's schedule has a ring per level")
+    }
+
+    /// **The window's size decides the rings** (issue #394): the gate's
+    /// screen gets today's, a screen of twice the rows twice the radii, a
+    /// frame of two views the finer view's -- and the width does not enter
+    /// (the rings are a matter of rows, T1's unit).
+    #[test]
+    fn game_schedule_is_the_gates_on_the_gates_screen() {
+        let gate = Viewport::new(1920, 1080);
+        assert_eq!(game_schedule(&[gate]), gate_schedule());
+        let tall = Viewport::new(3840, 2160);
+        assert_eq!(game_schedule(&[tall]), [(0, 20), (1, 36), (2, 64), (3, 128)]);
+        assert_eq!(game_schedule(&[gate, tall]), game_schedule(&[tall]));
+        assert_eq!(
+            game_schedule(&[Viewport::new(3840, 1080)]),
+            gate_schedule(),
+            "a 32:9 screen of the gate's rows"
+        );
+    }
+
+    /// **The voxels' box is the streamed schedule's** (issue #394), not the
+    /// gate's: what the far terrain leaves to the voxels follows the rings
+    /// the screen asked for.
+    #[test]
+    fn the_voxels_box_is_the_streamed_schedules() {
+        let mut s = real_streaming();
+        let smaller = node::ring_schedule(std::f64::consts::FRAC_PI_3 / 360.0, VERTICAL_LOD_SQUASH);
+        assert_ne!(
+            node::covered_box_3d(ChunkCoord::new(0, 2, 0), &smaller),
+            node::covered_box_3d(ChunkCoord::new(0, 2, 0), &gate_schedule()),
+            "a schedule whose box is the gate's could not tell"
+        );
+        s.schedule = smaller;
+        let boxed = s.voxel_box_after(0, [8.0, 40.0, 8.0]);
+        let want = hole_in_blocks(node::covered_box_3d(
+            ChunkCoord::from_world_pos([8.0, 40.0, 8.0]),
+            &smaller,
+        ));
+        assert_eq!(boxed.wanted, want);
     }
 
     /// **The mesh pool runs the budget's workers**, not a number of its own

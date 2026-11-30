@@ -135,6 +135,7 @@ check_fixture rule5_instance "$ARCH_SCRIPT" crates/render/src/scene.rs offending
 check_fixture rule5_indirect_draw "$ARCH_SCRIPT" crates/render/src/scene.rs offending.rs "indirect draw outside arena.rs"
 check_fixture rule5_builtin_read "$ARCH_SCRIPT" crates/render/src/shaders/mesh.wgsl offending.wgsl "reads vertex_index/instance_index"
 check_fixture rule5_thread_budget "$ARCH_SCRIPT" crates/world/src/lib.rs offending.rs "available_parallelism read outside crates/app/src/threads.rs"
+check_fixture rule5_resolution "$ARCH_SCRIPT" crates/render/src/render.rs offending.rs "a screen size written into the engine"
 check_fixture single_render_path_build_pipeline "$SRP_SCRIPT" crates/render/src/render.rs offending.rs "build_pipeline"
 check_fixture single_render_path_begin_render_pass "$SRP_SCRIPT" crates/render/src/render.rs offending.rs "begin_render_pass"
 

@@ -13,7 +13,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use cubara_render::aggregate::Materials;
 use cubara_render::{
-    FarDir, FarFace, FarParams, FarPatch, FarRole, FarSlot, PreparedPatch, Renderer,
+    FarDir, FarFace, FarParams, FarPatch, FarRole, FarSlot, PreparedPatch, Renderer, Viewport,
 };
 #[cfg(test)]
 use cubara_voxel::ChunkCoord;
@@ -42,7 +42,10 @@ pub enum FarQuality {
     High,
 }
 
-/// What a quality level means, in pixels on screen.
+/// What a quality level means, in pixels on screen -- **anywhere on the
+/// screen** (issue #394: the far terrain's split ratio and error bound "hold
+/// across the whole visible angle"), so in pixels of
+/// [`Viewport::rad_per_px_anywhere`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Detail {
     /// Quads no wider than this, by distance alone.
@@ -58,18 +61,29 @@ impl FarQuality {
     /// From the best-looking down: the order a benchmark tries them in.
     pub const BEST_FIRST: [FarQuality; 4] = [Self::High, Self::Medium, Self::Low, Self::Off];
 
+    /// The quality in [`Detail`]'s pixels: the sizes it was measured with
+    /// ([`measured`](Self::measured)), re-expressed for anywhere in the view
+    /// ([`ANYWHERE_PER_MEASURED_PX`]).
     fn detail(self) -> Option<Detail> {
-        let (quad_px, error_px, floor_px) = match self {
-            Self::Off => return None,
-            Self::Low => (32.0, 6.0, 8.0),
-            Self::Medium => (16.0, 4.0, 4.0),
-            Self::High => (16.0, 2.0, 4.0),
-        };
+        let (quad_px, error_px, floor_px) = self.measured()?;
+        let k = ANYWHERE_PER_MEASURED_PX;
         Some(Detail {
-            quad_px,
-            error_px,
-            floor_px,
+            quad_px: quad_px * k,
+            error_px: error_px * k,
+            floor_px: floor_px * k,
         })
+    }
+
+    /// The sizes `PROPOSAL_FAR_VIEW.md` §3.2 measured each quality at --
+    /// quads, error bound, floor -- in pixels as that study counted them:
+    /// rows of a 16:9 screen ([`Viewport::rad_per_px_y`]). `None` for `Off`.
+    fn measured(self) -> Option<(f64, f64, f64)> {
+        match self {
+            Self::Off => None,
+            Self::Low => Some((32.0, 6.0, 8.0)),
+            Self::Medium => Some((16.0, 4.0, 4.0)),
+            Self::High => Some((16.0, 2.0, 4.0)),
+        }
     }
 
     /// One step cheaper, or `Off` already.
@@ -91,8 +105,24 @@ impl FarQuality {
     }
 }
 
-/// The camera's vertical field of view (`render.rs`'s projection).
-const FOV_Y: f64 = std::f64::consts::FRAC_PI_3;
+/// **How many pixels anywhere in the view one of the qualities' measured
+/// pixels is** (issue #394): the far terrain's sizes were measured as rows of
+/// a 16:9 screen at 60 degrees ([`FarQuality::measured`]), where a feature
+/// the eye sees under the angle of a row is that many pixels on the view
+/// axis -- and at the frame's corners, where the perspective stretches it
+/// the most, this many times as many: `rad_per_px_y / rad_per_px_anywhere`
+/// of that screen, `fov_y / (2 tan(fov_y / 2) cos 49.66 deg)`, the same at
+/// any number of rows. So the qualities are restated in pixels anywhere at
+/// these many times their numbers, and on a 16:9 screen the far terrain is
+/// selected exactly as it was (`a_16_9_screen_selects_as_the_rows_did`).
+///
+/// **Restated, not different** -- the issue's rule for the ring schedule's
+/// constants, applied to these: what quad and what error are acceptable is
+/// the owner's eye and the gate, measured on a 16:9 screen; this keeps that
+/// look there and holds the same bound anywhere on any other screen. A
+/// 32:9 screen, whose sides are stretched 1.52 times as much, gets a far
+/// terrain 1.52 times as fine; a square one, 1.2 times as coarse.
+pub const ANYWHERE_PER_MEASURED_PX: f64 = 1.401_103_150_601_502;
 
 /// **The selection is worked out again once the eye has moved this share of
 /// its slack** ([`far::Selection::slack`]: how far the eye can move before
@@ -210,9 +240,9 @@ pub fn parse_quad_scale(text: &str) -> Option<f64> {
         .filter(|f| f.is_finite() && (0.5..=8.0).contains(f))
 }
 
-/// The view the far terrain is selected for at `quality`, scaled to a screen
-/// `screen_height` pixels tall, leaving `hole` to the voxels: the game's, at
-/// [`FAR_QUAD_SCALE`]. `None` when the quality is `Off`.
+/// The view the far terrain is selected for at `quality` on `view`, leaving
+/// `hole` to the voxels: the game's, at [`FAR_QUAD_SCALE`]. `None` when the
+/// quality is `Off`.
 ///
 /// Only tests ask this way: the window's plan, the benchmarks, the flights
 /// and the screenshot each carry the scale they were started with (the
@@ -220,29 +250,35 @@ pub fn parse_quad_scale(text: &str) -> Option<f64> {
 #[cfg(test)]
 pub fn far_view(
     eye: [f64; 3],
-    screen_height: u32,
+    view: Viewport,
     hole: Option<Hole>,
     quality: FarQuality,
 ) -> Option<FarView> {
-    far_view_scaled(eye, screen_height, hole, quality, FAR_QUAD_SCALE)
+    far_view_scaled(eye, view, hole, quality, FAR_QUAD_SCALE)
 }
 
 /// [`far_view`] with every pixel size of the quality -- its quads, its error
 /// bound and its floor -- `scale` times as large as the quality names them.
 /// The game draws at [`FAR_QUAD_SCALE`]; `--far-quad-scale` and `far_census`
 /// ask what the others would cost.
+///
+/// **In pixels anywhere on `view`** (issue #394): the angles are the
+/// quality's pixels times [`Viewport::rad_per_px_anywhere`], so a quad and
+/// an error stay within their pixels at the frame's corners too, on a
+/// screen of any size and shape. The selection is the same in every
+/// direction (decision 2a), so it is the corners' stretch it must hold to.
 pub fn far_view_scaled(
     eye: [f64; 3],
-    screen_height: u32,
+    view: Viewport,
     hole: Option<Hole>,
     quality: FarQuality,
     scale: f64,
 ) -> Option<FarView> {
     let d = quality.detail()?;
-    let pixel = FOV_Y / screen_height.max(1) as f64 * scale;
+    let pixel = view.rad_per_px_anywhere() * scale;
     Some(FarView {
         eye,
-        split_ratio: far::split_ratio_for(d.quad_px * scale, screen_height.max(1) as f64, FOV_Y),
+        split_ratio: far::split_ratio_at(d.quad_px * pixel),
         max_error: d.error_px * pixel,
         min_quad: d.floor_px * pixel,
         radius: FAR_VIEW_RADIUS,
@@ -788,8 +824,8 @@ struct FarPlan {
     /// What stands in for the strip now: the box it was cut for and its
     /// patches; `None` while nothing does.
     standin: Option<(VoxelBox, Vec<PatchKey>)>,
-    /// The screen height the last selection was made for.
-    screen_height: u32,
+    /// The screen the last selection was made for; `None` before the first.
+    viewport: Option<Viewport>,
     /// A patch the selection wants arrived since it was last worked out.
     arrived: bool,
     /// A patch the prefetch walked arrived since it was last worked out.
@@ -825,7 +861,7 @@ impl FarPlan {
             ring_for: None,
             strip: Vec::new(),
             standin: None,
-            screen_height: 0,
+            viewport: None,
             arrived: false,
             ahead_arrived: false,
             #[cfg(test)]
@@ -987,7 +1023,7 @@ impl FarPlan {
     fn step(
         &mut self,
         eye: [f64; 3],
-        screen_height: u32,
+        view: Viewport,
         voxels: VoxelBox,
         drawn: impl FnOnce() -> HashSet<PatchKey>,
     ) -> Step {
@@ -999,7 +1035,7 @@ impl FarPlan {
         } else {
             (voxels.drawn, Vec::new())
         };
-        let mut step = self.select(eye, screen_height, hole, drawn, step);
+        let mut step = self.select(eye, view, hole, drawn, step);
         // **The stand-in drawn now stays until what replaces it is drawn**
         // (#454, the owner's rule of 2026-11-29): the next stand-in, or the
         // voxels -- or, once no strip waits any more, the far terrain's own
@@ -1029,7 +1065,7 @@ impl FarPlan {
     fn select(
         &mut self,
         eye: [f64; 3],
-        screen_height: u32,
+        view: Viewport,
         hole: Hole,
         drawn: impl FnOnce() -> HashSet<PatchKey>,
         mut step: Step,
@@ -1038,8 +1074,8 @@ impl FarPlan {
         // it shrinks, patches it used to swallow are wanted at once.
         let hole_moved = self.hole != Some(hole);
         self.hole = Some(hole);
-        let screen_moved = self.screen_height != screen_height;
-        self.screen_height = screen_height;
+        let screen_moved = self.viewport != Some(view);
+        self.viewport = Some(view);
         let changed = hole_moved || screen_moved;
         let select_due = changed
             || self.arrived
@@ -1057,13 +1093,7 @@ impl FarPlan {
         }
         let drawn = drawn();
 
-        let Some(view) = far_view_scaled(
-            eye,
-            screen_height,
-            Some(hole),
-            self.quality,
-            self.quad_scale,
-        ) else {
+        let Some(view) = far_view_scaled(eye, view, Some(hole), self.quality, self.quad_scale) else {
             // Off: nothing beyond the voxels.
             self.selected_at = Some(eye);
             self.ahead_at = Some(eye);
@@ -1313,7 +1343,8 @@ impl FarStreaming {
         laps.lap(Phase::FarArrivals);
         let eye64 = eye.map(|v| v as f64);
         let slots = &self.slots;
-        let step = self.plan.step(eye64, renderer.size().1, voxels, || {
+        let (width, height) = renderer.size();
+        let step = self.plan.step(eye64, Viewport::new(width, height), voxels, || {
             slots.keys().copied().collect()
         });
         self.uploads.follow(&self.plan);
@@ -1599,23 +1630,31 @@ mod tests {
         assert!(hole.min[0] < -1000.0 && hole.max[0] > 1000.0, "{hole:?}");
     }
 
+    /// A 16:9 screen of `rows` rows at the renderer's 60 degrees: the shape
+    /// every test here measured the far terrain on before issue #394, which
+    /// selects exactly as the rows did
+    /// (`a_16_9_screen_selects_as_the_rows_did`). A test sample.
+    fn rows_16_9(rows: u32) -> Viewport {
+        Viewport::new(rows * 16 / 9, rows)
+    }
+
     /// The same numbers the far terrain module measured (`far.rs`, §3.2),
     /// every one of them [`FAR_QUAD_SCALE`] times as wide -- and the scale
     /// asked for where one is: the quads, the error bound and the floor all
-    /// follow it.
+    /// follow it -- in pixels anywhere on the screen.
     #[test]
     fn the_view_uses_the_measured_settings() {
-        let pixel = FOV_Y / 1080.0;
+        let pixel = rows_16_9(1080).rad_per_px_anywhere();
         for q in FarQuality::BEST_FIRST {
-            let Some(game) = far_view([0.0; 3], 1080, None, q) else {
+            let Some(game) = far_view([0.0; 3], rows_16_9(1080), None, q) else {
                 assert_eq!(q, FarQuality::Off, "only Off draws nothing");
                 continue;
             };
             let d = q.detail().unwrap();
             for (v, scale) in [
                 (game, FAR_QUAD_SCALE),
-                (far_view_scaled([0.0; 3], 1080, None, q, 1.0).unwrap(), 1.0),
-                (far_view_scaled([0.0; 3], 1080, None, q, 3.5).unwrap(), 3.5),
+                (far_view_scaled([0.0; 3], rows_16_9(1080), None, q, 1.0).unwrap(), 1.0),
+                (far_view_scaled([0.0; 3], rows_16_9(1080), None, q, 3.5).unwrap(), 3.5),
             ] {
                 assert!((v.max_error / pixel - d.error_px * scale).abs() < 1e-9);
                 assert!((v.min_quad / pixel - d.floor_px * scale).abs() < 1e-9);
@@ -1624,12 +1663,211 @@ mod tests {
                 assert_eq!(v.radius, FAR_VIEW_RADIUS);
             }
         }
-        // High is what `PROPOSAL_FAR_VIEW.md` §3.2 measured.
+        // High is what `PROPOSAL_FAR_VIEW.md` §3.2 measured, restated
+        // for anywhere on the screen.
+        assert_eq!(FarQuality::High.measured(), Some((16.0, 2.0, 4.0)));
         let high = FarQuality::High.detail().unwrap();
         assert_eq!(
             (high.quad_px, high.error_px, high.floor_px),
-            (16.0, 2.0, 4.0)
+            (
+                16.0 * ANYWHERE_PER_MEASURED_PX,
+                2.0 * ANYWHERE_PER_MEASURED_PX,
+                4.0 * ANYWHERE_PER_MEASURED_PX
+            )
         );
+    }
+
+    /// What [`far_bounds_hold_anywhere`] found on one screen: the largest
+    /// quad and error seen, each over its bound (1 is at the bound), and how
+    /// many points were looked at.
+    #[derive(Debug, Default)]
+    struct BoundsSeen {
+        quad: f64,
+        error: f64,
+        points: usize,
+    }
+
+    /// **The far terrain's quads and errors, measured through the projection
+    /// at points of the frame**, against the pixels of `quality` on `screen`
+    /// -- the bound [`far_view_scaled`] promises anywhere in the view
+    /// (issue #394, Done-when (b)). For each of eight yaws, level, an eye 60
+    /// blocks over flat ground: a grid of pixels over the whole frame, its
+    /// edges and corners included; each pixel's ray meets the ground, and
+    /// the selected patch there is measured where it is seen. A quad is a
+    /// segment of the patch's quad width parallel to the screen, an error a
+    /// vertical one of the patch's error (both stand at the point's depth,
+    /// so the projection draws them at exactly `size * focal / depth`
+    /// pixels). The selection uses `view_of(screen)`, so a test can hand it
+    /// the view to measure; the bounds are `quality`'s on `screen`.
+    ///
+    /// The errors are synthetic -- half a quad, the order real ground has
+    /// (`PatchHeights::error`) -- so the error bound decides splits at
+    /// every distance. Where a patch could not split (the finest level, or
+    /// children under the floor), its bound is not asked of it.
+    fn far_bounds_hold_anywhere(
+        screen: Viewport,
+        quality: FarQuality,
+        view_of: impl Fn(Viewport, [f64; 3], Hole) -> FarView,
+    ) -> BoundsSeen {
+        let (lo, hi) = far::surface_bounds();
+        let ground = (lo + hi) * 0.5;
+        let eye = [8.5, ground + 60.0, 8.5];
+        let schedule = crate::streaming::game_schedule(&[screen]);
+        let hole = hole_in_blocks(node::covered_box_3d(
+            ChunkCoord::from_world_pos(eye.map(|v| v as f32)),
+            &schedule,
+        ));
+        let view = view_of(screen, eye, hole);
+        let error_of = |k: PatchKey| Some(k.quad() as f32 * 0.5);
+        let keys: HashSet<PatchKey> = far::select(&view, error_of).into_iter().collect();
+        let root = far::root_level_for(view.radius);
+        let patch_at = |x: f64, z: f64| {
+            (far::FINEST_LEVEL..=root)
+                .map(|l| PatchKey::containing(l, x.floor() as i64, z.floor() as i64))
+                .find(|k| keys.contains(k))
+        };
+        let d = quality.detail().expect("a quality that draws");
+        let (quad_px, error_px) = (d.quad_px * FAR_QUAD_SCALE, d.error_px * FAR_QUAD_SCALE);
+        let (w, h) = (screen.width_px as f64, screen.height_px as f64);
+        let proj = glam::DMat4::perspective_rh(screen.fov_y, screen.aspect(), 0.1, 1.0e7);
+        let mut seen = BoundsSeen::default();
+        for yaw in 0..8 {
+            let a = yaw as f64 * std::f64::consts::FRAC_PI_4 + 0.1;
+            let e = glam::DVec3::from(eye);
+            let forward = glam::DVec3::new(a.cos(), 0.0, a.sin());
+            let vp = proj * glam::DMat4::look_at_rh(e, e + forward, glam::DVec3::Y);
+            let inverse = vp.inverse();
+            let right = forward.cross(glam::DVec3::Y).normalize();
+            let to_px = |p: glam::DVec3| {
+                let c = vp * p.extend(1.0);
+                ((c.x / c.w + 1.0) * 0.5 * w, (1.0 - c.y / c.w) * 0.5 * h)
+            };
+            let (cols, rows) = (96usize, 54usize);
+            for j in 0..=rows {
+                for i in 0..=cols {
+                    let (px, py) = (i as f64 / cols as f64 * w, j as f64 / rows as f64 * h);
+                    let ndc = glam::DVec4::new(px / w * 2.0 - 1.0, 1.0 - py / h * 2.0, 1.0, 1.0);
+                    let far_point = inverse * ndc;
+                    let dir = (far_point.truncate() / far_point.w - e).normalize();
+                    if dir.y >= -1e-9 {
+                        continue;
+                    }
+                    let t = (ground - e.y) / dir.y;
+                    let p = e + dir * t;
+                    let across = (p.x - e.x).hypot(p.z - e.z);
+                    let in_hole = (hole.min[0]..hole.max[0]).contains(&p.x)
+                        && (hole.min[2]..hole.max[2]).contains(&p.z);
+                    if in_hole || across > view.radius {
+                        continue;
+                    }
+                    let Some(k) = patch_at(p.x, p.z) else {
+                        continue;
+                    };
+                    seen.points += 1;
+                    if k.level == far::FINEST_LEVEL {
+                        continue;
+                    }
+                    let q = k.quad() as f64;
+                    let half = right * (q * 0.5);
+                    let (a0, a1) = (to_px(p - half), to_px(p + half));
+                    seen.quad = seen.quad.max((a1.0 - a0.0).abs() / quad_px);
+                    let [ox, oz] = k.origin().map(|v| v as f64);
+                    let size = k.size() as f64;
+                    let gap = |c: f64, lo: f64, hi: f64| (lo - c).max(c - hi).max(0.0);
+                    let dist = (gap(e.x, ox, ox + size).powi(2)
+                        + gap(e.y, lo, hi).powi(2)
+                        + gap(e.z, oz, oz + size).powi(2))
+                    .sqrt();
+                    if q * 0.5 >= view.min_quad * dist {
+                        let err = q * 0.5;
+                        let (b0, b1) = (to_px(p), to_px(p + glam::DVec3::Y * err));
+                        seen.error = seen.error.max((b1.1 - b0.1).abs() / error_px);
+                    }
+                }
+            }
+        }
+        seen
+    }
+
+    /// **The far terrain's quads and errors stay within their pixels
+    /// anywhere on any screen** (issue #394 decision 1 and Done-when (b)):
+    /// over the seeded sweep of screens, 320 x 180 to 7680 x 2160 and 1:1
+    /// to 32:9, measured through the projection at every part of the frame
+    /// -- the sides of a 32:9 screen included, 64 degrees off the axis.
+    ///
+    /// **And it fails on the far view of before issue #394**, derived from
+    /// the rows alone (the positive control, in the test): on a 32:9 screen
+    /// the quads and errors at the sides come out wider than the bound.
+    #[test]
+    fn far_quads_and_errors_stay_within_their_pixels_anywhere_on_any_screen() {
+        let quality = FarQuality::High;
+        let now = |screen: Viewport, eye: [f64; 3], hole: Hole| FarView {
+            radius: 60_000.0,
+            ..far_view_scaled(eye, screen, Some(hole), quality, FAR_QUAD_SCALE).unwrap()
+        };
+        let seed = 0x394_FA7u64;
+        for (i, screen) in cubara_render::viewport::sweep(64, seed).into_iter().enumerate() {
+            let seen = far_bounds_hold_anywhere(screen, quality, now);
+            assert!(seen.points > 500, "seed {seed:#x}, screen {i} {screen:?}: {seen:?}");
+            assert!(
+                seen.quad <= 1.0 + 1e-6 && seen.error <= 1.0 + 1e-6,
+                "seed {seed:#x}, screen {i} {screen:?}: {seen:?} (1 is the bound)"
+            );
+        }
+        // Before: the angle of a row, the measured pixels, no width.
+        let by_rows = |screen: Viewport, eye: [f64; 3], hole: Hole| {
+            let (quad, error, floor) = quality.measured().unwrap();
+            let pixel = screen.rad_per_px_y() * FAR_QUAD_SCALE;
+            FarView {
+                eye,
+                split_ratio: far::split_ratio_at(quad * pixel),
+                max_error: error * pixel,
+                min_quad: floor * pixel,
+                radius: 60_000.0,
+                hole: Some(hole),
+            }
+        };
+        let ultra = Viewport::new(3840, 1080);
+        let before = far_bounds_hold_anywhere(ultra, quality, by_rows);
+        println!("32:9 by the rows: {before:?}");
+        assert!(
+            before.quad > 1.2 && before.error > 1.2,
+            "the rows' far view holds the bound on a 32:9 screen: the test cannot tell ({before:?})"
+        );
+    }
+
+    /// **On a 16:9 screen the far terrain is selected exactly as the rows
+    /// selected it** (issue #394: restated, not different -- the gate's
+    /// far terrain does not move): at any number of rows, every angle of
+    /// the view is the quality's measured pixels times the angle of a row,
+    /// to the last few bits. The factor is the 16:9 frame's own corner
+    /// stretch, worked out here from the projection rather than read from
+    /// the constant.
+    #[test]
+    fn a_16_9_screen_selects_as_the_rows_did() {
+        let gate = rows_16_9(1080);
+        assert!(
+            (gate.rad_per_px_y() / gate.rad_per_px_anywhere() / ANYWHERE_PER_MEASURED_PX - 1.0)
+                .abs()
+                < 1e-14
+        );
+        // Rows whose 16:9 width is a whole number of pixels: the shape
+        // exactly.
+        for rows in [180, 360, 720, 1080, 1440, 2160] {
+            let screen = rows_16_9(rows);
+            let row = screen.fov_y / rows as f64;
+            for q in FarQuality::BEST_FIRST {
+                let Some((quad, error, floor)) = q.measured() else {
+                    continue;
+                };
+                let v = far_view_scaled([0.0; 3], screen, None, q, FAR_QUAD_SCALE).unwrap();
+                let close = |a: f64, b: f64| ((a - b) / b).abs() < 1e-9;
+                let quad_angle = 1.0 / (v.split_ratio * far::PATCH_QUADS as f64);
+                assert!(close(quad_angle, quad * FAR_QUAD_SCALE * row), "{rows} rows {q:?}");
+                assert!(close(v.max_error, error * FAR_QUAD_SCALE * row), "{rows} rows {q:?}");
+                assert!(close(v.min_quad, floor * FAR_QUAD_SCALE * row), "{rows} rows {q:?}");
+            }
+        }
     }
 
     /// What is kept between selections is enough to make the same selection
@@ -1649,7 +1887,7 @@ mod tests {
             radius: 20_000.0,
             ..far_view_scaled(
                 eye,
-                720,
+                rows_16_9(720),
                 Some(voxel_hole(eye.map(|v| v as f32))),
                 FarQuality::High,
                 SIM_QUAD_SCALE,
@@ -2365,7 +2603,7 @@ mod tests {
         fn exact_holed(&self, eye: [f64; 3], hole: Hole) -> HashSet<PatchKey> {
             let view = FarView {
                 radius: self.radius,
-                ..far_view_scaled(eye, 1080, Some(hole), FarQuality::High, self.scale).unwrap()
+                ..far_view_scaled(eye, rows_16_9(1080), Some(hole), FarQuality::High, self.scale).unwrap()
             };
             loop {
                 let wanted = far::select(&view, |k| self.memo.borrow().get(&k).map(|p| p.error));
@@ -2392,7 +2630,7 @@ mod tests {
                 self.plan.take(patch);
             }
             let shown = &self.shown;
-            let step = self.plan.step(eye, 1080, self.voxels, || shown.clone());
+            let step = self.plan.step(eye, rows_16_9(1080), self.voxels, || shown.clone());
             self.apply(&step);
             step
         }
@@ -2737,17 +2975,17 @@ mod tests {
         let (hole, shown) = (sim.voxels.wanted, sim.shown.clone());
         sim.plan.reselect();
         let settled = VoxelBox::settled;
-        sim.plan.step(start, 1080, settled(hole), || shown.clone());
+        sim.plan.step(start, rows_16_9(1080), settled(hole), || shown.clone());
         assert_eq!(sim.plan.selects, n + 1, "reselect did nothing");
-        sim.plan.step(start, 720, settled(hole), || shown.clone());
+        sim.plan.step(start, rows_16_9(720), settled(hole), || shown.clone());
         assert_eq!(sim.plan.selects, n + 2, "a new screen height did nothing");
         let hole = Hole {
             min: [hole.min[0] + 16.0, hole.min[1], hole.min[2]],
             ..hole
         };
-        sim.plan.step(start, 720, settled(hole), || shown.clone());
+        sim.plan.step(start, rows_16_9(720), settled(hole), || shown.clone());
         assert_eq!(sim.plan.selects, n + 3, "a new hole did nothing");
-        sim.plan.step(start, 720, settled(hole), || shown.clone());
+        sim.plan.step(start, rows_16_9(720), settled(hole), || shown.clone());
         assert_eq!(sim.plan.selects, n + 3, "nothing changed but it selected");
     }
 
@@ -2767,14 +3005,14 @@ mod tests {
         let n = sim.plan.selects;
         let (hole, shown) = (sim.voxels, sim.shown.clone());
         let at = |d: f64| [start[0] + d, start[1], start[2]];
-        sim.plan.step(at(slack * 0.5), 1080, hole, || shown.clone());
+        sim.plan.step(at(slack * 0.5), rows_16_9(1080), hole, || shown.clone());
         assert_eq!(sim.plan.selects, n, "half the slack away it selected");
         sim.plan
-            .step(at(slack * 1.01), 1080, hole, || shown.clone());
+            .step(at(slack * 1.01), rows_16_9(1080), hole, || shown.clone());
         assert_eq!(sim.plan.selects, n + 1, "past the slack it did not select");
         sim.plan.slack = 0.0;
         let here = at(slack * 1.01);
-        sim.plan.step(here, 1080, hole, || shown.clone());
+        sim.plan.step(here, rows_16_9(1080), hole, || shown.clone());
         assert_eq!(sim.plan.selects, n + 1, "a standing eye selected");
     }
 
@@ -2791,7 +3029,7 @@ mod tests {
         // A patch nobody wants, far off.
         let stray = PatchKey::new(5, 40, 40);
         sim.plan.take(sim.heights(stray));
-        sim.plan.step(start, 1080, hole, || shown.clone());
+        sim.plan.step(start, rows_16_9(1080), hole, || shown.clone());
         assert_eq!(
             (sim.plan.selects, sim.plan.prefetches),
             (n, p),
@@ -2801,7 +3039,7 @@ mod tests {
         // every patch the selection does, so it is worked out again too.)
         let wanted = *sim.plan.wanted.iter().min().expect("something is wanted");
         sim.plan.take(sim.heights(wanted));
-        sim.plan.step(start, 1080, hole, || shown.clone());
+        sim.plan.step(start, rows_16_9(1080), hole, || shown.clone());
         assert_eq!(sim.plan.selects, n + 1, "a wanted arrival selected nothing");
         let p = sim.plan.prefetches;
         // One the prefetch walked and the selection does not want.
@@ -2813,7 +3051,7 @@ mod tests {
             .min()
             .expect("the prefetch walks more than is wanted");
         sim.plan.take(sim.heights(ahead));
-        sim.plan.step(start, 1080, hole, || shown.clone());
+        sim.plan.step(start, rows_16_9(1080), hole, || shown.clone());
         assert_eq!(sim.plan.selects, n + 1, "a prefetch arrival selected");
         assert_eq!(
             sim.plan.prefetches,
@@ -2836,7 +3074,7 @@ mod tests {
             radius: TEST_RADIUS,
             ..far_view_scaled(
                 eye,
-                1080,
+                rows_16_9(1080),
                 Some(voxel_hole([8.0, 120.0, 8.0])),
                 FarQuality::High,
                 SIM_QUAD_SCALE,
@@ -2959,7 +3197,7 @@ mod tests {
         sim.plan.in_flight.insert(k, Urgency::Ahead);
         sim.plan.reselect();
         let shown = sim.shown.clone();
-        let step = sim.plan.step(start, 1080, sim.voxels, || shown.clone());
+        let step = sim.plan.step(start, rows_16_9(1080), sim.voxels, || shown.clone());
         assert_eq!(step.promote, vec![k], "not promoted");
         assert!(!step.request.contains(&k), "asked for twice");
         assert_eq!(sim.plan.in_flight.get(&k), Some(&Urgency::Now));
@@ -3028,13 +3266,13 @@ mod tests {
             if let Some(scale) = scale {
                 plan.quad_scale = scale;
             }
-            let step = plan.step(eye, 1080, VoxelBox::settled(hole), HashSet::new);
+            let step = plan.step(eye, rows_16_9(1080), VoxelBox::settled(hole), HashSet::new);
             step.request.into_iter().collect()
         };
         let selected = |scale: f64| -> HashSet<PatchKey> {
             let view = FarView {
                 radius: TEST_RADIUS,
-                ..far_view_scaled(eye, 1080, Some(hole), FarQuality::Medium, scale).unwrap()
+                ..far_view_scaled(eye, rows_16_9(1080), Some(hole), FarQuality::Medium, scale).unwrap()
             };
             far::select(&view, |_| None).into_iter().collect()
         };
@@ -3070,7 +3308,7 @@ mod tests {
             PatchKey::new(4, 0, 0),
         ]
         .into();
-        let step = plan.step([133.0, 101.0, 45.0], 1080, low_flight_move(), || {
+        let step = plan.step([133.0, 101.0, 45.0], rows_16_9(1080), low_flight_move(), || {
             drawn.clone()
         });
         let mut sorted: Vec<_> = drawn.into_iter().collect();
@@ -3151,7 +3389,7 @@ mod tests {
             }
             let shown = &sim.shown;
             let t = std::time::Instant::now();
-            let step = sim.plan.step(eye, 1080, sim.voxels, || shown.clone());
+            let step = sim.plan.step(eye, rows_16_9(1080), sim.voxels, || shown.clone());
             times.push(t.elapsed());
             for key in &step.leave {
                 sim.shown.remove(key);
@@ -3352,7 +3590,7 @@ mod tests {
                 }
                 let shown = &sim.shown;
                 let began = Instant::now();
-                let step = sim.plan.step(eye(f), 1080, sim.voxels, || shown.clone());
+                let step = sim.plan.step(eye(f), rows_16_9(1080), sim.voxels, || shown.clone());
                 let planned = began.elapsed().as_secs_f64() * 1000.0;
                 // The CPU half of the uploads as it was: every patch's
                 // faces made ready here ([`prepare_patch`]: converted,
@@ -3610,7 +3848,7 @@ mod tests {
                         sim.plan.take(patch);
                     }
                     let shown = &sim.shown;
-                    let step = sim.plan.step(eye(f), 1080, sim.voxels, || shown.clone());
+                    let step = sim.plan.step(eye(f), rows_16_9(1080), sim.voxels, || shown.clone());
                     sim.apply(&step);
                     // The frame-quantized model `Sim` carries is not this
                     // one: forget what was asked of it.
@@ -3737,13 +3975,14 @@ mod tests {
         // The gate's screen and the owner's fullscreen one: the far quads at
         // the box's side are sized by the screen's rows.
         for ((sx, sz), rows) in stands.into_iter().flat_map(|s| [(s, 1080), (s, 1846)]) {
+            let screen = rows_16_9(rows);
             let eye = [
                 sx as f64 + 0.5,
                 gen.column_top(sx, sz) as f64 + 2.62,
                 sz as f64 + 0.5,
             ];
             let hole = voxel_hole(eye.map(|v| v as f32));
-            let view = far_view_scaled(eye, rows, Some(hole), FarQuality::High, FAR_QUAD_SCALE)
+            let view = far_view_scaled(eye, screen, Some(hole), FarQuality::High, FAR_QUAD_SCALE)
                 .expect("High draws");
             // Only the patches over the box's sides, and what they split from.
             let touches = |k: PatchKey| {

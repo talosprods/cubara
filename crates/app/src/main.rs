@@ -44,7 +44,7 @@ mod transition_study;
 
 use std::sync::Arc;
 
-use cubara_render::{grab_cursor, HotbarView, Hud, PanelView, Profiler, Renderer};
+use cubara_render::{grab_cursor, HotbarView, Hud, PanelView, Profiler, Renderer, Viewport};
 
 use crate::capture::CaptureEvent;
 use crate::game::{
@@ -581,6 +581,19 @@ impl ApplicationHandler for App {
         // mode (issue #425).
         self.settings = settings::load(&self.paths.settings).unwrap_or_default();
         let (cap, window_use, wanted) = (self.settings.frame_cap, self.window_use(), self.present);
+        // The rings are the window's (issue #394): worked out from its size,
+        // and again whenever it changes (`WindowEvent::Resized`). The arena
+        // is made for the larger of the window and its monitor, so going
+        // fullscreen there needs no new one.
+        let size = window.inner_size();
+        let schedule = streaming::game_schedule(&[Viewport::new(size.width, size.height)]);
+        let largest = window
+            .current_monitor()
+            .map(|m| m.size())
+            .filter(|m| m.height > size.height)
+            .map_or(schedule, |m| {
+                streaming::game_schedule(&[Viewport::new(m.width, m.height)])
+            });
         let (mut renderer, mesh_assets) = Renderer::new(
             window.clone(),
             self.game.camera_pose(),
@@ -589,13 +602,13 @@ impl ApplicationHandler for App {
             // exactly what it drew before (issue #425: bench behaviour is
             // out of scope).
             window_use == present::WindowUse::Play,
-            arena_capacity::game_capacity(),
+            arena_capacity::game_capacity(&largest),
         );
         if let Some(m) = wanted.filter(|m| Some(*m) != renderer.present_mode()) {
             log::warn!("--present {m:?} is not offered here");
         }
         if !self.no_morph {
-            renderer.set_morph(streaming::morph_params());
+            renderer.set_morph(streaming::morph_params(&schedule));
         }
         log::info!(
             "frame cap {cap:?}: the window presents {:?}",
@@ -631,6 +644,7 @@ impl ApplicationHandler for App {
             &ores,
             move |name: &str| layers.layer_of(name),
             threads,
+            schedule,
         ));
         self.far = Some(
             far_streaming::FarStreaming::new(self.game.world().seed(), self.settings.far, threads)
@@ -687,6 +701,18 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Resized(size) => {
                 renderer.resize(size.width, size.height);
+                // The rings follow the window (issue #394); a minimised one
+                // keeps the ones it had.
+                if size.width > 0 && size.height > 0 {
+                    let schedule =
+                        streaming::game_schedule(&[Viewport::new(size.width, size.height)]);
+                    if streaming.follow_schedule(renderer, schedule) {
+                        log::info!("{}x{}: rings {schedule:?}", size.width, size.height);
+                        if !self.no_morph {
+                            renderer.set_morph(streaming::morph_params(&schedule));
+                        }
+                    }
+                }
                 // A confined cursor is clipped to the rectangle the window had
                 // when it was grabbed; after maximising or going fullscreen
                 // that rectangle is the old one. Grab again for the new size.
@@ -1537,8 +1563,15 @@ fn main() {
             }
             None => value("--eye").and_then(bench::parse_eye),
         };
+        let size = value("--size")
+            .and_then(bench::parse_size)
+            .unwrap_or(bench::DEFAULT_SIZE);
+        // Standing, the whole of the screen's rings (issue #394); otherwise
+        // the review scenes' 32 chunks.
         let radius = if stand.is_some() {
-            streaming::render_radius_chunks()
+            streaming::render_radius_chunks(&streaming::game_schedule(&[Viewport::new(
+                size.0, size.1,
+            )]))
         } else {
             32
         };
@@ -1550,9 +1583,7 @@ fn main() {
             radius: value("--radius")
                 .and_then(|r| r.parse().ok())
                 .unwrap_or(radius),
-            size: value("--size")
-                .and_then(bench::parse_size)
-                .unwrap_or((1920, 1080)),
+            size,
             far_quad_scale,
         });
         // Static overlay text -- the pause menu or console, for a review

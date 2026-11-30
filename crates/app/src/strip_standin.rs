@@ -168,11 +168,13 @@ struct View {
 
 impl View {
     fn new(flight: &Flight, eye: [f32; 3]) -> Option<(Self, cubara_render::MeshAssets)> {
+        let schedule =
+            crate::streaming::game_schedule(&[cubara_render::Viewport::new(SIZE.0, SIZE.1)]);
         let (mut renderer, assets) = Renderer::offscreen(
             SIZE.0,
             SIZE.1,
             pose(flight, eye),
-            crate::arena_capacity::game_capacity(),
+            crate::arena_capacity::game_capacity(&schedule),
         )?;
         renderer.set_clear_color(wgpu::Color {
             r: 1.0,
@@ -180,7 +182,7 @@ impl View {
             b: 1.0,
             a: 1.0,
         });
-        renderer.set_morph(morph_params());
+        renderer.set_morph(morph_params(&schedule));
         renderer.set_far_shown(true);
         Some((
             Self {
@@ -356,7 +358,7 @@ impl Scene {
     fn far_at(&mut self, eye: [f32; 3], hole: far::Hole) -> Vec<PatchKey> {
         let view = far_view_scaled(
             eye.map(|v| v as f64),
-            SIZE.1,
+            cubara_render::Viewport::new(SIZE.0, SIZE.1),
             Some(hole),
             self.flight.quality,
             self.flight.far_quad_scale,
@@ -657,7 +659,7 @@ fn the_games_far_streaming_draws_the_strip_by_the_rule() {
     let mut have = HashMap::new();
     let view = far_view_scaled(
         eye.map(f64::from),
-        SIZE.1,
+        cubara_render::Viewport::new(SIZE.0, SIZE.1),
         Some(hole),
         flight.quality,
         flight.far_quad_scale,
@@ -777,7 +779,7 @@ fn standin_cost_report() {
             let view = |hole| {
                 far_view_scaled(
                     eye.map(f64::from),
-                    SIZE.1,
+                    cubara_render::Viewport::new(SIZE.0, SIZE.1),
                     Some(hole),
                     FarQuality::High,
                     scale,

@@ -34,12 +34,16 @@ use cubara_render::{
 };
 use cubara_voxel::ChunkCoord;
 use cubara_world::mesh::mesh_nodes;
-use cubara_world::node::{desired_nodes, desired_nodes_3d, schedule_for_radius};
+use cubara_world::node::{desired_nodes, desired_nodes_3d, truncate_schedule};
 use cubara_world::World;
 
 use crate::streaming::to_meshed_node;
 
-/// The resolution every row in `BENCHMARKS.md` was measured at.
+/// The resolution every row in `BENCHMARKS.md` was measured at: **a bench
+/// constant, read by the benchmarks and the measurements only** (issue #394
+/// decision 6) -- the gate's rows stay one history, while the engine reads
+/// the size of whatever it draws (`cubara_render::Viewport`). `--size`
+/// measures another screen, with that screen's rings and far terrain.
 pub const DEFAULT_SIZE: (u32, u32) = (1920, 1080);
 /// The warm-up runs until *both* of these hold ([`warmed_up`]). At least this
 /// many frames, which is also the stretch of camera path the warm-up covers --
@@ -73,9 +77,10 @@ const GPU_TIMER_DEPTH: usize = 1024;
 
 /// Run the benchmark over a streamed square region of the given chunk `radius`
 /// (default 12 = a realistically heavy world). The region streams as LOD nodes
-/// at their distance-based level (`cubara_world::mesh::mesh_region`,
-/// `schedule_for_radius`), so a larger radius shows how far render distance
-/// can grow without the draw/triangle cost exploding.
+/// at their distance-based level: the rings the game draws on a screen of
+/// this size (`crate::streaming::game_schedule`, issue #394), cut off at
+/// `radius` (`truncate_schedule`), so a larger radius shows how far render
+/// distance can grow without the draw/triangle cost exploding.
 /// Where the camera is, for [`run`].
 #[derive(Clone, Copy, Debug)]
 pub struct View {
@@ -282,7 +287,10 @@ pub fn run(
     let world = World::new();
     let (mesh_assets, tex_view, tex_sampler) = load_mesh_assets(&device, &queue);
     let layer_of = |name: &str| mesh_assets.layers.layer_of(name);
-    let schedule = schedule_for_radius(radius);
+    let schedule = truncate_schedule(
+        &crate::streaming::game_schedule(&[cubara_render::Viewport::new(width, height)]),
+        radius,
+    );
     let center = match view.eye {
         Some(eye) => ChunkCoord::from_world_pos(eye),
         None => ChunkCoord::new(0, 0, 0),
@@ -400,7 +408,7 @@ pub fn run(
             };
             let far_view = crate::far_streaming::far_view_scaled(
                 eye.map(|v| v as f64),
-                height,
+                cubara_render::Viewport::new(width, height),
                 Some(hole),
                 quality,
                 view.far_quad_scale,
@@ -844,7 +852,11 @@ pub fn try_qualities(
     fog: bool,
     far_quad_scale: f64,
 ) -> Vec<(crate::far_streaming::FarQuality, Vec<(GateEye, Outcome)>)> {
-    let view_radius = crate::streaming::render_radius_chunks();
+    // The whole of the rings this screen gets (issue #394): at the gate's
+    // size, today's 64 chunks.
+    let view_radius = crate::streaming::render_radius_chunks(&crate::streaming::game_schedule(
+        &[cubara_render::Viewport::new(size.0, size.1)],
+    ));
     let mut tries = Vec::new();
     for quality in crate::far_streaming::FarQuality::BEST_FIRST {
         let results: Vec<_> = GATE_EYES

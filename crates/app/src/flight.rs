@@ -1363,13 +1363,15 @@ impl WalkScript {
 pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkReport> {
     use crate::game::{load_item_registry, load_recipe_book, Game};
     let mut game = Game::new();
+    // The rings of this screen (issue #394).
+    let schedule = crate::streaming::game_schedule(&[cubara_render::Viewport::new(size.0, size.1)]);
     let (mut renderer, assets) = Renderer::offscreen(
         size.0,
         size.1,
         game.camera_pose(),
-        crate::arena_capacity::game_capacity(),
+        crate::arena_capacity::game_capacity(&schedule),
     )?;
-    renderer.set_morph(crate::streaming::morph_params());
+    renderer.set_morph(crate::streaming::morph_params(&schedule));
     let layers = assets.layers;
     let registry = Arc::new(assets.registry);
     let items = load_item_registry();
@@ -1383,6 +1385,7 @@ pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkR
         &crate::game::load_ore_registry(),
         move |name: &str| layers.layer_of(name),
         threads,
+        schedule,
     );
     let mut far = FarStreaming::new(game.world().seed(), FarQuality::High, threads);
     let budget = Duration::from_secs_f64(1.0 / fps.max(1) as f64);
@@ -1490,17 +1493,22 @@ impl Streamed {
         threads: crate::threads::ThreadBudget,
     ) -> Option<Self> {
         let camera = pose(flight, flight.start);
+        // The rings of the flight's screen (issue #394).
+        let schedule = crate::streaming::game_schedule(&[cubara_render::Viewport::new(
+            flight.size.0,
+            flight.size.1,
+        )]);
         let (mut renderer, assets) = Renderer::offscreen(
             flight.size.0,
             flight.size.1,
             camera,
-            crate::arena_capacity::game_capacity(),
+            crate::arena_capacity::game_capacity(&schedule),
         )?;
         if !sky {
             renderer.set_clear_color(NOTHING);
         }
         if flight.morph {
-            renderer.set_morph(crate::streaming::morph_params());
+            renderer.set_morph(crate::streaming::morph_params(&schedule));
         }
         let layers = assets.layers;
         let registry = Arc::new(assets.registry);
@@ -1510,6 +1518,7 @@ impl Streamed {
             &crate::game::load_ore_registry(),
             move |name: &str| layers.layer_of(name),
             threads,
+            schedule,
         );
         let world = Arc::new(World::new());
         let far = FarStreaming::new(world.seed(), flight.quality, threads)
@@ -1960,6 +1969,9 @@ pub fn fly_with(
         seconds: start.elapsed().as_secs_f32(),
     };
     let arena_overflows = ArenaOverflows::of(live.renderer.arena_usage());
+    // The rings the flight streamed (its screen's, issue #394), for where
+    // the voxels' reach ends below.
+    let schedule = live.nodes.schedule();
     drop(live);
     let (candidates, counts) = holes.map_or((Vec::new(), Vec::new()), |h| {
         let counts = h.counts();
@@ -2118,7 +2130,7 @@ pub fn fly_with(
                 let reach = {
                     let b = cubara_world::node::covered_box_3d(
                         cubara_voxel::ChunkCoord::from_world_pos(eye),
-                        cubara_world::node::DEFAULT_RING_SCHEDULE,
+                        &schedule,
                     );
                     (b.0.map(|c| (c * 16) as f32), b.1.map(|c| (c * 16) as f32))
                 };
