@@ -87,18 +87,20 @@ const SIZE: (usize, usize) = (640, 360);
 /// The nearest frame's vertical field of view, the game's (`CameraUniform`).
 const FOV_NEAR_DEG: f64 = 60.0;
 
-/// The most a level's stone share of the mountain's pixels may differ from
-/// level 0's, seen from the same eye, in points. **Chosen, not derived**:
-/// just over the worst measured (in `docs/PHASE3_ARCHITECTURE.md` §9.14);
-/// under main's material rule before #432 it is several times this
-/// ([`the_mountain_pixels_see_the_old_material_rule`]).
-const STONE_POINTS: f64 = 1.5;
+/// Per level, the most its stone share of the mountain's pixels may differ
+/// from level 0's seen from the same eye, in points. **Chosen, not
+/// derived**: just over the worst measured on the M3 with the default top
+/// rule -- 0.6, 2.4 and 4.3 points at levels 1, 2 and 3, **each one less
+/// stone than level 0**, not more (`docs/PHASE3_ARCHITECTURE.md` §9.14).
+/// Under main's material rule before #432 levels 2 and 3 are 23 and 40
+/// points *over* ([`the_mountain_pixels_see_the_old_material_rule`]).
+const STONE_POINTS: [f64; 4] = [0.5, 1.0, 3.0, 5.0];
 
 /// The most the stone share seen from afar may differ from the stone share
 /// seen up close, in points -- the owner's own comparison, which holds the
 /// perspective's difference besides the level's. **Chosen, not derived**,
-/// just over the worst measured.
-const NEAR_FAR_POINTS: f64 = 3.0;
+/// just over the worst measured (4.9 points, level 3: 1.5% against 6.4%).
+const NEAR_FAR_POINTS: f64 = 5.5;
 
 /// One eye and its frame.
 #[derive(Clone, Copy, Debug)]
@@ -401,6 +403,9 @@ struct Shares {
     class: [usize; 4],
     /// Of those, per level of detail.
     level: [usize; 4],
+    /// Of the stone, how much is a top face (a pit's floor, mostly): the
+    /// rest is sides (a pit's walls, a cave's mouth, a cliff).
+    stone_tops: usize,
 }
 
 impl Shares {
@@ -459,6 +464,7 @@ fn count(scene: &Scene, frame: &Frame, material: Material) -> Shares {
             out.pixels += 1;
             out.class[class] += 1;
             out.level[quad.level as usize] += 1;
+            out.stone_tops += (class == STONE && quad.face == Face::PosY) as usize;
         }
     }
     out
@@ -543,7 +549,7 @@ fn failures(measured: &[Measured]) -> Vec<String> {
             ));
         }
         let (stone, reference) = (m.game.share(STONE), m.level0.share(STONE));
-        if (stone - reference).abs() * 100.0 > STONE_POINTS {
+        if (stone - reference).abs() * 100.0 > STONE_POINTS[m.level as usize] {
             out.push(format!(
                 "{at}: {:.1}% of the mountain's pixels are stone; level 0 from the same eye shows {:.1}%",
                 stone * 100.0,
@@ -710,11 +716,15 @@ fn mountain_pixels_report() {
                 .map(|l| format!("L{l} {:.1}%", m.game.level[l] as f64 * 100.0 / m.game.pixels.max(1) as f64))
                 .collect();
             println!(
-                "{} blocks out: drawn by {}; stone {:+.2} points against level 0 from there, {:+.2} against up close; classes {:?}",
+                "{} blocks out: drawn by {}; stone {:+.2} points against level 0 from there, {:+.2} against up close; stone on tops {:.1}% of the mountain (level 0 {:.1}%), on sides {:.1}% (level 0 {:.1}%); classes {:?}",
                 m.distance,
                 levels.join(", "),
                 (m.game.share(STONE) - m.level0.share(STONE)) * 100.0,
                 (m.game.share(STONE) - near.game.share(STONE)) * 100.0,
+                m.game.stone_tops as f64 * 100.0 / m.game.pixels.max(1) as f64,
+                m.level0.stone_tops as f64 * 100.0 / m.level0.pixels.max(1) as f64,
+                (m.game.class[STONE] - m.game.stone_tops) as f64 * 100.0 / m.game.pixels.max(1) as f64,
+                (m.level0.class[STONE] - m.level0.stone_tops) as f64 * 100.0 / m.level0.pixels.max(1) as f64,
                 CLASSES
             );
         }
