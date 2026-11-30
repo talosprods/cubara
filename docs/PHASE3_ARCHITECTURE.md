@@ -3043,6 +3043,15 @@ search leaves both as on main.
   stand-in until the strip is drawn -- which §9.11's GPU test rules out
   (the far terrain's ridges and colours in front of drawn nodes). A
   decision.
+
+  *Since §9.14 (#433) the stand-in draws the strip's trees* -- as far
+  trees, the strip's own, at quads of 8 where level 3 will stand them, a
+  hair behind (`far_streaming::standin_trees`). Flown in the same harness
+  on that merge (`the_gate_flights_show_no_land_drawn_before_as_nothing`,
+  the M3's budget), the low flight shows HOLES 0 and FLICKER 0 in
+  FLIGHT_RUNS_PLACEHOLDER, where main showed 2 and 2 (one pixel, at
+  (530, 369)). The notch in the stand-in's ridge ((426, 293)) is not a
+  tree's, and nothing here changes it.
 - **A crack in a level-1 pit's floor.** The down flight's eye at t 12.33 s
   ([137.11, 191.78, 72.55]) settled from nothing -- only what is seen, no
   history -- shows a line of single see-through pixels across a pit's

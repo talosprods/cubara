@@ -2851,6 +2851,53 @@ mod tests {
         assert_eq!(frame(trees, moved).0, 5, "moved past the margin");
     }
 
+    /// **The window's frame hands the far trees in reach to the GPU**
+    /// (issue #433 item 1): `Renderer::render` works them out at its own
+    /// height (`FarTrees::prepare`, timed with the trees' instance lists
+    /// since #454's phases). A row of trees 1.1 to 1.9 km out is handed over
+    /// whole at 1080 rows, and not at all at 16, where none of it is a
+    /// pixel tall.
+    #[test]
+    fn a_frame_hands_the_far_trees_in_reach_to_the_gpu() {
+        use crate::far_trees::FarTreePlacement;
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 300.0, 8.0),
+            look_dir: glam::Vec3::X,
+        };
+        let row: Vec<FarTreePlacement> = (0..20)
+            .map(|k| FarTreePlacement {
+                base: [1100 + 40 * k, 40, 0],
+                height: 5,
+            })
+            .collect();
+        for (rows, handed) in [(1080, 20), (16, 0)] {
+            let Some((mut r, _assets)) = Renderer::offscreen(16, rows, pose, ArenaCapacity::FLOOR)
+            else {
+                crate::headless::skip_or_require_gpu(
+                    "a_frame_hands_the_far_trees_in_reach_to_the_gpu",
+                );
+                return;
+            };
+            r.far_trees.insert(1, row.clone());
+            assert_eq!(r.far_trees_counts(), (0, 20), "nothing handed before a frame");
+            r.render(
+                pose,
+                None,
+                None,
+                &[],
+                crate::scene::Hud {
+                    hotbar: None,
+                    panel: None,
+                    health: None,
+                    crosshair: false,
+                    menu: None,
+                },
+                1000.0,
+            );
+            assert_eq!(r.far_trees_counts(), (handed, 20), "at {rows} rows");
+        }
+    }
+
     #[test]
     fn a_failed_reinsert_takes_the_nodes_trees_with_its_freed_slot() {
         let pose = CameraPose {
