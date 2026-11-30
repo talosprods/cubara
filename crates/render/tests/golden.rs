@@ -4654,8 +4654,10 @@ const FADING_EYES: [(&str, f64); 3] = [("hill", 300.0), ("low", 100.0), ("high",
 
 /// The screen rectangle the fade's colour is measured over: the middle
 /// 600 x 30 pixels of 1920 x 1080, ground about 1.9 to 2.6 km off from the
-/// hill eye. **Chosen, not derived**: wide enough for some hundred trees,
-/// short enough to stay at the fade's distance.
+/// hill eye -- the whole fade's while the trees were gone at 2.5 pixels;
+/// since `GONE_PX` is 3, the tallest trees' (gone at 2.2 km), and the
+/// tint's alone beyond. **Chosen, not derived**: wide enough for some
+/// hundred trees, short enough to stay at the fade's distance.
 const FADING_RECT: (usize, usize) = (600, 30);
 
 /// [`FADING_WOOD`] from the eye `height` blocks up over `(8, 8)`, looking

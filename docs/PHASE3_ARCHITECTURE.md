@@ -3112,12 +3112,14 @@ diagonals and pixels on a five-pixel tree's edge that round the other way.
 function both shaders include). A tree is drawn whole while it stands
 `FULL_PX` = 3.5 pixels tall or more -- its own height, at the screen's
 height in pixels -- shrinks about the foot of its trunk to nothing at
-`GONE_PX` = 2.5, and is not drawn below that: at 1080 rows, whole to 1.3 to
-1.9 km and gone at 1.9 to 2.6 km for trunks of 4 to 6. A taller screen draws
-them further out. Both are chosen, not derived; the issue asked for "about
-1 to 2 pixels", and the cost decided 2.5 (below). Shrinking, not thinning: a
-tree never leaves the screen in one frame, and at under a pixel it covers a
-pixel's centre in proportion to its area, which is what the tint makes up.
+`GONE_PX` = 3, and is not drawn below that: at 1080 rows, whole to 1.3 to
+1.9 km and gone at 1.6 to 2.2 km for trunks of 4 to 6, a tree shrinking over
+220 to 310 blocks. A taller screen draws them further out. Both are chosen,
+not derived; the issue asked for "about 1 to 2 pixels", and the cost decided
+3 (below: the owner's choice between 2.5 and 3, on a quiet bench of both).
+Shrinking, not thinning: a tree never leaves the screen in one frame, and at
+under a pixel it covers a pixel's centre in proportion to its area, which is
+what the tint makes up.
 
 **The tint** (`far.wgsl`'s `tree_tint`, `FarTreeTint`). What a tree no
 longer drawn whole covered -- `1 - s^2` of its area at scale `s` -- its
@@ -3153,8 +3155,11 @@ flattens. Worked out by the same formula (not measured on screen), with
 the crossed boxes' areas: from the gate's hill eye, a top 2.2 km off shows
 4.5% tree colour, 5 km off 8%, 20 km off 27% under 53% haze, 60 km off two
 thirds under 90% haze; from a low flight 60 blocks over the ground, 15% at
-10 km; from 660 blocks up, 3% at 2.2 km. So near the horizon the tops are
-mostly the trees' colour, and the haze is most of what is seen there.
+10 km; from 660 blocks up, 3% at 2.2 km. (The two 2.2 km figures were
+worked out with the fade ending at 2.5 pixels, the tallest trees there
+still partly drawn; gone at 3, every tree there is tint, which adds a few
+tenths of a point.) So near the horizon the tops are mostly the trees'
+colour, and the haze is most of what is seen there.
 
 Measured (`a_fading_wood_keeps_its_colour`): wooded land 2.2 km off,
 the middle 600 x 30 pixels of 1920 x 1080 all land, drawn with every tree
@@ -3171,7 +3176,12 @@ From the hill and the low eye a wood's trees change the land little at
 this distance (walls, and trees hidden behind them); from the high eye,
 which sees the tops, the trees are 1.2 off bare ground and the share from
 above leaves 1.0 of it: that eye is what holds the test to seeing a missing
-tint. The bound is 0.6.
+tint. The bound is 0.6. With the trees gone at 3 pixels rather than 2.5
+(the owner's choice, below) the game's fade is the same to a tenth at all
+three eyes, and `forest_fading.png`, drawn at 2.5, is within its tolerance
+(0.03% of its pixels differ, where 0.5% may): at this distance only the
+tallest trees still fade -- they are gone at 2.2 km -- and what they no
+longer cover, the tint shows.
 
 **What is guaranteed** (every claim a test):
 
@@ -3224,26 +3234,37 @@ fell to Low. Three changes since:
   coordinates through a varying index (`p[axis] = ...`), which DX12's shader
   compiler cannot address; the corner is now a mask.
 
+**Where the fade ends: the owner's choice after the second quiet bench
+(2026-11-30).** The lead benched the cost cut quietly (M3 on AC, Medium,
+1920 x 1080) with the far trees gone at 2.5 pixels and at 3, each against
+`--far-trees off`, at the gate's hill eye -- the eye that holds 1,000 FPS
+by the least. Gone at 2.5 they cost it 5.6% and left about 1% over 1,000
+FPS (1,011 and 1,006 in two runs); gone at 3, 3.9% (1,030 and 1,022). The
+two pictures look nearly the same. The owner chose 3: `GONE_PX` is 3 since,
+and the counts below are at 3.
+
 Counted along the bench's camera path (`far_trees_census`'s
 `far_trees_drawn`, Medium; High hands over and shows the same):
 
 | screen, gate eye | far trees held | handed to the GPU (vertex shader runs) | shown a frame (most) | triangles shown |
 |---|--:|--:|--:|--:|
-| 1920 x 1080, ground | 29,359 | 3,776 (120,832) | 838 (887) | 13,412 |
-| 1920 x 1080, hill | 29,359 | 3,712 (118,784) | 854 (910) | 13,672 |
+| 1920 x 1080, ground | 29,359 | 2,280 (72,960) | 481 (539) | 7,704 |
+| 1920 x 1080, hill | 29,359 | 2,217 (70,944) | 489 (547) | 7,818 |
 | 1920 x 1080, flight | 20,362 | 0 | 0 | 0 |
-| 2560 x 1664, ground | 80,411 | 10,681 (341,792) | 2,251 (2,293) | 36,009 |
-| 2560 x 1664, hill | 80,411 | 10,626 (340,032) | 2,288 (2,338) | 36,610 |
-| 2560 x 1664, flight | 76,534 | 3,829 (122,528) | 0 | 0 |
+| 2560 x 1664, ground | 80,411 | 7,046 (225,472) | 1,453 (1,491) | 23,256 |
+| 2560 x 1664, hill | 80,411 | 6,987 (223,584) | 1,481 (1,516) | 23,702 |
+| 2560 x 1664, flight | 76,534 | 1,065 (34,080) | 0 | 0 |
 
 A tree handed over but not shown costs its 32 vertex shader runs up to the
 drop (the fade, one matrix product and four comparisons); one shown, the
 whole shader, as before. A taller screen draws trees whole further out, so
-2.7 times as many at 1664 rows as at 1080. The fade is what decides the
-count: gone at 2 pixels the 1080-row hill eye drew 1,587 trees in the first
-build's count, at 3 about 490 (`GONE_PX`, one constant). One box for the
-canopy would be 10 triangles a tree for the third of each tree's pixels
-changing at the ring edge measured above.
+three times as many at 1664 rows as at 1080. The fade is what decides the
+count (`GONE_PX`, one constant): at the 1080-row hill eye, gone at 2 pixels
+drew 1,587 trees in the first build's count; gone at 2.5 the census above
+counted 3,712 handed over and 854 shown (910 at most, 13,672 triangles);
+gone at 3, 2,217 and 489 -- 40% fewer handed over and 43% fewer shown. One
+box for the canopy would be 10 triangles a tree for the third of each
+tree's pixels changing at the ring edge measured above.
 
 No FPS here: the gate and flight rows are the lead's, on a quiet machine
 (`--bench gate`, `--bench flight`). `--bench` logs the trees handed to the

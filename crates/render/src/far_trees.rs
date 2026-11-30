@@ -1299,6 +1299,12 @@ mod tests {
         assert_eq!(tree_scale(tall, at(FULL_PX) * 1.9, k2, game), 1.0);
         // How far: where it is gone.
         assert!((reach(tall, k, game) - at(GONE_PX)).abs() < 1e-2);
+        // At 1080 rows the oak's three heights (trunks of 4 to 6, 5 to 7
+        // blocks with the canopy's top) are whole to 1.3 to 1.9 km and gone
+        // at 1.6 to 2.2 km -- `GONE_PX`'s distances, as its docs give them.
+        let km = |tall: f32, px: f32| (tall * k / px / 100.0).round() / 10.0;
+        assert_eq!([5.0, 7.0].map(|t| km(t, FULL_PX)), [1.3, 1.9]);
+        assert_eq!([5.0, 7.0].map(|t| km(t, GONE_PX)), [1.6, 2.2]);
         // The measurements' fades: every tree whole, and none.
         assert_eq!(tree_scale(tall, 1e6, k, Fade::WHOLE), 1.0);
         assert_eq!(reach(tall, k, Fade::WHOLE), f32::INFINITY);
