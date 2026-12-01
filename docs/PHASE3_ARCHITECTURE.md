@@ -3786,7 +3786,12 @@ trees (§9.6's floor). #380's R6 is for those: **a detail swap slides over
   than that written apart. `--bench flight` prints a `LIFTS` line: per
   frame, the bytes of the origins the slides changed, the bytes written
   and in how many writes, and the bytes one write of the range covers,
-  p50/p99/max (LOW_FLIGHT_LIFTS). On a
+  p50/p99/max. On the low flight: the slides change 512, 1,952 and 2,176
+  bytes, and 22,432, 29,360 and 29,520 go up in 1, 1 and 2 writes -- the
+  range #470 wrote, but split on the rare frame whose slides lie in two
+  clusters; written a run at a time (the first try) the same flight took
+  26, 101 and 113 writes, and the uploads its frames spent 0.28 ms on
+  average against 0.14 (not a quiet machine). On a
   full arena a swap's Remove applies at once -- and, so that nothing it
   covered is left below its place, every node still rising stands at once
   too (`Fades::stand_all`; the issue said only the first half: a hole on a
