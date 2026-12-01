@@ -65,6 +65,7 @@ fn an_offscreen_renderer_draws_what_it_is_handed_and_nothing_it_dropped() {
         local_aabb: geometry.local_aabb,
         trees: Vec::new(),
         tree_model: cubara_render::TreeModel::Oak,
+        rise: 0.0,
     };
 
     let sky = draw(&mut renderer, camera);
@@ -88,7 +89,7 @@ fn an_offscreen_renderer_draws_what_it_is_handed_and_nothing_it_dropped() {
         "the node handed over is not what the frame shows ({differ} of {pixels} pixels differ)"
     );
 
-    renderer.apply_node_updates([id(node)], []);
+    renderer.apply_node_updates([id(node).into()], []);
     assert_eq!(
         draw(&mut renderer, camera),
         sky,
@@ -141,6 +142,7 @@ fn a_teleport_across_the_anchor_grid_leaves_the_frame_unchanged() {
             local_aabb: geometry.local_aabb,
             trees: Vec::new(),
             tree_model: cubara_render::TreeModel::Oak,
+            rise: 0.0,
         }
     };
 
@@ -150,7 +152,7 @@ fn a_teleport_across_the_anchor_grid_leaves_the_frame_unchanged() {
 
     // The jump: the node goes with it, in the same batch.
     let there_id = meshed(SHIFT).id;
-    renderer.apply_node_updates([id(node)], [meshed(SHIFT)]);
+    renderer.apply_node_updates([id(node).into()], [meshed(SHIFT)]);
     let jumped = CameraPose {
         eye: camera.eye + glam::DVec3::new(SHIFT as f64, 0.0, SHIFT as f64),
         ..camera
@@ -176,7 +178,7 @@ fn a_teleport_across_the_anchor_grid_leaves_the_frame_unchanged() {
     );
     // And it really drew the moved node, not the sky: dropping it changes
     // the frame.
-    renderer.apply_node_updates([there_id], []);
+    renderer.apply_node_updates([there_id.into()], []);
     let sky = draw(&mut renderer, jumped);
     assert_ne!(sky, there, "the moved node was not drawn at all");
 }
@@ -251,6 +253,7 @@ fn rebase_cost_report() {
             local_aabb: geometry.local_aabb,
             trees,
             tree_model: cubara_render::TreeModel::Oak,
+            rise: 0.0,
         })
     })
     .collect();
@@ -271,6 +274,7 @@ fn rebase_cost_report() {
             border: false,
             mix: [255, 0],
             open: 255,
+            trees: 0,
         })
         .collect();
     let mut far_patches = 0usize;

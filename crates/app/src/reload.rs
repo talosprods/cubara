@@ -550,9 +550,14 @@ pub fn reload(reload: &Reload, frames: Option<&Path>) -> Option<ReloadReport> {
     let mut frame_work = Vec::new();
     let mut dumps = DUMP_AT.iter().copied().peekable();
     let mut settled = false;
+    // The real-time clock, as in the flight's live pass: a detail swap
+    // slides by the time each frame really took (#380 decision 4).
+    let mut last_t = 0.0f32;
     loop {
         let t = start.elapsed().as_secs_f32();
-        let mut work = s.frame(flight, home);
+        let step = Duration::from_secs_f32((t - last_t).max(0.0));
+        last_t = t;
+        let mut work = s.frame(flight, home, step);
         work.t = t;
         frame_work.push(work);
         let shown = s.renderer.read_frame()?;

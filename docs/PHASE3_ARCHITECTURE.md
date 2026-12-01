@@ -3417,6 +3417,444 @@ The owner's play-test of 2026-11-14 was about pixels: "from afar it is mostly st
 - **Seen red.** Main's material rule is 23 and 40 points over at levels 2 and 3. `the_mountain_pixels_see_the_old_material_rule` keeps that true: a coarse side by its depth below its cell's own top, a coarse top the surface block.
 - **What it does not see**: the distance morph, trees, the far terrain, light and texture. It counts materials, not colours.
 
+### 9.16 Trees past the voxel rings (#433 item 1)
+
+The voxel rings end at 1,024 blocks, and until this section the far terrain
+beyond them drew bare ground: a strip of wood appeared and disappeared at
+the ring's edge as the ring moved. The far terrain reaches 262 km, and some
+18 million trees stand in view beyond the edge (the world grows one tree in
+twelve chunk columns where a tree may grow, about 325 a square kilometre),
+so they cannot all be drawn one by one. **A far tree is drawn one by one
+while it is large enough on screen to be seen as one, and then its ground
+shows it instead, as a tint of the far terrain's tops** -- the two crossed
+by its size on screen, never cut at a ring or a distance.
+
+**Where a far tree stands** (`cubara_world::far_trees`). The trees are the
+world's own: `WorldGen::tree_site`, one per chunk column at most, no second
+placement (Rule 5). A far patch carries the trees whose trunks stand in it
+(`patch_trees`, from `far::generate_with` with `WithTrees`), each **on the
+top of the far quad its trunk is in** (`quad_top`): the ground the far
+terrain draws there, so a far trunk neither floats nor sinks. At quads of 8
+a far quad is a level-3 cell, and a far tree stands exactly where level 3
+stands it (`node_trees`: the cell's top plus one;
+`a_far_tree_at_quads_of_8_stands_where_level_3_stands_it`); on a wider quad
+it moves with that quad's ground, which is the far terrain's own business
+(§9.8). Only patches near enough to hold a tree drawn one by one carry
+them: the coarsest such level is worked out from the quality's split ratio
+and the fade (`cubara-app`'s `far_trees::tree_level`, the same for every
+screen height) -- level 6 at Medium and High, 7 at Low. Placing them costs
+next to nothing: every tree of every patch up to level 8 around a gate eye,
+326,000 of them, in about 60 ms.
+
+**What a far tree is drawn as** (`cubara_render::far_trees::StandIn`): the
+oak as three boxes -- its canopy as two crossed arms, its bounds a block
+narrower on either side across each, and its trunk below the canopy -- in
+the flat colours the level-3 silhouette has per face direction and texture
+(the texture's mean, shaded by the oak's openness there: `trees::oak_shades`,
+the one table both read). Each box draws only its faces that face the eye,
+chosen in `far_trees.wgsl` from the eye's side of the box: eight face slots
+a tree, 16 triangles, one instanced draw for all of them, no model vertex
+buffer (a vertex index is a slot and a corner). The crossed arms are the
+oak's lower canopy exactly, from along an axis, along a diagonal and from
+above; at the diagonals of its upper canopy, which the oak narrows, a block
+wider.
+
+| at the 1,024 m edge, far tree against level 3's silhouette (48 trees) | one box for the canopy | **two crossed boxes (built)** |
+|---|--:|--:|
+| top, foot (blocks) | 0, 0 | **0, 0** |
+| outline, worst view: mean / worst (square blocks; silhouette 23.5) | 8.4 / 8.7 | **3.4 / 3.5** |
+| colour seen, worst view: mean / worst (/255) | 0.9 / 1.0 | **0.6 / 0.7** |
+| T3, worst direction: mean / worst (/255) | 0.0 / 0.0 | **0.4 / 0.5** |
+| on screen, a wood a kilometre off (`a_wood_swaps_nothing_where_the_voxels_end`): tree pixels drawn by one side only | 33.3% (2,208 far tree pixels against 1,679) | **12.6% (1,860 against 1,679)** |
+| triangles a tree | 10 | **16** |
+
+At the ring's edge a square block is 0.83 square pixels at 1080 rows: one
+box changed a third of each tree's pixels there (its corners, which the oak
+trims), the crossed boxes an eighth. The rest is the upper canopy's
+diagonals and pixels on a five-pixel tree's edge that round the other way.
+
+**The fade by screen size** (`tree_scale`, CPU and `fade.wgsl`, one
+function both shaders include). A tree is drawn whole while it stands
+`FULL_PX` = 3.5 pixels tall or more -- its own height, at the screen's
+height in pixels -- shrinks about the foot of its trunk to nothing at
+`GONE_PX` = 3, and is not drawn below that: at 1080 rows, whole to 1.3 to
+1.9 km and gone at 1.6 to 2.2 km for trunks of 4 to 6, a tree shrinking over
+220 to 310 blocks. A taller screen draws them further out. Both are chosen,
+not derived; the issue asked for "about 1 to 2 pixels", and the cost decided
+3 (below: the owner's choice between 2.5 and 3, on a quiet bench of both).
+Shrinking, not thinning: a tree never leaves the screen in one frame, and at
+under a pixel it covers a pixel's centre in proportion to its area, which is
+what the tint makes up.
+
+**The tint** (`far.wgsl`'s `tree_tint`, `FarTreeTint`). What a tree no
+longer drawn whole covered -- `1 - s^2` of its area at scale `s` -- its
+top shows instead, in the colour that area shows: so a quad's colour on
+screen is the same however much of its trees is drawn one by one. A top
+carries how wooded it is (`QuadGround::trees`, the share of the columns its
+top is judged on that a tree may grow on: `WorldGen::top_cover`, one pass
+with what the top wears) in the fourth byte of its face's third word, which
+was free; with the world's density per trunk height
+(`cubara_world::far_trees::density`, held to what the world grows within
+3% by `the_density_is_what_the_world_grows`) that is trees per square
+block. **The share is measured along the line of sight** (the lead's
+decision, 2026-11-26, on the estimate that the share canopies cover from
+above -- 0.7% -- would leave a fading wood lighter; measured below): a stand-in seen
+along `v` hides its top's area of the ground under it and its sides'
+facing area over `v.y` behind it -- a shadow as long as the tree is tall
+over the slope of the line of sight -- and trees standing at random leave
+`exp(-n * hidden)` of the ground in sight. Seen straight down it is the
+share the canopies cover from above, 0.7% where every column may grow a
+tree; seen low, much more, as a wood is. **So far wooded land reads darker
+green at grazing angles, as a wooded plain does**, and more so the lower
+the eye; seen from above it is as before. **The shadow is held to the top's
+depth**: only the trees standing on a top can hide it, so of shadows `L`
+long on a top `quad` deep the share `1 - L / 2 quad` falls on it, or
+`quad / 2 L` when they are longer than the top. Without that the tint
+overshot on the far terrain as it is -- stepped every block or two at quads
+of 32 and 64, its walls most of what a low eye sees -- where most trees
+stand on tops hidden behind the next wall.
+
+**How far out it shows.** The tint is the far tops' everywhere past the
+fade, out to the far terrain's edge, and it grows as the line of sight
+flattens. Worked out by the same formula (not measured on screen), with
+the crossed boxes' areas: from the gate's hill eye, a top 2.2 km off shows
+4.5% tree colour, 5 km off 8%, 20 km off 27% under 53% haze, 60 km off two
+thirds under 90% haze; from a low flight 60 blocks over the ground, 15% at
+10 km; from 660 blocks up, 3% at 2.2 km. (The two 2.2 km figures were
+worked out with the fade ending at 2.5 pixels, the tallest trees there
+still partly drawn; gone at 3, every tree there is tint, which adds a few
+tenths of a point.) So near the horizon the tops are mostly the trees'
+colour, and the haze is most of what is seen there.
+
+Measured (`a_fading_wood_keeps_its_colour`): wooded land 2.2 km off,
+the middle 600 x 30 pixels of 1920 x 1080 all land, drawn with every tree
+whole and no tint against no tree and all tint; the largest channel of the
+mean colour, on the image's 0-255 scale:
+
+| eye over the spawn | no tint | the share from above (#433's first wording) | line of sight, not held to the top's depth (first built) | **line of sight, held (built)** | the game's own fade |
+|---|--:|--:|--:|--:|--:|
+| hill (300) | 0.5 | 0.5 | 0.8 | **0.3** | 0.2 |
+| low flight (100) | 0.4 | 0.4 | 1.1 | **0.4** | 0.0 |
+| high flight (700) | 1.2 | 1.0 | -- | **0.1** | 0.1 |
+
+From the hill and the low eye a wood's trees change the land little at
+this distance (walls, and trees hidden behind them); from the high eye,
+which sees the tops, the trees are 1.2 off bare ground and the share from
+above leaves 1.0 of it: that eye is what holds the test to seeing a missing
+tint. The bound is 0.6. With the trees gone at 3 pixels rather than 2.5
+(the owner's choice, below) the game's fade is the same to a tenth at all
+three eyes, and `forest_fading.png`, drawn at 2.5, is within its tolerance
+(0.03% of its pixels differ, where 0.5% may): at this distance only the
+tallest trees still fade -- they are gone at 2.2 km -- and what they no
+longer cover, the tint shows.
+
+**What is guaranteed** (every claim a test):
+
+| | test |
+|---|---|
+| a far tree is the world's tree, on its quad's top, in exactly one patch of a level | `cubara_world::far_trees` tests |
+| at quads of 8, where level 3 stands it, the same trunk and height | `a_far_tree_at_quads_of_8_stands_where_level_3_stands_it` |
+| a quad's wooded share is the share of its columns the placement's own rule lets a tree grow on | `a_quads_share_is_the_columns_a_tree_may_grow_on` |
+| the stand-in against level 3's silhouette at the ring edge: foot and height exact, outline, T3 and seen colour within bounds | `a_tree_is_the_same_tree_at_every_distance` (`trees.rs`'s `bounds::FAR_*`) |
+| that check fails for a far tree a block up, on another quad's top, of one height, a block wider, unshaded, in the log's colour | `the_far_tree_check_sees_a_wrong_far_tree` |
+| on screen at the ring edge, 15% of the trees' pixels at most, colour within 1.0 | `a_wood_swaps_nothing_where_the_voxels_end`, goldens `forest_far_edge_level_3`, `forest_far_edge_far` |
+| the fade keeps a wood's colour within 0.6, nearer the trees than the share from above | `a_fading_wood_keeps_its_colour`, golden `forest_fading` |
+| a frame draws the trees in view, in reach and not in the voxels' box | `a_frame_draws_the_trees_in_view_and_in_reach` |
+| the trees handed to the GPU hold every tree a frame from an eye within the margin shows, over random eyes and views at 1080 and 1664 rows | `the_trees_in_reach_hold_every_tree_a_frame_within_the_margin_shows` |
+| they are worked out again only when they can change: never for a standing eye or a patch beyond reach | `the_trees_in_reach_are_worked_out_again_only_when_they_can_change`, `the_far_trees_are_worked_out_again_only_when_they_can_change` |
+| the window's frame hands the trees in reach to the GPU, at the frame's own height | `a_frame_hands_the_far_trees_in_reach_to_the_gpu` |
+| a tree is whole to 1.3 to 1.9 km at 1080 rows and gone at 1.6 to 2.2 km (`FULL_PX`, `GONE_PX`) | `a_tree_fades_between_full_and_gone_by_its_size_on_screen` |
+| the shader drops only trees off screen: never one whose box the frustum can see, at either aspect | `the_shader_drops_only_trees_off_screen` |
+
+**What it costs.** The first build culled the trees on the CPU every frame
+(squares of 128 blocks, then each tree) and uploaded the ones in view
+whenever they changed -- every frame the camera turned. The lead's quiet
+bench of it (M3, Medium, 1920 x 1080, 2026-11-27): the gate's ground and
+hill eyes at 992 and 935 FPS against 1,106 and 1,064 with `--far-trees
+off`, CPU/frame +0.052 and +0.069 ms; at 2560 x 1664, 17 and 19% fewer
+FPS; the flight eye, which draws no far tree, 9% fewer -- the tint. The gate
+fell to Low. Three changes since:
+
+- **Nothing a frame does on the CPU scales with the trees.** The trees
+  within their reach plus `REACH_MARGIN` (64 blocks, chosen, not derived)
+  of where the eye stood are worked out (`FarTreeSet::in_reach`) and
+  uploaded only when `ReachCache` says they can have changed: the eye moved
+  past the margin, the anchor, the screen's height or the fade changed, the
+  voxels' box moved, or a patch came or went within reach of where they
+  were worked out. A standing eye -- every gate eye, however the camera
+  turns -- works them out once; a flight, every 64 blocks it flies.
+  `far_trees.wgsl` drops, in its first lines, a tree faded out or off
+  screen: a sphere about its middle that holds it at every size it fades
+  through (`StandIn::radius`) behind the eye or past a side plane, by a
+  bound on the plane's normal read from the view-projection.
+  `FarTreeSet::visible`, the per-tree definition of what a frame shows, is
+  now what the drawing is held to and what a census counts; no frame works
+  it out.
+- **The tint reads three faces, not five, with no local array**: a
+  stand-in's top and, along each horizontal axis, its side towards the eye
+  (the other faces away: a projected area of nothing), and the distance
+  within which every tree is whole is worked out once (`TintGpu`'s
+  `view.y`), not per vertex. The same arithmetic: `forest_fading.png` and
+  the fade's numbers are unchanged.
+- **The far trees' shader compiles on DX12**: the first wrote a corner's
+  coordinates through a varying index (`p[axis] = ...`), which DX12's shader
+  compiler cannot address; the corner is now a mask.
+
+**Where the fade ends: the owner's choice after the second quiet bench
+(2026-11-30).** The lead benched the cost cut quietly (M3 on AC, Medium,
+1920 x 1080) with the far trees gone at 2.5 pixels and at 3, each against
+`--far-trees off`, at the gate's hill eye -- the eye that holds 1,000 FPS
+by the least. Gone at 2.5 they cost it 5.6% and left about 1% over 1,000
+FPS (1,011 and 1,006 in two runs); gone at 3, 3.9% (1,030 and 1,022). The
+two pictures look nearly the same. The owner chose 3: `GONE_PX` is 3 since,
+and the counts below are at 3.
+
+Counted along the bench's camera path (`far_trees_census`'s
+`far_trees_drawn`, Medium; High hands over and shows the same):
+
+| screen, gate eye | far trees held | handed to the GPU (vertex shader runs) | shown a frame (most) | triangles shown |
+|---|--:|--:|--:|--:|
+| 1920 x 1080, ground | 29,359 | 2,280 (72,960) | 481 (539) | 7,704 |
+| 1920 x 1080, hill | 29,359 | 2,217 (70,944) | 489 (547) | 7,818 |
+| 1920 x 1080, flight | 20,362 | 0 | 0 | 0 |
+| 2560 x 1664, ground | 80,411 | 7,046 (225,472) | 1,453 (1,491) | 23,256 |
+| 2560 x 1664, hill | 80,411 | 6,987 (223,584) | 1,481 (1,516) | 23,702 |
+| 2560 x 1664, flight | 76,534 | 1,065 (34,080) | 0 | 0 |
+
+A tree handed over but not shown costs its 32 vertex shader runs up to the
+drop (the fade, one matrix product and four comparisons); one shown, the
+whole shader, as before. A taller screen draws trees whole further out, so
+three times as many at 1664 rows as at 1080. The fade is what decides the
+count (`GONE_PX`, one constant): at the 1080-row hill eye, gone at 2 pixels
+drew 1,587 trees in the first build's count; gone at 2.5 the census above
+counted 3,712 handed over and 854 shown (910 at most, 13,672 triangles);
+gone at 3, 2,217 and 489 -- 40% fewer handed over and 43% fewer shown. One
+box for the canopy would be 10 triangles a tree for the third of each
+tree's pixels changing at the ring edge measured above.
+
+No FPS here: the gate and flight rows are the lead's, on a quiet machine
+(`--bench gate`, `--bench flight`). `--bench` logs the trees handed to the
+GPU and their vertex shader runs. `--far-trees off` draws the same commit's
+bare far ground -- the window, the benches, a flight and `--screenshot` --
+for an A/B without a second build, as `--fog off` does.
+
+**What is left, and why.**
+
+- *A strip handed over* (§9.11). While the strip the voxels' box gained
+  loads, the far terrain is holed at the box the voxels want, so none of
+  its own trees stand in the strip: the strip's trees are the stand-in's
+  to draw, and they are #459's (§9.11, "its trees") -- level 3's own
+  silhouettes, through the nodes' pipeline, so the hand-over to the
+  strip's nodes changes no pixel. This section's first build drew them as
+  far trees (the crossed boxes at quads of 8 where level 3 stands them, a
+  hair behind); a node of the strip drawn meanwhile kept its silhouettes
+  in front, but where the crossed boxes reach past a silhouette -- an
+  eighth of the trees' pixels, 12.6% at the ring's edge above -- they
+  showed until the strip's last node was drawn: a change at the
+  hand-over. They were dropped for #459's (the lead, 2026-11-30: one
+  implementation per concern, and nothing visibly changes at a
+  hand-over).
+- *Trees over walls.* The tint is the tops'; a tree standing behind a wall
+  and showing over it is not a wall's colour, so the far terrain's walls
+  are never tinted. Measured above as what is left at the low eye.
+- *Cheaper.* A box's three faces share seven corners; with the face's
+  normal taken from the screen derivatives in the fragment shader a tree
+  would shade 20 vertices where it shades 32.
+
+### 9.17 A late swap slides: R6 on the morph (#380)
+
+**What the morph leaves.** The distance morph makes a swap that happens
+where the selection makes it move nothing (§9.6 to §9.6.3): at that frame
+the finer node draws its parent's heights and colours. But a swap happens
+when its meshes have landed, and that is later than the selection asked
+-- on a slow machine, under a fast camera, after a long search (§9.13) --
+and then the finer node arrives at a factor short of 1 and its difference
+from its parent appears on one frame. So does whatever the morph does not
+move at all: ground beside caves and pits, across a node's floor, the
+trees (§9.6's floor). #380's R6 is for those: **a detail swap slides over
+250 ms instead of trading places on one frame**, on top of the morph.
+
+**The rule** (#380 decisions 1 to 6 and amendments A to F; `crates/render/src/fade.rs`):
+
+- **The incoming nodes rise.** A node that replaces drawn ones -- a held
+  node over its space, coarser (it split from it) or finer (they merge into
+  it) -- arrives its swap's `delta` below its place and rises to it over
+  the first half (`MeshedNode::rise`; `streaming::rises_of`).
+- **The outgoing nodes hold, then sink.** A node whose Remove is ready
+  holds at full height for the first half -- everything that replaces it
+  arrived no later, so it finishes rising under it -- then sinks by its
+  `delta` over the second and only then leaves (`Leaving::sink`;
+  `streaming::sink_of`). A node nothing selected replaces (its space left
+  the render distance, or the search is sure it is hidden) leaves at once.
+- **`delta` is one vertical cell of the coarser level** (decision 2): 1
+  block at levels 0 to 2, 4 at level 3 (`NodeKey::cell_height_blocks`),
+  worked out by `cubara-app`, whose level rule it is (amendment A).
+- **Edits never slide** (decision 3): an Insert for a node drawn and not
+  sliding stands at once, whatever its `rise`.
+- **Time is passed in** (decision 4): `Renderer::advance_fades(step)`,
+  the game's `dt`, the flight's real frame time, the pop measure's fixed
+  1/60 s. A node's slide is a pure function of its own times
+  (`fade::lift`).
+- **Overlaps are defined** (decision 5, amendment B): a node asked to
+  leave while still rising rises on through its hold and sinks from full
+  height; a node wanted back while it sinks rises from where it is, over
+  one half; one wanted back while it holds simply stays -- its rise goes
+  on as it was. That last is not the issue's wording ("cancels its sink
+  and returns to full height") made literal but the reading the property
+  test forced: a fresh rise from where it stood ended later than the nodes
+  it had replaced were told, and they sank from under it (seed 1, frame
+  79: a column with nothing at full height over it).
+- **Trees** (amendment C): a node's tree instances go in when its rise is
+  complete and out when its hold ends, so the same oak drawn by old and new
+  hands over at full height.
+- **Cost** (decision 6): only the sliding nodes' origins are rewritten, in
+  one `write_buffer` per frame of the range they span
+  (`ChunkArena::flush_lifts`); nothing on a frame where nothing slides. On a
+  full arena a swap's Remove applies at once -- and, so that nothing it
+  covered is left below its place, every node still rising stands at once
+  too (`Fades::stand_all`; the issue said only the first half: a hole on a
+  full arena would be a see-through pixel that depends on loading).
+
+**Two changes from the issue, and why.**
+
+1. **No node holds below full height** (the lead's amendment of
+   2026-12-01 to decision 2 and amendment B, posted on #380 as amendment
+   G; `fade::HOLD_BIAS = 0`). The
+   issue held a leaving node 0.01 block low to keep it from z-fighting with
+   a replacement that had finished rising. But the held node is the cover
+   over ground whose replacements are still rising under it -- the last of
+   a swap's children lands with its parent's Remove, so for most of every
+   hold -- and a cover a hundredth of a block low opens a slit that high at
+   every seam it shares with a node that is not sliding: two columns of one
+   height draw no face between them, so a grazing ray that passes over the
+   held node and reaches the neighbour's side of the seam below its top is
+   inside the neighbour's ground, where no face looks back, and shows
+   whatever lies beyond. At 0 the cover stands exactly where the node is
+   drawn when nothing slides, so no seam moves. What 0 costs: a
+   replacement that has finished rising is coplanar with the held node
+   until the hold ends -- the coexistence the streaming already had (a
+   swap's first children drawn with their held parent until the last one
+   lands), 125 ms later and never longer. Shown both ways: by geometry
+   (`fade::slit::a_held_node_below_full_height_opens_a_slit_at_its_seam`, a
+   fan of grazing rays over a real slide: the 0.01 lets rays through, 0
+   none), on the GPU
+   (`swap_slide::a_held_node_below_full_height_shows_the_sky_through_its_seam`,
+   the window's renderer at 512 x 384, a block from the seam: a line of
+   sky across the whole view, up to 2,048 pixels in a frame, at 0.01; none
+   at 0), and in the decision-5 property test, where with 0.01 a
+   column has nothing at full height over it for most of a hold
+   (`with_the_issues_bias_a_held_node_is_the_only_cover_and_is_low`). The
+   coexistence against main's, from the issue's fixed-camera setup: below.
+2. **The shaders find a sliding node's floor by rounding** (decision 2 said
+   "no shader change"; it was written before the morph). Since §9.6.3
+   `mesh.wgsl` and `trees.wgsl` find the morph's slab from the node's
+   origin, and a sliding node's origin is lowered by its lift: read as the
+   floor, it would put every sliding node whose floor is a slab's in the
+   slab below, with another factor than its neighbours. `morph.wgsl`'s
+   `node_floor` rounds the lifted height to a multiple of 16 blocks -- a
+   node's floor is one, from an anchor that is a multiple of 4,096 -- which
+   is exact for any lift under 8 blocks (`MAX_LIFT`; the largest `delta`
+   is 4, asserted in `streaming`'s and `fade`'s tests and refused by
+   `ChunkArena::set_lift`). No discard, so hidden-surface removal on the
+   M3 stays on, which is what decision 2's "no shader change" protected.
+   Its CPU twin is `cubara_render::node_floor`
+   (`a_lifted_nodes_slab_is_its_floors`, seen to fail with the unrounded
+   origin).
+
+**Measured: the pop measure** (#380 decision 7, amendment D;
+`flight::tests::print_swap_pop`). The camera stands at the low flight's
+start, (8, 120, 8) looking (1, -0.15, 0.3), while the streaming eye moves
+16 blocks in x eight times, each step drawn until nothing loads or slides;
+every frame is handed 1/60 s; 1920 x 1080. The number is the most pixels
+over the goldens' tolerance that change between two frames, inside the
+union of the screen boxes of every node that left the arena during the
+step -- in either arm, the same union for both -- over every frame of the
+eight steps. Three runs of each arm, the slide on and off, alternating,
+from one binary. With the camera still and only the selection moving, a
+swap here is a late swap by construction: the morph is measured from the
+camera, so the nodes that swap are wherever its factor puts them.
+
+| run | fade on: changed px max | fade off: changed px max | land/nothing flips max, on / off | land-to-land share at the max frame, on / off |
+|---|---|---|---|---|
+| 1 | 3,116 | 7,230 | 31 / 57 | 1.000 / 0.993 |
+| 2 | 3,267 | 7,230 | 31 / 53 | 1.000 / 0.993 |
+| 3 | 3,288 | 7,230 | 31 / 57 | 1.000 / 0.993 |
+| **median** | **3,267** | **7,230** | | |
+
+**2.2 times fewer, not 4: decision 7's done-when is not met.** The worst
+frame of either arm is all land to land: no silhouette moves (its shift is
+0 in every run) and almost no pixel goes between land and nothing (31
+against 57). What changes on it is the texture and the shade over ground
+that stands at one height in both levels -- the coarse cell tiles its
+texture once per cell and darkens per cell, the finer per block (amendment
+D's known limit) -- and a height slide has nothing to spread there: a
+replacement coplanar with what it replaces is below it or not, so each
+switches on one frame. What the slide most likely changes is when: one
+swap's ground no longer switches all on the frame its old node leaves
+(not measured apart). (Not the hold's
+bias: at the issue's 0.01, `CUBARA_HOLD_BIAS=0.01`, one run measures 3,236
+against 7,230 -- the same.) A texture cross-fade would spread the rest, and
+is a shader change outside decision 2: the owner's eye decides whether it
+is worth an issue (amendment D). Nothing got worse: every frame of the
+slide is at most what it is without it, in the coexistence window too
+(the frames in which a held node is drawn beside its replacements: the
+worst of them is the worst of all, 3,116 to 3,288 with the slide against
+7,230 without -- the lead's condition 2), and all eight steps of all three
+runs end on the same frame, byte for byte, in both arms.
+
+**Measured: the flights** (`flight::tests::the_gate_flights_show_no_land_drawn_before_as_nothing`
+and `a_slow_machine_shows_no_land_drawn_before_as_nothing`, this branch's
+release test binary, M3, not quiet -- counts, not timings; the slide off is
+`CUBARA_SWAP_FADE_MS=0`, the same binary):
+
+| flight | slide on: HOLES / FLICKER / STALE | slide off: HOLES / FLICKER / STALE |
+|---|---|---|
+| low | 2 of 1,197 / 2 frames, 1 px / 3; again: 3 of 1,173 / 3 frames, 1 px / 3 | 5 of 1,169 / 5 frames, 1 px / 3; again: 2 of 1,196 / 2 frames, 1 px / 3 |
+| high | 0 of 1,197 / 0 / 0 | |
+| down | 0 of 900 / 0 / 0 | |
+| toward the peak | 0 of 1,800 / 0 / 0 | |
+| low, slow machine (x10) | 219 of 1,200 / 225 frames, worst 13 px / 58 | 225 of 1,200 / 230 frames, worst 14 px / 58 |
+
+Every hole of the low flight, with the slide and without, is §9.13's: the
+stand-in's tree at pixel (530, 369), t 11.14 to 11.21 s (#459, not merged
+here); main counts one or two a flight on a quiet machine. Amendment F's
+STALE on the low flight, two runs each from one binary: 3 and 3 kept
+frames with the slide, 3 and 3 without -- not more. The slow machine's worst frame is the old
+detail's skyline while a swap is late (§9.13: 14 and 16 pixels measured on
+main; it may show 32).
+
+**Not measured here: the cost.** The gate, the flights' frame times and
+`fade_cost_report` are the lead's quiet bench (the PR's commands).
+
+**Pinned by**: `fade::tests` (each phase of a slide; an edit stands; no
+sink or no room leaves at once; the trees' two moments; a node wanted back
+rises from where it is; a full arena stands every rise);
+`fade::property::at_every_instant_some_node_over_every_column_is_at_full_height`
+-- decision 5's property over the real queue and slides, driven by a
+streamer that keeps the streaming's contract, 300 seeded random flights of
+splits and merges with frames of 1 to 70 ms: every column has a node at
+full height over it on every frame, no node moves faster than a delta a
+half, a node leaves only once sunk by its sink, and everything settles
+where it is selected -- and decision 9's two interleavings by name
+(`a_child_still_rising_that_splits_again_rises_on_and_sinks_from_full_height`,
+`a_node_wanted_back_while_it_sinks_rises_from_where_it_is`);
+`streaming::tests::a_node_replacing_a_held_one_rises_by_the_coarser_levels_cell`,
+`a_swapped_node_sinks_by_the_coarser_levels_cell_and_a_dropped_one_not_at_all`,
+`a_mesh_replacing_a_held_node_is_handed_over_to_rise` and
+`no_swap_slides_a_node_further_than_the_renderer_can_follow`;
+`arena::tests::a_lifted_nodes_slab_is_its_floors` and
+`the_shaders_find_a_sliding_nodes_slab_from_its_floor`;
+`render::tests::a_lift_lowers_the_origin_and_the_culling_box_and_survives_a_rebase`
+(the lift lives in the slot, §7's S2); and two GPU tests
+(`crates/render/tests/swap_slide.rs`): the issue's CI test of the
+mechanism (`a_one_block_step_slides_instead_of_popping`: one synthetic
+swap, a one-block step against the sky, 1/60 s a frame, 512 x 384: 9,592
+pixels flip between land and nothing on one frame at once, at most 1,336
+in a frame of the slide's 18 -- 7.2 times fewer, and the test asks for 4 --
+and no frame shows nothing where the frames before and after the swap both
+show land) and the slit. The measurement is `flight::tests::print_swap_pop`
+(ignored, minutes).
+
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
 The arena had two constants, 8 million vertices and 12 million indices,

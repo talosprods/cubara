@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 use std::sync::Arc;
 
-use cubara_render::{MeshedNode, NodeId, Renderer};
+use cubara_render::{Leaving, MeshedNode, NodeId, Renderer};
 use cubara_voxel::{BlockRegistry, ChunkCoord};
 use cubara_world::mesh::{sort_batch, BuiltNode, MeshPool};
 use cubara_world::node::{self, NodeKey};
@@ -120,6 +120,83 @@ fn root_of(node: NodeKey) -> NodeKey {
         n = n.parent();
     }
     n
+}
+
+/// **How far a detail swap slides** (issue #380, R6, decision 2): one
+/// vertical cell of the coarser of the two levels it swaps between --
+/// `NodeKey::cell_height_blocks`, 1 block at levels 0 to 2, 4 at level 3.
+/// The renderer cannot work it out: the level rule is `cubara-world`'s
+/// (amendment A).
+fn swap_delta(coarser: u32) -> f32 {
+    NodeKey::new(coarser, [0, 0, 0]).cell_height_blocks() as f32
+}
+
+/// How far below its place each of `arriving` comes in (issue #380,
+/// amendment A): its swap's [`swap_delta`] when it replaces a drawn node the
+/// selection has moved on from -- a `held` node over its space, coarser (it
+/// split) or finer (they merge into it) -- and 0 when it replaces nothing
+/// drawn: an edge node new to the render distance, ground first seen, an
+/// edit (which the renderer stands at once whatever this says). The
+/// coarser of the two sets the delta; the largest, should it replace
+/// several.
+///
+/// Its work is the held nodes times the levels above them, plus the
+/// arrivals times theirs -- never a node's descendants, which at level 3
+/// are hundreds.
+fn rises_of<S: BuildHasher>(arriving: &[NodeKey], held: &HashSet<NodeKey, S>) -> Vec<f32> {
+    let mut rise = vec![0.0f32; arriving.len()];
+    if held.is_empty() {
+        return rise;
+    }
+    let at: HashMap<NodeKey, usize> = arriving.iter().enumerate().map(|(i, &n)| (n, i)).collect();
+    // A held node under an arrival: they merge into it.
+    for &h in held {
+        let mut up = h;
+        while up.level < ROOT_LEVEL {
+            up = up.parent();
+            if let Some(&i) = at.get(&up) {
+                rise[i] = rise[i].max(swap_delta(up.level));
+            }
+        }
+    }
+    // A held node over an arrival: it split.
+    for (i, &n) in arriving.iter().enumerate() {
+        let mut up = n;
+        while up.level < ROOT_LEVEL {
+            up = up.parent();
+            if held.contains(&up) {
+                rise[i] = rise[i].max(swap_delta(up.level));
+            }
+        }
+    }
+    rise
+}
+
+/// How far a drawn node sinks before it leaves (issue #380, amendment A):
+/// its swap's [`swap_delta`] when the selection draws its space with other
+/// nodes -- finer (it split) or coarser (it merged) -- and 0 when nothing
+/// selected does (its space left the render distance) or it is still
+/// selected (the search is sure nothing of it can be seen): those leave at
+/// once, as every node did before. `tiling` is scratch.
+fn sink_of(node: NodeKey, selection: &Selection, tiling: &mut Vec<NodeKey>) -> f32 {
+    tiling.clear();
+    selection.tiling(node, tiling);
+    if tiling.is_empty() || tiling.contains(&node) {
+        return 0.0;
+    }
+    swap_delta(tiling.iter().map(|n| n.level).fold(node.level, u32::max))
+}
+
+/// `ids`, each with the sink [`sink_of`] gives it under `selection`: what
+/// the renderer is handed to drop.
+fn leaving(ids: Vec<NodeId>, selection: &Selection) -> Vec<Leaving> {
+    let mut tiling = Vec::new();
+    ids.into_iter()
+        .map(|id| Leaving {
+            id,
+            sink: sink_of(NodeKey::new(id.level, id.pos), selection, &mut tiling),
+        })
+        .collect()
 }
 
 /// What a search's answer selected: every node of the render distance
@@ -798,6 +875,7 @@ pub(crate) fn to_meshed_node(built: BuiltNode) -> Option<MeshedNode> {
         local_aabb: geometry.local_aabb,
         trees: tree_placements(&built.trees),
         tree_model,
+        rise: 0.0,
     })
 }
 
@@ -1261,7 +1339,7 @@ impl NodeStreaming {
         laps: &mut impl Laps,
     ) {
         let Answered { unload, load } = self.take_answer(done);
-        renderer.apply_node_updates(unload, std::iter::empty());
+        renderer.apply_node_updates(leaving(unload, &self.selection), std::iter::empty());
         laps.count(Count::Asked, load.len() as u64);
         // One snapshot for the whole batch (issue #387 decision 2): every job
         // this search starts meshes the same world, and shares the one copy.
@@ -1502,7 +1580,7 @@ impl NodeStreaming {
         // (#262). Release those in the *same* call, so the coarse node and the
         // fine ones that replace it are never both in the arena -- and never
         // neither.
-        let released = self.release_held(laps);
+        let released = leaving(self.release_held(laps), &self.selection);
         laps.lap(Phase::Held);
         renderer.apply_node_updates(released, meshed);
         laps.lap(Phase::Meshes);
@@ -1513,7 +1591,7 @@ impl NodeStreaming {
     /// remembered, each node still selected made resident -- and what the
     /// renderer is to upload.
     fn take_meshes(&mut self, built: Vec<BuiltNode>) -> Vec<MeshedNode> {
-        sort_batch(built)
+        let mut meshed: Vec<MeshedNode> = sort_batch(built)
             .into_iter()
             .filter_map(|built| {
                 if self.links.get(&built.node) != Some(&built.links) {
@@ -1533,7 +1611,17 @@ impl NodeStreaming {
                 self.resident.insert(built.node);
                 to_meshed_node(built)
             })
-            .collect()
+            .collect();
+        // A node replacing a held one comes in below its place and rises
+        // (issue #380, R6): what it replaces is drawn until it is up.
+        let arriving: Vec<NodeKey> = meshed
+            .iter()
+            .map(|m| NodeKey::new(m.id.level, m.id.pos))
+            .collect();
+        for (m, rise) in meshed.iter_mut().zip(rises_of(&arriving, &self.held)) {
+            m.rise = rise;
+        }
+        meshed
     }
 
     /// Let go of the held nodes that can leave now ([`can_unload_each`]), and
@@ -1672,7 +1760,9 @@ impl NodeStreaming {
 
     /// The blocks the terrain and its trees are made of: what the far
     /// terrain's stand-in grows the strip's trees from (#459,
-    /// `FarStreaming::with_trees`), so they are the nodes' own.
+    /// `FarStreaming::with_trees`), so they are the nodes' own, and what
+    /// the far terrain's own trees are placed with (issue #433 item 1,
+    /// `FarStreaming::with_far_trees`).
     pub fn blocks(&self) -> TerrainBlocks {
         self.blocks
     }
@@ -1723,6 +1813,112 @@ fn boxes_in_blocks(nodes: Vec<NodeKey>) -> Vec<BlockBox> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #380, amendment A: a node that replaces a held one comes in
+    /// one cell of the coarser level low -- whether it split from it (the
+    /// held node is coarser, however many levels) or they merge into it --
+    /// and a node that replaces nothing drawn does not.
+    #[test]
+    fn a_node_replacing_a_held_one_rises_by_the_coarser_levels_cell() {
+        let top = NodeKey::new(3, [0, 0, 0]);
+        let mid = NodeKey::new(2, [1, 0, 0]);
+        let low = NodeKey::new(1, [2, 0, 0]);
+        assert_eq!(mid.parent(), top);
+        assert_eq!(low.parent(), mid);
+        let elsewhere = NodeKey::new(1, [40, 0, 0]);
+        let held = |n: &[NodeKey]| n.iter().copied().collect::<NodeSet>();
+        // Split: below a held level-3 node, one and two levels down.
+        assert_eq!(
+            rises_of(&[mid, low, elsewhere], &held(&[top])),
+            [4.0, 4.0, 0.0]
+        );
+        // Split below level 3: a level-2 cell.
+        assert_eq!(rises_of(&[low], &held(&[mid])), [1.0]);
+        // Merge: into level 2 and, two levels up, into level 3.
+        assert_eq!(rises_of(&[mid], &held(&[low])), [1.0]);
+        assert_eq!(rises_of(&[top], &held(&[low])), [4.0]);
+        // Nothing held over or under it.
+        assert_eq!(rises_of(&[mid], &held(&[elsewhere])), [0.0]);
+        assert_eq!(rises_of(&[mid], &NodeSet::default()), [0.0]);
+    }
+
+    /// Issue #380, amendment A, through the streamer: the mesh of a node
+    /// whose parent is held is handed to the renderer to rise by the
+    /// parent's cell; with nothing held over it, to stand at once.
+    #[test]
+    fn a_mesh_replacing_a_held_node_is_handed_over_to_rise() {
+        let world = World::new();
+        let surface = world.surface_height(8, 8);
+        let child = NodeKey::containing(ChunkCoord::from_block(8, surface, 8), 0);
+        let parent = child.parent();
+        let snapshot = Arc::new(world.snapshot());
+        let mut rises = Vec::new();
+        for held in [true, false] {
+            let mut s = real_streaming();
+            s.selection = Selection::of([child]);
+            if held {
+                s.held.insert(parent);
+                s.resident.insert(parent);
+            }
+            s.mesh_pool
+                .request(&snapshot, &s.registry, &s.layer_of, child, s.blocks);
+            let mut built = Vec::new();
+            for _ in 0..4_000 {
+                built.extend(s.mesh_pool.poll());
+                if !built.is_empty() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let meshed = s.take_meshes(built);
+            assert_eq!(meshed.len(), 1, "the surface's node has nothing to draw");
+            rises.push(meshed[0].rise);
+        }
+        assert_eq!(rises, [swap_delta(parent.level), 0.0]);
+    }
+
+    /// Issue #380, amendment A: a node the selection draws with others
+    /// sinks one cell of the coarser level before it leaves; one whose space
+    /// nothing selected draws, or that is still selected, leaves at once.
+    #[test]
+    fn a_swapped_node_sinks_by_the_coarser_levels_cell_and_a_dropped_one_not_at_all() {
+        let node = NodeKey::new(2, [0, 0, 0]);
+        let mut tiling = Vec::new();
+        let split = Selection::of(node.each_child());
+        assert_eq!(sink_of(node, &split, &mut tiling), 1.0);
+        let deeper = Selection::of(node.each_child().flat_map(|c| c.children()));
+        assert_eq!(sink_of(node, &deeper, &mut tiling), 1.0);
+        let merged = Selection::of([node.parent()]);
+        assert_eq!(sink_of(node, &merged, &mut tiling), 4.0);
+        assert_eq!(
+            sink_of(node.each_child().next().unwrap(), &split, &mut tiling),
+            0.0
+        );
+        let gone = Selection::of([NodeKey::new(3, [9, 0, 0])]);
+        assert_eq!(sink_of(node, &gone, &mut tiling), 0.0);
+        let kept = Selection::of([node]);
+        assert_eq!(sink_of(node, &kept, &mut tiling), 0.0);
+        // The renderer is handed each id with its sink.
+        assert_eq!(
+            leaving(vec![to_node_id(node)], &merged),
+            [Leaving {
+                id: to_node_id(node),
+                sink: 4.0
+            }]
+        );
+    }
+
+    /// The renderer finds a sliding node's floor only while it is drawn
+    /// under `cubara_render::MAX_LIFT` blocks low (`node_floor`): no swap
+    /// slides one that far.
+    #[test]
+    fn no_swap_slides_a_node_further_than_the_renderer_can_follow() {
+        for level in 0..=ROOT_LEVEL {
+            assert!(swap_delta(level) < cubara_render::MAX_LIFT, "level {level}");
+        }
+        assert_eq!(swap_delta(0), 1.0);
+        assert_eq!(swap_delta(3), 4.0);
+    }
 
     /// Issue #424: the far terrain is left out only on the search's own
     /// word, about the chunk the eye is in, with nothing pending.
@@ -1880,7 +2076,9 @@ mod tests {
                 size: (1, 1),
                 quality: crate::far_streaming::FarQuality::Off,
                 far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
+                far_trees: true,
                 morph: true,
+                swap_fade: cubara_render::FADE,
             };
             let mut links: HashMap<NodeKey, visibility::NodeLinks> = HashMap::new();
             let mut resident: HashSet<NodeKey> = HashSet::new();
@@ -3904,7 +4102,9 @@ mod tests {
                 size: (1, 1),
                 quality: crate::far_streaming::FarQuality::Off,
                 far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
+                far_trees: true,
                 morph: true,
+                swap_fade: cubara_render::FADE,
             };
             let mut links: HashMap<NodeKey, visibility::NodeLinks> = HashMap::new();
             // The streamer's own sets, with its hasher; the links and what
