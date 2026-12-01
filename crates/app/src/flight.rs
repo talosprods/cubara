@@ -1195,9 +1195,16 @@ impl FlightReport {
     pub fn lifts_line(&self) -> String {
         use crate::frame_work::Count;
         let dist = |what: Count, scale: u64| {
-            let mut v: Vec<u64> = self.frame_work.iter().map(|f| f.count(what) * scale).collect();
+            let mut v: Vec<u64> = self
+                .frame_work
+                .iter()
+                .map(|f| f.count(what) * scale)
+                .collect();
             v.sort_unstable();
-            let at = |q: usize| v.get((v.len() * q / 1000).min(v.len().saturating_sub(1))).copied();
+            let at = |q: usize| {
+                v.get((v.len() * q / 1000).min(v.len().saturating_sub(1)))
+                    .copied()
+            };
             match (at(500), at(990), v.last()) {
                 (Some(a), Some(b), Some(c)) => format!("{a}/{b}/{c}"),
                 _ => "-".to_string(),

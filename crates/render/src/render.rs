@@ -3380,14 +3380,18 @@ mod tests {
             pos: [x, 0, 0],
         };
         for x in 0..10 {
-            assert!(r.arena.insert(&r.queue, id(x), [16 * x, 0, 0], 1.0, &mesh, local));
+            assert!(r
+                .arena
+                .insert(&r.queue, id(x), [16 * x, 0, 0], 1.0, &mesh, local));
         }
         // Slots 1, 4 and 7 freed and taken again: 7, 4, 1.
         for x in [1, 4, 7] {
             r.arena.remove(id(x));
         }
         for x in [11, 14, 17] {
-            assert!(r.arena.insert(&r.queue, id(x), [16 * x, 0, 0], 1.0, &mesh, local));
+            assert!(r
+                .arena
+                .insert(&r.queue, id(x), [16 * x, 0, 0], 1.0, &mesh, local));
         }
         assert_eq!(
             [11, 14, 17, 2].map(|x| r.arena.node_index(id(x))),
@@ -3481,7 +3485,10 @@ mod tests {
         r.set_far_shown(false);
         let (hidden, drawn) = frame(&mut r);
         assert_eq!(drawn, 0, "far trees drawn while the far terrain is not");
-        assert!(hidden == bare, "far trees on screen while the far terrain is not");
+        assert!(
+            hidden == bare,
+            "far trees on screen while the far terrain is not"
+        );
         r.set_far_shown(true);
         let (again, drawn) = frame(&mut r);
         assert_eq!(drawn, 20);

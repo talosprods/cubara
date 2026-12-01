@@ -3614,6 +3614,7 @@ sees it further from the trees than the summed faces at 2.2 km.
 | the trees handed to the GPU hold every tree a frame from an eye within the margin shows, over random eyes and views at 1080 and 1664 rows | `the_trees_in_reach_hold_every_tree_a_frame_within_the_margin_shows` |
 | they are worked out again only when they can change: never for a standing eye or a patch beyond reach | `the_trees_in_reach_are_worked_out_again_only_when_they_can_change`, `the_far_trees_are_worked_out_again_only_when_they_can_change` |
 | the window's frame hands the trees in reach to the GPU, at the frame's own height | `a_frame_hands_the_far_trees_in_reach_to_the_gpu` |
+| none is drawn while none of the far terrain is: the frame is the one with no far trees | `the_far_trees_are_not_drawn_while_the_far_terrain_is_not` |
 | a tree is whole to 1.3 to 1.9 km at 1080 rows and gone at 1.6 to 2.2 km (`FULL_PX`, `GONE_PX`) | `a_tree_fades_between_full_and_gone_by_its_size_on_screen` |
 | the shader drops only trees off screen: never one whose box the frustum can see, at either aspect | `the_shader_drops_only_trees_off_screen` |
 
@@ -3650,6 +3651,11 @@ fell to Low. Three changes since:
 - **The far trees' shader compiles on DX12**: the first wrote a corner's
   coordinates through a varying index (`p[axis] = ...`), which DX12's shader
   compiler cannot address; the corner is now a mask.
+- **Not underground** (#477): the trees stand on the far terrain, so while
+  none of it can be seen (`Renderer::set_far_shown`, #424) they are neither
+  worked out nor drawn. Before, an eye shut in underground still handed the
+  GPU every tree in reach each frame -- 2,000 to 7,000 at the gate's eyes
+  (the table below), 70,000 to 225,000 vertex shader runs -- all hidden.
 
 **Where the fade ends: the owner's choice after the second quiet bench
 (2026-11-30).** The lead benched the cost cut quietly (M3 on AC, Medium,
@@ -3758,9 +3764,15 @@ trees (§9.6's floor). #380's R6 is for those: **a detail swap slides over
 - **Trees** (amendment C): a node's tree instances go in when its rise is
   complete and out when its hold ends, so the same oak drawn by old and new
   hands over at full height.
-- **Cost** (decision 6): only the sliding nodes' origins are rewritten, in
-  one `write_buffer` per frame of the range they span
-  (`ChunkArena::flush_lifts`); nothing on a frame where nothing slides. On a
+- **Cost** (decision 6): only the sliding nodes' origins are rewritten,
+  one `write_buffer` per run of adjacent sliding slots, from the arena's
+  own copy (`ChunkArena::flush_lifts`, #477); nothing on a frame where
+  nothing slides. As first built it wrote the range from the lowest
+  sliding slot to the highest; slots are reused last-in-first-out, so
+  after some streaming that range tends towards the whole used prefix
+  (LIFTS_PLACEHOLDER). `--bench flight` prints a `LIFTS` line: per frame, the
+  bytes written, the writes, and the range one write would have covered,
+  p50/p99/max. On a
   full arena a swap's Remove applies at once -- and, so that nothing it
   covered is left below its place, every node still rising stands at once
   too (`Fades::stand_all`; the issue said only the first half: a hole on a

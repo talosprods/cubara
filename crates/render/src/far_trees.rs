@@ -348,7 +348,11 @@ impl StandIn {
             let axis = d / 2;
             let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
             let edges = |a: usize| {
-                let mut e: Vec<f32> = self.boxes.iter().flat_map(|b| [b.min[a], b.max[a]]).collect();
+                let mut e: Vec<f32> = self
+                    .boxes
+                    .iter()
+                    .flat_map(|b| [b.min[a], b.max[a]])
+                    .collect();
                 e.sort_by(f32::total_cmp);
                 e.dedup();
                 e
@@ -362,7 +366,9 @@ impl StandIn {
                     let near = self
                         .boxes
                         .iter()
-                        .filter(|b| b.min[u] < mu && mu < b.max[u] && b.min[v] < mv && mv < b.max[v])
+                        .filter(|b| {
+                            b.min[u] < mu && mu < b.max[u] && b.min[v] < mv && mv < b.max[v]
+                        })
                         .max_by(|a, b| {
                             let plane = |x: &StandInBox| {
                                 if d.is_multiple_of(2) {

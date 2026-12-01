@@ -5080,7 +5080,11 @@ fn a_fading_wood_keeps_its_colour_out_to_20_km() {
     let (_, height) = FADING_EYES[2];
     let eye = glam::DVec3::new(8.0, height, 8.0);
     let (far, placements) = far_wood_around(eye);
-    assert!(placements.len() > 100_000, "only {} trees", placements.len());
+    assert!(
+        placements.len() > 100_000,
+        "only {} trees",
+        placements.len()
+    );
     let density = cubara_world::far_trees::density(real_blocks());
     let Some(bands) = distance_bands(&far, eye) else {
         headless::skip_or_require_gpu("a_fading_wood_keeps_its_colour_out_to_20_km");
@@ -5094,8 +5098,7 @@ fn a_fading_wood_keeps_its_colour_out_to_20_km() {
             view: TintView::LineOfSight,
             area,
         };
-        render_far_with_trees(&far, shot, far_wood_shot(eye, Lighting::default()))
-            .expect("a GPU")
+        render_far_with_trees(&far, shot, far_wood_shot(eye, Lighting::default())).expect("a GPU")
     };
     let whole = render(Fade::WHOLE, TintArea::default(), true);
     let bare = render_far_with_trees(
@@ -5182,9 +5185,15 @@ fn fading_wood_by_distance_report() {
         )
         .expect("a GPU");
         let tints = [
-            ("tint summed", render(Fade::GONE, TintArea::FacesSummed, false)),
+            (
+                "tint summed",
+                render(Fade::GONE, TintArea::FacesSummed, false),
+            ),
             ("tint seen", render(Fade::GONE, TintArea::Seen, false)),
-            ("game summed", render(Fade::GAME, TintArea::FacesSummed, true)),
+            (
+                "game summed",
+                render(Fade::GAME, TintArea::FacesSummed, true),
+            ),
             ("game seen", render(Fade::GAME, TintArea::Seen, true)),
         ];
         for ((band, _, _), mask) in FAR_WOOD_BANDS.iter().zip(&bands) {
