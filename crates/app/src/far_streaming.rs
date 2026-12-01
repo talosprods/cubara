@@ -1239,7 +1239,7 @@ impl FarPlan {
                 .filter(|k| !self.heights.contains_key(k))
                 .collect();
             if !missing.is_empty() {
-                let order = ask_order(&drawn, box_wanted);
+                let order = ask_order(&drawn, box_wanted, far::root_level_for(view.radius));
                 missing.sort_by_cached_key(|&k| (order(k), k));
                 for k in missing {
                     let urgency = if order(k) == VOXELS_WILL_DRAW {
@@ -1316,23 +1316,6 @@ impl FarPlan {
     }
 }
 
-/// **The order the selection asks for missing patches in** (#465), as a
-/// key to sort by -- the lower first, then the patch's own key (finest
-/// first, rule 1):
-///
-/// - `0`: ground nothing `drawn` covers any of -- a hole until it comes.
-///   After a jump that is the old box's ground, which its voxels drew and
-///   let go of: the far band's holes after a jump of 1 to 1.5 km.
-/// - `1`: ground outside `box_wanted`, the box the voxels draw once loaded:
-///   the far terrain's own for as long as the eye stays.
-/// - `2` ([`VOXELS_WILL_DRAW`]): ground inside it -- the far terrain's only
-///   until the voxels draw it (after a jump, `streaming::opening_far_hole`;
-///   or a strip whose stand-in is not generated yet). Asked for behind
-///   everything, in the prefetch's queue.
-///
-/// By key alone the finest came first, and after a jump the finest patches
-/// over the box -- ground the voxels were about to draw -- went ahead of
-/// the horizon's.
 /// Where the far terrain draws, for [`far_takes_over`]: whether it is on,
 /// its hole, and the eye its selection was made at and how far that
 /// reaches.
@@ -1377,14 +1360,38 @@ fn far_takes_over(reach: FarReach, drawn: impl Fn(PatchKey) -> bool, node: NodeK
 /// [`ask_order`]'s last class: ground the voxels will draw.
 const VOXELS_WILL_DRAW: u8 = 2;
 
-fn ask_order(drawn: &HashSet<PatchKey>, box_wanted: Hole) -> impl Fn(PatchKey) -> u8 + '_ {
-    let top = drawn.iter().map(|k| k.level).max().unwrap_or(0);
+/// **The order the selection asks for missing patches in** (#465), as a
+/// key to sort by -- the lower first, then the patch's own key (finest
+/// first, rule 1):
+///
+/// - `0`: ground nothing `drawn` covers any of -- a hole until it comes.
+///   After a jump that is the old box's ground, which its voxels drew and
+///   let go of: the far band's holes after a jump of 1 to 1.5 km.
+/// - `1`: ground outside `box_wanted`, the box the voxels draw once loaded:
+///   the far terrain's own for as long as the eye stays.
+/// - `2` ([`VOXELS_WILL_DRAW`]): ground inside it -- the far terrain's only
+///   until the voxels draw it (after a jump, `streaming::opening_far_hole`;
+///   or a strip whose stand-in is not generated yet). Asked for behind
+///   everything, in the prefetch's queue.
+///
+/// By key alone the finest came first, and after a jump the finest patches
+/// over the box -- ground the voxels were about to draw -- went ahead of
+/// the horizon's.
+///
+/// `top` is the roots' level (`far::root_level_for`): a patch is covered
+/// by any drawn patch up to there, and covers in part any drawn one under
+/// it, whatever the drawn set's own coarsest level.
+fn ask_order(
+    drawn: &HashSet<PatchKey>,
+    box_wanted: Hole,
+    top: u32,
+) -> impl Fn(PatchKey) -> u8 + '_ {
     // Every patch some drawn patch lies in: covered in part.
     let over_drawn: HashSet<PatchKey> = drawn.iter().flat_map(|&k| ancestors(k, top)).collect();
     move |k: PatchKey| {
         let covered = drawn.contains(&k)
             || over_drawn.contains(&k)
-            || ancestors(k, top.max(k.level)).any(|a| drawn.contains(&a));
+            || ancestors(k, top).any(|a| drawn.contains(&a));
         let [ox, oz] = k.origin().map(|o| o as f64);
         if !covered {
             0
@@ -2968,7 +2975,9 @@ mod tests {
             min: [0.0, -1000.0, 0.0],
             max: [384.0, 1000.0, 384.0],
         };
-        let order = ask_order(&drawn, box_wanted);
+        // The roots' level: above every patch here, as in the game.
+        let top = 10;
+        let order = ask_order(&drawn, box_wanted, top);
         // Under the drawn patch and in the box: the voxels', soon.
         assert_eq!(order(PatchKey::new(3, 0, 0)), VOXELS_WILL_DRAW);
         // Under it and out of the box: the far terrain's own.
@@ -2979,7 +2988,7 @@ mod tests {
         // Nothing drawn over any of it: first, in the box or not.
         assert_eq!(order(PatchKey::new(3, 10, 0)), 0);
         let nothing = HashSet::new();
-        assert_eq!(ask_order(&nothing, box_wanted)(PatchKey::new(3, 0, 0)), 0);
+        assert_eq!(ask_order(&nothing, box_wanted, top)(PatchKey::new(3, 0, 0)), 0);
     }
 
     /// The pool forgets the cancelled jobs no worker has taken, in either

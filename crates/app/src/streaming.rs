@@ -1785,6 +1785,13 @@ impl NodeStreaming {
         out
     }
 
+    /// How many drawn nodes out of the render distance wait for the far
+    /// terrain to draw their ground ([`hand_over`](Self::hand_over), #465)
+    /// -- for a measurement's log (`crate::reload`).
+    pub fn waiting_for_far(&self) -> usize {
+        self.beyond.len()
+    }
+
     /// Nothing left to do for this camera: no search running or due, nothing
     /// being meshed, nothing drawn in place of what replaces it. What a
     /// finished frame waits for (`crate::flight`).
