@@ -442,7 +442,7 @@ pub enum Watertight {
     Seal,
     /// [`Seal`](Self::Seal), and the T-junctions it leaves short of the
     /// overlap the mesher's own push gave them split, at every coarse level:
-    /// every T-junction left is as main draws it.
+    /// every T-junction left keeps the overlap main gives it.
     SplitWeakened,
     /// [`Seal`](Self::Seal), and every T-junction of level 3 split -- where
     /// most of them are, on the risers of the coarsest level.
@@ -484,10 +484,12 @@ impl Watertight {
 ///
 /// **Why this one** (§9.18): it is the cheapest that closes #469's eyes.
 /// [`Watertight::Seal`] costs nothing and opens new holes -- at the down
-/// eye itself, and at T-junctions seen from any angle -- and
-/// [`Watertight::SplitAll`] closes no hole more in any sweep, for three to
-/// four times the triangles (+5.15% and +6.10% at the gate's ground and
-/// hill eyes, against +1.15% and +1.88%).
+/// eye itself, and at T-junctions seen from any angle. What
+/// [`Watertight::SplitAll`] closes beyond it are the T-junctions left with
+/// main's overlap, which open only seen within a degree or so of edge-on,
+/// as main's do; for that it draws three to four times the triangles
+/// (+5.15% and +6.10% at the gate's ground and hill eyes, against +1.15%
+/// and +1.88%).
 pub const WATERTIGHT: Watertight = if cfg!(feature = "watertight-seal") {
     Watertight::Seal
 } else if cfg!(feature = "watertight-split-l3") {
