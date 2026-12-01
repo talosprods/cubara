@@ -1469,6 +1469,8 @@ mod tests {
     #[test]
     #[ignore = "GPU, minutes: cargo test -p cubara --bin cubara transition_study -- --ignored --nocapture"]
     fn transition_study_report() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         // `CUBARA_STUDY_SCHEDULES=default` (or `half`) runs one of the two.
         let which = std::env::var("CUBARA_STUDY_SCHEDULES").unwrap_or_default();
         let mut report = String::new();

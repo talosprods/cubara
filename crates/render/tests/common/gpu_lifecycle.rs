@@ -1,8 +1,9 @@
 //! One lock around every `wgpu::Instance`/adapter/device creation and
 //! teardown in a test binary -- shared by every GPU integration test in this
-//! crate (`#[path = "common/gpu_lifecycle.rs"] mod gpu_lifecycle;`), so there
-//! is one copy of it (`ARCHITECTURE.md` Rule 5), not one per test file that
-//! happens to have remembered the bug.
+//! crate (`#[path = "common/gpu_lifecycle.rs"] mod gpu_lifecycle;`) and by
+//! the app crate's GPU unit tests (its `main.rs` includes this same file,
+//! issue #475), so there is one copy of it (`ARCHITECTURE.md` Rule 5), not
+//! one per test file that happens to have remembered the bug.
 //!
 //! Cargo runs a binary's `#[test]` fns on several threads by default, and each
 //! GPU test independently opens and drops a Vulkan instance+device. That races
@@ -32,6 +33,11 @@
 //!   in 400 plain runs, 150 under gdb and 3,600 runs under scheduling
 //!   pressure (4-6 copies pinned to one or two CPUs) -- consistent with
 //!   #265's own history.
+//! - #467's CI, the app crate's unit-test binary on lavapipe, before its
+//!   GPU tests took this lock: SIGSEGV (signal 11, no panic) 7 s after its
+//!   `strip_standin` GPU tests started together at the end of the run; the
+//!   rerun of the same commit passed. The same shape again, which is why
+//!   the app's GPU tests share it now (#475).
 //!
 //! This is a test-harness lock, not simulation state: `ARCHITECTURE.md` Rule
 //! 2 ("no ambient state") governs the engine and render crates, not a fixture

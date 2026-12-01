@@ -30,6 +30,13 @@ mod far_trees_census;
 mod flight;
 mod frame_work;
 mod game;
+/// One lock around every GPU test's device, from creation to teardown: the
+/// render crate's, the one copy (issues #265, #412, #475). Cargo runs this
+/// binary's tests on several threads, and the Vulkan loader's instance and
+/// device bookkeeping is not thread-safe.
+#[cfg(test)]
+#[path = "../../render/tests/common/gpu_lifecycle.rs"]
+mod gpu_lifecycle;
 #[cfg(test)]
 mod lod_probe;
 #[cfg(test)]

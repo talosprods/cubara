@@ -513,6 +513,8 @@ struct Flown {
 /// over two thousand of the far terrain's colour in front of drawn nodes.
 #[test]
 fn the_strip_stands_in_as_the_finished_frame_draws_it() {
+    // First, so it drops last -- after the device it protects (#475).
+    let _gpu = crate::gpu_lifecycle::lock();
     let Some(mut scene) = Scene::new(true) else {
         cubara_render::headless::skip_or_require_gpu(
             "the_strip_stands_in_as_the_finished_frame_draws_it",
@@ -606,6 +608,8 @@ fn the_strip_stands_in_as_the_finished_frame_draws_it() {
 /// node is drawn, so the whole frame is the far terrain's and its trees.
 #[test]
 fn the_games_far_streaming_draws_the_strip_by_the_rule() {
+    // First, so it drops last -- after the device it protects (#475).
+    let _gpu = crate::gpu_lifecycle::lock();
     use crate::far_streaming::{patch_trees, standin_trees, STANDIN_NODE_LEVEL};
     let flight = low_flight();
     let eye = eye_at(&flight, 5.50);
@@ -733,6 +737,8 @@ fn the_games_far_streaming_draws_the_strip_by_the_rule() {
 #[test]
 #[ignore = "meshes every node of the selection: minutes"]
 fn the_cut_draws_the_region_as_the_whole_scene_does() {
+    // First, so it drops last -- after the device it protects (#475).
+    let _gpu = crate::gpu_lifecycle::lock();
     let frames = |cut: bool| -> Option<Vec<(Frame, Frame)>> {
         let mut scene = Scene::new(cut)?;
         let (hole, standin) = far_stand(scene.voxels, |_| true);
@@ -895,6 +901,8 @@ fn standin_cost_report() {
 /// (530, 369) among others.
 #[test]
 fn the_stand_ins_trees_draw_the_pixels_the_nodes_trees_do() {
+    // First, so it drops last -- after the device it protects (#475).
+    let _gpu = crate::gpu_lifecycle::lock();
     use crate::far_streaming::{patch_trees, standin_trees, STANDIN_NODE_LEVEL};
     let flight = low_flight();
     let eye = eye_at(&flight, 11.14);
