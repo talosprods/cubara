@@ -3966,7 +3966,10 @@ across x and across z on the eye's side, each only where it does.
   how late each stands into a buffer by slot (the origins group's second
   binding), and draws their top faces that rise -- first in their run
   since the bake (`Mesh::rising_tops`) -- with three instances each. At
-  rest the list is empty: no draw, no state change, no write.
+  rest the list is empty: no draw, no state change, no write. The one
+  thing the main pass sees of it is that order: where two coplanar tops'
+  crack seals overlap (a twentieth of a pixel each side), which of them
+  wins the sliver.
 - *Lit as the trees are*, from the frame uniform: the raised face with its
   own shade, the walls open.
 

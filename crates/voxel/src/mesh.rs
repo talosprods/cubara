@@ -618,7 +618,9 @@ impl Mesh {
         }
         // The tops that rise first in their run, each side in the order it
         // was: the cover pass draws only them ([`rising_tops`](Self::rising_tops)),
-        // the main pass the run whole, whose order no frame shows.
+        // the main pass the run whole. Its order shows only where two
+        // coplanar tops' crack seals overlap (`mesh.wgsl`'s `CRACK_SEAL`, a
+        // twentieth of a pixel each side): which of them wins that sliver.
         if let Some((start, end)) = self.top_run() {
             let vertices = &self.vertices;
             let (rising, flat): (Vec<&[u32]>, Vec<&[u32]>) = self.indices[start..end]
