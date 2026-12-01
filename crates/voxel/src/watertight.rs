@@ -763,6 +763,79 @@ mod tests {
         assert_eq!(w.vertices.len(), m.vertices.len() + 1);
     }
 
+    /// The quads `rects` (`[a0, a1, b0, b1]`) of the plane z = 4, AO open.
+    fn plane_of(rects: &[[u32; 4]]) -> Mesh {
+        let mut m = Mesh::default();
+        for &r in rects {
+            quad(&mut m, r, [3; 4]);
+        }
+        m.group_by_face();
+        m
+    }
+
+    /// The seal corners of every copy at `p`.
+    fn pushes_at(w: &Mesh, p: [u32; 2]) -> Vec<(bool, bool)> {
+        w.vertices.iter().filter(|&&v| at(v) == p).map(|v| v.corner()).collect()
+    }
+
+    /// One push per vertex, nothing split: the mesh keeps its vertices and
+    /// indices, and every copy of a shared vertex is pushed alike.
+    #[test]
+    fn never_splitting_only_turns_the_copies_alike() {
+        let m = a_t();
+        let w = watertight(&m, Split::Never);
+        assert_eq!(w.indices, m.indices);
+        assert_eq!(w.vertices.len(), m.vertices.len());
+        for p in [[2, 0], [2, 1], [2, 2]] {
+            let copies = pushes_at(&w, p);
+            assert!(copies.windows(2).all(|c| c[0] == c[1]), "{p:?}: {copies:?}");
+        }
+    }
+
+    /// `Weakened` leaves a T-junction whose long edge's ends push out of the
+    /// long quad and whose point pushes into it -- as the mesher's own push
+    /// had it: `A`'s edge x = 2 in [`a_t`], and its mirror, where `A` is on
+    /// the `+` side and its corners' free axis is turned out of it.
+    #[test]
+    fn weakened_leaves_a_t_junction_that_keeps_mains_overlap() {
+        let w = watertight(&a_t(), Split::Weakened);
+        assert!(w.vertices.iter().all(|v| !v.is_inserted()), "split a whole T-junction");
+        assert_eq!(w.triangle_count(), 6);
+        assert_eq!(pushes_at(&w, [2, 1]), vec![(false, true); 2], "the point into `A`");
+        assert!(pushes_at(&w, [2, 0]).iter().all(|c| c.0), "out of `A`");
+        assert!(pushes_at(&w, [2, 2]).iter().all(|c| c.0), "out of `A`");
+        // The mirror: `A` = [2, 4] x [0, 2] beside `B` [0, 2] x [0, 1] and
+        // `C` [0, 2] x [1, 2]. A `+` on the tie at (2, 0) and (2, 2) would
+        // push `A`'s corners into it.
+        let w = watertight(&plane_of(&[[2, 4, 0, 2], [0, 2, 0, 1], [0, 2, 1, 2]]), Split::Weakened);
+        assert!(w.vertices.iter().all(|v| !v.is_inserted()), "split a whole T-junction");
+        for p in [[2, 0], [2, 2]] {
+            assert!(pushes_at(&w, p).iter().all(|c| !c.0), "{p:?} out of `A`");
+        }
+        assert!(pushes_at(&w, [2, 1]).iter().all(|c| c.0), "the point into `A`");
+    }
+
+    /// `Weakened` splits a T-junction the one push per vertex leaves short:
+    /// #469's down eye in small. `A` = [2, 4] x [1, 3] on the `+` side of
+    /// x = 2; beside it `B` [0, 2] x [1, 2] and `C` [0, 2] x [2, 3], and
+    /// `D` [0, 2] x [0, 1] under `B`. At (2, 1) three quadrants are covered
+    /// and the open one is under `A`: the plane's outline pushes the corner
+    /// toward it, into `A`, and the T-junction at (2, 2) is left short. Split
+    /// there, every copy at (2, 2) -- `A`'s new vertex, `B`'s and `C`'s
+    /// corners -- is pushed alike, out of `A` across the edge.
+    #[test]
+    fn weakened_splits_a_t_junction_one_push_leaves_short() {
+        let m = plane_of(&[[2, 4, 1, 3], [0, 2, 1, 2], [0, 2, 2, 3], [0, 2, 0, 1]]);
+        let seal = watertight(&m, Split::Never);
+        assert!(pushes_at(&seal, [2, 1]).iter().all(|c| c.0), "pushed into `A`");
+        let w = watertight(&m, Split::Weakened);
+        let inserted: Vec<[u32; 2]> = w.vertices.iter().filter(|v| v.is_inserted()).map(|&v| at(v)).collect();
+        assert_eq!(inserted, vec![[2, 2]]);
+        assert_eq!(w.triangle_count(), 9, "four quads and one point");
+        let copies = pushes_at(&w, [2, 2]);
+        assert_eq!(copies, vec![(false, true); 3], "{copies:?}");
+    }
+
     #[test]
     fn a_plane_vertex_is_pushed_out_of_what_covers_it() {
         // One quadrant: out of it, both ways.
@@ -781,5 +854,11 @@ mod tests {
         // Two opposite: each its own.
         assert_eq!(plane_push(MM | PP, [0; 2]), None);
         assert_eq!(plane_push(PM | MP, [0; 2]), None);
+        // A free axis goes the way it is wanted; `+` if both ways or none;
+        // an axis that is not free ignores it.
+        assert_eq!(plane_push(MP | PP, [WANT_MINUS, 0]), Some((false, false)));
+        assert_eq!(plane_push(MP | PP, [WANT_PLUS | WANT_MINUS, 0]), Some((true, false)));
+        assert_eq!(plane_push(MM | PM | MP | PP, [WANT_MINUS; 2]), Some((false, false)));
+        assert_eq!(plane_push(MM, [WANT_MINUS; 2]), Some((true, true)));
     }
 }
