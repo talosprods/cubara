@@ -41,9 +41,11 @@ impl PanelSlot {
     }
 }
 
-/// Slot edge length, in pixels. Fixed rather than a fraction of the viewport,
-/// like the hotbar (#145): the same physical size on 1080p and 4K, rather than
-/// four times bigger.
+/// Slot edge length, in design pixels (`crate::ui`: physical pixels at the
+/// reference scale). Fixed rather than a fraction of the viewport, like the
+/// hotbar (#145): the same size on every screen it fits on; on a screen too
+/// small for the panel it is drawn at the largest scale that fits (issue
+/// #394, [`InventoryPanel::layout`]).
 pub const SLOT: f32 = 40.0;
 /// Gap between slots. A real gap, not a border: a click landing in it hits
 /// nothing, which is better than silently rounding to the nearest slot.
@@ -55,6 +57,9 @@ pub const HOTBAR: usize = 9;
 /// Total inventory slots the panel shows.
 pub const SLOTS: usize = 36;
 
+/// The panel's margin round its contents, in design pixels.
+const PAD: f32 = 16.0;
+
 /// Every slot's rectangle, for one window size and grid width.
 #[derive(Clone, Debug)]
 pub struct InventoryPanel {
@@ -64,6 +69,8 @@ pub struct InventoryPanel {
     pub y: f32,
     pub width: f32,
     pub height: f32,
+    /// The scale it is laid out at: the reference wherever it fits.
+    pub scale: crate::ui::UiScale,
 }
 
 impl InventoryPanel {
@@ -72,23 +79,53 @@ impl InventoryPanel {
     /// `grid_width` is 2 for the inventory's own grid and 3 at a bench; the
     /// panel grows to fit it rather than the grid being squeezed into a fixed
     /// box, so a bench looks like a bigger version of the same screen.
+    ///
+    /// At the reference scale -- today's sizes -- wherever the panel fits;
+    /// on a screen too small for it, at the largest scale that does, down to
+    /// half (issue #394: the menus fit and stay legible on any screen). The
+    /// one layout both the drawing and [`hit`](Self::hit) read, so a click
+    /// lands on the slot drawn at any scale.
     pub fn layout(width: u32, height: u32, grid_width: usize) -> Self {
+        (1..=crate::ui::REFERENCE)
+            .rev()
+            .map(|s| Self::layout_at(width, height, grid_width, crate::ui::UiScale::new(s)))
+            .find(|p| p.fits(width, height))
+            .unwrap_or_else(|| {
+                Self::layout_at(width, height, grid_width, crate::ui::UiScale::new(1))
+            })
+    }
+
+    /// Whether the panel lies on a `width` x `height` screen.
+    pub fn fits(&self, width: u32, height: u32) -> bool {
+        self.x >= 0.0
+            && self.y >= 0.0
+            && self.x + self.width <= width as f32
+            && self.y + self.height <= height as f32
+    }
+
+    /// A slot's edge, in physical pixels at this panel's scale.
+    pub fn slot_size(&self) -> f32 {
+        self.scale.px(SLOT)
+    }
+
+    /// [`layout`](Self::layout) at `scale`.
+    fn layout_at(width: u32, height: u32, grid_width: usize, scale: crate::ui::UiScale) -> Self {
         let grid_width = grid_width.clamp(1, 3);
-        const PAD: f32 = 16.0;
-        let step = SLOT + GAP;
+        let (slot, gap, pad) = (scale.px(SLOT), scale.px(GAP), scale.px(PAD));
+        let step = slot + gap;
 
         // Rows: the crafting area on top, then 3 rows of main inventory, then a
         // gap, then the hotbar row.
         let inv_rows = (SLOTS - HOTBAR) / COLS;
-        let craft_h = grid_width as f32 * step - GAP;
-        let inv_h = inv_rows as f32 * step - GAP;
-        let content_w = COLS as f32 * step - GAP;
-        let content_h = craft_h + PAD + inv_h + PAD + SLOT;
+        let craft_h = grid_width as f32 * step - gap;
+        let inv_h = inv_rows as f32 * step - gap;
+        let content_w = COLS as f32 * step - gap;
+        let content_h = craft_h + pad + inv_h + pad + slot;
 
-        let px = (width as f32 - content_w - PAD * 2.0) * 0.5;
-        let py = (height as f32 - content_h - PAD * 2.0) * 0.5;
-        let ox = px + PAD;
-        let oy = py + PAD;
+        let px = (width as f32 - content_w - pad * 2.0) * 0.5;
+        let py = (height as f32 - content_h - pad * 2.0) * 0.5;
+        let ox = px + pad;
+        let oy = py + pad;
 
         let mut slots = Vec::with_capacity(SLOTS + grid_width * grid_width + 1);
 
@@ -103,7 +140,7 @@ impl InventoryPanel {
                     index: row * 3 + col,
                     x: ox + col as f32 * step,
                     y: oy + row as f32 * step,
-                    size: SLOT,
+                    size: slot,
                 });
             }
         }
@@ -113,13 +150,13 @@ impl InventoryPanel {
             kind: PanelSlotKind::Result,
             index: 0,
             x: ox + (grid_width as f32 + 0.5) * step,
-            y: oy + (craft_h - SLOT) * 0.5,
-            size: SLOT,
+            y: oy + (craft_h - slot) * 0.5,
+            size: slot,
         });
 
         // Main inventory, then the hotbar row below a deliberate gap: the gap is
         // what tells the player those nine are the ones the number keys reach.
-        let inv_y = oy + craft_h + PAD;
+        let inv_y = oy + craft_h + pad;
         for i in 0..SLOTS - HOTBAR {
             let (row, col) = (i / COLS, i % COLS);
             slots.push(PanelSlot {
@@ -131,17 +168,17 @@ impl InventoryPanel {
                 index: i + HOTBAR,
                 x: ox + col as f32 * step,
                 y: inv_y + row as f32 * step,
-                size: SLOT,
+                size: slot,
             });
         }
-        let hotbar_y = inv_y + inv_h + PAD;
+        let hotbar_y = inv_y + inv_h + pad;
         for i in 0..HOTBAR {
             slots.push(PanelSlot {
                 kind: PanelSlotKind::Inventory,
                 index: i,
                 x: ox + i as f32 * step,
                 y: hotbar_y,
-                size: SLOT,
+                size: slot,
             });
         }
 
@@ -149,8 +186,9 @@ impl InventoryPanel {
             slots,
             x: px,
             y: py,
-            width: content_w + PAD * 2.0,
-            height: content_h + PAD * 2.0,
+            width: content_w + pad * 2.0,
+            height: content_h + pad * 2.0,
+            scale,
         }
     }
 
@@ -169,10 +207,10 @@ impl InventoryPanel {
         // crafting area. A 1-wide base reserves one, and the fuel slot would
         // then overlap the first row of the inventory below it.
         let mut panel = Self::layout(width, height, 2);
-        const PAD: f32 = 16.0;
-        let step = SLOT + GAP;
-        let ox = panel.x + PAD;
-        let oy = panel.y + PAD;
+        let scale = panel.scale;
+        let step = scale.px(SLOT) + scale.px(GAP);
+        let ox = panel.x + scale.px(PAD);
+        let oy = panel.y + scale.px(PAD);
 
         // Keep only grid cell 0 as the input; the other three cells of the 2x2
         // base have no meaning here.
@@ -196,7 +234,7 @@ impl InventoryPanel {
             index: 0,
             x: ox,
             y: oy + step,
-            size: SLOT,
+            size: scale.px(SLOT),
         });
         panel
     }
@@ -413,5 +451,63 @@ mod tests {
             .map(|s| s.index)
             .collect();
         assert_eq!(bottom, (0..HOTBAR).collect::<Vec<_>>());
+    }
+
+    /// **The inventory and the furnace fit and stay legible on any screen**
+    /// (issue #394 decision 3): over the seeded sweep, every panel lies on
+    /// the screen with every slot inside it, at a scale of at least one --
+    /// and at the reference scale, today's layout, wherever that fits.
+    /// **And it fails at the one size** (the positive control): today's
+    /// panel does not fit the sweep's smallest screen.
+    #[test]
+    fn the_inventory_fits_on_any_screen() {
+        let seed = 0x394_1A;
+        for (i, v) in crate::viewport::sweep(256, seed).into_iter().enumerate() {
+            let (w, h) = v.size();
+            for p in [
+                InventoryPanel::layout(w, h, 2),
+                InventoryPanel::layout(w, h, 3),
+                InventoryPanel::layout_furnace(w, h),
+            ] {
+                assert!(p.fits(w, h), "seed {seed:#x}, screen {i} {v:?}: {p:?}");
+                for slot in p.slots() {
+                    assert!(
+                        slot.x >= p.x
+                            && slot.y >= p.y
+                            && slot.x + slot.size <= p.x + p.width
+                            && slot.y + slot.size <= p.y + p.height,
+                        "screen {i} {v:?}: {slot:?} outside {p:?}"
+                    );
+                }
+                assert!(p.scale.get() >= 1);
+                let at_reference =
+                    InventoryPanel::layout_at(w, h, 3, crate::ui::UiScale::REFERENCE);
+                if at_reference.fits(w, h) {
+                    assert_eq!(
+                        InventoryPanel::layout(w, h, 3).scale,
+                        crate::ui::UiScale::REFERENCE
+                    );
+                }
+            }
+        }
+        let small = crate::viewport::sweep(1, seed)[0];
+        let fixed = InventoryPanel::layout_at(
+            small.width_px,
+            small.height_px,
+            3,
+            crate::ui::UiScale::REFERENCE,
+        );
+        assert!(
+            !fixed.fits(small.width_px, small.height_px),
+            "{fixed:?} fits: the sweep cannot tell"
+        );
+        // Smaller, and still the one layout the clicks read: the middle of
+        // each slot hits that slot.
+        let p = InventoryPanel::layout(small.width_px, small.height_px, 3);
+        assert_eq!(p.scale, crate::ui::UiScale::new(1));
+        for slot in p.slots() {
+            let (x, y) = (slot.x + slot.size * 0.5, slot.y + slot.size * 0.5);
+            assert_eq!(p.hit(x, y), Some((slot.kind, slot.index)));
+        }
     }
 }

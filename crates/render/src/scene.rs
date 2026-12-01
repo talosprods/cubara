@@ -943,16 +943,9 @@ impl SceneRenderer {
             self.text
                 .queue_rect(slot.x, slot.y, slot.size, slot.size, well);
             if let Some(item) = content {
-                // The inventory screen is laid out at today's size
-                // (`crate::panel`; its scale is the UI-scale work's).
-                self.queue_item(
-                    slot.x,
-                    slot.y,
-                    slot.size,
-                    PAD,
-                    *item,
-                    crate::ui::UiScale::REFERENCE,
-                );
+                // At the panel's own scale (`crate::panel::InventoryPanel`:
+                // today's wherever it fits).
+                self.queue_item(slot.x, slot.y, slot.size, p.scale.px(PAD), *item, p.scale);
             }
         }
 
@@ -960,14 +953,14 @@ impl SceneRenderer {
         // being moved, and it has to be visible over whatever it is moved onto.
         if let Some(held) = view.held {
             let (cx, cy) = view.cursor;
-            let s = crate::panel::SLOT;
+            let s = p.slot_size();
             self.queue_item(
                 cx - s * 0.5,
                 cy - s * 0.5,
                 s,
-                PAD,
+                p.scale.px(PAD),
                 held,
-                crate::ui::UiScale::REFERENCE,
+                p.scale,
             );
         }
 
