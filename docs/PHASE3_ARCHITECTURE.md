@@ -3963,16 +3963,18 @@ land on all four sides (the GPU sweep's "inside land"). `Seal` is the one
 `SplitWeakened` refines: at the down eye it closes the shared edge and
 opens (1135, 941) -- a T-junction on the -z plane z = 96 whose long edge,
 x = 24 from y 14 to 20, has both ends pushed back into its quad -- and in
-the grazing sweep its holes stand at 1.5 to 30 degrees as well. Every
+the grazing sweep its holes stand at 1.5 to 30 degrees as well; on the GPU
+the down flight's sweep shows 491 of them in 354 of its 700 eyes, across
+the frame (below), where main shows 11 and `SplitWeakened` none. Every
 T-junction `SplitWeakened` leaves has main's overlap (the test below holds
 that over seeded nodes, the census over every node at both gate eyes), and
 behaves as main's do: it opens only seen within a degree or so of edge-on
--- the sweep's four holes, against main's two, at T-junctions (`SplitAll`,
-with none left, has none). That is the price of a quarter to a third of
-the triangles: `SplitAll` is watertight in every still plane by construction
-for +5.15% and +6.10% at the gate's ground and hill eyes, against +1.15%
-and +1.88%, and the hill eye stood 3% over the gate (`BENCHMARKS.md`
-¹¹³).
+-- the sweep's four holes (main: two), each where `SplitAll`, with no
+T-junction left, has none. That is what drawing a quarter to a third of
+`SplitAll`'s extra triangles leaves open: `SplitAll` is watertight in every
+still plane by construction for +5.15% and +6.10% at the gate's ground and
+hill eyes, against +1.15% and +1.88% -- and the hill eye stood 3% over the
+gate (`BENCHMARKS.md` ¹¹³).
 
 **Only where the copies stay one position.** The distance morph moves a
 riser with its column's top and a top with its parent's; two faces of one
@@ -4050,8 +4052,21 @@ the bits; in `cubara-render`,
 `mesh_wgsl_reads_a_vertexs_own_openness_where_the_cpu_packs_it` the
 shader's shifts against the packing. On the GPU, the sweep of #469's three
 eyes (the selection settled before each crossing, drawn from the flight's
-eyes every 0.02 ms, holes that the finished frame shows as land):
-[SWEEP TABLE].
+eyes every 0.02 ms; a hole is a pixel the frame of the selection before the
+crossing shows as nothing where the finished frame shows land on it and on
+its four sides, counted over the whole frame):
+
+| eye | eyes | main | `Seal` | `SplitWeakened` | `SplitAll` |
+|---|---|---|---|---|---|
+| high, t 5.5530-5.5560 s | 150 | 4 eyes, 4 px, all (704, 716) | -- | 0 | 0 |
+| down, t 0.893-0.907 s | 700 | 11 eyes, 11 px, all within 60 px of (1134, 967) | **354 eyes, 491 px across the frame** | 0 | 0 |
+| high, t 18.975-18.985 s | 501 | [GPU-main-high2] | -- | [GPU-weak-high2] | -- |
+
+`Seal` at the down eye is the by-construction weakness made visible: the
+T-junctions whose long edges have both ends pushed back open all over the
+frame, not at the CPU model's (1135, 941) alone -- the model's f64 is not
+the GPU's f32 bit for bit, and which side of a zero-overlap edge a pixel
+centre lands on is exactly that rounding.
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
