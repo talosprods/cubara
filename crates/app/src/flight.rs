@@ -3840,13 +3840,22 @@ mod tests {
         let down = [1.0, -1.0, 0.0];
         let d = meets_ground(eye, down, 1000.0, 512.0, flat).expect("down meets it");
         assert!((d - 10.5 * 2f32.sqrt()).abs() < 1e-3, "{d}");
-        assert_eq!(meets_ground(eye, [1.0, 0.0, 0.0], 1000.0, 512.0, flat), None);
+        assert_eq!(
+            meets_ground(eye, [1.0, 0.0, 0.0], 1000.0, 512.0, flat),
+            None
+        );
         let overhead = |b: [i32; 3]| b[1] >= 600;
         let up = [1.0, 1.0, 0.0];
-        assert!(meets_ground(eye, up, 1e4, 1e4, overhead).is_some(), "no ceiling");
+        assert!(
+            meets_ground(eye, up, 1e4, 1e4, overhead).is_some(),
+            "no ceiling"
+        );
         assert_eq!(meets_ground(eye, up, 1e4, 512.0, overhead), None);
         let arch = |b: [i32; 3]| b[1] < 0 || (b[0] == 20 && !(9..=11).contains(&b[1]));
-        assert_eq!(meets_ground(eye, [1.0, 0.0, 0.0], 1000.0, 512.0, arch), None);
+        assert_eq!(
+            meets_ground(eye, [1.0, 0.0, 0.0], 1000.0, 512.0, arch),
+            None
+        );
         let over = [0.5, 12.5, 0.5];
         let d = meets_ground(over, [1.0, 0.0, 0.0], 1000.0, 512.0, arch).expect("the wall");
         assert!((d - 19.5).abs() < 1e-3, "{d}");

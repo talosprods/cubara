@@ -152,7 +152,11 @@ impl Case {
     fn metric(eye: [f32; 3], squash: i32, seed: u64) -> Self {
         let mut eyes = [eye; 4];
         for (l, e) in eyes.iter_mut().enumerate() {
-            *e = [e[0] + 7.0 * l as f32, e[1] + 3.0 * l as f32, e[2] - 5.0 * l as f32];
+            *e = [
+                e[0] + 7.0 * l as f32,
+                e[1] + 3.0 * l as f32,
+                e[2] - 5.0 * l as f32,
+            ];
         }
         let mut case = Self {
             name: format!("the metric itself, eye {eye:?}, squash {squash}"),
@@ -388,7 +392,11 @@ fn parity(device: &wgpu::Device, queue: &wgpu::Queue, morph_wgsl: &str) -> Parit
     let mut cases = Vec::new();
     for (k, &eye) in eyes.iter().enumerate() {
         for squash in [1, GAME_SQUASH, 3] {
-            cases.push(Case::metric(eye, squash, 0x5EED + k as u64 * 16 + squash as u64));
+            cases.push(Case::metric(
+                eye,
+                squash,
+                0x5EED + k as u64 * 16 + squash as u64,
+            ));
         }
         cases.push(Case::game(eye, 0xBA4D + k as u64));
     }

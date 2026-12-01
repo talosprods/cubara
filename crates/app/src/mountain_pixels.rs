@@ -592,7 +592,10 @@ fn failures(measured: &[Measured]) -> Vec<Failure> {
             );
         }
         if m.level0.level[0] != m.level0.pixels {
-            fail(Bound::Reference, "the reference is not level 0 alone".into());
+            fail(
+                Bound::Reference,
+                "the reference is not level 0 alone".into(),
+            );
         }
         let (mostly, share) = m.game.mostly();
         if mostly != m.level || share < 0.8 {
