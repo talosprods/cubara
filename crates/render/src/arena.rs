@@ -1167,7 +1167,7 @@ impl ChunkArena {
         self.covers.clear();
         // The slots the last frame set, back to 0, and the range written.
         let mut changed: Option<(u32, u32)> = None;
-        let mut touch = |slot: u32, changed: &mut Option<(u32, u32)>| {
+        let touch = |slot: u32, changed: &mut Option<(u32, u32)>| {
             *changed = Some(changed.map_or((slot, slot), |(a, b)| (a.min(slot), b.max(slot))));
         };
         for slot in std::mem::take(&mut self.late_slots) {
