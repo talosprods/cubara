@@ -639,6 +639,7 @@ pub fn run(
                 trees: Some(TreeDraw {
                     oak: trees.oak_instances(),
                     silhouette: trees.silhouette_instances(),
+                    standin: trees.standin_draw(),
                     anchor: trees.anchor(),
                 }),
                 overlay: overlay_text.as_deref(),

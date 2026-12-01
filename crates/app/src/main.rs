@@ -630,17 +630,19 @@ impl ApplicationHandler for App {
         // Every background pool's size, decided once (issue #454).
         let threads = threads::ThreadBudget::of_this_machine();
         log::info!("{threads}");
-        self.streaming = Some(NodeStreaming::new(
+        let streaming = NodeStreaming::new(
             registry,
             &structures,
             &ores,
             move |name: &str| layers.layer_of(name),
             threads,
-        ));
+        );
         self.far = Some(
             far_streaming::FarStreaming::new(self.game.world().seed(), self.settings.far, threads)
-                .with_quad_scale(self.far_quad_scale),
+                .with_quad_scale(self.far_quad_scale)
+                .with_trees(streaming.blocks()),
         );
+        self.streaming = Some(streaming);
         let mut renderer = renderer;
         renderer.set_icons(self.game.item_icons());
         self.renderer = Some(renderer);
