@@ -1338,9 +1338,9 @@ fn far_takes_over(reach: FarReach, drawn: impl Fn(PatchKey) -> bool, node: NodeK
     let (x, z) = (origin.x as i64 * 16, origin.z as i64 * 16);
     let (lo, hi) = ([x as f64, z as f64], [(x + side) as f64, (z + side) as f64]);
     // Over or under the hole: the far terrain draws nothing there.
-    let meets_hole = reach
-        .hole
-        .is_some_and(|h| lo[0] < h.max[0] && h.min[0] < hi[0] && lo[1] < h.max[2] && h.min[2] < hi[1]);
+    let meets_hole = reach.hole.is_some_and(|h| {
+        lo[0] < h.max[0] && h.min[0] < hi[0] && lo[1] < h.max[2] && h.min[2] < hi[1]
+    });
     // Beyond its reach: nothing will draw it.
     let beyond_reach = reach.eye.is_some_and(|[ex, _, ez]| {
         let gap = |e: f64, a: usize| (lo[a] - e).max(e - hi[a]).max(0.0);
@@ -2847,7 +2847,13 @@ mod tests {
         };
         // The finest patches over the box: what has to be drawn by one or
         // the other.
-        let interior: Vec<PatchKey> = finest_patches_between(want, Hole { min: [0.0; 3], max: [0.0; 3] });
+        let interior: Vec<PatchKey> = finest_patches_between(
+            want,
+            Hole {
+                min: [0.0; 3],
+                max: [0.0; 3],
+            },
+        );
         let mut run = JumpRun::default();
         if std::env::var("JUMP_DEBUG").is_ok() {
             let uncovered: Vec<PatchKey> = finished
@@ -2894,7 +2900,11 @@ mod tests {
                 None
             };
             let all_done = finished.iter().all(|k| sim.shown.contains(k));
-            done_since = if all_done { done_since.or(Some(f)) } else { None };
+            done_since = if all_done {
+                done_since.or(Some(f))
+            } else {
+                None
+            };
             let hole = sim.voxels.drawn;
             if interior
                 .iter()
@@ -2962,7 +2972,10 @@ mod tests {
             opened.generated,
             at_once.generated
         );
-        assert!(opened.settled.is_some(), "the slow far terrain never settled");
+        assert!(
+            opened.settled.is_some(),
+            "the slow far terrain never settled"
+        );
     }
 
     /// **The far terrain asks for ground nothing drawn covers first, then
@@ -2988,7 +3001,10 @@ mod tests {
         // Nothing drawn over any of it: first, in the box or not.
         assert_eq!(order(PatchKey::new(3, 10, 0)), 0);
         let nothing = HashSet::new();
-        assert_eq!(ask_order(&nothing, box_wanted, top)(PatchKey::new(3, 0, 0)), 0);
+        assert_eq!(
+            ask_order(&nothing, box_wanted, top)(PatchKey::new(3, 0, 0)),
+            0
+        );
     }
 
     /// The pool forgets the cancelled jobs no worker has taken, in either
@@ -3034,10 +3050,16 @@ mod tests {
         // A level-3 node 1,280 blocks out: in the finest patch (3, 5, 0).
         let node = NodeKey::new(3, [10, 0, 0]);
         let none = |_: PatchKey| false;
-        assert!(!far_takes_over(reach, none, node), "nothing drawn: it waits");
+        assert!(
+            !far_takes_over(reach, none, node),
+            "nothing drawn: it waits"
+        );
         let fine = PatchKey::new(3, 5, 0);
         assert!(far_takes_over(reach, |p| p == fine, node));
-        assert!(far_takes_over(reach, |p| p == PatchKey::new(6, 0, 0), node), "a coarser one");
+        assert!(
+            far_takes_over(reach, |p| p == PatchKey::new(6, 0, 0), node),
+            "a coarser one"
+        );
         assert!(
             !far_takes_over(reach, |p| p == PatchKey::new(3, 4, 0), node),
             "a patch beside it"
@@ -3047,13 +3069,26 @@ mod tests {
         let small = NodeKey::new(2, [20, 0, 1]);
         assert!(far_takes_over(reach, |p| p == fine, small));
         // Never drawn by the far terrain: nothing to wait for.
-        assert!(far_takes_over(FarReach { on: false, ..reach }, none, node), "off");
+        assert!(
+            far_takes_over(FarReach { on: false, ..reach }, none, node),
+            "off"
+        );
         let over_the_box = NodeKey::new(3, [0, 40, 0]);
-        assert!(far_takes_over(reach, none, over_the_box), "in the hole across the ground");
+        assert!(
+            far_takes_over(reach, none, over_the_box),
+            "in the hole across the ground"
+        );
         let far_off = NodeKey::new(3, [400, 0, 0]);
-        assert!(far_takes_over(reach, none, far_off), "beyond the far terrain's reach");
+        assert!(
+            far_takes_over(reach, none, far_off),
+            "beyond the far terrain's reach"
+        );
         // Before any selection, the reach is not known: it waits.
-        assert!(!far_takes_over(FarReach { eye: None, ..reach }, none, far_off));
+        assert!(!far_takes_over(
+            FarReach { eye: None, ..reach },
+            none,
+            far_off
+        ));
     }
 
     /// **What the far terrain does after a jump** (#465), replayed without
@@ -3064,9 +3099,13 @@ mod tests {
     #[test]
     #[ignore = "a report, minutes at the game's radius: cargo test -p cubara --release far_jump_report -- --ignored --nocapture"]
     fn far_jump_report() {
-        let s = |f: Option<usize>| f.map_or("   -".to_string(), |f| format!("{:5.2}", f as f64 / 60.0));
+        let s =
+            |f: Option<usize>| f.map_or("   -".to_string(), |f| format!("{:5.2}", f as f64 / 60.0));
         let only: Option<f64> = std::env::var("JUMP_AWAY").ok().and_then(|v| v.parse().ok());
-        for (radius, name) in [(TEST_RADIUS, "test radius"), (FAR_VIEW_RADIUS, "game radius")] {
+        for (radius, name) in [
+            (TEST_RADIUS, "test radius"),
+            (FAR_VIEW_RADIUS, "game radius"),
+        ] {
             if std::env::var("JUMP_GAME_ONLY").is_ok() && radius != FAR_VIEW_RADIUS {
                 continue;
             }
@@ -3083,8 +3122,19 @@ mod tests {
                     ]
                 };
                 for (rule, opens) in rules {
-                    for (pool, workers, service) in [("1 x 1 frame", 1, 1), ("2 x 1 frame", 2, 1), ("1 x 10 frames", 1, 10)] {
-                        let r = far_jump(radius, FAR_QUAD_SCALE, away, opens, PoolModel::new(workers, service), 6000);
+                    for (pool, workers, service) in [
+                        ("1 x 1 frame", 1, 1),
+                        ("2 x 1 frame", 2, 1),
+                        ("1 x 10 frames", 1, 10),
+                    ] {
+                        let r = far_jump(
+                            radius,
+                            FAR_QUAD_SCALE,
+                            away,
+                            opens,
+                            PoolModel::new(workers, service),
+                            6000,
+                        );
                         println!(
                             "{name}, {away:>6} blocks, {rule:<14} {pool:<13}: far covered {} s, finished {} s, settled {} s; \
                              box uncovered in {} frames; generated {} ({} in the box, {} already drawn by the voxels)",

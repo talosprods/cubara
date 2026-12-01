@@ -168,7 +168,11 @@ pub fn bands(hits: &[Hit], desired: &HashSet<NodeKey>) -> Vec<u8> {
 /// box `new` (both in chunks, `node::covered_box_3d`) -- what the old box's
 /// nodes drew before the jump and the far terrain draws after it. Ground
 /// beyond the march's reach is not placed, and not counted.
-pub fn left_behind(hits: &[Hit], old: ([i32; 3], [i32; 3]), new: ([i32; 3], [i32; 3])) -> Vec<bool> {
+pub fn left_behind(
+    hits: &[Hit],
+    old: ([i32; 3], [i32; 3]),
+    new: ([i32; 3], [i32; 3]),
+) -> Vec<bool> {
     let inside = |(min, max): ([i32; 3], [i32; 3]), c: ChunkCoord| {
         min[0] <= c.x && c.x < max[0] && min[2] <= c.z && c.z < max[2]
     };
@@ -323,7 +327,7 @@ pub struct ReloadReport {
     /// The share of the last frame's land pixels still off the frame the
     /// same eye showed before it left: what the bands were measured against
     /// is what came back. `None` when the eye was not loaded before it left
-    /// ([`reload_from_afar`]): the bands are the last frame's own.
+    /// (`reload_from_afar`, the tests'): the bands are the last frame's own.
     pub end_differs: Option<f64>,
     /// Every frame's work after the jump back, phase by phase
     /// ([`crate::frame_work`]), a frame per row: the streamers and the
@@ -410,7 +414,12 @@ impl ReloadReport {
         let holed = |r: &&Row| r.left.hole > 0;
         let frames = self.rows.iter().filter(holed).count();
         let most = self.rows.iter().map(|r| r.left.hole).max().unwrap_or(0);
-        (pixels, frames, most, self.rows.iter().rfind(holed).map(|r| r.t))
+        (
+            pixels,
+            frames,
+            most,
+            self.rows.iter().rfind(holed).map(|r| r.t),
+        )
     }
 
     /// The frames in which drawn nodes out of the render distance waited
@@ -596,7 +605,7 @@ const DUMP_AT: [f32; 8] = [0.0, 0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0];
 /// up, `release` being a release build's: a debug build loads the same
 /// world, only slower (#465), so it gets ten times as long -- and a slow
 /// machine's streamers as many times again as their jobs are worked out
-/// ([`reload_from_afar`]). A deadline only a streamer that never settles
+/// (`reload_from_afar`). A deadline only a streamer that never settles
 /// should meet.
 fn patience(release: Duration) -> Duration {
     if cfg!(debug_assertions) {
@@ -706,7 +715,10 @@ fn measure_at(
         .fold(0.0f32, |sum, side| sum + side * side)
         .sqrt();
     let hits = hits(finished, home, look, reach, |x, z| gen.surface_height(x, z));
-    let old = node::covered_box_3d(ChunkCoord::from_world_pos(away), node::DEFAULT_RING_SCHEDULE);
+    let old = node::covered_box_3d(
+        ChunkCoord::from_world_pos(away),
+        node::DEFAULT_RING_SCHEDULE,
+    );
     (bands(&hits, &desired), left_behind(&hits, old, (min, max)))
 }
 
@@ -959,7 +971,11 @@ mod tests {
         }
         assert_eq!(from_runs[0], share(3, 3, 0));
         assert_eq!(from_runs[1], share(2, 1, 0));
-        assert_eq!(from_runs[FAR], share(2, 1, 0), "the sky between is in no band");
+        assert_eq!(
+            from_runs[FAR],
+            share(2, 1, 0),
+            "the sky between is in no band"
+        );
     }
 
     #[test]
@@ -1251,6 +1267,14 @@ mod tests {
         assert_no_hole_in_the_far_band(&report);
     }
 
+    /// The share of the ground a short jump leaves behind that may show
+    /// nothing in one frame ([`ReloadReport::left_holes`]): a few pixels on
+    /// its skyline, where a far patch drawn meanwhile is not the finished
+    /// frame's. On the M3 at 1.5 km, with the hold (#465), at most 4 of its
+    /// 8,356 pixels did; with the hold off, 100, for 1.5 s -- 1.3% of the
+    /// far band, under its 2%. Chosen, not derived.
+    const LEFT_HOLES: f64 = 0.0025;
+
     fn assert_no_hole_in_the_far_band(report: &ReloadReport) {
         println!("{}", report.line());
         for line in report.timeline(0.25) {
@@ -1281,10 +1305,22 @@ mod tests {
             worst.t
         );
         assert_eq!(report.outside_in_frames(), 0);
+        // #466 itself: the ground the old box left behind -- what its
+        // nodes drew past the new box -- does not go to nothing while the
+        // far terrain has none of it ([`LEFT_HOLES`]).
         let (pixels, frames, most, last) = report.left_holes();
         println!(
-            "the ground left behind: {pixels} pixels, showed nothing in {frames} frames, at most \
+            "the ground left behind: {pixels} pixels, showed nothing in {frames} frames, at most \\
              {most} pixels, the last at {last:?} s"
+        );
+        assert!(
+            pixels >= MIN_BAND_PIXELS,
+            "only {pixels} pixels of ground the old box left behind are in the frame"
+        );
+        assert!(
+            f64::from(most) <= LEFT_HOLES * f64::from(pixels),
+            "{most} of the {pixels} pixels of ground the old box left behind showed nothing \\
+             in one frame, the last at {last:?} s"
         );
     }
 }
