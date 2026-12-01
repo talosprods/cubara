@@ -1659,7 +1659,9 @@ impl NodeStreaming {
 
     /// The blocks the terrain and its trees are made of: what the far
     /// terrain's stand-in grows the strip's trees from (#459,
-    /// `FarStreaming::with_trees`), so they are the nodes' own.
+    /// `FarStreaming::with_trees`), so they are the nodes' own, and what
+    /// the far terrain's own trees are placed with (issue #433 item 1,
+    /// `FarStreaming::with_far_trees`).
     pub fn blocks(&self) -> TerrainBlocks {
         self.blocks
     }
@@ -1867,6 +1869,7 @@ mod tests {
                 size: (1, 1),
                 quality: crate::far_streaming::FarQuality::Off,
                 far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
+                far_trees: true,
                 morph: true,
             };
             let mut links: HashMap<NodeKey, visibility::NodeLinks> = HashMap::new();
@@ -3816,6 +3819,7 @@ mod tests {
                 size: (1, 1),
                 quality: crate::far_streaming::FarQuality::Off,
                 far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
+                far_trees: true,
                 morph: true,
             };
             let mut links: HashMap<NodeKey, visibility::NodeLinks> = HashMap::new();

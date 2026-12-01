@@ -585,6 +585,9 @@ pub struct Flight {
     /// ([`FAR_QUAD_SCALE`](crate::far_streaming::FAR_QUAD_SCALE)) unless
     /// `--far-quad-scale` asked for another.
     pub far_quad_scale: f64,
+    /// Whether the far terrain draws the world's trees (issue #433 item
+    /// 1): `--far-trees off` flies the same commit over bare far ground.
+    pub far_trees: bool,
     /// Whether the levels of detail morph into each other over distance
     /// (issue #380's study, the game's default) or swap as before
     /// (`--no-morph`), so one binary flies both.
@@ -1423,7 +1426,8 @@ pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkR
         threads,
     );
     let mut far = FarStreaming::new(game.world().seed(), FarQuality::High, threads)
-        .with_trees(nodes.blocks());
+        .with_trees(nodes.blocks())
+        .with_far_trees(nodes.blocks());
     let budget = Duration::from_secs_f64(1.0 / fps.max(1) as f64);
     let mut frame = |game: &mut Game, dt: f32, renderer: &mut Renderer| {
         for cc in game.advance(dt) {
@@ -1554,6 +1558,11 @@ impl Streamed {
         let far = FarStreaming::new(world.seed(), flight.quality, threads)
             .with_quad_scale(flight.far_quad_scale)
             .with_trees(nodes.blocks());
+        let far = if flight.far_trees {
+            far.with_far_trees(nodes.blocks())
+        } else {
+            far
+        };
         Some(Self {
             world,
             nodes,
@@ -2500,6 +2509,7 @@ mod tests {
             size: (64, 32),
             quality: FarQuality::High,
             far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
+            far_trees: true,
             morph: true,
         }
     }
@@ -2555,6 +2565,7 @@ mod tests {
             size: (1920, 1080),
             quality: FarQuality::High,
             far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
+            far_trees: true,
             morph: true,
         }
     }
@@ -3155,6 +3166,7 @@ mod tests {
             size: (1920, 1080),
             quality: FarQuality::High,
             far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
+            far_trees: true,
             morph: true,
         };
         let mut runs = Vec::new();

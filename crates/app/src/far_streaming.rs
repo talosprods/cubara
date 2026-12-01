@@ -17,7 +17,7 @@ use cubara_render::{
 };
 #[cfg(test)]
 use cubara_voxel::ChunkCoord;
-use cubara_world::far::{self, FarView, Hole, PatchHeights, PatchKey};
+use cubara_world::far::{self, FarView, Hole, PatchHeights, PatchKey, WithTrees};
 use cubara_world::node::{self, NodeKey};
 use cubara_world::{TerrainBlocks, TreeSite, WorldGen};
 
@@ -293,6 +293,7 @@ pub fn to_far_faces(p: &PatchHeights) -> Vec<FarFace> {
             border: f.border,
             mix: f.mix,
             open: f.open,
+            trees: f.trees,
         })
         .collect()
 }
@@ -628,8 +629,16 @@ enum Urgency {
 
 /// One patch to generate, and the generation (of [`FarStreaming`]) it was
 /// asked for in -- with the blocks its trees are grown from, when the
-/// stand-in draws trees ([`FarStreaming::with_trees`]).
-type Job = (u64, WorldGen, PatchKey, Option<TerrainBlocks>);
+/// stand-in draws trees ([`FarStreaming::with_trees`]), and the world's
+/// trees for the far terrain itself, if it draws them
+/// ([`FarStreaming::with_far_trees`], issue #433 item 1).
+type Job = (
+    u64,
+    WorldGen,
+    PatchKey,
+    Option<TerrainBlocks>,
+    Option<WithTrees>,
+);
 
 /// The pool's two queues: a worker takes from `now` while it has anything,
 /// so a patch the eye wants never waits behind the prefetch.
@@ -696,7 +705,9 @@ impl Pool {
                 std::thread::Builder::new()
                     .name("cubara-far".into())
                     .spawn(move || {
-                        while let Some((generation, gen, key, blocks)) = next_job(&queues) {
+                        while let Some((generation, gen, key, blocks, far_trees)) =
+                            next_job(&queues)
+                        {
                             // The upload made ready here too: sorting and
                             // walking a patch's faces is a worker's job,
                             // not the frame's (#454) -- and so are the
@@ -704,7 +715,7 @@ impl Pool {
                             let generate = || {
                                 let trees =
                                     blocks.map_or_else(Vec::new, |b| patch_trees(&gen, key, b));
-                                (far::generate(&gen, key), trees)
+                                (far::generate_with(&gen, key, far_trees), trees)
                             };
                             let (mut patch, mut trees) = generate();
                             for _ in 1..slow {
@@ -1238,6 +1249,10 @@ pub struct FarStreaming {
     materials: Materials,
     /// Said once when the renderer runs out of slots, not every frame.
     warned_full: bool,
+    /// The world's trees, drawn on the far terrain (issue #433 item 1), and
+    /// whether the renderer has been told how densely they stand.
+    far_trees: Option<TerrainBlocks>,
+    density_told: bool,
 }
 
 /// The far patches' uploads made ready off the main thread (#454), kept
@@ -1294,7 +1309,28 @@ impl FarStreaming {
             trees: HashMap::new(),
             materials: far_materials(),
             warned_full: false,
+            far_trees: None,
+            density_told: false,
         }
+    }
+
+    /// The trees of the patches the renderer was handed and still draws:
+    /// what it must hold (`far_trees`'s test of the wiring).
+    #[cfg(test)]
+    pub fn trees_of_drawn_patches(&self) -> usize {
+        self.slots
+            .keys()
+            .filter_map(|k| self.plan.patch(*k))
+            .map(|p| p.trees.len())
+            .sum()
+    }
+
+    /// Draw `blocks`' trees on the far terrain (issue #433 item 1): every
+    /// patch near enough to hold one carries its trees, and the tops show the
+    /// ones no longer drawn one by one. Before the first frame.
+    pub fn with_far_trees(mut self, blocks: TerrainBlocks) -> Self {
+        self.far_trees = Some(blocks);
+        self
     }
 
     /// Draw with the quality's quads, error bound and floor `scale` times as
@@ -1395,6 +1431,16 @@ impl FarStreaming {
             self.plan.take(patch);
         }
         laps.lap(Phase::FarArrivals);
+        if !self.density_told {
+            let density = self.far_trees.map(cubara_world::far_trees::density);
+            renderer.set_far_tree_density(&density.unwrap_or_default());
+            self.density_told = true;
+        }
+        let trees = self.far_trees.and_then(|blocks| {
+            let h = renderer.size().1;
+            let view = far_view_scaled([0.0; 3], h, None, self.plan.quality, self.plan.quad_scale)?;
+            crate::far_trees::with_trees(blocks, &view, h)
+        });
         let eye64 = eye.map(|v| v as f64);
         let slots = &self.slots;
         let step = self.plan.step(eye64, renderer.size().1, voxels, || {
@@ -1464,12 +1510,14 @@ impl FarStreaming {
             self.pool.promote(key);
         }
         for key in step.request {
-            self.pool
-                .ask((self.generation, self.gen, key, self.blocks), Urgency::Now);
+            self.pool.ask(
+                (self.generation, self.gen, key, self.blocks, trees),
+                Urgency::Now,
+            );
         }
         for key in step.prefetch {
             self.pool.ask(
-                (self.generation, self.gen, key, self.blocks),
+                (self.generation, self.gen, key, self.blocks, trees),
                 Urgency::Ahead,
             );
         }
@@ -1493,6 +1541,9 @@ impl FarStreaming {
             );
             match renderer.far_insert_prepared(prepared, FarRole::Terrain) {
                 Some(slot) => {
+                    if !patch.trees.is_empty() {
+                        renderer.far_trees_insert(slot, crate::far_trees::to_far_trees(patch));
+                    }
                     self.slots.insert(key, slot);
                 }
                 None if !self.warned_full => {
@@ -1526,16 +1577,30 @@ mod tests {
 
     /// **A patch comes from the far pool with its upload made ready**
     /// (#454): the main thread only writes it. What the worker hands over
-    /// is exactly what the upload would have worked out from the heights.
+    /// is exactly what the upload would have worked out from the heights --
+    /// and the heights are the patch as asked for, with the world's trees
+    /// when the job carries them (issue #433 item 1).
     #[test]
     fn the_far_pool_hands_over_each_patch_with_its_upload_made_ready() {
         let pool = Pool::new(1, 1);
         let gen = WorldGen::new(7);
-        let keys = [PatchKey::new(3, 0, 0), PatchKey::new(5, -2, 1)];
-        for key in keys {
-            pool.ask((1, gen, key, None), Urgency::Now);
+        let world = WorldGen::new(cubara_world::World::new().seed());
+        let registry = cubara_render::load_registry();
+        let blocks = TerrainBlocks::from_registry(&registry)
+            .with_oak(&crate::game::load_structure_registry(), &registry);
+        let far_trees = Some(WithTrees {
+            blocks,
+            up_to_level: far::FINEST_LEVEL,
+        });
+        let jobs = [
+            (gen, PatchKey::new(3, 0, 0), None),
+            (gen, PatchKey::new(5, -2, 1), None),
+            (world, PatchKey::new(3, 4, -2), far_trees),
+        ];
+        for (gen, key, far_trees) in jobs {
+            pool.ask((1, gen, key, None, far_trees), Urgency::Now);
         }
-        for _ in keys {
+        for _ in jobs {
             let (generation, patch, prepared, _) = pool
                 .done
                 .recv_timeout(std::time::Duration::from_secs(60))
@@ -1543,14 +1608,21 @@ mod tests {
             assert_eq!(generation, 1);
             assert!(prepared.faces() > 0, "{:?} has no faces", patch.key);
             assert_eq!(prepared, prepare_patch(&patch), "{:?}", patch.key);
+            let (gen, key, far_trees) = jobs
+                .into_iter()
+                .find(|(_, key, _)| *key == patch.key)
+                .expect("a patch asked for");
+            assert_eq!(patch, far::generate_with(&gen, key, far_trees), "{key:?}");
+            assert_eq!(
+                patch.trees.is_empty(),
+                far_trees.is_none(),
+                "{key:?}: the far terrain's trees asked for, and only those"
+            );
         }
         // With the blocks to grow them from, a finest patch comes with its
         // trees (#459): the ones `patch_trees` grows, worked out there too.
-        let registry = cubara_render::load_registry();
-        let blocks = TerrainBlocks::from_registry(&registry)
-            .with_oak(&crate::game::load_structure_registry(), &registry);
         let key = PatchKey::new(far::FINEST_LEVEL, 4, -1);
-        pool.ask((1, gen, key, Some(blocks)), Urgency::Now);
+        pool.ask((1, gen, key, Some(blocks), None), Urgency::Now);
         let (_, patch, _, trees) = pool
             .done
             .recv_timeout(std::time::Duration::from_secs(60))
@@ -3168,7 +3240,7 @@ mod tests {
     #[test]
     fn the_pool_takes_the_urgent_queue_first() {
         let gen = WorldGen::new(1);
-        let job = |x: i32| (0u64, gen, PatchKey::new(4, x, 0), None);
+        let job = |x: i32| (0u64, gen, PatchKey::new(4, x, 0), None, None);
         let mut q = Queues::default();
         q.push(job(1), Urgency::Ahead);
         q.push(job(2), Urgency::Ahead);
@@ -3552,6 +3624,7 @@ mod tests {
                 size: (1, 1),
                 quality: FarQuality::High,
                 far_quad_scale: FAR_QUAD_SCALE,
+                far_trees: true,
                 morph: true,
             };
             let frames = (seconds * 60.0) as u32;
@@ -3822,6 +3895,7 @@ mod tests {
                     size: (1, 1),
                     quality: FarQuality::High,
                     far_quad_scale: FAR_QUAD_SCALE,
+                    far_trees: true,
                     morph: true,
                 };
                 let frames = (seconds * 60.0) as u32;
@@ -4006,7 +4080,7 @@ mod tests {
                     || (in_x && (over(z0, z1, hole.min[2]) || over(z0, z1, hole.max[2])))
             };
             let mut have = HashMap::new();
-            let keys = far::build_where(&gen, &view, &mut have, touches);
+            let keys = far::build_where(&gen, &view, None, &mut have, touches);
             let patches: Vec<&PatchHeights> = keys.iter().map(|k| &have[k]).collect();
             let faces: Vec<Vec<FarFace>> = patches.iter().map(|p| to_far_faces(p)).collect();
             let fps: Vec<FarPatch<'_>> = patches
