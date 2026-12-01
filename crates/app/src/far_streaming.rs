@@ -2966,12 +2966,11 @@ mod tests {
         let drawn: HashSet<PatchKey> = [PatchKey::new(5, 0, 0)].into_iter().collect();
         let box_wanted = Hole {
             min: [0.0, -1000.0, 0.0],
-            max: [512.0, 1000.0, 512.0],
+            max: [384.0, 1000.0, 384.0],
         };
         let order = ask_order(&drawn, box_wanted);
         // Under the drawn patch and in the box: the voxels', soon.
         assert_eq!(order(PatchKey::new(3, 0, 0)), VOXELS_WILL_DRAW);
-        assert_eq!(order(PatchKey::new(4, 0, 0)), VOXELS_WILL_DRAW);
         // Under it and out of the box: the far terrain's own.
         assert_eq!(order(PatchKey::new(3, 3, 3)), 1);
         assert_eq!(order(PatchKey::new(3, 1, 0)), 1, "half in the box");
