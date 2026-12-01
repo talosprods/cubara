@@ -1722,7 +1722,8 @@ level); and two GPU tests, ignored for their minutes:
 `flight::tests::the_down_flights_pit_floor_shows_nothing_through_it_settled`
 (the flight's eyes 12.32 to 12.41 s settled from nothing: no pixel showing
 nothing with land on its four sides, `flight::see_through_pixels` -- 9 with
-the vertex's own height in `morph.wgsl`) and
+the vertex's own height in `morph.wgsl`; since #474 no enclosed pixel of
+any size, §9.8) and
 `settled_frames_show_nothing_through_land` (the gate's three eyes four ways,
 and along its four flights with `CUBARA_SETTLED_EVERY`; looking level and
 counting holes in the ground only since #461, §9.8).
@@ -2031,6 +2032,31 @@ one foot (`lod_consistency/trees.rs`'s `OUTLINE`), and the far trees'
 also on one foot. Where a coarse tree stands is the ground's rule (§9.3):
 a level-3 cell's top is the mean of its 64 columns, not the column under
 the trunk. Not changed here.
+
+**Since #474 the check counts enclosed holes of any size.** #460's rule
+counted a pixel showing nothing only with land on all four sides: a hole
+whose pixels each stood alone -- one pixel, a diagonal line. A crack seen
+face-on, a 2 x 2 hole, a missing patch or node read 0 (the review of
+2026-12-01). A pixel showing nothing now counts when land encloses it: not
+4-connected to the frame's border through pixels showing nothing
+(`flight::enclosed_nothing`, a flood fill from the border). Under a level
+look that is still only a hole or an overhang, by the argument above, now
+of any size. Sky the world itself encloses -- an arch's window, the sky
+under an overhang -- is told apart by a ray through the pixel's centre
+against level 0 (`flight::meets_ground`: `WorldGen::is_solid`, caves
+carved, trees aside, out to the far terrain's reach): through a hole level
+0's ground is behind the pixel, through an arch it is not. Never by a
+size: a missing patch and an arch's window can be the same size on screen.
+Measured on main (`244c2d3`, the M3) before switching: the twelve level
+poses enclose 16 pixels with the trees drawn (#460's rule saw 4 of them) --
+runs of 2 to 7 under canopies, among them (1772, 396) above -- and none
+without the trees; the down flight's five pitched poses show land on every
+pixel. So both checks pass on the rule, and no ray was needed on main.
+With every 61st voxel node left undrawn, both go red, by 89 to 31,437
+pixels a frame, every one with level 0's ground behind it; #460's rule saw
+a few stray pixels at the holes' rims, and none in four of the nine red
+frames. No rule of this kind sees a crack that opens onto the sky at its
+top: only a frame to hold it against can.
 
 **What a top wears.** The voxels' rule for it (`top_block`, §9.6), read
 through `WorldGen::top_layer`: what level 0 shows from above one of the
