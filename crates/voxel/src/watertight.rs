@@ -138,16 +138,38 @@ fn covers(rect: [i32; 4], p: [i32; 2]) -> u8 {
     along_a & along_b
 }
 
+/// Which way a long quad wants a point pushed along one axis, as bits: out
+/// of it toward `+`, toward `-`. See [`plane_push`].
+const WANT_PLUS: u8 = 1;
+const WANT_MINUS: u8 = 2;
+
 /// The seal direction `(u_max, v_max)` every copy of a plane vertex gets,
-/// from the quadrants its faces cover there: out of the covered side,
-/// `+` on a tie. `None` where two faces only touch at it (two opposite
+/// from the quadrants its faces cover there: out of the covered side. An
+/// axis along which both sides are covered alike leaves the plane's
+/// outline where it is whichever way it goes, so it goes the way `want`
+/// asks for it (`WANT_PLUS` / `WANT_MINUS` per axis): out of a long quad
+/// whose edge across that axis ends or is split at the vertex and holds a
+/// T-junction, so the T-junction keeps its overlap -- and `+` where none
+/// or both ask. `None` where two faces only touch at it (two opposite
 /// quadrants): they share no edge, so each keeps its own push.
-fn plane_push(mask: u8) -> Option<(bool, bool)> {
+fn plane_push(mask: u8, want: [u8; 2]) -> Option<(bool, bool)> {
     if mask == MM | PP || mask == PM | MP {
         return None;
     }
     let n = |bits: u8| (mask & bits).count_ones();
-    Some((n(MM | MP) >= n(PM | PP), n(MM | PM) >= n(MP | PP)))
+    // Toward `+` when the `-` side is the more covered, or on a tie unless
+    // only `-` is wanted.
+    let axis = |minus: u32, plus: u32, want: u8| {
+        if minus != plus {
+            minus > plus
+        } else {
+            want != WANT_MINUS
+        }
+    };
+    Some((
+        axis(n(MM | MP), n(PM | PP), want[0]),
+        axis(n(MM | PM), n(MP | PP), want[1]),
+    ))
 }
 
 /// The plane's fixed-quad corners along each line, for finding the ones
@@ -292,35 +314,37 @@ pub fn watertight(mesh: &Mesh, split: Split) -> Mesh {
         }
     }
 
-    // A split point covered on all four sides is inside the plane: it has
-    // no outline to push out of, so it pushes out of the long quad across
-    // the edge it was put on -- what keeps the T-junctions left on that
-    // edge overlapped, as the edge's own corners are where they push out.
-    // Per point: the axis across its edge, and whether out is `+`.
-    let mut split_out: HashMap<(PlaneKey, [i32; 2]), (usize, bool)> = HashMap::new();
+    // Where the plane leaves an axis free (both sides covered alike), the
+    // push goes out of a long quad whose T-junction edge ends or is split
+    // there (`plane_push`): from every edge holding one, at its two ends,
+    // and from every split point, out of the quad it was put on.
+    let mut want: HashMap<(PlaneKey, [i32; 2]), [u8; 2]> = HashMap::new();
+    for &((k, i), _) in &junctions {
+        let q = &quads[k];
+        let key = (q.face as u8, q.plane);
+        let (from, to) = (
+            in_plane(mesh.vertices[4 * k + i]),
+            in_plane(mesh.vertices[4 * k + (i + 1) % 4]),
+        );
+        let across = usize::from(from[0] != to[0]);
+        let out = if from[across] == q.rect[2 * across + 1] { WANT_PLUS } else { WANT_MINUS };
+        for end in [from, to] {
+            want.entry((key, end)).or_default()[across] |= out;
+        }
+    }
 
     // The seal direction at `p` of a fixed face of the plane `key`: the
     // plane's, where everything at `p` is fixed and two faces share an edge
     // there; `None` keeps each copy's own.
     let push_in = |cover: &HashMap<(PlaneKey, [i32; 2]), u8>,
-                   split_out: &HashMap<(PlaneKey, [i32; 2]), (usize, bool)>,
+                   want: &HashMap<(PlaneKey, [i32; 2]), [u8; 2]>,
                    key: PlaneKey,
                    p: [i32; 2]| {
         if is_held(&key, p) {
             return None;
         }
         let mask = *cover.get(&(key, p))?;
-        let mut dir = plane_push(mask)?;
-        if mask == MM | PM | MP | PP {
-            if let Some(&(across, out_plus)) = split_out.get(&(key, p)) {
-                if across == 0 {
-                    dir.0 = out_plus;
-                } else {
-                    dir.1 = out_plus;
-                }
-            }
-        }
-        Some(dir)
+        plane_push(mask, want.get(&(key, p)).copied().unwrap_or_default())
     };
     // The axis across a quad edge from `from` to `to`, and whether out of
     // `q` is `+` along it.
@@ -335,7 +359,7 @@ pub fn watertight(mesh: &Mesh, split: Split) -> Mesh {
     let mut chosen: HashSet<(usize, usize, [i32; 2])> = HashSet::new();
     let choose = |chosen: &mut HashSet<(usize, usize, [i32; 2])>,
                   cover: &mut HashMap<(PlaneKey, [i32; 2]), u8>,
-                  split_out: &mut HashMap<(PlaneKey, [i32; 2]), (usize, bool)>,
+                  want: &mut HashMap<(PlaneKey, [i32; 2]), [u8; 2]>,
                   (k, i, p): (usize, usize, [i32; 2])| {
         let q = &quads[k];
         let key = (q.face as u8, q.plane);
@@ -344,13 +368,14 @@ pub fn watertight(mesh: &Mesh, split: Split) -> Mesh {
             in_plane(mesh.vertices[4 * k + i]),
             in_plane(mesh.vertices[4 * k + (i + 1) % 4]),
         );
-        split_out.insert((key, p), across_of(q, from, to));
+        let (across, out_plus) = across_of(q, from, to);
+        want.entry((key, p)).or_default()[across] |= if out_plus { WANT_PLUS } else { WANT_MINUS };
         chosen.insert((k, i, p));
     };
     if split == Split::Always {
         for &((k, i), ref points) in &junctions {
             for &p in points {
-                choose(&mut chosen, &mut cover, &mut split_out, (k, i, p));
+                choose(&mut chosen, &mut cover, &mut want, (k, i, p));
             }
         }
     }
@@ -373,7 +398,7 @@ pub fn watertight(mesh: &Mesh, split: Split) -> Mesh {
             // Whether the edge's end at `at` is pushed out of `q`: a corner
             // with no plane direction keeps its own, out of `q`.
             let out = |at: [i32; 2], own: (bool, bool)| {
-                plus(push_in(&cover, &split_out, key, at).unwrap_or(own)) == out_plus
+                plus(push_in(&cover, &want, key, at).unwrap_or(own)) == out_plus
             };
             let inside = (out_plus, out_plus);
             for (n, &p) in points.iter().enumerate() {
@@ -386,7 +411,7 @@ pub fn watertight(mesh: &Mesh, split: Split) -> Mesh {
                 let end = after.map_or(out(to, tv.corner()), |&x| out(x, inside));
                 // A point's copies are corners of quads beyond the edge: with
                 // no plane direction each is pushed out of its own, into `q`.
-                let into = push_in(&cover, &split_out, key, p).is_none_or(|d| plus(d) != out_plus);
+                let into = push_in(&cover, &want, key, p).is_none_or(|d| plus(d) != out_plus);
                 if !t_junction_keeps_its_overlap(into, start, end) {
                     short.push((k, i, p));
                 }
@@ -396,7 +421,7 @@ pub fn watertight(mesh: &Mesh, split: Split) -> Mesh {
             break;
         }
         for t in short {
-            choose(&mut chosen, &mut cover, &mut split_out, t);
+            choose(&mut chosen, &mut cover, &mut want, t);
         }
     }
     for ((k, i), points) in junctions {
@@ -410,7 +435,7 @@ pub fn watertight(mesh: &Mesh, split: Split) -> Mesh {
     }
 
     // The seal direction of a fixed quad's vertex at `p`.
-    let push_at = |q: &Quad, p: [i32; 2]| push_in(&cover, &split_out, (q.face as u8, q.plane), p);
+    let push_at = |q: &Quad, p: [i32; 2]| push_in(&cover, &want, (q.face as u8, q.plane), p);
 
     let mut out = Mesh {
         vertices: mesh.vertices.clone(),
@@ -741,20 +766,20 @@ mod tests {
     #[test]
     fn a_plane_vertex_is_pushed_out_of_what_covers_it() {
         // One quadrant: out of it, both ways.
-        assert_eq!(plane_push(MM), Some((true, true)));
-        assert_eq!(plane_push(PP), Some((false, false)));
+        assert_eq!(plane_push(MM, [0; 2]), Some((true, true)));
+        assert_eq!(plane_push(PP, [0; 2]), Some((false, false)));
         // Two beside each other: out across, `+` along.
-        assert_eq!(plane_push(MM | MP), Some((true, true)));
-        assert_eq!(plane_push(PM | PP), Some((false, true)));
-        assert_eq!(plane_push(MM | PM), Some((true, true)));
-        assert_eq!(plane_push(MP | PP), Some((true, false)));
+        assert_eq!(plane_push(MM | MP, [0; 2]), Some((true, true)));
+        assert_eq!(plane_push(PM | PP, [0; 2]), Some((false, true)));
+        assert_eq!(plane_push(MM | PM, [0; 2]), Some((true, true)));
+        assert_eq!(plane_push(MP | PP, [0; 2]), Some((true, false)));
         // Three: toward the open one.
-        assert_eq!(plane_push(MM | PM | MP), Some((true, true)));
-        assert_eq!(plane_push(PM | MP | PP), Some((false, false)));
+        assert_eq!(plane_push(MM | PM | MP, [0; 2]), Some((true, true)));
+        assert_eq!(plane_push(PM | MP | PP, [0; 2]), Some((false, false)));
         // All four: `+`.
-        assert_eq!(plane_push(MM | PM | MP | PP), Some((true, true)));
+        assert_eq!(plane_push(MM | PM | MP | PP, [0; 2]), Some((true, true)));
         // Two opposite: each its own.
-        assert_eq!(plane_push(MM | PP), None);
-        assert_eq!(plane_push(PM | MP), None);
+        assert_eq!(plane_push(MM | PP, [0; 2]), None);
+        assert_eq!(plane_push(PM | MP, [0; 2]), None);
     }
 }
