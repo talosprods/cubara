@@ -4027,7 +4027,31 @@ against 33.2 s at 20 km (a worker does not stop, below).
   decision 2 asks for it) is not measured here: the `STALL:` line's phases
   in the lead's quiet runs.
 
-**Tests.** [[TESTLIST]]
+**Tests.** Rule 1: `streaming::tests::after_a_jump_the_far_hole_opens_behind_the_voxels_frontier`
+(the pure rule), `the_frontier_stops_at_the_nearest_node_seen_and_not_drawn`
+(the streamer's frontier, the game's `voxel_box` after a jump, and
+`search_every`), `the_frontier_is_measured_as_the_rings_are_shaped_to_nodes_that_hold_ground`,
+and `the_far_hole_grows_only_when_the_voxels_are_drawn_and_shrinks_at_once`
+(a jump starts over). Rule 2:
+`far_streaming::tests::the_far_asks_for_uncovered_ground_first_and_the_voxels_box_last`,
+`the_pool_forgets_only_the_cancelled_jobs_no_worker_has_taken`, and
+`after_a_jump_the_far_terrain_is_as_quick_as_with_the_box_handed_over_at_once`
+(replayed without a GPU: the far band finished no later than with the box
+handed over at once, and on a slow machine no more generated). Rule 3:
+`the_far_terrain_takes_over_a_nodes_ground_once_it_draws_all_of_it` and
+`streaming::tests::a_node_out_of_the_render_distance_stays_until_the_far_terrain_draws_its_ground`
+(it replaces `a_node_out_of_the_render_distance_leaves_at_once`). On the GPU
+(`reload::tests`, each from afar: settled at the away eye, then the jump
+back measured frame by frame against the last, settled frame,
+`reload_from_afar`): `a_jump_back_never_shows_a_farther_band_behind_a_hole`
+(5 km, no frame outside-in) and `a_short_jump_back_leaves_no_hole_in_the_far_band`
+(1.5 km, the far band never over 2% hole, nor a frame outside-in), both run
+in a debug build as well; and the two on the slow machine,
+`a_slow_machine_jumping_back_never_shows_a_farther_band_behind_a_hole` and
+`a_slow_machine_short_jump_back_leaves_no_hole_in_the_far_band` (ignored:
+minutes). `the_runs_of_nothing_count_the_holes_band_shares_counts` holds the
+tests' measure to the bench's. The report: `far_streaming::tests::far_jump_report`
+(ignored).
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
