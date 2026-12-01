@@ -1252,6 +1252,95 @@ mod tests {
         }
     }
 
+    /// **A late node's tree is drawn swept from its foot** (issue #423,
+    /// [`mark_upper`]): lifted by `d` where it is marked, every model covers
+    /// itself standing anywhere from where it stands to `d` above. Every
+    /// vertical line through a block column of a model meets it in one run
+    /// -- its top a face looking up, its foot a face looking down or the
+    /// open trunk's foot -- and swept, in the same run with its top `d`
+    /// higher and its foot where it was; every wall keeps its foot and lifts
+    /// its top by `d`. Goes red with a face that looks down marked, a wall's
+    /// foot marked, or nothing marked.
+    #[test]
+    fn a_late_tree_is_drawn_swept_from_its_foot() {
+        let (registry, structures, layers) = real_assets();
+        let (oaks, silhouettes) =
+            tree_model_meshes(&registry, &structures, &|n| layers.layer_of(n));
+        let d = 5.0;
+        for (m, mesh) in oaks.iter().chain(&silhouettes).enumerate() {
+            let swept = |v: &TreeVertex| v.position[1] + v.upper * d;
+            let quads: Vec<Vec<&TreeVertex>> = mesh
+                .indices
+                .chunks(6)
+                .map(|six| {
+                    let mut c = six.to_vec();
+                    c.sort_unstable();
+                    c.dedup();
+                    c.iter().map(|&i| &mesh.vertices[i as usize]).collect()
+                })
+                .collect();
+            let span = |q: &[&TreeVertex], f: &dyn Fn(&TreeVertex) -> f32| {
+                q.iter()
+                    .map(|v| f(v))
+                    .fold((f32::MAX, f32::MIN), |(a, b), y| (a.min(y), b.max(y)))
+            };
+            for q in quads.iter().filter(|q| q[0].normal[1] == 0.0) {
+                let (lo, hi) = span(q, &|v| v.position[1]);
+                assert_eq!(
+                    span(q, &swept),
+                    (lo, hi + d),
+                    "model {m}: a wall from {lo} to {hi}"
+                );
+            }
+            let foot = mesh
+                .vertices
+                .iter()
+                .map(|v| v.position[1])
+                .fold(f32::MAX, f32::min);
+            let (x0, x1) = span(&mesh.vertices.iter().collect::<Vec<_>>(), &|v| v.position[0]);
+            let (z0, z1) = span(&mesh.vertices.iter().collect::<Vec<_>>(), &|v| v.position[2]);
+            let mut lines = 0;
+            for x in x0 as i32..x1 as i32 {
+                for z in z0 as i32..z1 as i32 {
+                    let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
+                    // The flat faces looking up (`1`) or down (`-1`) over
+                    // the line: where, and where swept.
+                    let meets = |ny: f32| -> Vec<(f32, f32)> {
+                        quads
+                            .iter()
+                            .filter(|q| q[0].normal[1] == ny)
+                            .filter(|q| {
+                                let (a, b) = span(q, &|v| v.position[0]);
+                                let (c, e) = span(q, &|v| v.position[2]);
+                                a < px && px < b && c < pz && pz < e
+                            })
+                            .map(|q| (q[0].position[1], swept(q[0])))
+                            .collect()
+                    };
+                    let (ups, downs) = (meets(1.0), meets(-1.0));
+                    if ups.is_empty() && downs.is_empty() {
+                        continue;
+                    }
+                    lines += 1;
+                    assert!(
+                        ups.len() == 1 && downs.len() <= 1,
+                        "model {m}: the line ({px}, {pz}) meets it in more than one run: \
+                         tops {ups:?}, feet {downs:?}"
+                    );
+                    let (top, top_swept) = ups[0];
+                    let (bottom, bottom_swept) = downs.first().copied().unwrap_or((foot, foot));
+                    assert!(bottom < top, "model {m} at ({px}, {pz})");
+                    assert_eq!(
+                        (bottom_swept, top_swept),
+                        (bottom, top + d),
+                        "model {m}: the line ({px}, {pz}), {bottom} to {top}"
+                    );
+                }
+            }
+            assert!(lines >= 9, "model {m}: {lines} lines through it");
+        }
+    }
+
     /// The cells a model's faces enclose, as a set of blocks: a block is in
     /// the tree when the faces seen along +x from outside it cross an odd
     /// number of times before it (the model's faces bound a closed solid,
