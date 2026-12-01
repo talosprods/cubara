@@ -1589,6 +1589,19 @@ impl NodeStreaming {
         )
     }
 
+    /// How many nodes of each level, 0 to 3, are drawn (held ones included)
+    /// -- for a measurement's log (`crate::reload`): which ring the nodes
+    /// arriving after a jump belong to.
+    pub fn drawn_per_level(&self) -> [usize; 4] {
+        let mut out = [0; 4];
+        for node in &self.resident {
+            if let Some(n) = out.get_mut(node.level as usize) {
+                *n += 1;
+            }
+        }
+        out
+    }
+
     /// Nothing left to do for this camera: no search running or due, nothing
     /// being meshed, nothing drawn in place of what replaces it. What a
     /// finished frame waits for (`crate::flight`).
@@ -3361,6 +3374,81 @@ mod tests {
             held.len()
         );
     }
+
+    /// **The held pass of a jump of 1,000 blocks and back grows with the
+    /// nodes, not with their product** (#466: one frame of 17 s with 8,020
+    /// nodes in flight, the rule then asked of every held node against every
+    /// loading one). The jump's own shape rather than drawn nodes: the
+    /// selection round the eye 1,008 blocks off is drawn, the eye is back
+    /// home, and the two selections overlap in part -- so what was drawn
+    /// away and is selected at another level at home is held, thousands of
+    /// nodes, while the home selection loads. Every other root-wide stripe
+    /// of the home selection has arrived: the held nodes in those stripes
+    /// have all that tiles them drawn, so each is checked against what
+    /// loads, and the stripes between are bare nodes loading beside them.
+    /// The pass may test a tenth of the pairs at most, and no more than
+    /// [`JUMP_PROBES_PER_NODE`] indexed nodes per loading one -- and it
+    /// reaches the pair-by-pair rule's verdicts.
+    #[test]
+    fn a_jumps_held_pass_grows_with_the_nodes_not_their_product() {
+        let home = selection_round(ChunkCoord::new(0, 7, 0));
+        let away = selection_round(ChunkCoord::new(63, 7, 0));
+        let selected: HashSet<NodeKey> = home.iter().copied().collect();
+        let selection = sel(&selected);
+        let held: Vec<NodeKey> = away
+            .iter()
+            .copied()
+            .filter(|&n| selection.replaced(n))
+            .collect();
+        let arrived = |n: NodeKey| root_of(n).pos[2].rem_euclid(2) == 0;
+        let resident: HashSet<NodeKey> = held
+            .iter()
+            .copied()
+            .chain(home.iter().copied().filter(|&n| arrived(n)))
+            .collect();
+        let loading: Vec<NodeKey> = home.iter().copied().filter(|&n| !arrived(n)).collect();
+        let unseen: HashSet<NodeKey> = HashSet::new();
+        let none = (&unseen, Sure::NOTHING);
+
+        let pass = can_unload_each(&held, &selection, none, &resident, &loading);
+        let UnloadWork { waiting, probes } = pass.work;
+        println!(
+            "JUMP: {} held, {waiting} checked against {} loading: {probes} probes, {} pairs",
+            held.len(),
+            loading.len(),
+            waiting * loading.len()
+        );
+        // The issue's size: thousands of each.
+        assert!(waiting >= 2_000, "only {waiting} held nodes checked");
+        assert!(loading.len() >= 2_000, "only {} loading", loading.len());
+        let pairs = waiting * loading.len();
+        assert!(
+            probes * 10 <= pairs && probes <= JUMP_PROBES_PER_NODE * loading.len(),
+            "{probes} indexed nodes probed for {} loading, {pairs} pairs",
+            loading.len()
+        );
+        // The rule's verdicts, on every seventh held node (every pair of
+        // all of them is the minutes this pass exists to avoid).
+        let (mut kept, mut gone) = (0, 0);
+        for (&h, &leave) in held.iter().zip(&pass.leave).step_by(7) {
+            let rule = can_unload_pairwise(h, &selection, none, &resident, &loading);
+            assert_eq!(leave, rule, "{h:?}");
+            if leave {
+                gone += 1;
+            } else {
+                kept += 1;
+            }
+        }
+        // Not vacuous: some held nodes are kept, some go.
+        assert!(kept > 0 && gone > 0, "{kept} kept, {gone} gone");
+    }
+
+    /// How many indexed nodes [`can_unload_each`] may test per loading node
+    /// on a jump (`a_jumps_held_pass_grows_with_the_nodes_not_their_product`).
+    /// Chosen, not derived: the pass tests 4,314 for 8,416 loading nodes, half
+    /// a node each, where every pair is 5,191 each (43.7 million); 4 leaves
+    /// room for another ring schedule and none for the pairs.
+    const JUMP_PROBES_PER_NODE: usize = 4;
 
     /// Beside is a shared face, at any two levels; an edge or a corner in
     /// common is not, and neither is a node inside the other.
