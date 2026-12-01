@@ -1957,7 +1957,15 @@ mod m4 {
         let columns = cam.columns();
         let window = t4_window(columns);
         let render = |cam: Camera, variant: &Variant| {
-            render_eye_window(cam, variant, gen, &materials, &lighting, columns, window.clone())
+            render_eye_window(
+                cam,
+                variant,
+                gen,
+                &materials,
+                &lighting,
+                columns,
+                window.clone(),
+            )
         };
         let ref_set = render(cam, &reference);
         let real_set = render(cam, &real);
@@ -3519,11 +3527,15 @@ mod tests {
         let (mut held, mut capped, mut worst) = (0, 0, (0.0f32, String::new()));
         for (i, view) in sweep.iter().enumerate() {
             let schedule = schedule_for(*view);
-            let label = format!("seed {SWEEP_SEED:#x}, viewport {i} {view:?}, schedule {schedule:?}");
+            let label =
+                format!("seed {SWEEP_SEED:#x}, viewport {i} {view:?}, schedule {schedule:?}");
             if capped_by_the_arena(*view) {
                 assert_eq!(
                     schedule,
-                    ring_schedule(crate::arena_capacity::FINEST_RING_PIXEL, VERTICAL_LOD_SQUASH),
+                    ring_schedule(
+                        crate::arena_capacity::FINEST_RING_PIXEL,
+                        VERTICAL_LOD_SQUASH
+                    ),
                     "{label}: not the arena's rings"
                 );
                 capped += 1;
@@ -3546,7 +3558,10 @@ mod tests {
              step there {:.2} px ({})",
             worst.0, worst.1
         );
-        assert!(held >= 64, "only {held} viewports where the rings follow the screen");
+        assert!(
+            held >= 64,
+            "only {held} viewports where the rings follow the screen"
+        );
         let tall = Viewport::new(2560, 1440);
         assert!(!capped_by_the_arena(tall));
         t1_holds(tall, &schedule_for(tall)).expect("the derived rings on 1,440 rows");

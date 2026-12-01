@@ -854,9 +854,9 @@ pub fn try_qualities(
 ) -> Vec<(crate::far_streaming::FarQuality, Vec<(GateEye, Outcome)>)> {
     // The whole of the rings this screen gets (issue #394): at the gate's
     // size, today's 64 chunks.
-    let view_radius = crate::streaming::render_radius_chunks(&crate::streaming::game_schedule(
-        &[cubara_render::Viewport::new(size.0, size.1)],
-    ));
+    let view_radius = crate::streaming::render_radius_chunks(&crate::streaming::game_schedule(&[
+        cubara_render::Viewport::new(size.0, size.1),
+    ]));
     let mut tries = Vec::new();
     for quality in crate::far_streaming::FarQuality::BEST_FIRST {
         let results: Vec<_> = GATE_EYES

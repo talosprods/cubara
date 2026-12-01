@@ -171,10 +171,16 @@ impl HudLayout {
     pub fn fits(&self) -> bool {
         let inside_x = |lo: f32, hi: f32| lo >= 0.0 && hi <= self.width;
         let inside_y = |lo: f32, hi: f32| lo >= 0.0 && hi <= self.height;
-        let hotbar_w = self.slots as f32 * self.slot + (self.slots as f32 - 1.0).max(0.0) * self.gap;
+        let hotbar_w =
+            self.slots as f32 * self.slot + (self.slots as f32 - 1.0).max(0.0) * self.gap;
         let hotbar = self.slots == 0
-            || (inside_x(self.hotbar_x - self.border, self.hotbar_x + hotbar_w + self.border)
-                && inside_y(self.hotbar_y - self.border, self.hotbar_y + self.slot + self.border));
+            || (inside_x(
+                self.hotbar_x - self.border,
+                self.hotbar_x + hotbar_w + self.border,
+            ) && inside_y(
+                self.hotbar_y - self.border,
+                self.hotbar_y + self.slot + self.border,
+            ));
         let hearts_w = 10.0 * self.heart + 9.0 * self.heart_gap;
         let hearts = inside_x(self.hearts_x - 1.0, self.hearts_x + hearts_w + 1.0)
             && inside_y(self.hearts_y - 1.0, self.hearts_y + self.heart + 1.0)
@@ -222,7 +228,7 @@ mod tests {
     /// HUD at its one size does not fit the sweep's smallest screen.
     #[test]
     fn the_hud_fits_and_stays_legible_on_any_screen() {
-        let seed = 0x394_0D;
+        let seed = 0x394D;
         for (i, v) in crate::viewport::sweep(256, seed).into_iter().enumerate() {
             let l = HudLayout::of(v.width_px, v.height_px, HOTBAR_SLOTS);
             assert!(l.fits(), "seed {seed:#x}, screen {i} {v:?}: {l:?}");
@@ -232,12 +238,20 @@ mod tests {
             }
         }
         let small = crate::viewport::sweep(1, seed)[0];
-        let fixed = HudLayout::at(small.width_px, small.height_px, HOTBAR_SLOTS, UiScale::REFERENCE);
+        let fixed = HudLayout::at(
+            small.width_px,
+            small.height_px,
+            HOTBAR_SLOTS,
+            UiScale::REFERENCE,
+        );
         assert!(
             !fixed.fits(),
             "today's fixed HUD fits {small:?}: the sweep cannot tell"
         );
-        assert_eq!(HudLayout::of(small.width_px, small.height_px, 9).scale, UiScale::new(1));
+        assert_eq!(
+            HudLayout::of(small.width_px, small.height_px, 9).scale,
+            UiScale::new(1)
+        );
     }
 
     /// The hearts line up with the hotbar's left edge at every scale.

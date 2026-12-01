@@ -221,7 +221,8 @@ mod tests {
         // of view off the axis lands on the frame's right edge.
         for v in [square, wide, ultra, Viewport::new(320, 180)] {
             let half = v.fov_x() * 0.5;
-            let p = v.projection() * glam::Vec4::new(half.sin() as f32, 0.0, -half.cos() as f32, 1.0);
+            let p =
+                v.projection() * glam::Vec4::new(half.sin() as f32, 0.0, -half.cos() as f32, 1.0);
             assert!((p.x / p.w - 1.0).abs() < 1e-5, "{v:?}: x {}", p.x / p.w);
             let up = v.fov_y * 0.5;
             let q = v.projection() * glam::Vec4::new(0.0, up.sin() as f32, -up.cos() as f32, 1.0);
@@ -270,16 +271,14 @@ mod tests {
             // Ten pixels' worth across, centred on the corner's direction,
             // parallel to the image plane: its two ends' columns.
             let corner = v.widest_angle();
-            let (tx, ty) = (
-                (v.fov_y * 0.5).tan() * v.aspect(),
-                (v.fov_y * 0.5).tan(),
-            );
+            let (tx, ty) = ((v.fov_y * 0.5).tan() * v.aspect(), (v.fov_y * 0.5).tan());
             let dir = glam::DVec3::new(tx, ty, -1.0).normalize();
             assert!((dir.angle_between(glam::DVec3::NEG_Z) - corner).abs() < 1e-9);
             let centre = dir * d;
             let half = 5.0 * a * d;
             let to_px = |p: glam::DVec3| p.x / -p.z * v.focal_px();
-            let span = to_px(centre + glam::DVec3::X * half) - to_px(centre - glam::DVec3::X * half);
+            let span =
+                to_px(centre + glam::DVec3::X * half) - to_px(centre - glam::DVec3::X * half);
             assert!((span - 10.0).abs() < 1e-3, "{v:?}: {span} px at the corner");
             let on_axis = (half * 2.0) / d * v.focal_px();
             assert!(on_axis < 10.0, "{v:?}: {on_axis} px at the centre");

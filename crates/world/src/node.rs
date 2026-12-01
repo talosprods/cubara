@@ -1230,7 +1230,10 @@ mod tests {
     /// (issue #394's Done-when: no golden moves at the gate's size).
     #[test]
     fn ring_schedule_is_todays_on_the_gates_screen() {
-        assert_eq!(&ring_schedule(gate_rad_per_px(), 2)[..], DEFAULT_RING_SCHEDULE);
+        assert_eq!(
+            &ring_schedule(gate_rad_per_px(), 2)[..],
+            DEFAULT_RING_SCHEDULE
+        );
         // A row more and the rings round up a chunk: the constants sit just
         // above the gate's exact pixels (rounding up keeps every cell within
         // its bound), so the gate's screen is the largest that gets exactly
@@ -1241,7 +1244,11 @@ mod tests {
         );
         // And the floors do not decide at the gate: today's rings are wider.
         for (k, &(level, r)) in DEFAULT_RING_SCHEDULE.iter().enumerate() {
-            let inner = if k == 0 { 0 } else { DEFAULT_RING_SCHEDULE[k - 1].1 };
+            let inner = if k == 0 {
+                0
+            } else {
+                DEFAULT_RING_SCHEDULE[k - 1].1
+            };
             assert!(r - inner > ring_floor_chunks(level, 2), "level {level}");
         }
     }
@@ -1302,18 +1309,15 @@ mod tests {
             // Every ring but the last has room for its morph's band: the
             // floors keep the swap hidden on a coarse screen too.
             let bands = crate::morph::morph_bands(&schedule, 2);
-            for level in 0..RING_LEVELS - 1 {
+            for (level, band) in bands.iter().enumerate().take(RING_LEVELS - 1) {
                 assert!(
-                    bands[level].is_some(),
+                    band.is_some(),
                     "seed {seed:#x}, p {p}: {schedule:?} leaves level {level} no morph band"
                 );
             }
             if let Some((q, before)) = previous {
-                for k in 0..RING_LEVELS {
-                    assert!(
-                        schedule[k].1 >= before[k].1,
-                        "p {p} after {q}: ring {k} shrank"
-                    );
+                for (k, (now, then)) in schedule.iter().zip(before).enumerate() {
+                    assert!(now.1 >= then.1, "p {p} after {q}: ring {k} shrank");
                 }
             }
             previous = Some((p, schedule));
@@ -1381,7 +1385,10 @@ mod tests {
                             (lo - eye[k]).max(eye[k] - (lo + size)).max(0.0)
                         };
                         let d = (gap(0).powi(2) + gap(1).powi(2) + gap(2).powi(2)).sqrt();
-                        assert!(d >= near, "{rows} rows {schedule:?}: {n:?} {d} blocks from {eye:?}");
+                        assert!(
+                            d >= near,
+                            "{rows} rows {schedule:?}: {n:?} {d} blocks from {eye:?}"
+                        );
                     }
                 }
             }

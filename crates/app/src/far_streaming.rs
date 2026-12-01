@@ -1093,7 +1093,8 @@ impl FarPlan {
         }
         let drawn = drawn();
 
-        let Some(view) = far_view_scaled(eye, view, Some(hole), self.quality, self.quad_scale) else {
+        let Some(view) = far_view_scaled(eye, view, Some(hole), self.quality, self.quad_scale)
+        else {
             // Off: nothing beyond the voxels.
             self.selected_at = Some(eye);
             self.ahead_at = Some(eye);
@@ -1344,9 +1345,11 @@ impl FarStreaming {
         let eye64 = eye.map(|v| v as f64);
         let slots = &self.slots;
         let (width, height) = renderer.size();
-        let step = self.plan.step(eye64, Viewport::new(width, height), voxels, || {
-            slots.keys().copied().collect()
-        });
+        let step = self
+            .plan
+            .step(eye64, Viewport::new(width, height), voxels, || {
+                slots.keys().copied().collect()
+            });
         self.uploads.follow(&self.plan);
         laps.lap(Phase::FarPlan);
         // The hole this frame's far terrain is drawn with: the box the
@@ -1653,8 +1656,14 @@ mod tests {
             let d = q.detail().unwrap();
             for (v, scale) in [
                 (game, FAR_QUAD_SCALE),
-                (far_view_scaled([0.0; 3], rows_16_9(1080), None, q, 1.0).unwrap(), 1.0),
-                (far_view_scaled([0.0; 3], rows_16_9(1080), None, q, 3.5).unwrap(), 3.5),
+                (
+                    far_view_scaled([0.0; 3], rows_16_9(1080), None, q, 1.0).unwrap(),
+                    1.0,
+                ),
+                (
+                    far_view_scaled([0.0; 3], rows_16_9(1080), None, q, 3.5).unwrap(),
+                    3.5,
+                ),
             ] {
                 assert!((v.max_error / pixel - d.error_px * scale).abs() < 1e-9);
                 assert!((v.min_quad / pixel - d.floor_px * scale).abs() < 1e-9);
@@ -1811,7 +1820,8 @@ mod tests {
             for &k in &keys {
                 let [ox, oz] = k.origin().map(|v| v as f64);
                 let size = k.size() as f64;
-                let p = glam::DVec3::new(e.x.clamp(ox, ox + size), ground, e.z.clamp(oz, oz + size));
+                let p =
+                    glam::DVec3::new(e.x.clamp(ox, ox + size), ground, e.z.clamp(oz, oz + size));
                 if outside(p) && on_screen(p) {
                     measure(p, k);
                 }
@@ -1850,11 +1860,17 @@ mod tests {
             ((state >> 11) as f64 / (1u64 << 53) as f64 - 0.5) * 8192.0
         };
         let (mut nearest_quad, mut nearest_error) = (0.0f64, 0.0f64);
-        for (i, screen) in cubara_render::viewport::sweep(64, seed).into_iter().enumerate() {
+        for (i, screen) in cubara_render::viewport::sweep(64, seed)
+            .into_iter()
+            .enumerate()
+        {
             let eye = [next().floor() + 0.5, next().floor() + 0.5];
             for roughness in [smooth, rough] {
                 let seen = far_bounds_hold_anywhere(screen, quality, roughness, (96, 54), eye, now);
-                assert!(seen.points > 500, "seed {seed:#x}, screen {i} {screen:?}: {seen:?}");
+                assert!(
+                    seen.points > 500,
+                    "seed {seed:#x}, screen {i} {screen:?}: {seen:?}"
+                );
                 assert!(
                     seen.quad <= 1.0 + 1e-6 && seen.error <= 1.0 + 1e-6,
                     "seed {seed:#x}, screen {i} {screen:?}, roughness {roughness}: {seen:?} \
@@ -1897,7 +1913,10 @@ mod tests {
             let checked = far_bounds_hold_anywhere(ultra, quality, smooth, (192, 54), eye, now);
             assert!(checked.quad <= 1.0 + 1e-6, "{checked:?}");
         }
-        println!("32:9 by the rows: quads at {:.3}, errors at {:.3} of the bound", quads.quad, errors.error);
+        println!(
+            "32:9 by the rows: quads at {:.3}, errors at {:.3} of the bound",
+            quads.quad, errors.error
+        );
         assert!(
             quads.quad > 1.15 && errors.error > 1.15,
             "the rows' far view holds the bound on a 32:9 screen: the test cannot tell \
@@ -1932,9 +1951,18 @@ mod tests {
                 let v = far_view_scaled([0.0; 3], screen, None, q, FAR_QUAD_SCALE).unwrap();
                 let close = |a: f64, b: f64| ((a - b) / b).abs() < 1e-9;
                 let quad_angle = 1.0 / (v.split_ratio * far::PATCH_QUADS as f64);
-                assert!(close(quad_angle, quad * FAR_QUAD_SCALE * row), "{rows} rows {q:?}");
-                assert!(close(v.max_error, error * FAR_QUAD_SCALE * row), "{rows} rows {q:?}");
-                assert!(close(v.min_quad, floor * FAR_QUAD_SCALE * row), "{rows} rows {q:?}");
+                assert!(
+                    close(quad_angle, quad * FAR_QUAD_SCALE * row),
+                    "{rows} rows {q:?}"
+                );
+                assert!(
+                    close(v.max_error, error * FAR_QUAD_SCALE * row),
+                    "{rows} rows {q:?}"
+                );
+                assert!(
+                    close(v.min_quad, floor * FAR_QUAD_SCALE * row),
+                    "{rows} rows {q:?}"
+                );
             }
         }
     }
@@ -2672,7 +2700,14 @@ mod tests {
         fn exact_holed(&self, eye: [f64; 3], hole: Hole) -> HashSet<PatchKey> {
             let view = FarView {
                 radius: self.radius,
-                ..far_view_scaled(eye, rows_16_9(1080), Some(hole), FarQuality::High, self.scale).unwrap()
+                ..far_view_scaled(
+                    eye,
+                    rows_16_9(1080),
+                    Some(hole),
+                    FarQuality::High,
+                    self.scale,
+                )
+                .unwrap()
             };
             loop {
                 let wanted = far::select(&view, |k| self.memo.borrow().get(&k).map(|p| p.error));
@@ -2699,7 +2734,9 @@ mod tests {
                 self.plan.take(patch);
             }
             let shown = &self.shown;
-            let step = self.plan.step(eye, rows_16_9(1080), self.voxels, || shown.clone());
+            let step = self
+                .plan
+                .step(eye, rows_16_9(1080), self.voxels, || shown.clone());
             self.apply(&step);
             step
         }
@@ -3044,17 +3081,21 @@ mod tests {
         let (hole, shown) = (sim.voxels.wanted, sim.shown.clone());
         sim.plan.reselect();
         let settled = VoxelBox::settled;
-        sim.plan.step(start, rows_16_9(1080), settled(hole), || shown.clone());
+        sim.plan
+            .step(start, rows_16_9(1080), settled(hole), || shown.clone());
         assert_eq!(sim.plan.selects, n + 1, "reselect did nothing");
-        sim.plan.step(start, rows_16_9(720), settled(hole), || shown.clone());
+        sim.plan
+            .step(start, rows_16_9(720), settled(hole), || shown.clone());
         assert_eq!(sim.plan.selects, n + 2, "a new screen height did nothing");
         let hole = Hole {
             min: [hole.min[0] + 16.0, hole.min[1], hole.min[2]],
             ..hole
         };
-        sim.plan.step(start, rows_16_9(720), settled(hole), || shown.clone());
+        sim.plan
+            .step(start, rows_16_9(720), settled(hole), || shown.clone());
         assert_eq!(sim.plan.selects, n + 3, "a new hole did nothing");
-        sim.plan.step(start, rows_16_9(720), settled(hole), || shown.clone());
+        sim.plan
+            .step(start, rows_16_9(720), settled(hole), || shown.clone());
         assert_eq!(sim.plan.selects, n + 3, "nothing changed but it selected");
     }
 
@@ -3074,7 +3115,8 @@ mod tests {
         let n = sim.plan.selects;
         let (hole, shown) = (sim.voxels, sim.shown.clone());
         let at = |d: f64| [start[0] + d, start[1], start[2]];
-        sim.plan.step(at(slack * 0.5), rows_16_9(1080), hole, || shown.clone());
+        sim.plan
+            .step(at(slack * 0.5), rows_16_9(1080), hole, || shown.clone());
         assert_eq!(sim.plan.selects, n, "half the slack away it selected");
         sim.plan
             .step(at(slack * 1.01), rows_16_9(1080), hole, || shown.clone());
@@ -3098,7 +3140,8 @@ mod tests {
         // A patch nobody wants, far off.
         let stray = PatchKey::new(5, 40, 40);
         sim.plan.take(sim.heights(stray));
-        sim.plan.step(start, rows_16_9(1080), hole, || shown.clone());
+        sim.plan
+            .step(start, rows_16_9(1080), hole, || shown.clone());
         assert_eq!(
             (sim.plan.selects, sim.plan.prefetches),
             (n, p),
@@ -3108,7 +3151,8 @@ mod tests {
         // every patch the selection does, so it is worked out again too.)
         let wanted = *sim.plan.wanted.iter().min().expect("something is wanted");
         sim.plan.take(sim.heights(wanted));
-        sim.plan.step(start, rows_16_9(1080), hole, || shown.clone());
+        sim.plan
+            .step(start, rows_16_9(1080), hole, || shown.clone());
         assert_eq!(sim.plan.selects, n + 1, "a wanted arrival selected nothing");
         let p = sim.plan.prefetches;
         // One the prefetch walked and the selection does not want.
@@ -3120,7 +3164,8 @@ mod tests {
             .min()
             .expect("the prefetch walks more than is wanted");
         sim.plan.take(sim.heights(ahead));
-        sim.plan.step(start, rows_16_9(1080), hole, || shown.clone());
+        sim.plan
+            .step(start, rows_16_9(1080), hole, || shown.clone());
         assert_eq!(sim.plan.selects, n + 1, "a prefetch arrival selected");
         assert_eq!(
             sim.plan.prefetches,
@@ -3266,7 +3311,9 @@ mod tests {
         sim.plan.in_flight.insert(k, Urgency::Ahead);
         sim.plan.reselect();
         let shown = sim.shown.clone();
-        let step = sim.plan.step(start, rows_16_9(1080), sim.voxels, || shown.clone());
+        let step = sim
+            .plan
+            .step(start, rows_16_9(1080), sim.voxels, || shown.clone());
         assert_eq!(step.promote, vec![k], "not promoted");
         assert!(!step.request.contains(&k), "asked for twice");
         assert_eq!(sim.plan.in_flight.get(&k), Some(&Urgency::Now));
@@ -3341,7 +3388,8 @@ mod tests {
         let selected = |scale: f64| -> HashSet<PatchKey> {
             let view = FarView {
                 radius: TEST_RADIUS,
-                ..far_view_scaled(eye, rows_16_9(1080), Some(hole), FarQuality::Medium, scale).unwrap()
+                ..far_view_scaled(eye, rows_16_9(1080), Some(hole), FarQuality::Medium, scale)
+                    .unwrap()
             };
             far::select(&view, |_| None).into_iter().collect()
         };
@@ -3377,9 +3425,12 @@ mod tests {
             PatchKey::new(4, 0, 0),
         ]
         .into();
-        let step = plan.step([133.0, 101.0, 45.0], rows_16_9(1080), low_flight_move(), || {
-            drawn.clone()
-        });
+        let step = plan.step(
+            [133.0, 101.0, 45.0],
+            rows_16_9(1080),
+            low_flight_move(),
+            || drawn.clone(),
+        );
         let mut sorted: Vec<_> = drawn.into_iter().collect();
         sorted.sort();
         assert_eq!(step.leave, sorted);
@@ -3458,7 +3509,9 @@ mod tests {
             }
             let shown = &sim.shown;
             let t = std::time::Instant::now();
-            let step = sim.plan.step(eye, rows_16_9(1080), sim.voxels, || shown.clone());
+            let step = sim
+                .plan
+                .step(eye, rows_16_9(1080), sim.voxels, || shown.clone());
             times.push(t.elapsed());
             for key in &step.leave {
                 sim.shown.remove(key);
@@ -3659,7 +3712,9 @@ mod tests {
                 }
                 let shown = &sim.shown;
                 let began = Instant::now();
-                let step = sim.plan.step(eye(f), rows_16_9(1080), sim.voxels, || shown.clone());
+                let step = sim
+                    .plan
+                    .step(eye(f), rows_16_9(1080), sim.voxels, || shown.clone());
                 let planned = began.elapsed().as_secs_f64() * 1000.0;
                 // The CPU half of the uploads as it was: every patch's
                 // faces made ready here ([`prepare_patch`]: converted,
@@ -3917,7 +3972,9 @@ mod tests {
                         sim.plan.take(patch);
                     }
                     let shown = &sim.shown;
-                    let step = sim.plan.step(eye(f), rows_16_9(1080), sim.voxels, || shown.clone());
+                    let step = sim
+                        .plan
+                        .step(eye(f), rows_16_9(1080), sim.voxels, || shown.clone());
                     sim.apply(&step);
                     // The frame-quantized model `Sim` carries is not this
                     // one: forget what was asked of it.

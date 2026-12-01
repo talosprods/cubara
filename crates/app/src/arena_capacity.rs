@@ -489,7 +489,10 @@ mod tests {
         };
         // Bisection on the pixel between one that fits (a coarse screen's)
         // and one that does not (a 4,320-row screen's).
-        let (mut coarse, mut fine) = (std::f64::consts::FRAC_PI_3 / 360.0, std::f64::consts::FRAC_PI_3 / 4320.0);
+        let (mut coarse, mut fine) = (
+            std::f64::consts::FRAC_PI_3 / 360.0,
+            std::f64::consts::FRAC_PI_3 / 4320.0,
+        );
         assert!(fits(coarse) && !fits(fine));
         for _ in 0..14 {
             let mid = (coarse * fine).sqrt();
@@ -505,7 +508,10 @@ mod tests {
             std::f64::consts::FRAC_PI_3 / coarse,
             node::ring_schedule(coarse, VERTICAL_LOD_SQUASH)
         );
-        assert!(fits(FINEST_RING_PIXEL), "the constant's rings need more than a buffer");
+        assert!(
+            fits(FINEST_RING_PIXEL),
+            "the constant's rings need more than a buffer"
+        );
         assert!(
             !fits(FINEST_RING_PIXEL * 0.98),
             "a pixel 2% finer than the constant still fits: it gives away rings ({coarse:.6e})"

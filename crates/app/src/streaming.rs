@@ -100,10 +100,7 @@ pub(crate) fn morph_params_for(
 /// `schedule`'s last (coarsest) ring. Beyond it the far terrain takes over
 /// (`crate::far_streaming`).
 pub(crate) fn render_radius_chunks(schedule: &node::RingSchedule) -> i32 {
-    schedule
-        .last()
-        .expect("the ring schedule is never empty")
-        .1
+    schedule.last().expect("the ring schedule is never empty").1
 }
 
 /// Whether what `node` joins is worth keeping while `desired` is the render
@@ -1879,7 +1876,10 @@ mod tests {
             node::desired_nodes_3d(center, VERTICAL_LOD_SQUASH, &gate_schedule())
                 .into_iter()
                 .collect();
-        assert_ne!(want, gate, "a schedule whose selection is the gate's could not tell");
+        assert_ne!(
+            want, gate,
+            "a schedule whose selection is the gate's could not tell"
+        );
         let got: HashSet<NodeKey> = done.selection.nodes.iter().copied().collect();
         assert_eq!(got, want);
     }
