@@ -1255,10 +1255,11 @@ impl Renderer {
         self.scene.set_clear_color(color);
     }
 
-    /// Whether the trees' instances (levels 1 to 3; level 0's trees are
-    /// blocks in its meshes and stay) are drawn: the ground alone, with
-    /// `false`. For measurement only -- the settled-frame check tells a
-    /// hole in the ground from sky under a canopy by it (issue #461).
+    /// Whether the trees' instances (levels 1 to 3, and the far terrain's
+    /// trees, issue #433 item 1; level 0's trees are blocks in its meshes
+    /// and stay) are drawn: the ground alone, with `false`. For measurement
+    /// only -- the settled-frame check tells a hole in the ground from sky
+    /// under a canopy by it (issue #461).
     pub fn set_trees_shown(&mut self, shown: bool) {
         self.trees_shown = shown;
     }
@@ -1622,7 +1623,10 @@ impl Renderer {
                     cracking,
                     players,
                     far: Some(&self.far),
-                    far_trees: Some(&self.far_trees),
+                    // The far terrain's trees are trees' instances too: a
+                    // frame without them draws the ground alone (#461's
+                    // settled check, issue #433 item 1).
+                    far_trees: self.trees_shown.then_some(&self.far_trees),
                     trees: self.trees_shown.then(|| crate::scene::TreeDraw {
                         oak: self.trees.oak_instances(),
                         silhouette: self.trees.silhouette_instances(),
@@ -2922,6 +2926,73 @@ mod tests {
             );
             assert_eq!(r.far_trees_counts(), (handed, 20), "at {rows} rows");
         }
+    }
+
+    /// **A frame without the trees' instances draws no far tree either**
+    /// (`set_trees_shown(false)`: the ground alone, which #461's settled
+    /// check tells a hole in the ground from a tree's outline by). A row of
+    /// far trees in view changes the frame while trees are shown; hidden,
+    /// the frame is the one drawn with no far trees at all.
+    #[test]
+    fn a_frame_without_the_trees_draws_no_far_tree_either() {
+        use crate::far_trees::FarTreePlacement;
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 300.0, 8.0),
+            look_dir: glam::Vec3::new(1.0, -0.2, 0.0).normalize(),
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(64, 1080, pose, ArenaCapacity::FLOOR)
+        else {
+            crate::headless::skip_or_require_gpu(
+                "a_frame_without_the_trees_draws_no_far_tree_either",
+            );
+            return;
+        };
+        let frame = |r: &mut Renderer| {
+            r.render(
+                pose,
+                None,
+                None,
+                &[],
+                crate::scene::Hud {
+                    hotbar: None,
+                    panel: None,
+                    health: None,
+                    crosshair: false,
+                    menu: None,
+                },
+                // The fog's end out past the trees, as the game's far
+                // terrain puts it (its reach): at 1,000 blocks they would
+                // be fog-coloured, the same as the sky behind them.
+                300_000.0,
+            );
+            r.read_frame().expect("an offscreen frame").pixels
+        };
+        frame(&mut r);
+        let bare = frame(&mut r);
+        let row: Vec<FarTreePlacement> = (0..20)
+            .map(|k| FarTreePlacement {
+                base: [1100 + 40 * k, 40, 8],
+                height: 5,
+            })
+            .collect();
+        r.far_trees.insert(1, row);
+        let shown = frame(&mut r);
+        let changed = shown
+            .chunks(4)
+            .zip(bare.chunks(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(
+            changed > 20,
+            "only {changed} pixels of far trees in view: this pins little"
+        );
+        r.set_trees_shown(false);
+        assert!(
+            frame(&mut r) == bare,
+            "far trees drawn with the trees' instances hidden"
+        );
+        r.set_trees_shown(true);
+        assert!(frame(&mut r) == shown, "shown again, the same frame");
     }
 
     #[test]
