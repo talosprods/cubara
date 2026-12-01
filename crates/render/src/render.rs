@@ -3661,7 +3661,11 @@ mod tests {
         r.set_far_shown(true);
         let (again, drawn) = frame(&mut r);
         assert_eq!(drawn, 20);
-        assert_eq!(r.far_trees.workings_out(), worked + 1, "shown again, worked out again");
+        assert_eq!(
+            r.far_trees.workings_out(),
+            worked + 1,
+            "shown again, worked out again"
+        );
         assert!(again == shown, "shown again, the same frame");
     }
 
