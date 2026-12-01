@@ -155,7 +155,10 @@ fn leaks(mesh: &Mesh) -> Leaks {
         // the positions by line.
         let mut copies: HashMap<[u32; 2], Vec<Vertex>> = HashMap::new();
         for &i in list.iter().flatten() {
-            copies.entry(at(i)).or_default().push(mesh.vertices[i as usize]);
+            copies
+                .entry(at(i))
+                .or_default()
+                .push(mesh.vertices[i as usize]);
         }
         let mut by_a: HashMap<u32, Vec<u32>> = HashMap::new();
         let mut by_b: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -199,7 +202,13 @@ fn leaks(mesh: &Mesh) -> Leaks {
                 // Out of this triangle across the line is `+` when it lies
                 // on the line's `-` side; each push read on that axis.
                 let out_plus = at(o)[across] < line;
-                let plus = |v: Vertex| if across == 0 { v.corner().0 } else { v.corner().1 };
+                let plus = |v: Vertex| {
+                    if across == 0 {
+                        v.corner().0
+                    } else {
+                        v.corner().1
+                    }
+                };
                 let ends_out = plus(mesh.vertices[i as usize]) == out_plus
                     && plus(mesh.vertices[j as usize]) == out_plus;
                 for &c in list.into_iter().flatten() {
@@ -279,14 +288,18 @@ fn a_coarse_node_shares_every_edge_in_a_plane_whole() {
                     .expect("faces")
                     .mesh,
             );
-            for (name, mesh, strict) in [("the game", &game.mesh, false), ("SplitAll", &all, true)] {
+            for (name, mesh, strict) in [("the game", &game.mesh, false), ("SplitAll", &all, true)]
+            {
                 edges_checked += mesh.indices.len();
                 let l = leaks(mesh);
                 if !strict {
                     residual += l.moving_residual;
                     left += l.t_junctions;
                 }
-                if !l.short.is_empty() || !l.split_copies.is_empty() || (strict && l.t_junctions > 0) {
+                if !l.short.is_empty()
+                    || !l.split_copies.is_empty()
+                    || (strict && l.t_junctions > 0)
+                {
                     bad.push(format!(
                         "{node:?} ({name}): {} T-junctions, {} short of main's overlap, {} shared edges whose copies differ; first: {:?} / {:?}",
                         l.t_junctions,
@@ -338,7 +351,10 @@ fn the_check_sees_a_t_junction_short_ones_and_split_copies() {
     quad(&mut m, 2, 4, 0, 1);
     let l = leaks(&m);
     assert_eq!(l.t_junctions, 1, "{l:?}");
-    assert!(l.short.is_empty(), "the mesher's own push keeps the overlap: {l:?}");
+    assert!(
+        l.short.is_empty(),
+        "the mesher's own push keeps the overlap: {l:?}"
+    );
     // Both ends of the long edge pushed back, into the long quad: short.
     m.vertices[1] = m.vertices[1].with_corner(false, false);
     m.vertices[2] = m.vertices[2].with_corner(false, true);
@@ -356,7 +372,10 @@ fn the_check_sees_a_t_junction_short_ones_and_split_copies() {
     for split in [Split::Weakened, Split::Always] {
         let w = cubara_voxel::watertight(&m, split);
         let l = leaks(&w);
-        assert!(l.short.is_empty() && l.split_copies.is_empty(), "{split:?}: {l:?}");
+        assert!(
+            l.short.is_empty() && l.split_copies.is_empty(),
+            "{split:?}: {l:?}"
+        );
     }
 }
 
@@ -371,8 +390,17 @@ fn the_high_eyes_riser_shows_no_sky_through_it() {
     let snapshot = world.snapshot();
     let node = NodeKey::new(3, [5, 0, 0]);
     let g = mesh_node(&snapshot, &registry, &|_: &str| 0, node, blocks).expect("ground");
-    let holes = raster::holes(&g.mesh, g.origin, raster::HIGH, (704, 716, 40), (5.5530, 5.5560, 0.00002));
-    assert!(holes.is_empty(), "pixel centres through the ground: {holes:?}");
+    let holes = raster::holes(
+        &g.mesh,
+        g.origin,
+        raster::HIGH,
+        (704, 716, 40),
+        (5.5530, 5.5560, 0.00002),
+    );
+    assert!(
+        holes.is_empty(),
+        "pixel centres through the ground: {holes:?}"
+    );
 }
 
 /// #469's down eye on the CPU: the level-3 node (3, 0, 0, 0), from the down
@@ -388,8 +416,17 @@ fn the_down_eyes_riser_shows_no_sky_through_it() {
     let snapshot = world.snapshot();
     let node = NodeKey::new(3, [0, 0, 0]);
     let g = mesh_node(&snapshot, &registry, &|_: &str| 0, node, blocks).expect("ground");
-    let holes = raster::holes(&g.mesh, g.origin, raster::DOWN, (1133, 956, 16), (0.893, 0.907, 0.00002));
-    assert!(holes.is_empty(), "pixel centres through the ground: {holes:?}");
+    let holes = raster::holes(
+        &g.mesh,
+        g.origin,
+        raster::DOWN,
+        (1133, 956, 16),
+        (0.893, 0.907, 0.00002),
+    );
+    assert!(
+        holes.is_empty(),
+        "pixel centres through the ground: {holes:?}"
+    );
 }
 
 /// The GPU's rasterization, on the CPU, for one node's mesh from a flight's
@@ -444,7 +481,11 @@ mod raster {
         out[(axis + 1) % 3] += if cu { 1.0 } else { -1.0 };
         out[(axis + 2) % 3] += if cv { 1.0 } else { -1.0 };
         let push = CRACK_SEAL * dot(sub(p, eye), sub(p, eye)).sqrt();
-        [p[0] + out[0] * push, p[1] + out[1] * push, p[2] + out[2] * push]
+        [
+            p[0] + out[0] * push,
+            p[1] + out[1] * push,
+            p[2] + out[2] * push,
+        ]
     }
 
     /// Whether the snapped triangle `s` holds the centre of pixel `(x, y)`,
@@ -504,7 +545,11 @@ mod raster {
                 let z = dot(d, f);
                 let x = dot(d, right) / z / (tan * W / H);
                 let y = dot(d, up) / z / tan;
-                (((x * 0.5 + 0.5) * W * SNAP as f64).round() as i64, ((0.5 - y * 0.5) * H * SNAP as f64).round() as i64, z)
+                (
+                    ((x * 0.5 + 0.5) * W * SNAP as f64).round() as i64,
+                    ((0.5 - y * 0.5) * H * SNAP as f64).round() as i64,
+                    z,
+                )
             };
             let world = |v: Vertex| {
                 [
@@ -526,9 +571,19 @@ mod raster {
                     continue;
                 }
                 let s = s.map(|p| (p.0, p.1));
-                let (x0, x1) = (s.iter().map(|p| p.0).min().unwrap(), s.iter().map(|p| p.0).max().unwrap());
-                let (y0, y1) = (s.iter().map(|p| p.1).min().unwrap(), s.iter().map(|p| p.1).max().unwrap());
-                if x1 < cx * SNAP - window || x0 > cx * SNAP + window || y1 < cy * SNAP - window || y0 > cy * SNAP + window {
+                let (x0, x1) = (
+                    s.iter().map(|p| p.0).min().unwrap(),
+                    s.iter().map(|p| p.0).max().unwrap(),
+                );
+                let (y0, y1) = (
+                    s.iter().map(|p| p.1).min().unwrap(),
+                    s.iter().map(|p| p.1).max().unwrap(),
+                );
+                if x1 < cx * SNAP - window
+                    || x0 > cx * SNAP + window
+                    || y1 < cy * SNAP - window
+                    || y0 > cy * SNAP + window
+                {
                     continue;
                 }
                 near.push((s, vs.map(world)));

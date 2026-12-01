@@ -3477,12 +3477,19 @@ mod tests {
         assert!(wgsl.contains("f32((in.packed3 >> 21u) & 0xFFu) / 255.0"));
         let corner = Vertex::new(1, 2, 3, 1, cubara_voxel::Face::PosZ, 7, 4, 5).with_parent(9, 0.5);
         let word3 = |v: Vertex| bytemuck::cast::<Vertex, [u32; 4]>(v)[3];
-        assert_eq!(word3(corner) & (1 << 29), 0, "a corner is lit by its AO bits");
+        assert_eq!(
+            word3(corner) & (1 << 29),
+            0,
+            "a corner is lit by its AO bits"
+        );
         for open in [0.0f32, 0.2, 2.0 / 3.0, 1.0] {
             let v = corner.with_own_openness(open);
             assert_ne!(word3(v) & (1 << 29), 0);
             let read = ((word3(v) >> 21) & 0xFF) as f32 / 255.0;
-            assert!((read - open).abs() <= 0.5 / 255.0 + 1e-6, "{read} for {open}");
+            assert!(
+                (read - open).abs() <= 0.5 / 255.0 + 1e-6,
+                "{read} for {open}"
+            );
             assert_eq!(v.own_openness(), Some(read));
         }
     }

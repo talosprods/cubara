@@ -1747,8 +1747,7 @@ mod tests {
                 else {
                     continue;
                 };
-                let quads: Vec<&[cubara_voxel::Vertex]> =
-                    geometry.mesh.quads().collect();
+                let quads: Vec<&[cubara_voxel::Vertex]> = geometry.mesh.quads().collect();
                 // Horizontal edges of quads that move, by height: (y, a, b)
                 // with a and b the (x, z) ends.
                 type Edge = ([u32; 2], [u32; 2]);

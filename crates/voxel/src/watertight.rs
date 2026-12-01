@@ -229,7 +229,10 @@ fn t_junction_keeps_its_overlap(into: bool, from_out: bool, to_out: bool) -> boo
 /// indices; only the copies' seal corners change.
 pub fn watertight(mesh: &Mesh, split: Split) -> Mesh {
     debug_assert_eq!(mesh.vertices.len() % 4, 0, "a mesh of whole quads");
-    debug_assert!(mesh.vertices.iter().all(|v| !v.is_inserted()), "made watertight twice");
+    debug_assert!(
+        mesh.vertices.iter().all(|v| !v.is_inserted()),
+        "made watertight twice"
+    );
     let quads: Vec<Quad> = mesh.vertices.chunks(4).map(quad_of).collect();
     let splitting = split != Split::Never;
 
@@ -332,7 +335,11 @@ pub fn watertight(mesh: &Mesh, split: Split) -> Mesh {
             in_plane(mesh.vertices[4 * k + (i + 1) % 4]),
         );
         let across = usize::from(from[0] != to[0]);
-        let out = if from[across] == q.rect[2 * across + 1] { WANT_PLUS } else { WANT_MINUS };
+        let out = if from[across] == q.rect[2 * across + 1] {
+            WANT_PLUS
+        } else {
+            WANT_MINUS
+        };
         for end in [from, to] {
             want.entry((key, end)).or_default()[across] |= out;
         }
@@ -410,8 +417,13 @@ pub fn watertight(mesh: &Mesh, split: Split) -> Mesh {
                 if chosen.contains(&(k, i, p)) {
                     continue;
                 }
-                let before = points[..n].iter().rev().find(|&&x| chosen.contains(&(k, i, x)));
-                let after = points[n + 1..].iter().find(|&&x| chosen.contains(&(k, i, x)));
+                let before = points[..n]
+                    .iter()
+                    .rev()
+                    .find(|&&x| chosen.contains(&(k, i, x)));
+                let after = points[n + 1..]
+                    .iter()
+                    .find(|&&x| chosen.contains(&(k, i, x)));
                 let start = before.map_or(out(from, fv.corner()), |&x| out(x, inside));
                 let end = after.map_or(out(to, tv.corner()), |&x| out(x, inside));
                 // A point's copies are corners of quads beyond the edge: with
@@ -481,10 +493,7 @@ pub fn watertight(mesh: &Mesh, split: Split) -> Mesh {
                 let Some(points) = splits.get(&(k, i)) else {
                     continue;
                 };
-                let (from, to) = (
-                    mesh.vertices[4 * k + i],
-                    mesh.vertices[4 * k + (i + 1) % 4],
-                );
+                let (from, to) = (mesh.vertices[4 * k + i], mesh.vertices[4 * k + (i + 1) % 4]);
                 for &p in points {
                     let v = inserted(&q, from, to, p, push_at(&q, p));
                     edge.push(out.vertices.len() as u32);
@@ -604,8 +613,7 @@ mod tests {
         let s = m.vertices.len() as u32;
         let corner = |a, b, k: usize, u_max, v_max| {
             // A +z wall's tile: u along x, v measured down from the top.
-            Vertex::new(a, b, 4, ao[k], Face::PosZ, 3, a - a0, b1 - b)
-                .with_corner(u_max, v_max)
+            Vertex::new(a, b, 4, ao[k], Face::PosZ, 3, a - a0, b1 - b).with_corner(u_max, v_max)
         };
         m.vertices.extend([
             corner(a0, b0, 0, false, false),
@@ -613,7 +621,8 @@ mod tests {
             corner(a1, b1, 2, true, true),
             corner(a0, b1, 3, false, true),
         ]);
-        m.indices.extend_from_slice(&[s, s + 1, s + 2, s, s + 2, s + 3]);
+        m.indices
+            .extend_from_slice(&[s, s + 1, s + 2, s, s + 2, s + 3]);
     }
 
     fn at(v: Vertex) -> [u32; 2] {
@@ -638,8 +647,16 @@ mod tests {
     #[test]
     fn a_t_junction_is_split_and_every_copy_pushed_alike() {
         let w = watertight(&a_t(), Split::Always);
-        let inserted: Vec<Vertex> = w.vertices.iter().copied().filter(|v| v.is_inserted()).collect();
-        assert_eq!(inserted.iter().map(|&v| at(v)).collect::<Vec<_>>(), vec![[2, 1]]);
+        let inserted: Vec<Vertex> = w
+            .vertices
+            .iter()
+            .copied()
+            .filter(|v| v.is_inserted())
+            .collect();
+        assert_eq!(
+            inserted.iter().map(|&v| at(v)).collect::<Vec<_>>(),
+            vec![[2, 1]]
+        );
         assert_eq!(w.triangle_count(), 7, "A: three pieces, B and C two each");
         for p in [[2, 0], [2, 1], [2, 2]] {
             let copies: Vec<(bool, bool)> = w
@@ -655,7 +672,10 @@ mod tests {
         // vertices, (2, 0)-(2, 1) or (2, 1)-(2, 2): none spans a vertex.
         for t in w.indices.chunks(3) {
             for k in 0..3 {
-                let (a, b) = (at(w.vertices[t[k] as usize]), at(w.vertices[t[(k + 1) % 3] as usize]));
+                let (a, b) = (
+                    at(w.vertices[t[k] as usize]),
+                    at(w.vertices[t[(k + 1) % 3] as usize]),
+                );
                 if a[0] == 2 && b[0] == 2 {
                     assert_eq!(a[1].abs_diff(b[1]), 1, "{a:?}-{b:?}");
                 }
@@ -683,7 +703,12 @@ mod tests {
     #[test]
     fn a_point_on_a_ramp_carries_the_ramps_shade() {
         let w = watertight(&a_t(), Split::Always);
-        let v = w.vertices.iter().copied().find(|v| v.is_inserted()).expect("one");
+        let v = w
+            .vertices
+            .iter()
+            .copied()
+            .find(|v| v.is_inserted())
+            .expect("one");
         let open = v.own_openness().expect("its own openness");
         assert!((open - 2.0 / 3.0).abs() <= 0.5 / 255.0 + 1e-6, "{open}");
         assert_eq!((v.u(), v.v()), (2, 1));
@@ -719,15 +744,24 @@ mod tests {
             let pieces: Vec<[[f64; 2]; 3]> = w
                 .indices
                 .chunks(3)
-                .map(|t| t.iter().map(|&i| at(w.vertices[i as usize])).collect::<Vec<_>>())
+                .map(|t| {
+                    t.iter()
+                        .map(|&i| at(w.vertices[i as usize]))
+                        .collect::<Vec<_>>()
+                })
                 .filter(|t| t.iter().all(|p| p[0] <= 4 && p[1] <= 4))
                 .map(|t| [0, 1, 2].map(|k| [t[k][0] as f64, t[k][1] as f64]))
                 .collect();
             let area = |t: &[[f64; 2]; 3]| {
-                ((t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[1][1] - t[0][1]) * (t[2][0] - t[0][0])) / 2.0
+                ((t[1][0] - t[0][0]) * (t[2][1] - t[0][1])
+                    - (t[1][1] - t[0][1]) * (t[2][0] - t[0][0]))
+                    / 2.0
             };
             assert_eq!(pieces.len(), 4, "two triangles and two points");
-            assert!(pieces.iter().all(|t| area(t) > 0.0), "a flat or turned piece: {pieces:?}");
+            assert!(
+                pieces.iter().all(|t| area(t) > 0.0),
+                "a flat or turned piece: {pieces:?}"
+            );
             assert_eq!(pieces.iter().map(area).sum::<f64>(), 16.0, "covered once");
         }
     }
@@ -744,7 +778,10 @@ mod tests {
             *v = v.with_morph(1, 1.0);
         }
         let w = watertight(&m, Split::Always);
-        assert!(w.vertices.iter().all(|v| !v.is_inserted()), "split at a moving corner");
+        assert!(
+            w.vertices.iter().all(|v| !v.is_inserted()),
+            "split at a moving corner"
+        );
         assert_eq!(w.indices, m.indices);
         // (2, 1): `A`'s edge, `B`'s top-left corner, `C`'s bottom-left.
         let pushes: Vec<(bool, bool)> = w
@@ -762,8 +799,14 @@ mod tests {
     fn the_quads_are_still_read_off_a_watertight_mesh() {
         let m = a_t();
         let w = watertight(&m, Split::Always);
-        let before: Vec<Vec<[u32; 2]>> = m.quads().map(|q| q.iter().map(|&v| at(v)).collect()).collect();
-        let after: Vec<Vec<[u32; 2]>> = w.quads().map(|q| q.iter().map(|&v| at(v)).collect()).collect();
+        let before: Vec<Vec<[u32; 2]>> = m
+            .quads()
+            .map(|q| q.iter().map(|&v| at(v)).collect())
+            .collect();
+        let after: Vec<Vec<[u32; 2]>> = w
+            .quads()
+            .map(|q| q.iter().map(|&v| at(v)).collect())
+            .collect();
         assert_eq!(before, after);
         assert_eq!(w.vertices.len(), m.vertices.len() + 1);
     }
@@ -780,7 +823,11 @@ mod tests {
 
     /// The seal corners of every copy at `p`.
     fn pushes_at(w: &Mesh, p: [u32; 2]) -> Vec<(bool, bool)> {
-        w.vertices.iter().filter(|&&v| at(v) == p).map(|v| v.corner()).collect()
+        w.vertices
+            .iter()
+            .filter(|&&v| at(v) == p)
+            .map(|v| v.corner())
+            .collect()
     }
 
     /// One push per vertex, nothing split: the mesh keeps its vertices and
@@ -804,20 +851,36 @@ mod tests {
     #[test]
     fn weakened_leaves_a_t_junction_that_keeps_mains_overlap() {
         let w = watertight(&a_t(), Split::Weakened);
-        assert!(w.vertices.iter().all(|v| !v.is_inserted()), "split a whole T-junction");
+        assert!(
+            w.vertices.iter().all(|v| !v.is_inserted()),
+            "split a whole T-junction"
+        );
         assert_eq!(w.triangle_count(), 6);
-        assert_eq!(pushes_at(&w, [2, 1]), vec![(false, true); 2], "the point into `A`");
+        assert_eq!(
+            pushes_at(&w, [2, 1]),
+            vec![(false, true); 2],
+            "the point into `A`"
+        );
         assert!(pushes_at(&w, [2, 0]).iter().all(|c| c.0), "out of `A`");
         assert!(pushes_at(&w, [2, 2]).iter().all(|c| c.0), "out of `A`");
         // The mirror: `A` = [2, 4] x [0, 2] beside `B` [0, 2] x [0, 1] and
         // `C` [0, 2] x [1, 2]. A `+` on the tie at (2, 0) and (2, 2) would
         // push `A`'s corners into it.
-        let w = watertight(&plane_of(&[[2, 4, 0, 2], [0, 2, 0, 1], [0, 2, 1, 2]]), Split::Weakened);
-        assert!(w.vertices.iter().all(|v| !v.is_inserted()), "split a whole T-junction");
+        let w = watertight(
+            &plane_of(&[[2, 4, 0, 2], [0, 2, 0, 1], [0, 2, 1, 2]]),
+            Split::Weakened,
+        );
+        assert!(
+            w.vertices.iter().all(|v| !v.is_inserted()),
+            "split a whole T-junction"
+        );
         for p in [[2, 0], [2, 2]] {
             assert!(pushes_at(&w, p).iter().all(|c| !c.0), "{p:?} out of `A`");
         }
-        assert!(pushes_at(&w, [2, 1]).iter().all(|c| c.0), "the point into `A`");
+        assert!(
+            pushes_at(&w, [2, 1]).iter().all(|c| c.0),
+            "the point into `A`"
+        );
     }
 
     /// `Weakened` splits a T-junction the one push per vertex leaves short:
@@ -832,9 +895,17 @@ mod tests {
     fn weakened_splits_a_t_junction_one_push_leaves_short() {
         let m = plane_of(&[[2, 4, 1, 3], [0, 2, 1, 2], [0, 2, 2, 3], [0, 2, 0, 1]]);
         let seal = watertight(&m, Split::Never);
-        assert!(pushes_at(&seal, [2, 1]).iter().all(|c| c.0), "pushed into `A`");
+        assert!(
+            pushes_at(&seal, [2, 1]).iter().all(|c| c.0),
+            "pushed into `A`"
+        );
         let w = watertight(&m, Split::Weakened);
-        let inserted: Vec<[u32; 2]> = w.vertices.iter().filter(|v| v.is_inserted()).map(|&v| at(v)).collect();
+        let inserted: Vec<[u32; 2]> = w
+            .vertices
+            .iter()
+            .filter(|v| v.is_inserted())
+            .map(|&v| at(v))
+            .collect();
         assert_eq!(inserted, vec![[2, 2]]);
         assert_eq!(w.triangle_count(), 9, "four quads and one point");
         let copies = pushes_at(&w, [2, 2]);
@@ -862,8 +933,14 @@ mod tests {
         // A free axis goes the way it is wanted; `+` if both ways or none;
         // an axis that is not free ignores it.
         assert_eq!(plane_push(MP | PP, [WANT_MINUS, 0]), Some((false, false)));
-        assert_eq!(plane_push(MP | PP, [WANT_PLUS | WANT_MINUS, 0]), Some((true, false)));
-        assert_eq!(plane_push(MM | PM | MP | PP, [WANT_MINUS; 2]), Some((false, false)));
+        assert_eq!(
+            plane_push(MP | PP, [WANT_PLUS | WANT_MINUS, 0]),
+            Some((true, false))
+        );
+        assert_eq!(
+            plane_push(MM | PM | MP | PP, [WANT_MINUS; 2]),
+            Some((false, false))
+        );
         assert_eq!(plane_push(MM, [WANT_MINUS; 2]), Some((true, true)));
     }
 }

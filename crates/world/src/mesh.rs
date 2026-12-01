@@ -419,8 +419,7 @@ fn mesh_chunk_with(
     chunk: &NodeChunk,
     columns: Option<&MorphColumns>,
 ) -> Option<NodeGeometry> {
-    let mut geometry =
-        mesh_faces_with(world, registry, layer_of, node, blocks, chunk, columns)?;
+    let mut geometry = mesh_faces_with(world, registry, layer_of, node, blocks, chunk, columns)?;
     geometry.mesh = WATERTIGHT.drawn(node.level, geometry.mesh);
     Some(geometry)
 }

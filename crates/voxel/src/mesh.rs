@@ -384,9 +384,8 @@ impl Vertex {
     /// What [`with_own_openness`](Self::with_own_openness) set, as stored;
     /// `None` for a vertex lit by its AO bits -- every corner of a quad.
     pub fn own_openness(self) -> Option<f32> {
-        (self.packed3 & HAS_OWN_OPEN_BIT != 0).then(|| {
-            ((self.packed3 >> OWN_OPEN_SHIFT) & OWN_OPEN_MASK) as f32 / PARENT_OPEN_STEPS
-        })
+        (self.packed3 & HAS_OWN_OPEN_BIT != 0)
+            .then(|| ((self.packed3 >> OWN_OPEN_SHIFT) & OWN_OPEN_MASK) as f32 / PARENT_OPEN_STEPS)
     }
 
     /// Whether this vertex is one the watertight pass put on a quad's edge
@@ -608,7 +607,10 @@ mod tests {
         // Set after the parent, it keeps the parent.
         let q = base.with_parent(17, 0.25).with_own_openness(0.6);
         assert_eq!(q.parent(), p.parent());
-        assert_eq!((q.packed0, q.packed1, q.packed2), (base.packed0, base.packed1, base.packed2));
+        assert_eq!(
+            (q.packed0, q.packed1, q.packed2),
+            (base.packed0, base.packed1, base.packed2)
+        );
     }
 
     /// The openness `mesh.wgsl` lights a vertex by: its AO in thirds, the
