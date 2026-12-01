@@ -3419,7 +3419,9 @@ where it is selected -- and decision 9's two interleavings by name
 `a_mesh_replacing_a_held_node_is_handed_over_to_rise` and
 `no_swap_slides_a_node_further_than_the_renderer_can_follow`;
 `arena::tests::a_lifted_nodes_slab_is_its_floors` and
-`the_shaders_find_a_sliding_nodes_slab_from_its_floor`; and two GPU tests
+`the_shaders_find_a_sliding_nodes_slab_from_its_floor`;
+`render::tests::a_lift_lowers_the_origin_and_the_culling_box_and_survives_a_rebase`
+(the lift lives in the slot, §7's S2); and two GPU tests
 (`crates/render/tests/swap_slide.rs`): the issue's CI test of the
 mechanism (`a_one_block_step_slides_instead_of_popping`: one synthetic
 swap, a one-block step against the sky, 1/60 s a frame, 512 x 384: 9,592
