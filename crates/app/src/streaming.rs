@@ -1697,7 +1697,9 @@ impl NodeStreaming {
         }
         let gone = self.take_over(takes_over);
         if !gone.is_empty() {
-            renderer.apply_node_updates(gone, std::iter::empty());
+            // Nothing selected replaces them: they leave at once, sinking
+            // nowhere (`sink_of`).
+            renderer.apply_node_updates(leaving(gone, &self.selection), std::iter::empty());
         }
     }
 

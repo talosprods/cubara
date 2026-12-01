@@ -1557,7 +1557,7 @@ impl Streamed {
 
     /// [`new`](Self::new), its pools sized and slowed by `threads` -- a slow
     /// machine's, for #454's test of one.
-    fn with_threads(
+    pub(crate) fn with_threads(
         flight: &Flight,
         sky: bool,
         threads: crate::threads::ThreadBudget,
@@ -1689,6 +1689,14 @@ impl Streamed {
     /// so what arrived last is drawn.
     pub(crate) fn settle(&mut self, flight: &Flight, eye: [f32; 3]) {
         self.settle_at(flight, eye, eye);
+    }
+
+    /// [`settle`](Self::settle), waiting up to `patience` for everything to
+    /// load (`crate::reload`: a debug build loads the same world, slower).
+    pub(crate) fn settle_within(&mut self, flight: &Flight, eye: [f32; 3], patience: Duration) {
+        let kept = std::mem::replace(&mut self.patience, patience);
+        self.settle_at(flight, eye, eye);
+        self.patience = kept;
     }
 
     /// Nothing left to load, and no detail swap still sliding (#380).

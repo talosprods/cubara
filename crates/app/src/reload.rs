@@ -252,6 +252,9 @@ pub struct Row {
     pub visible: usize,
     /// Steps waiting in the renderer's upload queue.
     pub uploads: usize,
+    /// The far terrain still drew part of the voxels' box: their part of
+    /// it was not all of it yet (`NodeStreaming::far_strip`).
+    pub box_opening: bool,
 }
 
 /// What to measure: [`Flight`]'s eye, look, size, pace and quality, and how
@@ -273,8 +276,9 @@ pub struct ReloadReport {
     pub settled: bool,
     /// The share of the last frame's land pixels still off the frame the
     /// same eye showed before it left: what the bands were measured against
-    /// is what came back.
-    pub end_differs: f64,
+    /// is what came back. `None` when the eye was not loaded before it left
+    /// ([`reload_from_afar`]): the bands are the last frame's own.
+    pub end_differs: Option<f64>,
     /// Every frame's work after the jump back, phase by phase
     /// ([`crate::frame_work`]), a frame per row: the streamers and the
     /// renderer, without this measurement's own reading of the frame.
@@ -418,7 +422,7 @@ impl ReloadReport {
              hole behind a farther band over {:.0}% drawn), the last at {} s; {} frames with \
              detail finished outside-in; no holes from [s]: {}; finished from [s]: {}; {} in \
              {:.2} s ({} frontier moves, the mesh workers idle in {} of the {} frames before \
-             the voxels were finished); {:.2}% of the last frame off the frame before the jump",
+             the voxels were finished); {} of the last frame off the frame before the jump",
             self.away,
             self.outside_in_frames(),
             self.rows.len(),
@@ -437,7 +441,8 @@ impl ReloadReport {
             self.frontier_moves(),
             self.idle_frames().0,
             self.idle_frames().1,
-            self.end_differs * 100.0,
+            self.end_differs
+                .map_or("-".to_string(), |d| format!("{:.2}%", d * 100.0)),
         )
     }
 
@@ -497,58 +502,46 @@ impl ReloadReport {
 /// The moments after the jump back a frame is written at with `--frames`.
 const DUMP_AT: [f32; 8] = [0.0, 0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0];
 
-/// Load `reload.flight.start` completely, jump [`Reload::away`] blocks off
-/// and let that settle, jump back, and measure every frame until nothing is
-/// left to load. With `frames`, the finished frame and the frames at
-/// [`DUMP_AT`] seconds are written there. `None` without a GPU.
-pub fn reload(reload: &Reload, frames: Option<&Path>) -> Option<ReloadReport> {
-    let flight = &reload.flight;
-    let home = flight.start;
-    let mut s = Streamed::new(flight, false)?;
-    s.settle(flight, home);
-    let finished = s.renderer.read_frame()?;
-
-    let gen = cubara_world::WorldGen::new(s.world.seed());
-    let center = ChunkCoord::from_world_pos(home);
-    let desired: HashSet<NodeKey> =
-        node::desired_nodes_3d(center, VERTICAL_LOD_SQUASH, node::DEFAULT_RING_SCHEDULE)
-            .into_iter()
-            .collect();
-    // Far enough to leave the rings' box by any corner.
-    let (min, max) = node::covered_box_3d(center, node::DEFAULT_RING_SCHEDULE);
-    let reach = (0..3)
-        .map(|a| ((max[a] - min[a]) * 16) as f32)
-        .fold(0.0f32, |sum, side| sum + side * side)
-        .sqrt();
-    let bands = bands(&finished, home, flight.look, reach, &desired, |x, z| {
-        gen.surface_height(x, z)
-    });
-    if let Some(dir) = frames {
-        if let Err(e) = std::fs::create_dir_all(dir) {
-            log::error!("reload: could not create {}: {e}", dir.display());
-        }
-        save(&dir.join("reload-finished.png"), &finished);
+/// How long a settle or a jump back may take before the measurement gives
+/// up, by work done and not by a deadline: a debug build loads the same
+/// world as a release build, only slower (#465), so it gets ten times as
+/// long. Only a streamer that never settles meets it.
+fn patience(release: Duration) -> Duration {
+    if cfg!(debug_assertions) {
+        release * 10
+    } else {
+        release
     }
+}
 
-    // Away: level along the look, and above the ground there.
-    let along = glam::vec3(flight.look[0], 0.0, flight.look[2]).normalize_or(glam::Vec3::X);
-    let off = glam::Vec3::from(home) + along * reload.away;
+/// Where the eye goes when it jumps `away` blocks off `home`: level along
+/// `look`, and above the ground there.
+fn away_eye(gen: &cubara_world::WorldGen, home: [f32; 3], look: [f32; 3], away: f32) -> [f32; 3] {
+    let along = glam::vec3(look[0], 0.0, look[2]).normalize_or(glam::Vec3::X);
+    let off = glam::Vec3::from(home) + along * away;
     let ground = gen.surface_height(off.x.floor() as i32, off.z.floor() as i32) as f32;
-    let off = [off.x, off.y.max(ground + 10.0), off.z];
-    s.far.reselect();
-    s.settle(flight, off);
-    let drawn_away = s.nodes.drawn_per_level();
-    log::info!(
-        "reload: away at {off:.0?}, settled with {drawn_away:?} nodes drawn per level; jumping \
-         back to {home:.0?}"
-    );
+    [off.x, off.y.max(ground + 10.0), off.z]
+}
 
+/// What the jump back's loop hands each frame to its measurement: when it
+/// was drawn, the frame, and the streamers that drew it.
+type EachFrame<'a> = dyn FnMut(f32, &Frame, &Streamed) + 'a;
+
+/// **The jump back**: draw `home` frame by frame, paced like a display, in
+/// real time -- the mesh workers get exactly the time a player's would --
+/// until nothing is left to load, and hand every frame to `each`. Returns
+/// whether it settled, and every frame's work. `None` if a frame could not
+/// be read back.
+fn follow_jump(
+    s: &mut Streamed,
+    flight: &Flight,
+    home: [f32; 3],
+    each: &mut EachFrame<'_>,
+) -> Option<(bool, Vec<FrameWork>)> {
     let budget = Duration::from_secs_f64(1.0 / flight.fps.max(1) as f64);
     let start = Instant::now();
     let mut next_frame = start;
-    let mut rows = Vec::new();
     let mut frame_work = Vec::new();
-    let mut dumps = DUMP_AT.iter().copied().peekable();
     let mut settled = false;
     // The real-time clock, as in the flight's live pass: a detail swap
     // slides by the time each frame really took (#380 decision 4).
@@ -561,28 +554,14 @@ pub fn reload(reload: &Reload, frames: Option<&Path>) -> Option<ReloadReport> {
         work.t = t;
         frame_work.push(work);
         let shown = s.renderer.read_frame()?;
-        let (_, _, meshing, visible) = s.nodes.counts();
-        rows.push(Row {
-            t,
-            shares: band_shares(&shown, &finished, &bands),
-            drawn: s.nodes.drawn_per_level(),
-            meshing,
-            visible,
-            uploads: s.renderer.uploads_pending(),
-        });
-        if let (Some(dir), Some(&at)) = (frames, dumps.peek()) {
-            if t >= at {
-                dumps.next();
-                save(&dir.join(format!("reload-t{at:05.2}.png")), &shown);
-            }
-        }
+        each(t, &shown, s);
         // The frame just drawn was drawn settled: it is the last one.
         if settled {
             break;
         }
         settled = s.settled();
-        if start.elapsed() > RELOAD_TIMEOUT {
-            log::warn!("reload: nothing settled in {RELOAD_TIMEOUT:?}");
+        if start.elapsed() > patience(RELOAD_TIMEOUT) {
+            log::warn!("reload: nothing settled in {:?}", patience(RELOAD_TIMEOUT));
             break;
         }
         next_frame += budget;
@@ -592,6 +571,81 @@ pub fn reload(reload: &Reload, frames: Option<&Path>) -> Option<ReloadReport> {
             None => next_frame = now,
         }
     }
+    Some((settled, frame_work))
+}
+
+/// A row's streamer counts, read after its frame.
+fn row_of(t: f32, shares: [BandShare; BANDS], s: &Streamed) -> Row {
+    let (_, _, meshing, visible) = s.nodes.counts();
+    Row {
+        t,
+        shares,
+        drawn: s.nodes.drawn_per_level(),
+        meshing,
+        visible,
+        uploads: s.renderer.uploads_pending(),
+        box_opening: s.nodes.far_strip().is_some(),
+    }
+}
+
+/// The bands of the frame `finished` drawn from `home` ([`bands`]).
+fn bands_at(finished: &Frame, s: &Streamed, home: [f32; 3], look: [f32; 3]) -> Vec<u8> {
+    let gen = cubara_world::WorldGen::new(s.world.seed());
+    let center = ChunkCoord::from_world_pos(home);
+    let desired: HashSet<NodeKey> =
+        node::desired_nodes_3d(center, VERTICAL_LOD_SQUASH, node::DEFAULT_RING_SCHEDULE)
+            .into_iter()
+            .collect();
+    // Far enough to leave the rings' box by any corner.
+    let (min, max) = node::covered_box_3d(center, node::DEFAULT_RING_SCHEDULE);
+    let reach = (0..3)
+        .map(|a| ((max[a] - min[a]) * 16) as f32)
+        .fold(0.0f32, |sum, side| sum + side * side)
+        .sqrt();
+    bands(finished, home, look, reach, &desired, |x, z| {
+        gen.surface_height(x, z)
+    })
+}
+
+/// Load `reload.flight.start` completely, jump [`Reload::away`] blocks off
+/// and let that settle, jump back, and measure every frame until nothing is
+/// left to load. With `frames`, the finished frame and the frames at
+/// [`DUMP_AT`] seconds are written there. `None` without a GPU.
+pub fn reload(reload: &Reload, frames: Option<&Path>) -> Option<ReloadReport> {
+    let flight = &reload.flight;
+    let home = flight.start;
+    let mut s = Streamed::new(flight, false)?;
+    s.settle(flight, home);
+    let finished = s.renderer.read_frame()?;
+    let bands = bands_at(&finished, &s, home, flight.look);
+    if let Some(dir) = frames {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            log::error!("reload: could not create {}: {e}", dir.display());
+        }
+        save(&dir.join("reload-finished.png"), &finished);
+    }
+
+    let gen = cubara_world::WorldGen::new(s.world.seed());
+    let off = away_eye(&gen, home, flight.look, reload.away);
+    s.far.reselect();
+    s.settle(flight, off);
+    let drawn_away = s.nodes.drawn_per_level();
+    log::info!(
+        "reload: away at {off:.0?}, settled with {drawn_away:?} nodes drawn per level; jumping \
+         back to {home:.0?}"
+    );
+
+    let mut rows = Vec::new();
+    let mut dumps = DUMP_AT.iter().copied().peekable();
+    let (settled, frame_work) = follow_jump(&mut s, flight, home, &mut |t, shown, s| {
+        rows.push(row_of(t, band_shares(shown, &finished, &bands), s));
+        if let (Some(dir), Some(&at)) = (frames, dumps.peek()) {
+            if t >= at {
+                dumps.next();
+                save(&dir.join(format!("reload-t{at:05.2}.png")), shown);
+            }
+        }
+    })?;
     let end = rows.last()?.shares;
     let land: u32 = end.iter().map(|s| s.pixels).sum();
     let off_end: u32 = end.iter().map(|s| s.hole + s.stand_in).sum();
@@ -599,7 +653,73 @@ pub fn reload(reload: &Reload, frames: Option<&Path>) -> Option<ReloadReport> {
         away: reload.away,
         rows,
         settled,
-        end_differs: off_end as f64 / land.max(1) as f64,
+        end_differs: Some(off_end as f64 / land.max(1) as f64),
+        frame_work,
+    })
+}
+
+/// One frame of [`reload_from_afar`]: which pixels showed nothing, a bit
+/// each, and the row's counts.
+struct Shown {
+    nothing: Vec<u64>,
+    row: Row,
+}
+
+/// **The jump back, from afar**: the streamers settled `reload.away` blocks
+/// off -- what the body's surroundings are to them after a long Spectator
+/// flight -- then the jump back to `reload.flight.start`, measured frame by
+/// frame against **the last frame**, the one drawn settled. The game's
+/// streamers with `threads` (a slow machine's, for #454's harness).
+///
+/// [`reload`] loads the eye first to have its finished frame before it
+/// leaves; that is a third load, and a debug build's settle took minutes
+/// over it (#465). Here a frame keeps only what showed nothing, a bit a
+/// pixel, and the bands are worked out once the last frame is drawn: what
+/// [`outside_in`] and the holes need, not the stand-in shares (each row's
+/// `stand_in` is 0, and `end_differs` is `None`). `None` without a GPU.
+pub(crate) fn reload_from_afar(
+    reload: &Reload,
+    threads: crate::threads::ThreadBudget,
+) -> Option<ReloadReport> {
+    let flight = &reload.flight;
+    let home = flight.start;
+    let mut s = Streamed::with_threads(flight, false, threads)?;
+    let gen = cubara_world::WorldGen::new(s.world.seed());
+    let off = away_eye(&gen, home, flight.look, reload.away);
+    s.settle_within(flight, off, patience(Duration::from_secs(60)) * threads.slow.max(1));
+    let mut shown = Vec::new();
+    let (settled, frame_work) = follow_jump(&mut s, flight, home, &mut |t, frame, s| {
+        let mut nothing = vec![0u64; (frame.pixels.len() / 4).div_ceil(64)];
+        for (i, px) in frame.pixels.as_chunks::<4>().0.iter().enumerate() {
+            if shows_nothing(px) {
+                nothing[i / 64] |= 1 << (i % 64);
+            }
+        }
+        shown.push(Shown {
+            nothing,
+            row: row_of(t, [BandShare::default(); BANDS], s),
+        });
+    })?;
+    let finished = s.renderer.read_frame()?;
+    let bands = bands_at(&finished, &s, home, flight.look);
+    let rows = shown
+        .into_iter()
+        .map(|Shown { nothing, mut row }| {
+            for (i, &band) in bands.iter().enumerate() {
+                let Some(share) = row.shares.get_mut(band as usize) else {
+                    continue;
+                };
+                share.pixels += 1;
+                share.hole += ((nothing[i / 64] >> (i % 64)) & 1) as u32;
+            }
+            row
+        })
+        .collect();
+    Some(ReloadReport {
+        away: reload.away,
+        rows,
+        settled,
+        end_differs: None,
         frame_work,
     })
 }
@@ -736,6 +856,7 @@ mod tests {
             meshing: 0,
             visible,
             uploads: 0,
+            box_opening: false,
         }
     }
 
@@ -755,7 +876,7 @@ mod tests {
                 row(0.3, done, 9),
             ],
             settled: true,
-            end_differs: 0.0,
+            end_differs: Some(0.0),
             frame_work: Vec::new(),
         };
         assert_eq!(report.outside_in_frames(), 2);
@@ -790,7 +911,7 @@ mod tests {
             away: 1000.0,
             rows: vec![row(0.0, done, 1), row(0.5, done, 1), row(0.52, done, 1)],
             settled: true,
-            end_differs: 0.0,
+            end_differs: Some(0.0),
             frame_work: vec![work(450), work(100), work(3)],
         };
         assert_eq!(report.stalls(), (1, Duration::from_millis(450)));
@@ -815,7 +936,7 @@ mod tests {
             away: 1.0,
             rows: vec![row(0.0, holed, 0), row(0.1, holed, 0)],
             settled: false,
-            end_differs: 0.0,
+            end_differs: Some(0.0),
             frame_work: Vec::new(),
         };
         assert_eq!(report.covered_at(2), None, "still holed in the last frame");
@@ -847,29 +968,49 @@ mod tests {
 
     /// The owner's observation of 2026-11-22, as a number: after a jump back
     /// from far away no frame may show a farther band drawn behind a hole in
-    /// a nearer one. On main at `9ec668a` this fails: the far terrain is
+    /// a nearer one. On main at `9ec668a` this failed: the far terrain was
     /// drawn from the first frame, around a hole the size of the voxel
-    /// rings, which the voxels then fill from the camera outward over
-    /// seconds. Needs a GPU; skipped loudly without one.
+    /// rings, which the voxels then filled from the camera outward over
+    /// seconds. Now the far hole opens behind the voxels' frontier (#465,
+    /// `streaming::opening_far_hole`).
+    ///
+    /// From afar ([`reload_from_afar`]): two loads, not three, so a debug
+    /// build runs it too. Needs a GPU; skipped loudly without one.
     #[test]
-    #[ignore = "fails until the reload-order fix (issue TBD)"]
     fn a_jump_back_never_shows_a_farther_band_behind_a_hole() {
-        let Some(report) = reload(&jump_back(5000.0), None) else {
-            cubara_render::headless::skip_or_require_gpu(
-                "a_jump_back_never_shows_a_farther_band_behind_a_hole",
-            );
+        let name = "a_jump_back_never_shows_a_farther_band_behind_a_hole";
+        let threads = crate::threads::ThreadBudget::of_this_machine();
+        let Some(report) = reload_from_afar(&jump_back(5000.0), threads) else {
+            cubara_render::headless::skip_or_require_gpu(name);
             return;
         };
+        assert_no_band_behind_a_hole(&report);
+    }
+
+    /// [`a_jump_back_never_shows_a_farther_band_behind_a_hole`] **on a slow
+    /// machine** (#454's harness, `ThreadBudget::slow_machine`: one mesh
+    /// worker, one far worker, every job of the pools and the search worked
+    /// out ten times): the far hole opens behind what is drawn, however long
+    /// that takes -- no rule may hold only because the workers keep up (the
+    /// owner, 2026-11-29). Minutes.
+    #[test]
+    #[ignore = "a slow machine's jump back, minutes: cargo test --release -p cubara a_slow_machine_jumping_back -- --ignored --nocapture"]
+    fn a_slow_machine_jumping_back_never_shows_a_farther_band_behind_a_hole() {
+        let name = "a_slow_machine_jumping_back_never_shows_a_farther_band_behind_a_hole";
+        let threads = crate::threads::ThreadBudget::slow_machine(10);
+        let Some(report) = reload_from_afar(&jump_back(5000.0), threads) else {
+            cubara_render::headless::skip_or_require_gpu(name);
+            return;
+        };
+        assert_no_band_behind_a_hole(&report);
+    }
+
+    fn assert_no_band_behind_a_hole(report: &ReloadReport) {
         println!("{}", report.line());
         for line in report.timeline(0.25) {
             println!("{line}");
         }
         assert!(report.settled, "the jump back never settled");
-        assert!(
-            report.end_differs < 0.01,
-            "what came back is not what was there: {:.2}% of the land differs",
-            report.end_differs * 100.0
-        );
         assert_eq!(
             report.outside_in_frames(),
             0,
@@ -878,5 +1019,51 @@ mod tests {
             report.outside_in_frames(),
             report.outside_in_until().unwrap_or(0.0)
         );
+        // Not vacuous: the voxels' box loaded after the jump, for frames,
+        // and their bands are in the frame.
+        let opening = report.rows.iter().filter(|r| r.box_opening).count();
+        assert!(opening >= 10, "the box loaded in {opening} frames");
+        let last = report.rows.last().expect("a frame");
+        let judged = (0..FAR).filter(|&b| last.shares[b].judged()).count();
+        assert!(judged >= 3, "only {judged} voxel bands in the frame");
+    }
+
+    /// **A short jump back leaves no hole in the far band** (#465, #466): at
+    /// 1,500 blocks the old box's ground lies just past the new one, where
+    /// the far terrain draws; the voxels drew it, and let go of it at once
+    /// while the far terrain had nothing generated there -- about 6% of the
+    /// far band's pixels showed nothing for 4 to 8 s on main (the Windows
+    /// laptop, #473), and for as long as the far worker took on any machine.
+    /// Now a node out of the render distance stays until the far terrain
+    /// draws its ground (`NodeStreaming::hand_over`). Needs a GPU.
+    #[test]
+    fn a_short_jump_back_leaves_no_hole_in_the_far_band() {
+        let name = "a_short_jump_back_leaves_no_hole_in_the_far_band";
+        let threads = crate::threads::ThreadBudget::of_this_machine();
+        let Some(report) = reload_from_afar(&jump_back(1500.0), threads) else {
+            cubara_render::headless::skip_or_require_gpu(name);
+            return;
+        };
+        println!("{}", report.line());
+        for line in report.timeline(0.25) {
+            println!("{line}");
+        }
+        assert!(report.settled, "the jump back never settled");
+        let worst = report
+            .rows
+            .iter()
+            .map(|r| (r.shares[FAR].hole_share(), r.t))
+            .fold((0.0, 0.0), |a, b| if b.0 > a.0 { b } else { a });
+        assert!(
+            report.rows.iter().all(|r| r.shares[FAR].judged()),
+            "the far band is not in the frame"
+        );
+        assert!(
+            worst.0 <= HOLE_SHARE,
+            "{:.1}% of the far band showed nothing at t {:.2} s",
+            worst.0 * 100.0,
+            worst.1
+        );
+        assert_eq!(report.outside_in_frames(), 0);
     }
 }

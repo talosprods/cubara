@@ -2988,7 +2988,7 @@ mod tests {
     #[test]
     fn the_pool_forgets_only_the_cancelled_jobs_no_worker_has_taken() {
         let gen = WorldGen::new(7);
-        let job = |k: PatchKey| (0u64, gen, k, None);
+        let job = |k: PatchKey| (0u64, gen, k, None, None);
         let (a, b, c, d) = (
             PatchKey::new(3, 0, 0),
             PatchKey::new(3, 1, 0),
