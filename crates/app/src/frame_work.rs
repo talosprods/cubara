@@ -135,7 +135,13 @@ impl Phase {
             Phase::FarArrivals => &[Count::FarArrivals],
             Phase::FarAsks => &[Count::FarAsks],
             Phase::FarInserts => &[Count::FarInserts, Count::FarBytes, Count::FarFreed],
-            Phase::Uploads => &[Count::Uploaded, Count::UploadBytes, Count::Dropped],
+            Phase::Uploads => &[
+                Count::Uploaded,
+                Count::UploadBytes,
+                Count::Dropped,
+                Count::LiftChanged,
+                Count::LiftWrites,
+            ],
             _ => &[],
         }
     }
@@ -172,10 +178,21 @@ pub enum Count {
     UploadBytes,
     /// Nodes the renderer dropped.
     Dropped,
+    /// Origin slots a detail swap's slide changed
+    /// (`ChunkArena::flush_lifts`, #477).
+    LiftChanged,
+    /// The slots written for them: those, and the unchanged slots of any
+    /// gap the flush closed.
+    LiftWritten,
+    /// The writes they took.
+    LiftWrites,
+    /// The slots from the lowest changed to the highest: what one write of
+    /// the range covers.
+    LiftSpan,
 }
 
 /// How many [`Count`]s there are.
-pub const COUNTS: usize = 14;
+pub const COUNTS: usize = 18;
 
 impl Count {
     /// How a line names `n` of it.
@@ -193,6 +210,10 @@ impl Count {
             Count::FarFreed => "freed",
             Count::Uploaded => "nodes",
             Count::Dropped => "dropped",
+            Count::LiftChanged => "lifted slots",
+            Count::LiftWritten => "lift slots written",
+            Count::LiftWrites => "lift writes",
+            Count::LiftSpan => "lift span slots",
         };
         format!("{n} {unit}")
     }
@@ -287,6 +308,10 @@ impl FrameWork {
         self.add_count(Count::Uploaded, u64::from(work.uploaded_nodes));
         self.add_count(Count::UploadBytes, work.uploaded_bytes);
         self.add_count(Count::Dropped, u64::from(work.dropped_nodes));
+        self.add_count(Count::LiftChanged, u64::from(work.lifts.changed));
+        self.add_count(Count::LiftWritten, u64::from(work.lifts.written));
+        self.add_count(Count::LiftWrites, u64::from(work.lifts.writes));
+        self.add_count(Count::LiftSpan, u64::from(work.lifts.span));
     }
 }
 
@@ -527,6 +552,12 @@ mod tests {
             uploaded_nodes: 40,
             uploaded_bytes: 3 << 20,
             dropped_nodes: 2,
+            lifts: cubara_render::LiftFlush {
+                changed: 7,
+                written: 12,
+                writes: 3,
+                span: 900,
+            },
             ..RenderWork::default()
         };
         watch.lap_render_at(&renderer, at(3_900));
@@ -539,6 +570,10 @@ mod tests {
         assert_eq!(f.count(Count::Uploaded), 40);
         assert_eq!(f.count(Count::UploadBytes), 3 << 20);
         assert_eq!(f.count(Count::Dropped), 2);
+        assert_eq!(f.count(Count::LiftChanged), 7);
+        assert_eq!(f.count(Count::LiftWritten), 12);
+        assert_eq!(f.count(Count::LiftWrites), 3);
+        assert_eq!(f.count(Count::LiftSpan), 900);
     }
 
     #[test]
