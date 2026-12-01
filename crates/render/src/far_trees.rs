@@ -5,7 +5,7 @@
 //! (Rule 3); this module never decides where a tree is.
 //!
 //! The far terrain reaches 262 km and about 18 million trees stand in view
-//! beyond the voxel rings (`docs/PHASE3_ARCHITECTURE.md` §9.14), so a far
+//! beyond the voxel rings (`docs/PHASE3_ARCHITECTURE.md` §9.16), so a far
 //! tree is drawn one by one only while it is large enough on screen to be
 //! seen as one, and then hands over to a tint of the far terrain's tops:
 //!
@@ -57,7 +57,7 @@ pub const FULL_PX: f32 = 3.5;
 /// (1,030 and 1,022), and the two pictures look nearly the same. The issue
 /// asked for "about 1 to 2 pixels": gone at 2, the first build drew 1,587
 /// far trees a frame at the hill eye (`far_trees_census`'s
-/// `far_trees_drawn`, §9.14).
+/// `far_trees_drawn`, §9.16).
 pub const GONE_PX: f32 = 3.0;
 
 /// How many pixels tall one block stands at a distance of one block, on a
@@ -335,7 +335,7 @@ fn face_corners(min: [f32; 3], max: [f32; 3], d: usize) -> [[f32; 3]; 2] {
 /// canopy, which the oak narrows (`lod_consistency`'s far tree check holds
 /// it): at the voxel rings' edge 12.6% of the trees' pixels change where one
 /// box -- its corners, which the oak trims -- changed 33%, for 16 triangles a
-/// tree where one box is 10 (§9.14).
+/// tree where one box is 10 (§9.16).
 pub fn build_stand_in(
     registry: &BlockRegistry,
     structures: &StructureRegistry,

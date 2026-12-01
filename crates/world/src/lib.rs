@@ -35,6 +35,6 @@ pub use chunk_state::{ChunkState, ChunkStates, Woken};
 pub use raycast::{raycast, RayHit};
 pub use world::{simulation_box, EditMap, RegionEdits, RegionKey, World, WorldSnapshot};
 pub use worldgen::{
-    CellGround, GroundColumn, GroundFaces, GroundLayer, OreGen, OreSet, TerrainBlocks, TreeSite,
-    WorldGen, GROUND_DIRECTIONS, MAX_ORES, SOIL_DEPTH, WORLDGEN_VERSION,
+    CellGround, GroundColumn, GroundFaces, GroundLayer, OreGen, OreSet, TerrainBlocks, TopRule,
+    TreeSite, WorldGen, GROUND_DIRECTIONS, MAX_ORES, SOIL_DEPTH, TOP_RULE, WORLDGEN_VERSION,
 };
