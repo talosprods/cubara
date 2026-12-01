@@ -301,6 +301,9 @@ pub struct FarTreesShot<'a> {
     /// The game's ([`crate::far_trees::TintView::LineOfSight`]), or a
     /// measurement's.
     pub view: crate::far_trees::TintView,
+    /// The game's ([`crate::far_trees::TintArea::default`]), or a
+    /// measurement's.
+    pub area: crate::far_trees::TintArea,
 }
 
 impl<'a> FarTreesShot<'a> {
@@ -311,6 +314,7 @@ impl<'a> FarTreesShot<'a> {
             density,
             fade: crate::far_trees::Fade::GAME,
             view: crate::far_trees::TintView::LineOfSight,
+            area: crate::far_trees::TintArea::FacesSummed,
         }
     }
 
@@ -320,6 +324,7 @@ impl<'a> FarTreesShot<'a> {
         density: &[],
         fade: crate::far_trees::Fade::GAME,
         view: crate::far_trees::TintView::LineOfSight,
+        area: crate::far_trees::TintArea::FacesSummed,
     };
 }
 
@@ -587,6 +592,7 @@ fn render_arena(
         let tint = (!far_trees.density.is_empty()).then(|| crate::far_trees::FarTreeTint {
             fade: far_trees.fade,
             view: far_trees.view,
+            area: far_trees.area,
             ..crate::far_trees::FarTreeTint::new(far_trees.density, set.stand_ins())
         });
         terrain.set_tree_tint(
