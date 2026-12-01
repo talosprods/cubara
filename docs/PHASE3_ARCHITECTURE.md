@@ -3999,7 +3999,16 @@ at once. On a machine ten times slow as many patches as at once (162 and
 267), the far band finished at 20.5 s against 17.7 s at 5 km and 36.0 s
 against 33.2 s at 20 km (a worker does not stop, below).
 
-[[GPUTESTS]]
+The GPU tests (`reload::tests`, 480 x 270, release, the busy M3). At the
+machine's own thread budget, other tests running beside them: 5 km 0 of
+708 frames outside-in, the far band without holes from 0.33 s; 1.5 km the
+far band never over 2% hole, nodes waiting for the far terrain until
+5.70 s. On the slow machine (`ThreadBudget::slow_machine`: one mesh
+worker, one far worker, every job of the pools and the search worked out
+ten times): 5 km 0 of 5,536 frames outside-in, the far band without holes
+from 1.15 s, settled at 92 s; 1.5 km 0 of 5,379, the far band without
+holes from the first frame, while nodes waited for the far terrain until
+17.8 s. [[DEBUG]]
 
 **What is left.**
 

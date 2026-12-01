@@ -1166,6 +1166,13 @@ mod tests {
         assert_no_hole_in_the_far_band(&report);
     }
 
+    /// The share of the far band that may show nothing in any frame of a
+    /// short jump back. What the old box's ground past the new one showed
+    /// as nothing with the hold off (#466) was about 1% of this view's far
+    /// band, under the bench's [`HOLE_SHARE`] of 2%; with the hold, no
+    /// sampled frame showed any. Chosen, not derived.
+    const SHORT_JUMP_FAR_HOLES: f64 = 0.004;
+
     fn assert_no_hole_in_the_far_band(report: &ReloadReport) {
         println!("{}", report.line());
         for line in report.timeline(0.25) {
@@ -1179,13 +1186,21 @@ mod tests {
         let worst = report
             .rows
             .iter()
-            .map(|r| (r.shares[FAR].hole_share(), r.t))
-            .fold((0.0, 0.0), |a, b| if b.0 > a.0 { b } else { a });
+            .max_by_key(|r| r.shares[FAR].hole)
+            .expect("a frame");
+        let far = worst.shares[FAR];
+        println!(
+            "the far band's worst frame: t {:.2} s, {} of its {} pixels ({:.3}%) showed nothing",
+            worst.t,
+            far.hole,
+            far.pixels,
+            far.hole_share() * 100.0
+        );
         assert!(
-            worst.0 <= HOLE_SHARE,
-            "{:.1}% of the far band showed nothing at t {:.2} s",
-            worst.0 * 100.0,
-            worst.1
+            far.hole_share() <= SHORT_JUMP_FAR_HOLES,
+            "{:.2}% of the far band showed nothing at t {:.2} s",
+            far.hole_share() * 100.0,
+            worst.t
         );
         assert_eq!(report.outside_in_frames(), 0);
     }
