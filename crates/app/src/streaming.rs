@@ -1736,49 +1736,6 @@ impl NodeStreaming {
         boxes_in_blocks(nodes)
     }
 
-    /// DIAGNOSTIC (#423 envelope probe): every resident node of level 1 and
-    /// up that stands late at `eye` (`cubara_world::morph::late_rise` > 0),
-    /// with its rise. Sorted.
-    pub fn drawn_late(&self, eye: [f32; 3]) -> Vec<(NodeKey, f32)> {
-        let params = morph_params();
-        let mut out: Vec<(NodeKey, f32)> = self
-            .resident
-            .iter()
-            .filter(|n| n.level >= 1)
-            .filter_map(|&n| {
-                let (min, max) = node_box(n);
-                let r = cubara_render::late::late_rise(
-                    glam::Vec3::from(min.map(|c| (c * 16) as f32)),
-                    glam::Vec3::from(max.map(|c| (c * 16) as f32)),
-                    n.level,
-                    glam::Vec3::from(eye),
-                    &params,
-                );
-                (r > 0.0).then_some((n, r))
-            })
-            .collect();
-        out.sort_by_key(|&(n, _)| n);
-        out
-    }
-
-    /// DIAGNOSTIC (#423 envelope probe): the swap-pending nodes the selection
-    /// has merged into a coarser one. Sorted.
-    pub fn late_merges(&self) -> Vec<NodeKey> {
-        let mut tiling = Vec::new();
-        let mut out: Vec<NodeKey> = self
-            .swap_pending
-            .keys()
-            .copied()
-            .filter(|&n| {
-                tiling.clear();
-                self.selection.tiling(n, &mut tiling);
-                tiling.iter().any(|t| t.level > n.level)
-            })
-            .collect();
-        out.sort();
-        out
-    }
-
     /// The boxes, in blocks (`max` exclusive), of the nodes the last search
     /// could see that are not drawn yet: being meshed, or awaiting their
     /// request -- the frontier the search marked seen but has not searched

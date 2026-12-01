@@ -1892,241 +1892,6 @@ pub fn fly(
     )
 }
 
-/// DIAGNOSTIC (#423 envelope probe; not for the PR): per live frame, the
-/// drawn coarse nodes standing late with their rise, the late merges and the
-/// far strip; per flicker pixel, a CPU classification of its ray.
-#[derive(Default)]
-struct EnvProbe {
-    on: bool,
-    late: Vec<Vec<(cubara_world::node::NodeKey, f32)>>,
-    merges: Vec<Vec<cubara_world::node::NodeKey>>,
-    strips: Vec<Option<(BlockBox, BlockBox)>>,
-    cells: std::collections::HashMap<(i32, i32, i32), (i32, i32)>,
-    /// Per frame: pixels classified, and the counts per class:
-    /// [late split caught, strip under level 3's mean, strip under level
-    /// 3's envelope only, merge, other], plus inconsistent catches.
-    frames: BTreeMap<u32, (std::collections::BTreeSet<u32>, [u32; 6])>,
-    others: Vec<String>,
-    settled_late_max: usize,
-    settled_frames: usize,
-    caught_levels: [u32; 4],
-    /// Catches by a cell whose top is in the catching node's rows, and by
-    /// one whose top is below them (the envelope entering from below).
-    own_top: u32,
-    from_below: u32,
-    frames_from_below: std::collections::BTreeSet<u32>,
-    /// The largest rise (envelope - mean) and r among catches.
-    max_rise: i32,
-    r_hist: [u32; 5],
-}
-
-impl EnvProbe {
-    fn cell(&mut self, gen: &cubara_world::WorldGen, x: i32, z: i32, w: i32) -> (i32, i32) {
-        let (x0, z0) = (x.div_euclid(w) * w, z.div_euclid(w) * w);
-        *self.cells.entry((x0, z0, w)).or_insert_with(|| {
-            let mean = gen.cell_top(x0, z0, w) + 1;
-            let mut high = i32::MIN;
-            for dz in 0..w {
-                for dx in 0..w {
-                    high = high.max(gen.column_top(x0 + dx, z0 + dz));
-                }
-            }
-            (mean, high + 1)
-        })
-    }
-
-    fn span(
-        eye: glam::Vec3,
-        dir: glam::Vec3,
-        min: [f32; 3],
-        max: [f32; 3],
-        axes: &[usize],
-    ) -> Option<(f32, f32)> {
-        let (mut t0, mut t1) = (0.0f32, 4096.0f32);
-        for &a in axes {
-            let (o, d) = (eye[a], dir[a]);
-            if d.abs() < 1e-9 {
-                if o < min[a] || o >= max[a] {
-                    return None;
-                }
-                continue;
-            }
-            let (mut ta, mut tb) = ((min[a] - o) / d, (max[a] - o) / d);
-            if ta > tb {
-                std::mem::swap(&mut ta, &mut tb);
-            }
-            t0 = t0.max(ta);
-            t1 = t1.min(tb);
-        }
-        (t0 <= t1).then_some((t0, t1))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn classify(
-        &mut self,
-        gen: &cubara_world::WorldGen,
-        frame: u32,
-        t_s: f32,
-        eye: [f32; 3],
-        look: [f32; 3],
-        size: (u32, u32),
-        pixel: u32,
-    ) {
-        if !self.frames.entry(frame).or_default().0.insert(pixel) {
-            return;
-        }
-        let (width, height) = size;
-        let dir = glam::Vec3::from(pixel_ray(look, width, height, pixel % width, pixel / width));
-        let e = glam::Vec3::from(eye);
-        // 1. A late split's envelope, rising by its node's `late_rise`.
-        let late = self.late[frame as usize].clone();
-        let mut best: Option<(f32, u32, bool)> = None;
-        let mut best_info: (bool, i32, f32) = (false, 0, 0.0);
-        for &(n, r) in &late {
-            let o = n.world_origin();
-            let side = (16 * n.extent_chunks()) as f32;
-            let min = [o[0] as f32, o[1] as f32, o[2] as f32];
-            let max = [min[0] + side, min[1] + side, min[2] + side];
-            let Some((t0, t1)) = Self::span(e, dir, min, max, &[0, 2]) else {
-                continue;
-            };
-            let w = 1i32 << n.level;
-            let mut t = t0.max(0.0);
-            let mut below = false;
-            while t <= t1 {
-                if best.is_some_and(|(bt, _, _)| bt <= t) {
-                    break;
-                }
-                let p = e + dir * t;
-                let (h, top) = self.cell(gen, p.x.floor() as i32, p.z.floor() as i32, w);
-                let in_rows = (h as f32) >= min[1] && (h as f32) < max[1];
-                if in_rows && p.y < h as f32 {
-                    below = true;
-                }
-                let drawn = (top as f32) > min[1] && (h as f32) < max[1];
-                if drawn && p.y < h as f32 + r * (top - h) as f32 {
-                    best = Some((t, n.level, below));
-                    best_info = ((h as f32) < min[1], top - h, r);
-                    break;
-                }
-                t += 0.25;
-            }
-        }
-        let class = if let Some((_, level, below)) = best {
-            self.caught_levels[level as usize] += 1;
-            let (from_below, rise, r) = best_info;
-            if from_below {
-                self.from_below += 1;
-                self.frames_from_below.insert(frame);
-            } else {
-                self.own_top += 1;
-            }
-            self.max_rise = self.max_rise.max(rise);
-            self.r_hist[((r * 5.0) as usize).min(4)] += 1;
-            if below {
-                entry_mut(&mut self.frames, frame).1[5] += 1;
-            }
-            0
-        } else if let Some((hole, want)) = self.strips[frame as usize] {
-            // 2. The far strip: under level 3's mean, or its envelope only.
-            let mut class = None;
-            let mut t = 0.0;
-            while t <= 4096.0 {
-                let p = e + dir * t;
-                if in_voxel_strip(p.to_array(), hole, want) {
-                    let (h, top) = self.cell(gen, p.x.floor() as i32, p.z.floor() as i32, 8);
-                    if p.y < h as f32 {
-                        class = Some(1);
-                        break;
-                    }
-                    if p.y < top as f32 && class.is_none() {
-                        class = Some(2);
-                    }
-                }
-                t += 0.5;
-            }
-            class.unwrap_or(9)
-        } else {
-            9
-        };
-        let class = if class == 9 {
-            // 3. A late merge's box on the ray.
-            let merges = self.merges[frame as usize].clone();
-            let on_merge = merges.iter().any(|n| {
-                let o = n.world_origin();
-                let side = (16 * n.extent_chunks()) as f32;
-                let min = [o[0] as f32, o[1] as f32, o[2] as f32];
-                let max = [min[0] + side, min[1] + side, min[2] + side];
-                Self::span(e, dir, min, max, &[0, 1, 2]).is_some()
-            });
-            if on_merge {
-                3
-            } else {
-                if self.others.len() < 40 {
-                    let hit = surface_hit(
-                        |x, z| gen.column_top(x, z),
-                        eye,
-                        dir.to_array(),
-                        4096.0,
-                        0.5,
-                    );
-                    self.others.push(format!(
-                        "frame {frame} t {t_s:.2} eye {eye:.1?} px ({}, {}) level-0 hit {:?}, {} late nodes",
-                        pixel % width,
-                        pixel / width,
-                        hit.map(|d| (e + dir * d).to_array().map(|c| c.round())),
-                        late.len(),
-                    ));
-                }
-                4
-            }
-        } else {
-            class
-        };
-        entry_mut(&mut self.frames, frame).1[class] += 1;
-    }
-
-    fn report(&self) {
-        let mut totals = [0u64; 6];
-        let mut frames_by = [0u32; 6];
-        let mut all_caught = 0u32;
-        for (_, c) in self.frames.values() {
-            for k in 0..6 {
-                totals[k] += c[k] as u64;
-                frames_by[k] += (c[k] > 0) as u32;
-            }
-            all_caught += (c[1] + c[2] + c[3] + c[4] == 0) as u32;
-        }
-        eprintln!(
-            "ENVELOPE PROBE: {} frames with flicker pixels, {} of them caught whole by a late split's envelope; \
-             pixels: late split {} (frames {}), strip under level 3's mean {} ({}), strip under its envelope only {} ({}), \
-             merge {} ({}), other {} ({}); catches below the late node's own mean {} ({}); caught by level 1/2/3: {:?}; \
-             settled eyes: {} with at most {} drawn nodes standing late",
-            self.frames.len(),
-            all_caught,
-            totals[0], frames_by[0], totals[1], frames_by[1], totals[2], frames_by[2],
-            totals[3], frames_by[3], totals[4], frames_by[4], totals[5], frames_by[5],
-            &self.caught_levels[1..],
-            self.settled_frames,
-            self.settled_late_max,
-        );
-        eprintln!(
-            "ENVELOPE PROBE catches: own top {}, from below {} (in {} frames); largest rise {} blocks; r by fifths {:?}",
-            self.own_top, self.from_below, self.frames_from_below.len(), self.max_rise, self.r_hist
-        );
-        for o in &self.others {
-            eprintln!("ENVELOPE PROBE other: {o}");
-        }
-    }
-}
-
-fn entry_mut(
-    frames: &mut BTreeMap<u32, (std::collections::BTreeSet<u32>, [u32; 6])>,
-    frame: u32,
-) -> &mut (std::collections::BTreeSet<u32>, [u32; 6]) {
-    frames.entry(frame).or_default()
-}
-
 /// [`fly`], the real-time pass's pools sized and slowed by `threads`: a slow
 /// machine flies the same flight (#454). The finished frames it is held
 /// against are the machine's own, at full speed, as ever.
@@ -2176,10 +1941,6 @@ pub fn fly_with(
     let mut frame_work: Vec<FrameWork> = Vec::new();
     let mut holes: Option<HoleTracker> = None;
     let mut pops = Vec::new();
-    let mut probe = EnvProbe {
-        on: std::env::var("CUBARA_ENVELOPE_PROBE").is_ok(),
-        ..EnvProbe::default()
-    };
     let start = Instant::now();
     let mut next_frame = start;
     let mut next_keep = 0.0;
@@ -2207,11 +1968,6 @@ pub fn fly_with(
         }
         eyes.push((t, eye));
         open_swaps.push(live.nodes.open_swaps());
-        if probe.on {
-            probe.late.push(live.nodes.drawn_late(eye));
-            probe.merges.push(live.nodes.late_merges());
-            probe.strips.push(live.nodes.far_strip());
-        }
         // A swap this frame applied (nodes left the arena): its pop is what
         // changed inside the leavers' screen boxes since the frame before.
         let swapped = live.renderer.swapped_out();
@@ -2342,12 +2098,6 @@ pub fn fly_with(
         }
         settled.far.reselect();
         settled.settle(flight, eye);
-        if probe.on {
-            probe.settled_frames += 1;
-            probe.settled_late_max = probe
-                .settled_late_max
-                .max(settled.nodes.drawn_late(eye).len());
-        }
         let reference = settled.renderer.read_frame()?;
         // `open_swaps` holds world-space boxes (the streaming side has no
         // render anchor), so they project through the matrix against the
@@ -2360,11 +2110,6 @@ pub fn fly_with(
             .collect();
         if check {
             let found = confirm_holes(cands, &reference);
-            if probe.on {
-                for &i in &found {
-                    probe.classify(&gen, frame, t, eye, flight.look, (width, height), i);
-                }
-            }
             confirmed[frame as usize] = found.len() as u32;
             confirmed_late[frame as usize] = under_boxes(&found, width, &late_boxes) as u32;
             let at = |i: u32| (i % width, i / width);
@@ -2408,11 +2153,6 @@ pub fn fly_with(
             let loading = loading_fraction(&shown, &reference);
             let stale = stale_pixels(&shown, &reference);
             let split = split_stale(&stale, &kept_drawn.remove(&frame).unwrap_or_default());
-            if probe.on {
-                for &i in &split.flicker {
-                    probe.classify(&gen, frame, t, eye, flight.look, (width, height), i);
-                }
-            }
             let still = kept_loading.remove(&frame).unwrap_or_default();
             let loading_boxes: Vec<ScreenBox> = still
                 .nodes
@@ -2537,9 +2277,6 @@ pub fn fly_with(
             });
             keep_worst(&mut worst, loading, (shown, reference));
         }
-    }
-    if probe.on {
-        probe.report();
     }
     // The measurement's own zero. The first kept frame is at the start, which
     // the live pass loaded completely before it set off, so it must match its
