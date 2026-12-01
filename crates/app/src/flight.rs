@@ -1188,6 +1188,36 @@ impl FlightReport {
         )
     }
 
+    /// The `LIFTS` line (#477): per frame, the bytes the slides' origins
+    /// came to, the writes they took, and the bytes one write of the range
+    /// from the lowest slot to the highest would have been -- p50/p99/max
+    /// over every frame, and how many frames wrote any.
+    pub fn lifts_line(&self) -> String {
+        use crate::frame_work::Count;
+        let dist = |what: Count, scale: u64| {
+            let mut v: Vec<u64> = self.frame_work.iter().map(|f| f.count(what) * scale).collect();
+            v.sort_unstable();
+            let at = |q: usize| v.get((v.len() * q / 1000).min(v.len().saturating_sub(1))).copied();
+            match (at(500), at(990), v.last()) {
+                (Some(a), Some(b), Some(c)) => format!("{a}/{b}/{c}"),
+                _ => "-".to_string(),
+            }
+        };
+        let flushed = self
+            .frame_work
+            .iter()
+            .filter(|f| f.count(Count::LiftWrites) > 0)
+            .count();
+        format!(
+            "LIFTS: {flushed} of {} frames wrote slides' origins; bytes/frame p50/p99/max {} \
+             in writes/frame {}; one write of the range would be bytes/frame {}",
+            self.frame_work.len(),
+            dist(Count::LiftSlots, 16),
+            dist(Count::LiftWrites, 1),
+            dist(Count::LiftSpan, 16),
+        )
+    }
+
     /// The `WORST FRAMES` line ([`crate::frame_work::worst_line`]): which
     /// phase of the longest frames took the time (issue #454). Printed
     /// beside [`line`](Self::line), not in it: the gate script parses that

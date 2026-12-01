@@ -4790,7 +4790,7 @@ fn largest_channel_delta(a: [f64; 3], b: [f64; 3]) -> f64 {
 /// the hill eye.
 #[test]
 fn a_fading_wood_keeps_its_colour() {
-    use cubara_render::far_trees::{Fade, TintView};
+    use cubara_render::far_trees::{Fade, TintArea, TintView};
     let (x0, z0, side) = FADING_WOOD;
     let far = far_region(x0, z0, side, 5);
     let placements = far_tree_placements(&far);
@@ -4801,6 +4801,7 @@ fn a_fading_wood_keeps_its_colour() {
         density: &density,
         fade,
         view,
+        area: TintArea::default(),
     };
     for (name, height) in FADING_EYES {
         let shot = fading_wood_shot(height);
@@ -4817,6 +4818,33 @@ fn a_fading_wood_keeps_its_colour() {
         let above = render(shot_of(Fade::GONE, TintView::FromAbove, false));
         let bare = render(headless::FarTreesShot::NONE);
         let game = render(shot_of(Fade::GAME, TintView::LineOfSight, true));
+        // MEASUREMENT (#476): the other area model, reported.
+        fn other(s: headless::FarTreesShot<'_>) -> headless::FarTreesShot<'_> {
+            headless::FarTreesShot {
+                area: match s.area {
+                    TintArea::FacesSummed => TintArea::Seen,
+                    TintArea::Seen => TintArea::FacesSummed,
+                },
+                ..s
+            }
+        }
+        let sight_other = render(other(shot_of(Fade::GONE, TintView::LineOfSight, false)));
+        let game_other = render(other(shot_of(Fade::GAME, TintView::LineOfSight, true)));
+        {
+            let (m, _) = middle_means(&[&whole, &sight, &game, &sight_other, &game_other, &bare]);
+            let d = |k: usize| largest_channel_delta(m[0], m[k]);
+            eprintln!(
+                "MEASURE #476 rect {name}: whole {:.2?} bare {:.2?} ({:.2} off); as built: tint {:.2} \
+                 game {:.2}; the other area model: tint {:.2} game {:.2}",
+                m[0],
+                m[5],
+                d(5),
+                d(1),
+                d(2),
+                d(3),
+                d(4)
+            );
+        }
         if let Some(dir) = std::env::var_os("CUBARA_FADING_DUMP") {
             let dir = std::path::PathBuf::from(dir);
             for (what, f) in [
@@ -4888,3 +4916,181 @@ fn a_fading_wood_keeps_its_colour() {
 /// line of sight not held to the top's depth (as first built) 0.8 and 1.1
 /// at the hill and low eyes (§9.16).
 const FADING_WOOD_COLOUR: f64 = 0.6;
+
+/// MEASUREMENT (issue #476): the far trees' tint against the whole trees at
+/// 2.2, 5 and 20 km, with the faces summed and with what a stand-in shows.
+/// The far terrain as the game selects it around each of
+/// [`FADING_EYES`] (High at 1080 rows, the app's quad scale 2.7, which this
+/// crate cannot read), every quad knowing how wooded it is and the patches
+/// of the quarter the camera looks into carrying their trees up to quads of
+/// 512; the camera along the diagonal to `(-x, -z)`, 5 degrees down. The
+/// pixels of each distance band are found by a frame with no light and a fog
+/// ramp to 30 km: its red is the distance.
+#[test]
+#[ignore]
+fn fading_wood_by_distance_report() {
+    use cubara_render::far_trees::{Fade, TintArea, TintView};
+    use cubara_world::far::{build_with, split_ratio_for, FarView, WithTrees};
+    let world = World::new();
+    let gen = cubara_world::WorldGen::new(world.seed());
+    let blocks = real_blocks();
+    let density = cubara_world::far_trees::density(blocks);
+    let fov = std::f64::consts::FRAC_PI_3;
+    let (w, h) = (1920u32, 1080u32);
+    let pixel = fov / h as f64;
+    let scale = 2.7;
+    let ramp = 30_000.0f32;
+    let pitch = (-5.0f32).to_radians();
+    let look = glam::Vec3::new(
+        -pitch.cos() / std::f32::consts::SQRT_2,
+        pitch.sin(),
+        -pitch.cos() / std::f32::consts::SQRT_2,
+    );
+    let bands: [(&str, f32, f32); 3] = [
+        ("2.2 km", 1_900.0, 2_500.0),
+        ("5 km", 4_300.0, 5_700.0),
+        ("20 km", 17_000.0, 23_000.0),
+    ];
+    for (name, height) in FADING_EYES {
+        let eye = glam::DVec3::new(8.0, height, 8.0);
+        let view = FarView {
+            eye: eye.to_array(),
+            split_ratio: split_ratio_for(16.0 * scale, h as f64, fov),
+            max_error: 2.0 * scale * pixel,
+            min_quad: 4.0 * scale * pixel,
+            radius: ramp as f64,
+            hole: None,
+        };
+        let started = std::time::Instant::now();
+        let mut far = build_with(
+            &gen,
+            &view,
+            Some(WithTrees {
+                blocks,
+                up_to_level: 0,
+            }),
+        );
+        for p in &mut far {
+            let [ox, oz] = p.key.origin();
+            if p.key.level <= 9 && ox < 2048 && oz < 2048 {
+                p.trees = cubara_world::far_trees::patch_trees(&gen, p.key, &p.tops, blocks);
+            }
+        }
+        let placements = far_tree_placements(&far);
+        eprintln!(
+            "MEASURE #476 {name}: {} patches, {} trees, built in {:.1} s",
+            far.len(),
+            placements.len(),
+            started.elapsed().as_secs_f64()
+        );
+        let render = |trees: headless::FarTreesShot<'_>, lighting: Lighting| {
+            let shot = Shot {
+                width: w,
+                height: h,
+                camera: Some((eye, look)),
+                lighting,
+                ..Shot::default()
+            };
+            render_far_with_trees(&far, trees, shot)
+        };
+        let shot_of = |fade, area, trees: bool| headless::FarTreesShot {
+            trees: if trees { &placements } else { &[] },
+            density: &density,
+            fade,
+            view: TintView::LineOfSight,
+            area,
+        };
+        let Some(bare) = render(headless::FarTreesShot::NONE, Lighting::default()) else {
+            headless::skip_or_require_gpu("fading_wood_by_distance_report");
+            return;
+        };
+        let day = Lighting::default;
+        let frames = [
+            ("whole", render(shot_of(Fade::WHOLE, TintArea::FacesSummed, true), day())),
+            ("bare", Some(bare)),
+            ("tint summed", render(shot_of(Fade::GONE, TintArea::FacesSummed, false), day())),
+            ("tint seen", render(shot_of(Fade::GONE, TintArea::Seen, false), day())),
+            ("game summed", render(shot_of(Fade::GAME, TintArea::FacesSummed, true), day())),
+            ("game seen", render(shot_of(Fade::GAME, TintArea::Seen, true), day())),
+        ]
+        .map(|(what, f)| (what, f.expect("a GPU")));
+        let mask = render(
+            headless::FarTreesShot::NONE,
+            Lighting {
+                sun_color: glam::Vec3::ZERO,
+                fog_color: glam::Vec3::new(1.0, 0.0, 1.0),
+                fog_start: 0.0,
+                fog_end: ramp,
+                haze: cubara_render::haze::Haze {
+                    density: 0.0,
+                    ..Default::default()
+                },
+                ..Lighting::default()
+            },
+        )
+        .expect("a GPU");
+        if let Some(dir) = std::env::var_os("CUBARA_FADING_DUMP") {
+            let dir = std::path::PathBuf::from(dir);
+            for (what, f) in frames.iter().map(|(k, f)| (*k, f)).chain([("mask", &mask)]) {
+                save_png(
+                    &dir.join(format!("bands_{name}_{}.png", what.replace(' ', "_"))),
+                    f.width,
+                    f.height,
+                    &f.pixels,
+                );
+            }
+        }
+        // The distance of every land pixel, from the mask's red: the fog's
+        // smoothstep of the distance over the ramp, sRGB-encoded.
+        let distance = |px: &[u8]| -> Option<f32> {
+            if px[1] > 2 {
+                return None; // the sky
+            }
+            let c = px[0] as f32 / 255.0;
+            let s = if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            };
+            let (mut lo, mut hi) = (0.0f32, 1.0f32);
+            for _ in 0..40 {
+                let t = (lo + hi) / 2.0;
+                if t * t * (3.0 - 2.0 * t) < s {
+                    lo = t;
+                } else {
+                    hi = t;
+                }
+            }
+            Some((lo + hi) / 2.0 * ramp)
+        };
+        let dist: Vec<Option<f32>> = mask.pixels.chunks(4).map(distance).collect();
+        for (band, lo, hi) in bands {
+            let sel: Vec<bool> = dist
+                .iter()
+                .zip(frames[1].1.pixels.chunks(4))
+                .map(|(d, bare_px)| {
+                    d.is_some_and(|d| lo <= d && d < hi) && bare_px[..3] != frames[1].1.pixels[..3]
+                })
+                .collect();
+            let n = sel.iter().filter(|&&s| s).count();
+            let means: Vec<[f64; 3]> = frames.iter().map(|(_, f)| mean_over(f, &sel)).collect();
+            let (whole, bare) = (means[0], means[1]);
+            let c = (0..3usize)
+                .max_by(|&a, &b| (whole[a] - bare[a]).abs().total_cmp(&(whole[b] - bare[b]).abs()))
+                .unwrap();
+            let shift = whole[c] - bare[c];
+            let mut line = format!(
+                "MEASURE #476 {name} {band}: {n} px; whole {whole:.2?} bare {bare:.2?} (trees shift ch{c} by {shift:+.2})"
+            );
+            for (k, (what, _)) in frames.iter().enumerate().skip(2) {
+                let m = means[k];
+                line += &format!(
+                    "; {what} {:.2} off ({:.0}% of the shift)",
+                    largest_channel_delta(whole, m),
+                    100.0 * (m[c] - bare[c]) / shift
+                );
+            }
+            eprintln!("{line}");
+        }
+    }
+}
