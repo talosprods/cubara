@@ -24,6 +24,9 @@ mod far_census;
 #[cfg(test)]
 mod far_census_horizon;
 mod far_streaming;
+mod far_trees;
+#[cfg(test)]
+mod far_trees_census;
 mod flight;
 mod frame_work;
 mod game;
@@ -156,6 +159,13 @@ struct App {
     /// swap as it was before the distance morph (issue #380's study), for
     /// looking at the two side by side.
     no_morph: bool,
+    /// How long a detail swap slides (issue #380, R6): the game's
+    /// `cubara_render::FADE`, or `--swap-fade-ms N` (0: every swap at once,
+    /// as before -- to see the two side by side, and the flights' A/B).
+    swap_fade: std::time::Duration,
+    /// `--far-trees off`: bare far ground, as before issue #433 item 1 --
+    /// the same binary drawn both ways, to look at or measure.
+    no_far_trees: bool,
     /// `--present fifo|mailbox|immediate`: asked for when the surface offers it.
     present: Option<wgpu::PresentMode>,
     /// Whether the window is covered, and whether it is minimised: either
@@ -612,6 +622,7 @@ impl ApplicationHandler for App {
         if !self.no_morph {
             renderer.set_morph(streaming::morph_params(&schedule));
         }
+        renderer.set_swap_fade(self.swap_fade);
         log::info!(
             "frame cap {cap:?}: the window presents {:?}",
             renderer.present_mode()
@@ -648,11 +659,17 @@ impl ApplicationHandler for App {
             threads,
             schedule,
         );
-        self.far = Some(
+        let far =
             far_streaming::FarStreaming::new(self.game.world().seed(), self.settings.far, threads)
                 .with_quad_scale(self.far_quad_scale)
-                .with_trees(streaming.blocks()),
-        );
+                .with_trees(streaming.blocks());
+        // The far terrain's own trees (issue #433 item 1), unless `--far-trees
+        // off` asks for the same commit's bare far ground.
+        self.far = Some(if self.no_far_trees {
+            far
+        } else {
+            far.with_far_trees(streaming.blocks())
+        });
         self.streaming = Some(streaming);
         let mut renderer = renderer;
         renderer.set_icons(self.game.item_icons());
@@ -983,6 +1000,9 @@ impl ApplicationHandler for App {
                     return;
                 };
                 let camera = self.game.camera_pose();
+                // The frame's step for the detail swaps' slides: the same
+                // wall-clock `dt` the game ticks by (#380 decision 4).
+                renderer.advance_fades(std::time::Duration::from_secs_f32(dt));
                 // Streaming is chunk-granular, so the `f32` eye is enough for
                 // it (issue #379 decision 3); only the renderer needs `f64`.
                 let eye = camera.eye.as_vec3().to_array();
@@ -1198,6 +1218,7 @@ fn main() {
     });
     let no_tune = args.iter().any(|a| a == "--no-tune");
     let no_morph = args.iter().any(|a| a == "--no-morph");
+    let swap_fade = swap_fade_of(&args);
     // `--far-quad-scale F`: the far terrain's quads, error bound and floor F
     // times as wide on screen as its quality names them, in place of the
     // game's `FAR_QUAD_SCALE` -- for the window, a benchmark, a flight or a
@@ -1214,6 +1235,21 @@ fn main() {
                 })
         },
     );
+    // `--far-trees off|on`: whether the far terrain draws the world's trees
+    // (issue #433 item 1). On unless asked otherwise: `off` is the same
+    // commit drawing bare far ground, for an A/B of what they cost and look
+    // like, as `--fog off` is.
+    let far_trees = match args.iter().position(|a| a == "--far-trees") {
+        None => true,
+        Some(i) => match args.get(i + 1).map(String::as_str) {
+            Some("on") => true,
+            Some("off") => false,
+            _ => {
+                eprintln!("--far-trees needs off or on");
+                std::process::exit(2);
+            }
+        },
+    };
     let present = args.iter().position(|a| a == "--present").map(|i| {
         args.get(i + 1)
             .and_then(|m| present::parse_present(m))
@@ -1361,8 +1397,14 @@ fn main() {
         let radius = match target {
             bench::Target::Radius(radius) => radius,
             bench::Target::Gate => {
-                let tries =
-                    bench::try_qualities(1000.0, size, overlay, gpu_timing, fog, far_quad_scale);
+                let tries = bench::try_qualities(
+                    1000.0,
+                    size,
+                    overlay,
+                    gpu_timing,
+                    fog,
+                    (far_quad_scale, far_trees),
+                );
                 let (_, line) = bench::gate_line(&tries, 1000.0);
                 log::info!("{line}");
                 return;
@@ -1437,7 +1479,9 @@ fn main() {
                     size,
                     quality: far_streaming::FarQuality::High,
                     far_quad_scale,
+                    far_trees,
                     morph: !args.iter().any(|a| a == "--no-morph"),
+                    swap_fade: swap_fade_of(&args),
                 };
                 // `--frames-every N`: also write every Nth rendered frame to
                 // the `--frames` directory, numbered, for a video.
@@ -1478,7 +1522,7 @@ fn main() {
                     overlay,
                     gpu_timing,
                     fog,
-                    far_quad_scale,
+                    (far_quad_scale, far_trees),
                 );
                 let far = bench::best_quality(&tries, target_fps as f64)
                     .unwrap_or(far_streaming::FarQuality::Off);
@@ -1527,6 +1571,7 @@ fn main() {
                     .any(|a| a == "--far")
                     .then_some(far_streaming::FarQuality::High),
                 far_quad_scale,
+                far_trees,
             },
             overlay,
             gpu_timing,
@@ -1597,6 +1642,7 @@ fn main() {
                 .unwrap_or(radius),
             size,
             far_quad_scale,
+            far_trees,
         });
         // Static overlay text -- the pause menu or console, for a review
         // screenshot of `Hud::menu` with no window (`--screenshot menu.png
@@ -1632,15 +1678,56 @@ fn main() {
         no_tune,
         far_quad_scale,
         no_morph,
+        swap_fade,
+        no_far_trees: !far_trees,
         present,
         ..App::default()
     };
     event_loop.run_app(&mut app).expect("run app");
 }
 
+/// How long a detail swap slides (issue #380, R6): `--swap-fade-ms N`, or
+/// the game's [`cubara_render::FADE`]. 0 swaps at once, as before R6. A
+/// value that is not a whole number of milliseconds stops the run rather
+/// than falling back, like `--size`.
+fn swap_fade_of(args: &[String]) -> std::time::Duration {
+    let Some(i) = args.iter().position(|a| a == "--swap-fade-ms") else {
+        return cubara_render::FADE;
+    };
+    match args.get(i + 1).and_then(|v| v.parse::<u64>().ok()) {
+        Some(ms) => std::time::Duration::from_millis(ms),
+        None => {
+            eprintln!("--swap-fade-ms wants a whole number of milliseconds (0: no slide)");
+            std::process::exit(2);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--swap-fade-ms N` sets how long a detail swap slides (#380); with
+    /// none the game's fade, and 0 is every swap at once.
+    #[test]
+    fn the_swap_fade_is_the_games_unless_asked_otherwise() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(swap_fade_of(&args(&["cubara"])), cubara_render::FADE);
+        assert_eq!(
+            swap_fade_of(&args(&["cubara", "--swap-fade-ms", "0"])),
+            std::time::Duration::ZERO
+        );
+        assert_eq!(
+            swap_fade_of(&args(&[
+                "cubara",
+                "--bench",
+                "flight",
+                "--swap-fade-ms",
+                "400"
+            ])),
+            std::time::Duration::from_millis(400)
+        );
+    }
 
     /// **Right mines, left places.** The owner asked for it the other way round
     /// from the genre, so it is pinned: a later refactor that "corrects" it
