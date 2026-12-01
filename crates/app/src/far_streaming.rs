@@ -409,11 +409,25 @@ fn finest_patches_between(outer: Hole, inner: Hole) -> Vec<PatchKey> {
 /// box up or down hands over a slab of ground under all of it, and the far
 /// terrain stands in for that as it always did: selected and holed at
 /// `drawn`.
+///
+/// **Nor while the box opens from nothing** (a first frame, a jump: issue
+/// #465, `streaming::opening_far_hole`): the stand-in is for a strip, what
+/// a move of the box gains on the side it moved to -- so on each ground
+/// axis `drawn` still reaches one of `wanted`'s two sides. A box opening
+/// round the camera reaches neither: the ground between the two is the
+/// fine rings' as well, which level 3's cells are not, and it is far more
+/// than the ring generates ahead ([`standin_ring`]). The far terrain draws
+/// it at its own selection -- finer the nearer the eye.
 fn standin_possible(voxels: VoxelBox) -> bool {
     let (lo, hi) = far::ground_range();
-    [voxels.wanted, voxels.drawn]
+    let (w, d) = (voxels.wanted, voxels.drawn);
+    let a_strip = [0, 2]
         .iter()
-        .all(|b| b.min[1] < lo && hi <= b.max[1])
+        .all(|&a| d.min[a] == w.min[a] || d.max[a] == w.max[a]);
+    a_strip
+        && [voxels.wanted, voxels.drawn]
+            .iter()
+            .all(|b| b.min[1] < lo && hi <= b.max[1])
 }
 
 /// **The far terrain's stand-in for the strip** (`docs/PHASE3_ARCHITECTURE.md`

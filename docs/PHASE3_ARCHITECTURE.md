@@ -3417,6 +3417,59 @@ The owner's play-test of 2026-11-14 was about pixels: "from afar it is mostly st
 - **Seen red.** Main's material rule is 23 and 40 points over at levels 2 and 3. `the_mountain_pixels_see_the_old_material_rule` keeps that true: a coarse side by its depth below its cell's own top, a coarse top the surface block.
 - **What it does not see**: the distance morph, trees, the far terrain, light and texture. It counts materials, not colours.
 
+### 9.16 After a jump: the far hole opens behind the voxels ([#465](../../issues/465))
+
+**What the owner saw (2026-11-22).** Back from far away with F4, a farther
+layer of terrain was there before a nearer one. A jump (F4 out of
+Spectator, `/tp`, a new world) keeps none of the voxels' old box, and
+`next_far_hole` then handed the whole new box to the voxels at once. The
+far terrain was complete outside it within half a second; the voxels
+filled it from the camera outward over seconds: the horizon round an empty
+box. `--bench reload` (`crates/app/src/reload.rs`) measures it: a frame is
+*outside-in* when a nearer band is over 2% hole while a farther one is at
+least half drawn.
+
+**The rule** (`streaming::opening_far_hole`, the one place it is decided).
+While the box opens from nothing, the far terrain is selected and holed at
+the part of the box the voxels have *completed*, and draws the rest of it
+at its own selection -- finer the nearer the eye, as everywhere. §9.11's
+stand-in is for a strip and does not apply (`far_streaming::standin_possible`:
+on each ground axis the drawn part must still reach one side of the box).
+
+- *The frontier* (`frontier_box`, `frontier_gap`) is the box round the
+  camera's node that reaches no node the voxels still owe: neither a node
+  the search saw and could not see through (`SearchDone::ground_known`,
+  worked out on the search thread) nor one it sees that is not drawn yet.
+  A search never turns back on an axis (§9.13), so what lies behind such a
+  node is outside the box as well. Nodes over or under every height the
+  ground can have (`far::ground_range`) do not count: the far terrain
+  draws ground only. The box is half as high as it is wide, as the rings
+  are squashed, and moves in steps of `FRONTIER_STEP` chunks.
+- *It never falls back* except with the box itself, and nothing opens
+  while a mesh is still on its way to the renderer.
+- *The end* is §9.13's: the search final and all it sees drawn
+  (`strip_drawn`) hands over the rest. From then on a move of the box is
+  a strip again (§9.11), untouched by this.
+- *Searching* (`search_every`): while the box opens, a new search starts
+  the frame after meshes arrive, not every ten; ground nothing is known
+  about is seen but not searched through, so the visible set grows one
+  wave per search. Still one search at a time.
+
+**What is left** (measured in the PR, not fixed there).
+
+- *Overlap beyond the frontier.* The rings are round and the hole is a
+  box, so the box inside a finished ring is about 0.7 of its radius; one
+  late node holds the frontier for everything behind it. Between the
+  frontier and the box's side, nodes already drawn and the far terrain are
+  both drawn, and a far quad's top can stand above the finer ground in
+  front of it -- §9.11's reason not to keep the far terrain under drawn
+  nodes. The reload bench's stand-in share is this.
+- *The last step* hands the rest of the box over at once: the far
+  terrain's own quads to level 3's cells, the change of detail §9.11
+  measured for a strip, here over what the frontier had not reached.
+- *The far worker's load.* For those seconds the far terrain is asked for
+  its finest patches over the whole box, ahead of its horizon.
+
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
 The arena had two constants, 8 million vertices and 12 million indices,

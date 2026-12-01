@@ -721,6 +721,143 @@ pub(crate) fn next_far_hole(
     }
 }
 
+/// **The far terrain's next hole while the voxels' box loads from nothing**
+/// (issue #465: the first frame, or a jump such as F4 out of Spectator or
+/// `/tp` that keeps none of the old box): the hole opens **behind the
+/// voxels' completed frontier**, and grows with it.
+///
+/// [`next_far_hole`] used to hand the whole new box to the voxels the
+/// moment nothing of the old one was kept. The far terrain is cached and
+/// cheap and was complete outside it within half a second, while the voxels
+/// filled the box from the camera outward over seconds: the horizon drawn
+/// round an empty box, the owner's layers loading one behind the other. Now
+/// the far terrain stays drawn inside the box, at its own selection -- finer
+/// the nearer the eye, as everywhere -- and gives way only where the voxels
+/// draw:
+///
+/// - `frontier`, the box round the camera inside which the voxels draw all
+///   they will ([`frontier_box`]), cut to `want`, is the hole -- once it
+///   holds what the hole already was. It never shrinks but with `want`.
+/// - `drawn(kept)` -- the search final, all it sees drawn ([`strip_drawn`])
+///   -- hands over all of `want`, as for a strip.
+///
+/// Returns the hole, and whether the box is still opening this way: once it
+/// is all of `want`, a move of the box is a strip's hand-over again
+/// ([`next_far_hole`], #318), untouched by this.
+pub(crate) fn opening_far_hole(
+    prev: ([i32; 3], [i32; 3]),
+    want: ([i32; 3], [i32; 3]),
+    frontier: impl FnOnce() -> ([i32; 3], [i32; 3]),
+    drawn: impl FnOnce(([i32; 3], [i32; 3])) -> bool,
+) -> (([i32; 3], [i32; 3]), bool) {
+    let kept = intersect(prev, want);
+    if kept == want || drawn(kept) {
+        return (want, false);
+    }
+    let reached = intersect(frontier(), want);
+    let hole = if reached != EMPTY && (kept == EMPTY || contains(reached, kept)) {
+        reached
+    } else {
+        kept
+    };
+    (hole, hole != want)
+}
+
+/// Whether a move from the hole `prev` to the box `want` starts from
+/// nothing: none of the old box is kept (a first frame, a jump), so there is
+/// no strip to stand in for and the box opens behind the voxels
+/// ([`opening_far_hole`]).
+pub(crate) fn far_hole_starts_over(prev: ([i32; 3], [i32; 3]), want: ([i32; 3], [i32; 3])) -> bool {
+    intersect(prev, want) == EMPTY
+}
+
+/// The step, in chunks, the frontier opens the far hole by
+/// ([`frontier_box`]): a level-1 node. Every move of the hole is a new
+/// selection of the far terrain and a new prefetch round it, so it does
+/// not move for every chunk -- and the rings are round, so the box inside
+/// a finished ring is about 0.7 of its radius (7, 12 and 22 chunks for
+/// levels 0 to 2): a coarser step would skip level 0's altogether. Chosen,
+/// not derived; what a move costs the far worker is not measured apart.
+const FRONTIER_STEP: i32 = 2;
+
+/// **The voxels' completed frontier**: the box, in chunks, of the camera's
+/// node `camera` grown `within` chunks across the ground on every side and
+/// `within / VERTICAL_LOD_SQUASH` up and down -- the shape of the rings the
+/// voxels load in -- with `within` cut down to a whole [`FRONTIER_STEP`].
+/// `within` is how far out nothing the voxels will draw of the ground is
+/// missing ([`frontier_gap`]): the nearest of the nodes the search could
+/// not see through and of the nodes it sees that are not drawn yet.
+/// [`EMPTY`] under one step.
+fn frontier_box(camera: NodeKey, within: i32) -> ([i32; 3], [i32; 3]) {
+    let within = within / FRONTIER_STEP * FRONTIER_STEP;
+    if within <= 0 {
+        return EMPTY;
+    }
+    let (lo, hi) = node_box(camera);
+    let by = [within, within / VERTICAL_LOD_SQUASH, within];
+    (
+        [0, 1, 2].map(|a| lo[a].saturating_sub(by[a])),
+        [0, 1, 2].map(|a| hi[a].saturating_add(by[a])),
+    )
+}
+
+/// How far `node` lies from the camera's node `camera`, in the frontier's
+/// measure ([`frontier_box`], #465): its gap in chunks across the ground,
+/// or [`VERTICAL_LOD_SQUASH`] times its gap up or down, whichever is more
+/// (0 where the boxes touch or overlap) -- so a box of that size does not
+/// reach it. `None` if it holds no height ground can have
+/// (`far::ground_range`).
+///
+/// A search never turns back on an axis (`visibility::Sight::sure_within`):
+/// what it reaches through a node lies as far out as that node on every
+/// axis, so outside any box the node is outside of. And what it reaches
+/// through a node over all the ground is higher still: no ground, which is
+/// all the far terrain draws.
+///
+/// Squashed as the rings are: the nodes over and under the camera turn
+/// coarse within a few chunks, and are meshed with their rings, last. In
+/// plain chunks they held the frontier at those few chunks until the whole
+/// box was drawn; measured this way a ring's nodes over the camera are as
+/// far as its nodes beside it.
+fn frontier_gap(camera: NodeKey, node: NodeKey) -> Option<i32> {
+    let (lo, hi) = cubara_world::far::ground_range();
+    let (min, max) = node_box(node);
+    if (max[1] * 16) as f64 <= lo || hi <= (min[1] * 16) as f64 {
+        return None;
+    }
+    let (c_min, c_max) = node_box(camera);
+    let gap = |a: usize| (min[a] - c_max[a]).max(c_min[a] - max[a]).max(0);
+    Some(
+        gap(0)
+            .max(gap(2))
+            .max(gap(1).saturating_mul(VERTICAL_LOD_SQUASH)),
+    )
+}
+
+/// [`frontier_gap`] to the nearest of `nodes`; `i32::MAX` if there is none.
+fn nearest_frontier_gap(camera: NodeKey, nodes: impl IntoIterator<Item = NodeKey>) -> i32 {
+    nodes
+        .into_iter()
+        .filter_map(|n| frontier_gap(camera, n))
+        .min()
+        .unwrap_or(i32::MAX)
+}
+
+/// How many frames arriving meshes wait before another search is started
+/// (issue #465): [`VISIBILITY_EVERY_FRAMES`], but **none while the box
+/// opens after a jump** (`opening`). Ground nothing is known about is seen
+/// but not searched through, so after a jump the visible set grows one wave
+/// of meshes per search -- some fifty of them -- and at one search every
+/// ten frames the mesh workers sat idle a quarter of the time. Still one
+/// search at a time (`searching`); only for the loading period.
+fn search_every(opening: bool) -> u32 {
+    if opening {
+        1
+    } else {
+        VISIBILITY_EVERY_FRAMES
+    }
+}
+
 /// A box with nothing in it.
 const EMPTY: ([i32; 3], [i32; 3]) = ([0; 3], [0; 3]);
 
@@ -740,7 +877,6 @@ fn overlaps(a: ([i32; 3], [i32; 3]), b: ([i32; 3], [i32; 3])) -> bool {
     (0..3).all(|i| a.0[i] < b.1[i] && b.0[i] < a.1[i])
 }
 
-#[cfg(test)]
 fn contains(outer: ([i32; 3], [i32; 3]), inner: ([i32; 3], [i32; 3])) -> bool {
     (0..3).all(|i| outer.0[i] <= inner.0[i] && inner.1[i] <= outer.1[i])
 }
@@ -863,6 +999,10 @@ pub struct NodeStreaming {
     /// (`min == max`) before the first frame.
     far_hole: ([i32; 3], [i32; 3]),
     far_want: ([i32; 3], [i32; 3]),
+    /// The box is opening from nothing behind the voxels' frontier
+    /// ([`opening_far_hole`], #465): from a first frame or a jump until the
+    /// hole is all of the box.
+    far_opening: bool,
     /// The nodes the camera could see ([`visibility::search`]): what is
     /// asked for -- ground nothing has drawn yet is meshed only once it is
     /// seen.
@@ -874,6 +1014,9 @@ pub struct NodeStreaming {
     /// What of the selection that search did not see it is sure is hidden
     /// ([`Sure`]).
     sure: Sure,
+    /// How far across the ground that search saw through everything it met
+    /// ([`SearchDone::ground_known`]), in chunks from the camera's node.
+    ground_known: i32,
     /// Whether that search found a way out to the sky
     /// ([`visibility::Sight::open_to_sky`]): what the far terrain is drawn
     /// for ([`far_in_sight`](Self::far_in_sight)).
@@ -945,6 +1088,10 @@ struct SearchDone {
     visible: NodeSet,
     /// What of the rest it is sure is hidden ([`Sure`]).
     sure: Sure,
+    /// How far across the ground the search saw through everything it met
+    /// ([`nearest_frontier_gap`] of the nodes it saw and had no links of):
+    /// the far hole's frontier can be no further out (#465).
+    ground_known: i32,
     open_to_sky: bool,
 }
 
@@ -998,6 +1145,10 @@ impl Searcher {
                         sight = visibility::search(center, &desired, |n| links.get(&n).copied());
                     }
                     let forget = links_to_forget(&links, &desired);
+                    let ground_known = sight.camera_node.map_or(0, |camera| {
+                        let unknown = sight.nodes.iter().filter(|n| !links.contains_key(n));
+                        nearest_frontier_gap(camera, unknown.copied())
+                    });
                     // Let go of the links before answering: the answer's
                     // `Arc::make_mut` then has no one to copy them for.
                     drop(links);
@@ -1010,6 +1161,7 @@ impl Searcher {
                         selection: Selection::of(desired),
                         visible: sight.nodes.into_iter().collect(),
                         sure: Sure::of(sight.camera_node, sight.sure_within),
+                        ground_known,
                         open_to_sky: sight.open_to_sky,
                     };
                     if done_tx.send(answer).is_err() {
@@ -1096,11 +1248,13 @@ impl NodeStreaming {
             searched: None,
             far_hole: ([0; 3], [0; 3]),
             far_want: ([0; 3], [0; 3]),
+            far_opening: false,
             center: None,
             links: Arc::new(HashMap::new()),
             visible: NodeSet::default(),
             selection: Selection::default(),
             sure: Sure::NOTHING,
+            ground_known: 0,
             open_to_sky: true,
             visibility_stale: false,
             frames_since_visibility: 0,
@@ -1143,7 +1297,7 @@ impl NodeStreaming {
             self.start_search(center);
         } else if self.visibility_stale
             && !self.searching
-            && self.frames_since_visibility >= VISIBILITY_EVERY_FRAMES
+            && self.frames_since_visibility >= search_every(self.far_opening)
         {
             self.start_search(center);
         }
@@ -1215,6 +1369,7 @@ impl NodeStreaming {
         self.visible.clear();
         self.selection = Selection::default();
         self.sure = Sure::NOTHING;
+        self.ground_known = 0;
         self.open_to_sky = true;
         self.visibility_stale = false;
         // A search still running was for the old world's links; moving the
@@ -1224,6 +1379,12 @@ impl NodeStreaming {
         // No centre means the next update starts a search wherever the camera
         // is, the same way the very first frame does.
         self.center = None;
+        // Nor is anything of the new world drawn: its box opens from
+        // nothing, behind its voxels ([`opening_far_hole`], #465), and no
+        // search has answered for it.
+        self.searched = None;
+        self.far_hole = EMPTY;
+        self.far_opening = false;
         unload
     }
 
@@ -1294,6 +1455,7 @@ impl NodeStreaming {
         self.visible = done.visible;
         self.selection = done.selection;
         self.sure = done.sure;
+        self.ground_known = done.ground_known;
         self.open_to_sky = done.open_to_sky;
 
         // **What is drawn stays drawn while it is selected -- unless the
@@ -1386,9 +1548,13 @@ impl NodeStreaming {
     /// (`FarPlan::step`), and there is never a frame of neither -- at any
     /// speed of the mesh workers.
     ///
-    /// With nothing kept -- the first frame, or a jump such as `/tp` that
-    /// leaves the old box behind entirely -- the new box is taken at once, as
-    /// it always was: that is a loading moment, not a flight.
+    /// With nothing kept -- the first frame, a new world, or a jump such as
+    /// `/tp` or F4 out of Spectator that leaves the old box behind entirely
+    /// -- there is no strip: the far terrain keeps drawing inside the box,
+    /// and the part the voxels draw opens from nothing behind their
+    /// completed frontier ([`opening_far_hole`], #465). Taking the new box
+    /// at once, as this did, drew the horizon round an empty box for
+    /// seconds.
     pub fn voxel_box(&mut self, renderer: &Renderer, eye: [f32; 3]) -> VoxelBox {
         self.voxel_box_after(renderer.uploads_pending(), eye)
     }
@@ -1398,7 +1564,18 @@ impl NodeStreaming {
     fn voxel_box_after(&mut self, uploads: usize, eye: [f32; 3]) -> VoxelBox {
         let center = ChunkCoord::from_world_pos(eye);
         let want = node::covered_box_3d(center, node::DEFAULT_RING_SCHEDULE);
-        let hole = next_far_hole(self.far_hole, want, |_| self.drawn_within(uploads, center));
+        let hole = if self.far_opening || far_hole_starts_over(self.far_hole, want) {
+            let (hole, opening) = opening_far_hole(
+                self.far_hole,
+                want,
+                || self.frontier(uploads, center),
+                |_| self.drawn_within(uploads, center),
+            );
+            self.far_opening = opening;
+            hole
+        } else {
+            next_far_hole(self.far_hole, want, |_| self.drawn_within(uploads, center))
+        };
         self.far_hole = hole;
         self.far_want = want;
         VoxelBox {
@@ -1412,6 +1589,22 @@ impl NodeStreaming {
     /// (`uploads` still in it).
     fn drawn_within(&self, uploads: usize, center: ChunkCoord) -> bool {
         uploads == 0 && strip_drawn(self.search_state(), center, &self.visible, &self.resident)
+    }
+
+    /// The voxels' completed frontier round the camera ([`frontier_box`]),
+    /// as the last search -- made from `center` -- and what is drawn since
+    /// say: nothing while a mesh is still on its way to the renderer
+    /// (`uploads`), or before a search from here has answered.
+    fn frontier(&self, uploads: usize, center: ChunkCoord) -> ([i32; 3], [i32; 3]) {
+        let Some(camera) = self.sure.camera else {
+            return EMPTY;
+        };
+        if uploads != 0 || self.searched != Some(center) {
+            return EMPTY;
+        }
+        let undrawn = self.visible.iter().filter(|n| !self.resident.contains(n));
+        let within = nearest_frontier_gap(camera, undrawn.copied()).min(self.ground_known);
+        frontier_box(camera, within)
     }
 
     /// What is known of the last search ([`SearchState`]).
@@ -2326,6 +2519,7 @@ mod tests {
             selection: Selection::of(selected),
             visible: seen.into_iter().collect(),
             sure: Sure::NOTHING,
+            ground_known: 0,
             open_to_sky: true,
         }
     }
@@ -3098,9 +3292,140 @@ mod tests {
             next_far_hole(old, ([0, 0, 0], [4, 8, 8]), |_| false),
             ([0, 0, 0], [4, 8, 8])
         );
-        // Nothing kept (first frame, a jump): the new box at once.
-        assert_eq!(next_far_hole(EMPTY, old, |_| false), old);
-        assert_eq!(next_far_hole(old, moved, |_| false), moved);
+        // Nothing kept (first frame, a jump) is not this rule's: the box
+        // opens behind the voxels (`opening_far_hole`, #465).
+        assert!(far_hole_starts_over(EMPTY, old));
+        assert!(far_hole_starts_over(old, moved));
+        assert!(!far_hole_starts_over(old, shifted));
+    }
+
+    /// **After a jump the far hole opens behind the voxels' frontier**
+    /// (#465): nothing of the box is handed to the voxels before they draw
+    /// it, the hole follows the frontier outward and never falls back, and
+    /// only the search's last word hands over the rest.
+    #[test]
+    fn after_a_jump_the_far_hole_opens_behind_the_voxels_frontier() {
+        let want = ([-72, -64, -72], [72, 64, 72]);
+        let camera = NodeKey::new(0, [3, 7, -2]);
+        let never = |_| false;
+        // The jump: none of the old box kept, nothing drawn, no frontier --
+        // no hole at all, the far terrain draws the whole box.
+        let old = ([300, -64, 300], [444, 64, 444]);
+        assert!(far_hole_starts_over(old, want));
+        assert_eq!(opening_far_hole(old, want, || EMPTY, never), (EMPTY, true));
+        // The voxels draw everything eight chunks round the camera's node:
+        // that box is the hole, no more.
+        // (A whole step of it: under one, nothing; half as far up and down.)
+        assert_eq!(frontier_box(camera, 1), EMPTY);
+        let two = frontier_box(camera, 8);
+        assert_eq!(two, ([-5, 3, -10], [12, 12, 7]));
+        assert_eq!(frontier_box(camera, 9), two);
+        assert_eq!(opening_far_hole(EMPTY, want, || two, never), (two, true));
+        // It grows with the frontier...
+        let nine = frontier_box(camera, 24);
+        assert_eq!(opening_far_hole(two, want, || nine, never), (nine, true));
+        // ...does not fall back when the frontier does (a mesh on its way
+        // up, a search not answered yet)...
+        assert_eq!(opening_far_hole(nine, want, || two, never), (nine, true));
+        assert_eq!(opening_far_hole(nine, want, || EMPTY, never), (nine, true));
+        // ...and stops at the box the voxels want: a frontier past it on
+        // one side opens no more than the box there, and is not the end.
+        let (far_x, opening) = opening_far_hole(nine, want, || frontier_box(camera, 72), never);
+        assert!(
+            contains(want, far_x) && far_x != want && opening,
+            "{far_x:?}"
+        );
+        assert_eq!(far_x.1[0], want.1[0], "cut to the box on +x");
+        // A frontier over all of the box, or the search's last word with
+        // all it sees drawn, is the end: the box is the voxels'.
+        assert_eq!(
+            opening_far_hole(far_x, want, || frontier_box(camera, i32::MAX), never),
+            (want, false)
+        );
+        let mut asked = None;
+        let done = opening_far_hole(
+            nine,
+            want,
+            || unreachable!("not asked once all is drawn"),
+            |kept| {
+                asked = Some(kept);
+                true
+            },
+        );
+        assert_eq!((done, asked), ((want, false), Some(nine)));
+        // Nothing sure, not even the camera's own node: no box.
+        assert_eq!(frontier_box(camera, 0), EMPTY);
+    }
+
+    /// The frontier is measured as the rings are shaped, to nodes that can
+    /// hold ground ([`frontier_gap`], #465): twice as far for a node over or
+    /// under the camera, and a node over every hill does not count.
+    #[test]
+    fn the_frontier_is_measured_as_the_rings_are_shaped_to_nodes_that_hold_ground() {
+        let camera = NodeKey::new(0, [0, 6, 0]);
+        let (lo, hi) = cubara_world::far::ground_range();
+        let sky = NodeKey::new(3, [0, (hi / 128.0).ceil() as i32 + 1, 0]);
+        let deep = NodeKey::new(0, [0, (lo / 16.0).floor() as i32 - 2, 0]);
+        assert_eq!(frontier_gap(camera, sky), None, "over every hill");
+        assert_eq!(frontier_gap(camera, deep), None, "under every pit");
+        // Three chunks under the camera's node: as far as six beside it.
+        assert_eq!(frontier_gap(camera, NodeKey::new(0, [0, 2, 0])), Some(6));
+        assert_eq!(frontier_gap(camera, camera), Some(0));
+        assert_eq!(frontier_gap(camera, NodeKey::new(0, [4, 6, -7])), Some(6));
+        assert_eq!(frontier_gap(camera, NodeKey::new(1, [-3, 2, 0])), Some(4));
+        assert_eq!(
+            nearest_frontier_gap(camera, [sky, NodeKey::new(0, [4, 6, -7])]),
+            6
+        );
+        assert_eq!(nearest_frontier_gap(camera, [sky, deep]), i32::MAX);
+    }
+
+    /// **The streamer's frontier is the nearest thing missing** (#465): the
+    /// search's nearest unknown node, or a node it sees that is not drawn
+    /// yet, whichever is nearer -- and nothing while a mesh is still on its
+    /// way to the renderer or the search is another chunk's. And while the
+    /// box opens, a search starts on the next frame.
+    #[test]
+    fn the_frontier_stops_at_the_nearest_node_seen_and_not_drawn() {
+        let mut s = real_streaming();
+        let center = ChunkCoord::new(0, 6, 0);
+        let eye = [8.0, 104.0, 8.0];
+        assert_eq!(ChunkCoord::from_world_pos(eye), center);
+        let camera = NodeKey::new(0, [0, 6, 0]);
+        let near = NodeKey::new(0, [1, 6, 0]);
+        let far = NodeKey::new(0, [9, 6, 0]);
+        s.searched = Some(center);
+        s.searching = true;
+        s.sure = Sure::of(Some(camera), Some(8));
+        s.ground_known = 16;
+        s.visible = [camera, near, far].into_iter().collect();
+        s.resident = [camera, near].into_iter().collect();
+        // `far` is seen, not drawn, eight chunks from the camera's node.
+        assert_ne!(frontier_box(camera, 8), EMPTY);
+        assert_eq!(s.frontier(0, center), frontier_box(camera, 8));
+        assert_eq!(s.frontier(1, center), EMPTY, "a mesh still to go up");
+        assert_eq!(
+            s.frontier(0, ChunkCoord::new(1, 6, 0)),
+            EMPTY,
+            "another chunk's search"
+        );
+        // Drawn: what the search could not see through is the limit.
+        s.resident.insert(far);
+        assert_eq!(s.frontier(0, center), frontier_box(camera, 16));
+        // The game's frame: a jump here opens the box to that frontier, not
+        // to all of it, and says so.
+        s.far_hole = ([900, 0, 900], [1044, 128, 1044]);
+        let opened = s.voxel_box_after(0, eye);
+        assert!(s.far_opening);
+        assert_eq!(
+            opened.drawn,
+            hole_in_blocks(intersect(frontier_box(camera, 16), s.far_want))
+        );
+        assert_ne!(opened.drawn, opened.wanted);
+        assert!(!s.settled(), "the box is not the voxels' yet");
+        // Searches every frame while it opens, every ten otherwise.
+        assert_eq!(search_every(true), 1);
+        assert_eq!(search_every(false), VISIBILITY_EVERY_FRAMES);
     }
 
     /// **The strip's stand-in goes only when the voxels draw all it draws**
