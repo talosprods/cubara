@@ -215,36 +215,6 @@ pub fn morph_factor(metric: f32, band: MorphBand) -> f32 {
     ((metric - band.start) / (band.end - band.start).max(f32::MIN_POSITIVE)).clamp(0.0, 1.0)
 }
 
-/// How far, 0 to 1, a drawn level-`level` node whose box is `[min, max)`
-/// (blocks) stands **late** at `eye`: one minus the factor the next finer
-/// level's band gives at the node's nearest point -- how far the finer
-/// nodes that should have replaced it would have moved away from its
-/// heights by now (issue #423, the envelope). 0 for level 0, and wherever
-/// the node is as far out as a node at rest ever is.
-///
-/// The metric is [`morph_metric`]'s for a level-`level - 1` vertex, at the
-/// box's nearest point: the horizontal distance to the box's footprint, or
-/// the squashed vertical distance to its rows -- the rows that are a
-/// level-`level - 1` vertex's slab ([`slab_gap`]).
-pub fn late_rise(
-    min: [f32; 3],
-    max: [f32; 3],
-    level: u32,
-    eye: [f32; 3],
-    bands: &[Option<MorphBand>; 4],
-    squash: i32,
-) -> f32 {
-    let Some(band) = level
-        .checked_sub(1)
-        .and_then(|finer| bands.get(finer as usize).copied().flatten())
-    else {
-        return 0.0;
-    };
-    let gap = |axis: usize| (min[axis] - eye[axis]).max(eye[axis] - max[axis]).max(0.0);
-    let metric = gap(0).hypot(gap(2)).max(squashed_height(gap(1), squash));
-    1.0 - morph_factor(metric, band)
-}
-
 /// How many rings of columns around a node [`node_columns`] looks at: the
 /// ring the mesher reads, the ring whose purity that needs, and its
 /// neighbours' tops.

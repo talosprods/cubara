@@ -448,6 +448,10 @@ pub(crate) struct NodeGround<'a> {
     columns: Vec<Covered>,
     /// Every cell's top ([`WorldGen::cell_top`]).
     tops: Vec<i32>,
+    /// Every cell's envelope ([`WorldGen::cell_envelope`]): its highest
+    /// column top, what the node's top faces rise to when it is drawn late
+    /// (issue #423).
+    envelopes: Vec<i32>,
     /// Per cell, the lowest top among its columns' neighbours: at or
     /// under it none of the cell's columns shows a side face at level 0.
     lows: Vec<i32>,
@@ -497,6 +501,7 @@ impl<'a> NodeGround<'a> {
         let count = (cells * cells) as usize;
         let mut columns = Vec::with_capacity(count * per_cell);
         let (mut tops, mut lows) = (Vec::with_capacity(count), Vec::with_capacity(count));
+        let mut envelopes = Vec::with_capacity(count);
         // Every cell's top with no cave in the ground: the feet's.
         let mut whole = Vec::with_capacity(count);
         for cz in 0..cells {
@@ -529,6 +534,14 @@ impl<'a> NodeGround<'a> {
                 );
                 let top = WorldGen::top_over(&height, cx * step, cz * step, step, step);
                 tops.push(top);
+                envelopes.push(WorldGen::top_over_by(
+                    TopRule::Max,
+                    &height,
+                    cx * step,
+                    cz * step,
+                    step,
+                    step,
+                ));
                 // The same over the surfaces: the same number wherever no
                 // cave has opened a column of the cells around.
                 whole.push(WorldGen::top_over(
@@ -578,6 +591,7 @@ impl<'a> NodeGround<'a> {
             per_cell,
             columns,
             tops,
+            envelopes,
             lows,
             feet,
         }
@@ -1701,6 +1715,19 @@ impl WorldGen {
         self.cell_top_sampled(x0, z0, w, w)
     }
 
+    /// **A cell's envelope**: the y of the highest column top over the
+    /// columns `[x0, x0 + w) x [z0, z0 + w)` -- the max rule's top
+    /// ([`TopRule::Max`] through [`top_over_by`](Self::top_over_by), its one
+    /// body), whatever rule this build draws by. No level finer than the
+    /// cell draws ground above it there, at any morph factor: a finer cell
+    /// stands at a mean of columns it covers, or the mean of one of its
+    /// halves, and a morph moves it toward the cell that holds it. What a
+    /// coarse node drawn late rises to (issue #423;
+    /// `docs/PHASE3_ARCHITECTURE.md` §9.18). Costs `w * w` column tops.
+    pub fn cell_envelope(&self, x0: i32, z0: i32, w: i32) -> i32 {
+        Self::top_over_by(TopRule::Max, &|x, z| self.column_top(x, z), x0, z0, w, w)
+    }
+
     /// [`cell_top`](Self::cell_top) over an `n` x `n` grid of the cell's
     /// columns instead of all of them: the mean of `min(n, w)^2` column
     /// tops, or the highest mean of the four quarters of the sample grid
@@ -2473,6 +2500,11 @@ impl WorldGen {
             self.coarse_block([x, y, z], ground, lz * Chunk::SIZE + lx, blocks, v)
                 .unwrap_or(BlockId::AIR)
         });
+        // Every cell's envelope, as the face row over its highest column in
+        // the node's own block rows: what its top faces rise to when the
+        // node is drawn late (issue #423, `crate::mesh`'s `bake_rises`).
+        let row = |y: i32| (y + 1 - origin[1]).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        let chunk = chunk.with_envelope(ground.envelopes.iter().map(|&e| row(e)).collect());
         if v == 1 {
             // Rows one block tall end at the top already.
             return chunk;
@@ -3286,6 +3318,76 @@ mod tests {
             "the two rules agree on {} of 5 cells: nothing is held",
             5 - differ
         );
+    }
+
+    #[test]
+    fn a_cells_envelope_stands_over_every_finer_level_at_every_factor() {
+        // **What a node drawn late rises to is never under anything finer**
+        // (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.18): over cells of
+        // every coarse width on the default world -- drawn by a printed seed
+        // round spawn's hills, #432's steep mountain and the owner's
+        // mountain, and the cells that hold the owner's peak, whose summit
+        // rule lifts them -- a cell's envelope stands at or above every
+        // column's top under it, and so at or above every finer level's top
+        // over each column, at every factor of the morph that moves that
+        // level toward the next: both are a mean of columns of the cell, or
+        // the mean of one of its halves. A tree stands on the top of its
+        // trunk's column at every level, so it is held by the same bound.
+        // Goes red with the envelope taken by the mean, the rule the coarse
+        // levels are drawn by.
+        let gen = WorldGen::new(DEFAULT_TEST_SEED);
+        let mut tops: std::collections::HashMap<(i32, i32, i32), i32> = Default::default();
+        let mut top = |x: i32, z: i32, w: i32| {
+            let (x0, z0) = (x.div_euclid(w) * w, z.div_euclid(w) * w);
+            *tops.entry((x0, z0, w)).or_insert_with(|| gen.cell_top(x0, z0, w))
+        };
+        let mut seed = 0x0423_e17e_u64;
+        let mut next = |n: i32| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) % n as u64) as i32
+        };
+        let mut cells: Vec<(i32, i32)> = Vec::new();
+        for (px, pz) in [(0, 0), (336 * 16, 213 * 16), (-3072, -3232)] {
+            for _ in 0..24 {
+                cells.push((px + next(512) - 256, pz + next(512) - 256));
+            }
+        }
+        // The owner's peak (§9.15).
+        cells.push((-3069, -3236));
+        let (mut checked, mut above) = (0u64, 0u64);
+        for (cx, cz) in cells {
+            for w in [2, 4, 8] {
+                let (x0, z0) = (cx.div_euclid(w) * w, cz.div_euclid(w) * w);
+                let envelope = gen.cell_envelope(x0, z0, w);
+                let mut highest = i32::MIN;
+                for z in z0..z0 + w {
+                    for x in x0..x0 + w {
+                        highest = highest.max(gen.column_top(x, z));
+                        let mut finer = 1;
+                        while finer < w {
+                            let (own, parent) = (top(x, z, finer), top(x, z, 2 * finer));
+                            for f in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+                                let drawn = own as f32 + f * (parent - own) as f32;
+                                assert!(
+                                    drawn <= envelope as f32,
+                                    "column ({x}, {z}): width {finer} at factor {f} draws {drawn}, \
+                                     over the width-{w} cell's envelope {envelope}"
+                                );
+                                checked += 1;
+                            }
+                            above += (own > top(x, z, w)) as u64;
+                            finer *= 2;
+                        }
+                    }
+                }
+                assert_eq!(envelope, highest, "width {w} at ({x0}, {z0}): its highest column");
+            }
+        }
+        // The case the envelope exists for is common, not a corner: finer
+        // tops standing over the coarser cell's.
+        assert!(above * 10 > checked / 5, "{above} finer tops over their cell of {}", checked / 5);
     }
 
     /// **Under the max rule a cell stands at its highest column**, and so a

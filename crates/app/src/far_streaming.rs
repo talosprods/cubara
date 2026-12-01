@@ -534,7 +534,11 @@ pub fn standin_trees<'a>(
             let at = [t.x as f64, t.z as f64];
             within(voxels.wanted, at, 1.0) && !within(voxels.drawn, at, 1.0)
         })
-        .map(|&site| cubara_world::mesh::NodeTree { site, morph: 0 })
+        .map(|&site| cubara_world::mesh::NodeTree {
+            site,
+            morph: 0,
+            rise: 0,
+        })
         .collect();
     crate::streaming::tree_placements(&trees)
 }

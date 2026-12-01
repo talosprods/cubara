@@ -94,6 +94,12 @@ pub struct BuiltNode {
 pub struct NodeTree {
     pub site: TreeSite,
     pub morph: i32,
+    /// How far the tree sweeps up when its node is drawn late (issue #423;
+    /// `docs/PHASE3_ARCHITECTURE.md` §9.18): the envelope of the cell its
+    /// trunk stands on (`WorldSnapshot::cell_envelope`, the rule the node's
+    /// top faces rise by) less the top it stands on, in blocks. No finer
+    /// level stands the tree higher than that.
+    pub rise: i32,
 }
 
 /// The trees `node` draws as instances ([`NodeTree`]), their morph read off
@@ -136,7 +142,12 @@ pub fn node_trees(
                 );
                 target - top
             });
-            NodeTree { site, morph }
+            let (x0, z0) = (
+                ox + (site.x - ox).div_euclid(w) * w,
+                oz + (site.z - oz).div_euclid(w) * w,
+            );
+            let rise = (world.cell_envelope(x0, z0, w) + 1 - site.base).max(0);
+            NodeTree { site, morph, rise }
         })
         .collect()
 }
@@ -397,7 +408,7 @@ fn mesh_chunk_with(
     let covered = |gx, gy, gz| border_samples(world, node, blocks, ground, [gx, gy, gz], Want::All);
     let may_be_solid =
         |gx, gy, gz| border_samples(world, node, blocks, ground, [gx, gy, gz], Want::Any);
-    let (mesh, local_aabb) = build_mesh_bounded_occluded_node_morph(
+    let (mut mesh, local_aabb) = build_mesh_bounded_occluded_node_morph(
         chunk,
         &ctx,
         covered,
@@ -405,6 +416,11 @@ fn mesh_chunk_with(
         |gx, gy, gz| neighbours.solid(gx, gy, gz),
         columns,
     )?;
+    // What its top faces rise to when it is drawn late (issue #423): the
+    // envelope its generation worked out (`AnisoChunk::with_envelope`).
+    if let Some(envelope) = chunk.envelope() {
+        mesh.bake_rises(&envelope);
+    }
     Some(NodeGeometry {
         mesh,
         local_aabb,
@@ -1126,6 +1142,77 @@ mod tests {
     /// Level 3 used to round its top to rows of four blocks: -1, +2, +1, 0
     /// blocks off for `t` mod 4 = 0, 1, 2, 3. On a plain at 1 mod 4 it stood
     /// two blocks above level 2, a wall ringing the player 512 blocks out.
+    /// **A coarse node carries the world's envelope, and its mesh rises to
+    /// it** (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.18): the nodes of
+    /// levels 1 to 3 holding the surface of #432's steep mountain. Each
+    /// column's envelope row is the face row over the highest column of its
+    /// cell (`WorldSnapshot::cell_envelope`), and every top face the game's
+    /// mesher draws there rises to the highest row it covers, with its
+    /// extent at every corner and its own tile coordinate drawn as before.
+    /// Goes red if the generation hands over another rule's top or the bake
+    /// takes a merged face's first cell instead of its highest.
+    #[test]
+    fn a_coarse_node_rises_to_the_worlds_envelope() {
+        let world = World::new();
+        let snapshot = world.snapshot();
+        let registry = test_registry();
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let (px, pz) = (336 * 16, 213 * 16);
+        let (mut tops, mut rising) = (0, 0);
+        for level in 1..=3u32 {
+            let extent = 16 << level;
+            let y = snapshot.surface_height(px, pz);
+            let node = NodeKey::new(
+                level,
+                [
+                    px.div_euclid(extent),
+                    y.div_euclid(extent),
+                    pz.div_euclid(extent),
+                ],
+            );
+            let chunk = snapshot
+                .node_at(node, blocks)
+                .expect("the node holding the surface has ground");
+            let envelope = chunk.envelope().expect("a coarse node carries its envelope");
+            let [ox, oy, oz] = node.world_origin();
+            let cell = node.extent_chunks();
+            assert_eq!((envelope.n, envelope.cell), (16, cell));
+            for z in 0..16 {
+                for x in 0..16 {
+                    let want = snapshot.cell_envelope(ox + x * cell, oz + z * cell, cell) + 1 - oy;
+                    assert_eq!(envelope.row(x, z), want, "level {level}, column ({x}, {z})");
+                }
+            }
+            let geometry = mesh_node(&snapshot, &registry, &|_| 0, node, blocks)
+                .expect("the node holding the surface is drawn");
+            for quad in geometry.mesh.vertices.as_chunks::<4>().0 {
+                if quad[0].face() != cubara_voxel::Face::PosY {
+                    assert!(quad.iter().all(|v| v.rise() == 0));
+                    continue;
+                }
+                tops += 1;
+                let span = |f: fn(&cubara_voxel::Vertex) -> u32| {
+                    (quad.iter().map(f).min().unwrap(), quad.iter().map(f).max().unwrap())
+                };
+                let ((x0, x1), (z0, z1)) = (span(|v| v.x()), span(|v| v.z()));
+                let row = quad[0].y() as i32;
+                let c = cell as u32;
+                let highest = (z0 / c..z1 / c)
+                    .flat_map(|z| (x0 / c..x1 / c).map(move |x| (x, z)))
+                    .map(|(x, z)| envelope.row(x as i32, z as i32))
+                    .max()
+                    .expect("a top covers a cell");
+                let rise = (highest - row).max(0) as u32;
+                rising += (rise > 0) as u32;
+                for v in quad {
+                    assert_eq!(v.rise(), rise, "level {level}, top over x {x0}..{x1} z {z0}..{z1}");
+                    assert_eq!((v.u(), v.v()), (z1 - z0, x1 - x0), "its extent at every corner");
+                }
+            }
+        }
+        assert!(tops > 100 && rising * 4 > tops, "{rising} of {tops} tops rise");
+    }
+
     #[test]
     fn a_flat_field_is_drawn_at_its_surface_at_every_level() {
         use crate::worldgen::NodeGround;

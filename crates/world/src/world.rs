@@ -434,6 +434,12 @@ impl WorldSnapshot {
         self.worldgen.cell_surface_height(x, z, step)
     }
 
+    /// [`WorldGen::cell_envelope`]: the highest column top over a cell of
+    /// `step` blocks, what a coarse node drawn late rises to (issue #423).
+    pub fn cell_envelope(&self, x: i32, z: i32, step: i32) -> i32 {
+        self.worldgen.cell_envelope(x, z, step.max(1))
+    }
+
     /// [`WorldGen::column`]: the generated column at `(x, z)` -- its surface,
     /// and the highest block of ground the sky sees in it. Before trees and
     /// edits.

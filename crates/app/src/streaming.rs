@@ -856,6 +856,7 @@ pub(crate) fn tree_placements(
             base: [t.site.x, t.site.base, t.site.z],
             height: t.site.height,
             morph: t.morph,
+            rise: t.rise,
         })
         .collect()
 }
@@ -1739,20 +1740,19 @@ impl NodeStreaming {
     /// up that stands late at `eye` (`cubara_world::morph::late_rise` > 0),
     /// with its rise. Sorted.
     pub fn drawn_late(&self, eye: [f32; 3]) -> Vec<(NodeKey, f32)> {
-        let bands = cubara_world::morph::morph_bands(node::DEFAULT_RING_SCHEDULE, VERTICAL_LOD_SQUASH);
+        let params = morph_params();
         let mut out: Vec<(NodeKey, f32)> = self
             .resident
             .iter()
             .filter(|n| n.level >= 1)
             .filter_map(|&n| {
                 let (min, max) = node_box(n);
-                let r = cubara_world::morph::late_rise(
-                    min.map(|c| (c * 16) as f32),
-                    max.map(|c| (c * 16) as f32),
+                let r = cubara_render::late::late_rise(
+                    glam::Vec3::from(min.map(|c| (c * 16) as f32)),
+                    glam::Vec3::from(max.map(|c| (c * 16) as f32)),
                     n.level,
-                    eye,
-                    &bands,
-                    VERTICAL_LOD_SQUASH,
+                    glam::Vec3::from(eye),
+                    &params,
                 );
                 (r > 0.0).then_some((n, r))
             })
@@ -2309,16 +2309,17 @@ mod tests {
                 canopy_radius: 2,
             },
             morph,
+            rise: morph.abs() + 1,
         };
         let placed = tree_placements(&[tree(10, -20, 31, 4, -2), tree(-7, 3, 55, 6, 3)]);
         assert_eq!(placed.len(), 2);
         assert_eq!(
-            (placed[0].base, placed[0].height, placed[0].morph),
-            ([10, 31, -20], 4, -2)
+            (placed[0].base, placed[0].height, placed[0].morph, placed[0].rise),
+            ([10, 31, -20], 4, -2, 3)
         );
         assert_eq!(
-            (placed[1].base, placed[1].height, placed[1].morph),
-            ([-7, 55, 3], 6, 3)
+            (placed[1].base, placed[1].height, placed[1].morph, placed[1].rise),
+            ([-7, 55, 3], 6, 3, 4)
         );
     }
 

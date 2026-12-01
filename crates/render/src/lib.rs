@@ -24,6 +24,7 @@ pub mod figure;
 mod gpu_timer;
 pub mod haze;
 pub mod headless;
+pub mod late;
 pub mod instance;
 pub mod materials;
 pub mod panel;

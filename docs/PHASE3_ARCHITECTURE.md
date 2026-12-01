@@ -3387,6 +3387,22 @@ What the table says, without choosing:
 - **What it costs is §9.4's study again**: every slope 8 to 9 px higher at each ring edge and sinking on the way in, summits kept, towers on the crests (§9.3: 87 / 53 / 34 at cells of 4 / 8 / 16 against 33 / 12 / 9). It also adds 18% more pixels of the mountain at level 3, and puts coarse trees 2.35 blocks up in the mean.
 - **The triangle budget hardly moves**: voxels +1.5% at the ground eye and -1.0% at the hill eye, far terrain flat at the hill eye and -12% at the ground eye. The frame-time cost is the lead's quiet bench.
 
+**The decision (2026-12-01): the mean at rest, the envelope when late.**
+The owner left the choice to the lead (*"maakt me weinig uit"*), and the
+table above decides it on his own two rules. The max as the resting rule
+is rejected: every slope swells 8 to 9 pixels at each ring edge and sinks
+on the way in, and the mountain grows 18% at level 3 -- exactly what the
+rule of 2026-11-20 ("nothing may shift as I approach a mountain") forbids --
+and on this machine's own budget it flickers where the mean does not. What
+the max was wanted for -- a slow machine never showing sky where the
+finished frame has land, the rule of 2026-11-29 -- does not need the max at
+rest: only a node drawn *late* has to stand over what replaces it, and at
+rest no node is drawn that near. So the mean stays the resting rule for
+every level, and a node drawn late rises toward its cells' envelope, the
+max rule's value, by how far its finer nodes would have moved by now
+(§9.18). `top-rule-max` stays a measurement build. #423's decision 1 is
+amended to say so (the comment of 2026-12-01).
+
 ### 9.15 The owner's mountain in pixels (#423's done-when 3)
 
 The owner's play-test of 2026-11-14 was about pixels: "from afar it is mostly stone; right in front of it, much more grass". The harness (§9.2) holds every level's faces to level 0's by area. `crates/app/src/mountain_pixels.rs` holds what the eye sees, with no GPU.
@@ -3854,6 +3870,134 @@ in a frame of the slide's 18 -- 7.2 times fewer, and the test asks for 4 --
 and no frame shows nothing where the frames before and after the swap both
 show land) and the slit. The measurement is `flight::tests::print_swap_pop`
 (ignored, minutes).
+
+### 9.18 A late node stands on its envelope: the cover pass (#423)
+
+**The decision** (the owner, asked "the mean or the max" with §9.14's
+table, 2026-12-01: *"maakt me weinig uit"*; the lead's call). **The resting
+rule stays the mean** (§9.3): at normal speed it shows no flicker on the
+gate flights, slopes neither swell nor sink at a ring edge (+0.1 px against
+the max's +8 to +9 px), and summits are kept without towers -- the max as a
+resting rule is what the owner's rule of 2026-11-20 forbids. **What a slow
+machine shows is fixed separately, by construction: a node drawn in place
+of finer ones is never lower than what replaces it** -- the owner's rule of
+2026-11-29, that no see-through pixel may depend on loading speed, made
+impossible rather than rare.
+
+**What flickered, measured before anything was built.** A throwaway probe
+in the flight harness recorded, on every frame of the slow-machine low
+flight (`a_slow_machine_shows_no_land_drawn_before_as_nothing`, x10, the
+M3), the drawn coarse nodes standing late (below), the late merges and the
+far strip, and followed each FLICKER pixel's line of sight on the CPU
+through the generator's columns. Two runs:
+
+| | run 1 | run 2 |
+|---|---:|---:|
+| FLICKER frames (worst px) | 224 (12) | 227 (15) |
+| ... every pixel under a late split, covered by its envelope | 223 frames, 804 px | 226 frames, 782 px |
+| ... of which under late level-3 nodes | 803 px | 782 px |
+| ... a cell whose top is in the node's own rows / under them | 803 / 0 (1 not placed) | 782 / 0 |
+| far strip, under level 3's mean (§9.11's stand-in not generated yet) | 1 px, 1 frame | 1 px, 1 frame |
+| late merge / anything else | 0 / 0 | 0 / 0 |
+| largest rise a covered pixel needed; how late its node stood | | 8 blocks; every one at r >= 0.8 |
+| drawn nodes standing late at the settled eyes | 0 of 1,180 eyes | 0 of 1,179 eyes |
+
+So §9.14's mechanism is all of it but one pixel: level 3's mean skyline
+while its level-2 children are late, on a machine whose swaps are seconds
+late (swap lag p50 3.5 s).
+
+**How late a node stands** (`cubara_render::late::late_rise`, the one
+implementation): one minus the morph factor the next *finer* level's band
+gives at the node's nearest point -- the horizontal distance to its
+footprint, or the squashed vertical distance to its rows, which is a finer
+vertex's slab (§9.6.3). 0 for level 0 and for a finer level with no band.
+
+- **At rest it is 0.** The finer band ends `outer_margin` before the ring's
+  edge (§9.6), exactly the margin the selection's chunk leaves, so a node
+  the selection draws is never inside it: `no_node_drawn_at_rest_stands_late`
+  asks every node of every selection along the four gate flights, every
+  quarter second. So at normal speed nothing below is drawn and nothing
+  changes -- no golden, no gate flight, no resting frame.
+- **Late, it is at least what the finer level has moved.** In the finished
+  frame the finer nodes over the node's footprint stand at their own top
+  moved toward the node's by their factor `f`, at least the factor at the
+  nearest point. So the finer surface over a column is at most
+  `top + (1 - f_min) * (highest - top)`, and that is what the node rises to.
+  One number for the whole node, at its nearest point, and not one per
+  vertex: two interpolations of a per-vertex factor over cells of different
+  widths differ to second order, and the bound would hold only to a
+  fraction of a pixel.
+
+**What it rises to: the envelope** (`WorldGen::cell_envelope`): per cell,
+the highest column top under it -- `TopRule::Max` through `top_over_by`, the
+max rule's one body, whatever the build draws by. A finer cell stands at a
+mean of the columns it covers or the mean of one of its halves, and a morph
+moves it toward the cell that holds it, so nothing finer stands above the
+envelope at any factor (`a_cells_envelope_stands_over_every_finer_level_at_every_factor`).
+A tree stands on its trunk's column at every level, so the same bound holds
+its foot.
+
+**How it is drawn: the cover pass** (`cover.wgsl`). The node's top faces are
+drawn a second time, each as five instances: the face raised by
+`late * rise` and its four walls down to where the face stands.
+
+- *Closed on its own.* A box's foot is the face it rises from, which the main
+  pass draws, and its walls close it on every side, so it needs nothing of
+  the nodes beside it, above or below -- no seam to keep, whatever level or
+  lateness they have. A ray that reaches ground the finished frame has
+  enters a box or the node's own surface first.
+- *The rise per face* (`Vertex::with_rise`, word 3's bits 21 to 30, whole
+  blocks): baked by `Mesh::bake_rises` from the node's envelope, which its
+  generation works out over the columns it reads anyway
+  (`AnisoChunk::with_envelope`). A merged face rises by its highest cell.
+  `a_coarse_node_rises_to_the_worlds_envelope` holds both to the world's
+  rule on #432's steep mountain at levels 1 to 3.
+- *Its walls from its own corners.* Every corner of a coarse top face
+  carries the face's extent in its tile fields, and `mesh.wgsl` draws each
+  corner's own tile coordinate from it by its corner bits (the low side's
+  was 0 already, so the main pass draws exactly what it did).
+- *Picked on the CPU, drawn directly.* The arena lists the resident nodes
+  standing late and in view once their box is grown by their rise, writes
+  how late each stands into a buffer by slot (the origins group's second
+  binding), and draws their top faces with five instances each. At rest
+  the list is empty: no draw, no state change, no write.
+- *Lit as the trees are*, from the frame uniform: the raised face with its
+  own shade, the walls open.
+
+**Trees ride it, swept.** A late node's tree stands on the node's mean, a
+finer node's anywhere up to the envelope. Raised whole, the tree would
+leave the finer one's lower canopy uncovered; so it is drawn swept over
+every height: the corners on each quad's upper edge, unless the face looks
+down, are lifted by `late * rise` (`TreeVertex::upper`, `mark_upper`), its
+foot stays. Every vertical line through the oak meets it in one run of
+blocks, so the swept tree covers it at every height in between
+(`NodeTree::rise`: the trunk's cell's envelope less its foot).
+
+**Why not a second morph target in the mesh** (the first design looked
+at). The morph's riser machinery (§9.6) with the envelope as a second
+target would have needed a latent riser wherever a lower cell can rise past
+a higher one, and top faces unmerged at level 3 -- vertices at rest for a
+case only a slow machine meets -- and a column whose envelope crosses its
+node's ceiling would have needed geometry in the node above, which may be
+empty and not drawn at all. The boxes need none of that.
+
+**What it does not do.**
+
+- *A cell whose top is under the late node's floor* while the finer ground
+  reaches into its rows: the node has no top face there to raise. Not met
+  on the slow flight (0 of 804 and 782 pixels); `a_late_node_stands_over_all_that_replaces_it`
+  counts such columns over the gate flights' late poses: TBD.
+- *A late merge* is not the mirror case: past its band a node is drawn fully
+  morphed to its parent's shape (§9.14). The probe found none.
+- *The far terrain standing in for a strip before its stand-in is generated*
+  (§9.11): its quads are sampled means over 16 to 32 blocks and can stand
+  under level 3's cells -- the one pixel above. An envelope there needs
+  every column of a quad or a max pyramid on the far worker: its own issue
+  (drafted with the PR).
+
+**Measured** (the M3, counts, not timings): TBD.
+
+**Cost**: TBD.
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 

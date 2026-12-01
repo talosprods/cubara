@@ -242,7 +242,13 @@ fn vs_main(in: VsIn) -> VsOut {
     out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
     out.normal = FACE_NORMALS[face];
     out.ao_haze = vec3<f32>(lit_ao, haze_amount(frame.eye.xyz, world_pos, frame.haze, frame.anchor.y), blend);
-    out.uv = vec2<f32>(u, v);
+    // A coarse top face's corners all carry the face's extent in their tile
+    // fields (`Mesh::bake_rises`, issue #423: the cover pass walls a late
+    // node's tops from it); its corner's own tile coordinate is that extent
+    // on the high side of each axis and 0 on the low side, as the mesher
+    // lays every top. Every other face's fields are its corner's own.
+    let high = vec2<f32>(f32(corner & 1u), f32((corner >> 1u) & 1u));
+    out.uv = select(vec2<f32>(u, v), vec2<f32>(u, v) * high, face == 2u);
     out.layers = tex_layer | (parent_layer << 16u);
     return out;
 }

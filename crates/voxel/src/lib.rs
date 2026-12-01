@@ -38,7 +38,7 @@ pub use fixed::{Fixed, FixedVec3, FRAC_BITS};
 pub use item::{
     ItemDef, ItemId, ItemRegistry, ItemRegistryError, ItemStack, ItemState, Rarity, StackError,
 };
-pub use mesh::{Face, Mesh, Vertex, MAX_MORPH_DELTA, MORPH_DELTA_STEP};
+pub use mesh::{Envelope, Face, Mesh, Vertex, MAX_MORPH_DELTA, MAX_RISE, MORPH_DELTA_STEP};
 pub use ore::{OreDef, OreError, OreRegistry};
 pub use parent::{ParentFaces, ParentLook, ParentView};
 pub use recipe::{Recipe, RecipeBook, RecipeDef, RecipeError, RecipeOutputDef, MAX_GRID};

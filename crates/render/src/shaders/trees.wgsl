@@ -50,6 +50,9 @@ struct Frame {
 // is where the node stands. Only xyz: a tree position is in blocks already,
 // not in the node's lattice units, so `.w` (the lattice scale) is not applied.
 @group(1) @binding(0) var<storage, read> node_origins: array<vec4<f32>>;
+// How late each node stands, by slot (issue #423, `crates/render/src/late.rs`):
+// 0 at rest. A late node's tree is drawn swept up by its rise times this.
+@group(1) @binding(1) var<storage, read> node_late: array<f32>;
 
 @group(2) @binding(0) var tree_textures: texture_2d_array<f32>;
 @group(2) @binding(1) var tree_sampler: sampler;
@@ -66,6 +69,9 @@ struct VsIn {
     @location(3) layer: f32,
     @location(4) color: vec3<f32>,
     @location(5) open: f32,
+    // 1 on a corner of its quad's upper edge that does not look down
+    // (`trees.rs`'s `mark_upper`): what a late node's tree lifts.
+    @location(9) upper: f32,
     // Per-instance (`trees.rs::TreeInstance`): where the model's local
     // origin stands relative to its node's origin, and one word laid out
     // as `mesh.wgsl`'s word 2 lays out the same things: the node's slot in
@@ -73,6 +79,9 @@ struct VsIn {
     // full morph, signed, in quarter blocks (22-31).
     @location(6) instance_pos: vec3<f32>,
     @location(7) packed: u32,
+    // How far the tree sweeps up when its node is drawn late: its cell's
+    // envelope less the top it stands on, in blocks (issue #423).
+    @location(8) rise: f32,
 };
 
 struct VsOut {
@@ -102,7 +111,11 @@ fn vs_main(in: VsIn) -> VsOut {
     let under = node_floor(origin.y) + in.instance_pos.y - 1.0;
     let lift = morph_delta
         * morph_factor(foot + vec3<f32>(0.5, 0.0, 0.5), under, morph_level);
-    let world_pos = foot + vec3<f32>(0.0, lift, 0.0) + in.position;
+    // A node drawn late (issue #423): the tree swept over every height up to
+    // its cell's envelope, its upper corners lifted, its foot where it is --
+    // never hiding less than the finer node's tree, wherever that stands.
+    let late = in.upper * in.rise * node_late[node_index];
+    let world_pos = foot + vec3<f32>(0.0, lift + late, 0.0) + in.position;
     var out: VsOut;
     out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
     out.normal = in.normal;

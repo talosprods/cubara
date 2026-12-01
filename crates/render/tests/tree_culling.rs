@@ -63,6 +63,7 @@ fn tree(base: [i32; 3]) -> TreePlacement {
         base,
         height: 5,
         morph: 0,
+        rise: 0,
     }
 }
 
@@ -211,6 +212,7 @@ fn a_canopy_above_the_frustum_line_still_contributes_even_though_the_ground_does
         base: [100, -100, 0],
         height: 199,
         morph: 0,
+        rise: 0,
     };
 
     let mut arena = TreeArena::new(shapes, cubara_render::anchor::ORIGIN);

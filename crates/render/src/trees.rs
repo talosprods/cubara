@@ -49,11 +49,15 @@ pub enum TreeModel {
 /// drawn with); and how far the distance morph moves it at the end of its
 /// node's band, in blocks -- the move of the ground under its trunk
 /// (`cubara_world::mesh::NodeTree`), so the two ride the band together.
+/// And how far it sweeps up when its node is drawn late (issue #423,
+/// [`crate::late`]): its cell's envelope less the top it stands on, in
+/// blocks (`cubara_world::mesh::NodeTree::rise`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TreePlacement {
     pub base: [i32; 3],
     pub height: i32,
     pub morph: i32,
+    pub rise: i32,
 }
 
 /// The shapes every tree model is built for, from `assets/structures`: the
@@ -153,6 +157,12 @@ pub struct TreeVertex {
     pub layer: f32,
     pub color: [f32; 3],
     pub open: f32,
+    /// 1 for a corner on its quad's upper edge that does not look down -- a
+    /// top face's every corner, a wall's top two -- else 0 ([`mark_upper`]):
+    /// what `trees.wgsl` lifts when the tree's node is drawn late (issue
+    /// #423), so the tree is drawn swept over every height it can stand at
+    /// up to its cell's envelope.
+    pub upper: f32,
 }
 
 /// One instance: where the model's local origin (the trunk's base block)
@@ -180,6 +190,10 @@ pub struct TreeVertex {
 pub struct TreeInstance {
     pub position: [f32; 3],
     pub packed: u32,
+    /// How far the tree sweeps up when its node is drawn late, in blocks
+    /// ([`TreePlacement::rise`], issue #423): `trees.wgsl` lifts the
+    /// model's upper corners by it times how late the node stands.
+    pub rise: f32,
 }
 
 const NODE_INDEX_MASK: u32 = 0xFFFF;
@@ -205,6 +219,16 @@ impl TreeInstance {
             packed: (node_index & NODE_INDEX_MASK)
                 | ((morph_level & 0b11) << MORPH_LEVEL_SHIFT)
                 | ((steps as u32) << MORPH_DELTA_SHIFT),
+            rise: 0.0,
+        }
+    }
+
+    /// This instance sweeping `rise` blocks up when its node is drawn late
+    /// (issue #423).
+    pub fn with_rise(self, rise: i32) -> Self {
+        Self {
+            rise: rise.max(0) as f32,
+            ..self
         }
     }
 
@@ -258,6 +282,7 @@ fn push_quad(
             layer: -1.0,
             color,
             open,
+            upper: 0.0,
         });
     }
     mesh.indices
@@ -347,13 +372,39 @@ pub fn build_oak_mesh(
             layer: v.tex_layer() as f32,
             color: [1.0, 1.0, 1.0],
             open: v.openness(),
+            upper: 0.0,
         }));
         // The quad as the mesher triangulated it (its diagonal follows its
         // AO), moved to where its corners now are.
         out.indices
             .extend(six.iter().map(|&i| first + (i - base as u32)));
     }
+    mark_upper(&mut out);
     Some(out)
+}
+
+/// Mark every corner of `model` that a late node's tree lifts (issue #423,
+/// [`TreeVertex::upper`]): per quad, the corners on its upper edge, unless
+/// the face looks down. Lifting those by `d` and leaving the rest draws the
+/// tree swept over every height from where it stands to `d` above -- each
+/// vertical line through the oak meets it in one run of blocks (trunk under
+/// canopy, layers narrowing upward), whose foot stays and whose top rises --
+/// so a late node's tree hides at least what its finer replacement's does,
+/// standing anywhere up to its cell's envelope.
+pub fn mark_upper(model: &mut TreeModelMesh) {
+    for six in model.indices.chunks(6) {
+        let mut corners: Vec<u32> = six.to_vec();
+        corners.sort_unstable();
+        corners.dedup();
+        let top = corners
+            .iter()
+            .map(|&i| model.vertices[i as usize].position[1])
+            .fold(f32::MIN, f32::max);
+        for i in corners {
+            let v = &mut model.vertices[i as usize];
+            v.upper = (v.normal[1] >= 0.0 && v.position[1] == top) as u32 as f32;
+        }
+    }
 }
 
 /// One quad of an oak model, as the silhouette and the far trees read it:
@@ -503,6 +554,7 @@ pub fn build_silhouette_mesh(
             );
         }
     }
+    mark_upper(&mut out);
     out
 }
 
@@ -771,8 +823,9 @@ struct StandInTrees {
     made_for: Option<Anchor>,
     instances: InstanceBuffer,
     /// One origin, zero: the node every stand-in instance is relative to is
-    /// the anchor itself. Made with the first stand-in.
-    origins: Option<(wgpu::Buffer, wgpu::BindGroup)>,
+    /// the anchor itself, and it never stands late (issue #423). Made with
+    /// the first stand-in; the buffers are kept for the bind group.
+    origins: Option<(wgpu::Buffer, wgpu::Buffer, wgpu::BindGroup)>,
 }
 
 /// What the scene pass needs to draw the stand-in's trees
@@ -835,7 +888,7 @@ impl TreeArena {
     pub fn standin_draw(&self) -> Option<StandInDraw<'_>> {
         let s = &self.standin;
         let instances = s.instances.instances()?;
-        let (_, origins) = s.origins.as_ref()?;
+        let (_, _, origins) = s.origins.as_ref()?;
         Some(StandInDraw {
             model: s.model,
             instances,
@@ -925,7 +978,8 @@ impl TreeArena {
                 max = max.max(rel + local_max).max(lifted + local_max);
                 (
                     self.shapes.index(t.height),
-                    TreeInstance::new(rel.to_array(), node_index, id.level, t.morph),
+                    TreeInstance::new(rel.to_array(), node_index, id.level, t.morph)
+                        .with_rise(t.rise),
                 )
             })
             .collect();
@@ -1034,16 +1088,31 @@ impl TreeArena {
                 // `.xyz` zero (the anchor), `.w` a scale `trees.wgsl` does
                 // not read.
                 queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&[0.0f32, 0.0, 0.0, 1.0]));
+                // And a stand-in never stands late (issue #423): it draws
+                // the finished frame's level, level 3, so its one slot's
+                // `node_late` is 0 (a buffer created zeroed).
+                let late = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("tree-standin-late"),
+                    size: 16,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                });
                 let layout = crate::render::origins_bind_group_layout(device);
                 let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("tree-standin-origins-bind-group"),
                     layout: &layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: buffer.as_entire_binding(),
-                    }],
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: late.as_entire_binding(),
+                        },
+                    ],
                 });
-                self.standin.origins = Some((buffer, group));
+                self.standin.origins = Some((buffer, late, group));
             }
         }
     }

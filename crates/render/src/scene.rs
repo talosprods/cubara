@@ -300,6 +300,10 @@ pub struct SceneRenderer {
     /// Trees beyond the first ring (`trees.wgsl`, issue #332 R2): one
     /// instanced pipeline, shared by both static models.
     tree_pipeline: wgpu::RenderPipeline,
+    /// The cover pass (`cover.wgsl`, issue #423): the top faces of nodes
+    /// drawn late, raised to their envelope and walled. Drawn only while
+    /// the arena has a late node ([`ChunkArena::covers`]).
+    cover_pipeline: wgpu::RenderPipeline,
     /// The two static tree models' own GPU buffers, built once at startup
     /// ([`crate::render::load_tree_models`]) and never rewritten -- only the
     /// *instances* (where each one stands) change, which is
@@ -377,6 +381,13 @@ impl SceneRenderer {
         // instances node-relative, the same node origins at @group(1).
         let tree_pipeline =
             build_tree_pipeline(device, format, &camera_bgl, &origins_bgl, &textures_bgl);
+        let cover_pipeline = crate::render::build_cover_pipeline(
+            device,
+            format,
+            &camera_bgl,
+            &origins_bgl,
+            &textures_bgl,
+        );
         let figure_capacity = crate::figure::VERTICES_PER_FIGURE * 8;
         let figure_vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("figure-vertices"),
@@ -438,6 +449,7 @@ impl SceneRenderer {
             far_pipeline,
             far_tree_pipeline,
             tree_pipeline,
+            cover_pipeline,
             tree_models,
             figure_vertex_buffer,
             figure_capacity,
@@ -781,6 +793,18 @@ impl SceneRenderer {
             pass.set_bind_group(1, arena.origins_bind_group(), &[]);
             pass.set_bind_group(2, &self.texture_bind_group, &[]);
             arena.encode(&mut pass, draw_count);
+
+            // The cover pass (issue #423): the top faces of every node drawn
+            // late, raised toward the highest column under each and walled,
+            // so a late split never shows sky where the finished frame has
+            // land. None at rest, and then not even the state changes.
+            if arena.covers() > 0 {
+                pass.set_pipeline(&self.cover_pipeline);
+                pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                pass.set_bind_group(1, arena.origins_bind_group(), &[]);
+                pass.set_bind_group(2, &self.texture_bind_group, &[]);
+                arena.encode_covers(&mut pass);
+            }
 
             // Trees beyond the first ring (issue #332, R2): the same
             // camera/texture bind groups, one instanced draw per model with

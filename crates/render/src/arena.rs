@@ -279,6 +279,11 @@ struct NodeSlot {
     /// rebase rewrites the lifted origin rather than undoing the lift
     /// (`docs/PHASE3_ARCHITECTURE.md` §7, review finding S2).
     lift: f32,
+    /// The most any top face of this node rises when it is drawn late
+    /// ([`Vertex::rise`], issue #423), in blocks: 0 for a node with nothing
+    /// to cover, which the cover pass never draws, and how far up its
+    /// culling box grows while it is late.
+    max_rise: u32,
 }
 
 impl NodeSlot {
@@ -431,6 +436,24 @@ fn facing_runs(
     }
 }
 
+/// A slot's top faces ([`Face::PosY`](cubara_voxel::Face::PosY)), as
+/// `(first_index, index_count)`: their run in a mesh grouped by face, or the
+/// whole mesh for one that was not (the cover pass draws only the tops of
+/// what it is given, `cover.wgsl`).
+fn top_faces(slot: &NodeSlot) -> (u32, u32) {
+    let Some(counts) = slot.face_indices else {
+        return (slot.first_index, slot.index_count);
+    };
+    let mut start = slot.first_index;
+    for (count, face) in counts.into_iter().zip(cubara_voxel::Face::DRAW_ORDER) {
+        if face == cubara_voxel::Face::PosY {
+            return (start, count);
+        }
+        start += count;
+    }
+    (start, 0)
+}
+
 /// First-fit free-list suballocator over a fixed capacity of fixed-size units
 /// (vertices or indices). Free ranges are kept sorted and coalesced so repeated
 /// load/unload churn doesn't permanently fragment the arena.
@@ -571,6 +594,28 @@ pub struct ChunkArena {
     /// The range of origin slots [`set_lift`](Self::set_lift) changed since
     /// the last [`flush_lifts`](Self::flush_lifts), inclusive.
     lifted: Option<(u32, u32)>,
+    /// The distance morph's parameters as [`set_morph`](Self::set_morph)
+    /// last had them: what [`crate::late::late_rise`] reads.
+    morph_params: crate::render::MorphParams,
+    /// The cover pass (issue #423, [`crate::late`]): the draws of the late
+    /// nodes' top faces built by [`prepare`](Self::prepare), in draw order.
+    covers: Vec<CoverDraw>,
+    /// How late each node stands, by slot (`node_late` in `cover.wgsl` and
+    /// `trees.wgsl`, the origins group's second binding): the CPU copy of
+    /// `late_buffer`, and the slots the last [`prepare`](Self::prepare) set,
+    /// which the next one puts back to 0. All 0 at rest, and then nothing
+    /// is written.
+    late: Vec<f32>,
+    late_slots: Vec<u32>,
+    late_buffer: wgpu::Buffer,
+}
+
+/// One late node's top faces for the cover pass ([`ChunkArena::encode_covers`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CoverDraw {
+    first_index: u32,
+    index_count: u32,
+    base_vertex: i32,
 }
 
 impl ChunkArena {
@@ -624,14 +669,28 @@ impl ChunkArena {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        // How late each node stands (issue #423, `crate::late`): one `f32` a
+        // slot, zeroed at creation, so a node never written stands at rest.
+        let late_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("chunk-arena-node-late"),
+            size: MAX_NODES as u64 * 4,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let origins_bgl = crate::render::origins_bind_group_layout(device);
         let origins_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("chunk-arena-node-origins-bind-group"),
             layout: &origins_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: origins_buffer.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: origins_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: late_buffer.as_entire_binding(),
+                },
+            ],
         });
 
         Self {
@@ -657,6 +716,11 @@ impl ChunkArena {
             refused_nodes: std::collections::BTreeSet::new(),
             morph: [(None, glam::Vec3::ZERO); 4],
             lifted: None,
+            morph_params: crate::render::MorphParams::OFF,
+            covers: Vec::new(),
+            late: vec![0.0; MAX_NODES as usize],
+            late_slots: Vec::new(),
+            late_buffer,
         }
     }
 
@@ -668,6 +732,7 @@ impl ChunkArena {
         for (level, slot) in self.morph.iter_mut().enumerate() {
             *slot = (params.bands[level], eyes[level]);
         }
+        self.morph_params = *params;
     }
 
     /// Make the arena over with `capacity`, empty: new buffers, nothing
@@ -869,6 +934,7 @@ impl ChunkArena {
                 node_index,
                 face_indices: mesh.is_grouped_by_face().then_some(mesh.face_indices),
                 lift: 0.0,
+                max_rise: mesh.vertices.iter().map(|v| v.rise()).max().unwrap_or(0),
             },
         );
         true
@@ -1085,7 +1151,100 @@ impl ChunkArena {
             );
         }
         self.visible_draws = self.visible.len() as u32;
+        self.prepare_covers(queue, frustum);
         self.visible_draws
+    }
+
+    /// **The cover pass's draws** (issue #423, [`crate::late`]): every
+    /// resident node standing late at this frame's eye -- its rise
+    /// ([`crate::late::late_rise`], from the finer level's band and eye) over
+    /// 0 -- with a top face that rises, in view once its culling box is
+    /// grown up by how far its faces rise. Its top faces (the whole mesh,
+    /// for one that was never grouped by face: the shader draws only tops)
+    /// and its rise, for [`encode_covers`](Self::encode_covers). At rest
+    /// none: no node is drawn that near.
+    fn prepare_covers(&mut self, queue: &wgpu::Queue, frustum: &Frustum) {
+        self.covers.clear();
+        // The slots the last frame set, back to 0, and the range written.
+        let mut changed: Option<(u32, u32)> = None;
+        let mut touch = |slot: u32, changed: &mut Option<(u32, u32)>| {
+            *changed = Some(changed.map_or((slot, slot), |(a, b)| (a.min(slot), b.max(slot))));
+        };
+        for slot in std::mem::take(&mut self.late_slots) {
+            self.late[slot as usize] = 0.0;
+            touch(slot, &mut changed);
+        }
+        for (id, slot) in &self.slots {
+            if id.level == 0 || slot.max_rise == 0 {
+                continue;
+            }
+            let side = (16u32 << id.level) as f32;
+            let min = anchor::offset(slot.place.origin(), self.anchor);
+            let eye = self.morph[(id.level - 1) as usize].1;
+            let rise = crate::late::late_rise(
+                min,
+                min + glam::Vec3::splat(side),
+                id.level,
+                eye,
+                &self.morph_params,
+            );
+            if rise <= 0.0 {
+                continue;
+            }
+            // Late wherever it is: its trees rise with it in view or not.
+            self.late[slot.node_index as usize] = rise;
+            self.late_slots.push(slot.node_index);
+            touch(slot.node_index, &mut changed);
+            let mut shown = slot.aabb;
+            shown.max.y += rise * slot.max_rise as f32;
+            if !frustum.intersects_aabb(&shown) {
+                continue;
+            }
+            let (first_index, index_count) = top_faces(slot);
+            if index_count == 0 {
+                continue;
+            }
+            self.covers.push(CoverDraw {
+                first_index,
+                index_count,
+                base_vertex: slot.base_vertex as i32,
+            });
+        }
+        if let Some((a, b)) = changed {
+            queue.write_buffer(
+                &self.late_buffer,
+                a as u64 * 4,
+                bytemuck::cast_slice(&self.late[a as usize..=b as usize]),
+            );
+        }
+    }
+
+    /// How many late nodes the last [`prepare`](Self::prepare) found for
+    /// the cover pass: 0 at rest.
+    pub fn covers(&self) -> usize {
+        self.covers.len()
+    }
+
+    /// Draw the cover pass (issue #423): each late node's top faces, five
+    /// instances a face -- the face raised and its four walls
+    /// (`cover.wgsl`), how late it stands read by its slot. **Direct
+    /// draws**: the shader reads `instance_index`, which an indirect draw on
+    /// D3D12 without indirect validation would not hand over right
+    /// (`instance.rs`). The caller has set the cover pipeline and its bind
+    /// groups.
+    pub fn encode_covers(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if self.covers.is_empty() {
+            return;
+        }
+        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        for draw in &self.covers {
+            pass.draw_indexed(
+                draw.first_index..draw.first_index + draw.index_count,
+                draw.base_vertex,
+                0..5,
+            );
+        }
     }
 
     /// Nodes the last [`prepare`](Self::prepare) found in view.
