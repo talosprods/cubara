@@ -1692,7 +1692,9 @@ impl Streamed {
     }
 
     /// [`settle`](Self::settle), waiting up to `patience` for everything to
-    /// load (`crate::reload`: a debug build loads the same world, slower).
+    /// load (`crate::reload`'s tests: a debug build loads the same world,
+    /// slower).
+    #[cfg(test)]
     pub(crate) fn settle_within(&mut self, flight: &Flight, eye: [f32; 3], patience: Duration) {
         let kept = std::mem::replace(&mut self.patience, patience);
         self.settle_at(flight, eye, eye);

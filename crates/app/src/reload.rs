@@ -253,7 +253,8 @@ pub struct Row {
     /// Steps waiting in the renderer's upload queue.
     pub uploads: usize,
     /// The far terrain still drew part of the voxels' box: their part of
-    /// it was not all of it yet (`NodeStreaming::far_strip`).
+    /// it was not all of it yet (`NodeStreaming::far_strip`) -- the box
+    /// opening behind their frontier after a jump (#465), or a strip.
     pub box_opening: bool,
     /// Drawn nodes out of the render distance still waiting for the far
     /// terrain to draw their ground (`NodeStreaming::hand_over`, #465).
@@ -351,6 +352,14 @@ impl ReloadReport {
             .count()
     }
 
+    /// The frames in which the far terrain still drew part of the voxels'
+    /// box ([`Row::box_opening`]), and when the last of them was drawn.
+    pub fn opening_frames(&self) -> (usize, Option<f32>) {
+        let opening = |r: &&Row| r.box_opening;
+        let count = self.rows.iter().filter(opening).count();
+        (count, self.rows.iter().rfind(opening).map(|r| r.t))
+    }
+
     /// The frames in which drawn nodes out of the render distance waited
     /// for the far terrain to draw their ground (`NodeStreaming::hand_over`,
     /// #465), and when the last of them was drawn.
@@ -434,9 +443,9 @@ impl ReloadReport {
              hole behind a farther band over {:.0}% drawn), the last at {} s; {} frames with \
              detail finished outside-in; no holes from [s]: {}; finished from [s]: {}; {} in \
              {:.2} s ({} frontier moves, the mesh workers idle in {} of the {} frames before \
-             the voxels were finished); nodes out of the render distance waited for the far \
-             terrain in {} frames, the last at {} s; {} of the last frame off the frame before \
-             the jump",
+             the voxels were finished); the far terrain drew in the voxels' box in {} frames, \
+             the last at {} s; nodes out of the render distance waited for the far terrain in {} \
+             frames, the last at {} s; {} of the last frame off the frame before the jump",
             self.away,
             self.outside_in_frames(),
             self.rows.len(),
@@ -455,6 +464,8 @@ impl ReloadReport {
             self.frontier_moves(),
             self.idle_frames().0,
             self.idle_frames().1,
+            self.opening_frames().0,
+            at(self.opening_frames().1),
             self.waiting_frames().0,
             at(self.waiting_frames().1),
             self.end_differs
@@ -685,6 +696,7 @@ pub fn reload(reload: &Reload, frames: Option<&Path>) -> Option<ReloadReport> {
 
 /// One frame of [`reload_from_afar`]: which pixels showed nothing
 /// ([`nothing_runs`]), and the row's counts.
+#[cfg(test)]
 struct Shown {
     nothing: Vec<(u32, u32)>,
     row: Row,
@@ -694,6 +706,7 @@ struct Shown {
 /// `(first, count)` in pixel order: a few hundred a frame -- the sky is a
 /// run a row -- where a bit a pixel is 16 KB at 480 x 270, and a slow
 /// machine's jump back is minutes of frames.
+#[cfg(test)]
 fn nothing_runs(frame: &Frame) -> Vec<(u32, u32)> {
     let mut runs: Vec<(u32, u32)> = Vec::new();
     for (i, px) in frame.pixels.as_chunks::<4>().0.iter().enumerate() {
@@ -713,6 +726,7 @@ fn nothing_runs(frame: &Frame) -> Vec<(u32, u32)> {
 /// nothing in ([`nothing_runs`]) and `bands` ([`bands`] of the finished
 /// frame): what [`band_shares`] counts of them, without the frame itself.
 /// `stand_in` stays 0: telling it needs the finished frame's colours.
+#[cfg(test)]
 fn hole_shares(nothing: &[(u32, u32)], bands: &[u8]) -> [BandShare; BANDS] {
     let mut out = [BandShare::default(); BANDS];
     for &band in bands {
@@ -743,7 +757,8 @@ fn hole_shares(nothing: &[(u32, u32)], bands: &[u8]) -> [BandShare; BANDS] {
 /// drawn ([`hole_shares`]): what [`outside_in`] and the holes need, not the
 /// stand-in shares (each row's `stand_in` is 0, and `end_differs` is
 /// `None`). Both waits are [`patience`]'s, times `threads.slow`. `None`
-/// without a GPU.
+/// without a GPU. The tests' measurement: the bench is [`reload`].
+#[cfg(test)]
 pub(crate) fn reload_from_afar(
     reload: &Reload,
     threads: crate::threads::ThreadBudget,
