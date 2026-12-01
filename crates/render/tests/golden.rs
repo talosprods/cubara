@@ -4371,3 +4371,36 @@ fn a_forest_swaps_nothing_at_its_ring_edges() {
 /// this close a view (each tree tens of pixels; at 512 m a few, and the
 /// texture's mip is its mean).
 const FOREST_EDGE: [(f64, f64); 3] = [(0.12, 1.5), (0.01, 0.5), (0.02, 3.0)];
+
+/// **Three shapes of screen, as pins** (issue #394 decision 3: a few goldens
+/// at different sizes stay "only as visual pins" -- the properties are the
+/// sweeps in `cubara_render::ui` and the app's T1, T4 and far-terrain tests).
+/// One scene -- a view over the terrain with the HUD on it -- on a 16:9, a
+/// 32:9 and a laptop's 20:13 screen of the same rows. What they pin: Hor+
+/// (the 32:9 frame sees further to the sides and stretches nothing, the
+/// 20:13 one less), the hotbar and hearts at their size and centred on every
+/// shape (`cubara_render::ui::HudLayout`), the crosshair in the middle.
+#[test]
+fn three_shapes_of_screen() {
+    let world = World::new();
+    let eye = glam::vec3(8.0, 40.0, 8.0);
+    let target = glam::vec3(120.0, 15.0, 120.0);
+    for (name, width) in [
+        ("screen_16_9", 960),
+        ("screen_32_9", 1920),
+        ("screen_20_13", 831),
+    ] {
+        let shot = Shot {
+            width,
+            height: 540,
+            region_radius: 8,
+            orbit_t: 0.0,
+            camera: Some((eye.as_dvec3(), target - eye)),
+            hotbar: Some([None; 9]),
+            health: Some((13, 20)),
+            crosshair: true,
+            ..Shot::default()
+        };
+        assert_golden(name, &world, shot);
+    }
+}

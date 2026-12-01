@@ -1299,6 +1299,15 @@ mod tests {
                 );
                 inner = r;
             }
+            // Every ring but the last has room for its morph's band: the
+            // floors keep the swap hidden on a coarse screen too.
+            let bands = crate::morph::morph_bands(&schedule, 2);
+            for level in 0..RING_LEVELS - 1 {
+                assert!(
+                    bands[level].is_some(),
+                    "seed {seed:#x}, p {p}: {schedule:?} leaves level {level} no morph band"
+                );
+            }
             if let Some((q, before)) = previous {
                 for k in 0..RING_LEVELS {
                     assert!(

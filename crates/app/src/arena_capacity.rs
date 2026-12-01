@@ -120,6 +120,24 @@ pub fn capacity_for(schedule: &RingSchedule, squash: i32) -> ArenaCapacity {
     ArenaCapacity::new(vertices, indices)
 }
 
+/// **The finest pixel the game's rings follow**, in radians of a row
+/// (issue #394). The rings grow with the screen's rows
+/// ([`node::ring_schedule`]), and the selection with their square: on a
+/// screen whose row is finer than this, it would need more than one buffer
+/// of arena ([`ArenaCapacity::CEILING`], 256 MiB) -- an arena that refuses
+/// nodes, holes counted as `ARENA OVERFLOWS`. So the rings stop growing
+/// here: a finer screen gets the rings of this pixel
+/// (`crate::streaming::game_schedule`), which is 1,513 rows at 60
+/// degrees, and its ring edges show more pixels than T1's 7 (7.9 at the
+/// 160 m edge on a 1,846-row screen, 9.2 on 2,160 rows). A budget of this machine's arena, the
+/// same on any screen -- not a resolution: an arena of more than one buffer
+/// moves it (`the_finest_ring_pixel_is_the_finest_one_buffer_holds`
+/// recomputes it).
+///
+/// **Derived** (by bisection over the pixel, in that test), rounded up in
+/// the last place kept, so its selection fits.
+pub const FINEST_RING_PIXEL: f64 = 6.93e-4;
+
 /// The arena the game itself needs for `schedule` -- the one it derives
 /// from its screen (`crate::streaming::game_schedule`, issue #394) -- at its
 /// vertical squash. Worked out again when the screen changes the schedule;
@@ -435,12 +453,12 @@ mod tests {
     }
 
     /// **Every screen's selection fits one buffer** (issue #394): the
-    /// schedule the game derives for a screen grows with its rows -- twice
-    /// the radii, about four times the nodes, on a 2,160-row screen -- and
-    /// the arena it needs must still be one buffer, or the largest screens
-    /// of the sweep would draw holes. Counted at the sweep's tallest screen
-    /// (its largest schedule), its smallest, the gate's and the owner's
-    /// display; the capacity grows with the rows.
+    /// schedule the game derives for a screen grows with its rows, and the
+    /// arena it needs must still be one buffer, or the largest screens
+    /// of the sweep would draw holes -- which [`FINEST_RING_PIXEL`] stops.
+    /// Counted at the sweep's tallest screen (its largest schedule), its
+    /// smallest, the gate's and a 1,846-row display; the capacity grows
+    /// with the rows.
     #[test]
     fn every_screens_selection_fits_one_buffer() {
         let mut last = (0, 0);
@@ -457,6 +475,41 @@ mod tests {
             assert!(need >= last, "{rows} rows needs less than a coarser screen");
             last = need;
         }
+    }
+
+    /// [`FINEST_RING_PIXEL`] is the finest pixel whose rings one buffer
+    /// holds: its selection fits, and a pixel 2% finer does not -- found by
+    /// bisection, printed, and held to the constant.
+    #[test]
+    fn the_finest_ring_pixel_is_the_finest_one_buffer_holds() {
+        let fits = |p: f64| {
+            let schedule = node::ring_schedule(p, VERTICAL_LOD_SQUASH);
+            let (v, i) = required_for(&schedule, VERTICAL_LOD_SQUASH);
+            !ArenaCapacity::needs_more_than_a_buffer(v, i)
+        };
+        // Bisection on the pixel between one that fits (a coarse screen's)
+        // and one that does not (a 4,320-row screen's).
+        let (mut coarse, mut fine) = (std::f64::consts::FRAC_PI_3 / 360.0, std::f64::consts::FRAC_PI_3 / 4320.0);
+        assert!(fits(coarse) && !fits(fine));
+        for _ in 0..14 {
+            let mid = (coarse * fine).sqrt();
+            if fits(mid) {
+                coarse = mid;
+            } else {
+                fine = mid;
+            }
+        }
+        println!(
+            "finest pixel one buffer holds: {coarse:.6e} rad ({:.0} rows at 60 degrees), \
+             schedule {:?}",
+            std::f64::consts::FRAC_PI_3 / coarse,
+            node::ring_schedule(coarse, VERTICAL_LOD_SQUASH)
+        );
+        assert!(fits(FINEST_RING_PIXEL), "the constant's rings need more than a buffer");
+        assert!(
+            !fits(FINEST_RING_PIXEL * 0.98),
+            "a pixel 2% finer than the constant still fits: it gives away rings ({coarse:.6e})"
+        );
     }
 
     /// Prints what a node of each level costs where the ground is steepest:

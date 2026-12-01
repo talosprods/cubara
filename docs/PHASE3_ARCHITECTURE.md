@@ -3086,3 +3086,106 @@ the vertices, indices and node slots found. An overflow that still happens is
 counted (`ArenaUsage::refused_inserts`, `refused_nodes`) and reported by
 `--bench flight` as `ARENA OVERFLOWS:`, apart from `HOLES:` -- a hole from a
 full arena is not a hole from a mesh that is still loading.
+
+## §11 No screen is special (block 3.0b, [#394](../../issues/394))
+
+The owner's requirement (2026-11-10): *"Als iemand op 360p gamed moet het even
+goed werken als op 4k superultrawide ... We gaan geen resoluties hardcoden."*
+Until this block the voxel rings were tuned for one screen -- 1,080 rows at 60
+degrees -- and a 2,160-row display drew every ring edge at twice the pixels
+T1 allows; the far terrain followed the rows but not the width.
+
+**One type** (`crates/render/src/viewport.rs`): `Viewport { width_px,
+height_px, fov_y }`, Hor+ (the vertical field of view is fixed, the
+horizontal one follows the aspect), with the one projection every camera is
+drawn through (`render::projection`) and the seeded sweep every property runs
+over (`viewport::sweep`: 320 x 180 to 7680 x 2160, 1:1 to 32:9, its two
+corners always in). `mesh.wgsl`'s fog takes the field of view from it
+(`tan_half_fov`); nothing in the engine reads `bench::DEFAULT_SIZE`, which
+stays the benchmark's one history of rows. `scripts/check-architecture.sh`
+(Rule 5, with its fixture) fails a screen size written into non-test code.
+
+**Two angles of a pixel, each where its question is.**
+
+- *A row's*, `fov_y / rows` (`rad_per_px_y`): the unit of the ring radii, T1
+  and T4 -- a terrain step is a height, and the rows show it. T1's 7 px is 7
+  px of the screen under test.
+- *A pixel anywhere*, `cos(widest angle) / focal` (`rad_per_px_anywhere`): a
+  feature under that angle is at most a pixel anywhere in the frame, its
+  corners included, where the perspective stretches it the most. The unit of
+  the far terrain's bounds, which the issue asks to "hold across the whole
+  visible angle": the far selection is the same in every direction (decision
+  2a), so it holds to the stretch of the frame's corners.
+
+**The rings** (`cubara_world::node::ring_schedule`): ring `L` ends at
+`cell / (N_L · p)`, rounded up to whole chunks -- the cell beyond its edge
+(`2^(L+1)` blocks; beyond level 3 the far terrain's finest quads, 8) no wider
+than `N_L` px. The constants are today's schedule made resolution-free, not
+different: 12.9, 14.33, 16.12 and 8.06 px, which give exactly 10, 18, 32 and
+64 chunks on the gate's screen. Floors keep what rests on a ring where coarse
+pixels would allow a thinner one: level 0 reaches the near field plus two
+chunks (§9.6.2), levels 1 and 2 leave one chunk of morph band, level 3 one
+node. The levels never change, so the octree's root, the far terrain's finest
+level and the morph's levels are the same on every screen.
+
+| rows (60 degrees) | rings, chunks | note |
+|---|---|---|
+| 180 to about 860 | 8, 15, 26, 34 (at 180) up to the gate's | the floors decide |
+| 1,080 | 10, 18, 32, 64 | the gate: today's |
+| 1,440 | 14, 24, 43, 86 | every edge as on the gate's screen |
+| 1,513 and up | 14, 26, 45, 90 (`FINEST_RING_PIXEL`) | one arena buffer holds no more |
+
+**The arena decides the largest rings** (`arena_capacity::FINEST_RING_PIXEL`).
+The selection grows with the square of the rings, and §10's capacity rule
+(worst column cost, worst alignment, swap overlap) puts the gate's at 8.6 M
+vertices; one buffer is 16.8 M. At 1,846 rows -- the owner's MacBook
+fullscreen -- the derived rings would need 24.0 M, and an arena that refuses
+nodes draws holes. So the rings stop growing at the finest row angle whose
+selection fits one buffer (6.93e-4 rad, 1,513 rows at 60 degrees, found by
+bisection in `the_finest_ring_pixel_is_the_finest_one_buffer_holds`): a budget
+of the arena, the same on every screen. Above it T1's 7 px is exceeded (7.9 px
+at the 160 m edge on 1,846 rows, 9.2 on 2,160), and the T1 sweep says so
+rather than passing those screens. **Open, for the owner and the
+lead**: an arena of more than one buffer (or the device's own buffer limit)
+moves the cap; until then the largest screens get the largest rings that fit.
+
+**A resize** follows the window (`NodeStreaming::follow_schedule`): the next
+search uses the new rings and what is drawn stays drawn until what replaces it
+is (§9.13); the arena is made over only when the new selection needs more than
+it holds, and the window's arena is made for the larger of the window and its
+monitor, so going fullscreen there needs no new one.
+
+**The far terrain** (`far_streaming::far_view_scaled(eye, viewport, ..)`):
+its quality's sizes, measured as rows of a 16:9 screen
+(`PROPOSAL_FAR_VIEW.md` §3.2), are restated as pixels anywhere
+(`ANYWHERE_PER_MEASURED_PX` = 1.4011, the 16:9 frame's corner stretch at 60
+degrees), so a 16:9 screen of any rows selects exactly as before -- the gate
+does not move -- and every other screen holds the same bound everywhere in its
+frame. A 32:9 screen gets a far terrain 1.52 times as fine (its sides are
+stretched that much more), a square one 1.17 times as coarse.
+`far_quads_and_errors_stay_within_their_pixels_anywhere_on_any_screen`
+measures quads and errors through the projection at points over the whole
+frame; the far view of before fails it on a 32:9 screen.
+
+**T1 and T4 over the sweep.** T1 holds at every edge of the derived rings in
+the pixels of the screen under test (`no_ring_edge_doubles_a_step_on_any_screen`,
+128 screens; the capped ones are held to the arena's rings and their worst
+step printed). T4 runs one of its twelve asserted cases on each of 64 screens
+(`ring_edges_match_a_finer_ring_on_any_screen`), its threshold the noise of
+that screen; on a frame wider than the gate's it measures the middle 240
+columns (1,920 pixels) of it, the cost of the gate's own T4 (`m4::t4_window`,
+chosen: the full width of a 7,680-pixel frame was minutes in a debug build).
+
+**The HUD** (`crates/render/src/ui.rs`): today's sizes on every screen they
+fit on, and the largest scale that fits below that, down to one pixel per font
+pixel (the font's own size, the legibility floor). How large the UI is on
+large or dense screens is the design study's other half and the owner's call
+(`design-ui-scale.md` §6); not decided here.
+
+**What changes per screen**, at the gate's 1,920 x 1,080: nothing (the rings,
+the far view and the HUD are today's, pinned by tests). On more rows: the rings
+grow with the rows up to the arena's cap -- about 1.8x the voxel selection at
+1,440 rows -- and the far terrain's hole with them; on fewer: the rings stay
+about the gate's (the floors), the far terrain is coarser. On a wider screen:
+the rings do not change, the far terrain is finer by the corner stretch. Each
+is measured by `--bench gate --size W x H`.

@@ -23,7 +23,7 @@ The fix for both edges is to keep coarse cells coarse horizontally but make them
 
 ### 1.1 Ring edges on screen
 
-At 1080p with a 60° vertical FOV, one pixel is 0.97 mrad.
+A pixel covers `p = fov_y / rows` radians, and a feature `s` blocks across seen from `d` blocks away is `s / (d · p)` pixels. The tables in this study were measured at `p` = 0.97 mrad (1,080 rows at 60°); on any other screen the same formulas hold with that screen's `p` (§7 call 2: no screen is special, issue #394).
 
 | Edge | Cell beyond | Cell px, inside → outside | Riser px today, inside → outside | Max height error beyond (blocks / px) | Rows below horizon, ground eye |
 |---|---|---|---|---|---|
@@ -162,11 +162,11 @@ At 1080p with a 60° vertical FOV, one pixel is 0.97 mrad.
 - Underground eyes cost more too (see the measurements in `streaming.rs`'s comment).
 - It can be measured today with `--bench 64 --eye 8,300,8 --squash 1`.
 
-**R3c. Ring radii as a function of resolution and FOV.**
-- Formula: R_L = 2^L / (N_L · p), with p = fov_y / height in rows. Today's schedule corresponds to N = 12.9, 14.3 and 16.1 at 1080p and 60°.
-- At 1440p the cells beyond the 160 m edge are 17 px; at 4K they are 26 px. Holding 13 px at 4K would need R_1 = 317 m and about 2.5× the draws, so this can't be the default.
-- Build it as a pure function that returns today's radii at 1080p/60°, so the gate doesn't change and a future FOV setting moves the rings with it.
-- The game window renders at the display's resolution, so above 1080 rows the seams the owner sees are 1.3 to 2× larger than in the gate's images.
+**R3c. Ring radii as a function of resolution and FOV.** *Built (issue #394): `cubara_world::node::ring_schedule`.*
+- Formula: R_L = cell_L / (N_L · p), with p = fov_y / height in rows and cell_L the width of what lies beyond ring L's edge (2^(L+1) blocks; beyond level 3 the far terrain's finest quads, 8 blocks). The constants are today's schedule made resolution-free: N = 12.9, 14.33, 16.12 and 8.06 px (`RING_EDGE_PX`), radii rounded up to whole chunks, which gives exactly today's radii on the gate's screen (1,080 rows, 60°).
+- On a screen of more rows every radius grows with it (twice the rows, twice the radii) and every edge looks as it does on the gate's screen. Holding the 160 m edge's 13 px on a 2,160-row screen puts it at 320 m and costs several times the nodes: the cost is measured per screen (`--bench gate --size`) and traded by the per-PC quality machinery, not by special-casing a resolution (issue #394 decision 4).
+- On a coarse screen the pixels would allow thinner rings than the structure needs: floors keep the near field level 0 and every ring wide enough for its morph (`ring_floor_chunks`), so the rings stay about the gate's.
+- A future FOV setting moves the rings with it: it changes `p`.
 
 ### R4. Texture-scale continuity (option b) and its mip/aliasing behaviour
 
@@ -216,7 +216,7 @@ At 1080p with a 60° vertical FOV, one pixel is 0.97 mrad.
 
 - **Measured by the agent:** −19%, −25% and −47% voxel triangles at the ground, low and hill views, but a smooth, lighter, rippled band from 512 m.
 - **Fixable:** the lighter look (R5). The ripple is real relief shaded smoothly, and R5 partly restores it.
-- **Not fixable:** at 512 m a block is 2 px. C breaks §3.1's criterion between 512 m and about 1,030 m at 1080p, and more at higher resolutions, where the join should move outward (1,375 m at 1440p, 2,060 m at 4K).
+- **Not fixable:** at 512 m a block is 2 px on the gate's screen (`1 / (512 · p)`). C breaks §3.1's criterion between 512 m and about 1,030 m there, and more on screens of more rows, where the join moves outward with `1 / p` (1,375 m at 1,440 rows, 2,060 m at 2,160) -- as the derived rings move it (§3 R3c).
 - **It does nothing for 160 m or 288 m.**
 - **Verdict:** not a look improvement. It is the largest budget lever there is, and it is candidate (ii) for 512–1,024 m in R1. Adopt it only with R5, and only if it scores within threshold on the band metric. D (B+C) behaves like C at the edges.
 
@@ -377,7 +377,7 @@ Linux, 2026-11-10:
 ## 6. How it is tested
 
 **Without a GPU** (in `cubara-world` and `cubara-render`):
-- **T1** `no_ring_edge_doubles_a_step_on_screen`: at 1080p and 60°, the tallest vertical step drawn outside each edge is at most 1.25× the step inside, and at most 7 px. Today fails it (12.9 against 6.4 px).
+- **T1** `no_ring_edge_doubles_a_step_on_screen`: the tallest vertical step drawn outside each edge is at most 1.25× the step inside, and at most 7 px **of the screen under test** -- on the gate's screen, and over a seeded sweep of screens from 320 × 180 to 7680 × 2160 (`no_ring_edge_doubles_a_step_on_any_screen`, issue #394). Today fails it (12.9 against 6.4 px).
 - **T2** `coarse_tops_are_the_surface`: the drawn top minus (surface + 1) is at most 0.5 block, over sampled columns in every ring.
 - **T3** `a_coarse_node_averages_like_its_blocks`: area-weighted lit colour, with AO and its scaling, per face direction, against the level-0 chunks over the same footprint, within 2/255.
 
@@ -406,10 +406,11 @@ Linux, 2026-11-10:
    - (c) the M3 waits for the far-terrain cost-per-triangle work.
 
    If every PC must get the same fix, the answer is (c).
-2. **Displays taller than 1080 rows:**
-   - (a) rings stay fixed, so seams are 1.3 to 2× larger in pixels than in the gate's images;
-   - (b) rings scale with resolution under a node cap, at the cost of more draws;
-   - (c) ring scaling becomes part of the quality setting.
+2. **Displays taller than 1080 rows** -- *answered by the owner (2026-11-10) with a requirement instead of one of the three options this offered (rings fixed; rings scaling under a node cap; ring scaling in the quality setting):*
+
+   > *"Ik wil graag een engine die werkt ongeacht resolutie enzo. Als iemand op 360p gamed moet het even goed werken als op 4k superultrawide. Prima dat je wil testen op verschillende resoluties, maar de engine moet er wel echt goed normaal mee om kunnen gaan. We gaan geen resoluties hardcoden en testen."*
+
+   (An engine that works regardless of resolution; 360p must work as well as 4K super-ultrawide; testing at several resolutions is fine, but the engine must handle them normally -- no hard-coding of resolutions.) Issue #394 makes it so: every screen-dependent decision is derived at runtime from the `Viewport` drawn for (`cubara_render::viewport`): the ring radii `R_L = cell_L / (N_L · p)` (§3 R3c), T1 and T4 in pixels of the screen under test, the far terrain's bounds in pixels anywhere on the screen. The cost on large screens is measured and left to the per-PC quality machinery.
 
 ## 8. Critical files
 

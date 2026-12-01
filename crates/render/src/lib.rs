@@ -30,6 +30,7 @@ mod render;
 mod scene;
 mod text;
 mod trees;
+pub mod ui;
 mod uploads;
 pub mod viewport;
 

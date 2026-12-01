@@ -61,13 +61,19 @@ pub(crate) type Schedule = [(u32, i32); node::RING_LEVELS];
 /// On the gate's screen (1,080 rows at 60 degrees) this is
 /// [`node::DEFAULT_RING_SCHEDULE`]; on a screen of twice the rows every
 /// radius doubles.
+///
+/// On a screen finer than [`crate::arena_capacity::FINEST_RING_PIXEL`] the
+/// rings stop growing: one buffer of arena holds no more.
 pub(crate) fn game_schedule(views: &[Viewport]) -> Schedule {
     let p = views
         .iter()
         .map(|v| v.rad_per_px_y())
         .reduce(f64::min)
         .expect("a frame is drawn on at least one view");
-    node::ring_schedule(p, VERTICAL_LOD_SQUASH)
+    node::ring_schedule(
+        p.max(crate::arena_capacity::FINEST_RING_PIXEL),
+        VERTICAL_LOD_SQUASH,
+    )
 }
 
 /// The distance morph's bands for the game's ring `schedule` and squash
@@ -1835,14 +1841,47 @@ mod tests {
     fn game_schedule_is_the_gates_on_the_gates_screen() {
         let gate = Viewport::new(1920, 1080);
         assert_eq!(game_schedule(&[gate]), gate_schedule());
-        let tall = Viewport::new(3840, 2160);
-        assert_eq!(game_schedule(&[tall]), [(0, 20), (1, 36), (2, 64), (3, 128)]);
+        let tall = Viewport::new(2560, 1440);
+        assert_eq!(game_schedule(&[tall]), [(0, 14), (1, 24), (2, 43), (3, 86)]);
         assert_eq!(game_schedule(&[gate, tall]), game_schedule(&[tall]));
+        // Finer than one buffer's rings: those rings.
+        let finest = node::ring_schedule(
+            crate::arena_capacity::FINEST_RING_PIXEL,
+            VERTICAL_LOD_SQUASH,
+        );
+        assert_eq!(game_schedule(&[Viewport::new(3840, 2160)]), finest);
         assert_eq!(
             game_schedule(&[Viewport::new(3840, 1080)]),
             gate_schedule(),
             "a 32:9 screen of the gate's rows"
         );
+    }
+
+    /// **The search selects by the streamed schedule** (issue #394), not
+    /// the gate's: the rings a search answers with are the ones the screen
+    /// asked for -- a coarse screen's here, whose selection differs.
+    #[test]
+    fn the_search_selects_by_the_streamed_schedule() {
+        let mut s = real_streaming();
+        let coarse = node::ring_schedule(std::f64::consts::FRAC_PI_3 / 360.0, VERTICAL_LOD_SQUASH);
+        s.schedule = coarse;
+        let center = ChunkCoord::new(0, 2, 0);
+        s.start_search(center);
+        let done = s
+            .searcher
+            .done
+            .recv_timeout(std::time::Duration::from_secs(120))
+            .expect("the search answers");
+        let want: HashSet<NodeKey> = node::desired_nodes_3d(center, VERTICAL_LOD_SQUASH, &coarse)
+            .into_iter()
+            .collect();
+        let gate: HashSet<NodeKey> =
+            node::desired_nodes_3d(center, VERTICAL_LOD_SQUASH, &gate_schedule())
+                .into_iter()
+                .collect();
+        assert_ne!(want, gate, "a schedule whose selection is the gate's could not tell");
+        let got: HashSet<NodeKey> = done.selection.nodes.iter().copied().collect();
+        assert_eq!(got, want);
     }
 
     /// **The voxels' box is the streamed schedule's** (issue #394), not the

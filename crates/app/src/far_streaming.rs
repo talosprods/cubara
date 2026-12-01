@@ -1700,25 +1700,35 @@ mod tests {
     /// pixels). The selection uses `view_of(screen)`, so a test can hand it
     /// the view to measure; the bounds are `quality`'s on `screen`.
     ///
-    /// The errors are synthetic -- half a quad, the order real ground has
-    /// (`PatchHeights::error`) -- so the error bound decides splits at
-    /// every distance. Where a patch could not split (the finest level, or
-    /// children under the floor), its bound is not asked of it.
+    /// The eye stands at `(ex, ez)`: where it is against the patches' grid
+    /// decides how near its bound the nearest patch of each size comes (a
+    /// patch is at its bound only when its near edge is at its split
+    /// distance), so a sweep moves it.
+    ///
+    /// The errors are synthetic, `roughness` times a patch's quad width
+    /// (`PatchHeights::error` is of that order): small, and the quads'
+    /// bound decides the splits; near a quarter, the error bound does,
+    /// between the floor and the quad bound. Where a patch could not split
+    /// (the finest level, or children under the floor), its bound is not
+    /// asked of it.
     fn far_bounds_hold_anywhere(
         screen: Viewport,
         quality: FarQuality,
+        roughness: f64,
+        (cols, rows): (usize, usize),
+        [ex, ez]: [f64; 2],
         view_of: impl Fn(Viewport, [f64; 3], Hole) -> FarView,
     ) -> BoundsSeen {
         let (lo, hi) = far::surface_bounds();
         let ground = (lo + hi) * 0.5;
-        let eye = [8.5, ground + 60.0, 8.5];
+        let eye = [ex, ground + 60.0, ez];
         let schedule = crate::streaming::game_schedule(&[screen]);
         let hole = hole_in_blocks(node::covered_box_3d(
             ChunkCoord::from_world_pos(eye.map(|v| v as f32)),
             &schedule,
         ));
         let view = view_of(screen, eye, hole);
-        let error_of = |k: PatchKey| Some(k.quad() as f32 * 0.5);
+        let error_of = |k: PatchKey| Some((k.quad() as f64 * roughness) as f32);
         let keys: HashSet<PatchKey> = far::select(&view, error_of).into_iter().collect();
         let root = far::root_level_for(view.radius);
         let patch_at = |x: f64, z: f64| {
@@ -1742,7 +1752,42 @@ mod tests {
                 let c = vp * p.extend(1.0);
                 ((c.x / c.w + 1.0) * 0.5 * w, (1.0 - c.y / c.w) * 0.5 * h)
             };
-            let (cols, rows) = (96usize, 54usize);
+            let on_screen = |p: glam::DVec3| {
+                let c = vp * p.extend(1.0);
+                let (x, y) = ((c.x / c.w + 1.0) * 0.5 * w, (1.0 - c.y / c.w) * 0.5 * h);
+                c.w > 0.0 && (0.0..=w).contains(&x) && (0.0..=h).contains(&y)
+            };
+            // A point of the ground, in patch `k`, measured where it is seen.
+            let mut measure = |p: glam::DVec3, k: PatchKey| {
+                seen.points += 1;
+                if k.level == far::FINEST_LEVEL {
+                    return;
+                }
+                let q = k.quad() as f64;
+                let half = right * (q * 0.5);
+                let (a0, a1) = (to_px(p - half), to_px(p + half));
+                seen.quad = seen.quad.max((a1.0 - a0.0).abs() / quad_px);
+                let [ox, oz] = k.origin().map(|v| v as f64);
+                let size = k.size() as f64;
+                let gap = |c: f64, lo: f64, hi: f64| (lo - c).max(c - hi).max(0.0);
+                let dist = (gap(e.x, ox, ox + size).powi(2)
+                    + gap(e.y, lo, hi).powi(2)
+                    + gap(e.z, oz, oz + size).powi(2))
+                .sqrt();
+                if q * 0.5 >= view.min_quad * dist {
+                    let err = q * roughness;
+                    let (b0, b1) = (to_px(p), to_px(p + glam::DVec3::Y * err));
+                    seen.error = seen.error.max((b1.1 - b0.1).abs() / error_px);
+                }
+            };
+            let outside = |p: glam::DVec3| {
+                let across = (p.x - e.x).hypot(p.z - e.z);
+                let in_hole = (hole.min[0]..hole.max[0]).contains(&p.x)
+                    && (hole.min[2]..hole.max[2]).contains(&p.z);
+                !in_hole && across <= view.radius
+            };
+            // A grid of pixels over the whole frame, each where its ray meets
+            // the ground...
             for j in 0..=rows {
                 for i in 0..=cols {
                     let (px, py) = (i as f64 / cols as f64 * w, j as f64 / rows as f64 * h);
@@ -1752,37 +1797,23 @@ mod tests {
                     if dir.y >= -1e-9 {
                         continue;
                     }
-                    let t = (ground - e.y) / dir.y;
-                    let p = e + dir * t;
-                    let across = (p.x - e.x).hypot(p.z - e.z);
-                    let in_hole = (hole.min[0]..hole.max[0]).contains(&p.x)
-                        && (hole.min[2]..hole.max[2]).contains(&p.z);
-                    if in_hole || across > view.radius {
+                    let p = e + dir * ((ground - e.y) / dir.y);
+                    if !outside(p) {
                         continue;
                     }
-                    let Some(k) = patch_at(p.x, p.z) else {
-                        continue;
-                    };
-                    seen.points += 1;
-                    if k.level == far::FINEST_LEVEL {
-                        continue;
+                    if let Some(k) = patch_at(p.x, p.z) {
+                        measure(p, k);
                     }
-                    let q = k.quad() as f64;
-                    let half = right * (q * 0.5);
-                    let (a0, a1) = (to_px(p - half), to_px(p + half));
-                    seen.quad = seen.quad.max((a1.0 - a0.0).abs() / quad_px);
-                    let [ox, oz] = k.origin().map(|v| v as f64);
-                    let size = k.size() as f64;
-                    let gap = |c: f64, lo: f64, hi: f64| (lo - c).max(c - hi).max(0.0);
-                    let dist = (gap(e.x, ox, ox + size).powi(2)
-                        + gap(e.y, lo, hi).powi(2)
-                        + gap(e.z, oz, oz + size).powi(2))
-                    .sqrt();
-                    if q * 0.5 >= view.min_quad * dist {
-                        let err = q * 0.5;
-                        let (b0, b1) = (to_px(p), to_px(p + glam::DVec3::Y * err));
-                        seen.error = seen.error.max((b1.1 - b0.1).abs() / error_px);
-                    }
+                }
+            }
+            // ...and every patch at its point nearest the eye, where its
+            // bound is met, wherever that is on screen.
+            for &k in &keys {
+                let [ox, oz] = k.origin().map(|v| v as f64);
+                let size = k.size() as f64;
+                let p = glam::DVec3::new(e.x.clamp(ox, ox + size), ground, e.z.clamp(oz, oz + size));
+                if outside(p) && on_screen(p) {
+                    measure(p, k);
                 }
             }
         }
@@ -1805,15 +1836,40 @@ mod tests {
             radius: 60_000.0,
             ..far_view_scaled(eye, screen, Some(hole), quality, FAR_QUAD_SCALE).unwrap()
         };
+        // Smooth ground, where the quads' bound splits; rough ground, where
+        // the error bound does (High: errors 2, floor 4 -- under a quarter
+        // of a quad, a kept patch's error can be near its bound).
+        let (smooth, rough) = (0.05, 0.22);
         let seed = 0x394_FA7u64;
+        // Eyes over the patches' grid, the same for every run.
+        let mut state = seed | 1;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            ((state >> 11) as f64 / (1u64 << 53) as f64 - 0.5) * 8192.0
+        };
+        let (mut nearest_quad, mut nearest_error) = (0.0f64, 0.0f64);
         for (i, screen) in cubara_render::viewport::sweep(64, seed).into_iter().enumerate() {
-            let seen = far_bounds_hold_anywhere(screen, quality, now);
-            assert!(seen.points > 500, "seed {seed:#x}, screen {i} {screen:?}: {seen:?}");
-            assert!(
-                seen.quad <= 1.0 + 1e-6 && seen.error <= 1.0 + 1e-6,
-                "seed {seed:#x}, screen {i} {screen:?}: {seen:?} (1 is the bound)"
-            );
+            let eye = [next().floor() + 0.5, next().floor() + 0.5];
+            for roughness in [smooth, rough] {
+                let seen = far_bounds_hold_anywhere(screen, quality, roughness, (96, 54), eye, now);
+                assert!(seen.points > 500, "seed {seed:#x}, screen {i} {screen:?}: {seen:?}");
+                assert!(
+                    seen.quad <= 1.0 + 1e-6 && seen.error <= 1.0 + 1e-6,
+                    "seed {seed:#x}, screen {i} {screen:?}, roughness {roughness}: {seen:?} \
+                     (1 is the bound)"
+                );
+                nearest_quad = nearest_quad.max(seen.quad);
+                nearest_error = nearest_error.max(seen.error);
+            }
         }
+        // Not vacuous: both bounds are met closely somewhere in the sweep.
+        assert!(
+            nearest_quad > 0.8 && nearest_error > 0.8,
+            "quads at most {nearest_quad}, errors at most {nearest_error} of their bounds: \
+             the measurement does not reach them"
+        );
         // Before: the angle of a row, the measured pixels, no width.
         let by_rows = |screen: Viewport, eye: [f64; 3], hole: Hole| {
             let (quad, error, floor) = quality.measured().unwrap();
@@ -1827,12 +1883,25 @@ mod tests {
                 hole: Some(hole),
             }
         };
+        // From eyes all over the patches' grid, so that patches stand at
+        // their split distance somewhere, at the sides of a 32:9 frame:
+        // where the rows' view is over.
         let ultra = Viewport::new(3840, 1080);
-        let before = far_bounds_hold_anywhere(ultra, quality, by_rows);
-        println!("32:9 by the rows: {before:?}");
+        let (mut quads, mut errors) = (BoundsSeen::default(), BoundsSeen::default());
+        for _ in 0..12 {
+            let eye = [next().floor() + 0.5, next().floor() + 0.5];
+            let q = far_bounds_hold_anywhere(ultra, quality, smooth, (192, 54), eye, by_rows);
+            let e = far_bounds_hold_anywhere(ultra, quality, rough, (192, 54), eye, by_rows);
+            quads.quad = quads.quad.max(q.quad);
+            errors.error = errors.error.max(e.error);
+            let checked = far_bounds_hold_anywhere(ultra, quality, smooth, (192, 54), eye, now);
+            assert!(checked.quad <= 1.0 + 1e-6, "{checked:?}");
+        }
+        println!("32:9 by the rows: quads at {:.3}, errors at {:.3} of the bound", quads.quad, errors.error);
         assert!(
-            before.quad > 1.2 && before.error > 1.2,
-            "the rows' far view holds the bound on a 32:9 screen: the test cannot tell ({before:?})"
+            quads.quad > 1.15 && errors.error > 1.15,
+            "the rows' far view holds the bound on a 32:9 screen: the test cannot tell \
+             ({quads:?}, {errors:?})"
         );
     }
 

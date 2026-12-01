@@ -872,10 +872,18 @@ impl SceneRenderer {
             self.queue_crosshair();
         }
         if let Some(text) = overlay {
-            const SCALE: f32 = 2.0;
+            // At the HUD's scale on this screen (issue #394): today's size
+            // wherever the HUD fits.
+            let ui = self.hud(crate::ui::HOTBAR_SLOTS).scale;
+            let scale = ui.text(crate::ui::design::OVERLAY_TEXT);
+            let (at, shadow) = (
+                ui.px(crate::ui::design::OVERLAY_AT),
+                ui.px(crate::ui::design::SHADOW).max(1.0),
+            );
             // Shadow first (dark, offset), then the white text on top.
-            self.text.queue(text, 10.0, 10.0, SCALE, [0.0, 0.0, 0.0]);
-            self.text.queue(text, 8.0, 8.0, SCALE, [1.0, 1.0, 1.0]);
+            self.text
+                .queue(text, at + shadow, at + shadow, scale, [0.0, 0.0, 0.0]);
+            self.text.queue(text, at, at, scale, [1.0, 1.0, 1.0]);
         }
         if let Some(health) = health {
             self.queue_hearts(health);
@@ -935,7 +943,16 @@ impl SceneRenderer {
             self.text
                 .queue_rect(slot.x, slot.y, slot.size, slot.size, well);
             if let Some(item) = content {
-                self.queue_item(slot.x, slot.y, slot.size, PAD, *item);
+                // The inventory screen is laid out at today's size
+                // (`crate::panel`; its scale is the UI-scale work's).
+                self.queue_item(
+                    slot.x,
+                    slot.y,
+                    slot.size,
+                    PAD,
+                    *item,
+                    crate::ui::UiScale::REFERENCE,
+                );
             }
         }
 
@@ -944,7 +961,14 @@ impl SceneRenderer {
         if let Some(held) = view.held {
             let (cx, cy) = view.cursor;
             let s = crate::panel::SLOT;
-            self.queue_item(cx - s * 0.5, cy - s * 0.5, s, PAD, held);
+            self.queue_item(
+                cx - s * 0.5,
+                cy - s * 0.5,
+                s,
+                PAD,
+                held,
+                crate::ui::UiScale::REFERENCE,
+            );
         }
 
         if let Some(gauges) = view.gauges {
@@ -1014,34 +1038,47 @@ impl SceneRenderer {
     /// is behind it, and adding one for four rectangles is not worth a second
     /// 2D path.
     fn queue_crosshair(&mut self) {
-        const ARM: f32 = 9.0;
-        const THICK: f32 = 2.0;
         const RIM: [f32; 3] = [0.05, 0.05, 0.06];
         const MARK: [f32; 3] = [0.95, 0.95, 0.95];
         // Whole pixels, so a 2 px line is 2 px and not a blurred 3.
-        let cx = (self.width as f32 * 0.5).floor();
-        let cy = (self.height as f32 * 0.5).floor();
+        let hud = self.hud(crate::ui::HOTBAR_SLOTS);
+        let ((cx, cy), arm, thick) = (hud.centre, hud.arm, hud.thick);
         for (color, grow) in [(RIM, 1.0), (MARK, 0.0)] {
             self.text.queue_rect(
-                cx - ARM - grow,
-                cy - THICK * 0.5 - grow,
-                ARM * 2.0 + grow * 2.0,
-                THICK + grow * 2.0,
+                cx - arm - grow,
+                cy - thick * 0.5 - grow,
+                arm * 2.0 + grow * 2.0,
+                thick + grow * 2.0,
                 color,
             );
             self.text.queue_rect(
-                cx - THICK * 0.5 - grow,
-                cy - ARM - grow,
-                THICK + grow * 2.0,
-                ARM * 2.0 + grow * 2.0,
+                cx - thick * 0.5 - grow,
+                cy - arm - grow,
+                thick + grow * 2.0,
+                arm * 2.0 + grow * 2.0,
                 color,
             );
         }
     }
 
+    /// The HUD on this target with a hotbar of `slots`
+    /// ([`crate::ui::HudLayout::of`]): today's sizes wherever they fit,
+    /// smaller on a screen too small for them (issue #394).
+    fn hud(&self, slots: usize) -> crate::ui::HudLayout {
+        crate::ui::HudLayout::of(self.width, self.height, slots)
+    }
+
     /// One item swatch plus its count, inside a slot of `size` at (`x`, `y`).
     /// Shared by the hotbar and the screen so the two cannot drift apart.
-    fn queue_item(&mut self, x: f32, y: f32, size: f32, pad: f32, item: HotbarSlot) {
+    fn queue_item(
+        &mut self,
+        x: f32,
+        y: f32,
+        size: f32,
+        pad: f32,
+        item: HotbarSlot,
+        ui: crate::ui::UiScale,
+    ) {
         let inner = size - pad * 2.0;
         let drawn = item
             .icon
@@ -1053,14 +1090,15 @@ impl SceneRenderer {
         // Counts of 1 are noise -- a slot with one thing in it is already
         // visibly a slot with something in it.
         if item.count > 1 {
-            const SCALE: f32 = 1.5;
+            let scale = ui.text(crate::ui::design::COUNT_TEXT);
+            let inset = ui.px(crate::ui::design::COUNT_INSET);
             let label = item.count.to_string();
-            let w = label.len() as f32 * font::GLYPH as f32 * SCALE;
-            let tx = x + size - w - 2.0;
-            let ty = y + size - font::GLYPH as f32 * SCALE - 2.0;
+            let w = label.len() as f32 * font::GLYPH as f32 * scale;
+            let tx = x + size - w - inset;
+            let ty = y + size - font::GLYPH as f32 * scale - inset;
             self.text
-                .queue(&label, tx + 1.0, ty + 1.0, SCALE, [0.0, 0.0, 0.0]);
-            self.text.queue(&label, tx, ty, SCALE, [1.0, 1.0, 1.0]);
+                .queue(&label, tx + 1.0, ty + 1.0, scale, [0.0, 0.0, 0.0]);
+            self.text.queue(&label, tx, ty, scale, [1.0, 1.0, 1.0]);
         }
     }
 
@@ -1075,11 +1113,6 @@ impl SceneRenderer {
     /// grows and shrinks from its centre makes it hard to read at a glance how
     /// many are missing.
     fn queue_hearts(&mut self, view: HealthView) {
-        const HEART: f32 = 18.0;
-        const GAP: f32 = 3.0;
-        const MARGIN: f32 = 16.0;
-        const HOTBAR: f32 = 48.0;
-        const LIFT: f32 = 10.0;
         const EMPTY: [f32; 3] = [0.18, 0.06, 0.08];
         const FULL: [f32; 3] = [0.86, 0.16, 0.22];
         const BORDER: [f32; 3] = [0.06, 0.02, 0.03];
@@ -1089,18 +1122,17 @@ impl SceneRenderer {
             return;
         }
         let hearts = view.max_points.div_ceil(PER_HEART) as usize;
-        let total = hearts as f32 * HEART + (hearts as f32 - 1.0) * GAP;
-        // Aligned with the hotbar's left edge, and sitting above it.
-        let hotbar_total = 9.0 * 48.0 + 8.0 * 4.0;
-        let x0 = (self.width as f32 - hotbar_total) * 0.5;
-        let y = self.height as f32 - HOTBAR - MARGIN - HEART - LIFT;
-        let _ = total;
+        // Aligned with the hotbar's left edge, and sitting above it: one
+        // layout for both (`crate::ui::HudLayout`), where the hearts kept a
+        // copy of the hotbar's width before.
+        let hud = self.hud(crate::ui::HOTBAR_SLOTS);
+        let (x0, y, heart, gap) = (hud.hearts_x, hud.hearts_y, hud.heart, hud.heart_gap);
 
         for i in 0..hearts {
-            let x = x0 + i as f32 * (HEART + GAP);
+            let x = x0 + i as f32 * (heart + gap);
             self.text
-                .queue_rect(x - 1.0, y - 1.0, HEART + 2.0, HEART + 2.0, BORDER);
-            self.text.queue_rect(x, y, HEART, HEART, EMPTY);
+                .queue_rect(x - 1.0, y - 1.0, heart + 2.0, heart + 2.0, BORDER);
+            self.text.queue_rect(x, y, heart, heart, EMPTY);
 
             // How much of *this* heart is filled: 2 points full, 1 half, 0 none.
             let filled = view
@@ -1108,52 +1140,45 @@ impl SceneRenderer {
                 .saturating_sub(i as u8 * PER_HEART)
                 .min(PER_HEART);
             if filled > 0 {
-                let w = HEART * (filled as f32 / PER_HEART as f32);
-                self.text.queue_rect(x, y, w, HEART, FULL);
+                let w = heart * (filled as f32 / PER_HEART as f32);
+                self.text.queue_rect(x, y, w, heart, FULL);
             }
         }
     }
 
     /// Lay the hotbar out along the bottom centre and queue its quads.
     ///
-    /// Pixel sizes rather than fractions of the window: the hotbar should be
-    /// the same physical size on a 1080p and a 4K screen, not four times
-    /// bigger, which is what scaling with the viewport would give.
+    /// Pixel sizes rather than fractions of the window
+    /// (`crate::ui::HudLayout`): the same size on every screen it fits on,
+    /// and smaller only on a screen too small for it (issue #394).
     fn queue_hotbar(&mut self, view: HotbarView<'_>) {
-        const SLOT: f32 = 48.0;
-        const GAP: f32 = 4.0;
-        const MARGIN: f32 = 16.0;
-        const BORDER: f32 = 3.0;
         const FRAME: [f32; 3] = [0.10, 0.10, 0.12];
         const EMPTY: [f32; 3] = [0.24, 0.24, 0.27];
         const HELD: [f32; 3] = [1.0, 1.0, 1.0];
 
-        let n = view.slots.len() as f32;
-        if n == 0.0 {
+        if view.slots.is_empty() {
             return;
         }
-        let total = n * SLOT + (n - 1.0) * GAP;
-        let x0 = (self.width as f32 - total) * 0.5;
-        let y = self.height as f32 - SLOT - MARGIN;
+        let hud = self.hud(view.slots.len());
+        let (y, slot_side, border, pad) = (hud.hotbar_y, hud.slot, hud.border, hud.item_pad);
 
         for (i, slot) in view.slots.iter().enumerate() {
-            let x = x0 + i as f32 * (SLOT + GAP);
+            let x = hud.slot_x(i);
             let held = i as u8 == view.selected;
 
             // Border, then the well, then the item -- painted back to front,
             // since the overlay pass has no depth to sort with.
             self.text.queue_rect(
-                x - BORDER,
-                y - BORDER,
-                SLOT + BORDER * 2.0,
-                SLOT + BORDER * 2.0,
+                x - border,
+                y - border,
+                slot_side + border * 2.0,
+                slot_side + border * 2.0,
                 if held { HELD } else { FRAME },
             );
-            self.text.queue_rect(x, y, SLOT, SLOT, EMPTY);
+            self.text.queue_rect(x, y, slot_side, slot_side, EMPTY);
 
             let Some(item) = slot else { continue };
-            const PAD: f32 = 8.0;
-            self.queue_item(x, y, SLOT, PAD, *item);
+            self.queue_item(x, y, slot_side, pad, *item, hud.scale);
         }
     }
 }

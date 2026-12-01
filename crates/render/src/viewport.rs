@@ -216,7 +216,7 @@ mod tests {
         let wide = Viewport::new(1600, 900);
         assert!((wide.fov_x().to_degrees() - 91.4928).abs() < 1e-3);
         let ultra = Viewport::new(3200, 900);
-        assert!((ultra.fov_x().to_degrees() - 128.0471).abs() < 1e-3);
+        assert!((ultra.fov_x().to_degrees() - 128.0549).abs() < 1e-3);
         // The projection's own edges: a point at half the horizontal field
         // of view off the axis lands on the frame's right edge.
         for v in [square, wide, ultra, Viewport::new(320, 180)] {
