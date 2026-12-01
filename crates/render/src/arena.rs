@@ -1403,6 +1403,25 @@ mod tests {
         assert!(lifted.take_runs().is_empty(), "cleared by a rebase");
     }
 
+    /// **A flush closes only the gaps it may** (#477): runs of changed
+    /// slots at most `gap` unchanged slots apart are written as one, and a
+    /// wider gap is never written; 0 closes none, `u32::MAX` every one --
+    /// one write of the range, as #470 built it.
+    #[test]
+    fn a_flush_closes_only_the_gaps_it_may() {
+        let runs = [(0, 1), (3, 3), (63, 3), (127, 2), (200, 1)];
+        assert_eq!(merge_runs(&runs, 0), runs.to_vec());
+        assert_eq!(merge_runs(&runs, 1), runs.to_vec(), "a gap of 2 stays");
+        assert_eq!(
+            merge_runs(&runs, 2),
+            vec![(0, 6), (63, 3), (127, 2), (200, 1)]
+        );
+        assert_eq!(merge_runs(&runs, 57), vec![(0, 66), (127, 2), (200, 1)]);
+        assert_eq!(merge_runs(&runs, 70), vec![(0, 129), (200, 1)]);
+        assert_eq!(merge_runs(&runs, u32::MAX), vec![(0, 201)]);
+        assert!(merge_runs(&[], u32::MAX).is_empty());
+    }
+
     /// `node_floor`, the CPU twin of `morph.wgsl`'s (#380): from a sliding
     /// node's lifted origin, its floor -- and so the slab the morph measures
     /// the node's vertices from (§9.6.3) -- at every level's floors,

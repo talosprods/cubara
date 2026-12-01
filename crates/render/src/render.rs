@@ -3432,8 +3432,9 @@ mod tests {
     /// cost of its own besides its bytes. The slots are the low flight's
     /// shape (its `LIFTS` line: 31 changed slots in 26 runs over 1,400 at
     /// p50, 115 in 101 over 1,790 at p99) and #380's budget case, 2,000
-    /// sliding nodes over every slot. Printed: the flush, and the submit
-    /// that hands its writes to the GPU, median and p90 over 400 frames.
+    /// sliding nodes over every slot. Printed: the flush, the submit that
+    /// hands its writes to the GPU, and the wait until the GPU has done
+    /// them, median and p90 over 400 frames.
     ///
     /// ```text
     /// cargo test -p cubara-render --release --lib -- --ignored --nocapture lift_flush_cost_report
@@ -3489,7 +3490,7 @@ mod tests {
         ] {
             let chosen = scatter(count, span);
             for gap in [0, 4, 16, 64, 256, 1_024, u32::MAX] {
-                let (mut flush, mut submit) = (Vec::new(), Vec::new());
+                let (mut flush, mut submit, mut wait) = (Vec::new(), Vec::new(), Vec::new());
                 let mut last = crate::arena::LiftFlush::default();
                 for frame in 0..400u32 {
                     let lift = -0.25 * (1 + frame % 20) as f32;
@@ -3504,13 +3505,16 @@ mod tests {
                     let _ = r.device.poll(wgpu::PollType::wait_indefinitely());
                     flush.push(t1 - t0);
                     submit.push(t2 - t1);
+                    wait.push(t2.elapsed());
                 }
                 flush.sort_unstable();
                 submit.sort_unstable();
+                wait.sort_unstable();
                 let at = |v: &[std::time::Duration], q: usize| ms(v[v.len() * q / 100]);
                 eprintln!(
                     "MEASURE #477 {name}, gap {gap}: {} changed slots, {} written in {} \
-                     writes; flush median {:.4} ms p90 {:.4}, submit median {:.4} ms p90 {:.4}",
+                     writes; flush median {:.4} ms p90 {:.4}, submit median {:.4} ms p90 {:.4}, \
+                     the GPU done after median {:.4} ms p90 {:.4}",
                     last.changed,
                     last.written,
                     last.writes,
@@ -3518,6 +3522,8 @@ mod tests {
                     at(&flush, 90),
                     at(&submit, 50),
                     at(&submit, 90),
+                    at(&wait, 50),
+                    at(&wait, 90),
                 );
             }
         }
@@ -3570,9 +3576,10 @@ mod tests {
                 height: 5,
             })
             .collect();
-        r.far_trees.insert(1, row);
+        r.far_trees.insert(1, row.clone());
         let (shown, drawn) = frame(&mut r);
         assert_eq!(drawn, 20, "every tree in reach handed over and drawn");
+        let worked = r.far_trees.workings_out();
         let changed = shown
             .chunks(4)
             .zip(bare.chunks(4))
@@ -3589,9 +3596,20 @@ mod tests {
             hidden == bare,
             "far trees on screen while the far terrain is not"
         );
+        // Their patch goes and comes back while hidden: the trees in reach
+        // are stale, and still not worked out while none can be seen.
+        r.far_trees.remove(1);
+        r.far_trees.insert(1, row);
+        frame(&mut r);
+        assert_eq!(
+            r.far_trees.workings_out(),
+            worked,
+            "far trees worked out while the far terrain is not shown"
+        );
         r.set_far_shown(true);
         let (again, drawn) = frame(&mut r);
         assert_eq!(drawn, 20);
+        assert_eq!(r.far_trees.workings_out(), worked + 1, "shown again, worked out again");
         assert!(again == shown, "shown again, the same frame");
     }
 
