@@ -3776,6 +3776,80 @@ mod tests {
         (p.excess(), label)
     }
 
+    /// **What each screen asks of the machine** (issue #394 decision 4: "the
+    /// number is recorded"), in deterministic counts, no GPU: for the
+    /// benchmark's `--size` sweep and a square and a 32:9 screen of the gate's
+    /// rows, the rings the game derives, the voxel selection around the
+    /// gate's eyes (nodes and columns per level), the arena it needs, and the
+    /// far terrain the game selects there (patches and faces at High, the
+    /// game's quad scale). Timing is the benchmark's (`--bench gate --size`).
+    #[test]
+    #[ignore = "a census of what each screen costs, minutes: cargo test --release -p cubara screen_cost_census -- --ignored --nocapture"]
+    fn screen_cost_census() {
+        let gen = WorldGen::new(World::new().seed());
+        let sizes = [
+            (1280, 720),
+            (1920, 1080),
+            (1080, 1080),
+            (3840, 1080),
+            (2560, 1440),
+            (2560, 1664),
+            (2940, 1846),
+            (3840, 2160),
+            (5120, 1440),
+        ];
+        println!(
+            "| screen | rings (chunks) | eye | nodes L0/L1/L2/L3 | columns L0/L1/L2/L3 | arena (M vertices) | far patches | far faces |"
+        );
+        println!("|---|---|---|---|---|---|---|---|");
+        for (w, h) in sizes {
+            let view = Viewport::new(w, h);
+            let schedule = schedule_for(view);
+            let (vertices, _) = crate::arena_capacity::required_for(&schedule, VERTICAL_LOD_SQUASH);
+            for gate_eye in GATE_EYES.iter().take(2) {
+                let eye = gate_eye.eye;
+                let centre = ChunkCoord::from_world_pos(eye);
+                let nodes = desired_nodes_3d(centre, VERTICAL_LOD_SQUASH, &schedule);
+                let mut per_level = [0usize; RING_LEVELS];
+                for n in &nodes {
+                    per_level[(n.level as usize).min(RING_LEVELS - 1)] += 1;
+                }
+                let columns = crate::arena_capacity::selection_columns(&nodes);
+                let (min, max) = cubara_world::node::covered_box_3d(centre, &schedule);
+                let hole = FarHole {
+                    min: min.map(|c| (c * 16) as f64),
+                    max: max.map(|c| (c * 16) as f64),
+                };
+                let far_view = far_streaming::far_view_scaled(
+                    eye.map(f64::from),
+                    view,
+                    Some(hole),
+                    FarQuality::High,
+                    far_streaming::FAR_QUAD_SCALE,
+                )
+                .expect("High draws");
+                let patches = far_world::build(&gen, &far_view);
+                let faces: usize = patches.iter().map(|p| p.faces.len()).sum();
+                println!(
+                    "| {w}x{h} | {:?} | {} | {}/{}/{}/{} | {}/{}/{}/{} | {:.1} | {} | {} |",
+                    schedule.map(|(_, r)| r),
+                    gate_eye.name,
+                    per_level[0],
+                    per_level[1],
+                    per_level[2],
+                    per_level[3],
+                    columns[0],
+                    columns[1],
+                    columns[2],
+                    columns[3],
+                    vertices as f64 / 1e6,
+                    patches.len(),
+                    faces
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_step_shrinks_with_distance_and_grows_with_resolution() {
         let v = gate_view();
