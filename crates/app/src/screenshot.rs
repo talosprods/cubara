@@ -153,9 +153,10 @@ pub fn run(path: &str, view: Option<View>, menu: Option<String>, paths: &crate::
                 .unwrap_or_default()
                 .far;
             let eye = v.eye.map(|c| c as f64);
+            let screen = cubara_render::Viewport::new(v.size.0, v.size.1);
             if let Some(view) = crate::far_streaming::far_view_scaled(
                 eye,
-                cubara_render::Viewport::new(v.size.0, v.size.1),
+                screen,
                 Some(hole),
                 quality,
                 v.far_quad_scale,
@@ -165,7 +166,7 @@ pub fn run(path: &str, view: Option<View>, menu: Option<String>, paths: &crate::
                 far = cubara_world::far::build_with(
                     &cubara_world::WorldGen::new(world.seed()),
                     &view,
-                    crate::far_trees::with_trees(blocks, &view, v.size.1).filter(|_| v.far_trees),
+                    crate::far_trees::with_trees(blocks, &view, screen).filter(|_| v.far_trees),
                 );
                 far_trees = v.far_trees;
             }

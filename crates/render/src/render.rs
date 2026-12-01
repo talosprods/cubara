@@ -255,11 +255,6 @@ pub const fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
 /// rather than moving out with the streaming policy.
 const MIN_UPLOADS_PER_FRAME: usize = 32;
 
-/// The camera's vertical field of view, in degrees: every view the game
-/// draws is projected with it ([`CameraUniform::look_view_proj`]), and what
-/// a thing's size on screen is worked out from (`far_trees::px_per_block`).
-pub const FOV_Y_DEGREES: f32 = 60.0;
-
 /// Uniform block shared with `mesh.wgsl`: one column-major view*projection matrix.
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
@@ -802,7 +797,7 @@ pub struct Renderer {
     /// How densely far trees stand, per trunk height, where every column
     /// may grow one ([`set_far_tree_density`](Self::set_far_tree_density)):
     /// what the far terrain's tint is worked out from, again for each
-    /// screen height. Empty: no tint.
+    /// screen ([`Renderer::viewport`]). Empty: no tint.
     far_tree_density: Vec<f32>,
     /// Trees beyond the first ring (issue #332, R2): which resident node
     /// contributed which instances, flattened into the two models' GPU
@@ -1253,7 +1248,7 @@ impl Renderer {
         let tint = (!self.far_tree_density.is_empty()).then(|| {
             crate::far_trees::FarTreeTint::new(&self.far_tree_density, self.far_trees.stand_ins())
         });
-        let px = crate::far_trees::px_per_block(self.size().1);
+        let px = crate::far_trees::px_per_block(self.viewport());
         self.far.set_tree_tint(&self.queue, tint.as_ref(), px);
     }
 
@@ -1439,6 +1434,14 @@ impl Renderer {
             Target::Window { config, .. } => (config.width, config.height),
             Target::Offscreen { width, height, .. } => (*width, *height),
         }
+    }
+
+    /// The view this renderer draws: its surface's size at the renderer's
+    /// field of view (issue #394) -- what a size on screen is worked out
+    /// in (the far trees' fade, `far_trees::px_per_block`).
+    pub fn viewport(&self) -> crate::Viewport {
+        let (width, height) = self.size();
+        crate::Viewport::new(width, height)
     }
 
     /// The present mode a window surface was configured with; `None` offscreen.
@@ -1671,13 +1674,13 @@ impl Renderer {
         // The far trees in reach (issue #433 item 1), counted with the other
         // trees' instance lists: worked out and uploaded only when they can
         // have changed, so a standing eye spends nothing here.
-        let screen_height = self.size().1;
+        let screen = self.viewport();
         self.far_trees.prepare(
             &self.device,
             &self.queue,
             camera.relative_eye(self.anchor),
             self.anchor,
-            screen_height,
+            screen,
         );
         // Trees beyond the first ring (issue #332 decision 2): the same
         // frustum, re-filtering which resident node's trees actually draw
@@ -3048,7 +3051,13 @@ mod tests {
         let trees = &mut r.far_trees;
         let eye = glam::Vec3::new(8.0, 300.0, 8.0);
         let frame = |trees: &mut crate::far_trees::FarTrees, eye: glam::Vec3| {
-            trees.prepare(&device, &queue, eye, [0; 3], 1080);
+            trees.prepare(
+                &device,
+                &queue,
+                eye,
+                [0; 3],
+                crate::Viewport::new(1920, 1080),
+            );
             (trees.workings_out(), trees.handed())
         };
         trees.insert(1, row(0));
@@ -3078,11 +3087,14 @@ mod tests {
     }
 
     /// **The window's frame hands the far trees in reach to the GPU**
-    /// (issue #433 item 1): `Renderer::render` works them out at its own
-    /// height (`FarTrees::prepare`, timed with the trees' instance lists
-    /// since #454's phases). A row of trees 1.1 to 1.9 km out is handed over
-    /// whole at 1080 rows, and not at all at 16, where none of it is a
-    /// pixel tall.
+    /// (issue #433 item 1): `Renderer::render` works them out for its own
+    /// screen (`FarTrees::prepare`, timed with the trees' instance lists
+    /// since #454's phases; its [`Renderer::viewport`], issue #394). A row
+    /// of trees 1.1 to 1.9 km out is handed over whole on the gate's 16:9
+    /// screen of 1,080 rows; on a frame of those rows 16 pixels wide, whose
+    /// corners the perspective stretches less, the nine within its reach
+    /// (`far_trees::px_per_block`: the fade holds its pixels anywhere in
+    /// the frame); and none at 16 rows, where none of it is a pixel tall.
     #[test]
     fn a_frame_hands_the_far_trees_in_reach_to_the_gpu() {
         use crate::far_trees::FarTreePlacement;
@@ -3096,8 +3108,9 @@ mod tests {
                 height: 5,
             })
             .collect();
-        for (rows, handed) in [(1080, 20), (16, 0)] {
-            let Some((mut r, _assets)) = Renderer::offscreen(16, rows, pose, ArenaCapacity::FLOOR)
+        for ((width, rows), handed) in [((1920, 1080), 20), ((16, 1080), 9), ((16, 16), 0)] {
+            let Some((mut r, _assets)) =
+                Renderer::offscreen(width, rows, pose, ArenaCapacity::FLOOR)
             else {
                 crate::headless::skip_or_require_gpu(
                     "a_frame_hands_the_far_trees_in_reach_to_the_gpu",
@@ -3124,7 +3137,49 @@ mod tests {
                 },
                 1000.0,
             );
-            assert_eq!(r.far_trees_counts(), (handed, 20), "at {rows} rows");
+            assert_eq!(r.far_trees_counts(), (handed, 20), "on {width} x {rows}");
+        }
+    }
+
+    /// **The far tops' tint fades by the screen the far trees fade by**
+    /// (issue #394 on #433 item 1): a far quad's colour is the same however
+    /// much of its trees is drawn one by one only while the tint and the
+    /// trees work a tree's size out on one screen -- the renderer's
+    /// [`Renderer::viewport`], through resizes to other shapes and sizes.
+    #[test]
+    fn the_tint_and_the_far_trees_fade_by_one_screen() {
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 300.0, 8.0),
+            look_dir: glam::Vec3::X,
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(64, 36, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu("the_tint_and_the_far_trees_fade_by_one_screen");
+            return;
+        };
+        r.set_far_tree_density(&[0.01, 0.01, 0.01]);
+        for (width, height) in [(64, 36), (128, 36), (36, 36), (96, 60)] {
+            r.resize(width, height);
+            r.render(
+                pose,
+                None,
+                None,
+                &[],
+                crate::scene::Hud {
+                    hotbar: None,
+                    panel: None,
+                    health: None,
+                    crosshair: false,
+                    menu: None,
+                },
+                1000.0,
+            );
+            let px = crate::far_trees::px_per_block(crate::Viewport::new(width, height));
+            assert_eq!(
+                r.far_trees.faded_at(),
+                px,
+                "the trees on {width} x {height}"
+            );
+            assert_eq!(r.far.tint_faded_at(), px, "the tint on {width} x {height}");
         }
     }
 

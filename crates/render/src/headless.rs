@@ -579,7 +579,13 @@ fn render_arena(
         set.insert(0, far_trees.trees.to_vec());
         set.set_hole(far_params.and_then(|p| p.hole));
         set.set_fade(far_trees.fade);
-        set.prepare(&device, &queue, eye_rel, anchor, height);
+        set.prepare(
+            &device,
+            &queue,
+            eye_rel,
+            anchor,
+            crate::Viewport::new(width, height),
+        );
         far_tree_set = Some(set);
     }
     let mut far_terrain = far_terrain;
@@ -592,7 +598,7 @@ fn render_arena(
         terrain.set_tree_tint(
             &queue,
             tint.as_ref(),
-            crate::far_trees::px_per_block(height),
+            crate::far_trees::px_per_block(crate::Viewport::new(width, height)),
         );
     }
 

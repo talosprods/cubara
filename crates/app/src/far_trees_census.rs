@@ -25,10 +25,12 @@ use crate::far_streaming::{far_view_scaled, FarQuality, FAR_QUAD_SCALE};
 const SIZE: (u32, u32) = (1920, 1080);
 const YAWS: usize = 40;
 
-/// Pixels a block is tall at a distance of one block, at [`SIZE`]'s height
-/// and the game's 60-degree vertical field of view.
+/// Pixels a block is tall at a distance of one block on [`SIZE`]: the
+/// fade's own ([`cubara_render::far_trees::px_per_block`]).
 fn px_per_block_at_one() -> f64 {
-    SIZE.1 as f64 / 2.0 / (30f64.to_radians()).tan()
+    f64::from(cubara_render::far_trees::px_per_block(Viewport::new(
+        SIZE.0, SIZE.1,
+    )))
 }
 
 fn blocks() -> TerrainBlocks {
@@ -184,10 +186,12 @@ fn far_trees_drawn() {
     let slots = stand_ins[0].slots().len() as f64;
     let shapes = cubara_render::TreeShapes::of(&structures);
     // The bench's screen, and the owner's other screen height (#449's
-    // quiet bench measured both).
-    for (width, height) in [SIZE, (2560, 1664)] {
+    // quiet bench measured both); his fullscreen, and a 32:9 one of the
+    // bench's rows, whose trees reach as far as its corners stretch them
+    // (issue #394).
+    for (width, height) in [SIZE, (2560, 1664), (2940, 1846), (3840, 1080)] {
         let aspect = width as f32 / height as f32;
-        let px = px_per_block(height);
+        let px = px_per_block(Viewport::new(width, height));
         for quality in [FarQuality::Medium, FarQuality::High] {
             for eye in GATE_EYES.iter() {
                 let screen = Viewport::new(width, height);
@@ -206,7 +210,7 @@ fn far_trees_drawn() {
                     FAR_QUAD_SCALE,
                 )
                 .expect("drawn");
-                let with = crate::far_trees::with_trees(blocks, &view, height);
+                let with = crate::far_trees::with_trees(blocks, &view, screen);
                 let patches = far::build_with(&gen, &view, with);
                 let mut set = FarTreeSet::new(&shapes, &stand_ins);
                 for (id, p) in patches.iter().enumerate() {

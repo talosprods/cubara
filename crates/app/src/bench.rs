@@ -290,10 +290,9 @@ pub fn run(
     let world = World::new();
     let (mesh_assets, tex_view, tex_sampler) = load_mesh_assets(&device, &queue);
     let layer_of = |name: &str| mesh_assets.layers.layer_of(name);
-    let schedule = truncate_schedule(
-        &crate::streaming::game_schedule(&[cubara_render::Viewport::new(width, height)]),
-        radius,
-    );
+    // The screen measured: its rings, far view and far trees (issue #394).
+    let screen = cubara_render::Viewport::new(width, height);
+    let schedule = truncate_schedule(&crate::streaming::game_schedule(&[screen]), radius);
     let center = match view.eye {
         Some(eye) => ChunkCoord::from_world_pos(eye),
         None => ChunkCoord::new(0, 0, 0),
@@ -411,7 +410,7 @@ pub fn run(
             };
             let far_view = crate::far_streaming::far_view_scaled(
                 eye.map(|v| v as f64),
-                cubara_render::Viewport::new(width, height),
+                screen,
                 Some(hole),
                 quality,
                 view.far_quad_scale,
@@ -433,7 +432,7 @@ pub fn run(
                     &mesh_assets.registry,
                 );
             let with_trees =
-                crate::far_trees::with_trees(tree_blocks, &view, height).filter(|_| far_trees_on);
+                crate::far_trees::with_trees(tree_blocks, &view, screen).filter(|_| far_trees_on);
             let patches = cubara_world::far::build_with(
                 &cubara_world::WorldGen::new(world.seed()),
                 &view,
@@ -479,7 +478,7 @@ pub fn run(
             terrain.set_tree_tint(
                 &queue,
                 tint.as_ref(),
-                cubara_render::far_trees::px_per_block(height),
+                cubara_render::far_trees::px_per_block(screen),
             );
             log::info!("far trees: {} on the far terrain", on_it.len());
             far_trees = Some(on_it);
@@ -646,7 +645,7 @@ pub fn run(
             f.prepare(&queue, &frustum, eye);
         }
         if let Some(t) = far_trees.as_mut() {
-            t.prepare(&device, &queue, eye, anchor, height);
+            t.prepare(&device, &queue, eye, anchor, screen);
         }
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("bench-encoder"),

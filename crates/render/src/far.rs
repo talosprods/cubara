@@ -1464,6 +1464,13 @@ impl FarTerrain {
         );
     }
 
+    /// The pixels a block stands tall at one block that the tint fades
+    /// the trees by ([`set_tree_tint`](Self::set_tree_tint)).
+    #[cfg(test)]
+    pub(crate) fn tint_faded_at(&self) -> f32 {
+        self.tint.fade[3]
+    }
+
     /// What the tops show of the trees no longer drawn one by one
     /// (`crate::far_trees`, issue #433 item 1), for a screen whose blocks
     /// stand `px_per_block` pixels tall at a distance of one block; `None`:

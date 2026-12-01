@@ -1467,25 +1467,24 @@ impl FarStreaming {
             renderer.set_far_tree_density(&density.unwrap_or_default());
             self.density_told = true;
         }
+        // The screen this frame is drawn on: the far selection's and its
+        // trees' (issue #394).
+        let screen = renderer.viewport();
         let trees = self.far_trees.and_then(|blocks| {
-            let (width, height) = renderer.size();
             let view = far_view_scaled(
                 [0.0; 3],
-                Viewport::new(width, height),
+                screen,
                 None,
                 self.plan.quality,
                 self.plan.quad_scale,
             )?;
-            crate::far_trees::with_trees(blocks, &view, height)
+            crate::far_trees::with_trees(blocks, &view, screen)
         });
         let eye64 = eye.map(|v| v as f64);
         let slots = &self.slots;
-        let (width, height) = renderer.size();
         let step = self
             .plan
-            .step(eye64, Viewport::new(width, height), voxels, || {
-                slots.keys().copied().collect()
-            });
+            .step(eye64, screen, voxels, || slots.keys().copied().collect());
         self.uploads.follow(&self.plan);
         laps.lap(Phase::FarPlan);
         let standin_changed = step.standin_box.is_some() || !step.standin_leave.is_empty();

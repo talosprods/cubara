@@ -3441,8 +3441,8 @@ stands it (`node_trees`: the cell's top plus one;
 it moves with that quad's ground, which is the far terrain's own business
 (§9.8). Only patches near enough to hold a tree drawn one by one carry
 them: the coarsest such level is worked out from the quality's split ratio
-and the fade (`cubara-app`'s `far_trees::tree_level`, the same for every
-screen height) -- level 6 at Medium and High, 7 at Low. Placing them costs
+and the fade (`cubara-app`'s `far_trees::tree_level`, the same on every
+screen, §11) -- level 6 at Medium and High, 7 at Low. Placing them costs
 next to nothing: every tree of every patch up to level 8 around a gate eye,
 326,000 of them, in about 60 ms.
 
@@ -3475,11 +3475,13 @@ diagonals and pixels on a five-pixel tree's edge that round the other way.
 
 **The fade by screen size** (`tree_scale`, CPU and `fade.wgsl`, one
 function both shaders include). A tree is drawn whole while it stands
-`FULL_PX` = 3.5 pixels tall or more -- its own height, at the screen's
-height in pixels -- shrinks about the foot of its trunk to nothing at
-`GONE_PX` = 3, and is not drawn below that: at 1080 rows, whole to 1.3 to
-1.9 km and gone at 1.6 to 2.2 km for trunks of 4 to 6, a tree shrinking over
-220 to 310 blocks. A taller screen draws them further out. Both are chosen,
+`FULL_PX` = 3.5 pixels tall or more -- its own height, in pixels at the
+middle of a 16:9 frame, and on any screen in pixels anywhere in its frame
+restated from those (`px_per_block`, §11) -- shrinks about the foot of its
+trunk to nothing at `GONE_PX` = 3, and is not drawn below that: at 1080
+rows, whole to 1.3 to 1.9 km and gone at 1.6 to 2.2 km for trunks of 4 to
+6, a tree shrinking over 220 to 310 blocks. A taller or a wider screen
+draws them further out. Both are chosen,
 not derived; the issue asked for "about 1 to 2 pixels", and the cost decided
 3 (below: the owner's choice between 2.5 and 3, on a quiet bench of both).
 Shrinking, not thinning: a tree never leaves the screen in one frame, and at
@@ -3560,9 +3562,11 @@ longer cover, the tint shows.
 | on screen at the ring edge, 15% of the trees' pixels at most, colour within 1.0 | `a_wood_swaps_nothing_where_the_voxels_end`, goldens `forest_far_edge_level_3`, `forest_far_edge_far` |
 | the fade keeps a wood's colour within 0.6, nearer the trees than the share from above | `a_fading_wood_keeps_its_colour`, golden `forest_fading` |
 | a frame draws the trees in view, in reach and not in the voxels' box | `a_frame_draws_the_trees_in_view_and_in_reach` |
-| the trees handed to the GPU hold every tree a frame from an eye within the margin shows, over random eyes and views at 1080 and 1664 rows | `the_trees_in_reach_hold_every_tree_a_frame_within_the_margin_shows` |
+| the trees handed to the GPU hold every tree a frame from an eye within the margin shows, over random eyes and views on 1,920 x 1,080 and 2,560 x 1,664 | `the_trees_in_reach_hold_every_tree_a_frame_within_the_margin_shows` |
 | they are worked out again only when they can change: never for a standing eye or a patch beyond reach | `the_trees_in_reach_are_worked_out_again_only_when_they_can_change`, `the_far_trees_are_worked_out_again_only_when_they_can_change` |
-| the window's frame hands the trees in reach to the GPU, at the frame's own height | `a_frame_hands_the_far_trees_in_reach_to_the_gpu` |
+| the window's frame hands the trees in reach to the GPU, for the frame's own screen, its rows and its shape | `a_frame_hands_the_far_trees_in_reach_to_the_gpu` |
+| a 16:9 screen of any rows fades as at the middle of its frame; on any screen a fading tree is never taller anywhere in the frame than on a 16:9 screen's corners, and is that tall at its own (§11) | `a_16_9_screen_fades_as_the_middle_of_its_frame_did`, `a_fading_tree_is_within_its_pixels_anywhere_on_any_screen` |
+| the patch level that carries trees is the same on every screen, and the trees restate their pixels as the far terrain does (§11) | `the_tree_level_is_every_screens`, `the_trees_restate_their_pixels_as_the_far_terrain_does` |
 | a tree is whole to 1.3 to 1.9 km at 1080 rows and gone at 1.6 to 2.2 km (`FULL_PX`, `GONE_PX`) | `a_tree_fades_between_full_and_gone_by_its_size_on_screen` |
 | the shader drops only trees off screen: never one whose box the frustum can see, at either aspect | `the_shader_drops_only_trees_off_screen` |
 
@@ -3579,7 +3583,7 @@ fell to Low. Three changes since:
   within their reach plus `REACH_MARGIN` (64 blocks, chosen, not derived)
   of where the eye stood are worked out (`FarTreeSet::in_reach`) and
   uploaded only when `ReachCache` says they can have changed: the eye moved
-  past the margin, the anchor, the screen's height or the fade changed, the
+  past the margin, the anchor, the screen (§11) or the fade changed, the
   voxels' box moved, or a patch came or went within reach of where they
   were worked out. A standing eye -- every gate eye, however the camera
   turns -- works them out once; a flight, every 64 blocks it flies.
@@ -3970,6 +3974,36 @@ stretched that much more), a square one 1.17 times as coarse.
 measures quads and errors through the projection at points over the whole
 frame; the far view of before fails it on a 32:9 screen.
 
+**The far trees** (§9.16; `cubara_render::far_trees::px_per_block`) fade by
+a tree's size on screen, decided by its distance alone -- the camera
+turning fades nothing -- as the far selection is decided; so their sizes
+hold anywhere in the frame too, restated the same way. `FULL_PX` and
+`GONE_PX` were chosen as a tree's height at the middle of a 16:9 frame
+(the owner's choice of 3 pixels, on the gate's screen), and
+`ANYWHERE_PER_FADE_PX` (1.5449, that frame's corner stretch at 60 degrees)
+restates them in pixels anywhere: a 16:9 screen of any rows fades exactly
+as before (`a_16_9_screen_fades_as_the_middle_of_its_frame_did`), and on
+every screen of the sweep a fading tree is never taller anywhere in the
+frame than on a 16:9 screen's corners, and that tall at its own
+(`a_fading_tree_is_within_its_pixels_anywhere_on_any_screen`; in the
+middle's pixels, as #449 built it, a 32:9 screen's trees fade 1.52 times
+too tall at its sides). It is the far terrain's restatement in another unit
+-- the far terrain's sizes were counted in rows, the trees' at the middle
+of the frame, whose pixel is `2 tan 30 / (pi / 3)` of a row's
+(`the_trees_restate_their_pixels_as_the_far_terrain_does`) -- and it has to
+be: a screen then splits its patches as much further out as it draws its
+trees, so the patch level that carries trees is the same on every screen
+(`the_tree_level_is_every_screens`, 128 screens). With the trees in the
+middle's pixels and the far terrain anywhere, a 32:9 screen would draw its
+trees 1.52 times less far than it splits its patches, so its coarsest level
+with trees would be one finer than 16:9's (measured: 7,680 x 2,160 at Low,
+6 against 7), and a resize back to 16:9 would keep the patches of that level
+and show bare ground where their trees stand. Against #449's fade, a 32:9 screen
+draws its trees 1.52 times as far, a square one 0.84 times as far, the
+owner's 2,940 x 1,846 0.96 times (its far terrain is 4.6% coarser too).
+#449's second copy of the field of view (`FOV_Y_DEGREES`) is gone; the
+renderer's view is `Renderer::viewport`.
+
 **T1 and T4 over the sweep.** T1 holds at every edge of the derived rings in
 the pixels of the screen under test (`no_ring_edge_doubles_a_step_on_any_screen`,
 128 screens; the capped ones are held to the arena's rings and their worst
@@ -4031,9 +4065,10 @@ risers without T-junctions, is the one left for them, and it is not in this
 change.
 
 **What changes per screen**, at the gate's 1,920 x 1,080: nothing (the rings,
-the far view and the HUD are today's, pinned by tests). On more rows: the rings
-grow with the rows up to the arena's cap -- about 1.8x the voxel selection at
-1,440 rows -- and the far terrain's hole with them; on fewer: the rings stay
-about the gate's (the floors), the far terrain is coarser. On a wider screen:
-the rings do not change, the far terrain is finer by the corner stretch. Each
-is measured by `--bench gate --size W x H`.
+the far view, its trees and the HUD are today's, pinned by tests). On more
+rows: the rings grow with the rows up to the arena's cap -- about 1.8x the
+voxel selection at 1,440 rows -- and the far terrain's hole with them; on
+fewer: the rings stay about the gate's (the floors), the far terrain is
+coarser. On a wider screen: the rings do not change, the far terrain is
+finer by the corner stretch and its trees are drawn as much further out.
+Each is measured by `--bench gate --size W x H`.
