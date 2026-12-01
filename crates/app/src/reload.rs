@@ -107,7 +107,8 @@ pub fn bands(
 ) -> Vec<u8> {
     let (width, rows) = (finished.width, finished.height);
     let mut out = vec![SKY; (width * rows) as usize];
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    // The machine's threads as the game counts them (`threads`, #454).
+    let threads = crate::threads::ThreadBudget::of_this_machine().cores.max(1);
     let per = (rows as usize).div_ceil(threads).max(1) * width as usize;
     let height = &height;
     std::thread::scope(|scope| {
