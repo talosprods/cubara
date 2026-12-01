@@ -101,6 +101,23 @@ pub(crate) fn see_through_pixels(frame: &Frame) -> Vec<u32> {
         .collect()
 }
 
+/// **Of a settled frame's see-through `candidates`
+/// ([`see_through_pixels`]), the holes in the ground** (issue #461): those
+/// still showing nothing with land on all four sides in `bare`, the same
+/// frame drawn without the trees' instances (`Renderer::set_trees_shown`);
+/// and, second, the rest -- sky enclosed only with the trees drawn, under a
+/// canopy or beside a trunk: a tree's outline, which is #433's measure
+/// (one tree at every distance), not a hole. A hole in the ground is
+/// enclosed whatever stands on it. Both in order.
+#[cfg(test)]
+pub(crate) fn holes_in_the_ground(candidates: &[u32], bare: &Frame) -> (Vec<u32>, Vec<u32>) {
+    let enclosed = see_through_pixels(bare);
+    candidates
+        .iter()
+        .copied()
+        .partition(|i| enclosed.binary_search(i).is_ok())
+}
+
 /// The longest run of frames, at the flight's 60 Hz, that a pixel may show
 /// nothing between two frames of land and still count as a hole rather than
 /// sky it really looks at: half a second. Longer gaps are caught by the kept
@@ -2577,10 +2594,16 @@ mod tests {
     /// history, every node and far tile the eye's selection wants, drawn as
     /// the game draws them, cleared to [`NOTHING`] -- and its see-through
     /// pixels ([`see_through_pixels`]): one line per eye that shows any.
-    /// `CUBARA_SETTLED_ONLY=TEXT` keeps only the eyes whose name holds it;
-    /// `CUBARA_SETTLED_FRAMES=DIR` writes each frame that shows any there,
-    /// the pixels ringed. `None` without a GPU.
-    fn settled_see_through(mut poses: Vec<(String, [f32; 3], [f32; 3])>) -> Option<Vec<String>> {
+    /// With `ground_only`, only the holes in the ground count
+    /// ([`holes_in_the_ground`]: a frame that shows any is drawn again
+    /// without the trees' instances, and what that frame no longer encloses
+    /// is named and left out). `CUBARA_SETTLED_ONLY=TEXT` keeps only the
+    /// eyes whose name holds it; `CUBARA_SETTLED_FRAMES=DIR` writes each
+    /// frame that shows any there, the pixels ringed. `None` without a GPU.
+    fn settled_see_through(
+        mut poses: Vec<(String, [f32; 3], [f32; 3])>,
+        ground_only: bool,
+    ) -> Option<Vec<String>> {
         if let Ok(only) = std::env::var("CUBARA_SETTLED_ONLY") {
             poses.retain(|(name, _, _)| name.contains(&only));
         }
@@ -2599,8 +2622,25 @@ mod tests {
             settled.settle(&flight, eye);
             let frame = settled.renderer.read_frame()?;
             let land = land_of(&frame).iter().filter(|l| **l).count();
-            let through = see_through_pixels(&frame);
+            let mut through = see_through_pixels(&frame);
             let width = frame.width;
+            if ground_only && !through.is_empty() {
+                settled.renderer.set_trees_shown(false);
+                settled.frame(&flight, eye);
+                let bare = settled.renderer.read_frame()?;
+                settled.renderer.set_trees_shown(true);
+                let (holes, under_trees) = holes_in_the_ground(&through, &bare);
+                through = holes;
+                let at: Vec<(u32, u32)> = under_trees
+                    .iter()
+                    .map(|&i| (i % width, i / width))
+                    .collect();
+                println!(
+                    "{name}: {} enclosed only with the trees drawn (a tree's outline, not counted): {:?}",
+                    at.len(),
+                    &at[..at.len().min(12)]
+                );
+            }
             let at: Vec<(u32, u32)> = through.iter().map(|&i| (i % width, i / width)).collect();
             println!(
                 "{name}: eye {eye:?}, land on {land} pixels, {} see-through {:?}",
@@ -2663,7 +2703,7 @@ mod tests {
                 down.look,
             ));
         }
-        let Some(found) = settled_see_through(poses) else {
+        let Some(found) = settled_see_through(poses, false) else {
             cubara_render::headless::skip_or_require_gpu(
                 "the_down_flights_pit_floor_shows_nothing_through_it_settled",
             );
@@ -2675,18 +2715,53 @@ mod tests {
         );
     }
 
-    /// **A settled frame shows nothing through land** (issue #460), by
-    /// [`see_through_pixels`]' rule -- the flight's `inside_land` -- at the
-    /// gate's three eyes (`bench::GATE_EYES`), four ways each, pitched as
-    /// `--bench gate` turns them; and with `CUBARA_SETTLED_EVERY=S`, every
-    /// `S` seconds along the gate's four flights (`CUBARA_SETTLED_FLIGHTS=low,down`:
-    /// only those). See [`settled_see_through`] for the other switches.
+    /// `look` turned level: the same way across the ground, pitched neither
+    /// up nor down -- how [`settled_frames_show_nothing_through_land`] looks
+    /// (issue #461).
     ///
-    /// **Red at the time of writing, for a class this test found and #460
-    /// does not fix**: at the ground eye (8, 40, 8), 2 or 3 single pixels a
-    /// direction, 900 to 2,000 blocks out, just under a far ridge's skyline
-    /// -- the far terrain's range (main draws them too). GPU-backed; about
-    /// ten seconds an eye.
+    /// **Under a level look only a hole, or an overhang, can enclose sky.**
+    /// Every column of the screen is then a vertical plane through the eye:
+    /// the ray through a pixel and the ray through the pixel above it go the
+    /// same way across the ground, the upper one higher. Ground that is
+    /// solid from below up to its top -- every level's, and the far
+    /// terrain's, are -- stops the lower ray wherever it stops the upper
+    /// one, so a pixel showing nothing under one showing land is a hole in
+    /// what is drawn, or sky under an overhang (a tree's canopy:
+    /// [`holes_in_the_ground`] leaves those out). A pitched look tilts the
+    /// columns: vertical edges lean across them, and two silhouettes at
+    /// different depths can leave a sliver of sky thinner than a pixel
+    /// between their edges, with land on all four sides of the one pixel
+    /// whose centre it crosses. That is the drawn ground's own outline, not
+    /// a hole: nine of the ten pixels the ground eye showed pitched (#461),
+    /// each a ray that clears the drawn ground; the tenth was sky under a
+    /// canopy.
+    fn level(look: [f32; 3]) -> [f32; 3] {
+        assert!(
+            look[0] != 0.0 || look[2] != 0.0,
+            "a look straight up or down has no level form: {look:?}"
+        );
+        [look[0], 0.0, look[2]]
+    }
+
+    /// **A settled frame shows nothing through land** (issues #460, #461),
+    /// by [`see_through_pixels`]' rule -- the flight's `inside_land` -- at
+    /// the gate's three eyes (`bench::GATE_EYES`), four ways each; and with
+    /// `CUBARA_SETTLED_EVERY=S`, every `S` seconds along the gate's four
+    /// flights (`CUBARA_SETTLED_FLIGHTS=low,down`: only those). See
+    /// [`settled_see_through`] for the other switches.
+    ///
+    /// **It counts holes in the ground, not outlines** (#461). Every look
+    /// is level ([`level`]): pitched as `--bench gate` turns them, the
+    /// ground eye showed 2 or 3 single pixels a direction just under far
+    /// ridges' skylines -- slivers between two leaning edges at different
+    /// depths, each a ray that clears the drawn ground, the far terrain and
+    /// level 3 closed, no face missing (`docs/PHASE3_ARCHITECTURE.md`
+    /// §9.8). And a pixel counts only if the frame drawn without the trees'
+    /// instances still encloses it ([`holes_in_the_ground`]): sky under a
+    /// canopy is a tree's outline, #433's measure. The pitched check of a
+    /// hole the morph opened stays with its own test,
+    /// [`the_down_flights_pit_floor_shows_nothing_through_it_settled`].
+    /// GPU-backed; about ten seconds an eye.
     #[test]
     #[ignore = "GPU, settles eyes from nothing: cargo test --release -p cubara settled_frames_show -- --ignored --nocapture"]
     fn settled_frames_show_nothing_through_land() {
@@ -2698,7 +2773,8 @@ mod tests {
                 poses.push((
                     format!("{} looking {}", gate.name, ["+x", "+z", "-x", "-z"][k]),
                     gate.eye,
-                    [yaw.cos(), -0.25, yaw.sin()],
+                    // The look `--bench gate` turns, levelled.
+                    level([yaw.cos(), -0.25, yaw.sin()]),
                 ));
             }
         }
@@ -2712,12 +2788,12 @@ mod tests {
                 let f = gate_flight(name);
                 let mut t = every;
                 while t < f.seconds {
-                    poses.push((format!("{name} at {t:.2} s"), eye_at(&f, t), f.look));
+                    poses.push((format!("{name} at {t:.2} s"), eye_at(&f, t), level(f.look)));
                     t += every;
                 }
             }
         }
-        let Some(found) = settled_see_through(poses) else {
+        let Some(found) = settled_see_through(poses, true) else {
             cubara_render::headless::skip_or_require_gpu(
                 "settled_frames_show_nothing_through_land",
             );
@@ -3198,6 +3274,50 @@ mod tests {
             .collect();
         assert_eq!(at, vec![(2, 1), (3, 2), (4, 3)]);
         assert!(see_through_pixels(&picture(&["###", "###", "###"])).is_empty());
+    }
+
+    /// **A hole in the ground is enclosed whatever stands on it; sky under
+    /// a canopy is not a hole** (issue #461). In the frame as drawn, (1, 1)
+    /// and (5, 1) both show nothing with land on four sides; drawn without
+    /// the trees' instances, the land above (1, 1) -- a canopy -- is gone
+    /// and that pixel is open sky, while (5, 1) is still enclosed by ground.
+    #[test]
+    fn a_hole_in_the_ground_is_enclosed_without_the_trees_too() {
+        let drawn = picture(&[
+            "#########", // the canopy over (1, 1)
+            "#.###.###", // (1, 1) and (5, 1)
+            "#########",
+        ]);
+        let bare = picture(&[
+            "...######", // no canopy: sky over (1, 1)
+            "#.###.###",
+            "#########",
+        ]);
+        let width = drawn.width;
+        let candidates = see_through_pixels(&drawn);
+        assert_eq!(candidates, vec![width + 1, width + 5]);
+        let (holes, under_trees) = holes_in_the_ground(&candidates, &bare);
+        assert_eq!(holes, vec![width + 5], "the hole in the ground");
+        assert_eq!(under_trees, vec![width + 1], "the sky under the canopy");
+        // Nothing drawn differently without the trees: every candidate stays.
+        let (holes, under_trees) = holes_in_the_ground(&candidates, &drawn);
+        assert_eq!(holes, candidates);
+        assert!(under_trees.is_empty());
+    }
+
+    /// **A level look keeps its way across the ground and drops its pitch**
+    /// (issue #461): the gate's looks and every gate flight's -- the down
+    /// flight's too, which looks down at 0.8 of its length -- have a way
+    /// across the ground, so each has a level form, as long across it.
+    #[test]
+    fn a_level_look_keeps_its_way_across_the_ground() {
+        assert_eq!(level([1.0, -0.25, 0.3]), [1.0, 0.0, 0.3]);
+        for name in ["low", "high", "down", "peak"] {
+            let look = gate_flight(name).look;
+            let levelled = level(look);
+            assert_eq!(levelled[1], 0.0, "{name}");
+            assert_eq!([levelled[0], levelled[2]], [look[0], look[2]], "{name}");
+        }
     }
 
     /// **Land drawn, then missing, is flicker; land never drawn yet is
