@@ -163,13 +163,43 @@ impl Lines {
     }
 }
 
+/// Which T-junctions [`watertight`] splits; every copy of a plane vertex
+/// gets one seal direction whichever it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Split {
+    /// None: each T-junction keeps whatever overlap the one direction per
+    /// vertex leaves across its long edge -- none at all where both ends of
+    /// the long edge are pushed back into its quad.
+    Never,
+    /// Those the one direction per vertex left with less overlap across the
+    /// long edge than the mesher's own push gave every T-junction: its point
+    /// pushed into the long quad and both ends of the long edge out of it
+    /// ([`t_junction_keeps_its_overlap`]). The rest are as main draws them.
+    Weakened,
+    /// Every one: no T-junction left in a plane of still faces.
+    Always,
+}
+
+/// Whether a T-junction keeps the overlap the mesher's per-quad push gave
+/// it across its long edge, in the seal directions the pass gives:
+/// the point `p` pushed into the long quad (`into`), and both ends of the
+/// edge pushed out of it (`from_out`, `to_out`). Then, to first order, the
+/// short quads' corner lies two pushes inside the long quad's edge, as on
+/// main; with one end pushed back it lies less, with both none.
+pub fn t_junction_keeps_its_overlap(into: bool, from_out: bool, to_out: bool) -> bool {
+    into && from_out && to_out
+}
+
 /// `mesh` -- a greedy mesher's quads, four vertices and six indices each,
-/// grouped by face ([`Mesh::group_by_face`]) -- with no crack between two
-/// faces of one plane: see the module.
-pub fn watertight(mesh: &Mesh) -> Mesh {
+/// grouped by face ([`Mesh::group_by_face`]) -- with one seal direction for
+/// every copy of a plane vertex, and the T-junctions `split` says split:
+/// see the module. With [`Split::Never`] the mesh keeps its vertices and
+/// indices; only the copies' seal corners change.
+pub fn watertight(mesh: &Mesh, split: Split) -> Mesh {
     debug_assert_eq!(mesh.vertices.len() % 4, 0, "a mesh of whole quads");
     debug_assert!(mesh.vertices.iter().all(|v| !v.is_inserted()), "made watertight twice");
     let quads: Vec<Quad> = mesh.vertices.chunks(4).map(quad_of).collect();
+    let splitting = split != Split::Never;
 
     // Per plane: where the fixed quads' corners are, and every point on the
     // boundary of a quad that moves or has no area -- a fixed corner there
@@ -179,6 +209,9 @@ pub fn watertight(mesh: &Mesh) -> Mesh {
     for (k, q) in quads.iter().enumerate() {
         let key = (q.face as u8, q.plane);
         if q.fixed {
+            if !splitting {
+                continue;
+            }
             let l = lines.entry(key).or_default();
             for v in &mesh.vertices[4 * k..4 * k + 4] {
                 let [a, b] = in_plane(*v);
@@ -206,17 +239,17 @@ pub fn watertight(mesh: &Mesh) -> Mesh {
     }
     let is_held = |key: &PlaneKey, p: [i32; 2]| held.get(key).is_some_and(|h| h.contains(&p));
 
-    // Per fixed quad and edge (k, from corner i to i + 1 in the quad's own
-    // order): the points to split it at, in order from corner i.
-    let mut splits: HashMap<(usize, usize), Vec<[i32; 2]>> = HashMap::new();
-    // Per plane vertex: the quadrants its fixed faces cover.
+    // Per plane vertex: the quadrants its fixed faces cover. And per fixed
+    // quad and edge (k, from corner i to i + 1 in the quad's own order) the
+    // T-junctions on it -- the plane's other fixed corners inside it, in
+    // order from corner i -- in the quads' order.
     let mut cover: HashMap<(PlaneKey, [i32; 2]), u8> = HashMap::new();
+    let mut junctions: Vec<((usize, usize), Vec<[i32; 2]>)> = Vec::new();
     for (k, q) in quads.iter().enumerate() {
         if !q.fixed {
             continue;
         }
         let key = (q.face as u8, q.plane);
-        let l = &lines[&key];
         let corners: Vec<[i32; 2]> = mesh.vertices[4 * k..4 * k + 4]
             .iter()
             .map(|&v| in_plane(v))
@@ -224,6 +257,10 @@ pub fn watertight(mesh: &Mesh) -> Mesh {
         for &c in &corners {
             *cover.entry((key, c)).or_default() |= covers(q.rect, c);
         }
+        if !splitting {
+            continue;
+        }
+        let l = &lines[&key];
         for i in 0..4 {
             let (from, to) = (corners[i], corners[(i + 1) % 4]);
             let mut points: Vec<[i32; 2]> = if from[0] == to[0] {
@@ -246,22 +283,86 @@ pub fn watertight(mesh: &Mesh) -> Mesh {
             // In order from `from` to `to`.
             let dist = |p: [i32; 2]| (p[0] - from[0]).abs() + (p[1] - from[1]).abs();
             points.sort_by_key(|&p| dist(p));
-            for &p in &points {
-                *cover.entry((key, p)).or_default() |= covers(q.rect, p);
-            }
-            splits.insert((k, i), points);
+            junctions.push(((k, i), points));
         }
     }
 
-    // The seal direction of a fixed quad's vertex at `p`: the plane's, where
-    // everything at `p` is fixed and two faces share an edge there.
-    let push_at = |q: &Quad, p: [i32; 2]| -> Option<(bool, bool)> {
-        let key = (q.face as u8, q.plane);
+    // The seal direction at `p` of a fixed face of the plane `key`: the
+    // plane's, where everything at `p` is fixed and two faces share an edge
+    // there; `None` keeps each copy's own.
+    let push_in = |cover: &HashMap<(PlaneKey, [i32; 2]), u8>, key: PlaneKey, p: [i32; 2]| {
         if is_held(&key, p) {
             return None;
         }
         cover.get(&(key, p)).and_then(|&mask| plane_push(mask))
     };
+
+    // The T-junctions split, per quad edge, and the plane's cover with the
+    // long quads' share of each split point.
+    let mut splits: HashMap<(usize, usize), Vec<[i32; 2]>> = HashMap::new();
+    let mut chosen: HashSet<(usize, usize, [i32; 2])> = HashSet::new();
+    if split == Split::Always {
+        chosen = junctions
+            .iter()
+            .flat_map(|&((k, i), ref points)| points.iter().map(move |&p| (k, i, p)))
+            .collect();
+    }
+    // `Weakened`: those the seal directions leave short of main's overlap,
+    // until none is -- a split adds the long quad's cover at its point,
+    // which can turn the directions at other points. Each round takes every
+    // one short against the same cover, so the order is not the answer's.
+    while split == Split::Weakened {
+        let short: Vec<(usize, usize, [i32; 2])> = junctions
+            .iter()
+            .flat_map(|&((k, i), ref points)| points.iter().map(move |&p| (k, i, p)))
+            .filter(|t| !chosen.contains(t))
+            .filter(|&(k, i, p)| {
+                let q = &quads[k];
+                let key = (q.face as u8, q.plane);
+                let (fv, tv) = (mesh.vertices[4 * k + i], mesh.vertices[4 * k + (i + 1) % 4]);
+                let (from, to) = (in_plane(fv), in_plane(tv));
+                // The axis across the edge, and whether out of the long quad
+                // is `+` along it.
+                let across = usize::from(from[0] != to[0]);
+                let out_plus = from[across] == q.rect[2 * across + 1];
+                let plus = |dir: (bool, bool)| if across == 0 { dir.0 } else { dir.1 };
+                let out = |v: Vertex, at: [i32; 2]| {
+                    plus(push_in(&cover, key, at).unwrap_or(v.corner())) == out_plus
+                };
+                // A point's copies are corners of quads beyond the edge: with
+                // no plane direction each is pushed out of its own, into `q`.
+                let into = push_in(&cover, key, p).is_none_or(|d| plus(d) != out_plus);
+                !t_junction_keeps_its_overlap(into, out(fv, from), out(tv, to))
+            })
+            .collect();
+        if short.is_empty() {
+            break;
+        }
+        for (k, i, p) in short {
+            let q = &quads[k];
+            *cover.entry(((q.face as u8, q.plane), p)).or_default() |= covers(q.rect, p);
+            chosen.insert((k, i, p));
+        }
+    }
+    for ((k, i), points) in junctions {
+        let kept: Vec<[i32; 2]> = points
+            .into_iter()
+            .filter(|&p| chosen.contains(&(k, i, p)))
+            .collect();
+        if kept.is_empty() {
+            continue;
+        }
+        if split == Split::Always {
+            let q = &quads[k];
+            for &p in &kept {
+                *cover.entry(((q.face as u8, q.plane), p)).or_default() |= covers(q.rect, p);
+            }
+        }
+        splits.insert((k, i), kept);
+    }
+
+    // The seal direction of a fixed quad's vertex at `p`.
+    let push_at = |q: &Quad, p: [i32; 2]| push_in(&cover, (q.face as u8, q.plane), p);
 
     let mut out = Mesh {
         vertices: mesh.vertices.clone(),
@@ -458,7 +559,7 @@ mod tests {
     /// alike, so the triangles on either side of it have the same corners.
     #[test]
     fn a_t_junction_is_split_and_every_copy_pushed_alike() {
-        let w = watertight(&a_t());
+        let w = watertight(&a_t(), Split::Always);
         let inserted: Vec<Vertex> = w.vertices.iter().copied().filter(|v| v.is_inserted()).collect();
         assert_eq!(inserted.iter().map(|&v| at(v)).collect::<Vec<_>>(), vec![[2, 1]]);
         assert_eq!(w.triangle_count(), 7, "A: three pieces, B and C two each");
@@ -490,7 +591,7 @@ mod tests {
     /// and, along the edge, `+`.
     #[test]
     fn the_plane_pushes_its_outline_out_of_itself() {
-        let w = watertight(&a_t());
+        let w = watertight(&a_t(), Split::Always);
         let push = |p: [u32; 2]| w.vertices.iter().find(|&&v| at(v) == p).map(|v| v.corner());
         assert_eq!(push([0, 0]), Some((false, false)));
         assert_eq!(push([2, 0]), Some((true, false)));
@@ -503,7 +604,7 @@ mod tests {
     /// tile coordinate between its corners'.
     #[test]
     fn a_point_on_a_ramp_carries_the_ramps_shade() {
-        let w = watertight(&a_t());
+        let w = watertight(&a_t(), Split::Always);
         let v = w.vertices.iter().copied().find(|v| v.is_inserted()).expect("one");
         let open = v.own_openness().expect("its own openness");
         assert!((open - 2.0 / 3.0).abs() <= 0.5 / 255.0 + 1e-6, "{open}");
@@ -535,7 +636,7 @@ mod tests {
                 // The other diagonal, as `push_quad` picks it by the AO.
                 m.indices[..6].copy_from_slice(&[1, 2, 3, 1, 3, 0]);
             }
-            let w = watertight(&m);
+            let w = watertight(&m, Split::Always);
             assert!(w.is_grouped_by_face());
             let pieces: Vec<[[f64; 2]; 3]> = w
                 .indices
@@ -564,7 +665,7 @@ mod tests {
         for v in &mut m.vertices[8..12] {
             *v = v.with_morph(1, 1.0);
         }
-        let w = watertight(&m);
+        let w = watertight(&m, Split::Always);
         assert!(w.vertices.iter().all(|v| !v.is_inserted()), "split at a moving corner");
         assert_eq!(w.indices, m.indices);
         // (2, 1): `A`'s edge, `B`'s top-left corner, `C`'s bottom-left.
@@ -582,7 +683,7 @@ mod tests {
     #[test]
     fn the_quads_are_still_read_off_a_watertight_mesh() {
         let m = a_t();
-        let w = watertight(&m);
+        let w = watertight(&m, Split::Always);
         let before: Vec<Vec<[u32; 2]>> = m.quads().map(|q| q.iter().map(|&v| at(v)).collect()).collect();
         let after: Vec<Vec<[u32; 2]>> = w.quads().map(|q| q.iter().map(|&v| at(v)).collect()).collect();
         assert_eq!(before, after);

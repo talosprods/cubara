@@ -308,7 +308,7 @@ fn the_check_sees_a_t_junction_and_split_copies() {
     assert!(!l.split_copies.is_empty(), "{l:?}");
     // Made watertight: neither.
     m.group_by_face();
-    let w = cubara_voxel::watertight(&m);
+    let w = cubara_voxel::watertight(&m, cubara_voxel::Split::Always);
     let l = leaks(&w);
     assert!(l.t_junctions.is_empty() && l.split_copies.is_empty(), "{l:?}");
 }

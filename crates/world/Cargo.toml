@@ -14,3 +14,9 @@ cubara-voxel = { path = "../voxel" }
 # #423): a measurement build, so the two rules can be flown against each
 # other. Off by default; the game draws by the mean.
 top-rule-max = []
+# How far the watertight pass goes on a coarse mesh (`Watertight`, issue
+# #469): measurement builds, so the variants can be flown and benched
+# against each other. Neither on: T-junctions split at every coarse level.
+watertight-seal = []
+watertight-split-weakened = []
+watertight-split-l3 = []

@@ -1144,6 +1144,13 @@ fn main() {
             cubara_world::TOP_RULE
         );
     }
+    // Likewise the watertight pass's variant (issue #469).
+    if cubara_world::mesh::WATERTIGHT != cubara_world::mesh::Watertight::SplitAll {
+        eprintln!(
+            "WATERTIGHT: {:?} -- a measurement build: coarse T-junctions are not split at every level",
+            cubara_world::mesh::WATERTIGHT
+        );
+    }
 
     let args: Vec<String> = std::env::args().collect();
     let paths = match paths::SavePaths::from_args(&args) {

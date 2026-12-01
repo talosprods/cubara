@@ -271,6 +271,31 @@ pub fn mesh_node_with(
     )
 }
 
+/// [`mesh_node`]'s faces as the mesher makes them, before the watertight
+/// pass ([`Watertight`]): whole quads, the morph baked in. What a census
+/// or a study draws each variant from ([`Watertight::drawn`]), so the
+/// variants are weighed on one meshing.
+pub fn mesh_node_faces(
+    world: &WorldSnapshot,
+    registry: &BlockRegistry,
+    layer_of: &dyn Fn(&str) -> u32,
+    node: NodeKey,
+    blocks: TerrainBlocks,
+) -> Option<NodeGeometry> {
+    let chunk = world.node_at(node, blocks)?;
+    let parents = |parent| parent_faces(world, registry, layer_of, parent, blocks);
+    let columns = morph_columns(world, node, blocks, &parents);
+    mesh_faces_with(
+        world,
+        registry,
+        layer_of,
+        node,
+        blocks,
+        &chunk,
+        columns.as_ref(),
+    )
+}
+
 /// The distance morph's columns for `node` ([`crate::morph::node_columns`]),
 /// with its parent's faces for the colour morph; `None` at a level that
 /// does not morph.
@@ -379,11 +404,11 @@ impl<'a> NeighbourBlocks<'a> {
 /// source, `docs/PHASE3_ARCHITECTURE.md` §9.6); `None` meshes it as built.
 ///
 /// **A coarse node is drawn watertight** ([`cubara_voxel::watertight`],
-/// issue #469, `docs/PHASE3_ARCHITECTURE.md` §9.18): no T-junction between
-/// two of its faces in one plane that the morph leaves still, and one seal
-/// direction for every copy of a vertex there, so the rasterizer closes
-/// every such edge at any angle. Level 0 is drawn as the mesher makes it
-/// (§9.18 says why, and what it would cost).
+/// issue #469, `docs/PHASE3_ARCHITECTURE.md` §9.18), as far as this build's
+/// [`WATERTIGHT`] goes: one seal direction for every copy of a vertex in a
+/// plane of faces the morph leaves still, and, where it splits, no
+/// T-junction between two of them either. Level 0 is drawn as the mesher
+/// makes it (§9.18 says why, and what it would cost).
 #[allow(clippy::too_many_arguments)]
 fn mesh_chunk_with(
     world: &WorldSnapshot,
@@ -396,11 +421,75 @@ fn mesh_chunk_with(
 ) -> Option<NodeGeometry> {
     let mut geometry =
         mesh_faces_with(world, registry, layer_of, node, blocks, chunk, columns)?;
-    if node.level >= 1 {
-        geometry.mesh = cubara_voxel::watertight(&geometry.mesh);
-    }
+    geometry.mesh = WATERTIGHT.drawn(node.level, geometry.mesh);
     Some(geometry)
 }
+
+/// How far the watertight pass goes on a coarse node's mesh (issue #469,
+/// `docs/PHASE3_ARCHITECTURE.md` §9.18). **A measurement switch, not a
+/// setting**: the build draws by one of them, [`WATERTIGHT`], and the
+/// others are built to be flown and benched against it.
+///
+/// Every one gives each copy of a vertex in a plane of still faces one seal
+/// direction -- what closes the shared vertices #469's level-3 eyes opened
+/// at. They differ in the T-junctions they split
+/// ([`cubara_voxel::watertight::Split`]), each one vertex and one triangle
+/// more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Watertight {
+    /// One seal direction per plane vertex, no T-junction split: not a
+    /// triangle more, and some T-junctions left with no overlap at all.
+    Seal,
+    /// [`Seal`](Self::Seal), and the T-junctions it leaves short of the
+    /// overlap the mesher's own push gave them split, at every coarse level:
+    /// every T-junction left is as main draws it.
+    SplitWeakened,
+    /// [`Seal`](Self::Seal), and every T-junction of level 3 split -- where
+    /// most of them are, on the risers of the coarsest level.
+    SplitLevel3,
+    /// [`Seal`](Self::Seal), and every T-junction of every coarse level
+    /// split: watertight in every still plane by construction.
+    SplitAll,
+}
+
+impl Watertight {
+    /// The T-junctions this variant splits at a coarse `level`.
+    pub const fn split(self, level: u32) -> cubara_voxel::watertight::Split {
+        use cubara_voxel::watertight::Split;
+        match self {
+            Self::Seal => Split::Never,
+            Self::SplitWeakened => Split::Weakened,
+            Self::SplitLevel3 if level >= 3 => Split::Always,
+            Self::SplitLevel3 => Split::Never,
+            Self::SplitAll => Split::Always,
+        }
+    }
+
+    /// `mesh`, a `level` node's faces as the mesher makes them, as this
+    /// variant draws them: level 0 unchanged, a coarse level through
+    /// [`cubara_voxel::watertight()`].
+    pub fn drawn(self, level: u32, mesh: Mesh) -> Mesh {
+        if level == 0 {
+            return mesh;
+        }
+        cubara_voxel::watertight(&mesh, self.split(level))
+    }
+}
+
+/// The variant this build draws by: [`Watertight::SplitAll`], unless built
+/// with one of the features `watertight-seal`, `watertight-split-weakened`
+/// or `watertight-split-l3` (`cargo build --release --features
+/// watertight-seal`), so the variants can be flown and benched against each
+/// other. Fixed at build time, like [`crate::TOP_RULE`].
+pub const WATERTIGHT: Watertight = if cfg!(feature = "watertight-seal") {
+    Watertight::Seal
+} else if cfg!(feature = "watertight-split-weakened") {
+    Watertight::SplitWeakened
+} else if cfg!(feature = "watertight-split-l3") {
+    Watertight::SplitLevel3
+} else {
+    Watertight::SplitAll
+};
 
 /// [`mesh_chunk_with`]'s faces as the mesher makes them -- whole quads, as
 /// a parent's are read for the colour morph ([`parent_faces`]): the same

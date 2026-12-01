@@ -51,4 +51,4 @@ pub use storage::{ChunkPayloadError, ChunkStorage};
 pub use structure::{StructureDef, StructureError, StructureRegistry};
 pub use tree_shape::{tree_bounds, tree_part_at, TreePart};
 pub use voxel::{face_ao_of, riser_map, Chunk, MeshContext, MorphColumns};
-pub use watertight::watertight;
+pub use watertight::{watertight, Split};
