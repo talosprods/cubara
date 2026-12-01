@@ -149,6 +149,13 @@ impl Selection {
         !self.nodes.contains(&node) && self.roots.contains(&root_of(node))
     }
 
+    /// Whether `node`'s space has left the render distance: nothing
+    /// selected draws it ([`tiling`](Self::tiling) is empty). Its ground
+    /// is the far terrain's now ([`NodeStreaming::hand_over`]).
+    fn beyond(&self, node: NodeKey) -> bool {
+        !self.nodes.contains(&node) && !self.roots.contains(&root_of(node))
+    }
+
     /// **The selected nodes that draw `node`'s space now**, into `out`:
     /// `node` itself; or the one selected node it lies in, however many
     /// levels coarser (it merged); or the selected nodes that lie in it,
@@ -991,6 +998,12 @@ pub struct NodeStreaming {
     /// leave in the same `apply_node_updates` call that brings the last of
     /// it in.
     held: NodeSet,
+    /// Drawn nodes whose space has left the render distance, still drawn
+    /// until the far terrain draws their ground ([`hand_over`](Self::hand_over),
+    /// #465). Leaving at once, they left the old box's ground drawn by
+    /// nothing after a jump of a kilometre or more, for as long as the far
+    /// terrain took to generate it.
+    beyond: NodeSet,
     /// The centre of the last search applied: what `visible` was worked out
     /// around.
     searched: Option<ChunkCoord>,
@@ -1245,6 +1258,7 @@ impl NodeStreaming {
             mesh_pool: MeshPool::new(threads.mesh, threads.slow),
             resident: NodeSet::default(),
             held: NodeSet::default(),
+            beyond: NodeSet::default(),
             searched: None,
             far_hole: ([0; 3], [0; 3]),
             far_want: ([0; 3], [0; 3]),
@@ -1357,6 +1371,7 @@ impl NodeStreaming {
         // so draining `resident` unloads both.
         let unload = self.resident.drain().map(to_node_id).collect();
         self.held.clear();
+        self.beyond.clear();
         // Pending swaps are for terrain that no longer exists either; none of
         // them landed, so none is counted.
         self.swap_pending.clear();
@@ -1489,11 +1504,20 @@ impl NodeStreaming {
             mark_stale(&mut self.swap_pending, node, &self.selection, done.frame);
         }
         let Stale {
-            leave: unload_now,
+            leave,
             hold: held,
             seen,
             replacing,
         } = self.leave_or_hold(resident_stale);
+        // **Ground that leaves the voxels' box stays drawn until the far
+        // terrain draws it** (#465): a node whose space has left the render
+        // distance waits for [`hand_over`](Self::hand_over) -- the rule of
+        // #454 across the hand-over to the far terrain as well. A node
+        // waiting so is stale again on every answer, so it is decided
+        // afresh: back in the render distance, it is the selection's again.
+        let (beyond, unload_now): (Vec<NodeKey>, Vec<NodeKey>) =
+            leave.into_iter().partition(|&n| self.selection.beyond(n));
+        self.beyond = beyond.into_iter().collect();
         // Nothing in flight is worth finishing once nothing asks for it --
         // not seen, and drawing no held node's space -- that is work, not
         // geometry, and cancelling it is what keeps walking back and forth
@@ -1584,6 +1608,38 @@ impl NodeStreaming {
         }
     }
 
+    /// **Let go of the nodes out of the render distance whose ground the
+    /// far terrain draws now** (#465): `takes_over` is the far terrain's
+    /// word (`FarStreaming::takes_over`), asked after it has been brought
+    /// up to date this frame, so the ground is drawn by one of the two in
+    /// every frame. With no far terrain, `|_| true`: nothing is waited for.
+    pub fn hand_over(&mut self, renderer: &mut Renderer, takes_over: impl Fn(NodeKey) -> bool) {
+        if self.beyond.is_empty() {
+            return;
+        }
+        let gone = self.take_over(takes_over);
+        if !gone.is_empty() {
+            renderer.apply_node_updates(gone, std::iter::empty());
+        }
+    }
+
+    /// [`hand_over`](Self::hand_over)'s bookkeeping, apart from the GPU:
+    /// the nodes that leave, in key order.
+    fn take_over(&mut self, takes_over: impl Fn(NodeKey) -> bool) -> Vec<NodeId> {
+        let mut gone: Vec<NodeKey> = self
+            .beyond
+            .iter()
+            .copied()
+            .filter(|&n| takes_over(n))
+            .collect();
+        gone.sort();
+        for n in &gone {
+            self.beyond.remove(n);
+            self.resident.remove(n);
+        }
+        gone.into_iter().map(to_node_id).collect()
+    }
+
     /// Whether the voxels draw everything the stand-in over the strip draws
     /// ([`strip_drawn`]), every mesh through the renderer's upload queue
     /// (`uploads` still in it).
@@ -1656,6 +1712,7 @@ impl NodeStreaming {
         !self.searching
             && !self.visibility_stale
             && self.held.is_empty()
+            && self.beyond.is_empty()
             && self.mesh_pool.in_flight().next().is_none()
             && self.far_hole == self.far_want
     }
@@ -2773,14 +2830,31 @@ mod tests {
     /// selected draws any of it -- leaves at once: the far terrain draws
     /// there.
     #[test]
-    fn a_node_out_of_the_render_distance_leaves_at_once() {
+    fn a_node_out_of_the_render_distance_stays_until_the_far_terrain_draws_its_ground() {
         let mut s = real_streaming();
         let center = ChunkCoord::new(3, 4, -2);
         let gone = NodeKey::new(3, [40, 0, 40]);
-        s.resident.insert(gone);
+        let other = NodeKey::new(3, [41, 0, 40]);
+        s.resident.extend([gone, other]);
         let answered = s.take_answer(answer_of(&s, center, selection_round(center), []));
-        assert_eq!(answered.unload, vec![to_node_id(gone)]);
-        assert!(s.held.is_empty() && !s.resident.contains(&gone));
+        // Not let go with the answer, nor held for a replacement: nothing
+        // selected draws its space.
+        assert!(answered.unload.is_empty(), "{:?}", answered.unload);
+        assert!(s.held.is_empty() && s.resident.contains(&gone));
+        assert_eq!(s.beyond.len(), 2);
+        assert!(!s.settled(), "ground waiting for the far terrain");
+        // The far terrain draws one of them: that one goes, the other stays.
+        assert!(s.take_over(|_| false).is_empty());
+        assert_eq!(s.take_over(|n| n == gone), vec![to_node_id(gone)]);
+        assert!(!s.resident.contains(&gone) && s.resident.contains(&other));
+        // Back in the render distance before it went: the selection's again.
+        let home = ChunkCoord::new(41 * 8, 4, 40 * 8);
+        s.take_answer(answer_of(&s, home, selection_round(home), [other]));
+        assert!(s.beyond.is_empty() && s.resident.contains(&other));
+        // With no far terrain nothing is waited for: the next hand-over.
+        s.take_answer(answer_of(&s, center, selection_round(center), []));
+        assert_eq!(s.take_over(|_| true), vec![to_node_id(other)]);
+        assert!(s.beyond.is_empty() && !s.resident.contains(&other));
     }
 
     /// An answer drops the links it found not worth remembering -- but not

@@ -1434,6 +1434,7 @@ pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkR
         nodes.update(renderer, game.world(), eye);
         let voxels = nodes.voxel_box(renderer, eye);
         far.update(renderer, eye, voxels);
+        nodes.hand_over(renderer, |n| far.takes_over(n));
         renderer.set_far_shown(nodes.far_in_sight(eye));
         renderer.render(
             camera,
@@ -1585,6 +1586,9 @@ impl Streamed {
         laps.lap(Phase::VoxelBox);
         self.far
             .update_lapped(&mut self.renderer, stream_eye, voxels, &mut laps);
+        let far = &self.far;
+        self.nodes
+            .hand_over(&mut self.renderer, |n| far.takes_over(n));
         self.renderer
             .set_far_shown(self.nodes.far_in_sight(stream_eye));
         laps.lap(Phase::VoxelBox);
