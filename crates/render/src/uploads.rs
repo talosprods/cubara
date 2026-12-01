@@ -48,6 +48,24 @@ use std::collections::{HashMap, VecDeque};
 
 use crate::arena::NodeId;
 
+/// A node to stop drawing, and how far it sinks first (issue #380, R6):
+/// its swap's `delta`, in blocks, when something replaces it on screen --
+/// it then holds and sinks over the fade before it leaves
+/// ([`crate::fade`]) -- and 0 when nothing does (it left the render
+/// distance, or nothing of it can be seen), which drops it at once, as
+/// every Remove did before. A bare [`NodeId`] is the second kind.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Leaving {
+    pub id: NodeId,
+    pub sink: f32,
+}
+
+impl From<NodeId> for Leaving {
+    fn from(id: NodeId) -> Self {
+        Self { id, sink: 0.0 }
+    }
+}
+
 /// The [`push`](Uploads::push) call that queued a step, used only to tell a
 /// swap's Remove apart from its batch's Inserts ([`ArenaOp::Remove`]'s
 /// `after`) -- opaque outside this module, never compared to anything but
@@ -62,8 +80,12 @@ enum ArenaOp<T> {
     Insert(NodeId, T),
     /// Stop drawing this node. `after` is the batch of Inserts this Remove
     /// must not apply before (`None` when nothing replaces the node) --
-    /// decision 1 of issue #390.
-    Remove { id: NodeId, after: Option<Batch> },
+    /// decision 1 of issue #390. `sink` is [`Leaving::sink`].
+    Remove {
+        id: NodeId,
+        after: Option<Batch>,
+        sink: f32,
+    },
 }
 
 fn op_id<T>(op: &ArenaOp<T>) -> NodeId {
@@ -81,9 +103,10 @@ pub(crate) trait Sink<T> {
     /// Try to place `item`'s geometry under `id`. `Err` hands `item` back
     /// whole so [`Uploads::drain`] can requeue it unchanged.
     fn try_insert(&mut self, id: NodeId, item: T) -> Result<(), T>;
-    /// Stop drawing `id`. Infallible -- freeing a slot cannot run out of
-    /// room the way taking one can.
-    fn remove(&mut self, id: NodeId);
+    /// Stop drawing `id`, sliding it out first by `sink` blocks if it is
+    /// more than 0 ([`Leaving`]). Infallible -- freeing a slot cannot run
+    /// out of room the way taking one can.
+    fn remove(&mut self, id: NodeId, sink: f32);
 }
 
 /// Node updates waiting for their turn.
@@ -144,7 +167,7 @@ impl<T> Uploads<T> {
     /// (#390) -- regardless of what order the queue later hands steps out in.
     pub(crate) fn push(
         &mut self,
-        to_unload: impl IntoIterator<Item = NodeId>,
+        to_unload: impl IntoIterator<Item = Leaving>,
         meshed: impl IntoIterator<Item = (NodeId, T)>,
     ) {
         let batch = Batch(self.next_batch);
@@ -160,8 +183,8 @@ impl<T> Uploads<T> {
         } else {
             None
         };
-        for id in to_unload {
-            self.enqueue(ArenaOp::Remove { id, after }, batch);
+        for Leaving { id, sink } in to_unload {
+            self.enqueue(ArenaOp::Remove { id, after, sink }, batch);
         }
     }
 
@@ -259,9 +282,9 @@ impl<T> Uploads<T> {
     /// runs after a failed Insert (#390 decision 3): steps that free space
     /// still land, but no Insert behind the failed one is attempted this
     /// call.
-    fn pop_ready_remove(&mut self) -> Option<NodeId> {
+    fn pop_ready_remove(&mut self) -> Option<Leaving> {
         match self.take(false) {
-            Some(ArenaOp::Remove { id, .. }) => Some(id),
+            Some(ArenaOp::Remove { id, sink, .. }) => Some(Leaving { id, sink }),
             Some(ArenaOp::Insert(..)) => unreachable!("take(false) never returns an Insert"),
             None => None,
         }
@@ -352,7 +375,7 @@ impl<T> Uploads<T> {
         let mut placed = 0usize;
         while let Some(op) = self.pop() {
             match op {
-                ArenaOp::Remove { id, .. } => sink.remove(id),
+                ArenaOp::Remove { id, sink: by, .. } => sink.remove(id, by),
                 ArenaOp::Insert(id, item) => match sink.try_insert(id, item) {
                     Ok(()) => {
                         self.in_flight_batch.remove(&id);
@@ -366,8 +389,8 @@ impl<T> Uploads<T> {
                         let mut freed_any = false;
                         while !over_budget() {
                             match self.pop_ready_remove() {
-                                Some(freed_id) => {
-                                    sink.remove(freed_id);
+                                Some(freed) => {
+                                    sink.remove(freed.id, freed.sink);
                                     freed_any = true;
                                 }
                                 None => break,
@@ -474,7 +497,7 @@ mod tests {
             }
         }
 
-        fn remove(&mut self, id: NodeId) {
+        fn remove(&mut self, id: NodeId, _sink: f32) {
             self.removed.push(id);
         }
     }
@@ -491,7 +514,7 @@ mod tests {
     fn a_node_is_dropped_only_after_what_replaces_it_is_uploaded() {
         let mut q = Uploads::new();
         // A parent (9) replaced by its children (1..=3).
-        q.push([id(9)], (1..=3).map(|n| (id(n), n)));
+        q.push([id(9).into()], (1..=3).map(|n| (id(n), n)));
         assert_eq!(
             drain_pop(&mut q),
             vec![
@@ -500,7 +523,8 @@ mod tests {
                 ArenaOp::Insert(id(3), 3),
                 ArenaOp::Remove {
                     id: id(9),
-                    after: Some(Batch(0))
+                    after: Some(Batch(0)),
+                    sink: 0.0,
                 },
             ],
             "the parent left before its children arrived"
@@ -512,16 +536,17 @@ mod tests {
     fn a_step_a_later_batch_overruled_is_skipped() {
         let mut q = Uploads::new();
         q.push([], [(id(1), 1)]);
-        q.push([id(1)], []);
+        q.push([id(1).into()], []);
         assert_eq!(
             drain_pop(&mut q),
             vec![ArenaOp::Remove {
                 id: id(1),
-                after: None
+                after: None,
+                sink: 0.0,
             }],
             "uploaded a node already dropped"
         );
-        q.push([id(2)], []);
+        q.push([id(2).into()], []);
         q.push([], [(id(2), 2)]);
         assert_eq!(
             drain_pop(&mut q),
@@ -534,7 +559,7 @@ mod tests {
     fn the_newest_step_for_a_node_wins_even_when_it_makes_the_node_wanted_again() {
         let mut q = Uploads::new();
         q.push([], [(id(1), 10)]);
-        q.push([id(1)], []);
+        q.push([id(1).into()], []);
         q.push([], [(id(1), 11)]);
         assert_eq!(
             drain_pop(&mut q),
@@ -548,7 +573,7 @@ mod tests {
     fn a_drop_still_waits_behind_the_uploads_queued_before_it() {
         let mut q = Uploads::new();
         q.push([], [(id(1), 1), (id(2), 2)]);
-        q.push([id(9)], [(id(3), 3)]);
+        q.push([id(9).into()], [(id(3), 3)]);
         assert_eq!(
             drain_pop(&mut q),
             vec![
@@ -557,7 +582,8 @@ mod tests {
                 ArenaOp::Insert(id(3), 3),
                 ArenaOp::Remove {
                     id: id(9),
-                    after: Some(Batch(1))
+                    after: Some(Batch(1)),
+                    sink: 0.0,
                 },
             ]
         );
@@ -566,19 +592,20 @@ mod tests {
     #[test]
     fn clear_leaves_nothing_and_later_pushes_behave_normally() {
         let mut q = Uploads::new();
-        q.push([id(9)], [(id(1), 1)]);
+        q.push([id(9).into()], [(id(1), 1)]);
         q.clear();
         assert_eq!(q.len(), 0);
         assert_eq!(drain_pop(&mut q), vec![], "a step survived the clear");
         q.push([], [(id(1), 2)]);
-        q.push([id(2)], []);
+        q.push([id(2).into()], []);
         assert_eq!(
             drain_pop(&mut q),
             vec![
                 ArenaOp::Insert(id(1), 2),
                 ArenaOp::Remove {
                     id: id(2),
-                    after: None
+                    after: None,
+                    sink: 0.0,
                 }
             ]
         );
@@ -595,7 +622,7 @@ mod tests {
         let second = q.pop().unwrap();
         assert_eq!(second, ArenaOp::Insert(id(2), 2));
         // A newer step for node 2 supersedes the one being requeued.
-        q.push([id(2)], []);
+        q.push([id(2).into()], []);
         let ArenaOp::Insert(second_id, second_item) = second else {
             panic!("expected an Insert")
         };
@@ -607,7 +634,8 @@ mod tests {
                 ArenaOp::Insert(id(1), 1),
                 ArenaOp::Remove {
                     id: id(2),
-                    after: None
+                    after: None,
+                    sink: 0.0,
                 },
             ],
             "requeued steps must go behind the rest, and a superseded one must not return"
@@ -639,7 +667,7 @@ mod tests {
         // separate pushes so they land in the queue in exactly this order.
         let mut q = Uploads::new();
         q.push([], [(id(1) /* A */, 1)]);
-        q.push([id(9) /* X */], []);
+        q.push([id(9).into() /* X */], []);
         q.push([], [(id(2) /* B */, 2)]);
 
         // The arena is full: A fails, and stays failed (capacity 0) for this
@@ -680,7 +708,7 @@ mod tests {
             }
         }
 
-        fn remove(&mut self, id: NodeId) {
+        fn remove(&mut self, id: NodeId, _sink: f32) {
             self.removed.push(id);
             self.capacity += 1;
         }
@@ -690,7 +718,7 @@ mod tests {
     fn a_retry_lands_when_a_remove_freed_space() {
         let mut q = Uploads::new();
         q.push([], [(id(1) /* A */, 1)]);
-        q.push([id(9) /* X */], []);
+        q.push([id(9).into() /* X */], []);
 
         // The arena starts full: A fails on the first attempt. Removing X
         // frees exactly the room A needs, so the same `drain` call must
@@ -712,7 +740,10 @@ mod tests {
         // One batch: Insert C1, Insert C2, Remove P -- a parent P replaced by
         // children C1/C2 (#262).
         let mut q = Uploads::new();
-        q.push([id(9) /* P */], [(id(1) /* C1 */, 1), (id(2) /* C2 */, 2)]);
+        q.push(
+            [id(9).into() /* P */],
+            [(id(1) /* C1 */, 1), (id(2) /* C2 */, 2)],
+        );
 
         // Frame 1: room for exactly one Insert -- C1 lands, C2 fails. P must
         // not apply: its batch still has an unplaced Insert.
@@ -747,7 +778,10 @@ mod tests {
         // One batch: Insert C1 (the only real replacement) plus two swap
         // Removes, P1 and P2, both depending on it.
         let mut q = Uploads::new();
-        q.push([id(8) /* P1 */, id(9) /* P2 */], [(id(1) /* C1 */, 1)]);
+        q.push(
+            [id(8).into() /* P1 */, id(9).into() /* P2 */],
+            [(id(1) /* C1 */, 1)],
+        );
         // P1 is handed over again before its queued Remove ever gets a turn
         // -- a legitimate case the module already handles for a plain
         // Remove ("a drop for a node handed over again"). The old Remove

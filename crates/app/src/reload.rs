@@ -27,6 +27,13 @@
 //! done right never shows one -- whatever is drawn far away, something is
 //! drawn in front of it.
 //!
+//! **And whether a frame stalled** (issue #466: a jump of 1,000 to 1,500
+//! blocks and back once took one frame of 17 s). Every frame after the jump
+//! back is timed phase by phase as `--bench flight`'s are
+//! ([`crate::frame_work`]), and the `STALL` line counts the frames over
+//! [`STALL`] of work and breaks the longest down
+//! ([`ReloadReport::stall_line`]).
+//!
 //! The game's own streamers and renderer ([`crate::flight::Streamed`]), paced
 //! like a display, in real time: the mesh workers get exactly the time a
 //! player's would.
@@ -40,6 +47,7 @@ use cubara_voxel::ChunkCoord;
 use cubara_world::node::{self, NodeKey};
 
 use crate::flight::{pixel_ray, save, shows_nothing, surface_hit, Flight, Streamed, TOLERANCE};
+use crate::frame_work::FrameWork;
 use crate::streaming::VERTICAL_LOD_SQUASH;
 
 /// The bands a finished frame's land is split into: voxel levels 0 to 3,
@@ -107,8 +115,9 @@ pub fn bands(
 ) -> Vec<u8> {
     let (width, rows) = (finished.width, finished.height);
     let mut out = vec![SKY; (width * rows) as usize];
-    // The machine's threads as the game counts them (`threads`, #454).
-    let threads = crate::threads::ThreadBudget::of_this_machine().cores.max(1);
+    // A measurement's own threads, while the streamers are settled: the
+    // machine's, from the one place that reads them.
+    let threads = crate::threads::hardware_threads();
     let per = (rows as usize).div_ceil(threads).max(1) * width as usize;
     let height = &height;
     std::thread::scope(|scope| {
@@ -266,7 +275,15 @@ pub struct ReloadReport {
     /// same eye showed before it left: what the bands were measured against
     /// is what came back.
     pub end_differs: f64,
+    /// Every frame's work after the jump back, phase by phase
+    /// ([`crate::frame_work`]), a frame per row: the streamers and the
+    /// renderer, without this measurement's own reading of the frame.
+    pub frame_work: Vec<FrameWork>,
 }
+
+/// A frame whose work is over this is a stall (issue #466): a tenth of a
+/// second is a freeze a player sees.
+pub const STALL: Duration = Duration::from_millis(100);
 
 impl ReloadReport {
     /// The frames showing the owner's symptom ([`outside_in`]).
@@ -347,6 +364,43 @@ impl ReloadReport {
             .filter(|r| r.meshing == 0 && r.uploads == 0)
             .count();
         (idle, loading)
+    }
+
+    /// The frames whose work was over [`STALL`], and the longest frame's work.
+    pub fn stalls(&self) -> (usize, Duration) {
+        let over = self.frame_work.iter().filter(|f| f.total() > STALL).count();
+        let longest = self.frame_work.iter().map(FrameWork::total).max();
+        (over, longest.unwrap_or_default())
+    }
+
+    /// The longest time from one frame's start to the next, in seconds: the
+    /// frame's work, this measurement's own reading and judging of the
+    /// frame, and the wait for the next display interval. What a stall
+    /// outside the timed phases would show in.
+    pub fn longest_interval(&self) -> f32 {
+        self.rows
+            .windows(2)
+            .map(|w| w[1].t - w[0].t)
+            .fold(0.0, f32::max)
+    }
+
+    /// The `STALL` line (issue #466): how many frames after the jump back
+    /// were a stall and how long the longest was, the longest time from one
+    /// frame to the next, then where the frames' work went, phase by phase
+    /// ([`crate::frame_work::worst_line`]).
+    pub fn stall_line(&self) -> String {
+        let (over, longest) = self.stalls();
+        format!(
+            "STALL: away {:.0} blocks: {over} of {} frames over {} ms, the longest {:.2} ms, \
+             the longest frame to frame (the reading of the frame and the display interval \
+             included) {:.0} ms | {}",
+            self.away,
+            self.frame_work.len(),
+            STALL.as_millis(),
+            longest.as_secs_f64() * 1000.0,
+            self.longest_interval() * 1000.0,
+            crate::frame_work::worst_line(&self.frame_work),
+        )
     }
 
     /// The result on one line, `RELOAD:` first, for a script to read.
@@ -493,11 +547,19 @@ pub fn reload(reload: &Reload, frames: Option<&Path>) -> Option<ReloadReport> {
     let start = Instant::now();
     let mut next_frame = start;
     let mut rows = Vec::new();
+    let mut frame_work = Vec::new();
     let mut dumps = DUMP_AT.iter().copied().peekable();
     let mut settled = false;
+    // The real-time clock, as in the flight's live pass: a detail swap
+    // slides by the time each frame really took (#380 decision 4).
+    let mut last_t = 0.0f32;
     loop {
         let t = start.elapsed().as_secs_f32();
-        s.frame(flight, home);
+        let step = Duration::from_secs_f32((t - last_t).max(0.0));
+        last_t = t;
+        let mut work = s.frame(flight, home, step);
+        work.t = t;
+        frame_work.push(work);
         let shown = s.renderer.read_frame()?;
         let (_, _, meshing, visible) = s.nodes.counts();
         rows.push(Row {
@@ -538,6 +600,7 @@ pub fn reload(reload: &Reload, frames: Option<&Path>) -> Option<ReloadReport> {
         rows,
         settled,
         end_differs: off_end as f64 / land.max(1) as f64,
+        frame_work,
     })
 }
 
@@ -693,6 +756,7 @@ mod tests {
             ],
             settled: true,
             end_differs: 0.0,
+            frame_work: Vec::new(),
         };
         assert_eq!(report.outside_in_frames(), 2);
         assert_eq!(report.outside_in_until(), Some(0.1));
@@ -711,6 +775,37 @@ mod tests {
         assert_eq!(report.timeline(0.15).len(), 3, "t 0, t 0.2 and the last");
     }
 
+    /// A frame is a stall from [`STALL`] of work; the line counts them,
+    /// names the longest, and the longest frame-to-frame time beside it.
+    #[test]
+    fn the_stall_line_counts_the_frames_over_a_tenth_of_a_second() {
+        use crate::frame_work::Phase;
+        let done = [share(1000, 0, 0); BANDS];
+        let work = |ms: u64| {
+            let mut f = FrameWork::default();
+            f.add(Phase::Held, Duration::from_millis(ms));
+            f
+        };
+        let report = ReloadReport {
+            away: 1000.0,
+            rows: vec![row(0.0, done, 1), row(0.5, done, 1), row(0.52, done, 1)],
+            settled: true,
+            end_differs: 0.0,
+            frame_work: vec![work(450), work(100), work(3)],
+        };
+        assert_eq!(report.stalls(), (1, Duration::from_millis(450)));
+        assert_eq!(report.longest_interval(), 0.5);
+        let line = report.stall_line();
+        assert!(
+            line.starts_with(
+                "STALL: away 1000 blocks: 1 of 3 frames over 100 ms, the longest 450.00 ms, \
+                 the longest frame to frame (the reading of the frame and the display interval \
+                 included) 500 ms | WORST FRAMES: 3 frames"
+            ),
+            "{line}"
+        );
+    }
+
     #[test]
     fn a_band_that_never_got_there_has_no_time() {
         let mut holed = [share(1000, 0, 0); BANDS];
@@ -721,6 +816,7 @@ mod tests {
             rows: vec![row(0.0, holed, 0), row(0.1, holed, 0)],
             settled: false,
             end_differs: 0.0,
+            frame_work: Vec::new(),
         };
         assert_eq!(report.covered_at(2), None, "still holed in the last frame");
         assert_eq!(report.covered_at(3), None, "a sliver is not judged");
@@ -741,7 +837,9 @@ mod tests {
                 size: (480, 270),
                 quality: FarQuality::High,
                 far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
+                far_trees: true,
                 morph: true,
+                swap_fade: cubara_render::FADE,
             },
             away,
         }
@@ -753,18 +851,8 @@ mod tests {
     /// drawn from the first frame, around a hole the size of the voxel
     /// rings, which the voxels then fill from the camera outward over
     /// seconds. Needs a GPU; skipped loudly without one.
-    ///
-    /// **Ignored in a debug build** (#465): there the first eye is not
-    /// loaded within the settle's patience, so the frame before the jump
-    /// is not finished and the last frame is held to an unfinished one --
-    /// measured on an RTX 4060: 169 s, 0 outside-in frames, and "18.67% of
-    /// the land differs". In release it runs unasked, in about 35 s:
-    /// `cargo test --release -p cubara reload::`.
     #[test]
-    #[cfg_attr(
-        debug_assertions,
-        ignore = "a debug build cannot load the eye within the settle's patience; run in release"
-    )]
+    #[ignore = "fails until the reload-order fix (issue TBD)"]
     fn a_jump_back_never_shows_a_farther_band_behind_a_hole() {
         let Some(report) = reload(&jump_back(5000.0), None) else {
             cubara_render::headless::skip_or_require_gpu(

@@ -17,7 +17,9 @@ pub mod anchor;
 mod arena;
 pub mod crack;
 pub mod culling;
+mod fade;
 pub mod far;
+pub mod far_trees;
 pub mod figure;
 mod gpu_timer;
 pub mod haze;
@@ -33,12 +35,16 @@ mod trees;
 mod uploads;
 
 pub use anchor::Anchor;
-pub use arena::{faces_facing, ArenaCapacity, ArenaUsage, ChunkArena, MeshedNode, NodeId};
+pub use arena::{
+    faces_facing, node_floor, ArenaCapacity, ArenaUsage, ChunkArena, MeshedNode, NodeId,
+};
 pub use culling::{Aabb, Frustum};
+pub use fade::{FADE, HOLD_BIAS, MAX_LIFT};
 pub use far::{
     FarCulling, FarDir, FarFace, FarParams, FarPatch, FarRole, FarSlot, FarTerrain, FarVertex,
     PreparedPatch, FAR_MAX_RISE, FAR_QUADS, FAR_TOP_RANGE,
 };
+pub use far_trees::{FarTreePlacement, FarTreeTint, FarTrees, StandIn};
 pub use figure::{figure_vertices, FigureVertex, PlayerView};
 pub use gpu_timer::{
     classify_sample, timestamp_indices, timing_proven, GpuSample, GpuTimer, TimestampRing,
@@ -49,9 +55,10 @@ pub use materials::{load_icon, swatch_color, MeshAssets};
 pub use panel::{InventoryPanel, PanelSlot, PanelSlotKind};
 pub use profiling::Profiler;
 pub use render::{
-    camera_bind_group_layout, create_depth_view, gpu_driven_features, grab_cursor,
+    camera_bind_group_layout, create_depth_view, gpu_driven_features, grab_cursor, load_far_trees,
     load_mesh_assets, load_registry, load_structures, load_tree_models, CameraPose, CameraUniform,
     FrameUniform, Lighting, MorphParams, Presented, RebaseReport, RenderWork, Renderer,
+    FOV_Y_DEGREES,
 };
 pub use scene::HealthView;
 pub use scene::{
@@ -60,6 +67,7 @@ pub use scene::{
 };
 pub use text::TextRenderer;
 pub use trees::{
-    build_oak_mesh, build_silhouette_mesh, tree_model_meshes, StandInDraw, TreeArena, TreeInstance,
-    TreeModel, TreeModelMesh, TreePlacement, TreeShapes, TreeVertex,
+    build_oak_mesh, build_silhouette_mesh, oak_shades, tree_model_meshes, StandInDraw, TreeArena,
+    TreeInstance, TreeModel, TreeModelMesh, TreePlacement, TreeShapes, TreeVertex,
 };
+pub use uploads::Leaving;

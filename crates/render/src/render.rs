@@ -10,6 +10,7 @@
 //! blocks (pipeline, depth view, camera) are public so the headless
 //! bench/screenshot paths build the same scene.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -21,9 +22,10 @@ use cubara_voxel::{BlockRegistry, ChunkCoord, Vertex};
 use crate::anchor::{self, Anchor};
 use crate::arena::{ArenaCapacity, ChunkArena, MeshedNode, NodeId};
 use crate::culling::{Aabb, Frustum};
+use crate::fade::{FadeStep, Fades};
 use crate::materials::{self, MeshAssets};
 use crate::scene::{SceneFrame, SceneRenderer};
-use crate::uploads::{Sink, Uploads};
+use crate::uploads::{Leaving, Sink, Uploads};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
@@ -193,6 +195,27 @@ pub fn load_tree_models(
     crate::trees::build_tree_models(device, queue, &assets.registry, &structures, &layer_of)
 }
 
+/// The trees on the far terrain (issue #433 item 1), empty, against
+/// `anchor`: their stand-ins built from the same registry and structures
+/// the tree models are ([`load_tree_models`]).
+pub fn load_far_trees(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    assets: &MeshAssets,
+    anchor: Anchor,
+) -> crate::far_trees::FarTrees {
+    let structures = load_structures();
+    let layer_of = |name: &str| assets.layers.layer_of(name);
+    let stand_ins = crate::far_trees::stand_ins(&assets.registry, &structures, &layer_of);
+    crate::far_trees::FarTrees::new(
+        device,
+        queue,
+        &crate::trees::TreeShapes::of(&structures),
+        stand_ins,
+        anchor,
+    )
+}
+
 const VERTEX_ATTRS: [wgpu::VertexAttribute; 4] =
     wgpu::vertex_attr_array![0 => Uint32, 1 => Uint32, 2 => Uint32, 3 => Uint32];
 
@@ -221,6 +244,11 @@ pub const fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
 /// about not spiking the frame while applying it, which is why it stays here
 /// rather than moving out with the streaming policy.
 const MIN_UPLOADS_PER_FRAME: usize = 32;
+
+/// The camera's vertical field of view, in degrees: every view the game
+/// draws is projected with it ([`CameraUniform::look_view_proj`]), and what
+/// a thing's size on screen is worked out from (`far_trees::px_per_block`).
+pub const FOV_Y_DEGREES: f32 = 60.0;
 
 /// Uniform block shared with `mesh.wgsl`: one column-major view*projection matrix.
 #[repr(C)]
@@ -255,7 +283,7 @@ impl CameraUniform {
     /// reversed-Z depth (see [`reverse_z`]).
     pub fn look_view_proj(aspect: f32, eye: glam::Vec3, look_dir: glam::Vec3) -> glam::Mat4 {
         let proj = reverse_z(glam::Mat4::perspective_rh(
-            60f32.to_radians(),
+            FOV_Y_DEGREES.to_radians(),
             aspect,
             NEAR_PLANE,
             FAR_PLANE,
@@ -704,7 +732,8 @@ pub struct RenderWork {
     pub cull: std::time::Duration,
     /// The far terrain's cull.
     pub far_cull: std::time::Duration,
-    /// The trees' instance lists.
+    /// The trees' instance lists: the voxel nodes' trees and the far
+    /// trees in reach (issue #433 item 1).
     pub trees: std::time::Duration,
     /// Recording the frame's commands.
     pub encode: std::time::Duration,
@@ -746,6 +775,15 @@ pub struct Renderer {
     /// patches are the caller's to choose ([`far_insert`](Self::far_insert),
     /// [`far_remove`](Self::far_remove)); this only culls and draws them.
     far: crate::far::FarTerrain,
+    /// The trees on the far terrain (issue #433 item 1): the caller hands
+    /// over each patch's ([`far_trees_insert`](Self::far_trees_insert));
+    /// they go with the patch ([`far_remove`](Self::far_remove)).
+    far_trees: crate::far_trees::FarTrees,
+    /// How densely far trees stand, per trunk height, where every column
+    /// may grow one ([`set_far_tree_density`](Self::set_far_tree_density)):
+    /// what the far terrain's tint is worked out from, again for each
+    /// screen height. Empty: no tint.
+    far_tree_density: Vec<f32>,
     /// Trees beyond the first ring (issue #332, R2): which resident node
     /// contributed which instances, flattened into the two models' GPU
     /// instance buffers only when that set actually changes.
@@ -800,6 +838,27 @@ pub struct Renderer {
     /// What the last [`render`](Self::render) spent its time on
     /// ([`last_work`](Self::last_work)).
     last_work: RenderWork,
+    /// The detail swaps sliding now (issue #380, R6; [`crate::fade`]): off
+    /// until the caller sets a fade ([`set_swap_fade`](Self::set_swap_fade)).
+    fades: Fades,
+    /// The step the next frame moves every slide on by, handed in by the
+    /// caller ([`advance_fades`](Self::advance_fades)): decision 4, time is
+    /// passed in, not read.
+    fade_step: std::time::Duration,
+    /// What the last step of the slides asked for, reused frame to frame.
+    fade_events: FadeStep,
+    /// The trees of nodes still rising: they go in when the rise is complete
+    /// (#380 amendment C).
+    rising_trees: BTreeMap<NodeId, RisingTrees>,
+}
+
+/// A rising node's trees, kept until its rise is complete (#380 amendment
+/// C): what [`crate::trees::TreeArena::insert`] takes, but the slot.
+struct RisingTrees {
+    origin: [i32; 3],
+    model: crate::trees::TreeModel,
+    trees: Vec<crate::trees::TreePlacement>,
+    local_aabb: Aabb,
 }
 
 impl Renderer {
@@ -1013,6 +1072,7 @@ impl Renderer {
             (FAR_PATCH_CAPACITY, FAR_FACE_CAPACITY),
             anchor,
         );
+        let far_trees = load_far_trees(&device, &queue, &mesh_assets, anchor);
 
         // GPU work for F3, only where it was asked for (the game's window).
         let gpu_timing = wants_gpu_timing(
@@ -1039,6 +1099,8 @@ impl Renderer {
             adapter_name,
             arena,
             far,
+            far_trees,
+            far_tree_density: Vec::new(),
             trees: crate::trees::TreeArena::new(tree_shapes, anchor),
             trees_shown: true,
             uploads: Uploads::new(),
@@ -1066,6 +1128,10 @@ impl Renderer {
             morph: MorphParams::OFF,
             morph_eyes: None,
             last_work: RenderWork::default(),
+            fades: Fades::new(),
+            fade_step: std::time::Duration::ZERO,
+            fade_events: FadeStep::default(),
+            rising_trees: BTreeMap::new(),
         };
         (renderer, mesh_assets)
     }
@@ -1135,9 +1201,46 @@ impl Renderer {
         self.far.insert_prepared(&self.queue, prepared, role)
     }
 
-    /// Stop drawing a far-terrain patch and free its slot.
+    /// Stop drawing a far-terrain patch -- and its trees -- and free its
+    /// slot.
     pub fn far_remove(&mut self, slot: crate::far::FarSlot) {
         self.far.remove(slot);
+        self.far_trees.remove(slot.id());
+    }
+
+    /// The trees standing on the far patch in `slot` (issue #433 item 1),
+    /// replacing any it had: drawn while the patch is, and removed with it
+    /// ([`far_remove`](Self::far_remove)).
+    pub fn far_trees_insert(
+        &mut self,
+        slot: crate::far::FarSlot,
+        trees: Vec<crate::far_trees::FarTreePlacement>,
+    ) {
+        self.far_trees.insert(slot.id(), trees);
+    }
+
+    /// How densely trees stand, per trunk height (in the order of the oak's
+    /// heights), in trees a square block where every column may grow one
+    /// (`cubara_world::far_trees::density`): what the far terrain's tops
+    /// show of the trees no longer drawn one by one. Empty: bare ground.
+    pub fn set_far_tree_density(&mut self, density: &[f32]) {
+        self.far_tree_density = density.to_vec();
+        self.apply_far_tree_tint();
+    }
+
+    /// The far terrain's tint, for the density given and this screen.
+    fn apply_far_tree_tint(&mut self) {
+        let tint = (!self.far_tree_density.is_empty()).then(|| {
+            crate::far_trees::FarTreeTint::new(&self.far_tree_density, self.far_trees.stand_ins())
+        });
+        let px = crate::far_trees::px_per_block(self.size().1);
+        self.far.set_tree_tint(&self.queue, tint.as_ref(), px);
+    }
+
+    /// Far trees handed to the GPU in the last frame (every one in reach,
+    /// [`crate::far_trees::FarTrees::handed`]), and held.
+    pub fn far_trees_counts(&self) -> (usize, usize) {
+        (self.far_trees.handed(), self.far_trees.len())
     }
 
     /// Draw `trees` as the trees of the far terrain's stand-in for a strip
@@ -1159,9 +1262,11 @@ impl Renderer {
         self.trees.standin_trees()
     }
 
-    /// The far terrain's hole and colour.
+    /// The far terrain's hole and colour; a tree whose ground is in the hole
+    /// is the voxels' to draw.
     pub fn set_far_params(&mut self, params: crate::far::FarParams) {
         self.far.set_params(&self.queue, params);
+        self.far_trees.set_hole(params.hole);
     }
 
     /// Whether any of the far terrain can be seen from where the eye is
@@ -1177,10 +1282,11 @@ impl Renderer {
         self.scene.set_clear_color(color);
     }
 
-    /// Whether the trees' instances (levels 1 to 3; level 0's trees are
-    /// blocks in its meshes and stay) are drawn: the ground alone, with
-    /// `false`. For measurement only -- the settled-frame check tells a
-    /// hole in the ground from sky under a canopy by it (issue #461).
+    /// Whether the trees' instances (levels 1 to 3, and the far terrain's
+    /// trees, issue #433 item 1; level 0's trees are blocks in its meshes
+    /// and stay) are drawn: the ground alone, with `false`. For measurement
+    /// only -- the settled-frame check tells a hole in the ground from sky
+    /// under a canopy by it (issue #461).
     pub fn set_trees_shown(&mut self, shown: bool) {
         self.trees_shown = shown;
     }
@@ -1212,13 +1318,58 @@ impl Renderer {
     /// streaming surface the renderer exposes -- *which* nodes to load/unload
     /// is the caller's decision (`ARCHITECTURE.md` §1); an edit is no
     /// different from ordinary streaming from here, just a single-node update.
+    ///
+    /// **A swap slides** once a fade is set ([`set_swap_fade`](Self::set_swap_fade);
+    /// issue #380, R6): a mesh with a [`rise`](MeshedNode::rise) comes in
+    /// that far below its place and rises, and a [`Leaving`] with a `sink`
+    /// holds and then sinks that far before it goes ([`crate::fade`]). One
+    /// made from a bare [`NodeId`] leaves at once, as every drop did before.
     pub fn apply_node_updates(
         &mut self,
-        to_unload: impl IntoIterator<Item = NodeId>,
+        to_unload: impl IntoIterator<Item = Leaving>,
         meshed: impl IntoIterator<Item = MeshedNode>,
     ) {
         self.uploads
             .push(to_unload, meshed.into_iter().map(|node| (node.id, node)));
+    }
+
+    /// Slide every detail swap from now on over `fade`, both halves (issue
+    /// #380, R6; [`crate::fade::FADE`] is the game's); zero, the default,
+    /// swaps at once. A caller that sets one hands every frame's step in
+    /// with [`advance_fades`](Self::advance_fades), or nothing that slides
+    /// ever settles.
+    pub fn set_swap_fade(&mut self, fade: std::time::Duration) {
+        self.fades.set_fade(fade);
+    }
+
+    /// The wall-clock step of the frame about to be drawn, for the slides
+    /// (decision 4 of #380: time is passed in, not read). The game hands in
+    /// its frame's `dt`, a measurement a fixed step. Added up until the
+    /// next [`render`](Self::render) takes it.
+    pub fn advance_fades(&mut self, step: std::time::Duration) {
+        self.fade_step += step;
+    }
+
+    /// Nodes sliding now (#380): what a settled frame waits for, besides
+    /// the uploads.
+    pub fn fades_pending(&self) -> usize {
+        self.fades.len()
+    }
+
+    /// Leaving nodes still in their hold (#380): drawn at full height
+    /// beside what replaces them -- where a measurement looks for the two
+    /// coplanar.
+    pub fn fades_holding(&self) -> usize {
+        self.fades.holding()
+    }
+
+    /// Hold leaving nodes `bias` blocks below full height instead of
+    /// [`crate::HOLD_BIAS`]: #380 decision 2's 0.01, which the lead's
+    /// amendment of 2026-12-01 set to 0 because it opens a see-through slit.
+    /// Only for the test that shows that slit; never the game.
+    #[doc(hidden)]
+    pub fn set_hold_bias(&mut self, bias: f32) {
+        self.fades.set_bias(bias);
     }
 
     /// Drop every node at once and forget everything still queued: the
@@ -1231,6 +1382,8 @@ impl Renderer {
         self.uploads.clear();
         self.arena.clear();
         self.trees.clear();
+        self.fades.clear();
+        self.rising_trees.clear();
     }
 
     /// The arena's size now: what the selection it has to hold needs
@@ -1246,6 +1399,8 @@ impl Renderer {
     pub fn set_arena_capacity(&mut self, capacity: ArenaCapacity) {
         self.uploads.clear();
         self.trees.clear();
+        self.fades.clear();
+        self.rising_trees.clear();
         self.arena.reset_with_capacity(&self.device, capacity);
     }
 
@@ -1337,6 +1492,8 @@ impl Renderer {
         }
         let rebuilding = std::time::Instant::now();
         self.scene.resize(&self.device, width, height);
+        // A tree's size on screen is the screen's: the tint fades by it.
+        self.apply_far_tree_tint();
         log::info!(
             "resize to {width}x{height}: depth and mesh pipeline rebuilt in {:.2} ms",
             rebuilding.elapsed().as_secs_f64() * 1e3
@@ -1379,12 +1536,14 @@ impl Renderer {
         puffin::profile_function!();
         let started = Instant::now();
         let budget = crate::uploads::upload_budget(last_frame);
-        self.swapped_out.clear();
         let mut sink = ArenaSink {
             arena: &mut self.arena,
             trees: &mut self.trees,
             queue: &self.queue,
             swapped_out: &mut self.swapped_out,
+            fades: &mut self.fades,
+            rising_trees: &mut self.rising_trees,
+            room: true,
             placed: 0,
             placed_bytes: 0,
             removed: 0,
@@ -1396,7 +1555,10 @@ impl Renderer {
         );
         work.uploaded_nodes = sink.placed;
         work.uploaded_bytes = sink.placed_bytes;
-        work.dropped_nodes = sink.removed;
+        work.dropped_nodes += sink.removed;
+        // What the slides and the uploads lowered or raised this frame, in
+        // one write (#380's cost).
+        self.arena.flush_lifts(&self.queue);
         work.uploads = started.elapsed();
         // Not re-filtered by the frustum here -- `self.trees.prepare` does
         // that once per frame, alongside `self.arena.prepare` (issue #332
@@ -1486,6 +1648,17 @@ impl Renderer {
             .prepare(&self.queue, &self.frustum, camera.relative_eye(self.anchor));
         let listing_trees = Instant::now();
         work.far_cull = listing_trees - far_culling;
+        // The far trees in reach (issue #433 item 1), counted with the other
+        // trees' instance lists: worked out and uploaded only when they can
+        // have changed, so a standing eye spends nothing here.
+        let screen_height = self.size().1;
+        self.far_trees.prepare(
+            &self.device,
+            &self.queue,
+            camera.relative_eye(self.anchor),
+            self.anchor,
+            screen_height,
+        );
         // Trees beyond the first ring (issue #332 decision 2): the same
         // frustum, re-filtering which resident node's trees actually draw
         // this frame -- cheap even every frame, since what it re-uploads is
@@ -1531,6 +1704,10 @@ impl Renderer {
                     cracking,
                     players,
                     far: Some(&self.far),
+                    // The far terrain's trees are trees' instances too: a
+                    // frame without them draws the ground alone (#461's
+                    // settled check, issue #433 item 1).
+                    far_trees: self.trees_shown.then_some(&self.far_trees),
                     trees: self.trees_shown.then(|| crate::scene::TreeDraw {
                         oak: self.trees.oak_instances(),
                         silhouette: self.trees.silhouette_instances(),
@@ -1680,6 +1857,10 @@ impl Renderer {
             spent.rebase = report.took;
             self.last_rebase = Some(report);
         }
+        // The nodes the frame stops drawing: those the slides finish, then
+        // those the uploads drop at once (`swapped_out`).
+        self.swapped_out.clear();
+        self.advance_slides(spent);
         self.drain_uploads(std::time::Duration::from_secs_f32(dt), spent);
 
         let vp = camera.view_proj(self.scene.aspect(), self.anchor);
@@ -1708,6 +1889,42 @@ impl Renderer {
             },
             Some((self.morph, eyes)),
         );
+    }
+
+    /// Move every detail swap's slide on by the step the caller handed in
+    /// ([`advance_fades`](Self::advance_fades); issue #380, R6), and do what
+    /// it says: lower or raise the sliding nodes, put a risen node's trees in
+    /// and a held node's out, and drop the nodes that have sunk -- before
+    /// this frame's uploads, so a node that arrives now is drawn where its
+    /// slide begins.
+    fn advance_slides(&mut self, spent: &mut RenderWork) {
+        let step = std::mem::take(&mut self.fade_step);
+        if self.fades.is_empty() {
+            return;
+        }
+        self.fades.advance(step, &mut self.fade_events);
+        for &(id, lift) in &self.fade_events.lifts {
+            self.arena.set_lift(id, lift);
+        }
+        for &id in &self.fade_events.trees_in {
+            if let (Some(t), Some(slot)) =
+                (self.rising_trees.remove(&id), self.arena.node_index(id))
+            {
+                self.trees
+                    .insert(id, slot, t.origin, t.model, t.trees, t.local_aabb);
+            }
+        }
+        for &id in &self.fade_events.trees_out {
+            self.trees.remove(id);
+        }
+        for &id in &self.fade_events.gone {
+            spent.dropped_nodes += 1;
+            if let Some(aabb) = self.arena.remove(id) {
+                self.swapped_out.push(aabb);
+            }
+            self.trees.remove(id);
+            self.rising_trees.remove(&id);
+        }
     }
 
     /// The distance morph's bands from now on (issue #380's study):
@@ -2311,6 +2528,91 @@ pub fn build_tree_pipeline(
     })
 }
 
+/// `@group(1)` in `far_trees.wgsl`: the far trees' stand-ins and fade
+/// (`crate::far_trees::FarTrees` owns it).
+pub fn far_trees_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("far-trees-bind-group-layout"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    })
+}
+
+/// The far trees' pipeline (`far_trees.wgsl`, issue #433 item 1): one
+/// instance a tree (`far_trees::FarTreeInstance`), no vertex buffer of its
+/// own -- each vertex is a corner of a face of a box of the tree's stand-in,
+/// made from the vertex index -- depth-tested like the trees and the far
+/// terrain.
+pub fn build_far_tree_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    camera_bgl: &wgpu::BindGroupLayout,
+    far_trees_bgl: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("far-trees-shader"),
+        source: wgpu::ShaderSource::Wgsl(crate::haze::FAR_TREES_WGSL.into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("far-trees-layout"),
+        bind_group_layouts: &[Some(camera_bgl), Some(far_trees_bgl)],
+        immediate_size: 0,
+    });
+    let instances = wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<crate::far_trees::FarTreeInstance>()
+            as wgpu::BufferAddress,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32],
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("far-trees-pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            buffers: &[Some(instances)],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            // The faces drawn are the ones facing the eye; a face the eye is
+            // behind the plane of (a top seen from below the box's middle)
+            // winds the other way and is dropped here.
+            cull_mode: Some(wgpu::Face::Back),
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 /// `@group(1)` in `far.wgsl`: the far terrain's patch records, its
 /// parameters, its faces and the runs of them drawn this frame
 /// (`crate::far::FarTerrain` owns all four).
@@ -2483,6 +2785,15 @@ struct ArenaSink<'a> {
     /// Remove actually applies -- after its batch's Inserts, by
     /// [`Uploads::drain`]'s rules -- never when it is only queued.
     swapped_out: &'a mut Vec<Aabb>,
+    /// The detail swaps sliding (issue #380, R6): what an Insert's `rise`
+    /// and a Remove's `sink` start ([`crate::fade`]).
+    fades: &'a mut Fades,
+    /// A rising node's trees, until its rise is complete (amendment C).
+    rising_trees: &'a mut BTreeMap<NodeId, RisingTrees>,
+    /// False once an Insert found the arena full this drain: a swap's
+    /// Remove then applies at once, without its slide -- space beats
+    /// smoothness (#380, cost).
+    room: bool,
     /// Nodes placed, their vertices and indices in bytes, and Removes
     /// applied, for [`RenderWork`].
     placed: u32,
@@ -2506,8 +2817,10 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
         // would be drawn at that node's origin (#379 review finding
         // S1). Not through `remove`: an edit's replacement is not a
         // swap-out (`swapped_out`).
+        let resident = self.arena.contains(id);
         self.arena.remove(id);
         self.trees.remove(id);
+        self.rising_trees.remove(&id);
         // Cloned, not moved: `node` (the whole `MeshedNode`) is
         // still needed whole if this insert fails and has to be
         // requeued. Cheap either way -- a node's own tree list
@@ -2524,34 +2837,78 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
         if placed {
             self.placed += 1;
             self.placed_bytes += mesh_bytes(&node.mesh);
-            // Just placed, so the slot exists; the instances are
-            // stored relative to the node's origin and carry this
-            // slot (`TreeInstance`).
-            let node_index = self.arena.node_index(id).expect("just placed");
-            self.trees.insert(
-                id,
-                node_index,
-                node.origin,
-                tree_model,
-                trees,
-                node.local_aabb,
-            );
+            // Where its slide puts it: below its place if it replaces drawn
+            // nodes and rises, where it was if it slid already (#380).
+            let lift = self.fades.arrive(id, node.rise, resident);
+            if lift != 0.0 {
+                self.arena.set_lift(id, lift);
+            }
+            if self.fades.trees_drawn(id) {
+                // Just placed, so the slot exists; the instances are
+                // stored relative to the node's origin and carry this
+                // slot (`TreeInstance`).
+                let node_index = self.arena.node_index(id).expect("just placed");
+                self.trees.insert(
+                    id,
+                    node_index,
+                    node.origin,
+                    tree_model,
+                    trees,
+                    node.local_aabb,
+                );
+            } else {
+                self.rising_trees.insert(
+                    id,
+                    RisingTrees {
+                        origin: node.origin,
+                        model: tree_model,
+                        trees,
+                        local_aabb: node.local_aabb,
+                    },
+                );
+            }
             Ok(())
         } else {
             // Arena full: this node is not done. `Uploads::drain`
             // requeues it and keeps draining whatever else can land
             // this frame (the arena warns once per episode of being
-            // full).
+            // full). Whatever slide it had is over: it is not drawn.
+            self.fades.forget(id);
+            if self.room {
+                // From here a swap's Remove applies at once (#380: space
+                // beats smoothness), so nothing it covers may be left low.
+                self.room = false;
+                for risen in self.fades.stand_all() {
+                    self.arena.set_lift(risen, 0.0);
+                }
+            }
             Err(node)
         }
     }
 
-    fn remove(&mut self, id: NodeId) {
+    fn remove(&mut self, id: NodeId, sink: f32) {
+        if !self.arena.contains(id) {
+            self.removed += 1;
+            self.fades.forget(id);
+            self.trees.remove(id);
+            self.rising_trees.remove(&id);
+            return;
+        }
+        // A swap's leaver holds and sinks first (#380): `Renderer::
+        // advance_slides` drops it once it has.
+        if !self.fades.leave(id, sink, self.room) {
+            let lift = self.fades.lift_of(id);
+            if lift != self.arena.lift(id) {
+                self.arena.set_lift(id, lift);
+            }
+            return;
+        }
         self.removed += 1;
         if let Some(aabb) = self.arena.remove(id) {
             self.swapped_out.push(aabb);
         }
         self.trees.remove(id);
+        self.rising_trees.remove(&id);
     }
 }
 
@@ -2630,6 +2987,190 @@ mod tests {
     /// must go with the slot -- or the next node to take it draws them at
     /// its own origin until the retry lands. GPU-backed because `ArenaSink`
     /// is the real sink over the real arena; without an adapter it skips.
+    /// **A frame touches the far trees only when the trees in reach can
+    /// change** (issue #433 item 1, `FarTrees::prepare` with the game's own
+    /// stand-ins): worked out once for a standing eye however the camera
+    /// turns, and again when a patch comes or goes within reach, the voxels'
+    /// box moves or the eye moves past the margin -- not for a patch beyond
+    /// reach or a box set to what it was. What is handed over is every tree
+    /// in reach, whichever way the camera looks.
+    #[test]
+    fn the_far_trees_are_worked_out_again_only_when_they_can_change() {
+        use crate::far_trees::{FarTreePlacement, REACH_MARGIN};
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 300.0, 8.0),
+            look_dir: glam::Vec3::X,
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(16, 16, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu(
+                "the_far_trees_are_worked_out_again_only_when_they_can_change",
+            );
+            return;
+        };
+        // A row of trees from 1.1 to 1.9 km east, and one 40 km out.
+        let row = |z: i32| -> Vec<FarTreePlacement> {
+            (0..20)
+                .map(|k| FarTreePlacement {
+                    base: [1100 + 40 * k, 40, z],
+                    height: 5,
+                })
+                .collect()
+        };
+        let far_away = vec![FarTreePlacement {
+            base: [40_000, 40, 0],
+            height: 5,
+        }];
+        let (device, queue) = (r.device.clone(), r.queue.clone());
+        let trees = &mut r.far_trees;
+        let eye = glam::Vec3::new(8.0, 300.0, 8.0);
+        let frame = |trees: &mut crate::far_trees::FarTrees, eye: glam::Vec3| {
+            trees.prepare(&device, &queue, eye, [0; 3], 1080);
+            (trees.workings_out(), trees.handed())
+        };
+        trees.insert(1, row(0));
+        assert_eq!(frame(trees, eye), (1, 20), "the first frame");
+        assert_eq!(frame(trees, eye), (1, 20), "standing: nothing");
+        assert_eq!(
+            frame(trees, eye + glam::Vec3::new(30.0, -20.0, 10.0)),
+            (1, 20),
+            "moved within the margin"
+        );
+        trees.insert(2, far_away);
+        assert_eq!(frame(trees, eye), (1, 20), "a patch beyond reach");
+        trees.insert(3, row(64));
+        assert_eq!(frame(trees, eye), (2, 40), "a patch within reach");
+        trees.remove(1);
+        assert_eq!(frame(trees, eye), (3, 20), "a patch within reach left");
+        trees.set_hole(None);
+        assert_eq!(frame(trees, eye), (3, 20), "the box as it was");
+        trees.set_hole(Some(([-1024, -64, -1024], [1300, 400, 1024])));
+        assert_eq!(
+            frame(trees, eye),
+            (4, 15),
+            "the box moved over five of them"
+        );
+        let moved = eye + glam::Vec3::new(REACH_MARGIN + 1.0, 0.0, 0.0);
+        assert_eq!(frame(trees, moved).0, 5, "moved past the margin");
+    }
+
+    /// **The window's frame hands the far trees in reach to the GPU**
+    /// (issue #433 item 1): `Renderer::render` works them out at its own
+    /// height (`FarTrees::prepare`, timed with the trees' instance lists
+    /// since #454's phases). A row of trees 1.1 to 1.9 km out is handed over
+    /// whole at 1080 rows, and not at all at 16, where none of it is a
+    /// pixel tall.
+    #[test]
+    fn a_frame_hands_the_far_trees_in_reach_to_the_gpu() {
+        use crate::far_trees::FarTreePlacement;
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 300.0, 8.0),
+            look_dir: glam::Vec3::X,
+        };
+        let row: Vec<FarTreePlacement> = (0..20)
+            .map(|k| FarTreePlacement {
+                base: [1100 + 40 * k, 40, 0],
+                height: 5,
+            })
+            .collect();
+        for (rows, handed) in [(1080, 20), (16, 0)] {
+            let Some((mut r, _assets)) = Renderer::offscreen(16, rows, pose, ArenaCapacity::FLOOR)
+            else {
+                crate::headless::skip_or_require_gpu(
+                    "a_frame_hands_the_far_trees_in_reach_to_the_gpu",
+                );
+                return;
+            };
+            r.far_trees.insert(1, row.clone());
+            assert_eq!(
+                r.far_trees_counts(),
+                (0, 20),
+                "nothing handed before a frame"
+            );
+            r.render(
+                pose,
+                None,
+                None,
+                &[],
+                crate::scene::Hud {
+                    hotbar: None,
+                    panel: None,
+                    health: None,
+                    crosshair: false,
+                    menu: None,
+                },
+                1000.0,
+            );
+            assert_eq!(r.far_trees_counts(), (handed, 20), "at {rows} rows");
+        }
+    }
+
+    /// **A frame without the trees' instances draws no far tree either**
+    /// (`set_trees_shown(false)`: the ground alone, which #461's settled
+    /// check tells a hole in the ground from a tree's outline by). A row of
+    /// far trees in view changes the frame while trees are shown; hidden,
+    /// the frame is the one drawn with no far trees at all.
+    #[test]
+    fn a_frame_without_the_trees_draws_no_far_tree_either() {
+        use crate::far_trees::FarTreePlacement;
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 300.0, 8.0),
+            look_dir: glam::Vec3::new(1.0, -0.2, 0.0).normalize(),
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(64, 1080, pose, ArenaCapacity::FLOOR)
+        else {
+            crate::headless::skip_or_require_gpu(
+                "a_frame_without_the_trees_draws_no_far_tree_either",
+            );
+            return;
+        };
+        let frame = |r: &mut Renderer| {
+            r.render(
+                pose,
+                None,
+                None,
+                &[],
+                crate::scene::Hud {
+                    hotbar: None,
+                    panel: None,
+                    health: None,
+                    crosshair: false,
+                    menu: None,
+                },
+                // The fog's end out past the trees, as the game's far
+                // terrain puts it (its reach): at 1,000 blocks they would
+                // be fog-coloured, the same as the sky behind them.
+                300_000.0,
+            );
+            r.read_frame().expect("an offscreen frame").pixels
+        };
+        frame(&mut r);
+        let bare = frame(&mut r);
+        let row: Vec<FarTreePlacement> = (0..20)
+            .map(|k| FarTreePlacement {
+                base: [1100 + 40 * k, 40, 8],
+                height: 5,
+            })
+            .collect();
+        r.far_trees.insert(1, row);
+        let shown = frame(&mut r);
+        let changed = shown
+            .chunks(4)
+            .zip(bare.chunks(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(
+            changed > 20,
+            "only {changed} pixels of far trees in view: this pins little"
+        );
+        r.set_trees_shown(false);
+        assert!(
+            frame(&mut r) == bare,
+            "far trees drawn with the trees' instances hidden"
+        );
+        r.set_trees_shown(true);
+        assert!(frame(&mut r) == shown, "shown again, the same frame");
+    }
+
     #[test]
     fn a_failed_reinsert_takes_the_nodes_trees_with_its_freed_slot() {
         let pose = CameraPose {
@@ -2670,6 +3211,7 @@ mod tests {
             mesh,
             local_aabb: crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(32.0)),
             tree_model: crate::trees::TreeModel::Oak,
+            rise: 0.0,
         };
         let mut swapped_out = Vec::new();
         let mut sink = ArenaSink {
@@ -2677,6 +3219,9 @@ mod tests {
             trees: &mut r.trees,
             queue: &r.queue,
             swapped_out: &mut swapped_out,
+            fades: &mut r.fades,
+            rising_trees: &mut r.rising_trees,
+            room: true,
             placed: 0,
             placed_bytes: 0,
             removed: 0,
@@ -2753,6 +3298,51 @@ mod tests {
     /// that did neither -- and its phases lie inside the frame. Distinct
     /// sizes, so a count of the wrong thing is seen. GPU-backed because the
     /// renderer's frame is the real one; without an adapter it skips.
+    /// **A sliding node's lift lives in its slot** (#380; §7's S2): it
+    /// lowers the origin the shaders read and the box the arena culls by,
+    /// and a rebase keeps it -- the rebase rewrites every origin from the
+    /// slots, so a lift kept anywhere else would be undone by the next one.
+    #[test]
+    fn a_lift_lowers_the_origin_and_the_culling_box_and_survives_a_rebase() {
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 80.0, 8.0),
+            look_dir: glam::Vec3::NEG_Z,
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(16, 16, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu(
+                "a_lift_lowers_the_origin_and_the_culling_box_and_survives_a_rebase",
+            );
+            return;
+        };
+        let id = NodeId {
+            level: 0,
+            pos: [1, 2, 0],
+        };
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        let mesh = cubara_voxel::Mesh {
+            vertices: vec![v; 4],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Default::default()
+        };
+        let local = crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(16.0));
+        assert!(r.arena.insert(&r.queue, id, [16, 32, 0], 1.0, &mesh, local));
+        let at = |r: &Renderer| r.arena.origin_and_box(id).expect("resident");
+        assert_eq!(at(&r).0[1], 32.0);
+        r.arena.set_lift(id, -2.5);
+        let (origin, aabb) = at(&r);
+        assert_eq!(origin[1], 29.5, "the origin the shaders read");
+        assert_eq!(aabb.min.y, 29.5, "the box the arena culls by");
+        assert_eq!(aabb.max.y, 48.0, "the box's top moved");
+        assert_eq!(r.arena.lift(id), -2.5);
+        r.arena.rebase(&r.queue, [4096, 4096, 0]);
+        let (origin, aabb) = at(&r);
+        assert_eq!(origin[1], 32.0 - 4096.0 - 2.5, "a rebase undid the lift");
+        assert_eq!(aabb.min.y, 32.0 - 4096.0 - 2.5);
+        r.arena.set_lift(id, 0.0);
+        let (origin, aabb) = at(&r);
+        assert_eq!((origin[1], aabb.min.y), (32.0 - 4096.0, 32.0 - 4096.0));
+    }
+
     #[test]
     fn a_frames_work_counts_its_uploads_and_drops() {
         let pose = CameraPose {
@@ -2782,6 +3372,7 @@ mod tests {
                 local_aabb: crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(16.0)),
                 trees: Vec::new(),
                 tree_model: crate::trees::TreeModel::Oak,
+                rise: 0.0,
             }
         };
         let frame = |r: &mut Renderer| {
@@ -2835,7 +3426,8 @@ mod tests {
             [NodeId {
                 level: 0,
                 pos: [1, 0, 0],
-            }],
+            }
+            .into()],
             std::iter::empty(),
         );
         let dropped = frame(&mut r);

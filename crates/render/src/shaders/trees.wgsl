@@ -92,12 +92,16 @@ fn vs_main(in: VsIn) -> VsOut {
     let node_index = in.packed & 0xFFFFu;
     let morph_level = (in.packed >> 20u) & 3u;
     let morph_delta = f32(bitcast<i32>(in.packed) >> 22u) * 0.25;
-    let foot = node_origins[node_index].xyz + in.instance_pos;
+    let origin = node_origins[node_index];
+    let foot = origin.xyz + in.instance_pos;
     // The factor where the ground under the trunk was meshed: the middle of
     // its base block's floor, in the slab of the block under it -- a row of
     // the node that draws that ground's top, whichever node draws the tree.
+    // Counted from the node's floor, not its origin, which a detail swap's
+    // slide lowers (`node_floor`, issue #380).
+    let under = node_floor(origin.y) + in.instance_pos.y - 1.0;
     let lift = morph_delta
-        * morph_factor(foot + vec3<f32>(0.5, 0.0, 0.5), foot.y - 1.0, morph_level);
+        * morph_factor(foot + vec3<f32>(0.5, 0.0, 0.5), under, morph_level);
     let world_pos = foot + vec3<f32>(0.0, lift, 0.0) + in.position;
     var out: VsOut;
     out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);

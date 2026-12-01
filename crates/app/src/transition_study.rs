@@ -278,6 +278,7 @@ impl Scene {
             local_aabb: b.local_aabb,
             trees: b.trees.clone(),
             tree_model: b.model,
+            rise: 0.0,
         })
     }
 }
@@ -292,10 +293,10 @@ struct Viewer {
 impl Viewer {
     /// Make `want` exactly what is resident.
     fn show(&mut self, scene: &mut Scene, want: &BTreeSet<NodeKey>) {
-        let remove: Vec<_> = self
+        let remove: Vec<cubara_render::Leaving> = self
             .resident
             .difference(want)
-            .map(|&n| to_node_id(n))
+            .map(|&n| to_node_id(n).into())
             .collect();
         let add: Vec<MeshedNode> = want
             .difference(&self.resident)
