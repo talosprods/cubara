@@ -476,19 +476,25 @@ impl Watertight {
     }
 }
 
-/// The variant this build draws by: [`Watertight::SplitAll`], unless built
-/// with one of the features `watertight-seal`, `watertight-split-weakened`
-/// or `watertight-split-l3` (`cargo build --release --features
-/// watertight-seal`), so the variants can be flown and benched against each
-/// other. Fixed at build time, like [`crate::TOP_RULE`].
+/// The variant this build draws by: [`Watertight::SplitWeakened`], unless
+/// built with one of the features `watertight-seal`, `watertight-split-l3`
+/// or `watertight-split-all` (`cargo build --release --features
+/// watertight-split-all`), so the variants can be flown and benched against
+/// each other. Fixed at build time, like [`crate::TOP_RULE`].
+///
+/// **Why this one** (§9.18): it is the cheapest that closes #469's eyes.
+/// [`Watertight::Seal`] costs nothing and opens new holes -- at the down
+/// eye itself, and at T-junctions seen from any angle -- and
+/// [`Watertight::SplitAll`] closes no hole more in any sweep, for over
+/// twice the triangles.
 pub const WATERTIGHT: Watertight = if cfg!(feature = "watertight-seal") {
     Watertight::Seal
-} else if cfg!(feature = "watertight-split-weakened") {
-    Watertight::SplitWeakened
 } else if cfg!(feature = "watertight-split-l3") {
     Watertight::SplitLevel3
-} else {
+} else if cfg!(feature = "watertight-split-all") {
     Watertight::SplitAll
+} else {
+    Watertight::SplitWeakened
 };
 
 /// [`mesh_chunk_with`]'s faces as the mesher makes them -- whole quads, as

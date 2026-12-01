@@ -16,7 +16,8 @@ cubara-voxel = { path = "../voxel" }
 top-rule-max = []
 # How far the watertight pass goes on a coarse mesh (`Watertight`, issue
 # #469): measurement builds, so the variants can be flown and benched
-# against each other. Neither on: T-junctions split at every coarse level.
+# against each other. None on: the T-junctions one seal push per vertex
+# would weaken are split (`Watertight::SplitWeakened`).
 watertight-seal = []
-watertight-split-weakened = []
 watertight-split-l3 = []
+watertight-split-all = []

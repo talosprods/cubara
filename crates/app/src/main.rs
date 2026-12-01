@@ -1145,9 +1145,9 @@ fn main() {
         );
     }
     // Likewise the watertight pass's variant (issue #469).
-    if cubara_world::mesh::WATERTIGHT != cubara_world::mesh::Watertight::SplitAll {
+    if cubara_world::mesh::WATERTIGHT != cubara_world::mesh::Watertight::SplitWeakened {
         eprintln!(
-            "WATERTIGHT: {:?} -- a measurement build: coarse T-junctions are not split at every level",
+            "WATERTIGHT: {:?} -- a measurement build: coarse T-junctions are split otherwise than the game splits them",
             cubara_world::mesh::WATERTIGHT
         );
     }
