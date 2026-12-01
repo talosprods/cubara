@@ -377,8 +377,36 @@ impl<'a> NeighbourBlocks<'a> {
 /// The distance morph is baked in where `columns` gives it ([`morph_columns`]:
 /// the node's level morphs, and the parent's faces are the colour morph's
 /// source, `docs/PHASE3_ARCHITECTURE.md` §9.6); `None` meshes it as built.
+///
+/// **A coarse node is drawn watertight** ([`cubara_voxel::watertight`],
+/// issue #469, `docs/PHASE3_ARCHITECTURE.md` §9.18): no T-junction between
+/// two of its faces in one plane, and one seal direction for every copy of
+/// a vertex there, so the rasterizer closes every such edge at any angle.
+/// Level 0 is drawn as the mesher makes it (§9.18 says why and what it
+/// would cost).
 #[allow(clippy::too_many_arguments)]
 fn mesh_chunk_with(
+    world: &WorldSnapshot,
+    registry: &BlockRegistry,
+    layer_of: &dyn Fn(&str) -> u32,
+    node: NodeKey,
+    blocks: TerrainBlocks,
+    chunk: &NodeChunk,
+    columns: Option<&MorphColumns>,
+) -> Option<NodeGeometry> {
+    let mut geometry =
+        mesh_faces_with(world, registry, layer_of, node, blocks, chunk, columns)?;
+    if node.level >= 1 {
+        geometry.mesh = cubara_voxel::watertight(&geometry.mesh);
+    }
+    Some(geometry)
+}
+
+/// [`mesh_chunk_with`]'s faces as the mesher makes them -- whole quads, as
+/// a parent's are read for the colour morph ([`parent_faces`]): the same
+/// surface, shaded the same, as the watertight mesh drawn of it.
+#[allow(clippy::too_many_arguments)]
+fn mesh_faces_with(
     world: &WorldSnapshot,
     registry: &BlockRegistry,
     layer_of: &dyn Fn(&str) -> u32,
@@ -435,7 +463,7 @@ fn parent_faces(
     blocks: TerrainBlocks,
 ) -> Option<Arc<ParentFaces>> {
     let chunk = world.node_at(parent, blocks)?;
-    let geometry = mesh_chunk_with(world, registry, layer_of, parent, blocks, &chunk, None)?;
+    let geometry = mesh_faces_with(world, registry, layer_of, parent, blocks, &chunk, None)?;
     let w = parent.extent_chunks();
     Some(Arc::new(ParentFaces::from_mesh(&geometry.mesh, [w, 1, w])))
 }
@@ -998,7 +1026,7 @@ mod tests {
             ]
         };
         let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
-        mesh.vertices.chunks(4).any(|q| {
+        mesh.quads().any(|q| {
             if q[0].face() != face || world(q[0])[axis] != at {
                 return false;
             }

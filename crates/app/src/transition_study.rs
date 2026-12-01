@@ -1177,7 +1177,7 @@ mod tests {
                 continue;
             };
             let o = g.origin;
-            for q in g.mesh.vertices.chunks(4) {
+            for q in g.mesh.quads() {
                 let w: Vec<[f32; 3]> = q
                     .iter()
                     .map(|v| {
@@ -1386,7 +1386,7 @@ mod tests {
                 let o = g.origin;
                 let band = bands[n.level as usize];
                 let mut lines = Vec::new();
-                for q in g.mesh.vertices.chunks(4) {
+                for q in g.mesh.quads() {
                     let w: Vec<glam::Vec3> = q
                         .iter()
                         .map(|v| {
