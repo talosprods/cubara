@@ -49,6 +49,16 @@ const LEVELS: usize = 4;
 /// It is the same at every squash, which is conservative for the coarse
 /// ones: level 0 at squash 4 costs half of this, as the surface crosses
 /// less of a flatter box.
+///
+/// Read off meshes of quads, before a coarse mesh was drawn watertight
+/// (issue #469, `cubara_world::mesh::WATERTIGHT`): every point the pass puts
+/// on an edge is one vertex and one triangle more. The game's variant,
+/// `SplitWeakened`, adds at the gate's ground eye +0.24% vertices and
+/// +0.49% triangles at level 1, +0.14% / +0.27% at level 2 and +1.87% /
+/// +3.74% at level 3 -- inside the margin (level 3's indices come to 1.53 a
+/// vertex, and its largest column, grown so, to 5,792 of 5,925). Every
+/// T-junction split (`SplitAll`, +11.5% triangles at level 3) would not
+/// be: measure again (`print_what_a_node_costs`) before drawing that one.
 const COLUMN_COST: [(u32, u32); LEVELS] = [
     (6_850, 10_275),
     (4_700, 7_050),
