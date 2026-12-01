@@ -1854,6 +1854,59 @@ mod tests {
         );
     }
 
+    /// **A new screen moves the rings, and the arena grows only when it
+    /// must** (issue #394, [`NodeStreaming::follow_schedule`]): the same rings
+    /// change nothing; smaller ones keep the arena (what is drawn stays drawn,
+    /// the next update searches with them); larger ones than the arena holds
+    /// make it over for them, and the world streams in again. GPU-backed.
+    #[test]
+    fn following_a_new_screen_grows_the_arena_only_when_it_must() {
+        let gate = gate_schedule();
+        let pose = cubara_render::CameraPose {
+            eye: glam::DVec3::new(8.0, 40.0, 8.0),
+            look_dir: glam::Vec3::X,
+        };
+        let Some((mut renderer, _)) =
+            Renderer::offscreen(64, 64, pose, crate::arena_capacity::game_capacity(&gate))
+        else {
+            cubara_render::headless::skip_or_require_gpu(
+                "following_a_new_screen_grows_the_arena_only_when_it_must",
+            );
+            return;
+        };
+        let mut s = real_streaming();
+        let here = Some(ChunkCoord::new(0, 2, 0));
+        s.center = here;
+        let arena = |r: &Renderer| r.arena_usage().vertices_capacity;
+        let at_start = arena(&renderer);
+
+        assert!(!s.follow_schedule(&mut renderer, gate), "the same rings");
+        assert_eq!(s.center, here, "the same rings search nothing again");
+
+        let small = node::ring_schedule(std::f64::consts::FRAC_PI_3 / 360.0, VERTICAL_LOD_SQUASH);
+        assert!(s.follow_schedule(&mut renderer, small));
+        assert_eq!(s.schedule(), small);
+        assert_eq!(
+            s.center, None,
+            "the next update searches with the new rings"
+        );
+        assert_eq!(arena(&renderer), at_start, "smaller rings keep the arena");
+
+        let large = game_schedule(&[Viewport::new(2560, 1440)]);
+        let need = crate::arena_capacity::game_capacity(&large);
+        assert!(
+            need.vertices > at_start,
+            "a schedule the arena holds could not tell"
+        );
+        assert!(s.follow_schedule(&mut renderer, large));
+        assert_eq!(s.schedule(), large);
+        assert_eq!(
+            arena(&renderer),
+            need.vertices,
+            "larger rings get their arena"
+        );
+    }
+
     /// **The search selects by the streamed schedule** (issue #394), not
     /// the gate's: the rings a search answers with are the ones the screen
     /// asked for -- a coarse screen's here, whose selection differs.
