@@ -84,6 +84,10 @@ struct Quad {
 
 type PlaneKey = (u8, i32);
 
+/// The T-junctions on one quad edge: the quad's index and the edge's first
+/// corner `(k, i)`, and the points inside it in order from that corner.
+type EdgeJunctions = ((usize, usize), Vec<[i32; 2]>);
+
 /// The plane axes of a face along `d` -- `Vertex::with_corner`'s `u` and
 /// `v`, the mesher's sweep axes.
 fn axes(face: Face) -> (usize, usize, usize) {
@@ -279,7 +283,7 @@ pub fn watertight(mesh: &Mesh, split: Split) -> Mesh {
     // T-junctions on it -- the plane's other fixed corners inside it, in
     // order from corner i -- in the quads' order.
     let mut cover: HashMap<(PlaneKey, [i32; 2]), u8> = HashMap::new();
-    let mut junctions: Vec<((usize, usize), Vec<[i32; 2]>)> = Vec::new();
+    let mut junctions: Vec<EdgeJunctions> = Vec::new();
     for (k, q) in quads.iter().enumerate() {
         if !q.fixed {
             continue;
@@ -398,47 +402,49 @@ pub fn watertight(mesh: &Mesh, split: Split) -> Mesh {
     // elsewhere -- so each round judges every T-junction left against the
     // splits made so far, and takes every one short at once: the order is
     // not the answer's.
-    while split == Split::Weakened {
-        let mut short: Vec<(usize, usize, [i32; 2])> = Vec::new();
-        for &((k, i), ref points) in &junctions {
-            let q = &quads[k];
-            let key = (q.face as u8, q.plane);
-            let (fv, tv) = (mesh.vertices[4 * k + i], mesh.vertices[4 * k + (i + 1) % 4]);
-            let (from, to) = (in_plane(fv), in_plane(tv));
-            let (across, out_plus) = across_of(q, from, to);
-            let plus = |dir: (bool, bool)| if across == 0 { dir.0 } else { dir.1 };
-            // Whether the edge's end at `at` is pushed out of `q`: a corner
-            // with no plane direction keeps its own, out of `q`.
-            let out = |at: [i32; 2], own: (bool, bool)| {
-                plus(push_in(&cover, &want, key, at).unwrap_or(own)) == out_plus
-            };
-            let inside = (out_plus, out_plus);
-            for (n, &p) in points.iter().enumerate() {
-                if chosen.contains(&(k, i, p)) {
-                    continue;
-                }
-                let before = points[..n]
-                    .iter()
-                    .rev()
-                    .find(|&&x| chosen.contains(&(k, i, x)));
-                let after = points[n + 1..]
-                    .iter()
-                    .find(|&&x| chosen.contains(&(k, i, x)));
-                let start = before.map_or(out(from, fv.corner()), |&x| out(x, inside));
-                let end = after.map_or(out(to, tv.corner()), |&x| out(x, inside));
-                // A point's copies are corners of quads beyond the edge: with
-                // no plane direction each is pushed out of its own, into `q`.
-                let into = push_in(&cover, &want, key, p).is_none_or(|d| plus(d) != out_plus);
-                if !t_junction_keeps_its_overlap(into, start, end) {
-                    short.push((k, i, p));
+    if split == Split::Weakened {
+        loop {
+            let mut short: Vec<(usize, usize, [i32; 2])> = Vec::new();
+            for &((k, i), ref points) in &junctions {
+                let q = &quads[k];
+                let key = (q.face as u8, q.plane);
+                let (fv, tv) = (mesh.vertices[4 * k + i], mesh.vertices[4 * k + (i + 1) % 4]);
+                let (from, to) = (in_plane(fv), in_plane(tv));
+                let (across, out_plus) = across_of(q, from, to);
+                let plus = |dir: (bool, bool)| if across == 0 { dir.0 } else { dir.1 };
+                // Whether the edge's end at `at` is pushed out of `q`: a corner
+                // with no plane direction keeps its own, out of `q`.
+                let out = |at: [i32; 2], own: (bool, bool)| {
+                    plus(push_in(&cover, &want, key, at).unwrap_or(own)) == out_plus
+                };
+                let inside = (out_plus, out_plus);
+                for (n, &p) in points.iter().enumerate() {
+                    if chosen.contains(&(k, i, p)) {
+                        continue;
+                    }
+                    let before = points[..n]
+                        .iter()
+                        .rev()
+                        .find(|&&x| chosen.contains(&(k, i, x)));
+                    let after = points[n + 1..]
+                        .iter()
+                        .find(|&&x| chosen.contains(&(k, i, x)));
+                    let start = before.map_or(out(from, fv.corner()), |&x| out(x, inside));
+                    let end = after.map_or(out(to, tv.corner()), |&x| out(x, inside));
+                    // A point's copies are corners of quads beyond the edge: with
+                    // no plane direction each is pushed out of its own, into `q`.
+                    let into = push_in(&cover, &want, key, p).is_none_or(|d| plus(d) != out_plus);
+                    if !t_junction_keeps_its_overlap(into, start, end) {
+                        short.push((k, i, p));
+                    }
                 }
             }
-        }
-        if short.is_empty() {
-            break;
-        }
-        for t in short {
-            choose(&mut chosen, &mut cover, &mut want, t);
+            if short.is_empty() {
+                break;
+            }
+            for t in short {
+                choose(&mut chosen, &mut cover, &mut want, t);
+            }
         }
     }
     for ((k, i), points) in junctions {
