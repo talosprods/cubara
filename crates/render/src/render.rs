@@ -1663,7 +1663,8 @@ impl Renderer {
         // frustum, re-filtering which resident node's trees actually draw
         // this frame -- cheap even every frame, since what it re-uploads is
         // at most a few hundred `[f32; 3]`s.
-        self.trees.prepare(&self.device, &self.queue, &self.frustum);
+        self.trees
+            .prepare(&self.device, &self.queue, &self.frustum, self.arena.late());
         let encoding = Instant::now();
         work.trees = encoding - listing_trees;
 

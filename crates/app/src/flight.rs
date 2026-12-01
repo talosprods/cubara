@@ -2090,7 +2090,7 @@ impl EnvProbe {
         let mut totals = [0u64; 6];
         let mut frames_by = [0u32; 6];
         let mut all_caught = 0u32;
-        for (_, (_, c)) in self.frames.iter() {
+        for (_, c) in self.frames.values() {
             for k in 0..6 {
                 totals[k] += c[k] as u64;
                 frames_by[k] += (c[k] > 0) as u32;

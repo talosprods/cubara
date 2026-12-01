@@ -984,6 +984,7 @@ impl TreeArena {
             })
             .collect();
         let place = NodeBox::new(origin, crate::culling::Aabb::new(min, max));
+        let max_rise = trees.iter().map(|t| t.rise.max(0)).max().unwrap_or(0) as f32;
         self.by_node.insert(
             id,
             TreeNode {
@@ -991,6 +992,8 @@ impl TreeArena {
                 instances,
                 aabb: place.relative_to(self.anchor),
                 place,
+                node_index,
+                max_rise,
             },
         );
     }
@@ -1039,11 +1042,18 @@ impl TreeArena {
     /// flattened instance list and upload it; see
     /// [`last_oak_contributors`](Self::last_oak_contributors). Call once per
     /// frame, alongside `ChunkArena::prepare`.
+    ///
+    /// `late` is how late each arena slot stands (issue #423,
+    /// `crate::arena::ChunkArena::late`; empty or 0 at rest): a late node's
+    /// trees are drawn swept up by their rise times it (`trees.wgsl`), so
+    /// its box grows up by as much before it is tested -- the cover pass's
+    /// rule for the terrain. At rest no box grows.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         frustum: &crate::culling::Frustum,
+        late: &[f32],
     ) {
         puffin::profile_function!();
         // `BTreeMap` iteration order is `NodeId`'s `Ord` (level then pos) --
@@ -1054,7 +1064,12 @@ impl TreeArena {
         let mut oak_contributors = Vec::new();
         let mut silhouette_contributors = Vec::new();
         for (&id, node) in &self.by_node {
-            if !frustum.intersects_aabb(&node.aabb) {
+            let mut aabb = node.aabb;
+            let r = late.get(node.node_index as usize).copied().unwrap_or(0.0);
+            if r > 0.0 {
+                aabb.max.y += r * node.max_rise;
+            }
+            if !frustum.intersects_aabb(&aabb) {
                 continue;
             }
             match node.model {
@@ -1168,6 +1183,12 @@ struct TreeNode {
     instances: Vec<(usize, TreeInstance)>,
     place: NodeBox,
     aabb: crate::culling::Aabb,
+    /// The node's slot in the arena (`node_index`), where how late it
+    /// stands is read ([`TreeArena::prepare`]'s `late`), and the most any of
+    /// its trees sweeps up when it does ([`TreePlacement::rise`], issue
+    /// #423): how far up its culling box grows while it is late.
+    node_index: u32,
+    max_rise: f32,
 }
 
 /// The instances every node in `ids` contributed, per trunk height, each

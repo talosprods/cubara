@@ -137,7 +137,10 @@ mod tests {
     ///
     /// A column whose cell's top lies under the node's rows while what
     /// replaces it reaches into them is counted, not asserted: the node has
-    /// no top face there to raise (§9.18, what is left).
+    /// no top face there to raise (§9.18, what is left). It is counted by
+    /// what draws the cell's top instead: the node below, standing late,
+    /// whose own cover holds the finer ground; the same node not standing
+    /// late enough (open); or a node of another level.
     ///
     /// Goes red with the cover raised to half its rise, with the envelope
     /// taken by the mean, and with the rise read at the node's far side.
@@ -158,19 +161,30 @@ mod tests {
                 .wrapping_add(1442695040888963407);
             (seed >> 33) % n
         };
-        let (mut late_nodes, mut columns, mut from_below, mut worst) =
-            (0usize, 0u64, 0u64, f32::MAX);
+        let (mut late_nodes, mut columns, mut worst) = (0usize, 0u64, f32::MAX);
+        // Columns from below (the cell's top under the node's floor), by
+        // what draws that top: a node standing late whose own cover holds
+        // the finer ground, one that does not, or a node of another level.
+        let (mut below_held, mut below_other) = (0u64, 0u64);
+        // Open: the node below drawn at rest (selected at both eyes), or
+        // standing late but not as late as the finer ground needs.
+        let (mut below_open_rest, mut below_open_short) = (0u64, 0u64);
         for (name, start, look, seconds) in flights(&gen) {
             let mut t = 6.0;
             while t <= seconds {
                 let eye = eye_at(start, look, t);
                 let now: HashSet<NodeKey> = selection(eye).into_iter().collect();
                 for back in [1.0, 3.0, 6.0] {
-                    let then = selection(eye_at(start, look, t - back));
-                    for node in then
+                    let then: HashSet<NodeKey> = selection(eye_at(start, look, t - back))
                         .into_iter()
+                        .collect();
+                    let mut late: Vec<NodeKey> = then
+                        .iter()
+                        .copied()
                         .filter(|n| n.level >= 1 && !now.contains(n))
-                    {
+                        .collect();
+                    late.sort();
+                    for node in late {
                         let r = rise(node, eye);
                         if r <= 0.0 {
                             continue;
@@ -221,10 +235,45 @@ mod tests {
                                             band,
                                         )
                                     });
-                                    let drawn = top as f32 + f * (parent - top).max(0) as f32;
+                                    // Moved both ways, as `mesh.wgsl` moves
+                                    // it: its delta is signed.
+                                    let drawn = top as f32 + f * (parent - top) as f32;
                                     columns += 1;
-                                    if !(y0..y1).contains(&own) {
-                                        from_below += (own < y0) as u64;
+                                    if own >= y1 {
+                                        // The cell's ground stands over
+                                        // the node: no sky here.
+                                        continue;
+                                    }
+                                    if own < y0 {
+                                        // The node below that holds the
+                                        // cell's top raises it only if it
+                                        // stands late itself.
+                                        let holder = NodeKey::new(
+                                            node.level,
+                                            [
+                                                node.pos[0],
+                                                own.div_euclid(16 << node.level),
+                                                node.pos[2],
+                                            ],
+                                        );
+                                        if !then.contains(&holder) {
+                                            below_other += 1;
+                                            continue;
+                                        }
+                                        let r_holder = if now.contains(&holder) {
+                                            0.0
+                                        } else {
+                                            rise(holder, eye)
+                                        };
+                                        let envelope = ground.envelope(x0, z0, w);
+                                        let held = own as f32 + r_holder * (envelope - own) as f32;
+                                        if held >= drawn - 1e-3 {
+                                            below_held += 1;
+                                        } else if r_holder == 0.0 {
+                                            below_open_rest += 1;
+                                        } else {
+                                            below_open_short += 1;
+                                        }
                                         continue;
                                     }
                                     let cover = own as f32 + lift;
@@ -243,8 +292,12 @@ mod tests {
             }
         }
         eprintln!(
-            "late nodes {late_nodes}, columns held {columns}, from below {from_below}, \
-             least headroom {worst:.2} blocks"
+            "late nodes {late_nodes}, columns {columns}, least headroom {worst:.2} blocks; \
+             from below {}: held by the late node below {below_held}, open {} (the node \
+             below at rest {below_open_rest}, late too little {below_open_short}), under a \
+             node of another level {below_other}",
+            below_held + below_open_rest + below_open_short + below_other,
+            below_open_rest + below_open_short
         );
         assert!(
             late_nodes > 500 && columns > 100_000,

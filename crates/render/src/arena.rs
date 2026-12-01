@@ -1225,6 +1225,14 @@ impl ChunkArena {
         self.covers.len()
     }
 
+    /// How late each slot stood at the last [`prepare`](Self::prepare), by
+    /// `node_index` (issue #423, [`crate::late`]): what `node_late` holds on
+    /// the GPU. All 0 at rest. The tree arena grows a late node's culling
+    /// box by it (`crate::trees::TreeArena::prepare`).
+    pub fn late(&self) -> &[f32] {
+        &self.late
+    }
+
     /// Draw the cover pass (issue #423): each late node's top faces, five
     /// instances a face -- the face raised and its four walls
     /// (`cover.wgsl`), how late it stands read by its slot. **Direct

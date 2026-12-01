@@ -423,13 +423,10 @@ mod tests {
         0
     }
 
-    /// Issue #423: a lattice with rows taller than a block, cut off at its
-    /// columns' exact tops. Four columns of 8-block cells in two rows of four
-    /// blocks, all solid as stored; their tops at block rows 5, 2, 7 and
-    /// under the lattice. Each is drawn up to its top and no further -- the
-    /// stored row that holds the top is cut, the one above it is gone, a
-    /// column whose top is under the lattice is empty -- and the mesh is
-    /// built on block rows, its top faces one above each top.
+    /// Issue #423 (§9.18): a top face's rise is the highest envelope row
+    /// over the lattice columns it covers less its own row, never below 0,
+    /// and every corner of a top carries the face's extent while drawing its
+    /// own tile coordinate as before; no other face rises.
     #[test]
     fn a_top_face_rises_to_the_highest_envelope_row_it_covers() {
         let registry = registry();
@@ -515,6 +512,13 @@ mod tests {
         assert!(tops >= 3, "the plain merges around the step: {tops} tops");
     }
 
+    /// Issue #423: a lattice with rows taller than a block, cut off at its
+    /// columns' exact tops. Four columns of 8-block cells in two rows of four
+    /// blocks, all solid as stored; their tops at block rows 5, 2, 7 and
+    /// under the lattice. Each is drawn up to its top and no further -- the
+    /// stored row that holds the top is cut, the one above it is gone, a
+    /// column whose top is under the lattice is empty -- and the mesh is
+    /// built on block rows, its top faces one above each top.
     #[test]
     fn a_lattice_cut_at_its_tops_is_drawn_up_to_them() {
         let registry = registry();
