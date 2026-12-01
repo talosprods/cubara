@@ -27,6 +27,13 @@
 //! done right never shows one -- whatever is drawn far away, something is
 //! drawn in front of it.
 //!
+//! **And whether a frame stalled** (issue #466: a jump of 1,000 to 1,500
+//! blocks and back once took one frame of 17 s). Every frame after the jump
+//! back is timed phase by phase as `--bench flight`'s are
+//! ([`crate::frame_work`]), and the `STALL` line counts the frames over
+//! [`STALL`] of work and breaks the longest down
+//! ([`ReloadReport::stall_line`]).
+//!
 //! The game's own streamers and renderer ([`crate::flight::Streamed`]), paced
 //! like a display, in real time: the mesh workers get exactly the time a
 //! player's would.
@@ -39,8 +46,8 @@ use cubara_render::Frame;
 use cubara_voxel::ChunkCoord;
 use cubara_world::node::{self, NodeKey};
 
-use crate::frame_work::FrameWork;
 use crate::flight::{pixel_ray, save, shows_nothing, surface_hit, Flight, Streamed, TOLERANCE};
+use crate::frame_work::FrameWork;
 use crate::streaming::VERTICAL_LOD_SQUASH;
 
 /// The bands a finished frame's land is split into: voxel levels 0 to 3,
@@ -108,7 +115,9 @@ pub fn bands(
 ) -> Vec<u8> {
     let (width, rows) = (finished.width, finished.height);
     let mut out = vec![SKY; (width * rows) as usize];
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    // A measurement's own threads, while the streamers are settled: the
+    // machine's, from the one place that reads them.
+    let threads = crate::threads::hardware_threads();
     let per = (rows as usize).div_ceil(threads).max(1) * width as usize;
     let height = &height;
     std::thread::scope(|scope| {
@@ -364,17 +373,32 @@ impl ReloadReport {
         (over, longest.unwrap_or_default())
     }
 
+    /// The longest time from one frame's start to the next, in seconds: the
+    /// frame's work, this measurement's own reading and judging of the
+    /// frame, and the wait for the next display interval. What a stall
+    /// outside the timed phases would show in.
+    pub fn longest_interval(&self) -> f32 {
+        self.rows
+            .windows(2)
+            .map(|w| w[1].t - w[0].t)
+            .fold(0.0, f32::max)
+    }
+
     /// The `STALL` line (issue #466): how many frames after the jump back
-    /// were a stall and how long the longest was, then where the frames'
-    /// work went, phase by phase ([`crate::frame_work::worst_line`]).
+    /// were a stall and how long the longest was, the longest time from one
+    /// frame to the next, then where the frames' work went, phase by phase
+    /// ([`crate::frame_work::worst_line`]).
     pub fn stall_line(&self) -> String {
         let (over, longest) = self.stalls();
         format!(
-            "STALL: away {:.0} blocks: {over} of {} frames over {} ms, the longest {:.2} ms | {}",
+            "STALL: away {:.0} blocks: {over} of {} frames over {} ms, the longest {:.2} ms, \
+             the longest frame to frame (the reading of the frame and the display interval \
+             included) {:.0} ms | {}",
             self.away,
             self.frame_work.len(),
             STALL.as_millis(),
             longest.as_secs_f64() * 1000.0,
+            self.longest_interval() * 1000.0,
             crate::frame_work::worst_line(&self.frame_work),
         )
     }
@@ -744,6 +768,37 @@ mod tests {
         );
         assert!(line.contains("the last at  0.10 s"), "{line}");
         assert_eq!(report.timeline(0.15).len(), 3, "t 0, t 0.2 and the last");
+    }
+
+    /// A frame is a stall from [`STALL`] of work; the line counts them,
+    /// names the longest, and the longest frame-to-frame time beside it.
+    #[test]
+    fn the_stall_line_counts_the_frames_over_a_tenth_of_a_second() {
+        use crate::frame_work::Phase;
+        let done = [share(1000, 0, 0); BANDS];
+        let work = |ms: u64| {
+            let mut f = FrameWork::default();
+            f.add(Phase::Held, Duration::from_millis(ms));
+            f
+        };
+        let report = ReloadReport {
+            away: 1000.0,
+            rows: vec![row(0.0, done, 1), row(0.5, done, 1), row(0.52, done, 1)],
+            settled: true,
+            end_differs: 0.0,
+            frame_work: vec![work(450), work(100), work(3)],
+        };
+        assert_eq!(report.stalls(), (1, Duration::from_millis(450)));
+        assert_eq!(report.longest_interval(), 0.5);
+        let line = report.stall_line();
+        assert!(
+            line.starts_with(
+                "STALL: away 1000 blocks: 1 of 3 frames over 100 ms, the longest 450.00 ms, \
+                 the longest frame to frame (the reading of the frame and the display interval \
+                 included) 500 ms | WORST FRAMES: 3 frames"
+            ),
+            "{line}"
+        );
     }
 
     #[test]
