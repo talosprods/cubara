@@ -3999,16 +3999,23 @@ at once. On a machine ten times slow as many patches as at once (162 and
 267), the far band finished at 20.5 s against 17.7 s at 5 km and 36.0 s
 against 33.2 s at 20 km (a worker does not stop, below).
 
-The GPU tests (`reload::tests`, 480 x 270, release, the busy M3). At the
-machine's own thread budget, other tests running beside them: 5 km 0 of
-708 frames outside-in, the far band without holes from 0.33 s; 1.5 km the
-far band never over 2% hole, nodes waiting for the far terrain until
-5.70 s. On the slow machine (`ThreadBudget::slow_machine`: one mesh
-worker, one far worker, every job of the pools and the search worked out
-ten times): 5 km 0 of 5,536 frames outside-in, the far band without holes
-from 1.15 s, settled at 92 s; 1.5 km 0 of 5,379, the far band without
-holes from the first frame, while nodes waited for the far terrain until
-17.8 s. [[DEBUG]]
+The GPU tests (`reload::tests`, 480 x 270, release, the busy M3). Besides
+the bands they measure **the ground a jump leaves behind**
+(`reload::left_behind`): the pixels whose ground the old box drew and the
+new one does not -- #466's symptom, which the far band's 2% bound cannot
+see at this size: with rule 3 off, 100 of its 8,356 pixels showed nothing
+for 1.5 s, 1.3% of the far band. With it, at most 4 did (a far patch drawn
+meanwhile whose skyline is not the finished frame's); the test allows
+0.25% (`LEFT_HOLES`, chosen, not derived). At the machine's own thread
+budget, other tests running beside them: 5 km 0 of 506 frames outside-in,
+the far band without holes from 0.19 s; 1.5 km 0 of 556, the far band's
+worst frame 29 of its 9,576 pixels, nodes waiting for the far terrain to
+3.7 s. On the slow machine (`ThreadBudget::slow_machine`: one mesh worker,
+one far worker, every job of the pools and the search worked out ten
+times): 5 km 0 of 5,536 frames outside-in, the far band without holes from
+1.15 s, settled at 92 s; 1.5 km 0 of 5,379, the far band without holes from
+the first frame, while nodes waited for the far terrain until 17.8 s.
+[[DEBUG]]
 
 **What is left.**
 
@@ -4054,8 +4061,9 @@ handed over at once, and on a slow machine no more generated). Rule 3:
 back measured frame by frame against the last, settled frame,
 `reload_from_afar`): `a_jump_back_never_shows_a_farther_band_behind_a_hole`
 (5 km, no frame outside-in) and `a_short_jump_back_leaves_no_hole_in_the_far_band`
-(1.5 km, the far band never over 2% hole, nor a frame outside-in), both run
-in a debug build as well; and the two on the slow machine,
+(1.5 km, the far band never over 2% hole, the ground the old box left
+behind never over `LEFT_HOLES`, nor a frame outside-in), both run in a
+debug build as well; and the two on the slow machine,
 `a_slow_machine_jumping_back_never_shows_a_farther_band_behind_a_hole` and
 `a_slow_machine_short_jump_back_leaves_no_hole_in_the_far_band` (ignored:
 minutes). `the_runs_of_nothing_count_the_holes_band_shares_counts` holds the
