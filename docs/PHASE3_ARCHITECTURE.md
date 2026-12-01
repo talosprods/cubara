@@ -1605,7 +1605,7 @@ they pass. Under this section's metric that spot is no longer in a band
 (metric 218, level 1's band starts at 224), but the class remains wherever
 the vertical part rules inside a band: looking steeply down or up -- by
 more than 30 to 37 degrees -- at ground in a band (96-112 blocks away
-vertically for level 0, 160-176 for level 1, 256-288 for level 2). The fix proposed, not built: take the
+vertically for level 0, 160-176 for level 1, 256-288 for level 2). The fix proposed here: take the
 vertical part from the vertex's parent-level node rather than from the
 vertex -- the distance from the eye to that node's slab of rows. It is the
 unit the selection swaps, so the morph still ends before every swap (the
@@ -1614,7 +1614,8 @@ the slab then has one factor, so no step can overshoot; siblings and
 horizontal neighbours share the slab; and a vertex on a slab's floor does
 not move (the knot rule), so the jump between slabs moves nothing. It needs
 the slab in `mesh.wgsl` and `trees.wgsl` (from the node's origin and level)
-and the CPU twin and its tests moved to it.
+and the CPU twin and its tests moved to it. **Built in §9.6.3** (#460),
+when the class showed on the gate's down flight.
 
 **Pinned by**: `node::tests::no_coarse_node_comes_into_the_near_field` and
 `height_counts_once_in_the_near_field_and_squashed_beyond`;
@@ -1633,6 +1634,108 @@ colour in both: no pixel nearer may differ) and
 `the_morph_opens_no_crack_at_the_cliff` (the tour's own pose and size: no
 pixel of sky between land above and below where a raycast through it finds
 level-0 ground).
+
+#### 9.6.3 No wall turns over: the vertical part is the slab's (#460)
+
+**What showed.** The gate's down flight (`--eye 8,450,8 --look
+0.4,-0.8,0.2`) passes eye (137.11, 191.78, 72.55) at about 12.33 s, and
+there a line of single see-through pixels ran across a level-1 pit floor
+240 blocks out -- (1902, 925) to (1906, 929) at 1920 x 1080 -- in the
+frame in flight and in the finished frame alike, so none of the flight's
+counters saw it (they hold a frame against the finished frame at its eye);
+#458's down-flight FLICKER led to it. Settled from nothing with main's
+rule, that frame shows 9 such pixels: the line and four more.
+
+**The cause, traced** (a CPU raycast against the morphed meshes of the
+eye's selection, `mesh.wgsl`'s vertex transform with the crack seal, the
+arena's culling and back-face culling; it reproduces the five pixels
+exactly). Node level 1 (2, 0, 7), rows 0 to 32, 172 blocks under the eye
+-- where the metric's vertical part rules and changes the factor by 1/16 a
+block. A +z wall at z = 226 between a pit-floor column at row 16 and one at
+row 17, both closing to their parent's floor at row 20 (deltas 4 and 3):
+with the factor taken at each vertex the foot, further from the eye, stood
+at 0.986 and the top at 0.924, so the foot came to 19.945 and the top to
+19.771 -- 0.17 blocks under it. The wall turned over: it now faces -z,
+toward the eye. And `arena::faces_facing` keeps a node's walls by the way
+they face as built: with the eye at z 72 and the node from z 224, it drops
+every +z face of the node. Nothing covered the gap. Not the crack seal (the
+same pixels with `CRACK_SEAL` at 0) and not a latent riser (an ordinary
+riser's quad); without the arena's culling, or without the morph, none. It
+is §9.6.2's closing step that overshoots -- there the turned wall was
+culled the same way.
+
+**The rule: the morph metric's vertical part is the distance from the eye
+to the vertex's slab** -- the rows of the parent-level node holding the
+node that draws it (`morph::slab_gap`, `slab_height`: 32, 64 and 128 blocks
+for levels 0, 1 and 2). `morph::morph_metric(at, row, level, eye, squash)`
+takes a row of that node; `morph.wgsl`'s `morph_factor(at, row, level)`
+does the same, `mesh.wgsl` passing the node's floor (its origin, relative to
+the render anchor -- a multiple of 4,096, so every slab is found exactly)
+and `trees.wgsl` the block under the trunk (a row of the node that draws the
+ground's top there, whichever node draws the tree, so a tree and the top
+under it keep one factor). Then:
+
+- **Every vertex of a vertical line inside a slab has one factor**, so the
+  corners of a wall move in the order they were built: the morph is the
+  uniform-factor morph along every line, which the closure tests hold at
+  every factor, and a wall's two edges each keep their order -- each of its
+  triangles keeps its winding. No wall turns over, from any eye, and the
+  arena's culling by built direction stays exact. A top face cannot turn
+  (its corners move only up); it can tilt, which §9.6.2's `morph_may_tilt`
+  already covers.
+- **Watertight where slabs meet.** Two siblings share their parent's slab.
+  At a parent's floor nothing moves that the node below draws: no column
+  morphs across it (its target is clamped into the parent node holding its
+  top, and a top on the floor keeps its height) and a riser vertex on it
+  stays on its row (`riser_in_rows`' knot). What does move at such a row --
+  the foot of a riser whose top rises, the latent riser under it -- is drawn
+  by the node above, in the slab above. So no vertex that moves is drawn
+  by two nodes with two factors.
+- **The morph still ends before every swap and starts after every finer
+  neighbour.** A node is replaced by its parent exactly when the selection
+  finds the parent outside the node's ring, measured to the parent's
+  nearest rows: this gap. The slab's gap is never more than a vertex's own
+  height over or under the eye, so the metric is never more than it was
+  (a factor 0 where it was 0 -- beside a finer node, in the near field),
+  and never less than the selection's distance of the parent (a factor 1 at
+  the swap). `every_node_is_fully_morphed_at_the_frame_it_swaps`,
+  `no_node_beside_a_finer_one_has_started_to_morph` and the near-field
+  tests run unchanged on the new metric and pass.
+
+**What it changes on screen.** Where the vertical part rules, a node's
+deeper rows used to morph ahead of the selection: at the crack's eye the
+pit floor stood at metric 248 to 288 by its own heights -- most of the way
+to level 2 -- while the selection, measuring the node's parent (rows 0 to
+64, 128 blocks under the eye), had it near level 1's inner edge. Now its
+metric is 160 to 197 and it is drawn at its own level, as selected. Nothing
+of the mesher changes (the same vertices and triangles at every eye), and
+no golden moved: all 44 pass against the committed images.
+
+**Pinned by** (each seen to fail with the vertical part taken at the vertex
+again): `morph::tests::the_morph_turns_no_wall_over` (real nodes of levels
+0-2, the steep mountain's and the pits near the spawn, from 1,404 eyes over,
+under and beside them across each band: 12,952 walls moving by a factor of
+their own, none turned) and `the_down_flights_pit_floor_turns_no_wall_over`
+(node (2, 0, 7) from the flight's eyes 12.22 to 12.44 s);
+`the_metric_is_the_selections_distance` (the slab's gap, its height per
+level); and two GPU tests, ignored for their minutes:
+`flight::tests::the_down_flights_pit_floor_shows_nothing_through_it_settled`
+(the flight's eyes 12.32 to 12.41 s settled from nothing: no pixel showing
+nothing with land on its four sides, `flight::see_through_pixels` -- 9 with
+the vertex's own height in `morph.wgsl`) and
+`settled_frames_show_nothing_through_land` (the gate's three eyes four ways,
+and along its four flights with `CUBARA_SETTLED_EVERY`; looking level and
+counting holes in the ground only since #461, §9.8).
+
+**Found by that check, and what it was** (#461): at the gate's ground eye
+(8, 40, 8), looking as `--bench gate` does, 2 or 3 single see-through pixels
+in each of the four directions (10 in all), each just under a far ridge's
+skyline. Not holes: slivers of sky between two edges at different depths
+that a pitched look leans across one another, the drawn ground's own
+outline, and one pixel under a tree's canopy (§9.8). The settled check now
+looks level, where only a hole can enclose sky, and leaves the trees aside;
+this section's pit floor keeps its own pitched test, which looks down at a
+hole.
 
 ### 9.7 One tree at every distance (#433, items 2 to 4)
 
@@ -1847,6 +1950,87 @@ level 0's, with a nearer edge closing the sky round it -- with no far face,
 tile, seal or skirt missing (a CPU ray cast of the voxels' and the far
 terrain's triangles, placed as the shaders place them, agreed with the GPU
 on 2,012 of 2,013 pixels round one of them).
+
+**The settled check's ten pixels at the ground eye were outline too**
+(#461). Settled from nothing at the gate's ground eye (8, 40, 8), each of
+the four ways pitched as `--bench gate` looks (-0.25), #460's check -- a
+pixel showing nothing with land on all four sides,
+`flight::see_through_pixels` -- found ten, just under far ridges'
+skylines: +x (1807, 214), (149, 267); +z (1831, 147), (1778, 157); -x
+(330, 188), (204, 199), (1778, 215); -z (727, 218), (1481, 225), (1393,
+235). None is a hole. A CPU model in `f64` of what the game draws there --
+the far faces placed as `far.wgsl` places them (join, hidden height,
+seal, the tiles' cull), the level-3 nodes the game's mesher makes --
+draws nine of them with no GPU, seven from the far terrain alone and two
+from level 3 inside the box, 874 and 913 blocks out. Along each far ray a
+march over the drawn tops never goes under them: the ray clears the drawn
+ground by 0.2 to 2.9 blocks. Through the two level-3 ones no face of level
+3's mesh is crossed. No face, wall, skirt, tile or seal is missing: what is
+drawn is closed, and the ray passes over it. Each pixel's centre lies 0.01
+to 0.2 pixel outside two leaning vertical edges at different depths, in a
+sliver of sky between them thinner than a pixel -- at (1807, 214) the x =
+1488 end of a -z wall of the level-4 patch (2, 2) (top 177; the quad
+beyond it stands at 171) and, 2,247 blocks out, the z = 1472 end of a -x
+wall of (3, 2), 0.16 pixel apart. The tenth, (1831, 147), is sky under a
+tree's canopy (below).
+
+**Why a pitched look encloses sky that a level one cannot.** Looking level,
+every column of the screen is a vertical plane through the eye: the ray
+through a pixel and the ray through the pixel above it go the same way
+across the ground, the upper one higher, and ground solid from below up to
+its top -- every level's and the far terrain's -- stops the lower ray
+wherever it stops the upper one. So under a level look a pixel can show
+nothing under land only through a hole, or under an overhang. Pitched, the
+columns tilt, vertical edges lean across them, and two silhouettes at
+different depths can leave a sliver of sky between their edges with land
+on all four sides of the one pixel whose centre it crosses. The far terrain
+alone, rasterised on the CPU from the ground eye four ways: 8 such pixels
+at pitch -0.25, 1 at -0.1, 3 at -0.5, none looking level.
+
+**So the settled check looks level, and counts holes in the ground**
+(`flight::tests::settled_frames_show_nothing_through_land`: the gate's
+three eyes, four ways each, and every `CUBARA_SETTLED_EVERY` seconds along
+the gate's four flights, each look levelled). A pixel it finds counts only
+if the same settled frame drawn without the trees' instances still
+encloses it (`flight::holes_in_the_ground`, `Renderer::set_trees_shown`,
+for measurement only): a hole in the ground is enclosed whatever stands on
+it, and sky under a canopy is a tree's outline, #433's measure. The check
+of #460's hole keeps its pitch (§9.6.3): a hole shows at any pitch, and
+that one is seen looking down. Seen to fail, each injected alone, at the
+gate's twelve poses: a far border wall's skirt left out (8 poses red, 1 to
+53 pixels), every 16th far wall left out (10 poses, 1 to 87), the join's
+skirt off (the hill eye, 2 pixels), every 16th level-3 wall facing along x
+left out (7 poses, 2 to 142). Two holes it does not see from these eyes:
+the far terrain's crack seal off (its T-junctions leave no pixel open
+here), and the morph's old vertical rule (the wall it turns over is seen
+looking down, by §9.6.3's test).
+
+**What the outline is, and what this does not change.** Level 0 stops
+eight of the ten rays: along them its columns stand above the far quad's
+or the level-3 cell's top, which is the mean of the columns (§9.3's
+TopRule) and so under a ridge's tallest -- the consistency of the far
+terrain and level 3 with level 0 (#423), measured in §9.2 to §9.4 and not
+changed here. Through the other two, (727, 218) and (1393, 235), level 0
+sees sky as well.
+
+**The one pixel a level look still enclosed is a tree's.** Looking +z from
+the ground eye, (1772, 396) showed sky with land on all four sides, under
+the canopy of the oak at (-686, 808), 1,059 blocks out -- the same tree as
+(1831, 147) pitched. Level 3 stands a tree on the ground level 3 draws
+(`WorldGen::node_trees`: its foot on its cell's top, here 159, the mean of
+the cell's columns 153 to 162), one block above level 0's column under the
+trunk (158); the tree is the oak's own shape (`TreeModel::Silhouette`), so
+its whole crown stands a block higher -- its lowest leaf layer at y 163,
+level 0's at 162. The ray through that pixel passes at about y 162, under
+level 3's crown, where level 0's stops on the leaf (-686, 162, 806). Drawn
+without the trees' instances, the frame leaves that pixel open to the sky
+above it, so the check does not count it. #433's bounds do not hold this
+difference: the tree harness compares each model with level 0's tree on
+one foot (`lod_consistency/trees.rs`'s `OUTLINE`), and the far trees'
+`FAR_*` bounds (#449) compare the far stand-in with level 3's silhouette,
+also on one foot. Where a coarse tree stands is the ground's rule (§9.3):
+a level-3 cell's top is the mean of its 64 columns, not the column under
+the trunk. Not changed here.
 
 **What a top wears.** The voxels' rule for it (`top_block`, §9.6), read
 through `WorldGen::top_layer`: what level 0 shows from above one of the
@@ -2727,6 +2911,56 @@ hills, and a move up or down hands over a slab of ground under all of the
 box; there the far terrain stands in as it did
 (`a_box_whose_floor_cuts_the_ground_has_no_stand_in`).
 
+**Its trees (#459).** The stand-in draws the trees the strip's nodes will
+draw, as well as their ground. Until #459 it drew ground only, and the
+gate's low flight showed why that is not enough. At t 10.91 s the box
+moves and the stand-in takes the new strip from the far terrain, whose
+ridge there stands above level 3's. Pixel (530, 369) had shown that ridge.
+It went to nothing for thirteen frames (main) to fifteen (#458), until the
+strip's node (10, 0, -1) landed with a tree on that pixel: land, sky,
+land. It was the one hole left on the four gate flights at normal speed
+(§9.13).
+
+- *Which trees.* A coarse node's trees are the generator's
+  (`WorldGen::node_trees`): at most one per chunk column of its ground,
+  standing on its own cell's top, and at level 3 nothing morphs them
+  (`morph::MORPH_LEVELS`). So the trees of the nodes over a finest far
+  patch are a function of the patch's ground alone. The far worker that
+  generates the patch grows them too (`far_streaming::patch_trees`), off
+  the main thread. When a stand-in is shown, the ones whose trunk stands
+  in the strip are its trees (`standin_trees`). A tree is drawn by the
+  node whose ground holds its trunk, and the boxes' sides are on that
+  level's node lines, so the trunk says whose it is, as a face's first
+  quad does (`standin_faces`). They go to the renderer through the one
+  conversion the nodes' trees take (`streaming::tree_placements`).
+  `the_stand_in_draws_the_trees_the_strips_nodes_will_draw` holds them to
+  `mesh::node_trees` of every coarsest node over the strip on the low
+  flight's first two moves. On the second move that includes the tree on
+  node (10, 0, -1).
+- *Drawn as the nodes draw theirs, bit for bit.* A node's tree instance is
+  its base less the node's origin, and `trees.wgsl` adds back the origin
+  less the render anchor. Both are exact integer differences, so their
+  `f32` sum is exactly the base less the anchor. A stand-in instance is
+  that difference itself, drawn through an origin of zero
+  (`TreeArena::set_standin`). The pipeline, the models (level 3's
+  silhouette) and the morph word are the same, so the foot is the same
+  `f32`s (`a_stand_in_tree_stands_where_its_node_stands_it`), and so are
+  the pixels. The hand-over from the stand-in's trees to the nodes' changes
+  none: while both are drawn they are the same triangles. On the GPU
+  (`strip_standin::the_stand_ins_trees_draw_the_pixels_the_nodes_trees_do`),
+  the strip's column of nodes under that tree, at t 11.14 s, gives the same
+  frame pixel for pixel three ways: with its own trees, with the
+  stand-in's as well, and with the stand-in's alone. With no trees the
+  frame loses the tree at (530, 369). The stand-in's
+  trees change with it in the same frame (`FarStreaming::update_lapped`),
+  so they stay while the stand-in stays (§9.13).
+- *Not meshing the strip's nodes ahead instead.* That would draw the same
+  ground with the same pipeline as well. But it moves the stand-in into
+  the voxel streamer, whose drawn-stays rules (§9.13) would then have to
+  hold a node the search has not seen. The far stand-in's ground is
+  level 3's cells already, top for top and wall for wall (§9.8). Its trees
+  were what was missing.
+
 **What it costs.** At a standing eye nothing waits, and the far terrain is
 the same selection with the same hole, triangle for triangle: **0 at the
 gate's eyes**. While a strip waits, the far terrain is the finished frame's
@@ -2742,10 +2976,24 @@ every 5.3 s at flight speed. The ring is 36 patches of generation a box
 move on the far workers (6 to 9 ms each), held on the CPU, about 3 MB,
 uploaded only while a strip waits.
 
-**What it does not do.** It is ground. A tree of a strip node not drawn
-yet is land not drawn yet -- first load, as before -- and arrives with its
-node. A cave mouth level 3 opens (a cell-row all of whose ground is cave)
-shows as ground until its node is drawn: land, never sky.
+**What its trees cost** (#459): nothing at a standing eye either, so **0
+at the gate's eyes**. While a strip waits, the stand-in draws its trees,
+uncut by the frustum: on the low flight's first move 95 trees on the
+strip's 17 columns of nodes (of 184 on its nine patches), and on its
+second 105 (of 211) (`the_stand_in_draws_the_trees_the_strips_nodes_will_draw`
+prints them). At level 3's silhouette, 110 triangles each (§9.7), that
+is 10,450 and 11,550 triangles more for those frames, in one draw per
+trunk height. The far workers grow the trees of four coarsest nodes with
+every finest patch they generate (`patch_trees`: a chunk column's hash,
+and a cell top where it has a tree). The trees are held beside the patch,
+a few dozen sites of 20 bytes.
+
+**What it does not do.** A cave mouth level 3 opens (a cell-row all of
+whose ground is cave) shows as ground until its node is drawn: land,
+never sky. A tree of a node the search does not draw at all (hidden
+behind nearer ground, its canopy over the ridge) is drawn by the stand-in
+and not by the finished frame: land where that frame has sky, a change of
+detail when the stand-in leaves, never a hole.
 
 **Tests.** The GPU test above holds every frame of the low flight's strip
 against its finished frame -- no flicker by the flight's own measure, no
@@ -2755,12 +3003,17 @@ drawing only the 71 nodes and 36 far patches that reach the region, which
 draw it pixel for pixel as the whole scene does
 (`the_cut_draws_the_region_as_the_whole_scene_does`, ignored: minutes).
 `the_games_far_streaming_draws_the_strip_by_the_rule` holds the game's
-`FarStreaming` to `far_stand`, frame for frame. The rules: `standin_keys`,
-`standin_faces`, `far_stand` and the ring in `far_streaming`'s tests; the
-cull and the shader in `cubara-render`'s
+`FarStreaming` to `far_stand`, frame for frame -- its trees too, and none
+left once the voxels draw the strip (#459). The rules: `standin_keys`,
+`standin_faces`, `far_stand`, the ring and the trees
+(`the_stand_in_draws_the_trees_the_strips_nodes_will_draw`,
+`only_a_finest_patch_grows_the_stand_ins_trees`) in `far_streaming`'s
+tests; the cull and the shader in `cubara-render`'s
 (`a_stand_in_is_drawn_inside_the_hole_and_culled_as_it_stands`,
-`the_shader_draws_a_stand_in_as_this_module_does`); `ground_range` and
-`far::build_where` in `cubara-world`'s.
+`the_shader_draws_a_stand_in_as_this_module_does`), and the trees' foot
+(`a_stand_in_tree_stands_where_its_node_stands_it`); their pixels on the
+GPU (`the_stand_ins_trees_draw_the_pixels_the_nodes_trees_do`);
+`ground_range` and `far::build_where` in `cubara-world`'s.
 
 ### 9.12 A cave opens only where level 0's does: the owner's floating block
 
@@ -3029,31 +3282,51 @@ search leaves both as on main.
 - *Ground never drawn because never seen* shows sky when a move reveals it,
   until it loads. That is §9.10's first load, but a pixel that showed the
   ground in front of it a frame before counts as flicker.
-- **The stand-in draws no trees** -- the low flight's hole at frame ~664,
+- **The stand-in drew no trees** -- the low flight's hole at frame ~664,
   pixel (530, 369), deterministic at the M3's budget. When the box moves
   (t 10.91 s), the far terrain over the new strip -- whose ridges stand
   above level 3's (§9.11) -- gives way to the stand-in, level 3's ground,
-  which is lower there and has no trees (trees past the voxel rings wait
-  on the far terrain, §9.7). Fifteen frames later the strip's level-3 node
-  lands, with a tree on that pixel: land, sky, land. Main does the same:
-  flown in the same harness at `933c3fa`, that pixel is land to t 10.89 s,
-  sky from t 10.91 s and the tree at t 11.14 s, and one of three main runs
-  counted another pixel of the same move ((426, 293), a one-pixel notch in
-  the stand-in's ridge). Whether a flight counts it depends on its
-  finished frame. Not fixed: it needs the stand-in to draw the strip's
-  trees too (`cubara_world::mesh::node_trees` of its level-3 nodes) and to
-  meet level 3's ridge to the pixel, or the far terrain kept under the
-  stand-in until the strip is drawn -- which §9.11's GPU test rules out
-  (the far terrain's ridges and colours in front of drawn nodes). A
-  decision.
+  which is lower there and had no trees. The strip's level-3 node then
+  lands with a tree on that pixel: land, sky, land. Fixed by #459: the
+  stand-in draws the strip's trees, as its nodes will draw them (§9.11, its
+  trees).
+
+  **Why main's counter missed it** (a probe of the finished frame at that
+  pixel, every node and patch loaded, t 10.89 to 11.20 s). FLICKER
+  counts a pixel that showed nothing only where the finished frame at that
+  eye shows it *inside* land, on it and on all four sides (`confirm_holes`,
+  #384 decision 1, `BENCHMARKS.md` ⁸⁰). Main's thirteen frames of nothing
+  fall in two parts:
+
+  | t (s) | the finished frame at (530, 369) | counted |
+  |---|---|---|
+  | 10.89 | the far ridge, inside land | -- |
+  | 10.91 to 11.03 | sky: level 3's ground is lower, and the tree is still to the right | no, and rightly: the finished frame changes too |
+  | 11.06 to 11.12 | the tree's left edge: land, with sky at (529, 369) | no: on the finished frame's silhouette |
+  | 11.14 on | inside the tree | yes |
+
+  The first part is the change of detail #459 allows: what the far terrain
+  drew higher than level 3 goes to sky at the move, in the finished frame
+  as well. The second is the gap. Land that is drawn before, and that
+  shows as nothing where the finished frame has land on the pixel and sky
+  beside it, is not counted. A tree a kilometre off is a few pixels
+  across, so nearly every pixel of it is its own silhouette. Main's tree
+  landed at 11.14 s, the first frame the counter could have confirmed.
+  #458's landed two frames later and was confirmed at 11.14 and 11.16 s.
+  Closing the gap means counting pixels on the finished frame's edge too.
+  That would also count what the rule exists to leave out: a skyline drawn
+  a pixel differently, such as a coarser level's lower peak while a swap is
+  late, which is a pop held to `POP_P99_PX`. That changes what gate item
+  0's FLICKER counts, which is the owner's call. It is not changed here.
 - **A crack in a level-1 pit's floor.** The down flight's eye at t 12.33 s
   ([137.11, 191.78, 72.55]) settled from nothing -- only what is seen, no
   history -- shows a line of single see-through pixels across a pit's
   floor about 240 blocks off ((1902, 925) to (1908, 932)), and seven more
   in the frame. The mesh of that node is the same however it is reached,
   so main draws the crack too; the flight cannot count it while the
-  finished frame has it as well. Not a streaming rule: the mesh or the
-  morph's seal (`mesh.wgsl`'s `CRACK_SEAL`, the latent risers).
+  finished frame has it as well. Not a streaming rule. **Fixed in
+  §9.6.3** (#460): not the seal or a latent riser but a wall the morph
+  turned over, which the arena dropped by its built direction.
 
 ### 9.14 The max against the mean, side by side (#423's open decision)
 

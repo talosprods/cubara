@@ -130,21 +130,64 @@ pub fn morph_bands(schedule: &RingSchedule, squash: i32) -> [Option<MorphBand>; 
     bands
 }
 
-/// The morph metric of a vertex at `rel` (its position minus the eye's, in
-/// blocks): the selection's own distance (`node::node_distance_components`),
-/// continuous -- horizontal distance, or the vertical one as the selection
-/// counts it ([`squashed_height`]), whichever is larger.
+/// The morph metric of a vertex at `at` from `eye` (both in blocks), drawn
+/// by a level-`level` node that holds block row `row`: the selection's own
+/// distance (`node::node_distance_components`), continuous horizontally --
+/// the vertex's horizontal distance, or the vertical distance to its
+/// **slab** ([`slab_gap`]) as the selection counts it ([`squashed_height`]),
+/// whichever is larger.
+///
+/// **The vertical part is the slab's, not the vertex's** (issue #460,
+/// `docs/PHASE3_ARCHITECTURE.md` §9.6.3): every vertex of a vertical line
+/// inside one slab has one factor, so the morph moves the corners of a
+/// wall in the order they were built and no wall turns over. Taken at each
+/// vertex, the lower corner of a wall closing toward its parent's top is
+/// further from an eye above it, ran ahead and passed the upper one --
+/// at the down flight's eye a riser's foot at factor 0.986 against its top
+/// at 0.924, 0.17 blocks over it -- and the turned wall faced the eye from
+/// the side the arena's box test drops (`arena::faces_facing`): a line of
+/// see-through pixels across a level-1 pit floor 240 blocks away.
 ///
 /// **Never more than the true distance inside the near field**: height
-/// counts once out to [`NEAR_EXACT`], so a point fewer than [`NEAR_EXACT`]
-/// blocks from the eye in a straight line has a metric under it, whatever
-/// the direction -- and level 0's band starts there. With height counted
-/// `squash` times all the way to the eye, ground 75 blocks under a peak was
-/// at metric 150 and drawn at its parent's heights (§9.6.2).
-pub fn morph_metric(rel: [f32; 3], squash: i32) -> f32 {
-    rel[0]
-        .hypot(rel[2])
-        .max(squashed_height(rel[1].abs(), squash))
+/// counts once out to [`NEAR_EXACT`], and the slab's gap is never more than
+/// the vertex's own height over or under the eye, so a point fewer than
+/// [`NEAR_EXACT`] blocks from the eye in a straight line has a metric under
+/// it, whatever the direction -- and level 0's band starts there. With
+/// height counted `squash` times all the way to the eye, ground 75 blocks
+/// under a peak was at metric 150 and drawn at its parent's heights
+/// (§9.6.2).
+pub fn morph_metric(at: [f32; 3], row: f32, level: u32, eye: [f32; 3], squash: i32) -> f32 {
+    (at[0] - eye[0])
+        .hypot(at[2] - eye[2])
+        .max(squashed_height(slab_gap(row, level, eye[1]), squash))
+}
+
+/// The height, in blocks, of a level-`level` node's parent: the slab the
+/// morph metric's vertical part is measured to ([`slab_gap`]).
+pub fn slab_height(level: u32) -> f32 {
+    2.0 * CHUNK * (1u32 << level) as f32
+}
+
+/// How far `eye_y` is from the rows of the level-`level + 1` node that
+/// holds block row `row` (in blocks; 0 with the eye among them): the morph
+/// metric's vertical distance for every vertex a level-`level` node holding
+/// `row` draws. `mesh.wgsl` passes the node's own floor, `trees.wgsl` the
+/// block under the trunk -- a row of the node that draws the ground there.
+///
+/// **The parent's rows, the unit the selection swaps**: a node is replaced
+/// by its parent exactly when the selection finds that parent outside the
+/// node's ring, measured to the parent's nearest rows -- this gap -- so
+/// the morph still ends before every swap
+/// (`every_node_is_fully_morphed_at_the_frame_it_swaps`). Two siblings
+/// share it, so a vertex on the floor between them moves alike in both.
+/// Across a parent's floor or ceiling it jumps, and nothing there moves:
+/// no column morphs across such a floor ([`node_columns`]), and a riser
+/// vertex on one stays on its row (`riser_in_rows`'s knot) -- whatever
+/// moves at such a row is drawn by the node above it.
+pub fn slab_gap(row: f32, level: u32, eye_y: f32) -> f32 {
+    let height = slab_height(level);
+    let floor = (row / height).floor() * height;
+    (floor - eye_y).max(eye_y - (floor + height)).max(0.0)
 }
 
 /// A vertical distance of `v` blocks (`>= 0`) as the morph metric counts it:
@@ -166,8 +209,8 @@ pub fn vertical_shift_blocks(squash: i32) -> f32 {
 }
 
 /// How far a vertex at metric `metric` has moved to its parent's height: 0
-/// before the band, 1 after it, linear in between. `mesh.wgsl`'s `vs_main`
-/// does exactly this.
+/// before the band, 1 after it, linear in between. `morph.wgsl`'s
+/// `morph_factor` does exactly this, over [`morph_metric`].
 pub fn morph_factor(metric: f32, band: MorphBand) -> f32 {
     ((metric - band.start) / (band.end - band.start).max(f32::MIN_POSITIVE)).clamp(0.0, 1.0)
 }
@@ -1120,12 +1163,13 @@ mod tests {
                     if v.morph_delta() == 0.0 {
                         continue;
                     }
-                    let rel = [
-                        (o[0] + v.x() as i32) as f32 - eye[0],
-                        (o[1] + v.y() as i32) as f32 - eye[1],
-                        (o[2] + v.z() as i32) as f32 - eye[2],
+                    let at = [
+                        (o[0] + v.x() as i32) as f32,
+                        (o[1] + v.y() as i32) as f32,
+                        (o[2] + v.z() as i32) as f32,
                     ];
-                    let metric = morph_metric(rel, SQUASH);
+                    let rel = [at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]];
+                    let metric = morph_metric(at, o[1] as f32, node.level, eye, SQUASH);
                     if metric < NEAR_EXACT {
                         near_moving += 1;
                         assert_eq!(
@@ -1196,11 +1240,12 @@ mod tests {
                     if v.morph_delta() == 0.0 {
                         continue;
                     }
-                    let rel = [
-                        (o[0] + v.x() as i32) as f32 - eye[0],
-                        (o[1] + v.y() as i32) as f32 - eye[1],
-                        (o[2] + v.z() as i32) as f32 - eye[2],
+                    let at = [
+                        (o[0] + v.x() as i32) as f32,
+                        (o[1] + v.y() as i32) as f32,
+                        (o[2] + v.z() as i32) as f32,
                     ];
+                    let rel = [at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]];
                     let distance = (rel[0].powi(2) + rel[1].powi(2) + rel[2].powi(2)).sqrt();
                     if distance >= NEAR_EXACT {
                         continue;
@@ -1209,7 +1254,7 @@ mod tests {
                     if 2.0 * rel[1].abs() > NEAR_EXACT {
                         steep += 1;
                     }
-                    let metric = morph_metric(rel, SQUASH);
+                    let metric = morph_metric(at, o[1] as f32, node.level, eye, SQUASH);
                     assert_eq!(
                         morph_factor(metric, band),
                         0.0,
@@ -1339,20 +1384,42 @@ mod tests {
     /// **The morph's metric is the selection's, continued between chunks**:
     /// at every chunk boundary its vertical part is the selection's
     /// ([`crate::node::squashed_gap`], times 16), at every squash; inside
-    /// the near field height counts once, beyond it `squash` times as fast.
-    /// Goes red when either side changes its vertical distance alone -- the
-    /// selection would then swap a node where the morph has not finished
-    /// (`every_node_is_fully_morphed_at_the_frame_it_swaps`).
+    /// the near field height counts once, beyond it `squash` times as fast;
+    /// and it is measured to the vertex's slab, the rows of its node's
+    /// parent ([`slab_gap`]), so a vertical line inside one slab has one
+    /// metric. Goes red when either side changes its vertical distance alone
+    /// -- the selection would then swap a node where the morph has not
+    /// finished (`every_node_is_fully_morphed_at_the_frame_it_swaps`) -- or
+    /// when the vertical part is taken at the vertex again.
     #[test]
     fn the_metric_is_the_selections_distance() {
-        assert_eq!(morph_metric([3.0, 0.0, 4.0], 2), 5.0);
-        assert_eq!(morph_metric([3.0, -2.0, 4.0], 2), 5.0);
-        // Inside the near field, height counts once...
-        assert_eq!(morph_metric([3.0, 10.0, 4.0], 2), 10.0);
-        assert_eq!(morph_metric([0.0, -NEAR_EXACT, 0.0], 2), NEAR_EXACT);
-        // ...and beyond it twice as fast: 100 blocks down is 96 + 2 * 4.
-        assert_eq!(morph_metric([0.0, -100.0, 0.0], 2), 104.0);
-        assert_eq!(morph_metric([0.0, 200.0, 0.0], 2), 304.0);
+        let eye = [0.0, 0.5, 0.0];
+        // The slab's gap: 0 with the eye among its rows, else to the
+        // nearer of its floor and ceiling.
+        assert_eq!(slab_gap(16.0, 0, 0.5), 0.0);
+        assert_eq!(slab_gap(-16.0, 0, 0.5), 0.5);
+        assert_eq!(slab_gap(40.0, 0, 0.5), 31.5);
+        assert_eq!(slab_gap(40.0, 1, 0.5), 0.0);
+        let metric = |at: [f32; 3], row: f32, level: u32| morph_metric(at, row, level, eye, 2);
+        // The eye among a level-0 node's slab (rows 0..32): horizontal only.
+        assert_eq!(metric([3.0, 0.0, 4.0], 0.0, 0), 5.0);
+        assert_eq!(metric([3.0, 30.0, 4.0], 16.0, 0), 5.0);
+        // Just under it, the slab -32..0 is half a block away.
+        assert_eq!(metric([3.0, -2.0, 4.0], -16.0, 0), 5.0);
+        // Inside the near field, height counts once: the slab -64..-32 is
+        // 32.5 blocks under the eye...
+        assert_eq!(metric([3.0, -60.0, 4.0], -64.0, 0), 32.5);
+        // ...and beyond it twice as fast: the slab -160..-128, 128.5 under
+        // the eye, is at 96 + 2 * 32.5.
+        assert_eq!(metric([0.0, -150.0, 0.0], -160.0, 0), 161.0);
+        // Every vertex of a vertical line in one slab has one metric -- the
+        // foot of a wall and its top -- and the slab is the parent's: a
+        // level-1 node's is twice as tall (-192..-128 for rows -160..-128).
+        assert_eq!(metric([3.0, -140.0, 4.0], -144.0, 0), 161.0);
+        assert_eq!(metric([3.0, -129.0, 4.0], -144.0, 0), 161.0);
+        assert_eq!(metric([3.0, -100.0, 4.0], -112.0, 0), 97.0);
+        assert_eq!(metric([3.0, -140.0, 4.0], -160.0, 1), 161.0);
+        assert_eq!(metric([3.0, -100.0, 4.0], -128.0, 1), 64.5);
         for squash in 1..=4 {
             for dy in 0..64 {
                 let v = CHUNK * dy as f32;
@@ -1382,50 +1449,63 @@ mod tests {
         // from straight up to straight down: every point of it inside the
         // ball (a quarter block apart), in three horizontal directions.
         let (mut inside, mut steep) = (0, 0);
-        for i in 0..=384 {
-            for j in -384..=384 {
-                let (h, v) = (i as f32 * 0.25, j as f32 * 0.25);
-                let r = h.hypot(v);
-                if r >= NEAR_EXACT {
-                    continue;
-                }
-                inside += 1;
-                if 2.0 * v.abs() > NEAR_EXACT {
-                    steep += 1;
-                }
-                for rel in [[h, v, 0.0], [0.0, v, h], [h * 0.6, v, h * 0.8]] {
-                    let metric = morph_metric(rel, SQUASH);
-                    assert_eq!(
-                        morph_factor(metric, band),
-                        0.0,
-                        "{rel:?}, {r} blocks from the eye, has metric {metric}: inside {band:?}"
-                    );
+        // An eye anywhere in its slab: on a floor, mid-way, just under a
+        // ceiling.
+        for eye_y in [0.0f32, 13.6, 31.9] {
+            let eye = [0.0, eye_y, 0.0];
+            for i in 0..=384 {
+                for j in -384..=384 {
+                    let (h, v) = (i as f32 * 0.25, j as f32 * 0.25);
+                    let r = h.hypot(v);
+                    if r >= NEAR_EXACT {
+                        continue;
+                    }
+                    inside += 1;
+                    if 2.0 * v.abs() > NEAR_EXACT {
+                        steep += 1;
+                    }
+                    for rel in [[h, v, 0.0], [0.0, v, h], [h * 0.6, v, h * 0.8]] {
+                        let at = [rel[0], eye_y + rel[1], rel[2]];
+                        // The floor of the level-0 node holding the point.
+                        let row = (at[1] / CHUNK).floor() * CHUNK;
+                        let metric = morph_metric(at, row, 0, eye, SQUASH);
+                        assert_eq!(
+                            morph_factor(metric, band),
+                            0.0,
+                            "{rel:?} from {eye:?}, {r} blocks away, has metric {metric}: \
+                             inside {band:?}"
+                        );
+                    }
                 }
             }
         }
         // The guard: the points the squash used to move were checked.
         assert!(
-            inside > 200_000 && steep > 40_000,
+            inside > 600_000 && steep > 120_000,
             "{inside} points, {steep} steep"
         );
-        let below = morph_metric([0.0, -(NEAR_EXACT + 4.0), 0.0], SQUASH);
+        // Just outside the ball, straight down, the band has begun: a
+        // level-0 node whose slab is NEAR_EXACT + 4 under the eye.
+        let eye = [0.0, 32.0 + NEAR_EXACT + 4.0, 0.0];
+        let below = morph_metric([0.0, 16.0, 0.0], 16.0, 0, eye, SQUASH);
         assert!(
             morph_factor(below, band) > 0.0,
             "100 blocks down is in the band"
         );
     }
 
-    /// The least and greatest [`morph_metric`] of any point of `node` from
-    /// `eye`: the box is a rectangle times an interval, so the horizontal
-    /// and vertical parts are found apart.
+    /// The least and greatest [`morph_metric`] of any vertex `node` draws,
+    /// from `eye`: every one has the vertical part of the node's slab, so
+    /// only the horizontal part ranges, over the node's square.
     fn metric_range(node: NodeKey, eye: [f32; 3]) -> (f32, f32) {
         let o = node.world_origin();
         let size = CHUNK * node.extent_chunks() as f32;
         let lo = [o[0] as f32, o[1] as f32, o[2] as f32];
         let near = |k: usize| (lo[k] - eye[k]).max(eye[k] - (lo[k] + size)).max(0.0);
         let far = |k: usize| (eye[k] - lo[k]).abs().max((eye[k] - lo[k] - size).abs());
-        let min = morph_metric([near(0), near(1), near(2)], SQUASH);
-        let max = morph_metric([far(0), far(1), far(2)], SQUASH);
+        let at = |d: &dyn Fn(usize) -> f32| [eye[0] + d(0), lo[1], eye[2] + d(2)];
+        let min = morph_metric(at(&near), lo[1], node.level, eye, SQUASH);
+        let max = morph_metric(at(&far), lo[1], node.level, eye, SQUASH);
         (min, max)
     }
 
@@ -1516,8 +1596,9 @@ mod tests {
         assert!(checked > 50, "only {checked} swaps were checked");
     }
 
-    /// The greatest [`morph_metric`] from `eye` of any point of `node`'s face
-    /// on `axis` at side `s` (-1 low, +1 high).
+    /// The greatest [`morph_metric`] from `eye` of any vertex `node` draws on
+    /// its face on `axis` at side `s` (-1 low, +1 high): the vertical part is
+    /// the node's slab's whatever the face.
     fn face_metric_max(node: NodeKey, axis: usize, s: i32, eye: [f32; 3]) -> f32 {
         let o = node.world_origin();
         let size = CHUNK * node.extent_chunks() as f32;
@@ -1530,7 +1611,8 @@ mod tests {
                 (eye[k] - lo[k]).abs().max((eye[k] - lo[k] - size).abs())
             }
         };
-        morph_metric([far(0), far(1), far(2)], SQUASH)
+        let at = [eye[0] + far(0), lo[1], eye[2] + far(2)];
+        morph_metric(at, lo[1], node.level, eye, SQUASH)
     }
 
     /// **The band starts after every node beside a finer one.** Where a
@@ -1711,6 +1793,194 @@ mod tests {
             }
         }
         assert!(edges_checked > 10_000, "only {edges_checked} pairs checked");
+    }
+
+    /// How many of `geometry`'s walls the morph turns over, seen from `eye`:
+    /// each wall (a face on x or z) has two vertical edges, and on each the
+    /// corner built lower -- or level and moving up less, a latent riser's
+    /// -- must stay at or under the other, every vertex moved by its own
+    /// factor as `mesh.wgsl` moves it (`morph_factor` over `morph_metric`,
+    /// its CPU twin). A turned wall faces the other way: the arena, whose
+    /// box test keeps a node's walls by the way they face as built
+    /// (`arena::faces_facing`), drops it where it now faces the eye, and the
+    /// gap it closed shows through. Returns the walls checked (those the
+    /// morph moves), how many of them have a corner whose factor is
+    /// strictly inside the band (so moves by one of its own), and the first
+    /// turned one found.
+    fn turned_walls(
+        geometry: &crate::mesh::NodeGeometry,
+        node: NodeKey,
+        eye: [f32; 3],
+    ) -> (usize, usize, Option<String>) {
+        let Some(band) = morph_bands(DEFAULT_RING_SCHEDULE, SQUASH)[node.level as usize] else {
+            return (0, 0, None);
+        };
+        let o = geometry.origin;
+        let (mut checked, mut in_band, mut turned) = (0, 0, None);
+        for q in geometry.mesh.vertices.chunks(4) {
+            if matches!(
+                q[0].face(),
+                cubara_voxel::Face::PosY | cubara_voxel::Face::NegY
+            ) || q.iter().all(|v| v.morph_delta() == 0.0)
+            {
+                continue;
+            }
+            // Per corner: where it was built, its order up the wall (row,
+            // then delta), where the morph puts it, and its factor.
+            struct Corner {
+                at: [f32; 3],
+                order: (f32, f32),
+                moved: f32,
+                factor: f32,
+            }
+            let corners: Vec<Corner> = q
+                .iter()
+                .map(|v| {
+                    let at = [
+                        (o[0] + v.x() as i32) as f32,
+                        (o[1] + v.y() as i32) as f32,
+                        (o[2] + v.z() as i32) as f32,
+                    ];
+                    let factor =
+                        morph_factor(morph_metric(at, o[1] as f32, node.level, eye, SQUASH), band);
+                    Corner {
+                        at,
+                        order: (at[1], v.morph_delta()),
+                        moved: at[1] + v.morph_delta() * factor,
+                        factor,
+                    }
+                })
+                .collect();
+            checked += 1;
+            in_band += corners.iter().any(|c| c.factor > 0.0 && c.factor < 1.0) as usize;
+            for a in &corners {
+                for b in &corners {
+                    let same_line = a.at[0] == b.at[0] && a.at[2] == b.at[2];
+                    if same_line
+                        && a.order < b.order
+                        && a.moved > b.moved + 1e-4
+                        && turned.is_none()
+                    {
+                        turned = Some(format!(
+                            "{node:?} from {eye:?}: a {:?} wall's corner built at {:?} (delta \
+                             {}) is moved to {} (factor {}), over the one built above it at \
+                             {:?} (delta {}), moved to {} (factor {})",
+                            q[0].face(),
+                            a.at,
+                            a.order.1,
+                            a.moved,
+                            a.factor,
+                            b.at,
+                            b.order.1,
+                            b.moved,
+                            b.factor
+                        ));
+                    }
+                }
+            }
+        }
+        (checked, in_band, turned)
+    }
+
+    /// **The morph turns no wall over** (issue #460,
+    /// `docs/PHASE3_ARCHITECTURE.md` §9.6.3): on real nodes of every morphing
+    /// level -- the steep mountain's and the pits near the spawn -- seen
+    /// from eyes straight over and under them and off to the side, at
+    /// heights that put each node's rows all through its band where the
+    /// metric's vertical part rules, no wall's corner passes the one built
+    /// above it. Goes red with the vertical part taken at each vertex
+    /// again: a wall closing toward its parent's top has its foot further
+    /// from an eye above, at a larger factor, and the foot overtakes it.
+    #[test]
+    fn the_morph_turns_no_wall_over() {
+        let registry = registry();
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let world = crate::World::new();
+        let snapshot = world.snapshot();
+        let layer = |_: &str| 0u32;
+        let bands = morph_bands(DEFAULT_RING_SCHEDULE, SQUASH);
+        let (mut walls, mut eyes_seen) = (0usize, 0usize);
+        for level in MORPH_LEVELS {
+            let band = bands[level as usize].expect("a morphing level has a band");
+            let mut nodes = mountain_nodes(&snapshot, level);
+            nodes.extend(pit_nodes(&snapshot, level, 4));
+            for node in nodes {
+                let Some(geometry) =
+                    crate::mesh::mesh_node(&snapshot, &registry, &layer, node, blocks)
+                else {
+                    continue;
+                };
+                let o = node.world_origin();
+                let size = CHUNK * node.extent_chunks() as f32;
+                let (x, z) = (o[0] as f32 + 0.37 * size, o[2] as f32 + 0.61 * size);
+                // Vertical distances of the node's middle whose metric
+                // spans the band: (metric + shift * squash) / squash.
+                let shift = vertical_shift_blocks(SQUASH);
+                let s = SQUASH as f32;
+                for k in 0..=8 {
+                    let metric = band.start + (band.end - band.start) * k as f32 / 8.0;
+                    let v = (metric + shift * s) / s;
+                    let middle = o[1] as f32 + size / 2.0;
+                    for (dy, dx) in [(v, 0.0), (-v, 0.0), (v, 0.6 * metric), (-v, 0.6 * metric)] {
+                        let eye = [x + dx, middle + dy, z - 0.3 * dx];
+                        eyes_seen += 1;
+                        let (_, in_band, turned) = turned_walls(&geometry, node, eye);
+                        walls += in_band;
+                        assert!(turned.is_none(), "{}", turned.unwrap_or_default());
+                    }
+                }
+            }
+        }
+        eprintln!("{walls} walls moving by a factor of their own, from {eyes_seen} eyes");
+        assert!(
+            walls > 2_000 && eyes_seen > 500,
+            "only {walls} walls moving by a factor of their own, from {eyes_seen} eyes"
+        );
+    }
+
+    /// **The down flight's pit floor shows no wall turned over** (issue
+    /// #460): the gate's down flight (`--eye 8,450,8 --look 0.4,-0.8,0.2`)
+    /// passes eye (137.11, 191.78, 72.55) at about 12.33 s, 172 blocks over
+    /// a level-1 pit floor 240 blocks away -- node (2, 0, 7), where the
+    /// line of see-through pixels was: a +z riser at z = 226, rows 16 to 17,
+    /// closing toward its parent's top at 20, its foot at factor 0.986 and
+    /// its top at 0.924 with the factor taken at each vertex, so the foot
+    /// passed the top by 0.17 blocks. At the eyes the flight draws around
+    /// it (12.32 to 12.41 s), the node's walls all keep their order. Red on
+    /// main. (Measured to the node's slab -- its parent's rows 0 to 64,
+    /// 128 blocks under the eye -- the node is not in its band there at
+    /// all: as the selection sees it, it is near its ring's inner edge.)
+    #[test]
+    fn the_down_flights_pit_floor_turns_no_wall_over() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let registry = BlockRegistry::load(&root.join("assets/blocks")).expect("assets/blocks");
+        let structures = cubara_voxel::StructureRegistry::load(&root.join("assets/structures"))
+            .expect("assets/structures");
+        let ores = cubara_voxel::OreRegistry::load(&root.join("assets/ores")).expect("assets/ores");
+        let blocks = TerrainBlocks::from_registry(&registry)
+            .with_oak(&structures, &registry)
+            .with_ores(&ores, &registry);
+        let world = crate::World::new();
+        let snapshot = world.snapshot();
+        let layer = |_: &str| 0u32;
+        let node = NodeKey::new(1, [2, 0, 7]);
+        let geometry = crate::mesh::mesh_node(&snapshot, &registry, &layer, node, blocks)
+            .expect("the pit floor's node draws ground");
+        // The flight's eye moves along its look, (0.4, -0.8, 0.2) per unit,
+        // from (8, 450, 8): 322.77 units at the eye of the crack.
+        let mut walls = 0;
+        for k in -6..=6 {
+            let u = 322.77 + 0.5 * k as f32;
+            let eye = [8.0 + 0.4 * u, 450.0 - 0.8 * u, 8.0 + 0.2 * u];
+            let (checked, _, turned) = turned_walls(&geometry, node, eye);
+            walls += checked;
+            assert!(turned.is_none(), "{}", turned.unwrap_or_default());
+        }
+        eprintln!("{walls} walls of the pit floor's node checked");
+        assert!(
+            walls > 100,
+            "only {walls} walls of the pit floor's node move at full morph"
+        );
     }
 
     /// **What the morph costs in geometry** (issue #380's study): the
