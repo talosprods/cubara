@@ -2511,6 +2511,23 @@ struct StepTrace {
     maps: Vec<NothingMap>,
     boxes: Vec<ScreenBox>,
     last: u64,
+    /// Diagnostic (texmorph lane, #380): every node that left, as far as
+    /// its culling box says -- for the per-step report only.
+    left: Vec<LeftNode>,
+}
+
+/// Diagnostic (texmorph lane, #380): a node that left the arena during a
+/// pop-measure step, read off its culling box -- its level from the box's
+/// widest horizontal side (a mesh's bounds: a node whose ground does not
+/// reach both of its sides reads finer than it is), its horizontal distance
+/// from the camera to the box's middle, and its screen box.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+struct LeftNode {
+    level: u32,
+    width: f32,
+    dist: f32,
+    screen: Option<ScreenBox>,
 }
 
 /// Draw one frame at `stream_eye`/`camera_eye`, the slides moved on by
@@ -2528,13 +2545,23 @@ fn draw_into_step(
     let (width, height) = flight.size;
     let aspect = aspect_of(flight.size);
     live.frame_at(flight, stream_eye, camera_eye, POP_STEP);
-    let vp = pose(flight, camera_eye).view_proj(aspect, live.renderer.anchor());
-    step.boxes.extend(
-        live.renderer
-            .swapped_out()
-            .iter()
-            .filter_map(|b| screen_box(b.min.to_array(), b.max.to_array(), vp, width, height)),
-    );
+    let camera = pose(flight, camera_eye);
+    let vp = camera.view_proj(aspect, live.renderer.anchor());
+    let eye = camera.relative_eye(live.renderer.anchor());
+    for b in live.renderer.swapped_out() {
+        let screen = screen_box(b.min.to_array(), b.max.to_array(), vp, width, height);
+        if let Some(s) = screen {
+            step.boxes.push(s);
+        }
+        let side = (b.max.x - b.min.x).max(b.max.z - b.min.z);
+        let middle = (b.min + b.max) * 0.5;
+        step.left.push(LeftNode {
+            level: (side / 16.0).log2().round().clamp(0.0, 3.0) as u32,
+            width: side,
+            dist: glam::Vec2::new(middle.x - eye.x, middle.z - eye.z).length(),
+            screen,
+        });
+    }
     let frame = live
         .renderer
         .read_frame()
@@ -2570,12 +2597,31 @@ fn swap_pop_arm(flight: &Flight) -> Option<Vec<StepTrace>> {
     {
         live.renderer.set_hold_bias(bias);
     }
+    // Diagnostics (texmorph lane, #380; never the deciding arm):
+    // `CUBARA_POP_MORPH_EYE=stream` measures the morph from the streaming
+    // eye, so every swap happens where its bands put it (aligned);
+    // `CUBARA_POP_ARM=late` starts the streaming eye the whole walk behind
+    // the camera, so the swaps come in nearer than their ring edge says
+    // (late: the game's case).
+    let aligned = std::env::var("CUBARA_POP_MORPH_EYE").is_ok_and(|v| v == "stream");
+    let late = std::env::var("CUBARA_POP_ARM").is_ok_and(|v| v == "late");
+    let morph_from = |live: &mut Streamed, eye: [f32; 3]| {
+        if aligned {
+            live.renderer
+                .set_morph_eyes(Some([glam::Vec3::from(eye).as_dvec3(); 4]));
+        }
+    };
     let camera_eye = flight.start;
     let mut stream_eye = flight.start;
+    if late {
+        stream_eye[0] -= SWAP_POP_STEPS as f32 * SWAP_POP_STEP_BLOCKS;
+    }
+    morph_from(&mut live, stream_eye);
     live.settle_at(flight, stream_eye, camera_eye);
     let mut steps = Vec::new();
     for _ in 0..SWAP_POP_STEPS {
         stream_eye[0] += SWAP_POP_STEP_BLOCKS;
+        morph_from(&mut live, stream_eye);
         let mut step = StepTrace::default();
         let mut prev = None;
         let waiting = Instant::now();
@@ -2651,6 +2697,99 @@ fn swap_pop_measure(
         }
     }
     run
+}
+
+/// Diagnostic (texmorph lane, #380; printed, never deciding): each step's
+/// largest frame pair inside the step's union -- its changed pixels, flips
+/// and land-to-land pixels, their bounding box on screen, and inside the
+/// boxes of which nodes that left they lie (by level, and for levels 1 and
+/// 2 whether the node reaches its own morph band from the camera: an early
+/// split) -- and the nodes that left during the step, by the same classes,
+/// with their distances from the camera (box middles, horizontal).
+#[cfg(test)]
+fn swap_pop_step_report(
+    label: &str,
+    steps: &[StepTrace],
+    unions: &[Vec<ScreenBox>],
+    size: (u32, u32),
+) {
+    let bands = crate::streaming::morph_params().bands;
+    let class = |n: &LeftNode| -> String {
+        let reaches = bands
+            .get(n.level as usize)
+            .copied()
+            .flatten()
+            .is_some_and(|(start, _)| n.dist + n.width * std::f32::consts::FRAC_1_SQRT_2 >= start);
+        match n.level {
+            0 | 3 => format!("L{}", n.level),
+            l if reaches => format!("L{l} reaching its band"),
+            l => format!("L{l} short of its band"),
+        }
+    };
+    for (k, (step, union)) in steps.iter().zip(unions).enumerate() {
+        let inside = coverage(union, size.0, size.1);
+        let count = |pixels: &[u32]| pixels.iter().filter(|&&i| inside[i as usize]).count() as u32;
+        let classes: Vec<String> = step.left.iter().map(class).collect();
+        let mut summary: BTreeMap<&str, (u32, f32, f32)> = BTreeMap::new();
+        for (n, c) in step.left.iter().zip(&classes) {
+            let e = summary.entry(c.as_str()).or_insert((0, f32::MAX, 0.0));
+            e.0 += 1;
+            e.1 = e.1.min(n.dist);
+            e.2 = e.2.max(n.dist);
+        }
+        let left: Vec<String> = summary
+            .iter()
+            .map(|(c, (n, lo, hi))| format!("{c} x{n} d {lo:.0}-{hi:.0}"))
+            .collect();
+        let Some((i, pair)) = step
+            .pairs
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, p)| count(&p.changed))
+        else {
+            println!("    {label} step {}: no frame pair; left: {}", k + 1, left.join(", "));
+            continue;
+        };
+        let w = size.0;
+        let mut bbox: Option<(u32, u32, u32, u32)> = None;
+        let mut by_class: BTreeMap<&str, u32> = BTreeMap::new();
+        let mut in_no_box = 0u32;
+        for &p in pair.changed.iter().filter(|&&p| inside[p as usize]) {
+            let (x, y) = (p % w, p / w);
+            bbox = Some(match bbox {
+                None => (x, y, x, y),
+                Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
+            });
+            let mut seen: Vec<&str> = Vec::new();
+            for (n, c) in step.left.iter().zip(&classes) {
+                if n.screen.is_some_and(|s| s.contains(x, y)) && !seen.contains(&c.as_str()) {
+                    seen.push(c.as_str());
+                }
+            }
+            if seen.is_empty() {
+                in_no_box += 1;
+            }
+            for c in seen {
+                *by_class.entry(c).or_insert(0) += 1;
+            }
+        }
+        let by: Vec<String> = by_class.iter().map(|(c, n)| format!("{c} {n}")).collect();
+        println!(
+            "    {label} step {}: max {} px at pair {} of {}{}, flips {}, land-land {}, \
+             box (x0, y0, x1, y1) {:?}; its px inside boxes of: {} (in none: {in_no_box}); \
+             left: {}",
+            k + 1,
+            count(&pair.changed),
+            i,
+            step.pairs.len(),
+            if pair.coexisting { " (coexisting)" } else { "" },
+            count(&pair.flips),
+            count(&pair.land_both),
+            bbox,
+            by.join(", "),
+            left.join(", "),
+        );
+    }
 }
 
 /// The middle of three, or of any odd count (#380 amendment D: "median
@@ -3411,6 +3550,11 @@ mod tests {
              fade {} ms against 0:",
             cubara_render::FADE.as_millis()
         );
+        println!(
+            "  diagnostic arms (texmorph lane): CUBARA_POP_MORPH_EYE={:?}, CUBARA_POP_ARM={:?}",
+            std::env::var("CUBARA_POP_MORPH_EYE").ok(),
+            std::env::var("CUBARA_POP_ARM").ok(),
+        );
         for run in 1..=runs {
             let (Some(a), Some(b)) = (swap_pop_arm(&flight), swap_pop_arm(&off)) else {
                 cubara_render::headless::skip_or_require_gpu("print_swap_pop");
@@ -3437,6 +3581,7 @@ mod tests {
                     r.max_changed_coexisting,
                     r.max_flips_coexisting,
                 );
+                swap_pop_step_report(&format!("run {run} fade {arm}"), steps, &unions, flight.size);
                 if arm == "on " {
                     on_max.push(r.max_changed_pixels);
                 } else {
