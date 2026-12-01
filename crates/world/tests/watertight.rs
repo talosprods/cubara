@@ -168,6 +168,18 @@ fn leaks(mesh: &Mesh) -> Leaks {
                 }
             }
         }
+        // The plane's vertices strictly between `lo` and `hi` on a line, as
+        // positions (`at` puts the line's coordinate back).
+        let inside = |line: Option<&Vec<u32>>, lo: u32, hi: u32, at: &dyn Fn(u32) -> [u32; 2]| {
+            line.map(|l| {
+                l.iter()
+                    .copied()
+                    .filter(|&c| c > lo.min(hi) && c < lo.max(hi))
+                    .map(at)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+        };
         // Edges by their two positions, unordered: who has them.
         let mut edges: HashMap<([u32; 2], [u32; 2]), Vec<(u32, u32)>> = HashMap::new();
         for t in list {
@@ -178,21 +190,11 @@ fn leaks(mesh: &Mesh) -> Leaks {
                     out.moving_residual += 1;
                     continue;
                 }
-                // A vertex of the plane strictly inside the edge (a quad's
-                // edges are along an axis; the edges inside a face are not,
-                // and no other face's vertex is inside a face).
-                // A vertex a moving face touches as well is the residual:
-                // its copies cannot all be one, so it is left as it was.
-                let inside = |line: Option<&Vec<u32>>, lo: u32, hi: u32, at: &dyn Fn(u32) -> [u32; 2]| {
-                    line.map(|l| {
-                        l.iter()
-                            .copied()
-                            .filter(|&c| c > lo.min(hi) && c < lo.max(hi))
-                            .map(at)
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default()
-                };
+                // A vertex of the plane strictly inside the edge: a quad's
+                // edges are along an axis (the edges inside a face are not,
+                // and no other face's vertex is inside a face). One a moving
+                // face touches as well is the residual: its copies cannot
+                // all be one, so the pass leaves it as it was.
                 let hits = if a[0] == b[0] {
                     inside(by_a.get(&a[0]), a[1], b[1], &|c| [a[0], c])
                 } else if a[1] == b[1] {

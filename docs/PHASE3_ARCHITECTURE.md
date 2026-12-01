@@ -3855,6 +3855,143 @@ and no frame shows nothing where the frames before and after the swap both
 show land) and the slit. The measurement is `flight::tests::print_swap_pop`
 (ignored, minutes).
 
+### 9.18 No crack between two faces of one plane (#469)
+
+**What showed.** Single see-through pixels in the coarse meshes, each where
+a riser seen almost edge-on meets a step: (704, 716) and (748, 981) on the
+high flight, (1134, 967) and four neighbours on the down flight, found in
+the quiet bench of 2026-11-30/12-01 (`BENCHMARKS.md` ¹¹¹) and drawn by main
+at the same eyes when the selection is settled before a chunk crossing (the
+sweep, below). A flight counts one only when a frame lands in the 0.06 ms
+between a crossing and its swap; the pixels are drawn far more often than
+that, wherever a coarse plane is seen edge-on with nothing behind it.
+
+**The edge that opens** -- pinned on the CPU, not guessed: the game's own
+mesh of the node, `mesh.wgsl`'s seal, the projection, corners snapped to
+the rasterizer's 1/256-px grid and coverage decided on the snapped edges
+(`crates/world/tests/watertight.rs`'s `raster`). It is **not a
+T-junction** at either level-3 eye:
+
+- **High** (node (3, 5, 0, 0), t 5.5530-5.5560 s): the pixel centre falls
+  through at **(752, 24, 40)**, a vertex of the +z riser plane z = 40 that
+  four quads share, `[744, 752] x [20, 24]`, `[752, 760] x [19, 24]`,
+  `[744, 752] x [24, 27]` and `[752, 760] x [24, 27]` (2 pixel centres
+  over the window's 151 eyes, at (704, 716) itself).
+- **Down** (node (3, 0, 0, 0), t 0.893-0.907 s): it falls through along
+  **y = 11 on the +x riser plane x = 16**, the whole edge from z 88 to 96
+  that `[2, 11] x [88, 96]` and `[11, 12] x [88, 96]` share (15 pixel
+  centres over 701 eyes, at (1130-1137, 965-969)).
+
+Each quad's copy of a vertex is its own vertex, and the crack seal
+(`face.wgsl`'s `CRACK_SEAL`, block 3.0a) pushes each out of its own quad
+along the quad's two axes: at the high eye four copies, four directions;
+at the down eye the two rows of the edge pushed down and up. The high
+riser is seen 0.37 degrees from edge-on, the down one 0.19: the plane is a
+band a few hundredths of a pixel wide on screen, and every push *along*
+the plane moves a corner almost only along that band. Across any of its
+edges a push shows `sin(angle) * push` -- at the high eye 0.0065 x 0.056
+px, about 0.0004 px, a tenth of the snap. The snapped copies land a few
+1/256 px apart in no particular order, and a pixel centre falls between
+them. In the high window, with no seal at all, 23 pixel centres fall
+through (the seal's own work, at every junction); with one push direction
+per plane vertex and the T-junctions left in, none -- a window's luck, not a
+construction (below).
+
+So the seal, which closes a T-junction by pushing the small quads' corners
+over the long edge, is also what keeps two quads from sharing a vertex: in
+a plane seen edge-on a crack opens at a shared vertex or a shared edge as
+easily as at a T-junction, and no push *along* the plane -- of any size,
+in blocks or in pixels -- shows across its edges (#394's floor,
+`SEAL_FLOOR_PX`, closes the down eye, whose vertical axis is seen nearly
+end-on, and not the high one).
+
+**The rule: two faces of one plane share every edge between them whole,
+with the same corners bit for bit** (`cubara_voxel::watertight`, run on
+every coarse node's mesh in `cubara_world::mesh`). The rasterizer closes
+such an edge at any angle: it snaps both triangles' corners alike and gives
+each pixel centre on the edge to exactly one of them.
+
+1. **No T-junction.** Every quad edge is split at each corner of another
+   quad of its plane that lies inside it. The quad becomes a polygon, drawn
+   as the fans of its two triangles with the points on their edges -- each
+   piece inside the triangle it came from, so whatever the quad
+   interpolated (its shade, its texture, the colour morph's parent) it
+   still does, exactly. A point inside a shade ramp is not a whole third,
+   so the vertex put there carries the ramp's value
+   (`Vertex::with_own_openness`, word 3's bits 21-29, to 1/255;
+   `mesh.wgsl` lights it by that, and every quad corner by its AO bits as
+   before). The mesher's quads stay readable off the mesh (`Mesh::quads`:
+   their corners first, the points after).
+2. **One push per plane vertex.** Every copy of a vertex in one plane takes
+   the same seal direction (`Vertex::with_corner`): out of the plane's faces
+   where they cover it on one side, `+` where on both. The copies are one
+   position, and the plane's outline still moves out of it as each quad
+   moved out of itself -- which is what overlaps the faces of the **other**
+   planes at an edge. That overlap holds where this one did not: at an edge
+   between two perpendicular faces, each face's push across the edge runs
+   along the other's normal, and when one of them is seen edge-on its
+   normal is across the line of sight, so the other face's push shows
+   whole.
+
+Both, or neither: one push without the splits leaves each T-vertex on its
+long edge only before the snap, with nothing pushed across that edge any
+more in any view (the per-quad push is what closed block 3.0a's
+T-junctions); the splits without one push leave every shared vertex two
+copies, as at the high eye.
+
+**Only where the copies stay one position.** The distance morph moves a
+riser with its column's top and a top with its parent's; two faces of one
+plane that move apart -- the risers of two neighbouring columns, each with
+its own top -- cannot share a vertex that is still. So the pass takes the
+faces the morph does not move (every face of level 3, which does not
+morph; the static faces of levels 1 and 2) and leaves the rest as the
+mesher made them: where a moving face touches a vertex, no edge is split
+there and its copies keep their own quads' pushes -- the overlap the morph
+needs when they part, since a shared push would part them with nothing
+between. The parent faces the colour morph reads (`ParentFaces`) are the
+mesher's quads; the watertight mesh drawn of them is the same surface,
+shaded the same.
+
+**What it does not close.**
+
+- **Levels 1 and 2 where two faces move apart.** #469's third eye is one:
+  (748, 981) at level 2, where the -z riser plane z = 136 is made of riser
+  segments moving by 0, +1, +2 and -1 blocks (`[RESULT OF THE GPU SWEEP]`).
+  At rest their copies are one position, during the morph they are not,
+  and a fixed seal direction can give either the identity at rest or the
+  overlap in the band, not both. What would: a seal that grows with the
+  morph at such a vertex -- none at rest, where the copies are one; out of
+  each quad once they part -- which is the seal's change, #394's, not the
+  mesher's. The count of such edges is printed by the test below.
+- **The seam between two nodes**: two meshes, made apart, meet there with
+  the seal's per-node push as before.
+- **Level 0**, drawn as the mesher makes it. Making it watertight is the
+  same call; it would cost `[LEVEL 0 FIGURE]`.
+
+**What it costs** (`[CENSUS TABLE]`). Every point put on an edge is one
+vertex and one triangle more -- the least a triangulation of that polygon
+can have -- and level 3's risers, cut into rows by material and shade
+that the next column does not share, hold most of them.
+
+**What holds it.** `crates/world/tests/watertight.rs`:
+`a_coarse_node_shares_every_edge_in_a_plane_whole` (seeded nodes at levels
+1 to 3, meshed as the game meshes them, the morph baked in: no vertex
+inside another triangle's edge in its plane, and every edge two triangles
+share with the same corners on both sides -- position, seal corner and
+morph -- wherever nothing the morph moves touches it; that residual is
+counted and printed), `the_check_sees_a_t_junction_and_split_copies`, and
+`the_high_eyes_riser_shows_no_sky_through_it` (the CPU raster at #469's
+high eye: two pixel centres through the ground on the mesh as the mesher
+made it, none watertight). In `cubara-voxel`, `watertight::tests` hold the
+split, the push rule, the shade on a ramp, the pieces' cover and winding,
+the moving faces left alone and the quads still read off;
+`mesh::tests::a_vertex_keeps_its_own_openness_beside_its_parent` the bits;
+in `cubara-render`, `mesh_wgsl_reads_a_vertexs_own_openness_where_the_cpu_packs_it`
+the shader's shifts against the packing. On the GPU, the sweep of #469's
+three eyes (the selection settled before each crossing, drawn from the
+flight's eyes every 0.02 ms, holes that the finished frame shows as land):
+`[SWEEP TABLE]`.
+
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
 The arena had two constants, 8 million vertices and 12 million indices,
