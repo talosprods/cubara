@@ -22,9 +22,9 @@ use cubara_voxel::{BlockRegistry, ChunkCoord, Vertex};
 use crate::anchor::{self, Anchor};
 use crate::arena::{ArenaCapacity, ChunkArena, MeshedNode, NodeId};
 use crate::culling::{Aabb, Frustum};
+use crate::fade::{FadeStep, Fades};
 use crate::materials::{self, MeshAssets};
 use crate::scene::{SceneFrame, SceneRenderer};
-use crate::fade::{FadeStep, Fades};
 use crate::uploads::{Leaving, Sink, Uploads};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -1791,7 +1791,9 @@ impl Renderer {
             self.arena.set_lift(id, lift);
         }
         for &id in &self.fade_events.trees_in {
-            if let (Some(t), Some(slot)) = (self.rising_trees.remove(&id), self.arena.node_index(id)) {
+            if let (Some(t), Some(slot)) =
+                (self.rising_trees.remove(&id), self.arena.node_index(id))
+            {
                 self.trees
                     .insert(id, slot, t.origin, t.model, t.trees, t.local_aabb);
             }
@@ -2911,6 +2913,51 @@ mod tests {
     /// that did neither -- and its phases lie inside the frame. Distinct
     /// sizes, so a count of the wrong thing is seen. GPU-backed because the
     /// renderer's frame is the real one; without an adapter it skips.
+    /// **A sliding node's lift lives in its slot** (#380; §7's S2): it
+    /// lowers the origin the shaders read and the box the arena culls by,
+    /// and a rebase keeps it -- the rebase rewrites every origin from the
+    /// slots, so a lift kept anywhere else would be undone by the next one.
+    #[test]
+    fn a_lift_lowers_the_origin_and_the_culling_box_and_survives_a_rebase() {
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 80.0, 8.0),
+            look_dir: glam::Vec3::NEG_Z,
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(16, 16, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu(
+                "a_lift_lowers_the_origin_and_the_culling_box_and_survives_a_rebase",
+            );
+            return;
+        };
+        let id = NodeId {
+            level: 0,
+            pos: [1, 2, 0],
+        };
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        let mesh = cubara_voxel::Mesh {
+            vertices: vec![v; 4],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Default::default()
+        };
+        let local = crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(16.0));
+        assert!(r.arena.insert(&r.queue, id, [16, 32, 0], 1.0, &mesh, local));
+        let at = |r: &Renderer| r.arena.origin_and_box(id).expect("resident");
+        assert_eq!(at(&r).0[1], 32.0);
+        r.arena.set_lift(id, -2.5);
+        let (origin, aabb) = at(&r);
+        assert_eq!(origin[1], 29.5, "the origin the shaders read");
+        assert_eq!(aabb.min.y, 29.5, "the box the arena culls by");
+        assert_eq!(aabb.max.y, 48.0, "the box's top moved");
+        assert_eq!(r.arena.lift(id), -2.5);
+        r.arena.rebase(&r.queue, [4096, 4096, 0]);
+        let (origin, aabb) = at(&r);
+        assert_eq!(origin[1], 32.0 - 4096.0 - 2.5, "a rebase undid the lift");
+        assert_eq!(aabb.min.y, 32.0 - 4096.0 - 2.5);
+        r.arena.set_lift(id, 0.0);
+        let (origin, aabb) = at(&r);
+        assert_eq!((origin[1], aabb.min.y), (32.0 - 4096.0, 32.0 - 4096.0));
+    }
+
     #[test]
     fn a_frames_work_counts_its_uploads_and_drops() {
         let pose = CameraPose {

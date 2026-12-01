@@ -1638,7 +1638,13 @@ mod tests {
             std::time::Duration::ZERO
         );
         assert_eq!(
-            swap_fade_of(&args(&["cubara", "--bench", "flight", "--swap-fade-ms", "400"])),
+            swap_fade_of(&args(&[
+                "cubara",
+                "--bench",
+                "flight",
+                "--swap-fade-ms",
+                "400"
+            ])),
             std::time::Duration::from_millis(400)
         );
     }

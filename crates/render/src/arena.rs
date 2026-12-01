@@ -902,6 +902,14 @@ impl ChunkArena {
         self.slots.get(&id).map_or(0.0, |slot| slot.lift)
     }
 
+    /// `id`'s entry in the CPU copy of the origins buffer and its culling
+    /// box, if resident: what a test of the lift reads (#380).
+    #[cfg(test)]
+    pub(crate) fn origin_and_box(&self, id: NodeId) -> Option<([f32; 4], Aabb)> {
+        let slot = self.slots.get(&id)?;
+        Some((self.origins[slot.node_index as usize], slot.aabb))
+    }
+
     /// Upload the origins [`set_lift`](Self::set_lift) changed since the last
     /// call, in one `write_buffer` of the range they span (#380's cost: "the
     /// lifts are flushed in one write_buffer per frame from the arena's own
@@ -1254,13 +1262,20 @@ mod tests {
                 let floor = (k * height) as f32;
                 for lift in [0.0, -0.001, -0.01, -0.5, -1.0, -3.99, -4.0, -7.99] {
                     let lifted = floor + lift;
-                    assert_eq!(node_floor(lifted), floor, "level {level}, floor {floor}, lift {lift}");
+                    assert_eq!(
+                        node_floor(lifted),
+                        floor,
+                        "level {level}, floor {floor}, lift {lift}"
+                    );
                     assert_eq!(slab(node_floor(lifted), level), slab(floor, level));
                     unrounded_wrong += usize::from(slab(lifted, level) != slab(floor, level));
                 }
             }
         }
-        assert!(unrounded_wrong > 0, "the lifted origin finds the floor's slab anyway");
+        assert!(
+            unrounded_wrong > 0,
+            "the lifted origin finds the floor's slab anyway"
+        );
     }
 
     /// The shaders read a node's floor through `node_floor`, the function

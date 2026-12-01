@@ -220,9 +220,9 @@ impl Fades {
 
     /// Where `id` stands now, in blocks below full height.
     pub fn lift_of(&self, id: NodeId) -> f32 {
-        self.slides
-            .get(&id)
-            .map_or(0.0, |s| lift(s.from, s.rising, s.leaving, self.half, self.bias))
+        self.slides.get(&id).map_or(0.0, |s| {
+            lift(s.from, s.rising, s.leaving, self.half, self.bias)
+        })
     }
 
     /// Whether `id`'s trees are drawn now: not while it rises (amendment C).
@@ -261,7 +261,10 @@ impl Fades {
             }
             None if resident || rise <= 0.0 => return 0.0,
             None => {
-                debug_assert!(rise < MAX_LIFT, "a swap's rise of {rise} blocks is past MAX_LIFT");
+                debug_assert!(
+                    rise < MAX_LIFT,
+                    "a swap's rise of {rise} blocks is past MAX_LIFT"
+                );
                 Some(-rise.min(MAX_LIFT - 1.0))
             }
         };
@@ -293,7 +296,10 @@ impl Fades {
             self.slides.remove(&id);
             return true;
         }
-        debug_assert!(sink < MAX_LIFT, "a swap's sink of {sink} blocks is past MAX_LIFT");
+        debug_assert!(
+            sink < MAX_LIFT,
+            "a swap's sink of {sink} blocks is past MAX_LIFT"
+        );
         let s = self.slides.entry(id).or_insert(Slide {
             from: 0.0,
             rising: Duration::ZERO,
@@ -574,7 +580,11 @@ mod tests {
         let mut s = FadeStep::default();
         f.advance(ms(50), &mut s);
         let at = f.lift_of(id(1));
-        assert_eq!(f.arrive(id(1), 1.0, true), at, "an edit mid-rise restarted it");
+        assert_eq!(
+            f.arrive(id(1), 1.0, true),
+            at,
+            "an edit mid-rise restarted it"
+        );
     }
 
     /// **#380's cost, made measurable**: the CPU of one frame's step of
@@ -665,7 +675,10 @@ mod property {
     }
 
     fn children(n: NodeId) -> [NodeId; 2] {
-        [node(n.level - 1, 2 * n.pos[0]), node(n.level - 1, 2 * n.pos[0] + 1)]
+        [
+            node(n.level - 1, 2 * n.pos[0]),
+            node(n.level - 1, 2 * n.pos[0] + 1),
+        ]
     }
 
     fn parent(n: NodeId) -> NodeId {
@@ -828,10 +841,8 @@ mod property {
                 self.resident.remove(h);
                 self.sinks.insert(*h, DELTA);
             }
-            self.queue.push(
-                ready.iter().map(|&id| Leaving { id, sink: DELTA }),
-                meshed,
-            );
+            self.queue
+                .push(ready.iter().map(|&id| Leaving { id, sink: DELTA }), meshed);
             // The renderer: the slides move on, then the queue drains.
             let mut out = FadeStep::default();
             self.drawn.fades.advance(step, &mut out);
@@ -841,7 +852,11 @@ mod property {
                 }
             }
             for &id in &out.gone {
-                let at = self.drawn.lift.remove(&id).expect("a node gone that was not drawn");
+                let at = self
+                    .drawn
+                    .lift
+                    .remove(&id)
+                    .expect("a node gone that was not drawn");
                 let sink = self.sinks.get(&id).copied().unwrap_or(0.0);
                 assert!(
                     (at + sink).abs() < 1e-5,
@@ -943,7 +958,10 @@ mod property {
         }
         assert!(w.settled(), "seed {seed}: never settled\n{:#?}", w.log);
         let drawn: BTreeSet<NodeId> = w.drawn.lift.keys().copied().collect();
-        assert_eq!(drawn, w.selection, "seed {seed}: settled on the wrong nodes");
+        assert_eq!(
+            drawn, w.selection,
+            "seed {seed}: settled on the wrong nodes"
+        );
         assert!(w.drawn.lift.values().all(|&l| l == 0.0), "seed {seed}");
     }
 
@@ -1126,12 +1144,7 @@ mod slit {
             for k in [0.002, 0.01, 0.05] {
                 for i in 0..2000 {
                     let x10 = 8.0 + 16.0 * i as f32 / 2000.0;
-                    through += usize::from(sees_through(
-                        x10,
-                        k,
-                        drawn_old.then_some(lo),
-                        Some(ln),
-                    ));
+                    through += usize::from(sees_through(x10, k, drawn_old.then_some(lo), Some(ln)));
                 }
             }
             worst = worst.max(through);

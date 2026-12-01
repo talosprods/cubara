@@ -1806,7 +1806,10 @@ mod tests {
         let elsewhere = NodeKey::new(1, [40, 0, 0]);
         let held = |n: &[NodeKey]| n.iter().copied().collect::<NodeSet>();
         // Split: below a held level-3 node, one and two levels down.
-        assert_eq!(rises_of(&[mid, low, elsewhere], &held(&[top])), [4.0, 4.0, 0.0]);
+        assert_eq!(
+            rises_of(&[mid, low, elsewhere], &held(&[top])),
+            [4.0, 4.0, 0.0]
+        );
         // Split below level 3: a level-2 cell.
         assert_eq!(rises_of(&[low], &held(&[mid])), [1.0]);
         // Merge: into level 2 and, two levels up, into level 3.
@@ -1865,7 +1868,10 @@ mod tests {
         assert_eq!(sink_of(node, &deeper, &mut tiling), 1.0);
         let merged = Selection::of([node.parent()]);
         assert_eq!(sink_of(node, &merged, &mut tiling), 4.0);
-        assert_eq!(sink_of(node.each_child().next().unwrap(), &split, &mut tiling), 0.0);
+        assert_eq!(
+            sink_of(node.each_child().next().unwrap(), &split, &mut tiling),
+            0.0
+        );
         let gone = Selection::of([NodeKey::new(3, [9, 0, 0])]);
         assert_eq!(sink_of(node, &gone, &mut tiling), 0.0);
         let kept = Selection::of([node]);

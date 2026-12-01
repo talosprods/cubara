@@ -62,7 +62,13 @@ fn slab(
         registry: &assets.registry,
         layer_of: &layer_of,
     };
-    let chunk = Chunk::from_fn(|_, y, _| if y < top { BlockId::STONE } else { BlockId::AIR });
+    let chunk = Chunk::from_fn(|_, y, _| {
+        if y < top {
+            BlockId::STONE
+        } else {
+            BlockId::AIR
+        }
+    });
     let (mesh, local_aabb) = build_mesh_bounded_occluded(
         &chunk,
         &ctx,
@@ -124,7 +130,12 @@ fn draw(renderer: &mut Renderer, camera: CameraPose) -> Vec<u8> {
         .pixels
 }
 
-fn offscreen(width: u32, height: u32, camera: CameraPose, test: &str) -> Option<(Renderer, cubara_render::MeshAssets)> {
+fn offscreen(
+    width: u32,
+    height: u32,
+    camera: CameraPose,
+    test: &str,
+) -> Option<(Renderer, cubara_render::MeshAssets)> {
     let made = Renderer::offscreen(width, height, camera, ArenaCapacity::FLOOR);
     if made.is_none() {
         cubara_render::headless::skip_or_require_gpu(test);
@@ -150,7 +161,9 @@ fn see_through(frame: &[u8], before: &[u8], after: &[u8]) -> usize {
     let px = |f: &[u8]| f.as_chunks::<4>().0.to_vec();
     let (f, b, a) = (px(frame), px(before), px(after));
     (0..f.len())
-        .filter(|&i| shows_nothing(&f[i][..]) && !shows_nothing(&b[i][..]) && !shows_nothing(&a[i][..]))
+        .filter(|&i| {
+            shows_nothing(&f[i][..]) && !shows_nothing(&b[i][..]) && !shows_nothing(&a[i][..])
+        })
         .count()
 }
 
@@ -184,9 +197,12 @@ fn a_one_block_step_slides_instead_of_popping() {
     };
     let mut most = Vec::new();
     for fade in [Duration::ZERO, cubara_render::FADE] {
-        let Some((mut renderer, assets)) =
-            offscreen(512, 384, camera, "a_one_block_step_slides_instead_of_popping")
-        else {
+        let Some((mut renderer, assets)) = offscreen(
+            512,
+            384,
+            camera,
+            "a_one_block_step_slides_instead_of_popping",
+        ) else {
             return;
         };
         renderer.set_swap_fade(fade);
@@ -209,7 +225,11 @@ fn a_one_block_step_slides_instead_of_popping() {
         );
         dump(&format!("step-{}ms", fade.as_millis()), &frames, (512, 384));
         let (before, after) = (&frames[0], frames.last().unwrap());
-        let worst = frames.windows(2).map(|p| flips(&p[0], &p[1])).max().unwrap();
+        let worst = frames
+            .windows(2)
+            .map(|p| flips(&p[0], &p[1]))
+            .max()
+            .unwrap();
         let total = flips(before, after);
         for (i, f) in frames.iter().enumerate() {
             assert_eq!(
@@ -218,8 +238,14 @@ fn a_one_block_step_slides_instead_of_popping() {
                 "fade {fade:?}, frame {i}: the swap showed nothing where land was before and after"
             );
         }
-        println!("fade {fade:?}: {total} pixels flip in all, at most {worst} in one frame, {} frames", frames.len());
-        assert!(total > 1000, "the step is too small to measure: {total} pixels");
+        println!(
+            "fade {fade:?}: {total} pixels flip in all, at most {worst} in one frame, {} frames",
+            frames.len()
+        );
+        assert!(
+            total > 1000,
+            "the step is too small to measure: {total} pixels"
+        );
         most.push(worst);
     }
     let (at_once, sliding) = (most[0], most[1]);
@@ -270,8 +296,16 @@ fn a_held_node_below_full_height_shows_the_sky_through_its_seam() {
         );
         dump(&format!("seam-bias{bias}"), &frames, (512, 384));
         let (before, after) = (&frames[0], frames.last().unwrap());
-        assert_eq!(flips(before, after), 0, "the swap changed the settled frame");
-        let most = frames.iter().map(|f| see_through(f, before, after)).max().unwrap();
+        assert_eq!(
+            flips(before, after),
+            0,
+            "the swap changed the settled frame"
+        );
+        let most = frames
+            .iter()
+            .map(|f| see_through(f, before, after))
+            .max()
+            .unwrap();
         println!("hold bias {bias}: at most {most} pixels of sky through the seam in a frame");
         worst.push(most);
     }
@@ -279,5 +313,8 @@ fn a_held_node_below_full_height_shows_the_sky_through_its_seam() {
         worst[0] > 0,
         "the issue's 0.01 opened no slit here: the camera does not see the seam"
     );
-    assert_eq!(worst[1], 0, "a node held at full height let the sky through");
+    assert_eq!(
+        worst[1], 0,
+        "a node held at full height let the sky through"
+    );
 }

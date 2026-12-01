@@ -456,9 +456,8 @@ fn silhouette_shift_by(
     boxes
         .iter()
         .flat_map(|bx| {
-            (bx.x0..bx.x1).filter_map(move |x| {
-                Some(skyline(before, x, bx)?.abs_diff(skyline(after, x, bx)?))
-            })
+            (bx.x0..bx.x1)
+                .filter_map(move |x| Some(skyline(before, x, bx)?.abs_diff(skyline(after, x, bx)?)))
         })
         .max()
         .unwrap_or(0)
@@ -2570,7 +2569,13 @@ fn swap_pop_arm(flight: &Flight) -> Option<Vec<StepTrace>> {
         let mut prev = None;
         let waiting = Instant::now();
         loop {
-            draw_into_step(&mut live, flight, (stream_eye, camera_eye), &mut step, &mut prev);
+            draw_into_step(
+                &mut live,
+                flight,
+                (stream_eye, camera_eye),
+                &mut step,
+                &mut prev,
+            );
             if live.settled() {
                 break;
             }
@@ -2582,7 +2587,13 @@ fn swap_pop_arm(flight: &Flight) -> Option<Vec<StepTrace>> {
         }
         // Once more so what arrived last is drawn and read (`Streamed::settle`'s
         // own convention).
-        draw_into_step(&mut live, flight, (stream_eye, camera_eye), &mut step, &mut prev);
+        draw_into_step(
+            &mut live,
+            flight,
+            (stream_eye, camera_eye),
+            &mut step,
+            &mut prev,
+        );
         let last = prev.expect("a step draws at least one frame");
         step.last = {
             use std::hash::{Hash, Hasher};
@@ -2598,7 +2609,11 @@ fn swap_pop_arm(flight: &Flight) -> Option<Vec<StepTrace>> {
 /// One arm's [`SwapPopRun`] from its steps, step `k` measured inside
 /// `unions[k]` -- the union of both arms' boxes for that step. Pure.
 #[cfg(test)]
-fn swap_pop_measure(steps: &[StepTrace], unions: &[Vec<ScreenBox>], size: (u32, u32)) -> SwapPopRun {
+fn swap_pop_measure(
+    steps: &[StepTrace],
+    unions: &[Vec<ScreenBox>],
+    size: (u32, u32),
+) -> SwapPopRun {
     let mut run = SwapPopRun::default();
     for (step, union) in steps.iter().zip(unions) {
         let inside = coverage(union, size.0, size.1);
@@ -2612,8 +2627,11 @@ fn swap_pop_measure(steps: &[StepTrace], unions: &[Vec<ScreenBox>], size: (u32, 
                 count(&pair.land_both) as f64 / changed as f64
             };
             let (before, after) = (&step.maps[i], &step.maps[i + 1]);
-            let silhouette =
-                silhouette_shift_by(|x, y| before.nothing(x, y), |x, y| after.nothing(x, y), union);
+            let silhouette = silhouette_shift_by(
+                |x, y| before.nothing(x, y),
+                |x, y| after.nothing(x, y),
+                union,
+            );
             fold_pop_pair(&mut run, changed, flips, silhouette, share);
             if pair.coexisting {
                 run.max_changed_coexisting = run.max_changed_coexisting.max(changed);
@@ -3430,7 +3448,10 @@ mod tests {
         assert_eq!(median(vec![9, 1, 5]), 5);
         assert!(pop_passes(&[100, 1, 2500], &[400, 9000, 300]));
         assert!(!pop_passes(&[101, 1, 2500], &[400, 9000, 300]));
-        assert!(pop_passes(&[0, 0, 0], &[0, 0, 0]), "nothing changed in either");
+        assert!(
+            pop_passes(&[0, 0, 0], &[0, 0, 0]),
+            "nothing changed in either"
+        );
     }
 
     /// The pop measure counts each arm inside the union it is handed, and
@@ -3466,7 +3487,12 @@ mod tests {
         assert_eq!((r.max_changed_pixels, r.max_land_nothing_flips), (1, 0));
         assert_eq!(r.land_to_land_share_at_max, 1.0);
         assert_eq!((r.max_changed_coexisting, r.max_flips_coexisting), (1, 0));
-        let whole = ScreenBox { x0: 0, y0: 0, x1: 4, y1: 2 };
+        let whole = ScreenBox {
+            x0: 0,
+            y0: 0,
+            x1: 4,
+            y1: 2,
+        };
         let r = swap_pop_measure(std::slice::from_ref(&step), &[vec![whole]], size);
         assert_eq!((r.max_changed_pixels, r.max_land_nothing_flips), (2, 1));
         assert_eq!(r.land_to_land_share_at_max, 0.5);

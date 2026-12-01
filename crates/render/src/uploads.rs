@@ -740,7 +740,10 @@ mod tests {
         // One batch: Insert C1, Insert C2, Remove P -- a parent P replaced by
         // children C1/C2 (#262).
         let mut q = Uploads::new();
-        q.push([id(9).into() /* P */], [(id(1) /* C1 */, 1), (id(2) /* C2 */, 2)]);
+        q.push(
+            [id(9).into() /* P */],
+            [(id(1) /* C1 */, 1), (id(2) /* C2 */, 2)],
+        );
 
         // Frame 1: room for exactly one Insert -- C1 lands, C2 fails. P must
         // not apply: its batch still has an unplaced Insert.
@@ -775,7 +778,10 @@ mod tests {
         // One batch: Insert C1 (the only real replacement) plus two swap
         // Removes, P1 and P2, both depending on it.
         let mut q = Uploads::new();
-        q.push([id(8).into() /* P1 */, id(9).into() /* P2 */], [(id(1) /* C1 */, 1)]);
+        q.push(
+            [id(8).into() /* P1 */, id(9).into() /* P2 */],
+            [(id(1) /* C1 */, 1)],
+        );
         // P1 is handed over again before its queued Remove ever gets a turn
         // -- a legitimate case the module already handles for a plain
         // Remove ("a drop for a node handed over again"). The old Remove
