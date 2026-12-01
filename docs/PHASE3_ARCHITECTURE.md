@@ -3286,7 +3286,10 @@ trees (§9.6's floor). #380's R6 is for those: **a detail swap slides over
 - **Cost** (decision 6): only the sliding nodes' origins are rewritten, in
   one `write_buffer` per frame of the range they span
   (`ChunkArena::flush_lifts`); nothing on a frame where nothing slides. On a
-  full arena a swap's Remove applies at once.
+  full arena a swap's Remove applies at once -- and, so that nothing it
+  covered is left below its place, every node still rising stands at once
+  too (`Fades::stand_all`; the issue said only the first half: a hole on a
+  full arena would be a see-through pixel that depends on loading).
 
 **Two changes from the issue, and why.**
 
@@ -3333,6 +3336,32 @@ trees (§9.6's floor). #380's R6 is for those: **a detail swap slides over
    origin).
 
 **Measured.** TODO(w380): the pop measure, the flights, the cost.
+
+**Pinned by**: `fade::tests` (each phase of a slide; an edit stands; no
+sink or no room leaves at once; the trees' two moments; a node wanted back
+rises from where it is; a full arena stands every rise);
+`fade::property::at_every_instant_some_node_over_every_column_is_at_full_height`
+-- decision 5's property over the real queue and slides, driven by a
+streamer that keeps the streaming's contract, 300 seeded random flights of
+splits and merges with frames of 1 to 70 ms: every column has a node at
+full height over it on every frame, no node moves faster than a delta a
+half, a node leaves only once sunk by its sink, and everything settles
+where it is selected -- and decision 9's two interleavings by name
+(`a_child_still_rising_that_splits_again_rises_on_and_sinks_from_full_height`,
+`a_node_wanted_back_while_it_sinks_rises_from_where_it_is`);
+`streaming::tests::a_node_replacing_a_held_one_rises_by_the_coarser_levels_cell`,
+`a_swapped_node_sinks_by_the_coarser_levels_cell_and_a_dropped_one_not_at_all`,
+`a_mesh_replacing_a_held_node_is_handed_over_to_rise` and
+`no_swap_slides_a_node_further_than_the_renderer_can_follow`;
+`arena::tests::a_lifted_nodes_slab_is_its_floors` and
+`the_shaders_find_a_sliding_nodes_slab_from_its_floor`; and two GPU tests
+(`crates/render/tests/swap_slide.rs`): the issue's CI test of the
+mechanism (`a_one_block_step_slides_instead_of_popping`: one synthetic
+swap, a one-block step against the sky, 1/60 s a frame -- the most pixels
+any frame flips between land and nothing falls at least fourfold, and no
+frame shows nothing where the frames before and after the swap both show
+land) and the slit. The measurement is `flight::tests::print_swap_pop`
+(ignored, minutes).
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 

@@ -2671,7 +2671,14 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
             // this frame (the arena warns once per episode of being
             // full). Whatever slide it had is over: it is not drawn.
             self.fades.forget(id);
-            self.room = false;
+            if self.room {
+                // From here a swap's Remove applies at once (#380: space
+                // beats smoothness), so nothing it covers may be left low.
+                self.room = false;
+                for risen in self.fades.stand_all() {
+                    self.arena.set_lift(risen, 0.0);
+                }
+            }
             Err(node)
         }
     }

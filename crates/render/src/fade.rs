@@ -306,6 +306,24 @@ impl Fades {
         false
     }
 
+    /// Every node still rising stands at its place now, and the nodes that
+    /// moved: what a full arena asks (#380's cost, "space beats
+    /// smoothness"). A swap's Remove then applies at once, and nothing it
+    /// covered may be left below its place -- a hole at any loading speed
+    /// is what the slide must never open. Their trees go in at the next
+    /// step.
+    pub fn stand_all(&mut self) -> Vec<NodeId> {
+        let half = self.half;
+        let mut moved = Vec::new();
+        for (&id, s) in self.slides.iter_mut() {
+            if !s.risen(half) {
+                s.from = 0.0;
+                moved.push(id);
+            }
+        }
+        moved
+    }
+
     /// `id` left the arena outright (or the world did): forget its slide.
     pub fn forget(&mut self, id: NodeId) {
         self.slides.remove(&id);
@@ -454,6 +472,21 @@ mod tests {
         let mut f = on();
         assert_eq!(f.arrive(id(1), 0.0, false), 0.0);
         assert_eq!(f.len(), 0);
+    }
+
+    #[test]
+    fn a_full_arena_stands_every_rising_node_at_its_place() {
+        let mut f = on();
+        f.arrive(id(1), 1.0, false);
+        f.arrive(id(2), 4.0, false);
+        assert!(!f.leave(id(3), 1.0, true));
+        let mut s = FadeStep::default();
+        f.advance(FRAME, &mut s);
+        assert_eq!(f.stand_all(), [id(1), id(2)]);
+        assert_eq!((f.lift_of(id(1)), f.lift_of(id(2))), (0.0, 0.0));
+        assert_eq!(f.lift_of(id(3)), 0.0, "a holding node was moved");
+        f.advance(FRAME, &mut s);
+        assert_eq!(s.trees_in, [id(1), id(2)], "their trees did not go in");
     }
 
     #[test]

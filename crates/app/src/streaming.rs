@@ -1817,6 +1817,41 @@ mod tests {
         assert_eq!(rises_of(&[mid], &NodeSet::default()), [0.0]);
     }
 
+    /// Issue #380, amendment A, through the streamer: the mesh of a node
+    /// whose parent is held is handed to the renderer to rise by the
+    /// parent's cell; with nothing held over it, to stand at once.
+    #[test]
+    fn a_mesh_replacing_a_held_node_is_handed_over_to_rise() {
+        let world = World::new();
+        let surface = world.surface_height(8, 8);
+        let child = NodeKey::containing(ChunkCoord::from_block(8, surface, 8), 0);
+        let parent = child.parent();
+        let snapshot = Arc::new(world.snapshot());
+        let mut rises = Vec::new();
+        for held in [true, false] {
+            let mut s = real_streaming();
+            s.selection = Selection::of([child]);
+            if held {
+                s.held.insert(parent);
+                s.resident.insert(parent);
+            }
+            s.mesh_pool
+                .request(&snapshot, &s.registry, &s.layer_of, child, s.blocks);
+            let mut built = Vec::new();
+            for _ in 0..4_000 {
+                built.extend(s.mesh_pool.poll());
+                if !built.is_empty() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let meshed = s.take_meshes(built);
+            assert_eq!(meshed.len(), 1, "the surface's node has nothing to draw");
+            rises.push(meshed[0].rise);
+        }
+        assert_eq!(rises, [swap_delta(parent.level), 0.0]);
+    }
+
     /// Issue #380, amendment A: a node the selection draws with others
     /// sinks one cell of the coarser level before it leaves; one whose space
     /// nothing selected draws, or that is still selected, leaves at once.

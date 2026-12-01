@@ -45,11 +45,18 @@ fn id(n: i32) -> NodeId {
 }
 
 /// A 16-block slab of stone whose top block is row `top - 1`, at `origin`,
-/// with only the faces the sky can see: what lies beside and under it is
-/// ground ("covered border faces left out"), so two slabs of one height
-/// side by side draw no wall between them -- as two nodes over the same
-/// ground do.
-fn slab(assets: &cubara_render::MeshAssets, n: i32, origin: [i32; 3], top: usize, rise: f32) -> MeshedNode {
+/// standing in ground that is `ground` blocks high around it: beside it,
+/// solid below `ground` and air from there up; under it, solid. So it
+/// draws its top, and walls only where it stands above the ground beside
+/// it -- two slabs of one height side by side draw no wall between them, as
+/// two nodes over the same ground do.
+fn slab(
+    assets: &cubara_render::MeshAssets,
+    n: i32,
+    origin: [i32; 3],
+    (top, ground): (usize, usize),
+    rise: f32,
+) -> MeshedNode {
     let layer_of = |name: &str| assets.layers.layer_of(name);
     let ctx = MeshContext {
         registry: &assets.registry,
@@ -60,7 +67,7 @@ fn slab(assets: &cubara_render::MeshAssets, n: i32, origin: [i32; 3], top: usize
         &chunk,
         &ctx,
         1.0,
-        |_, y, _| y < top as i32,
+        |_, y, _| y < 0 || y < ground as i32,
         |_, _, _| true,
     )
     .expect("a slab has a top");
@@ -73,6 +80,25 @@ fn slab(assets: &cubara_render::MeshAssets, n: i32, origin: [i32; 3], top: usize
         trees: Vec::new(),
         tree_model: TreeModel::Oak,
         rise,
+    }
+}
+
+/// Every frame of `frames` as a PNG in `CUBARA_SWAP_FRAMES`, if set.
+fn dump(name: &str, frames: &[Vec<u8>], (w, h): (u32, u32)) {
+    let Ok(dir) = std::env::var("CUBARA_SWAP_FRAMES") else {
+        return;
+    };
+    let dir = std::path::Path::new(&dir);
+    std::fs::create_dir_all(dir).expect("the frames' directory");
+    for (i, f) in frames.iter().enumerate() {
+        image::save_buffer(
+            dir.join(format!("{name}-{i:02}.png")),
+            f,
+            w,
+            h,
+            image::ExtendedColorType::Rgba8,
+        )
+        .expect("a frame written");
     }
 }
 
@@ -164,15 +190,24 @@ fn a_one_block_step_slides_instead_of_popping() {
             return;
         };
         renderer.set_swap_fade(fade);
-        renderer.apply_node_updates([], [slab(&assets, 0, [0, 0, 0], 8, 0.0)]);
+        // The ground in front, which does not slide, and the node the
+        // swap replaces; beyond it, the sky.
+        renderer.apply_node_updates(
+            [],
+            [
+                slab(&assets, 7, [-16, 0, 0], (8, 8), 0.0),
+                slab(&assets, 0, [0, 0, 0], (8, 8), 0.0),
+            ],
+        );
         draw(&mut renderer, camera);
         let frames = swap_frames(
             &mut renderer,
             camera,
             id(0),
             1.0,
-            slab(&assets, 1, [0, 0, 0], 9, 1.0),
+            slab(&assets, 1, [0, 0, 0], (9, 8), 1.0),
         );
+        dump(&format!("step-{}ms", fade.as_millis()), &frames, (512, 384));
         let (before, after) = (&frames[0], frames.last().unwrap());
         let worst = frames.windows(2).map(|p| flips(&p[0], &p[1])).max().unwrap();
         let total = flips(before, after);
@@ -196,12 +231,13 @@ fn a_one_block_step_slides_instead_of_popping() {
 
 #[test]
 fn a_held_node_below_full_height_shows_the_sky_through_its_seam() {
-    // Along the ground toward the seam at x = 16, 4 blocks from it and a
-    // twentieth of a block over it: a pixel row is about a hundredth of a
-    // block tall there, the slit's height.
+    // Along the ground toward the seam at x = 16, a block from it and two
+    // hundredths of a block over it: the slit is a hundredth of a block
+    // tall, about four pixel rows here, and the view's middle row meets the
+    // seam inside it.
     let camera = CameraPose {
-        eye: glam::DVec3::new(12.0, 8.05, 8.0),
-        look_dir: glam::Vec3::new(1.0, -0.0135, 0.0),
+        eye: glam::DVec3::new(15.0, 8.02, 8.0),
+        look_dir: glam::Vec3::new(1.0, -0.025, 0.0),
     };
     let mut worst = Vec::new();
     for bias in [0.01, cubara_render::HOLD_BIAS] {
@@ -219,8 +255,8 @@ fn a_held_node_below_full_height_shows_the_sky_through_its_seam() {
         renderer.apply_node_updates(
             [],
             [
-                slab(&assets, 9, [16, 0, 0], 8, 0.0),
-                slab(&assets, 0, [0, 0, 0], 8, 0.0),
+                slab(&assets, 9, [16, 0, 0], (8, 8), 0.0),
+                slab(&assets, 0, [0, 0, 0], (8, 8), 0.0),
             ],
         );
         draw(&mut renderer, camera);
@@ -230,8 +266,9 @@ fn a_held_node_below_full_height_shows_the_sky_through_its_seam() {
             camera,
             id(0),
             1.0,
-            slab(&assets, 1, [0, 0, 0], 8, 1.0),
+            slab(&assets, 1, [0, 0, 0], (8, 8), 1.0),
         );
+        dump(&format!("seam-bias{bias}"), &frames, (512, 384));
         let (before, after) = (&frames[0], frames.last().unwrap());
         assert_eq!(flips(before, after), 0, "the swap changed the settled frame");
         let most = frames.iter().map(|f| see_through(f, before, after)).max().unwrap();

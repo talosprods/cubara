@@ -2430,7 +2430,7 @@ impl NothingMap {
     fn of(frame: &Frame) -> Self {
         let (w, h) = (frame.width, frame.height);
         let px = frame.pixels.as_chunks::<4>().0;
-        let mut bits = vec![0u64; ((w as usize * h as usize) + 63) / 64];
+        let mut bits = vec![0u64; (w as usize * h as usize).div_ceil(64)];
         for y in 0..h {
             for x in 0..w {
                 if shows_nothing(&px[(y * w + x) as usize][..]) {
@@ -2444,7 +2444,7 @@ impl NothingMap {
 
     fn nothing(&self, x: u32, y: u32) -> bool {
         let i = x as usize * self.height as usize + y as usize;
-        self.bits[i / 64] >> (i % 64) & 1 == 1
+        (self.bits[i / 64] >> (i % 64)) & 1 == 1
     }
 }
 
@@ -2710,7 +2710,9 @@ mod tests {
     /// (§9.13). GPU-backed; minutes.
     /// One of the gate's four flights by name -- `low`, `high`, `down` or
     /// `peak` (toward it) -- as `--bench flight` flies it (`ROADMAP.md`'s
-    /// gate item 0, the lead's bench commands).
+    /// gate item 0, the lead's bench commands). `CUBARA_SWAP_FADE_MS=N`:
+    /// the detail swaps slide over N ms instead of the game's (0: at once,
+    /// as before #380's R6), for an A/B from one binary.
     fn gate_flight(name: &str) -> Flight {
         let (start, look, seconds) = match name {
             "low" => ([8.0, 120.0, 8.0], [1.0, -0.15, 0.3], 20.0),
@@ -2735,7 +2737,10 @@ mod tests {
             quality: FarQuality::High,
             far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
             morph: true,
-            swap_fade: cubara_render::FADE,
+            swap_fade: std::env::var("CUBARA_SWAP_FADE_MS")
+                .ok()
+                .and_then(|ms| ms.parse().ok())
+                .map_or(cubara_render::FADE, Duration::from_millis),
         }
     }
 
