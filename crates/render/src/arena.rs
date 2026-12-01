@@ -302,8 +302,12 @@ const FACING_MARGIN: f32 = 0.05;
 /// corner is the same at all four. So the test is the horizontal distances
 /// of the box against the band -- conservative, and no second copy of the
 /// metric's vertical rule (`cubara_world::morph::morph_metric`). Walls stay
-/// in their planes (their corners move only up and down them) and the morph
-/// moves no bottom face, so only the top faces need it.
+/// in their planes (their corners move only up and down them) and never
+/// turn over -- every corner of a wall's vertical edge has one factor, the
+/// metric's vertical part being its slab's (#460: a wall whose foot ran
+/// ahead of its top faced the eye from the side this box test drops, and
+/// the gap it closed showed through) -- and the morph moves no bottom face,
+/// so only the top faces need it.
 pub fn morph_may_tilt(aabb: &Aabb, band: Option<(f32, f32)>, eye: glam::Vec3) -> bool {
     let Some((start, end)) = band else {
         return false;

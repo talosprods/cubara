@@ -419,8 +419,9 @@ pub struct MorphParams {
     pub squash: f32,
     /// How far, in blocks, the squash moves every ring's vertical reach
     /// from the eye: the metric's vertical part is
-    /// `max(v, squash * (v - shift))`, so height counts once near the eye
-    /// (`cubara_world::morph::squashed_height`, whose
+    /// `max(v, squash * (v - shift))`, `v` the distance to the vertex's
+    /// slab (`cubara_world::morph::slab_gap`), so height counts once near
+    /// the eye (`cubara_world::morph::squashed_height`, whose
     /// `vertical_shift_blocks` gives the selection's own value).
     pub shift: f32,
 }
@@ -756,6 +757,10 @@ pub struct Renderer {
     /// contributed which instances, flattened into the two models' GPU
     /// instance buffers only when that set actually changes.
     trees: crate::trees::TreeArena,
+    /// Whether the trees' instances are drawn: always, but for a
+    /// measurement that asks what the ground alone shows
+    /// ([`set_trees_shown`](Self::set_trees_shown)).
+    trees_shown: bool,
     /// Streamed geometry waiting for its turn, drops included
     /// ([`crate::uploads`]): drained a share of each frame's time at a time
     /// ([`crate::uploads::upload_budget`]) to avoid upload spikes.
@@ -1042,6 +1047,7 @@ impl Renderer {
             arena,
             far,
             trees: crate::trees::TreeArena::new(tree_shapes, anchor),
+            trees_shown: true,
             uploads: Uploads::new(),
             swapped_out: Vec::new(),
             last_frame: Instant::now(),
@@ -1157,6 +1163,14 @@ impl Renderer {
     /// [`SceneRenderer::set_clear_color`]. For measurement only.
     pub fn set_clear_color(&mut self, color: wgpu::Color) {
         self.scene.set_clear_color(color);
+    }
+
+    /// Whether the trees' instances (levels 1 to 3; level 0's trees are
+    /// blocks in its meshes and stay) are drawn: the ground alone, with
+    /// `false`. For measurement only -- the settled-frame check tells a
+    /// hole in the ground from sky under a canopy by it (issue #461).
+    pub fn set_trees_shown(&mut self, shown: bool) {
+        self.trees_shown = shown;
     }
 
     /// Meshes handed over and not yet uploaded: still to appear on screen.
@@ -1505,7 +1519,7 @@ impl Renderer {
                     cracking,
                     players,
                     far: Some(&self.far),
-                    trees: Some(crate::scene::TreeDraw {
+                    trees: self.trees_shown.then(|| crate::scene::TreeDraw {
                         oak: self.trees.oak_instances(),
                         silhouette: self.trees.silhouette_instances(),
                         anchor: self.trees.anchor(),

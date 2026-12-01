@@ -170,10 +170,12 @@ fn vs_main(in: VsIn) -> VsOut {
     // parent cell's height. The factor is `cubara_world::morph::morph_factor`
     // of the selection's own distance (`morph_metric`; `morph.wgsl`), taken
     // where the vertex was meshed, so every vertex at one place moves alike
-    // and no seam opens between the faces that share it.
+    // and no seam opens between the faces that share it; its vertical part
+    // is that of the node's slab (its floor is a row of it), so no wall of
+    // the node turns over.
     let morph_level = (in.packed2 >> 20u) & 3u;
     let morph_delta = f32(bitcast<i32>(in.packed2) >> 22u) * 0.25;
-    let morph = morph_factor(on_lattice, morph_level);
+    let morph = morph_factor(on_lattice, node_origin.y, morph_level);
     let on_grid = on_lattice + vec3<f32>(0.0, morph_delta * morph, 0.0);
     // Seal the cracks a greedy mesh's T-junctions leave: where a long quad's
     // edge passes a corner of the shorter quads beside it, the corner lands a
