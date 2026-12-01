@@ -2551,6 +2551,15 @@ fn draw_into_step(
 #[cfg(test)]
 fn swap_pop_arm(flight: &Flight) -> Option<Vec<StepTrace>> {
     let mut live = Streamed::new(flight, false)?;
+    // `CUBARA_HOLD_BIAS=0.01`: the issue's hold bias instead of the game's
+    // 0, to see what holding a hundredth low does to the measure (the
+    // lead's amendment of 2026-12-01).
+    if let Some(bias) = std::env::var("CUBARA_HOLD_BIAS")
+        .ok()
+        .and_then(|b| b.parse().ok())
+    {
+        live.renderer.set_hold_bias(bias);
+    }
     let camera_eye = flight.start;
     let mut stream_eye = flight.start;
     live.settle_at(flight, stream_eye, camera_eye);
