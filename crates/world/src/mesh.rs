@@ -485,8 +485,9 @@ impl Watertight {
 /// **Why this one** (§9.18): it is the cheapest that closes #469's eyes.
 /// [`Watertight::Seal`] costs nothing and opens new holes -- at the down
 /// eye itself, and at T-junctions seen from any angle -- and
-/// [`Watertight::SplitAll`] closes no hole more in any sweep, for over
-/// twice the triangles.
+/// [`Watertight::SplitAll`] closes no hole more in any sweep, for three to
+/// four times the triangles (+5.15% and +6.10% at the gate's ground and
+/// hill eyes, against +1.15% and +1.88%).
 pub const WATERTIGHT: Watertight = if cfg!(feature = "watertight-seal") {
     Watertight::Seal
 } else if cfg!(feature = "watertight-split-l3") {

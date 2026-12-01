@@ -200,8 +200,9 @@ pub enum Split {
     Never,
     /// Those the one direction per vertex left with less overlap across the
     /// long edge than the mesher's own push gave every T-junction: its point
-    /// pushed into the long quad and both ends of the long edge out of it
-    /// ([`t_junction_keeps_its_overlap`]). The rest are as main draws them.
+    /// pushed into the long quad and both ends of the long edge -- as drawn,
+    /// between the split points either side -- out of it. The rest keep
+    /// that overlap, as main draws them.
     Weakened,
     /// Every one: no T-junction left in a plane of still faces.
     Always,
@@ -213,7 +214,7 @@ pub enum Split {
 /// edge pushed out of it (`from_out`, `to_out`). Then, to first order, the
 /// short quads' corner lies two pushes inside the long quad's edge, as on
 /// main; with one end pushed back it lies less, with both none.
-pub fn t_junction_keeps_its_overlap(into: bool, from_out: bool, to_out: bool) -> bool {
+fn t_junction_keeps_its_overlap(into: bool, from_out: bool, to_out: bool) -> bool {
     into && from_out && to_out
 }
 
