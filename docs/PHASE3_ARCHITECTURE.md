@@ -3367,6 +3367,14 @@ pixel (the font's own size, the legibility floor). How large the UI is on
 large or dense screens is the design study's other half and the owner's call
 (`design-ui-scale.md` §6); not decided here.
 
+**What is a pixel already.** The block outline is a line list, one pixel of
+the viewport wide on every screen. The crack overlay is a texture on the
+block's faces, in the world. `CRACK_SEAL` is an angle -- 0.06 px at 1,080
+rows, 0.02 at 360, 0.12 at 2,160 -- and is kept one: it covers the
+projection's rounding at T-junctions, which grows in pixels with the screen,
+while the rasteriser's fixed sub-pixel snap (1/256 px) stays under it at 360
+rows.
+
 **What changes per screen**, at the gate's 1,920 x 1,080: nothing (the rings,
 the far view and the HUD are today's, pinned by tests). On more rows: the rings
 grow with the rows up to the arena's cap -- about 1.8x the voxel selection at
