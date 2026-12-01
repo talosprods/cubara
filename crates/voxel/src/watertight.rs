@@ -42,7 +42,11 @@
 //!    ([`Vertex::with_own_openness`]): a point of a ramp is not a whole
 //!    third. [`Split::Weakened`] splits exactly the T-junctions one push per
 //!    vertex left short of the overlap the mesher's push gave (the rest keep
-//!    it, as main draws them); [`Split::Always`] splits every one.
+//!    it, as main draws them); [`Split::Always`] splits every one. Where the
+//!    plane leaves an axis free -- both sides covered alike, so the outline
+//!    stays where it is either way -- the push goes out of a long quad whose
+//!    T-junction edge ends or is split there: that keeps a third of the
+//!    short ones whole with no split at all.
 //!
 //! **Only where the copies stay one position at every morph factor**: faces
 //! the distance morph does not move (level 3, every static face of levels 1

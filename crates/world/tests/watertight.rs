@@ -183,8 +183,8 @@ fn leaks(mesh: &Mesh) -> Leaks {
                     out.moving_residual += 1;
                     continue;
                 }
-                let k = if a < b { (a, b) } else { (b, a) };
-                edges.entry(k).or_default().push((i, j));
+                let ends = if a < b { (a, b) } else { (b, a) };
+                edges.entry(ends).or_default().push((i, j));
                 // A vertex of the plane strictly inside the edge: a quad's
                 // edges are along an axis (the edges inside a face are not,
                 // and no other face's vertex is inside a face). `across` is
