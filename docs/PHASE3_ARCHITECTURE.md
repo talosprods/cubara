@@ -3294,7 +3294,8 @@ trees (§9.6's floor). #380's R6 is for those: **a detail swap slides over
 **Two changes from the issue, and why.**
 
 1. **No node holds below full height** (the lead's amendment of
-   2026-12-01 to decision 2 and amendment B; `fade::HOLD_BIAS = 0`). The
+   2026-12-01 to decision 2 and amendment B, posted on #380 as amendment
+   G; `fade::HOLD_BIAS = 0`). The
    issue held a leaving node 0.01 block low to keep it from z-fighting with
    a replacement that had finished rising. But the held node is the cover
    over ground whose replacements are still rising under it -- the last of
@@ -3384,7 +3385,7 @@ release test binary, M3, not quiet -- counts, not timings; the slide off is
 
 | flight | slide on: HOLES / FLICKER / STALE | slide off: HOLES / FLICKER / STALE |
 |---|---|---|
-| low | 2 of 1,197 / 2 frames, 1 px / 3; again: 3 of 1,173 / 3 frames, 1 px / 3 | 5 of 1,169 / 5 frames, 1 px / 3 |
+| low | 2 of 1,197 / 2 frames, 1 px / 3; again: 3 of 1,173 / 3 frames, 1 px / 3 | 5 of 1,169 / 5 frames, 1 px / 3; again: 2 of 1,196 / 2 frames, 1 px / 3 |
 | high | 0 of 1,197 / 0 / 0 | |
 | down | 0 of 900 / 0 / 0 | |
 | toward the peak | 0 of 1,800 / 0 / 0 | |
@@ -3392,7 +3393,9 @@ release test binary, M3, not quiet -- counts, not timings; the slide off is
 
 Every hole of the low flight, with the slide and without, is §9.13's: the
 stand-in's tree at pixel (530, 369), t 11.14 to 11.21 s (#459, not merged
-here); main counts one or two a flight on a quiet machine. The slow machine's worst frame is the old
+here); main counts one or two a flight on a quiet machine. Amendment F's
+STALE on the low flight, two runs each from one binary: 3 and 3 kept
+frames with the slide, 3 and 3 without -- not more. The slow machine's worst frame is the old
 detail's skyline while a swap is late (§9.13: 14 and 16 pixels measured on
 main; it may show 32).
 
