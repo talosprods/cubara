@@ -3637,6 +3637,7 @@ mod tests {
             maps: vec![NothingMap::of(&a), NothingMap::of(&b)],
             boxes: Vec::new(),
             last: 0,
+            left: Vec::new(),
         };
         let left = ScreenBox {
             x0: 0,
