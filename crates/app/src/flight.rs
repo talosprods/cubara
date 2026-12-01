@@ -2840,7 +2840,9 @@ mod tests {
             let width = frame.width;
             if ground_only && !through.is_empty() {
                 settled.renderer.set_trees_shown(false);
-                settled.frame(&flight, eye);
+                // Settled: nothing slides, so any step draws the same.
+                let step = Duration::from_secs_f64(1.0 / flight.fps.max(1) as f64);
+                settled.frame(&flight, eye, step);
                 let bare = settled.renderer.read_frame()?;
                 settled.renderer.set_trees_shown(true);
                 let (holes, under_trees) = holes_in_the_ground(&through, &bare);
