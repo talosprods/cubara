@@ -607,7 +607,8 @@ impl SceneRenderer {
         lighting: Lighting,
         morph: Option<(crate::render::MorphParams, [glam::Vec3; 4])>,
     ) {
-        let mut uniform = FrameUniform::new(view_proj, eye, anchor, lighting);
+        let mut uniform = FrameUniform::new(view_proj, eye, anchor, lighting)
+            .with_viewport(crate::Viewport::new(self.width, self.height));
         if let Some((params, eyes)) = morph {
             uniform = uniform.with_morph(&params, eyes);
         }

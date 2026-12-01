@@ -28,6 +28,7 @@ pub mod panel;
 pub mod profiling;
 mod render;
 mod scene;
+pub mod seal;
 mod text;
 mod trees;
 pub mod ui;

@@ -202,8 +202,20 @@ fn vs_main(in: VsIn) -> VsOut {
     // morph, so unmorphed it stays flat and morphed it overlaps the top face
     // beside it like any riser.
     let latent = (in.packed1 >> 31u) == 1u;
-    let seal = outward * vec3<f32>(1.0, select(1.0, morph, latent), 1.0);
-    let world_pos = on_grid + seal * (CRACK_SEAL * distance(on_grid, frame.eye.xyz));
+    let vertical_share = select(1.0, morph, latent);
+    let seal = outward * vec3<f32>(1.0, vertical_share, 1.0);
+    let push = CRACK_SEAL * distance(on_grid, frame.eye.xyz);
+    let world_pos = on_grid + seal * push;
+    // ...and on screen at least `SEAL_FLOOR_PX` along each axis however
+    // end-on it is seen (`face.wgsl`'s `seal_floor`, issue #469): what one
+    // block outward along each axis adds to the clip position, from the
+    // view-projection's columns by constant index (no computed index, as
+    // above).
+    let m = frame.view_proj;
+    let col_u = select(select(m[2], m[1], ua == 1u), m[0], ua == 0u) * su;
+    let col_v = select(select(m[2], m[1], va == 1u), m[0], va == 0u) * sv;
+    let share_u = select(1.0, vertical_share, ua == 1u);
+    let share_v = select(1.0, vertical_share, va == 1u);
 
     // AO (R1c, issue #327 decision 5): a coarse top face's corners carry
     // `ao_width_log2`, log2 of the cell's own width in blocks (`Vertex::
@@ -238,7 +250,18 @@ fn vs_main(in: VsIn) -> VsOut {
     let blend = select(0.0, clamp(2.0 * colour_morph - 1.0, 0.0, 1.0), parent_layer != tex_layer);
 
     var out: VsOut;
-    out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
+    // The viewport's half size in pixels rides in the frame's spare `.w`s
+    // (`FrameUniform::with_viewport`).
+    let half_px = vec2<f32>(frame.eye.w, frame.anchor.w);
+    out.clip_pos = seal_floor(
+        m * vec4<f32>(world_pos, 1.0),
+        col_u,
+        col_v,
+        share_u,
+        share_v,
+        push,
+        half_px,
+    );
     out.normal = FACE_NORMALS[face];
     out.ao_haze = vec3<f32>(lit_ao, haze_amount(frame.eye.xyz, world_pos, frame.haze, frame.anchor.y), blend);
     out.uv = vec2<f32>(u, v);

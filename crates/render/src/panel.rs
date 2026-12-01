@@ -461,7 +461,7 @@ mod tests {
     /// panel does not fit the sweep's smallest screen.
     #[test]
     fn the_inventory_fits_on_any_screen() {
-        let seed = 0x394_1A;
+        let seed = 0x3941A;
         for (i, v) in crate::viewport::sweep(256, seed).into_iter().enumerate() {
             let (w, h) = v.size();
             for p in [

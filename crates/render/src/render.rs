@@ -374,7 +374,8 @@ impl Lighting {
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct FrameUniform {
     view_proj: [[f32; 4]; 4],
-    /// The eye relative to the anchor.
+    /// The eye relative to the anchor; `.w` the viewport's half width in
+    /// pixels ([`with_viewport`](Self::with_viewport)).
     eye: [f32; 4],
     sun_dir: [f32; 4],
     /// `.w` is [`Lighting::diffuse_weight`].
@@ -386,7 +387,8 @@ pub struct FrameUniform {
     fog: [f32; 4],
     /// [`crate::haze::Haze::uniform`].
     haze: [f32; 4],
-    /// [`crate::anchor::anchor_f32`]: the render anchor, `.w` unused.
+    /// [`crate::anchor::anchor_f32`]: the render anchor; `.w` the viewport's
+    /// half height in pixels ([`with_viewport`](Self::with_viewport)).
     /// Appended after the lighting so every shader's prefix struct stays
     /// valid.
     anchor: [f32; 4],
@@ -484,6 +486,17 @@ impl FrameUniform {
             morph_band: MorphParams::OFF.band_uniform(),
             morph_eye: [[eye.x, eye.y, eye.z, 1.0]; 4],
         }
+    }
+
+    /// This frame drawn on `viewport`: its half width and half height in
+    /// pixels ride in `eye.w` and `anchor.w`, which nothing else reads --
+    /// what the crack seal's floor is measured in (`face.wgsl`'s
+    /// `seal_floor`, issue #469). Without it the floor is off.
+    pub fn with_viewport(mut self, viewport: crate::Viewport) -> Self {
+        let (w, h) = viewport.size();
+        self.eye[3] = w as f32 * 0.5;
+        self.anchor[3] = h as f32 * 0.5;
+        self
     }
 
     /// This frame with the distance morph `params` on, each level's metric
@@ -2903,6 +2916,15 @@ mod tests {
         // Eight vec4-sized fields after the matrix: what every shader's
         // `Frame` struct declares, in this order.
         assert_eq!(std::mem::size_of::<FrameUniform>(), 64 + 14 * 16);
+
+        // The viewport the crack seal's floor is measured in (#469): its half
+        // size in pixels, in the `.w`s nothing else reads -- and the rest of
+        // the frame untouched.
+        let v = f.with_viewport(crate::Viewport::new(1920, 1080));
+        assert_eq!(v.eye, [1.0, 2.0, 3.0, 960.0]);
+        assert_eq!(v.anchor, [4096.0, -8192.0, 1_048_576.0, 540.0]);
+        assert_eq!(v.view_proj, f.view_proj);
+        assert_eq!(v.morph_eye, f.morph_eye);
     }
 
     /// Issue #379: the view-projection a pose yields against its anchor is

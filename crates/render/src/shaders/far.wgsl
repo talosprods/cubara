@@ -294,14 +294,32 @@ fn vs_main(
     if wall {
         outward = select(vec3<f32>(su, sv, 0.0), vec3<f32>(0.0, sv, su), faces_x);
     }
-    let sealed = world + outward * (seal * distance(world, frame.eye.xyz));
+    let push = seal * distance(world, frame.eye.xyz);
+    let sealed = world + outward * push;
     // A stand-in a hair further along the corner's line of sight: the same
     // pixels, a little deeper, so a voxel node of the same ground drawn
     // already keeps them all.
     let behind = frame.eye.xyz + (sealed - frame.eye.xyz) * STANDIN_BEHIND;
 
+    // ...and on screen at least `SEAL_FLOOR_PX` along each axis however
+    // end-on it is seen (`face.wgsl`'s `seal_floor`, issue #469); a face
+    // whose seal is off gets no floor either. The axes: x and z for a top,
+    // the wall's run and up for a wall.
+    let m = frame.view_proj;
+    let col_u = select(m[0], m[2], wall && faces_x);
+    let col_v = select(m[2], m[1], wall);
+    let share = select(0.0, 1.0, seal > 0.0);
+    let half_px = vec2<f32>(frame.eye.w, frame.anchor.w);
     var out: VertexOut;
-    out.clip_pos = frame.view_proj * vec4<f32>(select(sealed, behind, standin), 1.0);
+    out.clip_pos = seal_floor(
+        m * vec4<f32>(select(sealed, behind, standin), 1.0),
+        col_u * su,
+        col_v * sv,
+        share,
+        share,
+        push,
+        half_px,
+    );
     out.color = shade(sealed, face_colour(dir, word2) * face_open(word2), FACE_NORMALS[dir]);
     return out;
 }

@@ -3367,13 +3367,25 @@ pixel (the font's own size, the legibility floor). How large the UI is on
 large or dense screens is the design study's other half and the owner's call
 (`design-ui-scale.md` §6); not decided here.
 
-**What is a pixel already.** The block outline is a line list, one pixel of
-the viewport wide on every screen. The crack overlay is a texture on the
-block's faces, in the world. `CRACK_SEAL` is an angle -- 0.06 px at 1,080
-rows, 0.02 at 360, 0.12 at 2,160 -- and is kept one: it covers the
-projection's rounding at T-junctions, which grows in pixels with the screen,
-while the rasteriser's fixed sub-pixel snap (1/256 px) stays under it at 360
-rows.
+**What is a pixel already, and the crack seal's floor.** The block outline
+is a line list, one pixel of the viewport wide on every screen. The crack
+overlay is a texture on the block's faces, in the world. `CRACK_SEAL` is an
+angle -- a corner moves out of its face along both in-plane axes by 6e-5 of
+its distance: 0.06 px across the line of sight at 1,080 rows, 0.03 at the
+goldens' 540 -- which covers the projection's rounding at T-junctions as it
+grows with the screen. But along an axis seen nearly end-on the angle is
+foreshortened to nothing: #469's riser, seen 0.37 degrees from edge-on,
+moved its corners about 0.002 px, under the rasterizer's 1/256-px subpixel
+grid, and single pixels of sky showed through. So the seal has a floor on
+screen (`face.wgsl`'s `seal_floor`, both pipelines): along each in-plane
+axis a corner moves at least `SEAL_FLOOR_PX` (1/64 px, four times the grid;
+chosen) as drawn, along the axis's own direction on screen, in pixels of the
+viewport (its half size rides in the frame uniform's spare `.w`s). Where the
+angle already pushes further -- every face seen across the line of sight on
+a screen of 300 rows or more -- nothing changes. `crate::seal` is the CPU's
+form, held to the shader line for line; its sweep holds the floor for axes
+from 0.05 to 10 degrees off the line of sight on four screens, and shows the
+angle alone under the grid for 403 of 1,600 of them.
 
 **What changes per screen**, at the gate's 1,920 x 1,080: nothing (the rings,
 the far view and the HUD are today's, pinned by tests). On more rows: the rings

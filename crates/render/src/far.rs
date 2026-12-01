@@ -2999,7 +2999,9 @@ mod tests {
             "if standin {",
             "} else if wall {",
             "let behind = frame.eye.xyz + (sealed - frame.eye.xyz) * STANDIN_BEHIND;",
-            "out.clip_pos = frame.view_proj * vec4<f32>(select(sealed, behind, standin), 1.0);",
+            // The position drawn, before the seal's floor on screen (#469,
+            // `crate::seal`).
+            "m * vec4<f32>(select(sealed, behind, standin), 1.0),",
         ] {
             assert!(wgsl.contains(line), "far.wgsl no longer has: {line}");
         }
@@ -3542,7 +3544,8 @@ mod tests {
             "if world.z != side_z {",
             "world.x = world.x + f32(step_x) * tile.quad;",
             "world.z = side_z;",
-            "let sealed = world + outward * (seal * distance(world, frame.eye.xyz));",
+            "let push = seal * distance(world, frame.eye.xyz);",
+            "let sealed = world + outward * push;",
         ] {
             assert!(wgsl.contains(line), "far.wgsl no longer has: {line}");
         }

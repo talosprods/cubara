@@ -60,3 +60,56 @@ fn face_brightness(
 // at any distance, and the far terrain takes the same one rather than a
 // second number with nothing measured behind it.
 const CRACK_SEAL: f32 = 0.00006;
+
+// **The seal's floor on screen, in pixels** (issues #394 and #469): along
+// each of its face's in-plane axes a corner moves out by at least this much
+// as drawn, however nearly end-on that axis is seen. `CRACK_SEAL` alone is an
+// angle -- a share of the distance -- which is 0.06 px across the line of
+// sight at 1,080 rows, but shrinks with how end-on the axis is: a riser seen
+// 0.37 degrees from edge-on moved its T-junction corners by about 0.002 px,
+// under the rasterizer's 1/256-px grid, and single pixels of sky showed
+// through (#469). The floor is in pixels of the viewport drawn, so it holds
+// on any screen. **Chosen, not derived**: four times the subpixel grid, and
+// under what `CRACK_SEAL` pushes across the line of sight down to about 300
+// rows (0.028 px at the goldens' 540, 0.056 at 1,080), so it decides only
+// where the angle has shrunk -- an axis seen nearly end-on, or a screen of
+// fewer rows.
+const SEAL_FLOOR_PX: f32 = 0.015625;
+
+// `clip`, a corner's clip position after its world-space seal, moved further
+// out on screen along each of its face's in-plane axes where that seal shows
+// less than `SEAL_FLOOR_PX` there. `col_u` and `col_v` are what one block
+// along each axis, outward, adds to a clip position (the view-projection's
+// column times the axis's sign); `share_u` and `share_v` how much of the seal
+// each axis gets (1, or a latent riser's morph); `push` the world seal in
+// blocks; `half_px` the viewport's half size in pixels (0: no floor).
+// `crate::seal::sealed_clip` is the CPU's form of this, held to it.
+fn seal_floor(
+    clip: vec4<f32>,
+    col_u: vec4<f32>,
+    col_v: vec4<f32>,
+    share_u: f32,
+    share_v: f32,
+    push: f32,
+    half_px: vec2<f32>,
+) -> vec4<f32> {
+    return clip
+        + seal_axis_floor(clip, col_u, share_u, push, half_px)
+        + seal_axis_floor(clip, col_v, share_v, push, half_px);
+}
+
+// One axis of `seal_floor`: the clip-space nudge that brings the axis's push
+// on screen up to `SEAL_FLOOR_PX * share`, along the axis's own direction on
+// screen -- or nothing, where it is there already, where the axis is seen
+// exactly end-on (no direction), or behind the eye.
+fn seal_axis_floor(c: vec4<f32>, d: vec4<f32>, share: f32, push: f32, half_px: vec2<f32>) -> vec4<f32> {
+    // The axis on screen, in pixels per block: the derivative of the clip
+    // position's projection, c.xy / c.w, along it.
+    let px = (d.xy * c.w - c.xy * d.w) / (c.w * c.w) * half_px;
+    let per_block = length(px);
+    let want = SEAL_FLOOR_PX * share;
+    let short = want - per_block * push;
+    let usable = c.w > 0.0 && per_block > 0.0 && short > 0.0 && half_px.x > 0.0;
+    let more = select(vec2<f32>(0.0), px / max(per_block, 1e-30) * short, usable);
+    return vec4<f32>(more / max(half_px, vec2<f32>(1e-30)) * c.w, 0.0, 0.0);
+}
