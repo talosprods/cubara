@@ -304,4 +304,88 @@ mod tests {
             "{late_nodes} late nodes, {columns} columns"
         );
     }
+
+    /// **What the cover pass draws while late** (§9.18's cost): the nodes
+    /// standing late along the low flight -- selected 3 seconds back, not
+    /// now, `late_rise` over 0 -- every eighth meshed as the game meshes it:
+    /// its triangles, its top faces', those that rise, and of those the ones
+    /// that are not the top the sky sees (a cave's floor, a node under the
+    /// ground), which no finer level stands over from the sky's side. A
+    /// measurement: ignored, printed.
+    #[test]
+    #[ignore = "a measurement: what the cover pass draws while late"]
+    fn print_cover_geometry() {
+        let world = World::new();
+        let snapshot = world.snapshot();
+        let gen = WorldGen::new(world.seed());
+        let registry = cubara_render::load_registry();
+        let blocks = cubara_world::TerrainBlocks::from_registry(&registry);
+        let (_, start, look, _) = flights(&gen)[0];
+        let mut seen = HashSet::new();
+        // Per level: nodes, triangles, top triangles, rising top
+        // triangles, of which not the sky's top.
+        let mut count = [[0u64; 5]; 4];
+        for t in [6.0f32, 9.0, 12.0, 15.0, 18.0] {
+            let eye = eye_at(start, look, t);
+            let now: HashSet<NodeKey> = selection(eye).into_iter().collect();
+            let mut late: Vec<NodeKey> = selection(eye_at(start, look, t - 3.0))
+                .into_iter()
+                .filter(|n| n.level >= 1 && !now.contains(n) && rise(*n, eye) > 0.0)
+                .collect();
+            late.sort();
+            for node in late.into_iter().step_by(8) {
+                if !seen.insert(node) {
+                    continue;
+                }
+                let Some(g) = cubara_world::mesh::mesh_node(&snapshot, &registry, &|_| 0, node, blocks)
+                else {
+                    continue;
+                };
+                let [ox, oy, oz] = node.world_origin();
+                let w = node.extent_chunks();
+                let c = &mut count[node.level as usize];
+                c[0] += 1;
+                c[1] += g.mesh.indices.len() as u64 / 3;
+                for quad in g.mesh.vertices.as_chunks::<4>().0 {
+                    if quad[0].face() != cubara_voxel::Face::PosY {
+                        continue;
+                    }
+                    c[2] += 2;
+                    if quad[0].rise() == 0 {
+                        continue;
+                    }
+                    c[3] += 2;
+                    let span = |f: fn(&cubara_voxel::Vertex) -> u32| {
+                        let lo = quad.iter().map(f).min().unwrap() as i32;
+                        let hi = quad.iter().map(f).max().unwrap() as i32;
+                        lo / w..(hi + w - 1) / w
+                    };
+                    let row = quad[0].y() as i32;
+                    let sky = span(|v| v.z()).any(|cz| {
+                        span(|v| v.x()).any(|cx| {
+                            gen.cell_top(ox + cx * w, oz + cz * w, w) + 1 - oy == row
+                        })
+                    });
+                    c[4] += (!sky) as u64 * 2;
+                }
+            }
+        }
+        for (level, c) in count.iter().enumerate().skip(1) {
+            let pct = |a: u64, b: u64| 100.0 * a as f64 / b.max(1) as f64;
+            println!(
+                "level {level}: {} late nodes meshed, {} triangles; tops {} ({:.0}%), rising {} \
+                 ({:.0}% of tops), of which not the sky's top {} ({:.0}%); the cover's five \
+                 instances of every top: {:.2}x the node's own triangles",
+                c[0],
+                c[1],
+                c[2],
+                pct(c[2], c[1]),
+                c[3],
+                pct(c[3], c[2]),
+                c[4],
+                pct(c[4], c[3]),
+                5.0 * c[2] as f64 / c[1].max(1) as f64,
+            );
+        }
+    }
 }
