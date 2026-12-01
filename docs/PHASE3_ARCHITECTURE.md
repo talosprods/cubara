@@ -3985,14 +3985,19 @@ comparable run to run. `--bench reload` at its default 1920 x 1080, main
 No frame of any of them took over 100 ms (`STALL:`, #466). At 5 and 20 km no
 node waits for the far terrain: its coarse patches over the old box were
 generated at the old eye, deciding the splits there, and are drawn from the
-first frame. What rule 2 changes in the far worker's load, replayed
-without a GPU at the game's radius (`far_jump_report`): with the box
-opening and the old order, the far band was finished at 2.57 s against
+first frame. The far band at 20 km was without holes at 2.46 s on the
+branch against 1.89 s on main, one busy run each; the replay below has the
+far terrain as quick there as with the box handed over at once.
+
+What rule 2 changes in the far worker's load, replayed without a GPU at
+the game's radius (`far_jump_report`, deterministic): with the box opening
+and the old order, the far band at 5 km was finished at 2.57 s against
 1.77 s with the box handed over at once (one patch a frame), and 200
-patches generated against 162; with rule 2, 1.77 s and 174 patches (at two
-patches a frame, 0.88 s, as at once); on a machine ten times slow, 162
-patches, as at once, and the far band finished at 20.5 s against 17.7 s (a
-worker does not stop, below).
+patches generated against 162. With rule 2: 1.77 s and 174 patches (at two
+patches a frame 0.88 s, as at once); at 20 km 3.32 s and 267 patches, as
+at once. On a machine ten times slow as many patches as at once (162 and
+267), the far band finished at 20.5 s against 17.7 s at 5 km and 36.0 s
+against 33.2 s at 20 km (a worker does not stop, below).
 
 [[GPUTESTS]]
 
@@ -4007,6 +4012,13 @@ worker does not stop, below).
 - *A worker does not stop*: a far worker that has taken a patch of the
   box finishes it, and a refinement of the far band asked for meanwhile
   waits behind it.
+- *The hold has a cost.* A node waiting for the far terrain is still
+  resident -- in the arena beside the new box's nodes; no run here logged
+  `chunk arena full` -- and every waiting node is checked against the far
+  terrain's drawn patches each frame: the bench's `voxel box` phase
+  averaged 0.40 ms a frame at 1.5 km against under 0.1 ms on main (busy
+  machine; 9,822 nodes waited, up to 2.1 s). In flight the trailing nodes
+  wait as well, for the far terrain to draw what the box left behind.
 - *A short jump loads by the search's waves.* At 1.5 km the hand-over is a
   strip's and the search runs every ten frames: the mesh workers sat idle
   in 229 of the 434 frames before the voxels were finished, on main and on
