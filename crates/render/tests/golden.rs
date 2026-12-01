@@ -2053,8 +2053,9 @@ fn hearts_show_health_including_a_half() {
     // PER_HEART)`) would pass `assert_golden` alone, exactly as the audit's
     // own wording predicts ("a half heart drawn full or empty changes far
     // fewer pixels"). `(373, 447, 20, 20)` is that heart's cell, computed
-    // from `queue_hearts`'s own layout (`HEART`=18, `GAP`=3, `MARGIN`=16,
-    // `HOTBAR`=48, `LIFT`=10; x0=248, y=448; heart 6 at x=374). Measured: 0
+    // from the HUD's layout (`cubara_render::ui::design`: `HEART`=18,
+    // `HEART_GAP`=3, `MARGIN`=16, `SLOT`=48, `HEART_LIFT`=10 at the reference
+    // scale; x0=248, y=448; heart 6 at x=374). Measured: 0
     // pixels differ from the golden here. Kept at 0, not just a
     // near-matching guess: flat `queue_rect` quads through `TextRenderer`'s
     // `Nearest`, no-mip sampler (see `hotbar`'s region above), so none of
