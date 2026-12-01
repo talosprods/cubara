@@ -1204,7 +1204,10 @@ mod tests {
                         let f = band.map_or(0.0, |b| {
                             morph_factor(
                                 morph_metric(
-                                    [p[0] - eye.x, p[1] - eye.y, p[2] - eye.z],
+                                    *p,
+                                    o[1] as f32,
+                                    n.level,
+                                    eye.to_array(),
                                     VERTICAL_LOD_SQUASH,
                                 ),
                                 b,
@@ -1306,7 +1309,13 @@ mod tests {
                         if morph {
                             let f = band.map_or(0.0, |b| {
                                 morph_factor(
-                                    morph_metric((p - eye).to_array(), VERTICAL_LOD_SQUASH),
+                                    morph_metric(
+                                        p.to_array(),
+                                        g.origin[1] as f32,
+                                        n.level,
+                                        eye.to_array(),
+                                        VERTICAL_LOD_SQUASH,
+                                    ),
                                     b,
                                 )
                             });
@@ -1399,7 +1408,13 @@ mod tests {
                         .map(|(v, p)| {
                             let f = band.map_or(0.0, |b| {
                                 morph_factor(
-                                    morph_metric((*p - eye).to_array(), VERTICAL_LOD_SQUASH),
+                                    morph_metric(
+                                        p.to_array(),
+                                        o[1] as f32,
+                                        n.level,
+                                        eye.to_array(),
+                                        VERTICAL_LOD_SQUASH,
+                                    ),
                                     b,
                                 )
                             });
