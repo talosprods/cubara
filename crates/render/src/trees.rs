@@ -1297,8 +1297,12 @@ mod tests {
                 .iter()
                 .map(|v| v.position[1])
                 .fold(f32::MAX, f32::min);
-            let (x0, x1) = span(&mesh.vertices.iter().collect::<Vec<_>>(), &|v| v.position[0]);
-            let (z0, z1) = span(&mesh.vertices.iter().collect::<Vec<_>>(), &|v| v.position[2]);
+            let (x0, x1) = span(&mesh.vertices.iter().collect::<Vec<_>>(), &|v| {
+                v.position[0]
+            });
+            let (z0, z1) = span(&mesh.vertices.iter().collect::<Vec<_>>(), &|v| {
+                v.position[2]
+            });
             let mut lines = 0;
             for x in x0 as i32..x1 as i32 {
                 for z in z0 as i32..z1 as i32 {

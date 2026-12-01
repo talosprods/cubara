@@ -923,10 +923,11 @@ impl ChunkArena {
                 max_rise: mesh.vertices.iter().map(|v| v.rise()).max().unwrap_or(0),
                 // A mesh not grouped by face is drawn whole: the shader
                 // draws only the tops that rise of what it is given.
-                rising_tops: mesh.rising_tops().map_or(
-                    (first_index, index_count),
-                    |(start, count)| (first_index + start, count),
-                ),
+                rising_tops: mesh
+                    .rising_tops()
+                    .map_or((first_index, index_count), |(start, count)| {
+                        (first_index + start, count)
+                    }),
             },
         );
         true

@@ -521,7 +521,10 @@ mod tests {
         let start: usize = baked.face_indices[..k].iter().map(|&n| n as usize).sum();
         let run = start..start + baked.face_indices[k] as usize;
         let rises = |q: &[u32]| baked.vertices[q[0] as usize].rise() > 0;
-        let rising = baked.indices[run.clone()].chunks(6).filter(|q| rises(q)).count();
+        let rising = baked.indices[run.clone()]
+            .chunks(6)
+            .filter(|q| rises(q))
+            .count();
         assert!(
             rising > 0 && rising < tops,
             "{rising} of {tops} tops rise: the fixture shows both"
@@ -535,7 +538,10 @@ mod tests {
             .chunks(6)
             .all(rises));
         let quads = |m: &crate::mesh::Mesh| {
-            let mut q: Vec<Vec<u32>> = m.indices[run.clone()].chunks(6).map(<[u32]>::to_vec).collect();
+            let mut q: Vec<Vec<u32>> = m.indices[run.clone()]
+                .chunks(6)
+                .map(<[u32]>::to_vec)
+                .collect();
             q.sort();
             q
         };

@@ -18,8 +18,8 @@
 use std::path::Path;
 
 use cubara_render::{
-    ArenaCapacity, CameraPose, Hud, Leaving, MeshedNode, MorphParams, NodeId, Renderer,
-    TreeModel, TreePlacement,
+    ArenaCapacity, CameraPose, Hud, Leaving, MeshedNode, MorphParams, NodeId, Renderer, TreeModel,
+    TreePlacement,
 };
 use cubara_world::mesh::{build_node, BuiltNode};
 use cubara_world::node::NodeKey;
@@ -199,8 +199,15 @@ fn place(name: &str, (px, pz): (i32, i32)) -> Option<(usize, usize, usize)> {
     renderer.set_clear_color(NOTHING);
     let blocks = blocks(&assets.registry);
     let layer_of = |name: &str| assets.layers.layer_of(name);
-    let build =
-        |node: NodeKey| meshed(build_node(&snapshot, &assets.registry, &layer_of, node, blocks));
+    let build = |node: NodeKey| {
+        meshed(build_node(
+            &snapshot,
+            &assets.registry,
+            &layer_of,
+            node,
+            blocks,
+        ))
+    };
 
     // The finished frame: every level-1 node of the slabs.
     let fine: Vec<MeshedNode> = slabs
@@ -289,10 +296,7 @@ fn place(name: &str, (px, pz): (i32, i32)) -> Option<(usize, usize, usize)> {
 fn a_late_node_shows_no_sky_where_what_replaces_it_shows_land() {
     let _gpu = gpu_lifecycle::lock();
     let (mut late, mut bare) = (0, 0);
-    for (name, at) in [
-        ("steep mountain", (336 * 16, 213 * 16)),
-        ("hills", (0, 0)),
-    ] {
+    for (name, at) in [("steep mountain", (336 * 16, 213 * 16)), ("hills", (0, 0))] {
         let Some((l, b, trees)) = place(name, at) else {
             cubara_render::headless::skip_or_require_gpu(
                 "a_late_node_shows_no_sky_where_what_replaces_it_shows_land",

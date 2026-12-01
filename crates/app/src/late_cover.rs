@@ -337,7 +337,8 @@ mod tests {
                 if !seen.insert(node) {
                     continue;
                 }
-                let Some(g) = cubara_world::mesh::mesh_node(&snapshot, &registry, &|_| 0, node, blocks)
+                let Some(g) =
+                    cubara_world::mesh::mesh_node(&snapshot, &registry, &|_| 0, node, blocks)
                 else {
                     continue;
                 };
@@ -362,9 +363,8 @@ mod tests {
                     };
                     let row = quad[0].y() as i32;
                     let sky = span(|v| v.z()).any(|cz| {
-                        span(|v| v.x()).any(|cx| {
-                            gen.cell_top(ox + cx * w, oz + cz * w, w) + 1 - oy == row
-                        })
+                        span(|v| v.x())
+                            .any(|cx| gen.cell_top(ox + cx * w, oz + cz * w, w) + 1 - oy == row)
                     });
                     c[4] += (!sky) as u64 * 2;
                 }
