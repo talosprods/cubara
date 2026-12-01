@@ -3349,10 +3349,52 @@ from one binary. With the camera still and only the selection moving, a
 swap here is a late swap by construction: the morph is measured from the
 camera, so the nodes that swap are wherever its factor puts them.
 
-TODO(w380): the table.
+| run | fade on: changed px max | fade off: changed px max | land/nothing flips max, on / off | land-to-land share at the max frame, on / off |
+|---|---|---|---|---|
+| 1 | 3,116 | 7,230 | 31 / 57 | 1.000 / 0.993 |
+| 2 | 3,267 | 7,230 | 31 / 53 | 1.000 / 0.993 |
+| 3 | 3,288 | 7,230 | 31 / 57 | 1.000 / 0.993 |
+| **median** | **3,267** | **7,230** | | |
 
-**Measured: the flights.** TODO(w380): the four gate flights' FLICKER and
-HOLES, fade on and off from one binary, and the slow machine's low flight.
+**2.2 times fewer, not 4: decision 7's done-when is not met.** The worst
+frame of either arm is all land to land: no silhouette moves (its shift is
+0 in every run) and almost no pixel goes between land and nothing (31
+against 57). What changes on it is the texture and the shade over ground
+that stands at one height in both levels -- the coarse cell tiles its
+texture once per cell and darkens per cell, the finer per block (amendment
+D's known limit) -- and a height slide has nothing to spread there: a
+replacement coplanar with what it replaces is below it or not, so each
+switches on one frame. What the slide most likely changes is when: one
+swap's ground no longer switches all on the frame its old node leaves
+(not measured apart). (Not the hold's
+bias: at the issue's 0.01, `CUBARA_HOLD_BIAS=0.01`, one run measures 3,236
+against 7,230 -- the same.) A texture cross-fade would spread the rest, and
+is a shader change outside decision 2: the owner's eye decides whether it
+is worth an issue (amendment D). Nothing got worse: every frame of the
+slide is at most what it is without it, in the coexistence window too
+(the frames in which a held node is drawn beside its replacements: the
+worst of them is the worst of all, 3,116 to 3,288 with the slide against
+7,230 without -- the lead's condition 2), and all eight steps of all three
+runs end on the same frame, byte for byte, in both arms.
+
+**Measured: the flights** (`flight::tests::the_gate_flights_show_no_land_drawn_before_as_nothing`
+and `a_slow_machine_shows_no_land_drawn_before_as_nothing`, this branch's
+release test binary, M3, not quiet -- counts, not timings; the slide off is
+`CUBARA_SWAP_FADE_MS=0`, the same binary):
+
+| flight | slide on: HOLES / FLICKER / STALE | slide off: HOLES / FLICKER / STALE |
+|---|---|---|
+| low | 2 of 1,197 / 2 frames, 1 px / 3; again: 3 of 1,173 / 3 frames, 1 px / 3 | 5 of 1,169 / 5 frames, 1 px / 3 |
+| high | 0 of 1,197 / 0 / 0 | |
+| down | 0 of 900 / 0 / 0 | |
+| toward the peak | 0 of 1,800 / 0 / 0 | |
+| low, slow machine (x10) | 219 of 1,200 / 225 frames, worst 13 px / 58 | 225 of 1,200 / 230 frames, worst 14 px / 58 |
+
+Every hole of the low flight, with the slide and without, is §9.13's: the
+stand-in's tree at pixel (530, 369), t 11.14 to 11.21 s (#459, not merged
+here); main counts one or two a flight on a quiet machine. The slow machine's worst frame is the old
+detail's skyline while a swap is late (§9.13: 14 and 16 pixels measured on
+main; it may show 32).
 
 **Not measured here: the cost.** The gate, the flights' frame times and
 `fade_cost_report` are the lead's quiet bench (the PR's commands).
