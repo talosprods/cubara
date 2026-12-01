@@ -3314,8 +3314,9 @@ trees (§9.6's floor). #380's R6 is for those: **a detail swap slides over
    fan of grazing rays over a real slide: the 0.01 lets rays through, 0
    none), on the GPU
    (`swap_slide::a_held_node_below_full_height_shows_the_sky_through_its_seam`,
-   the window's renderer: TODO(w380) pixels of sky through the seam at
-   0.01, none at 0), and in the decision-5 property test, where with 0.01 a
+   the window's renderer at 512 x 384, a block from the seam: a line of
+   sky across the whole view, up to 2,048 pixels in a frame, at 0.01; none
+   at 0), and in the decision-5 property test, where with 0.01 a
    column has nothing at full height over it for most of a hold
    (`with_the_issues_bias_a_held_node_is_the_only_cover_and_is_low`). The
    coexistence against main's, from the issue's fixed-camera setup: below.
@@ -3335,7 +3336,26 @@ trees (§9.6's floor). #380's R6 is for those: **a detail swap slides over
    (`a_lifted_nodes_slab_is_its_floors`, seen to fail with the unrounded
    origin).
 
-**Measured.** TODO(w380): the pop measure, the flights, the cost.
+**Measured: the pop measure** (#380 decision 7, amendment D;
+`flight::tests::print_swap_pop`). The camera stands at the low flight's
+start, (8, 120, 8) looking (1, -0.15, 0.3), while the streaming eye moves
+16 blocks in x eight times, each step drawn until nothing loads or slides;
+every frame is handed 1/60 s; 1920 x 1080. The number is the most pixels
+over the goldens' tolerance that change between two frames, inside the
+union of the screen boxes of every node that left the arena during the
+step -- in either arm, the same union for both -- over every frame of the
+eight steps. Three runs of each arm, the slide on and off, alternating,
+from one binary. With the camera still and only the selection moving, a
+swap here is a late swap by construction: the morph is measured from the
+camera, so the nodes that swap are wherever its factor puts them.
+
+TODO(w380): the table.
+
+**Measured: the flights.** TODO(w380): the four gate flights' FLICKER and
+HOLES, fade on and off from one binary, and the slow machine's low flight.
+
+**Not measured here: the cost.** The gate, the flights' frame times and
+`fade_cost_report` are the lead's quiet bench (the PR's commands).
 
 **Pinned by**: `fade::tests` (each phase of a slide; an edit stands; no
 sink or no room leaves at once; the trees' two moments; a node wanted back
@@ -3357,10 +3377,11 @@ where it is selected -- and decision 9's two interleavings by name
 `the_shaders_find_a_sliding_nodes_slab_from_its_floor`; and two GPU tests
 (`crates/render/tests/swap_slide.rs`): the issue's CI test of the
 mechanism (`a_one_block_step_slides_instead_of_popping`: one synthetic
-swap, a one-block step against the sky, 1/60 s a frame -- the most pixels
-any frame flips between land and nothing falls at least fourfold, and no
-frame shows nothing where the frames before and after the swap both show
-land) and the slit. The measurement is `flight::tests::print_swap_pop`
+swap, a one-block step against the sky, 1/60 s a frame, 512 x 384: 9,592
+pixels flip between land and nothing on one frame at once, at most 1,336
+in a frame of the slide's 18 -- 7.2 times fewer, and the test asks for 4 --
+and no frame shows nothing where the frames before and after the swap both
+show land) and the slit. The measurement is `flight::tests::print_swap_pop`
 (ignored, minutes).
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))

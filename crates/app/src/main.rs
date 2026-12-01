@@ -1627,6 +1627,22 @@ fn swap_fade_of(args: &[String]) -> std::time::Duration {
 mod tests {
     use super::*;
 
+    /// `--swap-fade-ms N` sets how long a detail swap slides (#380); with
+    /// none the game's fade, and 0 is every swap at once.
+    #[test]
+    fn the_swap_fade_is_the_games_unless_asked_otherwise() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(swap_fade_of(&args(&["cubara"])), cubara_render::FADE);
+        assert_eq!(
+            swap_fade_of(&args(&["cubara", "--swap-fade-ms", "0"])),
+            std::time::Duration::ZERO
+        );
+        assert_eq!(
+            swap_fade_of(&args(&["cubara", "--bench", "flight", "--swap-fade-ms", "400"])),
+            std::time::Duration::from_millis(400)
+        );
+    }
+
     /// **Right mines, left places.** The owner asked for it the other way round
     /// from the genre, so it is pinned: a later refactor that "corrects" it
     /// back has to do so deliberately.
