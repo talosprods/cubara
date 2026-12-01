@@ -342,27 +342,33 @@ fn run(
     (read(&factors_back), read(&floors_back))
 }
 
-/// **The game's morph, as the GPU runs it, is its CPU twin's** (issue
-/// #475): at four eyes -- the down flight's at 12.33 s over the pit floor
-/// (#460), the gate's ground eye's height, high over the ground, and under
-/// the anchor's floor -- at squash 1, the game's 2 and 3, every input's
-/// factor is the twin's within [`ULPS`], with the bands set so that the
-/// factor is the metric itself; with the game's own bands, within the same
-/// ulps of the metric spread over the band; and `node_floor` exactly, over
-/// lifted node origins (a lift under `MAX_LIFT`). And the inputs reach the
-/// vertical part: in a third or more of them it rules the metric, or none
-/// of #460's rule would be tested.
-#[test]
-fn the_shaders_morph_is_its_cpu_twin() {
-    // First, so it drops last -- after the device and queue it protects.
-    let _gpu = gpu_lifecycle::lock();
-    let Some((device, queue)) = test_device() else {
-        cubara_render::headless::skip_or_require_gpu("the_shaders_morph_is_its_cpu_twin");
-        return;
-    };
+/// What [`parity`] found: how many outputs differ (and the first few, said
+/// out), how many factors were held, in how many of them the vertical part
+/// ruled the metric, and how close the rest came.
+struct Parity {
+    wrong: usize,
+    shown: Vec<String>,
+    total: usize,
+    vertical: usize,
+    worst_ulps: u32,
+    worst_share: f32,
+    cases: usize,
+    floors: usize,
+}
+
+/// `morph_wgsl`'s `morph_factor` and `node_floor`, run on `device`, against
+/// the CPU twin: at four eyes -- the down flight's at 12.33 s over the pit
+/// floor (#460), the gate's ground eye's height, high over the ground, and
+/// under the anchor's floor -- each at squash 1, the game's 2 and 3 with the
+/// bands set so that the factor is the metric itself, and once with the
+/// game's own bands; `node_floor` over lifted node origins (a node's floor
+/// lowered by a lift under `MAX_LIFT`). A factor counts as the twin's within
+/// [`ULPS`] of the metric spread over its band, and [`ULPS`] of itself; a
+/// floor only exactly.
+fn parity(device: &wgpu::Device, queue: &wgpu::Queue, morph_wgsl: &str) -> Parity {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("morph-parity"),
-        source: wgpu::ShaderSource::Wgsl(format!("{MORPH_WGSL}\n{HARNESS_WGSL}").into()),
+        source: wgpu::ShaderSource::Wgsl(format!("{morph_wgsl}\n{HARNESS_WGSL}").into()),
     });
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some("morph-parity"),
@@ -386,8 +392,6 @@ fn the_shaders_morph_is_its_cpu_twin() {
         }
         cases.push(Case::game(eye, 0xBA4D + k as u64));
     }
-    // Lifted node origins, relative to the anchor: a node's floor, a
-    // multiple of 16, lowered by a lift under `MAX_LIFT`.
     let mut rng = Seeded(0xF1003);
     let lifted: Vec<f32> = (0..SAMPLES)
         .map(|_| {
@@ -396,31 +400,39 @@ fn the_shaders_morph_is_its_cpu_twin() {
         })
         .collect();
 
-    let (mut wrong, mut shown) = (0usize, Vec::new());
-    let (mut worst_ulps, mut worst_share, mut vertical, mut total) = (0u32, 0f32, 0usize, 0usize);
+    let mut out = Parity {
+        wrong: 0,
+        shown: Vec::new(),
+        total: 0,
+        vertical: 0,
+        worst_ulps: 0,
+        worst_share: 0.0,
+        cases: cases.len(),
+        floors: lifted.len() * cases.len(),
+    };
     for case in &cases {
-        let (factors, floors) = run(&device, &queue, &pipeline, case, &lifted);
+        let (factors, floors) = run(device, queue, &pipeline, case, &lifted);
         for (k, &gpu) in factors.iter().enumerate() {
             let (cpu, metric) = case.twin(k);
             let (at, row, level) = case.inputs[k];
             let eye = case.eyes[level as usize];
-            total += 1;
+            out.total += 1;
             if metric > (at[0] - eye[0]).hypot(at[2] - eye[2]) {
-                vertical += 1;
+                out.vertical += 1;
             }
-            // [`ULPS`] of the metric, spread over the band, and of the
-            // factor itself.
             let width = case.bands[level as usize].map_or(1.0, |b| b.end - b.start);
             let tolerance = ULPS as f32 * f32::EPSILON * (metric.abs() / width + cpu.abs());
             let off = (gpu - cpu).abs();
             if off <= tolerance {
-                worst_share = worst_share.max(if off > 0.0 { off / tolerance } else { 0.0 });
-                worst_ulps = worst_ulps.max(ulps_apart(gpu, cpu));
+                if off > 0.0 {
+                    out.worst_share = out.worst_share.max(off / tolerance);
+                }
+                out.worst_ulps = out.worst_ulps.max(ulps_apart(gpu, cpu));
                 continue;
             }
-            wrong += 1;
-            if shown.len() < 12 {
-                shown.push(format!(
+            out.wrong += 1;
+            if out.shown.len() < 12 {
+                out.shown.push(format!(
                     "{}: level {level} at {at:?} row {row}: shader {gpu}, twin {cpu} ({} ulp; metric {metric})",
                     case.name,
                     ulps_apart(gpu, cpu)
@@ -430,9 +442,9 @@ fn the_shaders_morph_is_its_cpu_twin() {
         for (k, &gpu) in floors.iter().enumerate() {
             let cpu = cubara_render::node_floor(lifted[k]);
             if gpu.to_bits() != cpu.to_bits() {
-                wrong += 1;
-                if shown.len() < 12 {
-                    shown.push(format!(
+                out.wrong += 1;
+                if out.shown.len() < 12 {
+                    out.shown.push(format!(
                         "node_floor({}): shader {gpu}, twin {cpu}",
                         lifted[k]
                     ));
@@ -440,19 +452,49 @@ fn the_shaders_morph_is_its_cpu_twin() {
             }
         }
     }
+    out
+}
+
+/// **The game's morph, as the GPU runs it, is its CPU twin's** (issue
+/// #475): every output of [`parity`] over `morph.wgsl` as the game compiles
+/// it. And the inputs reach the vertical part: in a third or more of them it
+/// rules the metric, or #460's slab rule would hardly be tested.
+///
+/// Red, each by thousands of inputs, with the shader's slab rule put back to
+/// the vertex's own height (#462's fix undone), with `16u << level` for the
+/// slab, with `ceil` for its `floor`, with the squash, the band's pick or
+/// each level's own eye dropped, and with `node_floor`'s `round` turned to
+/// `floor` ([`parity`] takes the shader's text, so a throwaway test can run
+/// such a mutant through the same harness). One edit no input can show:
+/// dropping the slab gap's `max(.., 0.0)`. Without it the gap is negative
+/// only with the eye inside the slab; then the squashed height is too (a
+/// squash of at least 1, a shift of at least 0), and the metric is the
+/// horizontal distance, as it is with the gap at 0. (The twin's `slab_gap`
+/// is a distance, never negative, and its own unit test pins the 0.)
+#[test]
+fn the_shaders_morph_is_its_cpu_twin() {
+    // First, so it drops last -- after the device and queue it protects.
+    let _gpu = gpu_lifecycle::lock();
+    let Some((device, queue)) = test_device() else {
+        cubara_render::headless::skip_or_require_gpu("the_shaders_morph_is_its_cpu_twin");
+        return;
+    };
+    let p = parity(&device, &queue, MORPH_WGSL);
     println!(
-        "morph parity: {total} factors in {} cases, the vertical part ruling {vertical}; \
-         worst {worst_ulps} ulp apart, {worst_share:.3} of the tolerance; {} node floors",
-        cases.len(),
-        lifted.len() * cases.len()
+        "morph parity: {} factors in {} cases, the vertical part ruling {}; \
+         worst {} ulp apart, {:.3} of the tolerance; {} node floors",
+        p.total, p.cases, p.vertical, p.worst_ulps, p.worst_share, p.floors
     );
     assert!(
-        wrong == 0,
-        "morph.wgsl and its CPU twin differ at {wrong} inputs:\n{}",
-        shown.join("\n")
+        p.wrong == 0,
+        "morph.wgsl and its CPU twin differ at {} inputs:\n{}",
+        p.wrong,
+        p.shown.join("\n")
     );
     assert!(
-        vertical * 3 >= total,
-        "the inputs hardly reach the vertical part: {vertical} of {total}"
+        p.vertical * 3 >= p.total,
+        "the inputs hardly reach the vertical part: {} of {}",
+        p.vertical,
+        p.total
     );
 }

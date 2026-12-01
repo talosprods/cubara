@@ -70,8 +70,7 @@ pub(crate) fn inside_land(land: &[bool], width: usize, i: usize) -> bool {
 }
 
 /// Whether pixel `i` of a frame `width` pixels wide has `land` on all four
-/// sides of it, whatever it shows itself: [`inside_land`]'s neighbourhood,
-/// the one rule for both.
+/// sides of it, whatever it shows itself: [`inside_land`]'s neighbourhood.
 fn land_on_four_sides(land: &[bool], width: usize, i: usize) -> bool {
     let w = width.max(1);
     let (x, y) = (i % w, i / w);
@@ -128,14 +127,13 @@ pub(crate) fn enclosed_nothing(land: &[bool], width: usize) -> Vec<u32> {
     }
     while let Some(i) = stack.pop() {
         let (x, y) = (i % w, i / w);
-        let sides = [
-            (x > 0).then(|| i - 1),
-            (x + 1 < w).then(|| i + 1),
-            (y > 0).then(|| i - w),
-            (y + 1 < rows).then(|| i + w),
-        ];
-        for j in sides.into_iter().flatten() {
-            if !land[j] && !open[j] {
+        for (on_screen, j) in [
+            (x > 0, i.wrapping_sub(1)),
+            (x + 1 < w, i + 1),
+            (y > 0, i.wrapping_sub(w)),
+            (y + 1 < rows, i + w),
+        ] {
+            if on_screen && !land[j] && !open[j] {
                 open[j] = true;
                 stack.push(j);
             }
@@ -180,8 +178,8 @@ pub(crate) fn meets_ground(
 
 /// **Of a settled frame's see-through `candidates`
 /// ([`see_through_pixels`]), the holes in the ground** (issue #461): those
-/// still showing nothing with land on all four sides in `bare`, the same
-/// frame drawn without the trees' instances (`Renderer::set_trees_shown`);
+/// `bare` still encloses -- the same frame drawn without the trees'
+/// instances (`Renderer::set_trees_shown`), by the same rule;
 /// and, second, the rest -- sky enclosed only with the trees drawn, under a
 /// canopy or beside a trunk: a tree's outline, which is #433's measure
 /// (one tree at every distance), not a hole. A hole in the ground is
@@ -2869,6 +2867,8 @@ mod tests {
     #[test]
     #[ignore = "the gate's four flights, minutes: cargo test --release -p cubara the_gate_flights_show -- --ignored --nocapture"]
     fn the_gate_flights_show_no_land_drawn_before_as_nothing() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let _ = env_logger::builder().is_test(true).try_init();
         let names = std::env::var("CUBARA_FLIGHTS").unwrap_or_else(|_| "low,high,down,peak".into());
         let dumps = std::env::var("CUBARA_FLIGHT_FRAMES")
@@ -2965,25 +2965,6 @@ mod tests {
             let land = land_of(&frame).iter().filter(|l| **l).count();
             let mut through = see_through_pixels(&frame);
             let width = frame.width;
-            // MEASURE (#474, not for the PR): the rule before #474.
-            {
-                let l = land_of(&frame);
-                let old: Vec<(u32, u32)> = (0..l.len())
-                    .filter(|&i| !l[i] && land_on_four_sides(&l, width as usize, i))
-                    .map(|i| (i as u32 % width, i as u32 / width))
-                    .collect();
-                println!(
-                    "MEASURE {name}: enclosed {} (first {:?}); four sides (before #474) {} {:?}",
-                    through.len(),
-                    through
-                        .iter()
-                        .take(12)
-                        .map(|&i| (i % width, i / width))
-                        .collect::<Vec<_>>(),
-                    old.len(),
-                    &old[..old.len().min(12)]
-                );
-            }
             if ground_only && !through.is_empty() {
                 settled.renderer.set_trees_shown(false);
                 // Settled: nothing slides, so any step draws the same.
@@ -3057,10 +3038,14 @@ mod tests {
     /// (`cubara_world::morph::morph_metric`). At the flight's eyes from
     /// 12.32 to 12.41 s, settled from nothing: no see-through pixel. Red
     /// with the morph's vertical part taken at each vertex again (9 pixels
-    /// at 12.33 s: the line and four more). GPU-backed; under a minute.
+    /// at 12.33 s by #460's rule, land on four sides: the line and four
+    /// more; the enclosed rule of #474 counts each of them too). GPU-backed;
+    /// under a minute.
     #[test]
     #[ignore = "GPU, settles the down flight's eyes from nothing: cargo test --release -p cubara the_down_flights_pit_floor -- --ignored --nocapture"]
     fn the_down_flights_pit_floor_shows_nothing_through_it_settled() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let _ = env_logger::builder().is_test(true).try_init();
         let down = gate_flight("down");
         let mut poses = vec![(
@@ -3115,12 +3100,12 @@ mod tests {
         [look[0], 0.0, look[2]]
     }
 
-    /// **A settled frame shows nothing through land** (issues #460, #461),
-    /// by [`see_through_pixels`]' rule -- the flight's `inside_land` -- at
-    /// the gate's three eyes (`bench::GATE_EYES`), four ways each; and with
-    /// `CUBARA_SETTLED_EVERY=S`, every `S` seconds along the gate's four
-    /// flights (`CUBARA_SETTLED_FLIGHTS=low,down`: only those). See
-    /// [`settled_see_through`] for the other switches.
+    /// **A settled frame shows nothing through land** (issues #460, #461,
+    /// #474), by [`see_through_pixels`]' rule -- nothing that land encloses,
+    /// of any size -- at the gate's three eyes (`bench::GATE_EYES`), four
+    /// ways each; and with `CUBARA_SETTLED_EVERY=S`, every `S` seconds along
+    /// the gate's four flights (`CUBARA_SETTLED_FLIGHTS=low,down`: only
+    /// those). See [`settled_see_through`] for the other switches.
     ///
     /// **It counts holes in the ground, not outlines** (#461). Every look
     /// is level ([`level`]): pitched as `--bench gate` turns them, the
@@ -3137,6 +3122,8 @@ mod tests {
     #[test]
     #[ignore = "GPU, settles eyes from nothing: cargo test --release -p cubara settled_frames_show -- --ignored --nocapture"]
     fn settled_frames_show_nothing_through_land() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let _ = env_logger::builder().is_test(true).try_init();
         let mut poses: Vec<(String, [f32; 3], [f32; 3])> = Vec::new();
         for gate in crate::bench::GATE_EYES {
@@ -3187,6 +3174,8 @@ mod tests {
     #[test]
     #[ignore = "a slow machine flies the gate's low flight, minutes: cargo test --release -p cubara a_slow_machine -- --ignored --nocapture"]
     fn a_slow_machine_shows_no_land_drawn_before_as_nothing() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let _ = env_logger::builder().is_test(true).try_init();
         // `CUBARA_SLOW_FLIGHT=high|down|peak`: another of the gate's four
         // flights (the low one by default).
@@ -3525,6 +3514,8 @@ mod tests {
     #[test]
     #[ignore = "a measurement, minutes: cargo test --release -p cubara print_swap_pop -- --ignored --nocapture"]
     fn print_swap_pop() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let _ = env_logger::builder().is_test(true).try_init();
         let flight = Flight {
             start: [8.0, 120.0, 8.0],
@@ -4695,6 +4686,8 @@ mod tests {
     /// skips.
     #[test]
     fn a_flight_frames_work_holds_the_renderers_own_split() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let f = Flight {
             quality: FarQuality::Off,
             ..flight()
