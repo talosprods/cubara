@@ -704,6 +704,47 @@ pub struct TreeArena {
     /// happen unconditionally).
     last_oak_contributors: Vec<NodeId>,
     last_silhouette_contributors: Vec<NodeId>,
+    /// The trees of the far terrain's stand-in for a strip of the voxels'
+    /// box still loading ([`StandInTrees`], #459).
+    standin: StandInTrees,
+}
+
+/// **The trees of the far terrain's stand-in** (`docs/PHASE3_ARCHITECTURE.md`
+/// §9.11, #459): while a strip of the voxels' box waits for its nodes, the
+/// far terrain draws the strip as the coarsest voxel level will, and these
+/// are that level's trees on it -- the ones the strip's nodes will draw,
+/// each where its node will stand it ([`TreeArena::set_standin`]).
+///
+/// **Drawn as the node's own trees are, bit for bit.** A node's instance
+/// is its tree's base less the node's origin, and `trees.wgsl` adds back
+/// the origin less the render anchor: two exact integer differences, so
+/// their `f32` sum is exactly the base less the anchor. A stand-in instance
+/// is that difference itself, added to an origin of zero ([`Self::origins`]):
+/// the same foot, the same model, the same morph word, so the same pixels
+/// -- and the hand-over from the stand-in to the nodes changes none.
+struct StandInTrees {
+    /// The coarsest voxel level's morph word and model.
+    level: u32,
+    model: TreeModel,
+    /// Where each stands, in world blocks.
+    trees: Vec<TreePlacement>,
+    /// The anchor `instances` were made against; `None` when they must be
+    /// made again.
+    made_for: Option<Anchor>,
+    instances: InstanceBuffer,
+    /// One origin, zero: the node every stand-in instance is relative to is
+    /// the anchor itself. Made with the first stand-in.
+    origins: Option<(wgpu::Buffer, wgpu::BindGroup)>,
+}
+
+/// What the scene pass needs to draw the stand-in's trees
+/// ([`crate::scene::TreeDraw::standin`]): their model, the instances per
+/// trunk height, and the origins they are relative to.
+#[derive(Clone, Copy)]
+pub struct StandInDraw<'a> {
+    pub model: TreeModel,
+    pub instances: (&'a wgpu::Buffer, &'a [Range<u32>]),
+    pub origins: &'a wgpu::BindGroup,
 }
 
 impl TreeArena {
@@ -717,7 +758,69 @@ impl TreeArena {
             silhouette: InstanceBuffer::new(),
             last_oak_contributors: Vec::new(),
             last_silhouette_contributors: Vec::new(),
+            standin: StandInTrees {
+                level: 0,
+                model: TreeModel::Silhouette,
+                trees: Vec::new(),
+                made_for: None,
+                instances: InstanceBuffer::new(),
+                origins: None,
+            },
         }
+    }
+
+    /// **Draw `trees` as the far terrain's stand-in's** (#459) from the next
+    /// [`prepare`](Self::prepare) on, in place of any it drew: the trees the
+    /// nodes of a strip still loading will draw, at their `level` with its
+    /// `model`, each [`TreePlacement`] as such a node hands it to
+    /// [`insert`](Self::insert). Empty: none.
+    pub fn set_standin(&mut self, level: u32, model: TreeModel, trees: Vec<TreePlacement>) {
+        let s = &mut self.standin;
+        if (s.level, s.model, &s.trees) == (level, model, &trees) {
+            return;
+        }
+        s.level = level;
+        s.model = model;
+        s.trees = trees;
+        s.made_for = None;
+    }
+
+    /// How many trees the stand-in draws ([`set_standin`](Self::set_standin)):
+    /// every one, each frame there is a stand-in -- they are a strip's, a few
+    /// hundred at most, so they are not culled.
+    pub fn standin_trees(&self) -> usize {
+        self.standin.trees.len()
+    }
+
+    /// The stand-in's trees to draw, or `None` with none
+    /// ([`set_standin`](Self::set_standin)).
+    pub fn standin_draw(&self) -> Option<StandInDraw<'_>> {
+        let s = &self.standin;
+        let instances = s.instances.instances()?;
+        let (_, origins) = s.origins.as_ref()?;
+        Some(StandInDraw {
+            model: s.model,
+            instances,
+            origins,
+        })
+    }
+
+    /// The stand-in's instances against this arena's anchor
+    /// ([`StandInTrees`]): each tree's base less the anchor, per trunk
+    /// height, in the order given.
+    fn standin_instances(&self) -> Vec<Vec<TreeInstance>> {
+        let s = &self.standin;
+        let mut by_height = vec![Vec::new(); self.shapes.count()];
+        for t in &s.trees {
+            let foot = crate::anchor::offset(t.base, self.anchor);
+            by_height[self.shapes.index(t.height)].push(TreeInstance::new(
+                foot.to_array(),
+                0,
+                s.level,
+                t.morph,
+            ));
+        }
+        by_height
     }
 
     /// Record (or replace) `id`'s trees: each [`TreePlacement`]'s base (the
@@ -877,6 +980,33 @@ impl TreeArena {
             let by_height = flatten(&self.by_node, &silhouette_contributors, heights);
             self.silhouette.upload(device, queue, &by_height);
             self.last_silhouette_contributors = silhouette_contributors;
+        }
+        // The stand-in's, made again when they or the anchor changed.
+        if self.standin.made_for != Some(self.anchor) {
+            let by_height = self.standin_instances();
+            self.standin.instances.upload(device, queue, &by_height);
+            self.standin.made_for = Some(self.anchor);
+            if self.standin.origins.is_none() && !self.standin.trees.is_empty() {
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("tree-standin-origins"),
+                    size: 16,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                // `.xyz` zero (the anchor), `.w` a scale `trees.wgsl` does
+                // not read.
+                queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&[0.0f32, 0.0, 0.0, 1.0]));
+                let layout = crate::render::origins_bind_group_layout(device);
+                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("tree-standin-origins-bind-group"),
+                    layout: &layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffer.as_entire_binding(),
+                    }],
+                });
+                self.standin.origins = Some((buffer, group));
+            }
         }
     }
 
@@ -1425,5 +1555,93 @@ mod tests {
             "with no local reach, trees inside the node leave its box as it is, \
              placed at the node's origin"
         );
+    }
+
+    /// **A stand-in's tree stands where its node stands it, bit for bit**
+    /// (#459): `trees.wgsl` places an instance at its node's origin (less
+    /// the anchor, as the arena writes it) plus its position. For the
+    /// node's own instance ([`TreeArena::insert`]) and the stand-in's
+    /// ([`TreeArena::set_standin`], whose node is the anchor itself) the
+    /// two sums are the same `f32`s, with the same model and morph word --
+    /// so the same pixels, and the hand-over between them changes none.
+    /// Far from the world's origin and from the anchor, where an `f32`
+    /// that is not an exact integer would show it.
+    #[test]
+    fn a_stand_in_tree_stands_where_its_node_stands_it() {
+        let shapes = TreeShapes {
+            heights: 4..=6,
+            canopy_radius: 2,
+        };
+        let anchor: crate::anchor::Anchor = [2_048 * 731, 0, -2_048 * 409];
+        let origin = [anchor[0] + 1_920, -128, anchor[2] - 3_968];
+        let trees = vec![
+            TreePlacement {
+                base: [origin[0] + 37, 81, origin[2] + 99],
+                height: 6,
+                morph: 0,
+            },
+            TreePlacement {
+                base: [origin[0] + 127, 140, origin[2]],
+                height: 4,
+                morph: 0,
+            },
+        ];
+        let id = NodeId {
+            level: 3,
+            pos: [origin[0] >> 7, -1, origin[2] >> 7],
+        };
+        let mut arena = TreeArena::new(shapes, anchor);
+        arena.insert(
+            id,
+            211,
+            origin,
+            TreeModel::Silhouette,
+            trees.clone(),
+            crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(128.0)),
+        );
+        arena.set_standin(3, TreeModel::Silhouette, trees.clone());
+        assert_eq!(arena.standin_trees(), 2);
+        // The arena's origin for the node, as `ChunkArena::insert` writes it.
+        let node_origin = crate::anchor::offset(origin, anchor);
+        let node: Vec<(usize, glam::Vec3, u32)> = arena
+            .instances_of(id)
+            .expect("just inserted")
+            .iter()
+            .map(|&(h, t)| {
+                (
+                    h,
+                    node_origin + glam::Vec3::from(t.position),
+                    t.packed >> 16,
+                )
+            })
+            .collect();
+        let standin: Vec<(usize, glam::Vec3, u32)> = arena
+            .standin_instances()
+            .into_iter()
+            .enumerate()
+            .flat_map(|(h, at)| at.into_iter().map(move |t| (h, t)))
+            .map(|(h, t)| {
+                assert_eq!(t.node_index(), 0, "the stand-in's one origin");
+                (
+                    h,
+                    glam::Vec3::ZERO + glam::Vec3::from(t.position),
+                    t.packed >> 16,
+                )
+            })
+            .collect();
+        let mut node = node;
+        node.sort_by_key(|&(h, _, _)| h);
+        assert_eq!(standin, node);
+        for (_, foot, _) in &standin {
+            for v in foot.to_array() {
+                assert_eq!(v, v.round(), "{v} is not a whole block");
+            }
+        }
+        // A new stand-in replaces the last; an empty one draws none.
+        arena.set_standin(3, TreeModel::Silhouette, trees[..1].to_vec());
+        assert_eq!(arena.standin_trees(), 1);
+        arena.set_standin(3, TreeModel::Silhouette, Vec::new());
+        assert_eq!(arena.standin_trees(), 0);
+        assert!(arena.standin_instances().iter().all(Vec::is_empty));
     }
 }
