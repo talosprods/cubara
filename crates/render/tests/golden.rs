@@ -1970,6 +1970,93 @@ fn the_inventory_screen_shows_slots_a_recipe_and_the_cursor() {
     assert_golden("inventory_screen", &world, shot);
 }
 
+/// **The inventory fits a small window, and what is drawn is what the clicks
+/// read** (issue #394, the panel's half): at 480 x 270 today's fixed panel
+/// (360 px tall) does not fit; the layout takes the largest scale that does,
+/// and every slot lies on the frame, drawn where `hit` finds it. The frame is
+/// kept (`CUBARA_GOLDEN_FRAMES`) for looking at; the assertion reads the
+/// pixels, so it needs no reference image and no existing golden moves.
+#[test]
+fn the_inventory_fits_a_small_window_and_is_drawn_where_it_is_hit() {
+    let (width, height) = (480u32, 270u32);
+    let panel = InventoryPanel::layout(width, height, 2);
+    let swatch = Some(HotbarSlot {
+        color: [0.66, 0.50, 0.31],
+        count: 12,
+        icon: None,
+    });
+    let contents: Vec<Option<HotbarSlot>> = panel
+        .slots()
+        .iter()
+        .map(|s| match (s.kind, s.index) {
+            (PanelSlotKind::Inventory, 0) => swatch,
+            _ => None,
+        })
+        .collect();
+    let world = World::new();
+    let shot = Shot {
+        water: Default::default(),
+        morph: None,
+        width,
+        height,
+        region_radius: 2,
+        orbit_t: 0.0,
+        camera: None,
+        players: Vec::new(),
+        highlighted_block: None,
+        cracking: None,
+        hotbar: None,
+        health: None,
+        crosshair: false,
+        tooltip: None,
+        gauges: None,
+        icons: Vec::new(),
+        anchor: None,
+        menu: None,
+        lighting: Lighting::default(),
+        panel: Some((PanelLayout::Grid(2), contents, None, (0.0, 0.0))),
+    };
+    let Some(frame) = render_world(&world, shot) else {
+        return;
+    };
+    keep_frame("inventory_small_window", &frame);
+
+    let at = |x: f32, y: f32| -> [u8; 4] {
+        let i = ((y as u32 * frame.width + x as u32) * 4) as usize;
+        frame.pixels[i..i + 4].try_into().unwrap()
+    };
+    let (mut wells, mut off_screen) = (Vec::new(), Vec::new());
+    for slot in panel.slots() {
+        let (cx, cy) = (slot.x + slot.size * 0.5, slot.y + slot.size * 0.5);
+        // Drawn where it is clicked: the middle of the slot hits it.
+        assert_eq!(panel.hit(cx, cy), Some((slot.kind, slot.index)));
+        let on = slot.x >= 0.0
+            && slot.y >= 0.0
+            && slot.x + slot.size <= width as f32
+            && slot.y + slot.size <= height as f32;
+        if !on {
+            off_screen.push((slot.kind, slot.index));
+            continue;
+        }
+        // An empty, plain slot's well: one colour wherever it is.
+        if slot.kind != PanelSlotKind::Result
+            && !(slot.kind == PanelSlotKind::Inventory && slot.index == 0)
+        {
+            wells.push(at(slot.x + 1.0, slot.y + 1.0));
+        }
+    }
+    assert!(
+        off_screen.is_empty(),
+        "slots off the {width} x {height} frame: {off_screen:?}"
+    );
+    assert!(
+        wells.iter().all(|w| *w == wells[0]),
+        "the wells are not one colour: they are not where the layout puts them"
+    );
+    // ... and that colour is the panel's, not the dimmed world's.
+    assert_ne!(wells[0], at(0.0, 0.0), "no panel is drawn at the slots");
+}
+
 #[test]
 fn an_item_name_shows_beside_the_cursor() {
     // The owner asked for it: hovering an item says what it is. One filled
