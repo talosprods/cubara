@@ -36,6 +36,19 @@ const CLEAR_COLOR: wgpu::Color = wgpu::Color {
     a: 1.0,
 };
 
+/// What [`SceneRenderer::encode_scene`] put in the frame's main pass: whether
+/// the voxel nodes' block bound its pipeline, and how many far trees it drew.
+/// What a test of a block's gate reads (#477); a frame decides nothing by it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Encoded {
+    /// The voxel nodes' pipeline and its three bind groups were bound: only
+    /// for a frame that draws a voxel node.
+    pub voxels: bool,
+    /// Far trees drawn (handed to the GPU, which drops those off screen or
+    /// faded out): none when their block was skipped.
+    pub far_trees: u32,
+}
+
 /// What one frame draws, beyond the camera (already uploaded via
 /// [`SceneRenderer::set_camera`]) and the destination (`encode_scene`'s own
 /// `color`/`encoder` parameters -- mechanism, not content). Bundled rather
@@ -641,7 +654,8 @@ impl SceneRenderer {
         encoder: &mut wgpu::CommandEncoder,
         color: &wgpu::TextureView,
         frame: SceneFrame<'_>,
-    ) {
+    ) -> Encoded {
+        let mut encoded = Encoded::default();
         // Non-blocking: picks up a set_lighting rebuild if one finished
         // since last frame, otherwise costs one channel check and returns.
         self.poll_lighting_rebuild();
@@ -776,11 +790,19 @@ impl SceneRenderer {
                 multiview_mask: None,
             });
 
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.camera_bind_group, &[]);
-            pass.set_bind_group(1, arena.origins_bind_group(), &[]);
-            pass.set_bind_group(2, &self.texture_bind_group, &[]);
-            arena.encode(&mut pass, draw_count);
+            // The voxel nodes, when the frame draws any: with none (the
+            // gate's flight eye draws only the far terrain) the pipeline and
+            // its three bind groups would be state changes for no draw, which
+            // the trees' block below measured as CPU/frame (#477). Every
+            // block after this binds its own pipeline and groups.
+            if draw_count > 0 {
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                pass.set_bind_group(1, arena.origins_bind_group(), &[]);
+                pass.set_bind_group(2, &self.texture_bind_group, &[]);
+                arena.encode(&mut pass, draw_count);
+                encoded.voxels = true;
+            }
 
             // Trees beyond the first ring (issue #332, R2): the same
             // camera/texture bind groups, one instanced draw per model with
@@ -871,6 +893,7 @@ impl SceneRenderer {
                 pass.set_pipeline(&self.far_tree_pipeline);
                 pass.set_bind_group(0, &self.camera_bind_group, &[]);
                 far_trees.encode(&mut pass);
+                encoded.far_trees = far_trees.handed() as u32;
             }
 
             // The far terrain, after the voxels: where both could draw, the
@@ -909,7 +932,7 @@ impl SceneRenderer {
             && health.is_none()
             && !crosshair
         {
-            return;
+            return encoded;
         }
         if crosshair {
             self.queue_crosshair();
@@ -950,6 +973,7 @@ impl SceneRenderer {
         });
         self.text
             .flush(queue, &mut pass, self.width as f32, self.height as f32);
+        encoded
     }
 
     /// Draw the inventory screen from the same layout `hit` tests against.
