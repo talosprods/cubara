@@ -753,7 +753,18 @@ mod tests {
     /// drawn from the first frame, around a hole the size of the voxel
     /// rings, which the voxels then fill from the camera outward over
     /// seconds. Needs a GPU; skipped loudly without one.
+    ///
+    /// **Ignored in a debug build** (#465): there the first eye is not
+    /// loaded within the settle's patience, so the frame before the jump
+    /// is not finished and the last frame is held to an unfinished one --
+    /// measured on an RTX 4060: 169 s, 0 outside-in frames, and "18.67% of
+    /// the land differs". In release it runs unasked, in about 35 s:
+    /// `cargo test --release -p cubara reload::`.
     #[test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "a debug build cannot load the eye within the settle's patience; run in release"
+    )]
     fn a_jump_back_never_shows_a_farther_band_behind_a_hole() {
         let Some(report) = reload(&jump_back(5000.0), None) else {
             cubara_render::headless::skip_or_require_gpu(
