@@ -130,10 +130,10 @@ fn vs_cover(in: VsIn, @builtin(instance_index) instance: u32) -> VsOut {
             faces_eye = eye.y > on_lattice.y + lift;
         }
         case 1u: {
-            faces_eye = select(eye.x < x0, eye.x > x0 + extent_x, high_x);
+            faces_eye = select((eye.x < x0), (eye.x > x0 + extent_x), high_x);
         }
         default: {
-            faces_eye = select(eye.z < z0, eye.z > z0 + extent_z, high_z);
+            faces_eye = select((eye.z < z0), (eye.z > z0 + extent_z), high_z);
         }
     }
     if (!faces_eye) {
