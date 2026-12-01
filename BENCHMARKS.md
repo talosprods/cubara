@@ -290,6 +290,9 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-01 | **Gate eye: ground** at #460 (the morph metric's vertical part is the slab's: no wall turns over, no see-through pit floor), 2 runs (`GATE: MET at Medium` each; High missed: 989 / 985), the delta against main `f04cf85` in the same window (1,105 / 1,106); AC power, no thermal or performance warning recorded, no input for over 100 minutes, no agents running¹¹¹ | -- | -- | 1,105 / 1,099 (-0.3%) | 0.437 / 0.438 ms | 1.003 / 0.976 ms | `0b4027b` |
 | 2026-12-01 | Gate eye: hill at #460, 2 runs, same conditions (main 1,068 / 1,072)¹¹¹ | -- | -- | 1,066 / 1,068 (-0.3%) | 0.454 / 0.455 ms | 1.031 / 1.021 ms | `0b4027b` |
 | 2026-12-01 | Gate eye: flight at #460, 2 runs, same conditions; 0 draws (main 4,151 / 4,236)¹¹¹ | 0 | far only | 4,234 / 4,196 (+0.5%) | 0.103 / 0.103 ms | 0.239 / 0.239 ms | `0b4027b` |
+| 2026-12-01 | **Gate eye: ground** at #459 (the stand-in draws the strip's trees as its level-3 nodes will), 2 runs (`GATE: MET at Medium` each; High missed: 988 / 987), the delta against main `f04cf85` in the window of footnote 111 (1,105 / 1,106)¹¹² | -- | -- | 1,103 / 1,101 (-0.3%) | 0.438 / 0.437 ms | 0.985 / 0.997 ms | `7e7c91d` |
+| 2026-12-01 | Gate eye: hill at #459, 2 runs, same window (main 1,068 / 1,072)¹¹² | -- | -- | 1,068 / 1,069 (-0.1%) | 0.454 / 0.455 ms | 1.017 / 1.024 ms | `7e7c91d` |
+| 2026-12-01 | Gate eye: flight at #459, 2 runs, same window; 0 draws (main 4,151 / 4,236)¹¹² | 0 | far only | 4,250 / 4,103 (-0.4%) | 0.106 / 0.105 ms | 0.260 / 0.257 ms | `7e7c91d` |
 
 ### Linux — Intel i7-8750H / NVIDIA GTX 1060 Max-Q Design (Vulkan)
 
@@ -3526,3 +3529,17 @@ Three runs a configuration is a weak test, so these are pointers for follow-up i
 - **Holes:** #460 reads FLICKER 0 on high, down and toward a mountain in all nine runs, as main does. On the low flight it reads 1, 1, 1, as main does. That is the stand-in's tree pixel (530, 369), fixed by #459, not by this PR.
 - **The cost of the slab metric** is a floor, three maxes and a shift per vertex, and it measures as nothing.
 - **#459 in the same window:** the low flight reads 0, 0, 0. But high and down show single holes main does not show: high 0, 1, 1 and down 1, 0, 0, at (704, 716) t 5.55 s, (748, 981) t 18.98 s and (1134, 967) t 0.90 s. Main's high and down read 0 in 12 quiet runs. That hand-over is being fixed in #463 before its rows are recorded.
+
+¹¹² **#459 from the window of footnote 111**, the same runs. **The gate:** #459 is within the runs' spread at all three eyes. **Work per frame in the flights:** equal to main's, p99 1.7-2.0 ms against 1.6-2.1.
+
+**Holes:**
+
+- **Low** reads 0, 0, 0 against main's 1, 1, 1. That is the stand-in's tree pixel (530, 369), which this PR fixes.
+- **High and down** read 0, 1, 1 and 1, 0, 0, against main's 0 in nine. These three single pixels are not #459's. A deterministic sweep settles the selection before each crossing and draws it from the flights' eyes at 0.02 ms steps. Main's code draws the same pixels at the same eyes:
+  - (704, 716) at t 5.5542-5.5543 s, on level 3 (3, [5, 0, 0]);
+  - (1134, 967) at t 0.9039 s, on (3, [0, 0, 0]);
+  - (748, 981) at t 18.9820 s, on level 2 (2, [10, 0, 2]).
+
+They are hairline cracks where a riser seen almost edge-on meets a step. The crack seal moves their T-junctions' corners by about 0.002 px, below the rasterizer's 1/256-px grid (issue #469). A flight counts one only between a chunk crossing and the swap, a window about 0.06 ms wide, so which runs hit it is chance: 3 of 12 against 0 of 12, Fisher p ≈ 0.11.
+
+**The slow machine** (x10) passes, with no hole at the tree pixel. At x25 that pixel opens again, but not through the stand-in. The next strip's patches are not generated yet, so the far terrain draws that strip itself, with its mean tops and no trees. That is §9.13's late-detail class, which the owner's top-rule decision covers.

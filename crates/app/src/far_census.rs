@@ -1020,15 +1020,19 @@ fn far_census_by_kind() {
 /// A software depth buffer, for [`far_census_visible`]: which triangles own
 /// a pixel once everything in front of them is drawn. Depth is `1 / w`,
 /// interpolated across the screen as the rasteriser does; larger is nearer.
-struct Raster {
-    w: usize,
-    h: usize,
-    depth: Vec<f64>,
-    id: Vec<u32>,
+/// **The one software rasteriser of the tests**: `mountain_pixels` (#423)
+/// draws the owner's mountain with it too.
+pub(crate) struct Raster {
+    pub(crate) w: usize,
+    pub(crate) h: usize,
+    /// Per pixel, row by row: `1 / w` of what owns it, 0 where nothing does.
+    pub(crate) depth: Vec<f64>,
+    /// Per pixel: the id of the triangle that owns it, `u32::MAX` for none.
+    pub(crate) id: Vec<u32>,
 }
 
 impl Raster {
-    fn new(w: usize, h: usize) -> Self {
+    pub(crate) fn new(w: usize, h: usize) -> Self {
         Self {
             w,
             h,
@@ -1043,7 +1047,7 @@ impl Raster {
     }
 
     /// One triangle in clip space, cut at the near plane.
-    fn draw(&mut self, clip: [glam::DVec4; 3], id: u32) {
+    pub(crate) fn draw(&mut self, clip: [glam::DVec4; 3], id: u32) {
         const NEAR_W: f64 = 0.05;
         let mut poly: Vec<glam::DVec4> = Vec::with_capacity(4);
         for k in 0..3 {

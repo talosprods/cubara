@@ -1160,6 +1160,25 @@ impl Renderer {
         self.far.remove(slot);
     }
 
+    /// Draw `trees` as the trees of the far terrain's stand-in for a strip
+    /// still loading, in place of any it drew (#459,
+    /// [`crate::TreeArena::set_standin`]): the trees the strip's nodes of
+    /// `level` will draw with `model`. Empty: none.
+    pub fn set_standin_trees(
+        &mut self,
+        level: u32,
+        model: crate::trees::TreeModel,
+        trees: Vec<crate::trees::TreePlacement>,
+    ) {
+        self.trees.set_standin(level, model, trees);
+    }
+
+    /// How many trees the far terrain's stand-in draws
+    /// ([`set_standin_trees`](Self::set_standin_trees)).
+    pub fn standin_trees(&self) -> usize {
+        self.trees.standin_trees()
+    }
+
     /// The far terrain's hole and colour.
     pub fn set_far_params(&mut self, params: crate::far::FarParams) {
         self.far.set_params(&self.queue, params);
@@ -1535,6 +1554,7 @@ impl Renderer {
                     trees: self.trees_shown.then(|| crate::scene::TreeDraw {
                         oak: self.trees.oak_instances(),
                         silhouette: self.trees.silhouette_instances(),
+                        standin: self.trees.standin_draw(),
                         anchor: self.trees.anchor(),
                     }),
                     overlay: overlay.as_deref(),

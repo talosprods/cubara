@@ -29,6 +29,8 @@ mod frame_work;
 mod game;
 #[cfg(test)]
 mod lod_probe;
+#[cfg(test)]
+mod mountain_pixels;
 mod options;
 mod paths;
 mod present;
@@ -638,18 +640,20 @@ impl ApplicationHandler for App {
         // Every background pool's size, decided once (issue #454).
         let threads = threads::ThreadBudget::of_this_machine();
         log::info!("{threads}");
-        self.streaming = Some(NodeStreaming::new(
+        let streaming = NodeStreaming::new(
             registry,
             &structures,
             &ores,
             move |name: &str| layers.layer_of(name),
             threads,
             schedule,
-        ));
+        );
         self.far = Some(
             far_streaming::FarStreaming::new(self.game.world().seed(), self.settings.far, threads)
-                .with_quad_scale(self.far_quad_scale),
+                .with_quad_scale(self.far_quad_scale)
+                .with_trees(streaming.blocks()),
         );
+        self.streaming = Some(streaming);
         let mut renderer = renderer;
         renderer.set_icons(self.game.item_icons());
         self.renderer = Some(renderer);
@@ -1138,6 +1142,14 @@ impl ApplicationHandler for App {
 fn main() {
     let process_start = std::time::Instant::now();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    // A measurement build says so before anything it measures (issue #423:
+    // the coarse levels' top rule is the owner's open decision).
+    if cubara_world::TOP_RULE != cubara_world::TopRule::Mean {
+        eprintln!(
+            "TOP RULE: {:?} -- built with `top-rule-max`, a measurement build: coarse tops are their highest column",
+            cubara_world::TOP_RULE
+        );
+    }
 
     let args: Vec<String> = std::env::args().collect();
     let paths = match paths::SavePaths::from_args(&args) {

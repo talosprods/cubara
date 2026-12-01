@@ -18,8 +18,8 @@ use cubara_render::{
 #[cfg(test)]
 use cubara_voxel::ChunkCoord;
 use cubara_world::far::{self, FarView, Hole, PatchHeights, PatchKey};
-use cubara_world::node;
-use cubara_world::WorldGen;
+use cubara_world::node::{self, NodeKey};
+use cubara_world::{TerrainBlocks, TreeSite, WorldGen};
 
 use crate::frame_work::{Count, Laps, Phase};
 use crate::threads::ThreadBudget;
@@ -521,6 +521,59 @@ pub fn standin_faces(patch: &PatchHeights, voxels: VoxelBox) -> Vec<FarFace> {
         .collect()
 }
 
+/// **The voxel level the stand-in draws the strip as**: the coarsest, the
+/// level of the nodes a strip gains (`node::covered_box_3d` moves the box a
+/// coarsest node on). The finest far level's quads are its cells (§9.8),
+/// which is why [`far::FINEST_LEVEL`] is that level by definition.
+pub const STANDIN_NODE_LEVEL: u32 = far::FINEST_LEVEL;
+
+/// **The trees the coarsest voxel nodes over patch `key` draw** (#459):
+/// [`WorldGen::node_trees`] of each node of [`STANDIN_NODE_LEVEL`] whose
+/// ground is the patch's -- the generator's own placement, one tree per
+/// chunk column at most, standing on its node's cell. What a node of the
+/// level meshes (`cubara_world::mesh::node_trees`) with no morph to read:
+/// the level does not morph (`morph::MORPH_LEVELS`). Empty for a patch of
+/// any other level: no stand-in draws one. In node order, then the
+/// generator's.
+pub fn patch_trees(gen: &WorldGen, key: PatchKey, blocks: TerrainBlocks) -> Vec<TreeSite> {
+    if key.level != far::FINEST_LEVEL {
+        return Vec::new();
+    }
+    let node = (cubara_voxel::Chunk::SIZE as i64) << STANDIN_NODE_LEVEL;
+    let [ox, oz] = key.origin().map(|o| o.div_euclid(node));
+    let across = key.size() / node;
+    let mut out = Vec::new();
+    for z in oz..oz + across {
+        for x in ox..ox + across {
+            let at = NodeKey::new(STANDIN_NODE_LEVEL, [x as i32, 0, z as i32]);
+            out.extend(gen.node_trees(at, blocks));
+        }
+    }
+    out
+}
+
+/// **The trees the stand-in draws for the strip of `voxels`** (#459): of
+/// `sites` -- the trees of its patches ([`patch_trees`]) -- each whose trunk
+/// stands in the strip, as the node that draws it will hand it to the
+/// renderer (`streaming::tree_placements`: no morph at this level). A
+/// tree's node is the one whose ground holds its trunk, and the boxes' sides
+/// are on that level's node lines, so its trunk says where its node is --
+/// as a face's first quad does ([`standin_faces`]). In the order given.
+pub fn standin_trees<'a>(
+    voxels: VoxelBox,
+    sites: impl IntoIterator<Item = &'a TreeSite>,
+) -> Vec<cubara_render::TreePlacement> {
+    let trees: Vec<cubara_world::mesh::NodeTree> = sites
+        .into_iter()
+        .filter(|t| {
+            let at = [t.x as f64, t.z as f64];
+            within(voxels.wanted, at, 1.0) && !within(voxels.drawn, at, 1.0)
+        })
+        .map(|&site| cubara_world::mesh::NodeTree { site, morph: 0 })
+        .collect();
+    crate::streaming::tree_placements(&trees)
+}
+
 /// Every coarser patch holding `key`, up to `top_level`.
 fn ancestors(key: PatchKey, top_level: u32) -> impl Iterator<Item = PatchKey> {
     (key.level + 1..=top_level).map(move |level| {
@@ -610,8 +663,9 @@ enum Urgency {
 }
 
 /// One patch to generate, and the generation (of [`FarStreaming`]) it was
-/// asked for in.
-type Job = (u64, WorldGen, PatchKey);
+/// asked for in -- with the blocks its trees are grown from, when the
+/// stand-in draws trees ([`FarStreaming::with_trees`]).
+type Job = (u64, WorldGen, PatchKey, Option<TerrainBlocks>);
 
 /// The pool's two queues: a worker takes from `now` while it has anything,
 /// so a patch the eye wants never waits behind the prefetch.
@@ -655,7 +709,7 @@ impl Queues {
 /// was asked for in, so a result from before a reset (a new world) is dropped.
 struct Pool {
     queues: Arc<(Mutex<Queues>, Condvar)>,
-    done: Receiver<(u64, PatchHeights, PreparedPatch)>,
+    done: Receiver<(u64, PatchHeights, PreparedPatch, Vec<TreeSite>)>,
     _workers: Vec<std::thread::JoinHandle<()>>,
 }
 
@@ -678,16 +732,22 @@ impl Pool {
                 std::thread::Builder::new()
                     .name("cubara-far".into())
                     .spawn(move || {
-                        while let Some((generation, gen, key)) = next_job(&queues) {
+                        while let Some((generation, gen, key, blocks)) = next_job(&queues) {
                             // The upload made ready here too: sorting and
                             // walking a patch's faces is a worker's job,
-                            // not the frame's (#454).
-                            let mut patch = far::generate(&gen, key);
+                            // not the frame's (#454) -- and so are the
+                            // trees the stand-in draws on it (#459).
+                            let generate = || {
+                                let trees =
+                                    blocks.map_or_else(Vec::new, |b| patch_trees(&gen, key, b));
+                                (far::generate(&gen, key), trees)
+                            };
+                            let (mut patch, mut trees) = generate();
                             for _ in 1..slow {
-                                patch = far::generate(&gen, key);
+                                (patch, trees) = generate();
                             }
                             let prepared = prepare_patch(&patch);
-                            if done.send((generation, patch, prepared)).is_err() {
+                            if done.send((generation, patch, prepared, trees)).is_err() {
                                 break;
                             }
                         }
@@ -1200,6 +1260,12 @@ pub struct FarStreaming {
     /// ([`prepare_patch`]), for as long as the plan holds the patch: it can
     /// arrive, leave and arrive again, and the main thread only writes.
     uploads: Uploads,
+    /// The blocks the stand-in's trees grow from ([`with_trees`](Self::with_trees)):
+    /// `None`, no trees.
+    blocks: Option<TerrainBlocks>,
+    /// Each finest patch's trees ([`patch_trees`]), from the worker that
+    /// generated it, for as long as the plan holds the patch.
+    trees: HashMap<PatchKey, Vec<TreeSite>>,
     materials: Materials,
     /// Said once when the renderer runs out of slots, not every frame.
     warned_full: bool,
@@ -1255,6 +1321,8 @@ impl FarStreaming {
             slots: HashMap::new(),
             standin_slots: HashMap::new(),
             uploads: Uploads::default(),
+            blocks: None,
+            trees: HashMap::new(),
             materials: far_materials(),
             warned_full: false,
         }
@@ -1266,6 +1334,17 @@ impl FarStreaming {
     /// are not selected again.
     pub fn with_quad_scale(mut self, scale: f64) -> Self {
         self.plan.quad_scale = scale;
+        self
+    }
+
+    /// **Grow the stand-in's trees from `blocks`** (#459): with them the
+    /// stand-in draws the strip's trees as well as its ground -- every tree
+    /// the strip's nodes will draw ([`standin_trees`]) -- so the hand-over to
+    /// the nodes changes no pixel; without them (tests of the ground alone)
+    /// it draws none. The voxels' own blocks (`NodeStreaming::blocks`).
+    /// Before the first frame: patches already generated have no trees.
+    pub fn with_trees(mut self, blocks: TerrainBlocks) -> Self {
+        self.blocks = Some(blocks);
         self
     }
 
@@ -1291,8 +1370,10 @@ impl FarStreaming {
         for (_, slot) in self.slots.drain().chain(self.standin_slots.drain()) {
             renderer.far_remove(slot);
         }
+        renderer.set_standin_trees(STANDIN_NODE_LEVEL, standin_model(), Vec::new());
         self.plan.clear();
         self.uploads.clear();
+        self.trees.clear();
         self.pool.clear();
         self.generation += 1;
         self.gen = WorldGen::new(seed);
@@ -1333,12 +1414,15 @@ impl FarStreaming {
         voxels: VoxelBox,
         laps: &mut impl Laps,
     ) {
-        while let Ok((generation, patch, prepared)) = self.pool.done.try_recv() {
+        while let Ok((generation, patch, prepared, trees)) = self.pool.done.try_recv() {
             if generation != self.generation {
                 continue;
             }
             laps.count(Count::FarArrivals, 1);
             self.uploads.keep(patch.key, prepared);
+            if !trees.is_empty() {
+                self.trees.insert(patch.key, trees);
+            }
             self.plan.take(patch);
         }
         laps.lap(Phase::FarArrivals);
@@ -1352,6 +1436,7 @@ impl FarStreaming {
             });
         self.uploads.follow(&self.plan);
         laps.lap(Phase::FarPlan);
+        let standin_changed = step.standin_box.is_some() || !step.standin_leave.is_empty();
         // The hole this frame's far terrain is drawn with: the box the
         // voxels want while the stand-in draws the strip, else the box they
         // draw.
@@ -1386,6 +1471,23 @@ impl FarStreaming {
                 }
             }
         }
+        if standin_changed {
+            // The stand-in's trees change with it, in the same frame.
+            let trees = self
+                .plan
+                .standin
+                .as_ref()
+                .map_or_else(Vec::new, |(voxels, keys)| {
+                    standin_trees(
+                        *voxels,
+                        keys.iter().filter_map(|k| self.trees.get(k)).flatten(),
+                    )
+                });
+            renderer.set_standin_trees(STANDIN_NODE_LEVEL, standin_model(), trees);
+        }
+        // Held as long as their patches are, after the stand-in took them.
+        let plan = &self.plan;
+        self.trees.retain(|k, _| plan.patch(*k).is_some());
 
         laps.lap(Phase::FarInserts);
         laps.count(
@@ -1397,11 +1499,13 @@ impl FarStreaming {
         }
         for key in step.request {
             self.pool
-                .ask((self.generation, self.gen, key), Urgency::Now);
+                .ask((self.generation, self.gen, key, self.blocks), Urgency::Now);
         }
         for key in step.prefetch {
-            self.pool
-                .ask((self.generation, self.gen, key), Urgency::Ahead);
+            self.pool.ask(
+                (self.generation, self.gen, key, self.blocks),
+                Urgency::Ahead,
+            );
         }
         laps.lap(Phase::FarAsks);
         for key in step.leave {
@@ -1438,6 +1542,12 @@ impl FarStreaming {
     }
 }
 
+/// The model the stand-in's trees are drawn with: its level's
+/// (`streaming::tree_model_for`).
+fn standin_model() -> cubara_render::TreeModel {
+    crate::streaming::tree_model_for(STANDIN_NODE_LEVEL)
+}
+
 /// What a patch's faces come to, in bytes: what its upload writes
 /// (`Renderer::far_insert`), for a measurement's count.
 fn face_bytes(faces: &[FarFace]) -> u64 {
@@ -1457,10 +1567,10 @@ mod tests {
         let gen = WorldGen::new(7);
         let keys = [PatchKey::new(3, 0, 0), PatchKey::new(5, -2, 1)];
         for key in keys {
-            pool.ask((1, gen, key), Urgency::Now);
+            pool.ask((1, gen, key, None), Urgency::Now);
         }
         for _ in keys {
-            let (generation, patch, prepared) = pool
+            let (generation, patch, prepared, _) = pool
                 .done
                 .recv_timeout(std::time::Duration::from_secs(60))
                 .expect("a patch from the pool");
@@ -1468,6 +1578,23 @@ mod tests {
             assert!(prepared.faces() > 0, "{:?} has no faces", patch.key);
             assert_eq!(prepared, prepare_patch(&patch), "{:?}", patch.key);
         }
+        // With the blocks to grow them from, a finest patch comes with its
+        // trees (#459): the ones `patch_trees` grows, worked out there too.
+        let registry = cubara_render::load_registry();
+        let blocks = TerrainBlocks::from_registry(&registry)
+            .with_oak(&crate::game::load_structure_registry(), &registry);
+        let key = PatchKey::new(far::FINEST_LEVEL, 4, -1);
+        pool.ask((1, gen, key, Some(blocks)), Urgency::Now);
+        let (_, patch, _, trees) = pool
+            .done
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("a patch from the pool");
+        assert_eq!(patch.key, key);
+        assert!(
+            !trees.is_empty(),
+            "a finest patch with no trees tells nothing"
+        );
+        assert_eq!(trees, patch_trees(&gen, key, blocks));
     }
 
     /// The uploads made ready follow the plan: kept while it holds the
@@ -2359,6 +2486,128 @@ mod tests {
                 .any(|f| f.dir == FarDir::NegZ && f.j0 == 16),
             "nothing beyond the box stands higher: the test tells nothing"
         );
+    }
+
+    /// The voxels' box as the eye crosses from chunk `from` to `to`: the box
+    /// it wants, and the part of it the box before drew.
+    fn box_move(from: [i32; 3], to: [i32; 3]) -> VoxelBox {
+        let box_at = |c: [i32; 3]| {
+            node::covered_box_3d(
+                ChunkCoord::new(c[0], c[1], c[2]),
+                node::DEFAULT_RING_SCHEDULE,
+            )
+        };
+        let want = box_at(to);
+        let drawn = crate::streaming::next_far_hole(box_at(from), want, |_| false);
+        VoxelBox {
+            wanted: hole_in_blocks(want),
+            drawn: hole_in_blocks(drawn),
+        }
+    }
+
+    /// **The stand-in draws the trees the strip's nodes will draw** (#459):
+    /// on the low flight's first two moves, the trees of its patches
+    /// ([`patch_trees`], on the far workers) cut to the strip
+    /// ([`standin_trees`]) are exactly the trees every node of the strip
+    /// hands the renderer -- `mesh::node_trees` of each coarsest node over
+    /// it, as a mesh job builds them, through `streaming::tree_placements`:
+    /// the same trunks, heights and morph. Among them the tree on node
+    /// (10, 0, -1) that pixel (530, 369) of the gate's low flight shows from
+    /// t 11.14 s, and that the stand-in without trees left as nothing for
+    /// thirteen frames after the move at t 10.91 s.
+    #[test]
+    fn the_stand_in_draws_the_trees_the_strips_nodes_will_draw() {
+        let registry = cubara_render::load_registry();
+        let blocks = TerrainBlocks::from_registry(&registry)
+            .with_oak(&crate::game::load_structure_registry(), &registry);
+        let world = cubara_world::World::new();
+        let gen = WorldGen::new(world.seed());
+        let snapshot = world.snapshot();
+        let node_blocks = 16i64 << STANDIN_NODE_LEVEL;
+        let key = |t: &cubara_render::TreePlacement| (t.base, t.height, t.morph);
+        for (from, to, defect) in [
+            ([7, 6, 2], [8, 6, 2], None),
+            ([15, 5, 5], [16, 5, 5], Some([10, -1])),
+        ] {
+            let voxels = box_move(from, to);
+            let keys = standin_keys(voxels).expect("the low flight's box stands in");
+            let sites: Vec<TreeSite> = keys
+                .iter()
+                .flat_map(|&k| patch_trees(&gen, k, blocks))
+                .collect();
+            let mut standin = standin_trees(voxels, &sites);
+            // Every coarsest node over the strip, as its mesh job grows
+            // its trees -- one per column of nodes: a node's trees are its
+            // ground's, whatever its height.
+            let (w, d) = (voxels.wanted, voxels.drawn);
+            let span = |a: usize| {
+                (w.min[a] as i64).div_euclid(node_blocks)..(w.max[a] as i64).div_euclid(node_blocks)
+            };
+            let mut nodes = Vec::new();
+            let mut columns = Vec::new();
+            for z in span(2) {
+                for x in span(0) {
+                    let at = [(x * node_blocks) as f64, (z * node_blocks) as f64];
+                    if within(d, at, node_blocks as f64) {
+                        continue;
+                    }
+                    columns.push([x, z]);
+                    let node = NodeKey::new(STANDIN_NODE_LEVEL, [x as i32, 0, z as i32]);
+                    nodes.extend(crate::streaming::tree_placements(
+                        &cubara_world::mesh::node_trees(&snapshot, node, blocks, None),
+                    ));
+                }
+            }
+            standin.sort_by_key(key);
+            nodes.sort_by_key(key);
+            assert_eq!(
+                standin, nodes,
+                "the move from chunk {from:?}: the stand-in's trees are not the strip's nodes'"
+            );
+            // What the stand-in draws more (#459's cost): this many
+            // instances, of level 3's silhouette.
+            println!(
+                "the move from chunk {from:?}: {} trees on the strip's {} columns of nodes, \
+                 of {} on its {} patches",
+                standin.len(),
+                columns.len(),
+                sites.len(),
+                keys.len()
+            );
+            // Not vacuous: a strip of nodes with trees, and patches wider
+            // than it with trees the cut leaves to the drawn voxels.
+            assert!(columns.len() >= 8, "{} columns of nodes", columns.len());
+            assert!(standin.len() >= 10, "{} trees on the strip", standin.len());
+            assert!(
+                sites.len() > standin.len(),
+                "nothing beside the strip was cut"
+            );
+            if let Some([x, z]) = defect {
+                let on = |t: &&cubara_render::TreePlacement| {
+                    t.base[0].div_euclid(node_blocks as i32) == x
+                        && t.base[2].div_euclid(node_blocks as i32) == z
+                };
+                assert!(
+                    standin.iter().any(|t| on(&t)),
+                    "no tree on node ({x}, {z}): the low flight's hole"
+                );
+            }
+        }
+    }
+
+    /// The trees of a patch are its coarsest nodes' only at the finest far
+    /// level, and none without an oak to grow.
+    #[test]
+    fn only_a_finest_patch_grows_the_stand_ins_trees() {
+        let registry = cubara_render::load_registry();
+        let bare = TerrainBlocks::from_registry(&registry);
+        let blocks = bare.with_oak(&crate::game::load_structure_registry(), &registry);
+        let gen = WorldGen::new(cubara_world::World::new().seed());
+        let finest = PatchKey::new(far::FINEST_LEVEL, 4, -1);
+        assert!(!patch_trees(&gen, finest, blocks).is_empty());
+        assert!(patch_trees(&gen, finest, bare).is_empty());
+        let coarser = PatchKey::new(far::FINEST_LEVEL + 1, 2, -1);
+        assert!(patch_trees(&gen, coarser, blocks).is_empty());
     }
 
     /// **A strip the ring does not hold is asked for at once**, and stood in
@@ -3271,7 +3520,7 @@ mod tests {
     #[test]
     fn the_pool_takes_the_urgent_queue_first() {
         let gen = WorldGen::new(1);
-        let job = |x: i32| (0u64, gen, PatchKey::new(4, x, 0));
+        let job = |x: i32| (0u64, gen, PatchKey::new(4, x, 0), None);
         let mut q = Queues::default();
         q.push(job(1), Urgency::Ahead);
         q.push(job(2), Urgency::Ahead);

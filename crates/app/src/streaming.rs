@@ -1725,6 +1725,13 @@ impl NodeStreaming {
         self.center.is_some() && self.searched != self.center
     }
 
+    /// The blocks the terrain and its trees are made of: what the far
+    /// terrain's stand-in grows the strip's trees from (#459,
+    /// `FarStreaming::with_trees`), so they are the nodes' own.
+    pub fn blocks(&self) -> TerrainBlocks {
+        self.blocks
+    }
+
     /// The box, in blocks, every node of which is drawn now, and the box the
     /// nodes draw once loaded ([`voxel_box`](Self::voxel_box)); `None` while
     /// the two agree. Where they differ, the far terrain stands in for nodes

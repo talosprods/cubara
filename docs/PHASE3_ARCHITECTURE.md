@@ -571,7 +571,10 @@ pub fn ground_faces(&self, x0: i32, z0: i32, w: i32, n: i32) -> GroundFaces;
   review measured what it does: every slope stands higher the coarser the
   level and sinks 7 to 9 pixels at each ring edge on the way in. The max is
   not what is built; the study and the reason are in §9.4, and the lead
-  asked for the rule to be chosen by that measurement (2026-11-20).
+  asked for the rule to be chosen by that measurement (2026-11-20). The
+  issue was never amended: the choice is the owner's, and §9.14 measures
+  both rules side by side, the max behind one build switch
+  (`top-rule-max`, `cubara_world::TopRule`).
 
   **The tops do not nest as the max's did.** Nothing may assume a coarser
   level stands at or above a finer one: `border_samples` asks every
@@ -2908,6 +2911,56 @@ hills, and a move up or down hands over a slab of ground under all of the
 box; there the far terrain stands in as it did
 (`a_box_whose_floor_cuts_the_ground_has_no_stand_in`).
 
+**Its trees (#459).** The stand-in draws the trees the strip's nodes will
+draw, as well as their ground. Until #459 it drew ground only, and the
+gate's low flight showed why that is not enough. At t 10.91 s the box
+moves and the stand-in takes the new strip from the far terrain, whose
+ridge there stands above level 3's. Pixel (530, 369) had shown that ridge.
+It went to nothing for thirteen frames (main) to fifteen (#458), until the
+strip's node (10, 0, -1) landed with a tree on that pixel: land, sky,
+land. It was the one hole left on the four gate flights at normal speed
+(§9.13).
+
+- *Which trees.* A coarse node's trees are the generator's
+  (`WorldGen::node_trees`): at most one per chunk column of its ground,
+  standing on its own cell's top, and at level 3 nothing morphs them
+  (`morph::MORPH_LEVELS`). So the trees of the nodes over a finest far
+  patch are a function of the patch's ground alone. The far worker that
+  generates the patch grows them too (`far_streaming::patch_trees`), off
+  the main thread. When a stand-in is shown, the ones whose trunk stands
+  in the strip are its trees (`standin_trees`). A tree is drawn by the
+  node whose ground holds its trunk, and the boxes' sides are on that
+  level's node lines, so the trunk says whose it is, as a face's first
+  quad does (`standin_faces`). They go to the renderer through the one
+  conversion the nodes' trees take (`streaming::tree_placements`).
+  `the_stand_in_draws_the_trees_the_strips_nodes_will_draw` holds them to
+  `mesh::node_trees` of every coarsest node over the strip on the low
+  flight's first two moves. On the second move that includes the tree on
+  node (10, 0, -1).
+- *Drawn as the nodes draw theirs, bit for bit.* A node's tree instance is
+  its base less the node's origin, and `trees.wgsl` adds back the origin
+  less the render anchor. Both are exact integer differences, so their
+  `f32` sum is exactly the base less the anchor. A stand-in instance is
+  that difference itself, drawn through an origin of zero
+  (`TreeArena::set_standin`). The pipeline, the models (level 3's
+  silhouette) and the morph word are the same, so the foot is the same
+  `f32`s (`a_stand_in_tree_stands_where_its_node_stands_it`), and so are
+  the pixels. The hand-over from the stand-in's trees to the nodes' changes
+  none: while both are drawn they are the same triangles. On the GPU
+  (`strip_standin::the_stand_ins_trees_draw_the_pixels_the_nodes_trees_do`),
+  the strip's column of nodes under that tree, at t 11.14 s, gives the same
+  frame pixel for pixel three ways: with its own trees, with the
+  stand-in's as well, and with the stand-in's alone. With no trees the
+  frame loses the tree at (530, 369). The stand-in's
+  trees change with it in the same frame (`FarStreaming::update_lapped`),
+  so they stay while the stand-in stays (§9.13).
+- *Not meshing the strip's nodes ahead instead.* That would draw the same
+  ground with the same pipeline as well. But it moves the stand-in into
+  the voxel streamer, whose drawn-stays rules (§9.13) would then have to
+  hold a node the search has not seen. The far stand-in's ground is
+  level 3's cells already, top for top and wall for wall (§9.8). Its trees
+  were what was missing.
+
 **What it costs.** At a standing eye nothing waits, and the far terrain is
 the same selection with the same hole, triangle for triangle: **0 at the
 gate's eyes**. While a strip waits, the far terrain is the finished frame's
@@ -2923,10 +2976,24 @@ every 5.3 s at flight speed. The ring is 36 patches of generation a box
 move on the far workers (6 to 9 ms each), held on the CPU, about 3 MB,
 uploaded only while a strip waits.
 
-**What it does not do.** It is ground. A tree of a strip node not drawn
-yet is land not drawn yet -- first load, as before -- and arrives with its
-node. A cave mouth level 3 opens (a cell-row all of whose ground is cave)
-shows as ground until its node is drawn: land, never sky.
+**What its trees cost** (#459): nothing at a standing eye either, so **0
+at the gate's eyes**. While a strip waits, the stand-in draws its trees,
+uncut by the frustum: on the low flight's first move 95 trees on the
+strip's 17 columns of nodes (of 184 on its nine patches), and on its
+second 105 (of 211) (`the_stand_in_draws_the_trees_the_strips_nodes_will_draw`
+prints them). At level 3's silhouette, 110 triangles each (§9.7), that
+is 10,450 and 11,550 triangles more for those frames, in one draw per
+trunk height. The far workers grow the trees of four coarsest nodes with
+every finest patch they generate (`patch_trees`: a chunk column's hash,
+and a cell top where it has a tree). The trees are held beside the patch,
+a few dozen sites of 20 bytes.
+
+**What it does not do.** A cave mouth level 3 opens (a cell-row all of
+whose ground is cave) shows as ground until its node is drawn: land,
+never sky. A tree of a node the search does not draw at all (hidden
+behind nearer ground, its canopy over the ridge) is drawn by the stand-in
+and not by the finished frame: land where that frame has sky, a change of
+detail when the stand-in leaves, never a hole.
 
 **Tests.** The GPU test above holds every frame of the low flight's strip
 against its finished frame -- no flicker by the flight's own measure, no
@@ -2936,12 +3003,17 @@ drawing only the 71 nodes and 36 far patches that reach the region, which
 draw it pixel for pixel as the whole scene does
 (`the_cut_draws_the_region_as_the_whole_scene_does`, ignored: minutes).
 `the_games_far_streaming_draws_the_strip_by_the_rule` holds the game's
-`FarStreaming` to `far_stand`, frame for frame. The rules: `standin_keys`,
-`standin_faces`, `far_stand` and the ring in `far_streaming`'s tests; the
-cull and the shader in `cubara-render`'s
+`FarStreaming` to `far_stand`, frame for frame -- its trees too, and none
+left once the voxels draw the strip (#459). The rules: `standin_keys`,
+`standin_faces`, `far_stand`, the ring and the trees
+(`the_stand_in_draws_the_trees_the_strips_nodes_will_draw`,
+`only_a_finest_patch_grows_the_stand_ins_trees`) in `far_streaming`'s
+tests; the cull and the shader in `cubara-render`'s
 (`a_stand_in_is_drawn_inside_the_hole_and_culled_as_it_stands`,
-`the_shader_draws_a_stand_in_as_this_module_does`); `ground_range` and
-`far::build_where` in `cubara-world`'s.
+`the_shader_draws_a_stand_in_as_this_module_does`), and the trees' foot
+(`a_stand_in_tree_stands_where_its_node_stands_it`); their pixels on the
+GPU (`the_stand_ins_trees_draw_the_pixels_the_nodes_trees_do`);
+`ground_range` and `far::build_where` in `cubara-world`'s.
 
 ### 9.12 A cave opens only where level 0's does: the owner's floating block
 
@@ -3210,23 +3282,42 @@ search leaves both as on main.
 - *Ground never drawn because never seen* shows sky when a move reveals it,
   until it loads. That is §9.10's first load, but a pixel that showed the
   ground in front of it a frame before counts as flicker.
-- **The stand-in draws no trees** -- the low flight's hole at frame ~664,
+- **The stand-in drew no trees** -- the low flight's hole at frame ~664,
   pixel (530, 369), deterministic at the M3's budget. When the box moves
   (t 10.91 s), the far terrain over the new strip -- whose ridges stand
   above level 3's (§9.11) -- gives way to the stand-in, level 3's ground,
-  which is lower there and has no trees (trees past the voxel rings wait
-  on the far terrain, §9.7). Fifteen frames later the strip's level-3 node
-  lands, with a tree on that pixel: land, sky, land. Main does the same:
-  flown in the same harness at `933c3fa`, that pixel is land to t 10.89 s,
-  sky from t 10.91 s and the tree at t 11.14 s, and one of three main runs
-  counted another pixel of the same move ((426, 293), a one-pixel notch in
-  the stand-in's ridge). Whether a flight counts it depends on its
-  finished frame. Not fixed: it needs the stand-in to draw the strip's
-  trees too (`cubara_world::mesh::node_trees` of its level-3 nodes) and to
-  meet level 3's ridge to the pixel, or the far terrain kept under the
-  stand-in until the strip is drawn -- which §9.11's GPU test rules out
-  (the far terrain's ridges and colours in front of drawn nodes). A
-  decision.
+  which is lower there and had no trees. The strip's level-3 node then
+  lands with a tree on that pixel: land, sky, land. Fixed by #459: the
+  stand-in draws the strip's trees, as its nodes will draw them (§9.11, its
+  trees).
+
+  **Why main's counter missed it** (a probe of the finished frame at that
+  pixel, every node and patch loaded, t 10.89 to 11.20 s). FLICKER
+  counts a pixel that showed nothing only where the finished frame at that
+  eye shows it *inside* land, on it and on all four sides (`confirm_holes`,
+  #384 decision 1, `BENCHMARKS.md` ⁸⁰). Main's thirteen frames of nothing
+  fall in two parts:
+
+  | t (s) | the finished frame at (530, 369) | counted |
+  |---|---|---|
+  | 10.89 | the far ridge, inside land | -- |
+  | 10.91 to 11.03 | sky: level 3's ground is lower, and the tree is still to the right | no, and rightly: the finished frame changes too |
+  | 11.06 to 11.12 | the tree's left edge: land, with sky at (529, 369) | no: on the finished frame's silhouette |
+  | 11.14 on | inside the tree | yes |
+
+  The first part is the change of detail #459 allows: what the far terrain
+  drew higher than level 3 goes to sky at the move, in the finished frame
+  as well. The second is the gap. Land that is drawn before, and that
+  shows as nothing where the finished frame has land on the pixel and sky
+  beside it, is not counted. A tree a kilometre off is a few pixels
+  across, so nearly every pixel of it is its own silhouette. Main's tree
+  landed at 11.14 s, the first frame the counter could have confirmed.
+  #458's landed two frames later and was confirmed at 11.14 and 11.16 s.
+  Closing the gap means counting pixels on the finished frame's edge too.
+  That would also count what the rule exists to leave out: a skyline drawn
+  a pixel differently, such as a coarser level's lower peak while a swap is
+  late, which is a pop held to `POP_P99_PX`. That changes what gate item
+  0's FLICKER counts, which is the owner's call. It is not changed here.
 - **A crack in a level-1 pit's floor.** The down flight's eye at t 12.33 s
   ([137.11, 191.78, 72.55]) settled from nothing -- only what is seen, no
   history -- shows a line of single see-through pixels across a pit's
@@ -3236,6 +3327,95 @@ search leaves both as on main.
   finished frame has it as well. Not a streaming rule. **Fixed in
   §9.6.3** (#460): not the seal or a latent riser but a wall the morph
   turned over, which the arena dropped by its built direction.
+
+### 9.14 The max against the mean, side by side (#423's open decision)
+
+#423's decision 1 names the **max**: a coarse top at the highest column it covers. §9.3 builds the **mean**, with a summit lifted, for the reasons there and in §9.4. The issue was never amended, and the choice is the owner's. This section is what he decides with: both rules are built behind one switch, and both were flown and counted on the M3 on 2026-12-01.
+
+**Why it came back: a late split shows the mean's lower skyline.**
+
+- On the way in, a node splits into finer ones. When the split is late (a slow machine), the coarse node is still drawn, unmorphed, where the finished frame has the finer nodes.
+- Under the mean, 32, 39 and 45% of a steep slope's columns stand above the coarser cell at the 160, 288 and 512-block edges (`height_rule_study_report`). Where that is a skyline, the slow machine shows sky where the finished frame has land: FLICKER (§9.13).
+- The Linux laptop's slow-machine low flight showed 309 such frames, worst 38 px, over `SLOW_SKYLINE_PX`'s 32 (the lead, 2026-11-30).
+- Under the max, no column stands above the cell that covers it, so a late split shows land where the finished frame has sky: a pop, not a see-through pixel.
+- A late *merge* is not the mirror case. A node past its band is drawn fully morphed to its parent's shape (`morph.wgsl`'s factor clamps at 1), under either rule.
+
+**The switch.** `cubara_world::TopRule` and `TOP_RULE`, behind the cargo feature `top-rule-max`. Build it from the root with `cargo build --release --features top-rule-max`; the app forwards the feature to `cubara-world`.
+
+- **The default is the mean, unchanged.** `the_game_draws_coarse_tops_by_the_mean` pins it.
+- **Fixed at build time.** The voxels, the far terrain, the coarse trees and a server cannot be handed different rules. `the_switch_reaches_every_cell_top`, run in both builds, holds `cell_top` and `cell_top_sampled` to the build's rule.
+- **One body for both rules.** `WorldGen::top_over_by` holds both. `under_the_max_rule_a_cell_stands_at_its_highest_column` holds the max, and that a coarser cell is never under a finer one it covers.
+- **The world does not change.** Level 0 is the same under both rules, so the simulated, saved and edited world is the same, and `WORLDGEN_VERSION` stays.
+- **A measurement build says so.** A `top-rule-max` build prints `TOP RULE: Max` when it starts, and fails every test that pins the mean.
+
+**What the max does not close.**
+
+- A far quad wider than 8 blocks takes the highest of its 4 x 4 samples. That can stand under a finer quad, which samples other columns. A guarantee there needs every column (q^2 heights a quad), or the max kept per level of a pyramid.
+- The flights below show what else remains.
+
+**Measured on 2026-12-01.** M3, 1920 x 1080, High for the flights, the two builds of one commit. Other agents were running, so the counts mean something and no time does. The flights are single machine-timed runs, two of each.
+
+| | the mean (default) | the max (`top-rule-max`) |
+|---|---|---|
+| **slow-machine low flight**, x10 (`a_slow_machine_shows_no_land_drawn_before_as_nothing`): FLICKER frames, worst px; run 1, run 2 | **237, 15 px; 226, 14 px** | **26, 7 px; 27, 7 px** |
+| ... HOLES (frames with a hole, all under a late swap) | 231 of 1,197; 222 of 1,200 | 17 of 1,200; 18 of 1,200 |
+| ... POPS: swaps; silhouette px max | 87, 11; 85, 14 | 96, 12; 92, 2 |
+| **the gate's four flights**, this machine's own budget (`the_gate_flights_show_no_land_drawn_before_as_nothing`): FLICKER frames (worst px), low / high / down / peak; run 1 | 2 (1) / 0 / 0 / 0 | **13 (11)** / 0 / 1 (1) / 0 |
+| ... run 2 | 1 (1) / 0 / 0 / 0 | **14 (9)** / 0 / 0 / 0 |
+| ... POPS on the low flight, run 1: swaps; px p50 / p99; silhouette px max | 315; 1,376 / 39,313; 5 | 289; 1,894 / 43,386; 2 |
+| a steep slope at the 160 / 288 / 512-block edges, mean change, px at 1080 rows (`height_rule_study_report`, today's ground) | +0.1 / +0.0 / +0.1 | **+7.9 / +8.7 / +9.2** (it sinks on the way in) |
+| ... its outline, mean px | -1.0 / -1.4 / -1.6 | +5.6 / +5.8 / +5.6 |
+| ... columns standing above the coarser cell (what a late split shows as sky) | **32 / 39 / 45%** | **0 / 0 / 0%** |
+| ... a summit against level 0's, blocks, levels 1 / 2 / 3 | 0 / -0.8 / -2.2 | 0 / 0 / 0 |
+| mean column against level 0, steep, blocks, cells of 2 / 4 / 8 / 16 / 32 / 64 (`stepped_top_rule_report`) | +0.01 / +0.02 / +0.06 / +0.36 / +1.92 / +11.07 | +1.23 / +3.65 / +8.21 / +17.01 / +31.32 / +50.37 |
+| voxel triangles, the whole selection, radius 64, squash 2 (`geometry_census`): ground eye | 1,882,208 | 1,911,250 (+1.5%: levels 0 to 2 +2 to +4%, the morph's latent risers; level 3 -3.5%) |
+| ... hill eye | 1,076,196 | 1,065,152 (-1.0%) |
+| far triangles a frame, Medium x2.7, the census's 40 directions (`far_census_by_kind`): hill / ground / flight eye | 147,198 / 136,094 / 96,709 | 147,294 / 119,835 / 97,397 |
+| the owner's mountain, stone share of its pixels at 100 / 220 / 400 / 750 blocks (`mountain_pixels`; level 0 from the same eyes: 6.4 / 6.0 / 5.9 / 5.8%) | 6.4 / 5.4 / 3.5 / 1.5% | 6.4 / 5.4 / 4.2 / 2.4% |
+| ... the mountain's pixels at 220 / 400 / 750 blocks | 45,788 / 46,775 / 46,355 | 46,834 / 50,028 / 54,621 (+2 / +7 / +18%: the swell) |
+| a coarse tree's foot against level 0's, levels 1 / 2 / 3, mean blocks (7,029 trees; a throwaway probe) | -0.04 / -0.08 / -0.19 | +0.35 / +1.04 / +2.35, 83% of level 3's a block or more up |
+
+**The pictures.** The owner's mountain at four distances, on one line of sight through its peak, 12 degrees down, at 100, 220, 400 and 750 blocks (levels 0 to 3 at the peak):
+
+- **under the default rule, as goldens**: `mountain_at_100..750.png` (`golden.rs`, `the_owners_mountain_at_four_distances`). The game's own selection and morph from each eye, cut to the 256-block square round the peak.
+- **under both rules, as screenshots of the whole frame**, with the frames cropped to the nearest one's framing: kept with the lead, not in the repo. A golden of a measurement build would be a second truth.
+
+What the table says, without choosing:
+
+- **The max does what the lead expected of it on a slow machine**: about a ninth of the FLICKER frames and half the worst pixel, in both runs. It is not zero. What is left (26 frames, 11 kept) needs its own look; the far quads' sampled max is one candidate.
+- **On this machine's own budget it does worse on the low flight, in both runs**: 13 and 14 frames, worst 11 and 9 px, against the mean's 2 and 1 frames of 1 px. Only 35 and 44% of them are under a late swap. A third run, with the frames dumped, gave 15 frames, worst 10 px; nine frames in a row at 10.8 s show one pixel of sky on a skyline, at the foot of a ridge. It is a hole class of the max's own. A candidate, not checked: the distance morph lifts a node further toward a parent that stands higher. As built, the max is not a default to switch to without that look.
+- **What it costs is §9.4's study again**: every slope 8 to 9 px higher at each ring edge and sinking on the way in, summits kept, towers on the crests (§9.3: 87 / 53 / 34 at cells of 4 / 8 / 16 against 33 / 12 / 9). It also adds 18% more pixels of the mountain at level 3, and puts coarse trees 2.35 blocks up in the mean.
+- **The triangle budget hardly moves**: voxels +1.5% at the ground eye and -1.0% at the hill eye, far terrain flat at the hill eye and -12% at the ground eye. The frame-time cost is the lead's quiet bench.
+
+### 9.15 The owner's mountain in pixels (#423's done-when 3)
+
+The owner's play-test of 2026-11-14 was about pixels: "from afar it is mostly stone; right in front of it, much more grass". The harness (§9.2) holds every level's faces to level 0's by area. `crates/app/src/mountain_pixels.rs` holds what the eye sees, with no GPU.
+
+- **The mountain**: the default seed's highest column (-3069, 239, -3236), and the ground within 80 blocks of it, sideways.
+- **The eyes**: on one line of sight through the peak, 12 degrees down, at 100, 220, 400 and 750 blocks out. The game draws the peak at levels 0, 1, 2 and 3 from these.
+- **The frames**: each frame is the game's 60-degree frame, cropped to the nearest one's framing (the field of view narrows with the distance), at 640 x 360.
+- **What is drawn**: the game's own selection (`desired_nodes_3d` at `VERTICAL_LOD_SQUASH`), the game's mesher as built (no morph, no trees), and the tests' one software depth buffer (`far_census::Raster`).
+- **A pixel's material**: its face's texture.
+- **The comparison**: each frame against level 0 drawn from the same eye.
+
+| eye, blocks out | level | stone | soil | surface | level 0 from the same eye: stone / soil / surface |
+|---|---|--:|--:|--:|---|
+| 100 | 0 | 6.4% | 28.2% | 65.3% | 6.4 / 28.2 / 65.3% |
+| 220 | 1 | 5.4% | 28.4% | 66.2% | 6.0 / 30.3 / 63.7% |
+| 400 | 2 | 3.5% | 32.2% | 64.4% | 5.9 / 31.0 / 63.1% |
+| 750 | 3 | 1.5% | 27.9% | 70.6% | 5.8 / 31.5 / 62.7% |
+| main's material rule before #432, at 220 / 400 / 750 | 1 / 2 / 3 | 9.2 / 28.8 / 45.6% | 45.2 / 39.2 / 27.8% | 45.6 / 32.0 / 26.6% | |
+
+- **The owner's case is reproduced and gone.** Under main's material rule the mountain at 750 blocks was 45.6% stone, against 6.4% up close. As built it is 1.5%.
+- **The difference left is the other way: less stone from afar.**
+  - The stone missing at level 3 is on the sides: 1.0% of the mountain against level 0's 5.1%. That is the walls of pits and cave mouths. A coarse level draws a pit as a wider, shallower dent with the same volume (§9.9), so it has less wall.
+  - On tops, the pit floors, it is 0.4% against 0.7%.
+  - The surface term of §9.2 leaves both out, which is why the harness does not see this.
+- **The bounds**, all chosen, not derived, just over the measured:
+  - against level 0 from the same eye: 0.5, 1.0, 3.0 and 5.0 points at levels 0 to 3 (measured 0.0, 0.6, 2.4 and 4.3);
+  - against the nearest frame: 5.5 points (measured 4.9).
+- **Seen red.** Main's material rule is 23 and 40 points over at levels 2 and 3. `the_mountain_pixels_see_the_old_material_rule` keeps that true: a coarse side by its depth below its cell's own top, a coarse top the surface block.
+- **What it does not see**: the distance morph, trees, the far terrain, light and texture. It counts materials, not colours.
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
