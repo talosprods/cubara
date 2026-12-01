@@ -380,10 +380,10 @@ impl<'a> NeighbourBlocks<'a> {
 ///
 /// **A coarse node is drawn watertight** ([`cubara_voxel::watertight`],
 /// issue #469, `docs/PHASE3_ARCHITECTURE.md` §9.18): no T-junction between
-/// two of its faces in one plane, and one seal direction for every copy of
-/// a vertex there, so the rasterizer closes every such edge at any angle.
-/// Level 0 is drawn as the mesher makes it (§9.18 says why and what it
-/// would cost).
+/// two of its faces in one plane that the morph leaves still, and one seal
+/// direction for every copy of a vertex there, so the rasterizer closes
+/// every such edge at any angle. Level 0 is drawn as the mesher makes it
+/// (§9.18 says why, and what it would cost).
 #[allow(clippy::too_many_arguments)]
 fn mesh_chunk_with(
     world: &WorldSnapshot,
