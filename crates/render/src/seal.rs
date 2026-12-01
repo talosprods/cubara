@@ -8,11 +8,27 @@
 //! **Why a floor in pixels.** A T-junction's corner lands a rounding error
 //! off the long edge beside it, and the seal pushes it across. An angle is
 //! the same push across the line of sight at every distance, but along an
-//! axis seen nearly end-on it is foreshortened to nothing: #469's riser, seen
-//! 0.37 degrees from edge-on, moved its corners by about 0.002 px -- under
-//! the rasterizer's 1/256-px subpixel grid -- and single pixels of sky showed
-//! through. The floor is in pixels of the viewport drawn, so it holds on any
-//! screen (#394), and it only decides where the angle has shrunk below it.
+//! axis seen nearly end-on it is foreshortened: at #469's "down" eye a
+//! riser's vertical axis, 10.7 degrees off the line of sight 420 blocks
+//! away, moved 0.012 px on screen, and single pixels of sky showed through
+//! at 11 of the sweep's 700 eyes -- at none with the floor (one build, the
+//! floor switched off and on). The floor is in pixels of the viewport drawn,
+//! so it holds on any screen (#394), and it only decides where the angle has
+//! shrunk below it. That it closed those eyes is measured, not a bound.
+//!
+//! **What it does not close.** A face seen edge-on whose axes are not
+//! end-on: #469's two "high" eyes, risers 0.35 and 0.65 degrees from
+//! edge-on with their axes 28 to 62 degrees off the line of sight, where the
+//! angle already moves each axis 0.03-0.05 px and the floor does nothing
+//! (their sweeps read 4 of 150 and 2 of 525 eyes, with it and without). The
+//! crack there opens across the face's sliver, and on a plane that close to
+//! edge-on the two axes run about one degree apart on screen: a push along
+//! one crosses the other's edges by 1.5-2.2% of itself, 0.0004-0.0011 px for
+//! this seal. To be sure of crossing a whole 1/256-px step it would take
+//! 0.18-0.26 px along the axes -- a floor that size moves every corner on the
+//! screen -- and the push needed grows without bound as the plane turns
+//! edge-on. No seal of a bounded size closes that by construction; a mesh
+//! without T-junctions there does (#469's other option).
 
 use glam::{Mat4, Vec2, Vec3, Vec4, Vec4Swizzles};
 
@@ -175,7 +191,7 @@ mod tests {
             under_grid_without > 50,
             "{under_grid_without} grazing: the sweep cannot tell"
         );
-        // #469's riser: an axis 0.37 degrees off the line of sight.
+        // An axis 0.37 degrees off the line of sight, 600 blocks away.
         let view = Viewport::new(1920, 1080);
         let eye = Vec3::new(0.0, 100.0, 0.0);
         let dir = Vec3::new(1.0, -0.2, 0.0).normalize();

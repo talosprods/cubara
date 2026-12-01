@@ -65,15 +65,18 @@ const CRACK_SEAL: f32 = 0.00006;
 // each of its face's in-plane axes a corner moves out by at least this much
 // as drawn, however nearly end-on that axis is seen. `CRACK_SEAL` alone is an
 // angle -- a share of the distance -- which is 0.06 px across the line of
-// sight at 1,080 rows, but shrinks with how end-on the axis is: a riser seen
-// 0.37 degrees from edge-on moved its T-junction corners by about 0.002 px,
-// under the rasterizer's 1/256-px grid, and single pixels of sky showed
-// through (#469). The floor is in pixels of the viewport drawn, so it holds
-// on any screen. **Chosen, not derived**: four times the subpixel grid, and
-// under what `CRACK_SEAL` pushes across the line of sight down to about 300
-// rows (0.028 px at the goldens' 540, 0.056 at 1,080), so it decides only
-// where the angle has shrunk -- an axis seen nearly end-on, or a screen of
-// fewer rows.
+// sight at 1,080 rows, but shrinks with how end-on the axis is: at #469's
+// "down" eye a riser's vertical axis, 10.7 degrees off the line of sight,
+// moved 0.012 px, and single pixels of sky showed through at 11 of the
+// sweep's 700 eyes -- at none with the floor. The floor is in pixels of the
+// viewport drawn, so it holds on any screen. **Chosen, not derived**: four
+// times the subpixel grid, and under what `CRACK_SEAL` pushes across the
+// line of sight down to about 300 rows (0.028 px at the goldens' 540, 0.056
+// at 1,080), so it decides only where the angle has shrunk -- an axis seen
+// nearly end-on, or a screen of fewer rows. It does not close a crack in a
+// face seen edge-on whose axes are not end-on (#469's two "high" eyes):
+// there a push along the face crosses its edges by about 2% of itself, and
+// no push of a bounded size seals it (`crate::seal`).
 const SEAL_FLOOR_PX: f32 = 0.015625;
 
 // `clip`, a corner's clip position after its world-space seal, moved further

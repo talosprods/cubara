@@ -3554,18 +3554,43 @@ angle -- a corner moves out of its face along both in-plane axes by 6e-5 of
 its distance: 0.06 px across the line of sight at 1,080 rows, 0.03 at the
 goldens' 540 -- which covers the projection's rounding at T-junctions as it
 grows with the screen. But along an axis seen nearly end-on the angle is
-foreshortened to nothing: #469's riser, seen 0.37 degrees from edge-on,
-moved its corners about 0.002 px, under the rasterizer's 1/256-px subpixel
-grid, and single pixels of sky showed through. So the seal has a floor on
-screen (`face.wgsl`'s `seal_floor`, both pipelines): along each in-plane
-axis a corner moves at least `SEAL_FLOOR_PX` (1/64 px, four times the grid;
-chosen) as drawn, along the axis's own direction on screen, in pixels of the
-viewport (its half size rides in the frame uniform's spare `.w`s). Where the
-angle already pushes further -- every face seen across the line of sight on
-a screen of 300 rows or more -- nothing changes. `crate::seal` is the CPU's
-form, held to the shader line for line; its sweep holds the floor for axes
-from 0.05 to 10 degrees off the line of sight on four screens, and shows the
-angle alone under the grid for 403 of 1,600 of them.
+foreshortened. So the seal has a floor on screen (`face.wgsl`'s
+`seal_floor`, both pipelines): along each in-plane axis a corner moves at
+least `SEAL_FLOOR_PX` (1/64 px, four times the grid; chosen) as drawn, along
+the axis's own direction on screen, in pixels of the viewport (its half size
+rides in the frame uniform's spare `.w`s). Where the angle already pushes
+further -- every face seen across the line of sight on a screen of 300 rows
+or more -- nothing changes. `crate::seal` is the CPU's form, held to the
+shader line for line; its sweep holds the floor for axes from 0.05 to 10
+degrees off the line of sight on four screens, and shows the angle alone
+under the grid for 403 of 1,600 of them.
+
+**What the floor does for #469**, measured with #469's own sweeps (the
+lead's probe on this branch; one build, the floor switched off and on; a
+hole is an eye whose frame shows sky where the finished frame has land):
+
+| eye (pixel) | the riser's axes, off the line of sight | without the floor | with it |
+|---|---|---|---|
+| down (1134, 967) | 10.7 (vertical) and 79 degrees | 11 of 700 eyes | 0 of 700 |
+| high (704, 716) | 28 and 62 degrees | 4 of 150 | 4 of 150 |
+| high (748, 981) | 43 and 47 degrees | 2 of 525 | 2 of 525 |
+
+At the down eye the riser's vertical axis is seen 10.7 degrees from end-on:
+the angle moves it 0.012 px on screen and the floor 0.016, and that covered
+the crack at every eye of the sweep. It is a measured result, not a bound:
+what the larger push adds across the riser's edges is under 0.0001 px. At the two
+high eyes the floor does not act. Their risers are seen 0.35 and 0.65
+degrees from edge-on, but neither axis is near end-on, so the angle already
+moves both 0.03-0.05 px, over the floor. Their crack opens across the
+riser's sliver, and on a plane that close to edge-on the two axes run about
+one degree apart on screen: a push along one crosses the other's edges by
+1.5-2.2% of itself (0.0004-0.0011 px for the seal there). To be sure of
+crossing a whole 1/256-px step would take 0.18-0.26 px along the axes -- a
+floor that size moves every corner on the screen -- and the push needed
+grows without bound as the plane turns edge-on. So no seal of a
+bounded size closes these by construction: #469's other option, coarse
+risers without T-junctions, is the one left for them, and it is not in this
+change.
 
 **What changes per screen**, at the gate's 1,920 x 1,080: nothing (the rings,
 the far view and the HUD are today's, pinned by tests). On more rows: the rings
