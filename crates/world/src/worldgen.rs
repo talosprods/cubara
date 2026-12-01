@@ -3339,7 +3339,9 @@ mod tests {
         let mut tops: std::collections::HashMap<(i32, i32, i32), i32> = Default::default();
         let mut top = |x: i32, z: i32, w: i32| {
             let (x0, z0) = (x.div_euclid(w) * w, z.div_euclid(w) * w);
-            *tops.entry((x0, z0, w)).or_insert_with(|| gen.cell_top(x0, z0, w))
+            *tops
+                .entry((x0, z0, w))
+                .or_insert_with(|| gen.cell_top(x0, z0, w))
         };
         let mut seed = 0x0423_e17e_u64;
         let mut next = |n: i32| {
@@ -3382,12 +3384,19 @@ mod tests {
                         }
                     }
                 }
-                assert_eq!(envelope, highest, "width {w} at ({x0}, {z0}): its highest column");
+                assert_eq!(
+                    envelope, highest,
+                    "width {w} at ({x0}, {z0}): its highest column"
+                );
             }
         }
         // The case the envelope exists for is common, not a corner: finer
         // tops standing over the coarser cell's.
-        assert!(above * 10 > checked / 5, "{above} finer tops over their cell of {}", checked / 5);
+        assert!(
+            above * 10 > checked / 5,
+            "{above} finer tops over their cell of {}",
+            checked / 5
+        );
     }
 
     /// **Under the max rule a cell stands at its highest column**, and so a

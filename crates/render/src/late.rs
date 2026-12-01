@@ -89,7 +89,13 @@ mod tests {
         let p = params();
         let eye = Vec3::new(0.0, 10.0, 8.0);
         // Level 1 reads level 0's band, 96 to 128 blocks.
-        for (x, want) in [(200.0, 0.0), (128.0, 0.0), (112.0, 0.5), (96.0, 1.0), (40.0, 1.0)] {
+        for (x, want) in [
+            (200.0, 0.0),
+            (128.0, 0.0),
+            (112.0, 0.5),
+            (96.0, 1.0),
+            (40.0, 1.0),
+        ] {
             let (min, max) = node_at(1, x);
             let r = late_rise(min, max, 1, eye, &p);
             assert!((r - want).abs() < 1e-6, "level 1 at {x}: {r}, want {want}");

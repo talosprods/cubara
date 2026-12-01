@@ -1173,7 +1173,9 @@ mod tests {
             let chunk = snapshot
                 .node_at(node, blocks)
                 .expect("the node holding the surface has ground");
-            let envelope = chunk.envelope().expect("a coarse node carries its envelope");
+            let envelope = chunk
+                .envelope()
+                .expect("a coarse node carries its envelope");
             let [ox, oy, oz] = node.world_origin();
             let cell = node.extent_chunks();
             assert_eq!((envelope.n, envelope.cell), (16, cell));
@@ -1192,7 +1194,10 @@ mod tests {
                 }
                 tops += 1;
                 let span = |f: fn(&cubara_voxel::Vertex) -> u32| {
-                    (quad.iter().map(f).min().unwrap(), quad.iter().map(f).max().unwrap())
+                    (
+                        quad.iter().map(f).min().unwrap(),
+                        quad.iter().map(f).max().unwrap(),
+                    )
                 };
                 let ((x0, x1), (z0, z1)) = (span(|v| v.x()), span(|v| v.z()));
                 let row = quad[0].y() as i32;
@@ -1205,12 +1210,23 @@ mod tests {
                 let rise = (highest - row).max(0) as u32;
                 rising += (rise > 0) as u32;
                 for v in quad {
-                    assert_eq!(v.rise(), rise, "level {level}, top over x {x0}..{x1} z {z0}..{z1}");
-                    assert_eq!((v.u(), v.v()), (z1 - z0, x1 - x0), "its extent at every corner");
+                    assert_eq!(
+                        v.rise(),
+                        rise,
+                        "level {level}, top over x {x0}..{x1} z {z0}..{z1}"
+                    );
+                    assert_eq!(
+                        (v.u(), v.v()),
+                        (z1 - z0, x1 - x0),
+                        "its extent at every corner"
+                    );
                 }
             }
         }
-        assert!(tops > 100 && rising * 4 > tops, "{rising} of {tops} tops rise");
+        assert!(
+            tops > 100 && rising * 4 > tops,
+            "{rising} of {tops} tops rise"
+        );
     }
 
     #[test]

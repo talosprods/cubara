@@ -2314,11 +2314,21 @@ mod tests {
         let placed = tree_placements(&[tree(10, -20, 31, 4, -2), tree(-7, 3, 55, 6, 3)]);
         assert_eq!(placed.len(), 2);
         assert_eq!(
-            (placed[0].base, placed[0].height, placed[0].morph, placed[0].rise),
+            (
+                placed[0].base,
+                placed[0].height,
+                placed[0].morph,
+                placed[0].rise
+            ),
             ([10, 31, -20], 4, -2, 3)
         );
         assert_eq!(
-            (placed[1].base, placed[1].height, placed[1].morph, placed[1].rise),
+            (
+                placed[1].base,
+                placed[1].height,
+                placed[1].morph,
+                placed[1].rise
+            ),
             ([-7, 55, 3], 6, 3, 4)
         );
     }

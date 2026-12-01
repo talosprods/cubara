@@ -589,12 +589,14 @@ impl Mesh {
             corners.sort_unstable();
             corners.dedup();
             let at = |i: &u32| self.vertices[*i as usize];
-            let (x0, x1) = corners.iter().map(at).fold((u32::MAX, 0), |(a, b), v| {
-                (a.min(v.x()), b.max(v.x()))
-            });
-            let (z0, z1) = corners.iter().map(at).fold((u32::MAX, 0), |(a, b), v| {
-                (a.min(v.z()), b.max(v.z()))
-            });
+            let (x0, x1) = corners
+                .iter()
+                .map(at)
+                .fold((u32::MAX, 0), |(a, b), v| (a.min(v.x()), b.max(v.x())));
+            let (z0, z1) = corners
+                .iter()
+                .map(at)
+                .fold((u32::MAX, 0), |(a, b), v| (a.min(v.z()), b.max(v.z())));
             let row = first.y() as i32;
             let high = span(z0, z1)
                 .flat_map(|z| span(x0, x1).map(move |x| (x, z)))
@@ -662,7 +664,10 @@ mod tests {
             assert_eq!(v.parent(), Some((4095, 1.0)), "the parent keeps the rise");
             let v = v.with_rise(rise / 2).without_parent();
             assert_eq!((v.rise(), v.parent()), (rise / 2, None));
-            assert_eq!(v.with_parent(3, 0.0).with_rise(rise).parent(), Some((3, 0.0)));
+            assert_eq!(
+                v.with_parent(3, 0.0).with_rise(rise).parent(),
+                Some((3, 0.0))
+            );
             assert_eq!((v.morph_level(), v.morph_delta()), (1, 1.5));
         }
         assert_eq!(base.rise(), 0);

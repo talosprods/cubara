@@ -158,7 +158,8 @@ mod tests {
                 .wrapping_add(1442695040888963407);
             (seed >> 33) % n
         };
-        let (mut late_nodes, mut columns, mut from_below, mut worst) = (0usize, 0u64, 0u64, f32::MAX);
+        let (mut late_nodes, mut columns, mut from_below, mut worst) =
+            (0usize, 0u64, 0u64, f32::MAX);
         for (name, start, look, seconds) in flights(&gen) {
             let mut t = 6.0;
             while t <= seconds {
@@ -166,7 +167,10 @@ mod tests {
                 let now: HashSet<NodeKey> = selection(eye).into_iter().collect();
                 for back in [1.0, 3.0, 6.0] {
                     let then = selection(eye_at(start, look, t - back));
-                    for node in then.into_iter().filter(|n| n.level >= 1 && !now.contains(n)) {
+                    for node in then
+                        .into_iter()
+                        .filter(|n| n.level >= 1 && !now.contains(n))
+                    {
                         let r = rise(node, eye);
                         if r <= 0.0 {
                             continue;
@@ -242,6 +246,9 @@ mod tests {
             "late nodes {late_nodes}, columns held {columns}, from below {from_below}, \
              least headroom {worst:.2} blocks"
         );
-        assert!(late_nodes > 500 && columns > 100_000, "{late_nodes} late nodes, {columns} columns");
+        assert!(
+            late_nodes > 500 && columns > 100_000,
+            "{late_nodes} late nodes, {columns} columns"
+        );
     }
 }

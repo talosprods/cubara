@@ -1935,7 +1935,13 @@ impl EnvProbe {
         })
     }
 
-    fn span(eye: glam::Vec3, dir: glam::Vec3, min: [f32; 3], max: [f32; 3], axes: &[usize]) -> Option<(f32, f32)> {
+    fn span(
+        eye: glam::Vec3,
+        dir: glam::Vec3,
+        min: [f32; 3],
+        max: [f32; 3],
+        axes: &[usize],
+    ) -> Option<(f32, f32)> {
         let (mut t0, mut t1) = (0.0f32, 4096.0f32);
         for &a in axes {
             let (o, d) = (eye[a], dir[a]);
@@ -2057,7 +2063,13 @@ impl EnvProbe {
                 3
             } else {
                 if self.others.len() < 40 {
-                    let hit = surface_hit(|x, z| gen.column_top(x, z), eye, dir.to_array(), 4096.0, 0.5);
+                    let hit = surface_hit(
+                        |x, z| gen.column_top(x, z),
+                        eye,
+                        dir.to_array(),
+                        4096.0,
+                        0.5,
+                    );
                     self.others.push(format!(
                         "frame {frame} t {t_s:.2} eye {eye:.1?} px ({}, {}) level-0 hit {:?}, {} late nodes",
                         pixel % width,
@@ -2332,7 +2344,9 @@ pub fn fly_with(
         settled.settle(flight, eye);
         if probe.on {
             probe.settled_frames += 1;
-            probe.settled_late_max = probe.settled_late_max.max(settled.nodes.drawn_late(eye).len());
+            probe.settled_late_max = probe
+                .settled_late_max
+                .max(settled.nodes.drawn_late(eye).len());
         }
         let reference = settled.renderer.read_frame()?;
         // `open_swaps` holds world-space boxes (the streaming side has no

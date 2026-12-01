@@ -473,7 +473,10 @@ mod tests {
                 // Nothing but the rise and the tile fields moves, and every
                 // corner keeps its own tile coordinate as drawn.
                 assert_eq!(a.tile(), b.tile(), "quad {q}");
-                assert_eq!((a.x(), a.y(), a.z(), a.face()), (b.x(), b.y(), b.z(), b.face()));
+                assert_eq!(
+                    (a.x(), a.y(), a.z(), a.face()),
+                    (b.x(), b.y(), b.z(), b.face())
+                );
                 assert_eq!(a.parent(), b.parent());
             }
             if before[0].face() != crate::mesh::Face::PosY {
@@ -481,8 +484,14 @@ mod tests {
                 continue;
             }
             tops += 1;
-            let (x0, x1) = (after.iter().map(|v| v.x()).min().unwrap(), after.iter().map(|v| v.x()).max().unwrap());
-            let (z0, z1) = (after.iter().map(|v| v.z()).min().unwrap(), after.iter().map(|v| v.z()).max().unwrap());
+            let (x0, x1) = (
+                after.iter().map(|v| v.x()).min().unwrap(),
+                after.iter().map(|v| v.x()).max().unwrap(),
+            );
+            let (z0, z1) = (
+                after.iter().map(|v| v.z()).min().unwrap(),
+                after.iter().map(|v| v.z()).max().unwrap(),
+            );
             let row = after[0].y() as i32;
             let mut high = row;
             for z in (z0 / cell as u32)..(z1 / cell as u32) {
@@ -491,8 +500,16 @@ mod tests {
                 }
             }
             for v in after {
-                assert_eq!(v.rise() as i32, high - row, "quad {q} over x {x0}..{x1}, z {z0}..{z1}");
-                assert_eq!((v.u(), v.v()), (z1 - z0, x1 - x0), "quad {q}: its extent at every corner");
+                assert_eq!(
+                    v.rise() as i32,
+                    high - row,
+                    "quad {q} over x {x0}..{x1}, z {z0}..{z1}"
+                );
+                assert_eq!(
+                    (v.u(), v.v()),
+                    (z1 - z0, x1 - x0),
+                    "quad {q}: its extent at every corner"
+                );
             }
         }
         assert!(tops >= 3, "the plain merges around the step: {tops} tops");

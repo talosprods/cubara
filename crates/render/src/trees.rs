@@ -1433,6 +1433,7 @@ mod tests {
             base,
             height: 5,
             morph: 0,
+            rise: 0,
         }
     }
 
@@ -1563,11 +1564,13 @@ mod tests {
             base: [15, 4, 2],
             height: 6,
             morph: 3,
+            rise: 0,
         };
         let sunk = TreePlacement {
             base: [1, 1, 1],
             height: 4,
             morph: -5,
+            rise: 0,
         };
         arena.insert(id, 0, [0; 3], TreeModel::Oak, vec![tall, sunk], node_aabb);
         let stored = arena.aabb_of(id).expect("just inserted");
@@ -1637,11 +1640,13 @@ mod tests {
                     base: [200, 12, -60],
                     height: 6,
                     morph: -2,
+                    rise: 0,
                 },
                 TreePlacement {
                     base: [255, 9, -1],
                     height: 4,
                     morph: 0,
+                    rise: 0,
                 },
             ],
             node_local_aabb,
@@ -1686,11 +1691,13 @@ mod tests {
                 base: [origin[0] + 37, 81, origin[2] + 99],
                 height: 6,
                 morph: 0,
+                rise: 0,
             },
             TreePlacement {
                 base: [origin[0] + 127, 140, origin[2]],
                 height: 4,
                 morph: 0,
+                rise: 0,
             },
         ];
         let id = NodeId {

@@ -3270,6 +3270,7 @@ mod tests {
                     base,
                     height: 5,
                     morph: 0,
+                    rise: 0,
                 })
                 .collect(),
             id,

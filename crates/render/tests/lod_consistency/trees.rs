@@ -1055,6 +1055,7 @@ pub fn two_boxes(setup: &Setup, site: TreeSite) -> cubara_render::TreeModelMesh 
                         layer: -1.0,
                         color,
                         open: 1.0,
+                        upper: 0.0,
                     });
                 }
                 mesh.indices.extend_from_slice(&[
