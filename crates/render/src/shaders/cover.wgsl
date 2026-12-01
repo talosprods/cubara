@@ -10,16 +10,20 @@
 // Nothing here is drawn at rest: no node is drawn that near
 // (`crates/render/src/late.rs`, which picks the nodes and their rise).
 //
-// Each top face is drawn as five instances (`instance_index`): the raised
-// face (0) and its walls at its low and high x (1, 2) and z (3, 4). How late
-// its node stands, 0 to 1 (`late_rise`), is `node_late` at the node's slot.
-// Each box is closed on its own --
-// its foot stands on the face it rises from, which the main pass draws -- so
-// it needs nothing of the nodes around it. A wall's corners come from the
+// Each top face that rises is drawn as three instances (`instance_index`):
+// the raised face (0), the wall across x on the eye's side (1) and the wall
+// across z on the eye's side (2) -- the faces of its box that can face the
+// eye, each drawn only when it does. The two walls behind are never seen past
+// the box's own faces, and from inside the box none is needed: a ray from
+// there meets the face the box stands on, which the main pass draws, or
+// leaves the box where no finer ground stands over it. How late its node
+// stands, 0 to 1 (`late_rise`), is `node_late` at the node's slot. Each box
+// is closed on its own -- its foot stands on the face it rises from -- so it
+// needs nothing of the nodes around it. A wall's corners come from the
 // face's own: every corner of a top face carries the face's extent in its
 // tile fields (`Mesh::bake_rises`) and says by its corner bits which side it
-// is on. A face that does not rise, and a face that is not a top, is drawn
-// nowhere.
+// is on. The arena draws only the tops that rise (`Mesh::rising_tops`); a
+// face that does not, and a face that is not a top, is drawn nowhere.
 //
 // Lit as the trees are (`trees.wgsl`): from the frame uniform -- the sun, the
 // hemisphere ambient (`face.wgsl`'s `face_brightness`), fog and haze as
@@ -114,6 +118,28 @@ fn vs_cover(in: VsIn, @builtin(instance_index) instance: u32) -> VsOut {
     let x = x0 + b * extent_x;
     let z = z0 + a * extent_z;
 
+    // Which of the box's faces this instance is, and whether it faces the
+    // eye -- decided per face, from what all four corners share (the face's
+    // row, its sides), so a face is drawn whole or not at all.
+    let eye = frame.eye.xyz;
+    let high_x = eye.x > x0 + 0.5 * extent_x;
+    let high_z = eye.z > z0 + 0.5 * extent_z;
+    var faces_eye: bool;
+    switch part {
+        case 0u: {
+            faces_eye = eye.y > on_lattice.y + lift;
+        }
+        case 1u: {
+            faces_eye = select(eye.x < x0, eye.x > x0 + extent_x, high_x);
+        }
+        default: {
+            faces_eye = select(eye.z < z0, eye.z > z0 + extent_z, high_z);
+        }
+    }
+    if (!faces_eye) {
+        return out;
+    }
+
     var p: vec3<f32>;
     var n: vec3<f32>;
     var uv: vec2<f32>;
@@ -128,18 +154,18 @@ fn vs_cover(in: VsIn, @builtin(instance_index) instance: u32) -> VsOut {
             let ao_floor_scaled = mix(frame.ambient.z, 1.0, 1.0 - 1.0 / ao_width);
             shade = mix(ao_floor_scaled, 1.0, f32(ao_raw) / 3.0);
         }
-        case 1u, 2u: {
-            // A wall across x: along z by `a`, up by `b`.
-            let wx = select(x0, x0 + extent_x, part == 2u);
+        case 1u: {
+            // The wall across x on the eye's side: along z by `a`, up by `b`.
+            let wx = select(x0, x0 + extent_x, high_x);
             p = vec3<f32>(wx, foot + b * lift, z);
-            n = vec3<f32>(select(-1.0, 1.0, part == 2u), 0.0, 0.0);
+            n = vec3<f32>(select(-1.0, 1.0, high_x), 0.0, 0.0);
             uv = vec2<f32>(a * extent_z, (1.0 - b) * lift);
         }
         default: {
-            // A wall across z: along x by `b`, up by `a`.
-            let wz = select(z0, z0 + extent_z, part == 4u);
+            // The wall across z on the eye's side: along x by `b`, up by `a`.
+            let wz = select(z0, z0 + extent_z, high_z);
             p = vec3<f32>(x, foot + a * lift, wz);
-            n = vec3<f32>(0.0, 0.0, select(-1.0, 1.0, part == 4u));
+            n = vec3<f32>(0.0, 0.0, select(-1.0, 1.0, high_z));
             uv = vec2<f32>(b * extent_x, (1.0 - a) * lift);
         }
     }

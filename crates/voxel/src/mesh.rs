@@ -570,8 +570,10 @@ impl Mesh {
     /// vertices are its own (the greedy mesher emits four per quad), so the
     /// rise of one face never reaches another. Faces of other directions
     /// are left as they are: the cover pass raises tops and closes their
-    /// sides itself (`cover.wgsl`). Works on the vertices alone, so it can
-    /// run before or after [`group_by_face`](Self::group_by_face).
+    /// sides itself (`cover.wgsl`). In a mesh grouped by face
+    /// ([`group_by_face`](Self::group_by_face), as the mesher leaves every
+    /// mesh) the tops that rise go first in their run, which is all the
+    /// cover pass draws ([`rising_tops`](Self::rising_tops)).
     pub fn bake_rises(&mut self, envelope: &Envelope) {
         debug_assert_eq!(self.indices.len() % 6, 0, "a mesh of whole quads");
         let span = |lo: u32, hi: u32| {
@@ -614,6 +616,45 @@ impl Mesh {
                 *v = v.with_rise(rise).with_tile(extent.0, extent.1);
             }
         }
+        // The tops that rise first in their run, each side in the order it
+        // was: the cover pass draws only them ([`rising_tops`](Self::rising_tops)),
+        // the main pass the run whole, whose order no frame shows.
+        if let Some((start, end)) = self.top_run() {
+            let vertices = &self.vertices;
+            let (rising, flat): (Vec<&[u32]>, Vec<&[u32]>) = self.indices[start..end]
+                .chunks(6)
+                .partition(|q| vertices[q[0] as usize].rise() > 0);
+            let ordered: Vec<u32> = rising.into_iter().chain(flat).flatten().copied().collect();
+            self.indices[start..end].copy_from_slice(&ordered);
+        }
+    }
+
+    /// The run of the top faces' indices ([`Face::PosY`]) in a mesh grouped
+    /// by face, as `start..end`; `None` for one that is not.
+    fn top_run(&self) -> Option<(usize, usize)> {
+        if !self.is_grouped_by_face() {
+            return None;
+        }
+        let k = Face::DRAW_ORDER
+            .iter()
+            .position(|&f| f == Face::PosY)
+            .expect("the tops are drawn");
+        let start: usize = self.face_indices[..k].iter().map(|&n| n as usize).sum();
+        Some((start, start + self.face_indices[k] as usize))
+    }
+
+    /// **The top faces that rise when the node is drawn late**, as
+    /// `(first_index, index_count)`: the start of the top faces' run, where
+    /// [`bake_rises`](Self::bake_rises) puts them -- what the cover pass
+    /// draws (issue #423); a count of 0 for a mesh none of whose tops rise,
+    /// `None` for a mesh not grouped by face.
+    pub fn rising_tops(&self) -> Option<(u32, u32)> {
+        let (start, end) = self.top_run()?;
+        let rising = self.indices[start..end]
+            .chunks(6)
+            .take_while(|q| self.vertices[q[0] as usize].rise() > 0)
+            .count();
+        Some((start as u32, (rising * 6) as u32))
     }
 
     /// Reorder the quads so all of one [`Face`] direction come together, in

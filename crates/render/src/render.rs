@@ -2059,9 +2059,10 @@ pub fn origins_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout
 }
 
 /// The cover pass's pipeline (`cover.wgsl`, issue #423): the terrain's
-/// vertices and bind groups, each top face of a late node drawn as five
-/// instances -- the face raised and its four walls -- with no face culled,
-/// since a wall's winding is not kept. Lit from the frame uniform like the
+/// vertices and bind groups, each top face of a late node that rises drawn
+/// as three instances -- the face raised and the walls on the eye's side --
+/// each only where it faces the eye, which the shader decides (a wall's
+/// winding is not kept, so the rasterizer culls nothing). Lit from the frame uniform like the
 /// trees (no `override` constants), so a lighting change rebuilds nothing
 /// here. Drawn directly, never indirectly: it reads `instance_index`
 /// (`scripts/check-architecture.sh`'s Rule 5). How late each node stands

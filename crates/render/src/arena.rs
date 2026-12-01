@@ -284,6 +284,10 @@ struct NodeSlot {
     /// to cover, which the cover pass never draws, and how far up its
     /// culling box grows while it is late.
     max_rise: u32,
+    /// The top faces that rise, as `(first_index, index_count)` in the
+    /// arena's index buffer ([`Mesh::rising_tops`]): what the cover pass
+    /// draws of this node.
+    rising_tops: (u32, u32),
 }
 
 impl NodeSlot {
@@ -434,24 +438,6 @@ fn facing_runs(
     if let Some((first, n)) = run {
         emit(first, n);
     }
-}
-
-/// A slot's top faces ([`Face::PosY`](cubara_voxel::Face::PosY)), as
-/// `(first_index, index_count)`: their run in a mesh grouped by face, or the
-/// whole mesh for one that was not (the cover pass draws only the tops of
-/// what it is given, `cover.wgsl`).
-fn top_faces(slot: &NodeSlot) -> (u32, u32) {
-    let Some(counts) = slot.face_indices else {
-        return (slot.first_index, slot.index_count);
-    };
-    let mut start = slot.first_index;
-    for (count, face) in counts.into_iter().zip(cubara_voxel::Face::DRAW_ORDER) {
-        if face == cubara_voxel::Face::PosY {
-            return (start, count);
-        }
-        start += count;
-    }
-    (start, 0)
 }
 
 /// First-fit free-list suballocator over a fixed capacity of fixed-size units
@@ -935,6 +921,12 @@ impl ChunkArena {
                 face_indices: mesh.is_grouped_by_face().then_some(mesh.face_indices),
                 lift: 0.0,
                 max_rise: mesh.vertices.iter().map(|v| v.rise()).max().unwrap_or(0),
+                // A mesh not grouped by face is drawn whole: the shader
+                // draws only the tops that rise of what it is given.
+                rising_tops: mesh.rising_tops().map_or(
+                    (first_index, index_count),
+                    |(start, count)| (first_index + start, count),
+                ),
             },
         );
         true
@@ -1159,10 +1151,11 @@ impl ChunkArena {
     /// resident node standing late at this frame's eye -- its rise
     /// ([`crate::late::late_rise`], from the finer level's band and eye) over
     /// 0 -- with a top face that rises, in view once its culling box is
-    /// grown up by how far its faces rise. Its top faces (the whole mesh,
-    /// for one that was never grouped by face: the shader draws only tops)
-    /// and its rise, for [`encode_covers`](Self::encode_covers). At rest
-    /// none: no node is drawn that near.
+    /// grown up by how far its faces rise. Its top faces that rise (the
+    /// whole mesh, for one that was never grouped by face: the shader draws
+    /// only tops that rise) and its rise, for
+    /// [`encode_covers`](Self::encode_covers). At rest none: no node is
+    /// drawn that near.
     fn prepare_covers(&mut self, queue: &wgpu::Queue, frustum: &Frustum) {
         self.covers.clear();
         // The slots the last frame set, back to 0, and the range written.
@@ -1200,7 +1193,7 @@ impl ChunkArena {
             if !frustum.intersects_aabb(&shown) {
                 continue;
             }
-            let (first_index, index_count) = top_faces(slot);
+            let (first_index, index_count) = slot.rising_tops;
             if index_count == 0 {
                 continue;
             }
@@ -1233,9 +1226,10 @@ impl ChunkArena {
         &self.late
     }
 
-    /// Draw the cover pass (issue #423): each late node's top faces, five
-    /// instances a face -- the face raised and its four walls
-    /// (`cover.wgsl`), how late it stands read by its slot. **Direct
+    /// Draw the cover pass (issue #423): each late node's top faces that
+    /// rise, three instances a face -- the face raised and the two walls on
+    /// the eye's side, each where it faces the eye (`cover.wgsl`), how late
+    /// it stands read by its slot. **Direct
     /// draws**: the shader reads `instance_index`, which an indirect draw on
     /// D3D12 without indirect validation would not hand over right
     /// (`instance.rs`). The caller has set the cover pipeline and its bind
@@ -1250,7 +1244,7 @@ impl ChunkArena {
             pass.draw_indexed(
                 draw.first_index..draw.first_index + draw.index_count,
                 draw.base_vertex,
-                0..5,
+                0..3,
             );
         }
     }

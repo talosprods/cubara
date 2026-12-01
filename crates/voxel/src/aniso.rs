@@ -510,6 +510,36 @@ mod tests {
             }
         }
         assert!(tops >= 3, "the plain merges around the step: {tops} tops");
+
+        // The tops that rise come first in their run, which holds the same
+        // quads as before: what the cover pass draws is every top that
+        // rises and nothing else (`Mesh::rising_tops`).
+        let k = crate::mesh::Face::DRAW_ORDER
+            .iter()
+            .position(|&f| f == crate::mesh::Face::PosY)
+            .unwrap();
+        let start: usize = baked.face_indices[..k].iter().map(|&n| n as usize).sum();
+        let run = start..start + baked.face_indices[k] as usize;
+        let rises = |q: &[u32]| baked.vertices[q[0] as usize].rise() > 0;
+        let rising = baked.indices[run.clone()].chunks(6).filter(|q| rises(q)).count();
+        assert!(
+            rising > 0 && rising < tops,
+            "{rising} of {tops} tops rise: the fixture shows both"
+        );
+        assert_eq!(
+            baked.rising_tops(),
+            Some((start as u32, (rising * 6) as u32)),
+            "every top that rises, first in its run"
+        );
+        assert!(baked.indices[start..start + rising * 6]
+            .chunks(6)
+            .all(rises));
+        let quads = |m: &crate::mesh::Mesh| {
+            let mut q: Vec<Vec<u32>> = m.indices[run.clone()].chunks(6).map(<[u32]>::to_vec).collect();
+            q.sort();
+            q
+        };
+        assert_eq!(quads(&baked), quads(&built), "the same tops, reordered");
     }
 
     /// Issue #423: a lattice with rows taller than a block, cut off at its

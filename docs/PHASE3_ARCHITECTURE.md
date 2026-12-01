@@ -3937,15 +3937,20 @@ envelope at any factor (`a_cells_envelope_stands_over_every_finer_level_at_every
 A tree stands on its trunk's column at every level, so the same bound holds
 its foot.
 
-**How it is drawn: the cover pass** (`cover.wgsl`). The node's top faces are
-drawn a second time, each as five instances: the face raised by
-`late * rise` and its four walls down to where the face stands.
+**How it is drawn: the cover pass** (`cover.wgsl`). The node's top faces
+that rise are drawn a second time, each as a box: the face raised by
+`late * rise` and its four walls down to where the face stands -- of which
+three instances draw what can face the eye, the raised face and the wall
+across x and across z on the eye's side, each only where it does.
 
 - *Closed on its own.* A box's foot is the face it rises from, which the main
   pass draws, and its walls close it on every side, so it needs nothing of
   the nodes beside it, above or below -- no seam to keep, whatever level or
   lateness they have. A ray that reaches ground the finished frame has
-  enters a box or the node's own surface first.
+  enters a box or the node's own surface first. Seen from outside, a box
+  shows only the faces that face the eye; from inside it needs none: a ray
+  from there meets the face the box stands on, which the main pass draws,
+  or leaves the box where no finer ground stands over it.
 - *The rise per face* (`Vertex::with_rise`, word 3's bits 21 to 30, whole
   blocks): baked by `Mesh::bake_rises` from the node's envelope, which its
   generation works out over the columns it reads anyway
@@ -3959,8 +3964,9 @@ drawn a second time, each as five instances: the face raised by
 - *Picked on the CPU, drawn directly.* The arena lists the resident nodes
   standing late and in view once their box is grown by their rise, writes
   how late each stands into a buffer by slot (the origins group's second
-  binding), and draws their top faces with five instances each. At rest
-  the list is empty: no draw, no state change, no write.
+  binding), and draws their top faces that rise -- first in their run
+  since the bake (`Mesh::rising_tops`) -- with three instances each. At
+  rest the list is empty: no draw, no state change, no write.
 - *Lit as the trees are*, from the frame uniform: the raised face with its
   own shade, the walls open.
 
@@ -4027,8 +4033,8 @@ empty and not drawn at all. The boxes need none of that.
 - *On the mesh worker*: one maximum per cell over the columns the node's
   generation reads anyway, and one pass over the top faces to bake the
   rises; the trees read theirs off the same numbers.
-- *While late*: per late node in view, one direct draw of its top faces,
-  five instances each, and its trees' upper corners lifted.
+- *While late*: per late node in view, one direct draw of its top faces
+  that rise, three instances each, and its trees' upper corners lifted.
   TBD (the slow flight).
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
