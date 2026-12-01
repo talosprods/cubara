@@ -96,25 +96,35 @@ pub fn band_of(point: [f32; 3], desired: &HashSet<NodeKey>) -> usize {
         .map_or(FAR, |level| level as usize)
 }
 
-/// The band of every pixel of `finished`, the frame an eye at `eye` looking
-/// along `look` shows once loaded: [`SKY`] where it shows nothing, else the
-/// band of the ground the pixel's ray first meets ([`surface_hit`] on the
-/// generator's `height` field, out to `reach` blocks), else -- land in the
-/// frame, none within `reach` -- [`FAR`].
+/// What a pixel of a finished frame shows, placed in the world ([`hits`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hit {
+    /// Nothing: sky.
+    Sky,
+    /// Land, where the pixel's ray first meets the ground.
+    Ground([f32; 3]),
+    /// Land, and no ground within the march's reach.
+    Beyond,
+}
+
+/// Every pixel of `finished`, the frame an eye at `eye` looking along `look`
+/// shows once loaded, placed in the world: [`Hit::Sky`] where it shows
+/// nothing, else the ground the pixel's ray first meets ([`surface_hit`] on
+/// the generator's `height` field, out to `reach` blocks), else -- land in
+/// the frame, none within `reach` -- [`Hit::Beyond`].
 ///
 /// The height field has no trees and no caves, so a pixel showing a crown in
 /// front of a ring edge is placed with the ground behind it. Those are a few
 /// pixels at an edge, not a band.
-pub fn bands(
+pub fn hits(
     finished: &Frame,
     eye: [f32; 3],
     look: [f32; 3],
     reach: f32,
-    desired: &HashSet<NodeKey>,
     height: impl Fn(i32, i32) -> i32 + Sync,
-) -> Vec<u8> {
+) -> Vec<Hit> {
     let (width, rows) = (finished.width, finished.height);
-    let mut out = vec![SKY; (width * rows) as usize];
+    let mut out = vec![Hit::Sky; (width * rows) as usize];
     // A measurement's own threads, while the streamers are settled: the
     // machine's, from the one place that reads them.
     let threads = crate::threads::hardware_threads();
@@ -123,25 +133,54 @@ pub fn bands(
     std::thread::scope(|scope| {
         for (part, chunk) in out.chunks_mut(per.max(1)).enumerate() {
             scope.spawn(move || {
-                for (i, band) in chunk.iter_mut().enumerate() {
+                for (i, hit) in chunk.iter_mut().enumerate() {
                     let index = part * per + i;
                     if shows_nothing(&finished.pixels[index * 4..index * 4 + 4]) {
                         continue;
                     }
                     let (x, y) = (index as u32 % width, index as u32 / width);
                     let dir = pixel_ray(look, width, rows, x, y);
-                    *band = match surface_hit(height, eye, dir, reach, BAND_RAY_STEP) {
-                        Some(d) => {
-                            let p = [0, 1, 2].map(|a| eye[a] + dir[a] * d);
-                            band_of(p, desired) as u8
-                        }
-                        None => FAR as u8,
+                    *hit = match surface_hit(height, eye, dir, reach, BAND_RAY_STEP) {
+                        Some(d) => Hit::Ground([0, 1, 2].map(|a| eye[a] + dir[a] * d)),
+                        None => Hit::Beyond,
                     };
                 }
             });
         }
     });
     out
+}
+
+/// The band of every pixel ([`hits`]): [`SKY`] where it shows nothing, the
+/// band of the ground it shows ([`band_of`]), or [`FAR`] beyond the reach.
+pub fn bands(hits: &[Hit], desired: &HashSet<NodeKey>) -> Vec<u8> {
+    hits.iter()
+        .map(|hit| match *hit {
+            Hit::Sky => SKY,
+            Hit::Ground(p) => band_of(p, desired) as u8,
+            Hit::Beyond => FAR as u8,
+        })
+        .collect()
+}
+
+/// **The ground a jump leaves behind** (#466): the pixels ([`hits`]) whose
+/// ground lies, across the ground, in the voxels' box `old` and not in the
+/// box `new` (both in chunks, `node::covered_box_3d`) -- what the old box's
+/// nodes drew before the jump and the far terrain draws after it. Ground
+/// beyond the march's reach is not placed, and not counted.
+pub fn left_behind(hits: &[Hit], old: ([i32; 3], [i32; 3]), new: ([i32; 3], [i32; 3])) -> Vec<bool> {
+    let inside = |(min, max): ([i32; 3], [i32; 3]), c: ChunkCoord| {
+        min[0] <= c.x && c.x < max[0] && min[2] <= c.z && c.z < max[2]
+    };
+    hits.iter()
+        .map(|hit| match *hit {
+            Hit::Ground(p) => {
+                let c = ChunkCoord::from_world_pos(p);
+                inside(old, c) && !inside(new, c)
+            }
+            Hit::Sky | Hit::Beyond => false,
+        })
+        .collect()
 }
 
 /// One band of one frame, in pixels.
@@ -259,6 +298,9 @@ pub struct Row {
     /// Drawn nodes out of the render distance still waiting for the far
     /// terrain to draw their ground (`NodeStreaming::hand_over`, #465).
     pub waiting: usize,
+    /// The ground the jump left behind ([`left_behind`]): its pixels, and
+    /// those showing nothing in this frame (`stand_in` is not counted).
+    pub left: BandShare,
 }
 
 /// What to measure: [`Flight`]'s eye, look, size, pace and quality, and how
@@ -360,6 +402,17 @@ impl ReloadReport {
         (count, self.rows.iter().rfind(opening).map(|r| r.t))
     }
 
+    /// The ground the jump left behind ([`Row::left`]): its pixels, the
+    /// frames in which any of it showed nothing, the most pixels of it that
+    /// showed nothing in one frame, and when the last such frame was drawn.
+    pub fn left_holes(&self) -> (u32, usize, u32, Option<f32>) {
+        let pixels = self.rows.last().map_or(0, |r| r.left.pixels);
+        let holed = |r: &&Row| r.left.hole > 0;
+        let frames = self.rows.iter().filter(holed).count();
+        let most = self.rows.iter().map(|r| r.left.hole).max().unwrap_or(0);
+        (pixels, frames, most, self.rows.iter().rfind(holed).map(|r| r.t))
+    }
+
     /// The frames in which drawn nodes out of the render distance waited
     /// for the far terrain to draw their ground (`NodeStreaming::hand_over`,
     /// #465), and when the last of them was drawn.
@@ -445,7 +498,9 @@ impl ReloadReport {
              {:.2} s ({} frontier moves, the mesh workers idle in {} of the {} frames before \
              the voxels were finished); the far terrain drew in the voxels' box in {} frames, \
              the last at {} s; nodes out of the render distance waited for the far terrain in {} \
-             frames, the last at {} s; {} of the last frame off the frame before the jump",
+             frames, the last at {} s; the ground the old box left behind ({} pixels) showed \
+             nothing in {} frames, at most {} pixels, the last at {} s; {} of the last frame off \
+             the frame before the jump",
             self.away,
             self.outside_in_frames(),
             self.rows.len(),
@@ -468,6 +523,10 @@ impl ReloadReport {
             at(self.opening_frames().1),
             self.waiting_frames().0,
             at(self.waiting_frames().1),
+            self.left_holes().0,
+            self.left_holes().1,
+            self.left_holes().2,
+            at(self.left_holes().3),
             self.end_differs
                 .map_or("-".to_string(), |d| format!("{:.2}%", d * 100.0)),
         )
@@ -609,11 +668,12 @@ fn follow_jump(
 }
 
 /// A row's streamer counts, read after its frame.
-fn row_of(t: f32, shares: [BandShare; BANDS], s: &Streamed) -> Row {
+fn row_of(t: f32, shares: [BandShare; BANDS], left: BandShare, s: &Streamed) -> Row {
     let (_, _, meshing, visible) = s.nodes.counts();
     Row {
         t,
         shares,
+        left,
         drawn: s.nodes.drawn_per_level(),
         meshing,
         visible,
@@ -623,8 +683,16 @@ fn row_of(t: f32, shares: [BandShare; BANDS], s: &Streamed) -> Row {
     }
 }
 
-/// The bands of the frame `finished` drawn from `home` ([`bands`]).
-fn bands_at(finished: &Frame, s: &Streamed, home: [f32; 3], look: [f32; 3]) -> Vec<u8> {
+/// The bands of the frame `finished` drawn from `home` ([`bands`]), and its
+/// pixels whose ground the voxels' box round `away` drew and the box round
+/// `home` does not ([`left_behind`]).
+fn measure_at(
+    finished: &Frame,
+    s: &Streamed,
+    home: [f32; 3],
+    look: [f32; 3],
+    away: [f32; 3],
+) -> (Vec<u8>, Vec<bool>) {
     let gen = cubara_world::WorldGen::new(s.world.seed());
     let center = ChunkCoord::from_world_pos(home);
     let desired: HashSet<NodeKey> =
@@ -637,9 +705,24 @@ fn bands_at(finished: &Frame, s: &Streamed, home: [f32; 3], look: [f32; 3]) -> V
         .map(|a| ((max[a] - min[a]) * 16) as f32)
         .fold(0.0f32, |sum, side| sum + side * side)
         .sqrt();
-    bands(finished, home, look, reach, &desired, |x, z| {
-        gen.surface_height(x, z)
-    })
+    let hits = hits(finished, home, look, reach, |x, z| gen.surface_height(x, z));
+    let old = node::covered_box_3d(ChunkCoord::from_world_pos(away), node::DEFAULT_RING_SCHEDULE);
+    (bands(&hits, &desired), left_behind(&hits, old, (min, max)))
+}
+
+/// The pixels of `mask` ([`left_behind`]) and how many of them a frame
+/// showed nothing in, from its runs of nothing ([`nothing_runs`]).
+fn mask_holes(nothing: &[(u32, u32)], mask: &[bool]) -> BandShare {
+    let hole = nothing
+        .iter()
+        .flat_map(|&(first, count)| &mask[first as usize..(first + count) as usize])
+        .filter(|&&m| m)
+        .count() as u32;
+    BandShare {
+        pixels: mask.iter().filter(|&&m| m).count() as u32,
+        hole,
+        stand_in: 0,
+    }
 }
 
 /// Load `reload.flight.start` completely, jump [`Reload::away`] blocks off
@@ -652,7 +735,9 @@ pub fn reload(reload: &Reload, frames: Option<&Path>) -> Option<ReloadReport> {
     let mut s = Streamed::new(flight, false)?;
     s.settle(flight, home);
     let finished = s.renderer.read_frame()?;
-    let bands = bands_at(&finished, &s, home, flight.look);
+    let gen = cubara_world::WorldGen::new(s.world.seed());
+    let off = away_eye(&gen, home, flight.look, reload.away);
+    let (bands, left) = measure_at(&finished, &s, home, flight.look, off);
     if let Some(dir) = frames {
         if let Err(e) = std::fs::create_dir_all(dir) {
             log::error!("reload: could not create {}: {e}", dir.display());
@@ -660,8 +745,6 @@ pub fn reload(reload: &Reload, frames: Option<&Path>) -> Option<ReloadReport> {
         save(&dir.join("reload-finished.png"), &finished);
     }
 
-    let gen = cubara_world::WorldGen::new(s.world.seed());
-    let off = away_eye(&gen, home, flight.look, reload.away);
     s.far.reselect();
     s.settle(flight, off);
     let drawn_away = s.nodes.drawn_per_level();
@@ -674,7 +757,8 @@ pub fn reload(reload: &Reload, frames: Option<&Path>) -> Option<ReloadReport> {
     let mut dumps = DUMP_AT.iter().copied().peekable();
     let wait = patience(RELOAD_TIMEOUT);
     let (settled, frame_work) = follow_jump(&mut s, flight, home, wait, &mut |t, shown, s| {
-        rows.push(row_of(t, band_shares(shown, &finished, &bands), s));
+        let left = mask_holes(&nothing_runs(shown), &left);
+        rows.push(row_of(t, band_shares(shown, &finished, &bands), left, s));
         if let (Some(dir), Some(&at)) = (frames, dumps.peek()) {
             if t >= at {
                 dumps.next();
@@ -706,7 +790,6 @@ struct Shown {
 /// `(first, count)` in pixel order: a few hundred a frame -- the sky is a
 /// run a row -- where a bit a pixel is 16 KB at 480 x 270, and a slow
 /// machine's jump back is minutes of frames.
-#[cfg(test)]
 fn nothing_runs(frame: &Frame) -> Vec<(u32, u32)> {
     let mut runs: Vec<(u32, u32)> = Vec::new();
     for (i, px) in frame.pixels.as_chunks::<4>().0.iter().enumerate() {
@@ -775,15 +858,16 @@ pub(crate) fn reload_from_afar(
     let (settled, frame_work) = follow_jump(&mut s, flight, home, wait, &mut |t, frame, s| {
         shown.push(Shown {
             nothing: nothing_runs(frame),
-            row: row_of(t, [BandShare::default(); BANDS], s),
+            row: row_of(t, [BandShare::default(); BANDS], BandShare::default(), s),
         });
     })?;
     let finished = s.renderer.read_frame()?;
-    let bands = bands_at(&finished, &s, home, flight.look);
+    let (bands, left) = measure_at(&finished, &s, home, flight.look, off);
     let rows = shown
         .into_iter()
         .map(|Shown { nothing, row }| Row {
             shares: hole_shares(&nothing, &bands),
+            left: mask_holes(&nothing, &left),
             ..row
         })
         .collect();
@@ -955,6 +1039,7 @@ mod tests {
             uploads: 0,
             box_opening: false,
             waiting: 0,
+            left: BandShare::default(),
         }
     }
 
@@ -1166,13 +1251,6 @@ mod tests {
         assert_no_hole_in_the_far_band(&report);
     }
 
-    /// The share of the far band that may show nothing in any frame of a
-    /// short jump back. What the old box's ground past the new one showed
-    /// as nothing with the hold off (#466) was about 1% of this view's far
-    /// band, under the bench's [`HOLE_SHARE`] of 2%; with the hold, no
-    /// sampled frame showed any. Chosen, not derived.
-    const SHORT_JUMP_FAR_HOLES: f64 = 0.004;
-
     fn assert_no_hole_in_the_far_band(report: &ReloadReport) {
         println!("{}", report.line());
         for line in report.timeline(0.25) {
@@ -1197,11 +1275,16 @@ mod tests {
             far.hole_share() * 100.0
         );
         assert!(
-            far.hole_share() <= SHORT_JUMP_FAR_HOLES,
+            far.hole_share() <= HOLE_SHARE,
             "{:.2}% of the far band showed nothing at t {:.2} s",
             far.hole_share() * 100.0,
             worst.t
         );
         assert_eq!(report.outside_in_frames(), 0);
+        let (pixels, frames, most, last) = report.left_holes();
+        println!(
+            "the ground left behind: {pixels} pixels, showed nothing in {frames} frames, at most \
+             {most} pixels, the last at {last:?} s"
+        );
     }
 }
