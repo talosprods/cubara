@@ -4026,7 +4026,8 @@ empty and not drawn at all. The boxes need none of that.
 
 - *At rest nothing changes.* The gate's four flights at normal speed show
   FLICKER 0 and HOLES 0 in every one (low 0 of 1,197 frames, high 0 of
-  1,194, down 0 of 886, peak 0 of 1,779). The goldens: GOLDENS_TBD.
+  1,194, down 0 of 886, peak 0 of 1,779). The goldens all pass, and none
+  was made again.
 - *Late, on the CPU*: `a_late_node_stands_over_all_that_replaces_it` holds
   542,342 columns under 19,160 nodes 1, 3 and 6 seconds late along the
   gate flights; the least headroom is 0.00 blocks (a column that is its
