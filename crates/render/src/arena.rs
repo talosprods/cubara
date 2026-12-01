@@ -628,9 +628,21 @@ fn merge_runs(runs: &[(u32, u32)], gap: u32) -> Vec<(u32, u32)> {
     out
 }
 
-/// How many unchanged slots a flush writes again to save a write
-/// ([`merge_runs`]). TO BE SET from `lift_flush_cost_report`.
-pub const LIFT_MERGE_GAP: u32 = 0;
+/// **How many unchanged slots a flush writes again to save a write**
+/// ([`merge_runs`], #477): runs of sliding slots at most this far apart go
+/// up in one `write_buffer`. wgpu makes a staging buffer for every write,
+/// so a write costs something of its own besides its bytes: on the M3, 2.3
+/// to 5.7 us a write, and a slot's 16 bytes about 1.7 ns
+/// (`lift_flush_cost_report`), so closing a gap is the cheaper up to some
+/// 1,400 to 3,400 slots. On the low flight's slides -- 31 sliding slots in
+/// 30 runs over 1,400 at p50, 115 in 110 over 1,790 at p99 -- that is one
+/// write a frame, 0.013 ms, where a write a run took 0.072 and 0.258 ms;
+/// with 2,000 sliding over every slot (#380's budget case), 0.037 ms
+/// against 4.97. **Chosen, not derived**: a power of two under the
+/// break-even, so that slides in clusters further apart than that -- where
+/// one write of the range would be mostly unchanged slots -- are written
+/// apart.
+pub const LIFT_MERGE_GAP: u32 = 1_024;
 
 impl LiftedSlots {
     fn new() -> Self {

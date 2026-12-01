@@ -3353,19 +3353,27 @@ mod tests {
         assert_eq!((origin[1], aabb.min.y), (32.0 - 4096.0, 32.0 - 4096.0));
     }
 
-    /// **A flush writes the sliding nodes' origins and nothing else**
-    /// (#477): slots come from a last-in-first-out free list, so after
-    /// some streaming the sliding nodes' slots are scattered; the flush
-    /// writes each run of them, not the range from the lowest to the
-    /// highest. The bytes counted are those handed to the writes.
+    /// **A flush writes the sliding nodes' origins, and of the slots between
+    /// them only the gaps it may close** (#477). Slots come from a
+    /// last-in-first-out free list, so after some streaming the sliding
+    /// nodes' slots are scattered. A write costs more than
+    /// [`LIFT_MERGE_GAP`](crate::arena::LIFT_MERGE_GAP) slots' bytes
+    /// (`lift_flush_cost_report`), so runs of sliding slots at most that far
+    /// apart go up in one write, the unchanged slots between them written
+    /// again from the arena's own copy; runs further apart are written
+    /// apart, never the range between them, which is what one write of the
+    /// range (#470) did. The bytes counted are those handed to the writes.
     #[test]
-    fn a_flush_writes_only_the_sliding_nodes_origins() {
+    fn a_flush_writes_the_sliding_nodes_origins_and_only_the_gaps_it_may() {
+        use crate::arena::{LiftFlush, LIFT_MERGE_GAP};
         let pose = CameraPose {
             eye: glam::DVec3::new(8.0, 80.0, 8.0),
             look_dir: glam::Vec3::NEG_Z,
         };
         let Some((mut r, _assets)) = Renderer::offscreen(16, 16, pose, ArenaCapacity::FLOOR) else {
-            crate::headless::skip_or_require_gpu("a_flush_writes_only_the_sliding_nodes_origins");
+            crate::headless::skip_or_require_gpu(
+                "a_flush_writes_the_sliding_nodes_origins_and_only_the_gaps_it_may",
+            );
             return;
         };
         let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
@@ -3379,19 +3387,20 @@ mod tests {
             level: 0,
             pos: [x, 0, 0],
         };
-        for x in 0..10 {
+        let insert = |r: &mut Renderer, x: i32| {
             assert!(r
                 .arena
                 .insert(&r.queue, id(x), [16 * x, 0, 0], 1.0, &mesh, local));
+        };
+        for x in 0..10 {
+            insert(&mut r, x);
         }
         // Slots 1, 4 and 7 freed and taken again: 7, 4, 1.
         for x in [1, 4, 7] {
             r.arena.remove(id(x));
         }
         for x in [11, 14, 17] {
-            assert!(r
-                .arena
-                .insert(&r.queue, id(x), [16 * x, 0, 0], 1.0, &mesh, local));
+            insert(&mut r, x);
         }
         assert_eq!(
             [11, 14, 17, 2].map(|x| r.arena.node_index(id(x))),
@@ -3399,29 +3408,72 @@ mod tests {
         );
         assert_eq!(
             r.arena.flush_lifts(&r.queue),
-            crate::arena::LiftFlush::default(),
+            LiftFlush::default(),
             "nothing slides"
         );
         // Three nodes slide, one of them lowered twice: slots 7, 1 and 2.
-        for (x, lift) in [(11, -1.0), (17, -2.0), (2, -0.5), (11, -1.5)] {
-            r.arena.set_lift(id(x), lift);
-        }
-        let flushed = r.arena.flush_lifts_merging(&r.queue, 0);
+        let slide = |r: &mut Renderer| {
+            for (x, lift) in [(11, -1.0), (17, -2.0), (2, -0.5), (11, -1.5)] {
+                r.arena.set_lift(id(x), lift);
+            }
+        };
+        slide(&mut r);
+        let exact = r.arena.flush_lifts_merging(&r.queue, 0);
         assert_eq!(
-            flushed,
-            crate::arena::LiftFlush {
+            exact,
+            LiftFlush {
                 changed: 3,
                 written: 3,
                 writes: 2,
                 span: 7
-            }
+            },
+            "each run alone: slots 1 and 2, then 7"
         );
-        assert_eq!((flushed.bytes(), flushed.span_bytes()), (48, 112));
+        assert_eq!((exact.bytes(), exact.span_bytes()), (48, 112));
         assert_eq!(
             r.arena.flush_lifts(&r.queue),
-            crate::arena::LiftFlush::default(),
+            LiftFlush::default(),
             "flushed once"
         );
+        // The game's: the gap of four slots closed, one write.
+        slide(&mut r);
+        assert_eq!(
+            r.arena.flush_lifts(&r.queue),
+            LiftFlush {
+                changed: 3,
+                written: 7,
+                writes: 1,
+                span: 7
+            }
+        );
+        // A slot further from these than the gap: two writes, of the
+        // sliding slots alone.
+        let far = LIFT_MERGE_GAP as i32 + 9;
+        for x in 10..=far {
+            if !r.arena.contains(id(x)) {
+                insert(&mut r, x);
+            }
+        }
+        let far_slot = r.arena.node_index(id(far)).expect("resident");
+        assert!(
+            far_slot - 3 > LIFT_MERGE_GAP,
+            "{} unchanged slots from slot 2: no wider than the game closes",
+            far_slot - 3
+        );
+        r.arena.set_lift(id(2), -0.5);
+        r.arena.set_lift(id(far), -0.5);
+        let apart = r.arena.flush_lifts(&r.queue);
+        assert_eq!(
+            apart,
+            LiftFlush {
+                changed: 2,
+                written: 2,
+                writes: 2,
+                span: far_slot - 1
+            },
+            "the slots between written, though the gap is wider than the game closes"
+        );
+        assert_eq!(apart.bytes(), 32);
     }
 
     /// MEASUREMENT (#477): what a flush of the slides' origins costs on the
@@ -3431,7 +3483,7 @@ mod tests {
     /// makes a staging buffer for every `write_buffer`, so a write has a
     /// cost of its own besides its bytes. The slots are the low flight's
     /// shape (its `LIFTS` line: 31 changed slots in 26 runs over 1,400 at
-    /// p50, 115 in 101 over 1,790 at p99) and #380's budget case, 2,000
+    /// p50, 115 in 101 over 1,788 at p99) and #380's budget case, 2,000
     /// sliding nodes over every slot. Printed: the flush, the submit that
     /// hands its writes to the GPU, and the wait until the GPU has done
     /// them, median and p90 over 400 frames.

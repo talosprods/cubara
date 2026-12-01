@@ -3764,15 +3764,29 @@ trees (§9.6's floor). #380's R6 is for those: **a detail swap slides over
 - **Trees** (amendment C): a node's tree instances go in when its rise is
   complete and out when its hold ends, so the same oak drawn by old and new
   hands over at full height.
-- **Cost** (decision 6): only the sliding nodes' origins are rewritten,
-  one `write_buffer` per run of adjacent sliding slots, from the arena's
-  own copy (`ChunkArena::flush_lifts`, #477); nothing on a frame where
-  nothing slides. As first built it wrote the range from the lowest
-  sliding slot to the highest; slots are reused last-in-first-out, so
-  after some streaming that range tends towards the whole used prefix
-  (LIFTS_PLACEHOLDER). `--bench flight` prints a `LIFTS` line: per frame, the
-  bytes written, the writes, and the range one write would have covered,
-  p50/p99/max. On a
+- **Cost** (decision 6): only the sliding nodes' origins change, and
+  they go up from the arena's own copy (`ChunkArena::flush_lifts`);
+  nothing on a frame where nothing slides. Slots are reused
+  last-in-first-out, so the sliding nodes' slots are scattered -- on the
+  low flight 31 of them (p50; 115 at p99) in 26 runs (101) over a range
+  of 1,400 slots (1,788) -- and one write of the range writes mostly
+  slots that did not change. Writing each run alone would write only
+  those, **but wgpu makes a staging buffer for every `write_buffer`**, so
+  a write costs something of its own (#477). Measured on the M3
+  (`render::tests::lift_flush_cost_report`, release, one run, not a quiet
+  machine), CPU a frame: a write a run 0.072 ms at the low flight's p50
+  and 0.258 ms at its p99, one write of the range 0.013 ms (22 KB, 28
+  KB); with 2,000 nodes sliding over all 16,384 slots -- the case #380
+  budgets at 0.05 ms -- 4.97 ms against 0.037 ms (256 KB), and the GPU
+  done 2.3 ms after the submit against 0.16. So runs of sliding slots at
+  most `LIFT_MERGE_GAP` = 1,024 slots apart go up in one write (chosen,
+  not derived: a write costs 2.3 to 5.7 us, a slot's 16 bytes about 1.7
+  ns, so closing a gap is the cheaper up to some 1,400 to 3,400 slots):
+  one write a frame on every slide measured, and clusters further apart
+  than that written apart. `--bench flight` prints a `LIFTS` line: per
+  frame, the bytes of the origins the slides changed, the bytes written
+  and in how many writes, and the bytes one write of the range covers,
+  p50/p99/max (LOW_FLIGHT_LIFTS). On a
   full arena a swap's Remove applies at once -- and, so that nothing it
   covered is left below its place, every node still rising stands at once
   too (`Fades::stand_all`; the issue said only the first half: a hole on a
@@ -3887,7 +3901,8 @@ detail's skyline while a swap is late (§9.13: 14 and 16 pixels measured on
 main; it may show 32).
 
 **Not measured here: the cost.** The gate, the flights' frame times and
-`fade_cost_report` are the lead's quiet bench (the PR's commands).
+`fade_cost_report` are the lead's quiet bench (the PR's commands). The
+flush's own, by gap, is `lift_flush_cost_report` (#477, above).
 
 **Pinned by**: `fade::tests` (each phase of a slide; an edit stands; no
 sink or no room leaves at once; the trees' two moments; a node wanted back
@@ -3908,7 +3923,10 @@ where it is selected -- and decision 9's two interleavings by name
 `arena::tests::a_lifted_nodes_slab_is_its_floors` and
 `the_shaders_find_a_sliding_nodes_slab_from_its_floor`;
 `render::tests::a_lift_lowers_the_origin_and_the_culling_box_and_survives_a_rebase`
-(the lift lives in the slot, §7's S2); and two GPU tests
+(the lift lives in the slot, §7's S2);
+`render::tests::a_flush_writes_the_sliding_nodes_origins_and_only_the_gaps_it_may`,
+`arena::tests::a_flush_closes_only_the_gaps_it_may` and
+`the_lifted_slots_are_the_runs_of_the_slots_set` (#477); and two GPU tests
 (`crates/render/tests/swap_slide.rs`): the issue's CI test of the
 mechanism (`a_one_block_step_slides_instead_of_popping`: one synthetic
 swap, a one-block step against the sky, 1/60 s a frame, 512 x 384: 9,592
