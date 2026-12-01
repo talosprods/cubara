@@ -293,9 +293,12 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-01 | **Gate eye: ground** at #459 (the stand-in draws the strip's trees as its level-3 nodes will), 2 runs (`GATE: MET at Medium` each; High missed: 988 / 987), the delta against main `f04cf85` in the window of footnote 111 (1,105 / 1,106)¹¹² | -- | -- | 1,103 / 1,101 (-0.3%) | 0.438 / 0.437 ms | 0.985 / 0.997 ms | `7e7c91d` |
 | 2026-12-01 | Gate eye: hill at #459, 2 runs, same window (main 1,068 / 1,072)¹¹² | -- | -- | 1,068 / 1,069 (-0.1%) | 0.454 / 0.455 ms | 1.017 / 1.024 ms | `7e7c91d` |
 | 2026-12-01 | Gate eye: flight at #459, 2 runs, same window; 0 draws (main 4,151 / 4,236)¹¹² | 0 | far only | 4,250 / 4,103 (-0.4%) | 0.106 / 0.105 ms | 0.260 / 0.257 ms | `7e7c91d` |
-| 2026-12-01 | **Gate eye: ground** at #470 (#380 R6: a detail swap can slide over 125 ms; the slide is off by default), 2 runs (`GATE: MET at Medium` each; High missed: 987 / 986), the delta against main `fc3d8ba` in the same window (1,099 / 1,100); AC power, no thermal or performance warning recorded, no agents running¹¹³ | -- | -- | 1,101 / 1,100 (+0.1%) | 0.437 / 0.437 ms | 0.981 / 0.985 ms | `c5c5658` |
-| 2026-12-01 | Gate eye: hill at #470, 2 runs, same window (main 1,070 / 1,069)¹¹³ | -- | -- | 1,068 / 1,068 (-0.1%) | 0.453 / 0.455 ms | 1.054 / 1.027 ms | `c5c5658` |
-| 2026-12-01 | Gate eye: flight at #470, 2 runs, same window (main 4,195 / 4,105); 0 draws¹¹³ | 0 | far only | 4,117 / 4,101 (-1.0%) | 0.103 / 0.105 ms | 0.242 / 0.258 ms | `c5c5658` |
+| 2026-12-01 | **Gate eye: ground** at #449 (trees past the voxel rings, variant B: they fade out under 3 px), 2 runs (`GATE: MET at Medium` each; High missed: 950 / 955), the delta against main `fc3d8ba` in the same window (1,099 / 1,100); AC power, no thermal or performance warning recorded, no agents running¹¹³ | -- | -- | 1,066 / 1,059 (-3.4%) | 0.453 / 0.454 ms | 1.020 / 1.031 ms | `f89d597` |
+| 2026-12-01 | Gate eye: hill at #449, 2 runs, same window (main 1,070 / 1,069)¹¹³ | -- | -- | 1,032 / 1,030 (-3.6%) | 0.472 / 0.471 ms | 1.057 / 1.076 ms | `f89d597` |
+| 2026-12-01 | Gate eye: flight at #449, 2 runs, same window (main 4,195 / 4,105); 0 draws¹¹³ | 0 | far only | 4,241 / 4,097 (+0.5%) | 0.106 / 0.104 ms | 0.259 / 0.262 ms | `f89d597` |
+| 2026-12-01 | **Gate eye: ground** at #470 (#380 R6: a detail swap can slide over 125 ms; the slide is off by default), 2 runs (`GATE: MET at Medium` each; High missed: 987 / 986), the delta against main `fc3d8ba` in the same window (1,099 / 1,100); AC power, no thermal or performance warning recorded, no agents running¹¹⁴ | -- | -- | 1,101 / 1,100 (+0.1%) | 0.437 / 0.437 ms | 0.981 / 0.985 ms | `c5c5658` |
+| 2026-12-01 | Gate eye: hill at #470, 2 runs, same window (main 1,070 / 1,069)¹¹⁴ | -- | -- | 1,068 / 1,068 (-0.1%) | 0.453 / 0.455 ms | 1.054 / 1.027 ms | `c5c5658` |
+| 2026-12-01 | Gate eye: flight at #470, 2 runs, same window (main 4,195 / 4,105); 0 draws¹¹⁴ | 0 | far only | 4,117 / 4,101 (-1.0%) | 0.103 / 0.105 ms | 0.242 / 0.258 ms | `c5c5658` |
 
 ### Linux — Intel i7-8750H / NVIDIA GTX 1060 Max-Q Design (Vulkan)
 
@@ -3547,7 +3550,13 @@ They are hairline cracks where a riser seen almost edge-on meets a step. The cra
 
 **The slow machine** (x10) passes, with no hole at the tree pixel. At x25 that pixel opens again, but not through the stand-in. The next strip's patches are not generated yet, so the far terrain draws that strip itself, with its mean tops and no trees. That is §9.13's late-detail class, which the owner's top-rule decision covers.
 
-¹¹³ **#470 from the window of 2026-12-01, 03:52-04:38**, the same runs as #449's (main `fc3d8ba`, #470 `c5c5658`, #449 `f89d597` in turn). These are the default path's numbers, with the slide off as shipped.
+¹¹³ **#449 from the window of 2026-12-01, 03:52-04:38.** Quiet from 03:52, AC power, no agents running. Three binaries ran in turn: main `fc3d8ba`, #470 `c5c5658` and #449 `f89d597`. The gate's four flights ran three times each, then the gate twice; every run is kept as it came out (`night7.sh`).
+
+- **The gate:** the far trees cost 3.4% at the ground eye and 3.6% at the hill eye; the flight eye is unchanged. At the hill eye the gate is still met, with about 3% to spare. The earlier window (footnote 111, `8ea3cd5` against #459) gave the same, 3.8%. Variant A (2.5 px) cost 5.6% there (run-1130b).
+- **Holes:** FLICKER is 0 in all twelve flights. Main has one frame of 1 px on one down flight, #469's class.
+- **Work per frame in the flights:** p99 1.6-2.2 ms, equal to main's.
+- **Linux** (GTX 1060, throttling, not a quiet machine): ground and hill are about 5% below #459, and the flight eye is equal.
+¹¹⁴ **#470 from the window of 2026-12-01, 03:52-04:38**, the same runs as #449's (main `fc3d8ba`, #470 `c5c5658`, #449 `f89d597` in turn). These are the default path's numbers, with the slide off as shipped.
 
 - **The gate:** within the runs' spread at all three eyes.
 - **Holes:** FLICKER is 0 in all twelve flights.

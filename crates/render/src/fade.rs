@@ -62,7 +62,7 @@ pub const FADE: Duration = Duration::from_millis(250);
 /// lead's amendment of 2026-12-01 to #380 decision 2 (whose 0.01 opened a
 /// see-through slit at every seam a held node shares with a node that is
 /// not sliding; this module's doc, and `docs/PHASE3_ARCHITECTURE.md`
-/// §9.14). One constant so the issue's value is one line away.
+/// §9.17). One constant so the issue's value is one line away.
 pub const HOLD_BIAS: f32 = 0.0;
 
 /// A node is never lowered this far, in blocks (exclusive). `mesh.wgsl` and

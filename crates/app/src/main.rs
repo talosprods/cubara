@@ -24,11 +24,16 @@ mod far_census;
 #[cfg(test)]
 mod far_census_horizon;
 mod far_streaming;
+mod far_trees;
+#[cfg(test)]
+mod far_trees_census;
 mod flight;
 mod frame_work;
 mod game;
 #[cfg(test)]
 mod lod_probe;
+#[cfg(test)]
+mod mountain_pixels;
 mod options;
 mod paths;
 mod present;
@@ -158,6 +163,9 @@ struct App {
     /// `cubara_render::FADE`, or `--swap-fade-ms N` (0: every swap at once,
     /// as before -- to see the two side by side, and the flights' A/B).
     swap_fade: std::time::Duration,
+    /// `--far-trees off`: bare far ground, as before issue #433 item 1 --
+    /// the same binary drawn both ways, to look at or measure.
+    no_far_trees: bool,
     /// `--present fifo|mailbox|immediate`: asked for when the surface offers it.
     present: Option<wgpu::PresentMode>,
     /// Whether the window is covered, and whether it is minimised: either
@@ -637,11 +645,17 @@ impl ApplicationHandler for App {
             move |name: &str| layers.layer_of(name),
             threads,
         );
-        self.far = Some(
+        let far =
             far_streaming::FarStreaming::new(self.game.world().seed(), self.settings.far, threads)
                 .with_quad_scale(self.far_quad_scale)
-                .with_trees(streaming.blocks()),
-        );
+                .with_trees(streaming.blocks());
+        // The far terrain's own trees (issue #433 item 1), unless `--far-trees
+        // off` asks for the same commit's bare far ground.
+        self.far = Some(if self.no_far_trees {
+            far
+        } else {
+            far.with_far_trees(streaming.blocks())
+        });
         self.streaming = Some(streaming);
         let mut renderer = renderer;
         renderer.set_icons(self.game.item_icons());
@@ -1122,6 +1136,14 @@ impl ApplicationHandler for App {
 fn main() {
     let process_start = std::time::Instant::now();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    // A measurement build says so before anything it measures (issue #423:
+    // the coarse levels' top rule is the owner's open decision).
+    if cubara_world::TOP_RULE != cubara_world::TopRule::Mean {
+        eprintln!(
+            "TOP RULE: {:?} -- built with `top-rule-max`, a measurement build: coarse tops are their highest column",
+            cubara_world::TOP_RULE
+        );
+    }
 
     let args: Vec<String> = std::env::args().collect();
     let paths = match paths::SavePaths::from_args(&args) {
@@ -1187,6 +1209,21 @@ fn main() {
                 })
         },
     );
+    // `--far-trees off|on`: whether the far terrain draws the world's trees
+    // (issue #433 item 1). On unless asked otherwise: `off` is the same
+    // commit drawing bare far ground, for an A/B of what they cost and look
+    // like, as `--fog off` is.
+    let far_trees = match args.iter().position(|a| a == "--far-trees") {
+        None => true,
+        Some(i) => match args.get(i + 1).map(String::as_str) {
+            Some("on") => true,
+            Some("off") => false,
+            _ => {
+                eprintln!("--far-trees needs off or on");
+                std::process::exit(2);
+            }
+        },
+    };
     let present = args.iter().position(|a| a == "--present").map(|i| {
         args.get(i + 1)
             .and_then(|m| present::parse_present(m))
@@ -1334,8 +1371,14 @@ fn main() {
         let radius = match target {
             bench::Target::Radius(radius) => radius,
             bench::Target::Gate => {
-                let tries =
-                    bench::try_qualities(1000.0, size, overlay, gpu_timing, fog, far_quad_scale);
+                let tries = bench::try_qualities(
+                    1000.0,
+                    size,
+                    overlay,
+                    gpu_timing,
+                    fog,
+                    (far_quad_scale, far_trees),
+                );
                 let (_, line) = bench::gate_line(&tries, 1000.0);
                 log::info!("{line}");
                 return;
@@ -1410,6 +1453,7 @@ fn main() {
                     size,
                     quality: far_streaming::FarQuality::High,
                     far_quad_scale,
+                    far_trees,
                     morph: !args.iter().any(|a| a == "--no-morph"),
                     swap_fade: swap_fade_of(&args),
                 };
@@ -1452,7 +1496,7 @@ fn main() {
                     overlay,
                     gpu_timing,
                     fog,
-                    far_quad_scale,
+                    (far_quad_scale, far_trees),
                 );
                 let far = bench::best_quality(&tries, target_fps as f64)
                     .unwrap_or(far_streaming::FarQuality::Off);
@@ -1501,6 +1545,7 @@ fn main() {
                     .any(|a| a == "--far")
                     .then_some(far_streaming::FarQuality::High),
                 far_quad_scale,
+                far_trees,
             },
             overlay,
             gpu_timing,
@@ -1566,6 +1611,7 @@ fn main() {
                 .and_then(bench::parse_size)
                 .unwrap_or((1920, 1080)),
             far_quad_scale,
+            far_trees,
         });
         // Static overlay text -- the pause menu or console, for a review
         // screenshot of `Hud::menu` with no window (`--screenshot menu.png
@@ -1602,6 +1648,7 @@ fn main() {
         far_quad_scale,
         no_morph,
         swap_fade,
+        no_far_trees: !far_trees,
         present,
         ..App::default()
     };

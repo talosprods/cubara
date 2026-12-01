@@ -13,6 +13,9 @@ path = "src/main.rs"
 [features]
 # Enable in-process CPU profiling; forwards to the renderer's puffin_http server.
 profile = ["cubara-render/profile"]
+# Coarse tops by the highest column instead of the mean (issue #423's open
+# decision; `cubara_world::TopRule`): a measurement build, not a setting.
+top-rule-max = ["cubara-world/top-rule-max"]
 
 [dependencies]
 cubara-voxel = { path = "../voxel" }

@@ -571,7 +571,10 @@ pub fn ground_faces(&self, x0: i32, z0: i32, w: i32, n: i32) -> GroundFaces;
   review measured what it does: every slope stands higher the coarser the
   level and sinks 7 to 9 pixels at each ring edge on the way in. The max is
   not what is built; the study and the reason are in §9.4, and the lead
-  asked for the rule to be chosen by that measurement (2026-11-20).
+  asked for the rule to be chosen by that measurement (2026-11-20). The
+  issue was never amended: the choice is the owner's, and §9.14 measures
+  both rules side by side, the max behind one build switch
+  (`top-rule-max`, `cubara_world::TopRule`).
 
   **The tops do not nest as the max's did.** Nothing may assume a coarser
   level stands at or above a finer one: `border_samples` asks every
@@ -3325,7 +3328,340 @@ search leaves both as on main.
   §9.6.3** (#460): not the seal or a latent riser but a wall the morph
   turned over, which the arena dropped by its built direction.
 
-### 9.14 A late swap slides: R6 on the morph (#380)
+### 9.14 The max against the mean, side by side (#423's open decision)
+
+#423's decision 1 names the **max**: a coarse top at the highest column it covers. §9.3 builds the **mean**, with a summit lifted, for the reasons there and in §9.4. The issue was never amended, and the choice is the owner's. This section is what he decides with: both rules are built behind one switch, and both were flown and counted on the M3 on 2026-12-01.
+
+**Why it came back: a late split shows the mean's lower skyline.**
+
+- On the way in, a node splits into finer ones. When the split is late (a slow machine), the coarse node is still drawn, unmorphed, where the finished frame has the finer nodes.
+- Under the mean, 32, 39 and 45% of a steep slope's columns stand above the coarser cell at the 160, 288 and 512-block edges (`height_rule_study_report`). Where that is a skyline, the slow machine shows sky where the finished frame has land: FLICKER (§9.13).
+- The Linux laptop's slow-machine low flight showed 309 such frames, worst 38 px, over `SLOW_SKYLINE_PX`'s 32 (the lead, 2026-11-30).
+- Under the max, no column stands above the cell that covers it, so a late split shows land where the finished frame has sky: a pop, not a see-through pixel.
+- A late *merge* is not the mirror case. A node past its band is drawn fully morphed to its parent's shape (`morph.wgsl`'s factor clamps at 1), under either rule.
+
+**The switch.** `cubara_world::TopRule` and `TOP_RULE`, behind the cargo feature `top-rule-max`. Build it from the root with `cargo build --release --features top-rule-max`; the app forwards the feature to `cubara-world`.
+
+- **The default is the mean, unchanged.** `the_game_draws_coarse_tops_by_the_mean` pins it.
+- **Fixed at build time.** The voxels, the far terrain, the coarse trees and a server cannot be handed different rules. `the_switch_reaches_every_cell_top`, run in both builds, holds `cell_top` and `cell_top_sampled` to the build's rule.
+- **One body for both rules.** `WorldGen::top_over_by` holds both. `under_the_max_rule_a_cell_stands_at_its_highest_column` holds the max, and that a coarser cell is never under a finer one it covers.
+- **The world does not change.** Level 0 is the same under both rules, so the simulated, saved and edited world is the same, and `WORLDGEN_VERSION` stays.
+- **A measurement build says so.** A `top-rule-max` build prints `TOP RULE: Max` when it starts, and fails every test that pins the mean.
+
+**What the max does not close.**
+
+- A far quad wider than 8 blocks takes the highest of its 4 x 4 samples. That can stand under a finer quad, which samples other columns. A guarantee there needs every column (q^2 heights a quad), or the max kept per level of a pyramid.
+- The flights below show what else remains.
+
+**Measured on 2026-12-01.** M3, 1920 x 1080, High for the flights, the two builds of one commit. Other agents were running, so the counts mean something and no time does. The flights are single machine-timed runs, two of each.
+
+| | the mean (default) | the max (`top-rule-max`) |
+|---|---|---|
+| **slow-machine low flight**, x10 (`a_slow_machine_shows_no_land_drawn_before_as_nothing`): FLICKER frames, worst px; run 1, run 2 | **237, 15 px; 226, 14 px** | **26, 7 px; 27, 7 px** |
+| ... HOLES (frames with a hole, all under a late swap) | 231 of 1,197; 222 of 1,200 | 17 of 1,200; 18 of 1,200 |
+| ... POPS: swaps; silhouette px max | 87, 11; 85, 14 | 96, 12; 92, 2 |
+| **the gate's four flights**, this machine's own budget (`the_gate_flights_show_no_land_drawn_before_as_nothing`): FLICKER frames (worst px), low / high / down / peak; run 1 | 2 (1) / 0 / 0 / 0 | **13 (11)** / 0 / 1 (1) / 0 |
+| ... run 2 | 1 (1) / 0 / 0 / 0 | **14 (9)** / 0 / 0 / 0 |
+| ... POPS on the low flight, run 1: swaps; px p50 / p99; silhouette px max | 315; 1,376 / 39,313; 5 | 289; 1,894 / 43,386; 2 |
+| a steep slope at the 160 / 288 / 512-block edges, mean change, px at 1080 rows (`height_rule_study_report`, today's ground) | +0.1 / +0.0 / +0.1 | **+7.9 / +8.7 / +9.2** (it sinks on the way in) |
+| ... its outline, mean px | -1.0 / -1.4 / -1.6 | +5.6 / +5.8 / +5.6 |
+| ... columns standing above the coarser cell (what a late split shows as sky) | **32 / 39 / 45%** | **0 / 0 / 0%** |
+| ... a summit against level 0's, blocks, levels 1 / 2 / 3 | 0 / -0.8 / -2.2 | 0 / 0 / 0 |
+| mean column against level 0, steep, blocks, cells of 2 / 4 / 8 / 16 / 32 / 64 (`stepped_top_rule_report`) | +0.01 / +0.02 / +0.06 / +0.36 / +1.92 / +11.07 | +1.23 / +3.65 / +8.21 / +17.01 / +31.32 / +50.37 |
+| voxel triangles, the whole selection, radius 64, squash 2 (`geometry_census`): ground eye | 1,882,208 | 1,911,250 (+1.5%: levels 0 to 2 +2 to +4%, the morph's latent risers; level 3 -3.5%) |
+| ... hill eye | 1,076,196 | 1,065,152 (-1.0%) |
+| far triangles a frame, Medium x2.7, the census's 40 directions (`far_census_by_kind`): hill / ground / flight eye | 147,198 / 136,094 / 96,709 | 147,294 / 119,835 / 97,397 |
+| the owner's mountain, stone share of its pixels at 100 / 220 / 400 / 750 blocks (`mountain_pixels`; level 0 from the same eyes: 6.4 / 6.0 / 5.9 / 5.8%) | 6.4 / 5.4 / 3.5 / 1.5% | 6.4 / 5.4 / 4.2 / 2.4% |
+| ... the mountain's pixels at 220 / 400 / 750 blocks | 45,788 / 46,775 / 46,355 | 46,834 / 50,028 / 54,621 (+2 / +7 / +18%: the swell) |
+| a coarse tree's foot against level 0's, levels 1 / 2 / 3, mean blocks (7,029 trees; a throwaway probe) | -0.04 / -0.08 / -0.19 | +0.35 / +1.04 / +2.35, 83% of level 3's a block or more up |
+
+**The pictures.** The owner's mountain at four distances, on one line of sight through its peak, 12 degrees down, at 100, 220, 400 and 750 blocks (levels 0 to 3 at the peak):
+
+- **under the default rule, as goldens**: `mountain_at_100..750.png` (`golden.rs`, `the_owners_mountain_at_four_distances`). The game's own selection and morph from each eye, cut to the 256-block square round the peak.
+- **under both rules, as screenshots of the whole frame**, with the frames cropped to the nearest one's framing: kept with the lead, not in the repo. A golden of a measurement build would be a second truth.
+
+What the table says, without choosing:
+
+- **The max does what the lead expected of it on a slow machine**: about a ninth of the FLICKER frames and half the worst pixel, in both runs. It is not zero. What is left (26 frames, 11 kept) needs its own look; the far quads' sampled max is one candidate.
+- **On this machine's own budget it does worse on the low flight, in both runs**: 13 and 14 frames, worst 11 and 9 px, against the mean's 2 and 1 frames of 1 px. Only 35 and 44% of them are under a late swap. A third run, with the frames dumped, gave 15 frames, worst 10 px; nine frames in a row at 10.8 s show one pixel of sky on a skyline, at the foot of a ridge. It is a hole class of the max's own. A candidate, not checked: the distance morph lifts a node further toward a parent that stands higher. As built, the max is not a default to switch to without that look.
+- **What it costs is §9.4's study again**: every slope 8 to 9 px higher at each ring edge and sinking on the way in, summits kept, towers on the crests (§9.3: 87 / 53 / 34 at cells of 4 / 8 / 16 against 33 / 12 / 9). It also adds 18% more pixels of the mountain at level 3, and puts coarse trees 2.35 blocks up in the mean.
+- **The triangle budget hardly moves**: voxels +1.5% at the ground eye and -1.0% at the hill eye, far terrain flat at the hill eye and -12% at the ground eye. The frame-time cost is the lead's quiet bench.
+
+### 9.15 The owner's mountain in pixels (#423's done-when 3)
+
+The owner's play-test of 2026-11-14 was about pixels: "from afar it is mostly stone; right in front of it, much more grass". The harness (§9.2) holds every level's faces to level 0's by area. `crates/app/src/mountain_pixels.rs` holds what the eye sees, with no GPU.
+
+- **The mountain**: the default seed's highest column (-3069, 239, -3236), and the ground within 80 blocks of it, sideways.
+- **The eyes**: on one line of sight through the peak, 12 degrees down, at 100, 220, 400 and 750 blocks out. The game draws the peak at levels 0, 1, 2 and 3 from these.
+- **The frames**: each frame is the game's 60-degree frame, cropped to the nearest one's framing (the field of view narrows with the distance), at 640 x 360.
+- **What is drawn**: the game's own selection (`desired_nodes_3d` at `VERTICAL_LOD_SQUASH`), the game's mesher as built (no morph, no trees), and the tests' one software depth buffer (`far_census::Raster`).
+- **A pixel's material**: its face's texture.
+- **The comparison**: each frame against level 0 drawn from the same eye.
+
+| eye, blocks out | level | stone | soil | surface | level 0 from the same eye: stone / soil / surface |
+|---|---|--:|--:|--:|---|
+| 100 | 0 | 6.4% | 28.2% | 65.3% | 6.4 / 28.2 / 65.3% |
+| 220 | 1 | 5.4% | 28.4% | 66.2% | 6.0 / 30.3 / 63.7% |
+| 400 | 2 | 3.5% | 32.2% | 64.4% | 5.9 / 31.0 / 63.1% |
+| 750 | 3 | 1.5% | 27.9% | 70.6% | 5.8 / 31.5 / 62.7% |
+| main's material rule before #432, at 220 / 400 / 750 | 1 / 2 / 3 | 9.2 / 28.8 / 45.6% | 45.2 / 39.2 / 27.8% | 45.6 / 32.0 / 26.6% | |
+
+- **The owner's case is reproduced and gone.** Under main's material rule the mountain at 750 blocks was 45.6% stone, against 6.4% up close. As built it is 1.5%.
+- **The difference left is the other way: less stone from afar.**
+  - The stone missing at level 3 is on the sides: 1.0% of the mountain against level 0's 5.1%. That is the walls of pits and cave mouths. A coarse level draws a pit as a wider, shallower dent with the same volume (§9.9), so it has less wall.
+  - On tops, the pit floors, it is 0.4% against 0.7%.
+  - The surface term of §9.2 leaves both out, which is why the harness does not see this.
+- **The bounds**, all chosen, not derived, just over the measured:
+  - against level 0 from the same eye: 0.5, 1.0, 3.0 and 5.0 points at levels 0 to 3 (measured 0.0, 0.6, 2.4 and 4.3);
+  - against the nearest frame: 5.5 points (measured 4.9).
+- **Seen red.** Main's material rule is 23 and 40 points over at levels 2 and 3. `the_mountain_pixels_see_the_old_material_rule` keeps that true: a coarse side by its depth below its cell's own top, a coarse top the surface block.
+- **What it does not see**: the distance morph, trees, the far terrain, light and texture. It counts materials, not colours.
+
+### 9.16 Trees past the voxel rings (#433 item 1)
+
+The voxel rings end at 1,024 blocks, and until this section the far terrain
+beyond them drew bare ground: a strip of wood appeared and disappeared at
+the ring's edge as the ring moved. The far terrain reaches 262 km, and some
+18 million trees stand in view beyond the edge (the world grows one tree in
+twelve chunk columns where a tree may grow, about 325 a square kilometre),
+so they cannot all be drawn one by one. **A far tree is drawn one by one
+while it is large enough on screen to be seen as one, and then its ground
+shows it instead, as a tint of the far terrain's tops** -- the two crossed
+by its size on screen, never cut at a ring or a distance.
+
+**Where a far tree stands** (`cubara_world::far_trees`). The trees are the
+world's own: `WorldGen::tree_site`, one per chunk column at most, no second
+placement (Rule 5). A far patch carries the trees whose trunks stand in it
+(`patch_trees`, from `far::generate_with` with `WithTrees`), each **on the
+top of the far quad its trunk is in** (`quad_top`): the ground the far
+terrain draws there, so a far trunk neither floats nor sinks. At quads of 8
+a far quad is a level-3 cell, and a far tree stands exactly where level 3
+stands it (`node_trees`: the cell's top plus one;
+`a_far_tree_at_quads_of_8_stands_where_level_3_stands_it`); on a wider quad
+it moves with that quad's ground, which is the far terrain's own business
+(§9.8). Only patches near enough to hold a tree drawn one by one carry
+them: the coarsest such level is worked out from the quality's split ratio
+and the fade (`cubara-app`'s `far_trees::tree_level`, the same for every
+screen height) -- level 6 at Medium and High, 7 at Low. Placing them costs
+next to nothing: every tree of every patch up to level 8 around a gate eye,
+326,000 of them, in about 60 ms.
+
+**What a far tree is drawn as** (`cubara_render::far_trees::StandIn`): the
+oak as three boxes -- its canopy as two crossed arms, its bounds a block
+narrower on either side across each, and its trunk below the canopy -- in
+the flat colours the level-3 silhouette has per face direction and texture
+(the texture's mean, shaded by the oak's openness there: `trees::oak_shades`,
+the one table both read). Each box draws only its faces that face the eye,
+chosen in `far_trees.wgsl` from the eye's side of the box: eight face slots
+a tree, 16 triangles, one instanced draw for all of them, no model vertex
+buffer (a vertex index is a slot and a corner). The crossed arms are the
+oak's lower canopy exactly, from along an axis, along a diagonal and from
+above; at the diagonals of its upper canopy, which the oak narrows, a block
+wider.
+
+| at the 1,024 m edge, far tree against level 3's silhouette (48 trees) | one box for the canopy | **two crossed boxes (built)** |
+|---|--:|--:|
+| top, foot (blocks) | 0, 0 | **0, 0** |
+| outline, worst view: mean / worst (square blocks; silhouette 23.5) | 8.4 / 8.7 | **3.4 / 3.5** |
+| colour seen, worst view: mean / worst (/255) | 0.9 / 1.0 | **0.6 / 0.7** |
+| T3, worst direction: mean / worst (/255) | 0.0 / 0.0 | **0.4 / 0.5** |
+| on screen, a wood a kilometre off (`a_wood_swaps_nothing_where_the_voxels_end`): tree pixels drawn by one side only | 33.3% (2,208 far tree pixels against 1,679) | **12.6% (1,860 against 1,679)** |
+| triangles a tree | 10 | **16** |
+
+At the ring's edge a square block is 0.83 square pixels at 1080 rows: one
+box changed a third of each tree's pixels there (its corners, which the oak
+trims), the crossed boxes an eighth. The rest is the upper canopy's
+diagonals and pixels on a five-pixel tree's edge that round the other way.
+
+**The fade by screen size** (`tree_scale`, CPU and `fade.wgsl`, one
+function both shaders include). A tree is drawn whole while it stands
+`FULL_PX` = 3.5 pixels tall or more -- its own height, at the screen's
+height in pixels -- shrinks about the foot of its trunk to nothing at
+`GONE_PX` = 3, and is not drawn below that: at 1080 rows, whole to 1.3 to
+1.9 km and gone at 1.6 to 2.2 km for trunks of 4 to 6, a tree shrinking over
+220 to 310 blocks. A taller screen draws them further out. Both are chosen,
+not derived; the issue asked for "about 1 to 2 pixels", and the cost decided
+3 (below: the owner's choice between 2.5 and 3, on a quiet bench of both).
+Shrinking, not thinning: a tree never leaves the screen in one frame, and at
+under a pixel it covers a pixel's centre in proportion to its area, which is
+what the tint makes up.
+
+**The tint** (`far.wgsl`'s `tree_tint`, `FarTreeTint`). What a tree no
+longer drawn whole covered -- `1 - s^2` of its area at scale `s` -- its
+top shows instead, in the colour that area shows: so a quad's colour on
+screen is the same however much of its trees is drawn one by one. A top
+carries how wooded it is (`QuadGround::trees`, the share of the columns its
+top is judged on that a tree may grow on: `WorldGen::top_cover`, one pass
+with what the top wears) in the fourth byte of its face's third word, which
+was free; with the world's density per trunk height
+(`cubara_world::far_trees::density`, held to what the world grows within
+3% by `the_density_is_what_the_world_grows`) that is trees per square
+block. **The share is measured along the line of sight** (the lead's
+decision, 2026-11-26, on the estimate that the share canopies cover from
+above -- 0.7% -- would leave a fading wood lighter; measured below): a stand-in seen
+along `v` hides its top's area of the ground under it and its sides'
+facing area over `v.y` behind it -- a shadow as long as the tree is tall
+over the slope of the line of sight -- and trees standing at random leave
+`exp(-n * hidden)` of the ground in sight. Seen straight down it is the
+share the canopies cover from above, 0.7% where every column may grow a
+tree; seen low, much more, as a wood is. **So far wooded land reads darker
+green at grazing angles, as a wooded plain does**, and more so the lower
+the eye; seen from above it is as before. **The shadow is held to the top's
+depth**: only the trees standing on a top can hide it, so of shadows `L`
+long on a top `quad` deep the share `1 - L / 2 quad` falls on it, or
+`quad / 2 L` when they are longer than the top. Without that the tint
+overshot on the far terrain as it is -- stepped every block or two at quads
+of 32 and 64, its walls most of what a low eye sees -- where most trees
+stand on tops hidden behind the next wall.
+
+**How far out it shows.** The tint is the far tops' everywhere past the
+fade, out to the far terrain's edge, and it grows as the line of sight
+flattens. Worked out by the same formula (not measured on screen), with
+the crossed boxes' areas: from the gate's hill eye, a top 2.2 km off shows
+4.5% tree colour, 5 km off 8%, 20 km off 27% under 53% haze, 60 km off two
+thirds under 90% haze; from a low flight 60 blocks over the ground, 15% at
+10 km; from 660 blocks up, 3% at 2.2 km. (The two 2.2 km figures were
+worked out with the fade ending at 2.5 pixels, the tallest trees there
+still partly drawn; gone at 3, every tree there is tint, which adds a few
+tenths of a point.) So near the horizon the tops are mostly the trees'
+colour, and the haze is most of what is seen there.
+
+Measured (`a_fading_wood_keeps_its_colour`): wooded land 2.2 km off,
+the middle 600 x 30 pixels of 1920 x 1080 all land, drawn with every tree
+whole and no tint against no tree and all tint; the largest channel of the
+mean colour, on the image's 0-255 scale:
+
+| eye over the spawn | no tint | the share from above (#433's first wording) | line of sight, not held to the top's depth (first built) | **line of sight, held (built)** | the game's own fade |
+|---|--:|--:|--:|--:|--:|
+| hill (300) | 0.5 | 0.5 | 0.8 | **0.3** | 0.2 |
+| low flight (100) | 0.4 | 0.4 | 1.1 | **0.4** | 0.0 |
+| high flight (700) | 1.2 | 1.0 | -- | **0.1** | 0.1 |
+
+From the hill and the low eye a wood's trees change the land little at
+this distance (walls, and trees hidden behind them); from the high eye,
+which sees the tops, the trees are 1.2 off bare ground and the share from
+above leaves 1.0 of it: that eye is what holds the test to seeing a missing
+tint. The bound is 0.6. With the trees gone at 3 pixels rather than 2.5
+(the owner's choice, below) the game's fade is the same to a tenth at all
+three eyes, and `forest_fading.png`, drawn at 2.5, is within its tolerance
+(0.03% of its pixels differ, where 0.5% may): at this distance only the
+tallest trees still fade -- they are gone at 2.2 km -- and what they no
+longer cover, the tint shows.
+
+**What is guaranteed** (every claim a test):
+
+| | test |
+|---|---|
+| a far tree is the world's tree, on its quad's top, in exactly one patch of a level | `cubara_world::far_trees` tests |
+| at quads of 8, where level 3 stands it, the same trunk and height | `a_far_tree_at_quads_of_8_stands_where_level_3_stands_it` |
+| a quad's wooded share is the share of its columns the placement's own rule lets a tree grow on | `a_quads_share_is_the_columns_a_tree_may_grow_on` |
+| the stand-in against level 3's silhouette at the ring edge: foot and height exact, outline, T3 and seen colour within bounds | `a_tree_is_the_same_tree_at_every_distance` (`trees.rs`'s `bounds::FAR_*`) |
+| that check fails for a far tree a block up, on another quad's top, of one height, a block wider, unshaded, in the log's colour | `the_far_tree_check_sees_a_wrong_far_tree` |
+| on screen at the ring edge, 15% of the trees' pixels at most, colour within 1.0 | `a_wood_swaps_nothing_where_the_voxels_end`, goldens `forest_far_edge_level_3`, `forest_far_edge_far` |
+| the fade keeps a wood's colour within 0.6, nearer the trees than the share from above | `a_fading_wood_keeps_its_colour`, golden `forest_fading` |
+| a frame draws the trees in view, in reach and not in the voxels' box | `a_frame_draws_the_trees_in_view_and_in_reach` |
+| the trees handed to the GPU hold every tree a frame from an eye within the margin shows, over random eyes and views at 1080 and 1664 rows | `the_trees_in_reach_hold_every_tree_a_frame_within_the_margin_shows` |
+| they are worked out again only when they can change: never for a standing eye or a patch beyond reach | `the_trees_in_reach_are_worked_out_again_only_when_they_can_change`, `the_far_trees_are_worked_out_again_only_when_they_can_change` |
+| the window's frame hands the trees in reach to the GPU, at the frame's own height | `a_frame_hands_the_far_trees_in_reach_to_the_gpu` |
+| a tree is whole to 1.3 to 1.9 km at 1080 rows and gone at 1.6 to 2.2 km (`FULL_PX`, `GONE_PX`) | `a_tree_fades_between_full_and_gone_by_its_size_on_screen` |
+| the shader drops only trees off screen: never one whose box the frustum can see, at either aspect | `the_shader_drops_only_trees_off_screen` |
+
+**What it costs.** The first build culled the trees on the CPU every frame
+(squares of 128 blocks, then each tree) and uploaded the ones in view
+whenever they changed -- every frame the camera turned. The lead's quiet
+bench of it (M3, Medium, 1920 x 1080, 2026-11-27): the gate's ground and
+hill eyes at 992 and 935 FPS against 1,106 and 1,064 with `--far-trees
+off`, CPU/frame +0.052 and +0.069 ms; at 2560 x 1664, 17 and 19% fewer
+FPS; the flight eye, which draws no far tree, 9% fewer -- the tint. The gate
+fell to Low. Three changes since:
+
+- **Nothing a frame does on the CPU scales with the trees.** The trees
+  within their reach plus `REACH_MARGIN` (64 blocks, chosen, not derived)
+  of where the eye stood are worked out (`FarTreeSet::in_reach`) and
+  uploaded only when `ReachCache` says they can have changed: the eye moved
+  past the margin, the anchor, the screen's height or the fade changed, the
+  voxels' box moved, or a patch came or went within reach of where they
+  were worked out. A standing eye -- every gate eye, however the camera
+  turns -- works them out once; a flight, every 64 blocks it flies.
+  `far_trees.wgsl` drops, in its first lines, a tree faded out or off
+  screen: a sphere about its middle that holds it at every size it fades
+  through (`StandIn::radius`) behind the eye or past a side plane, by a
+  bound on the plane's normal read from the view-projection.
+  `FarTreeSet::visible`, the per-tree definition of what a frame shows, is
+  now what the drawing is held to and what a census counts; no frame works
+  it out.
+- **The tint reads three faces, not five, with no local array**: a
+  stand-in's top and, along each horizontal axis, its side towards the eye
+  (the other faces away: a projected area of nothing), and the distance
+  within which every tree is whole is worked out once (`TintGpu`'s
+  `view.y`), not per vertex. The same arithmetic: `forest_fading.png` and
+  the fade's numbers are unchanged.
+- **The far trees' shader compiles on DX12**: the first wrote a corner's
+  coordinates through a varying index (`p[axis] = ...`), which DX12's shader
+  compiler cannot address; the corner is now a mask.
+
+**Where the fade ends: the owner's choice after the second quiet bench
+(2026-11-30).** The lead benched the cost cut quietly (M3 on AC, Medium,
+1920 x 1080) with the far trees gone at 2.5 pixels and at 3, each against
+`--far-trees off`, at the gate's hill eye -- the eye that holds 1,000 FPS
+by the least. Gone at 2.5 they cost it 5.6% and left about 1% over 1,000
+FPS (1,011 and 1,006 in two runs); gone at 3, 3.9% (1,030 and 1,022). The
+two pictures look nearly the same. The owner chose 3: `GONE_PX` is 3 since,
+and the counts below are at 3.
+
+Counted along the bench's camera path (`far_trees_census`'s
+`far_trees_drawn`, Medium; High hands over and shows the same):
+
+| screen, gate eye | far trees held | handed to the GPU (vertex shader runs) | shown a frame (most) | triangles shown |
+|---|--:|--:|--:|--:|
+| 1920 x 1080, ground | 29,359 | 2,280 (72,960) | 481 (539) | 7,704 |
+| 1920 x 1080, hill | 29,359 | 2,217 (70,944) | 489 (547) | 7,818 |
+| 1920 x 1080, flight | 20,362 | 0 | 0 | 0 |
+| 2560 x 1664, ground | 80,411 | 7,046 (225,472) | 1,453 (1,491) | 23,256 |
+| 2560 x 1664, hill | 80,411 | 6,987 (223,584) | 1,481 (1,516) | 23,702 |
+| 2560 x 1664, flight | 76,534 | 1,065 (34,080) | 0 | 0 |
+
+A tree handed over but not shown costs its 32 vertex shader runs up to the
+drop (the fade, one matrix product and four comparisons); one shown, the
+whole shader, as before. A taller screen draws trees whole further out, so
+three times as many at 1664 rows as at 1080. The fade is what decides the
+count (`GONE_PX`, one constant): at the 1080-row hill eye, gone at 2 pixels
+drew 1,587 trees in the first build's count; gone at 2.5 the census above
+counted 3,712 handed over and 854 shown (910 at most, 13,672 triangles);
+gone at 3, 2,217 and 489 -- 40% fewer handed over and 43% fewer shown. One
+box for the canopy would be 10 triangles a tree for the third of each
+tree's pixels changing at the ring edge measured above.
+
+No FPS here: the gate and flight rows are the lead's, on a quiet machine
+(`--bench gate`, `--bench flight`). `--bench` logs the trees handed to the
+GPU and their vertex shader runs. `--far-trees off` draws the same commit's
+bare far ground -- the window, the benches, a flight and `--screenshot` --
+for an A/B without a second build, as `--fog off` does.
+
+**What is left, and why.**
+
+- *A strip handed over* (§9.11). While the strip the voxels' box gained
+  loads, the far terrain is holed at the box the voxels want, so none of
+  its own trees stand in the strip: the strip's trees are the stand-in's
+  to draw, and they are #459's (§9.11, "its trees") -- level 3's own
+  silhouettes, through the nodes' pipeline, so the hand-over to the
+  strip's nodes changes no pixel. This section's first build drew them as
+  far trees (the crossed boxes at quads of 8 where level 3 stands them, a
+  hair behind); a node of the strip drawn meanwhile kept its silhouettes
+  in front, but where the crossed boxes reach past a silhouette -- an
+  eighth of the trees' pixels, 12.6% at the ring's edge above -- they
+  showed until the strip's last node was drawn: a change at the
+  hand-over. They were dropped for #459's (the lead, 2026-11-30: one
+  implementation per concern, and nothing visibly changes at a
+  hand-over).
+- *Trees over walls.* The tint is the tops'; a tree standing behind a wall
+  and showing over it is not a wall's colour, so the far terrain's walls
+  are never tinted. Measured above as what is left at the low eye.
+- *Cheaper.* A box's three faces share seven corners; with the face's
+  normal taken from the screen derivatives in the fragment shader a tree
+  would shade 20 vertices where it shades 32.
+
+### 9.17 A late swap slides: R6 on the morph (#380)
 
 **What the morph leaves.** The distance morph makes a swap that happens
 where the selection makes it move nothing (§9.6 to §9.6.3): at that frame
