@@ -377,7 +377,7 @@ impl StandIn {
                                     -x.min[axis]
                                 }
                             };
-                            plane(*a).total_cmp(&plane(*b))
+                            plane(a).total_cmp(&plane(b))
                         });
                     let Some(face) = near.and_then(|b| b.faces[d]) else {
                         continue;

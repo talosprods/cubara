@@ -1188,10 +1188,11 @@ impl FlightReport {
         )
     }
 
-    /// The `LIFTS` line (#477): per frame, the bytes the slides' origins
-    /// came to, the writes they took, and the bytes one write of the range
-    /// from the lowest slot to the highest would have been -- p50/p99/max
-    /// over every frame, and how many frames wrote any.
+    /// The `LIFTS` line (#477): per frame, the bytes of the origins the
+    /// slides changed, the bytes written for them and in how many writes,
+    /// and the bytes one write of the range from the lowest changed slot to
+    /// the highest covers -- p50/p99/max over every frame of the flight, and
+    /// how many frames wrote any.
     pub fn lifts_line(&self) -> String {
         use crate::frame_work::Count;
         let dist = |what: Count, scale: u64| {
@@ -1216,10 +1217,11 @@ impl FlightReport {
             .filter(|f| f.count(Count::LiftWrites) > 0)
             .count();
         format!(
-            "LIFTS: {flushed} of {} frames wrote slides' origins; bytes/frame p50/p99/max {} \
-             in writes/frame {}; one write of the range would be bytes/frame {}",
+            "LIFTS: {flushed} of {} frames wrote slides' origins; per frame p50/p99/max: \
+             changed {} bytes, written {} bytes in {} writes; one write of the range {} bytes",
             self.frame_work.len(),
-            dist(Count::LiftSlots, 16),
+            dist(Count::LiftChanged, 16),
+            dist(Count::LiftWritten, 16),
             dist(Count::LiftWrites, 1),
             dist(Count::LiftSpan, 16),
         )

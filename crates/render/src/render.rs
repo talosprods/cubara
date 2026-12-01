@@ -3406,11 +3406,12 @@ mod tests {
         for (x, lift) in [(11, -1.0), (17, -2.0), (2, -0.5), (11, -1.5)] {
             r.arena.set_lift(id(x), lift);
         }
-        let flushed = r.arena.flush_lifts(&r.queue);
+        let flushed = r.arena.flush_lifts_merging(&r.queue, 0);
         assert_eq!(
             flushed,
             crate::arena::LiftFlush {
-                slots: 3,
+                changed: 3,
+                written: 3,
                 writes: 2,
                 span: 7
             }
@@ -3421,6 +3422,105 @@ mod tests {
             crate::arena::LiftFlush::default(),
             "flushed once"
         );
+    }
+
+    /// MEASUREMENT (#477): what a flush of the slides' origins costs on the
+    /// CPU, by how many unchanged slots it may write to save a write
+    /// (`flush_lifts_merging`'s gap: 0 writes each run of changed slots
+    /// alone, `u32::MAX` the whole range in one, as #470 built it). wgpu
+    /// makes a staging buffer for every `write_buffer`, so a write has a
+    /// cost of its own besides its bytes. The slots are the low flight's
+    /// shape (its `LIFTS` line: 31 changed slots in 26 runs over 1,400 at
+    /// p50, 115 in 101 over 1,790 at p99) and #380's budget case, 2,000
+    /// sliding nodes over every slot. Printed: the flush, and the submit
+    /// that hands its writes to the GPU, median and p90 over 400 frames.
+    ///
+    /// ```text
+    /// cargo test -p cubara-render --release --lib -- --ignored --nocapture lift_flush_cost_report
+    /// ```
+    #[test]
+    #[ignore = "a measurement, not a check: prints what a flush of the slides' origins costs"]
+    fn lift_flush_cost_report() {
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 80.0, 8.0),
+            look_dir: glam::Vec3::NEG_Z,
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(16, 16, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu("lift_flush_cost_report");
+            return;
+        };
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        let mesh = cubara_voxel::Mesh {
+            vertices: vec![v; 4],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Default::default()
+        };
+        let local = crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(16.0));
+        let id = |k: u32| NodeId {
+            level: 0,
+            pos: [(k % 128) as i32, 0, (k / 128) as i32],
+        };
+        let slots = crate::arena::MAX_NODES;
+        for k in 0..slots {
+            let [x, _, z] = id(k).pos;
+            assert!(r
+                .arena
+                .insert(&r.queue, id(k), [16 * x, 0, 16 * z], 1.0, &mesh, local));
+        }
+        r.queue.submit([]);
+        let _ = r.device.poll(wgpu::PollType::wait_indefinitely());
+        // A fixed scatter: `count` distinct slots below `span`.
+        let scatter = |count: u32, span: u32| -> Vec<u32> {
+            let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+            let mut chosen = std::collections::BTreeSet::new();
+            while chosen.len() < count as usize {
+                seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                chosen.insert(((seed >> 33) % u64::from(span)) as u32);
+            }
+            chosen.into_iter().collect()
+        };
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
+        for (name, count, span) in [
+            ("low flight p50", 31, 1_400),
+            ("low flight p99", 115, 1_790),
+            ("2,000 sliding", 2_000, slots),
+        ] {
+            let chosen = scatter(count, span);
+            for gap in [0, 4, 16, 64, 256, 1_024, u32::MAX] {
+                let (mut flush, mut submit) = (Vec::new(), Vec::new());
+                let mut last = crate::arena::LiftFlush::default();
+                for frame in 0..400u32 {
+                    let lift = -0.25 * (1 + frame % 20) as f32;
+                    for &k in &chosen {
+                        r.arena.set_lift(id(k), lift);
+                    }
+                    let t0 = std::time::Instant::now();
+                    last = r.arena.flush_lifts_merging(&r.queue, gap);
+                    let t1 = std::time::Instant::now();
+                    r.queue.submit([]);
+                    let t2 = std::time::Instant::now();
+                    let _ = r.device.poll(wgpu::PollType::wait_indefinitely());
+                    flush.push(t1 - t0);
+                    submit.push(t2 - t1);
+                }
+                flush.sort_unstable();
+                submit.sort_unstable();
+                let at = |v: &[std::time::Duration], q: usize| ms(v[v.len() * q / 100]);
+                eprintln!(
+                    "MEASURE #477 {name}, gap {gap}: {} changed slots, {} written in {} \
+                     writes; flush median {:.4} ms p90 {:.4}, submit median {:.4} ms p90 {:.4}",
+                    last.changed,
+                    last.written,
+                    last.writes,
+                    at(&flush, 50),
+                    at(&flush, 90),
+                    at(&submit, 50),
+                    at(&submit, 90),
+                );
+            }
+        }
     }
 
     /// **The far trees follow the far terrain's `set_far_shown`** (#424,

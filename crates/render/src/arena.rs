@@ -575,13 +575,11 @@ pub struct ChunkArena {
 
 /// **The origin slots a lift changed** since the last flush (#380, #477):
 /// one bit a slot of the origins buffer, and the range of words any is in,
-/// so a flush looks at no word outside it. A flush writes each run of
-/// adjacent changed slots, in slot order, and nothing else: slots are
-/// reused last-in-first-out (`NodeIndexAllocator`), so after some streaming
-/// the sliding nodes' slots are scattered, and the range between the lowest
-/// and the highest -- what one write of it covered -- tends towards the
-/// whole used prefix, up to [`MAX_NODES`] x 16 bytes, every frame of a
-/// slide.
+/// so a flush looks at no word outside it. Slots are reused
+/// last-in-first-out (`NodeIndexAllocator`), so after some streaming the
+/// sliding nodes' slots are scattered, and the range between the lowest and
+/// the highest -- what one write of it covers -- tends towards the whole
+/// used prefix, up to [`MAX_NODES`] x 16 bytes, every frame of a slide.
 #[derive(Clone, Debug)]
 struct LiftedSlots {
     bits: Vec<u64>,
@@ -589,12 +587,15 @@ struct LiftedSlots {
     words: Option<(usize, usize)>,
 }
 
-/// What one [`ChunkArena::flush_lifts`] wrote: the slots, how many writes
-/// (one a run of adjacent slots), and the range from the lowest slot to the
-/// highest, which one write of it would have covered.
+/// What one [`ChunkArena::flush_lifts`] wrote (#477): the slots a slide
+/// changed; the slots written -- those, and the unchanged slots of any gap
+/// the flush closed ([`LIFT_MERGE_GAP`]); in how many writes; and the range
+/// from the lowest changed slot to the highest, which one write of it
+/// covers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LiftFlush {
-    pub slots: u32,
+    pub changed: u32,
+    pub written: u32,
     pub writes: u32,
     pub span: u32,
 }
@@ -602,14 +603,34 @@ pub struct LiftFlush {
 impl LiftFlush {
     /// The bytes written: a slot's origin is a `vec4<f32>`.
     pub fn bytes(&self) -> u64 {
-        u64::from(self.slots) * 16
+        u64::from(self.written) * 16
     }
 
-    /// The bytes one write of the range would have written.
+    /// The bytes one write of the range covers.
     pub fn span_bytes(&self) -> u64 {
         u64::from(self.span) * 16
     }
 }
+
+/// Runs of changed slots no more than `gap` unchanged slots apart, written
+/// as one (#477): the slots between are written again from the arena's
+/// mirror, which changes nothing on the GPU, and the write they would have
+/// split off is saved. `runs` lowest first, as [`LiftedSlots::take_runs`]
+/// gives them; `u32::MAX` closes every gap, one write of the range.
+fn merge_runs(runs: &[(u32, u32)], gap: u32) -> Vec<(u32, u32)> {
+    let mut out: Vec<(u32, u32)> = Vec::with_capacity(runs.len());
+    for &(first, count) in runs {
+        match out.last_mut() {
+            Some((f, n)) if first - (*f + *n) <= gap => *n = first + count - *f,
+            _ => out.push((first, count)),
+        }
+    }
+    out
+}
+
+/// How many unchanged slots a flush writes again to save a write
+/// ([`merge_runs`]). TO BE SET from `lift_flush_cost_report`.
+pub const LIFT_MERGE_GAP: u32 = 0;
 
 impl LiftedSlots {
     fn new() -> Self {
@@ -997,17 +1018,26 @@ impl ChunkArena {
     }
 
     /// Upload the origins [`set_lift`](Self::set_lift) changed since the last
-    /// call, from the arena's own mirror: one `write_buffer` a run of
-    /// adjacent changed slots, and no slot that did not change (#477; #380's
-    /// cost: "the lifts are flushed ... from the arena's own mirror, not one
-    /// per node"). Nothing when none changed. Returns what it wrote.
+    /// call, from the arena's own mirror (#380), runs of changed slots no
+    /// more than [`LIFT_MERGE_GAP`] apart in one `write_buffer` (#477).
+    /// Nothing when none changed. Returns what it wrote.
     pub fn flush_lifts(&mut self, queue: &wgpu::Queue) -> LiftFlush {
+        self.flush_lifts_merging(queue, LIFT_MERGE_GAP)
+    }
+
+    /// [`flush_lifts`](Self::flush_lifts) closing gaps of up to `gap`
+    /// unchanged slots ([`merge_runs`]): 0 writes each run of adjacent
+    /// changed slots alone, `u32::MAX` the whole range in one write. The
+    /// game's is [`LIFT_MERGE_GAP`]; another is a measurement's
+    /// (`lift_flush_cost_report`).
+    pub fn flush_lifts_merging(&mut self, queue: &wgpu::Queue, gap: u32) -> LiftFlush {
         let runs = self.lifted.take_runs();
         let mut out = LiftFlush::default();
         if let (Some(first), Some(last)) = (runs.first(), runs.last()) {
             out.span = last.0 + last.1 - first.0;
         }
-        for (first, count) in runs {
+        out.changed = runs.iter().map(|&(_, count)| count).sum();
+        for (first, count) in merge_runs(&runs, gap) {
             let written = &self.origins[first as usize..(first + count) as usize];
             queue.write_buffer(
                 &self.origins_buffer,
@@ -1015,7 +1045,7 @@ impl ChunkArena {
                 bytemuck::cast_slice(written),
             );
             // What was handed to the write, not what was meant to be.
-            out.slots += written.len() as u32;
+            out.written += written.len() as u32;
             out.writes += 1;
         }
         out
