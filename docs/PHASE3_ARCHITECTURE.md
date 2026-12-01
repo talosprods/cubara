@@ -4012,12 +4012,48 @@ empty and not drawn at all. The boxes need none of that.
   generated (§9.11) -- the one pixel above -- or for a finer far patch not
   generated yet, where §9.10's prefetch did not keep up. Its quads are
   sampled means over 16 to 32 blocks and can stand under what replaces
-  them. On the probe's first runs one pixel; slower still (the run below,
-  on battery) it is all the slow test shows. The same rule there needs a
-  quad's highest column -- every column of it, or a max pyramid on the far
-  worker -- while it stands in: [#478](../../issues/478).
+  them. On the probe's first runs one pixel; on its run of the first
+  version on battery (below), all the flicker left: the strip 723 pixels
+  in 39 frames, a far patch 800 to 1,300 blocks out 55 in 24, the worst
+  frame 97 -- over the slow test's `SLOW_SKYLINE_PX`. The same rule there
+  needs a quad's highest column -- every column of it, or a max pyramid on
+  the far worker -- while it stands in: [#478](../../issues/478).
 
-**Measured** (the M3, counts, not timings): TBD.
+**Measured** (the M3; counts and correctness runs, not timings):
+
+- *At rest nothing changes.* The gate's four flights at normal speed show
+  FLICKER 0 and HOLES 0 in every one (low 0 of 1,197 frames, high 0 of
+  1,194, down 0 of 886, peak 0 of 1,779). The goldens: GOLDENS_TBD.
+- *Late, on the CPU*: `a_late_node_stands_over_all_that_replaces_it` holds
+  542,342 columns under 19,160 nodes 1, 3 and 6 seconds late along the
+  gate flights; the least headroom is 0.00 blocks (a column that is its
+  cell's highest, under a node wholly late).
+- *Late, on the GPU* (`crates/render/tests/late_cover.rs`): the level-3
+  nodes of #432's steep mountain and of the hills round spawn, drawn late
+  against their level-1 nodes, trees and all, looked at from above in four
+  directions: 0 pixels of nothing where the finished frame has land; with
+  the morph off, 7,118 (4,404 and 2,714). Back at rest after standing
+  late, the frame is the one drawn before, to the pixel.
+- *The slow machine's low flight* (x10, on AC, the two builds back to
+  back):
+
+  | | without the cover pass | with it |
+  |---|---:|---:|
+  | frames in the flight's 20 s | 1,197 | 1,166 |
+  | FLICKER frames (worst px) | 228 (13) | 10 (2) |
+  | holes: frames | 225 | 10 |
+  | work per frame, mean / p99 | 1.12 / 3.7 ms | 1.52 / 5.7 ms |
+  | swap lag p50 | 3.5 s | 4.2 s |
+
+  One run each. What is left is the far terrain's (above): on the probe's
+  run of the first version, every pixel left over was far terrain.
+- *The first version cost too much.* It drew all of a late node's top
+  faces as five instances each -- 1.2 to 1.5 times the node's own
+  triangles (`print_cover_geometry`; 32% to 62% of tops rise) -- with no
+  face culled: on the slow flight, on battery, it drew 629 frames to the
+  1,180 of the build without it, its swaps lagging 7.7 s to 4.5 s, a slow
+  machine made slower while it is late. Drawing only the tops that rise,
+  and of each box only the faces that face the eye, is the table above.
 
 **Cost** (deterministic; frame times are the lead's quiet bench):
 
@@ -4035,7 +4071,8 @@ empty and not drawn at all. The boxes need none of that.
   rises; the trees read theirs off the same numbers.
 - *While late*: per late node in view, one direct draw of its top faces
   that rise, three instances each, and its trees' upper corners lifted.
-  TBD (the slow flight).
+  On the slow flight above: 31 frames fewer in 20 seconds and 0.4 ms more
+  work per frame on the mean, while hundreds of nodes stand late at once.
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
