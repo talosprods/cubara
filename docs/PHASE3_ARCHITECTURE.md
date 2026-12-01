@@ -3971,7 +3971,13 @@ every height: the corners on each quad's upper edge, unless the face looks
 down, are lifted by `late * rise` (`TreeVertex::upper`, `mark_upper`), its
 foot stays. Every vertical line through the oak meets it in one run of
 blocks, so the swept tree covers it at every height in between
-(`NodeTree::rise`: the trunk's cell's envelope less its foot).
+(`a_late_tree_is_drawn_swept_from_its_foot`, on every model). Its rise
+(`NodeTree::rise`) is the trunk's cell's envelope less its foot, read off
+the node's own envelope -- the number its top face there rises by, no
+column worked out twice (`a_coarse_nodes_trees_rise_to_their_cells_envelope`)
+-- and while the node stands late its trees' culling box grows up by as
+much, as the cover's does. The level-3 silhouette is the oak's own outline
+(§9.7), so it hides what the finer levels' oak does.
 
 **Why not a second morph target in the mesh** (the first design looked
 at). The morph's riser machinery (§9.6) with the envelope as a second
@@ -3984,20 +3990,46 @@ empty and not drawn at all. The boxes need none of that.
 **What it does not do.**
 
 - *A cell whose top is under the late node's floor* while the finer ground
-  reaches into its rows: the node has no top face there to raise. Not met
-  on the slow flight (0 of 804 and 782 pixels); `a_late_node_stands_over_all_that_replaces_it`
-  counts such columns over the gate flights' late poses: TBD.
+  reaches into its rows: the node has no top face there to raise. The node
+  below that holds the cell's top raises it if it stands late itself, and
+  that is nearly always so: of the 542,342 columns
+  `a_late_node_stands_over_all_that_replaces_it` holds over the gate
+  flights' late poses (19,160 nodes 1, 3 and 6 seconds late), 1,942 are
+  such columns; the late node below holds 1,852 of them, 8 lie under a node
+  of another level, and **82 are open: the node below is drawn at rest**,
+  the selection keeping it coarse while it splits the node above -- a
+  finished frame that stands finer ground over a coarser cell. Not met on
+  any slow flight (0 pixels, all three probe runs). Counted, not asserted.
 - *A late merge* is not the mirror case: past its band a node is drawn fully
   morphed to its parent's shape (§9.14). The probe found none.
-- *The far terrain standing in for a strip before its stand-in is generated*
-  (§9.11): its quads are sampled means over 16 to 32 blocks and can stand
-  under level 3's cells -- the one pixel above. An envelope there needs
-  every column of a quad or a max pyramid on the far worker: its own issue
-  (drafted with the PR).
+- *The far terrain standing in late*: for a strip before its stand-in is
+  generated (§9.11) -- the one pixel above -- or for a finer far patch not
+  generated yet, where §9.10's prefetch did not keep up. Its quads are
+  sampled means over 16 to 32 blocks and can stand under what replaces
+  them. On the probe's first runs one pixel; slower still (the run below,
+  on battery) it is all the slow test shows. The same rule there needs a
+  quad's highest column -- every column of it, or a max pyramid on the far
+  worker -- while it stands in: [#478](../../issues/478).
 
 **Measured** (the M3, counts, not timings): TBD.
 
-**Cost**: TBD.
+**Cost** (deterministic; frame times are the lead's quiet bench):
+
+- *Memory.* 0 bytes per terrain vertex (word 3's spare bits 21 to 30, and
+  the top faces' tile fields, which carried the same numbers on the high
+  side already): 16 bytes as before. A tree vertex 52 to 56 bytes
+  (`upper`), a tree instance 16 to 20 (`rise`). `node_late`: 16,384 slots
+  of 4 bytes, 64 KiB on the GPU and its copy on the CPU; 16 bytes for the
+  stand-in trees' slot. One more pipeline, built at startup.
+- *At rest*: no draw, no pipeline switch, no buffer write. On the CPU, one
+  `late_rise` per resident coarse node with a rise, every frame (the scan
+  that finds none late).
+- *On the mesh worker*: one maximum per cell over the columns the node's
+  generation reads anyway, and one pass over the top faces to bake the
+  rises; the trees read theirs off the same numbers.
+- *While late*: per late node in view, one direct draw of its top faces,
+  five instances each, and its trees' upper corners lifted.
+  TBD (the slow flight).
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
