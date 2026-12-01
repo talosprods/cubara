@@ -1449,7 +1449,9 @@ fn main() {
                         size,
                         quality: far_streaming::FarQuality::High,
                         far_quad_scale,
+                        far_trees,
                         morph: !args.iter().any(|a| a == "--no-morph"),
+                        swap_fade: swap_fade_of(&args),
                     },
                     away: number("--away", 5000.0),
                 };

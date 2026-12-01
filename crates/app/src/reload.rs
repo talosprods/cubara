@@ -837,7 +837,9 @@ mod tests {
                 size: (480, 270),
                 quality: FarQuality::High,
                 far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
+                far_trees: true,
                 morph: true,
+                swap_fade: cubara_render::FADE,
             },
             away,
         }
