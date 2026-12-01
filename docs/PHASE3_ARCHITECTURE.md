@@ -2052,10 +2052,12 @@ Measured on main (`244c2d3`, the M3) before switching: the twelve level
 poses enclose 16 pixels with the trees drawn (#460's rule saw 4 of them) --
 runs of 2 to 7 under canopies, among them (1772, 396) above -- and none
 without the trees; the down flight's five pitched poses show land on every
-pixel. So both checks pass on the rule, and no ray was needed on main; the
-mutation table of #474's PR shows them red on missing geometry #460's rule
-does not see. No rule of this kind sees a crack that opens onto the sky at
-its top: only a frame to hold it against can.
+pixel. So both checks pass on the rule, and no ray was needed on main.
+With every 61st voxel node left undrawn, both go red, by 89 to 31,437
+pixels a frame, every one with level 0's ground behind it; #460's rule saw
+a few stray pixels at the holes' rims, and none in four of the nine red
+frames. No rule of this kind sees a crack that opens onto the sky at its
+top: only a frame to hold it against can.
 
 **What a top wears.** The voxels' rule for it (`top_block`, §9.6), read
 through `WorldGen::top_layer`: what level 0 shows from above one of the
