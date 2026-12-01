@@ -2995,6 +2995,7 @@ mod r6 {
             far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
             far_trees: true,
             morph: true,
+            swap_fade: cubara_render::FADE,
         };
         let steps = (seconds * 60.0).round().max(0.0) as u32;
         let mut prev_center: Option<ChunkCoord> = None;

@@ -83,6 +83,7 @@ fn low_flight() -> Flight {
         // measured, without the far terrain's trees (#433).
         far_trees: false,
         morph: true,
+        swap_fade: cubara_render::FADE,
     }
 }
 
@@ -159,6 +160,7 @@ fn meshed(built: &BuiltNode) -> Option<MeshedNode> {
         local_aabb: g.local_aabb,
         trees: tree_placements(&built.trees),
         tree_model: tree_model_for(built.node.level),
+        rise: 0.0,
     })
 }
 

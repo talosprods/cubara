@@ -411,12 +411,16 @@ pub fn changed_pixels(before: &Frame, after: &Frame, boxes: &[ScreenBox], tolera
     a.iter()
         .zip(b)
         .zip(inside)
-        .filter(|((pa, pb), inside)| {
-            *inside
-                && (shows_nothing(&pa[..]) != shows_nothing(&pb[..])
-                    || luminance(&pa[..]).abs_diff(luminance(&pb[..])) > tolerance)
-        })
+        .filter(|((pa, pb), inside)| *inside && pixel_changed(&pa[..], &pb[..], tolerance))
         .count() as u32
+}
+
+/// Whether one pixel changed from `before` to `after`, as [`changed_pixels`]
+/// counts it: its luminance moved by more than `tolerance`, or it went
+/// between land and nothing. The one definition, for every count of it.
+fn pixel_changed(after: &[u8], before: &[u8], tolerance: u8) -> bool {
+    shows_nothing(after) != shows_nothing(before)
+        || luminance(after).abs_diff(luminance(before)) > tolerance
 }
 
 /// The largest vertical shift, in pixels, of the land/sky boundary -- the
@@ -426,11 +430,29 @@ pub fn changed_pixels(before: &Frame, after: &Frame, boxes: &[ScreenBox], tolera
 /// land in one of the two frames inside the box has no boundary there and
 /// is left to [`changed_pixels`].
 pub fn silhouette_shift(before: &Frame, after: &Frame, boxes: &[ScreenBox]) -> u32 {
-    let w = after.width as usize;
-    let skyline = |f: &Frame, x: u32, bx: &ScreenBox| {
-        let px = f.pixels.as_chunks::<4>().0;
-        (bx.y0..bx.y1).find(|&y| !shows_nothing(&px[y as usize * w + x as usize][..]))
+    silhouette_shift_by(nothing_at(before), nothing_at(after), boxes)
+}
+
+/// Whether `frame` shows [`NOTHING`] at `(x, y)`.
+fn nothing_at(frame: &Frame) -> impl Fn(u32, u32) -> bool + '_ {
+    let w = frame.width as usize;
+    let px = frame.pixels.as_chunks::<4>().0;
+    move |x, y| shows_nothing(&px[y as usize * w + x as usize][..])
+}
+
+/// [`silhouette_shift`] over any two frames that can say whether a pixel
+/// shows nothing (`(x, y)`): the one definition of the silhouette's shift,
+/// for whole frames and for #380's pop measure, which keeps only that much
+/// of each frame ([`NothingMap`]).
+fn silhouette_shift_by(
+    before: impl Fn(u32, u32) -> bool,
+    after: impl Fn(u32, u32) -> bool,
+    boxes: &[ScreenBox],
+) -> u32 {
+    let skyline = |nothing: &dyn Fn(u32, u32) -> bool, x: u32, bx: &ScreenBox| {
+        (bx.y0..bx.y1).find(|&y| !nothing(x, y))
     };
+    let (before, after, skyline) = (&before, &after, &skyline);
     boxes
         .iter()
         .flat_map(|bx| {
@@ -492,9 +514,7 @@ pub fn land_to_land_share(
             continue;
         }
         let (a_nothing, b_nothing) = (shows_nothing(&pa[..]), shows_nothing(&pb[..]));
-        let is_changed =
-            a_nothing != b_nothing || luminance(&pa[..]).abs_diff(luminance(&pb[..])) > tolerance;
-        if is_changed {
+        if pixel_changed(&pa[..], &pb[..], tolerance) {
             changed += 1;
             if !a_nothing && !b_nothing {
                 land_land += 1;
@@ -592,6 +612,10 @@ pub struct Flight {
     /// (issue #380's study, the game's default) or swap as before
     /// (`--no-morph`), so one binary flies both.
     pub morph: bool,
+    /// How long a detail swap slides (issue #380, R6): the game's
+    /// `cubara_render::FADE`, or `--swap-fade-ms N` (0: at once, as before
+    /// R6), so one binary flies both.
+    pub swap_fade: Duration,
 }
 
 /// Where the eye is `t` seconds into `flight`.
@@ -1411,6 +1435,7 @@ pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkR
         crate::arena_capacity::game_capacity(),
     )?;
     renderer.set_morph(crate::streaming::morph_params());
+    renderer.set_swap_fade(cubara_render::FADE);
     let layers = assets.layers;
     let registry = Arc::new(assets.registry);
     let items = load_item_registry();
@@ -1433,6 +1458,7 @@ pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkR
         for cc in game.advance(dt) {
             nodes.invalidate(game.world(), cc);
         }
+        renderer.advance_fades(Duration::from_secs_f32(dt.max(0.0)));
         let camera = game.camera_pose();
         let eye = camera.eye.as_vec3().to_array();
         nodes.update(renderer, game.world(), eye);
@@ -1454,7 +1480,10 @@ pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkR
             FAR_VIEW_RADIUS as f32,
         );
         let _ = renderer.device().poll(wgpu::PollType::wait_indefinitely());
-        nodes.settled() && far.settled() && renderer.uploads_pending() == 0
+        nodes.settled()
+            && far.settled()
+            && renderer.uploads_pending() == 0
+            && renderer.fades_pending() == 0
     };
     // Load the spawn first, standing still: what the walk measures is
     // walking through a loaded world, not loading one.
@@ -1545,6 +1574,7 @@ impl Streamed {
         if flight.morph {
             renderer.set_morph(crate::streaming::morph_params());
         }
+        renderer.set_swap_fade(flight.swap_fade);
         let layers = assets.layers;
         let registry = Arc::new(assets.registry);
         let nodes = NodeStreaming::new(
@@ -1581,13 +1611,19 @@ impl Streamed {
     /// Returns the frame's work, phase by phase (issue #454): the game's
     /// calls, lapped as they go ([`crate::frame_work`]); its total is the
     /// frame's work.
+    ///
+    /// `step` is the frame's wall-clock step, for the detail swaps' slides
+    /// (#380 decision 4): the time since the last frame in a real-time
+    /// pass, a fixed one in a measurement.
     fn frame_at(
         &mut self,
         flight: &Flight,
         stream_eye: [f32; 3],
         camera_eye: [f32; 3],
+        step: Duration,
     ) -> FrameWork {
         let mut laps = Stopwatch::start();
+        self.renderer.advance_fades(step);
         self.nodes
             .update_lapped(&mut self.renderer, &self.world, stream_eye, &mut laps);
         let voxels = self.nodes.voxel_box(&self.renderer, stream_eye);
@@ -1615,18 +1651,21 @@ impl Streamed {
         laps.finish()
     }
 
-    /// Stream for `eye` and draw one frame, the way the game's frame does;
-    /// what it did, phase by phase.
-    fn frame(&mut self, flight: &Flight, eye: [f32; 3]) -> FrameWork {
-        self.frame_at(flight, eye, eye)
+    /// Stream for `eye` and draw one frame `step` after the last, the way
+    /// the game's frame does; what it did, phase by phase.
+    fn frame(&mut self, flight: &Flight, eye: [f32; 3], step: Duration) -> FrameWork {
+        self.frame_at(flight, eye, eye, step)
     }
 
     /// Stream for `stream_eye` and draw from `camera_eye` until nothing is
     /// left to load, then once more so what arrived last is drawn.
     fn settle_at(&mut self, flight: &Flight, stream_eye: [f32; 3], camera_eye: [f32; 3]) {
         let waiting = Instant::now();
+        // Each frame a frame of the flight's display rate on, so a slide
+        // under way finishes in its own frames whatever this machine's speed.
+        let step = Duration::from_secs_f64(1.0 / flight.fps.max(1) as f64);
         loop {
-            self.frame_at(flight, stream_eye, camera_eye);
+            self.frame_at(flight, stream_eye, camera_eye, step);
             if self.settled() {
                 break;
             }
@@ -1639,7 +1678,7 @@ impl Streamed {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
-        self.frame_at(flight, stream_eye, camera_eye);
+        self.frame_at(flight, stream_eye, camera_eye, step);
     }
 
     /// Stream and draw at `eye` until nothing is left to load, then once more
@@ -1648,8 +1687,12 @@ impl Streamed {
         self.settle_at(flight, eye, eye);
     }
 
+    /// Nothing left to load, and no detail swap still sliding (#380).
     fn settled(&self) -> bool {
-        self.nodes.settled() && self.far.settled() && self.renderer.uploads_pending() == 0
+        self.nodes.settled()
+            && self.far.settled()
+            && self.renderer.uploads_pending() == 0
+            && self.renderer.fades_pending() == 0
     }
 }
 
@@ -1901,13 +1944,18 @@ pub fn fly_with(
     let start = Instant::now();
     let mut next_frame = start;
     let mut next_keep = 0.0;
+    // The real-time pass's clock: the detail swaps slide by the time each
+    // frame really took, as in the game (#380 decision 4).
+    let mut last_t = 0.0f32;
     loop {
         let t = start.elapsed().as_secs_f32();
         if t > flight.seconds {
             break;
         }
         let eye = eye_at(flight, t);
-        let mut work = live.frame(flight, eye);
+        let step = Duration::from_secs_f32((t - last_t).max(0.0));
+        last_t = t;
+        let mut work = live.frame(flight, eye, step);
         work.t = t;
         frame_work.push(work);
         // Every frame, for the holes: one lasts a few frames, and the kept
@@ -2020,7 +2068,15 @@ pub fn fly_with(
     // hole only where the finished frame shows land (decision 1). In flight
     // order, so the settled world has little to load from one eye to the
     // next.
-    let mut settled = Streamed::new(flight, false)?;
+    // Settled frames are what the world looks like once everything has
+    // landed: no slide is under way in one (#380), so none is drawn.
+    let mut settled = Streamed::new(
+        &Flight {
+            swap_fade: Duration::ZERO,
+            ..flight.clone()
+        },
+        false,
+    )?;
     let mut samples = Vec::with_capacity(kept.len());
     let mut worst: Option<(f64, (Frame, Frame))> = None;
     let mut confirmed = vec![0u32; eyes.len()];
@@ -2279,34 +2335,35 @@ fn save(path: &Path, frame: &Frame) {
     }
 }
 
-/// How long [`swap_pop_run`] waits for a step to settle before giving up and
+/// How long [`swap_pop_arm`] waits for a step to settle before giving up and
 /// moving on with whatever it drew -- the same ceiling [`Streamed::settle`]
 /// uses.
 #[cfg(test)]
 const SWAP_POP_STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How far the streaming eye moves per step of [`swap_pop_run`] (#380
+/// How far the streaming eye moves per step of [`swap_pop_arm`] (#380
 /// decision 7/D).
 #[cfg(test)]
 const SWAP_POP_STEP_BLOCKS: f32 = 16.0;
 
-/// [`swap_pop_run`]'s eight steps (decision 7/D: "eight times").
+/// [`swap_pop_arm`]'s eight steps (decision 7/D: "eight times").
 #[cfg(test)]
 const SWAP_POP_STEPS: u32 = 8;
 
-/// One #380 pop-measure run (decision 7/D). **PR 1 is measurement only**
-/// (the issue's "Delivery" note), so this is always today's code -- the
-/// fade-off arm the fade will be measured against once PR 2 builds it.
-///
-/// `#[cfg(test)]`: see [`land_nothing_flips`]'s doc comment -- PR 1 wires
-/// nothing here into `fly()`, so it is reachable only from
-/// `print_swap_pop`.
+/// The frame step [`swap_pop_arm`] hands the renderer for the slides,
+/// whatever the machine's speed (#380 amendment D): 1/60 s, the flights'
+/// display rate -- "never shorter, never changed to pass".
+#[cfg(test)]
+const POP_STEP: Duration = Duration::from_nanos(16_666_667);
+
+/// One arm's maxima of #380's pop measure (decision 7/D): over every
+/// consecutive frame pair of every step, inside that step's union of the
+/// screen boxes of every node that left the arena -- in either arm.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Default)]
 struct SwapPopRun {
-    /// `changed_pixels` at [`POP_TOLERANCE`], maximised over every
-    /// consecutive frame pair of every step, inside that step's own union
-    /// of swapped-node screen boxes. The deciding number (decision 7/D).
+    /// `changed_pixels` at [`POP_TOLERANCE`]: the deciding number
+    /// (decision 7/D).
     max_changed_pixels: u32,
     /// Diagnostic only, never deciding (decision 7/D): land/nothing flips
     /// at the same maximisation.
@@ -2317,6 +2374,14 @@ struct SwapPopRun {
     /// [`max_changed_pixels`](Self::max_changed_pixels) -- "the land→land
     /// share of the maximum frame" (decision 7/D), not the share's own max.
     land_to_land_share_at_max: f64,
+    /// The same two counts over only the frames in which a held node is
+    /// drawn beside what replaces it -- the streaming's held nodes, and with
+    /// the slide on the renderer's holding ones: where a finished
+    /// replacement and the node it replaces can be coplanar (the lead's
+    /// amendment of 2026-12-01, condition 2: the hold at full height is no
+    /// worse there than the coexistence without the slide).
+    max_changed_coexisting: u32,
+    max_flips_coexisting: u32,
 }
 
 /// A `(width, height)` pixel size's aspect ratio, `height` floored to 1 so a
@@ -2328,7 +2393,7 @@ fn aspect_of(size: (u32, u32)) -> f32 {
     size.0 as f32 / size.1.max(1) as f32
 }
 
-/// Whether [`swap_pop_run`]'s step-settle loop has waited longer than
+/// Whether [`swap_pop_arm`]'s step-settle loop has waited longer than
 /// `timeout` -- pulled out of the loop (which needs a real GPU and only
 /// runs under `--ignored`) so the comparison itself is something a
 /// no-GPU test can see broken.
@@ -2337,42 +2402,12 @@ fn timed_out(waited: Duration, timeout: Duration) -> bool {
     waited > timeout
 }
 
-/// Draw one frame at `stream_eye`/`camera_eye` and fold its result into
-/// `frames` and `boxes` -- the same projection [`fly`] uses for
-/// `swapped_out()`'s boxes (issue #379's anchor). `flight.size` gives the
-/// width/height/aspect, so this takes six arguments, not eight.
-#[cfg(test)]
-fn draw_and_collect(
-    live: &mut Streamed,
-    flight: &Flight,
-    stream_eye: [f32; 3],
-    camera_eye: [f32; 3],
-    frames: &mut Vec<Frame>,
-    boxes: &mut Vec<ScreenBox>,
-) {
-    let (width, height) = flight.size;
-    let aspect = aspect_of(flight.size);
-    live.frame_at(flight, stream_eye, camera_eye);
-    let vp = pose(flight, camera_eye).view_proj(aspect, live.renderer.anchor());
-    boxes.extend(
-        live.renderer
-            .swapped_out()
-            .iter()
-            .filter_map(|b| screen_box(b.min.to_array(), b.max.to_array(), vp, width, height)),
-    );
-    frames.push(
-        live.renderer
-            .read_frame()
-            .expect("an offscreen renderer always has a frame"),
-    );
-}
-
 /// Fold one frame pair's measurements into the running maximum (decision
 /// 7/D): `changed`'s own running maximum decides which pair's
 /// `land_to_land_share` is kept ("the land→land share of the maximum
 /// frame", not the share's own maximum); `flips` and `silhouette` each
-/// keep their own maximum independently. Pulled out of [`swap_pop_run`]'s
-/// loop (GPU-only) so the fold itself is testable without one.
+/// keep their own maximum independently. Pulled out of [`swap_pop_measure`]
+/// so the fold itself is testable without a GPU.
 #[cfg(test)]
 fn fold_pop_pair(
     run: &mut SwapPopRun,
@@ -2389,43 +2424,168 @@ fn fold_pop_pair(
     run.max_silhouette_shift = run.max_silhouette_shift.max(silhouette);
 }
 
-/// One run of #380's pop measure (decision 7/D): camera fixed at
-/// `flight.start`/`flight.look`; the streaming eye moves [`SWAP_POP_STEP_BLOCKS`]
-/// in x, [`SWAP_POP_STEPS`] times, each step drawn until [`Streamed::settled`]
-/// (or [`SWAP_POP_STEP_TIMEOUT`]). Per step, over the union of the screen
-/// boxes every node that left the arena in that step reported, the worst
-/// consecutive-frame change inside it; [`SwapPopRun`] is the maximum of each
-/// over the eight steps. `None` without a GPU.
-///
-/// `check-tests-can-fail.sh` found two lines here it cannot pin without a
-/// GPU: the loop's own `if live.settled() { break; }` and `if
-/// timed_out(...) { break; }` guards (every comparison each one calls --
-/// `Streamed::settled`'s own state and [`timed_out`] itself -- already has
-/// its own unit test; only the two `if` statements wrapping them, reachable
-/// only from `print_swap_pop`, do not). Accepted: the same shape as
-/// `Streamed::settle`'s identical, pre-existing `if self.settled() { break; }`
-/// a few lines up, which `check-tests-can-fail.sh` does not flag only
-/// because it predates this branch.
+/// Which pixels of a frame show nothing, one bit each, column by column:
+/// all of a frame [`silhouette_shift_by`] needs, at a thirty-second of its
+/// size -- #380's pop measure keeps one per frame of a step until the boxes
+/// of both arms are known.
 #[cfg(test)]
-fn swap_pop_run(flight: &Flight) -> Option<SwapPopRun> {
+struct NothingMap {
+    height: u32,
+    /// Bit `x * height + y`.
+    bits: Vec<u64>,
+}
+
+#[cfg(test)]
+impl NothingMap {
+    fn of(frame: &Frame) -> Self {
+        let (w, h) = (frame.width, frame.height);
+        let px = frame.pixels.as_chunks::<4>().0;
+        let mut bits = vec![0u64; (w as usize * h as usize).div_ceil(64)];
+        for y in 0..h {
+            for x in 0..w {
+                if shows_nothing(&px[(y * w + x) as usize][..]) {
+                    let i = x as usize * h as usize + y as usize;
+                    bits[i / 64] |= 1 << (i % 64);
+                }
+            }
+        }
+        Self { height: h, bits }
+    }
+
+    fn nothing(&self, x: u32, y: u32) -> bool {
+        let i = x as usize * self.height as usize + y as usize;
+        (self.bits[i / 64] >> (i % 64)) & 1 == 1
+    }
+}
+
+/// One frame pair of a pop-measure step, kept as the pixels that matter
+/// ([`pixel_changed`]: what changed, which of those went between land and
+/// nothing, which were land on both sides) so that the union of both arms'
+/// boxes can be laid over it afterwards -- "the same union is used for both
+/// arms" (#380 amendment D) -- and whether the later frame drew a held
+/// node beside what replaces it ([`SwapPopRun::max_changed_coexisting`]).
+#[cfg(test)]
+#[derive(Default)]
+struct PairChange {
+    changed: Vec<u32>,
+    flips: Vec<u32>,
+    land_both: Vec<u32>,
+    coexisting: bool,
+}
+
+#[cfg(test)]
+impl PairChange {
+    fn of(before: &Frame, after: &Frame, coexisting: bool) -> Self {
+        let (b, a) = (
+            before.pixels.as_chunks::<4>().0,
+            after.pixels.as_chunks::<4>().0,
+        );
+        let mut pair = Self {
+            coexisting,
+            ..Self::default()
+        };
+        for (i, (pa, pb)) in a.iter().zip(b).enumerate() {
+            if !pixel_changed(&pa[..], &pb[..], POP_TOLERANCE) {
+                continue;
+            }
+            pair.changed.push(i as u32);
+            let (na, nb) = (shows_nothing(&pa[..]), shows_nothing(&pb[..]));
+            if na != nb {
+                pair.flips.push(i as u32);
+            } else if !na {
+                pair.land_both.push(i as u32);
+            }
+        }
+        pair
+    }
+}
+
+/// One step of one arm of the pop measure: its frame pairs, each frame's
+/// [`NothingMap`], the boxes of every node that left the arena, and a hash
+/// of its final frame (decision 7/D: "the final frame of each step is
+/// byte-equal on vs off").
+#[cfg(test)]
+#[derive(Default)]
+struct StepTrace {
+    pairs: Vec<PairChange>,
+    maps: Vec<NothingMap>,
+    boxes: Vec<ScreenBox>,
+    last: u64,
+}
+
+/// Draw one frame at `stream_eye`/`camera_eye`, the slides moved on by
+/// [`POP_STEP`], and fold it into `step`: the boxes of the nodes that left
+/// (projected as [`fly`] projects `swapped_out()`'s, issue #379's anchor),
+/// the pair it makes with `prev`, and its nothing map.
+#[cfg(test)]
+fn draw_into_step(
+    live: &mut Streamed,
+    flight: &Flight,
+    (stream_eye, camera_eye): ([f32; 3], [f32; 3]),
+    step: &mut StepTrace,
+    prev: &mut Option<Frame>,
+) {
+    let (width, height) = flight.size;
+    let aspect = aspect_of(flight.size);
+    live.frame_at(flight, stream_eye, camera_eye, POP_STEP);
+    let vp = pose(flight, camera_eye).view_proj(aspect, live.renderer.anchor());
+    step.boxes.extend(
+        live.renderer
+            .swapped_out()
+            .iter()
+            .filter_map(|b| screen_box(b.min.to_array(), b.max.to_array(), vp, width, height)),
+    );
+    let frame = live
+        .renderer
+        .read_frame()
+        .expect("an offscreen renderer always has a frame");
+    let coexisting = live.nodes.counts().1 > 0 || live.renderer.fades_holding() > 0;
+    if let Some(before) = prev.as_ref() {
+        step.pairs.push(PairChange::of(before, &frame, coexisting));
+    }
+    step.maps.push(NothingMap::of(&frame));
+    *prev = Some(frame);
+}
+
+/// One arm of #380's pop measure (decision 7/D): camera fixed at
+/// `flight.start`/`flight.look`, the slides at `flight.swap_fade`; the
+/// streaming eye moves [`SWAP_POP_STEP_BLOCKS`] in x, [`SWAP_POP_STEPS`]
+/// times, each step drawn until [`Streamed::settled`] -- nothing loading,
+/// nothing sliding -- and once more, every frame [`POP_STEP`] after the
+/// last. `None` without a GPU.
+///
+/// `check-tests-can-fail.sh` cannot pin the settle loop's own `if`s here
+/// without a GPU: `Streamed::settled`'s state and [`timed_out`] have unit
+/// tests; the two `if` statements wrapping them are reachable only from
+/// `print_swap_pop`. Accepted: the same shape as `Streamed::settle`'s.
+#[cfg(test)]
+fn swap_pop_arm(flight: &Flight) -> Option<Vec<StepTrace>> {
     let mut live = Streamed::new(flight, false)?;
+    // `CUBARA_HOLD_BIAS=0.01`: the issue's hold bias instead of the game's
+    // 0, to see what holding a hundredth low does to the measure (the
+    // lead's amendment of 2026-12-01).
+    if let Some(bias) = std::env::var("CUBARA_HOLD_BIAS")
+        .ok()
+        .and_then(|b| b.parse().ok())
+    {
+        live.renderer.set_hold_bias(bias);
+    }
     let camera_eye = flight.start;
     let mut stream_eye = flight.start;
     live.settle_at(flight, stream_eye, camera_eye);
-    let mut run = SwapPopRun::default();
+    let mut steps = Vec::new();
     for _ in 0..SWAP_POP_STEPS {
         stream_eye[0] += SWAP_POP_STEP_BLOCKS;
-        let mut frames = Vec::new();
-        let mut boxes = Vec::new();
+        let mut step = StepTrace::default();
+        let mut prev = None;
         let waiting = Instant::now();
         loop {
-            draw_and_collect(
+            draw_into_step(
                 &mut live,
                 flight,
-                stream_eye,
-                camera_eye,
-                &mut frames,
-                &mut boxes,
+                (stream_eye, camera_eye),
+                &mut step,
+                &mut prev,
             );
             if live.settled() {
                 break;
@@ -2438,27 +2598,74 @@ fn swap_pop_run(flight: &Flight) -> Option<SwapPopRun> {
         }
         // Once more so what arrived last is drawn and read (`Streamed::settle`'s
         // own convention).
-        draw_and_collect(
+        draw_into_step(
             &mut live,
             flight,
-            stream_eye,
-            camera_eye,
-            &mut frames,
-            &mut boxes,
+            (stream_eye, camera_eye),
+            &mut step,
+            &mut prev,
         );
+        let last = prev.expect("a step draws at least one frame");
+        step.last = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            last.pixels.hash(&mut h);
+            h.finish()
+        };
+        steps.push(step);
+    }
+    Some(steps)
+}
 
-        for pair in frames.windows(2) {
-            let (before, after) = (&pair[0], &pair[1]);
-            fold_pop_pair(
-                &mut run,
-                changed_pixels(before, after, &boxes, POP_TOLERANCE),
-                land_nothing_flips(before, after, &boxes),
-                silhouette_shift(before, after, &boxes),
-                land_to_land_share(before, after, &boxes, POP_TOLERANCE),
+/// One arm's [`SwapPopRun`] from its steps, step `k` measured inside
+/// `unions[k]` -- the union of both arms' boxes for that step. Pure.
+#[cfg(test)]
+fn swap_pop_measure(
+    steps: &[StepTrace],
+    unions: &[Vec<ScreenBox>],
+    size: (u32, u32),
+) -> SwapPopRun {
+    let mut run = SwapPopRun::default();
+    for (step, union) in steps.iter().zip(unions) {
+        let inside = coverage(union, size.0, size.1);
+        let count = |pixels: &[u32]| pixels.iter().filter(|&&i| inside[i as usize]).count() as u32;
+        for (i, pair) in step.pairs.iter().enumerate() {
+            let changed = count(&pair.changed);
+            let flips = count(&pair.flips);
+            let share = if changed == 0 {
+                0.0
+            } else {
+                count(&pair.land_both) as f64 / changed as f64
+            };
+            let (before, after) = (&step.maps[i], &step.maps[i + 1]);
+            let silhouette = silhouette_shift_by(
+                |x, y| before.nothing(x, y),
+                |x, y| after.nothing(x, y),
+                union,
             );
+            fold_pop_pair(&mut run, changed, flips, silhouette, share);
+            if pair.coexisting {
+                run.max_changed_coexisting = run.max_changed_coexisting.max(changed);
+                run.max_flips_coexisting = run.max_flips_coexisting.max(flips);
+            }
         }
     }
-    Some(run)
+    run
+}
+
+/// The middle of three, or of any odd count (#380 amendment D: "median
+/// over three runs", chosen, not derived).
+#[cfg(test)]
+fn median(mut values: Vec<u32>) -> u32 {
+    values.sort_unstable();
+    values[values.len() / 2]
+}
+
+/// #380 amendment D's pass: the median fade-on maximum, times 4, at most
+/// the median fade-off maximum.
+#[cfg(test)]
+fn pop_passes(on: &[u32], off: &[u32]) -> bool {
+    median(on.to_vec()).saturating_mul(4) <= median(off.to_vec())
 }
 
 #[cfg(test)]
@@ -2511,6 +2718,7 @@ mod tests {
             far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
             far_trees: true,
             morph: true,
+            swap_fade: cubara_render::FADE,
         }
     }
 
@@ -2541,7 +2749,9 @@ mod tests {
     /// (§9.13). GPU-backed; minutes.
     /// One of the gate's four flights by name -- `low`, `high`, `down` or
     /// `peak` (toward it) -- as `--bench flight` flies it (`ROADMAP.md`'s
-    /// gate item 0, the lead's bench commands).
+    /// gate item 0, the lead's bench commands). `CUBARA_SWAP_FADE_MS=N`:
+    /// the detail swaps slide over N ms instead of the game's (0: at once,
+    /// as before #380's R6), for an A/B from one binary.
     fn gate_flight(name: &str) -> Flight {
         let (start, look, seconds) = match name {
             "low" => ([8.0, 120.0, 8.0], [1.0, -0.15, 0.3], 20.0),
@@ -2567,6 +2777,10 @@ mod tests {
             far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
             far_trees: true,
             morph: true,
+            swap_fade: std::env::var("CUBARA_SWAP_FADE_MS")
+                .ok()
+                .and_then(|ms| ms.parse().ok())
+                .map_or(cubara_render::FADE, Duration::from_millis),
         }
     }
 
@@ -2639,7 +2853,9 @@ mod tests {
             let width = frame.width;
             if ground_only && !through.is_empty() {
                 settled.renderer.set_trees_shown(false);
-                settled.frame(&flight, eye);
+                // Settled: nothing slides, so any step draws the same.
+                let step = Duration::from_secs_f64(1.0 / flight.fps.max(1) as f64);
+                settled.frame(&flight, eye, step);
                 let bare = settled.renderer.read_frame()?;
                 settled.renderer.set_trees_shown(true);
                 let (holes, under_trees) = holes_in_the_ground(&through, &bare);
@@ -3147,15 +3363,26 @@ mod tests {
         assert_eq!(run.max_silhouette_shift, 9);
     }
 
-    /// #380 decision 7/D's pop baseline, fade off -- **today's code**: PR 1
-    /// of #380 (issue's "Delivery" note) is measurement only, so this is
-    /// what the fade will be measured against once PR 2 builds it, not the
-    /// fade's own pass/fail. 1920x1080, the low flight's eye and look,
-    /// three runs. Minutes in release (it settles eight streaming moves on
-    /// a real GPU). `None` without a GPU: skip loudly rather than fail.
+    /// **#380's pop measure** (decision 7/D, amendment D): the camera fixed
+    /// at the low flight's start, the streaming eye moved 16 blocks in x
+    /// eight times, every frame a fixed 1/60 s on; `changed_pixels` at
+    /// [`POP_TOLERANCE`] inside the union of the screen boxes of every node
+    /// that left the arena during the step, in either arm; the maximum over
+    /// every frame of the eight steps. Three runs of each arm, the slide on
+    /// ([`cubara_render::FADE`]) and off (as before R6), alternating, from
+    /// this one binary. Pass: the median fade-on maximum times 4 at most the
+    /// median fade-off one. Printed beside it, never deciding: land/nothing
+    /// flips, the silhouette's shift, the land-to-land share of the maximum
+    /// frame, the two counts over the frames where a held node is drawn
+    /// beside its replacements (the hold at full height against the
+    /// coexistence without the slide; the lead's amendment of 2026-12-01),
+    /// and how many steps end on the same frame, byte for byte, in both
+    /// arms. 1920x1080; minutes in release. `CUBARA_POP_RUNS`: fewer runs.
+    /// `None` without a GPU: skip loudly rather than fail.
     #[test]
-    #[ignore = "a measurement: #380 decision 7/D's pop baseline, fade off"]
+    #[ignore = "a measurement, minutes: cargo test --release -p cubara print_swap_pop -- --ignored --nocapture"]
     fn print_swap_pop() {
+        let _ = env_logger::builder().is_test(true).try_init();
         let flight = Flight {
             start: [8.0, 120.0, 8.0],
             look: [1.0, -0.15, 0.3],
@@ -3168,32 +3395,129 @@ mod tests {
             far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
             far_trees: true,
             morph: true,
+            swap_fade: cubara_render::FADE,
         };
-        let mut runs = Vec::new();
-        for _ in 0..3 {
-            match swap_pop_run(&flight) {
-                Some(r) => runs.push(r),
-                None => {
-                    cubara_render::headless::skip_or_require_gpu("print_swap_pop");
-                    return;
+        let off = Flight {
+            swap_fade: Duration::ZERO,
+            ..flight
+        };
+        let runs: usize = std::env::var("CUBARA_POP_RUNS")
+            .ok()
+            .and_then(|r| r.parse().ok())
+            .unwrap_or(3);
+        let (mut on_max, mut off_max) = (Vec::new(), Vec::new());
+        println!(
+            "\n#380 pop measure, 1920x1080, the low flight's eye and look, 1/60 s a frame, \
+             fade {} ms against 0:",
+            cubara_render::FADE.as_millis()
+        );
+        for run in 1..=runs {
+            let (Some(a), Some(b)) = (swap_pop_arm(&flight), swap_pop_arm(&off)) else {
+                cubara_render::headless::skip_or_require_gpu("print_swap_pop");
+                return;
+            };
+            let unions: Vec<Vec<ScreenBox>> = a
+                .iter()
+                .zip(&b)
+                .map(|(x, y)| x.boxes.iter().chain(&y.boxes).copied().collect())
+                .collect();
+            let same_end = a.iter().zip(&b).filter(|(x, y)| x.last == y.last).count();
+            for (arm, steps) in [("on ", &a), ("off", &b)] {
+                let r = swap_pop_measure(steps, &unions, flight.size);
+                let frames: usize = steps.iter().map(|s| s.maps.len()).sum();
+                println!(
+                    "  run {run} fade {arm}: changed_pixels max = {}, land<->nothing flips max = {}, \
+                     silhouette_shift max = {}, land->land share at the max = {:.3}; \
+                     while a held node is drawn beside its replacements: changed max = {}, flips \
+                     max = {}; {frames} frames",
+                    r.max_changed_pixels,
+                    r.max_land_nothing_flips,
+                    r.max_silhouette_shift,
+                    r.land_to_land_share_at_max,
+                    r.max_changed_coexisting,
+                    r.max_flips_coexisting,
+                );
+                if arm == "on " {
+                    on_max.push(r.max_changed_pixels);
+                } else {
+                    off_max.push(r.max_changed_pixels);
                 }
             }
-        }
-        println!(
-            "\n#380 decision 7/D pop baseline, fade off (PR 1 of #380, today's code), \
-             1920x1080, low flight eye/look, 3 runs:"
-        );
-        for (i, r) in runs.iter().enumerate() {
             println!(
-                "  run {}: changed_pixels max = {}, land<->nothing flips max = {}, \
-                 silhouette_shift max = {}, land->land share (at the max frame) = {:.3}",
-                i + 1,
-                r.max_changed_pixels,
-                r.max_land_nothing_flips,
-                r.max_silhouette_shift,
-                r.land_to_land_share_at_max,
+                "  run {run}: {same_end} of {SWAP_POP_STEPS} steps end on the same frame in both arms"
             );
         }
+        println!(
+            "  median fade-on max {} x 4 <= median fade-off max {}: {}",
+            median(on_max.clone()),
+            median(off_max.clone()),
+            if pop_passes(&on_max, &off_max) {
+                "PASS"
+            } else {
+                "NOT MET"
+            }
+        );
+    }
+
+    #[test]
+    fn the_pop_measure_passes_on_the_medians_times_four() {
+        assert_eq!(median(vec![9, 1, 5]), 5);
+        assert!(pop_passes(&[100, 1, 2500], &[400, 9000, 300]));
+        assert!(!pop_passes(&[101, 1, 2500], &[400, 9000, 300]));
+        assert!(
+            pop_passes(&[0, 0, 0], &[0, 0, 0]),
+            "nothing changed in either"
+        );
+    }
+
+    /// The pop measure counts each arm inside the union it is handed, and
+    /// the window of coexistence only where a pair says it is in it.
+    #[test]
+    fn the_pop_measure_counts_inside_the_union_it_is_given() {
+        let size = (4u32, 2u32);
+        let frame = |px: [[u8; 4]; 8]| Frame {
+            width: 4,
+            height: 2,
+            pixels: px.concat(),
+        };
+        let land = [100u8, 100, 100, 255];
+        let bright = [200u8, 200, 200, 255];
+        let a = frame([land; 8]);
+        let mut b_px = [land; 8];
+        b_px[0] = bright; // inside the left box
+        b_px[3] = NOTHING_PX; // outside it, a flip
+        let b = frame(b_px);
+        let step = StepTrace {
+            pairs: vec![PairChange::of(&a, &b, true)],
+            maps: vec![NothingMap::of(&a), NothingMap::of(&b)],
+            boxes: Vec::new(),
+            last: 0,
+        };
+        let left = ScreenBox {
+            x0: 0,
+            y0: 0,
+            x1: 2,
+            y1: 2,
+        };
+        let r = swap_pop_measure(std::slice::from_ref(&step), &[vec![left]], size);
+        assert_eq!((r.max_changed_pixels, r.max_land_nothing_flips), (1, 0));
+        assert_eq!(r.land_to_land_share_at_max, 1.0);
+        assert_eq!((r.max_changed_coexisting, r.max_flips_coexisting), (1, 0));
+        let whole = ScreenBox {
+            x0: 0,
+            y0: 0,
+            x1: 4,
+            y1: 2,
+        };
+        let r = swap_pop_measure(std::slice::from_ref(&step), &[vec![whole]], size);
+        assert_eq!((r.max_changed_pixels, r.max_land_nothing_flips), (2, 1));
+        assert_eq!(r.land_to_land_share_at_max, 0.5);
+        let apart = StepTrace {
+            pairs: vec![PairChange::of(&a, &b, false)],
+            ..step
+        };
+        let r = swap_pop_measure(&[apart], &[vec![whole]], size);
+        assert_eq!((r.max_changed_coexisting, r.max_flips_coexisting), (0, 0));
     }
 
     /// Feed `frames` to a tracker, return it.
@@ -4121,7 +4445,7 @@ mod tests {
                 "nothing was asked for and uploaded in two minutes"
             );
             let began = Instant::now();
-            let work = live.frame(&f, f.start);
+            let work = live.frame(&f, f.start, Duration::from_millis(16));
             let outer = began.elapsed();
             let r = live.renderer.last_work();
             assert!(work.total() <= outer, "the phases outlast the frame");

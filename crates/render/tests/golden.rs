@@ -88,6 +88,7 @@ fn to_meshed_node(built: cubara_world::mesh::BuiltNode) -> Option<MeshedNode> {
             })
             .collect(),
         tree_model,
+        rise: 0.0,
     })
 }
 

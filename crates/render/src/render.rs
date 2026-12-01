@@ -10,6 +10,7 @@
 //! blocks (pipeline, depth view, camera) are public so the headless
 //! bench/screenshot paths build the same scene.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -21,9 +22,10 @@ use cubara_voxel::{BlockRegistry, ChunkCoord, Vertex};
 use crate::anchor::{self, Anchor};
 use crate::arena::{ArenaCapacity, ChunkArena, MeshedNode, NodeId};
 use crate::culling::{Aabb, Frustum};
+use crate::fade::{FadeStep, Fades};
 use crate::materials::{self, MeshAssets};
 use crate::scene::{SceneFrame, SceneRenderer};
-use crate::uploads::{Sink, Uploads};
+use crate::uploads::{Leaving, Sink, Uploads};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
@@ -836,6 +838,27 @@ pub struct Renderer {
     /// What the last [`render`](Self::render) spent its time on
     /// ([`last_work`](Self::last_work)).
     last_work: RenderWork,
+    /// The detail swaps sliding now (issue #380, R6; [`crate::fade`]): off
+    /// until the caller sets a fade ([`set_swap_fade`](Self::set_swap_fade)).
+    fades: Fades,
+    /// The step the next frame moves every slide on by, handed in by the
+    /// caller ([`advance_fades`](Self::advance_fades)): decision 4, time is
+    /// passed in, not read.
+    fade_step: std::time::Duration,
+    /// What the last step of the slides asked for, reused frame to frame.
+    fade_events: FadeStep,
+    /// The trees of nodes still rising: they go in when the rise is complete
+    /// (#380 amendment C).
+    rising_trees: BTreeMap<NodeId, RisingTrees>,
+}
+
+/// A rising node's trees, kept until its rise is complete (#380 amendment
+/// C): what [`crate::trees::TreeArena::insert`] takes, but the slot.
+struct RisingTrees {
+    origin: [i32; 3],
+    model: crate::trees::TreeModel,
+    trees: Vec<crate::trees::TreePlacement>,
+    local_aabb: Aabb,
 }
 
 impl Renderer {
@@ -1105,6 +1128,10 @@ impl Renderer {
             morph: MorphParams::OFF,
             morph_eyes: None,
             last_work: RenderWork::default(),
+            fades: Fades::new(),
+            fade_step: std::time::Duration::ZERO,
+            fade_events: FadeStep::default(),
+            rising_trees: BTreeMap::new(),
         };
         (renderer, mesh_assets)
     }
@@ -1291,13 +1318,58 @@ impl Renderer {
     /// streaming surface the renderer exposes -- *which* nodes to load/unload
     /// is the caller's decision (`ARCHITECTURE.md` §1); an edit is no
     /// different from ordinary streaming from here, just a single-node update.
+    ///
+    /// **A swap slides** once a fade is set ([`set_swap_fade`](Self::set_swap_fade);
+    /// issue #380, R6): a mesh with a [`rise`](MeshedNode::rise) comes in
+    /// that far below its place and rises, and a [`Leaving`] with a `sink`
+    /// holds and then sinks that far before it goes ([`crate::fade`]). One
+    /// made from a bare [`NodeId`] leaves at once, as every drop did before.
     pub fn apply_node_updates(
         &mut self,
-        to_unload: impl IntoIterator<Item = NodeId>,
+        to_unload: impl IntoIterator<Item = Leaving>,
         meshed: impl IntoIterator<Item = MeshedNode>,
     ) {
         self.uploads
             .push(to_unload, meshed.into_iter().map(|node| (node.id, node)));
+    }
+
+    /// Slide every detail swap from now on over `fade`, both halves (issue
+    /// #380, R6; [`crate::fade::FADE`] is the game's); zero, the default,
+    /// swaps at once. A caller that sets one hands every frame's step in
+    /// with [`advance_fades`](Self::advance_fades), or nothing that slides
+    /// ever settles.
+    pub fn set_swap_fade(&mut self, fade: std::time::Duration) {
+        self.fades.set_fade(fade);
+    }
+
+    /// The wall-clock step of the frame about to be drawn, for the slides
+    /// (decision 4 of #380: time is passed in, not read). The game hands in
+    /// its frame's `dt`, a measurement a fixed step. Added up until the
+    /// next [`render`](Self::render) takes it.
+    pub fn advance_fades(&mut self, step: std::time::Duration) {
+        self.fade_step += step;
+    }
+
+    /// Nodes sliding now (#380): what a settled frame waits for, besides
+    /// the uploads.
+    pub fn fades_pending(&self) -> usize {
+        self.fades.len()
+    }
+
+    /// Leaving nodes still in their hold (#380): drawn at full height
+    /// beside what replaces them -- where a measurement looks for the two
+    /// coplanar.
+    pub fn fades_holding(&self) -> usize {
+        self.fades.holding()
+    }
+
+    /// Hold leaving nodes `bias` blocks below full height instead of
+    /// [`crate::HOLD_BIAS`]: #380 decision 2's 0.01, which the lead's
+    /// amendment of 2026-12-01 set to 0 because it opens a see-through slit.
+    /// Only for the test that shows that slit; never the game.
+    #[doc(hidden)]
+    pub fn set_hold_bias(&mut self, bias: f32) {
+        self.fades.set_bias(bias);
     }
 
     /// Drop every node at once and forget everything still queued: the
@@ -1310,6 +1382,8 @@ impl Renderer {
         self.uploads.clear();
         self.arena.clear();
         self.trees.clear();
+        self.fades.clear();
+        self.rising_trees.clear();
     }
 
     /// The arena's size now: what the selection it has to hold needs
@@ -1325,6 +1399,8 @@ impl Renderer {
     pub fn set_arena_capacity(&mut self, capacity: ArenaCapacity) {
         self.uploads.clear();
         self.trees.clear();
+        self.fades.clear();
+        self.rising_trees.clear();
         self.arena.reset_with_capacity(&self.device, capacity);
     }
 
@@ -1460,12 +1536,14 @@ impl Renderer {
         puffin::profile_function!();
         let started = Instant::now();
         let budget = crate::uploads::upload_budget(last_frame);
-        self.swapped_out.clear();
         let mut sink = ArenaSink {
             arena: &mut self.arena,
             trees: &mut self.trees,
             queue: &self.queue,
             swapped_out: &mut self.swapped_out,
+            fades: &mut self.fades,
+            rising_trees: &mut self.rising_trees,
+            room: true,
             placed: 0,
             placed_bytes: 0,
             removed: 0,
@@ -1477,7 +1555,10 @@ impl Renderer {
         );
         work.uploaded_nodes = sink.placed;
         work.uploaded_bytes = sink.placed_bytes;
-        work.dropped_nodes = sink.removed;
+        work.dropped_nodes += sink.removed;
+        // What the slides and the uploads lowered or raised this frame, in
+        // one write (#380's cost).
+        self.arena.flush_lifts(&self.queue);
         work.uploads = started.elapsed();
         // Not re-filtered by the frustum here -- `self.trees.prepare` does
         // that once per frame, alongside `self.arena.prepare` (issue #332
@@ -1776,6 +1857,10 @@ impl Renderer {
             spent.rebase = report.took;
             self.last_rebase = Some(report);
         }
+        // The nodes the frame stops drawing: those the slides finish, then
+        // those the uploads drop at once (`swapped_out`).
+        self.swapped_out.clear();
+        self.advance_slides(spent);
         self.drain_uploads(std::time::Duration::from_secs_f32(dt), spent);
 
         let vp = camera.view_proj(self.scene.aspect(), self.anchor);
@@ -1804,6 +1889,42 @@ impl Renderer {
             },
             Some((self.morph, eyes)),
         );
+    }
+
+    /// Move every detail swap's slide on by the step the caller handed in
+    /// ([`advance_fades`](Self::advance_fades); issue #380, R6), and do what
+    /// it says: lower or raise the sliding nodes, put a risen node's trees in
+    /// and a held node's out, and drop the nodes that have sunk -- before
+    /// this frame's uploads, so a node that arrives now is drawn where its
+    /// slide begins.
+    fn advance_slides(&mut self, spent: &mut RenderWork) {
+        let step = std::mem::take(&mut self.fade_step);
+        if self.fades.is_empty() {
+            return;
+        }
+        self.fades.advance(step, &mut self.fade_events);
+        for &(id, lift) in &self.fade_events.lifts {
+            self.arena.set_lift(id, lift);
+        }
+        for &id in &self.fade_events.trees_in {
+            if let (Some(t), Some(slot)) =
+                (self.rising_trees.remove(&id), self.arena.node_index(id))
+            {
+                self.trees
+                    .insert(id, slot, t.origin, t.model, t.trees, t.local_aabb);
+            }
+        }
+        for &id in &self.fade_events.trees_out {
+            self.trees.remove(id);
+        }
+        for &id in &self.fade_events.gone {
+            spent.dropped_nodes += 1;
+            if let Some(aabb) = self.arena.remove(id) {
+                self.swapped_out.push(aabb);
+            }
+            self.trees.remove(id);
+            self.rising_trees.remove(&id);
+        }
     }
 
     /// The distance morph's bands from now on (issue #380's study):
@@ -2664,6 +2785,15 @@ struct ArenaSink<'a> {
     /// Remove actually applies -- after its batch's Inserts, by
     /// [`Uploads::drain`]'s rules -- never when it is only queued.
     swapped_out: &'a mut Vec<Aabb>,
+    /// The detail swaps sliding (issue #380, R6): what an Insert's `rise`
+    /// and a Remove's `sink` start ([`crate::fade`]).
+    fades: &'a mut Fades,
+    /// A rising node's trees, until its rise is complete (amendment C).
+    rising_trees: &'a mut BTreeMap<NodeId, RisingTrees>,
+    /// False once an Insert found the arena full this drain: a swap's
+    /// Remove then applies at once, without its slide -- space beats
+    /// smoothness (#380, cost).
+    room: bool,
     /// Nodes placed, their vertices and indices in bytes, and Removes
     /// applied, for [`RenderWork`].
     placed: u32,
@@ -2687,8 +2817,10 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
         // would be drawn at that node's origin (#379 review finding
         // S1). Not through `remove`: an edit's replacement is not a
         // swap-out (`swapped_out`).
+        let resident = self.arena.contains(id);
         self.arena.remove(id);
         self.trees.remove(id);
+        self.rising_trees.remove(&id);
         // Cloned, not moved: `node` (the whole `MeshedNode`) is
         // still needed whole if this insert fails and has to be
         // requeued. Cheap either way -- a node's own tree list
@@ -2705,34 +2837,78 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
         if placed {
             self.placed += 1;
             self.placed_bytes += mesh_bytes(&node.mesh);
-            // Just placed, so the slot exists; the instances are
-            // stored relative to the node's origin and carry this
-            // slot (`TreeInstance`).
-            let node_index = self.arena.node_index(id).expect("just placed");
-            self.trees.insert(
-                id,
-                node_index,
-                node.origin,
-                tree_model,
-                trees,
-                node.local_aabb,
-            );
+            // Where its slide puts it: below its place if it replaces drawn
+            // nodes and rises, where it was if it slid already (#380).
+            let lift = self.fades.arrive(id, node.rise, resident);
+            if lift != 0.0 {
+                self.arena.set_lift(id, lift);
+            }
+            if self.fades.trees_drawn(id) {
+                // Just placed, so the slot exists; the instances are
+                // stored relative to the node's origin and carry this
+                // slot (`TreeInstance`).
+                let node_index = self.arena.node_index(id).expect("just placed");
+                self.trees.insert(
+                    id,
+                    node_index,
+                    node.origin,
+                    tree_model,
+                    trees,
+                    node.local_aabb,
+                );
+            } else {
+                self.rising_trees.insert(
+                    id,
+                    RisingTrees {
+                        origin: node.origin,
+                        model: tree_model,
+                        trees,
+                        local_aabb: node.local_aabb,
+                    },
+                );
+            }
             Ok(())
         } else {
             // Arena full: this node is not done. `Uploads::drain`
             // requeues it and keeps draining whatever else can land
             // this frame (the arena warns once per episode of being
-            // full).
+            // full). Whatever slide it had is over: it is not drawn.
+            self.fades.forget(id);
+            if self.room {
+                // From here a swap's Remove applies at once (#380: space
+                // beats smoothness), so nothing it covers may be left low.
+                self.room = false;
+                for risen in self.fades.stand_all() {
+                    self.arena.set_lift(risen, 0.0);
+                }
+            }
             Err(node)
         }
     }
 
-    fn remove(&mut self, id: NodeId) {
+    fn remove(&mut self, id: NodeId, sink: f32) {
+        if !self.arena.contains(id) {
+            self.removed += 1;
+            self.fades.forget(id);
+            self.trees.remove(id);
+            self.rising_trees.remove(&id);
+            return;
+        }
+        // A swap's leaver holds and sinks first (#380): `Renderer::
+        // advance_slides` drops it once it has.
+        if !self.fades.leave(id, sink, self.room) {
+            let lift = self.fades.lift_of(id);
+            if lift != self.arena.lift(id) {
+                self.arena.set_lift(id, lift);
+            }
+            return;
+        }
         self.removed += 1;
         if let Some(aabb) = self.arena.remove(id) {
             self.swapped_out.push(aabb);
         }
         self.trees.remove(id);
+        self.rising_trees.remove(&id);
     }
 }
 
@@ -3035,6 +3211,7 @@ mod tests {
             mesh,
             local_aabb: crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(32.0)),
             tree_model: crate::trees::TreeModel::Oak,
+            rise: 0.0,
         };
         let mut swapped_out = Vec::new();
         let mut sink = ArenaSink {
@@ -3042,6 +3219,9 @@ mod tests {
             trees: &mut r.trees,
             queue: &r.queue,
             swapped_out: &mut swapped_out,
+            fades: &mut r.fades,
+            rising_trees: &mut r.rising_trees,
+            room: true,
             placed: 0,
             placed_bytes: 0,
             removed: 0,
@@ -3118,6 +3298,51 @@ mod tests {
     /// that did neither -- and its phases lie inside the frame. Distinct
     /// sizes, so a count of the wrong thing is seen. GPU-backed because the
     /// renderer's frame is the real one; without an adapter it skips.
+    /// **A sliding node's lift lives in its slot** (#380; §7's S2): it
+    /// lowers the origin the shaders read and the box the arena culls by,
+    /// and a rebase keeps it -- the rebase rewrites every origin from the
+    /// slots, so a lift kept anywhere else would be undone by the next one.
+    #[test]
+    fn a_lift_lowers_the_origin_and_the_culling_box_and_survives_a_rebase() {
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 80.0, 8.0),
+            look_dir: glam::Vec3::NEG_Z,
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(16, 16, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu(
+                "a_lift_lowers_the_origin_and_the_culling_box_and_survives_a_rebase",
+            );
+            return;
+        };
+        let id = NodeId {
+            level: 0,
+            pos: [1, 2, 0],
+        };
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        let mesh = cubara_voxel::Mesh {
+            vertices: vec![v; 4],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Default::default()
+        };
+        let local = crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(16.0));
+        assert!(r.arena.insert(&r.queue, id, [16, 32, 0], 1.0, &mesh, local));
+        let at = |r: &Renderer| r.arena.origin_and_box(id).expect("resident");
+        assert_eq!(at(&r).0[1], 32.0);
+        r.arena.set_lift(id, -2.5);
+        let (origin, aabb) = at(&r);
+        assert_eq!(origin[1], 29.5, "the origin the shaders read");
+        assert_eq!(aabb.min.y, 29.5, "the box the arena culls by");
+        assert_eq!(aabb.max.y, 48.0, "the box's top moved");
+        assert_eq!(r.arena.lift(id), -2.5);
+        r.arena.rebase(&r.queue, [4096, 4096, 0]);
+        let (origin, aabb) = at(&r);
+        assert_eq!(origin[1], 32.0 - 4096.0 - 2.5, "a rebase undid the lift");
+        assert_eq!(aabb.min.y, 32.0 - 4096.0 - 2.5);
+        r.arena.set_lift(id, 0.0);
+        let (origin, aabb) = at(&r);
+        assert_eq!((origin[1], aabb.min.y), (32.0 - 4096.0, 32.0 - 4096.0));
+    }
+
     #[test]
     fn a_frames_work_counts_its_uploads_and_drops() {
         let pose = CameraPose {
@@ -3147,6 +3372,7 @@ mod tests {
                 local_aabb: crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(16.0)),
                 trees: Vec::new(),
                 tree_model: crate::trees::TreeModel::Oak,
+                rise: 0.0,
             }
         };
         let frame = |r: &mut Renderer| {
@@ -3200,7 +3426,8 @@ mod tests {
             [NodeId {
                 level: 0,
                 pos: [1, 0, 0],
-            }],
+            }
+            .into()],
             std::iter::empty(),
         );
         let dropped = frame(&mut r);
