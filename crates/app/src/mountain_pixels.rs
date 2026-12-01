@@ -102,6 +102,12 @@ const STONE_POINTS: [f64; 4] = [0.5, 1.0, 3.0, 5.0];
 /// just over the worst measured (4.9 points, level 3: 1.5% against 6.4%).
 const NEAR_FAR_POINTS: f64 = 5.5;
 
+/// The least share of the mountain's pixels level 0 must show as stone from
+/// every eye: the count has to see stone where the ground has it, or every
+/// bound above holds of nothing. **Chosen, not derived**: half the 5.8 to
+/// 6.4% measured.
+const LEVEL_0_STONE: f64 = 0.03;
+
 /// One eye and its frame.
 #[derive(Clone, Copy, Debug)]
 struct Pose {
@@ -236,7 +242,8 @@ impl Scene {
                 let size = 16 << level;
                 let reach = pose.reach();
                 let cells = |c: f64| {
-                    ((c - reach) / size as f64).floor() as i32..=((c + reach) / size as f64).floor() as i32
+                    ((c - reach) / size as f64).floor() as i32
+                        ..=((c + reach) / size as f64).floor() as i32
                 };
                 let mut out = Vec::new();
                 for nz in cells(pose.eye.z) {
@@ -456,9 +463,7 @@ fn count(scene: &Scene, frame: &Frame, material: Material) -> Shares {
             }
             let quad = frame.quads[id as usize];
             let class = match material {
-                Material::Old if quad.level > 0 => {
-                    old_material(scene, &mut tops, quad, p)
-                }
+                Material::Old if quad.level > 0 => old_material(scene, &mut tops, quad, p),
                 _ => quad.class,
             };
             out.pixels += 1;
@@ -537,6 +542,12 @@ fn failures(measured: &[Measured]) -> Vec<String> {
                 m.game.pixels, m.level0.pixels
             ));
             continue;
+        }
+        if m.level0.share(STONE) < LEVEL_0_STONE {
+            out.push(format!(
+                "{at}: level 0 shows {:.1}% of the mountain as stone: the count does not see it",
+                m.level0.share(STONE) * 100.0
+            ));
         }
         if m.level0.level[0] != m.level0.pixels {
             out.push(format!("{at}: the reference is not level 0 alone"));
@@ -698,12 +709,62 @@ fn a_pixel_is_the_point_it_shows() {
     }
 }
 
+/// **The frame cull keeps what the frame shows** ([`in_frame`]): a block
+/// seen at a pixel near each edge of the frame, and at its middle, is kept;
+/// blocks past each edge, or behind the eye, are not. A cull that is too
+/// tight on one side loses ground the frame shows -- in these frames,
+/// ground the mountain's own count never reaches, so this is where it is
+/// held.
+#[test]
+fn the_frame_cull_keeps_what_the_frame_shows() {
+    let pose = Pose::at(DISTANCES[3].1);
+    let vp = pose.view_proj();
+    let depth = 1.0 / 600.0;
+    let block = |p: DVec3| [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32];
+    let (w, h) = SIZE;
+    for (px, py) in [
+        (w / 2, h / 2),
+        (w / 2, 2),
+        (w / 2, h - 3),
+        (2, h / 2),
+        (w - 3, h / 2),
+        (3, 3),
+        (w - 4, h - 4),
+    ] {
+        let at = block(pose.point(px, py, depth));
+        assert!(
+            in_frame(&vp, at, 1),
+            "the block seen at pixel ({px}, {py}) is culled"
+        );
+    }
+    // Past each edge by a fifth of the frame, and behind the eye.
+    let view = pose.view().inverse();
+    let tan = (pose.fov_y / 2.0).tan();
+    let aspect = w as f64 / h as f64;
+    for (x, y) in [(1.2, 0.0), (-1.2, 0.0), (0.0, 1.2), (0.0, -1.2)] {
+        let p =
+            (view * DVec4::new(x * 600.0 * tan * aspect, y * 600.0 * tan, -600.0, 1.0)).truncate();
+        assert!(
+            !in_frame(&vp, block(p), 1),
+            "the block past the frame at ({x}, {y}) is kept"
+        );
+    }
+    let behind = (view * DVec4::new(0.0, 0.0, 50.0, 1.0)).truncate();
+    assert!(
+        !in_frame(&vp, block(behind), 1),
+        "the block behind the eye is kept"
+    );
+}
+
 /// The full table.
 #[test]
 #[ignore = "the table behind the bounds: cargo test -p cubara mountain_pixels_report -- --ignored --nocapture"]
 fn mountain_pixels_report() {
     let scene = Scene::new();
-    for (name, material) in [("as built", Material::Game), ("main's material rule", Material::Old)] {
+    for (name, material) in [
+        ("as built", Material::Game),
+        ("main's material rule", Material::Old),
+    ] {
         let measured: Vec<Measured> = DISTANCES
             .iter()
             .map(|&d| measure(&scene, d, material))
@@ -713,7 +774,12 @@ fn mountain_pixels_report() {
         let near = &measured[0];
         for m in &measured {
             let levels: Vec<String> = (0..4)
-                .map(|l| format!("L{l} {:.1}%", m.game.level[l] as f64 * 100.0 / m.game.pixels.max(1) as f64))
+                .map(|l| {
+                    format!(
+                        "L{l} {:.1}%",
+                        m.game.level[l] as f64 * 100.0 / m.game.pixels.max(1) as f64
+                    )
+                })
                 .collect();
             println!(
                 "{} blocks out: drawn by {}; stone {:+.2} points against level 0 from there, {:+.2} against up close; stone on tops {:.1}% of the mountain (level 0 {:.1}%), on sides {:.1}% (level 0 {:.1}%); classes {:?}",

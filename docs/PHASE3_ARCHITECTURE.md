@@ -3088,7 +3088,7 @@ search leaves both as on main.
 | ... HOLES (frames with a hole, all under a late swap) | 231 of 1,197; 222 of 1,200 | 17 of 1,200; 18 of 1,200 |
 | ... POPS: swaps; silhouette px max | 87, 11; 85, 14 | 96, 12; 92, 2 |
 | **the gate's four flights**, this machine's own budget (`the_gate_flights_show_no_land_drawn_before_as_nothing`): FLICKER frames (worst px), low / high / down / peak; run 1 | 2 (1) / 0 / 0 / 0 | **13 (11)** / 0 / 1 (1) / 0 |
-| ... run 2 | GATE2MEAN | GATE2MAX |
+| ... run 2 | 1 (1) / 0 / 0 / 0 | **14 (9)** / 0 / 0 / 0 |
 | ... POPS on the low flight, run 1: swaps; px p50 / p99; silhouette px max | 315; 1,376 / 39,313; 5 | 289; 1,894 / 43,386; 2 |
 | a steep slope at the 160 / 288 / 512-block edges, mean change, px at 1080 rows (`height_rule_study_report`, today's ground) | +0.1 / +0.0 / +0.1 | **+7.9 / +8.7 / +9.2** (it sinks on the way in) |
 | ... its outline, mean px | -1.0 / -1.4 / -1.6 | +5.6 / +5.8 / +5.6 |
@@ -3102,12 +3102,15 @@ search leaves both as on main.
 | ... the mountain's pixels at 220 / 400 / 750 blocks | 45,788 / 46,775 / 46,355 | 46,834 / 50,028 / 54,621 (+2 / +7 / +18%: the swell) |
 | a coarse tree's foot against level 0's, levels 1 / 2 / 3, mean blocks (7,029 trees; a throwaway probe) | -0.04 / -0.08 / -0.19 | +0.35 / +1.04 / +2.35, 83% of level 3's a block or more up |
 
-The steep mountain at four distances under each rule is in the lead's scratch (`w423/shots`): one line of sight through the owner's peak, 12 degrees down, at 100, 220, 400 and 750 blocks (levels 0 to 3 at the peak), and the same frames cropped to the nearest one's framing (`w423/shots/zoom`).
+**The pictures.** The owner's mountain at four distances, on one line of sight through its peak, 12 degrees down, at 100, 220, 400 and 750 blocks (levels 0 to 3 at the peak):
+
+- **under the default rule, as goldens**: `mountain_at_100..750.png` (`golden.rs`, `the_owners_mountain_at_four_distances`). The game's own selection and morph from each eye, cut to the 256-block square round the peak.
+- **under both rules, as screenshots of the whole frame**, with the frames cropped to the nearest one's framing: kept with the lead, not in the repo. A golden of a measurement build would be a second truth.
 
 What the table says, without choosing:
 
 - **The max does what the lead expected of it on a slow machine**: about a ninth of the FLICKER frames and half the worst pixel, in both runs. It is not zero. What is left (26 frames, 11 kept) needs its own look; the far quads' sampled max is one candidate.
-- **On this machine's own budget it did worse on the low flight in run 1**: 13 frames, worst 11 px, against the mean's 2 and 1 (run 2 in the table). The holes it shows are under a late swap in a third of them only.
+- **On this machine's own budget it does worse on the low flight, in both runs**: 13 and 14 frames, worst 11 and 9 px, against the mean's 2 and 1 frames of 1 px. Only 35 and 44% of them are under a late swap. It is a hole class of the max's own. A candidate, not checked: the distance morph lifts a node further toward a parent that stands higher. As built, the max is not a default to switch to without that look.
 - **What it costs is §9.4's study again**: every slope 8 to 9 px higher at each ring edge and sinking on the way in, summits kept, towers on the crests (§9.3: 87 / 53 / 34 at cells of 4 / 8 / 16 against 33 / 12 / 9). It also adds 18% more pixels of the mountain at level 3, and puts coarse trees 2.35 blocks up in the mean.
 - **The triangle budget hardly moves**: voxels +1.5% at the ground eye and -1.0% at the hill eye, far terrain flat at the hill eye and -12% at the ground eye. The frame-time cost is the lead's quiet bench.
 

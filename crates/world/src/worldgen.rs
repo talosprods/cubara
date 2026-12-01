@@ -1595,7 +1595,11 @@ impl WorldGen {
     }
 
     /// The `y` of the top block a cell `w` blocks wide and deep draws over
-    /// the columns `[x0, x0 + w) x [z0, z0 + w)`: **the mean of their
+    /// the columns `[x0, x0 + w) x [z0, z0 + w)`, by the rule this build
+    /// draws by ([`TOP_RULE`]). What follows is the default,
+    /// [`TopRule::Mean`]; a `top-rule-max` build stands every cell at its
+    /// highest column instead ([`TopRule::Max`], issue #423's open
+    /// decision). Under the mean: **the mean of their
     /// level-0 tops -- what the sky sees of each
     /// ([`column_top`](Self::column_top)) -- rounded to the nearest block
     /// (a half to the even one) -- and, where the cell holds a summit, the
@@ -3206,11 +3210,23 @@ mod tests {
             (-3008, -3328, 8),
         ] {
             let by = |rule, n| WorldGen::top_over_by(rule, &column, x0, z0, w, n);
-            assert_eq!(gen.cell_top(x0, z0, w), by(TOP_RULE, w), "({x0}, {z0}), {w}");
-            assert_eq!(gen.cell_top_sampled(x0, z0, w, 4), by(TOP_RULE, 4), "({x0}, {z0}), {w}, 4 x 4");
+            assert_eq!(
+                gen.cell_top(x0, z0, w),
+                by(TOP_RULE, w),
+                "({x0}, {z0}), {w}"
+            );
+            assert_eq!(
+                gen.cell_top_sampled(x0, z0, w, 4),
+                by(TOP_RULE, 4),
+                "({x0}, {z0}), {w}, 4 x 4"
+            );
             differ += (by(TopRule::Max, w) != by(TopRule::Mean, w)) as usize;
         }
-        assert!(differ >= 4, "the two rules agree on {} of 5 cells: nothing is held", 5 - differ);
+        assert!(
+            differ >= 4,
+            "the two rules agree on {} of 5 cells: nothing is held",
+            5 - differ
+        );
     }
 
     /// **Under the max rule a cell stands at its highest column**, and so a
@@ -3240,7 +3256,10 @@ mod tests {
                     let h = w / 2;
                     for (cx, cz) in [(x0, z0), (x0 + h, z0), (x0, z0 + h), (x0 + h, z0 + h)] {
                         let child = WorldGen::top_over_by(TopRule::Max, &height, cx, cz, h, h);
-                        assert!(top >= child, "w {w} at ({x0}, {z0}): child at ({cx}, {cz}) is {child}, above {top}");
+                        assert!(
+                            top >= child,
+                            "w {w} at ({x0}, {z0}): child at ({cx}, {cz}) is {child}, above {top}"
+                        );
                     }
                 }
                 // Sampled, as a far quad wider than its sample grid is: the
@@ -3249,7 +3268,12 @@ mod tests {
                     let n = 4;
                     let (count, step, lead) = WorldGen::sampling(w, n);
                     let sampled = (0..count * count)
-                        .map(|k| height(x0 + lead + (k % count) * step, z0 + lead + (k / count) * step))
+                        .map(|k| {
+                            height(
+                                x0 + lead + (k % count) * step,
+                                z0 + lead + (k / count) * step,
+                            )
+                        })
                         .max()
                         .expect("samples");
                     assert_eq!(
