@@ -686,6 +686,44 @@ fn ore_seed_mix(name: &str) -> u64 {
 /// edits if this weren't checked -- the failure mode §7.4 names directly.
 pub const WORLDGEN_VERSION: u32 = 3;
 
+/// How a coarse cell's top is worked out from the level-0 columns it covers
+/// ([`WorldGen::cell_top`]; issue #423). **A measurement switch, not a
+/// setting**: the two rules are what the owner is deciding between, and the
+/// build draws by one of them, [`TOP_RULE`].
+///
+/// Level 0 is the same under both (a cell one column wide is that column),
+/// so the world itself -- what is simulated, saved and edited -- does not
+/// change, and neither does [`WORLDGEN_VERSION`]. What changes is every
+/// coarser level of detail: the voxel levels 1 to 3, the far terrain's quads
+/// (`crate::far::quad_top`), and the coarse trees that stand on their cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TopRule {
+    /// The mean of the columns' tops, a half to the even block, and where the
+    /// cell holds a summit the highest mean of its four half-width cells
+    /// (`docs/PHASE3_ARCHITECTURE.md` §9.3). **What the game draws.** A slope
+    /// neither sinks nor rises at a ring edge; a ridge stands up to a few
+    /// blocks under level 0's, so a coarser level's skyline is lower than a
+    /// finer one's.
+    Mean,
+    /// The highest of the columns' tops: #423 decision 1 as written, and the
+    /// first version of #432. A coarser level's skyline is never under a
+    /// finer one's where every column is visited (cells up to 8 blocks; a
+    /// far quad wider than that takes the highest of its samples). Every
+    /// slope stands higher the coarser the level (§9.4's study).
+    Max,
+}
+
+/// The rule this build draws by: [`TopRule::Mean`], or [`TopRule::Max`] when
+/// built with the `top-rule-max` feature (`cargo build --release --features
+/// top-rule-max`), so the two can be flown and measured against each other.
+/// Fixed at build time, so every caller -- voxels, far terrain, trees, a
+/// server -- draws by the same rule and none can be handed the other.
+pub const TOP_RULE: TopRule = if cfg!(feature = "top-rule-max") {
+    TopRule::Max
+} else {
+    TopRule::Mean
+};
+
 /// Seeded terrain + cave generator. See the module docs and
 /// `docs/PHASE1_ARCHITECTURE.md` §8 for the contract this must hold to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1557,7 +1595,11 @@ impl WorldGen {
     }
 
     /// The `y` of the top block a cell `w` blocks wide and deep draws over
-    /// the columns `[x0, x0 + w) x [z0, z0 + w)`: **the mean of their
+    /// the columns `[x0, x0 + w) x [z0, z0 + w)`, by the rule this build
+    /// draws by ([`TOP_RULE`]). What follows is the default,
+    /// [`TopRule::Mean`]; a `top-rule-max` build stands every cell at its
+    /// highest column instead ([`TopRule::Max`], issue #423's open
+    /// decision). Under the mean: **the mean of their
     /// level-0 tops -- what the sky sees of each
     /// ([`column_top`](Self::column_top)) -- rounded to the nearest block
     /// (a half to the even one) -- and, where the cell holds a summit, the
@@ -1653,8 +1695,22 @@ impl WorldGen {
     /// [`cell_top_sampled`](Self::cell_top_sampled) are this over the
     /// world's own field, and a node's cells are this over the heights the
     /// node has already asked for ([`NodeGround`]) -- one body, whoever
-    /// calls (`ARCHITECTURE.md` Rule 5).
+    /// calls (`ARCHITECTURE.md` Rule 5). It is [`top_over_by`](Self::top_over_by)
+    /// under the rule this build draws by, [`TOP_RULE`].
     pub(crate) fn top_over(
+        height: &impl Fn(i32, i32) -> i32,
+        x0: i32,
+        z0: i32,
+        w: i32,
+        n: i32,
+    ) -> i32 {
+        Self::top_over_by(TOP_RULE, height, x0, z0, w, n)
+    }
+
+    /// [`top_over`](Self::top_over) under `rule`, whatever this build draws
+    /// by: the one body of both rules, so that a test can hold either.
+    pub(crate) fn top_over_by(
+        rule: TopRule,
         height: &impl Fn(i32, i32) -> i32,
         x0: i32,
         z0: i32,
@@ -1685,6 +1741,11 @@ impl WorldGen {
                     (high, first) = (h, (a, b));
                 }
             }
+        }
+        if rule == TopRule::Max {
+            // #423 decision 1 as written: the highest column, no summit to
+            // look for -- every cell stands at its own.
+            return high;
         }
         let mean = div_round_half_even(sum, (count * count) as i64) as i32;
         if mean == high {
@@ -3111,6 +3172,122 @@ mod tests {
                     assert_eq!(WorldGen::top_over(&height, nx, nz, w, w), GROUND);
                 }
             }
+        }
+    }
+
+    /// **The game draws by the mean** ([`TOP_RULE`], issue #423): the max is
+    /// a measurement build's (`top-rule-max`), and turning it on by default
+    /// is the owner's decision, not a manifest's.
+    ///
+    /// A `top-rule-max` build fails this, as it fails every test that pins
+    /// the mean: it is a measurement build, and it says so.
+    #[test]
+    fn the_game_draws_coarse_tops_by_the_mean() {
+        assert_eq!(TOP_RULE, TopRule::Mean);
+        let height = |x: i32, z: i32| 64 + 8 * ((x, z) == (1, 1)) as i32;
+        // One column of sixteen 8 proud, a summit: the mean of its
+        // half-width cell holds 66, the max would hold 72.
+        assert_eq!(WorldGen::top_over(&height, 0, 0, 4, 4), 66);
+        assert_eq!(WorldGen::top_over_by(TopRule::Max, &height, 0, 0, 4, 4), 72);
+    }
+
+    /// **The switch reaches every cell's top**: `cell_top` and
+    /// `cell_top_sampled` are the rule this build draws by, over cells of
+    /// the owner's mountain where the two rules differ. The default build is
+    /// held to the mean here, a `top-rule-max` build to the max -- run it
+    /// as `cargo test -p cubara-world --features top-rule-max
+    /// the_switch_reaches`.
+    #[test]
+    fn the_switch_reaches_every_cell_top() {
+        let gen = WorldGen::new(DEFAULT_TEST_SEED);
+        let column = |x: i32, z: i32| gen.column_top(x, z);
+        let mut differ = 0;
+        for (x0, z0, w) in [
+            (-3072, -3240, 8),
+            (-3080, -3240, 4),
+            (-3100, -3200, 2),
+            (-3136, -3264, 16),
+            (-3008, -3328, 8),
+        ] {
+            let by = |rule, n| WorldGen::top_over_by(rule, &column, x0, z0, w, n);
+            assert_eq!(
+                gen.cell_top(x0, z0, w),
+                by(TOP_RULE, w),
+                "({x0}, {z0}), {w}"
+            );
+            assert_eq!(
+                gen.cell_top_sampled(x0, z0, w, 4),
+                by(TOP_RULE, 4),
+                "({x0}, {z0}), {w}, 4 x 4"
+            );
+            differ += (by(TopRule::Max, w) != by(TopRule::Mean, w)) as usize;
+        }
+        assert!(
+            differ >= 4,
+            "the two rules agree on {} of 5 cells: nothing is held",
+            5 - differ
+        );
+    }
+
+    /// **Under the max rule a cell stands at its highest column**, and so a
+    /// coarser cell is never under a finer one it covers: what #423
+    /// decision 1 names, and the property a slow machine's late swap needs
+    /// to show land rather than sky (a coarse skyline never lower than the
+    /// finer one). Over a seeded rough field, at every width up to 16,
+    /// against the highest column worked out here; over a sample grid, the
+    /// highest sample. Level 0 (`w = 1`) is the column under both rules.
+    #[test]
+    fn under_the_max_rule_a_cell_stands_at_its_highest_column() {
+        let height = |x: i32, z: i32| {
+            let h = crate::noise::hash(0x0423_0001, x, 0, z);
+            64 + (h % 23) as i32 + ((x + 2 * z).rem_euclid(17))
+        };
+        for w in [1, 2, 4, 8, 16] {
+            for (x0, z0) in [(0, 0), (-3 * w, 5 * w), (40 * w, -7 * w)] {
+                let highest = (0..w * w)
+                    .map(|k| height(x0 + k % w, z0 + k / w))
+                    .max()
+                    .expect("a cell covers a column");
+                let top = WorldGen::top_over_by(TopRule::Max, &height, x0, z0, w, w);
+                assert_eq!(top, highest, "w {w} at ({x0}, {z0})");
+                // Never under a finer cell it covers: the whole of a coarse
+                // skyline stands at or above the finer one's.
+                if w > 1 {
+                    let h = w / 2;
+                    for (cx, cz) in [(x0, z0), (x0 + h, z0), (x0, z0 + h), (x0 + h, z0 + h)] {
+                        let child = WorldGen::top_over_by(TopRule::Max, &height, cx, cz, h, h);
+                        assert!(
+                            top >= child,
+                            "w {w} at ({x0}, {z0}): child at ({cx}, {cz}) is {child}, above {top}"
+                        );
+                    }
+                }
+                // Sampled, as a far quad wider than its sample grid is: the
+                // highest of the samples the mean would have taken.
+                if w >= 8 {
+                    let n = 4;
+                    let (count, step, lead) = WorldGen::sampling(w, n);
+                    let sampled = (0..count * count)
+                        .map(|k| {
+                            height(
+                                x0 + lead + (k % count) * step,
+                                z0 + lead + (k / count) * step,
+                            )
+                        })
+                        .max()
+                        .expect("samples");
+                    assert_eq!(
+                        WorldGen::top_over_by(TopRule::Max, &height, x0, z0, w, n),
+                        sampled,
+                        "w {w}, {n} x {n} samples at ({x0}, {z0})"
+                    );
+                }
+            }
+            // Level 0 is the column, under either rule.
+            assert_eq!(
+                WorldGen::top_over_by(TopRule::Max, &height, 5, 9, 1, 1),
+                WorldGen::top_over_by(TopRule::Mean, &height, 5, 9, 1, 1)
+            );
         }
     }
 

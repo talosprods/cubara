@@ -4174,6 +4174,78 @@ fn the_mountains_mean_colour_holds_across_levels() {
     }
 }
 
+/// **One mountain at four distances** (issue #423, scope 4):
+/// `mountain_at_100..750.png`, the owner's mountain -- the default seed's
+/// highest column, (-3069, 239, -3236) -- seen from 100, 220, 400 and 750
+/// blocks out on one line of sight through the peak, 12 degrees down, so
+/// that the game draws the peak at levels 0, 1, 2 and 3 in turn. Unlike
+/// [`a_mountain_is_the_same_mountain_at_every_level`], nothing is forced:
+/// each frame is the game's own selection from its eye (`desired_nodes_3d`
+/// at the game's squash, the default rings) and the game's morph, cut to
+/// the 256-block square around the peak so that the mountain is all that is
+/// drawn. What changes from frame to frame is what the player sees change
+/// on the way in.
+///
+/// The same eyes are `cubara-app`'s `mountain_pixels` (the stone share of
+/// the mountain's pixels, without a GPU) and the pictures of
+/// `docs/PHASE3_ARCHITECTURE.md` §9.14.
+#[test]
+fn the_owners_mountain_at_four_distances() {
+    let world = World::new();
+    let peak = glam::DVec3::new(-3068.5, 240.0, -3235.5);
+    let side = glam::DVec3::new(-1.0, 0.0, -1.0).normalize();
+    let rise = 12f64.to_radians().tan();
+    // The square around the peak, and the rows that hold its ground.
+    let (x0, z0, size) = (-3069 - 128, -3236 - 128, 256);
+    let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+    for z in (z0..z0 + size).step_by(4) {
+        for x in (x0..x0 + size).step_by(4) {
+            let h = world.surface_height(x, z);
+            lo = lo.min(h);
+            hi = hi.max(h);
+        }
+    }
+    for distance in [100.0, 220.0, 400.0, 750.0] {
+        let name = format!("mountain_at_{distance}");
+        let eye = peak + side * distance + glam::DVec3::Y * distance * rise;
+        let look = (peak - eye).normalize().as_vec3();
+        let centre = ChunkCoord::from_world_pos(eye.as_vec3().to_array());
+        let nodes: Vec<NodeKey> = cubara_world::node::desired_nodes_3d(
+            centre,
+            GAME_SQUASH,
+            cubara_world::node::DEFAULT_RING_SCHEDULE,
+        )
+        .into_iter()
+        .filter(|n| {
+            let (o, s) = (n.world_origin(), 16 * n.extent_chunks());
+            o[0] < x0 + size
+                && o[0] + s > x0
+                && o[2] < z0 + size
+                && o[2] + s > z0
+                && o[1] < hi + 16
+                && o[1] + s > lo - 16
+        })
+        .collect();
+        let shot = Shot {
+            width: 960,
+            height: 540,
+            camera: Some((eye, look)),
+            morph: Some(game_morph()),
+            ..Shot::default()
+        };
+        let nodes = meshed(&world, nodes);
+        let frame = {
+            let _gpu = gpu_lifecycle::lock();
+            headless::render(nodes, shot)
+        };
+        let Some(frame) = frame else {
+            headless::skip_or_require_gpu(&name);
+            return;
+        };
+        assert_frame_golden(&name, Some(frame));
+    }
+}
+
 /// The densest woodland near spawn (issue #433): 15 trees on gentle hills
 /// in one level-3 node, `[-512, -384) x [-1408, -1280)` (the most trees of
 /// any 128-block node within 3,072 blocks of the origin, found by a scan of
