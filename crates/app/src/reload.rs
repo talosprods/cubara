@@ -607,7 +607,7 @@ const DUMP_AT: [f32; 8] = [0.0, 0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0];
 /// machine's streamers as many times again as their jobs are worked out
 /// (`reload_from_afar`). A deadline only a streamer that never settles
 /// should meet.
-fn patience(release: Duration) -> Duration {
+pub(crate) fn patience(release: Duration) -> Duration {
     if cfg!(debug_assertions) {
         release * 10
     } else {
@@ -1143,6 +1143,19 @@ mod tests {
         assert!(report.line().contains("NOT settled"));
     }
 
+    /// The jump tests load the world twice each: one at a time, so that on a
+    /// small machine -- a CI runner, a debug build -- they do not starve each
+    /// other, or the deadlines of the other GPU tests running beside them.
+    static ONE_JUMP_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// [`reload_from_afar`], one jump test at a time ([`ONE_JUMP_AT_A_TIME`]).
+    fn jump_from_afar(away: f32, threads: crate::threads::ThreadBudget) -> Option<ReloadReport> {
+        let _one = ONE_JUMP_AT_A_TIME
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        reload_from_afar(&jump_back(away), threads)
+    }
+
     /// The jump back the owner made: 5 km away and back, the game's own eye
     /// and look, at a small frame so it takes seconds.
     fn jump_back(away: f32) -> Reload {
@@ -1179,7 +1192,7 @@ mod tests {
     fn a_jump_back_never_shows_a_farther_band_behind_a_hole() {
         let name = "a_jump_back_never_shows_a_farther_band_behind_a_hole";
         let threads = crate::threads::ThreadBudget::of_this_machine();
-        let Some(report) = reload_from_afar(&jump_back(5000.0), threads) else {
+        let Some(report) = jump_from_afar(5000.0, threads) else {
             cubara_render::headless::skip_or_require_gpu(name);
             return;
         };
@@ -1197,7 +1210,7 @@ mod tests {
     fn a_slow_machine_jumping_back_never_shows_a_farther_band_behind_a_hole() {
         let name = "a_slow_machine_jumping_back_never_shows_a_farther_band_behind_a_hole";
         let threads = crate::threads::ThreadBudget::slow_machine(10);
-        let Some(report) = reload_from_afar(&jump_back(5000.0), threads) else {
+        let Some(report) = jump_from_afar(5000.0, threads) else {
             cubara_render::headless::skip_or_require_gpu(name);
             return;
         };
@@ -1241,7 +1254,7 @@ mod tests {
     fn a_short_jump_back_leaves_no_hole_in_the_far_band() {
         let name = "a_short_jump_back_leaves_no_hole_in_the_far_band";
         let threads = crate::threads::ThreadBudget::of_this_machine();
-        let Some(report) = reload_from_afar(&jump_back(1500.0), threads) else {
+        let Some(report) = jump_from_afar(1500.0, threads) else {
             cubara_render::headless::skip_or_require_gpu(name);
             return;
         };
@@ -1260,7 +1273,7 @@ mod tests {
     fn a_slow_machine_short_jump_back_leaves_no_hole_in_the_far_band() {
         let name = "a_slow_machine_short_jump_back_leaves_no_hole_in_the_far_band";
         let threads = crate::threads::ThreadBudget::slow_machine(10);
-        let Some(report) = reload_from_afar(&jump_back(1500.0), threads) else {
+        let Some(report) = jump_from_afar(1500.0, threads) else {
             cubara_render::headless::skip_or_require_gpu(name);
             return;
         };

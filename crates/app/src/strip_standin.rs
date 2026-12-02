@@ -643,7 +643,9 @@ fn the_games_far_streaming_draws_the_strip_by_the_rule() {
                 break;
             }
             assert!(
-                started.elapsed() < std::time::Duration::from_secs(120),
+                // Ten times as long in a debug build (`reload::patience`):
+                // beside the other GPU tests it took over 120 s there.
+                started.elapsed() < crate::reload::patience(std::time::Duration::from_secs(120)),
                 "the far terrain never settled"
             );
             std::thread::sleep(std::time::Duration::from_millis(2));
