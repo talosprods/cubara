@@ -73,13 +73,16 @@ pub fn sealed_clip(
 }
 
 /// `face.wgsl`'s `seal_axis_floor`: the clip-space nudge that brings one
-/// axis's push on screen up to the floor, along the axis's own direction on
-/// screen -- or nothing.
+/// axis's push on screen up to the floor times its share, along the axis's
+/// own direction on screen -- or nothing. What shows already is the world
+/// seal along the axis, `share * push` blocks: without the share, a partly
+/// open latent riser's axis fell short of its floor by
+/// `(1 - share) * per_block * push` (the review of #468).
 fn axis_floor(c: Vec4, d: Vec4, share: f32, push: f32, half_px: Vec2) -> Vec4 {
     let px = (d.xy() * c.w - c.xy() * d.w) / (c.w * c.w) * half_px;
     let per_block = px.length();
     let want = SEAL_FLOOR_PX * share;
-    let short = want - per_block * push;
+    let short = want - per_block * push * share;
     let usable = c.w > 0.0 && per_block > 0.0 && short > 0.0 && half_px.x > 0.0;
     let more = if usable {
         px / per_block.max(1e-30) * short
@@ -115,8 +118,20 @@ mod tests {
     /// direction on screen: the sealed position (with only `u` sealed)
     /// against the unsealed one, measured along the axis's screen direction.
     fn push_along(vp: Mat4, half_px: Vec2, at: Vec3, u: Vec3, eye: Vec3, floor: bool) -> f32 {
+        push_along_shared(vp, half_px, at, (u, 1.0), eye, floor)
+    }
+
+    /// [`push_along`] for an axis that gets `share` of the seal.
+    fn push_along_shared(
+        vp: Mat4,
+        half_px: Vec2,
+        at: Vec3,
+        (u, share): (Vec3, f32),
+        eye: Vec3,
+        floor: bool,
+    ) -> f32 {
         let h = if floor { half_px } else { Vec2::ZERO };
-        let sealed = sealed_clip(vp, at, u, Vec3::ZERO, (1.0, 0.0), eye, h);
+        let sealed = sealed_clip(vp, at, u, Vec3::ZERO, (share, 0.0), eye, h);
         let from = to_px(vp * at.extend(1.0), half_px);
         let to = to_px(sealed, half_px);
         // The axis on screen: where a step along it goes.
@@ -231,6 +246,38 @@ mod tests {
         }
     }
 
+    /// **A partly open latent riser's axis gets its share of the floor**
+    /// (the review of #468): on screen, the world seal shows `share` of the
+    /// push, and the floor brings it up to `SEAL_FLOOR_PX * share` exactly --
+    /// at shares between 0 and 1, on axes seen from 0.37 to 8 degrees off the
+    /// line of sight, where the angle alone shows less.
+    #[test]
+    fn a_partly_open_riser_gets_its_share_of_the_floor() {
+        let view = Viewport::new(1920, 1080);
+        let eye = Vec3::new(0.0, 100.0, 0.0);
+        let dir = Vec3::new(1.0, -0.2, 0.0).normalize();
+        let at = eye + dir * 600.0;
+        let (vp, half_px) = camera(view, eye, dir);
+        let side = dir.cross(Vec3::Y).normalize();
+        for degrees in [0.37f32, 2.0, 8.0] {
+            let off = degrees.to_radians();
+            let u = (dir * off.cos() + side * off.sin()).normalize();
+            for share in [0.25f32, 0.5, 0.75] {
+                let without = push_along_shared(vp, half_px, at, (u, share), eye, false);
+                let with = push_along_shared(vp, half_px, at, (u, share), eye, true);
+                assert!(
+                    without < SEAL_FLOOR_PX * share,
+                    "{degrees} degrees, share {share}: the angle alone shows {without} px"
+                );
+                assert!(
+                    (with - SEAL_FLOOR_PX * share).abs() < 2e-4,
+                    "{degrees} degrees, share {share}: {with} px, the floor is {}",
+                    SEAL_FLOOR_PX * share
+                );
+            }
+        }
+    }
+
     /// A share of zero -- a latent riser before the morph opens it -- gets
     /// no floor either: it stays flat.
     #[test]
@@ -256,7 +303,7 @@ mod tests {
             "const SEAL_FLOOR_PX: f32 = 0.015625;",
             "let px = (d.xy * c.w - c.xy * d.w) / (c.w * c.w) * half_px;",
             "let want = SEAL_FLOOR_PX * share;",
-            "let short = want - per_block * push;",
+            "let short = want - per_block * push * share;",
             "let usable = c.w > 0.0 && per_block > 0.0 && short > 0.0 && half_px.x > 0.0;",
             "return vec4<f32>(more / max(half_px, vec2<f32>(1e-30)) * c.w, 0.0, 0.0);",
         ] {

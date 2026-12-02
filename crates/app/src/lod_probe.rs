@@ -170,7 +170,7 @@ fn frustum_at(view: Viewport, eye: [f32; 3], i: usize, samples: usize) -> Frustu
     let yaw = std::f32::consts::TAU * i as f32 / samples as f32;
     let dir = glam::vec3(yaw.cos(), -0.25, yaw.sin());
     Frustum::from_view_proj(CameraUniform::look_view_proj(
-        view.aspect() as f32,
+        view,
         glam::Vec3::from(eye),
         dir,
     ))

@@ -482,7 +482,7 @@ fn run(
         MorphParams::OFF
     };
     viewer.renderer.set_morph(params);
-    let aspect = SIZE.0 as f32 / SIZE.1 as f32;
+    let screen = cubara_render::Viewport::new(SIZE.0, SIZE.1);
     let mut selections: HashMap<ChunkCoord, HashSet<NodeKey>> = HashMap::new();
     let mut select = |eye: [f32; 3]| {
         let c = ChunkCoord::from_world_pos(eye);
@@ -498,7 +498,7 @@ fn run(
     // What a frame draws of a selection: what its view can show, with room
     // above and below for what the morph moves.
     let view = |eye: [f32; 3], nodes: &HashSet<NodeKey>| -> BTreeSet<NodeKey> {
-        let vp = CameraUniform::look_view_proj(aspect, glam::Vec3::from(eye), viewer_look(&path));
+        let vp = CameraUniform::look_view_proj(screen, glam::Vec3::from(eye), viewer_look(&path));
         let frustum = Frustum::from_view_proj(vp);
         nodes
             .iter()
@@ -1102,8 +1102,8 @@ mod tests {
         let (start, look) = toward_peak(&gen);
         let t = frame * FLY_SPEED / FPS;
         let eye = glam::Vec3::from(start) + glam::Vec3::from(look) * t;
-        let aspect = SIZE.0 as f32 / SIZE.1 as f32;
-        let vp = CameraUniform::look_view_proj(aspect, eye, glam::Vec3::from(look).normalize());
+        let screen = cubara_render::Viewport::new(SIZE.0, SIZE.1);
+        let vp = CameraUniform::look_view_proj(screen, eye, glam::Vec3::from(look).normalize());
         let inv = vp.inverse();
         let ndc = glam::vec2(
             (px + 0.5) / SIZE.0 as f32 * 2.0 - 1.0,
@@ -1250,8 +1250,8 @@ mod tests {
         let gen = WorldGen::new(world.seed());
         let (start, look) = toward_peak(&gen);
         let eye = glam::Vec3::from(start) + glam::Vec3::from(look) * (frame * FLY_SPEED / FPS);
-        let aspect = SIZE.0 as f32 / SIZE.1 as f32;
-        let vp = CameraUniform::look_view_proj(aspect, eye, glam::Vec3::from(look).normalize());
+        let screen = cubara_render::Viewport::new(SIZE.0, SIZE.1);
+        let vp = CameraUniform::look_view_proj(screen, eye, glam::Vec3::from(look).normalize());
         let inv = vp.inverse();
         let registry = cubara_render::load_registry();
         let blocks = TerrainBlocks::from_registry(&registry)

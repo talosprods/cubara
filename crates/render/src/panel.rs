@@ -60,6 +60,46 @@ pub const SLOTS: usize = 36;
 /// The panel's margin round its contents, in design pixels.
 const PAD: f32 = 16.0;
 
+/// The furnace gauges' bar width, and their gaps to the fuel slot and to the
+/// input column and the output, in design pixels: today's look at the
+/// reference scale (issue #394: at the panel's own scale, so they stay on
+/// it).
+const GAUGE_BAR: f32 = 6.0;
+const FLAME_GAP: f32 = 4.0;
+const ARROW_GAP: f32 = 6.0;
+
+/// The tooltip's text scale, its padding, and how far it sits right of and
+/// above the cursor, in design pixels: today's look at the reference scale.
+const TOOLTIP_TEXT: f32 = 2.0;
+const TOOLTIP_PAD: f32 = 5.0;
+const TOOLTIP_RIGHT: f32 = 14.0;
+const TOOLTIP_ABOVE: f32 = 6.0;
+
+/// A rectangle in physical pixels: `x`, `y`, width, height.
+pub type Rect = [f32; 4];
+
+/// **A furnace's two gauges** (the flame meter and the smelting arrow), in
+/// physical pixels at the panel's scale ([`InventoryPanel::furnace_gauges`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FurnaceGaugeRects {
+    /// The flame meter's track, left of the fuel slot; it drains downward.
+    pub flame: Rect,
+    /// The arrow's track, from the input column to the output slot; it
+    /// fills to the right.
+    pub arrow: Rect,
+}
+
+/// **An item's name beside the cursor**, in physical pixels: its box and its
+/// text's place and scale ([`InventoryPanel::tooltip`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TooltipBox {
+    pub rect: Rect,
+    /// Where the text starts, and its scale (physical pixels per font
+    /// pixel).
+    pub text_at: (f32, f32),
+    pub text_scale: f32,
+}
+
 /// Every slot's rectangle, for one window size and grid width.
 #[derive(Clone, Debug)]
 pub struct InventoryPanel {
@@ -241,6 +281,50 @@ impl InventoryPanel {
 
     pub fn slots(&self) -> &[PanelSlot] {
         &self.slots
+    }
+
+    /// **The furnace's gauges, placed from its slots at the panel's scale**
+    /// (issue #394; the review of #468): today's sizes at the reference
+    /// scale, and on a screen that takes the panel smaller, as much
+    /// smaller -- in fixed pixels the flame meter stood 2 px left of a
+    /// panel at scale 1, off a screen it exactly fits. `None` without a
+    /// fuel and an output slot (not a furnace).
+    pub fn furnace_gauges(&self) -> Option<FurnaceGaugeRects> {
+        let find = |kind| self.slots.iter().find(|s| s.kind == kind).copied();
+        let (fuel, output) = (find(PanelSlotKind::Fuel)?, find(PanelSlotKind::Result)?);
+        let (bar, flame_gap, arrow_gap) = (
+            self.scale.px(GAUGE_BAR),
+            self.scale.px(FLAME_GAP),
+            self.scale.px(ARROW_GAP),
+        );
+        let (x0, x1) = (fuel.x + fuel.size + arrow_gap, output.x - arrow_gap);
+        Some(FurnaceGaugeRects {
+            flame: [fuel.x - bar - flame_gap, fuel.y, bar, fuel.size],
+            arrow: [x0, output.y + output.size * 0.5 - bar * 0.5, x1 - x0, bar],
+        })
+    }
+
+    /// **`label`'s tooltip at the cursor `(cx, cy)` on a screen `width`
+    /// wide**, at the panel's scale (issue #394; the review of #468): a box
+    /// just above and right of the cursor, kept on screen at its edges as
+    /// far as it fits; today's look at the reference scale, as much smaller
+    /// as the panel on a smaller screen. `glyph` is the font's glyph size in
+    /// font pixels.
+    pub fn tooltip(&self, label: &str, (cx, cy): (f32, f32), width: u32, glyph: f32) -> TooltipBox {
+        let text_scale = self.scale.text(TOOLTIP_TEXT);
+        let pad = self.scale.px(TOOLTIP_PAD);
+        let glyph = glyph * text_scale;
+        let w = label.chars().count() as f32 * glyph + pad * 2.0;
+        let h = glyph + pad * 2.0;
+        let x = (cx + self.scale.px(TOOLTIP_RIGHT))
+            .min(width as f32 - w)
+            .max(0.0);
+        let y = (cy - h - self.scale.px(TOOLTIP_ABOVE)).max(0.0);
+        TooltipBox {
+            rect: [x, y, w, h],
+            text_at: (x + pad, y + pad),
+            text_scale,
+        }
     }
 
     /// Which slot a point lands in, if any.
@@ -451,6 +535,75 @@ mod tests {
             .map(|s| s.index)
             .collect();
         assert_eq!(bottom, (0..HOTBAR).collect::<Vec<_>>());
+    }
+
+    /// **The furnace's gauges and the tooltip are the layout's, at its
+    /// scale** (issue #394; the review of #468): over the seeded sweep both
+    /// gauges lie on the furnace panel, and an item's name at the panel's
+    /// corners lies on the screen, no taller than a slot of the panel --
+    /// and at the reference scale they are today's sizes, to the pixel (bar
+    /// 6, gaps 4 and 6; text at 2, padding 5, 14 right of and 6 above the
+    /// cursor). In fixed pixels the flame meter stood 2 px left of a panel
+    /// at scale 1, and the tooltip was a slot and a third tall there.
+    #[test]
+    fn the_furnace_gauges_and_the_tooltip_follow_the_panels_scale() {
+        let glyph = crate::text::font::GLYPH as f32;
+        let label = "Cobblestone Slab";
+        let mut smallest = crate::ui::REFERENCE;
+        for (i, v) in crate::viewport::sweep(256, 0x3946).into_iter().enumerate() {
+            let (w, h) = v.size();
+            let p = InventoryPanel::layout_furnace(w, h);
+            smallest = smallest.min(p.scale.get());
+            let g = p.furnace_gauges().expect("a furnace has gauges");
+            for [x, y, rw, rh] in [g.flame, g.arrow] {
+                assert!(
+                    rw > 0.0
+                        && rh > 0.0
+                        && x >= p.x
+                        && y >= p.y
+                        && x + rw <= p.x + p.width
+                        && y + rh <= p.y + p.height,
+                    "screen {i} {v:?}: a gauge at {:?} off {p:?}",
+                    [x, y, rw, rh]
+                );
+            }
+            for cursor in [
+                (p.x, p.y),
+                (p.x + p.width, p.y),
+                (p.x, p.y + p.height),
+                (p.x + p.width, p.y + p.height),
+            ] {
+                let [x, y, tw, th] = p.tooltip(label, cursor, w, glyph).rect;
+                assert!(
+                    x >= 0.0 && y >= 0.0 && x + tw <= w as f32 && y + th <= h as f32,
+                    "screen {i} {v:?}: the tooltip at {cursor:?} is off it: {:?}",
+                    [x, y, tw, th]
+                );
+                assert!(th <= p.slot_size(), "screen {i} {v:?}: {th} px tall");
+            }
+        }
+        assert_eq!(
+            smallest, 1,
+            "no screen took the panel smaller: the sweep cannot tell"
+        );
+        let p = InventoryPanel::layout_furnace(1920, 1080);
+        assert_eq!(p.scale, crate::ui::UiScale::REFERENCE);
+        let slot = |kind| *p.slots().iter().find(|s| s.kind == kind).unwrap();
+        let (fuel, out) = (slot(PanelSlotKind::Fuel), slot(PanelSlotKind::Result));
+        let g = p.furnace_gauges().unwrap();
+        assert_eq!(g.flame, [fuel.x - 10.0, fuel.y, 6.0, fuel.size]);
+        let x0 = fuel.x + fuel.size + 6.0;
+        assert_eq!(
+            g.arrow,
+            [x0, out.y + out.size * 0.5 - 3.0, out.x - 6.0 - x0, 6.0]
+        );
+        let t = p.tooltip("Iron", (100.0, 100.0), 1920, glyph);
+        let h = glyph * 2.0 + 10.0;
+        assert_eq!(
+            t.rect,
+            [114.0, 100.0 - h - 6.0, 4.0 * glyph * 2.0 + 10.0, h]
+        );
+        assert_eq!((t.text_at, t.text_scale), ((119.0, 100.0 - h - 1.0), 2.0));
     }
 
     /// **The inventory and the furnace fit and stay legible on any screen**

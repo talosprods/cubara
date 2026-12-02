@@ -2800,7 +2800,9 @@ move). Three changes:
   (`PREFETCH_MARGIN`, chosen, not derived: 60 blocks ahead at 1,024, where a
   patch takes 6 to 9 ms), reaching 1/16 further, with a hole one coarsest
   node smaller on every side -- the ground a moving voxels' box hands back,
-  which `NodeStreaming::voxel_box` gives the far terrain at once. Every test
+  which `NodeStreaming::voxel_box` gives the far terrain the frame it moves
+  (it waits for the far terrain only where that has not got it generated:
+  §11's resize). Every test
   to split in it is the eye's or looser and its hole is inside the eye's,
   so it keeps or splits every patch the eye's view does; it asks for every
   patch it walks, the ones it keeps and the ones it splits, because a
@@ -3887,7 +3889,8 @@ quantity that stays put. The table is conservative for the coarse squashes
 
 **What holds it honest** is `the_capacity_holds_the_worst_selection_at_every_setting`:
 it meshes the whole selection around the steepest seeded mountains at the
-extreme settings (64 chunks at squash 1 is the largest; the first ring alone
+extreme settings (64 chunks at squash 1, and the finest screen's rings of
+§11 -- 90 chunks at the game's squash, the largest; the first ring alone
 the smallest) and holds the capacity the game builds its arena with against
 the vertices, indices and node slots found. An overflow that still happens is
 counted (`ArenaUsage::refused_inserts`, `refused_nodes`) and reported by
@@ -3905,7 +3908,9 @@ T1 allows; the far terrain followed the rows but not the width.
 **One type** (`crates/render/src/viewport.rs`): `Viewport { width_px,
 height_px, fov_y }`, Hor+ (the vertical field of view is fixed, the
 horizontal one follows the aspect), with the one projection every camera is
-drawn through (`render::projection`) and the seeded sweep every property runs
+drawn through (`Viewport::projection`, over `render::projection`: the
+cameras take the `Viewport` and project at its own field of view,
+`CameraUniform::look_view_proj` and `CameraPose::view_proj`) and the seeded sweep every property runs
 over (`viewport::sweep`: 320 x 180 to 7680 x 2160, 1:1 to 32:9, its two
 corners always in). `mesh.wgsl`'s fog takes the field of view from it
 (`tan_half_fov`); nothing in the engine reads `bench::DEFAULT_SIZE`, which
@@ -3918,11 +3923,21 @@ stays the benchmark's one history of rows. `scripts/check-architecture.sh`
   and T4 -- a terrain step is a height, and the rows show it. T1's 7 px is 7
   px of the screen under test.
 - *A pixel anywhere*, `cos(widest angle) / focal` (`rad_per_px_anywhere`): a
-  feature under that angle is at most a pixel anywhere in the frame, its
-  corners included, where the perspective stretches it the most. The unit of
-  the far terrain's bounds, which the issue asks to "hold across the whole
-  visible angle": the far selection is the same in every direction (decision
-  2a), so it holds to the stretch of the frame's corners.
+  feature parallel to the image plane under that angle is at most a pixel
+  anywhere in the frame, its corners included, where the perspective
+  stretches it the most. The unit of the far terrain's bounds, which the
+  issue asks to "hold across the whole visible angle": the far selection is
+  the same in every direction (decision 2a), so it holds to the stretch of
+  the frame's corners. **Exact for heights, not for widths along the
+  ground** (the review of #468): a height is parallel to a level camera's
+  image plane, so the far terrain's errors and the trees' fade hold; a
+  square ground quad at the frame's sides spreads across the screen through
+  its depth too, `1 + tan` of its angle off the axis times its parallel
+  edge -- 2.03 at a 16:9 frame's sides, 3.05 at 32:9's
+  (`pixels_anywhere_bound_heights_not_a_ground_quads_width`), so 32:9's
+  side quads are about 1.57 times as wide on screen as 16:9's. The lead
+  kept the bound as it is (decision 2 of #468) with the claim narrowed to
+  this; holding widths too would take 32:9 about 2.4 times as fine.
 
 **The rings** (`cubara_world::node::ring_schedule`): ring `L` ends at
 `cell / (N_L · p)`, rounded up to whole chunks -- the cell beyond its edge
@@ -3950,7 +3965,12 @@ fullscreen -- the derived rings would need 24.0 M, and an arena that refuses
 nodes draws holes. So the rings stop growing at the finest row angle whose
 selection fits one buffer (6.93e-4 rad, 1,513 rows at 60 degrees, found by
 bisection in `the_finest_ring_pixel_is_the_finest_one_buffer_holds`): a budget
-of the arena, the same on every screen. Above it T1's 7 px is exceeded (7.9 px
+of the arena, the same on every screen. The bisection counts vertices and
+indices; the node slots are held by the meshed test
+(`the_capacity_holds_the_worst_selection_at_every_setting`, these rings among
+its settings since the review of #468): around the steepest seeded mountain
+the selection has 12,257 nodes with geometry, 15,321 of the arena's 16,384
+slots with the swap allowance -- it fits, with 6.5% to spare. Above it T1's 7 px is exceeded (7.9 px
 at the 160 m edge on 1,846 rows, 9.2 on 2,160), and the T1 sweep says so
 rather than passing those screens. **Open, for the owner and the
 lead**: an arena of more than one buffer (or the device's own buffer limit)
@@ -3958,9 +3978,46 @@ moves the cap; until then the largest screens get the largest rings that fit.
 
 **A resize** follows the window (`NodeStreaming::follow_schedule`): the next
 search uses the new rings and what is drawn stays drawn until what replaces it
-is (§9.13); the arena is made over only when the new selection needs more than
-it holds, and the window's arena is made for the larger of the window and its
-monitor, so going fullscreen there needs no new one.
+is (§9.13). Three things keep it a change of detail (the review of #468):
+
+- **What smaller rings hand back stays drawn until the far terrain draws
+  it.** A move by a chunk hands back one coarsest node, which the far
+  terrain's prefetch has generated, so the voxels' box is cut at once as it
+  always was (`a_box_move_finds_what_it_hands_back_generated`). A smaller
+  window hands back a band 18 to 34 chunks wide all round, which the far
+  terrain never generated (its selection drops what lies wholly in the box):
+  the box was cut at once and the band's nodes let go at the next answer --
+  sky there until the far workers caught up, longer on a slower machine. Now
+  the box is cut only once the far terrain says it draws what the cut hands
+  back (`next_far_hole`, asking `FarStreaming::draws_handed_back`: every
+  patch of its selection at the smaller box over that ground generated); a
+  node whose space left the render distance stays while the far hole still
+  reaches it (`can_unload_each`); and meanwhile the far terrain stays holed
+  at the box the voxels draw (`far_stand`), asks for the band's patches at
+  once and keeps them. On the cut frame it draws them; the nodes go the
+  next. `a_smaller_window_hands_its_band_back_only_once_the_far_terrain_draws_it`
+  shrinks 1,080 rows to 720 with the streamer's own bookkeeping and a far
+  worker at a third of a second a patch: every column of the band is drawn
+  on every frame, and by both on one frame only.
+- **The morph bands follow the drawn nodes, not the window**
+  (`NodeStreaming::drawn_rings`): the old rings' bands until the last node
+  of the old selection has gone, then the new
+  (`the_morph_bands_follow_the_rings_of_the_drawn_nodes`). Switched with the
+  window they moved under the old nodes at once: a finer vertex at the old
+  288-block seam that had ended its morph stood at a factor of 0 to 0.47
+  again. What no switch time does is keep every seam exact while a reload
+  runs: a level-1 node must end its morph before its outer seam and start
+  it past its inner one, and going to larger rings the inner seam moves out
+  (to 224 blocks, so a start of 288) while the outer one is still where it
+  was (288, so an end of 256). Holding the old bands keeps the old seams
+  exact; the new seams the arriving nodes make see them until the reload
+  ends. Exact throughout would take the rings landing outermost first, or a
+  band per seam: not built.
+- **The arena is made for the largest screen attached**
+  (`streaming::arena_schedule`: the window and every monitor), so no move or
+  fullscreen makes it over. Made over -- for a monitor attached later that
+  needs more -- it is emptied, and the world streams in again, as after a
+  new world.
 
 **The far terrain** (`far_streaming::far_view_scaled(eye, viewport, ..)`):
 its quality's sizes, measured as rows of a 16:9 screen
@@ -3968,8 +4025,9 @@ its quality's sizes, measured as rows of a 16:9 screen
 (`ANYWHERE_PER_MEASURED_PX` = 1.4011, the 16:9 frame's corner stretch at 60
 degrees), so a 16:9 screen of any rows selects exactly as before -- the gate
 does not move -- and every other screen holds the same bound everywhere in its
-frame. A 32:9 screen gets a far terrain 1.52 times as fine (its sides are
-stretched that much more), a square one 1.17 times as coarse.
+frame, for what stands parallel to the image plane (heights; above). A 32:9
+screen gets a far terrain 1.52 times as fine (its sides are stretched that
+much more), a square one 1.197 times as coarse.
 `far_quads_and_errors_stay_within_their_pixels_anywhere_on_any_screen`
 measures quads and errors through the projection at points over the whole
 frame; the far view of before fails it on a 32:9 screen.
@@ -4015,7 +4073,11 @@ chosen: the full width of a 7,680-pixel frame was minutes in a debug build).
 
 **The HUD** (`crates/render/src/ui.rs`): today's sizes on every screen they
 fit on, and the largest scale that fits below that, down to one pixel per font
-pixel (the font's own size, the legibility floor). How large the UI is on
+pixel (the font's own size, the legibility floor). The inventory and furnace
+screens the same way (`crate::panel::InventoryPanel`, one layout for drawing
+and clicks), their furnace gauges and the item tooltip placed by it at its
+scale (`furnace_gauges`, `tooltip`; in fixed pixels the flame meter stood
+2 px off a panel at scale 1). How large the UI is on
 large or dense screens is the design study's other half and the owner's call
 (`design-ui-scale.md` §6); not decided here.
 
@@ -4028,9 +4090,13 @@ goldens' 540 -- which covers the projection's rounding at T-junctions as it
 grows with the screen. But along an axis seen nearly end-on the angle is
 foreshortened. So the seal has a floor on screen (`face.wgsl`'s
 `seal_floor`, both pipelines): along each in-plane axis a corner moves at
-least `SEAL_FLOOR_PX` (1/64 px, four times the grid; chosen) as drawn, along
-the axis's own direction on screen, in pixels of the viewport (its half size
-rides in the frame uniform's spare `.w`s). Where the angle already pushes
+least `SEAL_FLOOR_PX` (1/64 px, four times the grid; chosen) times the axis's
+share of the seal (1, or a latent riser's morph) as drawn, along the axis's
+own direction on screen, in pixels of the viewport (its half size rides in
+the frame uniform's spare `.w`s); what shows already is the world seal's
+`share * push` (`a_partly_open_riser_gets_its_share_of_the_floor`: without
+the share, a partly open riser's axis fell short of its floor by
+`(1 - share)` of what the angle moves it). Where the angle already pushes
 further -- every face seen across the line of sight on a screen of 300 rows
 or more -- nothing changes. `crate::seal` is the CPU's form, held to the
 shader line for line; its sweep holds the floor for axes from 0.05 to 10

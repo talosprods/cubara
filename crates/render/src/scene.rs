@@ -1017,7 +1017,7 @@ impl SceneRenderer {
         }
 
         if let Some(label) = view.tooltip {
-            self.queue_tooltip(label, view.cursor);
+            self.queue_tooltip(p, label, view.cursor);
         }
     }
 
@@ -1026,50 +1026,47 @@ impl SceneRenderer {
     ///
     /// Without them a furnace that is working looks exactly like one that is
     /// not until an ingot appears -- which in play read as "the furnace does not
-    /// work". Placed from the layout's own slots, so they move with it.
+    /// work". Placed by the layout, from its own slots at its scale
+    /// ([`InventoryPanel::furnace_gauges`]), so they move and shrink with it.
     fn queue_gauges(&mut self, p: &InventoryPanel, g: FurnaceGauges) {
         const TRACK: [f32; 3] = [0.08, 0.08, 0.10];
         const FLAME: [f32; 3] = [0.98, 0.55, 0.12];
         const ARROW: [f32; 3] = [0.92, 0.92, 0.92];
-        const BAR: f32 = 6.0;
-        let find = |kind| p.slots().iter().find(|s| s.kind == kind).copied();
-        let (Some(fuel), Some(output)) = (find(PanelSlotKind::Fuel), find(PanelSlotKind::Result))
-        else {
+        let Some(r) = p.furnace_gauges() else {
             return;
         };
 
         // Flame: a vertical bar left of the fuel slot, draining downward.
-        let (fx, fy, fh) = (fuel.x - BAR - 4.0, fuel.y, fuel.size);
-        self.text.queue_rect(fx, fy, BAR, fh, TRACK);
+        let [fx, fy, fw, fh] = r.flame;
+        self.text.queue_rect(fx, fy, fw, fh, TRACK);
         let lit = fh * g.burn.clamp(0.0, 1.0);
-        self.text.queue_rect(fx, fy + fh - lit, BAR, lit, FLAME);
+        self.text.queue_rect(fx, fy + fh - lit, fw, lit, FLAME);
 
         // Arrow: a horizontal bar from the input column to the output slot.
-        let x0 = fuel.x + fuel.size + 6.0;
-        let x1 = output.x - 6.0;
-        let ay = output.y + output.size * 0.5 - BAR * 0.5;
-        self.text.queue_rect(x0, ay, x1 - x0, BAR, TRACK);
+        let [ax, ay, aw, ah] = r.arrow;
+        self.text.queue_rect(ax, ay, aw, ah, TRACK);
         self.text
-            .queue_rect(x0, ay, (x1 - x0) * g.progress.clamp(0.0, 1.0), BAR, ARROW);
+            .queue_rect(ax, ay, aw * g.progress.clamp(0.0, 1.0), ah, ARROW);
     }
 
     /// An item's name in a dark box just above and right of the cursor, kept
-    /// on screen at the edges.
-    fn queue_tooltip(&mut self, label: &str, (cx, cy): (f32, f32)) {
-        const SCALE: f32 = 2.0;
-        const PAD: f32 = 5.0;
+    /// on screen at the edges: placed by the layout, at its scale
+    /// ([`InventoryPanel::tooltip`]).
+    fn queue_tooltip(&mut self, p: &InventoryPanel, label: &str, cursor: (f32, f32)) {
         const BACK: [f32; 3] = [0.05, 0.04, 0.08];
         const EDGE: [f32; 3] = [0.30, 0.20, 0.50];
-        let glyph = font::GLYPH as f32 * SCALE;
-        let w = label.chars().count() as f32 * glyph + PAD * 2.0;
-        let h = glyph + PAD * 2.0;
-        let x = (cx + 14.0).min(self.width as f32 - w).max(0.0);
-        let y = (cy - h - 6.0).max(0.0);
+        let t = p.tooltip(label, cursor, self.width, font::GLYPH as f32);
+        let [x, y, w, h] = t.rect;
         self.text
             .queue_rect(x - 1.0, y - 1.0, w + 2.0, h + 2.0, EDGE);
         self.text.queue_rect_alpha(x, y, w, h, BACK, 0.94);
-        self.text
-            .queue(label, x + PAD, y + PAD, SCALE, [1.0, 1.0, 1.0]);
+        self.text.queue(
+            label,
+            t.text_at.0,
+            t.text_at.1,
+            t.text_scale,
+            [1.0, 1.0, 1.0],
+        );
     }
 
     /// A small plus at the centre of the screen: where a click lands.

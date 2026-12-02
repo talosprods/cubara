@@ -551,7 +551,7 @@ fn render_arena(
     arena.rebase(&queue, anchor);
     trees.rebase(anchor);
     let eye_rel = pose.relative_eye(anchor);
-    let vp = pose.view_proj(width as f32 / height as f32, anchor);
+    let vp = pose.view_proj(crate::Viewport::new(width, height), anchor);
     let frustum = Frustum::from_view_proj(vp);
     if let Some(params) = &morph {
         arena.set_morph(params, [eye_rel; 4]);

@@ -264,15 +264,20 @@ pub struct CameraUniform {
 
 impl CameraUniform {
     /// Orbit `center` at `radius`, framerate-independent via virtual time `t`.
-    pub fn new(aspect: f32, t: f32, center: [f32; 3], radius: f32) -> Self {
-        Self::from_matrix(Self::view_proj_matrix(aspect, t, center, radius))
+    pub fn new(view: crate::Viewport, t: f32, center: [f32; 3], radius: f32) -> Self {
+        Self::from_matrix(Self::view_proj_matrix(view, t, center, radius))
     }
 
     /// The raw orbit view*projection matrix, exposed so callers can also build a
     /// [`Frustum`] from the exact same camera used for the uniform.
-    pub fn view_proj_matrix(aspect: f32, t: f32, center: [f32; 3], radius: f32) -> glam::Mat4 {
+    pub fn view_proj_matrix(
+        view: crate::Viewport,
+        t: f32,
+        center: [f32; 3],
+        radius: f32,
+    ) -> glam::Mat4 {
         let eye = glam::Vec3::from(Self::orbit_eye(t, center, radius));
-        Self::look_view_proj(aspect, eye, glam::Vec3::from(center) - eye)
+        Self::look_view_proj(view, eye, glam::Vec3::from(center) - eye)
     }
 
     /// Where the orbit camera [`view_proj_matrix`](Self::view_proj_matrix)
@@ -285,13 +290,17 @@ impl CameraUniform {
     }
 
     /// View*projection for a camera at `eye` looking along `look_dir`, with
-    /// reversed-Z depth (see [`reverse_z`]), at the renderer's vertical field
-    /// of view ([`crate::viewport::FOV_Y`]) and `aspect` (Hor+:
-    /// [`crate::Viewport`]).
-    pub fn look_view_proj(aspect: f32, eye: glam::Vec3, look_dir: glam::Vec3) -> glam::Mat4 {
-        let proj = projection(crate::viewport::FOV_Y as f32, aspect);
-        let view = glam::Mat4::look_at_rh(eye, eye + look_dir, glam::Vec3::Y);
-        proj * view
+    /// reversed-Z depth (see [`reverse_z`]), drawn on `view`: at its field
+    /// of view and aspect ([`crate::Viewport::projection`], Hor+). The one
+    /// source of the field of view a frame is drawn at (issue #394; the
+    /// review of #468): the view the fog, the rings and the far terrain are
+    /// worked out for, never a constant beside it.
+    pub fn look_view_proj(
+        view: crate::Viewport,
+        eye: glam::Vec3,
+        look_dir: glam::Vec3,
+    ) -> glam::Mat4 {
+        view.projection() * glam::Mat4::look_at_rh(eye, eye + look_dir, glam::Vec3::Y)
     }
 
     pub fn from_matrix(m: glam::Mat4) -> Self {
@@ -555,10 +564,11 @@ pub struct CameraPose {
 }
 
 impl CameraPose {
-    /// The view-projection for this pose against the render anchor
-    /// `anchor`: built from `eye - anchor`, the only form the GPU ever sees.
-    pub fn view_proj(&self, aspect: f32, anchor: Anchor) -> glam::Mat4 {
-        CameraUniform::look_view_proj(aspect, self.relative_eye(anchor), self.look_dir)
+    /// The view-projection for this pose on `view` against the render
+    /// anchor `anchor`: built from `eye - anchor`, the only form the GPU
+    /// ever sees.
+    pub fn view_proj(&self, view: crate::Viewport, anchor: Anchor) -> glam::Mat4 {
+        CameraUniform::look_view_proj(view, self.relative_eye(anchor), self.look_dir)
     }
 
     /// `eye - anchor`, as the `f32` the frame draws with.
@@ -1075,10 +1085,10 @@ impl Renderer {
             tree_models,
         );
 
-        let aspect = width as f32 / height as f32;
         // The anchor for the first eye; `update` moves it as the eye does.
         let anchor = anchor::anchor_for(camera.eye);
-        let frustum = Frustum::from_view_proj(camera.view_proj(aspect, anchor));
+        let frustum =
+            Frustum::from_view_proj(camera.view_proj(crate::Viewport::new(width, height), anchor));
 
         let arena = ChunkArena::new(&device, multi_draw, anchor, arena_capacity);
         let far = crate::far::FarTerrain::new(
@@ -1886,7 +1896,7 @@ impl Renderer {
         self.advance_slides(spent);
         self.drain_uploads(std::time::Duration::from_secs_f32(dt), spent);
 
-        let vp = camera.view_proj(self.scene.aspect(), self.anchor);
+        let vp = camera.view_proj(self.viewport(), self.anchor);
         self.frustum = Frustum::from_view_proj(vp);
         // `self.render_radius_blocks` came in with this frame's `render()`
         // call -- `cubara-app`'s idea of how far streaming actually reaches
@@ -3612,8 +3622,8 @@ mod tests {
         let anchor = anchor::anchor_for(there.eye);
         assert_eq!(anchor, [1_048_576, 0, -1_048_576]);
         assert_eq!(
-            here.view_proj(16.0 / 9.0, anchor::ORIGIN),
-            there.view_proj(16.0 / 9.0, anchor)
+            here.view_proj(crate::Viewport::new(1920, 1080), anchor::ORIGIN),
+            there.view_proj(crate::Viewport::new(1920, 1080), anchor)
         );
         assert_eq!(
             here.relative_eye(anchor::ORIGIN),
@@ -3674,6 +3684,41 @@ mod tests {
         assert!((get("tan_half_fov") - 35f64.to_radians().tan()).abs() < 1e-15);
     }
 
+    /// **A frame is drawn at its viewport's field of view** (issue #394;
+    /// the review of #468): the camera's projection comes from the
+    /// `Viewport` the fog, the rings and the far terrain are worked out
+    /// for, not from a constant beside it -- a 70-degree view projects at
+    /// 70 degrees through both the pose and the look camera, and the
+    /// gate's view is the 60-degree projection with the renderer's own
+    /// aspect, bit for bit.
+    #[test]
+    fn the_camera_projects_at_its_viewports_field_of_view() {
+        let pose = CameraPose {
+            eye: glam::DVec3::ZERO,
+            look_dir: glam::Vec3::NEG_Z,
+        };
+        for degrees in [60.0f64, 70.0, 90.0] {
+            let view = crate::Viewport::new(1920, 1080).with_fov_y(degrees.to_radians());
+            let vp = pose.view_proj(view, anchor::ORIGIN);
+            let cot = 1.0 / (degrees.to_radians() * 0.5).tan();
+            assert!(
+                (f64::from(vp.y_axis.y) - cot).abs() < 1e-5,
+                "{degrees} degrees: projected at {}",
+                vp.y_axis.y
+            );
+            assert_eq!(
+                vp,
+                CameraUniform::look_view_proj(view, glam::Vec3::ZERO, glam::Vec3::NEG_Z)
+            );
+        }
+        let gate = crate::Viewport::new(1920, 1080);
+        assert_eq!(
+            gate.projection(),
+            projection(crate::viewport::FOV_Y as f32, 1920.0 / 1080.0),
+            "the gate's frame is not drawn as before"
+        );
+    }
+
     #[test]
     fn reverse_z_depth_constants_invert_the_projection_at_several_depths() {
         // Pins `reverse_z_depth_constants`'s closed form against the actual
@@ -3682,10 +3727,9 @@ mod tests {
         // (a different FOV, a different NEAR_PLANE/FAR_PLANE), this fails
         // instead of the fog silently drifting.
         let (a, b) = reverse_z_depth_constants();
-        let aspect = 16.0 / 9.0;
         let eye = glam::Vec3::ZERO;
         let look_dir = glam::vec3(0.0, 0.0, -1.0);
-        let vp = CameraUniform::look_view_proj(aspect, eye, look_dir);
+        let vp = CameraUniform::look_view_proj(crate::Viewport::new(1920, 1080), eye, look_dir);
         for depth in [1.0f32, 10.0, 100.0, 960.0, 1999.0] {
             let world = eye + look_dir * depth;
             let clip = vp * glam::vec4(world.x, world.y, world.z, 1.0);

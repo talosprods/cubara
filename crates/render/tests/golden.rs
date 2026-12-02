@@ -838,7 +838,7 @@ fn render_frustum_nodes(world: &World, shot: Shot, schedule: &[(u32, i32)]) -> O
     // Near the origin, so the `f64` eye is the `f32` one.
     let eye = eye.as_vec3();
     let frustum = Frustum::from_view_proj(CameraUniform::look_view_proj(
-        shot.width as f32 / shot.height as f32,
+        cubara_render::Viewport::new(shot.width, shot.height),
         eye,
         dir,
     ));
@@ -1230,7 +1230,7 @@ fn the_morph_opens_no_crack_at_the_cliff() {
             .expect("an offscreen renderer reads its frame back")
     };
     let to_world = cubara_render::CameraUniform::look_view_proj(
-        width as f32 / height as f32,
+        cubara_render::Viewport::new(width, height),
         eye.as_vec3(),
         look,
     )
@@ -3176,7 +3176,7 @@ fn every_level_of_far_culling_draws_the_same_pixels() {
             };
             // What each level sent: the renderer's own runs for this view.
             let view_proj = cubara_render::CameraUniform::look_view_proj(
-                SIZE.0 as f32 / SIZE.1 as f32,
+                cubara_render::Viewport::new(SIZE.0, SIZE.1),
                 eye,
                 look,
             );

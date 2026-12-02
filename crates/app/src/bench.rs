@@ -552,7 +552,7 @@ pub fn run(
     });
     let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
 
-    let aspect = width as f32 / height as f32;
+    let screen = cubara_render::Viewport::new(width, height);
     let mut virtual_t = 0.0f32;
 
     // Records one frame (camera upload + frustum cull + indirect-list upload +
@@ -607,7 +607,7 @@ pub fn run(
             far.as_mut(),
         );
         let eye = pose.relative_eye(anchor);
-        let vp = pose.view_proj(aspect, anchor);
+        let vp = pose.view_proj(screen, anchor);
         // Fog end tied to the region's own radius, so it moves with
         // `--bench <radius>` rather than a number picked for radius 64.
         // `--fog off` (via the `fog` parameter) gives a same-commit,

@@ -173,6 +173,12 @@ mod tests {
     /// the minutes they add, each is one more mesh of about 21,000 nodes.)
     const SETTINGS: [(i32, i32, usize); 4] = [(64, 1, 2), (64, 2, 1), (18, 1, 1), (10, 1, 1)];
 
+    /// How many of the steepest mountains the finest screen's rings are
+    /// meshed around ([`FINEST_RING_PIXEL`], issue #394): the largest
+    /// selection the game makes -- 2.4 times the gate's nodes -- gets the
+    /// most, as the largest radius does. **Chosen, not derived.**
+    const FINEST_SCREEN_MOUNTAINS: usize = 2;
+
     /// The swap allowance the tests hold the capacity to: a quarter more than
     /// the selection (#432's value), written again here and not read from
     /// [`SWAP_OVERLAP`], so lowering the one the arena is built with is a
@@ -345,12 +351,31 @@ mod tests {
     /// one by construction for an eye raised above the mountain, where
     /// nearly everything selected is in sight (#423's measurement: 3.46
     /// million resident against 4.28 million selected then).
+    ///
+    /// **And at the finest screen's rings** (issue #394, the review of
+    /// #468): [`FINEST_RING_PIXEL`]'s schedule, 14 / 26 / 45 / 90 chunks at
+    /// the game's squash -- the rings of every screen of 1,513 rows or more,
+    /// the owner's 1,846-row fullscreen among them. The cap was found by
+    /// vertices and indices alone ([`required_for`]); this holds its nodes
+    /// to the arena's node slots too, which nothing else did. Its rings show
+    /// as radius 90 in what this prints.
     #[test]
     fn the_capacity_holds_the_worst_selection_at_every_setting() {
         let ground = Mountains::seeded(3);
         let mut largest = Measured::default();
-        for (radius, squash, mountains) in SETTINGS {
-            let schedule = node::schedule_for_radius(radius);
+        let finest_screen = node::ring_schedule(FINEST_RING_PIXEL, VERTICAL_LOD_SQUASH);
+        let settings = SETTINGS
+            .iter()
+            .map(|&(radius, squash, mountains)| {
+                (radius, squash, mountains, node::schedule_for_radius(radius))
+            })
+            .chain([(
+                crate::streaming::render_radius_chunks(&finest_screen),
+                VERTICAL_LOD_SQUASH,
+                FINEST_SCREEN_MOUNTAINS,
+                finest_screen.to_vec(),
+            )]);
+        for (radius, squash, mountains, schedule) in settings {
             let (need_v, need_i) = required_for(&schedule, squash);
             assert!(
                 !ArenaCapacity::needs_more_than_a_buffer(need_v, need_i),

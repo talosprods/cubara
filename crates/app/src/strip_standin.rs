@@ -117,9 +117,9 @@ fn at(i: usize) -> (u32, u32) {
 /// [`MARGIN`] of the crop from any of `eyes`.
 fn reaches(flight: &Flight, eyes: &[[f32; 3]], (min, max): ([f32; 3], [f32; 3])) -> bool {
     let [x0, y0, x1, y1] = crop_box();
-    let aspect = SIZE.0 as f32 / SIZE.1 as f32;
+    let screen = cubara_render::Viewport::new(SIZE.0, SIZE.1);
     eyes.iter().any(|&eye| {
-        let vp = pose(flight, eye).view_proj(aspect, cubara_render::anchor::ORIGIN);
+        let vp = pose(flight, eye).view_proj(screen, cubara_render::anchor::ORIGIN);
         screen_box(min, max, vp, SIZE.0, SIZE.1).is_some_and(|b| {
             b.x0 < x1 + MARGIN
                 && x0.saturating_sub(MARGIN) < b.x1
@@ -295,9 +295,12 @@ impl Scene {
         // The box the voxels want, and what of it they draw while the
         // strip's nodes load: the game's own rule for it.
         let want = covered_box_3d(after, DEFAULT_RING_SCHEDULE);
-        let drawn = next_far_hole(covered_box_3d(before, DEFAULT_RING_SCHEDULE), want, |_| {
-            false
-        });
+        let drawn = next_far_hole(
+            covered_box_3d(before, DEFAULT_RING_SCHEDULE),
+            want,
+            |_| false,
+            |_| true,
+        );
         assert_ne!(drawn, want, "the box did not move");
         let voxels = VoxelBox {
             wanted: hole_in_blocks(want),
@@ -625,7 +628,7 @@ fn the_games_far_streaming_draws_the_strip_by_the_rule() {
     let want = covered_box_3d(ChunkCoord::new(8, 6, 2), DEFAULT_RING_SCHEDULE);
     let voxels = VoxelBox {
         wanted: hole_in_blocks(want),
-        drawn: hole_in_blocks(next_far_hole(before, want, |_| false)),
+        drawn: hole_in_blocks(next_far_hole(before, want, |_| false, |_| true)),
     };
     let blocks = TerrainBlocks::from_registry(&assets.registry)
         .with_oak(&crate::game::load_structure_registry(), &assets.registry);
@@ -797,10 +800,10 @@ fn standin_cost_report() {
     let want = covered_box_3d(ChunkCoord::new(8, 6, 2), DEFAULT_RING_SCHEDULE);
     let voxels = VoxelBox {
         wanted: hole_in_blocks(want),
-        drawn: hole_in_blocks(next_far_hole(before, want, |_| false)),
+        drawn: hole_in_blocks(next_far_hole(before, want, |_| false, |_| true)),
     };
     let (_, standin) = far_stand(voxels, |_| true);
-    let aspect = SIZE.0 as f32 / SIZE.1 as f32;
+    let screen = cubara_render::Viewport::new(SIZE.0, SIZE.1);
     for scale in [FAR_QUAD_SCALE, 3.0] {
         let mut have = HashMap::new();
         for &k in &standin {
@@ -812,7 +815,7 @@ fn standin_cost_report() {
             let eye = eye_at(&flight, t);
             let camera = pose(&flight, eye);
             let frustum = cubara_render::Frustum::from_view_proj(
-                camera.view_proj(aspect, cubara_render::anchor::ORIGIN),
+                camera.view_proj(screen, cubara_render::anchor::ORIGIN),
             );
             let eye_v = glam::Vec3::from(eye);
             let view = |hole| {
@@ -926,6 +929,7 @@ fn the_stand_ins_trees_draw_the_pixels_the_nodes_trees_do() {
             covered_box_3d(from, DEFAULT_RING_SCHEDULE),
             want,
             |_| false,
+            |_| true,
         )),
     };
     // The column of the strip's nodes at (10, -1), every height the box

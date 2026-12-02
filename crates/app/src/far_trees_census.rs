@@ -80,7 +80,7 @@ fn far_trees_census() {
     let gen = WorldGen::new(World::new().seed());
     let blocks = blocks();
     let k = px_per_block_at_one();
-    let aspect = SIZE.0 as f32 / SIZE.1 as f32;
+    let screen = Viewport::new(SIZE.0, SIZE.1);
     println!(
         "{}x{}, 60 deg; {YAWS} directions along the bench's path; Medium at x{FAR_QUAD_SCALE}",
         SIZE.0, SIZE.1
@@ -109,7 +109,7 @@ fn far_trees_census() {
                 let yaw = frame / 240.0 * 0.3;
                 let dir = glam::vec3(yaw.cos(), -0.25, yaw.sin());
                 let frustum =
-                    Frustum::from_view_proj(CameraUniform::look_view_proj(aspect, eye_v, dir));
+                    Frustum::from_view_proj(CameraUniform::look_view_proj(screen, eye_v, dir));
                 for t in &trees {
                     let b = Aabb {
                         min: Vec3::new(t.x as f32 - 2.0, t.base as f32, t.z as f32 - 2.0),
@@ -190,8 +190,8 @@ fn far_trees_drawn() {
     // bench's rows, whose trees reach as far as its corners stretch them
     // (issue #394).
     for (width, height) in [SIZE, (2560, 1664), (2940, 1846), (3840, 1080)] {
-        let aspect = width as f32 / height as f32;
-        let px = px_per_block(Viewport::new(width, height));
+        let screen = Viewport::new(width, height);
+        let px = px_per_block(screen);
         for quality in [FarQuality::Medium, FarQuality::High] {
             for eye in GATE_EYES.iter() {
                 let screen = Viewport::new(width, height);
@@ -232,7 +232,7 @@ fn far_trees_drawn() {
                     let yaw = frame / 240.0 * 0.3;
                     let dir = glam::vec3(yaw.cos(), -0.25, yaw.sin());
                     let frustum =
-                        Frustum::from_view_proj(CameraUniform::look_view_proj(aspect, eye_v, dir));
+                        Frustum::from_view_proj(CameraUniform::look_view_proj(screen, eye_v, dir));
                     set.visible(&frustum, (eye_v, [0; 3]), (px, Fade::GAME), &mut out);
                     trees += out.len() as f64;
                     most = most.max(out.len());

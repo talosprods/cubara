@@ -524,7 +524,7 @@ fn census_of(
     } else {
         Vec::new()
     };
-    let aspect = SIZE.0 as f32 / SIZE.1 as f32;
+    let screen = cubara_render::Viewport::new(SIZE.0, SIZE.1);
     let mut census = Census {
         runs: vec![0.0; CLASS_FACES.len()],
         ..Census::default()
@@ -533,7 +533,7 @@ fn census_of(
         let frame = 200.0 + (s as f32 + 0.5) * 2000.0 / YAWS as f32;
         let yaw = frame / 240.0 * 0.3;
         let dir = glam::vec3(yaw.cos(), -0.25, yaw.sin());
-        let view_proj = CameraUniform::look_view_proj(aspect, eye_v, dir);
+        let view_proj = CameraUniform::look_view_proj(screen, eye_v, dir);
         let frustum = Frustum::from_view_proj(view_proj);
         census.frames += 1.0;
         let in_view = scene.in_view(&frustum);
@@ -1212,7 +1212,7 @@ fn far_census_visible() {
             let eye = Vec3::from(gate_eye.eye);
             let scene = Scene::of(eye, hole, &patches);
             let stand_in = voxel_stand_in(&gen, gate_eye, scale, hole);
-            let aspect = SIZE.0 as f32 / SIZE.1 as f32;
+            let screen = cubara_render::Viewport::new(SIZE.0, SIZE.1);
             let mut frames = 0.0;
             // patches, whole, tiles, + horizon, ms, runs, vertices, own a pixel
             let mut sum = [0f64; 8];
@@ -1220,7 +1220,7 @@ fn far_census_visible() {
                 let frame = 200.0 + (s as f32 + 0.5) * 2000.0 / YAWS as f32;
                 let yaw = frame / 240.0 * 0.3;
                 let dir = glam::vec3(yaw.cos(), -0.25, yaw.sin());
-                let view_proj = CameraUniform::look_view_proj(aspect, eye, dir);
+                let view_proj = CameraUniform::look_view_proj(screen, eye, dir);
                 let m = view_proj.as_dmat4();
                 let frustum = Frustum::from_view_proj(view_proj);
                 frames += 1.0;

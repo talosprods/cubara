@@ -104,14 +104,16 @@ fn seal_floor(
 // One axis of `seal_floor`: the clip-space nudge that brings the axis's push
 // on screen up to `SEAL_FLOOR_PX * share`, along the axis's own direction on
 // screen -- or nothing, where it is there already, where the axis is seen
-// exactly end-on (no direction), or behind the eye.
+// exactly end-on (no direction), or behind the eye. The world seal moved the
+// corner `share * push` along the axis (`mesh.wgsl`), so that is what shows
+// already: a partly open latent riser's floor falls short otherwise.
 fn seal_axis_floor(c: vec4<f32>, d: vec4<f32>, share: f32, push: f32, half_px: vec2<f32>) -> vec4<f32> {
     // The axis on screen, in pixels per block: the derivative of the clip
     // position's projection, c.xy / c.w, along it.
     let px = (d.xy * c.w - c.xy * d.w) / (c.w * c.w) * half_px;
     let per_block = length(px);
     let want = SEAL_FLOOR_PX * share;
-    let short = want - per_block * push;
+    let short = want - per_block * push * share;
     let usable = c.w > 0.0 && per_block > 0.0 && short > 0.0 && half_px.x > 0.0;
     let more = select(vec2<f32>(0.0), px / max(per_block, 1e-30) * short, usable);
     return vec4<f32>(more / max(half_px, vec2<f32>(1e-30)) * c.w, 0.0, 0.0);

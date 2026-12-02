@@ -1523,7 +1523,11 @@ mod tests {
     }
 
     fn looking(eye: Vec3, dir: Vec3) -> Frustum {
-        Frustum::from_view_proj(crate::CameraUniform::look_view_proj(16.0 / 9.0, eye, dir))
+        Frustum::from_view_proj(crate::CameraUniform::look_view_proj(
+            crate::Viewport::new(1920, 1080),
+            eye,
+            dir,
+        ))
     }
 
     /// **A frame draws the trees in view, near enough to show, and not the
@@ -1814,11 +1818,8 @@ mod tests {
                 let yaw = rng.between(0.0, std::f32::consts::TAU);
                 let pitch = rng.between(-0.7, 0.3);
                 let dir = Vec3::new(yaw.cos(), pitch, yaw.sin());
-                let frustum = Frustum::from_view_proj(crate::CameraUniform::look_view_proj(
-                    screen.aspect() as f32,
-                    eye,
-                    dir,
-                ));
+                let frustum =
+                    Frustum::from_view_proj(crate::CameraUniform::look_view_proj(screen, eye, dir));
                 let mut out = Vec::new();
                 set.visible(&frustum, (eye, [0; 3]), (k, Fade::GAME), &mut out);
                 for t in &out {
@@ -1888,7 +1889,10 @@ mod tests {
         }
         let mut rng = Xorshift(0xf00d_cafe);
         let (mut outside, mut dropped) = (0usize, 0usize);
-        for aspect in [16.0 / 9.0, 2560.0 / 1664.0] {
+        for screen in [
+            crate::Viewport::new(1920, 1080),
+            crate::Viewport::new(2560, 1664),
+        ] {
             for _ in 0..300 {
                 let eye = Vec3::new(
                     rng.between(-500.0, 500.0),
@@ -1897,7 +1901,7 @@ mod tests {
                 );
                 let yaw = rng.between(0.0, std::f32::consts::TAU);
                 let dir = Vec3::new(yaw.cos(), rng.between(-0.9, 0.4), yaw.sin());
-                let view_proj = crate::CameraUniform::look_view_proj(aspect, eye, dir);
+                let view_proj = crate::CameraUniform::look_view_proj(screen, eye, dir);
                 let frustum = Frustum::from_view_proj(view_proj);
                 for _ in 0..60 {
                     let k = (rng.next() * stand_ins.len() as f32) as usize % stand_ins.len();

@@ -42,7 +42,11 @@ fn test_device() -> Option<(wgpu::Device, wgpu::Queue)> {
 /// A camera at the origin looking down `+x`, far enough out to frame nodes a
 /// few hundred blocks ahead.
 fn forward_frustum() -> Frustum {
-    let vp = CameraUniform::look_view_proj(16.0 / 9.0, glam::Vec3::ZERO, glam::Vec3::X);
+    let vp = CameraUniform::look_view_proj(
+        cubara_render::Viewport::new(1920, 1080),
+        glam::Vec3::ZERO,
+        glam::Vec3::X,
+    );
     Frustum::from_view_proj(vp)
 }
 
@@ -155,7 +159,7 @@ fn a_node_leaving_the_frustum_stops_contributing_without_being_removed() {
     // Look the other way: the same node, same AABB, same `by_node` entry --
     // only the frustum changed.
     let away = Frustum::from_view_proj(CameraUniform::look_view_proj(
-        16.0 / 9.0,
+        cubara_render::Viewport::new(1920, 1080),
         glam::Vec3::ZERO,
         -glam::Vec3::X,
     ));

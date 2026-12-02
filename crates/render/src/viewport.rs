@@ -108,13 +108,13 @@ impl Viewport {
         (ty * self.aspect()).hypot(ty).atan()
     }
 
-    /// **The angle below which a feature is at most a pixel anywhere in the
-    /// view**: a feature `s` blocks across that the eye sees from `d` blocks
-    /// away (so it subtends about `s / d`) is at most
-    /// `(s / d) / rad_per_px_anywhere()` pixels on screen, wherever in the
-    /// frame it lands. Its depth along the view axis is at least
-    /// `d * cos(widest_angle)`, and at depth `z` it is `s * focal_px / z`
-    /// pixels: so this is `cos(widest_angle) / focal_px`.
+    /// **The angle below which a feature parallel to the image plane is at
+    /// most a pixel anywhere in the view**: such a feature `s` blocks across
+    /// that the eye sees from `d` blocks away (so it subtends about `s / d`)
+    /// is at most `(s / d) / rad_per_px_anywhere()` pixels on screen,
+    /// wherever in the frame it lands. Its depth along the view axis is at
+    /// least `d * cos(widest_angle)`, and at depth `z` it is
+    /// `s * focal_px / z` pixels: so this is `cos(widest_angle) / focal_px`.
     ///
     /// Distance and depth agree only on the view axis; towards the corners
     /// the perspective stretches what it shows, the more the wider the view
@@ -122,15 +122,34 @@ impl Viewport {
     /// bound that is to hold everywhere in the view, and is decided by
     /// distance alone (the far terrain's selection is the same in every
     /// direction, decision 2a), holds in this unit.
+    ///
+    /// **Exact for heights, not for widths along the ground** (the review
+    /// of #468): a vertical feature is parallel to the image plane of a
+    /// camera that looks level -- the far terrain's errors, a tree's height
+    /// -- so this bounds it. A ground quad at the frame's sides also spreads
+    /// across the screen through its depth: a square one, `s` on a side,
+    /// is up to `1 + tan` of its angle off the axis times as wide as its
+    /// edge parallel to the image plane -- 2.03 at the sides of a 16:9
+    /// frame at 60 degrees, 3.05 at 32:9's
+    /// (`pixels_anywhere_bound_heights_not_a_ground_quads_width`) -- and
+    /// this unit does not bound that.
     pub fn rad_per_px_anywhere(self) -> f64 {
         self.widest_angle().cos() / self.focal_px()
     }
 
     /// The projection for this view: right-handed, reversed-Z
     /// ([`crate::render::reverse_z`]), with the renderer's near and far
-    /// planes. What every camera of the renderer is drawn through.
+    /// planes, at this view's own field of view. What every camera of the
+    /// renderer is drawn through (`CameraUniform::look_view_proj`,
+    /// `CameraPose::view_proj`): the field of view the fog, the rings and
+    /// the far terrain are worked out at is the one the frame is drawn at.
+    /// Its aspect is the `f32` quotient of the sizes, as the renderer's
+    /// own always was, so the gate's frame is drawn bit for bit as before.
     pub fn projection(self) -> glam::Mat4 {
-        crate::render::projection(self.fov_y as f32, self.aspect() as f32)
+        crate::render::projection(
+            self.fov_y as f32,
+            self.width_px as f32 / self.height_px as f32,
+        )
     }
 }
 
@@ -283,6 +302,56 @@ mod tests {
             let on_axis = (half * 2.0) / d * v.focal_px();
             assert!(on_axis < 10.0, "{v:?}: {on_axis} px at the centre");
         }
+    }
+
+    /// **What pixels anywhere bound, and what not** (the review of #468):
+    /// at the side of the frame, level with the eye, a height there -- a
+    /// vertical feature, parallel to a level camera's image plane -- is
+    /// within the bound; a square ground quad there is `1 + tan` of the
+    /// side's angle times as wide as its edge parallel to the image plane:
+    /// 2.03 on 16:9, 3.05 on 32:9, over the bound -- 1.88 and 2.96 times it,
+    /// so 32:9's sides 1.57 times 16:9's. Measured through the projection.
+    /// And the screens' pixels against the gate's, as the far terrain and
+    /// its trees restate them (`docs/PHASE3_ARCHITECTURE.md` §11): a square
+    /// screen's 1.197 times as coarse, a 32:9 one's 1.52 times as fine.
+    #[test]
+    fn pixels_anywhere_bound_heights_not_a_ground_quads_width() {
+        let mut over = Vec::new();
+        for (v, stretch) in [
+            (Viewport::new(1920, 1080), 2.03),
+            (Viewport::new(3840, 1080), 3.05),
+        ] {
+            let (d, s) = (1000.0f64, 0.01f64);
+            let side = v.fov_x() * 0.5;
+            let (x0, z0) = (d * side.sin(), d * side.cos());
+            let to_px = |x: f64, z: f64| x / z * v.focal_px();
+            let bound = s / d / v.rad_per_px_anywhere();
+            // A height of `s` there: rows `s * focal / z0`.
+            let height = s * v.focal_px() / z0;
+            assert!(
+                height <= bound,
+                "{v:?}: a height of {height} px over {bound}"
+            );
+            // The square quad from there, `s` along x and `s` deeper.
+            let edge = to_px(x0 + s, z0) - to_px(x0, z0);
+            let quad = to_px(x0 + s, z0) - to_px(x0, z0 + s);
+            let ratio = quad / edge;
+            assert!((ratio - (1.0 + side.tan())).abs() < 1e-3, "{v:?}: {ratio}");
+            assert!((ratio - stretch).abs() < 5e-3, "{v:?}: {ratio:.4}");
+            assert!(quad > bound, "{v:?}: the quad's width is within the bound");
+            over.push(quad / bound);
+        }
+        assert!((over[0] - 1.88).abs() < 5e-3, "16:9: {:.4}", over[0]);
+        assert!((over[1] - 2.96).abs() < 5e-3, "32:9: {:.4}", over[1]);
+        assert!((over[1] / over[0] - 1.575).abs() < 1e-3);
+        let gate = Viewport::new(1920, 1080).rad_per_px_anywhere();
+        let square = Viewport::new(1080, 1080).rad_per_px_anywhere() / gate;
+        let wide = gate / Viewport::new(3840, 1080).rad_per_px_anywhere();
+        assert!(
+            (square - 1.197).abs() < 5e-4,
+            "a square screen: {square:.4}"
+        );
+        assert!((wide - 1.525).abs() < 1e-3, "a 32:9 screen: {wide:.4}");
     }
 
     /// A minimised window is one pixel, not a division by zero.

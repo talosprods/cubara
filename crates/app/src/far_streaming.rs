@@ -119,9 +119,21 @@ impl FarQuality {
 /// **Restated, not different** -- the issue's rule for the ring schedule's
 /// constants, applied to these: what quad and what error are acceptable is
 /// the owner's eye and the gate, measured on a 16:9 screen; this keeps that
-/// look there and holds the same bound anywhere on any other screen. A
-/// 32:9 screen, whose sides are stretched 1.52 times as much, gets a far
-/// terrain 1.52 times as fine; a square one, 1.2 times as coarse.
+/// look there and holds the same bound anywhere on any other screen -- for
+/// what stands parallel to the image plane: an error, a height, and a
+/// quad's edge across the line of sight. A 32:9 screen, whose sides are
+/// stretched 1.52 times as much, gets a far terrain 1.52 times as fine; a
+/// square one, 1.197 times as coarse.
+///
+/// **Not a quad's width along the ground at the frame's sides** (the review
+/// of #468): a square quad there spreads across the screen through its
+/// depth too, `1 + tan` of its angle off the axis times its edge -- 2.03 at
+/// a 16:9 frame's sides, 3.05 at 32:9's -- so at 32:9's sides the quads are
+/// about 1.57 times as wide on screen as at 16:9's
+/// (`cubara_render`'s `pixels_anywhere_bound_heights_not_a_ground_quads_width`).
+/// Holding that too would take a far terrain about 2.4 times as fine on
+/// 32:9 instead of 1.52; the lead accepted the bound as it is (decision 2
+/// of #468), with the claim narrowed to this.
 pub const ANYWHERE_PER_MEASURED_PX: f64 = 1.401_103_150_601_502;
 
 /// **The selection is worked out again once the eye has moved this share of
@@ -377,13 +389,17 @@ pub fn far_materials() -> Materials {
 /// differ for the few frames after the box has moved on -- by a whole
 /// coarsest node on its far side, a kilometre ahead -- while the nodes of
 /// the strip it gained are searched for, meshed and drawn. The far terrain
-/// stands in for that strip ([`standin_keys`]).
+/// stands in for that strip ([`standin_keys`]). And after smaller rings (a
+/// smaller window, #394) the box they draw reaches out of the box they want
+/// until the far terrain draws the ground it hands back ([`hands_back`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VoxelBox {
     /// The box the voxel nodes draw once loaded: what a finished frame
     /// leaves to them.
     pub wanted: Hole,
-    /// The part of `wanted` every node of which is drawn now (inside it).
+    /// The box every node of which is drawn now: inside `wanted` while a
+    /// strip it gained loads, reaching out of it while ground it hands back
+    /// waits for the far terrain to draw it ([`hands_back`]).
     pub drawn: Hole,
 }
 
@@ -480,11 +496,52 @@ pub fn standin_keys(voxels: VoxelBox) -> Option<Vec<PatchKey>> {
 /// its own quads, as it always did. The one rule for it: [`FarPlan::step`]
 /// draws by it, and the GPU test of the strip (`strip_standin`) draws what
 /// it says.
+///
+/// **While the voxels still draw ground they hand back** ([`hands_back`]),
+/// holed at the box they draw: that ground is theirs until the box is cut
+/// (`NodeStreaming::voxel_box`), and drawing it too meanwhile -- the far
+/// terrain's quads over level 3's cells -- is two surfaces fighting for the
+/// same pixels.
 pub fn far_stand(voxels: VoxelBox, generated: impl Fn(PatchKey) -> bool) -> (Hole, Vec<PatchKey>) {
+    if hands_back(voxels) {
+        return (voxels.drawn, Vec::new());
+    }
     match standin_keys(voxels) {
         Some(keys) if keys.iter().all(|&k| generated(k)) => (voxels.wanted, keys),
         _ => (voxels.drawn, Vec::new()),
     }
+}
+
+/// **Whether the voxels still draw ground they are handing back**
+/// (`NodeStreaming::voxel_box`): the box they draw reaches out of the box
+/// they want. Their box is cut only once the far terrain draws that ground
+/// ([`FarPlan::ready_for`]); a smaller window's rings hand back a band all
+/// round (#394).
+pub fn hands_back(voxels: VoxelBox) -> bool {
+    let (d, w) = (voxels.drawn, voxels.wanted);
+    let empty = (0..3).any(|a| d.min[a] >= d.max[a]);
+    !empty && (0..3).any(|a| d.min[a] < w.min[a] || w.max[a] < d.max[a])
+}
+
+/// The box two boxes share, `None` when they share none.
+fn shared(a: Hole, b: Hole) -> Option<Hole> {
+    let min = [0, 1, 2].map(|i| a.min[i].max(b.min[i]));
+    let max = [0, 1, 2].map(|i| a.max[i].min(b.max[i]));
+    (0..3).all(|i| min[i] < max[i]).then_some(Hole { min, max })
+}
+
+/// Whether `key`'s patch -- its square of ground, and every height a surface
+/// can have ([`far::surface_bounds`]) -- reaches into `hole`.
+fn reaches_into(key: PatchKey, hole: Hole) -> bool {
+    let [ox, oz] = key.origin().map(|o| o as f64);
+    let size = key.size() as f64;
+    let (lo, hi) = far::surface_bounds();
+    ox < hole.max[0]
+        && hole.min[0] < ox + size
+        && oz < hole.max[2]
+        && hole.min[2] < oz + size
+        && lo < hole.max[1]
+        && hole.min[1] < hi
 }
 
 /// The finest far level's patches round `wanted`, one coarsest voxel node
@@ -895,6 +952,11 @@ struct FarPlan {
     /// What stands in for the strip now: the box it was cut for and its
     /// patches; `None` while nothing does.
     standin: Option<(VoxelBox, Vec<PatchKey>)>,
+    /// While the voxels still draw ground they hand back ([`hands_back`]):
+    /// the patches the selection at the box they keep draws over it
+    /// ([`FarPlan::handback_patches`]), generated or not -- asked for at
+    /// once and kept, so that the box can be cut ([`FarPlan::ready_for`]).
+    handback: HashSet<PatchKey>,
     /// The screen the last selection was made for; `None` before the first.
     viewport: Option<Viewport>,
     /// A patch the selection wants arrived since it was last worked out.
@@ -932,6 +994,7 @@ impl FarPlan {
             ring_for: None,
             strip: Vec::new(),
             standin: None,
+            handback: HashSet::new(),
             viewport: None,
             arrived: false,
             ahead_arrived: false,
@@ -955,6 +1018,7 @@ impl FarPlan {
         self.ring_for = None;
         self.strip.clear();
         self.standin = None;
+        self.handback.clear();
         self.arrived = false;
         self.ahead_arrived = false;
     }
@@ -1014,6 +1078,80 @@ impl FarPlan {
             }
             self.in_flight.insert(k, Urgency::Now);
         }
+    }
+
+    /// **The patches the far terrain draws over ground the voxels hand
+    /// back**: of its selection at `eye` on `view`, holed at `kept` -- the
+    /// box they keep -- those that reach into `prev`, the box they draw now
+    /// ([`reaches_into`]). A walk of the selection with the errors known so
+    /// far, as [`select`](Self::select) walks it; empty when the far terrain
+    /// is off.
+    fn handback_patches(
+        &self,
+        eye: [f64; 3],
+        view: Viewport,
+        prev: Hole,
+        kept: Hole,
+    ) -> Vec<PatchKey> {
+        let Some(far_view) = far_view_scaled(eye, view, Some(kept), self.quality, self.quad_scale)
+        else {
+            return Vec::new();
+        };
+        let far_view = FarView {
+            radius: self.radius,
+            ..far_view
+        };
+        far::select(&far_view, |k| self.heights.get(&k).map(|p| p.error))
+            .into_iter()
+            .filter(|&k| reaches_into(k, prev))
+            .collect()
+    }
+
+    /// **Whether the far terrain, holed at `kept` from this frame on, draws
+    /// all of `prev`'s ground outside it** (`NodeStreaming::voxel_box`'s
+    /// `far_draws`): every patch of [`handback_patches`](Self::handback_patches)
+    /// is generated. The frame the voxels' box is cut, the selection is worked
+    /// out again at `kept` ([`select`](Self::select): the hole moved) and
+    /// finds these same patches -- the eye, the screen and their errors are
+    /// the same, and a patch arriving later changes no decision about
+    /// another -- so it draws them that frame. True when the far terrain is
+    /// off: the world ends with the voxels.
+    fn ready_for(&self, eye: [f64; 3], view: Viewport, prev: Hole, kept: Hole) -> bool {
+        self.handback_patches(eye, view, prev, kept)
+            .iter()
+            .all(|k| self.heights.contains_key(k))
+    }
+
+    /// Ask at once for what the far terrain draws over the ground the voxels
+    /// hand back, while they still draw it ([`hands_back`]): the box is cut
+    /// once all of it is generated ([`ready_for`](Self::ready_for)). A
+    /// smaller window's band was never generated: the far selection drops
+    /// whatever lies wholly in the voxels' box.
+    fn ask_for_handback(
+        &mut self,
+        eye: [f64; 3],
+        view: Viewport,
+        voxels: VoxelBox,
+        step: &mut Step,
+    ) {
+        let kept = shared(voxels.drawn, voxels.wanted).filter(|_| hands_back(voxels));
+        let Some(kept) = kept else {
+            self.handback.clear();
+            return;
+        };
+        let patches = self.handback_patches(eye, view, voxels.drawn, kept);
+        for &k in &patches {
+            if self.heights.contains_key(&k) {
+                continue;
+            }
+            match self.in_flight.get(&k) {
+                None => step.request.push(k),
+                Some(Urgency::Ahead) => step.promote.push(k),
+                Some(Urgency::Now) => continue,
+            }
+            self.in_flight.insert(k, Urgency::Now);
+        }
+        self.handback = patches.into_iter().collect();
     }
 
     /// Whether everything the stand-in of patches `keys` draws is drawn by
@@ -1091,6 +1229,12 @@ impl FarPlan {
     /// draws the strip as level 3 will ([`standin_keys`]), as soon as all of
     /// it is generated; until then the far terrain is selected and holed at
     /// the box they draw, and stands in for the strip itself.
+    ///
+    /// **While the voxels still draw ground they hand back** ([`hands_back`])
+    /// it is holed at the box they draw, and asks at once for what it will
+    /// draw over that ground ([`ask_for_handback`](Self::ask_for_handback)):
+    /// the box is cut once all of that is generated, and that frame the hole
+    /// moves and the selection draws it.
     fn step(
         &mut self,
         eye: [f64; 3],
@@ -1102,6 +1246,7 @@ impl FarPlan {
         let on = self.quality.detail().is_some();
         let (hole, standin) = if on {
             self.ask_for_standin(voxels, &mut step);
+            self.ask_for_handback(eye, view, voxels, &mut step);
             far_stand(voxels, |k| self.heights.contains_key(&k))
         } else {
             (voxels.drawn, Vec::new())
@@ -1247,6 +1392,7 @@ impl FarPlan {
             keep.extend(self.ahead.iter().copied());
             keep.extend(self.ring.iter().copied());
             keep.extend(self.strip.iter().copied());
+            keep.extend(self.handback.iter().copied());
             self.heights.retain(|k, _| keep.contains(k));
             self.wanted = wanted.into_iter().collect();
         }
@@ -1428,6 +1574,17 @@ impl FarStreaming {
     /// against does not rest on that.
     pub fn reselect(&mut self) {
         self.plan.reselect();
+    }
+
+    /// **Whether the far terrain, holed at `kept` from this frame on, would
+    /// draw all of `prev`'s ground outside it** -- for an eye at `eye` on
+    /// `view`, the screen this frame is drawn on: what the voxels' box asks
+    /// before it hands ground back (`NodeStreaming::voxel_box`). Every patch
+    /// it draws there is generated ([`FarPlan::ready_for`]); while one is
+    /// not, the box keeps that ground and its nodes stay drawn, and the plan
+    /// asks for it at once ([`FarPlan::step`]).
+    pub fn draws_handed_back(&self, view: Viewport, eye: [f32; 3], prev: Hole, kept: Hole) -> bool {
+        self.plan.ready_for(eye.map(|v| v as f64), view, prev, kept)
     }
 
     /// Bring the far terrain in line with the camera at `eye` and the
@@ -1913,6 +2070,12 @@ mod tests {
     /// pixels). The selection uses `view_of(screen)`, so a test can hand it
     /// the view to measure; the bounds are `quality`'s on `screen`.
     ///
+    /// **What it does not measure**: a quad's width along the ground, which
+    /// at the frame's sides is up to `1 + tan` of the angle off the axis
+    /// times the parallel segment (2.03 on 16:9, 3.05 on 32:9; the review of
+    /// #468). The parallel segment is what [`ANYWHERE_PER_MEASURED_PX`]
+    /// bounds, and the claim is narrowed to it.
+    ///
     /// The eye stands at `(ex, ez)`: where it is against the patches' grid
     /// decides how near its bound the nearest patch of each size comes (a
     /// patch is at its bound only when its near edge is at its split
@@ -2329,7 +2492,7 @@ mod tests {
             )
         };
         let want = box_at([8, 6, 2]);
-        let drawn = crate::streaming::next_far_hole(box_at([7, 6, 2]), want, |_| false);
+        let drawn = crate::streaming::next_far_hole(box_at([7, 6, 2]), want, |_| false, |_| true);
         VoxelBox {
             wanted: hole_in_blocks(want),
             drawn: hole_in_blocks(drawn),
@@ -2575,7 +2738,7 @@ mod tests {
             )
         };
         let want = box_at(to);
-        let drawn = crate::streaming::next_far_hole(box_at(from), want, |_| false);
+        let drawn = crate::streaming::next_far_hole(box_at(from), want, |_| false, |_| true);
         VoxelBox {
             wanted: hole_in_blocks(want),
             drawn: hole_in_blocks(drawn),
@@ -2963,6 +3126,8 @@ mod tests {
         scale: f64,
         /// `fly` asserts that drawn, still-wanted ground stays covered.
         check_coverage: bool,
+        /// The screen the plan and the reference select for.
+        view: Viewport,
     }
 
     /// The quad scale the plan's mechanics are tried at: quads of 16 pixels,
@@ -3003,6 +3168,7 @@ mod tests {
                 radius,
                 scale,
                 check_coverage: false,
+                view: rows_16_9(1080),
             }
         }
 
@@ -3026,14 +3192,7 @@ mod tests {
         fn exact_holed(&self, eye: [f64; 3], hole: Hole) -> HashSet<PatchKey> {
             let view = FarView {
                 radius: self.radius,
-                ..far_view_scaled(
-                    eye,
-                    rows_16_9(1080),
-                    Some(hole),
-                    FarQuality::High,
-                    self.scale,
-                )
-                .unwrap()
+                ..far_view_scaled(eye, self.view, Some(hole), FarQuality::High, self.scale).unwrap()
             };
             loop {
                 let wanted = far::select(&view, |k| self.memo.borrow().get(&k).map(|p| p.error));
@@ -3062,7 +3221,7 @@ mod tests {
             let shown = &self.shown;
             let step = self
                 .plan
-                .step(eye, rows_16_9(1080), self.voxels, || shown.clone());
+                .step(eye, self.view, self.voxels, || shown.clone());
             self.apply(&step);
             step
         }
@@ -3667,6 +3826,13 @@ mod tests {
         let old = sim.voxels.wanted;
         sim.voxels = holes.at(after);
         assert_eq!(holes.moves, 1, "the box did not move");
+        // What the move hands back is drawn the frame it moves: the voxels'
+        // box is cut at once, as it always was (`NodeStreaming::voxel_box`).
+        let kept = shared(old, sim.voxels.wanted).expect("the boxes overlap");
+        assert!(
+            sim.plan.ready_for(after, sim.view, old, kept),
+            "the box would wait for the far terrain on a move"
+        );
         let step = sim.frame(after, Vec::new());
         assert!(
             step.request.is_empty() && step.promote.is_empty(),
@@ -3691,6 +3857,151 @@ mod tests {
                 .any(|k| (k.origin()[0] as f64) < old.min[0] + coarsest_node_blocks()),
             "nothing arrived on the side the box left: {:?}",
             step.arrive
+        );
+    }
+
+    /// **A smaller window never shows sky where its rings were** (#394; the
+    /// review of #468, finding 1; the owner's rule of 2026-11-29, no
+    /// see-through pixel may depend on loading speed). From the gate's 1,080
+    /// rows to 720 the voxels' box shrinks by about 21 chunks all round: a
+    /// band some 700 to 1,040 blocks out that the far terrain had never
+    /// generated, since its selection drops what lies wholly in the box.
+    ///
+    /// The streamer's own bookkeeping (`NodeStreaming`: the search's answer,
+    /// the held nodes, the box -- no GPU, no search thread, no mesh) answers
+    /// with the smaller rings at once, the worst case; the far plan
+    /// generates through one worker at twenty frames a patch (a third of a
+    /// second, some forty times a patch's 6 to 9 ms) while the eye drifts
+    /// across its chunk and the selection is worked out again every 25
+    /// frames. On every frame every column of the band is
+    /// drawn -- by the voxels' nodes, or by the far terrain outside its hole
+    /// -- and by both on at most one frame (the one the box is cut: the
+    /// far terrain draws it that frame, the nodes go the next). Until the
+    /// fix the box was cut, and the band's nodes let go, the frame the
+    /// search answered: drawn by nothing.
+    #[test]
+    fn a_smaller_window_hands_its_band_back_only_once_the_far_terrain_draws_it() {
+        use crate::streaming::{game_schedule, NodeStreaming, Schedule};
+        let start = [8.0f32, 120.0, 8.0];
+        let center = ChunkCoord::from_world_pos(start);
+        // The eye drifts 7 blocks across its chunk: the far selection is
+        // worked out again (its slack) while the band waits.
+        let eye_at = |frame: usize| {
+            let x = 8.0 + 7.0 * (frame.min(700) as f32) / 700.0;
+            [x, start[1], start[2]]
+        };
+        let gate: Schedule = node::DEFAULT_RING_SCHEDULE.try_into().unwrap();
+        let screen = Viewport::new(1280, 720);
+        let smaller = game_schedule(&[screen]);
+        let (old, new) = (
+            node::covered_box_3d(center, &gate),
+            node::covered_box_3d(center, &smaller),
+        );
+        assert!(
+            (0..3).all(|a| old.0[a] < new.0[a] && new.1[a] < old.1[a]),
+            "a box that does not shrink all round could not tell: {old:?} {new:?}"
+        );
+        // The band: the coarsest nodes' columns in the old box and out of
+        // the new one (both are whole nodes of 8 chunks).
+        let span = 1 << STANDIN_NODE_LEVEL;
+        let band: Vec<[i32; 2]> = (old.0[0]..old.1[0])
+            .step_by(span as usize)
+            .flat_map(|x| {
+                (old.0[2]..old.1[2])
+                    .step_by(span as usize)
+                    .map(move |z| [x, z])
+            })
+            .filter(|&[x, z]| {
+                !(new.0[0] <= x && x + span <= new.1[0] && new.0[2] <= z && z + span <= new.1[2])
+            })
+            .collect();
+        assert!(band.len() > 100, "a band of {} columns", band.len());
+
+        let mut nodes = NodeStreaming::new(
+            Arc::new(cubara_render::load_registry()),
+            &cubara_server::assets::load_structure_registry(),
+            &cubara_server::assets::load_ore_registry(),
+            |_: &str| 0,
+            ThreadBudget::of_this_machine(),
+            gate,
+        );
+        nodes.settle_for_test(center);
+        let mut sim = Sim::at_scale(
+            TEST_RADIUS,
+            hole_in_blocks(old),
+            PoolModel::new(1, 20),
+            FAR_QUAD_SCALE,
+        );
+        sim.view = screen;
+        let start64 = start.map(f64::from);
+        sim.settle(start64);
+        // Only the coarsest level draws the band, so its columns say all of
+        // what the voxels draw there.
+        for &[x, z] in &band {
+            let column = ([x, old.0[1], z], [x + span, old.1[1], z + span]);
+            assert_eq!(
+                nodes.drawn_levels_in(column),
+                HashSet::from([STANDIN_NODE_LEVEL]),
+                "the band's column at ({x}, {z})"
+            );
+        }
+
+        // The window shrinks, and the search answers with its rings at once.
+        nodes.follow_and_answer_for_test(smaller, center);
+        let (mut both, mut waited, mut done) = (0, 0, false);
+        for frame in 0..4000 {
+            let eye32 = eye_at(frame);
+            let eye = eye32.map(f64::from);
+            // The selection worked out again now and then while the band
+            // waits, as flying would: what the plan keeps must hold it.
+            if frame % 25 == 0 {
+                sim.plan.reselect();
+            }
+            let finished = sim.pool.tick();
+            let plan = &sim.plan;
+            let voxels =
+                nodes.frame_for_test(eye32, |prev, kept| plan.ready_for(eye, screen, prev, kept));
+            sim.voxels = voxels;
+            sim.frame(eye, finished);
+            let hole = sim.plan.hole().expect("the plan selected");
+            let drawn = nodes.drawn_footprints(STANDIN_NODE_LEVEL);
+            let mut both_now = false;
+            for &[x, z] in &band {
+                let corner = [x, z].map(|c| f64::from(c * 16));
+                let far = !within(hole, corner, f64::from(span * 16))
+                    && covered(
+                        &sim.shown,
+                        PatchKey::containing(far::FINEST_LEVEL, corner[0] as i64, corner[1] as i64),
+                    );
+                let voxel = drawn.contains(&[x, z]);
+                assert!(
+                    voxel || far,
+                    "frame {frame}: the band's column at chunk ({x}, {z}) is drawn by nothing"
+                );
+                both_now |= voxel && far;
+            }
+            both += usize::from(both_now);
+            waited += usize::from(voxels.drawn != hole_in_blocks(new));
+            if voxels == VoxelBox::settled(hole_in_blocks(new))
+                && band.iter().all(|c| !drawn.contains(c))
+            {
+                done = true;
+                break;
+            }
+        }
+        println!(
+            "a smaller window: {} columns of coarsest nodes in the band, the box waited \
+             {waited} frames, both drew on {both}",
+            band.len()
+        );
+        assert!(done, "the band was never handed over");
+        assert!(
+            waited > 50,
+            "the box waited {waited} frames: a far terrain this fast tells nothing"
+        );
+        assert!(
+            both <= 1,
+            "the voxels and the far terrain both drew the band on {both} frames"
         );
     }
 

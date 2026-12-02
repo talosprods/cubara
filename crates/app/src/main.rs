@@ -596,17 +596,17 @@ impl ApplicationHandler for App {
         let (cap, window_use, wanted) = (self.settings.frame_cap, self.window_use(), self.present);
         // The rings are the window's (issue #394): worked out from its size,
         // and again whenever it changes (`WindowEvent::Resized`). The arena
-        // is made for the larger of the window and its monitor, so going
-        // fullscreen there needs no new one.
+        // is made for the largest of the window and every monitor attached,
+        // so no move or fullscreen needs a new one.
         let size = window.inner_size();
         let schedule = streaming::game_schedule(&[Viewport::new(size.width, size.height)]);
-        let largest = window
-            .current_monitor()
-            .map(|m| m.size())
-            .filter(|m| m.height > size.height)
-            .map_or(schedule, |m| {
-                streaming::game_schedule(&[Viewport::new(m.width, m.height)])
-            });
+        let largest = streaming::arena_schedule(
+            Viewport::new(size.width, size.height),
+            window.available_monitors().map(|m| {
+                let s = m.size();
+                Viewport::new(s.width, s.height)
+            }),
+        );
         let (mut renderer, mesh_assets) = Renderer::new(
             window.clone(),
             self.game.camera_pose(),
@@ -730,9 +730,6 @@ impl ApplicationHandler for App {
                         streaming::game_schedule(&[Viewport::new(size.width, size.height)]);
                     if streaming.follow_schedule(renderer, schedule) {
                         log::info!("{}x{}: rings {schedule:?}", size.width, size.height);
-                        if !self.no_morph {
-                            renderer.set_morph(streaming::morph_params(&schedule));
-                        }
                     }
                 }
                 // A confined cursor is clipped to the rectangle the window had
@@ -1008,6 +1005,13 @@ impl ApplicationHandler for App {
                 // it (issue #379 decision 3); only the renderer needs `f64`.
                 let eye = camera.eye.as_vec3().to_array();
                 streaming.update(renderer, self.game.world(), eye);
+                // The morph is the drawn nodes' rings: a new window's once
+                // the old rings' nodes have gone (#394).
+                if let Some(rings) = streaming.rings_to_morph() {
+                    if !self.no_morph {
+                        renderer.set_morph(streaming::morph_params(&rings));
+                    }
+                }
                 if let Some(far) = self.far.as_mut() {
                     // Whatever changed the world -- New World, a load, a join --
                     // changed its seed, and the far terrain follows the seed.
@@ -1018,7 +1022,12 @@ impl ApplicationHandler for App {
                             w.settle();
                         }
                     }
-                    let voxels = streaming.voxel_box(renderer, eye);
+                    // The voxels hand ground back only once the far
+                    // terrain draws it (a smaller window's rings, #394).
+                    let screen = renderer.viewport();
+                    let voxels = streaming.voxel_box(renderer, eye, |prev, kept| {
+                        far.draws_handed_back(screen, eye, prev, kept)
+                    });
                     far.update(renderer, eye, voxels);
                     // Shut in underground, none of it can be seen (#424).
                     renderer.set_far_shown(streaming.far_in_sight(eye));
