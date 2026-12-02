@@ -334,6 +334,12 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-11-10 | R3a — gate eye hill (High): 446 draws, 160,291 triangles, were 530 and 196,619⁸⁵ — M3: unmeasured, Win: unmeasured | 869 | 436,690 voxel + far | ~1,624 (+4.8%) | **0.162 ms** (−4.4%) | -- | `ae87b22` |
 | 2026-11-10 | **Trees beyond the first ring** (R2, #332) — gate eye ground (High), best runs⁸⁶ — M3: unmeasured, Win: unmeasured | 1,940 | 213,381 voxel + trees | ~1,444 | 0.209 ms (+0.039) | -- | *(this PR)* |
 | 2026-11-10 | R2 — gate eye hill (High)⁸⁶ — M3: unmeasured, Win: unmeasured | 869 | 160,291 voxel + trees | ~1,560 (−4.4%) | 0.198 ms (+0.038) | -- | *(this PR)* |
+| 2026-12-02 | **Gate eye: ground** at #460 -- #471's re-run on the laptop after its 2026-12-02 break¹¹⁵, the same pinned binaries as 2026-12-01, 4 runs (main `f04cf85` in turn: 1,452 / 1,464 / 1,465 / 1,456)¹¹⁶ | -- | -- | 1,444 / 1,464 / 1,447 / 1,460 (−0.4%) | 0.291-0.296 ms | 0.572-0.865 ms | `0b4027b` |
+| 2026-12-02 | Gate eye: hill at #460, the same runs (main 1,517 / 1,516 / 1,526 / 1,532)¹¹⁶ | -- | -- | 1,517 / 1,516 / 1,507 / 1,527 (−0.4%) | 0.253-0.260 ms | 0.352-0.478 ms | `0b4027b` |
+| 2026-12-02 | **Gate eye: flight** at #460, the same runs; 0 draws (main 2,637 / 2,607 / 2,618 / 2,690). 2026-12-01's −23% does not reproduce¹¹⁶ | 0 | far only | 2,620 / 2,612 / 2,621 / 2,636 (−0.6%) | 0.152-0.173 ms | 0.195-0.345 ms | `0b4027b` |
+| 2026-12-02 | Gate eye: ground at main, the same runs; −5.9% against `f04cf85`, the far trees of #449 (footnote ¹¹³)¹¹⁶ | -- | -- | 1,386 / 1,371 / 1,368 / 1,369 | 0.300-0.303 ms | 0.810-0.911 ms | `518cfbd` |
+| 2026-12-02 | Gate eye: hill at main, the same runs; −5.7% against `f04cf85`¹¹⁶ | -- | -- | 1,435 / 1,434 / 1,438 / 1,436 | 0.251-0.262 ms | 0.449-0.533 ms | `518cfbd` |
+| 2026-12-02 | Gate eye: flight at main, the same runs; 0 draws¹¹⁶ | 0 | far only | 2,636 / 2,597 / 2,634 / 2,624 (−0.6%) | 0.157-0.160 ms | 0.291-0.304 ms | `518cfbd` |
 
 ¹ FPS at this scene is submit-bound and noisy. 4 back-to-back runs on `7a249d2`
 climbed **monotonically 9,732 → 10,471 → 11,719 → 13,657 FPS** — not random
@@ -3562,3 +3568,45 @@ They are hairline cracks where a riser seen almost edge-on meets a step. The cra
 - **Holes:** FLICKER is 0 in all twelve flights.
 - **Work per frame in the flights:** p99 1.7-2.2 ms, equal to main's.
 - **With the slide on** (`--swap-fade-ms 125`), the pop measure's worst frame changes 3,267 pixels against 7,230 with it off (2.2x, short of #380's 4x). Its cost per frame (`fade_cost_report`) has not been measured in a quiet window. Turning it on is the owner's call.
+¹¹⁵ **The Linux laptop changed on 2026-12-02: compare its rows across that date with care.** Three things changed that day:
+
+- the CPU's thermal paste was replaced;
+- the worn battery was removed. It had switched between charging and discharging about every 28 s and reported AC offline each time, which set GNOME's power-saver hold (energy preference `power`) and an NVIDIA slowdown;
+- GNOME's power saver on low battery was turned off.
+
+The same pinned binaries (`34343a1`) ran through the same thermal script at three points:
+
+| | 2026-11-10, old paste | 2026-12-02 03:05, new paste, battery in | 2026-12-02 12:56, new paste, no battery |
+|---|---|---|---|
+| CPU phase (three CPU-bound tests, about 40 s): package mean / max, CPU clock | 89.9 / 95 °C, 2,689 MHz | 67.4 / 95 °C, 2,916 MHz | 64.5 / 95 °C, 3,470 MHz |
+| `--bench gate`: package mean / max | 91.5 / 97 °C | 68.1 / 85 °C | 73.5 / 89 °C |
+| `--bench gate`: ground / hill / flight | 1,446 / 1,580 / 2,376 FPS | 1,277 / 1,591 / 2,410 FPS | 1,460 / 1,571 / 2,430 FPS |
+| the sustained flight: work p99 / p99.9 | 2.5 / 4.8 ms | 2.3 / 4.9 ms | 1.9 / 3.5 ms |
+
+The paste took about 22 °C off the package under load. Without the battery and its power-saver hold, the CPU phase ran at 3,470 MHz instead of 2,916; which of the two did that is not separated. Earlier Linux rows were measured with the old paste, and while the battery was failing, with a hold that came and went; neither is recorded per row.
+¹¹⁶ **#471: #460's −23% at the gate's flight eye does not reproduce on the healthy laptop.** On 2026-12-01 (01:34-04:19, before footnote ¹¹⁵'s break), this laptop read 2,054 and 2,028 FPS at the flight eye for #460 `0b4027b`, against 2,649 and 2,666 for main `f04cf85`. The M3 and the RTX 4060 showed no difference (footnote ¹¹¹).
+
+The re-run was on 2026-12-02, 22:21-23:22, on a quiet machine with no agents running:
+
+- AC was online in all 3,166 one-second samples, and the power profile was balanced.
+- The display was off; the gate renders offscreen.
+- The same two pinned binaries as that night ran, plus main `518cfbd`.
+- `--bench gate` ran in the order A B C C B A A B C C B A, settling to 55 °C before each run.
+- Every run is kept (`ab471.sh` and `night-b.sh`, in the Linux session's scratch).
+
+| Flight eye | Runs, in order | CPU/frame avg | GPU/frame avg |
+|---|---|---|---|
+| main `f04cf85` | 2,637 / 2,607 / 2,618 / 2,690 FPS | 0.159-0.170 ms | 0.314-0.315 ms |
+| #460 `0b4027b` | 2,620 / 2,612 / 2,621 / 2,636 FPS | 0.152-0.173 ms | 0.314-0.315 ms |
+| main `518cfbd` | 2,636 / 2,597 / 2,634 / 2,624 FPS | 0.157-0.160 ms | 0.316-0.318 ms |
+| *2026-12-01, `f04cf85`* | *2,649 / 2,666 FPS* | *0.167 / 0.171 ms* | *0.315 / 0.315 ms* |
+| *2026-12-01, `0b4027b`* | *2,054 / 2,028 FPS* | *0.288 / 0.299 ms* | *0.423 / 0.424 ms* |
+
+- **#460 is within main's spread at all three eyes:** on the means, −0.6% at the flight eye, −0.4% at ground and −0.4% at hill. #471's experiment with swapped shaders is therefore not needed: there is no drop left to follow.
+- **The drop of 2026-12-01 was the machine, not the engine or the driver.**
+  - Both of that night's #460 runs were slower on the CPU *and* on the GPU side, drawing the same 49 far patches.
+  - #460 changed no code that runs at this eye (#471's code reading), so it cannot have added CPU time there.
+  - The same binary now reads the same CPU and GPU times as main.
+  - The battery was failing that night. The first #460 run ended with AC reported offline and the GPU's `sw_thermal_slowdown` flag set; the second started with AC offline and the CPU at 883 MHz.
+  - *The logs do not show why those two runs were hit and the others were not:* other runs also started with AC offline and were not slow.
+- **Current main** reads about 6% lower at ground and hill than `f04cf85`: these are #449's far trees, the Linux line of footnote ¹¹³. Its flight eye is unchanged.
