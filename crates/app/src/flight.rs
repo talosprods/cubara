@@ -1464,6 +1464,7 @@ pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkR
         nodes.update(renderer, game.world(), eye);
         let voxels = nodes.voxel_box(renderer, eye);
         far.update(renderer, eye, voxels);
+        nodes.hand_over(renderer, |n| far.takes_over(n));
         renderer.set_far_shown(nodes.far_in_sight(eye));
         renderer.render(
             camera,
@@ -1556,7 +1557,7 @@ impl Streamed {
 
     /// [`new`](Self::new), its pools sized and slowed by `threads` -- a slow
     /// machine's, for #454's test of one.
-    fn with_threads(
+    pub(crate) fn with_threads(
         flight: &Flight,
         sky: bool,
         threads: crate::threads::ThreadBudget,
@@ -1630,6 +1631,9 @@ impl Streamed {
         laps.lap(Phase::VoxelBox);
         self.far
             .update_lapped(&mut self.renderer, stream_eye, voxels, &mut laps);
+        let far = &self.far;
+        self.nodes
+            .hand_over(&mut self.renderer, |n| far.takes_over(n));
         self.renderer
             .set_far_shown(self.nodes.far_in_sight(stream_eye));
         laps.lap(Phase::VoxelBox);
@@ -1685,6 +1689,16 @@ impl Streamed {
     /// so what arrived last is drawn.
     pub(crate) fn settle(&mut self, flight: &Flight, eye: [f32; 3]) {
         self.settle_at(flight, eye, eye);
+    }
+
+    /// [`settle`](Self::settle), waiting up to `patience` for everything to
+    /// load (`crate::reload`'s tests: a debug build loads the same world,
+    /// slower).
+    #[cfg(test)]
+    pub(crate) fn settle_within(&mut self, flight: &Flight, eye: [f32; 3], patience: Duration) {
+        let kept = std::mem::replace(&mut self.patience, patience);
+        self.settle_at(flight, eye, eye);
+        self.patience = kept;
     }
 
     /// Nothing left to load, and no detail swap still sliding (#380).
@@ -3042,7 +3056,7 @@ mod tests {
     const SLOW_SKYLINE_PX: u32 = 32;
 
     #[test]
-    #[ignore = "a slow machine flies the gate's low flight, minutes: cargo test --release -p cubara a_slow_machine -- --ignored --nocapture"]
+    #[ignore = "a slow machine flies the gate's low flight, minutes: cargo test --release -p cubara a_slow_machine_shows -- --ignored --nocapture"]
     fn a_slow_machine_shows_no_land_drawn_before_as_nothing() {
         let _ = env_logger::builder().is_test(true).try_init();
         // `CUBARA_SLOW_FLIGHT=high|down|peak`: another of the gate's four

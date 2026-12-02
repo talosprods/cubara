@@ -3219,8 +3219,9 @@ repeated, not a clock, Rule 1). On the M3:
    has moved on from stays until every selected node that draws its space,
    at any level (`Selection::tiling`), is drawn -- and those are asked for
    whether seen or not, or it could never go; a node whose space has left
-   the render distance leaves at once, the far terrain drawing there; and a
-   drawn node's links are never forgotten.
+   the render distance leaves once the far terrain draws there (§9.18
+   rule 3; at once until #465); and a drawn node's links are never
+   forgotten.
 
    **But only where the search cannot be sure** (`Sure`). A search knows
    how far out it is sure: the nearest node it stopped at for lack of
@@ -3278,7 +3279,10 @@ search leaves both as on main.
   a streaming one. The slow test holds it to `SLOW_SKYLINE_PX`.
 - *A voxel node whose space leaves the render distance leaves at once*,
   and the far terrain draws there once its patches are generated: behind
-  the camera on every gate flight, so no flight measures it.
+  the camera on every gate flight, so no flight measures it. **Closed by
+  §9.18 rule 3** (#465): it stays until the far terrain draws its ground.
+  A jump back of 1.5 km measures it: the far band showed nothing in 6% of
+  its pixels until the far terrain had the old box's ground (#466).
 - *Ground never drawn because never seen* shows sky when a move reveals it,
   until it loads. That is §9.10's first load, but a pixel that showed the
   ground in front of it a frame before counts as flicker.
@@ -3685,7 +3689,9 @@ trees (§9.6's floor). #380's R6 is for those: **a detail swap slides over
   arrived no later, so it finishes rising under it -- then sinks by its
   `delta` over the second and only then leaves (`Leaving::sink`;
   `streaming::sink_of`). A node nothing selected replaces (its space left
-  the render distance, or the search is sure it is hidden) leaves at once.
+  the render distance, or the search is sure it is hidden) leaves at once
+  -- out of the render distance, once the far terrain draws its ground
+  (§9.18 rule 3), and then without sinking.
 - **`delta` is one vertical cell of the coarser level** (decision 2): 1
   block at levels 0 to 2, 4 at level 3 (`NodeKey::cell_height_blocks`),
   worked out by `cubara-app`, whose level rule it is (amendment A).
@@ -3854,6 +3860,221 @@ in a frame of the slide's 18 -- 7.2 times fewer, and the test asks for 4 --
 and no frame shows nothing where the frames before and after the swap both
 show land) and the slit. The measurement is `flight::tests::print_swap_pop`
 (ignored, minutes).
+
+### 9.18 After a jump: the far hole opens behind the voxels ([#465](../../issues/465), [#466](../../issues/466))
+
+**What the owner saw (2026-11-22).** Back from far away with F4, a farther
+layer of terrain was there before a nearer one. A jump (F4 out of
+Spectator, `/tp`, a new world) keeps none of the voxels' old box, and
+`next_far_hole` then handed the whole new box to the voxels at once. The
+far terrain was complete outside it within half a second; the voxels
+filled it from the camera outward over seconds: the horizon round an empty
+box. `--bench reload` (`crates/app/src/reload.rs`) measures it: a frame is
+*outside-in* when a nearer band is over 2% hole while a farther one is at
+least half drawn.
+
+A shorter jump, of 1 to 1.5 km, showed the other half (#466). The boxes
+overlap, so the hand-over is a strip's (§9.11) and the voxel bands never
+hole; but about 6% of the far band showed nothing for 4 to 8 s on the
+Windows laptop, and for about a second and a half on the M3 (below). That is the old box's
+ground past the new one: its nodes left the render distance and were let
+go with the first answer, and the far terrain had nothing generated there
+-- it had been the old box's hole -- and asked for it after every finer
+patch nearer the eye.
+
+**Four rules.**
+
+1. *The far hole opens behind the voxels' frontier*
+   (`streaming::opening_far_hole`, the one place it is decided). While the
+   box opens from nothing, the far terrain is selected and holed at the part
+   of the box the voxels have *completed*, and draws the rest of it at its
+   own selection, finer the nearer the eye. §9.11's stand-in is for a strip
+   and does not apply (`far_streaming::standin_possible`: on each ground
+   axis the drawn part must still reach one side of the box).
+   - *The frontier* (`frontier_box`, `frontier_gap`) is the box round the
+     camera's node that reaches no node the voxels still owe: neither a node
+     the search saw and could not see through (`SearchDone::ground_known`,
+     worked out on the search thread) nor one it sees that is not drawn yet.
+     A search never turns back on an axis (§9.13), so what lies behind such
+     a node is outside the box as well. Nodes over or under every height the
+     ground can have (`far::ground_range`) do not count: the far terrain
+     draws ground only. The box is half as high as it is wide, as the rings
+     are squashed, and moves in steps of `FRONTIER_STEP` chunks.
+   - *It never falls back* except with the box itself, and nothing opens
+     while a mesh is still on its way to the renderer.
+   - *The end* is §9.13's: the search final and all it sees drawn
+     (`strip_drawn`) hands over the rest. From then on a move of the box is
+     a strip again (§9.11), untouched by this.
+2. *The far terrain asks for what it keeps first, and generates nothing of
+   no use* (`far_streaming::ask_order`, `Step::cancel`). Its missing
+   patches used to be asked for by key, finest first, and after a jump the
+   finest patches over the box -- ground the voxels were about to draw --
+   went ahead of the horizon's, and were generated whether or not the
+   frontier had passed them by then. Now, in order: ground no drawn patch
+   covers any of, at any level up to the roots (a hole until it comes); the
+   far terrain's own ground outside the box; and the box's ground last, in
+   the prefetch's queue. And a patch asked for that is no longer of use --
+   not wanted, not deciding a split, not walked by the prefetch, not the
+   ring's or the strip's: the rule the plan holds heights by -- is taken
+   off the queue if no worker has started it.
+3. *Ground that leaves the voxels' box stays drawn until the far terrain
+   draws it* (`NodeStreaming::hand_over`, `FarStreaming::takes_over`). A
+   node whose space has left the render distance used to leave at once
+   (§9.13, "what is left"). It waits now, until a patch the far terrain
+   draws holds all of its square -- asked after the far terrain's update,
+   so the node leaves in the frame that patch is drawn -- or until the far
+   terrain never will draw there (off, the square in its hole, or past its
+   reach). §9.13's rule, across the last hand-over it did not cover.
+4. *While the box opens, a search starts the frame after meshes arrive*
+   (`search_every`), not every ten: ground nothing is known about is seen
+   but not searched through, so the visible set grows one wave per search.
+   Still one search at a time.
+
+**§9.11 and the opening: the tension, settled.** §9.11 keeps the far
+terrain from standing in for ground the voxels draw: its outline is not
+level 3's, and a sliver of sky between two of its ridges over ground the
+voxels had drawn was flicker. Rule 1 keeps the far terrain drawn over the
+voxels' box beyond their frontier, and over nodes already drawn there. The
+two are kept apart by what each is about:
+
+- §9.11 is a **strip's** hand-over: ground drawn from this eye, which a
+  move of the box hands from one drawer to another every few seconds of
+  flight. Nothing drawn may go to nothing there, at any speed.
+- The opening is **first load**: after a jump nothing of the box has been
+  drawn from this eye. The owner allows that once (§9.10: "het mag bij het
+  orginele inladen 1 keer doorschijnend zijn"); the far terrain over it is
+  land instead of sky, inside-out. Nothing the voxels draw is handed to the
+  far terrain during it: the hole only grows (but with the box, whose
+  ground rule 3 holds), so what the far terrain stands in for is replaced
+  by voxels already drawn, and a change of the far terrain's own selection
+  there keeps its ground covered (#262's rule, `draw_set`).
+
+**What the opening does not do: the overlap is bounded, not removed.**
+Where nodes beyond the frontier are drawn and the far terrain is too, a far
+quad's top can stand in front of the finer ground: a change of detail when
+the frontier passes, never a hole. #465's decision 1 asks for no overlap at
+all. The lead's decision (2026-12-01): this section bounds it to beyond the
+frontier, and the clip that would remove it -- the voxels drawn only inside
+the frontier box and the far terrain only outside it -- is a renderer
+change of its own, a follow-up issue; #465 stays open for it. What the clip
+needs is why it was not built here: the box's sides would have to lie on
+the coarsest nodes' lines and hold every height of ground, as the finished
+box does (a frontier half as high cuts cliffs, and a far wall is in the
+hole or out of it whole, `far::wall_in_hole`), and so the frontier would
+wait for every node over and under the camera before it moved at all --
+the near ground drawn by the far terrain for seconds longer. How many
+pixels the overlap shows has not been measured apart: the bench's stand-in
+share counts them together with ground not loaded yet.
+
+**Measured** on the M3 while the owner worked on it and other agents
+built: counts are the result, times are a busy machine's and only roughly
+comparable run to run. `--bench reload` at its default 1920 x 1080, main
+`5fef8e8` against this branch, one run each:
+
+| Away | | Outside-in frames | No holes from, L0 / L1 / L2 / L3 / far (s) | Nodes waiting for the far terrain | Settled (s, busy) |
+|---|---|---|---|---|---|
+| 1,000 | main | 0 of 296 | 0 / 0 / 0 / 0 / **1.48** | -- | 5.19 |
+| 1,000 | branch | 0 of 296 | 0 / 0 / 0 / 0 / **0.00** | 56 frames, to 1.15 s | 5.54 |
+| 1,500 | main | 0 of 426 | 0 / 0 / 0 / 0 / **1.75** (6% of the far band from 0.25 s) | -- | 7.13 |
+| 1,500 | branch | 0 of 436 | 0 / 0 / 0 / 0 / **0.00** | 126 frames, to 2.13 s | 7.54 |
+| 5,000 | main | **270 of 425**, the last at 4.50 s | 3.31 / 3.63 / 4.36 / 4.51 / 0.34 | -- | 7.08 |
+| 5,000 | branch | **0 of 316** | 0 / 0 / 0 / 0 / 0.34 | none | 5.41 |
+| 20,000 | main | **118 of 435**, the last at 4.57 s | 3.35 / 3.68 / 4.47 / 4.59 / 1.89 | -- | 7.30 |
+| 20,000 | branch | 0 of 328 | 0 / 0 / 0 / 0 / 2.46 | none | 5.54 |
+
+No frame of any of them took over 100 ms (`STALL:`, #466). At 5 and 20 km no
+node waits for the far terrain: its coarse patches over the old box were
+generated at the old eye, deciding the splits there, and are drawn from the
+first frame. The far band at 20 km was without holes at 2.46 s on the
+branch against 1.89 s on main, one busy run each; the replay below has the
+far terrain as quick there as with the box handed over at once.
+
+What rule 2 changes in the far worker's load, replayed without a GPU at
+the game's radius (`far_jump_report`, deterministic): with the box opening
+and the old order, the far band at 5 km was finished at 2.57 s against
+1.77 s with the box handed over at once (one patch a frame), and 200
+patches generated against 162. With rule 2: 1.77 s and 174 patches (at two
+patches a frame 0.88 s, as at once); at 20 km 3.32 s and 267 patches, as
+at once. On a machine ten times slow as many patches as at once (162 and
+267), the far band finished at 20.5 s against 17.7 s at 5 km and 36.0 s
+against 33.2 s at 20 km (a worker does not stop, below).
+
+The GPU tests (`reload::tests`, 480 x 270, release, the busy M3). Besides
+the bands they measure **the ground a jump leaves behind**
+(`reload::left_behind`): the pixels whose ground the old box drew and the
+new one does not -- #466's symptom, which the far band's 2% bound cannot
+see at this size: with rule 3 off, 100 of its 8,356 pixels showed nothing
+for 1.5 s, 1.3% of the far band. With it, at most 4 did, and only in frames
+while nodes still waited: ground the old box's nodes had not drawn
+themselves -- most likely hidden from the old eye, so first load (§9.10) --
+and the far terrain not yet either. The test allows 0.25% (`LEFT_HOLES`,
+chosen, not derived). At the machine's own thread
+budget, other tests running beside them: 5 km 0 of 506 frames outside-in,
+the far band without holes from 0.19 s; 1.5 km 0 of 556, the far band's
+worst frame 29 of its 9,576 pixels, nodes waiting for the far terrain to
+3.7 s. On the slow machine (`ThreadBudget::slow_machine`: one mesh worker,
+one far worker, every job of the pools and the search worked out ten
+times): 5 km 0 of 5,536 frames outside-in, the far band without holes from
+1.15 s, settled at 92 s; 1.5 km 0 of 5,379, the far band without holes from
+the first frame, while nodes waited for the far terrain until 17.8 s.
+In a debug build both pass as well -- the app crate's tests in 4.5 min on
+the quiet M3. They run one at a time (`ONE_JUMP_AT_A_TIME`): side by side,
+each loading the world twice, they starved the strip test's settle past its
+120 s deadline in debug (alone it took 14 s), which now scales with the
+build as theirs does (`reload::patience`).
+
+**What is left.**
+
+- *The overlap beyond the frontier* (above): bounded, not removed; the
+  follow-up issue, with #465's probe for the far terrain in front of drawn
+  voxels (its done-when 4) as its first step.
+- *The last step* hands the rest of the box over at once: the far
+  terrain's own quads to level 3's cells, the change of detail §9.11
+  measured for a strip, here over what the frontier had not reached.
+- *A worker does not stop*: a far worker that has taken a patch of the
+  box finishes it, and a refinement of the far band asked for meanwhile
+  waits behind it.
+- *The hold has a cost.* A node waiting for the far terrain is still
+  resident -- in the arena beside the new box's nodes; no run here logged
+  `chunk arena full` -- and every waiting node is checked against the far
+  terrain's drawn patches each frame: the bench's `voxel box` phase
+  averaged 0.40 ms a frame at 1.5 km against under 0.1 ms on main (busy
+  machine; 9,822 nodes waited, up to 2.1 s). In flight the trailing nodes
+  wait as well, for the far terrain to draw what the box left behind.
+- *A short jump loads by the search's waves.* At 1.5 km the hand-over is a
+  strip's and the search runs every ten frames: the mesh workers sat idle
+  in 229 of the 434 frames before the voxels were finished, on main and on
+  this branch alike. Rule 4 covers the opening only.
+- *The search's CPU cost per frame* while it runs every frame (#465's
+  decision 2 asks for it) is not measured here: the `STALL:` line's phases
+  in the lead's quiet runs.
+
+**Tests.** Rule 1: `streaming::tests::after_a_jump_the_far_hole_opens_behind_the_voxels_frontier`
+(the pure rule), `the_frontier_stops_at_the_nearest_node_seen_and_not_drawn`
+(the streamer's frontier, the game's `voxel_box` after a jump, and
+`search_every`), `the_frontier_is_measured_as_the_rings_are_shaped_to_nodes_that_hold_ground`,
+and `the_far_hole_grows_only_when_the_voxels_are_drawn_and_shrinks_at_once`
+(a jump starts over). Rule 2:
+`far_streaming::tests::the_far_asks_for_uncovered_ground_first_and_the_voxels_box_last`,
+`the_pool_forgets_only_the_cancelled_jobs_no_worker_has_taken`, and
+`after_a_jump_the_far_terrain_is_as_quick_as_with_the_box_handed_over_at_once`
+(replayed without a GPU: the far band finished no later than with the box
+handed over at once, and on a slow machine no more generated). Rule 3:
+`the_far_terrain_takes_over_a_nodes_ground_once_it_draws_all_of_it` and
+`streaming::tests::a_node_out_of_the_render_distance_stays_until_the_far_terrain_draws_its_ground`
+(it replaces `a_node_out_of_the_render_distance_leaves_at_once`). On the GPU
+(`reload::tests`, each from afar: settled at the away eye, then the jump
+back measured frame by frame against the last, settled frame,
+`reload_from_afar`): `a_jump_back_never_shows_a_farther_band_behind_a_hole`
+(5 km, no frame outside-in) and `a_short_jump_back_leaves_no_hole_in_the_far_band`
+(1.5 km, the far band never over 2% hole, the ground the old box left
+behind never over `LEFT_HOLES`, nor a frame outside-in), both run in a
+debug build as well; and the two on the slow machine,
+`a_slow_machine_jumping_back_never_shows_a_farther_band_behind_a_hole` and
+`a_slow_machine_short_jump_back_leaves_no_hole_in_the_far_band` (ignored:
+minutes). `the_runs_of_nothing_count_the_holes_band_shares_counts` holds the
+tests' measure to the bench's. The report: `far_streaming::tests::far_jump_report`
+(ignored).
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
