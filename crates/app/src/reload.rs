@@ -1281,11 +1281,13 @@ mod tests {
     }
 
     /// The share of the ground a short jump leaves behind that may show
-    /// nothing in one frame ([`ReloadReport::left_holes`]): a few pixels on
-    /// its skyline, where a far patch drawn meanwhile is not the finished
-    /// frame's. On the M3 at 1.5 km, with the hold (#465), at most 4 of its
-    /// 8,356 pixels did; with the hold off, 100, for 1.5 s -- 1.3% of the
-    /// far band, under its 2%. Chosen, not derived.
+    /// nothing in one frame ([`ReloadReport::left_holes`]). On the M3 at
+    /// 1.5 km, with the hold (#465), at most 4 of its 8,356 pixels did, and
+    /// only while nodes still waited: ground the old box's nodes had not
+    /// drawn themselves -- most likely hidden from the old eye, so first
+    /// load -- and the far terrain not yet either. With the hold off, 100
+    /// did, for 1.5 s: 1.3% of the far band, under its 2%. Chosen, not
+    /// derived.
     const LEFT_HOLES: f64 = 0.0025;
 
     fn assert_no_hole_in_the_far_band(report: &ReloadReport) {
