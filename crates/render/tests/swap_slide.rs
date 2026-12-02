@@ -23,6 +23,11 @@ use cubara_render::{
 };
 use cubara_voxel::{build_mesh_bounded_occluded, BlockId, Chunk, MeshContext};
 
+/// Serialises instance/device creation and teardown across this binary's
+/// test threads (issues #265 and #412; see the module's own doc comment).
+#[path = "common/gpu_lifecycle.rs"]
+mod gpu_lifecycle;
+
 /// 1/60 s, the flights' display rate.
 const FRAME: Duration = Duration::from_nanos(16_666_667);
 
@@ -191,6 +196,8 @@ fn swap_frames(
 
 #[test]
 fn a_one_block_step_slides_instead_of_popping() {
+    // First, so it drops last -- after the device and queue it protects.
+    let _gpu = gpu_lifecycle::lock();
     let camera = CameraPose {
         eye: glam::DVec3::new(-10.0, 12.0, 8.0),
         look_dir: glam::Vec3::new(1.0, -0.12, 0.0),
@@ -257,6 +264,8 @@ fn a_one_block_step_slides_instead_of_popping() {
 
 #[test]
 fn a_held_node_below_full_height_shows_the_sky_through_its_seam() {
+    // First, so it drops last -- after the device and queue it protects.
+    let _gpu = gpu_lifecycle::lock();
     // Along the ground toward the seam at x = 16, a block from it and two
     // hundredths of a block over it: the slit is a hundredth of a block
     // tall, about four pixel rows here, and the view's middle row meets the
