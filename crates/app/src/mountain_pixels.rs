@@ -527,55 +527,118 @@ fn measure(scene: &Scene, (level, distance): (u32, f64), material: Material) -> 
     }
 }
 
+/// Which bound a [`failures`] entry breaks -- so a test asks for a bound by
+/// its kind, not by its wording (issue #475: the see-red test matched "%
+/// stone", which only [`Bound::AgainstNear`]'s text holds, and the
+/// per-level bound could be deleted with every test green).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Bound {
+    /// Too few of a frame's pixels are the mountain for a share.
+    Pixels,
+    /// Level 0 shows less stone than [`LEVEL_0_STONE`]: the count does not
+    /// see it.
+    Level0Stone,
+    /// The reference frame is not level 0 alone.
+    Reference,
+    /// The game draws the mountain mostly at another level.
+    Level,
+    /// [`STONE_POINTS`]: the stone share against level 0's from the same eye.
+    AgainstLevel0,
+    /// [`NEAR_FAR_POINTS`]: the stone share against the nearest frame's.
+    AgainstNear,
+}
+
+/// One bound one distance breaks: the level it stands for, which bound, and
+/// what was measured.
+struct Failure {
+    level: u32,
+    bound: Bound,
+    text: String,
+}
+
 /// What fails in `measured` against the bounds: each distance's stone
 /// share against level 0's from the same eye, and against the nearest
 /// frame's; and that each distance shows the level it stands for, over
 /// enough of the frame to be a share.
-fn failures(measured: &[Measured]) -> Vec<String> {
+fn failures(measured: &[Measured]) -> Vec<Failure> {
     let mut out = Vec::new();
     let near = measured[0].game.share(STONE);
     for m in measured {
         let at = format!("{} blocks out (level {})", m.distance, m.level);
+        let mut fail = |bound, text: String| {
+            out.push(Failure {
+                level: m.level,
+                bound,
+                text: format!("{at}: {text}"),
+            })
+        };
         if m.game.pixels < 20_000 || m.level0.pixels < 20_000 {
-            out.push(format!(
-                "{at}: the mountain is {} pixels of the game's frame and {} of level 0's",
-                m.game.pixels, m.level0.pixels
-            ));
+            fail(
+                Bound::Pixels,
+                format!(
+                    "the mountain is {} pixels of the game's frame and {} of level 0's",
+                    m.game.pixels, m.level0.pixels
+                ),
+            );
             continue;
         }
         if m.level0.share(STONE) < LEVEL_0_STONE {
-            out.push(format!(
-                "{at}: level 0 shows {:.1}% of the mountain as stone: the count does not see it",
-                m.level0.share(STONE) * 100.0
-            ));
+            fail(
+                Bound::Level0Stone,
+                format!(
+                    "level 0 shows {:.1}% of the mountain as stone: the count does not see it",
+                    m.level0.share(STONE) * 100.0
+                ),
+            );
         }
         if m.level0.level[0] != m.level0.pixels {
-            out.push(format!("{at}: the reference is not level 0 alone"));
+            fail(
+                Bound::Reference,
+                "the reference is not level 0 alone".into(),
+            );
         }
         let (mostly, share) = m.game.mostly();
         if mostly != m.level || share < 0.8 {
-            out.push(format!(
-                "{at}: the game draws it mostly at level {mostly} ({:.0}%)",
-                share * 100.0
-            ));
+            fail(
+                Bound::Level,
+                format!(
+                    "the game draws it mostly at level {mostly} ({:.0}%)",
+                    share * 100.0
+                ),
+            );
         }
         let (stone, reference) = (m.game.share(STONE), m.level0.share(STONE));
         if (stone - reference).abs() * 100.0 > STONE_POINTS[m.level as usize] {
-            out.push(format!(
-                "{at}: {:.1}% of the mountain's pixels are stone; level 0 from the same eye shows {:.1}%",
-                stone * 100.0,
-                reference * 100.0
-            ));
+            fail(
+                Bound::AgainstLevel0,
+                format!(
+                    "{:.1}% of the mountain's pixels are stone; level 0 from the same eye shows {:.1}%",
+                    stone * 100.0,
+                    reference * 100.0
+                ),
+            );
         }
         if (stone - near).abs() * 100.0 > NEAR_FAR_POINTS {
-            out.push(format!(
-                "{at}: {:.1}% stone; up close it is {:.1}%",
-                stone * 100.0,
-                near * 100.0
-            ));
+            fail(
+                Bound::AgainstNear,
+                format!(
+                    "{:.1}% stone; up close it is {:.1}%",
+                    stone * 100.0,
+                    near * 100.0
+                ),
+            );
         }
     }
     out
+}
+
+/// The lines of `failed`, one a failure.
+fn lines(failed: &[Failure]) -> String {
+    failed
+        .iter()
+        .map(|f| f.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn table(measured: &[Measured]) -> String {
@@ -614,13 +677,17 @@ fn the_owners_mountain_is_as_stony_from_afar_as_up_close() {
         .collect();
     println!("{}", table(&measured));
     let failed = failures(&measured);
-    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    assert!(failed.is_empty(), "{}", lines(&failed));
 }
 
 /// **The measurement sees the owner's mountain as it was**: with main's
 /// material rule before #432 ([`Material::Old`]) the levels drawn from
-/// afar fail [`failures`]' stone bounds. Without this the test above could
-/// pass because nothing it counts is stone.
+/// afar fail both of [`failures`]' stone bounds -- at levels 2 and 3, each
+/// against level 0 from the same eye ([`STONE_POINTS`]; 23 and 40 points
+/// over, `docs/PHASE3_ARCHITECTURE.md` §9.15) and against the nearest
+/// frame ([`NEAR_FAR_POINTS`]). Without this the test above could pass
+/// because nothing it counts is stone, or because a bound no longer
+/// fires: each bound is asked for by its kind (issue #475).
 #[test]
 fn the_mountain_pixels_see_the_old_material_rule() {
     let scene = Scene::new();
@@ -630,11 +697,18 @@ fn the_mountain_pixels_see_the_old_material_rule() {
         .collect();
     println!("{}", table(&measured));
     let failed = failures(&measured);
-    let stony = failed.iter().filter(|f| f.contains("% stone")).count();
-    assert!(
-        stony >= 2,
-        "main's material rule should fail the stone bounds from afar: {failed:#?}"
-    );
+    for bound in [Bound::AgainstLevel0, Bound::AgainstNear] {
+        let at: Vec<u32> = failed
+            .iter()
+            .filter(|f| f.bound == bound)
+            .map(|f| f.level)
+            .collect();
+        assert!(
+            at.contains(&2) && at.contains(&3),
+            "main's material rule should fail {bound:?} at levels 2 and 3, fails it at {at:?}:\n{}",
+            lines(&failed)
+        );
+    }
 }
 
 /// [`PEAK`] is the highest column within 128 blocks of the owner's

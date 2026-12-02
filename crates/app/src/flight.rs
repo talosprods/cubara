@@ -41,7 +41,7 @@ const NOTHING: wgpu::Color = wgpu::Color {
 };
 
 /// Whether an RGBA pixel shows [`NOTHING`].
-fn shows_nothing(p: &[u8]) -> bool {
+pub(crate) fn shows_nothing(p: &[u8]) -> bool {
     p[0] >= 250 && p[1] <= 5 && p[2] >= 250
 }
 
@@ -70,8 +70,7 @@ pub(crate) fn inside_land(land: &[bool], width: usize, i: usize) -> bool {
 }
 
 /// Whether pixel `i` of a frame `width` pixels wide has `land` on all four
-/// sides of it, whatever it shows itself: [`inside_land`]'s neighbourhood,
-/// the one rule for both.
+/// sides of it, whatever it shows itself: [`inside_land`]'s neighbourhood.
 fn land_on_four_sides(land: &[bool], width: usize, i: usize) -> bool {
     let w = width.max(1);
     let (x, y) = (i % w, i / w);
@@ -86,25 +85,101 @@ fn land_on_four_sides(land: &[bool], width: usize, i: usize) -> bool {
         && land[i + w]
 }
 
-/// **The see-through pixels of a settled frame** (issue #460): each shows
-/// [`NOTHING`] and has land on all four sides -- by [`inside_land`]'s rule,
-/// a pixel that would be inside land if it showed any. The flight's counters
-/// cannot see one: they hold each frame against the finished frame at its
-/// eye, and a crack the finished frame has too is no difference. In order.
+/// **The see-through pixels of a settled frame** (issues #460, #474): each
+/// shows [`NOTHING`] and is **enclosed** ([`enclosed_nothing`]) -- land
+/// closes it off from the screen's border, so it is not sky a skyline
+/// shows. The flight's counters cannot see one: they hold each frame
+/// against the finished frame at its eye, and a crack the finished frame has
+/// too is no difference. In order.
+///
+/// Until #474 it counted a pixel only with land on all four sides
+/// ([`inside_land`]'s neighbourhood): a hole whose pixels are each alone --
+/// one pixel, a diagonal line -- but not one two pixels wide or tall, so a
+/// crack seen face-on, a missing patch or a missing node read 0.
 #[cfg(test)]
 pub(crate) fn see_through_pixels(frame: &Frame) -> Vec<u32> {
-    let land = land_of(frame);
-    let width = frame.width as usize;
+    enclosed_nothing(&land_of(frame), frame.width as usize)
+}
+
+/// **The pixels showing nothing that land encloses** (issue #474): those
+/// not 4-connected to the border of a screen `width` pixels wide through
+/// pixels showing nothing -- a flood fill from the border, through
+/// everything that is not `land`. A hole of any size or shape counts: one
+/// pixel, a crack, a missing patch, a ring round an island of land. Sky over
+/// a skyline does not: it reaches the border. Neither does a hole that opens
+/// onto that sky, or onto the border; only a reference frame can see those.
+/// In order.
+#[cfg(test)]
+pub(crate) fn enclosed_nothing(land: &[bool], width: usize) -> Vec<u32> {
+    let w = width.max(1);
+    let rows = land.len() / w;
+    let on_border = |i: usize| {
+        let (x, y) = (i % w, i / w);
+        x == 0 || x + 1 == w || y == 0 || y + 1 >= rows
+    };
+    // Reached from the border through nothing.
+    let mut open = vec![false; land.len()];
+    let mut stack: Vec<usize> = (0..land.len())
+        .filter(|&i| !land[i] && on_border(i))
+        .collect();
+    for &i in &stack {
+        open[i] = true;
+    }
+    while let Some(i) = stack.pop() {
+        let (x, y) = (i % w, i / w);
+        for (on_screen, j) in [
+            (x > 0, i.wrapping_sub(1)),
+            (x + 1 < w, i + 1),
+            (y > 0, i.wrapping_sub(w)),
+            (y + 1 < rows, i + w),
+        ] {
+            if on_screen && !land[j] && !open[j] {
+                open[j] = true;
+                stack.push(j);
+            }
+        }
+    }
     (0..land.len())
-        .filter(|&i| !land[i] && land_on_four_sides(&land, width, i))
+        .filter(|&i| !land[i] && !open[i])
         .map(|i| i as u32)
         .collect()
 }
 
+/// **Whether the ray through a see-through pixel meets level 0's ground**
+/// (issue #474): from `eye` along `dir` (a [`pixel_ray`]), through the
+/// blocks `solid` says are ground, out to `reach` blocks across the ground
+/// -- the distance it meets it at, or `None` if it rises clear of `ceiling`
+/// or leaves `reach` first. What tells **enclosed sky the world really
+/// has** -- seen through an arch, under an overhang -- from a hole in what
+/// is drawn: through a hole the world's own ground is behind the pixel;
+/// through an arch it is not. Never a size: a missing patch and an arch's
+/// window can be the same size on screen.
+///
+/// `ceiling`: no ground stands above it, so a ray rising past it meets
+/// none again.
+#[cfg(test)]
+pub(crate) fn meets_ground(
+    eye: [f32; 3],
+    dir: [f32; 3],
+    reach: f32,
+    ceiling: f32,
+    solid: impl Fn([i32; 3]) -> bool,
+) -> Option<f32> {
+    let d = glam::Vec3::from(dir).normalize_or_zero();
+    let across = d.x.hypot(d.z);
+    // Along the ray: out to `reach` across the ground (straight up or down,
+    // `reach` itself), and no further than the ceiling when it rises.
+    let mut max = if across > 1e-6 { reach / across } else { reach };
+    if d.y > 0.0 {
+        max = max.min((ceiling - eye[1]) / d.y);
+    }
+    cubara_world::raycast(eye, d.to_array(), max, solid).map(|hit| hit.distance)
+}
+
 /// **Of a settled frame's see-through `candidates`
 /// ([`see_through_pixels`]), the holes in the ground** (issue #461): those
-/// still showing nothing with land on all four sides in `bare`, the same
-/// frame drawn without the trees' instances (`Renderer::set_trees_shown`);
+/// `bare` still encloses -- the same frame drawn without the trees'
+/// instances (`Renderer::set_trees_shown`), by the same rule;
 /// and, second, the rest -- sky enclosed only with the trees drawn, under a
 /// canopy or beside a trunk: a tree's outline, which is #433's measure
 /// (one tree at every distance), not a hole. A hole in the ground is
@@ -583,7 +658,7 @@ impl PopStats {
 /// from the finished frame. Far above what a far patch one level coarser or
 /// a node one level off moves a pixel by on open ground, far below ground
 /// against sky.
-const TOLERANCE: u8 = 40;
+pub(crate) const TOLERANCE: u8 = 40;
 
 /// What to fly.
 #[derive(Clone, Debug)]
@@ -1537,11 +1612,11 @@ pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkR
 
 /// Everything a flight streams: the world, the game's two streamers, and the
 /// game's renderer.
-struct Streamed {
-    world: Arc<World>,
-    nodes: NodeStreaming,
-    far: FarStreaming,
-    renderer: Renderer,
+pub(crate) struct Streamed {
+    pub(crate) world: Arc<World>,
+    pub(crate) nodes: NodeStreaming,
+    pub(crate) far: FarStreaming,
+    pub(crate) renderer: Renderer,
     /// How long a settle may wait for everything to load: a minute, times
     /// how slow the pools were made ([`crate::threads::ThreadBudget::slow`]).
     patience: Duration,
@@ -1550,7 +1625,7 @@ struct Streamed {
 impl Streamed {
     /// `sky`: frames clear to the real sky (a video) rather than to
     /// [`NOTHING`] (the hole count, which a sky-cleared run cannot make).
-    fn new(flight: &Flight, sky: bool) -> Option<Self> {
+    pub(crate) fn new(flight: &Flight, sky: bool) -> Option<Self> {
         Self::with_threads(flight, sky, crate::threads::ThreadBudget::of_this_machine())
     }
 
@@ -1653,7 +1728,7 @@ impl Streamed {
 
     /// Stream for `eye` and draw one frame `step` after the last, the way
     /// the game's frame does; what it did, phase by phase.
-    fn frame(&mut self, flight: &Flight, eye: [f32; 3], step: Duration) -> FrameWork {
+    pub(crate) fn frame(&mut self, flight: &Flight, eye: [f32; 3], step: Duration) -> FrameWork {
         self.frame_at(flight, eye, eye, step)
     }
 
@@ -1683,12 +1758,12 @@ impl Streamed {
 
     /// Stream and draw at `eye` until nothing is left to load, then once more
     /// so what arrived last is drawn.
-    fn settle(&mut self, flight: &Flight, eye: [f32; 3]) {
+    pub(crate) fn settle(&mut self, flight: &Flight, eye: [f32; 3]) {
         self.settle_at(flight, eye, eye);
     }
 
     /// Nothing left to load, and no detail swap still sliding (#380).
-    fn settled(&self) -> bool {
+    pub(crate) fn settled(&self) -> bool {
         self.nodes.settled()
             && self.far.settled()
             && self.renderer.uploads_pending() == 0
@@ -2323,7 +2398,7 @@ fn keep_worst<T>(worst: &mut Option<(f64, T)>, loading: f64, candidate: T) {
     }
 }
 
-fn save(path: &Path, frame: &Frame) {
+pub(crate) fn save(path: &Path, frame: &Frame) {
     if let Err(e) = image::save_buffer(
         path,
         &frame.pixels,
@@ -2792,6 +2867,8 @@ mod tests {
     #[test]
     #[ignore = "the gate's four flights, minutes: cargo test --release -p cubara the_gate_flights_show -- --ignored --nocapture"]
     fn the_gate_flights_show_no_land_drawn_before_as_nothing() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let _ = env_logger::builder().is_test(true).try_init();
         let names = std::env::var("CUBARA_FLIGHTS").unwrap_or_else(|_| "low,high,down,peak".into());
         let dumps = std::env::var("CUBARA_FLIGHT_FRAMES")
@@ -2817,15 +2894,51 @@ mod tests {
         );
     }
 
+    /// No ground the generator makes stands above this height, so a ray
+    /// rising past it meets none again ([`meets_ground`]). **Chosen, not
+    /// derived**: the highest surface `WorldGen::surface_height` can make is
+    /// about 258 -- base 24, amplitude 14, uplift 30 and peak 190, its
+    /// noises in about [-1, 1] and [0, 1] -- and this is twice that.
+    const GROUND_CEILING: f32 = 512.0;
+
+    /// Of the see-through `pixels` of `frame`, drawn from `eye` looking
+    /// along `look`, **those through which level 0's ground is met**
+    /// ([`meets_ground`]: `gen`'s terrain with its caves carved, trees
+    /// aside -- the ground a hole is a hole in -- out to the far terrain's
+    /// reach); and, second, the rest: enclosed sky the world has there too,
+    /// through an arch or under an overhang (issue #474). Both in order.
+    fn through_level_0(
+        pixels: &[u32],
+        eye: [f32; 3],
+        look: [f32; 3],
+        frame: &Frame,
+        gen: &cubara_world::WorldGen,
+    ) -> (Vec<u32>, Vec<u32>) {
+        let (w, h) = (frame.width, frame.height);
+        pixels.iter().copied().partition(|&i| {
+            meets_ground(
+                eye,
+                pixel_ray(look, w, h, i % w, i / w),
+                FAR_VIEW_RADIUS as f32,
+                GROUND_CEILING,
+                |b| gen.is_solid(b[0], b[1], b[2]),
+            )
+            .is_some()
+        })
+    }
+
     /// Each of `poses` (a name, an eye, a look) loaded from nothing -- no
     /// history, every node and far tile the eye's selection wants, drawn as
     /// the game draws them, cleared to [`NOTHING`] -- and its see-through
-    /// pixels ([`see_through_pixels`]): one line per eye that shows any.
-    /// With `ground_only`, only the holes in the ground count
-    /// ([`holes_in_the_ground`]: a frame that shows any is drawn again
+    /// pixels ([`see_through_pixels`]: enclosed, of any size): one line per
+    /// eye that shows any. With `ground_only`, only the holes in the ground
+    /// count ([`holes_in_the_ground`]: a frame that shows any is drawn again
     /// without the trees' instances, and what that frame no longer encloses
-    /// is named and left out). `CUBARA_SETTLED_ONLY=TEXT` keeps only the
-    /// eyes whose name holds it; `CUBARA_SETTLED_FRAMES=DIR` writes each
+    /// is named and left out). Of those, a pixel counts only if level 0's
+    /// ground is behind it ([`through_level_0`]): enclosed sky the world
+    /// has too -- an arch's window -- is named and left out, by a ray cast,
+    /// never by its size (issue #474). `CUBARA_SETTLED_ONLY=TEXT` keeps only
+    /// the eyes whose name holds it; `CUBARA_SETTLED_FRAMES=DIR` writes each
     /// frame that shows any there, the pixels ringed. `None` without a GPU.
     fn settled_see_through(
         mut poses: Vec<(String, [f32; 3], [f32; 3])>,
@@ -2847,6 +2960,7 @@ mod tests {
             let mut settled = Streamed::new(&flight, false)?;
             settled.far.reselect();
             settled.settle(&flight, eye);
+            let gen = cubara_world::WorldGen::new(settled.world.seed());
             let frame = settled.renderer.read_frame()?;
             let land = land_of(&frame).iter().filter(|l| **l).count();
             let mut through = see_through_pixels(&frame);
@@ -2866,6 +2980,16 @@ mod tests {
                     .collect();
                 println!(
                     "{name}: {} enclosed only with the trees drawn (a tree's outline, not counted): {:?}",
+                    at.len(),
+                    &at[..at.len().min(12)]
+                );
+            }
+            if !through.is_empty() {
+                let (holes, sky) = through_level_0(&through, eye, look, &frame, &gen);
+                through = holes;
+                let at: Vec<(u32, u32)> = sky.iter().map(|&i| (i % width, i / width)).collect();
+                println!(
+                    "{name}: {} enclosed, level 0 sees sky through them too (an arch, an overhang; not counted): {:?}",
                     at.len(),
                     &at[..at.len().min(12)]
                 );
@@ -2914,10 +3038,14 @@ mod tests {
     /// (`cubara_world::morph::morph_metric`). At the flight's eyes from
     /// 12.32 to 12.41 s, settled from nothing: no see-through pixel. Red
     /// with the morph's vertical part taken at each vertex again (9 pixels
-    /// at 12.33 s: the line and four more). GPU-backed; under a minute.
+    /// at 12.33 s by #460's rule, land on four sides: the line and four
+    /// more; the enclosed rule of #474 counts each of them too). GPU-backed;
+    /// under a minute.
     #[test]
     #[ignore = "GPU, settles the down flight's eyes from nothing: cargo test --release -p cubara the_down_flights_pit_floor -- --ignored --nocapture"]
     fn the_down_flights_pit_floor_shows_nothing_through_it_settled() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let _ = env_logger::builder().is_test(true).try_init();
         let down = gate_flight("down");
         let mut poses = vec![(
@@ -2972,12 +3100,12 @@ mod tests {
         [look[0], 0.0, look[2]]
     }
 
-    /// **A settled frame shows nothing through land** (issues #460, #461),
-    /// by [`see_through_pixels`]' rule -- the flight's `inside_land` -- at
-    /// the gate's three eyes (`bench::GATE_EYES`), four ways each; and with
-    /// `CUBARA_SETTLED_EVERY=S`, every `S` seconds along the gate's four
-    /// flights (`CUBARA_SETTLED_FLIGHTS=low,down`: only those). See
-    /// [`settled_see_through`] for the other switches.
+    /// **A settled frame shows nothing through land** (issues #460, #461,
+    /// #474), by [`see_through_pixels`]' rule -- nothing that land encloses,
+    /// of any size -- at the gate's three eyes (`bench::GATE_EYES`), four
+    /// ways each; and with `CUBARA_SETTLED_EVERY=S`, every `S` seconds along
+    /// the gate's four flights (`CUBARA_SETTLED_FLIGHTS=low,down`: only
+    /// those). See [`settled_see_through`] for the other switches.
     ///
     /// **It counts holes in the ground, not outlines** (#461). Every look
     /// is level ([`level`]): pitched as `--bench gate` turns them, the
@@ -2994,6 +3122,8 @@ mod tests {
     #[test]
     #[ignore = "GPU, settles eyes from nothing: cargo test --release -p cubara settled_frames_show -- --ignored --nocapture"]
     fn settled_frames_show_nothing_through_land() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let _ = env_logger::builder().is_test(true).try_init();
         let mut poses: Vec<(String, [f32; 3], [f32; 3])> = Vec::new();
         for gate in crate::bench::GATE_EYES {
@@ -3044,6 +3174,8 @@ mod tests {
     #[test]
     #[ignore = "a slow machine flies the gate's low flight, minutes: cargo test --release -p cubara a_slow_machine -- --ignored --nocapture"]
     fn a_slow_machine_shows_no_land_drawn_before_as_nothing() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let _ = env_logger::builder().is_test(true).try_init();
         // `CUBARA_SLOW_FLIGHT=high|down|peak`: another of the gate's four
         // flights (the low one by default).
@@ -3382,6 +3514,8 @@ mod tests {
     #[test]
     #[ignore = "a measurement, minutes: cargo test --release -p cubara print_swap_pop -- --ignored --nocapture"]
     fn print_swap_pop() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let _ = env_logger::builder().is_test(true).try_init();
         let flight = Flight {
             start: [8.0, 120.0, 8.0],
@@ -3590,28 +3724,162 @@ mod tests {
         assert_eq!(inside(&land, 5), vec![6, 8, 16, 18]);
     }
 
-    /// **A see-through pixel shows nothing with land on all four sides**
-    /// (issue #460), by `inside_land`'s rule: a line of single pixels
-    /// across land, one a pixel apart diagonally, is three of them; a
-    /// pixel on the border, one with nothing beside it (a skyline, a gap
-    /// two wide) and land itself are none.
+    /// Where `frame` shows see-through pixels ([`see_through_pixels`]), as
+    /// `(x, y)`.
+    fn see_through_at(frame: &Frame) -> Vec<(u32, u32)> {
+        let width = frame.width;
+        see_through_pixels(frame)
+            .iter()
+            .map(|&i| (i % width, i / width))
+            .collect()
+    }
+
+    /// **A see-through pixel shows nothing and land encloses it** (issues
+    /// #460, #474). The cases of #460's rule, land on all four sides, still
+    /// hold: a line of single pixels across land, one a pixel apart
+    /// diagonally, is three of them; a pixel on the border and land itself
+    /// are none. And the case that rule could not see is no longer none: a
+    /// gap two wide, land all round it, is two.
     #[test]
-    fn a_see_through_pixel_shows_nothing_with_land_on_four_sides() {
+    fn a_see_through_pixel_shows_nothing_with_land_all_round_it() {
         let frame = picture(&[
             "#.######", // on the border: none
             "##.#####", // (2,1): land on four sides
             "###.####", // (3,2)
             "####.###", // (4,3)
-            "#####..#", // a gap two wide: none
+            "#####..#", // a gap two wide: (5,4) and (6,4), since #474
             "########",
         ]);
-        let width = frame.width;
-        let at: Vec<(u32, u32)> = see_through_pixels(&frame)
-            .iter()
-            .map(|&i| (i % width, i / width))
-            .collect();
-        assert_eq!(at, vec![(2, 1), (3, 2), (4, 3)]);
+        assert_eq!(
+            see_through_at(&frame),
+            vec![(2, 1), (3, 2), (4, 3), (5, 4), (6, 4)]
+        );
         assert!(see_through_pixels(&picture(&["###", "###", "###"])).is_empty());
+    }
+
+    /// **A hole of any size or shape is seen** (issue #474): a crack three
+    /// pixels long, a slit two tall, a 2 x 2 hole, a missing patch 6 x 3 and
+    /// a ring of nothing round an island of land -- with land all round each,
+    /// every pixel of it counts. Each is a hole #460's rule read as 0: none
+    /// of their pixels has land on all four sides.
+    #[test]
+    fn a_hole_of_any_size_or_shape_is_seen() {
+        let shapes: [(&str, &[&str], usize); 5] = [
+            ("a crack 3 x 1", &["#####", "#...#", "#####"], 3),
+            ("a slit 1 x 2", &["###", "#.#", "#.#", "###"], 2),
+            ("2 x 2", &["####", "#..#", "#..#", "####"], 4),
+            (
+                "a missing patch 6 x 3",
+                &["########", "#......#", "#......#", "#......#", "########"],
+                18,
+            ),
+            (
+                "a ring round an island",
+                &["#####", "#...#", "#.#.#", "#...#", "#####"],
+                8,
+            ),
+        ];
+        let mut missed = Vec::new();
+        for (name, rows, area) in shapes {
+            let frame = picture(rows);
+            let nothing = land_of(&frame).iter().filter(|l| !**l).count();
+            assert_eq!(nothing, area, "{name}: the picture");
+            let seen = see_through_pixels(&frame).len();
+            if seen != area {
+                missed.push(format!("{name}: {seen} of {area} pixels seen"));
+            }
+        }
+        assert!(missed.is_empty(), "{missed:#?}");
+    }
+
+    /// **Nothing that reaches the border is enclosed** (issue #474): sky
+    /// over a skyline; a bay open to that sky through a channel a pixel
+    /// wide -- a crack that opens onto the sky at its top, which a rule of
+    /// this kind cannot tell from a valley (only a frame to hold it against
+    /// can); and nothing on the border itself. A hole that touches the sky
+    /// only at a corner is enclosed: its pixels and the sky's share no side.
+    #[test]
+    fn nothing_that_reaches_the_border_is_enclosed() {
+        let skyline = picture(&[
+            "........", //
+            "...##...", //
+            "..####.#", //
+            "########",
+        ]);
+        assert!(see_through_at(&skyline).is_empty(), "a skyline");
+        let bay = picture(&[
+            ".......", //
+            "###.###", // the channel
+            "##...##", // the bay
+            "#######",
+        ]);
+        assert!(see_through_at(&bay).is_empty(), "a bay");
+        let border = picture(&["####", "....", "####"]);
+        assert!(see_through_at(&border).is_empty(), "nothing on the border");
+        let corner = picture(&[
+            "......", //
+            "#.####", //
+            "##..##", // touches (1, 1) only at its corner
+            "######",
+        ]);
+        assert_eq!(see_through_at(&corner), vec![(2, 2), (3, 2)], "a corner");
+    }
+
+    /// **A ray meets the ground a solid field says is there, and passes an
+    /// arch's window** (issue #474, [`meets_ground`]). Over flat ground (y
+    /// under 0) from 10.5 blocks up, a ray down 45 degrees meets it about
+    /// 14.8 blocks out; a level ray meets nothing in its reach. A rising
+    /// ray stops looking at the ceiling: ground put above it (which the
+    /// ceiling says is never there) is not met. A wall at x 20 with a
+    /// window from y 9 to 11: a level ray at y 10.5 passes through the
+    /// window, one at y 12.5 meets the wall's face 19.5 blocks out.
+    #[test]
+    fn a_ray_meets_the_ground_and_passes_an_arch() {
+        let flat = |b: [i32; 3]| b[1] < 0;
+        let eye = [0.5, 10.5, 0.5];
+        let down = [1.0, -1.0, 0.0];
+        let d = meets_ground(eye, down, 1000.0, 512.0, flat).expect("down meets it");
+        assert!((d - 10.5 * 2f32.sqrt()).abs() < 1e-3, "{d}");
+        assert_eq!(
+            meets_ground(eye, [1.0, 0.0, 0.0], 1000.0, 512.0, flat),
+            None
+        );
+        let overhead = |b: [i32; 3]| b[1] >= 600;
+        let up = [1.0, 1.0, 0.0];
+        assert!(
+            meets_ground(eye, up, 1e4, 1e4, overhead).is_some(),
+            "no ceiling"
+        );
+        assert_eq!(meets_ground(eye, up, 1e4, 512.0, overhead), None);
+        let arch = |b: [i32; 3]| b[1] < 0 || (b[0] == 20 && !(9..=11).contains(&b[1]));
+        assert_eq!(
+            meets_ground(eye, [1.0, 0.0, 0.0], 1000.0, 512.0, arch),
+            None
+        );
+        let over = [0.5, 12.5, 0.5];
+        let d = meets_ground(over, [1.0, 0.0, 0.0], 1000.0, 512.0, arch).expect("the wall");
+        assert!((d - 19.5).abs() < 1e-3, "{d}");
+        // Out of reach: the wall is 19.5 out, the reach 10.
+        assert_eq!(meets_ground(over, [1.0, 0.0, 0.0], 10.0, 512.0, arch), None);
+    }
+
+    /// **Level 0's ground is behind a pixel looking down at it, not behind
+    /// one looking up** ([`through_level_0`], issue #474): over spawn, 300
+    /// blocks up, a 4 x 3 frame looking level across the ground -- every
+    /// pixel of its bottom row looks about 21 degrees down and meets the
+    /// world's ground; every pixel of its top row looks as far up and
+    /// meets none.
+    #[test]
+    fn level_0_is_behind_a_pixel_looking_down_not_one_looking_up() {
+        let gen = cubara_world::WorldGen::new(cubara_world::World::new().seed());
+        let frame = picture(&["....", "....", "...."]);
+        let (bottom, top): (Vec<u32>, Vec<u32>) = ((8..12).collect(), (0..4).collect());
+        let eye = [8.5, 300.0, 8.5];
+        let look = [1.0, 0.0, 0.3];
+        let (met, sky) = through_level_0(&bottom, eye, look, &frame, &gen);
+        assert_eq!((met, sky), (bottom.clone(), vec![]), "looking down");
+        let (met, sky) = through_level_0(&top, eye, look, &frame, &gen);
+        assert_eq!((met, sky), (vec![], top.clone()), "looking up");
     }
 
     /// **A hole in the ground is enclosed whatever stands on it; sky under
@@ -4427,6 +4695,8 @@ mod tests {
     /// skips.
     #[test]
     fn a_flight_frames_work_holds_the_renderers_own_split() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let f = Flight {
             quality: FarQuality::Off,
             ..flight()
