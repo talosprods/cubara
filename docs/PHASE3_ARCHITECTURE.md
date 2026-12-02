@@ -3998,13 +3998,14 @@ shaded the same.
   of the triangles -- one feature away for the bench.
 - **Levels 1 and 2 where two faces move apart.** #469's third eye is one:
   (748, 981) at level 2, where the -z riser plane z = 136 is made of riser
-  segments moving by 0, +1, +2 and -1 blocks ([GPU-high2]). At rest their
+  segments moving by 0, +1, +2 and -1 blocks (the GPU sweep: main 2 eyes,
+  `SplitWeakened` 3, of 525). At rest their
   copies are one position, during the morph they are not, and a fixed seal
   direction can give either the identity at rest or the overlap in the
   band, not both. What would: a seal that grows with the morph at such a
   vertex -- none at rest, where the copies are one; out of each quad once
-  they part -- which is the seal's change, #394's, not the mesher's
-  ([follow-up issue]). The count of such edges is printed by the test
+  they part -- which is the seal's change, #394's, not the mesher's (a
+  follow-up issue). The count of such edges is printed by the test
   below.
 - **The seam between two nodes**: two meshes, made apart, meet there with
   the seal's per-node push as before.
@@ -4060,7 +4061,7 @@ its four sides, counted over the whole frame):
 |---|---|---|---|---|---|
 | high, t 5.5530-5.5560 s | 150 | 4 eyes, 4 px, all (704, 716) | -- | 0 | 0 |
 | down, t 0.893-0.907 s | 700 | 11 eyes, 11 px, all within 60 px of (1134, 967) | **354 eyes, 491 px across the frame** | 0 | 0 |
-| high, t 18.975-18.985 s | 501 | [GPU-main-high2] | -- | [GPU-weak-high2] | -- |
+| high, t 18.975-18.985 s | 525 | 2 eyes, 2 px, near (748, 981) | -- | 3 eyes, 3 px, near (748, 981): the residual below | -- |
 
 `Seal` at the down eye is the by-construction weakness made visible: the
 T-junctions whose long edges have both ends pushed back open all over the

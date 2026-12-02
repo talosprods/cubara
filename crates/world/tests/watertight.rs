@@ -123,6 +123,10 @@ struct Leaks {
     moving_residual: usize,
 }
 
+/// A plane's edges by their two positions, unordered: the triangles' vertex
+/// index pairs that have each.
+type Edges = HashMap<([u32; 2], [u32; 2]), Vec<(u32, u32)>>;
+
 fn leaks(mesh: &Mesh) -> Leaks {
     let mut out = Leaks::default();
     // Per plane: its triangles (vertex indices), and where a moving or
@@ -177,7 +181,7 @@ fn leaks(mesh: &Mesh) -> Leaks {
             })
             .collect();
         // Edges by their two positions, unordered: who has them.
-        let mut edges: HashMap<([u32; 2], [u32; 2]), Vec<(u32, u32)>> = HashMap::new();
+        let mut edges: Edges = HashMap::new();
         for t in list {
             for k in 0..3 {
                 let (i, j, o) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
