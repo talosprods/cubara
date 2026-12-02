@@ -4015,7 +4015,11 @@ one far worker, every job of the pools and the search worked out ten
 times): 5 km 0 of 5,536 frames outside-in, the far band without holes from
 1.15 s, settled at 92 s; 1.5 km 0 of 5,379, the far band without holes from
 the first frame, while nodes waited for the far terrain until 17.8 s.
-[[DEBUG]]
+In a debug build both pass as well -- the app crate's tests in 4.5 min on
+the quiet M3. They run one at a time (`ONE_JUMP_AT_A_TIME`): side by side,
+each loading the world twice, they starved the strip test's settle past its
+120 s deadline in debug (alone it took 14 s), which now scales with the
+build as theirs does (`reload::patience`).
 
 **What is left.**
 
