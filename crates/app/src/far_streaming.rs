@@ -534,7 +534,11 @@ pub fn standin_trees<'a>(
             let at = [t.x as f64, t.z as f64];
             within(voxels.wanted, at, 1.0) && !within(voxels.drawn, at, 1.0)
         })
-        .map(|&site| cubara_world::mesh::NodeTree { site, morph: 0 })
+        .map(|&site| cubara_world::mesh::NodeTree {
+            site,
+            morph: 0,
+            rise: 0,
+        })
         .collect();
     crate::streaming::tree_placements(&trees)
 }
@@ -2291,12 +2295,18 @@ mod tests {
                     columns.push([x, z]);
                     let node = NodeKey::new(STANDIN_NODE_LEVEL, [x as i32, 0, z as i32]);
                     nodes.extend(crate::streaming::tree_placements(
-                        &cubara_world::mesh::node_trees(&snapshot, node, blocks, None),
+                        &cubara_world::mesh::node_trees(&snapshot, node, blocks, None, None),
                     ));
                 }
             }
             standin.sort_by_key(key);
             nodes.sort_by_key(key);
+            // A stand-in never stands late (issue #423: its one slot's
+            // `node_late` is 0), so the rise a node's tree sweeps up by when
+            // the node is late is never read for it: compared without it.
+            for t in &mut nodes {
+                t.rise = 0;
+            }
             assert_eq!(
                 standin, nodes,
                 "the move from chunk {from:?}: the stand-in's trees are not the strip's nodes'"

@@ -22,8 +22,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use cubara_voxel::{
-    build_mesh_bounded_occluded_node_morph, Aabb, BlockRegistry, ChunkCoord, Mesh, MeshContext,
-    MorphColumns, NodeChunk, ParentFaces, ParentView,
+    build_mesh_bounded_occluded_node_morph, Aabb, BlockRegistry, ChunkCoord, Envelope, Mesh,
+    MeshContext, MorphColumns, NodeChunk, ParentFaces, ParentView,
 };
 
 use crate::node::{desired_nodes, NodeKey, RingSchedule};
@@ -94,16 +94,25 @@ pub struct BuiltNode {
 pub struct NodeTree {
     pub site: TreeSite,
     pub morph: i32,
+    /// How far the tree sweeps up when its node is drawn late (issue #423;
+    /// `docs/PHASE3_ARCHITECTURE.md` §9.18): the envelope of the cell its
+    /// trunk stands on (`WorldSnapshot::cell_envelope`, what the node's top
+    /// face there rises to) less the top it stands on, in blocks. No finer
+    /// level stands the tree higher than that.
+    pub rise: i32,
 }
 
 /// The trees `node` draws as instances ([`NodeTree`]), their morph read off
 /// `columns` -- the node's own [`MorphColumns`], the ones its mesh is built
-/// with -- or worked out here where `columns` is not given.
+/// with -- and their rise off `envelope` -- the node's own
+/// ([`NodeChunk::envelope`], what its top faces rise to) -- or each worked
+/// out here where it is not given.
 pub fn node_trees(
     world: &WorldSnapshot,
     node: NodeKey,
     blocks: TerrainBlocks,
     columns: Option<&MorphColumns>,
+    envelope: Option<&Envelope>,
 ) -> Vec<NodeTree> {
     let sites = world.node_trees(node, blocks);
     if sites.is_empty() {
@@ -136,7 +145,16 @@ pub fn node_trees(
                 );
                 target - top
             });
-            NodeTree { site, morph }
+            // The face row over the highest column of the trunk's cell, in
+            // the node's rows (its top + 1), as the node's top face there
+            // rises to it.
+            let (cx, cz) = ((site.x - ox).div_euclid(w), (site.z - oz).div_euclid(w));
+            let face = envelope.map_or_else(
+                || world.cell_envelope(ox + cx * w, oz + cz * w, w) + 1,
+                |e| e.row(cx, cz) + oy,
+            );
+            let rise = (face - site.base).max(0);
+            NodeTree { site, morph, rise }
         })
         .collect()
 }
@@ -202,7 +220,8 @@ fn build_node_with(
     // right along with a `None` geometry anyway, so computing it here for a
     // sky node would be silently thrown away, not wrong.
     let trees = if node.level >= 1 && geometry.is_some() {
-        node_trees(world, node, blocks, columns.as_ref())
+        let envelope = chunk.as_ref().and_then(|c| c.envelope());
+        node_trees(world, node, blocks, columns.as_ref(), envelope.as_ref())
     } else {
         Vec::new()
     };
@@ -397,7 +416,7 @@ fn mesh_chunk_with(
     let covered = |gx, gy, gz| border_samples(world, node, blocks, ground, [gx, gy, gz], Want::All);
     let may_be_solid =
         |gx, gy, gz| border_samples(world, node, blocks, ground, [gx, gy, gz], Want::Any);
-    let (mesh, local_aabb) = build_mesh_bounded_occluded_node_morph(
+    let (mut mesh, local_aabb) = build_mesh_bounded_occluded_node_morph(
         chunk,
         &ctx,
         covered,
@@ -405,6 +424,11 @@ fn mesh_chunk_with(
         |gx, gy, gz| neighbours.solid(gx, gy, gz),
         columns,
     )?;
+    // What its top faces rise to when it is drawn late (issue #423): the
+    // envelope its generation worked out (`AnisoChunk::with_envelope`).
+    if let Some(envelope) = chunk.envelope() {
+        mesh.bake_rises(&envelope);
+    }
     Some(NodeGeometry {
         mesh,
         local_aabb,
@@ -1114,6 +1138,163 @@ mod tests {
         assert!(
             mismatched > 100,
             "only {mismatched} of {checked} cells differ: the test sees nothing"
+        );
+    }
+
+    /// **A coarse node carries the world's envelope, and its mesh rises to
+    /// it** (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.18): the nodes of
+    /// levels 1 to 3 holding the surface of #432's steep mountain. Each
+    /// column's envelope row is the face row over the highest column of its
+    /// cell (`WorldSnapshot::cell_envelope`), and every top face the game's
+    /// mesher draws there rises to the highest row it covers, with its
+    /// extent at every corner and its own tile coordinate drawn as before.
+    /// Goes red if the generation hands over another rule's top or the bake
+    /// takes a merged face's first cell instead of its highest.
+    #[test]
+    fn a_coarse_node_rises_to_the_worlds_envelope() {
+        let world = World::new();
+        let snapshot = world.snapshot();
+        let registry = test_registry();
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let (px, pz) = (336 * 16, 213 * 16);
+        let (mut tops, mut rising) = (0, 0);
+        for level in 1..=3u32 {
+            let extent = 16 << level;
+            let y = snapshot.surface_height(px, pz);
+            let node = NodeKey::new(
+                level,
+                [
+                    px.div_euclid(extent),
+                    y.div_euclid(extent),
+                    pz.div_euclid(extent),
+                ],
+            );
+            let chunk = snapshot
+                .node_at(node, blocks)
+                .expect("the node holding the surface has ground");
+            let envelope = chunk
+                .envelope()
+                .expect("a coarse node carries its envelope");
+            let [ox, oy, oz] = node.world_origin();
+            let cell = node.extent_chunks();
+            assert_eq!((envelope.n, envelope.cell), (16, cell));
+            for z in 0..16 {
+                for x in 0..16 {
+                    let want = snapshot.cell_envelope(ox + x * cell, oz + z * cell, cell) + 1 - oy;
+                    assert_eq!(envelope.row(x, z), want, "level {level}, column ({x}, {z})");
+                }
+            }
+            let geometry = mesh_node(&snapshot, &registry, &|_| 0, node, blocks)
+                .expect("the node holding the surface is drawn");
+            for quad in geometry.mesh.vertices.as_chunks::<4>().0 {
+                if quad[0].face() != cubara_voxel::Face::PosY {
+                    assert!(quad.iter().all(|v| v.rise() == 0));
+                    continue;
+                }
+                tops += 1;
+                let span = |f: fn(&cubara_voxel::Vertex) -> u32| {
+                    (
+                        quad.iter().map(f).min().unwrap(),
+                        quad.iter().map(f).max().unwrap(),
+                    )
+                };
+                let ((x0, x1), (z0, z1)) = (span(|v| v.x()), span(|v| v.z()));
+                let row = quad[0].y() as i32;
+                let c = cell as u32;
+                let highest = (z0 / c..z1 / c)
+                    .flat_map(|z| (x0 / c..x1 / c).map(move |x| (x, z)))
+                    .map(|(x, z)| envelope.row(x as i32, z as i32))
+                    .max()
+                    .expect("a top covers a cell");
+                let rise = (highest - row).max(0) as u32;
+                rising += (rise > 0) as u32;
+                for v in quad {
+                    assert_eq!(
+                        v.rise(),
+                        rise,
+                        "level {level}, top over x {x0}..{x1} z {z0}..{z1}"
+                    );
+                    assert_eq!(
+                        (v.u(), v.v()),
+                        (z1 - z0, x1 - x0),
+                        "its extent at every corner"
+                    );
+                }
+            }
+        }
+        assert!(
+            tops > 100 && rising * 4 > tops,
+            "{rising} of {tops} tops rise"
+        );
+    }
+
+    /// **A coarse node's tree sweeps up to its trunk's cell's envelope**
+    /// (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.18): over the hills
+    /// round spawn, every tree a node of levels 1 to 3 draws carries the
+    /// face row over the highest column of the cell its trunk stands on,
+    /// less its foot -- what the node's top face there rises to. Read off
+    /// the node's own envelope as a mesh job does (`build_node`), and the
+    /// same worked out from the world where none is given. Goes red if a
+    /// tree reads another cell or another rule, or rises by nothing.
+    #[test]
+    fn a_coarse_nodes_trees_rise_to_their_cells_envelope() {
+        let world = World::new();
+        let snapshot = world.snapshot();
+        let registry = test_registry();
+        let ground = TerrainBlocks::from_registry(&registry);
+        let blocks = TerrainBlocks {
+            oak: Some(crate::worldgen::Oak {
+                log: ground.stone,
+                leaves: ground.stone,
+                grows_on: ground.grass,
+                height: (4, 6),
+                canopy_radius: 2,
+                density: 2,
+            }),
+            ..ground
+        };
+        let (mut trees, mut rising) = (0, 0);
+        for (px, pz) in [(0i32, 0i32), (300, -200), (-250, 350), (640, 640)] {
+            for level in 1..=3u32 {
+                let extent = 16 << level;
+                let node = NodeKey::new(
+                    level,
+                    [
+                        px.div_euclid(extent),
+                        snapshot.surface_height(px, pz).div_euclid(extent),
+                        pz.div_euclid(extent),
+                    ],
+                );
+                let built = build_node(&snapshot, &registry, &|_| 0, node, blocks);
+                if built.geometry.is_none() {
+                    continue;
+                }
+                let worked_out = node_trees(&snapshot, node, blocks, None, None);
+                assert_eq!(
+                    built
+                        .trees
+                        .iter()
+                        .map(|t| (t.site, t.rise))
+                        .collect::<Vec<_>>(),
+                    worked_out
+                        .iter()
+                        .map(|t| (t.site, t.rise))
+                        .collect::<Vec<_>>(),
+                    "level {level} at ({px}, {pz}): its own envelope against the world's"
+                );
+                let w = node.extent_chunks();
+                for t in &built.trees {
+                    let (x0, z0) = (t.site.x.div_euclid(w) * w, t.site.z.div_euclid(w) * w);
+                    let want = (snapshot.cell_envelope(x0, z0, w) + 1 - t.site.base).max(0);
+                    assert_eq!(t.rise, want, "level {level}: {:?}", t.site);
+                    trees += 1;
+                    rising += (t.rise > 0) as u32;
+                }
+            }
+        }
+        assert!(
+            trees > 20 && rising * 4 > trees,
+            "{rising} of {trees} trees rise"
         );
     }
 

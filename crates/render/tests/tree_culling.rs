@@ -63,6 +63,7 @@ fn tree(base: [i32; 3]) -> TreePlacement {
         base,
         height: 5,
         morph: 0,
+        rise: 0,
     }
 }
 
@@ -111,7 +112,7 @@ fn only_nodes_in_the_frustum_contribute_instances() {
         Aabb::new(glam::vec3(-110.0, -5.0, -5.0), glam::vec3(-90.0, 5.0, 5.0)),
     );
 
-    arena.prepare(&device, &queue, &frustum);
+    arena.prepare(&device, &queue, &frustum, &[]);
     let count = drawn(arena.oak_instances())
         .expect("the node ahead of the camera must contribute an instance");
     assert_eq!(
@@ -149,7 +150,7 @@ fn a_node_leaving_the_frustum_stops_contributing_without_being_removed() {
         Aabb::new(glam::vec3(90.0, -5.0, -5.0), glam::vec3(110.0, 5.0, 5.0)),
     );
 
-    arena.prepare(&device, &queue, &forward_frustum());
+    arena.prepare(&device, &queue, &forward_frustum(), &[]);
     assert_eq!(drawn(arena.silhouette_instances()), Some(1));
 
     // Look the other way: the same node, same AABB, same `by_node` entry --
@@ -159,7 +160,7 @@ fn a_node_leaving_the_frustum_stops_contributing_without_being_removed() {
         glam::Vec3::ZERO,
         -glam::Vec3::X,
     ));
-    arena.prepare(&device, &queue, &away);
+    arena.prepare(&device, &queue, &away, &[]);
     assert_eq!(
         drawn(arena.silhouette_instances()),
         None,
@@ -211,6 +212,7 @@ fn a_canopy_above_the_frustum_line_still_contributes_even_though_the_ground_does
         base: [100, -100, 0],
         height: 199,
         morph: 0,
+        rise: 0,
     };
 
     let mut arena = TreeArena::new(shapes, cubara_render::anchor::ORIGIN);
@@ -227,7 +229,7 @@ fn a_canopy_above_the_frustum_line_still_contributes_even_though_the_ground_does
         node_aabb,
     );
 
-    arena.prepare(&device, &queue, &frustum);
+    arena.prepare(&device, &queue, &frustum, &[]);
     assert_eq!(
         drawn(arena.oak_instances()),
         Some(1),

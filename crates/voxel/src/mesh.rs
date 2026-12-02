@@ -146,6 +146,20 @@ const HAS_PARENT_BIT: u32 = 1 << (PARENT_OPEN_SHIFT + 8);
 /// stored openness is within 1/510 of the true one -- under a tenth of one
 /// /255 of colour at `mesh.wgsl`'s AO floor. Chosen, not derived.
 pub const PARENT_OPEN_STEPS: f32 = 255.0;
+/// Word 3's bits 21-30, the envelope ([`Vertex::with_rise`], issue #423):
+/// how far a top face rises, in whole blocks, when its node is drawn late
+/// -- to the highest column under the face. Ten bits, unsigned.
+const RISE_SHIFT: u32 = PARENT_OPEN_SHIFT + 9;
+const RISE_BITS: u32 = 10;
+const RISE_MASK: u32 = (1 << RISE_BITS) - 1;
+/// The largest rise [`Vertex::with_rise`] can carry, in blocks: more than
+/// the world's whole height range (`cubara_world::WorldGen`'s columns stand
+/// within a few hundred blocks; `cubara_world`'s
+/// `no_rise_is_cut_short_anywhere_the_generator_reaches` holds it), so a
+/// rise is never cut short in practice.
+pub const MAX_RISE: u32 = RISE_MASK;
+/// Word 3's bits that are not the envelope's: what the colour morph owns.
+const PARENT_BITS: u32 = !(RISE_MASK << RISE_SHIFT);
 
 /// The largest morph delta a vertex can carry, in blocks.
 pub const MAX_MORPH_DELTA: f32 = ((1i32 << (MORPH_DELTA_BITS - 1)) - 1) as f32 * MORPH_DELTA_STEP;
@@ -160,7 +174,7 @@ pub const MAX_MORPH_DELTA: f32 = ((1i32 << (MORPH_DELTA_BITS - 1)) - 1) as f32 *
 /// word 0:  x:10  y:10  z:10  ao:2
 /// word 1:  tex_layer:12  face:3  u:8  v:8  latent:1
 /// word 2:  node_index:16  corner_u:1  corner_v:1  ao_width_log2:2  morph_level:2  morph_delta:10
-/// word 3:  parent_layer:12  parent_open:8  has_parent:1  (11 spare)
+/// word 3:  parent_layer:12  parent_open:8  has_parent:1  rise:10  (1 spare)
 /// ```
 ///
 /// Word 3 is the colour morph ([`Vertex::with_parent`]): the texture layer
@@ -363,15 +377,46 @@ impl Vertex {
         debug_assert!(layer <= PARENT_LAYER_MASK, "parent layer out of range");
         let open = (openness.clamp(0.0, 1.0) * PARENT_OPEN_STEPS).round() as u32;
         Self {
-            packed3: layer | (open << PARENT_OPEN_SHIFT) | HAS_PARENT_BIT,
+            packed3: (self.packed3 & !PARENT_BITS)
+                | layer
+                | (open << PARENT_OPEN_SHIFT)
+                | HAS_PARENT_BIT,
             ..self
         }
     }
 
-    /// Returns a copy of this vertex with no parent (word 3 cleared): drawn
-    /// in its own colours whatever its morph.
+    /// Returns a copy of this vertex with no parent (the colour morph's part
+    /// of word 3 cleared): drawn in its own colours whatever its morph. Its
+    /// rise ([`with_rise`](Self::with_rise)) is kept.
     pub fn without_parent(self) -> Self {
-        Self { packed3: 0, ..self }
+        Self {
+            packed3: self.packed3 & !PARENT_BITS,
+            ..self
+        }
+    }
+
+    /// Returns a copy of this vertex of a top face carrying how far, in whole
+    /// blocks, the face rises when its node is drawn **late** -- nearer the
+    /// camera than the distance at which it should already have been
+    /// replaced by finer nodes (issue #423, the envelope;
+    /// `docs/PHASE3_ARCHITECTURE.md` §9.18): to the highest column under the
+    /// face, which no finer level draws ground above. Word 3's bits 21-30.
+    /// `mesh.wgsl` never reads it; only the cover pass (`cover.wgsl`) does,
+    /// for late nodes. A rise past [`MAX_RISE`] is stored as it (a debug
+    /// build refuses it): the generator's columns never stand that far
+    /// apart, and a mesh worker must not stop over it.
+    pub fn with_rise(self, rise: u32) -> Self {
+        debug_assert!(rise <= MAX_RISE, "a rise of {rise} blocks does not fit");
+        Self {
+            packed3: (self.packed3 & PARENT_BITS) | (rise.min(MAX_RISE) << RISE_SHIFT),
+            ..self
+        }
+    }
+
+    /// The rise [`with_rise`](Self::with_rise) set, in blocks; 0 for a
+    /// vertex nobody has called it on.
+    pub fn rise(self) -> u32 {
+        (self.packed3 >> RISE_SHIFT) & RISE_MASK
     }
 
     /// What [`with_parent`](Self::with_parent) set: `(layer, openness)`,
@@ -394,6 +439,35 @@ impl Vertex {
             packed1: (self.packed1 & !(EXTENT_MASK << V_SHIFT)) | (v << V_SHIFT),
             ..self
         }
+    }
+
+    /// Returns a copy of this vertex with both tile fields set: for a top
+    /// face's corner, the face's extent ([`Mesh::bake_rises`]), from which
+    /// the corner's own tile coordinate follows by its corner bits
+    /// ([`tile`](Self::tile)).
+    pub fn with_tile(self, u: u32, v: u32) -> Self {
+        debug_assert!(u <= EXTENT_MASK && v <= EXTENT_MASK, "u/v out of range");
+        Self {
+            packed1: (self.packed1 & !((EXTENT_MASK << U_SHIFT) | (EXTENT_MASK << V_SHIFT)))
+                | (u << U_SHIFT)
+                | (v << V_SHIFT),
+            ..self
+        }
+    }
+
+    /// This corner's own tile coordinate, as `mesh.wgsl` draws it: its tile
+    /// fields, but on a top face ([`Face::PosY`]) only on the high side of
+    /// each axis ([`corner`](Self::corner)) and 0 on the low side -- a top
+    /// face's corners may all carry the face's extent ([`Mesh::bake_rises`]).
+    pub fn tile(self) -> (u32, u32) {
+        if self.face() != Face::PosY {
+            return (self.u(), self.v());
+        }
+        let (u_max, v_max) = self.corner();
+        (
+            if u_max { self.u() } else { 0 },
+            if v_max { self.v() } else { 0 },
+        )
     }
 
     /// Returns a copy of this vertex drawn from texture layer `layer`.
@@ -459,9 +533,130 @@ pub struct Mesh {
     pub face_indices: [u32; 6],
 }
 
+/// What a coarse node's top faces rise to when the node is drawn **late**
+/// (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.18): per lattice column,
+/// the node-local face row (a block's top, in blocks from the node's floor)
+/// of the highest column under it -- the max rule's top for the cell, which
+/// no finer level draws ground above, at any morph factor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Envelope {
+    /// Lattice columns along x and z (16 for a node).
+    pub n: i32,
+    /// Blocks per lattice column, along x and z: the node's cell width.
+    pub cell: i32,
+    /// The envelope's face row per column, at `z * n + x`.
+    pub rows: Vec<i32>,
+}
+
+impl Envelope {
+    /// The envelope's face row over the lattice column `(x, z)`.
+    pub fn row(&self, x: i32, z: i32) -> i32 {
+        self.rows[(z * self.n + x) as usize]
+    }
+}
+
 impl Mesh {
     pub fn triangle_count(&self) -> usize {
         self.indices.len() / 3
+    }
+
+    /// Bake into every top face ([`Face::PosY`]) how far it rises when its
+    /// node is drawn late ([`Vertex::with_rise`]): to the highest envelope
+    /// row over the lattice columns it covers, less its own row -- the max
+    /// over the cells a merged face spans, so no cell under it is left
+    /// short -- and 0 where it already stands as high. And the face's extent
+    /// at every corner ([`Vertex::with_tile`]; each corner's own tile
+    /// coordinate is drawn from it, [`Vertex::tile`]). A face's four
+    /// vertices are its own (the greedy mesher emits four per quad), so the
+    /// rise of one face never reaches another. Faces of other directions
+    /// are left as they are: the cover pass raises tops and closes their
+    /// sides itself (`cover.wgsl`). In a mesh grouped by face
+    /// ([`group_by_face`](Self::group_by_face), as the mesher leaves every
+    /// mesh) the tops that rise go first in their run, which is all the
+    /// cover pass draws ([`rising_tops`](Self::rising_tops)).
+    pub fn bake_rises(&mut self, envelope: &Envelope) {
+        debug_assert_eq!(self.indices.len() % 6, 0, "a mesh of whole quads");
+        let span = |lo: u32, hi: u32| {
+            let first = lo as i32 / envelope.cell;
+            let last = (hi as i32 + envelope.cell - 1) / envelope.cell;
+            first.clamp(0, envelope.n)..last.clamp(0, envelope.n)
+        };
+        for q in 0..self.indices.len() / 6 {
+            let quad = &self.indices[q * 6..q * 6 + 6];
+            let first = self.vertices[quad[0] as usize];
+            if first.face() != Face::PosY {
+                continue;
+            }
+            let mut corners: Vec<u32> = quad.to_vec();
+            corners.sort_unstable();
+            corners.dedup();
+            let at = |i: &u32| self.vertices[*i as usize];
+            let (x0, x1) = corners
+                .iter()
+                .map(at)
+                .fold((u32::MAX, 0), |(a, b), v| (a.min(v.x()), b.max(v.x())));
+            let (z0, z1) = corners
+                .iter()
+                .map(at)
+                .fold((u32::MAX, 0), |(a, b), v| (a.min(v.z()), b.max(v.z())));
+            let row = first.y() as i32;
+            let high = span(z0, z1)
+                .flat_map(|z| span(x0, x1).map(move |x| (x, z)))
+                .map(|(x, z)| envelope.row(x, z))
+                .max()
+                .unwrap_or(row);
+            let rise = (high - row).max(0) as u32;
+            // Every corner carries the face's extent (along z in `u`, along x
+            // in `v`, as the mesher tiles a top), so the cover pass can wall
+            // the face from any one of them; `mesh.wgsl` draws each corner's
+            // own tile coordinate from it by the corner bits (`Vertex::tile`).
+            let extent = (z1 - z0, x1 - x0);
+            for i in corners {
+                let v = &mut self.vertices[i as usize];
+                *v = v.with_rise(rise).with_tile(extent.0, extent.1);
+            }
+        }
+        // The tops that rise first in their run, each side in the order it
+        // was: the cover pass draws only them ([`rising_tops`](Self::rising_tops)),
+        // the main pass the run whole. Its order shows only where two
+        // coplanar tops' crack seals overlap (`mesh.wgsl`'s `CRACK_SEAL`, a
+        // twentieth of a pixel each side): which of them wins that sliver.
+        if let Some((start, end)) = self.top_run() {
+            let vertices = &self.vertices;
+            let (rising, flat): (Vec<&[u32]>, Vec<&[u32]>) = self.indices[start..end]
+                .chunks(6)
+                .partition(|q| vertices[q[0] as usize].rise() > 0);
+            let ordered: Vec<u32> = rising.into_iter().chain(flat).flatten().copied().collect();
+            self.indices[start..end].copy_from_slice(&ordered);
+        }
+    }
+
+    /// The run of the top faces' indices ([`Face::PosY`]) in a mesh grouped
+    /// by face, as `start..end`; `None` for one that is not.
+    fn top_run(&self) -> Option<(usize, usize)> {
+        if !self.is_grouped_by_face() {
+            return None;
+        }
+        let k = Face::DRAW_ORDER
+            .iter()
+            .position(|&f| f == Face::PosY)
+            .expect("the tops are drawn");
+        let start: usize = self.face_indices[..k].iter().map(|&n| n as usize).sum();
+        Some((start, start + self.face_indices[k] as usize))
+    }
+
+    /// **The top faces that rise when the node is drawn late**, as
+    /// `(first_index, index_count)`: the start of the top faces' run, where
+    /// [`bake_rises`](Self::bake_rises) puts them -- what the cover pass
+    /// draws (issue #423); a count of 0 for a mesh none of whose tops rise,
+    /// `None` for a mesh not grouped by face.
+    pub fn rising_tops(&self) -> Option<(u32, u32)> {
+        let (start, end) = self.top_run()?;
+        let rising = self.indices[start..end]
+            .chunks(6)
+            .take_while(|q| self.vertices[q[0] as usize].rise() > 0)
+            .count();
+        Some((start as u32, (rising * 6) as u32))
     }
 
     /// Reorder the quads so all of one [`Face`] direction come together, in
@@ -496,6 +691,36 @@ mod tests {
     #[test]
     fn vertex_is_sixteen_bytes() {
         assert_eq!(std::mem::size_of::<Vertex>(), 16);
+    }
+
+    /// The envelope's rise (issue #423) round-trips in word 3 beside the
+    /// colour morph, each leaving the other as it was, and a top face's
+    /// corner draws its own tile coordinate from the face's extent.
+    #[test]
+    fn a_vertex_carries_its_rise_beside_its_parent() {
+        let base = Vertex::new(16, 7, 32, 2, Face::PosY, 9, 12, 20)
+            .with_corner(true, false)
+            .with_morph(1, 1.5);
+        for rise in [0, 1, 8, 300, MAX_RISE] {
+            let v = base.with_rise(rise).with_parent(4095, 1.0);
+            assert_eq!(v.rise(), rise);
+            assert_eq!(v.parent(), Some((4095, 1.0)), "the parent keeps the rise");
+            let v = v.with_rise(rise / 2).without_parent();
+            assert_eq!((v.rise(), v.parent()), (rise / 2, None));
+            assert_eq!(
+                v.with_parent(3, 0.0).with_rise(rise).parent(),
+                Some((3, 0.0))
+            );
+            assert_eq!((v.morph_level(), v.morph_delta()), (1, 1.5));
+        }
+        assert_eq!(base.rise(), 0);
+        // The face's extent at a corner high along u and low along v.
+        let v = base.with_tile(12, 20);
+        assert_eq!(v.tile(), (12, 0));
+        assert_eq!(v.with_corner(false, true).tile(), (0, 20));
+        // A wall's corner is drawn by its fields as they are.
+        let wall = Vertex::new(0, 0, 0, 0, Face::PosX, 0, 5, 6).with_corner(false, false);
+        assert_eq!(wall.tile(), (5, 6));
     }
 
     /// The distance morph's bits (issue #380's study) round-trip -- a

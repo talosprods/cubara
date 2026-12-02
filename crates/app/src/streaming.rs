@@ -856,6 +856,7 @@ pub(crate) fn tree_placements(
             base: [t.site.x, t.site.base, t.site.z],
             height: t.site.height,
             morph: t.morph,
+            rise: t.rise,
         })
         .collect()
 }
@@ -2265,16 +2266,27 @@ mod tests {
                 canopy_radius: 2,
             },
             morph,
+            rise: morph.abs() + 1,
         };
         let placed = tree_placements(&[tree(10, -20, 31, 4, -2), tree(-7, 3, 55, 6, 3)]);
         assert_eq!(placed.len(), 2);
         assert_eq!(
-            (placed[0].base, placed[0].height, placed[0].morph),
-            ([10, 31, -20], 4, -2)
+            (
+                placed[0].base,
+                placed[0].height,
+                placed[0].morph,
+                placed[0].rise
+            ),
+            ([10, 31, -20], 4, -2, 3)
         );
         assert_eq!(
-            (placed[1].base, placed[1].height, placed[1].morph),
-            ([-7, 55, 3], 6, 3)
+            (
+                placed[1].base,
+                placed[1].height,
+                placed[1].morph,
+                placed[1].rise
+            ),
+            ([-7, 55, 3], 6, 3, 4)
         );
     }
 

@@ -241,6 +241,7 @@ fn rebase_cost_report() {
                 base: [origin[0] + 1, origin[1] + 1, origin[2] + 1],
                 height: 5,
                 morph: 0,
+                rise: 0,
             }]
         } else {
             Vec::new()

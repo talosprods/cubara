@@ -1663,7 +1663,8 @@ impl Renderer {
         // frustum, re-filtering which resident node's trees actually draw
         // this frame -- cheap even every frame, since what it re-uploads is
         // at most a few hundred `[f32; 3]`s.
-        self.trees.prepare(&self.device, &self.queue, &self.frustum);
+        self.trees
+            .prepare(&self.device, &self.queue, &self.frustum, self.arena.late());
         let encoding = Instant::now();
         work.trees = encoding - listing_trees;
 
@@ -2039,18 +2040,84 @@ pub fn camera_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout 
 /// group (it's tied to chunk residency); this layout is shared between that
 /// and the pipeline so the two stay structurally compatible.
 pub fn origins_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let storage = |binding| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::VERTEX,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("node-origins-bgl"),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only: true },
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        }],
+        // 0: each node's origin; 1: how late each node stands (issue #423,
+        // `crate::late`), which the cover pass and the trees read.
+        entries: &[storage(0), storage(1)],
+    })
+}
+
+/// The cover pass's pipeline (`cover.wgsl`, issue #423): the terrain's
+/// vertices and bind groups, each top face of a late node that rises drawn
+/// as three instances -- the face raised and the walls on the eye's side --
+/// each only where it faces the eye, which the shader decides (a wall's
+/// winding is not kept, so the rasterizer culls nothing). Lit from the frame uniform like the
+/// trees (no `override` constants), so a lighting change rebuilds nothing
+/// here. Drawn directly, never indirectly: it reads `instance_index`
+/// (`scripts/check-architecture.sh`'s Rule 5). How late each node stands
+/// is the origins group's second binding ([`origins_bind_group_layout`]).
+pub fn build_cover_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    camera_bgl: &wgpu::BindGroupLayout,
+    origins_bgl: &wgpu::BindGroupLayout,
+    textures_bgl: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("cover-shader"),
+        source: wgpu::ShaderSource::Wgsl(crate::haze::COVER_WGSL.into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("cover-layout"),
+        bind_group_layouts: &[Some(camera_bgl), Some(origins_bgl), Some(textures_bgl)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("cover-pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_cover"),
+            buffers: &[Some(vertex_layout())],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_cover"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
     })
 }
 
@@ -2424,13 +2491,14 @@ pub fn build_figure_pipeline(
     })
 }
 
-const TREE_VERTEX_ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+const TREE_VERTEX_ATTRS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
     0 => Float32x3, // position
     1 => Float32x3, // normal
     2 => Float32x2, // uv
     3 => Float32,   // layer
     4 => Float32x3, // color
     5 => Float32,   // open
+    9 => Float32,   // upper: lifted when the node is drawn late (#423)
 ];
 
 /// One tree-model vertex (`crate::trees::TreeVertex`): local position,
@@ -2444,9 +2512,10 @@ pub const fn tree_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
-const TREE_INSTANCE_ATTRS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![
+const TREE_INSTANCE_ATTRS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![
     6 => Float32x3, // position, relative to the node's origin
     7 => Uint32,    // node_index into `node_origins`, and the morph
+    8 => Float32,   // rise: how far it sweeps up when its node is late (#423)
 ];
 
 /// One tree instance (`crate::trees::TreeInstance`): a node-relative
@@ -3203,6 +3272,7 @@ mod tests {
                     base,
                     height: 5,
                     morph: 0,
+                    rise: 0,
                 })
                 .collect(),
             id,

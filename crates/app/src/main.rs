@@ -31,6 +31,8 @@ mod flight;
 mod frame_work;
 mod game;
 #[cfg(test)]
+mod late_cover;
+#[cfg(test)]
 mod lod_probe;
 #[cfg(test)]
 mod mountain_pixels;
