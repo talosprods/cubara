@@ -1323,7 +1323,7 @@ mod tests {
         // far terrain has none of it ([`LEFT_HOLES`]).
         let (pixels, frames, most, last) = report.left_holes();
         println!(
-            "the ground left behind: {pixels} pixels, showed nothing in {frames} frames, at most \\
+            "the ground left behind: {pixels} pixels, showed nothing in {frames} frames, at most \
              {most} pixels, the last at {last:?} s"
         );
         assert!(
@@ -1332,7 +1332,7 @@ mod tests {
         );
         assert!(
             f64::from(most) <= LEFT_HOLES * f64::from(pixels),
-            "{most} of the {pixels} pixels of ground the old box left behind showed nothing \\
+            "{most} of the {pixels} pixels of ground the old box left behind showed nothing \
              in one frame, the last at {last:?} s"
         );
     }
