@@ -38,6 +38,11 @@
 //!   `strip_standin` GPU tests started together at the end of the run; the
 //!   rerun of the same commit passed. The same shape again, which is why
 //!   the app's GPU tests share it now (#475).
+//! - #483's CI on main (`swap_slide.rs`, lavapipe), before that binary's
+//!   GPU tests took this lock: SIGSEGV (signal 11, no panic) 1.3 s after
+//!   `running 2 tests`, both tests opening a device at once; the next
+//!   commits' runs passed. `offscreen.rs` had the same shape (two GPU tests,
+//!   no lock), so both take it now.
 //!
 //! This is a test-harness lock, not simulation state: `ARCHITECTURE.md` Rule
 //! 2 ("no ambient state") governs the engine and render crates, not a fixture
