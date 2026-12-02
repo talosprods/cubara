@@ -4004,9 +4004,11 @@ the bands they measure **the ground a jump leaves behind**
 (`reload::left_behind`): the pixels whose ground the old box drew and the
 new one does not -- #466's symptom, which the far band's 2% bound cannot
 see at this size: with rule 3 off, 100 of its 8,356 pixels showed nothing
-for 1.5 s, 1.3% of the far band. With it, at most 4 did (a far patch drawn
-meanwhile whose skyline is not the finished frame's); the test allows
-0.25% (`LEFT_HOLES`, chosen, not derived). At the machine's own thread
+for 1.5 s, 1.3% of the far band. With it, at most 4 did, and only in frames
+while nodes still waited: ground the old box's nodes had not drawn
+themselves -- most likely hidden from the old eye, so first load (§9.10) --
+and the far terrain not yet either. The test allows 0.25% (`LEFT_HOLES`,
+chosen, not derived). At the machine's own thread
 budget, other tests running beside them: 5 km 0 of 506 frames outside-in,
 the far band without holes from 0.19 s; 1.5 km 0 of 556, the far band's
 worst frame 29 of its 9,576 pixels, nodes waiting for the far terrain to
