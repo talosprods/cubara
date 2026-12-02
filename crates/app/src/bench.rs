@@ -1457,6 +1457,8 @@ mod tests {
     /// -- reading either would be reading a buffer that isn't mapped.
     #[test]
     fn take_ms_only_returns_a_value_once_the_slot_has_actually_finished_mapping() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         const TEST_NAME: &str =
             "take_ms_only_returns_a_value_once_the_slot_has_actually_finished_mapping";
         let (device, queue) = match test_gpu_timer_device() {

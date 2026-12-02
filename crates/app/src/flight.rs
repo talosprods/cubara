@@ -2867,6 +2867,8 @@ mod tests {
     #[test]
     #[ignore = "the gate's four flights, minutes: cargo test --release -p cubara the_gate_flights_show -- --ignored --nocapture"]
     fn the_gate_flights_show_no_land_drawn_before_as_nothing() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let _ = env_logger::builder().is_test(true).try_init();
         let names = std::env::var("CUBARA_FLIGHTS").unwrap_or_else(|_| "low,high,down,peak".into());
         let dumps = std::env::var("CUBARA_FLIGHT_FRAMES")
@@ -3042,6 +3044,8 @@ mod tests {
     #[test]
     #[ignore = "GPU, settles the down flight's eyes from nothing: cargo test --release -p cubara the_down_flights_pit_floor -- --ignored --nocapture"]
     fn the_down_flights_pit_floor_shows_nothing_through_it_settled() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let _ = env_logger::builder().is_test(true).try_init();
         let down = gate_flight("down");
         let mut poses = vec![(
@@ -3118,6 +3122,8 @@ mod tests {
     #[test]
     #[ignore = "GPU, settles eyes from nothing: cargo test --release -p cubara settled_frames_show -- --ignored --nocapture"]
     fn settled_frames_show_nothing_through_land() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let _ = env_logger::builder().is_test(true).try_init();
         let mut poses: Vec<(String, [f32; 3], [f32; 3])> = Vec::new();
         for gate in crate::bench::GATE_EYES {
@@ -3168,6 +3174,8 @@ mod tests {
     #[test]
     #[ignore = "a slow machine flies the gate's low flight, minutes: cargo test --release -p cubara a_slow_machine -- --ignored --nocapture"]
     fn a_slow_machine_shows_no_land_drawn_before_as_nothing() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let _ = env_logger::builder().is_test(true).try_init();
         // `CUBARA_SLOW_FLIGHT=high|down|peak`: another of the gate's four
         // flights (the low one by default).
@@ -3506,6 +3514,8 @@ mod tests {
     #[test]
     #[ignore = "a measurement, minutes: cargo test --release -p cubara print_swap_pop -- --ignored --nocapture"]
     fn print_swap_pop() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let _ = env_logger::builder().is_test(true).try_init();
         let flight = Flight {
             start: [8.0, 120.0, 8.0],
@@ -4685,6 +4695,8 @@ mod tests {
     /// skips.
     #[test]
     fn a_flight_frames_work_holds_the_renderers_own_split() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let f = Flight {
             quality: FarQuality::Off,
             ..flight()

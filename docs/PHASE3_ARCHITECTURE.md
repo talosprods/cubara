@@ -1669,7 +1669,8 @@ to the vertex's slab** -- the rows of the parent-level node holding the
 node that draws it (`morph::slab_gap`, `slab_height`: 32, 64 and 128 blocks
 for levels 0, 1 and 2). `morph::morph_metric(at, row, level, eye, squash)`
 takes a row of that node; `morph.wgsl`'s `morph_factor(at, row, level)`
-does the same, `mesh.wgsl` passing the node's floor (its origin, relative to
+does the same (on the GPU, held to the twin by `morph_parity` since #475),
+`mesh.wgsl` passing the node's floor (its origin, relative to
 the render anchor -- a multiple of 4,096, so every slab is found exactly)
 and `trees.wgsl` the block under the trunk (a row of the node that draws the
 ground's top there, whichever node draws the tree, so a tree and the top
@@ -3440,7 +3441,7 @@ The owner's play-test of 2026-11-14 was about pixels: "from afar it is mostly st
 - **The bounds**, all chosen, not derived, just over the measured:
   - against level 0 from the same eye: 0.5, 1.0, 3.0 and 5.0 points at levels 0 to 3 (measured 0.0, 0.6, 2.4 and 4.3);
   - against the nearest frame: 5.5 points (measured 4.9).
-- **Seen red.** Main's material rule is 23 and 40 points over at levels 2 and 3. `the_mountain_pixels_see_the_old_material_rule` keeps that true: a coarse side by its depth below its cell's own top, a coarse top the surface block.
+- **Seen red.** Main's material rule is 23 and 40 points over at levels 2 and 3. `the_mountain_pixels_see_the_old_material_rule` keeps that true: a coarse side by its depth below its cell's own top, a coarse top the surface block. Since #475 it asks for each bound by its kind (`mountain_pixels::Bound`), against level 0 and against the nearest frame, at levels 2 and 3 both; it matched the near-against-far message's text before, and the bound against level 0 could be deleted with every test green.
 - **What it does not see**: the distance morph, trees, the far terrain, light and texture. It counts materials, not colours.
 
 ### 9.16 Trees past the voxel rings (#433 item 1)
