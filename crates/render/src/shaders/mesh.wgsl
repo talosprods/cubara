@@ -239,7 +239,23 @@ fn vs_main(in: VsIn) -> VsOut {
     let blend = select(0.0, clamp(2.0 * colour_morph - 1.0, 0.0, 1.0), parent_layer != tex_layer);
 
     var out: VsOut;
-    out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
+    // A node drawn below its place loses every depth tie (issue #380
+    // amendment H). A detail swap's slide draws two nodes over one ground,
+    // one of them lifted (`node_lifted`): the other stands at its place,
+    // the cover (`crates/render/src/fade.rs`), and the two meshes' walls lie
+    // in one plane with their textures a lift apart. Two meshes interpolate
+    // one plane's depth only up to rounding, so which of them a pixel shows
+    // would be arbitrary and change every frame as the lift does -- a
+    // flicker the swap at once never shows. Moved back by
+    // `LIFTED_DEPTH_SCALE` (`morph.wgsl`), the lifted node shows only where
+    // it stands above the cover, which is what the slide is for. At rest no
+    // node is lifted and `select` hands `clip.z` back untouched, bit for bit.
+    let clip = frame.view_proj * vec4<f32>(world_pos, 1.0);
+    out.clip_pos = vec4<f32>(
+        clip.xy,
+        select(clip.z, clip.z * LIFTED_DEPTH_SCALE, node_lifted(node_origin.y)),
+        clip.w,
+    );
     out.normal = FACE_NORMALS[face];
     out.ao_haze = vec3<f32>(lit_ao, haze_amount(frame.eye.xyz, world_pos, frame.haze, frame.anchor.y), blend);
     out.uv = vec2<f32>(u, v);

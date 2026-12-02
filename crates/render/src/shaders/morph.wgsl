@@ -47,3 +47,22 @@ fn morph_factor(at: vec3<f32>, row: f32, level: u32) -> f32 {
 fn node_floor(y: f32) -> f32 {
     return round(y / 16.0) * 16.0;
 }
+
+// Whether the node whose origin, relative to the anchor, is `y` is drawn
+// below its place -- sliding in a detail swap (issue #380 amendment H): its
+// origin is its floor exactly when it is not (`node_floor`; a node at rest
+// stands on a multiple of 16 blocks, an exact `f32`). A lift too small to
+// move the origin's `f32` at all reads as none, and draws nothing other
+// than the node at its place. `cubara_render::node_lifted` is its CPU twin.
+fn node_lifted(y: f32) -> bool {
+    return y != node_floor(y);
+}
+
+// How far back a lifted node's depth is drawn (issue #380 amendment H):
+// `mesh.wgsl` multiplies its clip `z` by this, so under reverse-z it moves
+// 2^-18 of its depth farther -- 32 to 64 ulps of a depth value, against the
+// few by which two meshes' interpolations of one plane differ; 0.0008
+// blocks at 200, 0.004 at 1,000 -- and loses every depth tie with a node at
+// its place. 1 - 2^-18 is an exact `f32`. **Chosen, not derived.** `x`, `y`
+// and `w` are untouched, so what a node covers is too.
+const LIFTED_DEPTH_SCALE: f32 = 1.0 - 1.0 / 262144.0;

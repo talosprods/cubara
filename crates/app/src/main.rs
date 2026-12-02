@@ -168,8 +168,9 @@ struct App {
     /// looking at the two side by side.
     no_morph: bool,
     /// How long a detail swap slides (issue #380, R6): the game's
-    /// `cubara_render::FADE`, or `--swap-fade-ms N` (0: every swap at once,
-    /// as before -- to see the two side by side, and the flights' A/B).
+    /// [`GAME_SWAP_FADE`] (0: every swap at once), or `--swap-fade-ms N`
+    /// (`cubara_render::FADE`, 250, slides -- to see the two side by side,
+    /// and the flights' A/B).
     swap_fade: std::time::Duration,
     /// `--far-trees off`: bare far ground, as before issue #433 item 1 --
     /// the same binary drawn both ways, to look at or measure.
@@ -1710,13 +1711,24 @@ fn main() {
     event_loop.run_app(&mut app).expect("run app");
 }
 
+/// How long a detail swap slides in the game, unless asked otherwise:
+/// **not at all** -- every swap at once, as before R6 (issue #380
+/// amendment H, decision 6). With a node below its place losing every
+/// depth tie, the slide made the pop measure's on-time swaps no worse in 7
+/// of 8 steps but worse in one (step 6, 847 changed pixels against 757, in
+/// every run; `docs/PHASE3_ARCHITECTURE.md` §9.17), and the decision was
+/// that the default slides only if no step got worse.
+/// `--swap-fade-ms 250` ([`cubara_render::FADE`]) turns it on. The flights
+/// (`flight::gate_flight`) default to it too.
+pub(crate) const GAME_SWAP_FADE: std::time::Duration = std::time::Duration::ZERO;
+
 /// How long a detail swap slides (issue #380, R6): `--swap-fade-ms N`, or
-/// the game's [`cubara_render::FADE`]. 0 swaps at once, as before R6. A
-/// value that is not a whole number of milliseconds stops the run rather
-/// than falling back, like `--size`.
+/// the game's [`GAME_SWAP_FADE`]. 0 swaps at once, as before R6. A value
+/// that is not a whole number of milliseconds stops the run rather than
+/// falling back, like `--size`.
 fn swap_fade_of(args: &[String]) -> std::time::Duration {
     let Some(i) = args.iter().position(|a| a == "--swap-fade-ms") else {
-        return cubara_render::FADE;
+        return GAME_SWAP_FADE;
     };
     match args.get(i + 1).and_then(|v| v.parse::<u64>().ok()) {
         Some(ms) => std::time::Duration::from_millis(ms),
@@ -1732,11 +1744,17 @@ mod tests {
     use super::*;
 
     /// `--swap-fade-ms N` sets how long a detail swap slides (#380); with
-    /// none the game's fade, and 0 is every swap at once.
+    /// none the game's, which is every swap at once since amendment H's
+    /// measurement (decision 6), and 0 is every swap at once.
     #[test]
     fn the_swap_fade_is_the_games_unless_asked_otherwise() {
+        const _: () = assert!(GAME_SWAP_FADE.is_zero());
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(swap_fade_of(&args(&["cubara"])), cubara_render::FADE);
+        assert_eq!(swap_fade_of(&args(&["cubara"])), GAME_SWAP_FADE);
+        assert_eq!(
+            swap_fade_of(&args(&["cubara", "--swap-fade-ms", "250"])),
+            cubara_render::FADE
+        );
         assert_eq!(
             swap_fade_of(&args(&["cubara", "--swap-fade-ms", "0"])),
             std::time::Duration::ZERO

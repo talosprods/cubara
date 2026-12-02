@@ -316,6 +316,18 @@ pub fn node_floor(lifted_y: f32) -> f32 {
     (lifted_y / 16.0).round_ties_even() * 16.0
 }
 
+/// Whether the node whose origin is `y` (anchor-relative, blocks) is drawn
+/// below its place -- sliding in a detail swap: `mesh.wgsl`'s `node_lifted`
+/// (`morph.wgsl`), on the CPU. A node at rest stands on its floor, a
+/// multiple of 16 blocks and an exact `f32`, so this is true exactly while a
+/// lift moves its origin (issue #380 amendment H: such a node loses every
+/// depth tie, `LIFTED_DEPTH_SCALE`). A lift too small to change the
+/// origin's `f32` reads as none -- and draws nothing but the node at its
+/// place.
+pub fn node_lifted(y: f32) -> bool {
+    y != node_floor(y)
+}
+
 /// How far behind a face's plane the camera may be and still have the face
 /// drawn. The planes are exact; the eye is recovered from the view-projection
 /// matrix (`Frustum::eye`), good to about a thousandth of a block.
@@ -1287,6 +1299,43 @@ mod tests {
             .contains("morph_factor(on_lattice, node_floor(node_origin.y), morph_level)"));
         assert!(include_str!("shaders/trees.wgsl")
             .contains("let under = node_floor(origin.y) + in.instance_pos.y - 1.0;"));
+    }
+
+    /// `node_lifted`, the CPU twin of `morph.wgsl`'s (#380 amendment H): a
+    /// node is lifted exactly while its origin is below its floor -- at
+    /// every level's floors, negative ones included, for every lift a slide
+    /// makes -- and never at rest, which is what keeps every settled frame
+    /// bit for bit what it was. The swap slide's GPU test
+    /// (`an_on_time_swap_shows_nothing_while_it_slides`) is what sees the
+    /// rule drawn.
+    #[test]
+    fn a_node_is_lifted_exactly_while_it_stands_below_its_place() {
+        for level in 0..4u32 {
+            let height = 16i32 << level;
+            for k in -40..40 {
+                let floor = (k * height) as f32;
+                assert!(!node_lifted(floor), "level {level}: at rest on {floor}");
+                for lift in [-0.001, -0.01, -0.5, -1.0, -3.99, -4.0, -7.99] {
+                    assert!(
+                        node_lifted(floor + lift),
+                        "level {level}, floor {floor}, lift {lift}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// `mesh.wgsl` moves a lifted node's depth back by `morph.wgsl`'s
+    /// `LIFTED_DEPTH_SCALE` through `node_lifted`, the function
+    /// [`a_node_is_lifted_exactly_while_it_stands_below_its_place`] holds to
+    /// its CPU twin; nothing else of the clip position changes.
+    #[test]
+    fn the_terrain_shader_moves_only_a_lifted_nodes_depth_back() {
+        let morph = include_str!("shaders/morph.wgsl");
+        assert!(morph.contains("return y != node_floor(y);"));
+        assert!(morph.contains("const LIFTED_DEPTH_SCALE: f32 = 1.0 - 1.0 / 262144.0;"));
+        assert!(include_str!("shaders/mesh.wgsl")
+            .contains("select(clip.z, clip.z * LIFTED_DEPTH_SCALE, node_lifted(node_origin.y)),"));
     }
 
     /// A usage snapshot with headroom everywhere, so each test below only
