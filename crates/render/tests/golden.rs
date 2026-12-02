@@ -838,7 +838,7 @@ fn render_frustum_nodes(world: &World, shot: Shot, schedule: &[(u32, i32)]) -> O
     // Near the origin, so the `f64` eye is the `f32` one.
     let eye = eye.as_vec3();
     let frustum = Frustum::from_view_proj(CameraUniform::look_view_proj(
-        shot.width as f32 / shot.height as f32,
+        cubara_render::Viewport::new(shot.width, shot.height),
         eye,
         dir,
     ));
@@ -1230,7 +1230,7 @@ fn the_morph_opens_no_crack_at_the_cliff() {
             .expect("an offscreen renderer reads its frame back")
     };
     let to_world = cubara_render::CameraUniform::look_view_proj(
-        width as f32 / height as f32,
+        cubara_render::Viewport::new(width, height),
         eye.as_vec3(),
         look,
     )
@@ -2054,8 +2054,9 @@ fn hearts_show_health_including_a_half() {
     // PER_HEART)`) would pass `assert_golden` alone, exactly as the audit's
     // own wording predicts ("a half heart drawn full or empty changes far
     // fewer pixels"). `(373, 447, 20, 20)` is that heart's cell, computed
-    // from `queue_hearts`'s own layout (`HEART`=18, `GAP`=3, `MARGIN`=16,
-    // `HOTBAR`=48, `LIFT`=10; x0=248, y=448; heart 6 at x=374). Measured: 0
+    // from the HUD's layout (`cubara_render::ui::design`: `HEART`=18,
+    // `HEART_GAP`=3, `MARGIN`=16, `SLOT`=48, `HEART_LIFT`=10 at the reference
+    // scale; x0=248, y=448; heart 6 at x=374). Measured: 0
     // pixels differ from the golden here. Kept at 0, not just a
     // near-matching guess: flat `queue_rect` quads through `TextRenderer`'s
     // `Nearest`, no-mip sampler (see `hotbar`'s region above), so none of
@@ -3175,7 +3176,7 @@ fn every_level_of_far_culling_draws_the_same_pixels() {
             };
             // What each level sent: the renderer's own runs for this view.
             let view_proj = cubara_render::CameraUniform::look_view_proj(
-                SIZE.0 as f32 / SIZE.1 as f32,
+                cubara_render::Viewport::new(SIZE.0, SIZE.1),
                 eye,
                 look,
             );
@@ -4449,6 +4450,39 @@ fn a_forest_swaps_nothing_at_its_ring_edges() {
 /// this close a view (each tree tens of pixels; at 512 m a few, and the
 /// texture's mip is its mean).
 const FOREST_EDGE: [(f64, f64); 3] = [(0.12, 1.5), (0.01, 0.5), (0.02, 3.0)];
+
+/// **Three shapes of screen, as pins** (issue #394 decision 3: a few goldens
+/// at different sizes stay "only as visual pins" -- the properties are the
+/// sweeps in `cubara_render::ui` and the app's T1, T4 and far-terrain tests).
+/// One scene -- a view over the terrain with the HUD on it -- on a 16:9, a
+/// 32:9 and a laptop's 20:13 screen of the same rows. What they pin: Hor+
+/// (the 32:9 frame sees further to the sides and stretches nothing, the
+/// 20:13 one less), the hotbar and hearts at their size and centred on every
+/// shape (`cubara_render::ui::HudLayout`), the crosshair in the middle.
+#[test]
+fn three_shapes_of_screen() {
+    let world = World::new();
+    let eye = glam::vec3(8.0, 40.0, 8.0);
+    let target = glam::vec3(120.0, 15.0, 120.0);
+    for (name, width) in [
+        ("screen_16_9", 960),
+        ("screen_32_9", 1920),
+        ("screen_20_13", 831),
+    ] {
+        let shot = Shot {
+            width,
+            height: 540,
+            region_radius: 8,
+            orbit_t: 0.0,
+            camera: Some((eye.as_dvec3(), target - eye)),
+            hotbar: Some([None; 9]),
+            health: Some((13, 20)),
+            crosshair: true,
+            ..Shot::default()
+        };
+        assert_golden(name, &world, shot);
+    }
+}
 
 /// A wood as the voxel rings' last ring meets the far terrain (issue #433
 /// item 1): 512 blocks square -- four far patches of quads of 8, sixteen

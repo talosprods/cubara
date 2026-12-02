@@ -832,13 +832,15 @@ pub fn under_boxes(pixels: &[u32], width: u32, boxes: &[ScreenBox]) -> usize {
 
 /// The direction through the centre of pixel `(x, y)` of a `width` x
 /// `height` screen seen from a camera looking along `look` -- the renderer's
-/// own projection: a 60-degree vertical field of view, `Y` up. Normalised.
+/// own projection: the field of view of that screen's `Viewport` (one
+/// source, issue #394), `Y` up. Normalised.
 pub fn pixel_ray(look: [f32; 3], width: u32, height: u32, x: u32, y: u32) -> [f32; 3] {
     let forward = glam::Vec3::from(look).normalize_or(glam::Vec3::X);
     let right = forward.cross(glam::Vec3::Y).normalize_or(glam::Vec3::Z);
     let up = right.cross(forward);
-    let aspect = width as f32 / height.max(1) as f32;
-    let t = 30f32.to_radians().tan();
+    let view = cubara_render::Viewport::new(width, height);
+    let aspect = view.width_px as f32 / view.height_px as f32;
+    let t = (view.fov_y * 0.5).tan() as f32;
     let ndc_x = (x as f32 + 0.5) / width.max(1) as f32 * 2.0 - 1.0;
     let ndc_y = 1.0 - (y as f32 + 0.5) / height.max(1) as f32 * 2.0;
     (forward + right * (ndc_x * t * aspect) + up * (ndc_y * t))
@@ -1428,13 +1430,15 @@ impl WalkScript {
 pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkReport> {
     use crate::game::{load_item_registry, load_recipe_book, Game};
     let mut game = Game::new();
+    // The rings of this screen (issue #394).
+    let schedule = crate::streaming::game_schedule(&[cubara_render::Viewport::new(size.0, size.1)]);
     let (mut renderer, assets) = Renderer::offscreen(
         size.0,
         size.1,
         game.camera_pose(),
-        crate::arena_capacity::game_capacity(),
+        crate::arena_capacity::game_capacity(&schedule),
     )?;
-    renderer.set_morph(crate::streaming::morph_params());
+    renderer.set_morph(crate::streaming::morph_params(&schedule));
     renderer.set_swap_fade(cubara_render::FADE);
     let layers = assets.layers;
     let registry = Arc::new(assets.registry);
@@ -1449,6 +1453,7 @@ pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkR
         &crate::game::load_ore_registry(),
         move |name: &str| layers.layer_of(name),
         threads,
+        schedule,
     );
     let mut far = FarStreaming::new(game.world().seed(), FarQuality::High, threads)
         .with_trees(nodes.blocks())
@@ -1462,7 +1467,10 @@ pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkR
         let camera = game.camera_pose();
         let eye = camera.eye.as_vec3().to_array();
         nodes.update(renderer, game.world(), eye);
-        let voxels = nodes.voxel_box(renderer, eye);
+        let screen = renderer.viewport();
+        let voxels = nodes.voxel_box(renderer, eye, |prev, kept| {
+            far.draws_handed_back(screen, eye, prev, kept)
+        });
         far.update(renderer, eye, voxels);
         renderer.set_far_shown(nodes.far_in_sight(eye));
         renderer.render(
@@ -1562,17 +1570,22 @@ impl Streamed {
         threads: crate::threads::ThreadBudget,
     ) -> Option<Self> {
         let camera = pose(flight, flight.start);
+        // The rings of the flight's screen (issue #394).
+        let schedule = crate::streaming::game_schedule(&[cubara_render::Viewport::new(
+            flight.size.0,
+            flight.size.1,
+        )]);
         let (mut renderer, assets) = Renderer::offscreen(
             flight.size.0,
             flight.size.1,
             camera,
-            crate::arena_capacity::game_capacity(),
+            crate::arena_capacity::game_capacity(&schedule),
         )?;
         if !sky {
             renderer.set_clear_color(NOTHING);
         }
         if flight.morph {
-            renderer.set_morph(crate::streaming::morph_params());
+            renderer.set_morph(crate::streaming::morph_params(&schedule));
         }
         renderer.set_swap_fade(flight.swap_fade);
         let layers = assets.layers;
@@ -1583,6 +1596,7 @@ impl Streamed {
             &crate::game::load_ore_registry(),
             move |name: &str| layers.layer_of(name),
             threads,
+            schedule,
         );
         let world = Arc::new(World::new());
         let far = FarStreaming::new(world.seed(), flight.quality, threads)
@@ -1626,7 +1640,13 @@ impl Streamed {
         self.renderer.advance_fades(step);
         self.nodes
             .update_lapped(&mut self.renderer, &self.world, stream_eye, &mut laps);
-        let voxels = self.nodes.voxel_box(&self.renderer, stream_eye);
+        let screen = self.renderer.viewport();
+        let far = &self.far;
+        let voxels = self
+            .nodes
+            .voxel_box(&self.renderer, stream_eye, |prev, kept| {
+                far.draws_handed_back(screen, stream_eye, prev, kept)
+            });
         laps.lap(Phase::VoxelBox);
         self.far
             .update_lapped(&mut self.renderer, stream_eye, voxels, &mut laps);
@@ -1911,7 +1931,7 @@ pub fn fly_with(
     let clones_before = live.world.clone_generation();
     let budget = Duration::from_secs_f64(1.0 / flight.fps.max(1) as f64);
     let (width, height) = flight.size;
-    let aspect = width as f32 / height.max(1) as f32;
+    let screen = cubara_render::Viewport::new(width, height);
     // Per frame of the real-time pass: when and from where.
     let mut eyes: Vec<(f32, [f32; 3])> = Vec::new();
     // Per frame: the boxes, in blocks, of the nodes whose swap lag was open
@@ -1975,7 +1995,7 @@ pub fn fly_with(
             // The leavers' boxes are relative to the renderer's anchor
             // (issue #379), so they project through the same matrix it drew
             // with.
-            let vp = pose(flight, eye).view_proj(aspect, live.renderer.anchor());
+            let vp = pose(flight, eye).view_proj(screen, live.renderer.anchor());
             let boxes: Vec<ScreenBox> = swapped
                 .iter()
                 .filter_map(|b| screen_box(b.min.to_array(), b.max.to_array(), vp, width, height))
@@ -2057,6 +2077,9 @@ pub fn fly_with(
         seconds: start.elapsed().as_secs_f32(),
     };
     let arena_overflows = ArenaOverflows::of(live.renderer.arena_usage());
+    // The rings the flight streamed (its screen's, issue #394), for where
+    // the voxels' reach ends below.
+    let schedule = live.nodes.schedule();
     drop(live);
     let (candidates, counts) = holes.map_or((Vec::new(), Vec::new()), |h| {
         let counts = h.counts();
@@ -2102,7 +2125,7 @@ pub fn fly_with(
         // `open_swaps` holds world-space boxes (the streaming side has no
         // render anchor), so they project through the matrix against the
         // world origin; the flights run near it.
-        let vp = pose(flight, eye).view_proj(aspect, cubara_render::anchor::ORIGIN);
+        let vp = pose(flight, eye).view_proj(screen, cubara_render::anchor::ORIGIN);
         let open = &open_swaps[frame as usize];
         let late_boxes: Vec<ScreenBox> = open
             .iter()
@@ -2223,7 +2246,7 @@ pub fn fly_with(
                 let reach = {
                     let b = cubara_world::node::covered_box_3d(
                         cubara_voxel::ChunkCoord::from_world_pos(eye),
-                        cubara_world::node::DEFAULT_RING_SCHEDULE,
+                        &schedule,
                     );
                     (b.0.map(|c| (c * 16) as f32), b.1.map(|c| (c * 16) as f32))
                 };
@@ -2526,9 +2549,9 @@ fn draw_into_step(
     prev: &mut Option<Frame>,
 ) {
     let (width, height) = flight.size;
-    let aspect = aspect_of(flight.size);
+    let screen = cubara_render::Viewport::new(flight.size.0, flight.size.1);
     live.frame_at(flight, stream_eye, camera_eye, POP_STEP);
-    let vp = pose(flight, camera_eye).view_proj(aspect, live.renderer.anchor());
+    let vp = pose(flight, camera_eye).view_proj(screen, live.renderer.anchor());
     step.boxes.extend(
         live.renderer
             .swapped_out()
@@ -3934,7 +3957,10 @@ mod tests {
             eye: glam::DVec3::ZERO,
             look_dir: glam::Vec3::NEG_Z,
         }
-        .view_proj(16.0 / 9.0, cubara_render::anchor::ORIGIN);
+        .view_proj(
+            cubara_render::Viewport::new(1600, 900),
+            cubara_render::anchor::ORIGIN,
+        );
         let centred = screen_box([-1.0, -1.0, -11.0], [1.0, 1.0, -9.0], vp, 1600, 900).unwrap();
         assert!(centred.x0 < 800 && 800 < centred.x1, "{centred:?}");
         assert!(centred.y0 < 450 && 450 < centred.y1, "{centred:?}");
@@ -4199,7 +4225,10 @@ mod tests {
             eye: glam::DVec3::ZERO,
             look_dir: glam::Vec3::NEG_Z,
         }
-        .view_proj(w as f32 / h as f32, cubara_render::anchor::ORIGIN);
+        .view_proj(
+            cubara_render::Viewport::new(w, h),
+            cubara_render::anchor::ORIGIN,
+        );
         let b = screen_box((ray - 0.01).to_array(), (ray + 0.01).to_array(), vp, w, h).unwrap();
         assert!(b.contains(1200, 300), "{b:?}");
     }

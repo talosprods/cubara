@@ -1464,6 +1464,13 @@ impl FarTerrain {
         );
     }
 
+    /// The pixels a block stands tall at one block that the tint fades
+    /// the trees by ([`set_tree_tint`](Self::set_tree_tint)).
+    #[cfg(test)]
+    pub(crate) fn tint_faded_at(&self) -> f32 {
+        self.tint.fade[3]
+    }
+
     /// What the tops show of the trees no longer drawn one by one
     /// (`crate::far_trees`, issue #433 item 1), for a screen whose blocks
     /// stand `px_per_block` pixels tall at a distance of one block; `None`:
@@ -3072,7 +3079,9 @@ mod tests {
             "if standin {",
             "} else if wall {",
             "let behind = frame.eye.xyz + (sealed - frame.eye.xyz) * STANDIN_BEHIND;",
-            "out.clip_pos = frame.view_proj * vec4<f32>(select(sealed, behind, standin), 1.0);",
+            // The position drawn, before the seal's floor on screen (#469,
+            // `crate::seal`).
+            "m * vec4<f32>(select(sealed, behind, standin), 1.0),",
         ] {
             assert!(wgsl.contains(line), "far.wgsl no longer has: {line}");
         }
@@ -3616,7 +3625,8 @@ mod tests {
             "if world.z != side_z {",
             "world.x = world.x + f32(step_x) * tile.quad;",
             "world.z = side_z;",
-            "let sealed = world + outward * (seal * distance(world, frame.eye.xyz));",
+            "let push = seal * distance(world, frame.eye.xyz);",
+            "let sealed = world + outward * push;",
         ] {
             assert!(wgsl.contains(line), "far.wgsl no longer has: {line}");
         }

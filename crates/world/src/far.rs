@@ -153,10 +153,17 @@ pub struct FarView {
 
 /// The `split_ratio` that keeps a quad at most `pixels` wide on a screen
 /// `screen_height` pixels tall with a vertical field of view of `fov_y`
-/// radians.
+/// radians: [`split_ratio_at`] the angle of that many of its rows.
 pub fn split_ratio_for(pixels: f64, screen_height: f64, fov_y: f64) -> f64 {
     let pixel = fov_y / screen_height;
-    1.0 / (pixels * pixel * PATCH_QUADS as f64)
+    split_ratio_at(pixels * pixel)
+}
+
+/// The `split_ratio` that keeps a quad from ever looking wider than
+/// `quad_angle` radians from the eye: what a screen's pixels turn its
+/// quad size into (the app's `far_view_scaled`, issue #394).
+pub fn split_ratio_at(quad_angle: f64) -> f64 {
+    1.0 / (quad_angle * PATCH_QUADS as f64)
 }
 
 /// The lowest and highest top any level draws, in blocks: one above the

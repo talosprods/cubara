@@ -12,8 +12,9 @@ use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 use std::sync::Arc;
 
-use cubara_render::{Leaving, MeshedNode, NodeId, Renderer};
+use cubara_render::{Leaving, MeshedNode, NodeId, Renderer, Viewport};
 use cubara_voxel::{BlockRegistry, ChunkCoord};
+use cubara_world::far::Hole;
 use cubara_world::mesh::{sort_batch, BuiltNode, MeshPool};
 use cubara_world::node::{self, NodeKey};
 use cubara_world::visibility;
@@ -46,11 +47,58 @@ use crate::threads::{ThreadBudget, SEARCH_THREADS};
 /// would put it: level 0 now 128 blocks (`docs/PHASE3_ARCHITECTURE.md` §9.6.2).
 pub(crate) const VERTICAL_LOD_SQUASH: i32 = 2;
 
-/// The distance morph's bands for the game's ring schedule and squash
+/// The ring schedule the game streams: one ring per level, 0 to 3
+/// ([`node::RING_LEVELS`]), its radii worked out from the screen
+/// ([`game_schedule`]).
+pub(crate) type Schedule = [(u32, i32); node::RING_LEVELS];
+
+/// **The ring schedule the game draws on `views`** (issue #394: no
+/// resolution is special): [`node::ring_schedule`] at the angle of a row of
+/// the finest of them -- a frame on several views shares one selection
+/// (decision 2a), so its rings are the ones the finest view needs -- at the
+/// game's squash. The one place the game turns a screen into rings: the
+/// window, the flights, the benchmark and the screenshot all ask here.
+///
+/// On the gate's screen (1,080 rows at 60 degrees) this is
+/// [`node::DEFAULT_RING_SCHEDULE`]; on a screen of twice the rows every
+/// radius doubles.
+///
+/// On a screen finer than [`crate::arena_capacity::FINEST_RING_PIXEL`] the
+/// rings stop growing: one buffer of arena holds no more.
+pub(crate) fn game_schedule(views: &[Viewport]) -> Schedule {
+    let p = views
+        .iter()
+        .map(|v| v.rad_per_px_y())
+        .reduce(f64::min)
+        .expect("a frame is drawn on at least one view");
+    node::ring_schedule(
+        p.max(crate::arena_capacity::FINEST_RING_PIXEL),
+        VERTICAL_LOD_SQUASH,
+    )
+}
+
+/// **The rings the window's arena is made for** (issue #394; the review of
+/// #468): the largest any screen it can be drawn on asks for -- the
+/// window's own and every monitor attached ([`game_schedule`] over all of
+/// them: the finest decides). Made once, at start-up, so that a window
+/// moved to any of them, or made fullscreen there, needs no new arena:
+/// making one over drops every node, and the voxels' range is sky until it
+/// has meshed again (`NodeStreaming::follow_schedule`). Capped as every
+/// schedule is ([`crate::arena_capacity::FINEST_RING_PIXEL`]): never more
+/// than one buffer.
+pub(crate) fn arena_schedule(
+    window: Viewport,
+    monitors: impl IntoIterator<Item = Viewport>,
+) -> Schedule {
+    let views: Vec<Viewport> = std::iter::once(window).chain(monitors).collect();
+    game_schedule(&views)
+}
+
+/// The distance morph's bands for the game's ring `schedule` and squash
 /// (issue #380's study; `cubara_world::morph`): what the renderer moves
 /// each level's vertices to their parent's height over.
-pub(crate) fn morph_params() -> cubara_render::MorphParams {
-    morph_params_for(node::DEFAULT_RING_SCHEDULE, VERTICAL_LOD_SQUASH)
+pub(crate) fn morph_params(schedule: &node::RingSchedule) -> cubara_render::MorphParams {
+    morph_params_for(schedule, VERTICAL_LOD_SQUASH)
 }
 
 /// [`morph_params`] for any ring schedule.
@@ -67,13 +115,10 @@ pub(crate) fn morph_params_for(
 }
 
 /// How far the voxel nodes reach, in chunks: the outer edge of
-/// [`node::DEFAULT_RING_SCHEDULE`]'s last (coarsest) ring. Beyond it the far
-/// terrain takes over (`crate::far_streaming`).
-pub(crate) fn render_radius_chunks() -> i32 {
-    node::DEFAULT_RING_SCHEDULE
-        .last()
-        .expect("the ring schedule is never empty")
-        .1
+/// `schedule`'s last (coarsest) ring. Beyond it the far terrain takes over
+/// (`crate::far_streaming`).
+pub(crate) fn render_radius_chunks(schedule: &node::RingSchedule) -> i32 {
+    schedule.last().expect("the ring schedule is never empty").1
 }
 
 /// Whether what `node` joins is worth keeping while `desired` is the render
@@ -108,9 +153,10 @@ fn links_to_forget<S: BuildHasher>(
 }
 
 /// The level the selection's octree starts from
-/// (`cubara_world::node::desired_nodes_3d`): its coarsest ring's. Each node
-/// of it the selection takes, it tiles whole.
-const ROOT_LEVEL: u32 = node::DEFAULT_RING_SCHEDULE[node::DEFAULT_RING_SCHEDULE.len() - 1].0;
+/// (`cubara_world::node::desired_nodes_3d`): its coarsest ring's -- level 3
+/// on every screen ([`node::ring_schedule`] moves the radii, never the
+/// levels). Each node of it the selection takes, it tiles whole.
+const ROOT_LEVEL: u32 = (node::RING_LEVELS - 1) as u32;
 
 /// The node of [`ROOT_LEVEL`] that `node` lies in (`node` itself at that
 /// level or coarser).
@@ -363,8 +409,16 @@ fn forget_visible_again<P: BuildHasher>(
 /// level ([`Selection::tiling`]) and seen or not (#454): a node whose space
 /// went two levels finer between two answers has no replacement one level
 /// away, and one whose replacements are not seen yet is not therefore
-/// hidden -- a search can only say what it reached. A node nothing selected
-/// replaces has left the render distance, and leaves at once.
+/// hidden -- a search can only say what it reached.
+///
+/// **A node nothing selected replaces has left the render distance, and
+/// leaves once the far terrain draws its ground**: once it is out of
+/// `far_hole`, the box the far terrain is holed at -- at once, as it always
+/// did, unless the box still reaches it. The box hands ground back only
+/// once the far terrain draws it ([`next_far_hole`]); a node that left with
+/// its space still in the box left sky there, the band a smaller window
+/// hands back (#394, the review of #468: the far terrain had generated
+/// nothing of it, and a slower machine showed more of it for longer).
 ///
 /// **Nor does it leave while a bare node beside it is still loading**
 /// (`loading`: the nodes seen and not drawn yet). The nodes replacing this
@@ -396,6 +450,7 @@ fn can_unload_each<S: BuildHasher, V: BuildHasher>(
     (seen, sure): (&HashSet<NodeKey, V>, Sure),
     resident: &HashSet<NodeKey, S>,
     loading: &[NodeKey],
+    far_hole: ([i32; 3], [i32; 3]),
 ) -> Unloads {
     let mut leave = vec![false; nodes.len()];
     let mut waiting = Vec::new();
@@ -410,7 +465,7 @@ fn can_unload_each<S: BuildHasher, V: BuildHasher>(
         tiling.clear();
         selection.tiling(node, &mut tiling);
         if tiling.is_empty() {
-            leave[i] = true;
+            leave[i] = !overlaps(node_box(node), far_hole);
         } else if tiling
             .iter()
             .all(|&r| resident.contains(&r) || sure.hidden(r, seen))
@@ -781,17 +836,35 @@ fn node_box(node: NodeKey) -> ([i32; 3], [i32; 3]) {
     ([o.x, o.y, o.z], [o.x + e, o.y + e, o.z + e])
 }
 
-/// The far terrain's next hole: `prev` cut down to `want` at once, and grown
-/// to all of `want` only once `drawn(kept)` says the voxels draw what lies
-/// outside `kept` -- or at once when nothing of `prev` is kept (a first frame,
-/// a jump). See [`NodeStreaming::voxel_box`].
+/// The far terrain's next hole: `prev` cut down to `want` once
+/// `handed_back(kept)` says the far terrain draws, from the frame it is cut,
+/// all the ground of `prev` outside `kept` -- until then `prev`, whose nodes
+/// stay drawn ([`can_unload_each`]) -- and grown to all of `want` only once
+/// `drawn(kept)` says the voxels draw what lies outside `kept`; or at once
+/// when nothing of `prev` is kept (a first frame, a jump). See
+/// [`NodeStreaming::voxel_box`].
+///
+/// `handed_back` is asked only when the cut hands something back. Moving on
+/// by a chunk hands back one coarsest node on the box's near side, which the
+/// far terrain has generated a little ahead (`crate::far_streaming`'s
+/// prefetch), so it is cut at once, as it always was. A smaller screen's
+/// rings hand back a band 18 to 34 chunks wide all round at once (#394),
+/// nothing of which the far terrain had generated: there the box waits for
+/// it, at any speed of its workers.
 pub(crate) fn next_far_hole(
     prev: ([i32; 3], [i32; 3]),
     want: ([i32; 3], [i32; 3]),
     drawn: impl FnOnce(([i32; 3], [i32; 3])) -> bool,
+    handed_back: impl FnOnce(([i32; 3], [i32; 3])) -> bool,
 ) -> ([i32; 3], [i32; 3]) {
     let kept = intersect(prev, want);
-    if kept == EMPTY || kept == want || drawn(kept) {
+    if kept == EMPTY {
+        return want;
+    }
+    if kept != prev && !handed_back(kept) {
+        return prev;
+    }
+    if kept == want || drawn(kept) {
         want
     } else {
         kept
@@ -812,9 +885,9 @@ fn intersect(a: ([i32; 3], [i32; 3]), b: ([i32; 3], [i32; 3])) -> ([i32; 3], [i3
     }
 }
 
-#[cfg(test)]
+/// Whether two boxes share any chunk; an empty box shares none.
 fn overlaps(a: ([i32; 3], [i32; 3]), b: ([i32; 3], [i32; 3])) -> bool {
-    (0..3).all(|i| a.0[i] < b.1[i] && b.0[i] < a.1[i])
+    intersect(a, b) != EMPTY
 }
 
 #[cfg(test)]
@@ -987,6 +1060,20 @@ pub struct NodeStreaming {
     /// (issue #378 decision 1) -- a node simply left behind, or one that
     /// became visible again first, never adds one.
     swap_lags: Vec<u64>,
+    /// The rings streamed: the screen's ([`game_schedule`], issue #394),
+    /// handed to every search and to the voxels' box. A new screen size
+    /// changes them ([`follow_schedule`](Self::follow_schedule)).
+    schedule: Schedule,
+    /// The rings the last answer applied was selected by
+    /// ([`SearchDone::schedule`]).
+    selected_with: Schedule,
+    /// **The rings the drawn nodes were selected by**: `schedule` once an
+    /// answer selected by it is applied and nothing of an earlier selection
+    /// is held, until then what it was ([`drawn_rings`](Self::drawn_rings)).
+    drawn_rings: Schedule,
+    /// The drawn rings last handed out for the morph
+    /// ([`rings_to_morph`](Self::rings_to_morph)).
+    rings_told: Schedule,
 }
 
 /// One search to run: the camera's chunk and a snapshot of what is known.
@@ -1000,6 +1087,8 @@ struct SearchJob {
     frame: u64,
     center: ChunkCoord,
     links: Arc<HashMap<NodeKey, visibility::NodeLinks>>,
+    /// The rings to select by ([`NodeStreaming::schedule`]).
+    schedule: Schedule,
 }
 
 /// A search's answer: the whole render distance around `center`, and what of it
@@ -1024,6 +1113,8 @@ struct SearchDone {
     /// What of the rest it is sure is hidden ([`Sure`]).
     sure: Sure,
     open_to_sky: bool,
+    /// The rings it selected by, the job's ([`SearchJob::schedule`]).
+    schedule: Schedule,
 }
 
 /// A thread that works out the render distance and what of it is visible.
@@ -1057,18 +1148,16 @@ impl Searcher {
                     while let Ok(newer) = job_rx.try_recv() {
                         job = newer;
                     }
-                    let desired: HashSet<NodeKey> = node::desired_nodes_3d(
-                        job.center,
-                        VERTICAL_LOD_SQUASH,
-                        node::DEFAULT_RING_SCHEDULE,
-                    )
-                    .into_iter()
-                    .collect();
+                    let desired: HashSet<NodeKey> =
+                        node::desired_nodes_3d(job.center, VERTICAL_LOD_SQUASH, &job.schedule)
+                            .into_iter()
+                            .collect();
                     let SearchJob {
                         generation,
                         frame,
                         center,
                         links,
+                        schedule,
                     } = job;
                     let mut sight =
                         visibility::search(center, &desired, |n| links.get(&n).copied());
@@ -1089,6 +1178,7 @@ impl Searcher {
                         visible: sight.nodes.into_iter().collect(),
                         sure: Sure::of(sight.camera_node, sight.sure_within),
                         open_to_sky: sight.open_to_sky,
+                        schedule,
                     };
                     if done_tx.send(answer).is_err() {
                         break;
@@ -1147,13 +1237,15 @@ impl NodeStreaming {
     ///
     /// `threads` is the game's one budget of threads (issue #454): the mesh
     /// pool runs `threads.mesh` workers and the search its one thread, never
-    /// a number of their own.
+    /// a number of their own. `schedule` is the rings the screen asks for
+    /// ([`game_schedule`]).
     pub fn new(
         registry: Arc<BlockRegistry>,
         structures: &cubara_voxel::StructureRegistry,
         ores: &cubara_voxel::OreRegistry,
         layer_of: impl Fn(&str) -> u32 + Send + Sync + 'static,
         threads: ThreadBudget,
+        schedule: Schedule,
     ) -> Self {
         assert_eq!(
             threads.search, SEARCH_THREADS,
@@ -1188,7 +1280,86 @@ impl NodeStreaming {
             frame: 0,
             swap_pending: HashMap::default(),
             swap_lags: Vec::new(),
+            schedule,
+            selected_with: schedule,
+            drawn_rings: schedule,
+            rings_told: schedule,
         }
+    }
+
+    /// The rings streamed now.
+    pub fn schedule(&self) -> Schedule {
+        self.schedule
+    }
+
+    /// **The rings the drawn nodes were selected by** (issue #394; the
+    /// review of #468): what the renderer's morph bands are for
+    /// ([`morph_params`]). After a new screen's rings
+    /// ([`follow_schedule`](Self::follow_schedule)) the old rings' nodes stay
+    /// drawn until what replaces them is (#454), and each ends its morph on
+    /// its own rings' seams -- the old bands, until the last of them has
+    /// gone: then the new. Switched with the window, the bands moved under
+    /// the old nodes at once: at the old 288-block seam a finer vertex that
+    /// had ended its morph stood at a factor of 0 to 0.47 again, for the
+    /// whole reload.
+    pub fn drawn_rings(&self) -> Schedule {
+        self.drawn_rings
+    }
+
+    /// [`drawn_rings`](Self::drawn_rings) when it has changed since it was
+    /// last handed out, once: what the game hands the renderer's morph.
+    pub fn rings_to_morph(&mut self) -> Option<Schedule> {
+        (self.drawn_rings() != self.rings_told).then(|| {
+            self.rings_told = self.drawn_rings;
+            self.drawn_rings
+        })
+    }
+
+    /// The drawn nodes are the selection by `schedule` once an answer
+    /// selected by it is applied and nothing of an earlier one is held
+    /// ([`drawn_rings`](Self::drawn_rings)): a held node is one the
+    /// selection moved on from, and every other one left when the answer
+    /// came.
+    fn follow_drawn_rings(&mut self) {
+        if self.selected_with == self.schedule && self.held.is_empty() {
+            self.drawn_rings = self.schedule;
+        }
+    }
+
+    /// **Stream `schedule` from now on** -- the window changed size, and its
+    /// rings with it (issue #394). The next [`update`](Self::update) starts
+    /// a search with the new rings; what is drawn stays drawn until what
+    /// replaces it is (#454), as for any change of detail over the same
+    /// terrain, and what smaller rings hand back stays drawn until the far
+    /// terrain draws it ([`voxel_box`](Self::voxel_box)). Only when the new
+    /// selection needs more than the renderer's arena holds is the arena
+    /// made over for it (`crate::arena_capacity::game_capacity`), which
+    /// empties it: then the world streams in again, as after a new world --
+    /// which the game's arena, made for the largest monitor attached, does
+    /// not meet. Whether the rings changed.
+    pub fn follow_schedule(&mut self, renderer: &mut Renderer, schedule: Schedule) -> bool {
+        if !self.take_schedule(schedule) {
+            return false;
+        }
+        let need = crate::arena_capacity::game_capacity(&schedule);
+        let has = renderer.arena_usage();
+        if need.vertices > has.vertices_capacity || need.indices > has.indices_capacity {
+            renderer.set_arena_capacity(need);
+            self.reset(renderer);
+        }
+        true
+    }
+
+    /// [`follow_schedule`](Self::follow_schedule)'s bookkeeping, apart from
+    /// the GPU: the new rings, searched with on the next update, as on the
+    /// first frame (no centre). Whether they are new.
+    fn take_schedule(&mut self, schedule: Schedule) -> bool {
+        if schedule == self.schedule {
+            return false;
+        }
+        self.schedule = schedule;
+        self.center = None;
+        true
     }
 
     /// Bring the streamed set in line with the camera's current chunk (if it
@@ -1316,6 +1487,7 @@ impl NodeStreaming {
             frame: self.frame,
             center,
             links: Arc::clone(&self.links),
+            schedule: self.schedule,
         };
         // A closed channel means the thread died with a panic, which it
         // reports itself; drawing what is already loaded is the best left.
@@ -1356,6 +1528,7 @@ impl NodeStreaming {
     /// and the pool be asked for, in the order to ask.
     fn take_answer(&mut self, done: SearchDone) -> Answered {
         self.searched = Some(done.center);
+        self.selected_with = done.schedule;
         // What the search found no longer worth remembering, worked out on
         // its thread: only dropped here -- but not a drawn node's. The search
         // goes through the space a drawn node draws on what is known of it
@@ -1431,6 +1604,7 @@ impl NodeStreaming {
             }
         }
         self.held = held.into_iter().collect();
+        self.follow_drawn_rings();
         // Asked for: what is seen and not drawn, and -- seen or not -- what
         // draws a held node's space, without which it could never go.
         let load: Vec<NodeKey> = seen
@@ -1457,26 +1631,53 @@ impl NodeStreaming {
     /// of ground about a kilometre ahead. Handing that to the voxels at once
     /// sank the far terrain there while the nodes that draw it were still
     /// being meshed: sky, then the finer ground. So the part they draw
-    /// **shrinks at once** (where the voxels stop drawing, the far terrain
-    /// draws again) and **grows only when the voxels draw everything the
-    /// stand-in draws** ([`strip_drawn`]: the search's view final, every node
-    /// it sees drawn); until then the far terrain stands in for the strip
-    /// (`FarPlan::step`), and there is never a frame of neither -- at any
-    /// speed of the mesh workers.
+    /// **shrinks as soon as the far terrain draws what it hands back** (at
+    /// once on a move, below) and **grows only when the voxels draw
+    /// everything the stand-in draws** ([`strip_drawn`]: the search's view
+    /// final, every node it sees drawn); until then the far terrain stands
+    /// in for the strip (`FarPlan::step`), and there is never a frame of
+    /// neither -- at any speed of the mesh workers.
     ///
     /// With nothing kept -- the first frame, or a jump such as `/tp` that
     /// leaves the old box behind entirely -- the new box is taken at once, as
     /// it always was: that is a loading moment, not a flight.
-    pub fn voxel_box(&mut self, renderer: &Renderer, eye: [f32; 3]) -> VoxelBox {
-        self.voxel_box_after(renderer.uploads_pending(), eye)
+    ///
+    /// **What the box hands back, it hands back once the far terrain draws
+    /// it**: `far_draws(prev, kept)` says whether the far terrain, holed at
+    /// `kept` (in blocks), would draw all of `prev`'s ground outside it from
+    /// that frame on (`FarStreaming::draws_handed_back`; `|_, _| true` with
+    /// no far terrain, where the world ends with the voxels). Until it does
+    /// the box stays where it was and its nodes stay drawn, however long the
+    /// far terrain takes ([`next_far_hole`], [`can_unload_each`]): a smaller
+    /// window hands back a band 18 to 34 chunks wide at once (#394), which
+    /// the far terrain had never generated -- sky there until it had, longer
+    /// on a slower machine.
+    pub fn voxel_box(
+        &mut self,
+        renderer: &Renderer,
+        eye: [f32; 3],
+        far_draws: impl FnOnce(Hole, Hole) -> bool,
+    ) -> VoxelBox {
+        self.voxel_box_after(renderer.uploads_pending(), eye, far_draws)
     }
 
     /// [`voxel_box`](Self::voxel_box), with `uploads` meshes still on their
     /// way to the renderer.
-    fn voxel_box_after(&mut self, uploads: usize, eye: [f32; 3]) -> VoxelBox {
+    fn voxel_box_after(
+        &mut self,
+        uploads: usize,
+        eye: [f32; 3],
+        far_draws: impl FnOnce(Hole, Hole) -> bool,
+    ) -> VoxelBox {
         let center = ChunkCoord::from_world_pos(eye);
-        let want = node::covered_box_3d(center, node::DEFAULT_RING_SCHEDULE);
-        let hole = next_far_hole(self.far_hole, want, |_| self.drawn_within(uploads, center));
+        let want = node::covered_box_3d(center, &self.schedule);
+        let prev = self.far_hole;
+        let hole = next_far_hole(
+            prev,
+            want,
+            |_| self.drawn_within(uploads, center),
+            |kept| far_draws(hole_in_blocks(prev), hole_in_blocks(kept)),
+        );
         self.far_hole = hole;
         self.far_want = want;
         VoxelBox {
@@ -1645,6 +1846,7 @@ impl NodeStreaming {
             (&self.visible, self.sure),
             &self.resident,
             &loading,
+            self.far_hole,
         );
         let ready: Vec<NodeKey> = held
             .into_iter()
@@ -1664,6 +1866,7 @@ impl NodeStreaming {
                 self.swap_lags.push(lag);
             }
         }
+        self.follow_drawn_rings();
         ready.into_iter().map(to_node_id).collect()
     }
 
@@ -1686,6 +1889,7 @@ impl NodeStreaming {
             (&self.visible, self.sure),
             &self.resident,
             &seen,
+            self.far_hole,
         );
         let (leave, hold): (Vec<_>, Vec<_>) = stale
             .into_iter()
@@ -1782,6 +1986,93 @@ impl NodeStreaming {
             };
             (blocks(self.far_hole), blocks(self.far_want))
         })
+    }
+}
+
+/// What the far terrain's tests drive the streamer's bookkeeping with
+/// (`crate::far_streaming`'s tests of a smaller window): no GPU, no search
+/// thread, no mesh worker -- the decisions only.
+#[cfg(test)]
+impl NodeStreaming {
+    /// A finished frame at `center`: every node the rings select drawn and
+    /// seen, the search final there, the box whole.
+    pub(crate) fn settle_for_test(&mut self, center: ChunkCoord) {
+        let nodes: NodeSet = node::desired_nodes_3d(center, VERTICAL_LOD_SQUASH, &self.schedule)
+            .into_iter()
+            .collect();
+        self.resident = nodes.clone();
+        self.visible = nodes.clone();
+        self.selection = Selection::of(nodes);
+        self.held.clear();
+        self.sure = Sure::NOTHING;
+        (self.center, self.searched) = (Some(center), Some(center));
+        let boxed = node::covered_box_3d(center, &self.schedule);
+        (self.far_hole, self.far_want) = (boxed, boxed);
+    }
+
+    /// The window takes `schedule`'s rings ([`take_schedule`](Self::take_schedule))
+    /// and the search from `center` answers with them at once, everything
+    /// it selects seen: the drawn nodes that leave now.
+    pub(crate) fn follow_and_answer_for_test(
+        &mut self,
+        schedule: Schedule,
+        center: ChunkCoord,
+    ) -> Vec<NodeId> {
+        self.take_schedule(schedule);
+        self.center = Some(center);
+        let nodes = node::desired_nodes_3d(center, VERTICAL_LOD_SQUASH, &self.schedule);
+        let done = SearchDone {
+            generation: self.generation,
+            frame: self.frame,
+            center,
+            forget: Vec::new(),
+            selection: Selection::of(nodes.iter().copied()),
+            visible: nodes.into_iter().collect(),
+            sure: Sure::NOTHING,
+            open_to_sky: true,
+            schedule: self.schedule,
+        };
+        self.take_answer(done).unload
+    }
+
+    /// A frame's let-go of the held nodes that can leave
+    /// ([`release_held`](Self::release_held)), then the voxels' box with
+    /// every mesh up ([`voxel_box`](Self::voxel_box)).
+    pub(crate) fn frame_for_test(
+        &mut self,
+        eye: [f32; 3],
+        far_draws: impl FnOnce(Hole, Hole) -> bool,
+    ) -> VoxelBox {
+        self.release_held(&mut ());
+        self.voxel_box_after(0, eye, far_draws)
+    }
+
+    /// The `(x, z)` origins, in chunks, of the drawn nodes of `level`.
+    pub(crate) fn drawn_footprints(&self, level: u32) -> HashSet<[i32; 2]> {
+        self.resident
+            .iter()
+            .filter(|n| n.level == level)
+            .map(|n| {
+                let o = n.chunk_origin();
+                [o.x, o.z]
+            })
+            .collect()
+    }
+
+    /// The levels of the drawn nodes reaching into the box of chunks `b`.
+    pub(crate) fn drawn_levels_in(&self, b: ([i32; 3], [i32; 3])) -> HashSet<u32> {
+        self.resident
+            .iter()
+            .filter(|&&n| overlaps(node_box(n), b))
+            .map(|n| n.level)
+            .collect()
+    }
+
+    /// Every node the last answer selected lands, as a mesh does
+    /// ([`take_meshes`](Self::take_meshes)'s bookkeeping).
+    pub(crate) fn land_all_for_test(&mut self) {
+        let selected: Vec<NodeKey> = self.selection.nodes.iter().copied().collect();
+        self.resident.extend(selected);
     }
 }
 
@@ -1966,7 +2257,210 @@ mod tests {
             &cubara_server::assets::load_ore_registry(),
             |_: &str| 0,
             threads,
+            gate_schedule(),
         )
+    }
+
+    /// The gate's rings, as the game streams them on the gate's screen
+    /// (`game_schedule_is_the_gates_on_the_gates_screen`).
+    fn gate_schedule() -> Schedule {
+        node::DEFAULT_RING_SCHEDULE
+            .try_into()
+            .expect("the gate's schedule has a ring per level")
+    }
+
+    /// **The window's size decides the rings** (issue #394): the gate's
+    /// screen gets today's, a screen of twice the rows twice the radii, a
+    /// frame of two views the finer view's -- and the width does not enter
+    /// (the rings are a matter of rows, T1's unit).
+    #[test]
+    fn game_schedule_is_the_gates_on_the_gates_screen() {
+        let gate = Viewport::new(1920, 1080);
+        assert_eq!(game_schedule(&[gate]), gate_schedule());
+        let tall = Viewport::new(2560, 1440);
+        assert_eq!(game_schedule(&[tall]), [(0, 14), (1, 24), (2, 43), (3, 86)]);
+        assert_eq!(game_schedule(&[gate, tall]), game_schedule(&[tall]));
+        // Finer than one buffer's rings: those rings.
+        let finest = node::ring_schedule(
+            crate::arena_capacity::FINEST_RING_PIXEL,
+            VERTICAL_LOD_SQUASH,
+        );
+        assert_eq!(game_schedule(&[Viewport::new(3840, 2160)]), finest);
+        assert_eq!(
+            game_schedule(&[Viewport::new(3840, 1080)]),
+            gate_schedule(),
+            "a 32:9 screen of the gate's rows"
+        );
+    }
+
+    /// **The window's arena is made for the largest screen attached**
+    /// (issue #394; the review of #468, finding 4): its own and every
+    /// monitor's, whichever is listed first, so no move or fullscreen
+    /// makes it over; with none listed (a platform that lists none), the
+    /// window's.
+    #[test]
+    fn the_arena_is_made_for_the_largest_screen_attached() {
+        let (window, gate) = (Viewport::new(1280, 720), Viewport::new(1920, 1080));
+        let (fullscreen, wide) = (Viewport::new(2940, 1846), Viewport::new(5120, 1440));
+        assert_eq!(arena_schedule(window, []), game_schedule(&[window]));
+        assert_eq!(
+            arena_schedule(window, [gate, fullscreen, wide]),
+            game_schedule(&[fullscreen]),
+            "the tallest monitor, listed second"
+        );
+        assert_eq!(
+            arena_schedule(window, [wide, gate]),
+            game_schedule(&[wide]),
+            "the tallest monitor, listed first"
+        );
+        assert_eq!(
+            arena_schedule(gate, [window]),
+            gate_schedule(),
+            "a window taller than every monitor"
+        );
+        assert_ne!(
+            game_schedule(&[fullscreen]),
+            game_schedule(&[wide]),
+            "two monitors of the same rings could not tell which decided"
+        );
+    }
+
+    /// **A new screen moves the rings, and the arena grows only when it
+    /// must** (issue #394, [`NodeStreaming::follow_schedule`]): the same rings
+    /// change nothing; smaller ones keep the arena (what is drawn stays drawn,
+    /// the next update searches with them); larger ones than the arena holds
+    /// make it over for them, and the world streams in again. GPU-backed.
+    #[test]
+    fn following_a_new_screen_grows_the_arena_only_when_it_must() {
+        let gate = gate_schedule();
+        let pose = cubara_render::CameraPose {
+            eye: glam::DVec3::new(8.0, 40.0, 8.0),
+            look_dir: glam::Vec3::X,
+        };
+        let Some((mut renderer, _)) =
+            Renderer::offscreen(64, 64, pose, crate::arena_capacity::game_capacity(&gate))
+        else {
+            cubara_render::headless::skip_or_require_gpu(
+                "following_a_new_screen_grows_the_arena_only_when_it_must",
+            );
+            return;
+        };
+        let mut s = real_streaming();
+        let here = Some(ChunkCoord::new(0, 2, 0));
+        s.center = here;
+        let arena = |r: &Renderer| r.arena_usage().vertices_capacity;
+        let at_start = arena(&renderer);
+
+        assert!(!s.follow_schedule(&mut renderer, gate), "the same rings");
+        assert_eq!(s.center, here, "the same rings search nothing again");
+
+        let small = node::ring_schedule(std::f64::consts::FRAC_PI_3 / 360.0, VERTICAL_LOD_SQUASH);
+        assert!(s.follow_schedule(&mut renderer, small));
+        assert_eq!(s.schedule(), small);
+        assert_eq!(
+            s.center, None,
+            "the next update searches with the new rings"
+        );
+        assert_eq!(arena(&renderer), at_start, "smaller rings keep the arena");
+
+        let large = game_schedule(&[Viewport::new(2560, 1440)]);
+        let need = crate::arena_capacity::game_capacity(&large);
+        assert!(
+            need.vertices > at_start,
+            "a schedule the arena holds could not tell"
+        );
+        assert!(s.follow_schedule(&mut renderer, large));
+        assert_eq!(s.schedule(), large);
+        assert_eq!(
+            arena(&renderer),
+            need.vertices,
+            "larger rings get their arena"
+        );
+    }
+
+    /// **The morph bands switch with the nodes, not with the window**
+    /// (issue #394; the review of #468, finding 3): after a new screen's
+    /// rings, the drawn rings -- what the morph is for -- stay the old ones
+    /// while any node of the old selection is held, in both directions, and
+    /// are handed out once, the moment the last of them goes.
+    #[test]
+    fn the_morph_bands_follow_the_rings_of_the_drawn_nodes() {
+        let gate = gate_schedule();
+        let finest = node::ring_schedule(
+            crate::arena_capacity::FINEST_RING_PIXEL,
+            VERTICAL_LOD_SQUASH,
+        );
+        let center = ChunkCoord::new(0, 6, 0);
+        let eye = [8.0, 100.0, 8.0];
+        let mut s = real_streaming();
+        s.settle_for_test(center);
+        assert_eq!(s.rings_to_morph(), None, "nothing changed yet");
+        for (from, to) in [(gate, finest), (finest, gate)] {
+            s.follow_and_answer_for_test(to, center);
+            assert!(!s.held.is_empty(), "nothing held: the test tells nothing");
+            s.frame_for_test(eye, |_, _| true);
+            assert_eq!(
+                (s.drawn_rings(), s.rings_to_morph()),
+                (from, None),
+                "the bands moved under the old rings' nodes, still drawn"
+            );
+            s.land_all_for_test();
+            s.frame_for_test(eye, |_, _| true);
+            assert!(s.held.is_empty(), "the old rings' nodes did not go");
+            assert_eq!(s.rings_to_morph(), Some(to), "the last old node went");
+            assert_eq!(s.rings_to_morph(), None, "handed out once");
+        }
+    }
+
+    /// **The search selects by the streamed schedule** (issue #394), not
+    /// the gate's: the rings a search answers with are the ones the screen
+    /// asked for -- a coarse screen's here, whose selection differs.
+    #[test]
+    fn the_search_selects_by_the_streamed_schedule() {
+        let mut s = real_streaming();
+        let coarse = node::ring_schedule(std::f64::consts::FRAC_PI_3 / 360.0, VERTICAL_LOD_SQUASH);
+        s.schedule = coarse;
+        let center = ChunkCoord::new(0, 2, 0);
+        s.start_search(center);
+        let done = s
+            .searcher
+            .done
+            .recv_timeout(std::time::Duration::from_secs(120))
+            .expect("the search answers");
+        let want: HashSet<NodeKey> = node::desired_nodes_3d(center, VERTICAL_LOD_SQUASH, &coarse)
+            .into_iter()
+            .collect();
+        let gate: HashSet<NodeKey> =
+            node::desired_nodes_3d(center, VERTICAL_LOD_SQUASH, &gate_schedule())
+                .into_iter()
+                .collect();
+        assert_ne!(
+            want, gate,
+            "a schedule whose selection is the gate's could not tell"
+        );
+        let got: HashSet<NodeKey> = done.selection.nodes.iter().copied().collect();
+        assert_eq!(got, want);
+    }
+
+    /// **The voxels' box is the streamed schedule's** (issue #394), not the
+    /// gate's: what the far terrain leaves to the voxels follows the rings
+    /// the screen asked for.
+    #[test]
+    fn the_voxels_box_is_the_streamed_schedules() {
+        let mut s = real_streaming();
+        let smaller = node::ring_schedule(std::f64::consts::FRAC_PI_3 / 360.0, VERTICAL_LOD_SQUASH);
+        assert_ne!(
+            node::covered_box_3d(ChunkCoord::new(0, 2, 0), &smaller),
+            node::covered_box_3d(ChunkCoord::new(0, 2, 0), &gate_schedule()),
+            "a schedule whose box is the gate's could not tell"
+        );
+        s.schedule = smaller;
+        let boxed = s.voxel_box_after(0, [8.0, 40.0, 8.0], |_, _| true);
+        let want = hole_in_blocks(node::covered_box_3d(
+            ChunkCoord::from_world_pos([8.0, 40.0, 8.0]),
+            &smaller,
+        ));
+        assert_eq!(boxed.wanted, want);
     }
 
     /// **The mesh pool runs the budget's workers**, not a number of its own
@@ -2525,6 +3019,7 @@ mod tests {
             visible: seen.into_iter().collect(),
             sure: Sure::NOTHING,
             open_to_sky: true,
+            schedule: s.schedule,
         }
     }
 
@@ -3098,7 +3593,8 @@ mod tests {
                 camera: Some(NodeKey::new(0, [0, 0, 0])),
                 within: 20,
             };
-            let pass = can_unload_each(&held, &selection, (&seen, sure), &resident, &loading);
+            let pass =
+                can_unload_each(&held, &selection, (&seen, sure), &resident, &loading, EMPTY);
             for (&h, &leave) in held.iter().zip(&pass.leave) {
                 let rule = can_unload_pairwise(h, &selection, (&seen, sure), &resident, &loading);
                 assert_eq!(leave, rule, "round {round}: {h:?}");
@@ -3152,6 +3648,7 @@ mod tests {
             (&unseen, Sure::NOTHING),
             &resident,
             &loading,
+            EMPTY,
         );
         assert_eq!(pass.work.waiting, held.len());
         let pairs = held.len() * loading.len();
@@ -3205,7 +3702,7 @@ mod tests {
         let unseen: HashSet<NodeKey> = HashSet::new();
         let none = (&unseen, Sure::NOTHING);
 
-        let pass = can_unload_each(&held, &selection, none, &resident, &loading);
+        let pass = can_unload_each(&held, &selection, none, &resident, &loading, EMPTY);
         let UnloadWork { waiting, probes } = pass.work;
         println!(
             "JUMP: {} held, {waiting} checked against {} loading: {probes} probes, {} pairs",
@@ -3345,35 +3842,83 @@ mod tests {
     /// (§11.1), and this is where that is asserted rather than only written
     /// down: the two enums are not convertible, and nothing here mentions a
     /// `ChunkCoord`.
-    /// The far terrain gives ground to the voxels only once they draw it, and
-    /// takes it back at once: never neither (the owner's holes while flying).
+    /// The far terrain gives ground to the voxels only once they draw it,
+    /// and takes it back only once it draws it itself: never neither (the
+    /// owner's holes while flying; a smaller window's band, #394).
     #[test]
-    fn the_far_hole_grows_only_when_the_voxels_are_drawn_and_shrinks_at_once() {
+    fn the_far_hole_grows_once_the_voxels_draw_and_shrinks_once_the_far_terrain_does() {
         let old = ([0, 0, 0], [8, 8, 8]);
         // The eye moved +x: the box gains x 8..16 and loses x 0..8.
         let moved = ([8, 0, 0], [16, 8, 8]);
         let shifted = ([4, 0, 0], [12, 8, 8]);
-        // Overlapping: keep the overlap until the new part is drawn...
+        // Overlapping, the far terrain ready for x 0..4: keep the overlap
+        // until the new part is drawn...
         assert_eq!(
-            next_far_hole(old, shifted, |_| false),
+            next_far_hole(old, shifted, |_| false, |_| true),
             ([4, 0, 0], [8, 8, 8])
         );
-        // ...and take all of it once it is, asked about exactly the overlap.
-        let mut asked = None;
-        let grown = next_far_hole(old, shifted, |kept| {
-            asked = Some(kept);
-            true
-        });
-        assert_eq!(grown, shifted);
-        assert_eq!(asked, Some(([4, 0, 0], [8, 8, 8])));
-        // Shrinking is never waited for.
-        assert_eq!(
-            next_far_hole(old, ([0, 0, 0], [4, 8, 8]), |_| false),
-            ([0, 0, 0], [4, 8, 8])
+        // ...and take all of it once it is, both asked about exactly the
+        // overlap.
+        let (mut voxels_asked, mut far_asked) = (None, None);
+        let grown = next_far_hole(
+            old,
+            shifted,
+            |kept| {
+                voxels_asked = Some(kept);
+                true
+            },
+            |kept| {
+                far_asked = Some(kept);
+                true
+            },
         );
+        assert_eq!(grown, shifted);
+        assert_eq!(voxels_asked, Some(([4, 0, 0], [8, 8, 8])));
+        assert_eq!(far_asked, Some(([4, 0, 0], [8, 8, 8])));
+        // The far terrain not ready for x 0..4: all of the old box stays, and
+        // nothing is gained meanwhile, however drawn the new part is.
+        assert_eq!(next_far_hole(old, shifted, |_| true, |_| false), old);
+        // A smaller box -- a smaller window's rings: kept until the far
+        // terrain draws the band, then cut.
+        let smaller = ([2, 2, 2], [6, 6, 6]);
+        assert_eq!(next_far_hole(old, smaller, |_| true, |_| false), old);
+        assert_eq!(next_far_hole(old, smaller, |_| false, |_| true), smaller);
+        // A larger one hands nothing back: the far terrain is not asked.
+        let larger = ([-2, -2, -2], [10, 10, 10]);
+        let handed_back = |_| -> bool { unreachable!("nothing is handed back") };
+        assert_eq!(next_far_hole(old, larger, |_| false, handed_back), old);
+        assert_eq!(next_far_hole(old, larger, |_| true, handed_back), larger);
         // Nothing kept (first frame, a jump): the new box at once.
-        assert_eq!(next_far_hole(EMPTY, old, |_| false), old);
-        assert_eq!(next_far_hole(old, moved, |_| false), moved);
+        assert_eq!(next_far_hole(EMPTY, old, |_| false, |_| false), old);
+        assert_eq!(next_far_hole(old, moved, |_| false, |_| false), moved);
+    }
+
+    /// **A node whose space left the render distance stays while the far
+    /// terrain is holed over it** (#394, the review of #468): nothing else
+    /// draws its ground there. Out of the hole, or with no far hole at all,
+    /// it leaves at once, as it always did.
+    #[test]
+    fn a_node_out_of_the_render_distance_stays_while_the_far_hole_reaches_it() {
+        let gone = NodeKey::new(3, [5, 0, 5]);
+        let elsewhere: HashSet<NodeKey> = HashSet::from([NodeKey::new(3, [-5, 0, -5])]);
+        let resident: HashSet<NodeKey> = HashSet::from([gone]);
+        let verdict = |far_hole| {
+            can_unload_each(
+                &[gone],
+                &sel(&elsewhere),
+                (&elsewhere, Sure::NOTHING),
+                &resident,
+                &[],
+                far_hole,
+            )
+            .leave[0]
+        };
+        // The node's box: chunks 40..48 across, 0..8 up.
+        assert!(!verdict(([0, 0, 0], [48, 8, 48])), "left sky in the hole");
+        assert!(!verdict(([47, 7, 47], [60, 9, 60])), "one chunk is enough");
+        assert!(verdict(([0, 0, 0], [40, 8, 40])), "a hole beside it");
+        assert!(verdict(([0, 8, 0], [48, 16, 48])), "a hole above it");
+        assert!(verdict(EMPTY), "no far terrain");
     }
 
     /// **The strip's stand-in goes only when the voxels draw all it draws**
@@ -3788,7 +4333,7 @@ mod tests {
         (s.far_hole, s.far_want) = (old, old);
         let eye = [133.0, 101.0, 45.0];
         assert_eq!(ChunkCoord::from_world_pos(eye), after);
-        let waiting = s.voxel_box_after(0, eye);
+        let waiting = s.voxel_box_after(0, eye, |_, _| true);
         assert_eq!(
             waiting.wanted,
             hole_in_blocks(new),
@@ -3796,7 +4341,7 @@ mod tests {
         );
         assert_eq!(
             waiting.drawn,
-            hole_in_blocks(next_far_hole(old, new, |_| false)),
+            hole_in_blocks(next_far_hole(old, new, |_| false, |_| true)),
             "the part they draw while the strip's nodes are not searched for"
         );
         assert_ne!(
@@ -3806,8 +4351,12 @@ mod tests {
         // The search has answered and sees nothing in the strip undrawn; one
         // mesh still on its way to the renderer, then none.
         s.searched = Some(after);
-        assert_eq!(s.voxel_box_after(1, eye), waiting, "a mesh still to go up");
-        let done = s.voxel_box_after(0, eye);
+        assert_eq!(
+            s.voxel_box_after(1, eye, |_, _| true),
+            waiting,
+            "a mesh still to go up"
+        );
+        let done = s.voxel_box_after(0, eye, |_, _| true);
         assert_eq!(
             done,
             VoxelBox::settled(hole_in_blocks(new)),
@@ -3888,6 +4437,7 @@ mod tests {
             (&unseen, Sure::NOTHING),
             resident,
             loading,
+            EMPTY,
         )
         .leave[0]
     }
@@ -4208,6 +4758,7 @@ mod tests {
                         (&visible, sure),
                         &resident,
                         &loading,
+                        EMPTY,
                     );
                     let (leave, hold): (Vec<NodeKey>, Vec<NodeKey>) = {
                         let (l, h): (Vec<_>, Vec<_>) = resident_stale
@@ -4385,6 +4936,7 @@ mod tests {
                         (&visible, sure),
                         &resident,
                         &loading,
+                        EMPTY,
                     );
                     let ready: Vec<NodeKey> = held_now
                         .iter()

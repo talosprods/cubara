@@ -36,6 +36,12 @@ use crate::far_streaming::{far_view_scaled, to_far_faces, FarQuality};
 
 const SIZE: (u32, u32) = (1920, 1080);
 
+/// The census's screen: the gate's (a sample; issue #394 asks for a census
+/// per viewport of the sweep, which `--bench gate --size` measures).
+fn viewport() -> cubara_render::Viewport {
+    cubara_render::Viewport::new(SIZE.0, SIZE.1)
+}
+
 /// Camera directions sampled along the path the bench measures: frame
 /// 200 to 2,200 at 1/240 virtual s a frame, a yaw of 0.3 rad per virtual s.
 const YAWS: usize = 40;
@@ -275,13 +281,13 @@ fn select_at(
     coarser: f64,
 ) -> (far::Hole, Vec<PatchHeights>) {
     let eye = gate_eye.eye;
-    let schedule = node::schedule_for_radius(crate::streaming::render_radius_chunks());
+    let schedule = crate::streaming::game_schedule(&[viewport()]);
     let (min, max) = node::covered_box_3d(ChunkCoord::from_world_pos(eye), &schedule);
     let hole = far::Hole {
         min: min.map(|c| (c * 16) as f64),
         max: max.map(|c| (c * 16) as f64),
     };
-    let view = far_view_scaled(eye.map(f64::from), SIZE.1, Some(hole), quality, coarser)
+    let view = far_view_scaled(eye.map(f64::from), viewport(), Some(hole), quality, coarser)
         .expect("a quality that draws the far terrain");
     (hole, far::build(gen, &view))
 }
@@ -518,7 +524,7 @@ fn census_of(
     } else {
         Vec::new()
     };
-    let aspect = SIZE.0 as f32 / SIZE.1 as f32;
+    let screen = cubara_render::Viewport::new(SIZE.0, SIZE.1);
     let mut census = Census {
         runs: vec![0.0; CLASS_FACES.len()],
         ..Census::default()
@@ -527,7 +533,7 @@ fn census_of(
         let frame = 200.0 + (s as f32 + 0.5) * 2000.0 / YAWS as f32;
         let yaw = frame / 240.0 * 0.3;
         let dir = glam::vec3(yaw.cos(), -0.25, yaw.sin());
-        let view_proj = CameraUniform::look_view_proj(aspect, eye_v, dir);
+        let view_proj = CameraUniform::look_view_proj(screen, eye_v, dir);
         let frustum = Frustum::from_view_proj(view_proj);
         census.frames += 1.0;
         let in_view = scene.in_view(&frustum);
@@ -1124,7 +1130,7 @@ fn voxel_stand_in(
 ) -> Vec<[Vec3; 4]> {
     let view = far_view_scaled(
         gate_eye.eye.map(f64::from),
-        SIZE.1,
+        viewport(),
         None,
         FarQuality::Medium,
         scale,
@@ -1206,7 +1212,7 @@ fn far_census_visible() {
             let eye = Vec3::from(gate_eye.eye);
             let scene = Scene::of(eye, hole, &patches);
             let stand_in = voxel_stand_in(&gen, gate_eye, scale, hole);
-            let aspect = SIZE.0 as f32 / SIZE.1 as f32;
+            let screen = cubara_render::Viewport::new(SIZE.0, SIZE.1);
             let mut frames = 0.0;
             // patches, whole, tiles, + horizon, ms, runs, vertices, own a pixel
             let mut sum = [0f64; 8];
@@ -1214,7 +1220,7 @@ fn far_census_visible() {
                 let frame = 200.0 + (s as f32 + 0.5) * 2000.0 / YAWS as f32;
                 let yaw = frame / 240.0 * 0.3;
                 let dir = glam::vec3(yaw.cos(), -0.25, yaw.sin());
-                let view_proj = CameraUniform::look_view_proj(aspect, eye, dir);
+                let view_proj = CameraUniform::look_view_proj(screen, eye, dir);
                 let m = view_proj.as_dmat4();
                 let frustum = Frustum::from_view_proj(view_proj);
                 frames += 1.0;

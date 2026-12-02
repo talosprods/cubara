@@ -193,7 +193,127 @@ pub type RingSchedule = [(u32, i32)];
 /// across world positions and seeds this table wasn't measured against; not
 /// used for exactly that reason. See `BENCHMARKS.md`'s issue-#109 rows for
 /// the full `--bench 64` numbers this table produces.
+///
+/// **Since issue #394 the game does not read these radii**: it draws the
+/// schedule [`ring_schedule`] derives from the angle of its screen's pixel,
+/// which is exactly this one on the gate's screen (1,080 rows at 60
+/// degrees, `ring_schedule_is_todays_on_the_gates_screen`) and grows or
+/// shrinks with any other. This stays as that sample -- what the studies,
+/// goldens and tests measure the gate's rings with -- and as the schedule's
+/// shape: its levels, the coarsest of which roots the octree
+/// ([`RING_LEVELS`]).
 pub const DEFAULT_RING_SCHEDULE: &[(u32, i32)] = &[(0, 10), (1, 18), (2, 32), (3, 64)];
+
+/// How many rings the game's schedule has: levels 0 to 3, on every screen.
+/// [`ring_schedule`] moves their radii and never their levels, so the
+/// octree's root level, the far terrain's finest level and the morph's
+/// levels are the same at any resolution.
+pub const RING_LEVELS: usize = 4;
+
+/// **How wide the cell just beyond each ring's outer edge may look, in
+/// pixels** (issue #394): the schedule's constants `N_L`, with which a ring's
+/// radius on any screen is `R_L = cell / (N_L * p)` -- `cell` the width in
+/// blocks of what lies beyond the edge, `p` the angle a pixel covers
+/// (`docs/PROPOSAL_LOD_TRANSITIONS.md` §3 R3c).
+///
+/// Beyond level `L`'s edge lie the cells of level `L + 1`, `2^(L + 1)`
+/// blocks wide; beyond level 3's, the far terrain's finest quads, eight
+/// blocks like level 3's own cells (`crate::far::FINEST_LEVEL`).
+///
+/// **Today's schedule, made resolution-free and not different** (the
+/// issue's out-of-scope line: what step is acceptable is the owner's eye and
+/// the gate). Each is the cell's size at today's radius on the gate's screen
+/// -- 12.89, 14.32, 16.11 and 8.06 pixels at 160, 288, 512 and 1,024 blocks
+/// -- rounded *up* in the last place kept, so that with radii rounded up to
+/// whole chunks the gate's screen gets exactly today's radii
+/// (`ring_schedule_is_todays_on_the_gates_screen`).
+pub const RING_EDGE_PX: [f64; RING_LEVELS] = [12.9, 14.33, 16.12, 8.06];
+
+/// The least radius of level 0's ring, in chunks: the near field is level 0
+/// in every direction ([`NEAR_FIELD_CHUNKS`], `docs/PHASE3_ARCHITECTURE.md`
+/// §9.6.2), and a level-1 node is kept whole once its nearest chunk is past
+/// the radius -- on the diagonal, `radius - 1` chunks of blocks away in
+/// each of two axes. Two chunks past the near field keep the nearest such
+/// node outside it (`no_coarse_node_comes_into_the_near_field` holds it at
+/// every derived schedule). **Derived.**
+pub const NEAR_FIELD_FLOOR_CHUNKS: i32 = NEAR_FIELD_CHUNKS + 2;
+
+/// **The least width of ring `level`, in chunks, at vertical squash
+/// `squash`**: what decides a ring where the screen's pixels would allow a
+/// thinner one (a small or coarse screen), so that no ring gets too thin
+/// for what rests on it. For level 0 its radius,
+/// [`NEAR_FIELD_FLOOR_CHUNKS`]. For levels 1 and 2 room for one chunk of
+/// the morph's band between where it must have ended before the ring's
+/// outer edge (`crate::morph::outer_margin`) and where it may start past
+/// its inner one (`crate::morph::inner_reach`): 7 and 11 chunks at the
+/// game's squash of 2, where the gate's rings are 8 and 14 wide. For the
+/// coarsest ring one node of its own, so it is never empty and the far
+/// terrain's hole is its.
+///
+/// **Derived**, from the morph and the octree; the tests hold every derived
+/// schedule to tiling, balance and the near field.
+pub fn ring_floor_chunks(level: u32, squash: i32) -> i32 {
+    let coarsest = (RING_LEVELS - 1) as u32;
+    if level == 0 {
+        NEAR_FIELD_FLOOR_CHUNKS
+    } else if level < coarsest {
+        let room = crate::morph::outer_margin(squash) + crate::morph::inner_reach(level, squash);
+        (room / 16.0).ceil() as i32 + 1
+    } else {
+        1 << level
+    }
+}
+
+/// The largest radius a ring is given, in chunks: a bound on the arithmetic
+/// for a screen of absurd density, far beyond any arena's capacity
+/// (`crate::node` stays integer; the app's arena is sized from the schedule
+/// and refuses what it cannot hold). Not a tuning: no real screen reaches
+/// it (a 2,160-row screen's outer ring is 128).
+pub const MAX_RING_CHUNKS: i32 = 1 << 12;
+
+/// **The ring schedule for a screen whose pixel covers `rad_per_px`
+/// radians** (issue #394: no resolution is special). Ring `L`'s outer
+/// radius is `cell / (N_L * p)` -- the cell beyond its edge no wider than
+/// [`RING_EDGE_PX`]`[L]` pixels -- rounded up to whole chunks, so the cell
+/// is never wider than that; and never under the floors that keep the
+/// near field level 0 and every ring wide enough for its morph at vertical
+/// squash `squash` ([`ring_floor_chunks`]).
+///
+/// On the gate's screen (`p = 60 degrees / 1,080 rows`) this is
+/// [`DEFAULT_RING_SCHEDULE`]. On a screen of twice the rows every radius
+/// doubles, and every edge looks in pixels as it does on the gate's
+/// screen; on a coarse screen the floors decide, and the rings stay about
+/// the gate's. `rad_per_px` is the angle of a row (`Viewport::rad_per_px_y`
+/// in the renderer): the unit T1 measures a step in. A frame of several
+/// views takes the smallest of theirs: the rings are shared (decision 2a).
+///
+/// A `rad_per_px` that is not a positive finite number is a caller's bug;
+/// it gets the largest rings ([`MAX_RING_CHUNKS`]) rather than a panic.
+pub fn ring_schedule(rad_per_px: f64, squash: i32) -> [(u32, i32); RING_LEVELS] {
+    let p = if rad_per_px.is_finite() && rad_per_px > 0.0 {
+        rad_per_px
+    } else {
+        0.0
+    };
+    let mut schedule = [(0u32, 0i32); RING_LEVELS];
+    let mut inner = 0;
+    for (level, px) in RING_EDGE_PX.into_iter().enumerate() {
+        let beyond_blocks = f64::from(1u32 << (level + 1).min(RING_LEVELS - 1));
+        let chunks = if p > 0.0 {
+            (beyond_blocks / (px * p) / 16.0).ceil()
+        } else {
+            f64::INFINITY
+        };
+        let floor = match level {
+            0 => ring_floor_chunks(0, squash),
+            _ => inner + ring_floor_chunks(level as u32, squash),
+        };
+        let radius = (chunks.min(MAX_RING_CHUNKS as f64) as i32).max(floor);
+        schedule[level] = (level as u32, radius);
+        inner = radius;
+    }
+    schedule
+}
 
 /// Every node that should be resident around `center`, across the vertical
 /// band `y_range` (in chunks, same convention as
@@ -530,18 +650,26 @@ fn plan_updates_to(
 /// (e.g. matching the schedule's own outer ring) reproduces
 /// `DEFAULT_RING_SCHEDULE` exactly.
 pub fn schedule_for_radius(radius: i32) -> Vec<(u32, i32)> {
-    let mut schedule = Vec::new();
-    for &(level, outer) in DEFAULT_RING_SCHEDULE {
+    truncate_schedule(DEFAULT_RING_SCHEDULE, radius)
+}
+
+/// [`schedule_for_radius`] for any `schedule`: its rings out to `radius`,
+/// the one `radius` falls in clamped to end there -- what a benchmark or a
+/// screenshot asking for a smaller scene than its screen's whole schedule
+/// draws ([`ring_schedule`]).
+pub fn truncate_schedule(schedule: &RingSchedule, radius: i32) -> Vec<(u32, i32)> {
+    let mut schedule_out = Vec::new();
+    for &(level, outer) in schedule {
         if outer >= radius {
-            schedule.push((level, radius));
+            schedule_out.push((level, radius));
             break;
         }
-        schedule.push((level, outer));
+        schedule_out.push((level, outer));
     }
-    if schedule.is_empty() {
-        schedule.push((0, radius));
+    if schedule_out.is_empty() {
+        schedule_out.push((0, radius));
     }
-    schedule
+    schedule_out
 }
 
 /// Sort `nodes` so the ones nearest `center` come first -- the order to load
@@ -1089,5 +1217,182 @@ mod tests {
         // untouched and clamps only the one it falls in.
         let schedule = schedule_for_radius(15);
         assert_eq!(schedule, vec![(0, 10), (1, 15)]);
+    }
+
+    /// The angle of a row on the gate's screen: 60 degrees over 1,080 rows.
+    /// A test sample (issue #394): the gate's screen, against which today's
+    /// schedule was tuned.
+    fn gate_rad_per_px() -> f64 {
+        std::f64::consts::FRAC_PI_3 / 1080.0
+    }
+
+    /// **The derivation returns today's radii on the gate's screen, exactly**
+    /// (issue #394's Done-when: no golden moves at the gate's size).
+    #[test]
+    fn ring_schedule_is_todays_on_the_gates_screen() {
+        assert_eq!(
+            &ring_schedule(gate_rad_per_px(), 2)[..],
+            DEFAULT_RING_SCHEDULE
+        );
+        // A row more and the rings round up a chunk: the constants sit just
+        // above the gate's exact pixels (rounding up keeps every cell within
+        // its bound), so the gate's screen is the largest that gets exactly
+        // today's radii.
+        assert_eq!(
+            ring_schedule(std::f64::consts::FRAC_PI_3 / 1081.0, 2),
+            [(0, 11), (1, 19), (2, 33), (3, 65)]
+        );
+        // And the floors do not decide at the gate: today's rings are wider.
+        for (k, &(level, r)) in DEFAULT_RING_SCHEDULE.iter().enumerate() {
+            let inner = if k == 0 {
+                0
+            } else {
+                DEFAULT_RING_SCHEDULE[k - 1].1
+            };
+            assert!(r - inner > ring_floor_chunks(level, 2), "level {level}");
+        }
+    }
+
+    /// Seeded screens across the sweep of issue #394's decision 3: rows from
+    /// 180 to 2,160 at 60 degrees, and fields of view from 40 to 100
+    /// degrees at random sizes -- with the seed printed on a failure.
+    fn sweep_rad_per_px(n: usize) -> Vec<(u64, f64)> {
+        let mut s = 0x5DEE_CE66_D1CE_4E5Bu64;
+        let mut next = move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        (0..n)
+            .map(|i| {
+                let seed = next();
+                let rows = 180.0 + (seed % 1981) as f64;
+                let fov = if i % 4 == 3 {
+                    (40.0 + (seed >> 20) as f64 % 61.0).to_radians()
+                } else {
+                    std::f64::consts::FRAC_PI_3
+                };
+                (seed, fov / rows)
+            })
+            .collect()
+    }
+
+    /// **Every derived schedule is a schedule**: levels 0 to 3 in order,
+    /// radii increasing by at least each ring's floor, and the cell beyond
+    /// every edge no wider than its [`RING_EDGE_PX`] on that screen --
+    /// unless a floor made the ring wider, which only makes the cell
+    /// smaller. And a finer screen never gets smaller rings.
+    #[test]
+    fn every_derived_schedule_keeps_its_edges_in_pixels() {
+        let mut previous: Option<(f64, [(u32, i32); RING_LEVELS])> = None;
+        let mut sweep = sweep_rad_per_px(96);
+        sweep.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for (seed, p) in sweep {
+            let schedule = ring_schedule(p, 2);
+            let mut inner = 0;
+            for (k, &(level, r)) in schedule.iter().enumerate() {
+                assert_eq!(level, k as u32, "seed {seed:#x}");
+                assert!(
+                    r - inner >= ring_floor_chunks(level, 2),
+                    "seed {seed:#x}, p {p}: ring {level} is {} wide",
+                    r - inner
+                );
+                let beyond = f64::from(1u32 << (k + 1).min(RING_LEVELS - 1));
+                let px = beyond / (f64::from(r) * 16.0) / p;
+                assert!(
+                    px <= RING_EDGE_PX[k] + 1e-9,
+                    "seed {seed:#x}, p {p}: the cell beyond ring {level} is {px} px"
+                );
+                inner = r;
+            }
+            // Every ring but the last has room for its morph's band: the
+            // floors keep the swap hidden on a coarse screen too.
+            let bands = crate::morph::morph_bands(&schedule, 2);
+            for (level, band) in bands.iter().enumerate().take(RING_LEVELS - 1) {
+                assert!(
+                    band.is_some(),
+                    "seed {seed:#x}, p {p}: {schedule:?} leaves level {level} no morph band"
+                );
+            }
+            if let Some((q, before)) = previous {
+                for (k, (now, then)) in schedule.iter().zip(before).enumerate() {
+                    assert!(now.1 >= then.1, "p {p} after {q}: ring {k} shrank");
+                }
+            }
+            previous = Some((p, schedule));
+        }
+    }
+
+    /// **The near field stays level 0, and neighbours stay within a level,
+    /// on the screens where the floors decide** -- the coarse ones, where
+    /// the pixels would allow rings thinner than the gate's (on a finer
+    /// screen every ring is wider than the gate's, which only gives the
+    /// octree more room). Face-neighbours are checked node by node: every
+    /// chunk just outside a node's faces, and the node holding it.
+    #[test]
+    fn coarse_screens_keep_the_near_field_and_the_balance() {
+        let mut checked = 0;
+        for rows in [180.0, 240.0, 360.0, 480.0, 600.0, 720.0, 900.0] {
+            let p = std::f64::consts::FRAC_PI_3 / rows;
+            let schedule = ring_schedule(p, 2);
+            for centre in [ChunkCoord::new(0, 0, 0), ChunkCoord::new(-9, 13, 4)] {
+                let nodes = desired_nodes_3d(centre, 2, &schedule);
+                let set: HashSet<NodeKey> = nodes.iter().copied().collect();
+                let holder = |c: ChunkCoord| {
+                    (0..RING_LEVELS as u32)
+                        .map(|l| NodeKey::containing(c, l))
+                        .find(|n| set.contains(n))
+                };
+                for &n in nodes.iter().filter(|n| n.level >= 2) {
+                    let (o, e) = (n.chunk_origin(), n.extent_chunks());
+                    for axis in 0..3 {
+                        for side in [-1, e] {
+                            for a in 0..e {
+                                for b in 0..e {
+                                    let mut c = [o.x, o.y, o.z];
+                                    let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+                                    c[axis] += side;
+                                    c[u] += a;
+                                    c[v] += b;
+                                    let Some(m) = holder(ChunkCoord::new(c[0], c[1], c[2])) else {
+                                        continue;
+                                    };
+                                    assert!(
+                                        n.level - m.level.min(n.level) <= 1,
+                                        "{rows} rows {schedule:?}: {n:?} beside {m:?}"
+                                    );
+                                    checked += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                // The near field: no coarse node within it of an eye anywhere
+                // in the centre chunk.
+                let near = (16 * NEAR_FIELD_CHUNKS) as f32;
+                for corner in 0..8 {
+                    let eye = [
+                        (centre.x * 16) as f32 + if corner & 1 == 0 { 0.01 } else { 15.99 },
+                        (centre.y * 16) as f32 + if corner & 2 == 0 { 0.01 } else { 15.99 },
+                        (centre.z * 16) as f32 + if corner & 4 == 0 { 0.01 } else { 15.99 },
+                    ];
+                    for n in nodes.iter().filter(|n| n.level > 0) {
+                        let o = n.world_origin();
+                        let size = (16 * n.extent_chunks()) as f32;
+                        let gap = |k: usize| {
+                            let lo = o[k] as f32;
+                            (lo - eye[k]).max(eye[k] - (lo + size)).max(0.0)
+                        };
+                        let d = (gap(0).powi(2) + gap(1).powi(2) + gap(2).powi(2)).sqrt();
+                        assert!(
+                            d >= near,
+                            "{rows} rows {schedule:?}: {n:?} {d} blocks from {eye:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(checked > 10_000, "{checked} neighbours checked");
     }
 }

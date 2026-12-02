@@ -120,12 +120,31 @@ pub fn capacity_for(schedule: &RingSchedule, squash: i32) -> ArenaCapacity {
     ArenaCapacity::new(vertices, indices)
 }
 
-/// The arena the game itself needs: its ring schedule and its vertical
-/// squash. The game's settings do not change the selection today; when one
-/// does (the start-up check of #434's context), this is called again with
-/// the new schedule and `Renderer::set_arena_capacity` is called with it.
-pub fn game_capacity() -> ArenaCapacity {
-    capacity_for(node::DEFAULT_RING_SCHEDULE, VERTICAL_LOD_SQUASH)
+/// **The finest pixel the game's rings follow**, in radians of a row
+/// (issue #394). The rings grow with the screen's rows
+/// ([`node::ring_schedule`]), and the selection with their square: on a
+/// screen whose row is finer than this, it would need more than one buffer
+/// of arena ([`ArenaCapacity::CEILING`], 256 MiB) -- an arena that refuses
+/// nodes, holes counted as `ARENA OVERFLOWS`. So the rings stop growing
+/// here: a finer screen gets the rings of this pixel
+/// (`crate::streaming::game_schedule`), which is 1,513 rows at 60
+/// degrees, and its ring edges show more pixels than T1's 7 (7.9 at the
+/// 160 m edge on a 1,846-row screen, 9.2 on 2,160 rows). A budget of this machine's arena, the
+/// same on any screen -- not a resolution: an arena of more than one buffer
+/// moves it (`the_finest_ring_pixel_is_the_finest_one_buffer_holds`
+/// recomputes it).
+///
+/// **Derived** (by bisection over the pixel, in that test), rounded up in
+/// the last place kept, so its selection fits.
+pub const FINEST_RING_PIXEL: f64 = 6.93e-4;
+
+/// The arena the game itself needs for `schedule` -- the one it derives
+/// from its screen (`crate::streaming::game_schedule`, issue #394) -- at its
+/// vertical squash. Worked out again when the screen changes the schedule;
+/// `Renderer::set_arena_capacity` is called with it only when it needs more
+/// than the arena has (`crate::streaming::NodeStreaming::follow_schedule`).
+pub fn game_capacity(schedule: &RingSchedule) -> ArenaCapacity {
+    capacity_for(schedule, VERTICAL_LOD_SQUASH)
 }
 
 #[cfg(test)]
@@ -153,6 +172,12 @@ mod tests {
     /// and are what `COLUMN_COST` was read off; they are left out here for
     /// the minutes they add, each is one more mesh of about 21,000 nodes.)
     const SETTINGS: [(i32, i32, usize); 4] = [(64, 1, 2), (64, 2, 1), (18, 1, 1), (10, 1, 1)];
+
+    /// How many of the steepest mountains the finest screen's rings are
+    /// meshed around ([`FINEST_RING_PIXEL`], issue #394): the largest
+    /// selection the game makes -- 2.4 times the gate's nodes -- gets the
+    /// most, as the largest radius does. **Chosen, not derived.**
+    const FINEST_SCREEN_MOUNTAINS: usize = 2;
 
     /// The swap allowance the tests hold the capacity to: a quarter more than
     /// the selection (#432's value), written again here and not read from
@@ -326,12 +351,31 @@ mod tests {
     /// one by construction for an eye raised above the mountain, where
     /// nearly everything selected is in sight (#423's measurement: 3.46
     /// million resident against 4.28 million selected then).
+    ///
+    /// **And at the finest screen's rings** (issue #394, the review of
+    /// #468): [`FINEST_RING_PIXEL`]'s schedule, 14 / 26 / 45 / 90 chunks at
+    /// the game's squash -- the rings of every screen of 1,513 rows or more,
+    /// the owner's 1,846-row fullscreen among them. The cap was found by
+    /// vertices and indices alone ([`required_for`]); this holds its nodes
+    /// to the arena's node slots too, which nothing else did. Its rings show
+    /// as radius 90 in what this prints.
     #[test]
     fn the_capacity_holds_the_worst_selection_at_every_setting() {
         let ground = Mountains::seeded(3);
         let mut largest = Measured::default();
-        for (radius, squash, mountains) in SETTINGS {
-            let schedule = node::schedule_for_radius(radius);
+        let finest_screen = node::ring_schedule(FINEST_RING_PIXEL, VERTICAL_LOD_SQUASH);
+        let settings = SETTINGS
+            .iter()
+            .map(|&(radius, squash, mountains)| {
+                (radius, squash, mountains, node::schedule_for_radius(radius))
+            })
+            .chain([(
+                crate::streaming::render_radius_chunks(&finest_screen),
+                VERTICAL_LOD_SQUASH,
+                FINEST_SCREEN_MOUNTAINS,
+                finest_screen.to_vec(),
+            )]);
+        for (radius, squash, mountains, schedule) in settings {
             let (need_v, need_i) = required_for(&schedule, squash);
             assert!(
                 !ArenaCapacity::needs_more_than_a_buffer(need_v, need_i),
@@ -422,7 +466,7 @@ mod tests {
             );
             last = need;
         }
-        let game = game_capacity();
+        let game = game_capacity(node::DEFAULT_RING_SCHEDULE);
         assert!(game.vertices >= ArenaCapacity::FLOOR.vertices);
         assert!(game.vertices <= ArenaCapacity::CEILING.vertices);
         assert!(game.indices <= ArenaCapacity::CEILING.indices);
@@ -430,6 +474,72 @@ mod tests {
         assert_eq!(
             capacity_for(&node::schedule_for_radius(1), 2),
             ArenaCapacity::FLOOR
+        );
+    }
+
+    /// **Every screen's selection fits one buffer** (issue #394): the
+    /// schedule the game derives for a screen grows with its rows, and the
+    /// arena it needs must still be one buffer, or the largest screens
+    /// of the sweep would draw holes -- which [`FINEST_RING_PIXEL`] stops.
+    /// Counted at the sweep's tallest screen (its largest schedule), its
+    /// smallest, the gate's and a 1,846-row display; the capacity grows
+    /// with the rows.
+    #[test]
+    fn every_screens_selection_fits_one_buffer() {
+        let mut last = (0, 0);
+        for rows in [180, 1080, 1846, 2160] {
+            let view = cubara_render::Viewport::new(rows * 16 / 9, rows);
+            let schedule = crate::streaming::game_schedule(&[view]);
+            let need = required_for(&schedule, VERTICAL_LOD_SQUASH);
+            println!("{rows} rows: schedule {schedule:?} needs {need:?} (vertices, indices)");
+            assert!(
+                !ArenaCapacity::needs_more_than_a_buffer(need.0, need.1),
+                "{rows} rows: {schedule:?} needs {need:?}, more than one buffer ({:?})",
+                ArenaCapacity::CEILING
+            );
+            assert!(need >= last, "{rows} rows needs less than a coarser screen");
+            last = need;
+        }
+    }
+
+    /// [`FINEST_RING_PIXEL`] is the finest pixel whose rings one buffer
+    /// holds: its selection fits, and a pixel 2% finer does not -- found by
+    /// bisection, printed, and held to the constant.
+    #[test]
+    fn the_finest_ring_pixel_is_the_finest_one_buffer_holds() {
+        let fits = |p: f64| {
+            let schedule = node::ring_schedule(p, VERTICAL_LOD_SQUASH);
+            let (v, i) = required_for(&schedule, VERTICAL_LOD_SQUASH);
+            !ArenaCapacity::needs_more_than_a_buffer(v, i)
+        };
+        // Bisection on the pixel between one that fits (a coarse screen's)
+        // and one that does not (a 4,320-row screen's).
+        let (mut coarse, mut fine) = (
+            std::f64::consts::FRAC_PI_3 / 360.0,
+            std::f64::consts::FRAC_PI_3 / 4320.0,
+        );
+        assert!(fits(coarse) && !fits(fine));
+        for _ in 0..14 {
+            let mid = (coarse * fine).sqrt();
+            if fits(mid) {
+                coarse = mid;
+            } else {
+                fine = mid;
+            }
+        }
+        println!(
+            "finest pixel one buffer holds: {coarse:.6e} rad ({:.0} rows at 60 degrees), \
+             schedule {:?}",
+            std::f64::consts::FRAC_PI_3 / coarse,
+            node::ring_schedule(coarse, VERTICAL_LOD_SQUASH)
+        );
+        assert!(
+            fits(FINEST_RING_PIXEL),
+            "the constant's rings need more than a buffer"
+        );
+        assert!(
+            !fits(FINEST_RING_PIXEL * 0.98),
+            "a pixel 2% finer than the constant still fits: it gives away rings ({coarse:.6e})"
         );
     }
 

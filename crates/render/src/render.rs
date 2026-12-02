@@ -101,6 +101,16 @@ pub fn reverse_z(proj: glam::Mat4) -> glam::Mat4 {
     flip * proj
 }
 
+/// The renderer's projection at vertical field of view `fov_y` (radians) and
+/// `aspect`: right-handed, reversed-Z ([`reverse_z`]), between
+/// [`NEAR_PLANE`] and [`FAR_PLANE`]. The one place a projection is built
+/// ([`CameraUniform::look_view_proj`], [`crate::Viewport::projection`]).
+pub(crate) fn projection(fov_y: f32, aspect: f32) -> glam::Mat4 {
+    reverse_z(glam::Mat4::perspective_rh(
+        fov_y, aspect, NEAR_PLANE, FAR_PLANE,
+    ))
+}
+
 /// The `(A, B)` such that `view_depth = A / (ndc_z + B)` inverts
 /// [`reverse_z`]'s depth -- i.e. `@builtin(position).z` in the fragment
 /// stage, which is exactly `ndc_z` (`perspective_rh`'s clip space is already
@@ -245,11 +255,6 @@ pub const fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
 /// rather than moving out with the streaming policy.
 const MIN_UPLOADS_PER_FRAME: usize = 32;
 
-/// The camera's vertical field of view, in degrees: every view the game
-/// draws is projected with it ([`CameraUniform::look_view_proj`]), and what
-/// a thing's size on screen is worked out from (`far_trees::px_per_block`).
-pub const FOV_Y_DEGREES: f32 = 60.0;
-
 /// Uniform block shared with `mesh.wgsl`: one column-major view*projection matrix.
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
@@ -259,15 +264,20 @@ pub struct CameraUniform {
 
 impl CameraUniform {
     /// Orbit `center` at `radius`, framerate-independent via virtual time `t`.
-    pub fn new(aspect: f32, t: f32, center: [f32; 3], radius: f32) -> Self {
-        Self::from_matrix(Self::view_proj_matrix(aspect, t, center, radius))
+    pub fn new(view: crate::Viewport, t: f32, center: [f32; 3], radius: f32) -> Self {
+        Self::from_matrix(Self::view_proj_matrix(view, t, center, radius))
     }
 
     /// The raw orbit view*projection matrix, exposed so callers can also build a
     /// [`Frustum`] from the exact same camera used for the uniform.
-    pub fn view_proj_matrix(aspect: f32, t: f32, center: [f32; 3], radius: f32) -> glam::Mat4 {
+    pub fn view_proj_matrix(
+        view: crate::Viewport,
+        t: f32,
+        center: [f32; 3],
+        radius: f32,
+    ) -> glam::Mat4 {
         let eye = glam::Vec3::from(Self::orbit_eye(t, center, radius));
-        Self::look_view_proj(aspect, eye, glam::Vec3::from(center) - eye)
+        Self::look_view_proj(view, eye, glam::Vec3::from(center) - eye)
     }
 
     /// Where the orbit camera [`view_proj_matrix`](Self::view_proj_matrix)
@@ -280,16 +290,17 @@ impl CameraUniform {
     }
 
     /// View*projection for a camera at `eye` looking along `look_dir`, with
-    /// reversed-Z depth (see [`reverse_z`]).
-    pub fn look_view_proj(aspect: f32, eye: glam::Vec3, look_dir: glam::Vec3) -> glam::Mat4 {
-        let proj = reverse_z(glam::Mat4::perspective_rh(
-            FOV_Y_DEGREES.to_radians(),
-            aspect,
-            NEAR_PLANE,
-            FAR_PLANE,
-        ));
-        let view = glam::Mat4::look_at_rh(eye, eye + look_dir, glam::Vec3::Y);
-        proj * view
+    /// reversed-Z depth (see [`reverse_z`]), drawn on `view`: at its field
+    /// of view and aspect ([`crate::Viewport::projection`], Hor+). The one
+    /// source of the field of view a frame is drawn at (issue #394; the
+    /// review of #468): the view the fog, the rings and the far terrain are
+    /// worked out for, never a constant beside it.
+    pub fn look_view_proj(
+        view: crate::Viewport,
+        eye: glam::Vec3,
+        look_dir: glam::Vec3,
+    ) -> glam::Mat4 {
+        view.projection() * glam::Mat4::look_at_rh(eye, eye + look_dir, glam::Vec3::Y)
     }
 
     pub fn from_matrix(m: glam::Mat4) -> Self {
@@ -395,7 +406,8 @@ impl Lighting {
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct FrameUniform {
     view_proj: [[f32; 4]; 4],
-    /// The eye relative to the anchor.
+    /// The eye relative to the anchor; `.w` the viewport's half width in
+    /// pixels ([`with_viewport`](Self::with_viewport)).
     eye: [f32; 4],
     sun_dir: [f32; 4],
     /// `.w` is [`Lighting::diffuse_weight`].
@@ -407,7 +419,8 @@ pub struct FrameUniform {
     fog: [f32; 4],
     /// [`crate::haze::Haze::uniform`].
     haze: [f32; 4],
-    /// [`crate::anchor::anchor_f32`]: the render anchor, `.w` unused.
+    /// [`crate::anchor::anchor_f32`]: the render anchor; `.w` the viewport's
+    /// half height in pixels ([`with_viewport`](Self::with_viewport)).
     /// Appended after the lighting so every shader's prefix struct stays
     /// valid.
     anchor: [f32; 4],
@@ -507,6 +520,17 @@ impl FrameUniform {
         }
     }
 
+    /// This frame drawn on `viewport`: its half width and half height in
+    /// pixels ride in `eye.w` and `anchor.w`, which nothing else reads --
+    /// what the crack seal's floor is measured in (`face.wgsl`'s
+    /// `seal_floor`, issue #469). Without it the floor is off.
+    pub fn with_viewport(mut self, viewport: crate::Viewport) -> Self {
+        let (w, h) = viewport.size();
+        self.eye[3] = w as f32 * 0.5;
+        self.anchor[3] = h as f32 * 0.5;
+        self
+    }
+
     /// This frame with the distance morph `params` on, each level's metric
     /// measured from `eyes` (relative to the anchor).
     pub fn with_morph(mut self, params: &MorphParams, eyes: [glam::Vec3; 4]) -> Self {
@@ -540,10 +564,11 @@ pub struct CameraPose {
 }
 
 impl CameraPose {
-    /// The view-projection for this pose against the render anchor
-    /// `anchor`: built from `eye - anchor`, the only form the GPU ever sees.
-    pub fn view_proj(&self, aspect: f32, anchor: Anchor) -> glam::Mat4 {
-        CameraUniform::look_view_proj(aspect, self.relative_eye(anchor), self.look_dir)
+    /// The view-projection for this pose on `view` against the render
+    /// anchor `anchor`: built from `eye - anchor`, the only form the GPU
+    /// ever sees.
+    pub fn view_proj(&self, view: crate::Viewport, anchor: Anchor) -> glam::Mat4 {
+        CameraUniform::look_view_proj(view, self.relative_eye(anchor), self.look_dir)
     }
 
     /// `eye - anchor`, as the `f32` the frame draws with.
@@ -782,7 +807,7 @@ pub struct Renderer {
     /// How densely far trees stand, per trunk height, where every column
     /// may grow one ([`set_far_tree_density`](Self::set_far_tree_density)):
     /// what the far terrain's tint is worked out from, again for each
-    /// screen height. Empty: no tint.
+    /// screen ([`Renderer::viewport`]). Empty: no tint.
     far_tree_density: Vec<f32>,
     /// Trees beyond the first ring (issue #332, R2): which resident node
     /// contributed which instances, flattened into the two models' GPU
@@ -1060,10 +1085,10 @@ impl Renderer {
             tree_models,
         );
 
-        let aspect = width as f32 / height as f32;
         // The anchor for the first eye; `update` moves it as the eye does.
         let anchor = anchor::anchor_for(camera.eye);
-        let frustum = Frustum::from_view_proj(camera.view_proj(aspect, anchor));
+        let frustum =
+            Frustum::from_view_proj(camera.view_proj(crate::Viewport::new(width, height), anchor));
 
         let arena = ChunkArena::new(&device, multi_draw, anchor, arena_capacity);
         let far = crate::far::FarTerrain::new(
@@ -1233,7 +1258,7 @@ impl Renderer {
         let tint = (!self.far_tree_density.is_empty()).then(|| {
             crate::far_trees::FarTreeTint::new(&self.far_tree_density, self.far_trees.stand_ins())
         });
-        let px = crate::far_trees::px_per_block(self.size().1);
+        let px = crate::far_trees::px_per_block(self.viewport());
         self.far.set_tree_tint(&self.queue, tint.as_ref(), px);
     }
 
@@ -1419,6 +1444,14 @@ impl Renderer {
             Target::Window { config, .. } => (config.width, config.height),
             Target::Offscreen { width, height, .. } => (*width, *height),
         }
+    }
+
+    /// The view this renderer draws: its surface's size at the renderer's
+    /// field of view (issue #394) -- what a size on screen is worked out
+    /// in (the far trees' fade, `far_trees::px_per_block`).
+    pub fn viewport(&self) -> crate::Viewport {
+        let (width, height) = self.size();
+        crate::Viewport::new(width, height)
     }
 
     /// The present mode a window surface was configured with; `None` offscreen.
@@ -1651,13 +1684,13 @@ impl Renderer {
         // The far trees in reach (issue #433 item 1), counted with the other
         // trees' instance lists: worked out and uploaded only when they can
         // have changed, so a standing eye spends nothing here.
-        let screen_height = self.size().1;
+        let screen = self.viewport();
         self.far_trees.prepare(
             &self.device,
             &self.queue,
             camera.relative_eye(self.anchor),
             self.anchor,
-            screen_height,
+            screen,
         );
         // Trees beyond the first ring (issue #332 decision 2): the same
         // frustum, re-filtering which resident node's trees actually draw
@@ -1863,7 +1896,7 @@ impl Renderer {
         self.advance_slides(spent);
         self.drain_uploads(std::time::Duration::from_secs_f32(dt), spent);
 
-        let vp = camera.view_proj(self.scene.aspect(), self.anchor);
+        let vp = camera.view_proj(self.viewport(), self.anchor);
         self.frustum = Frustum::from_view_proj(vp);
         // `self.render_radius_blocks` came in with this frame's `render()`
         // call -- `cubara-app`'s idea of how far streaming actually reaches
@@ -2108,10 +2141,10 @@ pub fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu
 /// frame.
 pub fn mesh_pipeline_constants(
     lighting: &Lighting,
-    width: u32,
-    height: u32,
+    viewport: crate::Viewport,
 ) -> Vec<(&'static str, f64)> {
     let (depth_a, depth_b) = reverse_z_depth_constants();
+    let (width, height) = viewport.size();
     vec![
         ("ambient_low", lighting.ambient_low as f64),
         ("ambient_high", lighting.ambient_high as f64),
@@ -2132,7 +2165,11 @@ pub fn mesh_pipeline_constants(
         ("depth_b", depth_b as f64),
         ("viewport_width", width as f64),
         ("viewport_height", height as f64),
-        ("aspect", width as f64 / height as f64),
+        ("aspect", viewport.aspect()),
+        // The view's own field of view, so the fog's ray direction is the
+        // projection's at any field of view (issue #394: one number in
+        // `Viewport`, nothing in the shader).
+        ("tan_half_fov", (viewport.fov_y * 0.5).tan()),
     ]
 }
 
@@ -3024,7 +3061,13 @@ mod tests {
         let trees = &mut r.far_trees;
         let eye = glam::Vec3::new(8.0, 300.0, 8.0);
         let frame = |trees: &mut crate::far_trees::FarTrees, eye: glam::Vec3| {
-            trees.prepare(&device, &queue, eye, [0; 3], 1080);
+            trees.prepare(
+                &device,
+                &queue,
+                eye,
+                [0; 3],
+                crate::Viewport::new(1920, 1080),
+            );
             (trees.workings_out(), trees.handed())
         };
         trees.insert(1, row(0));
@@ -3054,11 +3097,14 @@ mod tests {
     }
 
     /// **The window's frame hands the far trees in reach to the GPU**
-    /// (issue #433 item 1): `Renderer::render` works them out at its own
-    /// height (`FarTrees::prepare`, timed with the trees' instance lists
-    /// since #454's phases). A row of trees 1.1 to 1.9 km out is handed over
-    /// whole at 1080 rows, and not at all at 16, where none of it is a
-    /// pixel tall.
+    /// (issue #433 item 1): `Renderer::render` works them out for its own
+    /// screen (`FarTrees::prepare`, timed with the trees' instance lists
+    /// since #454's phases; its [`Renderer::viewport`], issue #394). A row
+    /// of trees 1.1 to 1.9 km out is handed over whole on the gate's 16:9
+    /// screen of 1,080 rows; on a frame of those rows 16 pixels wide, whose
+    /// corners the perspective stretches less, the nine within its reach
+    /// (`far_trees::px_per_block`: the fade holds its pixels anywhere in
+    /// the frame); and none at 16 rows, where none of it is a pixel tall.
     #[test]
     fn a_frame_hands_the_far_trees_in_reach_to_the_gpu() {
         use crate::far_trees::FarTreePlacement;
@@ -3072,8 +3118,9 @@ mod tests {
                 height: 5,
             })
             .collect();
-        for (rows, handed) in [(1080, 20), (16, 0)] {
-            let Some((mut r, _assets)) = Renderer::offscreen(16, rows, pose, ArenaCapacity::FLOOR)
+        for ((width, rows), handed) in [((1920, 1080), 20), ((16, 1080), 9), ((16, 16), 0)] {
+            let Some((mut r, _assets)) =
+                Renderer::offscreen(width, rows, pose, ArenaCapacity::FLOOR)
             else {
                 crate::headless::skip_or_require_gpu(
                     "a_frame_hands_the_far_trees_in_reach_to_the_gpu",
@@ -3100,7 +3147,49 @@ mod tests {
                 },
                 1000.0,
             );
-            assert_eq!(r.far_trees_counts(), (handed, 20), "at {rows} rows");
+            assert_eq!(r.far_trees_counts(), (handed, 20), "on {width} x {rows}");
+        }
+    }
+
+    /// **The far tops' tint fades by the screen the far trees fade by**
+    /// (issue #394 on #433 item 1): a far quad's colour is the same however
+    /// much of its trees is drawn one by one only while the tint and the
+    /// trees work a tree's size out on one screen -- the renderer's
+    /// [`Renderer::viewport`], through resizes to other shapes and sizes.
+    #[test]
+    fn the_tint_and_the_far_trees_fade_by_one_screen() {
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 300.0, 8.0),
+            look_dir: glam::Vec3::X,
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(64, 36, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu("the_tint_and_the_far_trees_fade_by_one_screen");
+            return;
+        };
+        r.set_far_tree_density(&[0.01, 0.01, 0.01]);
+        for (width, height) in [(64, 36), (128, 36), (36, 36), (96, 60)] {
+            r.resize(width, height);
+            r.render(
+                pose,
+                None,
+                None,
+                &[],
+                crate::scene::Hud {
+                    hotbar: None,
+                    panel: None,
+                    health: None,
+                    crosshair: false,
+                    menu: None,
+                },
+                1000.0,
+            );
+            let px = crate::far_trees::px_per_block(crate::Viewport::new(width, height));
+            assert_eq!(
+                r.far_trees.faded_at(),
+                px,
+                "the trees on {width} x {height}"
+            );
+            assert_eq!(r.far.tint_faded_at(), px, "the tint on {width} x {height}");
         }
     }
 
@@ -3504,6 +3593,15 @@ mod tests {
         // Eight vec4-sized fields after the matrix: what every shader's
         // `Frame` struct declares, in this order.
         assert_eq!(std::mem::size_of::<FrameUniform>(), 64 + 14 * 16);
+
+        // The viewport the crack seal's floor is measured in (#469): its half
+        // size in pixels, in the `.w`s nothing else reads -- and the rest of
+        // the frame untouched.
+        let v = f.with_viewport(crate::Viewport::new(1920, 1080));
+        assert_eq!(v.eye, [1.0, 2.0, 3.0, 960.0]);
+        assert_eq!(v.anchor, [4096.0, -8192.0, 1_048_576.0, 540.0]);
+        assert_eq!(v.view_proj, f.view_proj);
+        assert_eq!(v.morph_eye, f.morph_eye);
     }
 
     /// Issue #379: the view-projection a pose yields against its anchor is
@@ -3524,8 +3622,8 @@ mod tests {
         let anchor = anchor::anchor_for(there.eye);
         assert_eq!(anchor, [1_048_576, 0, -1_048_576]);
         assert_eq!(
-            here.view_proj(16.0 / 9.0, anchor::ORIGIN),
-            there.view_proj(16.0 / 9.0, anchor)
+            here.view_proj(crate::Viewport::new(1920, 1080), anchor::ORIGIN),
+            there.view_proj(crate::Viewport::new(1920, 1080), anchor)
         );
         assert_eq!(
             here.relative_eye(anchor::ORIGIN),
@@ -3544,7 +3642,7 @@ mod tests {
             fog_end: 200.0,
             ..Lighting::default()
         };
-        let c = mesh_pipeline_constants(&lighting, 1920, 1080);
+        let c = mesh_pipeline_constants(&lighting, crate::Viewport::new(1920, 1080));
         // `PipelineCompilationOptions::constants` is `&[(&str, f64)]`, not a
         // map -- a plain lookup rather than indexing keeps this test honest
         // about the same shape the real caller uses.
@@ -3568,9 +3666,57 @@ mod tests {
         assert_eq!(get("viewport_width"), 1920.0);
         assert_eq!(get("viewport_height"), 1080.0);
         assert_eq!(get("aspect"), 1920.0 / 1080.0);
+        // The shader's former `const TAN_HALF_FOV`, to the f32 it was.
+        assert_eq!(get("tan_half_fov") as f32, 0.577_350_26_f32);
         let (depth_a, depth_b) = reverse_z_depth_constants();
         assert_eq!(get("depth_a"), depth_a as f64);
         assert_eq!(get("depth_b"), depth_b as f64);
+
+        // A second sample, 32:9 (issue #394): the constants are the
+        // viewport's, not one screen's. And a field of view that is not the
+        // default reaches the shader.
+        let ultra = crate::Viewport::new(3840, 1080).with_fov_y(70f64.to_radians());
+        let c = mesh_pipeline_constants(&lighting, ultra);
+        let get = |key: &str| c.iter().find(|(k, _)| *k == key).expect(key).1;
+        assert_eq!(get("viewport_width"), 3840.0);
+        assert_eq!(get("viewport_height"), 1080.0);
+        assert_eq!(get("aspect"), 3840.0 / 1080.0);
+        assert!((get("tan_half_fov") - 35f64.to_radians().tan()).abs() < 1e-15);
+    }
+
+    /// **A frame is drawn at its viewport's field of view** (issue #394;
+    /// the review of #468): the camera's projection comes from the
+    /// `Viewport` the fog, the rings and the far terrain are worked out
+    /// for, not from a constant beside it -- a 70-degree view projects at
+    /// 70 degrees through both the pose and the look camera, and the
+    /// gate's view is the 60-degree projection with the renderer's own
+    /// aspect, bit for bit.
+    #[test]
+    fn the_camera_projects_at_its_viewports_field_of_view() {
+        let pose = CameraPose {
+            eye: glam::DVec3::ZERO,
+            look_dir: glam::Vec3::NEG_Z,
+        };
+        for degrees in [60.0f64, 70.0, 90.0] {
+            let view = crate::Viewport::new(1920, 1080).with_fov_y(degrees.to_radians());
+            let vp = pose.view_proj(view, anchor::ORIGIN);
+            let cot = 1.0 / (degrees.to_radians() * 0.5).tan();
+            assert!(
+                (f64::from(vp.y_axis.y) - cot).abs() < 1e-5,
+                "{degrees} degrees: projected at {}",
+                vp.y_axis.y
+            );
+            assert_eq!(
+                vp,
+                CameraUniform::look_view_proj(view, glam::Vec3::ZERO, glam::Vec3::NEG_Z)
+            );
+        }
+        let gate = crate::Viewport::new(1920, 1080);
+        assert_eq!(
+            gate.projection(),
+            projection(crate::viewport::FOV_Y as f32, 1920.0 / 1080.0),
+            "the gate's frame is not drawn as before"
+        );
     }
 
     #[test]
@@ -3581,10 +3727,9 @@ mod tests {
         // (a different FOV, a different NEAR_PLANE/FAR_PLANE), this fails
         // instead of the fog silently drifting.
         let (a, b) = reverse_z_depth_constants();
-        let aspect = 16.0 / 9.0;
         let eye = glam::Vec3::ZERO;
         let look_dir = glam::vec3(0.0, 0.0, -1.0);
-        let vp = CameraUniform::look_view_proj(aspect, eye, look_dir);
+        let vp = CameraUniform::look_view_proj(crate::Viewport::new(1920, 1080), eye, look_dir);
         for depth in [1.0f32, 10.0, 100.0, 960.0, 1999.0] {
             let world = eye + look_dir * depth;
             let clip = vp * glam::vec4(world.x, world.y, world.z, 1.0);

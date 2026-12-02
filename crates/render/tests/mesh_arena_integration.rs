@@ -230,7 +230,11 @@ fn prepare_emits_at_most_two_draws_per_visible_node_from_outside() {
         .max(max[2] - min[2])
         .max(1.0);
     let eye = center + glam::vec3(extent, extent, -extent);
-    let vp = cubara_render::CameraUniform::look_view_proj(1.0, eye, center - eye);
+    let vp = cubara_render::CameraUniform::look_view_proj(
+        cubara_render::Viewport::new(64, 64),
+        eye,
+        center - eye,
+    );
     let frustum = cubara_render::Frustum::from_view_proj(vp);
 
     let draw_count = arena.prepare(&queue, &frustum);

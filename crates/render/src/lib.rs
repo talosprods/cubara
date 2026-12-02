@@ -30,9 +30,12 @@ pub mod panel;
 pub mod profiling;
 mod render;
 mod scene;
+pub mod seal;
 mod text;
 mod trees;
+pub mod ui;
 mod uploads;
+pub mod viewport;
 
 pub use anchor::Anchor;
 pub use arena::{
@@ -58,7 +61,6 @@ pub use render::{
     camera_bind_group_layout, create_depth_view, gpu_driven_features, grab_cursor, load_far_trees,
     load_mesh_assets, load_registry, load_structures, load_tree_models, CameraPose, CameraUniform,
     FrameUniform, Lighting, MorphParams, Presented, RebaseReport, RenderWork, Renderer,
-    FOV_Y_DEGREES,
 };
 pub use scene::HealthView;
 pub use scene::{
@@ -71,3 +73,4 @@ pub use trees::{
     TreeInstance, TreeModel, TreeModelMesh, TreePlacement, TreeShapes, TreeVertex,
 };
 pub use uploads::Leaving;
+pub use viewport::Viewport;

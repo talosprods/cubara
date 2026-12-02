@@ -18,8 +18,9 @@
 //! - **The fade by screen size** ([`tree_scale`]): a tree is drawn whole
 //!   while it is [`FULL_PX`] pixels tall or more, shrinks about the foot of
 //!   its trunk to nothing at [`GONE_PX`], and is not drawn below that. A
-//!   distance, never: the pixel sizes are a screen's, so a taller screen
-//!   draws trees further out.
+//!   distance, never: the pixel sizes are a screen's -- its [`Viewport`]'s,
+//!   anywhere in its frame ([`px_per_block`], issue #394) -- so a taller or
+//!   a wider screen draws trees further out.
 //! - **The tint** ([`FarTreeTint`]): what the trees no longer drawn covered,
 //!   the far terrain's top shows instead (`far.wgsl`): the share of the
 //!   top's ground the missing tree area hides from the eye, in the colour
@@ -35,11 +36,12 @@ use glam::Vec3;
 use crate::anchor::{self, Anchor};
 use crate::culling::{Aabb, Frustum};
 use crate::trees::{oak_shades, TreeModelMesh, TreeShapes, TreeVertex};
+use crate::Viewport;
 
 /// **A far tree is drawn whole while it stands this many pixels tall or
-/// more** (its own height, at the screen's height in pixels). **Chosen, not
+/// more** (its own height on screen, in [`px_per_block`]'s pixels). **Chosen, not
 /// derived**: the voxel rings end at 1,024 blocks, where a tree is 4.6 to
-/// 6.4 pixels tall at 1080 rows; whole to 3.5 pixels is 1.3 to 1.9 km, and
+/// 6.4 pixels tall at 1,080 rows; whole to 3.5 pixels is 1.3 to 1.9 km, and
 /// half a pixel of fade above [`GONE_PX`] lets a tree shrink over 220 to
 /// 310 blocks of flight rather than a few.
 pub const FULL_PX: f32 = 3.5;
@@ -47,11 +49,11 @@ pub const FULL_PX: f32 = 3.5;
 /// **...and is gone at this many pixels**: shrunk to nothing about the foot
 /// of its trunk, its ground's colour then wholly the tint's (which keeps a
 /// wood's colour, `golden.rs`'s `a_fading_wood_keeps_its_colour`). Gone at
-/// 1.6 to 2.2 km at 1080 rows, for trunks of 4 to 6.
+/// 1.6 to 2.2 km at 1,080 rows, for trunks of 4 to 6.
 ///
 /// **Chosen, not derived** -- the owner's choice (2026-11-30) between 2.5
-/// and 3, on the lead's quiet bench of both (M3, on AC, Medium, 1920 x
-/// 1080): at the gate's hill eye, the eye that holds 1,000 FPS by the
+/// and 3, on the lead's quiet bench of both (M3, on AC, Medium, 1,920 x
+/// 1,080): at the gate's hill eye, the eye that holds 1,000 FPS by the
 /// least, the far trees gone at 2.5 pixels cost 5.6% and left about 1% over
 /// 1,000 FPS (1,011 and 1,006 in two runs); gone at 3 they cost 3.9%
 /// (1,030 and 1,022), and the two pictures look nearly the same. The issue
@@ -60,12 +62,41 @@ pub const FULL_PX: f32 = 3.5;
 /// `far_trees_drawn`, §9.16).
 pub const GONE_PX: f32 = 3.0;
 
-/// How many pixels tall one block stands at a distance of one block, on a
-/// screen `screen_height` pixels tall with the game's vertical field of view
-/// ([`crate::render::FOV_Y_DEGREES`]): what a tree's height is multiplied by
-/// and its distance divided by to give its size on screen.
-pub fn px_per_block(screen_height: u32) -> f32 {
-    screen_height as f32 / 2.0 / (crate::render::FOV_Y_DEGREES.to_radians() / 2.0).tan()
+/// **How many of [`FULL_PX`]'s and [`GONE_PX`]'s pixels a tree is tall,
+/// anywhere in a view, per pixel it is tall at the middle of a 16:9 one**
+/// (issue #394): the 16:9 frame's corner stretch at 60 degrees, `1 / cos
+/// 49.66 deg`, the same at any number of rows.
+///
+/// The fade's sizes were chosen as a tree's height at the middle of a 16:9
+/// screen (#433 item 1, the owner's choice of [`GONE_PX`] on the gate's
+/// screen), where a tree of a given distance is drawn this many times as
+/// tall at the frame's corners. The fade is decided by distance alone -- a
+/// tree fades the same however the camera turns -- so to hold its sizes
+/// anywhere in a frame it holds them to the frame's corners, as the far
+/// terrain's selection does (`cubara-app`'s `ANYWHERE_PER_MEASURED_PX`,
+/// the same restatement for sizes counted in rows): the sizes are restated
+/// in pixels anywhere at this many times their numbers, so on a 16:9
+/// screen trees fade exactly as they did, and on every other screen the
+/// fade happens at the same sizes anywhere in its frame. **Restated, not
+/// different.** A 32:9 screen, whose sides are stretched 1.52 times as
+/// much, draws trees 1.52 times as far; a square one 0.84 times.
+///
+/// It is the far terrain's restatement for the same reason the far trees'
+/// patches are the far terrain's: a screen that splits patches further out
+/// draws its trees as much further out, so the level of patch that carries
+/// trees is the same on every screen (`cubara-app`'s `far_trees::tree_level`)
+/// and a resize never strands a patch without its trees.
+pub const ANYWHERE_PER_FADE_PX: f64 = 1.544_937_304_786_237_6;
+
+/// **How many pixels tall one block stands at a distance of one block on
+/// `view`, in the fade's pixels** ([`ANYWHERE_PER_FADE_PX`]): what a tree's
+/// height is multiplied by and its distance divided by to give its size on
+/// screen -- at most, anywhere in the frame, its corners included
+/// ([`Viewport::rad_per_px_anywhere`]), restated so that a 16:9 screen
+/// counts as the middle of its frame did. On a 16:9 screen of any rows, the
+/// rows over `2 tan 30 deg`, as before #394.
+pub fn px_per_block(view: Viewport) -> f32 {
+    (1.0 / (view.rad_per_px_anywhere() * ANYWHERE_PER_FADE_PX)) as f32
 }
 
 /// The pixel sizes a far tree fades between: whole from `full_px` up, gone
@@ -926,8 +957,9 @@ struct ReachKey {
 /// decision a frame makes about them on the CPU ([`FarTrees::prepare`]),
 /// with no GPU so a test can drive it: when the eye has moved further than
 /// [`REACH_MARGIN`] from where they were worked out, the anchor, the
-/// screen's height or the fade changed, the voxels' box moved, or a patch
-/// came or went within reach of where they were.
+/// screen (its size or shape, [`px_per_block`]) or the fade changed, the
+/// voxels' box moved, or a patch came or went within reach of where they
+/// were.
 #[derive(Clone, Debug, Default)]
 pub struct ReachCache {
     at: Option<ReachKey>,
@@ -1149,6 +1181,13 @@ impl FarTrees {
         self.workings_out
     }
 
+    /// The pixels a block stands tall at one block that the last
+    /// [`prepare`](Self::prepare) faded the trees by ([`px_per_block`]).
+    #[cfg(test)]
+    pub(crate) fn faded_at(&self) -> f32 {
+        self.px_per_block
+    }
+
     /// What drawing the trees handed over costs: `(draws, vertex shader
     /// runs)` -- one instanced draw, and four corners a face slot
     /// ([`StandIn::slots`]) a tree. The runs for a tree off screen or faded
@@ -1178,8 +1217,8 @@ impl FarTrees {
     }
 
     /// Bring the trees handed to the GPU up to date for an eye at `eye`
-    /// (relative to `anchor`, which the instances are made relative to) on a
-    /// screen `screen_height` pixels tall: nothing, unless [`ReachCache`]
+    /// (relative to `anchor`, which the instances are made relative to) on
+    /// `view` ([`px_per_block`]): nothing, unless [`ReachCache`]
     /// says they changed -- then every tree in reach
     /// ([`FarTreeSet::in_reach`]), uploaded. Where the camera looks changes
     /// nothing here: `far_trees.wgsl` drops what is off screen.
@@ -1189,10 +1228,10 @@ impl FarTrees {
         queue: &wgpu::Queue,
         eye: Vec3,
         anchor: Anchor,
-        screen_height: u32,
+        view: Viewport,
     ) {
         puffin::profile_function!();
-        let px = px_per_block(screen_height);
+        let px = px_per_block(view);
         if px != self.px_per_block {
             self.px_per_block = px;
             queue.write_buffer(
@@ -1253,9 +1292,14 @@ impl FarTrees {
 mod tests {
     use super::*;
 
+    /// The gate's screen.
+    fn gate() -> Viewport {
+        Viewport::new(1920, 1080)
+    }
+
     #[test]
     fn a_tree_fades_between_full_and_gone_by_its_size_on_screen() {
-        let k = px_per_block(1080);
+        let k = px_per_block(gate());
         // 935 pixels a block at one block, at 1080 rows and 60 degrees.
         assert!((k - 935.3).abs() < 0.1, "{k}");
         let tall = 6.0;
@@ -1268,7 +1312,7 @@ mod tests {
         assert_eq!(tree_scale(tall, at(GONE_PX), k, game), 0.0);
         assert_eq!(tree_scale(tall, at(1.0), k, game), 0.0);
         // A taller screen draws a tree whole further out.
-        let k2 = px_per_block(2160);
+        let k2 = px_per_block(Viewport::new(3840, 2160));
         assert_eq!(tree_scale(tall, at(FULL_PX) * 1.9, k2, game), 1.0);
         // How far: where it is gone.
         assert!((reach(tall, k, game) - at(GONE_PX)).abs() < 1e-2);
@@ -1282,6 +1326,101 @@ mod tests {
         assert_eq!(tree_scale(tall, 1e6, k, Fade::WHOLE), 1.0);
         assert_eq!(reach(tall, k, Fade::WHOLE), f32::INFINITY);
         assert_eq!(tree_scale(tall, 1.0, k, Fade::GONE), 0.0);
+    }
+
+    /// **A 16:9 screen fades its trees as before issue #394** -- the fade's
+    /// sizes were chosen on one -- at any rows: [`px_per_block`] is the
+    /// rows over `2 tan 30 deg`, the middle of the frame's pixels a block
+    /// at one block; and [`ANYWHERE_PER_FADE_PX`] is that frame's corner
+    /// stretch, at any rows.
+    #[test]
+    fn a_16_9_screen_fades_as_the_middle_of_its_frame_did() {
+        for rows in [180u32, 360, 720, 900, 1080, 1440, 2160] {
+            let view = Viewport::new(rows * 16 / 9, rows);
+            let before = f64::from(rows) / 2.0 / (30f64.to_radians()).tan();
+            let now = f64::from(px_per_block(view));
+            assert!(
+                (now / before - 1.0).abs() < 1e-6,
+                "{rows} rows: {now} pixels a block at one block, {before} before"
+            );
+            let stretch = 1.0 / view.widest_angle().cos();
+            assert!(
+                (stretch / ANYWHERE_PER_FADE_PX - 1.0).abs() < 1e-12,
+                "{rows} rows: the corner stretch is {stretch}"
+            );
+        }
+    }
+
+    /// **A fading tree is within the fade's pixels anywhere on any screen**
+    /// (issue #394): over the seeded sweep of screens, a tree at the
+    /// distance its fade begins ([`FULL_PX`]) and ends ([`GONE_PX`]),
+    /// placed over a grid of the frame up to its corners and measured
+    /// through the view's own projection (a level camera, so the trunk is
+    /// parallel to the screen), is never taller than the size the fade has
+    /// on a 16:9 screen's corners -- and is that tall at its own corners,
+    /// so no screen draws its trees further out than that needs. Positive
+    /// control: the fade in the middle's pixels (the rows', as before
+    /// #394) draws a 32:9 screen's trees 1.52 times too tall at its sides.
+    #[test]
+    fn a_fading_tree_is_within_its_pixels_anywhere_on_any_screen() {
+        let tall = 6.0f32;
+        // The tallest a tree is drawn at `px` pixels, over the frame of
+        // `view`, its fade worked out with `k` pixels a block at one block.
+        let tallest = |view: Viewport, k: f32, px: f32| -> (f64, f64) {
+            let distance = f64::from(tall * k / px);
+            let proj = view.projection().as_dmat4();
+            let (tx, ty) = ((view.fov_x() * 0.5).tan(), (view.fov_y * 0.5).tan());
+            let (mut most, mut corner) = (0.0f64, 0.0f64);
+            let n = 8;
+            for i in 0..=n {
+                for j in 0..=n {
+                    let (ax, ay) = (
+                        2.0 * i as f64 / n as f64 - 1.0,
+                        2.0 * j as f64 / n as f64 - 1.0,
+                    );
+                    let middle = glam::DVec3::new(ax * tx, ay * ty, -1.0).normalize() * distance;
+                    let half = glam::DVec3::new(0.0, f64::from(tall) * 0.5, 0.0);
+                    let ndc = |p: glam::DVec3| {
+                        let c = proj * p.extend(1.0);
+                        c.y / c.w
+                    };
+                    let px = (ndc(middle + half) - ndc(middle - half)).abs()
+                        * f64::from(view.height_px)
+                        * 0.5;
+                    most = most.max(px);
+                    if (i == 0 || i == n) && (j == 0 || j == n) {
+                        corner = corner.max(px);
+                    }
+                }
+            }
+            (most, corner)
+        };
+        let seed = 0x0394_f7ee;
+        for view in crate::viewport::sweep(64, seed) {
+            for px in [FULL_PX, GONE_PX] {
+                let bound = f64::from(px) * ANYWHERE_PER_FADE_PX;
+                let (most, corner) = tallest(view, px_per_block(view), px);
+                assert!(
+                    most <= bound * (1.0 + 1e-4),
+                    "seed {seed:#x}, {view:?}: a tree fading at {px} px is {most:.3} px \
+                     tall somewhere in the frame, over {bound:.3}"
+                );
+                assert!(
+                    corner >= bound * (1.0 - 1e-3),
+                    "seed {seed:#x}, {view:?}: at the corners only {corner:.3} px of \
+                     {bound:.3} -- the trees are drawn further out than the fade needs"
+                );
+            }
+        }
+        // The fade in the middle's pixels, as before #394, on 32:9.
+        let ultra = Viewport::new(3840, 1080);
+        let middle_px = (f64::from(ultra.height_px) * 0.5 / (ultra.fov_y * 0.5).tan()) as f32;
+        let (most, _) = tallest(ultra, middle_px, FULL_PX);
+        let over = most / (f64::from(FULL_PX) * ANYWHERE_PER_FADE_PX);
+        assert!(
+            (1.5..1.55).contains(&over),
+            "the middle's pixels on 32:9: {over:.3} times the bound"
+        );
     }
 
     fn the_oak() -> (
@@ -1384,7 +1523,11 @@ mod tests {
     }
 
     fn looking(eye: Vec3, dir: Vec3) -> Frustum {
-        Frustum::from_view_proj(crate::CameraUniform::look_view_proj(16.0 / 9.0, eye, dir))
+        Frustum::from_view_proj(crate::CameraUniform::look_view_proj(
+            crate::Viewport::new(1920, 1080),
+            eye,
+            dir,
+        ))
     }
 
     /// **A frame draws the trees in view, near enough to show, and not the
@@ -1396,7 +1539,7 @@ mod tests {
     fn a_frame_draws_the_trees_in_view_and_in_reach() {
         let eye = Vec3::new(0.0, 60.0, 0.0);
         let (mut set, trees) = a_row(eye);
-        let k = px_per_block(1080);
+        let k = px_per_block(gate());
         let mut out = Vec::new();
         set.visible(
             &looking(eye, Vec3::X),
@@ -1568,7 +1711,7 @@ mod tests {
     /// the voxels' box moves; a patch beyond reach changes nothing.
     #[test]
     fn the_trees_in_reach_are_worked_out_again_only_when_they_can_change() {
-        let k = px_per_block(1080);
+        let k = px_per_block(gate());
         let farthest = |px: f32, fade: Fade| reach(8.0, px, fade);
         let mut cache = ReachCache::default();
         let eye = [100.0, 300.0, -50.0];
@@ -1587,8 +1730,22 @@ mod tests {
         );
         assert!(cache.stale(eye, [4096, 0, 0], k, Fade::GAME), "rebased");
         assert!(
-            cache.stale(eye, [0; 3], px_per_block(1664), Fade::GAME),
+            cache.stale(
+                eye,
+                [0; 3],
+                px_per_block(Viewport::new(2560, 1664)),
+                Fade::GAME
+            ),
             "a taller screen"
+        );
+        assert!(
+            cache.stale(
+                eye,
+                [0; 3],
+                px_per_block(Viewport::new(3840, 1080)),
+                Fade::GAME
+            ),
+            "a wider screen of the same rows (issue #394)"
         );
         assert!(cache.stale(eye, [0; 3], k, Fade::WHOLE), "another fade");
         // A patch beyond reach of where they were worked out changes nothing...
@@ -1617,7 +1774,7 @@ mod tests {
     /// **The trees handed over hold every tree any frame shows from an eye
     /// within [`REACH_MARGIN`] of where they were worked out**: over a
     /// field of trees round a voxels' box, for random eyes within the
-    /// margin and random views at two screen heights, every tree
+    /// margin and random views on two screens, every tree
     /// [`FarTreeSet::visible`] shows is one [`FarTreeSet::in_reach`] handed
     /// over -- so a frame between two workings-out never misses one.
     #[test]
@@ -1638,8 +1795,8 @@ mod tests {
         let worked_out_at = Vec3::new(30.0, 120.0, -20.0);
         let mut rng = Xorshift(0x5eed_f7ee);
         let (mut shown, mut trials) = (0usize, 0usize);
-        for height in [1080, 1664] {
-            let k = px_per_block(height);
+        for screen in [gate(), Viewport::new(2560, 1664)] {
+            let k = px_per_block(screen);
             let mut handed = Vec::new();
             set.in_reach(
                 (worked_out_at, [0; 3]),
@@ -1661,17 +1818,14 @@ mod tests {
                 let yaw = rng.between(0.0, std::f32::consts::TAU);
                 let pitch = rng.between(-0.7, 0.3);
                 let dir = Vec3::new(yaw.cos(), pitch, yaw.sin());
-                let frustum = Frustum::from_view_proj(crate::CameraUniform::look_view_proj(
-                    16.0 / 9.0,
-                    eye,
-                    dir,
-                ));
+                let frustum =
+                    Frustum::from_view_proj(crate::CameraUniform::look_view_proj(screen, eye, dir));
                 let mut out = Vec::new();
                 set.visible(&frustum, (eye, [0; 3]), (k, Fade::GAME), &mut out);
                 for t in &out {
                     assert!(
                         handed.contains(&key(t)),
-                        "{height} rows, eye {eye}: the tree at {:?} is shown but was not handed over",
+                        "{screen:?}, eye {eye}: the tree at {:?} is shown but was not handed over",
                         t.foot
                     );
                 }
@@ -1712,7 +1866,7 @@ mod tests {
     #[test]
     fn the_shader_drops_only_trees_off_screen() {
         let stand_ins = the_stand_ins();
-        let params = ParamsGpu::new(&stand_ins, px_per_block(1080), Fade::GAME);
+        let params = ParamsGpu::new(&stand_ins, px_per_block(gate()), Fade::GAME);
         for (k, s) in stand_ins.iter().enumerate() {
             assert_eq!(params.tall[k][1], s.radius());
             // Every corner, at every size it fades through, within it.
@@ -1735,7 +1889,10 @@ mod tests {
         }
         let mut rng = Xorshift(0xf00d_cafe);
         let (mut outside, mut dropped) = (0usize, 0usize);
-        for aspect in [16.0 / 9.0, 2560.0 / 1664.0] {
+        for screen in [
+            crate::Viewport::new(1920, 1080),
+            crate::Viewport::new(2560, 1664),
+        ] {
             for _ in 0..300 {
                 let eye = Vec3::new(
                     rng.between(-500.0, 500.0),
@@ -1744,7 +1901,7 @@ mod tests {
                 );
                 let yaw = rng.between(0.0, std::f32::consts::TAU);
                 let dir = Vec3::new(yaw.cos(), rng.between(-0.9, 0.4), yaw.sin());
-                let view_proj = crate::CameraUniform::look_view_proj(aspect, eye, dir);
+                let view_proj = crate::CameraUniform::look_view_proj(screen, eye, dir);
                 let frustum = Frustum::from_view_proj(view_proj);
                 for _ in 0..60 {
                     let k = (rng.next() * stand_ins.len() as f32) as usize % stand_ins.len();

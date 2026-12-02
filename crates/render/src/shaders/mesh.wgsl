@@ -75,10 +75,10 @@ override depth_b: f32 = 5.000250012500625e-05;
 override viewport_width: f32 = 1920.0;
 override viewport_height: f32 = 1080.0;
 override aspect: f32 = 1.7777777777777777;
-// tan(30 deg): half of the fixed 60 deg vertical FOV `CameraUniform::look_view_proj`
-// always builds. A `const`, not an `override` -- this engine has never
-// varied FOV, so there is nothing to rebuild for.
-const TAN_HALF_FOV: f32 = 0.5773502691896257;
+// tan(fov_y / 2) of the view (`Viewport::fov_y`, issue #394): the projection's
+// own half field of view, so the fog's ray direction follows a field of view
+// other than 60 degrees. The default is 60 degrees' tan(30 deg).
+override tan_half_fov: f32 = 0.5773502691896257;
 
 // One origin per resident node, indexed by the node_index packed into word 2
 // of each vertex (see crates/render/src/arena.rs). xyz is the node's min
@@ -203,8 +203,20 @@ fn vs_main(in: VsIn) -> VsOut {
     // morph, so unmorphed it stays flat and morphed it overlaps the top face
     // beside it like any riser.
     let latent = (in.packed1 >> 31u) == 1u;
-    let seal = outward * vec3<f32>(1.0, select(1.0, morph, latent), 1.0);
-    let world_pos = on_grid + seal * (CRACK_SEAL * distance(on_grid, frame.eye.xyz));
+    let vertical_share = select(1.0, morph, latent);
+    let seal = outward * vec3<f32>(1.0, vertical_share, 1.0);
+    let push = CRACK_SEAL * distance(on_grid, frame.eye.xyz);
+    let world_pos = on_grid + seal * push;
+    // ...and on screen at least `SEAL_FLOOR_PX` along each axis however
+    // end-on it is seen (`face.wgsl`'s `seal_floor`, issue #469): what one
+    // block outward along each axis adds to the clip position, from the
+    // view-projection's columns by constant index (no computed index, as
+    // above).
+    let m = frame.view_proj;
+    let col_u = select(select(m[2], m[1], ua == 1u), m[0], ua == 0u) * su;
+    let col_v = select(select(m[2], m[1], va == 1u), m[0], va == 0u) * sv;
+    let share_u = select(1.0, vertical_share, ua == 1u);
+    let share_v = select(1.0, vertical_share, va == 1u);
 
     // AO (R1c, issue #327 decision 5): a coarse top face's corners carry
     // `ao_width_log2`, log2 of the cell's own width in blocks (`Vertex::
@@ -239,7 +251,18 @@ fn vs_main(in: VsIn) -> VsOut {
     let blend = select(0.0, clamp(2.0 * colour_morph - 1.0, 0.0, 1.0), parent_layer != tex_layer);
 
     var out: VsOut;
-    out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
+    // The viewport's half size in pixels rides in the frame's spare `.w`s
+    // (`FrameUniform::with_viewport`).
+    let half_px = vec2<f32>(frame.eye.w, frame.anchor.w);
+    out.clip_pos = seal_floor(
+        m * vec4<f32>(world_pos, 1.0),
+        col_u,
+        col_v,
+        share_u,
+        share_v,
+        push,
+        half_px,
+    );
     out.normal = FACE_NORMALS[face];
     out.ao_haze = vec3<f32>(lit_ao, haze_amount(frame.eye.xyz, world_pos, frame.haze, frame.anchor.y), blend);
     out.uv = vec2<f32>(u, v);
@@ -301,7 +324,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // shader stays clear of that builtin's `.w`/`.z` components beyond the
     // `.z` already established safe, and never touches `.w` at all. For a
     // symmetric perspective frustum, radial = view_depth * sqrt(1 +
-    // (ndc_x*TAN_HALF_FOV*aspect)^2 + (ndc_y*TAN_HALF_FOV)^2) -- the same
+    // (ndc_x*tan_half_fov*aspect)^2 + (ndc_y*tan_half_fov)^2) -- the same
     // relationship the projection matrix itself encodes, evaluated per
     // fragment instead of carried across as a varying.
     //
@@ -313,8 +336,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let view_depth = depth_a / (in.clip_pos.z + depth_b);
     let ndc_x = (in.clip_pos.x / viewport_width) * 2.0 - 1.0;
     let ndc_y = 1.0 - (in.clip_pos.y / viewport_height) * 2.0;
-    let off_axis_x = ndc_x * TAN_HALF_FOV * aspect;
-    let off_axis_y = ndc_y * TAN_HALF_FOV;
+    let off_axis_x = ndc_x * tan_half_fov * aspect;
+    let off_axis_y = ndc_y * tan_half_fov;
     let radial = view_depth * sqrt(1.0 + off_axis_x * off_axis_x + off_axis_y * off_axis_y);
     let edge = select(0.0, smoothstep(fog_start, fog_end, radial), fog_end > fog_start);
     let fog_amount = max(edge, in.ao_haze.y);

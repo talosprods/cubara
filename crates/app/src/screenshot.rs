@@ -18,7 +18,7 @@ use cubara_render::{headless, load_registry, Lighting, Shot};
 use cubara_sim::physics::EYE_HEIGHT;
 use cubara_voxel::{ChunkCoord, Fixed};
 use cubara_world::mesh::{mesh_nodes, mesh_region};
-use cubara_world::node::{desired_nodes_3d, schedule_for_radius};
+use cubara_world::node::{desired_nodes_3d, truncate_schedule};
 use cubara_world::{World, WorldGen};
 
 use crate::streaming::{to_meshed_node, VERTICAL_LOD_SQUASH};
@@ -85,6 +85,15 @@ fn shot_with_fog(shot: Shot) -> Shot {
     }
 }
 
+/// The rings a shot of `size` pixels draws, out to `radius` chunks: the
+/// game's on a screen of that size (issue #394), cut off at the radius.
+fn shot_schedule(size: (u32, u32), radius: i32) -> Vec<(u32, i32)> {
+    truncate_schedule(
+        &crate::streaming::game_schedule(&[cubara_render::Viewport::new(size.0, size.1)]),
+        radius,
+    )
+}
+
 pub fn run(path: &str, view: Option<View>, menu: Option<String>, paths: &crate::paths::SavePaths) {
     let world = World::new();
     let registry = load_registry();
@@ -102,7 +111,7 @@ pub fn run(path: &str, view: Option<View>, menu: Option<String>, paths: &crate::
     let (shot, built) = match view {
         None => {
             let shot = Shot::default();
-            let schedule = schedule_for_radius(shot.region_radius);
+            let schedule = shot_schedule((shot.width, shot.height), shot.region_radius);
             let built = mesh_region(
                 &world,
                 &registry,
@@ -117,8 +126,8 @@ pub fn run(path: &str, view: Option<View>, menu: Option<String>, paths: &crate::
         // The nodes the game streams around a player standing at `eye`.
         Some(v) => {
             let centre = ChunkCoord::from_world_pos(v.eye);
-            let nodes =
-                desired_nodes_3d(centre, VERTICAL_LOD_SQUASH, &schedule_for_radius(v.radius));
+            let schedule = shot_schedule(v.size, v.radius);
+            let nodes = desired_nodes_3d(centre, VERTICAL_LOD_SQUASH, &schedule);
             let built = mesh_nodes(&world, &registry, &layer_of, nodes, blocks);
             let shot = Shot {
                 width: v.size.0,
@@ -129,13 +138,12 @@ pub fn run(path: &str, view: Option<View>, menu: Option<String>, paths: &crate::
                 // shot showed every node at its own heights and could not
                 // show what the morph does near the player, #380).
                 morph: Some(crate::streaming::morph_params_for(
-                    &schedule_for_radius(v.radius),
+                    &schedule,
                     VERTICAL_LOD_SQUASH,
                 )),
                 ..Shot::default()
             };
-            let (min, max) =
-                cubara_world::node::covered_box_3d(centre, &schedule_for_radius(v.radius));
+            let (min, max) = cubara_world::node::covered_box_3d(centre, &schedule);
             let hole = cubara_world::far::Hole {
                 min: min.map(|c| (c * 16) as f64),
                 max: max.map(|c| (c * 16) as f64),
@@ -145,9 +153,10 @@ pub fn run(path: &str, view: Option<View>, menu: Option<String>, paths: &crate::
                 .unwrap_or_default()
                 .far;
             let eye = v.eye.map(|c| c as f64);
+            let screen = cubara_render::Viewport::new(v.size.0, v.size.1);
             if let Some(view) = crate::far_streaming::far_view_scaled(
                 eye,
-                v.size.1,
+                screen,
                 Some(hole),
                 quality,
                 v.far_quad_scale,
@@ -157,7 +166,7 @@ pub fn run(path: &str, view: Option<View>, menu: Option<String>, paths: &crate::
                 far = cubara_world::far::build_with(
                     &cubara_world::WorldGen::new(world.seed()),
                     &view,
-                    crate::far_trees::with_trees(blocks, &view, v.size.1).filter(|_| v.far_trees),
+                    crate::far_trees::with_trees(blocks, &view, screen).filter(|_| v.far_trees),
                 );
                 far_trees = v.far_trees;
             }

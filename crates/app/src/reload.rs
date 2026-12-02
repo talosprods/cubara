@@ -510,12 +510,14 @@ pub fn reload(reload: &Reload, frames: Option<&Path>) -> Option<ReloadReport> {
 
     let gen = cubara_world::WorldGen::new(s.world.seed());
     let center = ChunkCoord::from_world_pos(home);
-    let desired: HashSet<NodeKey> =
-        node::desired_nodes_3d(center, VERTICAL_LOD_SQUASH, node::DEFAULT_RING_SCHEDULE)
-            .into_iter()
-            .collect();
+    // The rings the flight streams with: its screen's (issue #394), so a
+    // pixel's band is the ring that draws it on this screen.
+    let schedule = s.nodes.schedule();
+    let desired: HashSet<NodeKey> = node::desired_nodes_3d(center, VERTICAL_LOD_SQUASH, &schedule)
+        .into_iter()
+        .collect();
     // Far enough to leave the rings' box by any corner.
-    let (min, max) = node::covered_box_3d(center, node::DEFAULT_RING_SCHEDULE);
+    let (min, max) = node::covered_box_3d(center, &schedule);
     let reach = (0..3)
         .map(|a| ((max[a] - min[a]) * 16) as f32)
         .fold(0.0f32, |sum, side| sum + side * side)

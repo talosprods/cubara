@@ -12,7 +12,7 @@
 //! cargo test -p cubara --bin cubara far_trees_census -- --ignored --nocapture
 //! ```
 
-use cubara_render::{Aabb, CameraUniform, Frustum};
+use cubara_render::{Aabb, CameraUniform, Frustum, Viewport};
 use cubara_voxel::ChunkCoord;
 use cubara_world::far::{self, PatchHeights};
 use cubara_world::far_trees::{patch_trees, FarTree};
@@ -25,10 +25,12 @@ use crate::far_streaming::{far_view_scaled, FarQuality, FAR_QUAD_SCALE};
 const SIZE: (u32, u32) = (1920, 1080);
 const YAWS: usize = 40;
 
-/// Pixels a block is tall at a distance of one block, at [`SIZE`]'s height
-/// and the game's 60-degree vertical field of view.
+/// Pixels a block is tall at a distance of one block on [`SIZE`]: the
+/// fade's own ([`cubara_render::far_trees::px_per_block`]).
 fn px_per_block_at_one() -> f64 {
-    SIZE.1 as f64 / 2.0 / (30f64.to_radians()).tan()
+    f64::from(cubara_render::far_trees::px_per_block(Viewport::new(
+        SIZE.0, SIZE.1,
+    )))
 }
 
 fn blocks() -> TerrainBlocks {
@@ -39,7 +41,8 @@ fn blocks() -> TerrainBlocks {
 }
 
 fn select(gen: &WorldGen, eye: &GateEye, quality: FarQuality) -> (far::Hole, Vec<PatchHeights>) {
-    let schedule = node::schedule_for_radius(crate::streaming::render_radius_chunks());
+    let screen = Viewport::new(SIZE.0, SIZE.1);
+    let schedule = crate::streaming::game_schedule(&[screen]);
     let (min, max) = node::covered_box_3d(ChunkCoord::from_world_pos(eye.eye), &schedule);
     let hole = far::Hole {
         min: min.map(|c| (c * 16) as f64),
@@ -47,7 +50,7 @@ fn select(gen: &WorldGen, eye: &GateEye, quality: FarQuality) -> (far::Hole, Vec
     };
     let view = far_view_scaled(
         eye.eye.map(f64::from),
-        SIZE.1,
+        screen,
         Some(hole),
         quality,
         FAR_QUAD_SCALE,
@@ -77,7 +80,7 @@ fn far_trees_census() {
     let gen = WorldGen::new(World::new().seed());
     let blocks = blocks();
     let k = px_per_block_at_one();
-    let aspect = SIZE.0 as f32 / SIZE.1 as f32;
+    let screen = Viewport::new(SIZE.0, SIZE.1);
     println!(
         "{}x{}, 60 deg; {YAWS} directions along the bench's path; Medium at x{FAR_QUAD_SCALE}",
         SIZE.0, SIZE.1
@@ -106,7 +109,7 @@ fn far_trees_census() {
                 let yaw = frame / 240.0 * 0.3;
                 let dir = glam::vec3(yaw.cos(), -0.25, yaw.sin());
                 let frustum =
-                    Frustum::from_view_proj(CameraUniform::look_view_proj(aspect, eye_v, dir));
+                    Frustum::from_view_proj(CameraUniform::look_view_proj(screen, eye_v, dir));
                 for t in &trees {
                     let b = Aabb {
                         min: Vec3::new(t.x as f32 - 2.0, t.base as f32, t.z as f32 - 2.0),
@@ -183,13 +186,16 @@ fn far_trees_drawn() {
     let slots = stand_ins[0].slots().len() as f64;
     let shapes = cubara_render::TreeShapes::of(&structures);
     // The bench's screen, and the owner's other screen height (#449's
-    // quiet bench measured both).
-    for (width, height) in [SIZE, (2560, 1664)] {
-        let aspect = width as f32 / height as f32;
-        let px = px_per_block(height);
+    // quiet bench measured both); his fullscreen, and a 32:9 one of the
+    // bench's rows, whose trees reach as far as its corners stretch them
+    // (issue #394).
+    for (width, height) in [SIZE, (2560, 1664), (2940, 1846), (3840, 1080)] {
+        let screen = Viewport::new(width, height);
+        let px = px_per_block(screen);
         for quality in [FarQuality::Medium, FarQuality::High] {
             for eye in GATE_EYES.iter() {
-                let schedule = node::schedule_for_radius(crate::streaming::render_radius_chunks());
+                let screen = Viewport::new(width, height);
+                let schedule = crate::streaming::game_schedule(&[screen]);
                 let (min, max) =
                     node::covered_box_3d(ChunkCoord::from_world_pos(eye.eye), &schedule);
                 let hole = far::Hole {
@@ -198,13 +204,13 @@ fn far_trees_drawn() {
                 };
                 let view = far_view_scaled(
                     eye.eye.map(f64::from),
-                    height,
+                    screen,
                     Some(hole),
                     quality,
                     FAR_QUAD_SCALE,
                 )
                 .expect("drawn");
-                let with = crate::far_trees::with_trees(blocks, &view, height);
+                let with = crate::far_trees::with_trees(blocks, &view, screen);
                 let patches = far::build_with(&gen, &view, with);
                 let mut set = FarTreeSet::new(&shapes, &stand_ins);
                 for (id, p) in patches.iter().enumerate() {
@@ -226,7 +232,7 @@ fn far_trees_drawn() {
                     let yaw = frame / 240.0 * 0.3;
                     let dir = glam::vec3(yaw.cos(), -0.25, yaw.sin());
                     let frustum =
-                        Frustum::from_view_proj(CameraUniform::look_view_proj(aspect, eye_v, dir));
+                        Frustum::from_view_proj(CameraUniform::look_view_proj(screen, eye_v, dir));
                     set.visible(&frustum, (eye_v, [0; 3]), (px, Fade::GAME), &mut out);
                     trees += out.len() as f64;
                     most = most.max(out.len());

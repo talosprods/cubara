@@ -234,7 +234,11 @@ mod tests {
             (Vec3::new(-3.0, 300.0, 5.0), Vec3::new(0.0, -1.0, 0.01)),
             (Vec3::new(0.5, 0.5, 0.5), Vec3::new(-1.0, 0.0, 0.0)),
         ] {
-            let vp = crate::render::CameraUniform::look_view_proj(16.0 / 9.0, eye, dir);
+            let vp = crate::render::CameraUniform::look_view_proj(
+                crate::Viewport::new(1920, 1080),
+                eye,
+                dir,
+            );
             let got = Frustum::from_view_proj(vp).eye();
             assert!((got - eye).length() < 1e-3, "eye {eye} came back as {got}");
         }
