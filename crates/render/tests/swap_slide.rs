@@ -15,11 +15,17 @@
 //!   0.01 below full height (the issue's bias), the old node opens a slit at
 //!   the seam and the sky shows through it; held at full height
 //!   ([`cubara_render::HOLD_BIAS`], 0), nothing does.
+//! - `an_on_time_swap_shows_nothing_while_it_slides`: #380 amendment H. A
+//!   swap that happens where the morph puts it trades two copies of one
+//!   ground; sliding, it draws them together with one of them lifted, their
+//!   walls in one plane and their textures a lift apart. A node below its
+//!   place loses every depth tie (`mesh.wgsl`), so no frame of the slide
+//!   differs from the settled one by a single byte.
 
 use std::time::Duration;
 
 use cubara_render::{
-    ArenaCapacity, CameraPose, Hud, Leaving, MeshedNode, NodeId, Renderer, TreeModel,
+    ArenaCapacity, CameraPose, Hud, Leaving, MeshedNode, NodeId, RenderWork, Renderer, TreeModel,
 };
 use cubara_voxel::{build_mesh_bounded_occluded, BlockId, Chunk, MeshContext};
 
@@ -316,5 +322,124 @@ fn a_held_node_below_full_height_shows_the_sky_through_its_seam() {
     assert_eq!(
         worst[1], 0,
         "a node held at full height let the sky through"
+    );
+}
+
+/// `node`, its id moved to `level`: the arena draws in `NodeId` order,
+/// level first (#81).
+fn at_level(node: MeshedNode, level: u32) -> MeshedNode {
+    MeshedNode {
+        id: NodeId { level, ..node.id },
+        ..node
+    }
+}
+
+#[test]
+fn an_on_time_swap_shows_nothing_while_it_slides() {
+    // A slab standing a block above the ground in front of it, its wall
+    // toward the camera about ten blocks off: a block of wall is some 30
+    // pixel rows here, two to a texel, so a texture moved by any part of a
+    // block changes pixels.
+    let camera = CameraPose {
+        eye: glam::DVec3::new(-10.0, 11.0, 8.0),
+        look_dir: glam::Vec3::new(1.0, -0.25, 0.0),
+    };
+    let Some((mut renderer, assets)) = offscreen(
+        512,
+        384,
+        camera,
+        "an_on_time_swap_shows_nothing_while_it_slides",
+    ) else {
+        return;
+    };
+    renderer.set_swap_fade(cubara_render::FADE);
+    // The ground in front, which does not slide, and the node the swap
+    // replaces.
+    renderer.apply_node_updates(
+        [],
+        [
+            slab(&assets, 7, [-16, 0, 0], (8, 8), 0.0),
+            slab(&assets, 0, [0, 0, 0], (9, 8), 0.0),
+        ],
+    );
+    draw(&mut renderer, camera);
+    // The same ground again, as an on-time swap trades it: the morph has
+    // made the two levels draw one surface. The arrival is a level finer
+    // and so drawn first, as a split's children are -- `Greater` keeps the
+    // first of two equal depths, so a cover drawn first would hide a
+    // flicker this test is here to see.
+    let arrival = at_level(slab(&assets, 0, [0, 0, 0], (9, 8), 1.0), 0);
+    assert!(
+        arrival.id < id(0),
+        "the arrival must be drawn before the node it replaces"
+    );
+    // It lands three frames before the node it replaces is let go, as a
+    // split's first child lands before its last: its rise ends while the
+    // old node still holds, and the two stand coplanar at their places
+    // until the hold ends.
+    let mut frames = vec![draw(&mut renderer, camera)];
+    let mut work = Vec::new();
+    renderer.apply_node_updates([], [arrival]);
+    for i in 0..120 {
+        if i == 3 {
+            renderer.apply_node_updates(
+                [Leaving {
+                    id: id(0),
+                    sink: 1.0,
+                }],
+                [],
+            );
+        }
+        frames.push(draw(&mut renderer, camera));
+        work.push(renderer.last_work());
+        if i >= 3 && renderer.uploads_pending() == 0 && renderer.fades_pending() == 0 {
+            break;
+        }
+    }
+    frames.push(draw(&mut renderer, camera));
+    dump("on-time", &frames, (512, 384));
+    // It slid: one node in, its rise ended, the old node's hold ended, and
+    // the old node left -- once each, on four frames in that order.
+    let count = |f: fn(&RenderWork) -> u32| work.iter().map(f).sum::<u32>();
+    let when = |f: fn(&RenderWork) -> u32| work.iter().position(|w| f(w) > 0);
+    assert_eq!(
+        (
+            count(|w| w.uploaded_nodes),
+            count(|w| w.rises_ended),
+            count(|w| w.holds_ended),
+            count(|w| w.dropped_nodes),
+        ),
+        (1, 1, 1, 1),
+        "one arrival, one rise ended, one hold ended, one node gone"
+    );
+    let order = [
+        when(|w| w.uploaded_nodes),
+        when(|w| w.rises_ended),
+        when(|w| w.holds_ended),
+        when(|w| w.dropped_nodes),
+    ];
+    assert!(
+        order.windows(2).all(|p| p[0] < p[1]),
+        "arrival, rise ended, hold ended, gone: frames {order:?}"
+    );
+    let settled = frames.last().unwrap();
+    let differing: Vec<(usize, usize)> = frames
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let px = f
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(settled.as_chunks::<4>().0)
+                .filter(|(p, q)| p != q)
+                .count();
+            (i, px)
+        })
+        .filter(|&(_, px)| px > 0)
+        .collect();
+    assert!(
+        differing.is_empty(),
+        "frames of the slide that differ from the settled one (frame, pixels): {differing:?}"
     );
 }

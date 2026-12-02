@@ -3673,6 +3673,8 @@ from its parent appears on one frame. So does whatever the morph does not
 move at all: ground beside caves and pits, across a node's floor, the
 trees (§9.6's floor). #380's R6 is for those: **a detail swap slides over
 250 ms instead of trading places on one frame**, on top of the morph.
+(Since amendment H's measurement, at the end of this section, the game
+does not slide by default; `--swap-fade-ms 250` turns it on.)
 
 **The rule** (#380 decisions 1 to 6 and amendments A to F; `crates/render/src/fade.rs`):
 
@@ -3715,7 +3717,7 @@ trees (§9.6's floor). #380's R6 is for those: **a detail swap slides over
   too (`Fades::stand_all`; the issue said only the first half: a hole on a
   full arena would be a see-through pixel that depends on loading).
 
-**Two changes from the issue, and why.**
+**Three changes from the issue, and why.**
 
 1. **No node holds below full height** (the lead's amendment of
    2026-12-01 to decision 2 and amendment B, posted on #380 as amendment
@@ -3760,6 +3762,12 @@ trees (§9.6's floor). #380's R6 is for those: **a detail swap slides over
    Its CPU twin is `cubara_render::node_floor`
    (`a_lifted_nodes_slab_is_its_floors`, seen to fail with the unrounded
    origin).
+3. **A node below its place loses every depth tie** (#380 amendment H;
+   `mesh.wgsl`): a lifted node's clip `z` is moved back by
+   `LIFTED_DEPTH_SCALE`, so a slide's lifted copy never wins a pixel
+   against the copy at its place. Another shader change decision 2 did
+   not foresee, and why it is needed: below, after the measurements that
+   found it.
 
 **Measured: the pop measure** (#380 decision 7, amendment D;
 `flight::tests::print_swap_pop`). The camera stands at the low flight's
@@ -3770,9 +3778,15 @@ over the goldens' tolerance that change between two frames, inside the
 union of the screen boxes of every node that left the arena during the
 step -- in either arm, the same union for both -- over every frame of the
 eight steps. Three runs of each arm, the slide on and off, alternating,
-from one binary. With the camera still and only the selection moving, a
-swap here is a late swap by construction: the morph is measured from the
-camera, so the nodes that swap are wherever its factor puts them.
+from one binary. The morph is measured from the camera while the
+selection moves ahead of it, so the measure's swaps are **on time at
+steps 1 to 4 and early at steps 5 to 8** -- there a level-1 node 224 to
+288 blocks from the camera, in or past its own band (drawn partway to
+fully as level 2), splits into children drawn as level 1 is built, and
+up to a whole level-1-to-level-2 morph is undone on one frame. (This
+section said "a late swap by construction" until amendment H: a late
+swap is the mirror, children arriving short of factor 1, which the game
+makes and only the late arm below does.)
 
 | run | fade on: changed px max | fade off: changed px max | land/nothing flips max, on / off | land-to-land share at the max frame, on / off |
 |---|---|---|---|---|
@@ -3784,23 +3798,30 @@ camera, so the nodes that swap are wherever its factor puts them.
 **2.2 times fewer, not 4: decision 7's done-when is not met.** The worst
 frame of either arm is all land to land: no silhouette moves (its shift is
 0 in every run) and almost no pixel goes between land and nothing (31
-against 57). What changes on it is the texture and the shade over ground
-that stands at one height in both levels -- the coarse cell tiles its
-texture once per cell and darkens per cell, the finer per block (amendment
-D's known limit) -- and a height slide has nothing to spread there: a
-replacement coplanar with what it replaces is below it or not, so each
-switches on one frame. What the slide most likely changes is when: one
-swap's ground no longer switches all on the frame its old node leaves
-(not measured apart). (Not the hold's
+against 57). What changes on it is not the texture's tiling: since #432
+every level lays one texture tile per block on the block grid, and at an
+on-time swap the colour morph (§9.6) has made both levels draw the same
+texels in the same light. (This paragraph blamed "the coarse cell tiles
+its texture once per cell" -- amendment D's known limit, which predates
+#432 -- until amendment H.) Amendment H's per-step runs (below) say what
+it is instead. Fade off, the maximum is the early splits of steps 5 to 7,
+which undo a level-1-to-level-2 morph's layer and openness on one frame
+over ground at one height in both levels. Fade on, it is the slide's
+own: the walls of a lifted node z-fight the cover's, a different texel
+every frame, in every swap, on time or not.
+(Not the hold's
 bias: at the issue's 0.01, `CUBARA_HOLD_BIAS=0.01`, one run measures 3,236
-against 7,230 -- the same.) A texture cross-fade would spread the rest, and
-is a shader change outside decision 2: the owner's eye decides whether it
-is worth an issue (amendment D). Nothing got worse: every frame of the
-slide is at most what it is without it, in the coexistence window too
-(the frames in which a held node is drawn beside its replacements: the
-worst of them is the worst of all, 3,116 to 3,288 with the slide against
-7,230 without -- the lead's condition 2), and all eight steps of all three
-runs end on the same frame, byte for byte, in both arms.
+against 7,230 -- the same.) A texture cross-fade would spread what the
+early splits switch, and is a shader change outside decision 2: the
+owner's eye decides whether it is worth an issue (amendment D). "Nothing
+got worse" held for the maxima as they were compared -- every frame of
+the slide at most the worst frame without it, in the coexistence window
+too (the frames in which a held node is drawn beside its replacements:
+the worst of them is the worst of all, 3,116 to 3,288 with the slide
+against 7,230 without -- the lead's condition 2), and all eight steps of
+all three runs end on the same frame, byte for byte, in both arms -- but
+not step by step: the slide's worst frame was an on-time step's, and it
+made every on-time step worse than the swap at once (amendment H, below).
 
 **Measured: the flights** (`flight::tests::the_gate_flights_show_no_land_drawn_before_as_nothing`
 and `a_slow_machine_shows_no_land_drawn_before_as_nothing`, this branch's
@@ -3823,6 +3844,145 @@ frames with the slide, 3 and 3 without -- not more. The slow machine's worst fra
 detail's skyline while a swap is late (§9.13: 14 and 16 pixels measured on
 main; it may show 32).
 
+**A node below its place loses every depth tie** (#380 amendment H).
+The pop measure with two more arms beside it, which never decide
+(`flight::PopArm`): **aligned**, the morph measured from the streaming
+eye, so every swap happens where its bands put it -- the game's on-time
+swap; and **late**, the streaming eye starting the whole walk behind the
+camera, so step k's rings stand 128 - 16k blocks nearer than designed --
+the game's late swap. One binary (main `5fef8e8` with the arms), M3,
+three runs each, medians of the worst frame's changed pixels:
+
+| arm | what its swaps are | fade on | fade off | |
+|---|---|---|---|---|
+| base | on time at steps 1-4, early at 5-8 | 3,022 | 4,208 | 1.4x better |
+| aligned | on time | 2,990 | 1,051 | **2.8x worse** |
+| late | 112 to 0 blocks late | 6,697 | 11,480 | 1.7x better |
+
+Per step, the slide made every on-time step worse -- the base arm's steps
+1 to 4 and every aligned step -- and the late arm's steps 48 blocks late
+or less as well; it made the early steps and the very late ones (64 to
+112 blocks) better. With the slide on, base and aligned agreed step for
+step within 13% although their fade-off maxima differ up to 9x. So the slide's worst frame was not what is left of the switch it
+spreads but something it does in every swap. **What it is:** at an
+on-time hand-over the finer node (factor 1) and the coarser (factor 0)
+draw the same surface -- tops, walls row on row (`cubara_voxel`
+`Morph::target`), colours (§9.6). The slide draws the two together for a
+quarter second with one of them up to `delta` below its place. That
+parts their tops -- the lower is under the cover -- but not their walls:
+a riser of the lifted node lies in the plane of the cover's riser, its
+texture `l` rows lower. The mesh pipeline tests depth `Greater` on
+`Depth32Float`, and two meshes' triangles in one plane interpolate its
+depth only up to rounding, so which wall wins a pixel is arbitrary and
+changes every frame as `l` does: the walls flicker. In a split the
+lifted children even win every exact tie, since the arena draws finer
+levels first (`NodeId` order, #81) and `Greater` keeps the first of two
+equal depths. The streaming slides every swap (`rises_of`, `sink_of`), on
+time or not.
+
+**The rule.** `mesh.wgsl`'s `vs_main`: a node whose origin is not its
+floor (`node_lifted`, beside `node_floor` in `morph.wgsl`) has its clip
+`z` multiplied by `LIFTED_DEPTH_SCALE` = 1 - 2^-18 (**chosen, not
+derived**: 32 to 64 ulps of a depth value against the few by which two
+interpolations of one plane differ; 0.0008 blocks at 200, 0.004 at
+1,000). Reverse-z, so the node moves that far back; `x`, `y` and `w` are
+untouched, so is what it covers: no crack, no slit. Decision 5 keeps a
+node at its place over every column at every instant, and with
+`HOLD_BIAS` 0 the cover is always at its place, so the cover wins every
+face it shares with a lifted node, and a lifted node shows only where it
+stands above it -- what the slide is for. An on-time swap then shows
+nothing the swap at once would not, but for a level-0 tree's canopy edge
+moving up a block as it rises (amendment C's known limit).
+
+- **Exact.** A node at rest stands on a multiple of 16 blocks from the
+  anchor, an exact `f32`, and `node_floor` returns it unchanged; a lifted
+  one rounds back to its floor (under `MAX_LIFT`). So the predicate is
+  true exactly while a lift moves the origin's `f32`; a lift too small to
+  move it draws the node at its place anyway. CPU twin
+  `cubara_render::node_lifted` (`a_node_is_lifted_exactly_while_it_stands_below_its_place`).
+- **At rest nothing changes**, bit for bit: no node is lifted and
+  `select` hands `clip.z` back untouched. No data, no buffer, no CPU, no
+  time (Rules 1 and 2: the lift is already in the origin); no discard and
+  no fragment depth (decision 2's concern, the M3's hidden-surface
+  removal).
+- **One rule, one shader** (Rule 5): only `mesh.wgsl` draws lifted
+  geometry. A node's tree instances are not drawn while it rises or sinks
+  (amendment C), and the far terrain never slides.
+- **Cost**: a compare, a select and a multiply per vertex of `mesh.wgsl`
+  (`node_floor` is the morph's already); nothing else. The gate before
+  and after is the lead's quiet bench.
+- **Pinned by** `swap_slide::an_on_time_swap_shows_nothing_while_it_slides`
+  (CI, 512 x 384, 1/60 s): a slab a block above the ground in front of
+  it, its wall toward the camera, replaced by the same slab (`rise` 1,
+  `sink` 1) -- the arrival a level finer, so drawn first, as a split's
+  children are, and the test asserts it sorts first: a cover drawn first
+  would win the exact ties by itself and hide the flicker. Every frame of
+  the slide is byte-equal to the settled one.
+
+- **Seen to fail** (by hand, the CI test above): with `LIFTED_DEPTH_SCALE`
+  = 1.0, and again with `node_lifted` always false, frames 2, 8 and 18 of
+  the slide differ from the settled one by 2,046, 4,926 and 2,046 pixels;
+  with `node_lifted` always true -- every voxel moved back, the cover with
+  it -- frames 2, 8, 12 and 18 differ (2,046, 7,358, 3,902, 2,046
+  pixels), while the golden images see it only in their printed deltas:
+  26 of their 49 comparisons change by a few pixels (terrain from 0 to
+  0.0001% of its pixels, max delta 64), and all pass within tolerance.
+  Built as it is, the rule leaves `terrain`, `cave_mouth`, the four
+  `forest_level` images and most others byte-equal to their committed
+  images (max delta 0): at rest nothing changes.
+
+**Measured with it.** The three arms again, one binary (this branch's
+release test binary), M3, 1920 x 1080, 1/60 s, three runs each, 22:01 to
+23:43 under `gpu-serial` -- counts, not timings. Medians of the worst
+frame's changed pixels (each run's in brackets):
+
+| arm | fade on | fade off | | before the rule |
+|---|---|---|---|---|
+| base | 1,579 (1,629, 1,573, 1,579) | 6,003 (6,003, 8,229, 5,022) | 3.8x better | 3,022 / 4,208, 1.4x better |
+| aligned | 873 (876, 873, 843) | 1,066 (1,092, 1,051, 1,066) | 1.2x better | 2,990 / 1,051, 2.8x worse |
+| late | 4,744 (4,744, 5,018, 3,707) | 14,503 (11,480, 15,633, 14,503) | 3.1x better | 6,697 / 11,480, 1.7x better |
+
+Per step, medians on / off (before the rule in brackets):
+
+| step | base | aligned | late (rings nearer by) |
+|---|---|---|---|
+| 1 | 473 / 660 (2,041 / 639) | 522 / 710 (2,039 / 639) | 1,630 / 2,202 (1,660 / 3,336) (112) |
+| 2 | 625 / 1,051 (1,309 / 1,051) | 602 / 1,051 (1,286 / 1,051) | 1,531 / 2,952 (1,600 / 1,826) (96) |
+| 3 | 669 / 845 (3,022 / 859) | 671 / 859 (2,990 / 824) | 4,744 / 14,503 (6,697 / 11,480) (80) |
+| 4 | 736 / 920 (1,497 / 981) | 514 / 528 (1,587 / 519) | 536 / 1,711 (772 / 1,711) (64) |
+| 5 | 1,509 / 2,801 (2,672 / 3,986) | 454 / 954 (2,770 / 954) | 414 / 1,050 (875 / 575) (48) |
+| 6 | 1,579 / 6,003 (2,014 / 3,871) | **847 / 757** (1,997 / 767) | 730 / 782 (2,574 / 1,410) (32) |
+| 7 | 1,409 / 5,172 (1,800 / 4,076) | 541 / 604 (1,976 / 458) | 925 / 1,183 (3,542 / 1,133) (16) |
+| 8 | 914 / 2,543 (1,427 / 3,116) | 766 / 781 (1,266 / 725) | 528 / 701 (3,814 / 640) (0) |
+
+Amendment H's predictions: base, steps 1 to 4 fade-on at most fade-off
+and steps 5 to 8 under 1,427 to 2,672 -- met; late, steps 5 to 8 no longer
+worse and step 3 under 6,697 -- met; aligned, every step fade-on at most
+fade-off -- **met in 7 of 8**: step 6 is 847 against 757, and it is so in
+every run (847 / 767, 873 / 757, 843 / 757). Its worst frame is in the
+same place in all three: 15 to 23 rises ended on it, 3 to 5 holds, nothing
+arrived and nothing left -- children reaching their place beside parents
+still holding, the coexistence at their places that the rule leaves by
+design, and their trees going in (amendment C); every fade-off maximum is
+an arrival or a removal. The deciding base number is 3.8x (1,579 x 4 =
+6,316 over 6,003): #380's 4x is not met, and its denominator moved
+again, 5,022 to 8,229 within one binary. The **total** over a step
+(decision 7's second half) is 2 to 8 times the swap at once's in every
+step of every arm (aligned step 1: 6,000 against 1,105): a slide changes
+a textured surface's pixels on every frame it moves it, which is what
+spreading a pop costs in that sum.
+
+**The game's default follows the aligned arm** (amendment H, decision 6):
+its fade-on maximum is not at most its fade-off one in every step, so
+**the game swaps at once again** -- `--swap-fade-ms` and the flights'
+`CUBARA_SWAP_FADE_MS` default to 0 (`cubara`'s `GAME_SWAP_FADE`), and
+`--swap-fade-ms 250` (`cubara_render::FADE`) turns the slide on. The rule
+stays: it acts only while something slides. What is left of the slide's
+on-time excess is at the rises' ends -- coplanar ground at its place in
+both levels, where a hold of the colour would act rather than a height
+slide; a dump of the aligned arm's step-6 worst pair is the next step,
+not taken here.
+
 **Not measured here: the cost.** The gate, the flights' frame times and
 `fade_cost_report` are the lead's quiet bench (the PR's commands).
 
@@ -3842,18 +4002,23 @@ where it is selected -- and decision 9's two interleavings by name
 `a_swapped_node_sinks_by_the_coarser_levels_cell_and_a_dropped_one_not_at_all`,
 `a_mesh_replacing_a_held_node_is_handed_over_to_rise` and
 `no_swap_slides_a_node_further_than_the_renderer_can_follow`;
-`arena::tests::a_lifted_nodes_slab_is_its_floors` and
-`the_shaders_find_a_sliding_nodes_slab_from_its_floor`;
+`arena::tests::a_lifted_nodes_slab_is_its_floors`,
+`the_shaders_find_a_sliding_nodes_slab_from_its_floor`,
+`a_node_is_lifted_exactly_while_it_stands_below_its_place` and
+`the_terrain_shader_moves_only_a_lifted_nodes_depth_back`;
 `render::tests::a_lift_lowers_the_origin_and_the_culling_box_and_survives_a_rebase`
-(the lift lives in the slot, §7's S2); and two GPU tests
+(the lift lives in the slot, §7's S2); and three GPU tests
 (`crates/render/tests/swap_slide.rs`): the issue's CI test of the
 mechanism (`a_one_block_step_slides_instead_of_popping`: one synthetic
 swap, a one-block step against the sky, 1/60 s a frame, 512 x 384: 9,592
 pixels flip between land and nothing on one frame at once, at most 1,336
 in a frame of the slide's 18 -- 7.2 times fewer, and the test asks for 4 --
 and no frame shows nothing where the frames before and after the swap both
-show land) and the slit. The measurement is `flight::tests::print_swap_pop`
-(ignored, minutes).
+show land), the slit, and amendment H's on-time swap
+(`an_on_time_swap_shows_nothing_while_it_slides`: below). The measurement
+is `flight::tests::print_swap_pop` (ignored, minutes), its arms named by
+`CUBARA_POP_MORPH_EYE=stream` or `CUBARA_POP_ARM=aligned|late`
+(`flight::PopArm`).
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
