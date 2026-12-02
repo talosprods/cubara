@@ -3464,6 +3464,36 @@ mod tests {
         assert_eq!(offsets, vec![0, 4, 8, 12]);
     }
 
+    /// A vertex the watertight pass put on a quad's edge (issue #469) is lit
+    /// by the openness it carries, and `mesh.wgsl` reads it from the bits
+    /// `Vertex::with_own_openness` packs: word 3's bit 29 says it is one,
+    /// bits 21-28 are the openness in 255ths. Pinned here, since nothing
+    /// ties the shader's shifts to the packing; a corner's word 3 has no
+    /// such bit, and keeps the AO bits' light.
+    #[test]
+    fn mesh_wgsl_reads_a_vertexs_own_openness_where_the_cpu_packs_it() {
+        let wgsl = crate::haze::MESH_WGSL;
+        assert!(wgsl.contains("let own_open = (in.packed3 & (1u << 29u)) != 0u;"));
+        assert!(wgsl.contains("f32((in.packed3 >> 21u) & 0xFFu) / 255.0"));
+        let corner = Vertex::new(1, 2, 3, 1, cubara_voxel::Face::PosZ, 7, 4, 5).with_parent(9, 0.5);
+        let word3 = |v: Vertex| bytemuck::cast::<Vertex, [u32; 4]>(v)[3];
+        assert_eq!(
+            word3(corner) & (1 << 29),
+            0,
+            "a corner is lit by its AO bits"
+        );
+        for open in [0.0f32, 0.2, 2.0 / 3.0, 1.0] {
+            let v = corner.with_own_openness(open);
+            assert_ne!(word3(v) & (1 << 29), 0);
+            let read = ((word3(v) >> 21) & 0xFF) as f32 / 255.0;
+            assert!(
+                (read - open).abs() <= 0.5 / 255.0 + 1e-6,
+                "{read} for {open}"
+            );
+            assert_eq!(v.own_openness(), Some(read));
+        }
+    }
+
     #[test]
     fn lighting_default_matches_mesh_wgsls_original_literals() {
         // `mesh.wgsl` hard-coded these before `Lighting`/`FrameUniform`

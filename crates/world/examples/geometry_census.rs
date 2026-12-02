@@ -87,6 +87,10 @@ fn main() {
         None => desired_nodes(ChunkCoord::new(cx, 0, cz), ymin..=ymax, &schedule),
     };
     let mut per_level = [Tally::default(); 8];
+    // What is drawn, per level: triangles and vertices of the meshes as the
+    // GPU gets them -- a coarse node's watertight (`cubara_voxel::watertight`,
+    // issue #469), so more than two triangles a quad where it splits an edge.
+    let mut drawn = [(0u64, 0u64); 8];
 
     let covered = std::env::var_os("CENSUS_OPEN").is_none();
     // Meshing alone, timed before the census so the census's own world
@@ -122,8 +126,10 @@ fn main() {
         let cell_v = node.drawn_row_blocks();
         let origin = node.world_origin();
         let tally = &mut per_level[node.level as usize];
+        drawn[node.level as usize].0 += (mesh.indices.len() / 3) as u64;
+        drawn[node.level as usize].1 += mesh.vertices.len() as u64;
 
-        for quad in mesh.vertices.chunks(4) {
+        for quad in mesh.quads() {
             // The quad's centre, in world blocks. Positions are already
             // final node-local block coordinates (R1b, decision 3), so this
             // is an origin add, never a per-axis scale multiply.
@@ -201,6 +207,17 @@ fn main() {
         },
         elapsed.as_secs_f64()
     );
+    println!("level | drawn triangles | drawn vertices (watertight)");
+    let (mut tris, mut verts) = (0u64, 0u64);
+    for (level, &(t, v)) in drawn.iter().enumerate() {
+        if t == 0 {
+            continue;
+        }
+        tris += t;
+        verts += v;
+        println!("  {level}   | {t:>15} | {v:>14}");
+    }
+    println!("  all | {tris:>15} | {verts:>14}");
     let _ = Face::PosX;
 }
 

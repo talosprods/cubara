@@ -317,7 +317,7 @@ fn in_frame(vp: &DMat4, origin: [i32; 3], size: i32) -> bool {
         || all(&|c| c.y < -c.w))
 }
 
-/// One face the frame was drawn from.
+/// One triangle the frame was drawn from: what its face is.
 #[derive(Clone, Copy, Debug)]
 struct Quad {
     level: u32,
@@ -380,18 +380,18 @@ fn draw(scene: &Scene, pose: Pose, drawn: Drawn) -> Frame {
             let p = o + DVec3::new(v.x() as f64, v.y() as f64, v.z() as f64);
             vp * p.extend(1.0)
         };
-        for six in g.mesh.indices.chunks(6) {
-            let base = *six.iter().min().expect("six indices");
-            let v = g.mesh.vertices[base as usize];
+        // Triangle by triangle, as drawn: a coarse node's mesh is
+        // watertight (`cubara_voxel::watertight`), a quad fanned with the
+        // points on its edges, each piece what its quad is.
+        for tri in g.mesh.indices.chunks(3) {
+            let v = g.mesh.vertices[tri[0] as usize];
             let id = quads.len() as u32;
             quads.push(Quad {
                 level: node.level,
                 class: scene.class_of(v.tex_layer()),
                 face: v.face(),
             });
-            for tri in six.chunks(3) {
-                raster.draw([at(tri[0]), at(tri[1]), at(tri[2])], id);
-            }
+            raster.draw([at(tri[0]), at(tri[1]), at(tri[2])], id);
         }
     }
     Frame {

@@ -16,6 +16,11 @@ profile = ["cubara-render/profile"]
 # Coarse tops by the highest column instead of the mean (issue #423's open
 # decision; `cubara_world::TopRule`): a measurement build, not a setting.
 top-rule-max = ["cubara-world/top-rule-max"]
+# How far the watertight pass goes on a coarse mesh (issue #469;
+# `cubara_world::mesh::Watertight`): measurement builds, not settings.
+watertight-seal = ["cubara-world/watertight-seal"]
+watertight-split-l3 = ["cubara-world/watertight-split-l3"]
+watertight-split-all = ["cubara-world/watertight-split-all"]
 
 [dependencies]
 cubara-voxel = { path = "../voxel" }

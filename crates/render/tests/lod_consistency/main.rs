@@ -758,9 +758,7 @@ fn a_tree_rides_the_ground_under_it() {
             let mesh = &geometry.mesh;
             // The top face over the middle of the trunk's column.
             let (x, z) = (at[0] as f32 + 0.5, at[2] as f32 + 0.5);
-            let under = mesh.indices.chunks(6).find_map(|six| {
-                let base = *six.iter().min().unwrap() as usize;
-                let q = &mesh.vertices[base..base + 4];
+            let under = mesh.quads().find_map(|q| {
                 let xs = q.iter().map(|v| (o[0] + v.x() as i32) as f32);
                 let zs = q.iter().map(|v| (o[2] + v.z() as i32) as f32);
                 let (x0, x1) = xs.fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v), b.max(v)));
