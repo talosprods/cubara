@@ -3529,9 +3529,12 @@ above -- 0.7% -- would leave a fading wood lighter; measured below): a stand-in 
 along `v` hides its top's area of the ground under it and its sides'
 facing area over `v.y` behind it -- a shadow as long as the tree is tall
 over the slope of the line of sight -- and trees standing at random leave
-`exp(-n * hidden)` of the ground in sight. Seen straight down it is the
-share the canopies cover from above, 0.7% where every column may grow a
-tree; seen low, much more, as a wood is. **So far wooded land reads darker
+`exp(-n * hidden)` of the ground in sight. The areas are **a calibration,
+the stand-in's faces summed** (#476, below): the crossed arms' overlap is
+counted twice, 30 square blocks from above where the canopies cover 21.
+Seen straight down the tint is then 0.97% where every column may grow a
+tree, where the canopies cover 0.7%; seen low, much more, as a wood is.
+**So far wooded land reads darker
 green at grazing angles, as a wooded plain does**, and more so the lower
 the eye; seen from above it is as before. **The shadow is held to the top's
 depth**: only the trees standing on a top can hide it, so of shadows `L`
@@ -3544,7 +3547,7 @@ stand on tops hidden behind the next wall.
 **How far out it shows.** The tint is the far tops' everywhere past the
 fade, out to the far terrain's edge, and it grows as the line of sight
 flattens. Worked out by the same formula (not measured on screen), with
-the crossed boxes' areas: from the gate's hill eye, a top 2.2 km off shows
+the crossed boxes' faces summed: from the gate's hill eye, a top 2.2 km off shows
 4.5% tree colour, 5 km off 8%, 20 km off 27% under 53% haze, 60 km off two
 thirds under 90% haze; from a low flight 60 blocks over the ground, 15% at
 10 km; from 660 blocks up, 3% at 2.2 km. (The two 2.2 km figures were
@@ -3558,11 +3561,11 @@ the middle 600 x 30 pixels of 1920 x 1080 all land, drawn with every tree
 whole and no tint against no tree and all tint; the largest channel of the
 mean colour, on the image's 0-255 scale:
 
-| eye over the spawn | no tint | the share from above (#433's first wording) | line of sight, not held to the top's depth (first built) | **line of sight, held (built)** | the game's own fade |
-|---|--:|--:|--:|--:|--:|
-| hill (300) | 0.5 | 0.5 | 0.8 | **0.3** | 0.2 |
-| low flight (100) | 0.4 | 0.4 | 1.1 | **0.4** | 0.0 |
-| high flight (700) | 1.2 | 1.0 | -- | **0.1** | 0.1 |
+| eye over the spawn | no tint | the share from above (#433's first wording) | line of sight, not held to the top's depth (first built) | **line of sight, held (built)** | held, with the area a stand-in shows (#476) | the game's own fade |
+|---|--:|--:|--:|--:|--:|--:|
+| hill (300) | 0.5 | 0.5 | 0.8 | **0.3** | 0.4 | 0.2 |
+| low flight (100) | 0.4 | 0.4 | 1.1 | **0.4** | 0.4 | 0.0 |
+| high flight (700) | 1.2 | 1.0 | -- | **0.1** | 0.4 | 0.1 |
 
 From the hill and the low eye a wood's trees change the land little at
 this distance (walls, and trees hidden behind them); from the high eye,
@@ -3575,6 +3578,52 @@ three eyes, and `forest_fading.png`, drawn at 2.5, is within its tolerance
 tallest trees still fade -- they are gone at 2.2 km -- and what they no
 longer cover, the tint shows.
 
+**The areas are a calibration (#476).** The stand-in's faces summed
+(`StandIn::by_direction`, `TintArea::FacesSummed`) count the crossed
+arms' overlap twice: 30 square blocks from above where the canopies cover
+21, 33 to 35 from each side where 21 to 23 show. What the stand-in shows
+along each axis (`StandIn::seen_by_direction`, `TintArea::Seen`) is the
+geometry -- yet drawn against every tree whole it leaves a fading wood
+lighter, at every distance measured. So the summed faces are kept as a
+calibration, **chosen, not derived**: something else in the model counts
+the drawn trees short by about what the overlap adds, and it is not found.
+
+Measured (`fading_wood_by_distance_report`; the far terrain the game
+selects round each eye at High and 1080 rows, its trees up to quads of 512
+whole against all of them tint, looking along the diagonal 5 degrees down;
+each distance a band of ground found by a frame whose fog ramp is the
+distance): of the colour the whole trees give the band -- on the channel
+they move most, on the image's 0-255 scale -- the share the tint shows,
+with the faces summed and with the area a stand-in shows.
+
+| eye over the spawn | 2.2 km | 5 km | 20 km |
+|---|--:|--:|--:|
+| high (700): the trees move it | -0.94 | -0.99 | -1.54 |
+| ... the tint shows, faces summed (built) | **94%** | **98%** | **115%** |
+| ... the area a stand-in shows | 63% | 65% | 78% |
+| hill (300): the trees move it | -1.17 | -0.68 | -0.65 |
+| ... faces summed | **51%** | **24%** | **13%** |
+| ... the area a stand-in shows | 33% | 15% | 8% |
+| low (100): the trees move it | -2.21 | -0.80 | (not in sight) |
+| ... faces summed | **5%** | **2%** | |
+| ... the area a stand-in shows | 4% | 1% | |
+
+From the steep eye, which sees the wooded tops the tint is drawn on, the
+summed faces show the trees' colour at all three distances and the area a
+stand-in shows two thirds to three quarters of it. From the lower eyes
+both fall far short, and that is not the areas: there the far terrain is
+mostly walls, and a tree standing over a wall is not tinted ("Trees over
+walls" below), nor is the share of a tree's shadow that leaves its top
+(the hold). The summed faces are the nearer at every distance and eye.
+Where the shortfall the overlap makes up comes from -- the colour a drawn
+tree shows against the tint's, or what it covers -- is open; a frame with
+the density raised until every wooded top is all tint would give the
+tint's colour beside the drawn trees' coverage, and tell the two apart.
+`a_fading_wood_keeps_its_colour_out_to_20_km` holds the steep eye's share
+at 85% to 130% at all three distances (chosen, not derived) and sees the
+area a stand-in shows fall short of it; `a_fading_wood_keeps_its_colour`
+sees it further from the trees than the summed faces at 2.2 km.
+
 **What is guaranteed** (every claim a test):
 
 | | test |
@@ -3586,6 +3635,8 @@ longer cover, the tint shows.
 | that check fails for a far tree a block up, on another quad's top, of one height, a block wider, unshaded, in the log's colour | `the_far_tree_check_sees_a_wrong_far_tree` |
 | on screen at the ring edge, 15% of the trees' pixels at most, colour within 1.0 | `a_wood_swaps_nothing_where_the_voxels_end`, goldens `forest_far_edge_level_3`, `forest_far_edge_far` |
 | the fade keeps a wood's colour within 0.6, nearer the trees than the share from above | `a_fading_wood_keeps_its_colour`, golden `forest_fading` |
+| the tint's areas are the stand-in's faces summed, a calibration: from the steep eye the tint shows 85% to 130% of the trees' colour at 2.2, 5 and 20 km, where the area a stand-in shows falls short | `a_fading_wood_keeps_its_colour_out_to_20_km` |
+| the stand-in's faces summed and what it shows, per direction: 30 and 21 square blocks from above | `the_tint_carries_the_stand_ins_by_direction` |
 | a frame draws the trees in view, in reach and not in the voxels' box | `a_frame_draws_the_trees_in_view_and_in_reach` |
 | the trees handed to the GPU hold every tree a frame from an eye within the margin shows, over random eyes and views at 1080 and 1664 rows | `the_trees_in_reach_hold_every_tree_a_frame_within_the_margin_shows` |
 | they are worked out again only when they can change: never for a standing eye or a patch beyond reach | `the_trees_in_reach_are_worked_out_again_only_when_they_can_change`, `the_far_trees_are_worked_out_again_only_when_they_can_change` |
