@@ -3626,6 +3626,7 @@ mod tests {
                 far_quad_scale: FAR_QUAD_SCALE,
                 far_trees: true,
                 morph: true,
+                transition: cubara_render::Transition::Morph,
                 swap_fade: cubara_render::FADE,
                 rings: crate::ring_schedule::Rings::GAME,
             };
@@ -3899,6 +3900,7 @@ mod tests {
                     far_quad_scale: FAR_QUAD_SCALE,
                     far_trees: true,
                     morph: true,
+                    transition: cubara_render::Transition::Morph,
                     swap_fade: cubara_render::FADE,
                     rings: crate::ring_schedule::Rings::GAME,
                 };

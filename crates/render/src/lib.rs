@@ -17,6 +17,7 @@ pub mod anchor;
 mod arena;
 pub mod crack;
 pub mod culling;
+pub mod dissolve;
 mod fade;
 pub mod far;
 pub mod far_trees;
@@ -46,6 +47,7 @@ pub use arena::{
     faces_facing, node_floor, ArenaCapacity, ArenaUsage, ChunkArena, MeshedNode, NodeId,
 };
 pub use culling::{Aabb, Frustum};
+pub use dissolve::{Transition, DITHER_FADE};
 pub use fade::{FADE, HOLD_BIAS, MAX_LIFT};
 pub use far::{
     FarCulling, FarDir, FarFace, FarParams, FarPatch, FarRole, FarSlot, FarTerrain, FarVertex,

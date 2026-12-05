@@ -4271,6 +4271,226 @@ and streamed: 2.1 to 2.5 times the nodes at 16 chunks, 3.2 to 4.7 times at
 toward the peak is loading on over half its frames (mean 1.5 to 2.1% of the
 screen, against 0.1 to 0.4%).
 
+### 9.20 A swap that dissolves: the A/B against the morph and the slide (#492)
+
+**Why.** The owner's play test of 2026-12-05, with the morph (§9.6), the
+slide (§9.17) and `--no-morph` in front of him: *"ik denk dat iets van
+overgang goed is, maar verschuivende en springende blokken valt gewoon
+heel erg op"* -- and, of a cross-fade: *"Denk dat het beter is als er een
+soort detaillaag over blokken voor komt, dan dat er blokken verdwijnen."*
+So a third way to show a change of detail, for him to hold beside the
+other two: **`--transition dither`**. The default, `--transition morph`,
+is the game as it was; nothing below is drawn, built or written unless
+the flag is given (no golden changed, `mesh.wgsl` is byte for byte what it
+was).
+
+**What it does** (`crates/render/src/dissolve.rs`, `dissolve.wgsl`).
+
+- **Every level at its own heights.** No distance morph (the renderer is
+  not handed the bands) and no slide (no node is ever lowered): a block of
+  a level is drawn where that level has it, always.
+- **A swap is two levels drawn at once, for a time.** The streaming's
+  contract is the slide's, unchanged: a mesh that replaces drawn nodes says
+  so (`MeshedNode::rise`), and a node's Remove is pushed once all that
+  replaces it is handed over, with a `sink` when something does
+  (`streaming::rises_of`, `sink_of`). Dissolving, the renderer reads both
+  as yes or no. An incoming node comes in over the fade; an outgoing node
+  is **held and drawn until its fade is over** (`Fades::leave`), then let
+  go. 400 ms (`DITHER_FADE`), in time handed in by the caller as for the
+  slide (`Renderer::advance_fades`); `--swap-fade-ms N` sets another.
+- **Which of the two a pixel shows is an ordered-dither mask.** A node has
+  a cover `[shown, hidden]`; a pixel has a threshold, an 8 x 8 Bayer matrix
+  on the framebuffer's pixels (64 levels: at 400 ms and 60 frames a
+  second, two or three levels a frame); the node is *picked* where
+  `hidden <= threshold < shown`. An incoming node raises `shown`, an
+  outgoing one `hidden`. One threshold and two comparisons: a swap whose
+  two sides began on one frame -- the streaming's one push -- picks every
+  pixel exactly once
+  (`a_node_coming_in_and_the_one_going_out_pick_every_pixel_exactly_once`;
+  on the GPU, pixel for pixel, `the_gpu_picks_the_pixels_the_cpu_twin_picks`).
+  Bayer rather than interleaved gradient noise: integer arithmetic that is
+  the same on every backend and on the CPU, so the mask has a CPU twin a
+  test can hold the GPU to.
+- **One render path.** The arena lists the nodes whose cover is not full
+  after the others in the same indirect buffer (`ChunkArena::prepare`); the
+  scene draws them in the same pass through a second pipeline
+  (`SceneRenderer::encode_scene`), `mesh.wgsl`'s own vertex and fragment
+  code with a wrapper round each (`haze::dissolve_wgsl` makes the source
+  from `mesh.wgsl`'s text, and refuses to if a line it edits is no longer
+  there exactly once). The covers are a storage buffer by node slot,
+  written only for the slots that changed, in one `write_buffer` a frame.
+  On a frame in which nothing dissolves: no pipeline bind, no draw, no
+  write -- the list is empty. The pipelines are built only when the flag
+  is given, and again with the mesh pipeline on a resize or a change of
+  lighting.
+
+**Land over a hole: a node that is not picked at a pixel is still there,
+behind everything.** This is the decision, and it is the owner's two
+sentences made literal. A dissolving node is drawn twice: by
+`dissolve.wgsl` at its own depth where the pixel picks it (and discarded
+where it does not), and once more, whole, by `mesh.wgsl` itself through a
+viewport whose depth range ends at 2^-20 -- the **backstop**
+(`PUSH_BACK`; depth is reversed, so that is behind all land the frame
+draws out to 100 km and in front of the cleared sky; a power of two, so
+the pushed fragments keep their order among themselves; the pipeline's two
+depth constants are scaled with it, `backstop_constants`, so its fog is
+the fog of where the land is). The backstop is drawn after the far
+terrain, when nearly every pixel already holds land in front of it and
+its fragments are dropped before they are shaded. One draw that wrote the
+pushed depth itself (`frag_depth`) was built first and measured: with no
+early depth test every layer of every dissolving node was shaded, and the
+low flight drew 925 frames in its 20 s where the two draws draw 1,000 to
+1,150, with single frames at 15 a second. What follows, per pixel:
+
+| the old level has | the new level has | behind them | the pixel shows |
+|---|---|---|---|
+| land | land | anything | the picked one of the two: **the dissolve** |
+| land | nothing | other land | the old level, dissolving to the land behind |
+| nothing | land | other land | the land behind, dissolving to the new level |
+| land | nothing | sky | the old level for the whole fade, then sky |
+| nothing | land | sky | the new level from the first frame |
+
+So **no pixel shows the sky where either level has land, on any frame**
+-- and that holds whatever the two covers are. It does not depend on the
+two fades being in step, on a mesh landing in time, on the arena having
+room, or on the streamer not changing its mind: a pixel neither node picks
+shows the nearer of the two from the backstop. That is the property the
+owner's rule of 2026-11-29 asks for ("als een traag proces doorschijnende
+pixels oplevert, is dat niet goed"): nothing here can open a hole by being
+slow. The alternative -- complementary masks that discard, and nothing
+behind them -- is exactly as good while the two fades are in step and
+shows the sky through land the moment they are not; `fade::property`'s
+random flights, in which the streamer splits and merges again mid-swap,
+leave up to 272 of 512 (column, threshold) pairs picked by no node in a
+frame
+(`dissolving_every_column_has_a_node_drawn_over_it_until_its_replacement_is_in`).
+
+**What that costs, said plainly: a skyline against the open sky still
+changes on one frame.** Where the new level stands higher than the old
+against the sky it appears on the swap's first frame; where the old stood
+higher it stays for the fade and leaves on its last. The GPU test measures
+it: of 34,233 pixels a swap changes, at most 4,971 change on one frame
+(the new level's own skyline, all of it), where the swap at once changes
+all 34,233 on one. Against other land -- nearly every edge seen from
+above, and every edge in front of the far terrain, which is drawn at its
+own depth -- the edge dissolves like the rest. Letting a skyline dissolve
+too means showing sky, for part of a fade, where a level has land; whether
+that is worth it is the owner's to say with this in front of him, and it
+is the backstop's draw in `scene.rs` and nothing else.
+
+**Trees.** A node's tree instances go in when it is all the way in and
+out when it leaves the arena. What it replaces leaves no earlier than it
+is in, so the same oak is drawn by one of the two, or by both in the same
+place, throughout (`a_dissolving_swap_shows_each_pixel_through_exactly_one_of_its_two_nodes`).
+The trees themselves do not dissolve.
+
+**Overlaps** (`Dissolve::step`). `shown` only rises; `hidden` rises while
+the node is asked to leave and falls back at the same rate when it is
+wanted again, so no cover ever steps by more than the frame's share of the
+fade (`an_overlap_never_jumps`, and over 300 random flights of the real
+queue). An edit stands at once; a Remove with nothing replacing it, or on
+a full arena, applies at once -- and a full arena shows every node still
+coming in everywhere on that frame (`Fades::stand_all`), as it stands a
+rising node at its place. A fade made shorter while a swap dissolves has
+the next step say every cover again: a node the new length puts all the
+way in was otherwise forgotten with the old length's cover still in the
+renderer's buffer, and drawn by the backstop alone from then on
+(`a_fade_made_shorter_mid_swap_still_says_the_incoming_node_is_in`; found
+by a GPU assertion that passed with the backstop's fog broken).
+
+**What is not changed, and so is as with `--no-morph`.**
+
+- *Where two levels meet at rest.* Without the morph a ring edge is a
+  seam between two levels at their own heights, as it was before §9.6.
+  The dissolve is about the moment of a swap, not the seam.
+- *The old detail's skyline while a swap is late* (§9.13, #484): a coarse
+  node standing in for finer ones that have not landed is lower than their
+  peaks. The dissolve neither opens nor closes that; #484's cover pass is
+  built on the morph's factor and would need its own lateness here.
+- *The far terrain's hand-overs* (the strip, the stand-in) do not dissolve.
+
+**Measured** (RTX 4060 laptop, Vulkan, 1920 x 1080, release; **indicative
+only** -- other work was building and running on the machine throughout,
+and two of the eight flights below drew a third to a half of the frames
+of their twins for that reason alone: the morph's own second low flight
+drew 397 frames where its first drew 1,139. No `BENCHMARKS.md` row.)
+`--bench flight --eye 8,120,8 --look 1,-0.15,0.3 --seconds 20` (low) and
+`--bench flight --toward-peak --seconds 30` (peak), each with and without
+`--transition dither`, two rounds; the round with the more frames of each:
+
+| | low, morph | low, dither | peak, morph | peak, dither |
+|---|---|---|---|---|
+| frames drawn | 1,139 | 1,008 | 1,653 | 1,666 |
+| HOLES (frames) | 0 | 0 | 0 | 0 |
+| FLICKER (frames) | 0 | 0 | 0 | 0 |
+| STALE (kept frames) | 0 | 0 | 0 | 0 |
+| POPS: swaps | 353 | 341 | 459 | 458 |
+| POPS: pixels p50 / p99 / max | 1,322 / 40,586 / 45,473 | 904 / 46,512 / 74,260 | 365 / 23,105 / 71,240 | 61 / 23,847 / 30,274 |
+| POPS: silhouette px p50 / p99 / max | 0 / 0 / 6 | 0 / 0 / 7 | 0 / 0 / 0 | 0 / 0 / 0 |
+| loading, mean / worst | 0.04% / 0.35% | 0.43% / 1.53% | 0.04% / 0.43% | 0.45% / 2.40% |
+| work p99 / p99.9 / max, ms | 4.1 / 10.4 / 13.8 | 6.6 / 16.8 / 33.9 | 6.6 / 19.0 / 20.6 | 5.5 / 22.3 / 50.5 |
+| swap lag p50 / p99, ms | 123 / 351 | 139 / 357 | 145 / 363 | 144 / 360 |
+| nodes resident, mean / max | 1,553 / 1,817 | 1,578 / 1,828 | 1,404 / 1,907 | 1,407 / 1,907 |
+| nodes drawn, mean / max | 371 / 491 | 373 / 501 | 272 / 421 | 273 / 417 |
+| frames with a fade under way | 797 | 911 | 1,180 | 1,426 |
+| fading nodes, mean / max | 70.9 / 188 | 110.9 / 266 | 43.5 / 132 | 77.6 / 215 |
+| dissolving nodes drawn, mean / max | -- | 69.7 / 190 | -- | 25.5 / 69 |
+| work with a fade / without, ms | 1.15 / 0.80 | 1.24 / 0.94 | 1.10 / 0.95 | 1.04 / 1.19 |
+
+The other round, on a busier machine: low 397 (morph) and 531 (dither)
+frames, peak 1,477 and 1,360; HOLES, FLICKER and STALE 0 in all eight.
+
+Read with care:
+
+- **HOLES, FLICKER, STALE: 0 either way**, in every flight flown.
+- **Nodes resident and drawn are the same.** The dissolve holds no node
+  the slide does not hold; it holds it for 400 ms where the slide holds
+  it for 250, which is the whole of the difference in fading nodes.
+- **The doubled draw.** A dissolving node in view is drawn twice: once
+  where it is picked, once behind everything.
+  On the CPU that is two more indirect draws of the same list and one
+  buffer write: 0.09 ms a frame with a fade under way on the low flight
+  (1.24 against 1.15) and nothing measurable on the peak flight -- both
+  inside what this machine's noise was. On the GPU the low flight drew 11%
+  fewer frames in the pair above (1,008 against 1,139) and the peak flight
+  the same number (1,666 against 1,653); with the machine as it was, that
+  says the cost is somewhere between nothing and a tenth, and no more. A
+  quiet run is what settles it.
+- **POPS and `loading` do not mean here what they mean for the morph.**
+  POPS counts the pixels that change, inside the boxes of the nodes that
+  leave the arena, on the frame they leave. Dissolving, that is the last
+  frame of a fade, on which a node shown nowhere is let go: what is left
+  to count is the camera's own movement, the other swaps still under way
+  in those boxes, and an old level's skyline leaving against the open sky.
+  The change itself is on the 24 frames before, which POPS does not look
+  at -- so the lower medians (904 against 1,322, 61 against 365) say less
+  than they seem to, and the maxima are single frames. `loading` counts pixels that differ from the finished frame,
+  and a pixel showing the old level through the mask differs from it for
+  the length of the fade: 0.4% of the screen, on average, is in a dissolve.
+  Neither is the measure of what the owner asked about -- blocks that move
+  and jump. The motion metric built for #492 is; this PR does not have it.
+
+**Pinned by**: `dissolve::tests` (the matrix; the masks complementary at
+every fade value; the fade in time whatever the frames; no jump in an
+overlap; the pushed depth behind all land and in front of the sky; the
+backstop's constants; the shader's lines against the CPU's); `fade::tests`
+(the hold until all the way out; a swap in step picks each pixel once; an
+edit, no sink, no room; a full arena; a node handed over again; a fade
+made shorter mid-swap) and `fade::property` (the random flights; a swap left to finish picks every
+pixel on every frame);
+`haze::tests::the_dissolve_shader_is_mesh_wgsl_with_its_five_edits`; four
+GPU tests (`crates/render/tests/swap_dissolve.rs`: no sky where either
+level has land, on any frame; the GPU's mask against the CPU's, in fog
+set after the pipelines were built; a node picked nowhere shows against
+the sky only, fogged as where it stands; the outline of a block on
+dissolving land is in front of it); and in `cubara`, the
+flag (`the_transition_is_the_morph_unless_dither_is_asked_for`) and the
+`TRANSITION` line's numbers
+(`a_fades_cost_is_read_off_the_frames_that_had_one`). **Not pinned by a
+test that runs by default**: the two lines that hand the flag to the
+renderer (`flight.rs`, `main.rs`: every flight test is an ignored,
+minutes-long one). The flights above are what shows them.
+
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
 The arena had two constants, 8 million vertices and 12 million indices,

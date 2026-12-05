@@ -739,6 +739,16 @@ pub struct RenderWork {
     pub encode: std::time::Duration,
     /// `Queue::submit`: the frame's commands and every buffer written for it.
     pub submit: std::time::Duration,
+    /// Voxel nodes in the arena when the frame was drawn, and those of them
+    /// in view. A swap's old node is among them until its slide or its
+    /// dissolve is over.
+    pub resident_nodes: u32,
+    pub drawn_nodes: u32,
+    /// Nodes sliding or dissolving (`Renderer::fades_pending`), and the
+    /// draws of the dissolving ones in view (issue #492): what a fade's
+    /// second level costs the frame.
+    pub fading_nodes: u32,
+    pub dissolving_draws: u32,
 }
 
 /// All GPU + window state. Created once the event loop has `resumed`.
@@ -1346,6 +1356,34 @@ impl Renderer {
         self.fades.set_fade(fade);
     }
 
+    /// Slide the detail swaps (the default) or dissolve them (issue #492's
+    /// A/B; [`crate::dissolve`]): with [`Transition::Dither`] a swap's old
+    /// and new nodes are both drawn for the fade
+    /// ([`set_swap_fade`](Self::set_swap_fade)), each pixel showing one of
+    /// them by an ordered-dither mask, and nothing is lowered or raised.
+    /// Set before any node is handed over. The distance morph is the
+    /// caller's to leave off ([`set_morph`](Self::set_morph)): dissolving,
+    /// every level is drawn at its own heights.
+    pub fn set_transition(&mut self, transition: crate::Transition) {
+        self.fades.set_transition(transition);
+        if transition == crate::Transition::Dither {
+            self.scene.enable_dissolve(&self.device);
+        }
+    }
+
+    /// Where `id` shows now ([`crate::dissolve`]): `[1, 0]` for a node not
+    /// dissolving. What a test of the mask reads.
+    #[doc(hidden)]
+    pub fn cover_of(&self, id: NodeId) -> [f32; 2] {
+        self.arena.cover(id)
+    }
+
+    /// Draws of dissolving nodes in the last frame (issue #492): what the
+    /// doubled draw of a fade costs is these.
+    pub fn dissolving_draws(&self) -> u32 {
+        self.arena.dissolving_draws()
+    }
+
     /// The wall-clock step of the frame about to be drawn, for the slides
     /// (decision 4 of #380: time is passed in, not read). The game hands in
     /// its frame's `dt`, a measurement a fixed step. Added up until the
@@ -1563,6 +1601,7 @@ impl Renderer {
         // What the slides and the uploads lowered or raised this frame, in
         // one write (#380's cost).
         self.arena.flush_lifts(&self.queue);
+        self.arena.flush_covers(&self.queue);
         work.uploads = started.elapsed();
         // Not re-filtered by the frustum here -- `self.trees.prepare` does
         // that once per frame, alongside `self.arena.prepare` (issue #332
@@ -1646,6 +1685,10 @@ impl Renderer {
         let culling = Instant::now();
         let draw_count = self.arena.prepare(&self.queue, &self.frustum);
         self.visible_chunks = self.arena.visible_nodes() as usize;
+        work.resident_nodes = self.arena.len() as u32;
+        work.drawn_nodes = self.arena.visible_nodes();
+        work.fading_nodes = self.fades.len() as u32;
+        work.dissolving_draws = self.arena.dissolving_draws();
         let far_culling = Instant::now();
         work.cull = far_culling - culling;
         self.far
@@ -1913,6 +1956,9 @@ impl Renderer {
         self.fades.advance(step, &mut self.fade_events);
         for &(id, lift) in &self.fade_events.lifts {
             self.arena.set_lift(id, lift);
+        }
+        for &(id, cover) in &self.fade_events.covers {
+            self.arena.set_cover(id, cover);
         }
         for &id in &self.fade_events.trees_in {
             if let (Some(t), Some(slot)) =
@@ -2248,6 +2294,35 @@ pub fn build_mesh_layout(
         bind_group_layouts: &[Some(camera_bgl), Some(origins_bgl), Some(textures_bgl)],
         immediate_size: 0,
     })
+}
+
+/// The dissolve's shader module and pipeline layout (issue #492;
+/// `dissolve.wgsl`, [`crate::haze::dissolve_wgsl`]): `mesh.wgsl`'s three
+/// groups and, as `@group(3)`, the nodes' covers -- a storage buffer the
+/// vertex stage reads, like the origins. The pipeline itself is
+/// [`build_mesh_pipeline_from_module`]'s: the same vertices, targets, depth
+/// test and constants.
+pub(crate) fn build_dissolve_shader_and_layout(
+    device: &wgpu::Device,
+) -> (wgpu::ShaderModule, wgpu::PipelineLayout) {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("dissolve-shader"),
+        source: wgpu::ShaderSource::Wgsl(crate::haze::dissolve_wgsl().into()),
+    });
+    let camera_bgl = camera_bind_group_layout(device);
+    let origins_bgl = origins_bind_group_layout(device);
+    let textures_bgl = crate::materials::bind_group_layout(device);
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("dissolve-layout"),
+        bind_group_layouts: &[
+            Some(&camera_bgl),
+            Some(&origins_bgl),
+            Some(&textures_bgl),
+            Some(&origins_bgl),
+        ],
+        immediate_size: 0,
+    });
+    (shader, layout)
 }
 
 /// The part of building the mesh pipeline that actually changes with
@@ -2927,6 +3002,12 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
             if lift != 0.0 {
                 self.arena.set_lift(id, lift);
             }
+            // Or where its dissolve shows it (#492): nowhere yet if it
+            // replaces drawn nodes, where it showed if it was dissolving.
+            let cover = self.fades.cover_of(id);
+            if cover != crate::dissolve::FULL {
+                self.arena.set_cover(id, cover);
+            }
             if self.fades.trees_drawn(id) {
                 // Just placed, so the slot exists; the instances are
                 // stored relative to the node's origin and carry this
@@ -2964,6 +3045,7 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
                 self.room = false;
                 for risen in self.fades.stand_all() {
                     self.arena.set_lift(risen, 0.0);
+                    self.arena.set_cover(risen, self.fades.cover_of(risen));
                 }
             }
             Err(node)
@@ -2985,6 +3067,8 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
             if lift != self.arena.lift(id) {
                 self.arena.set_lift(id, lift);
             }
+            // A dissolving leaver's cover changes at the next step
+            // (`advance_slides`): asked to leave, it shows where it did.
             return;
         }
         self.removed += 1;
