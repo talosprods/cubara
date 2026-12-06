@@ -3790,6 +3790,7 @@ mod tests {
     /// both -- so what `swapped_out` reports is not lost to a held frame.
     #[test]
     fn a_held_frame_applies_no_upload_and_no_drop() {
+        let _gpu = crate::gpu_lifecycle::lock();
         let pose = CameraPose {
             eye: glam::DVec3::new(8.0, 80.0, 8.0),
             look_dir: glam::Vec3::NEG_Z,
@@ -3846,6 +3847,7 @@ mod tests {
     /// from one camera be compared pixel by pixel.
     #[test]
     fn the_depth_read_back_is_where_the_frame_drew() {
+        let _gpu = crate::gpu_lifecycle::lock();
         use crate::far_trees::FarTreePlacement;
         let pose = CameraPose {
             eye: glam::DVec3::new(8.0, 300.0, 8.0),
