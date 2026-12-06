@@ -715,6 +715,31 @@ pub(crate) fn read_texture(
     width: u32,
     height: u32,
 ) -> Frame {
+    Frame {
+        width,
+        height,
+        pixels: read_texels(
+            device,
+            queue,
+            color,
+            wgpu::TextureAspect::All,
+            width,
+            height,
+        ),
+    }
+}
+
+/// Read `aspect` of `texture` (`width` x `height`, four bytes a texel: the
+/// colour target's RGBA, or a `Depth32Float`'s depth) back as tightly-packed
+/// rows, once everything submitted before has drawn into it.
+pub(crate) fn read_texels(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    aspect: wgpu::TextureAspect,
+    width: u32,
+    height: u32,
+) -> Vec<u8> {
     // Readback rows must be a multiple of 256 bytes.
     let unpadded_bpr = width * 4;
     let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -730,10 +755,10 @@ pub(crate) fn read_texture(
     });
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
-            texture: color,
+            texture,
             mip_level: 0,
             origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
+            aspect,
         },
         wgpu::TexelCopyBufferInfo {
             buffer: &readback,
@@ -763,12 +788,7 @@ pub(crate) fn read_texture(
     }
     drop(data);
     readback.unmap();
-
-    Frame {
-        width,
-        height,
-        pixels,
-    }
+    pixels
 }
 
 /// How two frames differ.

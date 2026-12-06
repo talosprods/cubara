@@ -315,6 +315,9 @@ pub struct SceneRenderer {
     outline_uniform_buffer: wgpu::Buffer,
     outline_bind_group: wgpu::BindGroup,
     depth_view: wgpu::TextureView,
+    /// The depth buffer's texture, kept only once a measurement asked to
+    /// read it back ([`make_depth_readable`](Self::make_depth_readable)).
+    readable_depth: Option<wgpu::Texture>,
     text: TextRenderer,
     width: u32,
     height: u32,
@@ -446,6 +449,7 @@ impl SceneRenderer {
             outline_uniform_buffer,
             outline_bind_group,
             depth_view: create_depth_view(device, width, height),
+            readable_depth: None,
             text: TextRenderer::new(device, queue, format),
             width,
             height,
@@ -459,6 +463,21 @@ impl SceneRenderer {
     /// (`--bench flight`'s holes).
     pub fn set_clear_color(&mut self, color: wgpu::Color) {
         self.clear = color;
+    }
+
+    /// Draw into a depth buffer that can be read back from now on
+    /// ([`readable_depth`](Self::readable_depth)): a measurement's
+    /// (`Renderer::read_depth`, issue #492). The same format and size; only
+    /// the texture's usage differs, and the game never asks for it.
+    pub fn make_depth_readable(&mut self, device: &wgpu::Device) {
+        let texture = crate::render::create_depth_texture(device, self.width, self.height, true);
+        self.depth_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.readable_depth = Some(texture);
+    }
+
+    /// The depth buffer's texture, if it was made readable.
+    pub fn readable_depth(&self) -> Option<&wgpu::Texture> {
+        self.readable_depth.as_ref()
     }
 
     /// Replace the item icons [`HotbarSlot::icon`] indexes into: one 16x16
@@ -488,6 +507,9 @@ impl SceneRenderer {
             self.width = width;
             self.height = height;
             self.depth_view = create_depth_view(device, width, height);
+            if self.readable_depth.is_some() {
+                self.make_depth_readable(device);
+            }
             let constants = mesh_pipeline_constants(&self.pipeline_lighting, width, height);
             self.pipeline = build_mesh_pipeline_from_module(
                 device,

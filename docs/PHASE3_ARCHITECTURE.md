@@ -4147,6 +4147,130 @@ frame, not at the CPU model's (1135, 941) alone -- the model's f64 is not
 the GPU's f32 bit for bit, and which side of a zero-overlap edge a pixel
 centre lands on is exactly that rounding.
 
+### 9.19 What the level of detail moves on screen, measured (#492)
+
+**What the owner saw** (play test, 2026-12-05), flying toward terrain:
+"blokken langzaam wisselen tussen deze niveaus ... verschuivende en
+springende blokken valt gewoon heel erg op". With the distance morph (§9.6)
+the blocks *shift*; with `--no-morph` they *jump*; `--swap-fade-ms 0`
+changed nothing, so it is not §9.17's slide. Nothing in `--bench flight`
+saw either: `HOLES`, `POPS`, `STALE` and `FLICKER` are all about land that
+is missing, and this land is all there -- somewhere else than a frame ago.
+This section is the measure of that, and the flag that moves the rings
+under it. **It decides nothing**: which transition the game gets is the
+owner's (#492); what follows makes the candidates comparable without him
+looking.
+
+**The measure** (`crates/app/src/lod_motion.rs`; `--bench flight
+--lod-motion [only|frozen]`, the line `LOD MOTION`).
+
+- **Each frame is drawn twice from the same camera**: once with the level
+  of detail the frame before had, once with its own. What differs is what
+  the level of detail did in that frame. The camera's motion is in neither
+  drawing's difference -- by construction, not by subtracting an estimate
+  of it.
+  - *The frame before's level of detail*: the nodes that frame drew (the
+    renderer applies no upload, drop or slide while held,
+    `Renderer::hold_streaming`), their morph measured from that frame's
+    eye (`Renderer::set_morph_eyes`).
+  - Rejected: comparing each frame against a level-0 drawing of the same
+    camera. Level 0 out to the voxels' reach is 16 times the arena, and
+    the difference from it is the *error* of a level, which is there
+    while nothing moves; the motion would still have to be taken between
+    two frames with different cameras.
+- **Read from the depth buffer** (`Renderer::read_depth`), not the colours:
+  two depths on one ray are a distance in blocks. Per pixel whose depth
+  changed, the displacement is the smaller of the **height between the two
+  surface points** on its ray (exact for a top face that rose or sank, and
+  for a wall that moved along the ray) and the **drop** -- how far the
+  nearer point falls before it meets the other drawing's surface, which is
+  what a ridge that got lower moved by, however far behind it the ground
+  it uncovered lies. On a top face the drop is exact, on a wall the step
+  before the one that met it: a lower bound wherever the two disagree. In
+  pixels it is that many blocks at the nearer depth.
+- **A jump** is a pixel that moved 4 blocks a second or more in one frame
+  (`JUMP_BLOCKS_PER_SECOND`; 0.067 blocks at 60 frames): a swap, or its
+  slide at 8 blocks a second. **A shift** is less: the morph. The line
+  gives, for each: pixel-frames a second, the pixels moved per frame
+  (p50/p99/max), and their sum a second (*travel*) -- and both by depth.
+- **Every frame is streamed until nothing is left to load.** The swaps
+  land where the selection asks for them, as on a machine that is never
+  late, and the run reads the same on a busy machine as on an idle one
+  (twice: identical). What lateness adds is `SWAP LAG`'s.
+- **Not in it**: colour (a swap that only recolours reads zero -- `POPS`
+  has those); a displacement along the ray itself; what the renderer
+  selects from the camera alone (the far trees' reach, the seal pushes).
+  And pixels are judged one by one, so a dithered cross-fade reads as each
+  pixel jumping once on the frame its mask flips: a hard cut's jump sizes,
+  spread over the fade. For that candidate the *travel* is the same and
+  the question is one this measure does not answer.
+
+**`--ring-schedule 0:10,1:18,2:32,3:64`** (`crates/app/src/ring_schedule.rs`)
+sets the rings for the window, `--bench N`, `--bench gate` and the flights.
+A diagnostic: the game's schedule is `DEFAULT_RING_SCHEDULE` and without
+the flag nothing changes. It is a `Rings` value handed to each streamer,
+which derives the selection, the far terrain's hole, the morph's bands and
+the arena from its own copy (Rule 2). Refused, not defaulted: text that
+does not parse, levels other than 0 to 3, a ring less than two of its
+level's node widths past the one inside it (neighbours would differ by two
+levels), a last ring that is not the game's reach, a ring with no room for
+its morph band.
+
+**What it reads** (Windows laptop, RTX 4060, 1920x1080, 20 s at 60 frames;
+the machine was not quiet, which the motion columns do not see -- every run
+repeated gives the same line -- and the cost columns do: indicative, both
+runs given). Levels 1 and 2 keep the game's widths (8 and 14 chunks), the
+reach stays 64. *Low* is the owner's flight, `--eye 8,120,8 --look
+1,-0.15,0.3`; *peak* is `--toward-peak`. Travel is in thousands of pixels a
+second, summed over the pixels that moved.
+
+| `--ring-schedule` | flight | morph: shift travel | morph: px/frame p50 / p99 | morph: jump travel | `--no-morph`: jump travel | `--no-morph`: jumps of a pixel or more /s |
+|---|---|---|---|---|---|---|
+| `0:10,1:18,2:32,3:64` (the game's) | low | 108.2 | 0.046 / 0.120 | 24.7 | 57.9 | 7,469 |
+| `0:12,1:20,2:34,3:64` | low | 91.4 | 0.039 / 0.092 | 17.7 | 35.1 | 4,386 |
+| `0:16,1:24,2:38,3:64` | low | 60.8 | 0.018 / 0.055 | 9.3 | 12.7 | 1,704 |
+| `0:20,1:28,2:42,3:64` | low | 24.7 | 0.013 / 0.042 | 5.7 | 7.3 | 1,031 |
+| the game's | peak | 34.5 | 0.015 / 0.071 | 8.5 | 46.6 | 10,811 |
+| `0:12,...` | peak | 33.1 | 0.013 / 0.071 | 10.4 | 51.5 | 10,672 |
+| `0:16,...` | peak | 35.8 | 0.013 / 0.055 | 16.0 | 47.6 | 8,394 |
+| `0:20,...` | peak | 32.6 | 0.012 / 0.046 | 11.7 | 30.8 | 4,752 |
+
+- **The level of detail frozen, the camera flying** (`--lod-motion frozen`,
+  both flights, 300 frames): 0 pixels moved on every frame.
+- **The morph trades jumps for shifts, and more of them**: the game's low
+  flight shifts 2.0 million pixel-frames a second, each by a twentieth of
+  a pixel; `--no-morph` shifts 49 thousand and jumps 66 thousand, on 536
+  of the 1,200 frames. `--swap-fade-ms 0` on top of `--no-morph` puts the
+  same swaps on 39 frames (p50 1.5 px); with the morph on it changes the
+  shifts by under 1% -- the slide is not what the owner saw, as he found.
+- **Level 0's radius is the lever near the ground, and not on a mountain
+  ahead.** On the low flight 16 chunks takes 44% off the morph's travel and
+  78% off the hard cut's, 20 chunks 77% and 87%. Toward the peak the land
+  that moves is 200 to 800 blocks away -- in levels 1 to 3 -- and the
+  morph's travel does not change at any of the four.
+- About 2,700 (low) and 2,300 (peak) pixel-frames a second of jumps lie
+  768 blocks out and further at every schedule, morph or none: not the
+  rings'. Unexplained here; it is the floor of the jump columns.
+
+**What each schedule costs** (same machine; `--bench gate` at High, and the
+plain `--bench flight` on both flights; run 1 / run 2):
+
+| `--ring-schedule` | gate ground: triangles | gate ground: FPS, CPU/frame ms | gate hill: FPS, CPU/frame ms | flight low: work p99 / p99.9 ms | flight peak: work p99 / p99.9 ms | most nodes resident, low; peak |
+|---|---|---|---|---|---|---|
+| the game's | 1.53 M | 273¹, 3.622¹ / 2,724, 0.348 | 3,078, 0.299 / 2,952, 0.312 | 23.8 / 43.4, 19.2 / 21.6 | 27.2 / 41.3, 13.1 / 24.6 | 16.2 k, 13.7 k; 19.8 k, 16.0 k |
+| `0:12,...` | 1.75 M | 1,318¹, 0.750¹ / 2,905, 0.324 | 2,667, 0.368 / 2,330, 0.409 | 26.8 / 46.9, 22.7 / 31.5 | 20.3 / 29.9, 15.2 / 27.4 | 20.9 k, 18.8 k; 22.4 k, 21.9 k |
+| `0:16,...` | 2.18 M | 2,354, 0.409 / 2,324, 0.402 | 2,708, 0.348 / 2,125, 0.467 | 26.4 / 30.6, 21.3 / 31.7 | 24.7 / 38.4, 18.5 / 29.7 | 34.7 k, 33.8 k; 42.4 k, 40.3 k |
+| `0:20,...` | 2.77 M | 2,362, 0.386 / 2,372, 0.401 | 2,068, 0.450 / 2,479, 0.319 | 36.9 / 56.0, 30.0 / 37.3 | 35.6 / 52.6, 34.4 / 40.8 | 51.6 k, 48.3 k; 75.8 k, 75.2 k |
+
+¹ Something else had the machine (CPU/frame p99 28 ms and 5 ms); the gate
+fell to Medium on the first and met there. Not the schedule's: run 2.
+
+The gate is met at High by every schedule. What grows is what is resident
+and streamed: 2.1 to 2.5 times the nodes at 16 chunks, 3.2 to 4.7 times at
+20, where the flight's work p99 leaves the others' range and the flight
+toward the peak is loading on over half its frames (mean 1.5 to 2.1% of the
+screen, against 0.1 to 0.4%).
+
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
 The arena had two constants, 8 million vertices and 12 million indices,

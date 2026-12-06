@@ -46,6 +46,8 @@ use crate::threads::{ThreadBudget, SEARCH_THREADS};
 /// would put it: level 0 now 128 blocks (`docs/PHASE3_ARCHITECTURE.md` §9.6.2).
 pub(crate) const VERTICAL_LOD_SQUASH: i32 = 2;
 
+use crate::ring_schedule::Rings;
+
 /// The distance morph's bands for the game's ring schedule and squash
 /// (issue #380's study; `cubara_world::morph`): what the renderer moves
 /// each level's vertices to their parent's height over.
@@ -965,6 +967,10 @@ pub struct NodeStreaming {
     /// tens of milliseconds, which on the main thread would be a hitch every
     /// time the camera crossed a chunk.
     searcher: Searcher,
+    /// The rings the selection is made by: the game's
+    /// (`node::DEFAULT_RING_SCHEDULE`) unless [`with_rings`](Self::with_rings)
+    /// set others.
+    rings: Rings,
     /// The newest search started, so an older answer arriving late is ignored.
     generation: u64,
     /// A search is running that has not answered yet.
@@ -999,6 +1005,10 @@ struct SearchJob {
     /// issue #378 decision 1 counts as part of the swap lag.
     frame: u64,
     center: ChunkCoord,
+    /// The rings the render distance is selected by: the streamer's own
+    /// ([`NodeStreaming::with_rings`]), carried with each job so the search
+    /// thread has no schedule of its own.
+    rings: Rings,
     links: Arc<HashMap<NodeKey, visibility::NodeLinks>>,
 }
 
@@ -1060,7 +1070,7 @@ impl Searcher {
                     let desired: HashSet<NodeKey> = node::desired_nodes_3d(
                         job.center,
                         VERTICAL_LOD_SQUASH,
-                        node::DEFAULT_RING_SCHEDULE,
+                        job.rings.schedule(),
                     )
                     .into_iter()
                     .collect();
@@ -1068,6 +1078,7 @@ impl Searcher {
                         generation,
                         frame,
                         center,
+                        rings: _,
                         links,
                     } = job;
                     let mut sight =
@@ -1183,12 +1194,24 @@ impl NodeStreaming {
             visibility_stale: false,
             frames_since_visibility: 0,
             searcher: Searcher::new(threads.slow),
+            rings: Rings::GAME,
             generation: 0,
             searching: false,
             frame: 0,
             swap_pending: HashMap::default(),
             swap_lags: Vec::new(),
         }
+    }
+
+    /// Stream by `rings` instead of the game's schedule
+    /// (`--ring-schedule`, issue #492): every selection from here on, and
+    /// the box the far terrain leaves for the voxels. Asked for before the
+    /// first [`update`](Self::update); the renderer's morph bands and arena
+    /// follow from the same rings, at the caller
+    /// ([`morph_params_for`], `crate::arena_capacity::capacity_for`).
+    pub fn with_rings(mut self, rings: Rings) -> Self {
+        self.rings = rings;
+        self
     }
 
     /// Bring the streamed set in line with the camera's current chunk (if it
@@ -1315,6 +1338,7 @@ impl NodeStreaming {
             generation: self.generation,
             frame: self.frame,
             center,
+            rings: self.rings,
             links: Arc::clone(&self.links),
         };
         // A closed channel means the thread died with a panic, which it
@@ -1475,7 +1499,7 @@ impl NodeStreaming {
     /// way to the renderer.
     fn voxel_box_after(&mut self, uploads: usize, eye: [f32; 3]) -> VoxelBox {
         let center = ChunkCoord::from_world_pos(eye);
-        let want = node::covered_box_3d(center, node::DEFAULT_RING_SCHEDULE);
+        let want = node::covered_box_3d(center, self.rings.schedule());
         let hole = next_far_hole(self.far_hole, want, |_| self.drawn_within(uploads, center));
         self.far_hole = hole;
         self.far_want = want;
@@ -1969,6 +1993,38 @@ mod tests {
         )
     }
 
+    /// **A streamer selects by the rings it was given** (`--ring-schedule`,
+    /// issue #492): the chunk 13 east of the eye is level 1's in the game's
+    /// schedule (level 0 ends at 10) and level 0's with level 0 out to 16;
+    /// and the search's answer is the selection `desired_nodes_3d` makes
+    /// of those rings, whole.
+    #[test]
+    fn a_search_selects_by_the_streamers_own_rings() {
+        let wide = Rings::parse("0:16,1:24,2:38,3:64").expect("a schedule the flag accepts");
+        let center = ChunkCoord::new(0, 4, 0);
+        let chunk = ChunkCoord::new(13, 4, 0);
+        for (rings, level) in [(Rings::GAME, 1), (wide, 0)] {
+            let mut s = real_streaming().with_rings(rings);
+            s.start_search(center);
+            let done = s
+                .searcher
+                .done
+                .recv_timeout(std::time::Duration::from_secs(120))
+                .expect("the search answers");
+            let holding: Vec<u32> = (0..=ROOT_LEVEL)
+                .filter(|&l| {
+                    done.selection
+                        .nodes
+                        .contains(&NodeKey::containing(chunk, l))
+                })
+                .collect();
+            assert_eq!(holding, [level], "{rings}");
+            let whole = node::desired_nodes_3d(center, VERTICAL_LOD_SQUASH, rings.schedule());
+            assert_eq!(done.selection.nodes.len(), whole.len(), "{rings}");
+            assert!(whole.iter().all(|n| done.selection.nodes.contains(n)));
+        }
+    }
+
     /// **The mesh pool runs the budget's workers**, not a number of its own
     /// (issue #454): two machines' budgets, so a pool that sized itself
     /// could not pass by matching the one it runs on.
@@ -2079,6 +2135,7 @@ mod tests {
                 far_trees: true,
                 morph: true,
                 swap_fade: cubara_render::FADE,
+                rings: crate::ring_schedule::Rings::GAME,
             };
             let mut links: HashMap<NodeKey, visibility::NodeLinks> = HashMap::new();
             let mut resident: HashSet<NodeKey> = HashSet::new();
@@ -4105,6 +4162,7 @@ mod tests {
                 far_trees: true,
                 morph: true,
                 swap_fade: cubara_render::FADE,
+                rings: crate::ring_schedule::Rings::GAME,
             };
             let mut links: HashMap<NodeKey, visibility::NodeLinks> = HashMap::new();
             // The streamer's own sets, with its hasher; the links and what

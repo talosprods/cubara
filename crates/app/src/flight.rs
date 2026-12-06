@@ -691,6 +691,10 @@ pub struct Flight {
     /// `cubara_render::FADE`, or `--swap-fade-ms N` (0: at once, as before
     /// R6), so one binary flies both.
     pub swap_fade: Duration,
+    /// The voxel rings flown with: the game's
+    /// ([`Rings::GAME`](crate::ring_schedule::Rings::GAME)), or
+    /// `--ring-schedule`'s (issue #492), so one binary flies both.
+    pub rings: crate::ring_schedule::Rings,
 }
 
 /// Where the eye is `t` seconds into `flight`.
@@ -1637,17 +1641,22 @@ impl Streamed {
         threads: crate::threads::ThreadBudget,
     ) -> Option<Self> {
         let camera = pose(flight, flight.start);
+        // The arena and the morph's bands follow from the rings flown with
+        // (the game's, unless `--ring-schedule` set others): for the game's
+        // these are `game_capacity` and `morph_params` exactly.
+        let schedule = flight.rings.schedule();
+        let squash = crate::streaming::VERTICAL_LOD_SQUASH;
         let (mut renderer, assets) = Renderer::offscreen(
             flight.size.0,
             flight.size.1,
             camera,
-            crate::arena_capacity::game_capacity(),
+            crate::arena_capacity::capacity_for(schedule, squash),
         )?;
         if !sky {
             renderer.set_clear_color(NOTHING);
         }
         if flight.morph {
-            renderer.set_morph(crate::streaming::morph_params());
+            renderer.set_morph(crate::streaming::morph_params_for(schedule, squash));
         }
         renderer.set_swap_fade(flight.swap_fade);
         let layers = assets.layers;
@@ -1658,7 +1667,8 @@ impl Streamed {
             &crate::game::load_ore_registry(),
             move |name: &str| layers.layer_of(name),
             threads,
-        );
+        )
+        .with_rings(flight.rings);
         let world = Arc::new(World::new());
         let far = FarStreaming::new(world.seed(), flight.quality, threads)
             .with_quad_scale(flight.far_quad_scale)
@@ -1690,7 +1700,7 @@ impl Streamed {
     /// `step` is the frame's wall-clock step, for the detail swaps' slides
     /// (#380 decision 4): the time since the last frame in a real-time
     /// pass, a fixed one in a measurement.
-    fn frame_at(
+    pub(crate) fn frame_at(
         &mut self,
         flight: &Flight,
         stream_eye: [f32; 3],
@@ -1708,6 +1718,17 @@ impl Streamed {
         self.renderer
             .set_far_shown(self.nodes.far_in_sight(stream_eye));
         laps.lap(Phase::VoxelBox);
+        self.draw(flight, camera_eye);
+        laps.lap_render(&self.renderer.last_work());
+        laps.finish()
+    }
+
+    /// Draw one frame from `camera_eye` with what is streamed now: the
+    /// drawing half of [`frame_at`](Self::frame_at), which is its only
+    /// caller but for `crate::lod_motion` -- that draws the last frame's
+    /// level of detail again from the next frame's camera, the renderer
+    /// holding its uploads meanwhile (issue #492).
+    pub(crate) fn draw(&mut self, flight: &Flight, camera_eye: [f32; 3]) {
         self.renderer.render(
             pose(flight, camera_eye),
             None,
@@ -1722,8 +1743,6 @@ impl Streamed {
             },
             FAR_VIEW_RADIUS as f32,
         );
-        laps.lap_render(&self.renderer.last_work());
-        laps.finish()
     }
 
     /// Stream for `eye` and draw one frame `step` after the last, the way
@@ -1764,10 +1783,14 @@ impl Streamed {
 
     /// Nothing left to load, and no detail swap still sliding (#380).
     pub(crate) fn settled(&self) -> bool {
-        self.nodes.settled()
-            && self.far.settled()
-            && self.renderer.uploads_pending() == 0
-            && self.renderer.fades_pending() == 0
+        self.streamed() && self.renderer.fades_pending() == 0
+    }
+
+    /// Nothing left to load -- whatever is still sliding (#380): a frame of
+    /// `crate::lod_motion`, which waits for every node but lets a slide take
+    /// the frames it takes.
+    pub(crate) fn streamed(&self) -> bool {
+        self.nodes.settled() && self.far.settled() && self.renderer.uploads_pending() == 0
     }
 }
 
@@ -2016,6 +2039,9 @@ pub fn fly_with(
     let mut frame_work: Vec<FrameWork> = Vec::new();
     let mut holes: Option<HoleTracker> = None;
     let mut pops = Vec::new();
+    // The most nodes resident at a kept frame, and how many of each level
+    // were drawn then: what a ring schedule costs in nodes (issue #492).
+    let mut most_nodes = (0usize, [0usize; 4]);
     let start = Instant::now();
     let mut next_frame = start;
     let mut next_keep = 0.0;
@@ -2089,6 +2115,9 @@ pub fn fly_with(
         }
         if t >= next_keep {
             let (resident, held, meshing, visible) = live.nodes.counts();
+            if resident + held > most_nodes.0 {
+                most_nodes = (resident + held, live.nodes.drawn_per_level());
+            }
             log::debug!(
                 "flight: t {t:5.2} s: {resident} resident, {held} held, {meshing} meshing, \
                  {visible} visible, {} uploads queued",
@@ -2132,6 +2161,13 @@ pub fn fly_with(
         seconds: start.elapsed().as_secs_f32(),
     };
     let arena_overflows = ArenaOverflows::of(live.renderer.arena_usage());
+    log::info!(
+        "FLIGHT NODES: rings {}: at most {} nodes resident at a kept frame ({:?} drawn at \
+         levels 0 to 3)",
+        flight.rings,
+        most_nodes.0,
+        most_nodes.1
+    );
     drop(live);
     let (candidates, counts) = holes.map_or((Vec::new(), Vec::new()), |h| {
         let counts = h.counts();
@@ -2298,7 +2334,7 @@ pub fn fly_with(
                 let reach = {
                     let b = cubara_world::node::covered_box_3d(
                         cubara_voxel::ChunkCoord::from_world_pos(eye),
-                        cubara_world::node::DEFAULT_RING_SCHEDULE,
+                        flight.rings.schedule(),
                     );
                     (b.0.map(|c| (c * 16) as f32), b.1.map(|c| (c * 16) as f32))
                 };
@@ -2794,6 +2830,7 @@ mod tests {
             far_trees: true,
             morph: true,
             swap_fade: cubara_render::FADE,
+            rings: crate::ring_schedule::Rings::GAME,
         }
     }
 
@@ -2856,6 +2893,7 @@ mod tests {
                 .ok()
                 .and_then(|ms| ms.parse().ok())
                 .map_or(cubara_render::FADE, Duration::from_millis),
+            rings: crate::ring_schedule::Rings::GAME,
         }
     }
 
@@ -3530,6 +3568,7 @@ mod tests {
             far_trees: true,
             morph: true,
             swap_fade: cubara_render::FADE,
+            rings: crate::ring_schedule::Rings::GAME,
         };
         let off = Flight {
             swap_fade: Duration::ZERO,
