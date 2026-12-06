@@ -2435,7 +2435,7 @@ const POP_STEP: Duration = Duration::from_nanos(16_666_667);
 /// consecutive frame pair of every step, inside that step's union of the
 /// screen boxes of every node that left the arena -- in either arm.
 #[cfg(test)]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct SwapPopRun {
     /// `changed_pixels` at [`POP_TOLERANCE`]: the deciding number
     /// (decision 7/D).
@@ -2449,6 +2449,11 @@ struct SwapPopRun {
     /// [`max_changed_pixels`](Self::max_changed_pixels) -- "the land→land
     /// share of the maximum frame" (decision 7/D), not the share's own max.
     land_to_land_share_at_max: f64,
+    /// Diagnostic only: where the later frame of that same pair stands in
+    /// the slides (amendment H) -- whether the maximum is a flicker while
+    /// nodes slide, a coplanar switch at a rise's or a hold's end, or a
+    /// height class at an arrival or a removal.
+    phase_at_max: SlidePhase,
     /// The same two counts over only the frames in which a held node is
     /// drawn beside what replaces it -- the streaming's held nodes, and with
     /// the slide on the renderer's holding ones: where a finished
@@ -2457,6 +2462,68 @@ struct SwapPopRun {
     /// worse there than the coexistence without the slide).
     max_changed_coexisting: u32,
     max_flips_coexisting: u32,
+    /// Diagnostic only, per step (amendment H): its largest change, the
+    /// pair that made it, and its total change.
+    steps: Vec<StepPop>,
+}
+
+/// One step of one arm of the pop measure, inside the step's union (#380
+/// amendment H): the most pixels changed between two consecutive frames,
+/// which pair of the step's that was, and the pixels changed summed over
+/// all of its pairs -- decision 7's "total change over the fade", which a
+/// slide must leave as it was and a flicker adds to.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct StepPop {
+    max: u32,
+    /// The index in the step's pairs of the largest; `None` for a step
+    /// that drew no pair.
+    at: Option<usize>,
+    total: u64,
+}
+
+/// Where a frame stands in the detail swaps' slides (#380 amendment H):
+/// how many nodes arrived on it, ended a rise, ended a hold, and left --
+/// the renderer's own counts ([`cubara_render::RenderWork`]). A frame with
+/// none of them moved only lifts.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SlidePhase {
+    arrived: u32,
+    rises_ended: u32,
+    holds_ended: u32,
+    left: u32,
+}
+
+#[cfg(test)]
+impl SlidePhase {
+    fn of(work: &cubara_render::RenderWork) -> Self {
+        Self {
+            arrived: work.uploaded_nodes,
+            rises_ended: work.rises_ended,
+            holds_ended: work.holds_ended,
+            left: work.dropped_nodes,
+        }
+    }
+}
+
+#[cfg(test)]
+impl std::fmt::Display for SlidePhase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "arrived {}, rises ended {}, holds ended {}, left {}",
+            self.arrived, self.rises_ended, self.holds_ended, self.left
+        )
+    }
+}
+
+/// How many steps the slide makes worse (#380 amendment D's "nothing got
+/// worse", per step; amendment H): those whose `on` value is over its `off`
+/// one, step by step. Pure.
+#[cfg(test)]
+fn steps_worse<T: PartialOrd>(on: &[T], off: &[T]) -> usize {
+    on.iter().zip(off).filter(|(a, b)| a > b).count()
 }
 
 /// A `(width, height)` pixel size's aspect ratio, `height` floored to 1 so a
@@ -2479,21 +2546,22 @@ fn timed_out(waited: Duration, timeout: Duration) -> bool {
 
 /// Fold one frame pair's measurements into the running maximum (decision
 /// 7/D): `changed`'s own running maximum decides which pair's
-/// `land_to_land_share` is kept ("the land→land share of the maximum
-/// frame", not the share's own maximum); `flips` and `silhouette` each
-/// keep their own maximum independently. Pulled out of [`swap_pop_measure`]
-/// so the fold itself is testable without a GPU.
+/// `land_to_land_share` and slide phase are kept ("the land→land share of
+/// the maximum frame", not the share's own maximum); `flips` and
+/// `silhouette` each keep their own maximum independently. Pulled out of
+/// [`swap_pop_measure`] so the fold itself is testable without a GPU.
 #[cfg(test)]
 fn fold_pop_pair(
     run: &mut SwapPopRun,
     changed: u32,
     flips: u32,
     silhouette: u32,
-    share_if_max: f64,
+    (share_if_max, phase_if_max): (f64, SlidePhase),
 ) {
     if changed >= run.max_changed_pixels {
         run.max_changed_pixels = changed;
         run.land_to_land_share_at_max = share_if_max;
+        run.phase_at_max = phase_if_max;
     }
     run.max_land_nothing_flips = run.max_land_nothing_flips.max(flips);
     run.max_silhouette_shift = run.max_silhouette_shift.max(silhouette);
@@ -2537,8 +2605,9 @@ impl NothingMap {
 /// ([`pixel_changed`]: what changed, which of those went between land and
 /// nothing, which were land on both sides) so that the union of both arms'
 /// boxes can be laid over it afterwards -- "the same union is used for both
-/// arms" (#380 amendment D) -- and whether the later frame drew a held
-/// node beside what replaces it ([`SwapPopRun::max_changed_coexisting`]).
+/// arms" (#380 amendment D) -- whether the later frame drew a held node
+/// beside what replaces it ([`SwapPopRun::max_changed_coexisting`]), and
+/// where the later frame stands in the slides ([`SlidePhase`]).
 #[cfg(test)]
 #[derive(Default)]
 struct PairChange {
@@ -2546,17 +2615,19 @@ struct PairChange {
     flips: Vec<u32>,
     land_both: Vec<u32>,
     coexisting: bool,
+    phase: SlidePhase,
 }
 
 #[cfg(test)]
 impl PairChange {
-    fn of(before: &Frame, after: &Frame, coexisting: bool) -> Self {
+    fn of(before: &Frame, after: &Frame, coexisting: bool, phase: SlidePhase) -> Self {
         let (b, a) = (
             before.pixels.as_chunks::<4>().0,
             after.pixels.as_chunks::<4>().0,
         );
         let mut pair = Self {
             coexisting,
+            phase,
             ..Self::default()
         };
         for (i, (pa, pb)) in a.iter().zip(b).enumerate() {
@@ -2578,7 +2649,8 @@ impl PairChange {
 /// One step of one arm of the pop measure: its frame pairs, each frame's
 /// [`NothingMap`], the boxes of every node that left the arena, and a hash
 /// of its final frame (decision 7/D: "the final frame of each step is
-/// byte-equal on vs off").
+/// byte-equal on vs off") -- and the nodes that left, for the per-step
+/// report ([`swap_pop_step_lines`]).
 #[cfg(test)]
 #[derive(Default)]
 struct StepTrace {
@@ -2586,12 +2658,30 @@ struct StepTrace {
     maps: Vec<NothingMap>,
     boxes: Vec<ScreenBox>,
     last: u64,
+    left: Vec<LeftNode>,
+}
+
+/// A node that left the arena during a pop-measure step, as far as its
+/// culling box says (the renderer reports boxes, not nodes): its level from
+/// the box's widest horizontal side -- a mesh's bounds, so a node whose
+/// ground does not reach both of its sides reads finer than it is -- its
+/// horizontal distance from the camera to the box's middle, and its screen
+/// box. What the per-step report sorts a step's largest change by (#380
+/// amendment H). Printed, never deciding.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+struct LeftNode {
+    level: u32,
+    width: f32,
+    dist: f32,
+    screen: Option<ScreenBox>,
 }
 
 /// Draw one frame at `stream_eye`/`camera_eye`, the slides moved on by
 /// [`POP_STEP`], and fold it into `step`: the boxes of the nodes that left
 /// (projected as [`fly`] projects `swapped_out()`'s, issue #379's anchor),
-/// the pair it makes with `prev`, and its nothing map.
+/// the pair it makes with `prev` and where the frame stands in the slides,
+/// and its nothing map.
 #[cfg(test)]
 fn draw_into_step(
     live: &mut Streamed,
@@ -2603,23 +2693,97 @@ fn draw_into_step(
     let (width, height) = flight.size;
     let aspect = aspect_of(flight.size);
     live.frame_at(flight, stream_eye, camera_eye, POP_STEP);
-    let vp = pose(flight, camera_eye).view_proj(aspect, live.renderer.anchor());
-    step.boxes.extend(
-        live.renderer
-            .swapped_out()
-            .iter()
-            .filter_map(|b| screen_box(b.min.to_array(), b.max.to_array(), vp, width, height)),
-    );
+    let phase = SlidePhase::of(&live.renderer.last_work());
+    let camera = pose(flight, camera_eye);
+    let vp = camera.view_proj(aspect, live.renderer.anchor());
+    let eye = camera.relative_eye(live.renderer.anchor());
+    for b in live.renderer.swapped_out() {
+        let screen = screen_box(b.min.to_array(), b.max.to_array(), vp, width, height);
+        if let Some(s) = screen {
+            step.boxes.push(s);
+        }
+        let side = (b.max.x - b.min.x).max(b.max.z - b.min.z);
+        let middle = (b.min + b.max) * 0.5;
+        step.left.push(LeftNode {
+            level: (side / 16.0).log2().round().clamp(0.0, 3.0) as u32,
+            width: side,
+            dist: glam::Vec2::new(middle.x - eye.x, middle.z - eye.z).length(),
+            screen,
+        });
+    }
     let frame = live
         .renderer
         .read_frame()
         .expect("an offscreen renderer always has a frame");
     let coexisting = live.nodes.counts().1 > 0 || live.renderer.fades_holding() > 0;
     if let Some(before) = prev.as_ref() {
-        step.pairs.push(PairChange::of(before, &frame, coexisting));
+        step.pairs
+            .push(PairChange::of(before, &frame, coexisting, phase));
     }
     step.maps.push(NothingMap::of(&frame));
     *prev = Some(frame);
+}
+
+/// Which of the pop measure's three arms a run measures (#380 amendment
+/// H, decision 5). Only [`Base`](Self::Base) decides (decision 7,
+/// amendment D); the other two are printed beside it and say what its
+/// swaps are made of.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PopArm {
+    /// The measure as defined: the camera fixed, the streaming eye moved
+    /// 16 blocks ahead of it per step. The morph is measured from the
+    /// camera, so steps 1 to 4 swap on time and steps 5 to 8 early: a
+    /// level-1 node in or past its own band splits into children drawn as
+    /// level 1 is built (`docs/PHASE3_ARCHITECTURE.md` §9.17).
+    Base,
+    /// The morph measured from the streaming eye: every swap where its
+    /// bands put it -- the game's on-time swap.
+    Aligned,
+    /// The streaming eye starts the whole walk behind the camera and walks
+    /// up to it, so every step's rings stand nearer the camera than
+    /// designed: 112 blocks late at step 1, 16 fewer each step, on time at
+    /// the last -- the game's late swap, a slow machine under a fast
+    /// camera.
+    Late,
+}
+
+#[cfg(test)]
+impl PopArm {
+    /// The arm `CUBARA_POP_MORPH_EYE` and `CUBARA_POP_ARM` name: `stream`
+    /// for the first, or `aligned` or `late` for the second; neither is the
+    /// base arm. Two different arms named at once is an error, not a guess.
+    fn named(morph_eye: Option<&str>, arm: Option<&str>) -> Result<Self, String> {
+        let by_eye = match morph_eye {
+            None => None,
+            Some("stream") => Some(Self::Aligned),
+            Some(other) => return Err(format!("CUBARA_POP_MORPH_EYE={other}: only `stream`")),
+        };
+        let by_arm = match arm {
+            None => None,
+            Some("base") => Some(Self::Base),
+            Some("aligned") => Some(Self::Aligned),
+            Some("late") => Some(Self::Late),
+            Some(other) => {
+                return Err(format!(
+                    "CUBARA_POP_ARM={other}: one of `base`, `aligned`, `late`"
+                ))
+            }
+        };
+        match (by_eye, by_arm) {
+            (Some(a), Some(b)) if a != b => Err(format!("two arms named at once: {a:?} and {b:?}")),
+            (a, b) => Ok(a.or(b).unwrap_or(Self::Base)),
+        }
+    }
+
+    fn from_env() -> Self {
+        let var = |name| std::env::var(name).ok();
+        Self::named(
+            var("CUBARA_POP_MORPH_EYE").as_deref(),
+            var("CUBARA_POP_ARM").as_deref(),
+        )
+        .unwrap_or_else(|e| panic!("print_swap_pop: {e}"))
+    }
 }
 
 /// One arm of #380's pop measure (decision 7/D): camera fixed at
@@ -2627,14 +2791,15 @@ fn draw_into_step(
 /// streaming eye moves [`SWAP_POP_STEP_BLOCKS`] in x, [`SWAP_POP_STEPS`]
 /// times, each step drawn until [`Streamed::settled`] -- nothing loading,
 /// nothing sliding -- and once more, every frame [`POP_STEP`] after the
-/// last. `None` without a GPU.
+/// last; `arm` says from where the streaming eye starts and from which eye
+/// the morph is measured ([`PopArm`]). `None` without a GPU.
 ///
 /// `check-tests-can-fail.sh` cannot pin the settle loop's own `if`s here
 /// without a GPU: `Streamed::settled`'s state and [`timed_out`] have unit
 /// tests; the two `if` statements wrapping them are reachable only from
 /// `print_swap_pop`. Accepted: the same shape as `Streamed::settle`'s.
 #[cfg(test)]
-fn swap_pop_arm(flight: &Flight) -> Option<Vec<StepTrace>> {
+fn swap_pop_arm(flight: &Flight, arm: PopArm) -> Option<Vec<StepTrace>> {
     let mut live = Streamed::new(flight, false)?;
     // `CUBARA_HOLD_BIAS=0.01`: the issue's hold bias instead of the game's
     // 0, to see what holding a hundredth low does to the measure (the
@@ -2645,12 +2810,23 @@ fn swap_pop_arm(flight: &Flight) -> Option<Vec<StepTrace>> {
     {
         live.renderer.set_hold_bias(bias);
     }
+    let morph_from = |live: &mut Streamed, eye: [f32; 3]| {
+        if arm == PopArm::Aligned {
+            live.renderer
+                .set_morph_eyes(Some([glam::Vec3::from(eye).as_dvec3(); 4]));
+        }
+    };
     let camera_eye = flight.start;
     let mut stream_eye = flight.start;
+    if arm == PopArm::Late {
+        stream_eye[0] -= SWAP_POP_STEPS as f32 * SWAP_POP_STEP_BLOCKS;
+    }
+    morph_from(&mut live, stream_eye);
     live.settle_at(flight, stream_eye, camera_eye);
     let mut steps = Vec::new();
     for _ in 0..SWAP_POP_STEPS {
         stream_eye[0] += SWAP_POP_STEP_BLOCKS;
+        morph_from(&mut live, stream_eye);
         let mut step = StepTrace::default();
         let mut prev = None;
         let waiting = Instant::now();
@@ -2704,6 +2880,7 @@ fn swap_pop_measure(
     for (step, union) in steps.iter().zip(unions) {
         let inside = coverage(union, size.0, size.1);
         let count = |pixels: &[u32]| pixels.iter().filter(|&&i| inside[i as usize]).count() as u32;
+        let mut this = StepPop::default();
         for (i, pair) in step.pairs.iter().enumerate() {
             let changed = count(&pair.changed);
             let flips = count(&pair.flips);
@@ -2718,14 +2895,167 @@ fn swap_pop_measure(
                 |x, y| after.nothing(x, y),
                 union,
             );
-            fold_pop_pair(&mut run, changed, flips, silhouette, share);
+            fold_pop_pair(&mut run, changed, flips, silhouette, (share, pair.phase));
             if pair.coexisting {
                 run.max_changed_coexisting = run.max_changed_coexisting.max(changed);
                 run.max_flips_coexisting = run.max_flips_coexisting.max(flips);
             }
+            if this.at.is_none() || changed > this.max {
+                this.max = changed;
+                this.at = Some(i);
+            }
+            this.total += u64::from(changed);
         }
+        run.steps.push(this);
     }
     run
+}
+
+/// The pop measure's report of each step (#380 amendment H; printed, never
+/// deciding): its largest frame pair inside the step's union -- its changed
+/// pixels, where the later frame stands in the slides, the step's total,
+/// its flips and land-to-land pixels, their bounding box on screen, and
+/// inside the boxes of which nodes that left they lie (by level, and for
+/// levels 1 and 2 whether the node reaches its own morph band from the
+/// camera: an early split in the base arm) -- and the nodes that left
+/// during the step, by the same classes, with their distances from the
+/// camera (box middles, horizontal).
+#[cfg(test)]
+fn swap_pop_step_lines(
+    label: &str,
+    steps: &[StepTrace],
+    run: &SwapPopRun,
+    unions: &[Vec<ScreenBox>],
+    size: (u32, u32),
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    let bands = crate::streaming::morph_params().bands;
+    let class = |n: &LeftNode| -> String {
+        let reaches = bands
+            .get(n.level as usize)
+            .copied()
+            .flatten()
+            .is_some_and(|(start, _)| n.dist + n.width * std::f32::consts::FRAC_1_SQRT_2 >= start);
+        match n.level {
+            0 | 3 => format!("L{}", n.level),
+            l if reaches => format!("L{l} reaching its band"),
+            l => format!("L{l} short of its band"),
+        }
+    };
+    for (k, ((step, union), pop)) in steps.iter().zip(unions).zip(&run.steps).enumerate() {
+        let inside = coverage(union, size.0, size.1);
+        let count = |pixels: &[u32]| pixels.iter().filter(|&&i| inside[i as usize]).count() as u32;
+        let classes: Vec<String> = step.left.iter().map(class).collect();
+        let mut summary: BTreeMap<&str, (u32, f32, f32)> = BTreeMap::new();
+        for (n, c) in step.left.iter().zip(&classes) {
+            let e = summary.entry(c.as_str()).or_insert((0, f32::MAX, 0.0));
+            e.0 += 1;
+            e.1 = e.1.min(n.dist);
+            e.2 = e.2.max(n.dist);
+        }
+        let left: Vec<String> = summary
+            .iter()
+            .map(|(c, (n, lo, hi))| format!("{c} x{n} d {lo:.0}-{hi:.0}"))
+            .collect();
+        let Some(i) = pop.at else {
+            lines.push(format!(
+                "    {label} step {}: no frame pair; left: {}",
+                k + 1,
+                left.join(", ")
+            ));
+            continue;
+        };
+        let pair = &step.pairs[i];
+        let w = size.0;
+        let mut bbox: Option<(u32, u32, u32, u32)> = None;
+        let mut by_class: BTreeMap<&str, u32> = BTreeMap::new();
+        let mut in_no_box = 0u32;
+        for &p in pair.changed.iter().filter(|&&p| inside[p as usize]) {
+            let (x, y) = (p % w, p / w);
+            bbox = Some(match bbox {
+                None => (x, y, x, y),
+                Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
+            });
+            let mut seen: Vec<&str> = Vec::new();
+            for (n, c) in step.left.iter().zip(&classes) {
+                if n.screen.is_some_and(|s| s.contains(x, y)) && !seen.contains(&c.as_str()) {
+                    seen.push(c.as_str());
+                }
+            }
+            if seen.is_empty() {
+                in_no_box += 1;
+            }
+            for c in seen {
+                *by_class.entry(c).or_insert(0) += 1;
+            }
+        }
+        let by: Vec<String> = by_class.iter().map(|(c, n)| format!("{c} {n}")).collect();
+        lines.push(format!(
+            "    {label} step {}: max {} px at pair {} of {}{}, flips {}, land-land {}, \
+             box (x0, y0, x1, y1) {:?}; its px inside boxes of: {} (in none: {in_no_box}); \
+             left: {}; total {} px; the max frame: {}",
+            k + 1,
+            pop.max,
+            i,
+            step.pairs.len(),
+            if pair.coexisting { " (coexisting)" } else { "" },
+            count(&pair.flips),
+            count(&pair.land_both),
+            bbox,
+            by.join(", "),
+            left.join(", "),
+            pop.total,
+            pair.phase,
+        ));
+    }
+    lines
+}
+
+/// The pop measure's per-step summary over its runs (#380 amendment H;
+/// printed, never deciding): per step, the medians of the runs' maxima and
+/// totals with the slide on and off, and how many steps the slide makes
+/// worse by each -- amendment D's "nothing got worse", step by step, and
+/// decision 7's "total change over the fade unchanged" beside it.
+#[cfg(test)]
+fn swap_pop_step_summary(on: &[SwapPopRun], off: &[SwapPopRun]) -> Vec<String> {
+    let steps = on
+        .iter()
+        .chain(off)
+        .map(|r| r.steps.len())
+        .max()
+        .unwrap_or(0);
+    let per_step = |runs: &[SwapPopRun], of: fn(&StepPop) -> u64| -> Vec<u64> {
+        (0..steps)
+            .map(|k| {
+                let mut v: Vec<u64> = runs.iter().filter_map(|r| r.steps.get(k)).map(of).collect();
+                v.sort_unstable();
+                v.get(v.len() / 2).copied().unwrap_or(0)
+            })
+            .collect()
+    };
+    let (on_max, off_max) = (
+        per_step(on, |s| u64::from(s.max)),
+        per_step(off, |s| u64::from(s.max)),
+    );
+    let (on_total, off_total) = (per_step(on, |s| s.total), per_step(off, |s| s.total));
+    let mut lines =
+        vec!["  per step, the medians of the runs: maximum on / off, total on / off".to_string()];
+    for k in 0..steps {
+        lines.push(format!(
+            "    step {}: max {} / {}, total {} / {}",
+            k + 1,
+            on_max[k],
+            off_max[k],
+            on_total[k],
+            off_total[k]
+        ));
+    }
+    lines.push(format!(
+        "  steps the slide makes worse (medians): by the maximum {} of {steps}, by the total {} of {steps}",
+        steps_worse(&on_max, &off_max),
+        steps_worse(&on_total, &off_total),
+    ));
+    lines
 }
 
 /// The middle of three, or of any odd count (#380 amendment D: "median
@@ -2825,8 +3155,9 @@ mod tests {
     /// One of the gate's four flights by name -- `low`, `high`, `down` or
     /// `peak` (toward it) -- as `--bench flight` flies it (`ROADMAP.md`'s
     /// gate item 0, the lead's bench commands). `CUBARA_SWAP_FADE_MS=N`:
-    /// the detail swaps slide over N ms instead of the game's (0: at once,
-    /// as before #380's R6), for an A/B from one binary.
+    /// the detail swaps slide over N ms instead of the game's
+    /// ([`crate::GAME_SWAP_FADE`], at once since #380 amendment H; 250 is
+    /// [`cubara_render::FADE`]), for an A/B from one binary.
     fn gate_flight(name: &str) -> Flight {
         let (start, look, seconds) = match name {
             "low" => ([8.0, 120.0, 8.0], [1.0, -0.15, 0.3], 20.0),
@@ -2855,7 +3186,7 @@ mod tests {
             swap_fade: std::env::var("CUBARA_SWAP_FADE_MS")
                 .ok()
                 .and_then(|ms| ms.parse().ok())
-                .map_or(cubara_render::FADE, Duration::from_millis),
+                .map_or(crate::GAME_SWAP_FADE, Duration::from_millis),
         }
     }
 
@@ -3485,12 +3816,21 @@ mod tests {
     /// `flips`/`silhouette` do push their running maxima further.
     #[test]
     fn fold_pop_pair_tracks_each_maximum_independently_and_pins_the_share_to_the_max_pair() {
+        let phase = |n| SlidePhase {
+            arrived: n,
+            ..SlidePhase::default()
+        };
         let mut run = SwapPopRun::default();
-        fold_pop_pair(&mut run, 5, 2, 1, 0.1);
-        fold_pop_pair(&mut run, 10, 1, 9, 0.9);
-        fold_pop_pair(&mut run, 3, 7, 0, 0.0);
+        fold_pop_pair(&mut run, 5, 2, 1, (0.1, phase(1)));
+        fold_pop_pair(&mut run, 10, 1, 9, (0.9, phase(2)));
+        fold_pop_pair(&mut run, 3, 7, 0, (0.0, phase(3)));
         assert_eq!(run.max_changed_pixels, 10);
         assert_eq!(run.land_to_land_share_at_max, 0.9);
+        assert_eq!(
+            run.phase_at_max,
+            phase(2),
+            "the max pair's phase, as its share"
+        );
         assert_eq!(run.max_land_nothing_flips, 7);
         assert_eq!(run.max_silhouette_shift, 9);
     }
@@ -3505,12 +3845,17 @@ mod tests {
     /// this one binary. Pass: the median fade-on maximum times 4 at most the
     /// median fade-off one. Printed beside it, never deciding: land/nothing
     /// flips, the silhouette's shift, the land-to-land share of the maximum
-    /// frame, the two counts over the frames where a held node is drawn
-    /// beside its replacements (the hold at full height against the
-    /// coexistence without the slide; the lead's amendment of 2026-12-01),
-    /// and how many steps end on the same frame, byte for byte, in both
-    /// arms. 1920x1080; minutes in release. `CUBARA_POP_RUNS`: fewer runs.
-    /// `None` without a GPU: skip loudly rather than fail.
+    /// frame and where that frame stands in the slides, the two counts over
+    /// the frames where a held node is drawn beside its replacements (the
+    /// hold at full height against the coexistence without the slide; the
+    /// lead's amendment of 2026-12-01), how many steps end on the same
+    /// frame, byte for byte, in both arms -- and (amendment H) each step's
+    /// maximum and total, how many steps the slide makes worse, and the
+    /// fade-off maxima's spread over the runs. The pass is the base arm's;
+    /// `CUBARA_POP_MORPH_EYE=stream` or `CUBARA_POP_ARM=aligned|late` runs
+    /// the arms printed beside it ([`PopArm`]). 1920x1080; minutes in
+    /// release. `CUBARA_POP_RUNS`: fewer runs. `None` without a GPU: skip
+    /// loudly rather than fail.
     #[test]
     #[ignore = "a measurement, minutes: cargo test --release -p cubara print_swap_pop -- --ignored --nocapture"]
     fn print_swap_pop() {
@@ -3539,14 +3884,20 @@ mod tests {
             .ok()
             .and_then(|r| r.parse().ok())
             .unwrap_or(3);
-        let (mut on_max, mut off_max) = (Vec::new(), Vec::new());
+        let arm = PopArm::from_env();
+        let (mut on_runs, mut off_runs) = (Vec::new(), Vec::new());
         println!(
             "\n#380 pop measure, 1920x1080, the low flight's eye and look, 1/60 s a frame, \
-             fade {} ms against 0:",
-            cubara_render::FADE.as_millis()
+             fade {} ms against 0; arm {arm:?}{}:",
+            cubara_render::FADE.as_millis(),
+            if arm == PopArm::Base {
+                " (deciding)"
+            } else {
+                " (printed beside the base arm, never deciding)"
+            }
         );
         for run in 1..=runs {
-            let (Some(a), Some(b)) = (swap_pop_arm(&flight), swap_pop_arm(&off)) else {
+            let (Some(a), Some(b)) = (swap_pop_arm(&flight, arm), swap_pop_arm(&off, arm)) else {
                 cubara_render::headless::skip_or_require_gpu("print_swap_pop");
                 return;
             };
@@ -3556,31 +3907,57 @@ mod tests {
                 .map(|(x, y)| x.boxes.iter().chain(&y.boxes).copied().collect())
                 .collect();
             let same_end = a.iter().zip(&b).filter(|(x, y)| x.last == y.last).count();
-            for (arm, steps) in [("on ", &a), ("off", &b)] {
+            for (fade, steps) in [("on ", &a), ("off", &b)] {
                 let r = swap_pop_measure(steps, &unions, flight.size);
                 let frames: usize = steps.iter().map(|s| s.maps.len()).sum();
                 println!(
-                    "  run {run} fade {arm}: changed_pixels max = {}, land<->nothing flips max = {}, \
+                    "  run {run} fade {fade}: changed_pixels max = {}, land<->nothing flips max = {}, \
                      silhouette_shift max = {}, land->land share at the max = {:.3}; \
                      while a held node is drawn beside its replacements: changed max = {}, flips \
-                     max = {}; {frames} frames",
+                     max = {}; {frames} frames; the max frame: {}",
                     r.max_changed_pixels,
                     r.max_land_nothing_flips,
                     r.max_silhouette_shift,
                     r.land_to_land_share_at_max,
                     r.max_changed_coexisting,
                     r.max_flips_coexisting,
+                    r.phase_at_max,
                 );
-                if arm == "on " {
-                    on_max.push(r.max_changed_pixels);
+                for line in swap_pop_step_lines(
+                    &format!("run {run} fade {fade}"),
+                    steps,
+                    &r,
+                    &unions,
+                    flight.size,
+                ) {
+                    println!("{line}");
+                }
+                if fade == "on " {
+                    on_runs.push(r);
                 } else {
-                    off_max.push(r.max_changed_pixels);
+                    off_runs.push(r);
                 }
             }
+            let (on, off) = (&on_runs[run - 1].steps, &off_runs[run - 1].steps);
+            let max = |s: &[StepPop]| s.iter().map(|p| p.max).collect::<Vec<_>>();
+            let total = |s: &[StepPop]| s.iter().map(|p| p.total).collect::<Vec<_>>();
             println!(
-                "  run {run}: {same_end} of {SWAP_POP_STEPS} steps end on the same frame in both arms"
+                "  run {run}: {same_end} of {SWAP_POP_STEPS} steps end on the same frame in both arms; \
+                 the slide makes {} steps worse by the maximum, {} by the total",
+                steps_worse(&max(on), &max(off)),
+                steps_worse(&total(on), &total(off)),
             );
         }
+        for line in swap_pop_step_summary(&on_runs, &off_runs) {
+            println!("{line}");
+        }
+        let on_max: Vec<u32> = on_runs.iter().map(|r| r.max_changed_pixels).collect();
+        let off_max: Vec<u32> = off_runs.iter().map(|r| r.max_changed_pixels).collect();
+        println!(
+            "  the denominator over the runs: fade-off maxima {off_max:?}, from {} to {}",
+            off_max.iter().min().copied().unwrap_or(0),
+            off_max.iter().max().copied().unwrap_or(0),
+        );
         println!(
             "  median fade-on max {} x 4 <= median fade-off max {}: {}",
             median(on_max.clone()),
@@ -3622,10 +3999,11 @@ mod tests {
         b_px[3] = NOTHING_PX; // outside it, a flip
         let b = frame(b_px);
         let step = StepTrace {
-            pairs: vec![PairChange::of(&a, &b, true)],
+            pairs: vec![PairChange::of(&a, &b, true, SlidePhase::default())],
             maps: vec![NothingMap::of(&a), NothingMap::of(&b)],
             boxes: Vec::new(),
             last: 0,
+            left: Vec::new(),
         };
         let left = ScreenBox {
             x0: 0,
@@ -3647,11 +4025,243 @@ mod tests {
         assert_eq!((r.max_changed_pixels, r.max_land_nothing_flips), (2, 1));
         assert_eq!(r.land_to_land_share_at_max, 0.5);
         let apart = StepTrace {
-            pairs: vec![PairChange::of(&a, &b, false)],
+            pairs: vec![PairChange::of(&a, &b, false, SlidePhase::default())],
             ..step
         };
         let r = swap_pop_measure(&[apart], &[vec![whole]], size);
         assert_eq!((r.max_changed_coexisting, r.max_flips_coexisting), (0, 0));
+    }
+
+    /// Each step's maximum is its largest pair inside its own union -- the
+    /// first of equals -- and its total the sum over all its pairs; the
+    /// run's maximum frame keeps the slide phase of the pair that made it;
+    /// a step with no pair has neither (#380 amendment H).
+    #[test]
+    fn the_pop_measure_keeps_each_steps_maximum_and_total() {
+        let size = (4u32, 1u32);
+        let frame = |n: usize| Frame {
+            width: 4,
+            height: 1,
+            pixels: (0..4)
+                .flat_map(|i| {
+                    let v = if i < n { 200u8 } else { 100 };
+                    [v, v, v, 255]
+                })
+                .collect(),
+        };
+        let phase = |n| SlidePhase {
+            rises_ended: n,
+            ..SlidePhase::default()
+        };
+        // Frames 0 to 3 light 0, 3, 1 and 4 pixels: the pairs change 3, 2
+        // and 3 of them.
+        let frames = [frame(0), frame(3), frame(1), frame(4)];
+        let step = StepTrace {
+            pairs: (0..3)
+                .map(|i| PairChange::of(&frames[i], &frames[i + 1], false, phase(i as u32)))
+                .collect(),
+            maps: frames.iter().map(NothingMap::of).collect(),
+            ..StepTrace::default()
+        };
+        let whole = ScreenBox {
+            x0: 0,
+            y0: 0,
+            x1: 4,
+            y1: 1,
+        };
+        let empty = StepTrace {
+            maps: vec![NothingMap::of(&frames[0])],
+            ..StepTrace::default()
+        };
+        let r = swap_pop_measure(&[step, empty], &[vec![whole], vec![whole]], size);
+        assert_eq!(
+            r.steps,
+            [
+                StepPop {
+                    max: 3,
+                    at: Some(0),
+                    total: 8
+                },
+                StepPop::default()
+            ]
+        );
+        // The last of equal maxima sets the run's (`fold_pop_pair`'s `>=`).
+        assert_eq!((r.max_changed_pixels, r.phase_at_max), (3, phase(2)));
+    }
+
+    /// The per-step report says of a step's largest pair how many pixels
+    /// changed, which pair of how many it was, where its pixels lie among
+    /// the boxes of the nodes that left -- by class, a pixel in two boxes
+    /// of one class counted once, a pixel in none counted apart -- the
+    /// step's total and where the frame stands in the slides; and of a
+    /// step with no pair, only who left.
+    #[test]
+    fn the_pop_measures_step_report_places_its_largest_change() {
+        let size = (4u32, 1u32);
+        let frame = |lit: [bool; 4]| Frame {
+            width: 4,
+            height: 1,
+            pixels: lit
+                .iter()
+                .flat_map(|&l| {
+                    let v = if l { 200u8 } else { 100 };
+                    [v, v, v, 255]
+                })
+                .collect(),
+        };
+        let frames = [
+            frame([false; 4]),
+            frame([true, false, false, false]),
+            frame([false, true, true, true]),
+        ];
+        let phase = SlidePhase {
+            holds_ended: 2,
+            ..SlidePhase::default()
+        };
+        let node = |level, dist, x0, x1| LeftNode {
+            level,
+            width: (16u32 << level) as f32,
+            dist,
+            screen: Some(ScreenBox {
+                x0,
+                y0: 0,
+                x1,
+                y1: 1,
+            }),
+        };
+        let step = StepTrace {
+            pairs: vec![
+                PairChange::of(&frames[0], &frames[1], false, SlidePhase::default()),
+                PairChange::of(&frames[1], &frames[2], true, phase),
+            ],
+            maps: frames.iter().map(NothingMap::of).collect(),
+            // Pixel 0 in a level-0 box, pixels 1 and 2 in two level-1 boxes
+            // short of their band (one class), pixel 3 in no box.
+            left: vec![
+                node(0, 100.0, 0, 1),
+                node(1, 150.0, 1, 3),
+                node(1, 170.0, 2, 3),
+            ],
+            ..StepTrace::default()
+        };
+        let quiet = StepTrace {
+            maps: vec![NothingMap::of(&frames[0])],
+            left: vec![node(3, 600.0, 0, 4)],
+            ..StepTrace::default()
+        };
+        let whole = vec![ScreenBox {
+            x0: 0,
+            y0: 0,
+            x1: 4,
+            y1: 1,
+        }];
+        let steps = [step, quiet];
+        let unions = [whole.clone(), whole];
+        let run = swap_pop_measure(&steps, &unions, size);
+        let lines = swap_pop_step_lines("arm", &steps, &run, &unions, size);
+        assert_eq!(
+            lines,
+            [
+                "    arm step 1: max 4 px at pair 1 of 2 (coexisting), flips 0, land-land 4, \
+                 box (x0, y0, x1, y1) Some((0, 0, 3, 0)); its px inside boxes of: L0 1, \
+                 L1 short of its band 2 (in none: 1); left: L0 x1 d 100-100, \
+                 L1 short of its band x2 d 150-170; total 5 px; the max frame: arrived 0, \
+                 rises ended 0, holds ended 2, left 0",
+                "    arm step 2: no frame pair; left: L3 x1 d 600-600",
+            ]
+        );
+    }
+
+    /// The summary over the runs takes each step's median maximum and
+    /// median total, with the slide and without, and counts the steps the
+    /// slide makes worse by each -- what the per-step table of #380's
+    /// amendment H is read from.
+    #[test]
+    fn the_pop_measures_summary_is_each_steps_median() {
+        let run = |steps: &[(u32, u64)]| SwapPopRun {
+            steps: steps
+                .iter()
+                .map(|&(max, total)| StepPop {
+                    max,
+                    at: Some(0),
+                    total,
+                })
+                .collect(),
+            ..SwapPopRun::default()
+        };
+        let on = [
+            run(&[(5, 50), (1, 10)]),
+            run(&[(9, 90), (3, 30)]),
+            run(&[(7, 70), (2, 20)]),
+        ];
+        let off = [
+            run(&[(6, 40), (4, 40)]),
+            run(&[(6, 60), (4, 40)]),
+            run(&[(8, 80), (4, 40)]),
+        ];
+        assert_eq!(
+            swap_pop_step_summary(&on, &off),
+            [
+                "  per step, the medians of the runs: maximum on / off, total on / off",
+                "    step 1: max 7 / 6, total 70 / 60",
+                "    step 2: max 2 / 4, total 20 / 40",
+                "  steps the slide makes worse (medians): by the maximum 1 of 2, by the total 1 of 2",
+            ]
+        );
+    }
+
+    /// The slide makes a step worse when its value is over the one without
+    /// it -- not when they are equal -- step by step.
+    #[test]
+    fn a_step_is_worse_only_when_the_slide_changes_more() {
+        assert_eq!(steps_worse(&[5u32, 3, 9, 0], &[4u32, 3, 10, 0]), 1);
+        assert_eq!(steps_worse(&[1u64, 2], &[1u64, 2]), 0);
+        assert_eq!(steps_worse(&[7u64, 8], &[1u64, 2]), 2);
+    }
+
+    /// The arms are named by `CUBARA_POP_MORPH_EYE=stream` (the commands
+    /// of #380's design) or `CUBARA_POP_ARM`; neither is the base arm, and
+    /// two different arms at once, or a name it does not know, is refused.
+    #[test]
+    fn the_pop_arm_is_the_one_named() {
+        assert_eq!(PopArm::named(None, None), Ok(PopArm::Base));
+        assert_eq!(PopArm::named(Some("stream"), None), Ok(PopArm::Aligned));
+        assert_eq!(PopArm::named(None, Some("aligned")), Ok(PopArm::Aligned));
+        assert_eq!(PopArm::named(None, Some("late")), Ok(PopArm::Late));
+        assert_eq!(PopArm::named(None, Some("base")), Ok(PopArm::Base));
+        assert_eq!(
+            PopArm::named(Some("stream"), Some("aligned")),
+            Ok(PopArm::Aligned)
+        );
+        assert!(PopArm::named(Some("stream"), Some("late")).is_err());
+        assert!(PopArm::named(Some("camera"), None).is_err());
+        assert!(PopArm::named(None, Some("early")).is_err());
+    }
+
+    /// A frame's slide phase is the renderer's counts of it, each in its
+    /// own place.
+    #[test]
+    fn a_frames_slide_phase_is_the_renderers_counts() {
+        let work = cubara_render::RenderWork {
+            uploaded_nodes: 1,
+            rises_ended: 2,
+            holds_ended: 3,
+            dropped_nodes: 4,
+            ..cubara_render::RenderWork::default()
+        };
+        assert_eq!(
+            SlidePhase::of(&work),
+            SlidePhase {
+                arrived: 1,
+                rises_ended: 2,
+                holds_ended: 3,
+                left: 4
+            }
+        );
+        assert_eq!(
+            SlidePhase::of(&work).to_string(),
+            "arrived 1, rises ended 2, holds ended 3, left 4"
+        );
     }
 
     /// Feed `frames` to a tracker, return it.

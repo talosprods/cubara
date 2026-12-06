@@ -43,7 +43,8 @@ mod uploads;
 
 pub use anchor::Anchor;
 pub use arena::{
-    faces_facing, node_floor, ArenaCapacity, ArenaUsage, ChunkArena, MeshedNode, NodeId,
+    faces_facing, node_floor, node_lifted, ArenaCapacity, ArenaUsage, ChunkArena, MeshedNode,
+    NodeId,
 };
 pub use culling::{Aabb, Frustum};
 pub use fade::{FADE, HOLD_BIAS, MAX_LIFT};
