@@ -163,6 +163,206 @@ grep -rn --include='*.rs' -E "available_parallelism" crates/*/src \
     | grep -v -E '^crates/app/src/threads\.rs:|^crates/render/src/aggregate\.rs:' \
     | report "Rule 5" "available_parallelism read outside crates/app/src/threads.rs -- size a pool from its ThreadBudget instead"
 
+# ── GPU lifecycle lock — a test that makes a device holds it ────────────────
+# Not one of ARCHITECTURE.md's numbered rules: it is the rule
+# `crates/render/tests/common/gpu_lifecycle.rs` states for the test harness,
+# checked here because it had no check. Cargo runs a binary's `#[test]` fns on
+# several threads, and the Vulkan loader's instance/device bookkeeping is not
+# thread-safe: two tests creating or destroying at once is an intermittent
+# SIGSEGV with no test logic involved (issues #265, #412, #414, #475 -- that
+# file has the history). The lock went in file by file, each time after a
+# crash, and the tests nobody had seen crash yet kept running without it. So
+# this is per `#[test]` fn, across every crate.
+#
+# What it reads, since this needs a call graph and a grep cannot see one:
+#   - a fn MAKES A DEVICE if it calls `wgpu::Instance::new`,
+#     `.request_adapter(` or `.request_device(`, or calls a fn that makes
+#     one -- followed through the whole workspace by name: `Type::name(` to
+#     the fn `name` in an `impl Type`, `Self::name(` to its own impl,
+#     `.name(` to a fn of that name in any impl, and `name(` to a free fn
+#     of that name -- its own file's first, another file's when the call
+#     has a path (`headless::render(`) or the file imports the name;
+#   - unless it takes `gpu_lifecycle::lock()` on a line before that call:
+#     then it holds the lock around what it makes, and its callers need not;
+#   - a `#[test]` fn that makes a device by that definition fails here.
+# Names, not types: two fns of one name are one fn to this check, so it can
+# ask for a lock a test does not need (it prints the call it followed), and
+# it cannot follow a call through a macro, a turbofish, a closure handed in
+# or a trait object. It finds a fn by rustfmt's layout -- the `fn` line and
+# the `}` closing it at the same indent -- which the `rustfmt` check keeps
+# true. Awk rather than grep, and POSIX awk only: this runs under macOS's,
+# Git Bash's and Ubuntu's. An awk that cannot read the program prints no
+# offender either, so the scan ends with a `#scanned` line and its absence
+# is a failure: silence has to come from a scan that ran.
+lock_scan=$(mktemp)
+trap 'rm -f "$failures" "$lock_scan"' EXIT
+for toml in crates/*/Cargo.toml; do
+    # Only a crate that can name wgpu can make a device (Rules 3 and 4 keep
+    # the others from it), and its fns are not confused with theirs.
+    grep -q -E '^(wgpu|cubara-render)[ .=]' "$toml" && find "$(dirname "$toml")" -name '*.rs'
+done | LC_ALL=C sort | awk '
+function note_calls(id, s, n,    t, name, prefix, q, kind, k) {
+    if (lock_at[id] == 0 && index(s, "gpu_lifecycle::lock()")) lock_at[id] = n
+    while (match(s, /[A-Za-z_][A-Za-z0-9_:.]*\(/)) {
+        t = substr(s, RSTART, RLENGTH - 1)
+        s = substr(s, RSTART + RLENGTH)
+        name = t
+        while (match(name, /[:.]/)) name = substr(name, RSTART + 1)
+        if (name == "") continue
+        prefix = substr(t, 1, length(t) - length(name))
+        q = ""
+        if (prefix == "") kind = "free"
+        else if (substr(prefix, length(prefix)) == ".") kind = "method"
+        else {
+            q = substr(prefix, 1, length(prefix) - 2)
+            while (match(q, /[:.]/)) q = substr(q, RSTART + 1)
+            if (q == "Self") q = owner[id]
+            kind = (q ~ /^[A-Z]/) ? "type" : "free"
+        }
+        k = ++calls[id]
+        call_kind[id, k] = kind
+        call_q[id, k] = q
+        call_name[id, k] = name
+        call_line[id, k] = n
+    }
+}
+# Is this the name of a fn here -- `scope` a file, a module, or "" for the
+# whole workspace -- and if so, does one of that name make a device? A name
+# a narrower scope knows is not looked for in a wider one.
+function known(scope, name) { return (scope SUBSEP name) in exists }
+function makes(scope, name) { return (scope SUBSEP name) in maker }
+function call_makes(id, k,    kind, q, name, f) {
+    kind = call_kind[id, k]; q = call_q[id, k]; name = call_name[id, k]; f = fn_file[id]
+    if (kind == "method") {
+        if (name == "request_adapter" || name == "request_device") return 1
+        if (known("M:" f, name)) return makes("M:" f, name)
+        return makes("M:", name)
+    }
+    if (kind == "type") {
+        if (q == "Instance" && name == "new") return 1
+        if (known("T:" f, q "::" name)) return makes("T:" f, q "::" name)
+        return makes("T:", q "::" name)
+    }
+    if (q != "" && known("S:" q, name)) return makes("S:" q, name)
+    if (known("F:" f, name)) return makes("F:" f, name)
+    # A free fn of another file: only by a path, or a name this file imports --
+    # a bare `run()` is otherwise a local closure, not the bench.rs `run`.
+    if (!makes("F:", name)) return 0
+    return q != "" || globs[f] || uses[f] ~ ("(^|[^A-Za-z0-9_])" name "([^A-Za-z0-9_]|$)")
+}
+# What fn `id` is called as, in each scope it can be called from.
+function each_name(id, into,    f, o, nm) {
+    f = fn_file[id]; o = owner[id]; nm = fn_name[id]
+    if (o != "") {
+        into["T:" f, o "::" nm] = 1; into["T:", o "::" nm] = 1
+        into["M:" f, nm] = 1; into["M:", nm] = 1
+    } else {
+        into["F:" f, nm] = 1; into["F:", nm] = 1; into["S:" fn_stem[id], nm] = 1
+    }
+}
+# The first call in fn `id` that makes a device and is not under its lock.
+function unlocked_maker(id,    k) {
+    for (k = 1; k <= calls[id]; k++) {
+        if (lock_at[id] != 0 && lock_at[id] <= call_line[id, k]) continue
+        if (call_makes(id, k))
+            return (call_kind[id, k] == "method" ? "." : (call_q[id, k] != "" ? call_q[id, k] "::" : "")) call_name[id, k]
+    }
+    return ""
+}
+{
+    file = $0
+    # The module a file is: its name, or the directory name for a mod.rs.
+    stem = file
+    sub(/\/mod\.rs$/, "", stem)
+    sub(/\.rs$/, "", stem)
+    sub(/^.*\//, "", stem)
+    in_fn = 0; in_impl = 0; in_use = 0; pending_test = 0; n = 0
+    while ((getline line < file) > 0) {
+        n++
+        sub(/\r$/, "", line)
+        sub(/[ \t]*\/\/.*$/, "", line)
+        if (line ~ /^[ \t]*$/) continue
+        match(line, /^[ \t]*/)
+        ind = RLENGTH
+        if (in_use || line ~ /^[ \t]*(pub(\([a-z]+\))? +)?use /) {
+            uses[file] = uses[file] " " line
+            if (line ~ /::\*/ && line !~ /(super|self)::\*/) globs[file] = 1
+            in_use = (line !~ /;$/)
+            continue
+        }
+        if (in_fn) {
+            note_calls(cur, line, n)
+            if (line ~ /\{$/) sig_done = 1
+            if ((ind == fn_indent && line ~ /^[ \t]*\}/) || (!sig_done && line ~ /;$/)) in_fn = 0
+            continue
+        }
+        if (in_impl && ind == impl_indent && line ~ /^[ \t]*\}/) { in_impl = 0; continue }
+        if (line ~ /^[ \t]*(unsafe +)?impl[ <]/) {
+            s = line
+            sub(/^[ \t]*(unsafe +)?impl/, "", s)
+            sub(/^<[^>]*>/, "", s)
+            i = index(s, " for ")
+            if (i) s = substr(s, i + 5)
+            sub(/^[ \t]*/, "", s)
+            while (match(s, /^[A-Za-z_][A-Za-z0-9_]*::/)) s = substr(s, RLENGTH + 1)
+            match(s, /^[A-Za-z_][A-Za-z0-9_]*/)
+            impl_owner = substr(s, 1, RLENGTH)
+            impl_indent = ind
+            in_impl = (line !~ /\}$/)
+            pending_test = 0
+            continue
+        }
+        if (line ~ /^[ \t]*#\[/) {
+            if (line ~ /^[ \t]*#\[([a-z_]+::)*test\]/) pending_test = 1
+            continue
+        }
+        if (line ~ /^[ \t]*([a-z]+(\([a-z: ]*\))? +)*fn +[A-Za-z_]/) {
+            s = line
+            sub(/^[ \t]*([a-z]+(\([a-z: ]*\))? +)*fn +/, "", s)
+            match(s, /^[A-Za-z_][A-Za-z0-9_]*/)
+            cur = ++fns
+            fn_name[cur] = substr(s, 1, RLENGTH)
+            fn_at[cur] = file ":" n
+            fn_file[cur] = file
+            fn_stem[cur] = stem
+            owner[cur] = (in_impl && ind > impl_indent) ? impl_owner : ""
+            is_test[cur] = pending_test
+            if (!pending_test) each_name(cur, exists)
+            lock_at[cur] = 0
+            calls[cur] = 0
+            pending_test = 0
+            fn_indent = ind
+            note_calls(cur, substr(s, RLENGTH + 1), n)
+            sig_done = (line ~ /\{$/)
+            in_fn = (line !~ /[;}]$/)
+            continue
+        }
+        pending_test = 0
+    }
+    close(file)
+}
+END {
+    do {
+        grew = 0
+        for (id = 1; id <= fns; id++) {
+            if (is_test[id] || made[id] || unlocked_maker(id) == "") continue
+            made[id] = 1
+            grew = 1
+            each_name(id, maker)
+        }
+    } while (grew)
+    for (id = 1; id <= fns; id++) {
+        if (!is_test[id]) continue
+        key = unlocked_maker(id)
+        if (key != "") print fn_at[id] ": fn " fn_name[id] " -- makes a device through `" key "(`"
+    }
+    print "#scanned " fns " fns"
+}' >"$lock_scan"
+grep -v '^#scanned' "$lock_scan" \
+    | report "GPU lifecycle lock" "a test makes a GPU device without gpu_lifecycle::lock() taken before it -- take it first, so it drops last (crates/render/tests/common/gpu_lifecycle.rs)"
+grep -q '^#scanned [1-9]' "$lock_scan" || echo "(no '#scanned' line, or no fn read)" \
+    | report "GPU lifecycle lock" "the scan for tests that make a device did not run to its end -- this awk could not run the program above"
+
 if [ -s "$failures" ]; then
     echo
     echo "$(wc -l <"$failures" | tr -d ' ') architecture rule(s) violated."
