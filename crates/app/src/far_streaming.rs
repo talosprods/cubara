@@ -3639,7 +3639,9 @@ mod tests {
                 far_quad_scale: FAR_QUAD_SCALE,
                 far_trees: true,
                 morph: true,
+                transition: cubara_render::Transition::Morph,
                 swap_fade: cubara_render::FADE,
+                rings: crate::ring_schedule::Rings::GAME,
             };
             let frames = (seconds * 60.0) as u32;
             let eye = |f: u32| eye_at(&flight, f as f32 / 60.0).map(f64::from);
@@ -3911,7 +3913,9 @@ mod tests {
                     far_quad_scale: FAR_QUAD_SCALE,
                     far_trees: true,
                     morph: true,
+                    transition: cubara_render::Transition::Morph,
                     swap_fade: cubara_render::FADE,
+                    rings: crate::ring_schedule::Rings::GAME,
                 };
                 let frames = (seconds * 60.0) as u32;
                 let eye = |f: u32| eye_at(&flight, f as f32 / 60.0).map(f64::from);

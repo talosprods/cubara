@@ -1,9 +1,17 @@
 //! One lock around every `wgpu::Instance`/adapter/device creation and
 //! teardown in a test binary -- shared by every GPU integration test in this
-//! crate (`#[path = "common/gpu_lifecycle.rs"] mod gpu_lifecycle;`) and by
-//! the app crate's GPU unit tests (its `main.rs` includes this same file,
-//! issue #475), so there is one copy of it (`ARCHITECTURE.md` Rule 5), not
-//! one per test file that happens to have remembered the bug.
+//! crate (`#[path = "common/gpu_lifecycle.rs"] mod gpu_lifecycle;`), by this
+//! crate's own GPU unit tests (its `lib.rs` includes this same file) and by
+//! the app crate's (its `main.rs` does, issue #475), so there is one copy of
+//! it (`ARCHITECTURE.md` Rule 5), not one per test file that happens to have
+//! remembered the bug.
+//!
+//! Remembering is what it took until `scripts/check-architecture.sh` got its
+//! "GPU lifecycle lock" block: a `#[test]` fn that makes a device without
+//! this lock taken before it fails that check. Before it, the lock went in
+//! one file at a time, after each crash, and twelve tests were still without
+//! it -- `swap_slide.rs` died of it on CI's lavapipe, and so did this crate's
+//! unit-test binary, whose `Renderer::offscreen` tests had never had it.
 //!
 //! Cargo runs a binary's `#[test]` fns on several threads by default, and each
 //! GPU test independently opens and drops a Vulkan instance+device. That races

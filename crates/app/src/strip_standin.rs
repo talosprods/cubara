@@ -83,7 +83,9 @@ fn low_flight() -> Flight {
         // measured, without the far terrain's trees (#433).
         far_trees: false,
         morph: true,
+        transition: cubara_render::Transition::Morph,
         swap_fade: cubara_render::FADE,
+        rings: crate::ring_schedule::Rings::GAME,
     }
 }
 
