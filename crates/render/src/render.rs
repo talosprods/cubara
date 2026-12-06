@@ -2996,6 +2996,8 @@ mod tests {
     /// in reach, whichever way the camera looks.
     #[test]
     fn the_far_trees_are_worked_out_again_only_when_they_can_change() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
         use crate::far_trees::{FarTreePlacement, REACH_MARGIN};
         let pose = CameraPose {
             eye: glam::DVec3::new(8.0, 300.0, 8.0),
@@ -3061,6 +3063,8 @@ mod tests {
     /// pixel tall.
     #[test]
     fn a_frame_hands_the_far_trees_in_reach_to_the_gpu() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
         use crate::far_trees::FarTreePlacement;
         let pose = CameraPose {
             eye: glam::DVec3::new(8.0, 300.0, 8.0),
@@ -3111,6 +3115,8 @@ mod tests {
     /// the frame is the one drawn with no far trees at all.
     #[test]
     fn a_frame_without_the_trees_draws_no_far_tree_either() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
         use crate::far_trees::FarTreePlacement;
         let pose = CameraPose {
             eye: glam::DVec3::new(8.0, 300.0, 8.0),
@@ -3173,6 +3179,8 @@ mod tests {
 
     #[test]
     fn a_failed_reinsert_takes_the_nodes_trees_with_its_freed_slot() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
         let pose = CameraPose {
             eye: glam::DVec3::new(8.0, 80.0, 8.0),
             look_dir: glam::Vec3::NEG_Z,
@@ -3304,6 +3312,8 @@ mod tests {
     /// slots, so a lift kept anywhere else would be undone by the next one.
     #[test]
     fn a_lift_lowers_the_origin_and_the_culling_box_and_survives_a_rebase() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
         let pose = CameraPose {
             eye: glam::DVec3::new(8.0, 80.0, 8.0),
             look_dir: glam::Vec3::NEG_Z,
@@ -3345,6 +3355,8 @@ mod tests {
 
     #[test]
     fn a_frames_work_counts_its_uploads_and_drops() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
         let pose = CameraPose {
             eye: glam::DVec3::new(8.0, 80.0, 8.0),
             look_dir: glam::Vec3::NEG_Z,

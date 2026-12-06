@@ -135,6 +135,8 @@ check_fixture rule5_instance "$ARCH_SCRIPT" crates/render/src/scene.rs offending
 check_fixture rule5_indirect_draw "$ARCH_SCRIPT" crates/render/src/scene.rs offending.rs "indirect draw outside arena.rs"
 check_fixture rule5_builtin_read "$ARCH_SCRIPT" crates/render/src/shaders/mesh.wgsl offending.wgsl "reads vertex_index/instance_index"
 check_fixture rule5_thread_budget "$ARCH_SCRIPT" crates/world/src/lib.rs offending.rs "available_parallelism read outside crates/app/src/threads.rs"
+check_fixture gpu_lifecycle_lock "$ARCH_SCRIPT" crates/render/src/scene.rs offending.rs "fn offending -- makes a device through \`a_device(\`"
+check_fixture gpu_lifecycle_lock_late "$ARCH_SCRIPT" crates/render/src/scene.rs offending.rs "fn offending -- makes a device through \`Renderer::offscreen(\`"
 check_fixture single_render_path_build_pipeline "$SRP_SCRIPT" crates/render/src/render.rs offending.rs "build_pipeline"
 check_fixture single_render_path_begin_render_pass "$SRP_SCRIPT" crates/render/src/render.rs offending.rs "begin_render_pass"
 

@@ -21,6 +21,13 @@ mod fade;
 pub mod far;
 pub mod far_trees;
 pub mod figure;
+/// One lock around every GPU test's device, from creation to teardown: the
+/// integration tests' own file, the one copy (issues #265, #412, #475).
+/// Cargo runs the unit tests on several threads too, and the Vulkan loader's
+/// instance and device bookkeeping is not thread-safe.
+#[cfg(test)]
+#[path = "../tests/common/gpu_lifecycle.rs"]
+mod gpu_lifecycle;
 mod gpu_timer;
 pub mod haze;
 pub mod headless;
