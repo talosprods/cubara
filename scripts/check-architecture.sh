@@ -191,13 +191,17 @@ grep -rn --include='*.rs' -E "available_parallelism" crates/*/src \
 # or a trait object. It finds a fn by rustfmt's layout -- the `fn` line and
 # the `}` closing it at the same indent -- which the `rustfmt` check keeps
 # true. Awk rather than grep, and POSIX awk only: this runs under macOS's,
-# Git Bash's and Ubuntu's.
+# Git Bash's and Ubuntu's. An awk that cannot read the program prints no
+# offender either, so the scan ends with a `#scanned` line and its absence
+# is a failure: silence has to come from a scan that ran.
+lock_scan=$(mktemp)
+trap 'rm -f "$failures" "$lock_scan"' EXIT
 for toml in crates/*/Cargo.toml; do
     # Only a crate that can name wgpu can make a device (Rules 3 and 4 keep
     # the others from it), and its fns are not confused with theirs.
     grep -q -E '^(wgpu|cubara-render)[ .=]' "$toml" && find "$(dirname "$toml")" -name '*.rs'
 done | LC_ALL=C sort | awk '
-function note_calls(id, s, n,    t, name, prefix, q, key, k) {
+function note_calls(id, s, n,    t, name, prefix, q, kind, k) {
     if (lock_at[id] == 0 && index(s, "gpu_lifecycle::lock()")) lock_at[id] = n
     while (match(s, /[A-Za-z_][A-Za-z0-9_:.]*\(/)) {
         t = substr(s, RSTART, RLENGTH - 1)
@@ -352,7 +356,12 @@ END {
         key = unlocked_maker(id)
         if (key != "") print fn_at[id] ": fn " fn_name[id] " -- makes a device through `" key "(`"
     }
-}' | report "GPU lifecycle lock" "a test makes a GPU device without gpu_lifecycle::lock() taken before it -- take it first, so it drops last (crates/render/tests/common/gpu_lifecycle.rs)"
+    print "#scanned " fns " fns"
+}' >"$lock_scan"
+grep -v '^#scanned' "$lock_scan" \
+    | report "GPU lifecycle lock" "a test makes a GPU device without gpu_lifecycle::lock() taken before it -- take it first, so it drops last (crates/render/tests/common/gpu_lifecycle.rs)"
+grep -q '^#scanned [1-9]' "$lock_scan" || echo "(no '#scanned' line, or no fn read)" \
+    | report "GPU lifecycle lock" "the scan for tests that make a device did not run to its end -- this awk could not run the program above"
 
 if [ -s "$failures" ]; then
     echo
