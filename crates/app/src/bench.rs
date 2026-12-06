@@ -34,7 +34,7 @@ use cubara_render::{
 };
 use cubara_voxel::ChunkCoord;
 use cubara_world::mesh::mesh_nodes;
-use cubara_world::node::{desired_nodes, desired_nodes_3d, schedule_for_radius};
+use cubara_world::node::{desired_nodes, desired_nodes_3d, schedule_within};
 use cubara_world::World;
 
 use crate::streaming::to_meshed_node;
@@ -100,6 +100,10 @@ pub struct View {
     /// Whether the far terrain draws the world's trees (issue #433 item 1):
     /// yes, unless `--far-trees off` asks for the same commit's bare ground.
     pub far_trees: bool,
+    /// The voxel rings the region is selected by: the game's, or
+    /// `--ring-schedule`'s (issue #492), cut off at the radius measured
+    /// (`cubara_world::node::schedule_within`).
+    pub rings: crate::ring_schedule::Rings,
 }
 
 /// `--gpu-timing off|auto|on`. Found necessary on Metal: attaching
@@ -289,7 +293,7 @@ pub fn run(
     let world = World::new();
     let (mesh_assets, tex_view, tex_sampler) = load_mesh_assets(&device, &queue);
     let layer_of = |name: &str| mesh_assets.layers.layer_of(name);
-    let schedule = schedule_for_radius(radius);
+    let schedule = schedule_within(view.rings.schedule(), radius);
     let center = match view.eye {
         Some(eye) => ChunkCoord::from_world_pos(eye),
         None => ChunkCoord::new(0, 0, 0),
@@ -903,8 +907,9 @@ pub fn try_qualities(
     gpu_timing: GpuTimingMode,
     fog: bool,
     (far_quad_scale, far_trees): (f64, bool),
+    rings: crate::ring_schedule::Rings,
 ) -> Vec<(crate::far_streaming::FarQuality, Vec<(GateEye, Outcome)>)> {
-    let view_radius = crate::streaming::render_radius_chunks();
+    let view_radius = rings.reach_chunks();
     let mut tries = Vec::new();
     for quality in crate::far_streaming::FarQuality::BEST_FIRST {
         let results: Vec<_> = GATE_EYES
@@ -922,6 +927,7 @@ pub fn try_qualities(
                     far: Some(quality),
                     far_quad_scale,
                     far_trees,
+                    rings,
                 };
                 (
                     *gate_eye,

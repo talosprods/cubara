@@ -840,6 +840,7 @@ mod tests {
                 far_trees: true,
                 morph: true,
                 swap_fade: cubara_render::FADE,
+                rings: crate::ring_schedule::Rings::GAME,
             },
             away,
         }

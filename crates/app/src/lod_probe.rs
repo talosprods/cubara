@@ -2996,6 +2996,7 @@ mod r6 {
             far_trees: true,
             morph: true,
             swap_fade: cubara_render::FADE,
+            rings: crate::ring_schedule::Rings::GAME,
         };
         let steps = (seconds * 60.0).round().max(0.0) as u32;
         let mut prev_center: Option<ChunkCoord> = None;

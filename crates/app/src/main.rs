@@ -37,6 +37,7 @@ mod game;
 #[cfg(test)]
 #[path = "../../render/tests/common/gpu_lifecycle.rs"]
 mod gpu_lifecycle;
+mod lod_motion;
 #[cfg(test)]
 mod lod_probe;
 #[cfg(test)]
@@ -45,6 +46,7 @@ mod options;
 mod paths;
 mod present;
 mod reload;
+mod ring_schedule;
 mod screenshot;
 mod settings;
 mod streaming;
@@ -171,6 +173,10 @@ struct App {
     /// `cubara_render::FADE`, or `--swap-fade-ms N` (0: every swap at once,
     /// as before -- to see the two side by side, and the flights' A/B).
     swap_fade: std::time::Duration,
+    /// The voxel rings streamed by: the game's, or `--ring-schedule`'s
+    /// (issue #492) -- a diagnostic, for seeing and measuring where the
+    /// levels of detail change.
+    rings: ring_schedule::Rings,
     /// `--far-trees off`: bare far ground, as before issue #433 item 1 --
     /// the same binary drawn both ways, to look at or measure.
     no_far_trees: bool,
@@ -609,13 +615,20 @@ impl ApplicationHandler for App {
             // exactly what it drew before (issue #425: bench behaviour is
             // out of scope).
             window_use == present::WindowUse::Play,
-            arena_capacity::game_capacity(),
+            // The game's rings give `game_capacity` exactly.
+            arena_capacity::capacity_for(self.rings.schedule(), streaming::VERTICAL_LOD_SQUASH),
         );
         if let Some(m) = wanted.filter(|m| Some(*m) != renderer.present_mode()) {
             log::warn!("--present {m:?} is not offered here");
         }
         if !self.no_morph {
-            renderer.set_morph(streaming::morph_params());
+            renderer.set_morph(streaming::morph_params_for(
+                self.rings.schedule(),
+                streaming::VERTICAL_LOD_SQUASH,
+            ));
+        }
+        if self.rings != ring_schedule::Rings::GAME {
+            log::info!("--ring-schedule {}: not the game's rings", self.rings);
         }
         renderer.set_swap_fade(self.swap_fade);
         log::info!(
@@ -652,7 +665,8 @@ impl ApplicationHandler for App {
             &ores,
             move |name: &str| layers.layer_of(name),
             threads,
-        );
+        )
+        .with_rings(self.rings);
         let far =
             far_streaming::FarStreaming::new(self.game.world().seed(), self.settings.far, threads)
                 .with_quad_scale(self.far_quad_scale)
@@ -1208,6 +1222,13 @@ fn main() {
     let no_tune = args.iter().any(|a| a == "--no-tune");
     let no_morph = args.iter().any(|a| a == "--no-morph");
     let swap_fade = swap_fade_of(&args);
+    // `--ring-schedule 0:10,1:18,2:32,3:64`: the voxel rings' radii, for the
+    // window, a benchmark or a flight (issue #492). The game's without the
+    // flag; refused rather than defaulted, like `--size`.
+    let rings = ring_schedule::Rings::of_args(&args).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2);
+    });
     // `--far-quad-scale F`: the far terrain's quads, error bound and floor F
     // times as wide on screen as its quality names them, in place of the
     // game's `FAR_QUAD_SCALE` -- for the window, a benchmark, a flight or a
@@ -1393,6 +1414,7 @@ fn main() {
                     gpu_timing,
                     fog,
                     (far_quad_scale, far_trees),
+                    rings,
                 );
                 let (_, line) = bench::gate_line(&tries, 1000.0);
                 log::info!("{line}");
@@ -1466,6 +1488,7 @@ fn main() {
                         far_trees,
                         morph: !args.iter().any(|a| a == "--no-morph"),
                         swap_fade: swap_fade_of(&args),
+                        rings,
                     },
                     away: number("--away", 5000.0),
                 };
@@ -1518,6 +1541,7 @@ fn main() {
                     far_trees,
                     morph: !args.iter().any(|a| a == "--no-morph"),
                     swap_fade: swap_fade_of(&args),
+                    rings,
                 };
                 // `--frames-every N`: also write every Nth rendered frame to
                 // the `--frames` directory, numbered, for a video.
@@ -1534,17 +1558,36 @@ fn main() {
                     eprintln!("--frames-every needs --frames DIR");
                     std::process::exit(2);
                 }
-                match flight::fly(
-                    &flight,
-                    flag("--frames").map(std::path::Path::new),
-                    video_every,
-                ) {
-                    Some(report) => {
-                        log::info!("{}", report.line());
-                        log::info!("{}", report.worst_frames_line());
-                        log::info!("{}", threads::ThreadBudget::of_this_machine());
+                // `--lod-motion [only|frozen]`: after the flight (or, with a
+                // word, instead of it) what the level of detail moved on
+                // screen along the same line (issue #492, `lod_motion`).
+                let motion = lod_motion::Ask::of_args(&args).unwrap_or_else(|e| {
+                    eprintln!("{e}");
+                    std::process::exit(2);
+                });
+                if matches!(motion, lod_motion::Ask::No | lod_motion::Ask::Also) {
+                    match flight::fly(
+                        &flight,
+                        flag("--frames").map(std::path::Path::new),
+                        video_every,
+                    ) {
+                        Some(report) => {
+                            log::info!("{}", report.line());
+                            log::info!("{}", report.worst_frames_line());
+                            log::info!("{}", threads::ThreadBudget::of_this_machine());
+                        }
+                        None => log::error!("FLIGHT: no GPU to fly on"),
                     }
-                    None => log::error!("FLIGHT: no GPU to fly on"),
+                }
+                if motion != lod_motion::Ask::No {
+                    match lod_motion::measure(
+                        &flight,
+                        motion == lod_motion::Ask::Frozen,
+                        flag("--frames").map(std::path::Path::new),
+                    ) {
+                        Some(report) => log::info!("{}", report.line()),
+                        None => log::error!("LOD MOTION: no GPU to fly on"),
+                    }
                 }
                 return;
             }
@@ -1559,6 +1602,9 @@ fn main() {
                     gpu_timing,
                     fog,
                     (far_quad_scale, far_trees),
+                    // What is written to the settings is for the game's
+                    // rings, whatever `--ring-schedule` says.
+                    ring_schedule::Rings::GAME,
                 );
                 let far = bench::best_quality(&tries, target_fps as f64)
                     .unwrap_or(far_streaming::FarQuality::Off);
@@ -1608,6 +1654,7 @@ fn main() {
                     .then_some(far_streaming::FarQuality::High),
                 far_quad_scale,
                 far_trees,
+                rings,
             },
             overlay,
             gpu_timing,
@@ -1710,6 +1757,7 @@ fn main() {
         far_quad_scale,
         no_morph,
         swap_fade,
+        rings,
         no_far_trees: !far_trees,
         present,
         ..App::default()

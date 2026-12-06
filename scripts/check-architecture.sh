@@ -201,17 +201,21 @@ for toml in crates/*/Cargo.toml; do
     # the others from it), and its fns are not confused with theirs.
     grep -q -E '^(wgpu|cubara-render)[ .=]' "$toml" && find "$(dirname "$toml")" -name '*.rs'
 done | LC_ALL=C sort | awk '
-function note_calls(id, s, n,    t, name, prefix, q, kind, k) {
+function note_calls(id, s, n,    t, name, prefix, q, kind, k, dot) {
     if (lock_at[id] == 0 && index(s, "gpu_lifecycle::lock()")) lock_at[id] = n
     while (match(s, /[A-Za-z_][A-Za-z0-9_:.]*\(/)) {
         t = substr(s, RSTART, RLENGTH - 1)
+        # A method called on what a call returns, `f(x).name(`: the match
+        # starts at the letter after the dot, so the dot is read here, or it
+        # is lost and `name(` reads as a call to a free fn of that name.
+        dot = (RSTART > 1 && substr(s, RSTART - 1, 1) == ".")
         s = substr(s, RSTART + RLENGTH)
         name = t
         while (match(name, /[:.]/)) name = substr(name, RSTART + 1)
         if (name == "") continue
         prefix = substr(t, 1, length(t) - length(name))
         q = ""
-        if (prefix == "") kind = "free"
+        if (prefix == "") kind = dot ? "method" : "free"
         else if (substr(prefix, length(prefix)) == ".") kind = "method"
         else {
             q = substr(prefix, 1, length(prefix) - 2)
