@@ -169,9 +169,13 @@ struct App {
     /// swap as it was before the distance morph (issue #380's study), for
     /// looking at the two side by side.
     no_morph: bool,
-    /// How long a detail swap slides (issue #380, R6): the game's
-    /// `cubara_render::FADE`, or `--swap-fade-ms N` (0: every swap at once,
-    /// as before -- to see the two side by side, and the flights' A/B).
+    /// `--transition dither`: a detail swap dissolves instead of morphing
+    /// and sliding (issue #492's A/B); `morph`, the default, is the game's.
+    transition: cubara_render::Transition,
+    /// How long a detail swap slides (issue #380, R6) or dissolves (#492):
+    /// the game's `cubara_render::FADE` (`DITHER_FADE` dissolving), or
+    /// `--swap-fade-ms N` (0: every swap at once, as before -- to see the
+    /// two side by side, and the flights' A/B).
     swap_fade: std::time::Duration,
     /// The voxel rings streamed by: the game's, or `--ring-schedule`'s
     /// (issue #492) -- a diagnostic, for seeing and measuring where the
@@ -621,7 +625,8 @@ impl ApplicationHandler for App {
         if let Some(m) = wanted.filter(|m| Some(*m) != renderer.present_mode()) {
             log::warn!("--present {m:?} is not offered here");
         }
-        if !self.no_morph {
+        // Dissolving, every level stands at its own heights: no morph.
+        if !self.no_morph && self.transition == cubara_render::Transition::Morph {
             renderer.set_morph(streaming::morph_params_for(
                 self.rings.schedule(),
                 streaming::VERTICAL_LOD_SQUASH,
@@ -630,6 +635,7 @@ impl ApplicationHandler for App {
         if self.rings != ring_schedule::Rings::GAME {
             log::info!("--ring-schedule {}: not the game's rings", self.rings);
         }
+        renderer.set_transition(self.transition);
         renderer.set_swap_fade(self.swap_fade);
         log::info!(
             "frame cap {cap:?}: the window presents {:?}",
@@ -1221,6 +1227,7 @@ fn main() {
     });
     let no_tune = args.iter().any(|a| a == "--no-tune");
     let no_morph = args.iter().any(|a| a == "--no-morph");
+    let transition = transition_of(&args);
     let swap_fade = swap_fade_of(&args);
     // `--ring-schedule 0:10,1:18,2:32,3:64`: the voxel rings' radii, for the
     // window, a benchmark or a flight (issue #492). The game's without the
@@ -1487,6 +1494,7 @@ fn main() {
                         far_quad_scale,
                         far_trees,
                         morph: !args.iter().any(|a| a == "--no-morph"),
+                        transition: transition_of(&args),
                         swap_fade: swap_fade_of(&args),
                         rings,
                     },
@@ -1540,6 +1548,7 @@ fn main() {
                     far_quad_scale,
                     far_trees,
                     morph: !args.iter().any(|a| a == "--no-morph"),
+                    transition: transition_of(&args),
                     swap_fade: swap_fade_of(&args),
                     rings,
                 };
@@ -1574,6 +1583,7 @@ fn main() {
                         Some(report) => {
                             log::info!("{}", report.line());
                             log::info!("{}", report.worst_frames_line());
+                            log::info!("{}", report.transition_line(&flight));
                             log::info!("{}", threads::ThreadBudget::of_this_machine());
                         }
                         None => log::error!("FLIGHT: no GPU to fly on"),
@@ -1756,6 +1766,7 @@ fn main() {
         no_tune,
         far_quad_scale,
         no_morph,
+        transition,
         swap_fade,
         rings,
         no_far_trees: !far_trees,
@@ -1765,13 +1776,47 @@ fn main() {
     event_loop.run_app(&mut app).expect("run app");
 }
 
-/// How long a detail swap slides (issue #380, R6): `--swap-fade-ms N`, or
-/// the game's [`cubara_render::FADE`]. 0 swaps at once, as before R6. A
-/// value that is not a whole number of milliseconds stops the run rather
-/// than falling back, like `--size`.
+/// How a detail swap is shown (issue #492's A/B): `--transition morph`,
+/// the game's distance morph and slide and what no flag means, or
+/// `--transition dither`, a dithered cross-fade of the two levels, each at
+/// its own heights. Anything else stops the run rather than falling back,
+/// like `--size`.
+fn transition_of(args: &[String]) -> cubara_render::Transition {
+    match parse_transition(args) {
+        Ok(transition) => transition,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    }
+}
+
+/// [`transition_of`], without the exit.
+fn parse_transition(args: &[String]) -> Result<cubara_render::Transition, String> {
+    let Some(i) = args.iter().position(|a| a == "--transition") else {
+        return Ok(cubara_render::Transition::Morph);
+    };
+    match args.get(i + 1).map(String::as_str) {
+        Some("morph") => Ok(cubara_render::Transition::Morph),
+        Some("dither") => Ok(cubara_render::Transition::Dither),
+        other => Err(format!(
+            "--transition wants morph or dither, not {}",
+            other.unwrap_or("nothing")
+        )),
+    }
+}
+
+/// How long a detail swap slides (issue #380, R6) or dissolves (#492):
+/// `--swap-fade-ms N`, or the game's -- [`cubara_render::FADE`] sliding,
+/// [`cubara_render::DITHER_FADE`] with `--transition dither`. 0 swaps at
+/// once, as before R6. A value that is not a whole number of milliseconds
+/// stops the run rather than falling back, like `--size`.
 fn swap_fade_of(args: &[String]) -> std::time::Duration {
     let Some(i) = args.iter().position(|a| a == "--swap-fade-ms") else {
-        return cubara_render::FADE;
+        return match parse_transition(args) {
+            Ok(cubara_render::Transition::Dither) => cubara_render::DITHER_FADE,
+            _ => cubara_render::FADE,
+        };
     };
     match args.get(i + 1).and_then(|v| v.parse::<u64>().ok()) {
         Some(ms) => std::time::Duration::from_millis(ms),
@@ -1806,6 +1851,43 @@ mod tests {
             ])),
             std::time::Duration::from_millis(400)
         );
+    }
+
+    /// `--transition dither` dissolves the swaps over its own 400 ms
+    /// (#492); no flag, or `morph`, is the game's morph and 250 ms slide;
+    /// `--swap-fade-ms` sets either; anything else is refused.
+    #[test]
+    fn the_transition_is_the_morph_unless_dither_is_asked_for() {
+        use cubara_render::Transition::{Dither, Morph};
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(parse_transition(&args(&["cubara"])), Ok(Morph));
+        assert_eq!(
+            parse_transition(&args(&["cubara", "--transition", "morph"])),
+            Ok(Morph)
+        );
+        let dither = args(&["cubara", "--bench", "flight", "--transition", "dither"]);
+        assert_eq!(parse_transition(&dither), Ok(Dither));
+        assert_eq!(swap_fade_of(&dither), cubara_render::DITHER_FADE);
+        assert_eq!(
+            cubara_render::DITHER_FADE,
+            std::time::Duration::from_millis(400)
+        );
+        assert_eq!(
+            swap_fade_of(&args(&[
+                "cubara",
+                "--transition",
+                "dither",
+                "--swap-fade-ms",
+                "150"
+            ])),
+            std::time::Duration::from_millis(150)
+        );
+        assert_eq!(
+            swap_fade_of(&args(&["cubara", "--transition", "morph"])),
+            cubara_render::FADE
+        );
+        assert!(parse_transition(&args(&["cubara", "--transition", "fade"])).is_err());
+        assert!(parse_transition(&args(&["cubara", "--transition"])).is_err());
     }
 
     /// **Right mines, left places.** The owner asked for it the other way round
