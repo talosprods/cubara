@@ -687,10 +687,20 @@ pub struct Flight {
     /// (issue #380's study, the game's default) or swap as before
     /// (`--no-morph`), so one binary flies both.
     pub morph: bool,
-    /// How long a detail swap slides (issue #380, R6): the game's
-    /// `cubara_render::FADE`, or `--swap-fade-ms N` (0: at once, as before
-    /// R6), so one binary flies both.
+    /// How a detail swap is shown (issue #492's A/B): the morph and the
+    /// slide, the game's, or `--transition dither`, a dithered cross-fade
+    /// with every level at its own heights -- [`morph`](Self::morph) is
+    /// then not read.
+    pub transition: cubara_render::Transition,
+    /// How long a detail swap slides (issue #380, R6) or dissolves (#492):
+    /// the game's `cubara_render::FADE` (`DITHER_FADE` dissolving), or
+    /// `--swap-fade-ms N` (0: at once, as before R6), so one binary flies
+    /// all of them.
     pub swap_fade: Duration,
+    /// The voxel rings flown with: the game's
+    /// ([`Rings::GAME`](crate::ring_schedule::Rings::GAME)), or
+    /// `--ring-schedule`'s (issue #492), so one binary flies both.
+    pub rings: crate::ring_schedule::Rings,
 }
 
 /// Where the eye is `t` seconds into `flight`.
@@ -1070,6 +1080,87 @@ pub struct FlightReport {
     pub arena_overflows: ArenaOverflows,
 }
 
+/// What a flight's detail swaps cost its frames ([`FlightReport::transition_line`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TransitionCost {
+    pub frames: usize,
+    /// Frames with a node sliding or dissolving.
+    pub fading_frames: usize,
+    /// Frames that drew a dissolving node.
+    pub dissolving_frames: usize,
+    /// Nodes in the arena, and in view: mean and most.
+    pub resident: (f64, u64),
+    pub drawn: (f64, u64),
+    /// Nodes fading, over the frames with one: mean and most.
+    pub fading: (f64, u64),
+    /// Draws of dissolving nodes, over the frames with one: mean and most.
+    pub dissolving_draws: (f64, u64),
+    /// Mean work of a frame with a fade under way and of one without, ms.
+    pub work_fading_ms: f64,
+    pub work_resting_ms: f64,
+}
+
+impl TransitionCost {
+    pub fn of(frames: &[FrameWork]) -> Self {
+        use crate::frame_work::Count;
+        let stat = |of: &[&FrameWork], what: Count| {
+            let sum: u64 = of.iter().map(|f| f.count(what)).sum();
+            let most = of.iter().map(|f| f.count(what)).max().unwrap_or(0);
+            (sum as f64 / of.len().max(1) as f64, most)
+        };
+        let work_ms = |of: &[&FrameWork]| {
+            of.iter().map(|f| f.total().as_secs_f64()).sum::<f64>() * 1e3 / of.len().max(1) as f64
+        };
+        let all: Vec<&FrameWork> = frames.iter().collect();
+        let (fading, resting): (Vec<&FrameWork>, Vec<&FrameWork>) =
+            all.iter().partition(|f| f.count(Count::Fading) > 0);
+        let dissolving: Vec<&FrameWork> = all
+            .iter()
+            .copied()
+            .filter(|f| f.count(Count::DissolvingDraws) > 0)
+            .collect();
+        Self {
+            frames: all.len(),
+            fading_frames: fading.len(),
+            dissolving_frames: dissolving.len(),
+            resident: stat(&all, Count::Resident),
+            drawn: stat(&all, Count::Drawn),
+            fading: stat(&fading, Count::Fading),
+            dissolving_draws: stat(&dissolving, Count::DissolvingDraws),
+            work_fading_ms: work_ms(&fading),
+            work_resting_ms: work_ms(&resting),
+        }
+    }
+
+    pub fn line(&self, flight: &Flight) -> String {
+        let how = match flight.transition {
+            cubara_render::Transition::Dither => "dither",
+            cubara_render::Transition::Morph if flight.morph => "morph",
+            cubara_render::Transition::Morph => "morph (off)",
+        };
+        format!(
+            "TRANSITION: {how}, {} ms | nodes resident mean {:.0} max {}, drawn mean {:.0} \
+             max {} | a fade under way on {} of {} frames, fading nodes mean {:.1} max {} | \
+             dissolving nodes drawn on {} frames, their draws mean {:.1} max {} | work mean \
+             {:.2} ms with a fade under way, {:.2} ms without",
+            flight.swap_fade.as_millis(),
+            self.resident.0,
+            self.resident.1,
+            self.drawn.0,
+            self.drawn.1,
+            self.fading_frames,
+            self.frames,
+            self.fading.0,
+            self.fading.1,
+            self.dissolving_frames,
+            self.dissolving_draws.0,
+            self.dissolving_draws.1,
+            self.work_fading_ms,
+            self.work_resting_ms,
+        )
+    }
+}
+
 /// What a run's chunk arena refused for want of room, and what room it had
 /// (issue #434). Every one is a hole that is not a late mesh: the capacity
 /// did not hold the selection. Zero on every standard flight.
@@ -1269,6 +1360,15 @@ impl FlightReport {
     /// one.
     pub fn worst_frames_line(&self) -> String {
         crate::frame_work::worst_line(&self.frame_work)
+    }
+
+    /// The `TRANSITION` line (issue #492): what holding and drawing a
+    /// swap's old level beside its new one cost the flight's frames -- the
+    /// nodes resident and in view, how many frames had a fade under way
+    /// and how much was drawn twice on them, and the frames' work with and
+    /// without one. `flight` is the flight this is the report of.
+    pub fn transition_line(&self, flight: &Flight) -> String {
+        TransitionCost::of(&self.frame_work).line(flight)
     }
 
     /// **The owner's flicker over the flight** (#398): the frames that
@@ -1637,18 +1737,24 @@ impl Streamed {
         threads: crate::threads::ThreadBudget,
     ) -> Option<Self> {
         let camera = pose(flight, flight.start);
+        // The arena and the morph's bands follow from the rings flown with
+        // (the game's, unless `--ring-schedule` set others): for the game's
+        // these are `game_capacity` and `morph_params` exactly.
+        let schedule = flight.rings.schedule();
+        let squash = crate::streaming::VERTICAL_LOD_SQUASH;
         let (mut renderer, assets) = Renderer::offscreen(
             flight.size.0,
             flight.size.1,
             camera,
-            crate::arena_capacity::game_capacity(),
+            crate::arena_capacity::capacity_for(schedule, squash),
         )?;
         if !sky {
             renderer.set_clear_color(NOTHING);
         }
-        if flight.morph {
-            renderer.set_morph(crate::streaming::morph_params());
+        if flight.morph && flight.transition == cubara_render::Transition::Morph {
+            renderer.set_morph(crate::streaming::morph_params_for(schedule, squash));
         }
+        renderer.set_transition(flight.transition);
         renderer.set_swap_fade(flight.swap_fade);
         let layers = assets.layers;
         let registry = Arc::new(assets.registry);
@@ -1658,7 +1764,8 @@ impl Streamed {
             &crate::game::load_ore_registry(),
             move |name: &str| layers.layer_of(name),
             threads,
-        );
+        )
+        .with_rings(flight.rings);
         let world = Arc::new(World::new());
         let far = FarStreaming::new(world.seed(), flight.quality, threads)
             .with_quad_scale(flight.far_quad_scale)
@@ -1690,7 +1797,7 @@ impl Streamed {
     /// `step` is the frame's wall-clock step, for the detail swaps' slides
     /// (#380 decision 4): the time since the last frame in a real-time
     /// pass, a fixed one in a measurement.
-    fn frame_at(
+    pub(crate) fn frame_at(
         &mut self,
         flight: &Flight,
         stream_eye: [f32; 3],
@@ -1708,6 +1815,17 @@ impl Streamed {
         self.renderer
             .set_far_shown(self.nodes.far_in_sight(stream_eye));
         laps.lap(Phase::VoxelBox);
+        self.draw(flight, camera_eye);
+        laps.lap_render(&self.renderer.last_work());
+        laps.finish()
+    }
+
+    /// Draw one frame from `camera_eye` with what is streamed now: the
+    /// drawing half of [`frame_at`](Self::frame_at), which is its only
+    /// caller but for `crate::lod_motion` -- that draws the last frame's
+    /// level of detail again from the next frame's camera, the renderer
+    /// holding its uploads meanwhile (issue #492).
+    pub(crate) fn draw(&mut self, flight: &Flight, camera_eye: [f32; 3]) {
         self.renderer.render(
             pose(flight, camera_eye),
             None,
@@ -1722,8 +1840,6 @@ impl Streamed {
             },
             FAR_VIEW_RADIUS as f32,
         );
-        laps.lap_render(&self.renderer.last_work());
-        laps.finish()
     }
 
     /// Stream for `eye` and draw one frame `step` after the last, the way
@@ -1764,10 +1880,14 @@ impl Streamed {
 
     /// Nothing left to load, and no detail swap still sliding (#380).
     pub(crate) fn settled(&self) -> bool {
-        self.nodes.settled()
-            && self.far.settled()
-            && self.renderer.uploads_pending() == 0
-            && self.renderer.fades_pending() == 0
+        self.streamed() && self.renderer.fades_pending() == 0
+    }
+
+    /// Nothing left to load -- whatever is still sliding (#380): a frame of
+    /// `crate::lod_motion`, which waits for every node but lets a slide take
+    /// the frames it takes.
+    pub(crate) fn streamed(&self) -> bool {
+        self.nodes.settled() && self.far.settled() && self.renderer.uploads_pending() == 0
     }
 }
 
@@ -2016,6 +2136,9 @@ pub fn fly_with(
     let mut frame_work: Vec<FrameWork> = Vec::new();
     let mut holes: Option<HoleTracker> = None;
     let mut pops = Vec::new();
+    // The most nodes resident at a kept frame, and how many of each level
+    // were drawn then: what a ring schedule costs in nodes (issue #492).
+    let mut most_nodes = (0usize, [0usize; 4]);
     let start = Instant::now();
     let mut next_frame = start;
     let mut next_keep = 0.0;
@@ -2089,6 +2212,9 @@ pub fn fly_with(
         }
         if t >= next_keep {
             let (resident, held, meshing, visible) = live.nodes.counts();
+            if resident + held > most_nodes.0 {
+                most_nodes = (resident + held, live.nodes.drawn_per_level());
+            }
             log::debug!(
                 "flight: t {t:5.2} s: {resident} resident, {held} held, {meshing} meshing, \
                  {visible} visible, {} uploads queued",
@@ -2132,6 +2258,13 @@ pub fn fly_with(
         seconds: start.elapsed().as_secs_f32(),
     };
     let arena_overflows = ArenaOverflows::of(live.renderer.arena_usage());
+    log::info!(
+        "FLIGHT NODES: rings {}: at most {} nodes resident at a kept frame ({:?} drawn at \
+         levels 0 to 3)",
+        flight.rings,
+        most_nodes.0,
+        most_nodes.1
+    );
     drop(live);
     let (candidates, counts) = holes.map_or((Vec::new(), Vec::new()), |h| {
         let counts = h.counts();
@@ -2144,7 +2277,9 @@ pub fn fly_with(
     // order, so the settled world has little to load from one eye to the
     // next.
     // Settled frames are what the world looks like once everything has
-    // landed: no slide is under way in one (#380), so none is drawn.
+    // landed: no slide is under way in one (#380), so none is drawn -- and
+    // no dissolve (#492): the flight's own transition, so its levels stand
+    // at the heights the live pass draws them at, swapped at once.
     let mut settled = Streamed::new(
         &Flight {
             swap_fade: Duration::ZERO,
@@ -2298,7 +2433,7 @@ pub fn fly_with(
                 let reach = {
                     let b = cubara_world::node::covered_box_3d(
                         cubara_voxel::ChunkCoord::from_world_pos(eye),
-                        cubara_world::node::DEFAULT_RING_SCHEDULE,
+                        flight.rings.schedule(),
                     );
                     (b.0.map(|c| (c * 16) as f32), b.1.map(|c| (c * 16) as f32))
                 };
@@ -2747,6 +2882,53 @@ fn pop_passes(on: &[u32], off: &[u32]) -> bool {
 mod tests {
     use super::*;
 
+    /// The `TRANSITION` line's numbers (#492): the frames with a fade under
+    /// way are told from those without, the dissolving draws are taken over
+    /// the frames that drew one, and the work of each kind is its own mean.
+    #[test]
+    fn a_fades_cost_is_read_off_the_frames_that_had_one() {
+        use crate::frame_work::{Count, Phase};
+        let frame = |resident, drawn, fading, draws, ms| {
+            let mut f = FrameWork::default();
+            f.add(Phase::Encode, Duration::from_millis(ms));
+            f.add_count(Count::Resident, resident);
+            f.add_count(Count::Drawn, drawn);
+            f.add_count(Count::Fading, fading);
+            f.add_count(Count::DissolvingDraws, draws);
+            f
+        };
+        let cost = TransitionCost::of(&[
+            frame(100, 40, 0, 0, 2),
+            frame(110, 50, 8, 6, 4),
+            // Fading, but none of it in view: nothing drawn twice.
+            frame(120, 60, 4, 0, 6),
+            frame(100, 40, 0, 0, 4),
+        ]);
+        assert_eq!(
+            cost,
+            TransitionCost {
+                frames: 4,
+                fading_frames: 2,
+                dissolving_frames: 1,
+                resident: (107.5, 120),
+                drawn: (47.5, 60),
+                fading: (6.0, 8),
+                dissolving_draws: (6.0, 6),
+                work_fading_ms: 5.0,
+                work_resting_ms: 3.0,
+            }
+        );
+        let flight = Flight {
+            transition: cubara_render::Transition::Dither,
+            swap_fade: cubara_render::DITHER_FADE,
+            ..flight()
+        };
+        let line = cost.line(&flight);
+        assert!(line.starts_with("TRANSITION: dither, 400 ms | "), "{line}");
+        assert!(line.contains("a fade under way on 2 of 4 frames"), "{line}");
+        assert_eq!(TransitionCost::of(&[]), TransitionCost::default());
+    }
+
     #[test]
     fn every_nth_frame_is_a_video_frame() {
         let kept: Vec<u32> = (0..10).filter(|&f| video_frame_selected(f, 3)).collect();
@@ -2793,7 +2975,9 @@ mod tests {
             far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
             far_trees: true,
             morph: true,
+            transition: cubara_render::Transition::Morph,
             swap_fade: cubara_render::FADE,
+            rings: crate::ring_schedule::Rings::GAME,
         }
     }
 
@@ -2852,10 +3036,12 @@ mod tests {
             far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
             far_trees: true,
             morph: true,
+            transition: cubara_render::Transition::Morph,
             swap_fade: std::env::var("CUBARA_SWAP_FADE_MS")
                 .ok()
                 .and_then(|ms| ms.parse().ok())
                 .map_or(cubara_render::FADE, Duration::from_millis),
+            rings: crate::ring_schedule::Rings::GAME,
         }
     }
 
@@ -3529,9 +3715,12 @@ mod tests {
             far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
             far_trees: true,
             morph: true,
+            transition: cubara_render::Transition::Morph,
             swap_fade: cubara_render::FADE,
+            rings: crate::ring_schedule::Rings::GAME,
         };
         let off = Flight {
+            transition: cubara_render::Transition::Morph,
             swap_fade: Duration::ZERO,
             ..flight
         };
