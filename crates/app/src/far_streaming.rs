@@ -1391,6 +1391,19 @@ impl FarStreaming {
         self.plan.settled()
     }
 
+    /// Patches held, patches still generating, and patches the renderer
+    /// draws: a test waiting for [`settled`](Self::settled) gives up only
+    /// when none of these has moved for its whole budget, so a machine
+    /// that is merely busy is not taken for one that is stuck (#488).
+    #[cfg(test)]
+    pub fn progress(&self) -> (usize, usize, usize) {
+        (
+            self.plan.heights.len(),
+            self.plan.in_flight.len(),
+            self.slots.len() + self.standin_slots.len(),
+        )
+    }
+
     /// Work the selection out again on the next [`update`](Self::update),
     /// however little the eye has moved. The slack already makes it the
     /// eye's own; a finished frame asks anyway, so that what it compares
