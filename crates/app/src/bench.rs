@@ -887,7 +887,7 @@ pub fn run(
 
     log::info!(
         "{}",
-        tree_work_line(tree_work, tree_rebuild_frames, MEASURE_FRAMES as u32)
+        tree_work_line(tree_work, tree_rebuild_frames, MEASURE_FRAMES)
     );
 
     let fps = report(
