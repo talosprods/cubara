@@ -218,7 +218,16 @@ fn vs_main(in: VsIn) -> VsOut {
     let ao_frac = f32(ao_raw) / 3.0;
     let ao_width = f32(1u << ao_width_log2);
     let ao_floor_scaled = mix(ao_floor, 1.0, 1.0 - 1.0 / ao_width);
-    let ao = mix(ao_floor_scaled, 1.0, ao_frac);
+    // A vertex the watertight pass put on a quad's edge (issue #469,
+    // `Vertex::with_own_openness`) carries the quad's shade there, in 255ths
+    // (word 3, bits 21-28, with bit 29 set): a point of a shade ramp is not
+    // a whole third. Every corner of a quad is lit by its AO bits as before.
+    let own_open = (in.packed3 & (1u << 29u)) != 0u;
+    let ao = select(
+        mix(ao_floor_scaled, 1.0, ao_frac),
+        mix(ao_floor, 1.0, f32((in.packed3 >> 21u) & 0xFFu) / 255.0),
+        own_open,
+    );
 
     // The colour morph (word 3, `Vertex::with_parent`): the texture layer
     // and the openness the parent level draws where this vertex goes at full

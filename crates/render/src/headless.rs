@@ -301,6 +301,9 @@ pub struct FarTreesShot<'a> {
     /// The game's ([`crate::far_trees::TintView::LineOfSight`]), or a
     /// measurement's.
     pub view: crate::far_trees::TintView,
+    /// The game's ([`crate::far_trees::TintArea::default`]), or a
+    /// measurement's.
+    pub area: crate::far_trees::TintArea,
 }
 
 impl<'a> FarTreesShot<'a> {
@@ -311,6 +314,7 @@ impl<'a> FarTreesShot<'a> {
             density,
             fade: crate::far_trees::Fade::GAME,
             view: crate::far_trees::TintView::LineOfSight,
+            area: crate::far_trees::TintArea::FacesSummed,
         }
     }
 
@@ -320,6 +324,7 @@ impl<'a> FarTreesShot<'a> {
         density: &[],
         fade: crate::far_trees::Fade::GAME,
         view: crate::far_trees::TintView::LineOfSight,
+        area: crate::far_trees::TintArea::FacesSummed,
     };
 }
 
@@ -587,6 +592,7 @@ fn render_arena(
         let tint = (!far_trees.density.is_empty()).then(|| crate::far_trees::FarTreeTint {
             fade: far_trees.fade,
             view: far_trees.view,
+            area: far_trees.area,
             ..crate::far_trees::FarTreeTint::new(far_trees.density, set.stand_ins())
         });
         terrain.set_tree_tint(
@@ -709,6 +715,31 @@ pub(crate) fn read_texture(
     width: u32,
     height: u32,
 ) -> Frame {
+    Frame {
+        width,
+        height,
+        pixels: read_texels(
+            device,
+            queue,
+            color,
+            wgpu::TextureAspect::All,
+            width,
+            height,
+        ),
+    }
+}
+
+/// Read `aspect` of `texture` (`width` x `height`, four bytes a texel: the
+/// colour target's RGBA, or a `Depth32Float`'s depth) back as tightly-packed
+/// rows, once everything submitted before has drawn into it.
+pub(crate) fn read_texels(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    aspect: wgpu::TextureAspect,
+    width: u32,
+    height: u32,
+) -> Vec<u8> {
     // Readback rows must be a multiple of 256 bytes.
     let unpadded_bpr = width * 4;
     let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -724,10 +755,10 @@ pub(crate) fn read_texture(
     });
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
-            texture: color,
+            texture,
             mip_level: 0,
             origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
+            aspect,
         },
         wgpu::TexelCopyBufferInfo {
             buffer: &readback,
@@ -757,12 +788,7 @@ pub(crate) fn read_texture(
     }
     drop(data);
     readback.unmap();
-
-    Frame {
-        width,
-        height,
-        pixels,
-    }
+    pixels
 }
 
 /// How two frames differ.

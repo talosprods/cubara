@@ -709,8 +709,7 @@ mod tests {
                 };
                 let quads: Vec<[cubara_voxel::Vertex; 4]> = geometry
                     .mesh
-                    .vertices
-                    .chunks(4)
+                    .quads()
                     .map(|q| [q[0], q[1], q[2], q[3]])
                     .collect();
                 for f in [0.0f32, 0.25, 0.5, 1.0] {
@@ -860,8 +859,7 @@ mod tests {
         let o = geometry.origin;
         geometry
             .mesh
-            .vertices
-            .chunks(4)
+            .quads()
             .filter_map(|q| {
                 let p: Vec<[f32; 3]> = q
                     .iter()
@@ -1749,8 +1747,7 @@ mod tests {
                 else {
                     continue;
                 };
-                let quads: Vec<&[cubara_voxel::Vertex]> =
-                    geometry.mesh.vertices.chunks(4).collect();
+                let quads: Vec<&[cubara_voxel::Vertex]> = geometry.mesh.quads().collect();
                 // Horizontal edges of quads that move, by height: (y, a, b)
                 // with a and b the (x, z) ends.
                 type Edge = ([u32; 2], [u32; 2]);
@@ -1817,7 +1814,7 @@ mod tests {
         };
         let o = geometry.origin;
         let (mut checked, mut in_band, mut turned) = (0, 0, None);
-        for q in geometry.mesh.vertices.chunks(4) {
+        for q in geometry.mesh.quads() {
             if matches!(
                 q[0].face(),
                 cubara_voxel::Face::PosY | cubara_voxel::Face::NegY
@@ -2037,7 +2034,7 @@ mod tests {
             if let Some(g) = morphed {
                 rows[l][2] += g.mesh.triangle_count() as u64;
                 rows[l][3] += g.mesh.vertices.len() as u64;
-                for q in g.mesh.vertices.chunks(4) {
+                for q in g.mesh.quads() {
                     if q[0].is_latent() {
                         rows[l][4] += 1;
                     }
@@ -2229,7 +2226,10 @@ mod tests {
                 // The parent's triangles by (face, plane), in the child's frame.
                 let mut tris: std::collections::HashMap<(u8, i32), Vec<(u32, Tri)>> =
                     std::collections::HashMap::new();
-                for quad in drawn.mesh.indices.chunks(6) {
+                // Triangle by triangle, as drawn: a watertight parent
+                // (`cubara_voxel::watertight`) fans a quad with points on
+                // its edges.
+                for quad in drawn.mesh.indices.chunks(3) {
                     let vs: Vec<_> = quad
                         .iter()
                         .map(|&i| drawn.mesh.vertices[i as usize])
@@ -2249,11 +2249,9 @@ mod tests {
                         1 => vs[0].y() as i32 + offset[1],
                         _ => vs[0].z() as i32 + offset[2],
                     };
-                    for t in [[0, 1, 2], [3, 4, 5]] {
-                        tris.entry((face as u8, plane))
-                            .or_default()
-                            .push((vs[0].tex_layer(), t.map(|k| at(vs[k]))));
-                    }
+                    tris.entry((face as u8, plane))
+                        .or_default()
+                        .push((vs[0].tex_layer(), [0, 1, 2].map(|k| at(vs[k]))));
                 }
                 // The parent's (layer, openness) at `p` on `face`, read off the
                 // triangle that holds `toward`.
@@ -2287,7 +2285,7 @@ mod tests {
                         Some((*layer, open.clamp(0.0, 1.0)))
                     })
                 };
-                for q in child.mesh.vertices.chunks(4) {
+                for q in child.mesh.quads() {
                     let full: Vec<[f32; 3]> = q
                         .iter()
                         .map(|v| [v.x() as f32, v.y() as f32 + v.morph_delta(), v.z() as f32])

@@ -1143,16 +1143,14 @@ mod tests {
         assert!(report.line().contains("NOT settled"));
     }
 
-    /// The jump tests load the world twice each: one at a time, so that on a
-    /// small machine -- a CI runner, a debug build -- they do not starve each
-    /// other, or the deadlines of the other GPU tests running beside them.
-    static ONE_JUMP_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    /// [`reload_from_afar`], one jump test at a time ([`ONE_JUMP_AT_A_TIME`]).
+    /// [`reload_from_afar`] for [`jump_back`]. The jump tests load the world
+    /// twice each, and run one at a time -- so that on a small machine, a CI
+    /// runner or a debug build, they do not starve each other or the
+    /// deadlines of the other GPU tests: each holds `gpu_lifecycle::lock()`
+    /// from its first statement, as every test that makes a device does
+    /// (#497), and that lock is the binary's one. (This had a lock of its
+    /// own before #497 made that one the rule.)
     fn jump_from_afar(away: f32, threads: crate::threads::ThreadBudget) -> Option<ReloadReport> {
-        let _one = ONE_JUMP_AT_A_TIME
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         reload_from_afar(&jump_back(away), threads)
     }
 
@@ -1172,7 +1170,9 @@ mod tests {
                 far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
                 far_trees: true,
                 morph: true,
+                transition: cubara_render::Transition::Morph,
                 swap_fade: cubara_render::FADE,
+                rings: crate::ring_schedule::Rings::GAME,
             },
             away,
         }
@@ -1190,6 +1190,8 @@ mod tests {
     /// build runs it too. Needs a GPU; skipped loudly without one.
     #[test]
     fn a_jump_back_never_shows_a_farther_band_behind_a_hole() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let name = "a_jump_back_never_shows_a_farther_band_behind_a_hole";
         let threads = crate::threads::ThreadBudget::of_this_machine();
         let Some(report) = jump_from_afar(5000.0, threads) else {
@@ -1208,6 +1210,8 @@ mod tests {
     #[test]
     #[ignore = "a slow machine's jump back, minutes: cargo test --release -p cubara a_slow_machine_jumping_back -- --ignored --nocapture"]
     fn a_slow_machine_jumping_back_never_shows_a_farther_band_behind_a_hole() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let name = "a_slow_machine_jumping_back_never_shows_a_farther_band_behind_a_hole";
         let threads = crate::threads::ThreadBudget::slow_machine(10);
         let Some(report) = jump_from_afar(5000.0, threads) else {
@@ -1252,6 +1256,8 @@ mod tests {
     /// (`NodeStreaming::hand_over`). Needs a GPU.
     #[test]
     fn a_short_jump_back_leaves_no_hole_in_the_far_band() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let name = "a_short_jump_back_leaves_no_hole_in_the_far_band";
         let threads = crate::threads::ThreadBudget::of_this_machine();
         let Some(report) = jump_from_afar(1500.0, threads) else {
@@ -1271,6 +1277,8 @@ mod tests {
     #[test]
     #[ignore = "a slow machine's short jump back, minutes: cargo test --release -p cubara a_slow_machine_short_jump -- --ignored --nocapture"]
     fn a_slow_machine_short_jump_back_leaves_no_hole_in_the_far_band() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let name = "a_slow_machine_short_jump_back_leaves_no_hole_in_the_far_band";
         let threads = crate::threads::ThreadBudget::slow_machine(10);
         let Some(report) = jump_from_afar(1500.0, threads) else {

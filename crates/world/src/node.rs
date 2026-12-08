@@ -530,18 +530,25 @@ fn plan_updates_to(
 /// (e.g. matching the schedule's own outer ring) reproduces
 /// `DEFAULT_RING_SCHEDULE` exactly.
 pub fn schedule_for_radius(radius: i32) -> Vec<(u32, i32)> {
-    let mut schedule = Vec::new();
-    for &(level, outer) in DEFAULT_RING_SCHEDULE {
+    schedule_within(DEFAULT_RING_SCHEDULE, radius)
+}
+
+/// `schedule`, truncated at `radius` the way [`schedule_for_radius`]
+/// truncates the default one: for a scene measured with rings other than
+/// the game's (`--ring-schedule`, issue #492).
+pub fn schedule_within(schedule: &RingSchedule, radius: i32) -> Vec<(u32, i32)> {
+    let mut within = Vec::new();
+    for &(level, outer) in schedule {
         if outer >= radius {
-            schedule.push((level, radius));
+            within.push((level, radius));
             break;
         }
-        schedule.push((level, outer));
+        within.push((level, outer));
     }
-    if schedule.is_empty() {
-        schedule.push((0, radius));
+    if within.is_empty() {
+        within.push((0, radius));
     }
-    schedule
+    within
 }
 
 /// Sort `nodes` so the ones nearest `center` come first -- the order to load
@@ -1081,6 +1088,18 @@ mod tests {
     fn schedule_for_radius_reproduces_the_default_schedule_at_its_own_outer_radius() {
         let last = DEFAULT_RING_SCHEDULE.last().unwrap();
         assert_eq!(schedule_for_radius(last.1), DEFAULT_RING_SCHEDULE.to_vec());
+    }
+
+    /// A radius that is exactly a ring's own ends the schedule with that
+    /// ring -- not with an empty ring of the next level after it.
+    #[test]
+    fn schedule_within_ends_on_a_rings_own_radius_without_an_empty_ring() {
+        assert_eq!(schedule_for_radius(18), vec![(0, 10), (1, 18)]);
+        assert_eq!(schedule_for_radius(10), vec![(0, 10)]);
+        let wide: &RingSchedule = &[(0, 16), (1, 24), (2, 38), (3, 64)];
+        assert_eq!(schedule_within(wide, 24), vec![(0, 16), (1, 24)]);
+        assert_eq!(schedule_within(wide, 20), vec![(0, 16), (1, 20)]);
+        assert_eq!(schedule_within(wide, 12), vec![(0, 12)]);
     }
 
     #[test]
