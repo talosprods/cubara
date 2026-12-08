@@ -4244,6 +4244,40 @@ mod tests {
         assert_eq!(offsets, vec![0, 4, 8, 12]);
     }
 
+    /// A copy of a plane vertex the morph parts (issue #469) is sealed
+    /// toward its rest corner where the morph factor is exactly 0 and
+    /// toward its own corner above it: `mesh.wgsl` reads the rest corner as
+    /// word 2's corner bits XOR word 3's bits 30-31, where
+    /// `Vertex::with_rest_corner` packs it, and seals by it in place of the
+    /// corner only at rest. Pinned here, since nothing ties the shader's
+    /// shifts to the packing.
+    #[test]
+    fn mesh_wgsl_seals_toward_the_rest_corner_only_at_rest() {
+        let wgsl = crate::haze::MESH_WGSL;
+        assert!(wgsl.contains("let corner = (in.packed2 >> 16u) & 3u;"));
+        assert!(wgsl.contains("let rest_corner = corner ^ ((in.packed3 >> 30u) & 3u);"));
+        assert!(wgsl.contains("let sealed = select(corner, rest_corner, morph == 0.0);"));
+        assert!(wgsl.contains("let su = select(-1.0, 1.0, (sealed & 1u) != 0u);"));
+        assert!(wgsl.contains("let sv = select(-1.0, 1.0, (sealed & 2u) != 0u);"));
+        let words = |v: Vertex| bytemuck::cast::<Vertex, [u32; 4]>(v);
+        let bits = |(u, v): (bool, bool)| u32::from(u) | (u32::from(v) << 1);
+        let corners = [(false, false), (true, false), (false, true), (true, true)];
+        let base = Vertex::new(1, 2, 3, 1, cubara_voxel::Face::PosZ, 7, 4, 5)
+            .with_morph(2, 1.5)
+            .with_parent(9, 0.5);
+        for corner in corners {
+            for rest in corners {
+                let v = base
+                    .with_corner(corner.0, corner.1)
+                    .with_rest_corner(rest.0, rest.1);
+                let [_, _, w2, w3] = words(v);
+                let shader_corner = (w2 >> 16) & 3;
+                assert_eq!(shader_corner, bits(corner));
+                assert_eq!(shader_corner ^ ((w3 >> 30) & 3), bits(rest));
+            }
+        }
+    }
+
     /// A vertex the watertight pass put on a quad's edge (issue #469) is lit
     /// by the openness it carries, and `mesh.wgsl` reads it from the bits
     /// `Vertex::with_own_openness` packs: word 3's bit 29 says it is one,

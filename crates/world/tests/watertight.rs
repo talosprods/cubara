@@ -20,15 +20,18 @@
 //! Faces the morph moves are left out, and where one touches a vertex the
 //! vertex is too: two faces that move apart (the risers of two columns,
 //! each moving with its own top) cannot share one vertex. That residual is
-//! counted and printed, not asserted (§9.18).
+//! counted and printed, not asserted (§9.18). **At rest** (morph factor 0,
+//! where the morph moves nothing and every ring is but its band) the same
+//! holds for every face with area, sealed by its rest corner -- but where
+//! every copy at an end keeps its own push: the residual there.
 //!
 //! The pixels themselves are held too, on the CPU: #469's high and down
 //! eyes, the level-3 nodes their holes were in, rasterized as the GPU does
 //! it -- `mesh.wgsl`'s morph and seal, the projection, corners snapped to
 //! 1/256 px, edges decided on the snapped corners -- show no pixel centre
-//! that the surface covers and no triangle does. #469's third eye, a
-//! level-2 node drawn at rest (morph factor 0), still shows one: ignored
-//! until the residual is closed.
+//! that the surface covers and no triangle does; nor does #469's third
+//! eye, a level-2 node drawn at rest (morph factor 0), where a vertex the
+//! morph's faces touch is sealed one way.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -110,19 +113,60 @@ fn plane(v: Vertex) -> ((Face, u32), [u32; 2]) {
     ((v.face(), p[d]), [p[(d + 1) % 3], p[(d + 2) % 3]])
 }
 
-fn fixed(v: Vertex) -> bool {
-    v.morph_delta() == 0.0 && !v.is_latent()
+/// The two ways a node's planes are seen: **moving** -- at every morph
+/// factor, the band's included: only faces the morph does not move, each
+/// copy sealed by its [`Vertex::corner`] -- and **at rest**, factor 0,
+/// where the morph moves nothing: every face with area (all but the latent
+/// risers), each copy sealed by its [`Vertex::rest_corner`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Seen {
+    Moving,
+    Rest,
 }
 
-/// What breaks watertightness in one node's mesh: T-junctions (all, and
-/// those short of main's overlap), shared edges whose copies differ, and
-/// (not counted against it) edges the morph moves.
+impl Seen {
+    /// Whether `v` belongs to a face this view draws.
+    fn takes(self, v: Vertex) -> bool {
+        match self {
+            Seen::Moving => v.morph_delta() == 0.0 && !v.is_latent(),
+            Seen::Rest => !v.is_latent(),
+        }
+    }
+
+    /// The seal corner `v` is drawn with.
+    fn corner(self, v: Vertex) -> (bool, bool) {
+        match self {
+            Seen::Moving => v.corner(),
+            Seen::Rest => v.rest_corner(),
+        }
+    }
+
+    /// What two copies must share to be drawn at one place: at rest the
+    /// position and the rest corner (the morph moves nothing there).
+    fn key(self, v: Vertex) -> (u32, u32, u32, bool, bool, u32, u32, bool) {
+        match self {
+            Seen::Moving => key(v),
+            Seen::Rest => {
+                let (cu, cv) = v.rest_corner();
+                (v.x(), v.y(), v.z(), cu, cv, 0, 0, false)
+            }
+        }
+    }
+}
+
+/// What breaks watertightness in one node's mesh as `Seen`: T-junctions
+/// (all, and those short of main's overlap), shared edges whose copies
+/// differ, and (not counted against it) the residual: moving, edges at a
+/// vertex the morph moves; at rest, shared edges whose copies at an end
+/// each keep their own quad's push -- where the pass found no one direction
+/// that keeps every T-junction there whole under the morph.
 #[derive(Default, Debug)]
 struct Leaks {
     t_junctions: usize,
     short: Vec<String>,
     split_copies: Vec<String>,
     moving_residual: usize,
+    own_residual: usize,
 }
 
 /// A plane's edges by their two positions, unordered: the triangles' vertex
@@ -130,17 +174,22 @@ struct Leaks {
 type Edges = HashMap<([u32; 2], [u32; 2]), Vec<(u32, u32)>>;
 
 fn leaks(mesh: &Mesh) -> Leaks {
+    leaks_in(mesh, Seen::Moving)
+}
+
+fn leaks_in(mesh: &Mesh, seen: Seen) -> Leaks {
     let mut out = Leaks::default();
     // Per plane: its triangles (vertex indices), and where a moving or
-    // flat face touches it -- a vertex there is the morph's residual.
+    // flat face touches it -- a vertex there is the morph's residual. At
+    // rest nothing moves, and a latent riser has no area to touch with.
     let mut tris: HashMap<(Face, u32), Vec<[u32; 3]>> = HashMap::new();
     let mut moving: HashMap<(Face, u32), Vec<[[u32; 2]; 3]>> = HashMap::new();
     for t in mesh.indices.chunks(3) {
         let vs = [0, 1, 2].map(|k| mesh.vertices[t[k] as usize]);
         let (pl, _) = plane(vs[0]);
-        if vs.iter().all(|&v| fixed(v)) {
+        if vs.iter().all(|&v| seen.takes(v)) {
             tris.entry(pl).or_default().push([t[0], t[1], t[2]]);
-        } else {
+        } else if seen == Seen::Moving {
             moving.entry(pl).or_default().push(vs.map(|v| plane(v).1));
         }
     }
@@ -210,9 +259,9 @@ fn leaks(mesh: &Mesh) -> Leaks {
                 let out_plus = at(o)[across] < line;
                 let plus = |v: Vertex| {
                     if across == 0 {
-                        v.corner().0
+                        seen.corner(v).0
                     } else {
-                        v.corner().1
+                        seen.corner(v).1
                     }
                 };
                 let ends_out = plus(mesh.vertices[i as usize]) == out_plus
@@ -249,9 +298,17 @@ fn leaks(mesh: &Mesh) -> Leaks {
                     .iter()
                     .flat_map(|&(i, j)| [i, j])
                     .filter(|&i| at(i) == *end)
-                    .map(|i| key(mesh.vertices[i as usize]))
+                    .map(|i| seen.key(mesh.vertices[i as usize]))
                     .collect();
                 if keys.windows(2).any(|w| w[0] != w[1]) {
+                    // At rest every copy there kept its own quad's push:
+                    // the residual, as main draws it.
+                    if seen == Seen::Rest
+                        && copies[end].iter().all(|v| v.rest_corner() == v.corner())
+                    {
+                        out.own_residual += 1;
+                        continue;
+                    }
                     out.split_copies.push(format!(
                         "{pl:?}: edge {a:?}-{b:?}, copies at {end:?} differ: {keys:?}"
                     ));
@@ -263,9 +320,13 @@ fn leaks(mesh: &Mesh) -> Leaks {
 }
 
 /// Every seeded coarse node is watertight in its planes as the game draws
-/// it, wherever the morph does not move them: no shared edge in two
-/// copies, no T-junction short of main's overlap -- and drawn with every
-/// T-junction split, no T-junction at all. The game's mesh is its faces
+/// it: no shared edge in two copies, no T-junction short of main's overlap
+/// -- **moving** (at every morph factor) wherever the morph does not move
+/// the faces, and **at rest** (factor 0, the whole ring inside its band)
+/// in every face with area, but for the residual where every copy keeps
+/// its own push. Drawn with every T-junction split, no T-junction at all
+/// where nothing moves. A copy turned at rest switches with its node's
+/// band, as the copies the morph moves do. The game's mesh is its faces
 /// drawn by this build's variant, `WATERTIGHT`.
 #[test]
 fn a_coarse_node_shares_every_edge_in_a_plane_whole() {
@@ -276,6 +337,7 @@ fn a_coarse_node_shares_every_edge_in_a_plane_whole() {
     let mut edges_checked = 0usize;
     for (level, count) in [(1u32, 4usize), (2, 3), (3, 2)] {
         let (mut residual, mut left) = (0, 0);
+        let (mut own, mut rest_left, mut turned) = (0, 0, 0);
         for node in drawn_nodes(&world, &mut rng, level, count) {
             let layer_of = |_: &str| 0;
             let Some(game) = mesh_node(&snapshot, &registry, &layer_of, node, blocks) else {
@@ -296,30 +358,68 @@ fn a_coarse_node_shares_every_edge_in_a_plane_whole() {
             );
             for (name, mesh, strict) in [("the game", &game.mesh, false), ("SplitAll", &all, true)]
             {
-                edges_checked += mesh.indices.len();
-                let l = leaks(mesh);
-                if !strict {
-                    residual += l.moving_residual;
-                    left += l.t_junctions;
+                for seen in [Seen::Moving, Seen::Rest] {
+                    edges_checked += mesh.indices.len();
+                    let l = leaks_in(mesh, seen);
+                    if !strict {
+                        match seen {
+                            Seen::Moving => {
+                                residual += l.moving_residual;
+                                left += l.t_junctions;
+                            }
+                            Seen::Rest => {
+                                own += l.own_residual;
+                                rest_left += l.t_junctions;
+                            }
+                        }
+                    }
+                    // At rest a T-junction on the edge of a face the morph
+                    // moves is split only where its point stays on the edge.
+                    let strict = strict && seen == Seen::Moving;
+                    if !l.short.is_empty()
+                        || !l.split_copies.is_empty()
+                        || (strict && l.t_junctions > 0)
+                    {
+                        bad.push(format!(
+                            "{node:?} ({name}, {seen:?}): {} T-junctions, {} short of main's overlap, {} shared edges whose copies differ; first: {:?} / {:?}",
+                            l.t_junctions,
+                            l.short.len(),
+                            l.split_copies.len(),
+                            l.short.first(),
+                            l.split_copies.first()
+                        ));
+                    }
                 }
-                if !l.short.is_empty()
-                    || !l.split_copies.is_empty()
-                    || (strict && l.t_junctions > 0)
-                {
+                let turns: Vec<Vertex> = mesh
+                    .vertices
+                    .iter()
+                    .copied()
+                    .filter(|v| v.rest_corner() != v.corner())
+                    .collect();
+                if !strict {
+                    turned += turns.len();
+                }
+                if let Some(v) = turns.iter().find(|v| v.morph_level() != level) {
                     bad.push(format!(
-                        "{node:?} ({name}): {} T-junctions, {} short of main's overlap, {} shared edges whose copies differ; first: {:?} / {:?}",
-                        l.t_junctions,
-                        l.short.len(),
-                        l.split_copies.len(),
-                        l.short.first(),
-                        l.split_copies.first()
+                        "{node:?} ({name}): a copy turned at rest switches with level {}'s band: {v:?}",
+                        v.morph_level()
                     ));
                 }
             }
         }
         println!(
-            "level {level}: {left} T-junctions left as main draws them, {residual} edges at a vertex the morph moves (residual, §9.18)"
+            "level {level}: moving, {left} T-junctions left as main draws them, {residual} edges at a vertex the morph moves (residual, §9.18); at rest, {rest_left} T-junctions left, {own} shared edge ends whose copies keep their own push (residual), {turned} copies turned"
         );
+        // The rest residual is the exception: a pass that turned nothing
+        // would leave every edge at a vertex the morph moves in it. Chosen,
+        // not derived: one in a hundred turned copies (the gate's ground
+        // and hill selections have 12-34 plane points per level whose
+        // copies differ at rest, against 80,000-210,000 turned copies).
+        if own * 100 > turned {
+            bad.push(format!(
+                "level {level}: {own} shared edge ends at rest whose copies keep their own push, against {turned} copies turned"
+            ));
+        }
     }
     assert!(edges_checked > 0, "no node drawn (seed {SEED:#x})");
     assert!(
@@ -361,6 +461,19 @@ fn the_check_sees_a_t_junction_short_ones_and_split_copies() {
         l.short.is_empty(),
         "the mesher's own push keeps the overlap: {l:?}"
     );
+    // At rest the same, until both ends are turned back into the long
+    // quad there: short at rest, whole while moving.
+    let l = leaks_in(&m, Seen::Rest);
+    assert!(l.t_junctions == 1 && l.short.is_empty(), "{l:?}");
+    let mut r = Mesh {
+        vertices: m.vertices.clone(),
+        indices: m.indices.clone(),
+        face_indices: m.face_indices,
+    };
+    r.vertices[1] = r.vertices[1].with_rest_corner(false, false);
+    r.vertices[2] = r.vertices[2].with_rest_corner(false, true);
+    assert_eq!(leaks_in(&r, Seen::Rest).short.len(), 1);
+    assert!(leaks(&r).short.is_empty());
     // Both ends of the long edge pushed back, into the long quad: short.
     m.vertices[1] = m.vertices[1].with_corner(false, false);
     m.vertices[2] = m.vertices[2].with_corner(false, true);
@@ -373,6 +486,20 @@ fn the_check_sees_a_t_junction_short_ones_and_split_copies() {
     let l = leaks(&m);
     assert_eq!(l.t_junctions, 0, "{l:?}");
     assert!(!l.split_copies.is_empty(), "{l:?}");
+    // At rest, copies that each keep their own push are the residual; one
+    // turned and still apart from the rest is a crack.
+    let l = leaks_in(&m, Seen::Rest);
+    assert!(l.split_copies.is_empty() && l.own_residual == 2, "{l:?}");
+    let mut r = Mesh {
+        vertices: m.vertices.clone(),
+        indices: m.indices.clone(),
+        face_indices: m.face_indices,
+    };
+    // (2, 0): turned to the other quad's; (2, 2): turned, but not to it.
+    r.vertices[1] = r.vertices[1].with_rest_corner(false, false);
+    r.vertices[2] = r.vertices[2].with_rest_corner(true, false);
+    let l = leaks_in(&r, Seen::Rest);
+    assert!(l.split_copies.len() == 1 && l.own_residual == 0, "{l:?}");
     // Made watertight: neither.
     m.group_by_face();
     for split in [Split::Weakened, Split::Always] {
@@ -443,11 +570,11 @@ fn the_down_eyes_riser_shows_no_sky_through_it() {
 /// node's vertices are 218-289 blocks away there: every vertex the morph
 /// moves is at factor 0, so the game draws this node exactly as
 /// `--no-morph` and `--transition dither` do. A pixel centre falls through
-/// at (746, 961), t 18.9785 s, on the -z riser plane z = 136 at (680, 24):
-/// a vertex whose copies are one position at rest and keep their own
-/// quads' pushes, because faces the morph moves touch it (§9.18).
+/// at (746, 961), t 18.9785 s, on the -z riser plane z = 136 at (680, 24),
+/// when its copies -- one position at rest -- each keep their own quad's
+/// push because faces the morph moves touch it; sealed by their rest
+/// corner, none does (§9.18).
 #[test]
-#[ignore = "red on main: #469's third eye, one pixel centre at rest"]
 fn the_third_eyes_riser_shows_no_sky_through_it_at_rest() {
     let (world, registry, blocks) = setup();
     let snapshot = world.snapshot();
@@ -557,7 +684,8 @@ mod raster {
 
     /// `mesh.wgsl`'s corner at morph factor `f`: moved up by its delta
     /// times `f` (the surface, `on_grid`), then sealed -- out along the
-    /// face's two axes by `CRACK_SEAL` of its distance, a latent riser's
+    /// face's two axes by `CRACK_SEAL` of its distance, toward its rest
+    /// corner at factor 0 and its corner above it, a latent riser's
     /// vertical push scaled by `f` (no height, no push at rest).
     fn drawn(origin: [i32; 3], v: Vertex, eye: V3, f: f64) -> (V3, V3) {
         let p = [
@@ -566,7 +694,12 @@ mod raster {
             origin[2] as f64 + v.z() as f64,
         ];
         let axis = v.face() as usize / 2;
-        let (cu, cv) = v.corner();
+        // At rest the corner the pass gave every copy of the point.
+        let (cu, cv) = if f == 0.0 {
+            v.rest_corner()
+        } else {
+            v.corner()
+        };
         let mut out = [0.0; 3];
         out[(axis + 1) % 3] += if cu { 1.0 } else { -1.0 };
         out[(axis + 2) % 3] += if cv { 1.0 } else { -1.0 };

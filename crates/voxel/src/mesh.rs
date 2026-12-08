@@ -154,9 +154,16 @@ pub const PARENT_OPEN_STEPS: f32 = 255.0;
 const OWN_OPEN_SHIFT: u32 = 21;
 const OWN_OPEN_MASK: u32 = 0xFF;
 const HAS_OWN_OPEN_BIT: u32 = 1 << 29;
+const OWN_OPEN_BITS: u32 = (OWN_OPEN_MASK << OWN_OPEN_SHIFT) | HAS_OWN_OPEN_BIT;
+/// Word 3, bits 30-31: the seal corner a vertex takes **at rest** -- where
+/// `mesh.wgsl`'s morph factor is 0 -- stored as its XOR with
+/// [`Vertex::corner`], so a vertex nobody gives one is sealed toward its
+/// corner at every factor ([`Vertex::with_rest_corner`], issue #469).
+const REST_FLIP_SHIFT: u32 = 30;
+const REST_FLIP_BITS: u32 = 3 << REST_FLIP_SHIFT;
 /// Word 3's bits that are not the colour morph's: kept by
 /// [`Vertex::with_parent`] and [`Vertex::without_parent`].
-const OWN_OPEN_BITS: u32 = (OWN_OPEN_MASK << OWN_OPEN_SHIFT) | HAS_OWN_OPEN_BIT;
+const NOT_PARENT_BITS: u32 = OWN_OPEN_BITS | REST_FLIP_BITS;
 
 /// The largest morph delta a vertex can carry, in blocks.
 pub const MAX_MORPH_DELTA: f32 = ((1i32 << (MORPH_DELTA_BITS - 1)) - 1) as f32 * MORPH_DELTA_STEP;
@@ -171,7 +178,7 @@ pub const MAX_MORPH_DELTA: f32 = ((1i32 << (MORPH_DELTA_BITS - 1)) - 1) as f32 *
 /// word 0:  x:10  y:10  z:10  ao:2
 /// word 1:  tex_layer:12  face:3  u:8  v:8  latent:1
 /// word 2:  node_index:16  corner_u:1  corner_v:1  ao_width_log2:2  morph_level:2  morph_delta:10
-/// word 3:  parent_layer:12  parent_open:8  has_parent:1  own_open:8  has_own_open:1  (2 spare)
+/// word 3:  parent_layer:12  parent_open:8  has_parent:1  own_open:8  has_own_open:1  rest_flip:2
 /// ```
 ///
 /// Word 3 is the colour morph ([`Vertex::with_parent`]): the texture layer
@@ -273,6 +280,33 @@ impl Vertex {
             self.packed2 & CORNER_U_BIT != 0,
             self.packed2 & CORNER_V_BIT != 0,
         )
+    }
+
+    /// Returns a copy of this vertex sealed toward `(u_max, v_max)` **at
+    /// rest**, where `mesh.wgsl`'s morph factor is 0, and toward its
+    /// [`corner`](Self::corner) at every other factor (issue #469): the
+    /// watertight pass's one direction for all copies of a plane vertex
+    /// that the morph parts -- one position at rest, apart in its band.
+    /// Stored as the XOR with the corner (word 3, bits 30-31), so a vertex
+    /// nobody gives one is sealed toward its corner at every factor. Set
+    /// after [`with_corner`](Self::with_corner): that moves the corner and
+    /// the flip with it.
+    pub fn with_rest_corner(self, u_max: bool, v_max: bool) -> Self {
+        let (cu, cv) = self.corner();
+        let flip = u32::from(u_max != cu) | (u32::from(v_max != cv) << 1);
+        Self {
+            packed3: (self.packed3 & !REST_FLIP_BITS) | (flip << REST_FLIP_SHIFT),
+            ..self
+        }
+    }
+
+    /// The corner this vertex is sealed toward at rest
+    /// ([`with_rest_corner`](Self::with_rest_corner)); its
+    /// [`corner`](Self::corner) where none was set.
+    pub fn rest_corner(self) -> (bool, bool) {
+        let flip = (self.packed3 & REST_FLIP_BITS) >> REST_FLIP_SHIFT;
+        let (cu, cv) = self.corner();
+        (cu != (flip & 1 != 0), cv != (flip & 2 != 0))
     }
 
     /// Returns a copy of this vertex carrying `log2_width` (the log2 of this
@@ -403,7 +437,7 @@ impl Vertex {
         debug_assert!(layer <= PARENT_LAYER_MASK, "parent layer out of range");
         let open = (openness.clamp(0.0, 1.0) * PARENT_OPEN_STEPS).round() as u32;
         Self {
-            packed3: (self.packed3 & OWN_OPEN_BITS)
+            packed3: (self.packed3 & NOT_PARENT_BITS)
                 | layer
                 | (open << PARENT_OPEN_SHIFT)
                 | HAS_PARENT_BIT,
@@ -415,7 +449,7 @@ impl Vertex {
     /// of word 3 cleared): drawn in its own colours whatever its morph.
     pub fn without_parent(self) -> Self {
         Self {
-            packed3: self.packed3 & OWN_OPEN_BITS,
+            packed3: self.packed3 & NOT_PARENT_BITS,
             ..self
         }
     }
@@ -611,6 +645,45 @@ mod tests {
             (q.packed0, q.packed1, q.packed2),
             (base.packed0, base.packed1, base.packed2)
         );
+    }
+
+    /// A vertex's rest corner (issue #469) is its corner until one is set;
+    /// every one of the four round-trips from every corner, the colour
+    /// morph and the own openness keep it both ways, and it leaves them
+    /// and the other three words alone.
+    #[test]
+    fn a_vertex_keeps_its_rest_corner_beside_the_rest_of_word_3() {
+        let corners = [(false, false), (true, false), (false, true), (true, true)];
+        let base = Vertex::new(1023, 7, 512, 2, Face::NegZ, 4095, 255, 200)
+            .with_ao_width(3)
+            .with_node_index(0xBEEF)
+            .with_morph(2, -3.25);
+        for corner in corners {
+            let v = base.with_corner(corner.0, corner.1);
+            assert_eq!(v.rest_corner(), corner, "none set");
+            for rest in corners {
+                let r = v.with_rest_corner(rest.0, rest.1);
+                assert_eq!((r.corner(), r.rest_corner()), (corner, rest));
+                assert_eq!(
+                    (r.packed0, r.packed1, r.packed2),
+                    (v.packed0, v.packed1, v.packed2)
+                );
+                let p = r.with_parent(17, 0.25).with_own_openness(0.6);
+                assert_eq!(p.rest_corner(), rest);
+                assert_eq!(p.without_parent().rest_corner(), rest);
+                assert_eq!(p.parent().map(|(layer, _)| layer), Some(17));
+                assert!(p.own_openness().is_some());
+                // Set last, it keeps what is there; set back to the corner,
+                // the vertex is as it was.
+                let q = v.with_parent(17, 0.25).with_own_openness(0.6);
+                let t = q.with_rest_corner(rest.0, rest.1);
+                assert_eq!(
+                    (t.parent(), t.own_openness()),
+                    (q.parent(), q.own_openness())
+                );
+                assert_eq!(t.with_rest_corner(corner.0, corner.1), q);
+            }
+        }
     }
 
     /// The openness `mesh.wgsl` lights a vertex by: its AO in thirds, the

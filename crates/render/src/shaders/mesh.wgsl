@@ -192,8 +192,16 @@ fn vs_main(in: VsIn) -> VsOut {
     let axis = face / 2u;
     let ua = (axis + 1u) % 3u;
     let va = (axis + 2u) % 3u;
-    let su = select(-1.0, 1.0, (corner & 1u) != 0u);
-    let sv = select(-1.0, 1.0, (corner & 2u) != 0u);
+    // At rest -- factor exactly 0, where every copy of a plane vertex is
+    // one position -- all of them are sealed one way, the plane's (word 3's
+    // bits 30-31, XOR the corner: `Vertex::with_rest_corner`, issue #469);
+    // once the morph parts them, each out of its own quad. A step, not a
+    // blend: half-way between the two a T-junction keeps only part of its
+    // overlap, short of the snap in any view at small factors.
+    let rest_corner = corner ^ ((in.packed3 >> 30u) & 3u);
+    let sealed = select(corner, rest_corner, morph == 0.0);
+    let su = select(-1.0, 1.0, (sealed & 1u) != 0u);
+    let sv = select(-1.0, 1.0, (sealed & 2u) != 0u);
     let outward = vec3<f32>(
         select(0.0, su, ua == 0u) + select(0.0, sv, va == 0u),
         select(0.0, su, ua == 1u) + select(0.0, sv, va == 1u),
