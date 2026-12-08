@@ -1332,6 +1332,13 @@ impl FarTerrain {
         self.shown = shown;
     }
 
+    /// What [`set_shown`](Self::set_shown) last said: whether any of the
+    /// far terrain can be seen from where the eye is. The far trees stand on
+    /// it and follow it (#477).
+    pub fn shown(&self) -> bool {
+        self.shown
+    }
+
     /// How finely each frame is culled: the game's ([`FarCulling`]'s
     /// default), unless a test or a measurement asks for a coarser one to
     /// see what the finer changes -- which must be nothing on screen.
