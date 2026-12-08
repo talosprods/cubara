@@ -1848,7 +1848,8 @@ mip is its mean). `forest_level_0..3.png` are the four images.
   a chunk's floor (15 of 48) is up to 4.2/255 more open there at level 0
   than the corner rule says; the instance, meshed whole, follows the rule.
   Reported and not held, as the ground harness reports its caves; fixing
-  it is the level-0 mesher's.
+  it is the level-0 mesher's. **Closed since** -- #430 fixed the mesher,
+  and §9.24 holds these trees to what every other is held to.
 - **A slope's own blocks.** On a slope level 0 leaves out the faces of a
   tree that touch the ground beside it, and shades its trunk's foot by the
   uphill column: up to 3.4/255 per direction, and outlines of 1 to 11
@@ -4822,6 +4823,86 @@ debug build as well; and the two on the slow machine,
 minutes). `the_runs_of_nothing_count_the_holes_band_shares_counts` holds the
 tests' measure to the bench's. The report: `far_streaming::tests::far_jump_report`
 (ignored).
+
+### 9.24 A tree across a chunk's floor is held as any other (#433)
+
+§9.7 left three things open at the 160 m edge. This closes one, by
+measurement and a test, with no change to what is drawn: **no image
+moves, and no golden.**
+
+**What §9.7 said**: the level-0 mesher baked a chunk's AO without looking
+into the next chunk, so a tree whose blocks cross a chunk's floor (15 of
+the 48) came out up to 4.2/255 more open there than its instance; "reported
+and not held". The tree check (`trees.rs`'s `check`) left every such tree
+out of its colour bounds -- 15 of 48, and 6 of the 16 on level ground.
+
+**What is true now** (main at `cef14d7`). #430 made the level-0 mesher
+shade a face by the blocks across its chunk's border (§9.3), after §9.7 was
+written. The trees' report still showed those trees apart -- 4.4/255 on the
+faces pointing up for most, 6.7 for one -- while every view of them saw
+**0.0**. So it was not shade. Level 0 draws, where a tree crosses a chunk's
+floor, **the faces on both sides of the floor between the tree's own
+blocks**: a border face is left out only against what every neighbour its
+chunk could have draws solid there (`border_samples`), and for that
+question a tree's blocks do not count ("for covering it can only keep a
+face"). Those faces lie back to back, each behind the block it belongs to
+from every side, and a tree has no see-through block (no discard, no
+alpha), so no eye reaches them. The per-direction colour (T3) is an area
+mean over every face drawn, and counted them: leaves' undersides and
+tops shaded as deep inside a canopy, that the model, meshed whole, does
+not have.
+
+**The rule: a tree is compared by the faces an eye can reach.**
+`DrawnTree::shown` takes out of a drawing every face lying back to back
+with one facing the other way, block by block, and `draw` compares level 0
+without them. With that, and nothing else changed:
+
+| 160 m: level 1 against level 0 (mean / worst tree) | seen colour, /255 | T3, worst direction |
+|---|--:|--:|
+| all 48, before | 0.4 / 4.2 | 1.3 / 6.7 |
+| all 48, now | 0.4 / 4.2 | **0.4 / 3.4** |
+| the 16 on level ground, before | 0.0 / 0.0 | 1.6 / 6.7 |
+| the 16 on level ground, now | 0.0 / 0.0 | **0.0 / 0.0** |
+| the 15 across a chunk floor, now | 0.3 / 1.1 | 0.3 / 1.1 |
+
+So the trees across a chunk's floor are shaded as their instances are,
+exactly on level ground, and **the check now holds all 48 to the bounds it
+held 33 to** (`FLAT_COLOUR`, `MEAN_COLOUR`, `WORST_COLOUR`, none loosened):
+`crosses_a_chunk_floor` is no longer an exemption, only a label in the
+report. What that buys is seen by breaking #430 for the trees' sake: with
+level 0 made blind across its borders again, a tree across a floor is
+4.0/255 off its instance **in what a view sees**, and
+`a_tree_is_the_same_tree_at_every_distance` fails with 8 failures -- where
+main's check, which left those trees out, stays green.
+
+**What level 0 draws for nothing.** Of the 48 trees 15 cross a chunk's
+floor and 14 of them bury faces: 16.9 square blocks a tree on average, 11.4%
+of the face area level 0 draws of such a tree. Never seen, so not a look;
+a cost in triangles only, and small (three trees in ten, a tenth of each).
+Leaving them out is the level-0 mesher's: it would have to know that the
+chunk across the floor draws the tree's blocks too whenever this one does,
+which `border_samples` does not assume of any neighbour. Not done here, and
+not measured in frames.
+
+**Tests.** `a_tree_is_the_same_tree_at_every_distance` (all 48 now);
+`a_tree_across_a_chunk_floor_differs_only_in_faces_no_eye_can_reach` (level
+0 buries faces only in a tree across a chunk's floor; what is taken out is
+that area, half facing each way; no model buries any; and with the buried
+faces counted the check fails on the colour per direction, so they are what
+set those trees apart); `the_tree_harness_sees_a_wrong_tree` now takes one
+tree in one chunk and one across a floor.
+
+**What is left of §9.7's list, and whose it is.**
+
+- *The ground under a tree at 160 m* (12 of 48 trees move one block with
+  their ground at the swap). This is the morph's rule at level 0, and the
+  owner has that edge open in #492 (a hard cut, or a farther level 0): the
+  tree follows whatever is decided there.
+- *A slope's own blocks* (up to 3.4/255 per direction, 4.2 seen, on the
+  steepest trees; outlines the ground itself hides). An instance is one
+  model per height; matching level 0 here means a model per tree's
+  surroundings, or level 0's trees shaded without their ground. Not
+  settled by #433's decisions.
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 

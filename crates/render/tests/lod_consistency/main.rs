@@ -561,12 +561,19 @@ fn a_tree_is_the_same_tree_at_every_distance() {
 fn the_tree_harness_sees_a_wrong_tree() {
     let setup = Setup::new();
     let snapshot = setup.world.snapshot();
-    // Two flat trees level 0 meshes in one chunk: where everything is held
-    // exactly.
-    let sample: Vec<_> = trees::draw_trees(&setup, trees::TREE_SEED, TREES_PER_KIND)
+    // Two trees on level ground, where everything is held exactly: one
+    // level 0 meshes in one chunk and one across a chunk's floor.
+    let flat: Vec<_> = trees::draw_trees(&setup, trees::TREE_SEED, TREES_PER_KIND)
         .into_iter()
-        .filter(|(g, s)| *g == trees::TreeGround::Flat && !trees::crosses_a_chunk_floor(*s))
-        .take(2)
+        .filter(|(g, _)| *g == trees::TreeGround::Flat)
+        .collect();
+    let sample: Vec<_> = [false, true]
+        .into_iter()
+        .filter_map(|across| {
+            flat.iter()
+                .copied()
+                .find(|(_, s)| trees::crosses_a_chunk_floor(*s) == across)
+        })
         .collect();
     assert_eq!(sample.len(), 2);
     let names = trees::comparisons();
@@ -636,6 +643,91 @@ fn the_tree_harness_sees_a_wrong_tree() {
         );
         assert!(!failures.is_empty(), "the check did not see {what}");
     }
+}
+
+/// **A tree across a chunk's floor is held as any other, and what level 0
+/// draws more of it no eye can reach** (issue #433; `docs/
+/// PHASE3_ARCHITECTURE.md` §9.24). Level 0 draws faces buried in the tree
+/// itself only where the tree crosses a chunk's floor
+/// ([`trees::DrawnTree::shown`]); no model has any; and with them in, the
+/// check fails -- they are what `bounds` had to leave such trees out for,
+/// so taking them out is what holds those trees, not a looser bound.
+#[test]
+fn a_tree_across_a_chunk_floor_differs_only_in_faces_no_eye_can_reach() {
+    let setup = Setup::new();
+    let snapshot = setup.world.snapshot();
+    let sample = trees::draw_trees(&setup, trees::TREE_SEED, TREES_PER_KIND);
+    let names = trees::comparisons();
+    let mut with_buried = vec![Vec::new(); names.len()];
+    let (mut across, mut burying, mut area, mut drawn_area) = (0, 0, 0.0, 0.0);
+    for &(g, site) in &sample {
+        let (raw, _) = trees::level_0_tree(&setup, &snapshot, site);
+        let (shown, buried) = raw.shown();
+        let crosses = trees::crosses_a_chunk_floor(site);
+        assert!(
+            buried == 0.0 || crosses,
+            "level 0 buries {buried} square blocks of the tree at {site:?}, which is in one chunk"
+        );
+        // What is taken out is exactly that area, half facing each way.
+        let total = |t: &trees::DrawnTree| t.faces().0;
+        let (before, after) = (total(&raw), total(&shown));
+        assert!(
+            (before.iter().sum::<f64>() - after.iter().sum::<f64>() - buried).abs() < 1e-3,
+            "the tree at {site:?} lost another area than the {buried} it buries"
+        );
+        for d in [0, 2, 4] {
+            assert!(
+                ((before[d] - after[d]) - (before[d + 1] - after[d + 1])).abs() < 1e-3,
+                "the tree at {site:?}: a buried face without the one behind it"
+            );
+        }
+        across += crosses as usize;
+        if buried > 0.0 {
+            burying += 1;
+            area += buried;
+            drawn_area += before.iter().sum::<f64>();
+        }
+        for level in 1..=3 {
+            let rep = trees::Rep::Instance {
+                level,
+                morphed: false,
+            };
+            let model = trees::draw(&setup, &snapshot, site, rep);
+            assert_eq!(
+                model.shown().1,
+                0.0,
+                "the level-{level} model of the tree at {site:?} buries faces"
+            );
+        }
+        // The same comparisons with level 0 as it is meshed, buried faces in.
+        for (k, (_, a, b)) in names.iter().enumerate() {
+            let draw = |rep: trees::Rep| match rep {
+                trees::Rep::Level0 => raw.clone(),
+                rep => trees::draw(&setup, &snapshot, site, rep),
+            };
+            with_buried[k].push((g, trees::compare_trees(site, &draw(*a), &draw(*b))));
+        }
+    }
+    eprintln!(
+        "{across} of {} trees cross a chunk floor; level 0 buries faces in {burying} of them, \
+         {:.1} square blocks a tree, {:.1}% of the faces it draws of it",
+        sample.len(),
+        area / burying.max(1) as f64,
+        100.0 * area / drawn_area.max(1.0),
+    );
+    assert!(
+        burying >= 4,
+        "only {burying} trees of the sample bury faces: too few to hold anything to"
+    );
+    let failures = trees::check(&setup, &with_buried);
+    assert!(
+        failures
+            .iter()
+            .any(|f| f.contains("its colour per direction")),
+        "with the faces level 0 buries counted, the check holds: they were not what set a tree \
+         across a chunk floor apart\n{}",
+        failures.join("\n")
+    );
 }
 
 /// **The far tree check is seen to fail** (issue #433 item 1): far trees

@@ -121,6 +121,91 @@ impl DrawnTree {
         (area, lit)
     }
 
+    /// This tree without the faces it buries in itself, and the area of
+    /// them it had, in square blocks: a face lying back to back with one
+    /// facing the other way, block by block. Both are behind the blocks
+    /// they belong to from every side -- a tree has no see-through block
+    /// (`trees.wgsl`, `mesh.wgsl`: no discard, no alpha) -- so they are no
+    /// part of how the tree looks, and no part of its colour per direction.
+    ///
+    /// Level 0 draws such faces where a tree crosses a chunk's floor
+    /// ([`crosses_a_chunk_floor`]): a border face is left out only against
+    /// what every neighbour its chunk could have draws solid there
+    /// (`cubara_world::mesh`'s `border_samples`), and a coarser neighbour
+    /// draws no tree as blocks. A model, meshed whole, has none.
+    ///
+    /// A face partly buried is cut into its blocks, each keeping the
+    /// face's own colour (a [`TreeQuad`]'s is its mean already). Faces on
+    /// whole blocks only: a drawing with a corner off the block grid is
+    /// returned as it is.
+    pub fn shown(&self) -> (DrawnTree, f64) {
+        use std::collections::HashSet;
+        // A face's axis, the plane it lies in, and the blocks it covers
+        // across the other two axes.
+        let cells = |q: &TreeQuad| -> Option<(usize, i32, [i32; 2], [i32; 2])> {
+            let axis = [1, 1, 0, 0, 2, 2][q.dir];
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            let whole = |c: f32| (c - c.round()).abs() < 1e-4;
+            if !q
+                .corners
+                .iter()
+                .all(|c| c.to_array().into_iter().all(whole))
+            {
+                return None;
+            }
+            let span = |k: usize| {
+                let (lo, hi) = q.corners.iter().fold((f32::MAX, f32::MIN), |(lo, hi), c| {
+                    (lo.min(c.to_array()[k]), hi.max(c.to_array()[k]))
+                });
+                [lo.round() as i32, hi.round() as i32]
+            };
+            Some((axis, span(axis)[0], span(u), span(v)))
+        };
+        // Per facing (towards + or -), the blocks' faces drawn.
+        let mut drawn: [HashSet<(usize, i32, i32, i32)>; 2] = Default::default();
+        for q in &self.quads {
+            let Some((axis, plane, u, v)) = cells(q) else {
+                return (self.clone(), 0.0);
+            };
+            for a in u[0]..u[1] {
+                for b in v[0]..v[1] {
+                    drawn[q.dir % 2].insert((axis, plane, a, b));
+                }
+            }
+        }
+        let buried: HashSet<_> = drawn[0].intersection(&drawn[1]).copied().collect();
+        let mut quads = Vec::new();
+        let mut area = 0.0;
+        for q in &self.quads {
+            let (axis, plane, u, v) = cells(q).expect("checked above");
+            let hit = |a, b| buried.contains(&(axis, plane, a, b));
+            if !(u[0]..u[1]).any(|a| (v[0]..v[1]).any(|b| hit(a, b))) {
+                quads.push(*q);
+                continue;
+            }
+            for a in u[0]..u[1] {
+                for b in v[0]..v[1] {
+                    if hit(a, b) {
+                        area += 1.0;
+                        continue;
+                    }
+                    let at = |a: i32, b: i32| {
+                        let mut p = [0f32; 3];
+                        p[axis] = plane as f32;
+                        p[(axis + 1) % 3] = a as f32;
+                        p[(axis + 2) % 3] = b as f32;
+                        Vec3::from(p)
+                    };
+                    quads.push(TreeQuad {
+                        corners: [at(a, b), at(a + 1, b), at(a + 1, b + 1), at(a, b + 1)],
+                        ..*q
+                    });
+                }
+            }
+        }
+        (DrawnTree { quads }, area)
+    }
+
     /// This tree moved by `by` blocks: what a test builds a wrong drawing
     /// from on purpose.
     pub fn moved(&self, by: Vec3) -> DrawnTree {
@@ -151,7 +236,9 @@ fn quad_mean(v: [f64; 4], diagonal_02: bool) -> f64 {
 
 /// What level 0 draws of `site`: its quads in the game's own meshes of the
 /// level-0 chunks it stands in, those of the oak's textures inside its
-/// bounds. Also returns how many oak quads were left out because they
+/// bounds -- every one, the faces it buries in itself at a chunk's floor
+/// included ([`DrawnTree::shown`] is the tree without them, which is what
+/// [`draw`] compares). Also returns how many oak quads were left out because they
 /// reach outside those bounds (two canopies that touch merge their faces).
 pub fn level_0_tree(setup: &Setup, snapshot: &WorldSnapshot, site: TreeSite) -> (DrawnTree, usize) {
     let blocks = setup.tree_blocks();
@@ -355,7 +442,7 @@ pub enum Rep {
 /// `site` drawn as `rep` draws it.
 pub fn draw(setup: &Setup, snapshot: &WorldSnapshot, site: TreeSite, rep: Rep) -> DrawnTree {
     match rep {
-        Rep::Level0 => level_0_tree(setup, snapshot, site).0,
+        Rep::Level0 => level_0_tree(setup, snapshot, site).0.shown().0,
         Rep::Instance { level, morphed } => {
             let (at, morph) = placed(setup, snapshot, level, site);
             let y = at[1] + if morphed { morph } else { 0 };
@@ -569,11 +656,12 @@ pub fn compare_trees(site: TreeSite, reference: &DrawnTree, other: &DrawnTree) -
 }
 
 /// Whether level 0 meshes `site` in more than one chunk: the rows from the
-/// ground under it to its apex cross a chunk's floor. The level-0 mesher
-/// bakes a chunk's AO without looking into the next one
-/// (`docs/PHASE3_ARCHITECTURE.md` §9.3), so the faces just under such a
-/// floor come out more open there than the corner rule says -- than the
-/// instance, meshed whole, says.
+/// ground under it to its apex cross a chunk's floor. Such a tree is held
+/// to what every other is (`check`): since #430 the level-0 mesher shades a
+/// face by the blocks across its chunk's border
+/// (`docs/PHASE3_ARCHITECTURE.md` §9.3), so it is shaded as the instance,
+/// meshed whole, is. What level 0 still draws differently there is faces
+/// no eye can reach ([`DrawnTree::shown`]), which the report counts.
 pub fn crosses_a_chunk_floor(site: TreeSite) -> bool {
     (site.base - 1).div_euclid(16) != (site.base + site.height).div_euclid(16)
 }
@@ -714,12 +802,12 @@ pub fn tree_report(measured: &[Vec<(TreeGround, TreeCompare)>]) -> String {
             kinds.push((format!("{g:?}"), Box::new(move |k, _| k == g)));
         }
         kinds.push((
-            "all, in one chunk".into(),
-            Box::new(|_, c| !crosses_a_chunk_floor(c.site)),
+            "all, across a chunk floor".into(),
+            Box::new(|_, c| crosses_a_chunk_floor(c.site)),
         ));
         kinds.push((
-            "Flat, in one chunk".into(),
-            Box::new(|g, c| g == TreeGround::Flat && !crosses_a_chunk_floor(c.site)),
+            "Flat, across a chunk floor".into(),
+            Box::new(|g, c| g == TreeGround::Flat && crosses_a_chunk_floor(c.site)),
         ));
         for (kind, keep) in kinds {
             let these: Vec<&TreeCompare> = rows
@@ -798,14 +886,14 @@ pub mod bounds {
     /// reported and not held (the foot and the height are, exactly).
     pub const OUTLINE: f64 = 0.25;
     /// Per face direction, and the mean colour each view sees, /255, on
-    /// level ground for a tree level 0 meshes in one chunk (elsewhere the
-    /// slope's own blocks and the chunk floor shade level 0's tree, and
-    /// the instance cannot know). Measured 0.0.
+    /// level ground (on a slope its own blocks shade level 0's tree, and
+    /// the instance cannot know) -- a tree across a chunk's floor as any
+    /// other, of the faces an eye can reach ([`DrawnTree::shown`]).
+    /// Measured 0.0.
     pub const FLAT_COLOUR: f64 = 0.5;
-    /// The same, over every tree level 0 meshes in one chunk, the mean of
-    /// the trees. Measured 0.4.
+    /// The same, over every tree, the mean of the trees. Measured 0.4.
     pub const MEAN_COLOUR: f64 = 1.0;
-    /// The worst single tree level 0 meshes in one chunk, any direction:
+    /// The worst single tree, any direction:
     /// the trunk of a tree on a slope stands beside ground that shades it
     /// at level 0. Measured 3.4 (T3) and 4.2 (seen; a tree whose foot also
     /// moves a block with its ground).
@@ -904,8 +992,7 @@ pub fn check(setup: &Setup, measured: &[Vec<(TreeGround, TreeCompare)>]) -> Vec<
                     c.worst_view_xor()
                 ));
             }
-            let one_chunk = !crosses_a_chunk_floor(c.site);
-            if *a == Rep::Level0 && one_chunk {
+            if *a == Rep::Level0 {
                 let flat = *ground == TreeGround::Flat && c.foot == 0.0;
                 if flat && c.worst_t3() > bounds::FLAT_COLOUR {
                     failures.push(format!(
@@ -928,11 +1015,7 @@ pub fn check(setup: &Setup, measured: &[Vec<(TreeGround, TreeCompare)>]) -> Vec<
             }
         }
         if *a == Rep::Level0 {
-            let these: Vec<&TreeCompare> = rows
-                .iter()
-                .map(|(_, c)| c)
-                .filter(|c| !crosses_a_chunk_floor(c.site))
-                .collect();
+            let these: Vec<&TreeCompare> = rows.iter().map(|(_, c)| c).collect();
             for (what, value, bound) in [
                 (
                     "T3",
