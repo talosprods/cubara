@@ -424,8 +424,14 @@ pub struct FarParams {
 /// colours where a texture is missing, with the world's `soil_depth`
 /// (`cubara_world::SOIL_DEPTH`, which this crate cannot name).
 pub fn ground_materials(soil_depth: f32) -> Materials {
+    ground_materials_in(soil_depth, &crate::materials::Palette::default())
+}
+
+/// [`ground_materials`] under `palette`: the means of the texels the voxels
+/// wear under it (the diagnostic `--dirt-color`, issue #493).
+pub fn ground_materials_in(soil_depth: f32, palette: &crate::materials::Palette) -> Materials {
     let mean = |name: &str, fallback: Vec3| {
-        crate::materials::mean_color(name).map_or(fallback, Vec3::from)
+        crate::materials::mean_color_in(name, palette).map_or(fallback, Vec3::from)
     };
     let p = PLACEHOLDER_MATERIALS;
     Materials {
@@ -2053,6 +2059,31 @@ fn contains(outer: &Aabb, inner: &Aabb) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The far ground wears the palette the voxels' textures are loaded
+    /// under (issue #493's `--dirt-color`, and #423: every level the same
+    /// colours): its soil and its grass side are those textures' means under
+    /// that palette, a soil colour moves both and not the grass top or the
+    /// stone, and the default palette is the far ground as it was.
+    #[test]
+    fn the_far_ground_wears_the_palette_the_textures_are_loaded_under() {
+        use crate::materials::{mean_color_in, Palette};
+        let plain = Palette::default();
+        let palette = Palette {
+            soil: Some([0x59, 0x3c, 0x25]),
+        };
+        assert_eq!(ground_materials(3.0), ground_materials_in(3.0, &plain));
+        let before = ground_materials_in(3.0, &plain);
+        let after = ground_materials_in(3.0, &palette);
+        let mean = |name| Vec3::from(mean_color_in(name, &palette).expect("a texture"));
+        assert_eq!(after.soil, mean("soil"));
+        assert_eq!(after.side, mean("grass_side"));
+        assert_ne!(after.soil, before.soil, "the far soil ignored the palette");
+        assert_ne!(after.side, before.side, "the far grass side ignored it");
+        assert_eq!(after.top, before.top);
+        assert_eq!(after.stone, before.stone);
+        assert_eq!(after.soil_depth, 3.0);
+    }
 
     /// The vertex grid the far terrain was drawn with while it was a smooth
     /// surface: a patch's 33 x 33 corners and a ring around them dropped into

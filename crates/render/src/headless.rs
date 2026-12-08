@@ -11,7 +11,7 @@ use crate::anchor::{self, Anchor};
 use crate::arena::{ChunkArena, MeshedNode, NodeId};
 use crate::culling::Frustum;
 use crate::render::{
-    gpu_driven_features, load_mesh_assets, load_structures, load_tree_models, CameraUniform,
+    gpu_driven_features, load_mesh_assets_in, load_structures, load_tree_models, CameraUniform,
 };
 use crate::scene::{SceneFrame, SceneRenderer, TreeDraw};
 use crate::trees::TreeArena;
@@ -337,10 +337,43 @@ pub fn render_with_far_trees(
     far_trees: FarTreesShot<'_>,
     shot: Shot,
 ) -> Option<Frame> {
+    render_with_far_trees_in(
+        meshed,
+        far,
+        far_params,
+        far_trees,
+        shot,
+        &crate::materials::Palette::default(),
+    )
+}
+
+/// [`render_with_far_trees`] with the ground recoloured by `palette`: the
+/// diagnostic `--dirt-color` of issue #493, for the owner to choose a soil
+/// colour from candidates. The default palette is the game.
+///
+/// **`palette` alone decides the ground's colours here.** The voxels'
+/// textures are loaded under it, at every level of detail, and the far
+/// ground's colours are those textures' means under it
+/// ([`crate::far::ground_materials_in`]) -- taken from the palette and not
+/// from `far_params.materials`, of which only the soil's depth is read, so
+/// a caller cannot recolour the one and forget the other (#423).
+pub fn render_with_far_trees_in(
+    meshed: impl IntoIterator<Item = MeshedNode>,
+    far: &[crate::far::FarPatch<'_>],
+    far_params: Option<crate::far::FarParams>,
+    far_trees: FarTreesShot<'_>,
+    shot: Shot,
+    palette: &crate::materials::Palette,
+) -> Option<Frame> {
+    let far_params = far_params.map(|p| crate::far::FarParams {
+        materials: crate::far::ground_materials_in(p.materials.soil_depth, palette),
+        ..p
+    });
     let nodes: Vec<MeshedNode> = meshed.into_iter().collect();
     let tree_data: Vec<NodeTrees> = nodes.iter().map(NodeTrees::of).collect();
     render_arena(
         shot,
+        palette,
         (far, far_params, crate::far::FarCulling::default()),
         far_trees,
         tree_data,
@@ -369,6 +402,7 @@ pub fn render_with_far_culled(
     let tree_data: Vec<NodeTrees> = nodes.iter().map(NodeTrees::of).collect();
     render_arena(
         shot,
+        &crate::materials::Palette::default(),
         (far, far_params, culling),
         FarTreesShot::NONE,
         tree_data,
@@ -387,6 +421,7 @@ pub fn render_with_far_culled(
 pub fn render_chunks(chunks: &[(ChunkCoord, Chunk)], shot: Shot) -> Option<Frame> {
     render_arena(
         shot,
+        &crate::materials::Palette::default(),
         (&[], None, crate::far::FarCulling::default()),
         FarTreesShot::NONE,
         Vec::new(),
@@ -451,9 +486,12 @@ impl NodeTrees {
 /// [`render_chunks`]; `build_arena` is the one part that differs between
 /// them. `tree_data` is each node's already-resolved tree positions +
 /// model (issue #332, R2) -- empty for [`render_chunks`], which has no
-/// `cubara_world::mesh::BuiltNode`s to have carried any.
+/// `cubara_world::mesh::BuiltNode`s to have carried any. `palette` is what
+/// the block textures are loaded under: the default everywhere but
+/// [`render_with_far_trees_in`].
 fn render_arena(
     shot: Shot,
+    palette: &crate::materials::Palette,
     (far, far_params, culling): (
         &[crate::far::FarPatch<'_>],
         Option<crate::far::FarParams>,
@@ -513,7 +551,7 @@ fn render_arena(
         (layout.build(width, height), contents, held, cursor)
     });
 
-    let (mesh_assets, tex_view, tex_sampler) = load_mesh_assets(&device, &queue);
+    let (mesh_assets, tex_view, tex_sampler) = load_mesh_assets_in(&device, &queue, palette);
     let tree_models = load_tree_models(&device, &queue, &mesh_assets);
     let layer_of = |name: &str| mesh_assets.layers.layer_of(name);
     let ctx = MeshContext {
