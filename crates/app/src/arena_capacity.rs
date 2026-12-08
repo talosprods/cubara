@@ -59,11 +59,25 @@ const LEVELS: usize = 4;
 /// vertex, and its largest column, grown so, to 5,792 of 5,925). Every
 /// T-junction split (`SplitAll`, +11.5% triangles at level 3) would not
 /// be: measure again (`print_what_a_node_costs`) before drawing that one.
+///
+/// **Levels 1 to 3 measured again on 2026-12-08, with the late covers**
+/// (issue #423, `docs/PHASE3_ARCHITECTURE.md` §9.23): a coarse node's
+/// allocation now holds the cover pass's own copy of the corners of every
+/// top that rises, four vertices and six indices each, behind its mesh.
+/// `print_what_a_node_costs` over the same six settings and two mountains,
+/// watertight mesh and cover together: at most 5,244 / 6,478 / 4,794
+/// vertices and 7,875 / 9,729 / 7,327 indices a column at levels 1 / 2 / 3
+/// (without the covers 4,637 / 5,719 / 4,028 vertices: the covers are 12%
+/// to 19% more), plus 6% and rounded up as before. Level 3's indices are no
+/// longer 1.5 to a vertex -- the watertight pass adds a triangle per vertex
+/// it adds -- so they are read off on their own. Level 0 has no cover and
+/// keeps its row; measured the same day it costs at most 6,564 vertices and
+/// 9,845 indices a column, 4% under the row where 6% was meant.
 const COLUMN_COST: [(u32, u32); LEVELS] = [
     (6_850, 10_275),
-    (4_700, 7_050),
-    (6_300, 9_450),
-    (3_950, 5_925),
+    (5_600, 8_400),
+    (6_900, 10_350),
+    (5_100, 7_800),
 ];
 
 /// The chunk offsets the selection is counted around, to find the alignment
@@ -185,8 +199,12 @@ mod tests {
         non_empty: u64,
         /// Nodes the selection had, with or without geometry.
         selected: u64,
-        /// Per level 0..=3: nodes selected, vertices, indices.
+        /// Per level 0..=3: nodes selected, vertices, indices -- the mesh's
+        /// and its late cover's together, as the arena holds them.
         levels: [(u64, u64, u64); 4],
+        /// Per level 0..=3: of those, the late covers' own vertices and
+        /// indices (issue #423: 4 and 6 per top that rises).
+        covers: [(u64, u64); 4],
         /// [`selection_columns`] of what was meshed.
         columns: [u64; 4],
     }
@@ -285,11 +303,22 @@ mod tests {
                                     n,
                                     self.blocks,
                                 ) {
-                                    m.vertices += g.mesh.vertices.len() as u64;
-                                    m.indices += g.mesh.indices.len() as u64;
+                                    // What the arena holds of it: its own
+                                    // vertices and indices and its late
+                                    // cover's behind them (issue #423).
+                                    let cover = (
+                                        g.late_cover.vertices.len() as u64,
+                                        g.late_cover.indices.len() as u64,
+                                    );
+                                    let vertices = g.mesh.vertices.len() as u64 + cover.0;
+                                    let indices = g.mesh.indices.len() as u64 + cover.1;
+                                    m.vertices += vertices;
+                                    m.indices += indices;
                                     m.non_empty += 1;
-                                    m.levels[n.level as usize].1 += g.mesh.vertices.len() as u64;
-                                    m.levels[n.level as usize].2 += g.mesh.indices.len() as u64;
+                                    m.levels[n.level as usize].1 += vertices;
+                                    m.levels[n.level as usize].2 += indices;
+                                    m.covers[n.level as usize].0 += cover.0;
+                                    m.covers[n.level as usize].1 += cover.1;
                                 }
                             }
                             m
@@ -310,12 +339,17 @@ mod tests {
                             for (l, other) in levels.iter_mut().zip(b.levels) {
                                 *l = (l.0 + other.0, l.1 + other.1, l.2 + other.2);
                             }
+                            let mut covers = a.covers;
+                            for (c, other) in covers.iter_mut().zip(b.covers) {
+                                *c = (c.0 + other.0, c.1 + other.1);
+                            }
                             Measured {
                                 vertices: a.vertices + b.vertices,
                                 indices: a.indices + b.indices,
                                 non_empty: a.non_empty + b.non_empty,
                                 selected: a.selected,
                                 levels,
+                                covers,
                                 columns: a.columns,
                             }
                         },
@@ -450,15 +484,40 @@ mod tests {
     #[ignore = "prints the measurement COLUMN_COST is read off"]
     fn print_what_a_node_costs() {
         let ground = Mountains::seeded(2);
-        for (radius, squash, _) in SETTINGS {
+        // The settings the check runs, and the two it leaves out for the
+        // minutes they add (`SETTINGS`): the table is read off all six.
+        let settings = SETTINGS
+            .iter()
+            .map(|&(radius, squash, _)| (radius, squash))
+            .chain([(64, 4), (32, 1)]);
+        // Per level, the most one column cost: vertices and indices with the
+        // late covers, and the vertices without them.
+        let mut most = [(0u64, 0u64, 0u64); 4];
+        for (radius, squash) in settings {
             let schedule = node::schedule_for_radius(radius);
             for &column in &ground.columns {
                 let m = ground.measure(column, squash, &schedule);
                 println!(
-                    "radius {radius} squash {squash} column {column:?}: {} vertices {} indices {} non-empty; per level (nodes, vertices, indices): {:?}; columns {:?}",
-                    m.vertices, m.indices, m.non_empty, m.levels, m.columns
+                    "radius {radius} squash {squash} column {column:?}: {} vertices {} indices {} non-empty; per level (nodes, vertices, indices): {:?}; of which the late covers' (vertices, indices): {:?}; columns {:?}",
+                    m.vertices, m.indices, m.non_empty, m.levels, m.covers, m.columns
                 );
+                for (level, most) in most.iter_mut().enumerate() {
+                    let columns = m.columns[level].max(1);
+                    let per = |n: u64| n.div_ceil(columns);
+                    let (_, v, i) = m.levels[level];
+                    *most = (
+                        most.0.max(per(v)),
+                        most.1.max(per(i)),
+                        most.2.max(per(v - m.covers[level].0)),
+                    );
+                }
             }
+        }
+        for (level, (v, i, bare)) in most.into_iter().enumerate() {
+            println!(
+                "level {level}: at most {v} vertices and {i} indices a column ({bare} vertices without the late covers); COLUMN_COST {:?}",
+                COLUMN_COST[level]
+            );
         }
     }
 }

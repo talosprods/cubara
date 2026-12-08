@@ -85,6 +85,16 @@ pub(crate) const TREES_WGSL: &str = concat!(
     include_str!("shaders/trees.wgsl")
 );
 
+/// `haze.wgsl`, `face.wgsl` and `morph.wgsl` prepended to `cover.wgsl`: the
+/// cover pass of a node drawn late (issue #423, `crate::late`), lit and
+/// placed as the terrain and the trees are.
+pub(crate) const COVER_WGSL: &str = concat!(
+    include_str!("shaders/haze.wgsl"),
+    include_str!("shaders/face.wgsl"),
+    include_str!("shaders/morph.wgsl"),
+    include_str!("shaders/cover.wgsl")
+);
+
 /// The atmosphere: how thick, and how fast it thins with height.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Haze {

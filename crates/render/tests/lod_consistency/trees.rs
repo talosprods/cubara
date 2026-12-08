@@ -288,7 +288,7 @@ pub fn placed(
     site: TreeSite,
 ) -> ([i32; 3], i32) {
     let node = node_under(setup, level, site);
-    let found = cubara_world::mesh::node_trees(snapshot, node, setup.tree_blocks(), None)
+    let found = cubara_world::mesh::node_trees(snapshot, node, setup.tree_blocks(), None, None)
         .into_iter()
         .find(|t| (t.site.x, t.site.z) == (site.x, site.z))
         .unwrap_or_else(|| panic!("the node {node:?} does not place the tree at {site:?}"));
@@ -1055,6 +1055,7 @@ pub fn two_boxes(setup: &Setup, site: TreeSite) -> cubara_render::TreeModelMesh 
                         layer: -1.0,
                         color,
                         open: 1.0,
+                        upper: 0.0,
                     });
                 }
                 mesh.indices.extend_from_slice(&[

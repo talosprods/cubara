@@ -39,6 +39,8 @@ mod game;
 #[cfg(test)]
 #[path = "../../render/tests/common/gpu_lifecycle.rs"]
 mod gpu_lifecycle;
+#[cfg(test)]
+mod late_cover;
 mod lod_motion;
 #[cfg(test)]
 mod lod_probe;

@@ -1,0 +1,463 @@
+//! What a coarse node draws over its tops when it is drawn **late** (issue
+//! #423; `docs/PHASE3_ARCHITECTURE.md` §9.23): the envelope its tops rise
+//! to, and the cover pass's own copy of the corners of every top that rises.
+//!
+//! **Its own copy, and why.** The cover pass (`cover.wgsl`) needs three
+//! things of a top face that the vertices the main pass draws cannot carry
+//! beside what they carry already:
+//!
+//! - *how far the face rises* -- word 3 of a [`Vertex`] is the colour morph's
+//!   and, since #469, the watertight pass's (`own_open`, `has_own_open`):
+//!   two bits are left;
+//! - *which corner of the face a vertex is* -- the corner bits of a coarse
+//!   face are its seal direction once the mesh is drawn watertight
+//!   ([`crate::watertight`]), which is the plane's, not the quad's;
+//! - *the face whole* -- the watertight pass fans a quad whose edge it
+//!   splits into more triangles, round vertices that are not corners.
+//!
+//! So the cover is built from the mesher's quads ([`Mesh::quads`], which a
+//! watertight mesh still leads with), a corner's side read off where it
+//! stands and never off its corner bits, and is drawn from its own vertices
+//! and indices: 4 x 16 + 6 x 4 = **88 bytes per top that rises**, and nothing
+//! per top that does not. Nothing here reads or writes a bit of the main
+//! pass's vertices.
+
+use crate::mesh::{Face, Mesh, Vertex};
+
+/// What a coarse node's top faces rise to when the node is drawn **late**
+/// (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.23): per lattice column,
+/// the node-local face row (a block's top, in blocks from the node's floor)
+/// of the highest column under it -- the max rule's top for the cell, which
+/// no finer level draws ground above, at any morph factor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Envelope {
+    /// Lattice columns along x and z (16 for a node).
+    pub n: i32,
+    /// Blocks per lattice column, along x and z: the node's cell width.
+    pub cell: i32,
+    /// The envelope's face row per column, at `z * n + x`.
+    pub rows: Vec<i32>,
+}
+
+impl Envelope {
+    /// The envelope's face row over the lattice column `(x, z)`.
+    pub fn row(&self, x: i32, z: i32) -> i32 {
+        self.rows[(z * self.n + x) as usize]
+    }
+}
+
+/// The largest rise a face is asked to carry, in blocks: more than the
+/// world's whole height range, so a rise is never cut short in practice. A
+/// larger one is stored as it (a debug build refuses it): a mesh worker
+/// must not stop over it.
+pub const MAX_RISE: u32 = 1023;
+
+/// One corner of a top face that rises, as the cover pass draws it
+/// (`cover.wgsl`): 16 bytes, the layout of a [`Vertex`] in its first three
+/// words so the arena's vertex buffer and its node index hold both.
+///
+/// ```text
+/// word 0:  x:10  y:10  z:10  ao:2                     the corner's own
+/// word 1:  tex_layer:12  face:3  extent_z:8  extent_x:8
+/// word 2:  node_index:16  high_z:1  high_x:1  ao_width_log2:2  morph_level:2  morph_delta:10
+/// word 3:  rise                                       in whole blocks
+/// ```
+///
+/// Words 0 and 2 are the corner's as the mesher made it (its place, its
+/// shade, its morph), but for the two side bits: which side of **its face**
+/// the corner is on, along z and along x -- read off where it stands, so
+/// they are the quad's whatever the watertight pass made of the main pass's
+/// corner bits. Word 1 carries the face's extent at every corner, so the
+/// shader finds the whole face, and its walls, from any one of them.
+#[repr(C)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct CoverVertex {
+    words: [u32; 4],
+}
+
+impl CoverVertex {
+    /// The corner `corner` of a top face spanning `extent_z` by `extent_x`
+    /// blocks, on the high side of z (`high_z`) and of x (`high_x`), rising
+    /// `rise` blocks.
+    fn new(corner: Vertex, extent: (u32, u32), high: (bool, bool), rise: u32) -> Self {
+        debug_assert!(rise <= MAX_RISE, "a rise of {rise} blocks does not fit");
+        // Through `Vertex`'s own constructors, so its layout is written in
+        // one place; whatever the main pass keeps in word 3 is left behind.
+        let own = Vertex::new(
+            corner.x(),
+            corner.y(),
+            corner.z(),
+            corner.ao(),
+            Face::PosY,
+            corner.tex_layer(),
+            extent.0,
+            extent.1,
+        )
+        .with_corner(high.0, high.1)
+        .with_ao_width(corner.ao_width_log2())
+        .with_morph(corner.morph_level(), corner.morph_delta());
+        let mut words: [u32; 4] = bytemuck::cast(own);
+        words[3] = rise.min(MAX_RISE);
+        Self { words }
+    }
+
+    /// The first three words read as the [`Vertex`] they are laid out as.
+    fn as_vertex(self) -> Vertex {
+        bytemuck::cast([self.words[0], self.words[1], self.words[2], 0])
+    }
+
+    /// Returns a copy with its arena node index set, as
+    /// [`Vertex::with_node_index`]: the cover reads its node's origin and
+    /// how late it stands by the same slot.
+    pub fn with_node_index(self, node_index: u32) -> Self {
+        let mut words: [u32; 4] = bytemuck::cast(self.as_vertex().with_node_index(node_index));
+        words[3] = self.words[3];
+        Self { words }
+    }
+
+    /// The node index [`with_node_index`](Self::with_node_index) set.
+    pub fn node_index(self) -> u32 {
+        self.as_vertex().node_index()
+    }
+
+    /// How far the face rises when its node stands wholly late, in blocks.
+    pub fn rise(self) -> u32 {
+        self.words[3]
+    }
+
+    /// The corner's node-local place: `(x, y, z)`.
+    pub fn position(self) -> (u32, u32, u32) {
+        let v = self.as_vertex();
+        (v.x(), v.y(), v.z())
+    }
+
+    /// The face's extent in blocks: `(along z, along x)`.
+    pub fn extent(self) -> (u32, u32) {
+        let v = self.as_vertex();
+        (v.u(), v.v())
+    }
+
+    /// Which side of its face this corner is on: `(high along z, high along x)`.
+    pub fn high(self) -> (bool, bool) {
+        self.as_vertex().corner()
+    }
+
+    /// The corner's baked shade, texture layer and morph, as the mesher
+    /// made them: `(ao, ao_width_log2, tex_layer, morph_level, morph_delta)`.
+    pub fn shading(self) -> (u32, u32, u32, u32, f32) {
+        let v = self.as_vertex();
+        (
+            v.ao(),
+            v.ao_width_log2(),
+            v.tex_layer(),
+            v.morph_level(),
+            v.morph_delta(),
+        )
+    }
+}
+
+/// **The cover pass's own geometry for one node**: every top face that
+/// rises when the node is drawn late, as four [`CoverVertex`] and six
+/// indices each (two triangles). Empty for a node none of whose tops rise,
+/// and for every level-0 node, which nothing finer replaces.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LateCover {
+    pub vertices: Vec<CoverVertex>,
+    /// Indices into `vertices`: `0, 1, 2, 2, 3, 0` per top, in order.
+    pub indices: Vec<u32>,
+}
+
+impl LateCover {
+    /// The cover of `mesh` under `envelope`: for every top face
+    /// ([`Face::PosY`]) of the mesher's quads, how far it rises -- to the
+    /// highest envelope row over the lattice columns it covers, less its
+    /// own row; the max over the cells a merged face spans, so no cell under
+    /// it is left short -- and, where that is over 0, a copy of its corners.
+    ///
+    /// **Splits do not matter.** The quads are read as [`Mesh::quads`] gives
+    /// them -- the mesher's four corners each, which a watertight mesh
+    /// ([`crate::watertight`]) still leads with -- never six indices at a
+    /// time, and a corner's side is where it stands in its quad, never its
+    /// corner bits, which are a seal direction once the mesh is watertight.
+    /// So the cover of a mesh and of the watertight mesh drawn of it are the
+    /// same (`the_cover_of_a_split_quad_is_the_whole_quads`).
+    pub fn of(mesh: &Mesh, envelope: &Envelope) -> Self {
+        let span = |lo: u32, hi: u32| {
+            let first = lo as i32 / envelope.cell;
+            let last = (hi as i32 + envelope.cell - 1) / envelope.cell;
+            first.clamp(0, envelope.n)..last.clamp(0, envelope.n)
+        };
+        let mut cover = Self::default();
+        for quad in mesh.quads() {
+            if quad.len() != 4 || quad[0].face() != Face::PosY {
+                continue;
+            }
+            let ends = |f: fn(Vertex) -> u32| {
+                quad.iter()
+                    .fold((u32::MAX, 0), |(a, b), &v| (a.min(f(v)), b.max(f(v))))
+            };
+            let ((x0, x1), (z0, z1)) = (ends(Vertex::x), ends(Vertex::z));
+            let row = quad[0].y() as i32;
+            let high = span(z0, z1)
+                .flat_map(|z| span(x0, x1).map(move |x| (x, z)))
+                .map(|(x, z)| envelope.row(x, z))
+                .max()
+                .unwrap_or(row);
+            let rise = (high - row).max(0) as u32;
+            if rise == 0 {
+                continue;
+            }
+            // The four corners round the face from its low corner, each
+            // found by where it stands: (low z, low x), (high z, low x),
+            // (high z, high x), (low z, high x).
+            let base = cover.vertices.len() as u32;
+            let before = cover.vertices.len();
+            for (high_z, high_x) in [(false, false), (true, false), (true, true), (false, true)] {
+                let (x, z) = (if high_x { x1 } else { x0 }, if high_z { z1 } else { z0 });
+                if let Some(&corner) = quad.iter().find(|v| v.x() == x && v.z() == z) {
+                    cover.vertices.push(CoverVertex::new(
+                        corner,
+                        (z1 - z0, x1 - x0),
+                        (high_z, high_x),
+                        rise,
+                    ));
+                }
+            }
+            if cover.vertices.len() != before + 4 {
+                // Not a rectangle of four corners: nothing the mesher makes.
+                debug_assert!(false, "a top face without its four corners");
+                cover.vertices.truncate(before);
+                continue;
+            }
+            cover
+                .indices
+                .extend([0, 1, 2, 2, 3, 0].map(|i: u32| base + i));
+        }
+        cover
+    }
+
+    /// Whether no top rises: nothing to upload, nothing to draw.
+    pub fn is_empty(&self) -> bool {
+        self.vertices.is_empty()
+    }
+
+    /// How many tops rise.
+    pub fn tops(&self) -> usize {
+        self.vertices.len() / 4
+    }
+
+    /// The most any top rises, in blocks: how far up a late node's culling
+    /// box grows. 0 for an empty cover.
+    pub fn max_rise(&self) -> u32 {
+        self.vertices.iter().map(|v| v.rise()).max().unwrap_or(0)
+    }
+
+    /// What the cover costs in the arena, in bytes: 88 per top that rises.
+    pub fn bytes(&self) -> u64 {
+        (std::mem::size_of_val(self.vertices.as_slice())
+            + std::mem::size_of_val(self.indices.as_slice())) as u64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::watertight::{watertight, Split};
+
+    #[test]
+    fn a_cover_vertex_is_16_bytes_and_a_rising_top_88() {
+        assert_eq!(std::mem::size_of::<CoverVertex>(), 16);
+        assert_eq!(
+            std::mem::size_of::<CoverVertex>(),
+            std::mem::size_of::<Vertex>(),
+            "the arena's vertex buffer holds both"
+        );
+        let cover = LateCover {
+            vertices: vec![bytemuck::Zeroable::zeroed(); 4],
+            indices: vec![0; 6],
+        };
+        assert_eq!(cover.bytes(), 88);
+    }
+
+    /// A cover vertex carries its corner's place, shade and morph, its
+    /// face's extent, its side and its rise, takes a node index as a
+    /// [`Vertex`] does (the same bits, so one shader constant reads both),
+    /// and leaves behind whatever the main pass keeps in word 3.
+    #[test]
+    fn a_cover_vertex_carries_its_corner_and_its_rise() {
+        let corner = Vertex::new(16, 7, 32, 2, Face::PosY, 9, 0, 20)
+            .with_corner(true, true)
+            .with_ao_width(3)
+            .with_morph(1, -1.5)
+            .with_parent(4095, 1.0)
+            .with_own_openness(0.5);
+        for rise in [1, 8, 300, MAX_RISE] {
+            for high in [(false, false), (true, false), (false, true), (true, true)] {
+                let v = CoverVertex::new(corner, (12, 20), high, rise);
+                assert_eq!(v.rise(), rise);
+                assert_eq!(v.position(), (16, 7, 32));
+                assert_eq!(v.extent(), (12, 20));
+                assert_eq!(v.high(), high, "its side, not the corner's bits");
+                assert_eq!(v.shading(), (2, 3, 9, 1, -1.5));
+                let stamped = v.with_node_index(0xBEEF);
+                assert_eq!(stamped.node_index(), 0xBEEF);
+                assert_eq!(
+                    stamped.node_index(),
+                    corner.with_node_index(0xBEEF).node_index()
+                );
+                assert_eq!(
+                    (
+                        stamped.rise(),
+                        stamped.position(),
+                        stamped.extent(),
+                        stamped.high()
+                    ),
+                    (rise, (16, 7, 32), (12, 20), high),
+                    "the node index moves nothing else"
+                );
+            }
+        }
+    }
+
+    /// A top face's quad over `[x0, x1] x [z0, z1]` at row `y`, as the
+    /// greedy mesher pushes one: four vertices, six indices, the corners'
+    /// tile coordinates their own, `ao` per corner in the order pushed.
+    fn top(m: &mut Mesh, [x0, x1, z0, z1]: [u32; 4], y: u32, ao: [u32; 4]) {
+        let s = m.vertices.len() as u32;
+        let corner = |x, z, k: usize, u_max, v_max| {
+            Vertex::new(x, y, z, ao[k], Face::PosY, 3, z - z0, x - x0).with_corner(u_max, v_max)
+        };
+        m.vertices.extend([
+            corner(x0, z0, 0, false, false),
+            corner(x0, z1, 1, true, false),
+            corner(x1, z1, 2, true, true),
+            corner(x1, z0, 3, false, true),
+        ]);
+        m.indices
+            .extend_from_slice(&[s, s + 1, s + 2, s, s + 2, s + 3]);
+    }
+
+    /// Three tops in one plane (row 5), cells 4 blocks wide: `A` over x
+    /// 0..8, z 0..8, and beside its x = 8 edge `B` over z 0..4 and `C` over
+    /// z 4..8 -- whose shared corner (8, 4) lies inside `A`'s edge, a
+    /// T-junction the watertight pass splits. And the envelope: 3 blocks
+    /// over the plane under part of `A`, 2 under `C`, the plane under `B`.
+    fn a_t_of_tops() -> (Mesh, Envelope) {
+        let mut m = Mesh::default();
+        top(&mut m, [0, 8, 0, 8], 5, [0, 1, 2, 3]);
+        top(&mut m, [8, 16, 0, 4], 5, [3; 4]);
+        top(&mut m, [8, 16, 4, 8], 5, [3, 2, 1, 0]);
+        m.group_by_face();
+        let mut rows = vec![5; 16];
+        rows[4 + 1] = 8; // column (1, 1): under A
+        rows[4 + 2] = 7; // column (2, 1): under C
+        rows[4 + 3] = 4; // column (3, 1): under C, below the plane
+        (
+            m,
+            Envelope {
+                n: 4,
+                cell: 4,
+                rows,
+            },
+        )
+    }
+
+    /// What a cover holds, per top: its low corner, its extent and its
+    /// rise, and per corner (in the cover's order) its place, side and AO.
+    type TopOf = ((u32, u32, u32), (u32, u32), u32, Vec<CornerOf>);
+    type CornerOf = ((u32, u32, u32), (bool, bool), u32);
+
+    fn tops_of(cover: &LateCover) -> Vec<TopOf> {
+        cover
+            .vertices
+            .chunks(4)
+            .map(|q| {
+                (
+                    q[0].position(),
+                    q[0].extent(),
+                    q[0].rise(),
+                    q.iter()
+                        .map(|v| (v.position(), v.high(), v.shading().0))
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
+    /// A top rises to the highest envelope row over the cells it covers
+    /// (the merged face's highest, not its first), a top that does not rise
+    /// has no cover, and each corner of one that does is the quad's own:
+    /// its place, its shade, the side it stands on, the face's extent.
+    #[test]
+    fn a_cover_is_the_tops_that_rise_each_by_its_own_corners() {
+        let (m, envelope) = a_t_of_tops();
+        let cover = LateCover::of(&m, &envelope);
+        assert_eq!(cover.tops(), 2, "A and C rise, B does not");
+        assert_eq!(cover.max_rise(), 3);
+        assert_eq!(cover.indices, [0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4]);
+        assert_eq!(
+            tops_of(&cover),
+            vec![
+                (
+                    (0, 5, 0),
+                    (8, 8),
+                    3,
+                    vec![
+                        ((0, 5, 0), (false, false), 0),
+                        ((0, 5, 8), (true, false), 1),
+                        ((8, 5, 8), (true, true), 2),
+                        ((8, 5, 0), (false, true), 3),
+                    ]
+                ),
+                (
+                    (8, 5, 4),
+                    (4, 8),
+                    2,
+                    vec![
+                        ((8, 5, 4), (false, false), 3),
+                        ((8, 5, 8), (true, false), 2),
+                        ((16, 5, 8), (true, true), 1),
+                        ((16, 5, 4), (false, true), 0),
+                    ]
+                ),
+            ]
+        );
+    }
+
+    /// **Collision 3 of #484's parking note, pinned**: the watertight pass
+    /// splits `A`'s edge at the T-junction -- a vertex that is no corner,
+    /// three triangles where there were two, and corner bits that are now
+    /// the plane's seal direction -- and the cover of the watertight mesh is
+    /// still the cover of the whole quads. Goes red if the cover is read six
+    /// indices at a time, or a corner's side off its corner bits.
+    #[test]
+    fn the_cover_of_a_split_quad_is_the_whole_quads() {
+        let (m, envelope) = a_t_of_tops();
+        let w = watertight(&m, Split::Always);
+        // The fixture shows the hazard: the split is there, and it changed
+        // both things a cover built off the drawn mesh would trip on.
+        assert!(
+            w.vertices.iter().any(|v| v.is_inserted()),
+            "the T-junction is split"
+        );
+        assert!(w.indices.len() > m.indices.len(), "into more triangles");
+        assert!(
+            m.quads()
+                .zip(w.quads())
+                .any(|(a, b)| a.iter().zip(b).any(|(a, b)| a.corner() != b.corner())),
+            "and a corner's bits are no longer its side of the quad"
+        );
+        let whole = LateCover::of(&m, &envelope);
+        assert_eq!(LateCover::of(&w, &envelope), whole);
+        assert_eq!(whole.tops(), 2);
+        // Every cover corner stands on a corner of its whole quad, never on
+        // the point the split put on `A`'s edge.
+        for v in &whole.vertices {
+            let (x, _, z) = v.position();
+            assert!(
+                (x, z) != (8, 4) || v.extent() == (4, 8),
+                "(8, 4) is a corner of C only"
+            );
+        }
+    }
+}

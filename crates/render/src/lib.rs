@@ -33,6 +33,7 @@ mod gpu_timer;
 pub mod haze;
 pub mod headless;
 pub mod instance;
+pub mod late;
 pub mod materials;
 pub mod panel;
 pub mod profiling;

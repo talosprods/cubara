@@ -600,7 +600,7 @@ fn render_arena(
         arena.set_morph(params, [eye_rel; 4]);
     }
     let draw_count = arena.prepare(&queue, &frustum);
-    trees.prepare(&device, &queue, &frustum);
+    trees.prepare(&device, &queue, &frustum, arena.late());
     let far_terrain = (!far.is_empty()).then(|| {
         // Built against the origin and rebased, like the arenas above: the
         // one-shot path then runs the same `FarTerrain::rebase` the window

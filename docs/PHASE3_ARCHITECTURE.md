@@ -3418,6 +3418,22 @@ What the table says, without choosing:
 - **What it costs is §9.4's study again**: every slope 8 to 9 px higher at each ring edge and sinking on the way in, summits kept, towers on the crests (§9.3: 87 / 53 / 34 at cells of 4 / 8 / 16 against 33 / 12 / 9). It also adds 18% more pixels of the mountain at level 3, and puts coarse trees 2.35 blocks up in the mean.
 - **The triangle budget hardly moves**: voxels +1.5% at the ground eye and -1.0% at the hill eye, far terrain flat at the hill eye and -12% at the ground eye. The frame-time cost is the lead's quiet bench.
 
+**The decision (2026-12-01): the mean at rest, the envelope when late.**
+The owner left the choice to the lead (*"maakt me weinig uit"*), and the
+table above decides it on his own two rules. The max as the resting rule
+is rejected: every slope swells 8 to 9 pixels at each ring edge and sinks
+on the way in, and the mountain grows 18% at level 3 -- exactly what the
+rule of 2026-11-20 ("nothing may shift as I approach a mountain") forbids --
+and on this machine's own budget it flickers where the mean does not. What
+the max was wanted for -- a slow machine never showing sky where the
+finished frame has land, the rule of 2026-11-29 -- does not need the max at
+rest: only a node drawn *late* has to stand over what replaces it, and at
+rest no node is drawn that near. So the mean stays the resting rule for
+every level, and a node drawn late rises toward its cells' envelope, the
+max rule's value, by how far its finer nodes would have moved by now
+(§9.23). `top-rule-max` stays a measurement build. #423's decision 1 is
+amended to say so (the comment of 2026-12-01).
+
 ### 9.15 The owner's mountain in pixels (#423's done-when 3)
 
 The owner's play-test of 2026-11-14 was about pixels: "from afar it is mostly stone; right in front of it, much more grass". The harness (§9.2) holds every level's faces to level 0's by area. `crates/app/src/mountain_pixels.rs` holds what the eye sees, with no GPU.
@@ -4823,6 +4839,311 @@ minutes). `the_runs_of_nothing_count_the_holes_band_shares_counts` holds the
 tests' measure to the bench's. The report: `far_streaming::tests::far_jump_report`
 (ignored).
 
+### 9.23 A late node stands on its envelope: the cover pass (#423)
+
+**The decision** (the owner, asked "the mean or the max" with §9.14's
+table, 2026-12-01: *"maakt me weinig uit"*; the lead's call). **The resting
+rule stays the mean** (§9.3): at normal speed it shows no flicker on the
+gate flights, slopes neither swell nor sink at a ring edge (+0.1 px against
+the max's +8 to +9 px), and summits are kept without towers -- the max as a
+resting rule is what the owner's rule of 2026-11-20 forbids. **What a slow
+machine shows is fixed separately, by construction: a node drawn in place
+of finer ones is never lower than what replaces it** -- the owner's rule of
+2026-11-29, that no see-through pixel may depend on loading speed, made
+impossible rather than rare.
+
+**What flickered, measured before anything was built.** A throwaway probe
+in the flight harness recorded, on every frame of the slow-machine low
+flight (`a_slow_machine_shows_no_land_drawn_before_as_nothing`, x10, the
+M3), the drawn coarse nodes standing late (below), the late merges and the
+far strip, and followed each FLICKER pixel's line of sight on the CPU
+through the generator's columns. Two runs:
+
+| | run 1 | run 2 |
+|---|---:|---:|
+| FLICKER frames (worst px) | 224 (12) | 227 (15) |
+| ... every pixel under a late split, covered by its envelope | 223 frames, 804 px | 226 frames, 782 px |
+| ... of which under late level-3 nodes | 803 px | 782 px |
+| ... a cell whose top is in the node's own rows / under them | 803 / 0 (1 not placed) | 782 / 0 |
+| far strip, under level 3's mean (§9.11's stand-in not generated yet) | 1 px, 1 frame | 1 px, 1 frame |
+| late merge / anything else | 0 / 0 | 0 / 0 |
+| largest rise a covered pixel needed; how late its node stood | | 8 blocks; every one at r >= 0.8 |
+| drawn nodes standing late at the settled eyes | 0 of 1,180 eyes | 0 of 1,179 eyes |
+
+So §9.14's mechanism is all of it but one pixel: level 3's mean skyline
+while its level-2 children are late, on a machine whose swaps are seconds
+late (swap lag p50 3.5 s).
+
+**How late a node stands** (`cubara_render::late::late_rise`, the one
+implementation): one minus the morph factor the next *finer* level's band
+gives at the node's nearest point -- the horizontal distance to its
+footprint, or the squashed vertical distance to its rows, which is a finer
+vertex's slab (§9.6.3). 0 for level 0 and for a finer level with no band.
+
+- **At rest it is 0.** The finer band ends `outer_margin` before the ring's
+  edge (§9.6), exactly the margin the selection's chunk leaves, so a node
+  the selection draws is never inside it: `no_node_drawn_at_rest_stands_late`
+  asks every node of every selection along the four gate flights, every
+  quarter second. So at normal speed nothing below is drawn and nothing
+  changes -- no golden, no gate flight, no resting frame.
+- **Late, it is at least what the finer level has moved.** In the finished
+  frame the finer nodes over the node's footprint stand at their own top
+  moved toward the node's by their factor `f`, at least the factor at the
+  nearest point. So the finer surface over a column is at most
+  `top + (1 - f_min) * (highest - top)`, and that is what the node rises to.
+  One number for the whole node, at its nearest point, and not one per
+  vertex: two interpolations of a per-vertex factor over cells of different
+  widths differ to second order, and the bound would hold only to a
+  fraction of a pixel.
+
+**What it rises to: the envelope** (`WorldGen::cell_envelope`): per cell,
+the highest column top under it -- `TopRule::Max` through `top_over_by`, the
+max rule's one body, whatever the build draws by. A finer cell stands at a
+mean of the columns it covers or the mean of one of its halves, and a morph
+moves it toward the cell that holds it, so nothing finer stands above the
+envelope at any factor (`a_cells_envelope_stands_over_every_finer_level_at_every_factor`).
+A tree stands on its trunk's column at every level, so the same bound holds
+its foot.
+
+**How it is drawn: the cover pass** (`cover.wgsl`). The node's top faces
+that rise are drawn a second time, each as a box: the face raised by
+`late * rise` and its four walls down to where the face stands -- of which
+three pipelines draw what can face the eye, the raised face and the wall
+across x and across z on the eye's side, each only where it does.
+
+- *Closed on its own.* A box's foot is the face it rises from, which the main
+  pass draws, and its walls close it on every side, so it needs nothing of
+  the nodes beside it, above or below -- no seam to keep, whatever level or
+  lateness they have. A ray that reaches ground the finished frame has
+  enters a box or the node's own surface first. Seen from outside, a box
+  shows only the faces that face the eye; from inside it needs none: a ray
+  from there meets the face the box stands on, which the main pass draws,
+  or leaves the box where no finer ground stands over it.
+- *Its own copy of the corners* (`cubara_voxel::LateCover`, 16-byte
+  `CoverVertex`): for every top face that rises the cover keeps the face's
+  four corners and six indices -- **88 bytes a top that rises**, nothing for
+  one that does not -- behind the node's own vertices in the arena
+  (`ChunkArena::insert_covered`: one allocation, so a node and its cover come
+  and go together). A corner carries its place, shade and morph as the
+  mesher made them, the face's extent, which side of the face it stands on,
+  and the rise in whole blocks: to the highest envelope row over the cells
+  the face covers, less its own row (a merged face rises by its highest
+  cell). The mesh job reads it off the node's envelope, which its generation
+  works out over the columns it reads anyway (`AnisoChunk::with_envelope`).
+  `a_coarse_node_rises_to_the_worlds_envelope` holds both to the world's
+  rule on #432's steep mountain at levels 1 to 3. Why a copy, and not bits
+  of the vertices the main pass draws: below.
+- *Its walls from its own corners.* The extent and the side at every corner
+  are enough to find the whole face from any one of them, so a wall needs
+  no vertex of its own.
+- *Picked on the CPU, drawn like the terrain.* The arena lists the resident
+  nodes standing late and in view once their box is grown by their rise,
+  writes how late each stands into a buffer by slot (the origins group's
+  second binding), and lists one draw per node -- its cover -- after the
+  main pass's in the same indirect buffer; the scene draws that list three
+  times, once per pipeline (`ChunkArena::encode_late_covers`). At rest the
+  list is empty: no draw, no state change, no write. The main pass sees
+  nothing of it: its vertices, its indices and their order are the
+  mesher's and the watertight pass's, to the bit.
+- *Lit as the trees are*, from the frame uniform: the raised face with its
+  own shade, the walls open.
+
+**Why the cover has its own corners** (2026-12-08). As first built the
+cover drew the main pass's vertices: the rise in word 3's spare bits 21 to
+30, the face's extent in every top corner's tile fields, the side from the
+corner bits, the rising tops put first in their run. §9.18 (#469, #482)
+landed on main first and the two could not both stand:
+
+1. *Word 3.* §9.18 keeps a split vertex's own openness in bits 21 to 28 and
+   a flag in bit 29; the rise wanted bits 21 to 30. Eleven spare bits, 19
+   asked for, and words 0 to 2 are full.
+2. *The corner bits.* The watertight pass rewrites them on every still
+   coarse face to the plane's seal direction, which is not the quad's
+   corner, and gives the vertices it puts on edges an interpolated tile
+   coordinate; the cover read the bits as the corner and the tile fields as
+   the extent.
+3. *Six indices a quad.* The cover walked the tops as whole quads; the
+   watertight pass fans a quad whose edge it splits into more triangles.
+
+Three ways out were weighed. (a) Leave rising tops out of the watertight
+pass: gives up §9.18's seal on every sloped coarse top, where #469's holes
+were. (b) Re-encode word 3 -- an inserted flag, then either the openness or
+the rise, the corner's identity from a spare bit of each tile field:
+rewrites `mesh.wgsl`, `cover.wgsl` and the five edits `haze::dissolve_wgsl`
+asserts, and leaves the watertight pass and the cover sharing bits for
+good. (c) **The cover draws its own copy of each rising top's corners**:
+taken. Nothing is shared: `Vertex`, `mesh.wgsl`, `watertight()` and its
+seal are main's, unchanged, and the cover is read off the mesher's quads
+(`Mesh::quads`, which a watertight mesh still leads with), a corner's side
+off where it stands -- so it is the same whether it is read before the
+watertight pass, as the mesh job does, or after
+(`the_cover_of_a_split_quad_is_the_whole_quads`, and on the mountain with
+every T-junction split,
+`the_cover_is_the_whole_quads_whatever_the_watertight_pass_split`: of
+1,423 tops that rise there the pass turned the corner bits of 387
+and split 7).
+
+What (c) costs is memory, and it is not nothing: the first design's "0
+bytes per terrain vertex" is now 88 bytes per top that rises.
+Counted, not timed (`print_what_a_node_costs`): at 64 chunks and squash 2
+over the steep mountain the selection has 143,168 tops that rise -- 12.6 MB
+of covers beside 132.5 MB of meshes, 9.5% more; by level 12.7%, 13.3% and
+19.0% more vertices at levels 1, 2 and 3 (level 0 has none). The arena's
+rule follows (§10, `COLUMN_COST`'s rows for levels 1 to 3 measured again
+with the covers in): the arena the game builds goes from 8,586,438
+vertices and 12,879,657 indices to 9,573,375 and 14,414,250, 188.9 MB to
+210.8 MB. A shared index pattern would make it 64 bytes a top; not done,
+the indirect draw wants the indices where the node's are.
+
+**Why three pipelines and not three instances.** The first version drew
+each rising top as three instances and told the box's faces apart by
+`@builtin(instance_index)`, in direct draws. On macOS CI (run 46792793166,
+a debug build on the runner's virtualized Metal adapter, "Apple Paravirtual
+device") `a_late_node_shows_no_sky_where_what_replaces_it_shows_land`
+failed at the steep mountain looking east with 4,151 of 4,404 pixels still
+see-through, and passed everywhere else, the hills on the same run
+included. That number is reproduced to the pixel on Windows by not drawing
+the one cover that view depends on while leaving the trees swept (the 253
+pixels gained are swept trees): the upper slab's instanced draw came out as
+nothing, the lower slab has no top in that view, and the hills' two draws
+worked. The CPU side is the same arithmetic on every machine, and the
+late slots were written (the trees were swept by them), so what differed
+is the adapter's handling of that one direct instanced draw. It is the
+adapter that failed #43's instanced fallback "on the complex scene only"
+(`docs/PHASE1_ARCHITECTURE.md` §5.3), which is why a vertex finds its node
+by a vertex attribute and not by an instance index. **Not reproduced: no
+Mac was to hand, and the M3 passed in release**; the cause is inferred
+from the pixel count and that precedent, and CI on this PR is the check.
+The fix removes the mechanism rather than the symptom: which face a vertex
+belongs to is the pipeline's vertex entry point (`vs_cover_top`,
+`vs_cover_wall_x`, `vs_cover_wall_z`), every draw has one instance, and
+the cover goes through the arena's indirect draws -- the path the terrain
+takes on every backend CI runs. `scripts/check-architecture.sh` (Rule 5)
+now holds `cover.wgsl` to reading neither `instance_index` nor
+`vertex_index`, with its fixture. The cost: three pipelines for one, and
+three multi-draw calls a frame while anything is late for one direct draw
+per late node; the vertex work is the same (each rising top's four corners,
+three times).
+
+**Trees ride it, swept.** A late node's tree stands on the node's mean, a
+finer node's anywhere up to the envelope. Raised whole, the tree would
+leave the finer one's lower canopy uncovered; so it is drawn swept over
+every height: the corners on each quad's upper edge, unless the face looks
+down, are lifted by `late * rise` (`TreeVertex::upper`, `mark_upper`), its
+foot stays. Every vertical line through the oak meets it in one run of
+blocks, so the swept tree covers it at every height in between
+(`a_late_tree_is_drawn_swept_from_its_foot`, on every model). Its rise
+(`NodeTree::rise`) is the trunk's cell's envelope less its foot, read off
+the node's own envelope -- the number its top face there rises by, no
+column worked out twice (`a_coarse_nodes_trees_rise_to_their_cells_envelope`)
+-- and while the node stands late its trees' culling box grows up by as
+much, as the cover's does. The level-3 silhouette is the oak's own outline
+(§9.7), so it hides what the finer levels' oak does.
+
+**Why not a second morph target in the mesh** (the first design looked
+at). The morph's riser machinery (§9.6) with the envelope as a second
+target would have needed a latent riser wherever a lower cell can rise past
+a higher one, and top faces unmerged at level 3 -- vertices at rest for a
+case only a slow machine meets -- and a column whose envelope crosses its
+node's ceiling would have needed geometry in the node above, which may be
+empty and not drawn at all. The boxes need none of that.
+
+**What it does not do.**
+
+- *A cell whose top is under the late node's floor* while the finer ground
+  reaches into its rows: the node has no top face there to raise. The node
+  below that holds the cell's top raises it if it stands late itself, and
+  that is nearly always so: of the 542,342 columns
+  `a_late_node_stands_over_all_that_replaces_it` holds over the gate
+  flights' late poses (19,160 nodes 1, 3 and 6 seconds late), 1,942 are
+  such columns; the late node below holds 1,852 of them, 8 lie under a node
+  of another level, and **82 are open: the node below is drawn at rest**,
+  the selection keeping it coarse while it splits the node above -- a
+  finished frame that stands finer ground over a coarser cell. Not met on
+  any slow flight (0 pixels, all three probe runs). Counted, not asserted.
+- *A late merge* is not the mirror case: past its band a node is drawn fully
+  morphed to its parent's shape (§9.14). The probe found none.
+- *The far terrain standing in late*: for a strip before its stand-in is
+  generated (§9.11) -- the one pixel above -- or for a finer far patch not
+  generated yet, where §9.10's prefetch did not keep up. Its quads are
+  sampled means over 16 to 32 blocks and can stand under what replaces
+  them. On the probe's first runs one pixel; on its run of the first
+  version on battery (below), all the flicker left: the strip 723 pixels
+  in 39 frames, a far patch 800 to 1,300 blocks out 55 in 24, the worst
+  frame 97 -- over the slow test's `SLOW_SKYLINE_PX`. The same rule there
+  needs a quad's highest column -- every column of it, or a max pyramid on
+  the far worker -- while it stands in: [#478](../../issues/478).
+
+**Measured** (the M3; counts and correctness runs, not timings):
+
+- *At rest nothing changes.* The gate's four flights at normal speed show
+  FLICKER 0 and HOLES 0 in every one (low 0 of 1,197 frames, high 0 of
+  1,194, down 0 of 886, peak 0 of 1,779; flown on the first version, not
+  again on this one). The goldens all pass, and none was made again. At rest this version draws what main
+  draws: the mesh, `mesh.wgsl` and the watertight pass are main's, and
+  the cover list is empty.
+- *Late, on the CPU*: `a_late_node_stands_over_all_that_replaces_it` holds
+  542,342 columns under 19,160 nodes 1, 3 and 6 seconds late along the
+  gate flights; the least headroom is 0.00 blocks (a column that is its
+  cell's highest, under a node wholly late).
+- *Late, on the GPU* (`crates/render/tests/late_cover.rs`): the level-3
+  nodes of #432's steep mountain and of the hills round spawn, drawn late
+  against their level-1 nodes, trees and all, looked at from above in four
+  directions: 0 pixels of nothing where the finished frame has land; with
+  the morph off, 7,118 (4,404 and 2,714). Back at rest after standing
+  late, the frame is the one drawn before anything stood late, to the
+  pixel (the level-3 nodes are brought in with the morph off for that:
+  brought in late, both resting frames came after a late one and a slot
+  never put back to 0 looked the same in both). The arena's side of it,
+  without pixels: `a_node_stands_late_only_while_it_is_late_and_its_slot_goes_back_to_rest`.
+- *The slow machine's low flight* (x10, on AC, the two builds back to
+  back):
+
+  | | without the cover pass | with it |
+  |---|---:|---:|
+  | frames in the flight's 20 s | 1,197 | 1,166 |
+  | FLICKER frames (worst px) | 228 (13) | 10 (2) |
+  | holes: frames | 225 | 10 |
+  | work per frame, mean / p99 | 1.12 / 3.7 ms | 1.52 / 5.7 ms |
+  | swap lag p50 | 3.5 s | 4.2 s |
+
+  One run each, **of the version before 2026-12-08** (`5d55df9`: three
+  instances, direct draws, the main pass's vertices). Not run again on
+  this one, whose draws differ: it is the lead's quiet bench. What is left
+  is the far terrain's (above): on the probe's run of the first version,
+  every pixel left over was far terrain.
+- *The first version cost too much.* It drew all of a late node's top
+  faces as five instances each -- 1.2 to 1.5 times the node's own
+  triangles (`print_cover_geometry`; 32% to 62% of tops rise) -- with no
+  face culled: on the slow flight, on battery, it drew 629 frames to the
+  1,180 of the build without it, its swaps lagging 7.7 s to 4.5 s, a slow
+  machine made slower while it is late. Drawing only the tops that rise,
+  and of each box only the faces that face the eye, is the table above.
+
+**Cost** (deterministic; frame times are the lead's quiet bench):
+
+- *Memory.* A terrain vertex is 16 bytes as before and carries nothing of
+  this. **88 bytes per top face that rises** -- four 16-byte corners and
+  six indices, the cover's own copy -- in the arena beside the node's
+  mesh: 12.6 MB at 64 chunks over the steep mountain, 9.5% on its
+  meshes, and 21.9 MB more arena for the game (above). A tree vertex 52
+  to 56 bytes (`upper`), a tree instance 16 to 20 (`rise`). `node_late`: 16,384 slots of 4 bytes, 64 KiB on the
+  GPU and its copy on the CPU; 16 bytes for the stand-in trees' slot.
+  Three more pipelines, built at startup.
+- *At rest*: no draw, no pipeline switch, no buffer write. On the CPU, one
+  `late_rise` per resident coarse node with a rise, every frame (the scan
+  that finds none late).
+- *On the mesh worker*: one maximum per cell over the columns the node's
+  generation reads anyway, and one pass over the mesher's quads to copy the
+  corners of the tops that rise; the trees read theirs off the same
+  numbers.
+- *While late*: per late node in view, one entry in the indirect buffer --
+  its cover -- and its trees' upper corners lifted; per frame, three
+  pipeline switches and three multi-draw calls over those entries. On the
+  slow flight above, as first built: 31 frames fewer in 20 seconds and 0.4
+  ms more work per frame on the mean, while hundreds of nodes stand late
+  at once.
+
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
 The arena had two constants, 8 million vertices and 12 million indices,
@@ -4847,7 +5168,10 @@ resident nodes are gone, the caller streams them in again).
 changes how many empty nodes stand above and below the ground. The ground is
 a surface and crosses a column of nodes about once, so a column's cost is the
 quantity that stays put. The table is conservative for the coarse squashes
-(level 0 at squash 4 costs half its entry).
+(level 0 at squash 4 costs half its entry). A coarse node's cost is its mesh
+and its late cover together (§9.23: four vertices and six indices for every
+top that rises, in the node's own allocation); the rows for levels 1 to 3
+were measured again with the covers in, 12% to 19% over the meshes alone.
 
 **What holds it honest** is `the_capacity_holds_the_worst_selection_at_every_setting`:
 it meshes the whole selection around the steepest seeded mountains at the

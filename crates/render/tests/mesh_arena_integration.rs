@@ -279,6 +279,7 @@ fn a_scene_arena_is_as_big_as_its_scene() {
                 indices: vec![0, 1, 2, 0, 2, 3],
                 ..Default::default()
             },
+            late_cover: cubara_voxel::LateCover::default(),
             local_aabb: cubara_render::culling::Aabb::new(
                 glam::Vec3::ZERO,
                 glam::Vec3::splat(16.0),

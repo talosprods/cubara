@@ -368,6 +368,11 @@ pub struct SceneRenderer {
     /// Trees beyond the first ring (`trees.wgsl`, issue #332 R2): one
     /// instanced pipeline, shared by both static models.
     tree_pipeline: wgpu::RenderPipeline,
+    /// The cover pass (`cover.wgsl`, issue #423): the top faces of nodes
+    /// drawn late, raised to their envelope and walled -- one pipeline per
+    /// face of a top's box ([`crate::render::build_cover_pipelines`]). Drawn
+    /// only while the arena has a late node ([`ChunkArena::late_covers`]).
+    cover_pipelines: [wgpu::RenderPipeline; 3],
     /// The two static tree models' own GPU buffers, built once at startup
     /// ([`crate::render::load_tree_models`]) and never rewritten -- only the
     /// *instances* (where each one stands) change, which is
@@ -448,6 +453,13 @@ impl SceneRenderer {
         // instances node-relative, the same node origins at @group(1).
         let tree_pipeline =
             build_tree_pipeline(device, format, &camera_bgl, &origins_bgl, &textures_bgl);
+        let cover_pipelines = crate::render::build_cover_pipelines(
+            device,
+            format,
+            &camera_bgl,
+            &origins_bgl,
+            &textures_bgl,
+        );
         let figure_capacity = crate::figure::VERTICES_PER_FIGURE * 8;
         let figure_vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("figure-vertices"),
@@ -510,6 +522,7 @@ impl SceneRenderer {
             far_pipeline,
             far_tree_pipeline,
             tree_pipeline,
+            cover_pipelines,
             tree_models,
             figure_vertex_buffer,
             figure_capacity,
@@ -980,6 +993,22 @@ impl SceneRenderer {
                     }
                     arena.encode_dissolving(&mut pass);
                     encoded.dissolving = dissolving;
+                }
+            }
+
+            // The cover pass (issue #423): the top faces of every node drawn
+            // late, raised toward the highest column under each and walled,
+            // so a late split never shows sky where the finished frame has
+            // land. None at rest, and then not even the state changes.
+            if arena.late_covers() > 0 {
+                pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                pass.set_bind_group(1, arena.origins_bind_group(), &[]);
+                pass.set_bind_group(2, &self.texture_bind_group, &[]);
+                // The same draws three times over: the raised faces, then
+                // the walls across x, then those across z.
+                for pipeline in &self.cover_pipelines {
+                    pass.set_pipeline(pipeline);
+                    arena.encode_late_covers(&mut pass);
                 }
             }
 

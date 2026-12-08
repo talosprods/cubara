@@ -3569,6 +3569,7 @@ mod tests {
                 ),
                 origin: lo.map(|v| v as i32),
                 scale: 1.0,
+                late_cover: cubara_voxel::LateCover::default(),
             }),
             links: cubara_world::visibility::OPEN,
             trees: Vec::new(),

@@ -69,6 +69,7 @@ fn an_offscreen_renderer_draws_what_it_is_handed_and_nothing_it_dropped() {
         origin: geometry.origin,
         scale: geometry.scale,
         mesh: geometry.mesh,
+        late_cover: geometry.late_cover,
         local_aabb: geometry.local_aabb,
         trees: Vec::new(),
         tree_model: cubara_render::TreeModel::Oak,
@@ -148,6 +149,7 @@ fn a_teleport_across_the_anchor_grid_leaves_the_frame_unchanged() {
             scale: geometry.scale,
             mesh: geometry.mesh,
             // Local to the node, so the shift does not touch it.
+            late_cover: geometry.late_cover,
             local_aabb: geometry.local_aabb,
             trees: Vec::new(),
             tree_model: cubara_render::TreeModel::Oak,
@@ -252,6 +254,7 @@ fn rebase_cost_report() {
                 base: [origin[0] + 1, origin[1] + 1, origin[2] + 1],
                 height: 5,
                 morph: 0,
+                rise: 0,
             }]
         } else {
             Vec::new()
@@ -261,6 +264,7 @@ fn rebase_cost_report() {
             origin,
             scale: geometry.scale,
             mesh: geometry.mesh,
+            late_cover: geometry.late_cover,
             local_aabb: geometry.local_aabb,
             trees,
             tree_model: cubara_render::TreeModel::Oak,

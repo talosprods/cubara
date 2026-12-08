@@ -276,6 +276,7 @@ impl StandIn {
                         layer: -1.0,
                         color: face.colour,
                         open: face.open,
+                        upper: 0.0,
                     });
                 }
                 out.indices.extend_from_slice(&[

@@ -120,6 +120,11 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-08 | Gate eye: hill at #500, the same runs (main: 3,018 / 3,016 FPS, GPU 0.280 / 0.281 ms)¹¹⁸ | 223 of 790 | 215,183 drawn | 3,045 / 3,025 (+0.6%) | 0.188 / 0.167 ms | 0.349 / 0.330 ms | *(this PR)* |
 | 2026-12-08 | Gate eye: flight at #500, the same runs; 0 draws (main: 6,690 / 6,634 FPS, GPU 0.124 / 0.124 ms)¹¹⁸ | 0 | far only | 6,604 / 6,553 (−1.2%) | 0.116 / 0.110 ms | 0.245 / 0.216 ms | *(this PR)* |
 | 2026-12-08 | **Cold start** at #500, `--bench walk --world <fresh>`, 2 fresh worlds: far terrain drawn to the horizon after 8.99 / 9.09 s, everything loaded and the fog at rest after 12.85 / 12.98 s¹¹⁸ | -- | -- | -- | -- | -- | *(this PR)* |
+| 2026-12-08 | **Gate eye: ground** at #484 (#423: late voxel nodes stand on their envelope, the cover pass), `--bench gate`, 3 runs alternating with main `cef14d7` (main: 3,021 / 3,060 / 3,032 FPS, GPU 0.276 / 0.274 / 0.276 ms; this PR's GPU 0.280 / 0.282 / 0.284 ms, +2.2%)¹²⁴ | 452 of 1,509 | 295,165 drawn | 2,974 / 2,962 / 2,965 (−2.2%) | 0.218 / 0.193 / 0.203 ms | 0.415 / 0.356 / 0.349 ms | *(this PR)* |
+| 2026-12-08 | Gate eye: hill at #484, the same runs (main: 3,067 / 3,033 / 2,994 FPS, GPU 0.273 / 0.278 / 0.284 ms; this PR's GPU 0.284 / 0.287 / 0.282 ms)¹²⁴ | 223 of 790 | 215,183 drawn | 2,976 / 2,925 / 3,000 (−1.9%) | 0.195 / 0.176 / 0.207 ms | 0.356 / 0.339 / 0.360 ms | *(this PR)* |
+| 2026-12-08 | Gate eye: flight at #484, the same runs; 0 draws (main: 6,498 / 6,700 / 6,679 FPS)¹²⁴ | 0 | far only | 6,611 / 6,594 / 6,644 (−1.0%) | 0.104 / 0.108 / 0.114 ms | 0.224 / 0.250 / 0.245 ms | *(this PR)* |
+| 2026-12-08 | `--bench 64` at #484, 2 runs alternating with main (main: 1,479 / 1,507 FPS, CPU 0.096 / 0.091 ms, GPU 0.615 / 0.615 ms; this PR's GPU 0.627 / 0.632 ms, +2.4%)¹²⁴ | 1,695 | 989,450 drawn | 1,447 / 1,445 (−3.1%) | 0.102 / 0.107 ms | 0.255 / 0.234 ms | *(this PR)* |
+| 2026-12-08 | **Slow machine** (×10) at #484, `a_slow_machine_shows_no_land_drawn_before_as_nothing`, 1 run each: FLICKER 68 frames, worst 2 px (main: 293 frames, worst 13 px)¹²⁴ | -- | -- | -- | -- | -- | *(this PR)* |
 
 ### macOS — Apple M3, 8 GB (integrated GPU, Metal)
 
@@ -3648,3 +3653,48 @@ The re-run was on 2026-12-02, 22:21-23:22, on a quiet machine with no agents run
   - Two runs of `--bench walk --world <fresh temp dir>`.
   - The `COLD START:` line read 8.99 and 9.09 s to the far terrain drawn to the horizon, and 12.85 and 12.98 s to everything loaded with the fog at rest.
   - So on main a fresh world shows the voxel box's hard edge against the sky for about 9 s on this machine. With this PR, that span is fogged instead.
+
+¹²⁴ **#423 (PR #484, way out c) on the Windows laptop, 2026-12-08, 16:43-17:59 and 20:02-20:14 UTC.**
+
+- **Setup.** The same agent-free session on AC power as footnote ¹²³. The binaries are main `cef14d7` (A) and #484 `f0ff4f1` (D). Each ran with the bench worktree checked out at its own commit.
+- **What it buys, on the slow machine** (×10, one run each, release `--ignored` test):
+
+  | | main | #484 |
+  |---|---:|---:|
+  | FLICKER frames (worst) | 293 (13 px) | **68 (2 px)** |
+  | HOLES frames | 290 | 68 |
+  | STALE kept frames | 28 | 12 |
+  | loading mean | 8.60% | 13.89% |
+  | POPS max | 5,693 px | 18,473 px |
+  | SWAP LAG p50 / p99 | 6.5 / 13.0 s | 6.4 / 13.0 s |
+  | ARENA OVERFLOWS | 0 | 0 |
+
+  - The 68 frames left are the far terrain's rows, which are #478.
+  - The loading share and the one larger pop are measured, not explained.
+- **What it costs at rest.** #484 draws no cover at rest, but its trees read how late their node stands, through one more vertex attribute and the origins group's second binding.
+  - **GPU/frame:** +2.2% at the ground eye (0.282 against 0.276 ms, medians) and +2.4% in `--bench 64` (0.630 against 0.615 ms). Both exceed either side's spread. At the hill eye, +0.006 ms is inside main's own spread of 0.011 ms.
+  - **FPS:** −1% to −3%.
+  - **CPU/frame:** within the build-to-build spread of ¹²³.
+- **Memory.** The arena holds the covers beside the meshes:
+  - gate ground: 3,426,554 vertices against 3,044,042 (+12.6%);
+  - hill: +17.8%;
+  - `--bench 64`: 3,588,689 against 3,189,217 (+12.5%);
+  - the slow flight: 9,573,375 against 8,586,438 (+11.5%).
+- **Frame work in flight** (work p99.9, two runs each, A D D A):
+
+  | flight | main | #484 |
+  |---|---|---|
+  | low (`--eye 8,120,8`) | 6.9 / 6.7 ms | 8.9 / 8.5 ms |
+  | high (`--eye 8,400,8`) | 8.3 / 6.8 ms | 9.8 / 7.9 ms |
+  | down (`--eye 8,450,8`) | 4.5 / 10.0 ms | 10.0 / 8.2 ms |
+  | toward the peak | 8.2 / 8.7 ms | 16.9 / 12.8 ms |
+
+  - Confirmed by the spread rule: the low flight, about +2 ms, and toward the peak, about +6 ms. Run 1 toward the peak had 3 frames over 16.7 ms.
+  - HOLES and FLICKER are 0 in every flight on both sides.
+  - The likely cause is the mesh worker's extra pass and the 9-19% more it uploads for a coarse node. That is not split out.
+- **Walk** (A D D A): frame p99 7.5 / 7.5 ms against 7.7 / 12.4 ms. Cold start: 10.36 / 10.23 s against 10.31 / 10.37 s to the far terrain drawn. Both are unchanged.
+- **Verdict:**
+  - The slow machine's flicker falls by 77%, to the far terrain's rows.
+  - Price at rest: about 2% GPU at the gate eyes, and about 12% more arena.
+  - Price in flight: a heavier p99.9 tail toward the peak.
+  - The at-rest GPU cost is the lever left: the trees could read how late their node stands only while some node does.

@@ -25,6 +25,7 @@
 //! [`AnisoChunk`] (level > 0), not a rewrite of either.
 
 use crate::block::BlockId;
+use crate::late_cover::Envelope;
 use crate::mesh::Mesh;
 use crate::storage::ChunkStorage;
 use crate::voxel::{greedy_mesh_morph, Chunk, MeshContext, MorphColumns};
@@ -49,6 +50,11 @@ pub struct AnisoChunk {
     /// of its ground ([`with_tops`](Self::with_tops)); `None` for a lattice
     /// drawn as it is stored.
     tops: Option<Box<[i16]>>,
+    /// Per column (`z * nx + x`), the node-local face row of the highest
+    /// level-0 column under it ([`with_envelope`](Self::with_envelope)):
+    /// what its top faces rise to when the node is drawn late (issue #423).
+    /// `None` for a lattice made without one.
+    envelope: Option<Box<[i16]>>,
 }
 
 impl AnisoChunk {
@@ -86,6 +92,7 @@ impl AnisoChunk {
             scale,
             storage: ChunkStorage::from_ids(&ids),
             tops: None,
+            envelope: None,
         }
     }
 
@@ -113,6 +120,34 @@ impl AnisoChunk {
         );
         self.tops = Some(tops.into_boxed_slice());
         self
+    }
+
+    /// **Carry each column's envelope** (issue #423;
+    /// `docs/PHASE3_ARCHITECTURE.md` §9.23): per column (`z * nx + x`), the
+    /// node-local face row of the highest level-0 column under it -- the
+    /// one above that column's top block. Worked out where the node's
+    /// ground is ([`cubara_world::WorldGen::cell_envelope`]'s rule, over
+    /// the columns its generation has read already), and read by the
+    /// cover's [`LateCover::of`](crate::LateCover::of) through
+    /// [`envelope`](Self::envelope).
+    pub fn with_envelope(mut self, rows: Vec<i16>) -> Self {
+        assert_eq!(
+            rows.len(),
+            self.dims[0] * self.dims[2],
+            "one envelope row per column"
+        );
+        self.envelope = Some(rows.into_boxed_slice());
+        self
+    }
+
+    /// The envelope [`with_envelope`](Self::with_envelope) gave this
+    /// lattice, as the mesher takes it; `None` without one.
+    pub fn envelope(&self) -> Option<Envelope> {
+        self.envelope.as_ref().map(|rows| Envelope {
+            n: self.dims[0] as i32,
+            cell: self.scale[0],
+            rows: rows.iter().map(|&r| r as i32).collect(),
+        })
     }
 
     /// The lattice the mesh is built on, and the one a border sample is
@@ -290,6 +325,16 @@ impl NodeChunk {
         }
     }
 
+    /// What this node's top faces rise to when it is drawn late
+    /// ([`AnisoChunk::envelope`], issue #423); `None` at level 0, which
+    /// nothing finer replaces.
+    pub fn envelope(&self) -> Option<Envelope> {
+        match self {
+            NodeChunk::Uniform(_) => None,
+            NodeChunk::Aniso(a) => a.envelope(),
+        }
+    }
+
     /// Blocks per cell of [`mesh_dims`](Self::mesh_dims)' lattice.
     pub fn mesh_scale(&self) -> [i32; 3] {
         match self {
@@ -377,6 +422,140 @@ mod tests {
 
     fn zero_layer(_: &str) -> u32 {
         0
+    }
+
+    /// Issue #423 (§9.23): a top face's rise is the highest envelope row
+    /// over the lattice columns it covers less its own row; the cover holds
+    /// a copy of the corners of every top that rises and of nothing else,
+    /// each corner the quad's own with the face's extent beside it; and
+    /// building it leaves the mesh the main pass draws as the mesher made it.
+    #[test]
+    fn a_top_face_rises_to_the_highest_envelope_row_it_covers() {
+        use crate::late_cover::LateCover;
+        let registry = registry();
+        let ctx = MeshContext {
+            registry: &registry,
+            layer_of: &zero_layer,
+        };
+        // A level-2-like lattice, cells 4 blocks wide, rows one block tall:
+        // a 4 x 4 plain at row 2 (top faces at row 3) with one column a
+        // step higher, so the greedy mesher merges the plain's tops into a
+        // few wide quads around it.
+        let (n, cell) = (4usize, 4i32);
+        let ground = |x: usize, z: usize| if (x, z) == (2, 1) { 3 } else { 2 };
+        let chunk = AnisoChunk::from_fn([n, 8, n], [cell, 1, cell], |x, y, z| {
+            if y <= ground(x, z) {
+                BlockId::STONE
+            } else {
+                BlockId::AIR
+            }
+        });
+        // Every column's envelope row, all different, some under the top.
+        let rows: Vec<i16> = (0..n * n).map(|i| [2i16, 3, 4, 9, 5, 7][i % 6]).collect();
+        let chunk = chunk.with_envelope(rows.clone());
+        let envelope = chunk.envelope().expect("an envelope");
+        assert_eq!((envelope.n, envelope.cell), (n as i32, cell));
+        let node = NodeChunk::Aniso(chunk);
+        let built = node.build_mesh(&ctx);
+        let cover = LateCover::of(&built, &envelope);
+
+        // What rises, worked out here from the mesher's quads: per top its
+        // quad, its low corner, its extent (along z, along x) and its rise.
+        let mut tops = 0;
+        let mut want = Vec::new();
+        for (q, quad) in built.quads().enumerate() {
+            if quad[0].face() != crate::mesh::Face::PosY {
+                continue;
+            }
+            tops += 1;
+            let (x0, x1) = (
+                quad.iter().map(|v| v.x()).min().unwrap(),
+                quad.iter().map(|v| v.x()).max().unwrap(),
+            );
+            let (z0, z1) = (
+                quad.iter().map(|v| v.z()).min().unwrap(),
+                quad.iter().map(|v| v.z()).max().unwrap(),
+            );
+            let row = quad[0].y() as i32;
+            let mut high = row;
+            for z in (z0 / cell as u32)..(z1 / cell as u32) {
+                for x in (x0 / cell as u32)..(x1 / cell as u32) {
+                    high = high.max(rows[(z * n as u32 + x) as usize] as i32);
+                }
+            }
+            if high > row {
+                want.push((
+                    q,
+                    (x0, row as u32, z0),
+                    (z1 - z0, x1 - x0),
+                    (high - row) as u32,
+                ));
+            }
+        }
+        assert!(tops >= 3, "the plain merges around the step: {tops} tops");
+        assert!(
+            !want.is_empty() && want.len() < tops,
+            "{} of {tops} tops rise: the fixture shows both",
+            want.len()
+        );
+
+        // The cover is those tops, in the mesher's order, and nothing else.
+        assert_eq!(cover.tops(), want.len(), "every top that rises, no other");
+        assert_eq!(cover.indices.len(), want.len() * 6);
+        assert_eq!(
+            cover.max_rise(),
+            want.iter().map(|w| w.3).max().unwrap(),
+            "the most any top rises"
+        );
+        for (k, (copy, &(q, low, extent, rise))) in cover.vertices.chunks(4).zip(&want).enumerate()
+        {
+            let quad = built.quads().nth(q).unwrap();
+            assert_eq!(copy[0].position(), low, "top {k}: its low corner first");
+            assert_eq!(
+                cover.indices[k * 6..k * 6 + 6],
+                [0, 1, 2, 2, 3, 0].map(|i| (k * 4) as u32 + i)
+            );
+            for v in copy {
+                assert_eq!(v.rise(), rise, "top {k} over {low:?}, {extent:?}");
+                assert_eq!(v.extent(), extent, "top {k}: its extent at every corner");
+                // Each copy is one of the quad's own corners: the one
+                // standing where its side bits say, with that corner's
+                // shade, texture and morph.
+                let (x, y, z) = v.position();
+                let (high_z, high_x) = v.high();
+                assert_eq!(
+                    (x, z),
+                    (
+                        low.0 + if high_x { extent.1 } else { 0 },
+                        low.2 + if high_z { extent.0 } else { 0 }
+                    ),
+                    "top {k}: a corner stands on the side it says"
+                );
+                let own = quad
+                    .iter()
+                    .find(|c| (c.x(), c.y(), c.z()) == (x, y, z))
+                    .expect("a corner of the quad");
+                assert_eq!(
+                    v.shading(),
+                    (
+                        own.ao(),
+                        own.ao_width_log2(),
+                        own.tex_layer(),
+                        own.morph_level(),
+                        own.morph_delta()
+                    )
+                );
+            }
+            let sides: std::collections::BTreeSet<_> = copy.iter().map(|v| v.high()).collect();
+            assert_eq!(sides.len(), 4, "top {k}: its four corners, each once");
+        }
+
+        // The mesh the main pass draws is the mesher's, to the bit: the
+        // cover is a copy, and building it writes nothing.
+        let again = node.build_mesh(&ctx);
+        assert_eq!(built.vertices, again.vertices);
+        assert_eq!(built.indices, again.indices);
+        assert_eq!(built.face_indices, again.face_indices);
     }
 
     /// Issue #423: a lattice with rows taller than a block, cut off at its

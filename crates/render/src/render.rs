@@ -1810,7 +1810,8 @@ impl Renderer {
         // frustum, re-filtering which resident node's trees actually draw
         // this frame -- cheap even every frame, since what it re-uploads is
         // at most a few hundred `[f32; 3]`s.
-        self.trees.prepare(&self.device, &self.queue, &self.frustum);
+        self.trees
+            .prepare(&self.device, &self.queue, &self.frustum, self.arena.late());
         let encoding = Instant::now();
         work.trees = encoding - listing_trees;
 
@@ -2244,8 +2245,32 @@ pub fn camera_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout 
 /// group (it's tied to chunk residency); this layout is shared between that
 /// and the pipeline so the two stay structurally compatible.
 pub fn origins_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let storage = |binding| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::VERTEX,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("node-origins-bgl"),
+        // 0: each node's origin; 1: how late each node stands (issue #423,
+        // `crate::late`), which the cover pass and the trees read.
+        entries: &[storage(0), storage(1)],
+    })
+}
+
+/// The dissolve's covers, `@group(3)` in `dissolve.wgsl` (issue #492): one
+/// read-only storage buffer the vertex stage reads. It was the origins'
+/// layout while that had one binding; the origins group now carries how
+/// late each node stands beside them (issue #423), so the covers have
+/// their own.
+pub fn covers_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("node-covers-bgl"),
         entries: &[wgpu::BindGroupLayoutEntry {
             binding: 0,
             visibility: wgpu::ShaderStages::VERTEX,
@@ -2256,6 +2281,91 @@ pub fn origins_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout
             },
             count: None,
         }],
+    })
+}
+
+/// The cover pass's vertex entry points in `cover.wgsl`, in the order its
+/// pipelines are built and drawn: the raised face, the wall across x and
+/// the wall across z.
+pub const COVER_ENTRY_POINTS: [&str; 3] = ["vs_cover_top", "vs_cover_wall_x", "vs_cover_wall_z"];
+
+/// The cover pass's pipelines (`cover.wgsl`, issue #423): the terrain's
+/// vertex layout and bind groups, over the cover's own copy of each rising
+/// top's corners (`cubara_voxel::LateCover`). **Three, differing only in
+/// their vertex entry point** ([`COVER_ENTRY_POINTS`]): each draws one face
+/// of every top's box -- the face raised, or a wall on the eye's side --
+/// and only where it faces the eye, which the shader decides (a wall's
+/// winding is not kept, so the rasterizer culls nothing). Which face is the
+/// pipeline's, not an instance's: the shader reads no `instance_index`, so
+/// the arena draws the cover indirectly like the terrain
+/// (`ChunkArena::encode_late_covers`; §9.23 says what the instanced draw
+/// did on macOS CI's adapter). Lit from the frame uniform like the trees
+/// (no `override` constants), so a lighting change rebuilds nothing here.
+/// How late each node stands is the origins group's second binding
+/// ([`origins_bind_group_layout`]).
+pub fn build_cover_pipelines(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    camera_bgl: &wgpu::BindGroupLayout,
+    origins_bgl: &wgpu::BindGroupLayout,
+    textures_bgl: &wgpu::BindGroupLayout,
+) -> [wgpu::RenderPipeline; 3] {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("cover-shader"),
+        source: wgpu::ShaderSource::Wgsl(crate::haze::COVER_WGSL.into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("cover-layout"),
+        bind_group_layouts: &[Some(camera_bgl), Some(origins_bgl), Some(textures_bgl)],
+        immediate_size: 0,
+    });
+    COVER_ENTRY_POINTS
+        .map(|entry_point| build_cover_pipeline(device, format, &shader, &layout, entry_point))
+}
+
+/// One of [`build_cover_pipelines`]' three: the face `entry_point` draws.
+fn build_cover_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    entry_point: &str,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("cover-pipeline"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some(entry_point),
+            buffers: &[Some(vertex_layout())],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_cover"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
     })
 }
 
@@ -2415,6 +2525,7 @@ pub(crate) fn build_dissolve_shader_and_layout(
     });
     let camera_bgl = camera_bind_group_layout(device);
     let origins_bgl = origins_bind_group_layout(device);
+    let covers_bgl = covers_bind_group_layout(device);
     let textures_bgl = crate::materials::bind_group_layout(device);
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("dissolve-layout"),
@@ -2422,7 +2533,7 @@ pub(crate) fn build_dissolve_shader_and_layout(
             Some(&camera_bgl),
             Some(&origins_bgl),
             Some(&textures_bgl),
-            Some(&origins_bgl),
+            Some(&covers_bgl),
         ],
         immediate_size: 0,
     });
@@ -2687,13 +2798,14 @@ pub fn build_figure_pipeline(
     })
 }
 
-const TREE_VERTEX_ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+const TREE_VERTEX_ATTRS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
     0 => Float32x3, // position
     1 => Float32x3, // normal
     2 => Float32x2, // uv
     3 => Float32,   // layer
     4 => Float32x3, // color
     5 => Float32,   // open
+    9 => Float32,   // upper: lifted when the node is drawn late (#423)
 ];
 
 /// One tree-model vertex (`crate::trees::TreeVertex`): local position,
@@ -2707,9 +2819,10 @@ pub const fn tree_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
-const TREE_INSTANCE_ATTRS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![
+const TREE_INSTANCE_ATTRS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![
     6 => Float32x3, // position, relative to the node's origin
     7 => Uint32,    // node_index into `node_origins`, and the morph
+    8 => Float32,   // rise: how far it sweeps up when its node is late (#423)
 ];
 
 /// One tree instance (`crate::trees::TreeInstance`): a node-relative
@@ -3064,10 +3177,12 @@ struct ArenaSink<'a> {
     removed: u32,
 }
 
-/// What a node's geometry writes to the arena: its vertices and indices.
-fn mesh_bytes(mesh: &cubara_voxel::Mesh) -> u64 {
+/// What a node's geometry writes to the arena: its vertices and indices,
+/// and its late cover's (issue #423: 88 bytes per top that rises).
+fn mesh_bytes(mesh: &cubara_voxel::Mesh, late_cover: &cubara_voxel::LateCover) -> u64 {
     (mesh.vertices.len() * std::mem::size_of::<Vertex>()
         + mesh.indices.len() * std::mem::size_of::<u32>()) as u64
+        + late_cover.bytes()
 }
 
 impl Sink<MeshedNode> for ArenaSink<'_> {
@@ -3089,17 +3204,18 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
         // requeued. Cheap either way -- a node's own tree list
         // is at most a handful of positions.
         let (trees, tree_model) = (node.trees.clone(), node.tree_model);
-        let placed = self.arena.insert(
+        let placed = self.arena.insert_covered(
             self.queue,
             id,
             node.origin,
             node.scale,
             &node.mesh,
+            &node.late_cover,
             node.local_aabb,
         );
         if placed {
             self.placed += 1;
-            self.placed_bytes += mesh_bytes(&node.mesh);
+            self.placed_bytes += mesh_bytes(&node.mesh, &node.late_cover);
             // Where its slide puts it: below its place if it replaces drawn
             // nodes and rises, where it was if it slid already (#380).
             let lift = self.fades.arrive(id, node.rise, resident);
@@ -3483,12 +3599,14 @@ mod tests {
                     base,
                     height: 5,
                     morph: 0,
+                    rise: 0,
                 })
                 .collect(),
             id,
             origin: [0, 0, 0],
             scale: 1.0,
             mesh,
+            late_cover: cubara_voxel::LateCover::default(),
             local_aabb: crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(32.0)),
             tree_model: crate::trees::TreeModel::Oak,
             rise: 0.0,
@@ -3623,6 +3741,176 @@ mod tests {
         r.arena.set_lift(id, 0.0);
         let (origin, aabb) = at(&r);
         assert_eq!((origin[1], aabb.min.y), (32.0 - 4096.0, 32.0 - 4096.0));
+    }
+
+    /// **A node stands late only while it is late, and its slot goes back
+    /// to rest** (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.23): how late
+    /// a node stands is kept by its origin slot (`node_late`, which the
+    /// cover pass and the trees read), set on every frame it stands late and
+    /// put back to 0 on the first frame it does not -- when the eye moves
+    /// off, and when the node goes and another takes its slot. A slot left
+    /// late would sweep the next node's trees up at rest. And the cover's
+    /// own copy of the rising tops' corners comes and goes with its node:
+    /// in the arena's usage while it is resident, given back whole when it
+    /// leaves.
+    #[test]
+    fn a_node_stands_late_only_while_it_is_late_and_its_slot_goes_back_to_rest() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
+        // Over a level-3 node at the origin, looking down into it.
+        let pose = CameraPose {
+            eye: glam::DVec3::new(64.0, 150.0, 64.0),
+            look_dir: glam::Vec3::new(0.3, -1.0, 0.2).normalize(),
+        };
+        let name = "a_node_stands_late_only_while_it_is_late_and_its_slot_goes_back_to_rest";
+        let Some((mut r, _assets)) = Renderer::offscreen(16, 16, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu(name);
+            return;
+        };
+        // One top face over the node's first cell at row 10, and an envelope
+        // 30 blocks over it: a cover of one top.
+        let top = |x: u32, z: u32, u_max, v_max| {
+            cubara_voxel::Vertex::new(x, 10, z, 3, cubara_voxel::Face::PosY, 0, z, x)
+                .with_corner(u_max, v_max)
+        };
+        let mut mesh = cubara_voxel::Mesh {
+            vertices: vec![
+                top(0, 0, false, false),
+                top(0, 8, true, false),
+                top(8, 8, true, true),
+                top(8, 0, false, true),
+            ],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Default::default()
+        };
+        mesh.group_by_face();
+        let envelope = cubara_voxel::Envelope {
+            n: 16,
+            cell: 8,
+            rows: vec![40; 256],
+        };
+        let cover = cubara_voxel::LateCover::of(&mesh, &envelope);
+        assert_eq!((cover.tops(), cover.max_rise()), (1, 30));
+        let local = crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(128.0));
+        let covered = NodeId {
+            level: 3,
+            pos: [0, 0, 0],
+        };
+        // Beside it, the same mesh with no cover: a node that never rises.
+        let flat = NodeId {
+            level: 3,
+            pos: [1, 0, 0],
+        };
+        let empty = r.arena.usage();
+        assert!(r
+            .arena
+            .insert_covered(&r.queue, covered, [0, 0, 0], 1.0, &mesh, &cover, local));
+        assert!(r
+            .arena
+            .insert(&r.queue, flat, [128, 0, 0], 1.0, &mesh, local));
+        let slot = |r: &Renderer, id| r.arena.node_index(id).expect("resident") as usize;
+        let (covered_slot, flat_slot) = (slot(&r, covered), slot(&r, flat));
+        // The cover's four vertices and six indices beside the two meshes'.
+        assert_eq!(r.arena.late_cover_usage(), (4, 6));
+        let usage = r.arena.usage();
+        assert_eq!(
+            (
+                usage.vertices_used - empty.vertices_used,
+                usage.indices_used - empty.indices_used
+            ),
+            (4 + 4 + 4, 6 + 6 + 6),
+            "two meshes and one cover"
+        );
+        let offsets = r.arena.slot_offsets();
+
+        // The game's level-2 band alone: a level-3 node this near stands
+        // wholly late.
+        let late = MorphParams {
+            bands: [None, None, Some((416.0, 480.0)), None],
+            squash: 2.0,
+            shift: 48.0,
+        };
+        let frame = |r: &mut Renderer, morph: MorphParams| {
+            r.set_morph(morph);
+            r.render(
+                pose,
+                None,
+                None,
+                &[],
+                crate::scene::Hud {
+                    hotbar: None,
+                    panel: None,
+                    health: None,
+                    crosshair: false,
+                    menu: None,
+                },
+                0.0,
+            );
+        };
+        let at_rest = |r: &Renderer, when: &str| {
+            assert_eq!(r.arena.late_covers(), 0, "{when}: a cover drawn at rest");
+            let late: Vec<usize> = (0..r.arena.late().len())
+                .filter(|&i| r.arena.late()[i] != 0.0)
+                .collect();
+            assert!(late.is_empty(), "{when}: slots {late:?} left late");
+        };
+
+        frame(&mut r, MorphParams::OFF);
+        at_rest(&r, "before anything stood late");
+
+        frame(&mut r, late);
+        assert_eq!(r.arena.late()[covered_slot], 1.0, "the covered node");
+        assert_eq!(
+            r.arena.late()[flat_slot],
+            0.0,
+            "a node with nothing to raise"
+        );
+        assert_eq!(r.arena.late_covers(), 1, "one late node in view, one draw");
+        // A second late frame keeps it late, once.
+        frame(&mut r, late);
+        assert_eq!(r.arena.late()[covered_slot], 1.0);
+        assert_eq!(r.arena.late_covers(), 1);
+
+        // The eye's band moves off: back at rest, the slot back to 0.
+        frame(&mut r, MorphParams::OFF);
+        at_rest(&r, "after standing late");
+
+        // Late again, and then the node goes while it stands late: the node
+        // that takes its slot (the free list hands the last one back first)
+        // does not inherit how late it stood.
+        frame(&mut r, late);
+        assert_eq!(r.arena.late()[covered_slot], 1.0);
+        r.arena.remove(covered);
+        let heir = NodeId {
+            level: 3,
+            pos: [0, 0, 1],
+        };
+        assert!(r
+            .arena
+            .insert(&r.queue, heir, [0, 0, 128], 1.0, &mesh, local));
+        assert_eq!(slot(&r, heir), covered_slot, "the freed slot, taken again");
+        assert_eq!(
+            r.arena.late_cover_usage(),
+            (0, 0),
+            "the cover left with its node"
+        );
+        frame(&mut r, late);
+        at_rest(
+            &r,
+            "after a late node's slot was taken by a node that does not rise",
+        );
+
+        // And the cover's room was given back whole: the same nodes put
+        // back land where they were.
+        r.arena.remove(heir);
+        r.arena.remove(flat);
+        assert!(r
+            .arena
+            .insert_covered(&r.queue, covered, [0, 0, 0], 1.0, &mesh, &cover, local));
+        assert!(r
+            .arena
+            .insert(&r.queue, flat, [128, 0, 0], 1.0, &mesh, local));
+        assert_eq!(r.arena.slot_offsets(), offsets, "the cover's room leaked");
     }
 
     /// **A flush writes the sliding nodes' origins, and of the slots between
@@ -3998,6 +4286,7 @@ mod tests {
                     indices: vec![0, 1, 2, 0, 2, 3],
                     ..Default::default()
                 },
+                late_cover: cubara_voxel::LateCover::default(),
                 local_aabb: crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(16.0)),
                 trees: Vec::new(),
                 tree_model: crate::trees::TreeModel::Oak,
@@ -4081,6 +4370,7 @@ mod tests {
                     indices: vec![0, 1, 2, 0, 2, 3],
                     ..Default::default()
                 },
+                late_cover: cubara_voxel::LateCover::default(),
                 local_aabb: crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(16.0)),
                 trees: Vec::new(),
                 tree_model: crate::trees::TreeModel::Oak,
@@ -4149,6 +4439,7 @@ mod tests {
                     indices: [0, 1, 2, 0, 2, 3].repeat(quads),
                     ..Default::default()
                 },
+                late_cover: cubara_voxel::LateCover::default(),
                 local_aabb: crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(16.0)),
                 trees: Vec::new(),
                 tree_model: crate::trees::TreeModel::Oak,
@@ -4550,6 +4841,7 @@ mod tests {
                 indices: vec![0, 1, 2, 0, 2, 3],
                 ..Default::default()
             },
+            late_cover: cubara_voxel::LateCover::default(),
             local_aabb: crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(16.0)),
             tree_model: crate::trees::TreeModel::Oak,
             rise: 0.0,
