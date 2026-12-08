@@ -44,7 +44,7 @@ mod uploads;
 
 pub use anchor::Anchor;
 pub use arena::{
-    faces_facing, node_floor, ArenaCapacity, ArenaUsage, ChunkArena, MeshedNode, NodeId,
+    faces_facing, node_floor, ArenaCapacity, ArenaUsage, ChunkArena, LiftFlush, MeshedNode, NodeId,
 };
 pub use culling::{Aabb, Frustum};
 pub use dissolve::{Transition, DITHER_FADE};
@@ -71,7 +71,7 @@ pub use render::{
 };
 pub use scene::HealthView;
 pub use scene::{
-    FurnaceGauges, GpuTimestamps, HotbarSlot, HotbarView, Hud, PanelView, SceneFrame,
+    Encoded, FurnaceGauges, GpuTimestamps, HotbarSlot, HotbarView, Hud, PanelView, SceneFrame,
     SceneRenderer, TreeDraw,
 };
 pub use text::TextRenderer;
