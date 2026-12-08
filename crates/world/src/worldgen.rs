@@ -1883,6 +1883,27 @@ impl WorldGen {
         Self::coarse_open(row, v, cell.water_top, level_0_seals) == Level0::Sealed
     }
 
+    /// Whether a coarse node whose rows are `v` blocks tall holds **water**
+    /// at block row `y` of `cell`, where it does not draw the block solid
+    /// ([`cell_draws_solid`](Self::cell_draws_solid), which is asked first):
+    /// [`coarse_open`](Self::coarse_open), the rule
+    /// [`generate_aniso`](Self::generate_aniso) fills a node's open rows by.
+    /// What a neighbouring node needs to know whether its own water ends at
+    /// the border or goes on (issue #341), without generating the node.
+    ///
+    /// Above the cell's top a node is read to the block -- rows one block
+    /// tall are, and taller ones are cut there with the water over them
+    /// ([`AnisoChunk::with_water`]) -- and under it, in a row a cave has
+    /// carved, by the stored row.
+    pub fn cell_holds_water(cell: &CellGround, y: i32, v: i32) -> bool {
+        let (row, v) = if y > cell.top {
+            (y, 1)
+        } else {
+            (y.div_euclid(v) * v, v)
+        };
+        Self::coarse_open(row, v, cell.water_top, || false) == Level0::Water
+    }
+
     /// What a column is made of `depth` blocks below its own surface
     /// (`depth = surface - y`): the surface block at the surface, soil for
     /// the next [`SOIL_DEPTH`], stone beneath. **The one depth rule**: level

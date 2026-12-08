@@ -134,9 +134,9 @@ pub enum RenderPass {
     /// The one opaque pass every block before 3.1 is drawn in.
     #[default]
     Opaque,
-    /// The translucent water pass (#341). Until it lands a block of this
-    /// pass is not drawn at all: it is not solid, and the mesher draws a
-    /// face only for a solid cell.
+    /// The translucent water pass (#341): the mesher's second output
+    /// ([`NodeMesh::water`](crate::NodeMesh)), a face wherever a cell of
+    /// this pass meets one that is neither of this pass nor solid.
     Water,
 }
 

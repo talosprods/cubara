@@ -10,8 +10,8 @@
 use glam::Vec3;
 
 use crate::aniso::NodeChunk;
-use crate::mesh::Mesh;
-use crate::voxel::{Chunk, MeshContext};
+use crate::mesh::{Mesh, NodeMesh};
+use crate::voxel::{Beside, Chunk, MeshContext};
 
 /// An axis-aligned bounding box. Which space it is in is the holder's to
 /// say: [`build_mesh_bounded`] gives node-local ones, [`Aabb::translated`]
@@ -126,38 +126,63 @@ pub fn build_mesh_bounded_occluded_node(
     occluded: impl Fn(i32, i32, i32) -> bool,
     may_be_solid: impl Fn(i32, i32, i32) -> bool,
 ) -> Option<(Mesh, Aabb)> {
-    build_mesh_bounded_occluded_node_morph(
+    build_node_bounded(
         chunk,
         ctx,
         occluded,
         may_be_solid,
         |_, _, _| false,
+        |_, _, _| Beside::Open,
         None,
     )
+    .opaque
 }
 
+/// What the mesher makes of a node, as a renderer takes it (issue #341): the
+/// opaque mesh with its node-local bounds, and the water mesh -- either may
+/// be missing, and a node of the open sea above its bed has water only.
+///
+/// The water has no bounds because nothing culls it: all of it is one draw
+/// (issue #341, decision 3).
+#[derive(Default)]
+pub struct BoundedNode {
+    /// The opaque mesh and its bounds; `None` when the node has no opaque
+    /// face.
+    pub opaque: Option<(Mesh, Aabb)>,
+    /// The water mesh; `None` when the node has no water face.
+    pub water: Option<Mesh>,
+}
+
+/// The whole mesher pass over a node ([`NodeChunk::build_mesh_morph`]):
 /// [`build_mesh_bounded_occluded_node`] with the distance morph baked in
-/// where `morph` is given (issue #380's study): the bounds then hold every
-/// vertex both where it is built and where the morph can take it.
-pub fn build_mesh_bounded_occluded_node_morph(
+/// where `morph` is given (issue #380's study) -- the opaque mesh's bounds
+/// then hold every vertex both where it is built and where the morph can
+/// take it -- the ambient occlusion shaded across the border by
+/// `outside_solid`, and the node's water, with `beside` the neighbours' word
+/// on the cells just outside it ([`Beside`]).
+pub fn build_node_bounded(
     chunk: &NodeChunk,
     ctx: &MeshContext,
     occluded: impl Fn(i32, i32, i32) -> bool,
     may_be_solid: impl Fn(i32, i32, i32) -> bool,
     outside_solid: impl Fn(i32, i32, i32) -> bool,
+    beside: impl Fn(i32, i32, i32) -> Beside,
     morph: Option<&crate::voxel::MorphColumns>,
-) -> Option<(Mesh, Aabb)> {
-    let mesh = chunk.build_mesh_morph(ctx, occluded, may_be_solid, outside_solid, morph);
-    if mesh.indices.is_empty() {
-        return None;
+) -> BoundedNode {
+    let NodeMesh { opaque, water } =
+        chunk.build_mesh_morph(ctx, occluded, may_be_solid, outside_solid, beside, morph);
+    BoundedNode {
+        opaque: (!opaque.indices.is_empty()).then(|| {
+            let aabb = mesh_aabb(&opaque, Vec3::ONE);
+            (opaque, aabb)
+        }),
+        water: (!water.indices.is_empty()).then_some(water),
     }
-    let aabb = mesh_aabb(&mesh, Vec3::ONE);
-    Some((mesh, aabb))
 }
 
 /// The node-local bounds of `mesh`'s vertex positions, scaled per axis by
 /// `scale` -- the one "mesh + scale -> AABB" computation
-/// [`build_mesh_bounded_occluded`] and [`build_mesh_bounded_occluded_node`]
+/// [`build_mesh_bounded_occluded`] and [`build_node_bounded`]
 /// both reduce to (`ARCHITECTURE.md` Rule 5), so a future third caller has
 /// one place to share rather than a second copy of the loop. Exact: lattice
 /// positions are small integers and `scale` is a power of two.
