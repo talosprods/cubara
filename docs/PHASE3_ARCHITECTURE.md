@@ -3641,6 +3641,7 @@ sees it further from the trees than the summed faces at 2.2 km.
 | the trees handed to the GPU hold every tree a frame from an eye within the margin shows, over random eyes and views at 1080 and 1664 rows | `the_trees_in_reach_hold_every_tree_a_frame_within_the_margin_shows` |
 | they are worked out again only when they can change: never for a standing eye or a patch beyond reach | `the_trees_in_reach_are_worked_out_again_only_when_they_can_change`, `the_far_trees_are_worked_out_again_only_when_they_can_change` |
 | the window's frame hands the trees in reach to the GPU, at the frame's own height | `a_frame_hands_the_far_trees_in_reach_to_the_gpu` |
+| none is drawn while none of the far terrain is: the frame is the one with no far trees | `the_far_trees_are_not_drawn_while_the_far_terrain_is_not` |
 | a tree is whole to 1.3 to 1.9 km at 1080 rows and gone at 1.6 to 2.2 km (`FULL_PX`, `GONE_PX`) | `a_tree_fades_between_full_and_gone_by_its_size_on_screen` |
 | the shader drops only trees off screen: never one whose box the frustum can see, at either aspect | `the_shader_drops_only_trees_off_screen` |
 
@@ -3677,6 +3678,11 @@ fell to Low. Three changes since:
 - **The far trees' shader compiles on DX12**: the first wrote a corner's
   coordinates through a varying index (`p[axis] = ...`), which DX12's shader
   compiler cannot address; the corner is now a mask.
+- **Not underground** (#477): the trees stand on the far terrain, so while
+  none of it can be seen (`Renderer::set_far_shown`, #424) they are neither
+  worked out nor drawn. Before, an eye shut in underground still handed the
+  GPU every tree in reach each frame -- 2,000 to 7,000 at the gate's eyes
+  (the table below), 70,000 to 225,000 vertex shader runs -- all hidden.
 
 **Where the fade ends: the owner's choice after the second quiet bench
 (2026-11-30).** The lead benched the cost cut quietly (M3 on AC, Medium,
@@ -3785,9 +3791,34 @@ trees (§9.6's floor). #380's R6 is for those: **a detail swap slides over
 - **Trees** (amendment C): a node's tree instances go in when its rise is
   complete and out when its hold ends, so the same oak drawn by old and new
   hands over at full height.
-- **Cost** (decision 6): only the sliding nodes' origins are rewritten, in
-  one `write_buffer` per frame of the range they span
-  (`ChunkArena::flush_lifts`); nothing on a frame where nothing slides. On a
+- **Cost** (decision 6): only the sliding nodes' origins change, and
+  they go up from the arena's own copy (`ChunkArena::flush_lifts`);
+  nothing on a frame where nothing slides. Slots are reused
+  last-in-first-out, so the sliding nodes' slots are scattered -- on the
+  low flight 31 of them (p50; 115 at p99) in 26 runs (101) over a range
+  of 1,400 slots (1,788) -- and one write of the range writes mostly
+  slots that did not change. Writing each run alone would write only
+  those, **but wgpu makes a staging buffer for every `write_buffer`**, so
+  a write costs something of its own (#477). Measured on the M3
+  (`render::tests::lift_flush_cost_report`, release, one run, not a quiet
+  machine), CPU a frame: a write a run 0.072 ms at the low flight's p50
+  and 0.258 ms at its p99, one write of the range 0.013 ms (22 KB, 28
+  KB); with 2,000 nodes sliding over all 16,384 slots -- the case #380
+  budgets at 0.05 ms -- 4.97 ms against 0.037 ms (256 KB), and the GPU
+  done 2.3 ms after the submit against 0.16. So runs of sliding slots at
+  most `LIFT_MERGE_GAP` = 1,024 slots apart go up in one write (chosen,
+  not derived: a write costs 2.3 to 5.7 us, a slot's 16 bytes about 1.7
+  ns, so closing a gap is the cheaper up to some 1,400 to 3,400 slots):
+  one write a frame on every slide measured, and clusters further apart
+  than that written apart. `--bench flight` prints a `LIFTS` line: per
+  frame, the bytes of the origins the slides changed, the bytes written
+  and in how many writes, and the bytes one write of the range covers,
+  p50/p99/max. On the low flight: the slides change 512, 1,952 and 2,176
+  bytes, and 22,432, 29,360 and 29,520 go up in 1, 1 and 2 writes -- the
+  range #470 wrote, but split on the rare frame whose slides lie in two
+  clusters; written a run at a time (the first try) the same flight took
+  26, 101 and 113 writes, and the uploads its frames spent 0.28 ms on
+  average against 0.14 (not a quiet machine). On a
   full arena a swap's Remove applies at once -- and, so that nothing it
   covered is left below its place, every node still rising stands at once
   too (`Fades::stand_all`; the issue said only the first half: a hole on a
@@ -3902,7 +3933,8 @@ detail's skyline while a swap is late (§9.13: 14 and 16 pixels measured on
 main; it may show 32).
 
 **Not measured here: the cost.** The gate, the flights' frame times and
-`fade_cost_report` are the lead's quiet bench (the PR's commands).
+`fade_cost_report` are the lead's quiet bench (the PR's commands). The
+flush's own, by gap, is `lift_flush_cost_report` (#477, above).
 
 **Pinned by**: `fade::tests` (each phase of a slide; an edit stands; no
 sink or no room leaves at once; the trees' two moments; a node wanted back
@@ -3923,7 +3955,10 @@ where it is selected -- and decision 9's two interleavings by name
 `arena::tests::a_lifted_nodes_slab_is_its_floors` and
 `the_shaders_find_a_sliding_nodes_slab_from_its_floor`;
 `render::tests::a_lift_lowers_the_origin_and_the_culling_box_and_survives_a_rebase`
-(the lift lives in the slot, §7's S2); and two GPU tests
+(the lift lives in the slot, §7's S2);
+`render::tests::a_flush_writes_the_sliding_nodes_origins_and_only_the_gaps_it_may`,
+`arena::tests::a_flush_closes_only_the_gaps_it_may` and
+`the_lifted_slots_are_the_runs_of_the_slots_set` (#477); and two GPU tests
 (`crates/render/tests/swap_slide.rs`): the issue's CI test of the
 mechanism (`a_one_block_step_slides_instead_of_popping`: one synthetic
 swap, a one-block step against the sky, 1/60 s a frame, 512 x 384: 9,592

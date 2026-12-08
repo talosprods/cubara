@@ -113,6 +113,9 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-11-15 | Underground the far terrain is not drawn — cave eye, far terrain Off⁹¹ | 10 of 28 | 4,409 voxel | ~12,760 | 0.053 ms | 0.205 ms | *(this PR)* |
 | 2026-11-15 | Underground the far terrain is not drawn — eye in solid rock, far terrain High⁹¹ | 1 of 9 | 78 voxel + **0** far drawn | **~29,145** | 0.034 ms | 0.125 ms | *(this PR)* |
 | 2026-11-15 | Underground the far terrain is not drawn — gate eye ground, far terrain High: unchanged⁹¹ | 464 of 1,568 | 213,381 voxel + 720,819 far drawn | ~3,249 | 0.108 ms | 0.279 ms | *(this PR)* |
+| 2026-12-08 | **Gate eye: ground** at #481 (#477: no per-frame work that draws nothing), `--bench gate`, 2 runs alternating with main `45b50d0` (main: 3,091 / 3,046 FPS, GPU 0.269 / 0.280 ms)¹¹⁷ | 452 of 1,509 | 295,165 drawn | 2,999 / 3,041 (−1.6%) | 0.192 / 0.171 ms | 0.324 / 0.292 ms | *(this PR)* |
+| 2026-12-08 | Gate eye: hill at #481, the same runs (main: 3,018 / 3,016 FPS, GPU 0.280 / 0.281 ms)¹¹⁷ | 223 of 790 | 215,183 drawn | 3,044 / 2,780 (run 2 disturbed¹¹⁷) | 0.189 / 0.216 ms | 0.343 / 0.490 ms | *(this PR)* |
+| 2026-12-08 | Gate eye: flight at #481, the same runs; 0 draws (main: 6,690 / 6,634 FPS, GPU 0.124 / 0.124 ms)¹¹⁷ | 0 | far only | 6,588 / 6,196 (run 2 disturbed¹¹⁷) | 0.107 / 0.117 ms | 0.212 / 0.274 ms | *(this PR)* |
 | 2026-12-08 | **Gate eye: ground** at #500 (#491: the edge fog follows the drawn land), `--bench gate`, 2 runs alternating with main `45b50d0` (main: 3,091 / 3,046 FPS, GPU 0.269 / 0.280 ms)¹¹⁸ | 452 of 1,509 | 295,165 drawn | 2,922 / 3,031 (−2.9%) | 0.179 / 0.183 ms | 0.325 / 0.303 ms | *(this PR)* |
 | 2026-12-08 | Gate eye: hill at #500, the same runs (main: 3,018 / 3,016 FPS, GPU 0.280 / 0.281 ms)¹¹⁸ | 223 of 790 | 215,183 drawn | 3,045 / 3,025 (+0.6%) | 0.188 / 0.167 ms | 0.349 / 0.330 ms | *(this PR)* |
 | 2026-12-08 | Gate eye: flight at #500, the same runs; 0 draws (main: 6,690 / 6,634 FPS, GPU 0.124 / 0.124 ms)¹¹⁸ | 0 | far only | 6,604 / 6,553 (−1.2%) | 0.116 / 0.110 ms | 0.245 / 0.216 ms | *(this PR)* |
@@ -3614,6 +3617,21 @@ The re-run was on 2026-12-02, 22:21-23:22, on a quiet machine with no agents run
   - The battery was failing that night. The first #460 run ended with AC reported offline and the GPU's `sw_thermal_slowdown` flag set; the second started with AC offline and the CPU at 883 MHz.
   - *The logs do not show why those two runs were hit and the others were not:* other runs also started with AC offline and were not slow.
 - **Current main** reads about 6% lower at ground and hill than `f04cf85`: these are #449's far trees, the Linux line of footnote ¹¹³. Its flight eye is unchanged.
+
+¹¹⁷ **#481 on the Windows laptop, 2026-12-08, 06:26-06:44 UTC.**
+
+- **Conditions:** AC power at 100% charge, no agents running, no game window. Windows reports no thermal state.
+- **Binaries:** `--bench gate` for main `45b50d0`, #481 `aa16beb` and #500 `e6ab1f7`, run in the order A B C C B A, with 90 s idle before the first run and 20 s between runs.
+- **Run 2 is disturbed.** #481's second run (06:38-06:41) overlapped the session's own `gh` and `git` calls. It reads lower at the hill and flight eyes, with higher CPU/frame.
+- **GPU/frame,** the steadiest figure, is within 2% of main at every eye:
+
+  | eye | #481 | main |
+  |---|---|---|
+  | ground | 0.281 / 0.275 ms | 0.269 / 0.280 ms |
+  | hill | 0.280 / 0.276 ms | 0.280 / 0.281 ms |
+  | flight | 0.126 / 0.126 ms | 0.124 / 0.124 ms |
+
+- **Verdict:** no regression at the gate eyes. The work this PR removes is on frames that draw nothing there, so no gain is expected at them.
 
 ¹¹⁸ **#500 on the Windows laptop, 2026-12-08.** The gate eyes come from footnote ¹¹⁷'s alternating session, 06:26-06:44 UTC.
 
