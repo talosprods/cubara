@@ -581,6 +581,45 @@ fn draw_set(
     out
 }
 
+/// **How far from `eye` the far terrain is drawn without a gap**, in blocks
+/// along the ground (issue #491): the distance to the nearest patch the
+/// selection `wanted` that nothing in `draw` draws -- not itself, no coarser
+/// patch over it, no finer ones under it ([`draw_set`]'s own two cases) --
+/// and `radius`, the far terrain's whole reach, when there is none. `0.0`
+/// while the ground at the eye itself is missing, or nothing is wanted at
+/// all: no far terrain, so nothing drawn beyond the voxels.
+///
+/// The nearest gap rather than "is everything there": the edge fog ends
+/// where this says ([`crate::streaming::drawn_reach`]), and a patch missing
+/// at the horizon while the eye flies must not pull it in to the voxels.
+fn drawn_to(wanted: &[PatchKey], draw: &HashSet<PatchKey>, eye: [f64; 3], radius: f64) -> f64 {
+    if wanted.is_empty() {
+        return 0.0;
+    }
+    let missing: Vec<PatchKey> = wanted
+        .iter()
+        .copied()
+        .filter(|k| !draw.contains(k))
+        .collect();
+    if missing.is_empty() {
+        return radius;
+    }
+    let top = top_level(wanted).max(draw.iter().map(|k| k.level).max().unwrap_or(0));
+    // Every patch with a drawn patch somewhere under it.
+    let over_drawn: HashSet<PatchKey> = draw.iter().flat_map(|&d| ancestors(d, top)).collect();
+    missing
+        .into_iter()
+        .filter(|m| !over_drawn.contains(m) && !ancestors(*m, top).any(|a| draw.contains(&a)))
+        .map(|m| {
+            let [x, z] = m.origin().map(|v| v as f64);
+            let side = m.size() as f64;
+            let dx = (x - eye[0]).max(eye[0] - (x + side)).max(0.0);
+            let dz = (z - eye[2]).max(eye[2] - (z + side)).max(0.0);
+            dx.hypot(dz)
+        })
+        .fold(radius, f64::min)
+}
+
 /// What changes on the renderer to go from drawing `drawn` to drawing `draw`:
 /// the patches that leave, and the ones that arrive. A patch in both stays
 /// where it is -- uploading it again would be work, and dropping it would be a
@@ -865,6 +904,9 @@ struct FarPlan {
     arrived: bool,
     /// A patch the prefetch walked arrived since it was last worked out.
     ahead_arrived: bool,
+    /// How far from the eye the last selection's ground is drawn without a
+    /// gap ([`drawn_to`]); `0.0` before the first.
+    drawn_to: f64,
     /// How many times the selection and the prefetch have been worked out,
     /// for tests of what a frame costs.
     #[cfg(test)]
@@ -899,6 +941,7 @@ impl FarPlan {
             screen_height: 0,
             arrived: false,
             ahead_arrived: false,
+            drawn_to: 0.0,
             #[cfg(test)]
             selects: 0,
             #[cfg(test)]
@@ -921,6 +964,7 @@ impl FarPlan {
         self.standin = None;
         self.arrived = false;
         self.ahead_arrived = false;
+        self.drawn_to = 0.0;
     }
 
     /// A patch finished generating. The selection is worked out again only
@@ -1140,6 +1184,7 @@ impl FarPlan {
             self.ahead_at = Some(eye);
             self.wanted.clear();
             self.ahead.clear();
+            self.drawn_to = 0.0;
             step.leave = drawn.into_iter().collect();
             step.leave.sort();
             return step;
@@ -1212,6 +1257,7 @@ impl FarPlan {
             // Swap the drawn set, never leaving ground uncovered.
             let draw = draw_set(&wanted, &|k| self.heights.contains_key(&k), &drawn);
             (step.leave, step.arrive) = swap(&drawn, &draw);
+            self.drawn_to = drawn_to(&wanted, &draw, eye, self.radius);
             let mut keep = to_keep(&wanted, draw, far::root_level_for(view.radius));
             keep.extend(self.ahead.iter().copied());
             keep.extend(self.ring.iter().copied());
@@ -1389,6 +1435,15 @@ impl FarStreaming {
     /// arrived (`crate::flight`).
     pub fn settled(&self) -> bool {
         self.plan.settled()
+    }
+
+    /// How far from the eye the far terrain is drawn without a gap, in
+    /// blocks ([`drawn_to`], issue #491): [`FAR_VIEW_RADIUS`] once all the
+    /// selection wants is drawn or stood in for, no farther than the
+    /// voxels' edge while there is none there. What the edge fog follows
+    /// (`NodeStreaming::fog_reach`).
+    pub fn drawn_to(&self) -> f64 {
+        self.plan.drawn_to
     }
 
     /// Patches held, patches still generating, and patches the renderer
@@ -3010,6 +3065,21 @@ mod tests {
         sim.settle(start);
         assert_eq!(sim.shown, sim.exact(start));
         assert!(sim.shown.len() > 100, "{} patches", sim.shown.len());
+        // And it is drawn to its radius, exactly: where the fog then ends
+        // (issue #491, `drawn_to`).
+        assert_eq!(sim.plan.drawn_to, TEST_RADIUS);
+        // Flying on from there, no frame's far terrain has a gap near the
+        // eye: the prefetch has what the selection comes to want, and a
+        // patch asked for late has a drawn one over or under it meanwhile.
+        for eye in low_flight(30) {
+            let done = sim.pool.flush();
+            sim.frame(eye, done);
+            assert!(
+                sim.plan.drawn_to >= 0.5 * TEST_RADIUS,
+                "at {eye:?} the far terrain is drawn only to {}",
+                sim.plan.drawn_to
+            );
+        }
     }
 
     /// **At the game's quad scale the plan settles, on the exact
@@ -3513,6 +3583,82 @@ mod tests {
 
     /// A patch taken in is not "settled" until a selection has seen it; and
     /// clearing forgets what was being generated.
+    /// **How far the far terrain is drawn is the distance to its nearest
+    /// gap** (issue #491, [`drawn_to`]): nothing while the ground at the eye
+    /// is missing, the whole reach once every wanted patch is drawn or has a
+    /// drawn patch over or under it -- and a patch missing far off costs
+    /// only the distance beyond it, not all of it.
+    #[test]
+    fn the_far_terrain_is_drawn_as_far_as_its_nearest_gap() {
+        let eye = [100.0, 80.0, 100.0];
+        let radius = 50_000.0;
+        let near = PatchKey::containing(2, 100, 100);
+        let side = near.size();
+        let beside = PatchKey::new(2, near.x + 1, near.z);
+        let far_off = PatchKey::new(2, near.x + 40, near.z);
+        let wanted = [near, beside, far_off];
+        let set = |keys: &[PatchKey]| keys.iter().copied().collect::<HashSet<_>>();
+
+        // Nothing wanted is no far terrain; nothing drawn is none at the eye.
+        assert_eq!(drawn_to(&[], &set(&wanted), eye, radius), 0.0);
+        assert_eq!(drawn_to(&wanted, &HashSet::new(), eye, radius), 0.0);
+        // All of it drawn: the whole reach, exactly.
+        assert_eq!(drawn_to(&wanted, &set(&wanted), eye, radius), radius);
+        // The patch beside the eye's missing: as far as its near edge.
+        let to_beside = (beside.origin()[0] as f64) - eye[0];
+        assert_eq!(
+            drawn_to(&wanted, &set(&[near, far_off]), eye, radius),
+            to_beside
+        );
+        // The one far off missing: as far as that, not back to the voxels.
+        let to_far_off = (far_off.origin()[0] as f64) - eye[0];
+        assert_eq!(
+            drawn_to(&wanted, &set(&[near, beside]), eye, radius),
+            to_far_off
+        );
+        assert!(to_far_off > 30.0 * side as f64);
+        // A coarser patch drawn over a missing one stands in for it, and so
+        // do finer ones under it (#262's rule, `draw_set`).
+        let parent = PatchKey::new(3, beside.x >> 1, beside.z >> 1);
+        let child = beside.children()[0];
+        for stand_in in [parent, child] {
+            assert_eq!(
+                drawn_to(&wanted, &set(&[near, far_off, stand_in]), eye, radius),
+                radius,
+                "{stand_in:?} draws the ground of {beside:?}"
+            );
+        }
+    }
+
+    /// **A plan that has not begun is drawn nowhere beyond the voxels**
+    /// (issue #491): what `NodeStreaming::fog_reach` reads at a cold start,
+    /// with the far terrain off, and in a new world. A settled one is drawn
+    /// to its radius (`a_settled_plan_shows_the_exact_selection`).
+    #[test]
+    fn a_cold_plan_is_drawn_nowhere_beyond_the_voxels() {
+        let (mut sim, start) = sim_at_start(PoolModel::new(4, 2));
+        assert_eq!(sim.plan.drawn_to, 0.0, "before the first selection");
+        sim.frame(start, Vec::new());
+        // Asked for, none generated: the nearest gap is the first patch
+        // past the voxels' box, so the land ends at the voxels' edge.
+        let edge = (crate::streaming::render_radius_chunks() * 16) as f32;
+        assert!(
+            sim.plan.drawn_to <= f64::from(edge),
+            "{}",
+            sim.plan.drawn_to
+        );
+        assert_eq!(crate::streaming::drawn_reach(edge, sim.plan.drawn_to), edge);
+        // The far terrain off: nothing wanted, nothing drawn.
+        sim.plan.drawn_to = 1.0;
+        sim.plan.quality = FarQuality::Off;
+        sim.plan.reselect();
+        sim.frame(start, Vec::new());
+        assert_eq!(sim.plan.drawn_to, 0.0, "off");
+        sim.plan.drawn_to = 1.0;
+        sim.plan.clear();
+        assert_eq!(sim.plan.drawn_to, 0.0, "a new world");
+    }
+
     #[test]
     fn settled_means_nothing_generating_and_nothing_unseen() {
         let (mut sim, start) = sim_at_start(PoolModel::new(4, 2));

@@ -1499,6 +1499,8 @@ impl WorkTail {
 
 /// What `--bench walk` found: every frame's whole time, start to GPU done.
 pub struct WalkReport {
+    /// How the fresh world the walk starts in loaded, before the walk.
+    pub cold_start: ColdStart,
     pub frame_times: Vec<f32>,
     pub ticks: u64,
     pub distance: f32,
@@ -1522,6 +1524,38 @@ impl WalkReport {
             t.over_one,
             t.over_two,
             self.world_clones.term(),
+        )
+    }
+}
+
+/// **How long a fresh world takes to load, standing at the spawn** (issue
+/// #491 decision 2): `--bench walk` loads one before it walks, through the
+/// game's own loop, and this is what that took -- above all, how long the
+/// voxels' edge stood against the sky with no far terrain behind it, which
+/// is how long the edge fog stays at the voxels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ColdStart {
+    /// From the start of the first frame until the far terrain was drawn to
+    /// the horizon (`FarStreaming::drawn_to` at its whole reach), and the
+    /// frames that took; `None` if it never was.
+    pub far_drawn: Option<(Duration, usize)>,
+    /// From the start of the first frame until nothing was left to load --
+    /// the fog at rest included -- and the frames that took; `None` if the
+    /// spawn did not settle.
+    pub settled: Option<(Duration, usize)>,
+}
+
+impl ColdStart {
+    pub fn line(&self) -> String {
+        let term = |at: Option<(Duration, usize)>| match at {
+            Some((t, frames)) => format!("after {:.2} s ({frames} frames)", t.as_secs_f64()),
+            None => "never".to_string(),
+        };
+        format!(
+            "COLD START: far terrain drawn to the horizon {}, everything loaded and the fog at \
+             rest {}, from the start of the first frame",
+            term(self.far_drawn),
+            term(self.settled),
         )
     }
 }
@@ -1640,6 +1674,7 @@ pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkR
         let voxels = nodes.voxel_box(renderer, eye);
         far.update(renderer, eye, voxels);
         renderer.set_far_shown(nodes.far_in_sight(eye));
+        let fog = nodes.fog_reach(far.drawn_to(), Duration::from_secs_f32(dt.max(0.0)));
         renderer.render(
             camera,
             game.selected_block(),
@@ -1652,18 +1687,37 @@ pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkR
                 crosshair: true,
                 menu: None,
             },
-            FAR_VIEW_RADIUS as f32,
+            fog,
         );
         let _ = renderer.device().poll(wgpu::PollType::wait_indefinitely());
-        nodes.settled()
+        let settled = nodes.settled()
             && far.settled()
             && renderer.uploads_pending() == 0
-            && renderer.fades_pending() == 0
+            && renderer.fades_pending() == 0;
+        (settled, far.drawn_to() >= FAR_VIEW_RADIUS)
     };
     // Load the spawn first, standing still: what the walk measures is
     // walking through a loaded world, not loading one.
+    // In real time, as the game's frames are: the fog moves by the time a
+    // frame took, and how long the load takes is itself reported (#491).
     let waiting = Instant::now();
-    while !frame(&mut game, budget.as_secs_f32(), &mut renderer) {
+    let mut cold_start = ColdStart {
+        far_drawn: None,
+        settled: None,
+    };
+    let mut last = waiting;
+    for frames in 1.. {
+        let began = Instant::now();
+        let dt = (began - last).as_secs_f32();
+        last = began;
+        let (settled, far_drawn) = frame(&mut game, dt, &mut renderer);
+        if far_drawn && cold_start.far_drawn.is_none() {
+            cold_start.far_drawn = Some((waiting.elapsed(), frames));
+        }
+        if settled {
+            cold_start.settled = Some((waiting.elapsed(), frames));
+            break;
+        }
         if waiting.elapsed() > Duration::from_secs(120) {
             log::warn!("walk: the spawn did not settle in two minutes");
             break;
@@ -1699,6 +1753,7 @@ pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkR
         }
     }
     Some(WalkReport {
+        cold_start,
         frame_times,
         ticks: game.sim_tick() - ticks_before,
         distance: (game.camera_pose().eye - start_pos).length() as f32,
@@ -1814,6 +1869,8 @@ impl Streamed {
             .update_lapped(&mut self.renderer, stream_eye, voxels, &mut laps);
         self.renderer
             .set_far_shown(self.nodes.far_in_sight(stream_eye));
+        // The fog follows what is drawn, as in the game's frame (#491).
+        self.nodes.fog_reach(self.far.drawn_to(), step);
         laps.lap(Phase::VoxelBox);
         self.draw(flight, camera_eye);
         laps.lap_render(&self.renderer.last_work());
@@ -1838,7 +1895,7 @@ impl Streamed {
                 crosshair: false,
                 menu: None,
             },
-            FAR_VIEW_RADIUS as f32,
+            self.nodes.fog(),
         );
     }
 
@@ -4865,6 +4922,31 @@ mod tests {
         let s = SwapLagStats::of(&[30], 30.0, 24.0);
         assert!((s.max_ms - 1000.0).abs() < 1e-9);
         assert!((s.max_blocks - 24.0).abs() < 1e-9);
+    }
+
+    /// `--bench walk`'s `COLD START:` line (issue #491 decision 2) gives
+    /// both times with their frames, and says so when one never came.
+    #[test]
+    fn the_cold_start_line_gives_both_times_or_says_never() {
+        let loaded = ColdStart {
+            far_drawn: Some((Duration::from_millis(4250), 255)),
+            settled: Some((Duration::from_millis(7130), 428)),
+        };
+        assert_eq!(
+            loaded.line(),
+            "COLD START: far terrain drawn to the horizon after 4.25 s (255 frames), everything \
+             loaded and the fog at rest after 7.13 s (428 frames), from the start of the first \
+             frame"
+        );
+        let stuck = ColdStart {
+            far_drawn: None,
+            settled: None,
+        };
+        assert_eq!(
+            stuck.line(),
+            "COLD START: far terrain drawn to the horizon never, everything loaded and the fog \
+             at rest never, from the start of the first frame"
+        );
     }
 
     #[test]

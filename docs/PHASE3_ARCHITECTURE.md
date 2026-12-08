@@ -4491,6 +4491,80 @@ test that runs by default**: the two lines that hand the flag to the
 renderer (`flight.rs`, `main.rs`: every flight test is an ignored,
 minutes-long one). The flights above are what shows them.
 
+### 9.21 The fog ends where the drawn land ends (#491)
+
+**What the owner saw** (2026-12-05, main `518cfbd`, a fresh world): the
+voxels' box ending in a straight line against the sky about a kilometre out,
+until the far terrain had loaded. F3 read `Fog 157248-262080`: the edge fog
+was set for the far terrain's reach on every frame, drawn or not, so while
+none of it was drawn nothing faded the box's cut face.
+
+**The rule** (`crate::streaming::drawn_reach`, beside the far terrain's hole,
+the same question asked of the voxels): the fog's radius is how far out the
+frame draws land -- the voxels' edge, or as far as the far terrain is drawn
+without a gap, whichever is farther. At rest, with all of the far terrain
+drawn, that is its reach: the number every frame was handed before, so a
+loaded world is fogged exactly as it was.
+
+**"Drawn" is the distance to the nearest gap, not a yes or a no**
+(`far_streaming::drawn_to`): the nearest patch the selection wants that
+nothing drawn covers -- not itself, no coarser patch over it, no finer ones
+under it (#262's two cases, `draw_set`). A cold start's patches arrive, so
+the fog moves out with them; and a patch missing at the horizon while the eye
+flies pulls the fog in by the last few kilometres of 262, not back to the
+voxels. A yes-or-no would have pulsed the whole sky on one late patch.
+
+**The fog moves, it does not switch** (`streaming::FogFade`): a critically
+damped spring on the radius's logarithm, `FOG_FOLLOW_PER_S` = 4 -- nine
+tenths of the way in a second, at rest in under three. On the logarithm
+because the radius has a kilometre to 262 km to cross and a straight line
+would leave the voxels in its first hundredth. It is a value stepped by the
+time handed in, by the spring's exact solution over that time, so the fog is
+where it is whatever frames the time was cut into (Rules 1 and 2: no clock,
+no state but the value, which `NodeStreaming` holds beside the far hole and
+drops with the world). A frame longer than 100 ms counts as 100: the far
+terrain arriving is when a hitch happens. A target that moves bends the
+path; it does not start it again. `NodeStreaming::settled` waits for it, so
+a finished frame is never one with the fog on its way.
+
+**Why the renderer takes two radii** (`cubara_render::FogReach`).
+`mesh.wgsl` has its fog as pipeline constants (the occupancy cliff,
+`BENCHMARKS.md`'s package-4 footnote), and a pipeline is built in the
+background: a radius that moved every frame would ask for one every frame
+and none would land. So the pipeline is built for the radius the fog *rests*
+at -- on its way, for the far reach, one pipeline for every frame of every
+fade -- and the radius it is at *now* goes into the frame's uniform, which
+the far terrain, the trees and the figures read anyway. While the two
+differ the uniform's fog is flagged (`fog.w`) and `mesh.wgsl`'s **vertex**
+stage carries it with the haze; the fragment stage takes the thicker of that
+and its own, and still reads no uniform. Unflagged -- every frame at rest --
+the vertex stage adds exactly 0.0. It is flagged too while the pipeline for
+the radius the fog has arrived at is still being built
+(`FogReach::vertex_range`, `SceneRenderer::lighting_landed`): a fog that has
+come in to the voxels' edge would otherwise be gone for the frames the
+window draws with the last pipeline. A fog evaluated at a quad's corners is
+off by what a smoothstep bends over one quad: under 0.2% of a frame's pixels
+past a 12-level tolerance on 16-block quads
+(`crates/render/tests/moving_fog.rs`).
+
+**What it costs**: per frame, one spring step; per far selection, one pass
+over the wanted patches (and their ancestors only while some are missing);
+per vertex, one `select` -- and a `smoothstep` on the frames a fade lasts.
+Not benchmarked in the PR that added it (the lead's measurement).
+
+**What is not decided here.** After a jump the fog comes *in* over the same
+seconds, during which the new box's edge can stand against the sky; whether
+a jump should place the fog at once, as it places the far hole
+(`next_far_hole`: "a loading moment, not a flight"), is the owner's. So is
+how dense the near fog may look, and the rate. With the far terrain off
+(`FarQuality::Off`) the fog now rests at the voxels' edge for good, as it
+did before the far terrain existed.
+
+**How long the edge fog stands at the voxels** is `--bench walk`'s first
+line, `COLD START:` -- a fresh world loaded through the game's own loop:
+from the first frame until the far terrain is drawn to the horizon, and
+until everything has loaded and the fog is at rest.
+
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
 The arena had two constants, 8 million vertices and 12 million indices,

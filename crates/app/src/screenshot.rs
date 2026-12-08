@@ -165,9 +165,16 @@ pub fn run(path: &str, view: Option<View>, menu: Option<String>, paths: &crate::
                 hole,
                 crate::far_streaming::far_materials(),
             ));
-            // Fog at the far terrain's edge, as in the game.
-            let (fog_start, fog_end) =
-                Lighting::fog_range(crate::far_streaming::FAR_VIEW_RADIUS as f32);
+            // Fog where the drawn land ends, as in the game (#491): the
+            // far terrain's edge, or the voxels' when none of it is drawn.
+            let (fog_start, fog_end) = Lighting::fog_range(crate::streaming::drawn_reach(
+                (v.radius * 16) as f32,
+                if far.is_empty() {
+                    0.0
+                } else {
+                    crate::far_streaming::FAR_VIEW_RADIUS
+                },
+            ));
             let shot = Shot {
                 lighting: Lighting {
                     fog_start,
