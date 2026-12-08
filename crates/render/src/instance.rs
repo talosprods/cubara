@@ -28,6 +28,10 @@
 //!
 //! `WGPU_VALIDATION_INDIRECT_CALL=1` (and wgpu's other `WGPU_*` flag
 //! variables) still switch it on at run time, for diagnosing a bad draw.
+//!
+//! `WGPU_BACKEND` (e.g. `dx12`, `vulkan`) narrows the backends the same way,
+//! for a measurement: #501 compares Vulkan's and DX12's windowed Fifo on the
+//! same machine. Unset, the primary backends, as always.
 
 /// A `wgpu::Instance` on the primary backends, with [`instance_flags`] for
 /// the build this is.
@@ -46,7 +50,7 @@ fn this_build_descriptor() -> wgpu::InstanceDescriptor {
 /// flags back, which a `wgpu::Instance` does not offer.
 fn descriptor(debug_build: bool) -> wgpu::InstanceDescriptor {
     wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::PRIMARY,
+        backends: wgpu::Backends::PRIMARY.with_env(),
         flags: instance_flags(debug_build).with_env(),
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     }
