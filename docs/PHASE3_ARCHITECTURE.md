@@ -4105,9 +4105,9 @@ neighbouring columns, each with its own top -- cannot share a vertex inside
 the morph's band. There the pass leaves them as the mesher made them: where
 a moving face touches a vertex, its copies keep their own quads' pushes
 (`Vertex::corner`) -- the overlap the morph needs when they part, since a
-shared push would part them with nothing between. But a band is only the
-outer 32 to 64 blocks of its ring in the morph's metric, and inside it the
-factor is 0: the copies are one position, and pushed apart along a plane
+shared push would part them with nothing between. But a band is only 32
+to 64 blocks of its ring in the morph's metric, and short of it the factor
+is 0: the copies are one position, and pushed apart along a plane
 seen edge-on they let a pixel centre through as the level-3 copies did.
 That is #469's third eye -- (748, 981) on the high flight, the vertex
 (680, 24, 136) of a level-2 -z riser plane seen 0.65 degrees from edge-on,
@@ -4162,12 +4162,21 @@ same.
   of the triangles -- one feature away for the bench.
 - **Levels 1 and 2 in every node the morph's band reaches**: a node any
   part of which is past its band's start keeps each quad's own push, as
-  main draws it -- at factor 0 too, in the part short of the band -- and a
-  plane seen edge-on there can show what the third eye showed at rest. A
-  band is the outer 32 to 64 blocks of its ring and a node 32 or 64 blocks
-  across, so that is the band and up to a node's diagonal inside it. The
-  transition #492 weighs decides how much of that there is:
-  `--transition dither` draws no morph, so every coarse node is at rest.
+  main draws it -- in the band, past its end (factor 1: the ring reaches
+  beyond the band, most of all in its corners), and at factor 0 too, in
+  the part short of the band -- and a plane seen edge-on there can show
+  what the third eye showed at rest. That is most of the copies the pass
+  turns. At the gate's eyes (squash 2, the default rings):
+
+  | eye, level | copies turned | in a node at rest: sealed at rest | at factor 0 (what a per-vertex switch reached) | between 0 and 1 | at factor 1 |
+  |---|---|---|---|---|---|
+  | ground, 1 | 81,665 | 13,018 (15.9%; 240 of the 1,641 nodes drawn) | 22,031 (27.0%) | 17,564 (21.5%) | 42,070 (51.5%) |
+  | ground, 2 | 155,145 | 27,937 (18.0%; 56 of the 322 drawn) | 47,361 (30.5%) | 42,527 (27.4%) | 65,257 (42.1%) |
+  | hill, 2 | 206,983 | 78,640 (38.0%; 117 of the 467 drawn) | 97,957 (47.3%) | 41,821 (20.2%) | 67,205 (32.5%) |
+
+  The transition #492 weighs decides how much of that there is:
+  `--transition dither` draws no morph, so every coarse node is at rest
+  and every copy turned is sealed at rest.
 - **At rest, the points no one direction keeps whole** -- a T-junction on
   the edge of a face the morph moves that its rest direction would leave
   short and no split can stay on: 12 and 23 at levels 1 and 2 at the
@@ -4249,7 +4258,7 @@ its four sides, counted over the whole frame):
 | high, t 5.5530-5.5560 s | 150 | 4 eyes, 4 px, all (704, 716) | -- | 0 | 0 | 0 |
 | down, t 0.893-0.907 s | 700 | 11 eyes, 11 px, all within 60 px of (1134, 967) | **354 eyes, 491 px across the frame** | 0 | 0 | 0 |
 | high, t 18.975-18.985 s | 525 | 2 eyes, 2 px, near (748, 981) | -- | 3 eyes, 3 px: (748, 981) twice, (725, 1014) | -- | **0**; 0 with `--no-morph`, 0 with `--transition dither` |
-| low, t 10.630-10.650 s, the selection of 10.40 s | 41 | 0 | -- | 0 | -- | **0**; switched per vertex, 1 eye, 1 px: (176, 731) at 10.6400 |
+| low, t 10.630-10.650 s, the selection of 10.40 s | 41 | -- | -- | 0 | -- | **0**; switched per vertex, 1 eye, 1 px: (176, 731) at 10.6400 |
 
 The third eye's row is the rest corner's: the same build with `mesh.wgsl`'s
 select taken out (each copy sealed by its own corner at factor 0, the
