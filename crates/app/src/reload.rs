@@ -839,7 +839,9 @@ mod tests {
                 far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
                 far_trees: true,
                 morph: true,
+                transition: cubara_render::Transition::Morph,
                 swap_fade: cubara_render::FADE,
+                rings: crate::ring_schedule::Rings::GAME,
             },
             away,
         }
@@ -854,6 +856,8 @@ mod tests {
     #[test]
     #[ignore = "fails until the reload-order fix (issue TBD)"]
     fn a_jump_back_never_shows_a_farther_band_behind_a_hole() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let Some(report) = reload(&jump_back(5000.0), None) else {
             cubara_render::headless::skip_or_require_gpu(
                 "a_jump_back_never_shows_a_farther_band_behind_a_hole",

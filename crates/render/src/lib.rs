@@ -17,10 +17,18 @@ pub mod anchor;
 mod arena;
 pub mod crack;
 pub mod culling;
+pub mod dissolve;
 mod fade;
 pub mod far;
 pub mod far_trees;
 pub mod figure;
+/// One lock around every GPU test's device, from creation to teardown: the
+/// integration tests' own file, the one copy (issues #265, #412, #475).
+/// Cargo runs the unit tests on several threads too, and the Vulkan loader's
+/// instance and device bookkeeping is not thread-safe.
+#[cfg(test)]
+#[path = "../tests/common/gpu_lifecycle.rs"]
+mod gpu_lifecycle;
 mod gpu_timer;
 pub mod haze;
 pub mod headless;
@@ -39,6 +47,7 @@ pub use arena::{
     faces_facing, node_floor, ArenaCapacity, ArenaUsage, ChunkArena, LiftFlush, MeshedNode, NodeId,
 };
 pub use culling::{Aabb, Frustum};
+pub use dissolve::{Transition, DITHER_FADE};
 pub use fade::{FADE, HOLD_BIAS, MAX_LIFT};
 pub use far::{
     FarCulling, FarDir, FarFace, FarParams, FarPatch, FarRole, FarSlot, FarTerrain, FarVertex,
@@ -56,9 +65,9 @@ pub use panel::{InventoryPanel, PanelSlot, PanelSlotKind};
 pub use profiling::Profiler;
 pub use render::{
     camera_bind_group_layout, create_depth_view, gpu_driven_features, grab_cursor, load_far_trees,
-    load_mesh_assets, load_registry, load_structures, load_tree_models, CameraPose, CameraUniform,
-    FrameUniform, Lighting, MorphParams, Presented, RebaseReport, RenderWork, Renderer,
-    FOV_Y_DEGREES,
+    load_mesh_assets, load_registry, load_structures, load_tree_models, view_depth, CameraPose,
+    CameraUniform, FrameUniform, Lighting, MorphParams, Presented, RebaseReport, RenderWork,
+    Renderer, FOV_Y_DEGREES,
 };
 pub use scene::HealthView;
 pub use scene::{

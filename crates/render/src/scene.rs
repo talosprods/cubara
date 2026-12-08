@@ -44,6 +44,10 @@ pub struct Encoded {
     /// The voxel nodes' pipeline and its three bind groups were bound: only
     /// for a frame that draws a voxel node.
     pub voxels: bool,
+    /// Draws of dissolving nodes encoded through the dissolve's pipeline
+    /// (issue #492) -- or, with none made, the nodes' own: what
+    /// [`ChunkArena::dissolving_draws`] listed, when their block ran.
+    pub dissolving: u32,
     /// Far trees drawn (handed to the GPU, which drops those off screen or
     /// faded out): none when their block was skipped.
     pub far_trees: u32,
@@ -261,6 +265,54 @@ fn rebuild_needed(landed: &Lighting, in_flight: Option<&Lighting>, wanted: &Ligh
     wanted != landed && in_flight != Some(wanted)
 }
 
+/// What draws the nodes of a swap while it dissolves (issue #492).
+struct Dissolve {
+    shader: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
+    pipelines: DissolvePipelines,
+}
+
+/// The dissolve's two pipelines, always built together and with the mesh
+/// pipeline's constants.
+struct DissolvePipelines {
+    /// `dissolve.wgsl`: a node where the pixel picks it, at its own depth.
+    picked: wgpu::RenderPipeline,
+    /// `mesh.wgsl` itself, for the same nodes whole through a viewport
+    /// whose depth range is [`crate::dissolve::PUSH_BACK`] deep: its two
+    /// depth constants are scaled to match
+    /// ([`crate::dissolve::backstop_constants`]).
+    backstop: wgpu::RenderPipeline,
+}
+
+impl DissolvePipelines {
+    /// `mesh` is `mesh.wgsl`'s shader and layout, `dissolve` the
+    /// dissolve's; `constants` the mesh pipeline's.
+    fn build(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        mesh: (&wgpu::ShaderModule, &wgpu::PipelineLayout),
+        dissolve: (&wgpu::ShaderModule, &wgpu::PipelineLayout),
+        constants: &[(&str, f64)],
+    ) -> Self {
+        Self {
+            picked: build_mesh_pipeline_from_module(
+                device, format, dissolve.0, dissolve.1, constants,
+            ),
+            backstop: build_mesh_pipeline_from_module(
+                device,
+                format,
+                mesh.0,
+                mesh.1,
+                &crate::dissolve::backstop_constants(constants),
+            ),
+        }
+    }
+}
+
+/// A lighting rebuild, landed: the lighting, the mesh pipeline built with
+/// it, and the dissolve's two if there are any.
+type Rebuilt = (Lighting, wgpu::RenderPipeline, Option<DissolvePipelines>);
+
 /// Owns everything a frame needs that is not the geometry or the camera pose:
 /// the pipeline, the camera uniform, the depth buffer, and the debug-text overlay.
 ///
@@ -279,6 +331,12 @@ pub struct SceneRenderer {
     /// (the WGSL source; the bind group layouts).
     mesh_shader: wgpu::ShaderModule,
     mesh_layout: wgpu::PipelineLayout,
+    /// The dissolve's shader, layout and pipeline (issue #492;
+    /// `dissolve.wgsl`): `None` until [`enable_dissolve`](Self::enable_dissolve)
+    /// -- only a renderer asked to dissolve its swaps builds them. The
+    /// pipeline is `pipeline` with another shader, so it is rebuilt wherever
+    /// that one is, with the same constants.
+    dissolve: Option<Dissolve>,
     format: wgpu::TextureFormat,
     /// A lighting rebuild in flight on a background thread, if
     /// [`set_lighting`](Self::set_lighting) has kicked one off since the
@@ -293,10 +351,7 @@ pub struct SceneRenderer {
     /// Stored with the `Lighting` it is building, so `set_lighting` can tell
     /// "already on its way" from "needs a (new) rebuild" -- see
     /// [`rebuild_needed`].
-    lighting_rebuild: Option<(
-        Lighting,
-        std::sync::mpsc::Receiver<(Lighting, wgpu::RenderPipeline)>,
-    )>,
+    lighting_rebuild: Option<(Lighting, std::sync::mpsc::Receiver<Rebuilt>)>,
     camera_buffer: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
     /// `@group(2)` in `mesh.wgsl`: the block texture array + sampler.
@@ -328,6 +383,9 @@ pub struct SceneRenderer {
     outline_uniform_buffer: wgpu::Buffer,
     outline_bind_group: wgpu::BindGroup,
     depth_view: wgpu::TextureView,
+    /// The depth buffer's texture, kept only once a measurement asked to
+    /// read it back ([`make_depth_readable`](Self::make_depth_readable)).
+    readable_depth: Option<wgpu::Texture>,
     text: TextRenderer,
     width: u32,
     height: u32,
@@ -442,6 +500,7 @@ impl SceneRenderer {
             pipeline_lighting,
             mesh_shader,
             mesh_layout,
+            dissolve: None,
             format,
             lighting_rebuild: None,
             camera_buffer,
@@ -459,11 +518,37 @@ impl SceneRenderer {
             outline_uniform_buffer,
             outline_bind_group,
             depth_view: create_depth_view(device, width, height),
+            readable_depth: None,
             text: TextRenderer::new(device, queue, format),
             width,
             height,
             clear: CLEAR_COLOR,
         }
+    }
+
+    /// Build the dissolve's pipeline (issue #492): from now on
+    /// [`encode_scene`](Self::encode_scene) draws the nodes the arena lists
+    /// as dissolving through it. Once; a second call does nothing.
+    pub fn enable_dissolve(&mut self, device: &wgpu::Device) {
+        if self.dissolve.is_some() {
+            return;
+        }
+        // Waited for, so the two pipelines are built with one lighting.
+        self.wait_for_lighting_rebuild();
+        let (shader, layout) = crate::render::build_dissolve_shader_and_layout(device);
+        let constants = mesh_pipeline_constants(&self.pipeline_lighting, self.width, self.height);
+        let pipelines = DissolvePipelines::build(
+            device,
+            self.format,
+            (&self.mesh_shader, &self.mesh_layout),
+            (&shader, &layout),
+            &constants,
+        );
+        self.dissolve = Some(Dissolve {
+            shader,
+            layout,
+            pipelines,
+        });
     }
 
     /// Clear frames to `color` instead of the sky. For measurement only: the
@@ -472,6 +557,21 @@ impl SceneRenderer {
     /// (`--bench flight`'s holes).
     pub fn set_clear_color(&mut self, color: wgpu::Color) {
         self.clear = color;
+    }
+
+    /// Draw into a depth buffer that can be read back from now on
+    /// ([`readable_depth`](Self::readable_depth)): a measurement's
+    /// (`Renderer::read_depth`, issue #492). The same format and size; only
+    /// the texture's usage differs, and the game never asks for it.
+    pub fn make_depth_readable(&mut self, device: &wgpu::Device) {
+        let texture = crate::render::create_depth_texture(device, self.width, self.height, true);
+        self.depth_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.readable_depth = Some(texture);
+    }
+
+    /// The depth buffer's texture, if it was made readable.
+    pub fn readable_depth(&self) -> Option<&wgpu::Texture> {
+        self.readable_depth.as_ref()
     }
 
     /// Replace the item icons [`HotbarSlot::icon`] indexes into: one 16x16
@@ -501,6 +601,9 @@ impl SceneRenderer {
             self.width = width;
             self.height = height;
             self.depth_view = create_depth_view(device, width, height);
+            if self.readable_depth.is_some() {
+                self.make_depth_readable(device);
+            }
             let constants = mesh_pipeline_constants(&self.pipeline_lighting, width, height);
             self.pipeline = build_mesh_pipeline_from_module(
                 device,
@@ -509,6 +612,15 @@ impl SceneRenderer {
                 &self.mesh_layout,
                 &constants,
             );
+            if let Some(d) = &mut self.dissolve {
+                d.pipelines = DissolvePipelines::build(
+                    device,
+                    self.format,
+                    (&self.mesh_shader, &self.mesh_layout),
+                    (&d.shader, &d.layout),
+                    &constants,
+                );
+            }
             self.lighting_rebuild = None;
         }
     }
@@ -558,12 +670,25 @@ impl SceneRenderer {
         let format = self.format;
         let shader = self.mesh_shader.clone();
         let layout = self.mesh_layout.clone();
+        let dissolve = self
+            .dissolve
+            .as_ref()
+            .map(|d| (d.shader.clone(), d.layout.clone()));
         let (width, height) = (self.width, self.height);
         std::thread::spawn(move || {
             let constants = mesh_pipeline_constants(&lighting, width, height);
             let pipeline =
                 build_mesh_pipeline_from_module(&device, format, &shader, &layout, &constants);
-            let _ = tx.send((lighting, pipeline));
+            let dissolve = dissolve.map(|d| {
+                DissolvePipelines::build(
+                    &device,
+                    format,
+                    (&shader, &layout),
+                    (&d.0, &d.1),
+                    &constants,
+                )
+            });
+            let _ = tx.send((lighting, pipeline, dissolve));
         });
     }
 
@@ -577,9 +702,8 @@ impl SceneRenderer {
             return;
         };
         match rx.try_recv() {
-            Ok((lighting, pipeline)) => {
-                self.pipeline = pipeline;
-                self.pipeline_lighting = lighting;
+            Ok(rebuilt) => {
+                self.land(rebuilt);
                 self.lighting_rebuild = None;
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
@@ -601,9 +725,19 @@ impl SceneRenderer {
         let Some((_, rx)) = self.lighting_rebuild.take() else {
             return;
         };
-        if let Ok((lighting, pipeline)) = rx.recv() {
-            self.pipeline = pipeline;
-            self.pipeline_lighting = lighting;
+        if let Ok(rebuilt) = rx.recv() {
+            self.land(rebuilt);
+        }
+    }
+
+    /// Swap a finished lighting rebuild in: both pipelines at once, so the
+    /// nodes of a dissolving swap are never lit by another lighting than
+    /// their neighbours.
+    fn land(&mut self, (lighting, pipeline, dissolve): Rebuilt) {
+        self.pipeline = pipeline;
+        self.pipeline_lighting = lighting;
+        if let (Some(d), Some(pipelines)) = (&mut self.dissolve, dissolve) {
+            d.pipelines = pipelines;
         }
     }
 
@@ -795,13 +929,36 @@ impl SceneRenderer {
             // its three bind groups would be state changes for no draw, which
             // the trees' block below measured as CPU/frame (#477). Every
             // block after this binds its own pipeline and groups.
-            if draw_count > 0 {
+            //
+            // "Any" counts the nodes a swap is dissolving (issue #492), which
+            // `draw_count` does not: `prepare` lists them after the others,
+            // and their pipeline reads these three groups too -- so a frame
+            // whose only nodes in view are dissolving binds them all the
+            // same.
+            let dissolving = arena.dissolving_draws();
+            if draw_count > 0 || dissolving > 0 {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, &self.camera_bind_group, &[]);
                 pass.set_bind_group(1, arena.origins_bind_group(), &[]);
                 pass.set_bind_group(2, &self.texture_bind_group, &[]);
                 arena.encode(&mut pass, draw_count);
                 encoded.voxels = true;
+                // The nodes of a swap that dissolves (issue #492), after
+                // every other node: the same vertices through
+                // `dissolve.wgsl`, which draws a fragment where the pixel
+                // picks its node. No state change, and no draw, on a frame
+                // in which nothing dissolves.
+                if dissolving > 0 {
+                    // Without the pipeline (nobody asked this renderer to
+                    // dissolve) they are drawn as every other node is: whole.
+                    debug_assert!(self.dissolve.is_some(), "a cover with no dissolve pipeline");
+                    if let Some(d) = &self.dissolve {
+                        pass.set_pipeline(&d.pipelines.picked);
+                        pass.set_bind_group(3, arena.covers_bind_group(), &[]);
+                    }
+                    arena.encode_dissolving(&mut pass);
+                    encoded.dissolving = dissolving;
+                }
             }
 
             // Trees beyond the first ring (issue #332, R2): the same
@@ -902,6 +1059,28 @@ impl SceneRenderer {
                 pass.set_bind_group(0, &self.camera_bind_group, &[]);
                 pass.set_pipeline(&self.far_pipeline);
                 far.encode(&mut pass);
+            }
+
+            // The backstop of the dissolving nodes (issue #492): each of
+            // them once more, whole, through `mesh.wgsl` itself and a
+            // viewport that puts it behind everything drawn at its own
+            // depth -- so where the pixel picked no node of a swap, the
+            // nearest of them shows rather than the sky. After the far
+            // terrain: by now nearly every pixel holds land in front of it,
+            // and a fragment behind land is dropped before it is shaded.
+            if let Some(d) = self
+                .dissolve
+                .as_ref()
+                .filter(|_| arena.dissolving_draws() > 0)
+            {
+                let (w, h) = (self.width as f32, self.height as f32);
+                pass.set_pipeline(&d.pipelines.backstop);
+                pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                pass.set_bind_group(1, arena.origins_bind_group(), &[]);
+                pass.set_bind_group(2, &self.texture_bind_group, &[]);
+                pass.set_viewport(0.0, 0.0, w, h, 0.0, crate::dissolve::PUSH_BACK);
+                arena.encode_dissolving(&mut pass);
+                pass.set_viewport(0.0, 0.0, w, h, 0.0, 1.0);
             }
 
             // Other players, same pass so a figure behind a hill is behind it.

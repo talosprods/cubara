@@ -743,6 +743,16 @@ pub struct RenderWork {
     pub encode: std::time::Duration,
     /// `Queue::submit`: the frame's commands and every buffer written for it.
     pub submit: std::time::Duration,
+    /// Voxel nodes in the arena when the frame was drawn, and those of them
+    /// in view. A swap's old node is among them until its slide or its
+    /// dissolve is over.
+    pub resident_nodes: u32,
+    pub drawn_nodes: u32,
+    /// Nodes sliding or dissolving (`Renderer::fades_pending`), and the
+    /// draws of the dissolving ones in view (issue #492): what a fade's
+    /// second level costs the frame.
+    pub fading_nodes: u32,
+    pub dissolving_draws: u32,
 }
 
 /// All GPU + window state. Created once the event loop has `resumed`.
@@ -839,6 +849,9 @@ pub struct Renderer {
     /// Where each level's morph is measured from instead of the camera --
     /// a measurement's ([`set_morph_eyes`](Self::set_morph_eyes)).
     morph_eyes: Option<[glam::DVec3; 4]>,
+    /// A measurement's ([`hold_streaming`](Self::hold_streaming)): while
+    /// set, a frame applies no upload, no drop and no slide.
+    streaming_held: bool,
     /// What the last [`render`](Self::render) spent its time on
     /// ([`last_work`](Self::last_work)).
     last_work: RenderWork,
@@ -1131,6 +1144,7 @@ impl Renderer {
             render_radius_blocks: 0.0,
             morph: MorphParams::OFF,
             morph_eyes: None,
+            streaming_held: false,
             last_work: RenderWork::default(),
             fades: Fades::new(),
             fade_step: std::time::Duration::ZERO,
@@ -1344,6 +1358,34 @@ impl Renderer {
     /// ever settles.
     pub fn set_swap_fade(&mut self, fade: std::time::Duration) {
         self.fades.set_fade(fade);
+    }
+
+    /// Slide the detail swaps (the default) or dissolve them (issue #492's
+    /// A/B; [`crate::dissolve`]): with [`Transition::Dither`] a swap's old
+    /// and new nodes are both drawn for the fade
+    /// ([`set_swap_fade`](Self::set_swap_fade)), each pixel showing one of
+    /// them by an ordered-dither mask, and nothing is lowered or raised.
+    /// Set before any node is handed over. The distance morph is the
+    /// caller's to leave off ([`set_morph`](Self::set_morph)): dissolving,
+    /// every level is drawn at its own heights.
+    pub fn set_transition(&mut self, transition: crate::Transition) {
+        self.fades.set_transition(transition);
+        if transition == crate::Transition::Dither {
+            self.scene.enable_dissolve(&self.device);
+        }
+    }
+
+    /// Where `id` shows now ([`crate::dissolve`]): `[1, 0]` for a node not
+    /// dissolving. What a test of the mask reads.
+    #[doc(hidden)]
+    pub fn cover_of(&self, id: NodeId) -> [f32; 2] {
+        self.arena.cover(id)
+    }
+
+    /// Draws of dissolving nodes in the last frame (issue #492): what the
+    /// doubled draw of a fade costs is these.
+    pub fn dissolving_draws(&self) -> u32 {
+        self.arena.dissolving_draws()
     }
 
     /// The wall-clock step of the frame about to be drawn, for the slides
@@ -1563,6 +1605,7 @@ impl Renderer {
         // What the slides and the uploads lowered or raised this frame, in
         // one write (#380's cost).
         work.lifts = self.arena.flush_lifts(&self.queue);
+        self.arena.flush_covers(&self.queue);
         work.uploads = started.elapsed();
         // Not re-filtered by the frustum here -- `self.trees.prepare` does
         // that once per frame, alongside `self.arena.prepare` (issue #332
@@ -1646,6 +1689,10 @@ impl Renderer {
         let culling = Instant::now();
         let draw_count = self.arena.prepare(&self.queue, &self.frustum);
         self.visible_chunks = self.arena.visible_nodes() as usize;
+        work.resident_nodes = self.arena.len() as u32;
+        work.drawn_nodes = self.arena.visible_nodes();
+        work.fading_nodes = self.fades.len() as u32;
+        work.dissolving_draws = self.arena.dissolving_draws();
         let far_culling = Instant::now();
         work.cull = far_culling - culling;
         self.far
@@ -1869,9 +1916,13 @@ impl Renderer {
         }
         // The nodes the frame stops drawing: those the slides finish, then
         // those the uploads drop at once (`swapped_out`).
-        self.swapped_out.clear();
-        self.advance_slides(spent);
-        self.drain_uploads(std::time::Duration::from_secs_f32(dt), spent);
+        // Unless a measurement holds them (`hold_streaming`): then this
+        // frame draws exactly the nodes the last one drew.
+        if !self.streaming_held {
+            self.swapped_out.clear();
+            self.advance_slides(spent);
+            self.drain_uploads(std::time::Duration::from_secs_f32(dt), spent);
+        }
 
         let vp = camera.view_proj(self.scene.aspect(), self.anchor);
         self.frustum = Frustum::from_view_proj(vp);
@@ -1916,6 +1967,9 @@ impl Renderer {
         for &(id, lift) in &self.fade_events.lifts {
             self.arena.set_lift(id, lift);
         }
+        for &(id, cover) in &self.fade_events.covers {
+            self.arena.set_cover(id, cover);
+        }
         for &id in &self.fade_events.trees_in {
             if let (Some(t), Some(slot)) =
                 (self.rising_trees.remove(&id), self.arena.node_index(id))
@@ -1949,6 +2003,53 @@ impl Renderer {
     /// still, or the reverse.
     pub fn set_morph_eyes(&mut self, eyes: Option<[glam::DVec3; 4]>) {
         self.morph_eyes = eyes;
+    }
+
+    /// Hold the streaming where it is (`true`) or let it go on (`false`,
+    /// every frame of the game): while held, a [`render`](Self::render)
+    /// applies no queued upload, drops nothing and moves no slide on, so
+    /// it draws the nodes the frame before drew, from whatever camera it
+    /// is given. With [`set_morph_eyes`](Self::set_morph_eyes) that is the
+    /// last frame's level of detail seen from the next frame's camera --
+    /// what `--bench flight --lod-motion` compares the next frame with
+    /// (issue #492). The step handed to
+    /// [`advance_fades`](Self::advance_fades) meanwhile is kept for the
+    /// first frame after.
+    pub fn hold_streaming(&mut self, held: bool) {
+        self.streaming_held = held;
+    }
+
+    /// Keep the depth buffer where it can be read back
+    /// ([`read_depth`](Self::read_depth)): a measurement's, asked for once
+    /// before the first frame it reads. The game never asks.
+    pub fn enable_depth_readback(&mut self) {
+        self.scene.make_depth_readable(&self.device);
+    }
+
+    /// The last frame's depth buffer as distances in front of the camera,
+    /// in blocks along its forward axis ([`view_depth`]), row by row from
+    /// the top like [`read_frame`](Self::read_frame)'s pixels; infinite
+    /// where nothing was drawn. `None` unless
+    /// [`enable_depth_readback`](Self::enable_depth_readback) was called.
+    pub fn read_depth(&self) -> Option<Vec<f32>> {
+        let depth = self.scene.readable_depth()?;
+        let (width, height) = self.size();
+        let bytes = crate::headless::read_texels(
+            &self.device,
+            &self.queue,
+            depth,
+            wgpu::TextureAspect::DepthOnly,
+            width,
+            height,
+        );
+        Some(
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| view_depth(f32::from_le_bytes(*b)))
+                .collect(),
+        )
     }
 
     /// Take whatever GPU timestamps have come back, and judge the backend on
@@ -2086,7 +2187,25 @@ pub fn outline_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout
 }
 
 pub fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+    create_depth_texture(device, width, height, false)
+        .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+/// The depth buffer's texture. `readable` adds `COPY_SRC`, for a
+/// measurement that reads the depths back ([`Renderer::read_depth`]); the
+/// game's own is a render attachment and nothing else.
+pub(crate) fn create_depth_texture(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+    readable: bool,
+) -> wgpu::Texture {
+    let usage = if readable {
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC
+    } else {
+        wgpu::TextureUsages::RENDER_ATTACHMENT
+    };
+    device.create_texture(&wgpu::TextureDescriptor {
         label: Some("depth-texture"),
         size: wgpu::Extent3d {
             width,
@@ -2097,10 +2216,21 @@ pub fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: DEPTH_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        usage,
         view_formats: &[],
-    });
-    texture.create_view(&wgpu::TextureViewDescriptor::default())
+    })
+}
+
+/// How far in front of the camera, in blocks along its forward axis, a
+/// depth-buffer value lies ([`reverse_z`]'s inverse, the pair the fog
+/// reads): infinite for `0.0`, the value a frame clears to -- a pixel
+/// nothing was drawn on.
+pub fn view_depth(ndc_z: f32) -> f32 {
+    if ndc_z <= 0.0 {
+        return f32::INFINITY;
+    }
+    let (a, b) = reverse_z_depth_constants();
+    a / (ndc_z + b)
 }
 
 /// [`mesh.wgsl`]'s `override` pipeline constants, derived from a [`Lighting`]
@@ -2174,6 +2304,35 @@ pub fn build_mesh_layout(
         bind_group_layouts: &[Some(camera_bgl), Some(origins_bgl), Some(textures_bgl)],
         immediate_size: 0,
     })
+}
+
+/// The dissolve's shader module and pipeline layout (issue #492;
+/// `dissolve.wgsl`, [`crate::haze::dissolve_wgsl`]): `mesh.wgsl`'s three
+/// groups and, as `@group(3)`, the nodes' covers -- a storage buffer the
+/// vertex stage reads, like the origins. The pipeline itself is
+/// [`build_mesh_pipeline_from_module`]'s: the same vertices, targets, depth
+/// test and constants.
+pub(crate) fn build_dissolve_shader_and_layout(
+    device: &wgpu::Device,
+) -> (wgpu::ShaderModule, wgpu::PipelineLayout) {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("dissolve-shader"),
+        source: wgpu::ShaderSource::Wgsl(crate::haze::dissolve_wgsl().into()),
+    });
+    let camera_bgl = camera_bind_group_layout(device);
+    let origins_bgl = origins_bind_group_layout(device);
+    let textures_bgl = crate::materials::bind_group_layout(device);
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("dissolve-layout"),
+        bind_group_layouts: &[
+            Some(&camera_bgl),
+            Some(&origins_bgl),
+            Some(&textures_bgl),
+            Some(&origins_bgl),
+        ],
+        immediate_size: 0,
+    });
+    (shader, layout)
 }
 
 /// The part of building the mesh pipeline that actually changes with
@@ -2853,6 +3012,12 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
             if lift != 0.0 {
                 self.arena.set_lift(id, lift);
             }
+            // Or where its dissolve shows it (#492): nowhere yet if it
+            // replaces drawn nodes, where it showed if it was dissolving.
+            let cover = self.fades.cover_of(id);
+            if cover != crate::dissolve::FULL {
+                self.arena.set_cover(id, cover);
+            }
             if self.fades.trees_drawn(id) {
                 // Just placed, so the slot exists; the instances are
                 // stored relative to the node's origin and carry this
@@ -2890,6 +3055,7 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
                 self.room = false;
                 for risen in self.fades.stand_all() {
                     self.arena.set_lift(risen, 0.0);
+                    self.arena.set_cover(risen, self.fades.cover_of(risen));
                 }
             }
             Err(node)
@@ -2911,6 +3077,8 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
             if lift != self.arena.lift(id) {
                 self.arena.set_lift(id, lift);
             }
+            // A dissolving leaver's cover changes at the next step
+            // (`advance_slides`): asked to leave, it shows where it did.
             return;
         }
         self.removed += 1;
@@ -3006,6 +3174,8 @@ mod tests {
     /// in reach, whichever way the camera looks.
     #[test]
     fn the_far_trees_are_worked_out_again_only_when_they_can_change() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
         use crate::far_trees::{FarTreePlacement, REACH_MARGIN};
         let pose = CameraPose {
             eye: glam::DVec3::new(8.0, 300.0, 8.0),
@@ -3071,6 +3241,8 @@ mod tests {
     /// pixel tall.
     #[test]
     fn a_frame_hands_the_far_trees_in_reach_to_the_gpu() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
         use crate::far_trees::FarTreePlacement;
         let pose = CameraPose {
             eye: glam::DVec3::new(8.0, 300.0, 8.0),
@@ -3121,6 +3293,8 @@ mod tests {
     /// the frame is the one drawn with no far trees at all.
     #[test]
     fn a_frame_without_the_trees_draws_no_far_tree_either() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
         use crate::far_trees::FarTreePlacement;
         let pose = CameraPose {
             eye: glam::DVec3::new(8.0, 300.0, 8.0),
@@ -3183,6 +3357,8 @@ mod tests {
 
     #[test]
     fn a_failed_reinsert_takes_the_nodes_trees_with_its_freed_slot() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
         let pose = CameraPose {
             eye: glam::DVec3::new(8.0, 80.0, 8.0),
             look_dir: glam::Vec3::NEG_Z,
@@ -3314,6 +3490,8 @@ mod tests {
     /// slots, so a lift kept anywhere else would be undone by the next one.
     #[test]
     fn a_lift_lowers_the_origin_and_the_culling_box_and_survives_a_rebase() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
         let pose = CameraPose {
             eye: glam::DVec3::new(8.0, 80.0, 8.0),
             look_dir: glam::Vec3::NEG_Z,
@@ -3365,6 +3543,8 @@ mod tests {
     /// range (#470) did. The bytes counted are those handed to the writes.
     #[test]
     fn a_flush_writes_the_sliding_nodes_origins_and_only_the_gaps_it_may() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
         use crate::arena::{LiftFlush, LIFT_MERGE_GAP};
         let pose = CameraPose {
             eye: glam::DVec3::new(8.0, 80.0, 8.0),
@@ -3494,6 +3674,8 @@ mod tests {
     #[test]
     #[ignore = "a measurement, not a check: prints what a flush of the slides' origins costs"]
     fn lift_flush_cost_report() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
         let pose = CameraPose {
             eye: glam::DVec3::new(8.0, 80.0, 8.0),
             look_dir: glam::Vec3::NEG_Z,
@@ -3587,6 +3769,8 @@ mod tests {
     /// shown again, the same frame as before.
     #[test]
     fn the_far_trees_are_not_drawn_while_the_far_terrain_is_not() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
         use crate::far_trees::FarTreePlacement;
         let pose = CameraPose {
             eye: glam::DVec3::new(8.0, 300.0, 8.0),
@@ -3675,6 +3859,8 @@ mod tests {
     /// alone -- and with a node in view, it does.
     #[test]
     fn a_frame_with_no_voxel_node_binds_no_voxel_pipeline() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
         let pose = CameraPose {
             eye: glam::DVec3::new(8.0, 40.0, 40.0),
             look_dir: glam::Vec3::new(0.0, -32.0, -32.0).normalize(),
@@ -3748,8 +3934,103 @@ mod tests {
         );
     }
 
+    /// **A frame whose only nodes in view are dissolving still draws them**
+    /// (#477 on #492): `prepare` counts a dissolving node's draws apart from
+    /// the others', so the gate of the voxel block is on both counts -- the
+    /// dissolve's pipeline reads the three groups that block binds. On a
+    /// held frame too (`hold_streaming`), which draws what the last drew.
+    #[test]
+    fn a_frame_whose_only_nodes_dissolve_still_draws_them() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 40.0, 40.0),
+            look_dir: glam::Vec3::new(0.0, -32.0, -32.0).normalize(),
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(16, 16, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu(
+                "a_frame_whose_only_nodes_dissolve_still_draws_them",
+            );
+            return;
+        };
+        r.set_transition(crate::Transition::Dither);
+        let frame = |r: &mut Renderer| {
+            r.render(
+                pose,
+                None,
+                None,
+                &[],
+                crate::scene::Hud {
+                    hotbar: None,
+                    panel: None,
+                    health: None,
+                    crosshair: false,
+                    menu: None,
+                },
+                0.0,
+            );
+            r.last_work()
+        };
+        let id = NodeId {
+            level: 0,
+            pos: [0, 0, 0],
+        };
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        r.apply_node_updates(
+            Vec::new(),
+            [MeshedNode {
+                id,
+                origin: [0, 0, 0],
+                scale: 1.0,
+                mesh: cubara_voxel::Mesh {
+                    vertices: vec![v; 4],
+                    indices: vec![0, 1, 2, 0, 2, 3],
+                    ..Default::default()
+                },
+                local_aabb: crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(16.0)),
+                trees: Vec::new(),
+                tree_model: crate::trees::TreeModel::Oak,
+                rise: 0.0,
+            }],
+        );
+        frame(&mut r);
+        assert!(r.arena.contains(id));
+        // Half shown: the only node resident is dissolving.
+        r.arena.set_cover(id, [0.5, 0.0]);
+        for held in [false, true] {
+            r.hold_streaming(held);
+            let work = frame(&mut r);
+            assert_eq!(r.cover_of(id), [0.5, 0.0], "held {held}");
+            assert_eq!(
+                (work.resident_nodes, work.drawn_nodes),
+                (1, 1),
+                "held {held}: one node, in view"
+            );
+            assert!(
+                work.dissolving_draws > 0,
+                "held {held}: the node is not dissolving, so this pins nothing"
+            );
+            assert!(
+                work.encoded.voxels,
+                "held {held}: nothing bound for a frame whose only node dissolves"
+            );
+            assert_eq!(
+                work.encoded.dissolving, work.dissolving_draws,
+                "held {held}: dissolving draws listed and not drawn"
+            );
+        }
+        // Whole again: drawn by the nodes' own pipeline alone.
+        r.hold_streaming(false);
+        r.arena.set_cover(id, crate::dissolve::FULL);
+        let work = frame(&mut r);
+        assert_eq!((work.dissolving_draws, work.encoded.dissolving), (0, 0));
+        assert!(work.encoded.voxels);
+    }
+
     #[test]
     fn a_frames_work_counts_its_uploads_and_drops() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
         let pose = CameraPose {
             eye: glam::DVec3::new(8.0, 80.0, 8.0),
             look_dir: glam::Vec3::NEG_Z,
@@ -3867,6 +4148,36 @@ mod tests {
         // Offsets must land on the real field boundaries.
         let offsets: Vec<u64> = layout.attributes.iter().map(|a| a.offset).collect();
         assert_eq!(offsets, vec![0, 4, 8, 12]);
+    }
+
+    /// A vertex the watertight pass put on a quad's edge (issue #469) is lit
+    /// by the openness it carries, and `mesh.wgsl` reads it from the bits
+    /// `Vertex::with_own_openness` packs: word 3's bit 29 says it is one,
+    /// bits 21-28 are the openness in 255ths. Pinned here, since nothing
+    /// ties the shader's shifts to the packing; a corner's word 3 has no
+    /// such bit, and keeps the AO bits' light.
+    #[test]
+    fn mesh_wgsl_reads_a_vertexs_own_openness_where_the_cpu_packs_it() {
+        let wgsl = crate::haze::MESH_WGSL;
+        assert!(wgsl.contains("let own_open = (in.packed3 & (1u << 29u)) != 0u;"));
+        assert!(wgsl.contains("f32((in.packed3 >> 21u) & 0xFFu) / 255.0"));
+        let corner = Vertex::new(1, 2, 3, 1, cubara_voxel::Face::PosZ, 7, 4, 5).with_parent(9, 0.5);
+        let word3 = |v: Vertex| bytemuck::cast::<Vertex, [u32; 4]>(v)[3];
+        assert_eq!(
+            word3(corner) & (1 << 29),
+            0,
+            "a corner is lit by its AO bits"
+        );
+        for open in [0.0f32, 0.2, 2.0 / 3.0, 1.0] {
+            let v = corner.with_own_openness(open);
+            assert_ne!(word3(v) & (1 << 29), 0);
+            let read = ((word3(v) >> 21) & 0xFF) as f32 / 255.0;
+            assert!(
+                (read - open).abs() <= 0.5 / 255.0 + 1e-6,
+                "{read} for {open}"
+            );
+            assert_eq!(v.own_openness(), Some(read));
+        }
     }
 
     #[test]
@@ -4025,5 +4336,158 @@ mod tests {
         // already uses for "no fog".
         assert_eq!(Lighting::fog_range(0.0), (0.0, 0.0));
         assert_eq!(Lighting::fog_range(32.0), (0.0, 0.0));
+    }
+
+    /// [`view_depth`] is the projection's own depth read backwards: a point
+    /// that far along the look comes back that far, and the value a frame
+    /// clears to is nothing at any distance.
+    #[test]
+    fn view_depth_inverts_the_projection_and_a_cleared_pixel_is_nowhere() {
+        let look_dir = glam::vec3(0.6, -0.2, 0.3).normalize();
+        let vp = CameraUniform::look_view_proj(16.0 / 9.0, glam::Vec3::ZERO, look_dir);
+        for depth in [0.5f32, 10.0, 160.0, 960.0, 5000.0] {
+            let clip = vp * (look_dir * depth).extend(1.0);
+            let recovered = view_depth(clip.z / clip.w);
+            assert!(
+                ((recovered - depth) / depth).abs() < 2e-3,
+                "depth {depth}: recovered {recovered}"
+            );
+        }
+        assert_eq!(view_depth(0.0), f32::INFINITY);
+    }
+
+    /// One frame of `r` from `pose`, nothing else on it.
+    fn bare_frame(r: &mut Renderer, pose: CameraPose) {
+        r.render(
+            pose,
+            None,
+            None,
+            &[],
+            crate::scene::Hud {
+                hotbar: None,
+                panel: None,
+                health: None,
+                crosshair: false,
+                menu: None,
+            },
+            300_000.0,
+        );
+    }
+
+    /// **A held frame applies nothing that is queued** (issue #492's
+    /// measure draws the last frame's nodes again from the next camera): an
+    /// upload waits, a drop waits, and the first frame after the hold does
+    /// both -- so what `swapped_out` reports is not lost to a held frame.
+    #[test]
+    fn a_held_frame_applies_no_upload_and_no_drop() {
+        let _gpu = crate::gpu_lifecycle::lock();
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 80.0, 8.0),
+            look_dir: glam::Vec3::NEG_Z,
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(16, 16, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu("a_held_frame_applies_no_upload_and_no_drop");
+            return;
+        };
+        let id = NodeId {
+            level: 0,
+            pos: [0, 0, 0],
+        };
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        let node = MeshedNode {
+            trees: Vec::new(),
+            id,
+            origin: [0, 0, 0],
+            scale: 1.0,
+            mesh: cubara_voxel::Mesh {
+                vertices: vec![v; 4],
+                indices: vec![0, 1, 2, 0, 2, 3],
+                ..Default::default()
+            },
+            local_aabb: crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(16.0)),
+            tree_model: crate::trees::TreeModel::Oak,
+            rise: 0.0,
+        };
+        r.apply_node_updates(std::iter::empty::<Leaving>(), [node]);
+        r.hold_streaming(true);
+        bare_frame(&mut r, pose);
+        bare_frame(&mut r, pose);
+        assert_eq!(r.uploads_pending(), 1, "a held frame uploaded");
+        assert!(!r.arena.contains(id));
+        r.hold_streaming(false);
+        bare_frame(&mut r, pose);
+        assert_eq!(r.uploads_pending(), 0, "the frame after the hold did not");
+        assert!(r.arena.contains(id));
+
+        r.apply_node_updates([Leaving::from(id)], std::iter::empty());
+        r.hold_streaming(true);
+        bare_frame(&mut r, pose);
+        assert!(r.arena.contains(id), "a held frame dropped a node");
+        assert!(r.swapped_out().is_empty());
+        r.hold_streaming(false);
+        bare_frame(&mut r, pose);
+        assert!(!r.arena.contains(id));
+        assert_eq!(r.swapped_out().len(), 1, "the drop was not reported");
+    }
+
+    /// **The depth read back is where the frame drew** (issue #492): not
+    /// readable until asked for; then infinite where nothing was drawn and,
+    /// on a row of far trees 1,100 to 1,900 blocks ahead, that far -- the
+    /// same on a second frame, bit for bit, which is what lets two drawings
+    /// from one camera be compared pixel by pixel.
+    #[test]
+    fn the_depth_read_back_is_where_the_frame_drew() {
+        let _gpu = crate::gpu_lifecycle::lock();
+        use crate::far_trees::FarTreePlacement;
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 300.0, 8.0),
+            look_dir: glam::Vec3::new(1.0, -0.2, 0.0).normalize(),
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(64, 1080, pose, ArenaCapacity::FLOOR)
+        else {
+            crate::headless::skip_or_require_gpu("the_depth_read_back_is_where_the_frame_drew");
+            return;
+        };
+        bare_frame(&mut r, pose);
+        assert!(r.read_depth().is_none(), "readable without being asked");
+        r.enable_depth_readback();
+        bare_frame(&mut r, pose);
+        let empty = r.read_depth().expect("readable once asked");
+        assert_eq!(empty.len(), 64 * 1080);
+        assert!(empty.iter().all(|d| *d == f32::INFINITY), "an empty frame");
+
+        let row: Vec<FarTreePlacement> = (0..20)
+            .map(|k| FarTreePlacement {
+                base: [1100 + 40 * k, 40, 8],
+                height: 5,
+            })
+            .collect();
+        r.far_trees.insert(1, row);
+        bare_frame(&mut r, pose);
+        let trees = r.read_depth().expect("readable");
+        let drawn: Vec<f32> = trees.iter().copied().filter(|d| d.is_finite()).collect();
+        assert!(drawn.len() > 20, "only {} pixels of trees", drawn.len());
+        // Along the look, a tree `x` blocks east and 255 below is
+        // `(x - 8) * 0.98 + 255 * 0.196` in front: 1,120 to 1,870 blocks
+        // for the row (its last trees are under a pixel wide on 64
+        // columns, and not all of them land on one).
+        let (near, far) = drawn
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(lo, hi), &d| (lo.min(d), hi.max(d)));
+        assert!(near > 1100.0 && near < 1140.0, "the nearest at {near}");
+        assert!(far > 1500.0 && far < 1900.0, "the farthest at {far}");
+        // The pixels drawn are the ones the colours show changed.
+        let shown = r.read_frame().expect("an offscreen frame").pixels;
+        r.set_trees_shown(false);
+        bare_frame(&mut r, pose);
+        let bare = r.read_frame().expect("an offscreen frame").pixels;
+        let changed = shown.chunks(4).zip(bare.chunks(4)).filter(|(a, b)| a != b);
+        assert!(changed.count() <= drawn.len());
+        r.set_trees_shown(true);
+        bare_frame(&mut r, pose);
+        assert!(
+            r.read_depth().expect("readable") == trees,
+            "not the same twice"
+        );
     }
 }

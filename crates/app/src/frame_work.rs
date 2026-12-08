@@ -189,10 +189,18 @@ pub enum Count {
     /// The slots from the lowest changed to the highest: what one write of
     /// the range covers.
     LiftSpan,
+    /// Voxel nodes in the renderer's arena when the frame was drawn.
+    Resident,
+    /// Those of them in view.
+    Drawn,
+    /// Nodes sliding or dissolving in a detail swap.
+    Fading,
+    /// Draws of dissolving nodes (issue #492's `--transition dither`).
+    DissolvingDraws,
 }
 
 /// How many [`Count`]s there are.
-pub const COUNTS: usize = 18;
+pub const COUNTS: usize = 22;
 
 impl Count {
     /// How a line names `n` of it.
@@ -214,6 +222,10 @@ impl Count {
             Count::LiftWritten => "lift slots written",
             Count::LiftWrites => "lift writes",
             Count::LiftSpan => "lift span slots",
+            Count::Resident => "resident",
+            Count::Drawn => "drawn",
+            Count::Fading => "fading",
+            Count::DissolvingDraws => "dissolving draws",
         };
         format!("{n} {unit}")
     }
@@ -312,6 +324,10 @@ impl FrameWork {
         self.add_count(Count::LiftWritten, u64::from(work.lifts.written));
         self.add_count(Count::LiftWrites, u64::from(work.lifts.writes));
         self.add_count(Count::LiftSpan, u64::from(work.lifts.span));
+        self.add_count(Count::Resident, u64::from(work.resident_nodes));
+        self.add_count(Count::Drawn, u64::from(work.drawn_nodes));
+        self.add_count(Count::Fading, u64::from(work.fading_nodes));
+        self.add_count(Count::DissolvingDraws, u64::from(work.dissolving_draws));
     }
 }
 
@@ -558,6 +574,10 @@ mod tests {
                 writes: 3,
                 span: 900,
             },
+            resident_nodes: 900,
+            drawn_nodes: 310,
+            fading_nodes: 12,
+            dissolving_draws: 17,
             ..RenderWork::default()
         };
         watch.lap_render_at(&renderer, at(3_900));
@@ -574,6 +594,10 @@ mod tests {
         assert_eq!(f.count(Count::LiftWritten), 12);
         assert_eq!(f.count(Count::LiftWrites), 3);
         assert_eq!(f.count(Count::LiftSpan), 900);
+        assert_eq!(f.count(Count::Resident), 900);
+        assert_eq!(f.count(Count::Drawn), 310);
+        assert_eq!(f.count(Count::Fading), 12);
+        assert_eq!(f.count(Count::DissolvingDraws), 17);
     }
 
     #[test]

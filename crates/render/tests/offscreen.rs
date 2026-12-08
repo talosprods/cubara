@@ -2,6 +2,11 @@
 //! `--bench flight` measures through, so it has to draw what it is handed and
 //! stop drawing what it is told to drop, the way the window does.
 
+/// Serialises instance/device creation and teardown across this binary's
+/// test threads (issues #265 and #412; see the module's own doc comment).
+#[path = "common/gpu_lifecycle.rs"]
+mod gpu_lifecycle;
+
 use cubara_render::{ArenaCapacity, CameraPose, Hud, MeshedNode, NodeId, Renderer};
 use cubara_voxel::ChunkCoord;
 use cubara_world::mesh::{mesh_node, mesh_region};
@@ -38,6 +43,8 @@ fn id(node: NodeKey) -> NodeId {
 
 #[test]
 fn an_offscreen_renderer_draws_what_it_is_handed_and_nothing_it_dropped() {
+    // First, so it drops last -- after the device and queue it protects.
+    let _gpu = gpu_lifecycle::lock();
     let world = World::new();
     let surface = world.surface_height(8, 8) as f32;
     let camera = CameraPose {
@@ -105,6 +112,8 @@ fn an_offscreen_renderer_draws_what_it_is_handed_and_nothing_it_dropped() {
 /// that lands this frame is placed against the anchor the frame draws with.
 #[test]
 fn a_teleport_across_the_anchor_grid_leaves_the_frame_unchanged() {
+    // First, so it drops last -- after the device and queue it protects.
+    let _gpu = gpu_lifecycle::lock();
     const SHIFT: i32 = 1_048_576;
     let world = World::new();
     let surface = world.surface_height(8, 8);
@@ -203,6 +212,8 @@ fn a_teleport_across_the_anchor_grid_leaves_the_frame_unchanged() {
 #[test]
 #[ignore = "a measurement, not a check: prints what a rebase costs with a gate-sized scene"]
 fn rebase_cost_report() {
+    // First, so it drops last -- after the device and queue it protects.
+    let _gpu = gpu_lifecycle::lock();
     use cubara_render::far::{FarParams, FarPatch};
     use cubara_render::{FarDir, FarFace};
     const SHIFT: i32 = 1_048_576;
