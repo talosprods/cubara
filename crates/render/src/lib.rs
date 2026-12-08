@@ -77,6 +77,6 @@ pub use scene::{
 pub use text::TextRenderer;
 pub use trees::{
     build_oak_mesh, build_silhouette_mesh, oak_shades, tree_model_meshes, StandInDraw, TreeArena,
-    TreeInstance, TreeModel, TreeModelMesh, TreePlacement, TreeShapes, TreeVertex,
+    TreeInstance, TreeModel, TreeModelMesh, TreePlacement, TreeShapes, TreeVertex, TreeWork,
 };
 pub use uploads::Leaving;

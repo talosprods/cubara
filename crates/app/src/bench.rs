@@ -791,6 +791,8 @@ pub fn run(
     let mut far_triangles_sum = 0u64;
     let mut far_vertices_sum = 0u64;
     let (mut far_trees_sum, mut far_tree_runs_sum) = (0u64, 0u64);
+    let mut tree_work = cubara_render::TreeWork::default();
+    let mut tree_rebuild_frames = 0u32;
     let wall_start = Instant::now();
     for _ in 0..MEASURE_FRAMES {
         cubara_render::Profiler::new_frame();
@@ -808,6 +810,9 @@ pub fn run(
         draws_sum += draws as u64;
         visible_sum += visible as u64;
         triangles_sum += arena.visible_triangles();
+        let work = trees.last_work();
+        tree_work += work;
+        tree_rebuild_frames += u32::from(work.rebuilt > 0);
         if let Some(f) = far_terrain.as_ref() {
             far_patches_sum += f.drawn() as u64;
             far_triangles_sum += f.drawn_triangles();
@@ -880,6 +885,11 @@ pub fn run(
         );
     }
 
+    log::info!(
+        "{}",
+        tree_work_line(tree_work, tree_rebuild_frames, MEASURE_FRAMES as u32)
+    );
+
     let fps = report(
         MEASURE_FRAMES,
         wall_secs,
@@ -893,6 +903,28 @@ pub fn run(
         arena.usage(),
     );
     Outcome::Measured { fps }
+}
+
+/// **Where the voxel nodes' trees' CPU time went** (#392 decision 3): the
+/// three parts of `TreeArena::prepare` as averages over the measured frames
+/// -- the frustum test over the tree-bearing nodes, laying out and copying
+/// the contributing nodes' instances, and handing them to the queue -- with
+/// the work behind them: `work` is the frames' sum, `rebuilt` how many of
+/// the `frames` wrote a list again.
+pub fn tree_work_line(work: cubara_render::TreeWork, rebuilt: u32, frames: u32) -> String {
+    let n = frames.max(1) as f64;
+    let us = |d: std::time::Duration| d.as_secs_f64() * 1e6 / n;
+    format!(
+        "TREES: cull {:.2} us | flatten {:.2} us | upload {:.2} us a frame | \
+         {:.0} nodes tested, {:.0} contributing, {:.0} instances written a frame; \
+         a list written again in {rebuilt} of {frames} frames",
+        us(work.cull),
+        us(work.flatten),
+        us(work.upload),
+        work.tested as f64 / n,
+        work.contributing as f64 / n,
+        work.instances as f64 / n,
+    )
 }
 
 /// The far-terrain qualities tried against `target_fps`, best-looking first,
@@ -1358,6 +1390,29 @@ mod tests {
             ],
         )];
         assert!(!gate_line(&off, 1000.0).0);
+    }
+
+    /// The `TREES` line gives each part as its average over the frames, in
+    /// microseconds, and the counts as averages too -- not the sums it is
+    /// handed.
+    #[test]
+    fn the_trees_line_averages_each_part_over_the_frames() {
+        let us = std::time::Duration::from_micros;
+        let work = cubara_render::TreeWork {
+            cull: us(3_000),
+            flatten: us(5_000),
+            upload: us(500),
+            tested: 400_000,
+            contributing: 100_000,
+            rebuilt: 1_500,
+            instances: 2_000_000,
+        };
+        assert_eq!(
+            tree_work_line(work, 900, 1_000),
+            "TREES: cull 3.00 us | flatten 5.00 us | upload 0.50 us a frame | \
+             400 nodes tested, 100 contributing, 2000 instances written a frame; \
+             a list written again in 900 of 1000 frames"
+        );
     }
 
     /// The flight eye is the one the far terrain (block F3) exists for. When

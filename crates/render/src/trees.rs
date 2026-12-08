@@ -28,6 +28,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::{Range, RangeInclusive};
+use std::time::{Duration, Instant};
 
 use cubara_voxel::{AnisoChunk, BlockId, BlockRegistry, MeshContext, StructureRegistry};
 
@@ -694,6 +695,42 @@ impl InstanceBuffer {
     }
 }
 
+/// **What the last [`TreeArena::prepare`] did, and what each part of it
+/// took** (#392 decision 3): the frustum test over the tree-bearing nodes
+/// (`cull`), laying out and copying the contributing nodes' instances
+/// (`flatten`), and handing them to the queue (`upload`) -- the three
+/// `--bench` prints, so the part that costs is measured before a lever is
+/// chosen for it. The counts are the work itself, which a test can assert
+/// where a time cannot be: `rebuilt` and `instances` are 0 on every frame
+/// the contributing set did not change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TreeWork {
+    pub cull: Duration,
+    pub flatten: Duration,
+    pub upload: Duration,
+    /// Tree-bearing resident nodes tested against the frustum.
+    pub tested: u32,
+    /// Those of them in it: the nodes whose trees are drawn.
+    pub contributing: u32,
+    /// Models (of two) whose instance list was written again.
+    pub rebuilt: u32,
+    /// Instances written for them.
+    pub instances: u32,
+}
+
+impl std::ops::AddAssign for TreeWork {
+    /// Over several frames: every part and every count summed.
+    fn add_assign(&mut self, more: Self) {
+        self.cull += more.cull;
+        self.flatten += more.flatten;
+        self.upload += more.upload;
+        self.tested += more.tested;
+        self.contributing += more.contributing;
+        self.rebuilt += more.rebuilt;
+        self.instances += more.instances;
+    }
+}
+
 /// Per-node tree positions, by resident node: what each resident node
 /// contributed, plus a culling AABB that encloses *both* the node's own
 /// terrain and every one of its trees (not the terrain's AABB alone --
@@ -742,6 +779,8 @@ pub struct TreeArena {
     /// happen unconditionally).
     last_oak_contributors: Vec<NodeId>,
     last_silhouette_contributors: Vec<NodeId>,
+    /// What the last [`prepare`](Self::prepare) did ([`TreeWork`]).
+    work: TreeWork,
     /// The trees of the far terrain's stand-in for a strip of the voxels'
     /// box still loading ([`StandInTrees`], #459).
     standin: StandInTrees,
@@ -796,6 +835,7 @@ impl TreeArena {
             silhouette: InstanceBuffer::new(),
             last_oak_contributors: Vec::new(),
             last_silhouette_contributors: Vec::new(),
+            work: TreeWork::default(),
             standin: StandInTrees {
                 level: 0,
                 model: TreeModel::Silhouette,
@@ -992,6 +1032,7 @@ impl TreeArena {
         frustum: &crate::culling::Frustum,
     ) {
         puffin::profile_function!();
+        let started = Instant::now();
         // `BTreeMap` iteration order is `NodeId`'s `Ord` (level then pos) --
         // fixed, so two calls that found the same nodes in view produce
         // identically-ordered lists, which is what makes the `!=` checks
@@ -1009,16 +1050,35 @@ impl TreeArena {
             }
         }
         let heights = self.shapes.count();
+        let mut work = TreeWork {
+            cull: started.elapsed(),
+            tested: self.by_node.len() as u32,
+            contributing: (oak_contributors.len() + silhouette_contributors.len()) as u32,
+            ..TreeWork::default()
+        };
         if oak_contributors != self.last_oak_contributors {
+            let flattening = Instant::now();
             let by_height = flatten(&self.by_node, &oak_contributors, heights);
+            let uploading = Instant::now();
             self.oak.upload(device, queue, &by_height);
+            work.flatten += uploading - flattening;
+            work.upload += uploading.elapsed();
+            work.rebuilt += 1;
+            work.instances += by_height.iter().map(|h| h.len() as u32).sum::<u32>();
             self.last_oak_contributors = oak_contributors;
         }
         if silhouette_contributors != self.last_silhouette_contributors {
+            let flattening = Instant::now();
             let by_height = flatten(&self.by_node, &silhouette_contributors, heights);
+            let uploading = Instant::now();
             self.silhouette.upload(device, queue, &by_height);
+            work.flatten += uploading - flattening;
+            work.upload += uploading.elapsed();
+            work.rebuilt += 1;
+            work.instances += by_height.iter().map(|h| h.len() as u32).sum::<u32>();
             self.last_silhouette_contributors = silhouette_contributors;
         }
+        self.work = work;
         // The stand-in's, made again when they or the anchor changed.
         if self.standin.made_for != Some(self.anchor) {
             let by_height = self.standin_instances();
@@ -1060,6 +1120,43 @@ impl TreeArena {
         self.silhouette.instances()
     }
 
+    /// What the last [`prepare`](Self::prepare) did and what its parts took
+    /// ([`TreeWork`]); all zero before the first.
+    pub fn last_work(&self) -> TreeWork {
+        self.work
+    }
+
+    /// **What [`prepare`](Self::prepare) would write for `frustum`, without
+    /// a device**: per model (oak, then silhouette) the contributing nodes,
+    /// each height's range, and the instances in buffer order. For the
+    /// tests that pin the list itself; what `prepare` adds -- when it
+    /// writes, and the buffer -- is `tests/tree_culling.rs`'s, which has a
+    /// device.
+    #[cfg(test)]
+    fn listed(&self, frustum: &crate::culling::Frustum) -> [Listed; 2] {
+        let list = |model: TreeModel| {
+            let ids: Vec<NodeId> = self
+                .by_node
+                .iter()
+                .filter(|(_, n)| n.model == model && frustum.intersects_aabb(&n.aabb))
+                .map(|(&id, _)| id)
+                .collect();
+            let by_height = flatten(&self.by_node, &ids, self.shapes.count());
+            let mut ranges = Vec::new();
+            let mut start = 0u32;
+            for h in &by_height {
+                ranges.push(start..start + h.len() as u32);
+                start += h.len() as u32;
+            }
+            Listed {
+                ids,
+                ranges,
+                instances: by_height.concat(),
+            }
+        };
+        [list(TreeModel::Oak), list(TreeModel::Silhouette)]
+    }
+
     /// How many nodes are currently recorded, resident or not -- a white-box
     /// accessor for this crate's tests, which can check `insert`/`remove`'s
     /// bookkeeping (and `ArenaSink::try_insert`'s, `crate::render`) without
@@ -1087,6 +1184,15 @@ impl TreeArena {
     fn instances_of(&self, id: NodeId) -> Option<&[(usize, TreeInstance)]> {
         self.by_node.get(&id).map(|node| node.instances.as_slice())
     }
+}
+
+/// One model's list as [`TreeArena::listed`] gives it.
+#[cfg(test)]
+#[derive(Debug, PartialEq)]
+struct Listed {
+    ids: Vec<NodeId>,
+    ranges: Vec<Range<u32>>,
+    instances: Vec<TreeInstance>,
 }
 
 /// What one resident node contributed: its model, its instances (already
@@ -1681,5 +1787,175 @@ mod tests {
         arena.set_standin(3, TreeModel::Silhouette, Vec::new());
         assert_eq!(arena.standin_trees(), 0);
         assert!(arena.standin_instances().iter().all(Vec::is_empty));
+    }
+
+    /// A small deterministic generator (SplitMix64): the pinning test's
+    /// thousand frusta are the same thousand on every machine and run.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        /// In `lo..hi`.
+        fn range(&mut self, lo: i32, hi: i32) -> i32 {
+            lo + (self.next() % (hi - lo) as u64) as i32
+        }
+
+        /// In `-1.0..1.0`.
+        fn unit(&mut self) -> f32 {
+            (self.next() >> 40) as f32 / (1u64 << 23) as f32 - 1.0
+        }
+    }
+
+    /// One node of [`a_forest`], as the test gave it to the arena.
+    struct Given {
+        id: NodeId,
+        index: u32,
+        origin: [i32; 3],
+        model: TreeModel,
+        trees: Vec<TreePlacement>,
+    }
+
+    /// 400 nodes around the origin, 64 blocks a side, of both models and
+    /// all three trunk heights, some with no trees at all -- about what
+    /// stands around a player -- and what each was given.
+    fn a_forest(rng: &mut Rng) -> (TreeArena, Vec<Given>) {
+        let shapes = TreeShapes {
+            heights: 4..=6,
+            canopy_radius: 2,
+        };
+        let mut arena = TreeArena::new(shapes, crate::anchor::ORIGIN);
+        let mut given = Vec::new();
+        let places = (-10i32..10).flat_map(|x| (-10i32..10).map(move |z| (x, z)));
+        for (index, (x, z)) in places.enumerate() {
+            let level = if x.abs().max(z.abs()) > 6 { 3 } else { 1 };
+            let id = NodeId {
+                level,
+                pos: [x, 0, z],
+            };
+            let origin = [x * 64, rng.range(-8, 8), z * 64];
+            let trees: Vec<TreePlacement> = (0..rng.range(0, 12))
+                .map(|_| TreePlacement {
+                    base: [
+                        origin[0] + rng.range(0, 64),
+                        origin[1] + rng.range(0, 24),
+                        origin[2] + rng.range(0, 64),
+                    ],
+                    height: rng.range(4, 7),
+                    morph: rng.range(-3, 4),
+                })
+                .collect();
+            let model = if level == 3 {
+                TreeModel::Silhouette
+            } else {
+                TreeModel::Oak
+            };
+            arena.insert(
+                id,
+                index as u32,
+                origin,
+                model,
+                trees.clone(),
+                crate::culling::Aabb::new(glam::Vec3::ZERO, glam::vec3(64.0, 24.0, 64.0)),
+            );
+            given.push(Given {
+                id,
+                index: index as u32,
+                origin,
+                model,
+                trees,
+            });
+        }
+        (arena, given)
+    }
+
+    /// A camera somewhere in the forest looking somewhere.
+    fn a_frustum(rng: &mut Rng) -> crate::culling::Frustum {
+        let eye = glam::vec3(
+            rng.unit() * 300.0,
+            10.0 + rng.unit() * 40.0,
+            rng.unit() * 300.0,
+        );
+        let look = glam::vec3(rng.unit(), rng.unit() * 0.6, rng.unit());
+        let look = if look.length() < 0.1 {
+            glam::Vec3::X
+        } else {
+            look
+        };
+        crate::culling::Frustum::from_view_proj(crate::CameraUniform::look_view_proj(
+            16.0 / 9.0,
+            eye,
+            look,
+        ))
+    }
+
+    /// **The list is the one the old flatten made, over 1,000 frusta**
+    /// (#392's test (b), `ARCHITECTURE.md` Rule 6: written against the
+    /// two-step `prepare` -- a visibility pass collecting ids, then
+    /// `flatten` looking each id up again and pushing its instances per
+    /// height -- before that was rewritten, and unchanged by the rewrite).
+    /// What is drawn is worked out here from what the test itself gave the
+    /// arena, by the rule and with nothing of the arena's but each node's
+    /// box: per model, the nodes whose box the frustum intersects, in
+    /// `NodeId` order; per trunk height, those nodes' trees of that height
+    /// in the order given; each relative to its node, with its slot and
+    /// morph. The contributing ids, each height's range and every instance
+    /// in buffer order must be exactly that.
+    #[test]
+    fn the_list_is_the_one_the_old_flatten_made_over_1000_frusta() {
+        let mut rng = Rng(392);
+        let (arena, mut given) = a_forest(&mut rng);
+        given.sort_by_key(|g| g.id);
+        let (mut partial, mut compared) = (0, 0);
+        for round in 0..1000 {
+            let frustum = a_frustum(&mut rng);
+            let listed = arena.listed(&frustum);
+            for (model, listed) in [TreeModel::Oak, TreeModel::Silhouette].iter().zip(&listed) {
+                let seen: Vec<&Given> = given
+                    .iter()
+                    .filter(|g| g.model == *model && !g.trees.is_empty())
+                    .filter(|g| frustum.intersects_aabb(&arena.aabb_of(g.id).expect("resident")))
+                    .collect();
+                let ids: Vec<NodeId> = seen.iter().map(|g| g.id).collect();
+                let mut ranges = Vec::new();
+                let mut instances = Vec::new();
+                for height in 4..=6 {
+                    let start = instances.len() as u32;
+                    for g in &seen {
+                        for t in g.trees.iter().filter(|t| t.height == height) {
+                            let rel = [
+                                (t.base[0] - g.origin[0]) as f32,
+                                (t.base[1] - g.origin[1]) as f32,
+                                (t.base[2] - g.origin[2]) as f32,
+                            ];
+                            instances.push(TreeInstance::new(rel, g.index, g.id.level, t.morph));
+                        }
+                    }
+                    ranges.push(start..instances.len() as u32);
+                }
+                let of_model = given.iter().filter(|g| g.model == *model).count();
+                partial += usize::from(!ids.is_empty() && ids.len() < of_model / 2);
+                compared += instances.len();
+                assert_eq!(
+                    *listed,
+                    Listed {
+                        ids,
+                        ranges,
+                        instances
+                    },
+                    "frustum {round}, {model:?}"
+                );
+            }
+        }
+        // The frusta are worth the name: most see some of the nodes, and
+        // the lists compared are not empty ones.
+        assert!(partial > 1500, "only {partial} of 2,000 lists were partial");
+        assert!(compared > 100_000, "{compared} instances compared");
     }
 }
