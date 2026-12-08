@@ -293,8 +293,8 @@ pub fn watertight(mesh: &Mesh, split: Split) -> Mesh {
         splitting,
     );
     // Points whose copies are left their moving direction at rest too: a
-    // T-junction on a moving quad's edge the rest direction leaves short
-    // (a moving quad is not split).
+    // T-junction on a moving quad's edge that the rest direction leaves
+    // short and that no split point would stay on.
     let mut dropped: HashSet<(PlaneKey, [i32; 2])> = HashSet::new();
 
     // The seal direction every copy at `p` in the plane `key` takes, in the
@@ -389,11 +389,11 @@ pub fn watertight(mesh: &Mesh, split: Split) -> Mesh {
         }
     }
     // Those the seal directions leave short of main's overlap, until none
-    // is: `Weakened` splits the moving view's (a fixed quad's) and both
-    // split the rest view's on a fixed quad. A moving quad is not split
-    // (its point would not stay on the edge under the morph): where the
-    // rest directions leave a T-junction on one short, the points that
-    // fail keep their moving directions at rest too. A T-junction's long
+    // is: `Weakened` splits the moving view's (a fixed quad's), and both
+    // split the rest view's on a fixed quad -- and on a moving one where
+    // the point stays on the edge at every factor (`stays_on_its_edge`).
+    // Where it would not, the points that fail keep their moving
+    // directions at rest too (`dropped`). A T-junction's long
     // edge, as drawn, runs between the nearest split points (or corners)
     // on either side of it, and a split adds the long quad's cover at its
     // point, which can turn directions elsewhere -- so each round judges

@@ -289,8 +289,8 @@ impl Vertex {
     /// that the morph parts -- one position at rest, apart in its band.
     /// Stored as the XOR with the corner (word 3, bits 30-31), so a vertex
     /// nobody gives one is sealed toward its corner at every factor. Set
-    /// after [`with_corner`](Self::with_corner): that moves the corner and
-    /// the flip with it.
+    /// it after [`with_corner`](Self::with_corner): a later corner turns
+    /// the rest corner with it.
     pub fn with_rest_corner(self, u_max: bool, v_max: bool) -> Self {
         let (cu, cv) = self.corner();
         let flip = u32::from(u_max != cu) | (u32::from(v_max != cv) << 1);

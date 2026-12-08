@@ -21,9 +21,9 @@
 //! vertex is too: two faces that move apart (the risers of two columns,
 //! each moving with its own top) cannot share one vertex. That residual is
 //! counted and printed, not asserted (§9.18). **At rest** (morph factor 0,
-//! where the morph moves nothing and every ring is but its band) the same
-//! holds for every face with area, sealed by its rest corner -- but where
-//! every copy at an end keeps its own push: the residual there.
+//! where the morph moves nothing: every ring but its band) the same holds
+//! for every face with area, sealed by its rest corner -- but where every
+//! copy at an end keeps its own push: the residual there.
 //!
 //! The pixels themselves are held too, on the CPU: #469's high and down
 //! eyes, the level-3 nodes their holes were in, rasterized as the GPU does
