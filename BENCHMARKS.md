@@ -120,6 +120,10 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-08 | Gate eye: hill at #500, the same runs (main: 3,018 / 3,016 FPS, GPU 0.280 / 0.281 ms)¹¹⁸ | 223 of 790 | 215,183 drawn | 3,045 / 3,025 (+0.6%) | 0.188 / 0.167 ms | 0.349 / 0.330 ms | *(this PR)* |
 | 2026-12-08 | Gate eye: flight at #500, the same runs; 0 draws (main: 6,690 / 6,634 FPS, GPU 0.124 / 0.124 ms)¹¹⁸ | 0 | far only | 6,604 / 6,553 (−1.2%) | 0.116 / 0.110 ms | 0.245 / 0.216 ms | *(this PR)* |
 | 2026-12-08 | **Cold start** at #500, `--bench walk --world <fresh>`, 2 fresh worlds: far terrain drawn to the horizon after 8.99 / 9.09 s, everything loaded and the fog at rest after 12.85 / 12.98 s¹¹⁸ | -- | -- | -- | -- | -- | *(this PR)* |
+| 2026-12-08 | **Gate eye: ground** at #507 (#340: water exists -- sea level 20, flooded and sealed caves, not solid; nothing draws it yet), `--bench gate`, 2 runs alternating with main `cef14d7` (main: 3,021 / 3,060 / 3,032 FPS, CPU 0.193 / 0.201 / 0.201 ms, GPU 0.276 / 0.274 / 0.276 ms)¹²⁵ | 449 of 1,497 | 296,219 drawn | 3,022 / 3,023 (−0.3%) | 0.189 / 0.184 ms | 0.355 / 0.327 ms | *(this PR)* |
+| 2026-12-08 | Gate eye: hill at #507, the same runs (main: 3,067 / 3,033 / 2,994 FPS, CPU 0.171 / 0.168 / 0.167 ms)¹²⁵ | 221 of 779 | 214,730 drawn | 3,019 / 3,117 (+1.2%) | 0.187 / 0.181 ms | 0.338 / 0.314 ms | *(this PR)* |
+| 2026-12-08 | Gate eye: flight at #507, the same runs; 0 draws (main: 6,498 / 6,700 / 6,679 FPS)¹²⁵ | 0 | far only | 6,754 / 6,810 (+1.5%) | 0.121 / 0.103 ms | 0.250 / 0.159 ms | *(this PR)* |
+| 2026-12-08 | **Generation** at #507: `radius_64_smoke` scan 4.20 / 4.02 s (main 3.46 / 3.57 s, +17%); cold start (`--bench walk`, no `--world`) far terrain drawn after 11.37 / 11.30 s (main 10.31 / 10.37 s, +9.5%), everything loaded after 14.59 / 14.53 s (main 13.34 / 13.41 s, +9.0%); low flight swap lag p90 226 / 225 ms (main 190 / 189 ms)¹²⁵ | -- | -- | -- | -- | -- | *(this PR)* |
 
 ### macOS — Apple M3, 8 GB (integrated GPU, Metal)
 
@@ -3648,3 +3652,29 @@ The re-run was on 2026-12-02, 22:21-23:22, on a quiet machine with no agents run
   - Two runs of `--bench walk --world <fresh temp dir>`.
   - The `COLD START:` line read 8.99 and 9.09 s to the far terrain drawn to the horizon, and 12.85 and 12.98 s to everything loaded with the fog at rest.
   - So on main a fresh world shows the voxel box's hard edge against the sky for about 9 s on this machine. With this PR, that span is fogged instead.
+
+¹²⁵ **#340 (PR #507) on the Windows laptop, 2026-12-08, 16:43-17:50 UTC.**
+
+- **Setup.** The same agent-free session on AC power as footnote ¹²³.
+  - Binaries: main `cef14d7` (A) and #507 `2a6658c` (E).
+  - Each binary ran with the bench worktree checked out at its own commit. This matters here: #507 adds `water.ron`, which main's binary cannot parse.
+- **#340's budget** is generation at most 30% slower, and frame time within noise.
+  - **Generation:**
+
+    | | main | #507 | change |
+    |---|---|---|---|
+    | `radius_64_smoke`'s scan (the time the issue names), release, two runs each | 3.46 / 3.57 s | 4.20 / 4.02 s | **+17%** |
+    | cold start, far terrain drawn to the horizon (`--bench walk` without `--world`) | 10.31 / 10.37 s | 11.37 / 11.30 s | +9.5% |
+    | cold start, everything loaded | 13.34 / 13.41 s | 14.59 / 14.53 s | +9.0% |
+    | swap lag in the low flight, p90 / p99 | 190 / 276 ms | 226 / 313 ms | +19% / +13% |
+
+  - **Frame time:** at the gate eyes, CPU/frame, GPU/frame (0.273-0.282 ms on both sides) and FPS are within main's spread.
+  - **Verdict: both parts of the budget are met.**
+- **The cost**, per the PR:
+  - Level-0 chunks go through the per-block path, which looks up four neighbour surface heights for every cave cell at or under sea level in a dry column.
+  - Chunks and nodes that hold only sea are no longer empty, so they reach the mesher, which makes nothing of them.
+  - Building level-0 chunks through `generate` is the lever not yet pulled.
+- **Two cautions on comparing:**
+  - **The walk is not comparable.** The spawn moved to the nearest dry column, so the scripted walk went 134 blocks instead of 26.
+  - **These cold starts are not comparable with ¹¹⁸'s** 8.99 / 9.09 s. Those ran with `--world <fresh>`, and on a main before #472.
+- **The low flight:** HOLES 0 and FLICKER 0 on both sides.
