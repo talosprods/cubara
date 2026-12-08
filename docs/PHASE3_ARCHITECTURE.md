@@ -4919,8 +4919,11 @@ it, each with a test that was red before the fix:
   (`a_cleared_arena_draws_no_trees`).
 
 A model's list is now written again when a node it was written from is
-replaced or removed (`ModelList::stale`; a binary search of the sorted ids,
-so a node off screen costs no rewrite), and after a clear.
+inserted again under its id (`ModelList::stale`; a binary search of the
+sorted ids, so a node off screen costs no rewrite), and after a clear. What
+the buffer holds is read back from the GPU and compared instance for
+instance (`the_buffer_holds_every_instance_of_the_list_in_order`), which is
+why the instance buffers carry `COPY_SRC`.
 
 **The low flight's doubled hole frames were not the cull** (decision 1).
 ⁸⁶ guessed "trees appearing at the frustum's edge". Flown at R2's own commit
@@ -4933,7 +4936,7 @@ commit before R2 (`4955e97`). On the Windows laptop, so the counts are not
 ⁸⁶'s Linux ones; the ratio is. The extra frames need the trees and do not
 need the cull. Their pixels are not at the screen's edge either (32% within
 5% of an edge with trees, 43% without: the class at the right-hand edge is
-there in all of them, some 470 to 490 holes a flight), and of seven holes
+there in all of them, 450 to 500 holes a flight), and of seven holes
 away from that edge whose frames were kept -- the frame before the hole, the
 frame it opened in and the frame it closed in -- five are a pocket of sky
 between a tree on a skyline and the ground it stands on: sky that is really

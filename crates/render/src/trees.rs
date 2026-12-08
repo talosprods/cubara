@@ -736,7 +736,11 @@ impl InstanceBuffer {
             self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("tree-instances"),
                 size: (self.capacity * INSTANCE_BYTES) as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                // `COPY_SRC` for the test that reads the list back
+                // (`tests/tree_culling.rs`); nothing else copies from it.
+                usage: wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             }));
         }
@@ -786,10 +790,11 @@ struct ModelList {
     contributors: Vec<NodeId>,
     /// This frame's, kept for its capacity: no allocation per frame.
     next: Vec<NodeId>,
-    /// A node in `contributors` was replaced or removed since the buffer
-    /// was written, or every node was ([`TreeArena::clear`]): the same ids
-    /// no longer mean the same instances, so the next `prepare` writes the
-    /// buffer whether the ids changed or not.
+    /// A node in `contributors` was inserted again since the buffer was
+    /// written -- replaced, or removed and put back -- or every node was
+    /// dropped ([`TreeArena::clear`]): the same ids no longer mean the same
+    /// instances, so the next `prepare` writes the buffer whether the ids
+    /// changed or not.
     stale: bool,
 }
 
@@ -1106,11 +1111,12 @@ impl TreeArena {
         self.silhouette.touch(id);
     }
 
+    /// Nothing is marked stale here: a list written from `id` holds an id
+    /// the next visibility pass cannot find, so it differs and is written
+    /// again -- unless `id` is inserted again first, and
+    /// [`insert`](Self::insert) marks it.
     pub fn remove(&mut self, id: NodeId) {
-        if self.by_node.remove(&id).is_some() {
-            self.oak.touch(id);
-            self.silhouette.touch(id);
-        }
+        self.by_node.remove(&id);
     }
 
     /// The render anchor every culling box here is relative to. Carried in

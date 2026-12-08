@@ -9,7 +9,8 @@
 //! which `trees.rs`'s own (GPU-free) unit tests cannot read back.
 
 use cubara_render::{
-    Aabb, CameraUniform, Frustum, NodeId, TreeArena, TreeModel, TreePlacement, TreeShapes,
+    Aabb, CameraUniform, Frustum, NodeId, TreeArena, TreeInstance, TreeModel, TreePlacement,
+    TreeShapes,
 };
 
 /// Serialises instance/device creation and teardown across this binary's
@@ -522,5 +523,88 @@ fn a_cleared_arena_draws_no_trees() {
         drawn(arena.silhouette_instances()),
         None,
         "the old world's trees are still drawn after the arena was cleared"
+    );
+}
+
+/// The first `count` instances of `buffer`, read back from the GPU.
+fn read_back(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    buffer: &wgpu::Buffer,
+    count: u32,
+) -> Vec<TreeInstance> {
+    let size = count as u64 * std::mem::size_of::<TreeInstance>() as u64;
+    let back = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("tree-instances-readback"),
+        size,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("tree-instances-readback"),
+    });
+    encoder.copy_buffer_to_buffer(buffer, 0, &back, 0, size);
+    queue.submit(std::iter::once(encoder.finish()));
+    let slice = back.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |r| r.expect("map readback"));
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let data = slice.get_mapped_range().expect("read back mapped range");
+    let out = bytemuck::pod_collect_to_vec(&data);
+    drop(data);
+    back.unmap();
+    out
+}
+
+/// **The buffer the models draw from holds the list, instance for
+/// instance** -- the half `trees.rs`'s own pinning test cannot see: it
+/// reads the list through the same layout and copy, into a `Vec`; this
+/// reads what `prepare` handed the queue, back from the GPU. Per trunk
+/// height, the nodes in view in `NodeId` order, each node's trees of that
+/// height in the order given, relative to their node and carrying its slot
+/// -- and again after the list shrinks, where a write that left the old
+/// tail in place would still read right up to the new count.
+#[test]
+fn the_buffer_holds_every_instance_of_the_list_in_order() {
+    // First, so it drops last -- after the device and queue it protects.
+    let _gpu = gpu_lifecycle::lock();
+    let Some((device, queue)) = test_device() else {
+        cubara_render::headless::skip_or_require_gpu(
+            "the_buffer_holds_every_instance_of_the_list_in_order",
+        );
+        return;
+    };
+    let mut arena = TreeArena::new(oak_shapes(), cubara_render::anchor::ORIGIN);
+    a_row(&mut arena, 7, TreeModel::Oak);
+    // What `a_row` gave it, laid out by the rule: node i stands at
+    // x = 100 + 20 i in slot i, its tree t at x + t with height 4 + t % 3.
+    let expected = |nodes: &[i32]| -> Vec<TreeInstance> {
+        let mut out = Vec::new();
+        for h in 0..3 {
+            for &i in nodes {
+                for t in (0..=i).filter(|t| t % 3 == h) {
+                    out.push(TreeInstance::new([t as f32, 0.0, 0.0], i as u32, 1, 0));
+                }
+            }
+        }
+        out
+    };
+    arena.prepare(&device, &queue, &forward_frustum());
+    let (buffer, _) = arena.oak_instances().expect("seven nodes ahead");
+    assert_eq!(
+        read_back(&device, &queue, buffer, 28),
+        expected(&[0, 1, 2, 3, 4, 5, 6])
+    );
+
+    // A node from the middle leaves: every instance behind it moves up.
+    arena.remove(NodeId {
+        level: 1,
+        pos: [3, 0, 0],
+    });
+    arena.prepare(&device, &queue, &forward_frustum());
+    let (buffer, ranges) = arena.oak_instances().expect("six nodes ahead");
+    assert_eq!(ranges, [0..10, 10..18, 18..24]);
+    assert_eq!(
+        read_back(&device, &queue, buffer, 24),
+        expected(&[0, 1, 2, 4, 5, 6])
     );
 }
