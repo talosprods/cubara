@@ -18,7 +18,12 @@ env:
 jobs:
   fmt:
     name: rustfmt
-    runs-on: macos-latest
+    # Formatting does not depend on the platform, so this runs where hosted
+    # runners are plentiful. On macos-latest it held one of the scarce macOS
+    # arm64 runners for a 30-second check, and on 2026-12-08 GitHub cancelled
+    # it with the build job ("not acquired ... capacity constraints") for 8
+    # hours. The macOS build and test job below is what covers macOS.
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       # `@stable` is deliberate, and `rust-toolchain.toml` is what actually
