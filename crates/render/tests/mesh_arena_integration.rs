@@ -316,3 +316,184 @@ fn a_scene_arena_is_as_big_as_its_scene() {
         usage.exhausted()
     );
 }
+
+/// One 16 x 16 quad of water surface, as the mesher makes a calm sea's: the
+/// top face of a node's water, lowered by the surface's drop.
+fn sea_quad(coarser: Vec<cubara_render::NodeId>) -> cubara_render::WaterMesh {
+    let corner = |x: u32, z: u32| {
+        cubara_voxel::Vertex::new(x, 8, z, 3, cubara_voxel::Face::PosY, 0, x, z)
+            .with_drop(cubara_voxel::WATER_SURFACE_DROP_16THS)
+    };
+    cubara_render::WaterMesh {
+        mesh: cubara_voxel::Mesh {
+            vertices: vec![corner(0, 0), corner(16, 0), corner(16, 16), corner(0, 16)],
+            indices: vec![0, 1, 2, 2, 3, 0],
+            ..Default::default()
+        },
+        coarser,
+    }
+}
+
+/// A node of nothing but water: no block of it is drawn, only `water`.
+fn sea_node(
+    id: cubara_render::NodeId,
+    origin: [i32; 3],
+    water: cubara_render::WaterMesh,
+) -> cubara_render::MeshedNode {
+    cubara_render::MeshedNode {
+        id,
+        origin,
+        scale: 1.0,
+        mesh: cubara_voxel::Mesh::default(),
+        local_aabb: cubara_render::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::ZERO),
+        trees: Vec::new(),
+        tree_model: cubara_render::TreeModel::Oak,
+        rise: 0.0,
+        water: Some(water),
+    }
+}
+
+/// A frame of the window's own renderer, with no window.
+fn sea_frame(renderer: &mut cubara_render::Renderer, camera: cubara_render::CameraPose) -> Vec<u8> {
+    renderer.render(
+        camera,
+        None,
+        None,
+        &[],
+        cubara_render::Hud {
+            hotbar: None,
+            panel: None,
+            health: None,
+            crosshair: false,
+            menu: None,
+        },
+        0.0,
+    );
+    assert_eq!(renderer.uploads_pending(), 0, "a node waited past a frame");
+    renderer
+        .read_frame()
+        .expect("an offscreen renderer reads its frame back")
+        .pixels
+}
+
+fn differing(a: &[u8], b: &[u8]) -> usize {
+    a.chunks_exact(4)
+        .zip(b.chunks_exact(4))
+        .filter(|(a, b)| a != b)
+        .count()
+}
+
+/// Looking down on three nodes of sea side by side along x.
+const SEA_CAMERA: cubara_render::CameraPose = cubara_render::CameraPose {
+    eye: glam::DVec3::new(24.0, 48.0, 8.0),
+    look_dir: glam::Vec3::new(0.05, -1.0, 0.03),
+};
+
+/// Issue #341, decision 3: the water is one direct draw over the used range
+/// of the arena's indices, so a freed allocation inside that range is still
+/// drawn -- as zeros, triangles with no area. The middle one of three seas
+/// is freed, the range drawn stays as long as it was, and the frame is the
+/// one two seas make that never had a third between them.
+#[test]
+fn a_freed_water_allocation_draws_no_pixels() {
+    let _gpu = gpu_lifecycle::lock();
+    let Some((mut renderer, _assets)) =
+        cubara_render::Renderer::offscreen(64, 48, SEA_CAMERA, cubara_render::ArenaCapacity::FLOOR)
+    else {
+        cubara_render::headless::skip_or_require_gpu("a_freed_water_allocation_draws_no_pixels");
+        return;
+    };
+    let id = |x: i32| cubara_render::NodeId {
+        level: 0,
+        pos: [x, 0, 0],
+    };
+    let sea = |x: i32| sea_node(id(x), [x * 16, 0, 0], sea_quad(Vec::new()));
+
+    let sky = sea_frame(&mut renderer, SEA_CAMERA);
+    renderer.apply_node_updates([], [sea(0), sea(1), sea(2)]);
+    let three = sea_frame(&mut renderer, SEA_CAMERA);
+    let water = renderer.water_usage();
+    assert_eq!((water.nodes, water.drawn_indices), (3, 18));
+    let wet = differing(&three, &sky);
+    assert!(wet > 300, "three seas cover {wet} pixels of 3,072");
+
+    renderer.apply_node_updates([id(1).into()], []);
+    let two = sea_frame(&mut renderer, SEA_CAMERA);
+    let water = renderer.water_usage();
+    assert_eq!(
+        (water.nodes, water.drawn_indices),
+        (2, 18),
+        "the freed allocation is no longer inside the range the frame draws: \
+         this would not be testing what a freed one draws"
+    );
+    let gone = differing(&two, &three);
+    assert!(gone > 100, "freeing the middle sea changed {gone} pixels");
+
+    // The same two seas in an arena that never held the third.
+    renderer.clear_nodes();
+    renderer.apply_node_updates([], [sea(0), sea(2)]);
+    let never = sea_frame(&mut renderer, SEA_CAMERA);
+    assert_eq!(renderer.water_usage().drawn_indices, 12);
+    assert_eq!(
+        differing(&two, &never),
+        0,
+        "a freed water allocation still draws pixels"
+    );
+    // And with every node gone, nothing of the water is left in the frame.
+    renderer.clear_nodes();
+    assert_eq!(differing(&sea_frame(&mut renderer, SEA_CAMERA), &sky), 0);
+}
+
+/// Issue #341: while a node and the coarser node it replaces (or that
+/// replaces it) are both resident, their water is over the same ground --
+/// and translucent water drawn twice is water twice as thick. The frame
+/// with both resident is the frame with one, byte for byte, whichever of
+/// the two is the one drawn.
+#[test]
+fn the_sea_is_drawn_once_while_a_node_and_a_coarser_one_are_both_resident() {
+    let _gpu = gpu_lifecycle::lock();
+    let Some((mut renderer, _assets)) =
+        cubara_render::Renderer::offscreen(64, 48, SEA_CAMERA, cubara_render::ArenaCapacity::FLOOR)
+    else {
+        cubara_render::headless::skip_or_require_gpu(
+            "the_sea_is_drawn_once_while_a_node_and_a_coarser_one_are_both_resident",
+        );
+        return;
+    };
+    let fine = cubara_render::NodeId {
+        level: 0,
+        pos: [1, 0, 0],
+    };
+    let coarse = cubara_render::NodeId {
+        level: 1,
+        pos: [0, 0, 0],
+    };
+    // The same quad of sea from both: where the fine node's is, the coarse
+    // node's is too.
+    let origin = [16, 0, 0];
+    let sky = sea_frame(&mut renderer, SEA_CAMERA);
+
+    renderer.apply_node_updates([], [sea_node(coarse, origin, sea_quad(Vec::new()))]);
+    let once = sea_frame(&mut renderer, SEA_CAMERA);
+    assert!(differing(&once, &sky) > 100, "the sea is not in the frame");
+
+    // The finer node arrives while the coarse one is held.
+    renderer.apply_node_updates([], [sea_node(fine, origin, sea_quad(vec![coarse]))]);
+    let both = sea_frame(&mut renderer, SEA_CAMERA);
+    assert_eq!(renderer.water_usage().nodes, 2);
+    assert_eq!(
+        differing(&both, &once),
+        0,
+        "the sea is drawn twice while both nodes are resident"
+    );
+
+    // The coarse node leaves: the finer water shows, and it is the same sea.
+    renderer.apply_node_updates([coarse.into()], []);
+    let after = sea_frame(&mut renderer, SEA_CAMERA);
+    assert_eq!(renderer.water_usage().nodes, 1);
+    assert_eq!(
+        differing(&after, &once),
+        0,
+        "the sea changed when the coarser node left"
+    );
+}
