@@ -1808,8 +1808,9 @@ impl Renderer {
         }
         // Trees beyond the first ring (issue #332 decision 2): the same
         // frustum, re-filtering which resident node's trees actually draw
-        // this frame -- cheap even every frame, since what it re-uploads is
-        // at most a few hundred `[f32; 3]`s.
+        // this frame. Its list is written again only when the nodes in view
+        // changed, in one copy (#392; `TreeArena::last_work` says what a
+        // frame's cost).
         self.trees.prepare(&self.device, &self.queue, &self.frustum);
         let encoding = Instant::now();
         work.trees = encoding - listing_trees;
