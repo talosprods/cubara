@@ -48,12 +48,29 @@
 //!    T-junction edge ends or is split there: that keeps a third of the
 //!    short ones whole with no split at all.
 //!
-//! **Only where the copies stay one position at every morph factor**: faces
-//! the distance morph does not move (level 3, every static face of levels 1
-//! and 2). Where two faces of one plane move apart under the morph -- the
-//! risers of two columns, each moving with its own top -- no static vertex
-//! can follow both; they keep the mesher's own vertices and the seal's
-//! per-quad push, as before (the residual §9.18 records).
+//! **At every morph factor, only where the copies stay one position**:
+//! faces the distance morph does not move (level 3, every static face of
+//! levels 1 and 2). Where two faces of one plane move apart under the
+//! morph -- the risers of two columns, each moving with its own top -- no
+//! one vertex can follow both; in the morph's band each copy keeps the
+//! seal's push out of its own quad (its [`Vertex::corner`]), which is what
+//! overlaps them as they part.
+//!
+//! **At rest, everywhere.** Inside the band's start -- morph factor 0, most
+//! of every ring -- those copies are one position too, and pushed apart
+//! along a plane seen edge-on they let a pixel centre through as the level-3
+//! copies did (#469's third eye, a level-2 riser at rest). So every copy
+//! also carries a **rest corner** ([`Vertex::with_rest_corner`]), which
+//! `mesh.wgsl` seals toward where the factor is exactly 0: the plane's one
+//! push, worked out over every face with area at rest (all but the latent
+//! risers, which have none), with the T-junctions judged there as well. A
+//! short one on a still quad is split; on a quad the morph moves only where
+//! the point stays on the edge at every factor (an edge along a column,
+//! the point's delta a whole number of steps: `stays_on_its_edge`) --
+//! otherwise the points that leave it short keep their own push at rest
+//! too, the residual §9.18 records. A copy turned at rest carries the
+//! node's morph level, so every copy at a point changes direction on the
+//! same factor.
 //!
 //! The quads' corners keep their places in `vertices` (four per quad, in
 //! the mesher's order) and the vertices put on edges come after them:
@@ -234,7 +251,7 @@ fn t_junction_keeps_its_overlap(into: bool, from_out: bool, to_out: bool) -> boo
 /// grouped by face ([`Mesh::group_by_face`]) -- with one seal direction for
 /// every copy of a plane vertex, and the T-junctions `split` says split:
 /// see the module. With [`Split::Never`] the mesh keeps its vertices and
-/// indices; only the copies' seal corners change.
+/// indices; only the copies' seal corners change, at rest as well.
 pub fn watertight(mesh: &Mesh, split: Split) -> Mesh {
     debug_assert_eq!(mesh.vertices.len() % 4, 0, "a mesh of whole quads");
     debug_assert!(
@@ -265,20 +282,16 @@ pub fn watertight(mesh: &Mesh, split: Split) -> Mesh {
     // The plane seen two ways. **Moving** (every factor, the morph's band
     // included): the fixed quads, points a moving face touches held. **At
     // rest** (factor 0, where every copy of a vertex is one position): every
-    // quad with area there, nothing held -- only where the pass splits, so
-    // that a T-junction the rest direction leaves short can be split.
+    // quad with area there, nothing held. Each with its T-junctions where
+    // the pass splits.
     let mut moving = View::of(mesh, &quads, |q| q.fixed, &is_held, splitting);
-    let mut resting = if splitting {
-        View::of(
-            mesh,
-            &quads,
-            |q| q.area,
-            &|_: &PlaneKey, _: [i32; 2]| false,
-            true,
-        )
-    } else {
-        View::default()
-    };
+    let mut resting = View::of(
+        mesh,
+        &quads,
+        |q| q.area,
+        &|_: &PlaneKey, _: [i32; 2]| false,
+        splitting,
+    );
     // Points whose copies are left their moving direction at rest too: a
     // T-junction on a moving quad's edge the rest direction leaves short
     // (a moving quad is not split).
@@ -480,7 +493,7 @@ pub fn watertight(mesh: &Mesh, split: Split) -> Mesh {
                     *v = v.with_corner(u_max, v_max);
                 }
             }
-            if splitting && q.area {
+            if q.area {
                 *v = at_rest(*v, rest_push(&resting, &dropped, key, p));
             }
         }
@@ -983,9 +996,16 @@ mod tests {
             vec![[2, 1], [2, 1], [4, 1], [2, 2], [2, 1]]
         );
         assert!(turned.iter().all(|v| v.morph_level() == 1), "{turned:?}");
-        // Without a split there is no rest view: nothing turns.
+        // Without a split the copies are turned alike all the same: at
+        // (2, 1) `B`'s and `C`'s one way at rest, out of both (into `A`),
+        // the T-junction left as `Never` leaves every one.
         let never = watertight(&m, Split::Never);
-        assert!(never.vertices.iter().all(|v| v.rest_corner() == v.corner()));
+        assert!(never.vertices.iter().all(|v| !v.is_inserted()));
+        assert_eq!(
+            pushes_at(&never, [2, 1]),
+            vec![(false, true), (false, false)]
+        );
+        assert_eq!(rest_at(&never, [2, 1]), vec![(false, true); 2]);
     }
 
     /// A T-junction on a moving quad's edge that the rest directions leave
