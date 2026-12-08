@@ -8,7 +8,7 @@
 //!
 //! Run with: `cargo run --release -- --screenshot out.png`, or from a place:
 //! `--screenshot out.png --eye X,Y,Z --look DX,DY,DZ [--radius N] [--size WxH]
-//! [--far-quad-scale F]`, or from where a player standing on block column
+//! [--far-quad-scale F] [--dirt-color RRGGBB]`, or from where a player standing on block column
 //! `X,Z` has their eye ([`standing_eye`]), at the game's own render distance
 //! unless `--radius` says otherwise: `--screenshot out.png --stand X,Z
 //! [--look DX,DY,DZ] [--radius N] [--size WxH]`.
@@ -41,6 +41,9 @@ pub struct View {
     /// Whether the far terrain draws the world's trees (issue #433 item 1):
     /// yes, unless `--far-trees off` asks for bare far ground.
     pub far_trees: bool,
+    /// `--dirt-color RRGGBB` (issue #493): the ground recoloured, at every
+    /// level of detail alike, to compare candidates. The default is the game.
+    pub palette: cubara_render::materials::Palette,
 }
 
 /// The eye of a player standing on block column `(x, z)` (`--stand X,Z`):
@@ -99,6 +102,7 @@ pub fn run(path: &str, view: Option<View>, menu: Option<String>, paths: &crate::
     let mut far = Vec::new();
     let mut far_params = None;
     let mut far_trees = false;
+    let mut palette = cubara_render::materials::Palette::default();
     let (shot, built) = match view {
         None => {
             let shot = Shot::default();
@@ -165,6 +169,7 @@ pub fn run(path: &str, view: Option<View>, menu: Option<String>, paths: &crate::
                 hole,
                 crate::far_streaming::far_materials(),
             ));
+            palette = v.palette;
             // Fog at the far terrain's edge, as in the game.
             let (fog_start, fog_end) =
                 Lighting::fog_range(crate::far_streaming::FAR_VIEW_RADIUS as f32);
@@ -196,12 +201,15 @@ pub fn run(path: &str, view: Option<View>, menu: Option<String>, paths: &crate::
     } else {
         cubara_world::far_trees::density(blocks)
     };
-    let Some(frame) = headless::render_with_far_trees(
+    // `palette` recolours the voxels and the far ground alike (the far
+    // colours above are replaced by the palette's inside).
+    let Some(frame) = headless::render_with_far_trees_in(
         meshed,
         &patches,
         far_params,
         headless::FarTreesShot::game(&trees, &density),
         shot,
+        &palette,
     ) else {
         log::error!("no suitable GPU adapter — cannot render a screenshot");
         return;

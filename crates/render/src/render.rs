@@ -159,10 +159,21 @@ pub fn load_mesh_assets(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
 ) -> (MeshAssets, wgpu::TextureView, wgpu::Sampler) {
+    load_mesh_assets_in(device, queue, &materials::Palette::default())
+}
+
+/// [`load_mesh_assets`] with the ground recoloured by `palette` -- the
+/// diagnostic `--dirt-color` of issue #493; the default palette is the game.
+pub fn load_mesh_assets_in(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    palette: &materials::Palette,
+) -> (MeshAssets, wgpu::TextureView, wgpu::Sampler) {
     let registry = load_registry();
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let textures_dir = repo_root.join("assets/textures");
-    let (view, sampler, layers) = materials::build(device, queue, &registry, &textures_dir);
+    let (view, sampler, layers) =
+        materials::build(device, queue, &registry, &textures_dir, palette);
     (MeshAssets { registry, layers }, view, sampler)
 }
 
