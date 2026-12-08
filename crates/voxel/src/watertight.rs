@@ -996,6 +996,16 @@ mod tests {
             vec![[2, 1], [2, 1], [4, 1], [2, 2], [2, 1]]
         );
         assert!(turned.iter().all(|v| v.morph_level() == 1), "{turned:?}");
+        // Nothing else changes: a still copy not turned keeps the level it
+        // had (none), as the moving view left it.
+        let kept: Vec<Vertex> = w
+            .vertices
+            .iter()
+            .copied()
+            .filter(|v| v.rest_corner() == v.corner() && v.morph_delta() == 0.0)
+            .collect();
+        assert_eq!(kept.len(), 7, "A's four corners, B's three: {kept:?}");
+        assert!(kept.iter().all(|v| v.morph_level() == 0), "{kept:?}");
         // Without a split the copies are turned alike all the same: at
         // (2, 1) `B`'s and `C`'s one way at rest, out of both (into `A`),
         // the T-junction left as `Never` leaves every one.
