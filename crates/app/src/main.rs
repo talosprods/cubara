@@ -1116,6 +1116,7 @@ impl ApplicationHandler for App {
                         (
                             (p.at - b.process_start).as_secs_f64(),
                             p.acquire.as_secs_f32(),
+                            p.present.as_secs_f32(),
                         )
                     }));
                     if b.process_start.elapsed().as_secs_f32() >= b.seconds {
@@ -1123,6 +1124,7 @@ impl ApplicationHandler for App {
                         let report = present::PresentReport {
                             presents: std::mem::take(&mut b.trace.presents),
                             acquires: std::mem::take(&mut b.trace.acquires),
+                            presenting: std::mem::take(&mut b.trace.presenting),
                             size: renderer.size(),
                             mode: renderer
                                 .present_mode()
@@ -1145,7 +1147,11 @@ impl ApplicationHandler for App {
                         };
                         log::info!("{}", report.line());
                         if let Some(path) = &b.trace_path {
-                            let csv = present::trace_csv(&present::gaps(&report.presents));
+                            let csv = present::trace_csv(
+                                &report.presents,
+                                &report.acquires,
+                                &report.presenting,
+                            );
                             if let Err(e) = std::fs::write(path, csv) {
                                 log::error!("--trace {}: {e}", path.display());
                             }
