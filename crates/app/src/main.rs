@@ -186,8 +186,12 @@ struct App {
     /// `--far-trees off`: bare far ground, as before issue #433 item 1 --
     /// the same binary drawn both ways, to look at or measure.
     no_far_trees: bool,
-    /// `--present fifo|mailbox|immediate`: asked for when the surface offers it.
+    /// `--present fifo|fiforelaxed|mailbox|immediate`: asked for when the
+    /// surface offers it.
     present: Option<wgpu::PresentMode>,
+    /// `--frame-latency N`: the surface's frame queue, when not wgpu's 2
+    /// (#501's lever).
+    frame_latency: Option<u32>,
     /// Whether the window is covered, and whether it is minimised: either
     /// way its frames are not judged (`FrameWatch::set_visible`).
     occluded: bool,
@@ -626,6 +630,9 @@ impl ApplicationHandler for App {
         );
         if let Some(m) = wanted.filter(|m| Some(*m) != renderer.present_mode()) {
             log::warn!("--present {m:?} is not offered here");
+        }
+        if let Some(n) = self.frame_latency {
+            renderer.set_frame_latency(n);
         }
         // Dissolving, every level stands at its own heights: no morph.
         if !self.no_morph && self.transition == cubara_render::Transition::Morph {
@@ -1280,7 +1287,16 @@ fn main() {
         args.get(i + 1)
             .and_then(|m| present::parse_present(m))
             .unwrap_or_else(|| {
-                eprintln!("--present needs fifo, mailbox or immediate");
+                eprintln!("--present needs fifo, fiforelaxed, mailbox or immediate");
+                std::process::exit(2);
+            })
+    });
+    let frame_latency = args.iter().position(|a| a == "--frame-latency").map(|i| {
+        args.get(i + 1)
+            .and_then(|n| n.parse::<u32>().ok())
+            .filter(|&n| n >= 1)
+            .unwrap_or_else(|| {
+                eprintln!("--frame-latency needs a whole number of frames, 1 or more");
                 std::process::exit(2);
             })
     });
@@ -1803,6 +1819,7 @@ fn main() {
         rings,
         no_far_trees: !far_trees,
         present,
+        frame_latency,
         ..App::default()
     };
     event_loop.run_app(&mut app).expect("run app");

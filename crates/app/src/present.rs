@@ -33,11 +33,13 @@ pub const WORST_KEPT: usize = 5;
 /// Chosen, not derived.
 pub const REBUILD_WINDOW: f64 = 1.0;
 
-/// `--present fifo|mailbox|immediate` (case-insensitive); `None` for anything
-/// else.
+/// `--present fifo|fiforelaxed|mailbox|immediate` (case-insensitive); `None`
+/// for anything else. `fiforelaxed` is one of #501's levers: Fifo that
+/// presents a late frame at once instead of holding it for the next refresh.
 pub fn parse_present(text: &str) -> Option<wgpu::PresentMode> {
     match text.to_ascii_lowercase().as_str() {
         "fifo" => Some(wgpu::PresentMode::Fifo),
+        "fiforelaxed" => Some(wgpu::PresentMode::FifoRelaxed),
         "mailbox" => Some(wgpu::PresentMode::Mailbox),
         "immediate" => Some(wgpu::PresentMode::Immediate),
         _ => None,
@@ -504,6 +506,10 @@ mod tests {
     #[test]
     fn present_modes_parse_and_anything_else_does_not() {
         assert_eq!(parse_present("fifo"), Some(wgpu::PresentMode::Fifo));
+        assert_eq!(
+            parse_present("FifoRelaxed"),
+            Some(wgpu::PresentMode::FifoRelaxed)
+        );
         assert_eq!(parse_present("Mailbox"), Some(wgpu::PresentMode::Mailbox));
         assert_eq!(
             parse_present("IMMEDIATE"),
