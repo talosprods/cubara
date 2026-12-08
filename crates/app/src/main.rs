@@ -1590,6 +1590,7 @@ fn main() {
                             log::info!("{}", report.line());
                             log::info!("{}", report.worst_frames_line());
                             log::info!("{}", report.transition_line(&flight));
+                            log::info!("{}", report.lifts_line());
                             log::info!("{}", threads::ThreadBudget::of_this_machine());
                         }
                         None => log::error!("FLIGHT: no GPU to fly on"),

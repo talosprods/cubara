@@ -725,6 +725,10 @@ pub struct RenderWork {
     pub uploaded_nodes: u32,
     pub uploaded_bytes: u64,
     pub dropped_nodes: u32,
+    /// What the slides' origins came to ([`ChunkArena::flush_lifts`], #477).
+    pub lifts: crate::arena::LiftFlush,
+    /// What the frame's main pass encoded ([`crate::scene::Encoded`]).
+    pub encoded: crate::scene::Encoded,
     /// Waiting for a lighting pipeline rebuild: an offscreen frame draws
     /// with the lighting it was asked for.
     pub lighting_wait: std::time::Duration,
@@ -1600,7 +1604,7 @@ impl Renderer {
         work.dropped_nodes += sink.removed;
         // What the slides and the uploads lowered or raised this frame, in
         // one write (#380's cost).
-        self.arena.flush_lifts(&self.queue);
+        work.lifts = self.arena.flush_lifts(&self.queue);
         self.arena.flush_covers(&self.queue);
         work.uploads = started.elapsed();
         // Not re-filtered by the frustum here -- `self.trees.prepare` does
@@ -1698,14 +1702,18 @@ impl Renderer {
         // The far trees in reach (issue #433 item 1), counted with the other
         // trees' instance lists: worked out and uploaded only when they can
         // have changed, so a standing eye spends nothing here.
+        // Not while none of the far terrain can be seen (#424): the trees
+        // stand on it, and are neither worked out nor drawn (#477).
         let screen_height = self.size().1;
-        self.far_trees.prepare(
-            &self.device,
-            &self.queue,
-            camera.relative_eye(self.anchor),
-            self.anchor,
-            screen_height,
-        );
+        if self.far.shown() {
+            self.far_trees.prepare(
+                &self.device,
+                &self.queue,
+                camera.relative_eye(self.anchor),
+                self.anchor,
+                screen_height,
+            );
+        }
         // Trees beyond the first ring (issue #332 decision 2): the same
         // frustum, re-filtering which resident node's trees actually draw
         // this frame -- cheap even every frame, since what it re-uploads is
@@ -1738,7 +1746,7 @@ impl Renderer {
                 Some(text) => Some(text.to_string()),
                 None => self.show_debug.then(|| self.debug_text(camera)),
             };
-            self.scene.encode_scene(
+            work.encoded = self.scene.encode_scene(
                 &self.device,
                 &self.queue,
                 &mut encoder,
@@ -1753,8 +1761,10 @@ impl Renderer {
                     far: Some(&self.far),
                     // The far terrain's trees are trees' instances too: a
                     // frame without them draws the ground alone (#461's
-                    // settled check, issue #433 item 1).
-                    far_trees: self.trees_shown.then_some(&self.far_trees),
+                    // settled check, issue #433 item 1). And they stand on
+                    // the far terrain: none while none of it can be seen
+                    // (#424, #477).
+                    far_trees: (self.trees_shown && self.far.shown()).then_some(&self.far_trees),
                     trees: self.trees_shown.then(|| crate::scene::TreeDraw {
                         oak: self.trees.oak_instances(),
                         silhouette: self.trees.silhouette_instances(),
@@ -3519,6 +3529,502 @@ mod tests {
         r.arena.set_lift(id, 0.0);
         let (origin, aabb) = at(&r);
         assert_eq!((origin[1], aabb.min.y), (32.0 - 4096.0, 32.0 - 4096.0));
+    }
+
+    /// **A flush writes the sliding nodes' origins, and of the slots between
+    /// them only the gaps it may close** (#477). Slots come from a
+    /// last-in-first-out free list, so after some streaming the sliding
+    /// nodes' slots are scattered. A write costs more than
+    /// [`LIFT_MERGE_GAP`](crate::arena::LIFT_MERGE_GAP) slots' bytes
+    /// (`lift_flush_cost_report`), so runs of sliding slots at most that far
+    /// apart go up in one write, the unchanged slots between them written
+    /// again from the arena's own copy; runs further apart are written
+    /// apart, never the range between them, which is what one write of the
+    /// range (#470) did. The bytes counted are those handed to the writes.
+    #[test]
+    fn a_flush_writes_the_sliding_nodes_origins_and_only_the_gaps_it_may() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
+        use crate::arena::{LiftFlush, LIFT_MERGE_GAP};
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 80.0, 8.0),
+            look_dir: glam::Vec3::NEG_Z,
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(16, 16, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu(
+                "a_flush_writes_the_sliding_nodes_origins_and_only_the_gaps_it_may",
+            );
+            return;
+        };
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        let mesh = cubara_voxel::Mesh {
+            vertices: vec![v; 4],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Default::default()
+        };
+        let local = crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(16.0));
+        let id = |x: i32| NodeId {
+            level: 0,
+            pos: [x, 0, 0],
+        };
+        let insert = |r: &mut Renderer, x: i32| {
+            assert!(r
+                .arena
+                .insert(&r.queue, id(x), [16 * x, 0, 0], 1.0, &mesh, local));
+        };
+        for x in 0..10 {
+            insert(&mut r, x);
+        }
+        // Slots 1, 4 and 7 freed and taken again: 7, 4, 1.
+        for x in [1, 4, 7] {
+            r.arena.remove(id(x));
+        }
+        for x in [11, 14, 17] {
+            insert(&mut r, x);
+        }
+        assert_eq!(
+            [11, 14, 17, 2].map(|x| r.arena.node_index(id(x))),
+            [Some(7), Some(4), Some(1), Some(2)]
+        );
+        assert_eq!(
+            r.arena.flush_lifts(&r.queue),
+            LiftFlush::default(),
+            "nothing slides"
+        );
+        // Three nodes slide, one of them lowered twice: slots 7, 1 and 2.
+        let slide = |r: &mut Renderer| {
+            for (x, lift) in [(11, -1.0), (17, -2.0), (2, -0.5), (11, -1.5)] {
+                r.arena.set_lift(id(x), lift);
+            }
+        };
+        slide(&mut r);
+        let exact = r.arena.flush_lifts_merging(&r.queue, 0);
+        assert_eq!(
+            exact,
+            LiftFlush {
+                changed: 3,
+                written: 3,
+                writes: 2,
+                span: 7
+            },
+            "each run alone: slots 1 and 2, then 7"
+        );
+        assert_eq!((exact.bytes(), exact.span_bytes()), (48, 112));
+        assert_eq!(
+            r.arena.flush_lifts(&r.queue),
+            LiftFlush::default(),
+            "flushed once"
+        );
+        // The game's: the gap of four slots closed, one write.
+        slide(&mut r);
+        assert_eq!(
+            r.arena.flush_lifts(&r.queue),
+            LiftFlush {
+                changed: 3,
+                written: 7,
+                writes: 1,
+                span: 7
+            }
+        );
+        // A slot further from these than the gap: two writes, of the
+        // sliding slots alone.
+        let far = LIFT_MERGE_GAP as i32 + 9;
+        for x in 10..=far {
+            if !r.arena.contains(id(x)) {
+                insert(&mut r, x);
+            }
+        }
+        let far_slot = r.arena.node_index(id(far)).expect("resident");
+        assert!(
+            far_slot - 3 > LIFT_MERGE_GAP,
+            "{} unchanged slots from slot 2: no wider than the game closes",
+            far_slot - 3
+        );
+        r.arena.set_lift(id(2), -0.5);
+        r.arena.set_lift(id(far), -0.5);
+        let apart = r.arena.flush_lifts(&r.queue);
+        assert_eq!(
+            apart,
+            LiftFlush {
+                changed: 2,
+                written: 2,
+                writes: 2,
+                span: far_slot - 1
+            },
+            "the slots between written, though the gap is wider than the game closes"
+        );
+        assert_eq!(apart.bytes(), 32);
+    }
+
+    /// MEASUREMENT (#477): what a flush of the slides' origins costs on the
+    /// CPU, by how many unchanged slots it may write to save a write
+    /// (`flush_lifts_merging`'s gap: 0 writes each run of changed slots
+    /// alone, `u32::MAX` the whole range in one, as #470 built it). wgpu
+    /// makes a staging buffer for every `write_buffer`, so a write has a
+    /// cost of its own besides its bytes. The slots are the low flight's
+    /// shape (its `LIFTS` line: 31 changed slots in 26 runs over 1,400 at
+    /// p50, 115 in 101 over 1,788 at p99) and #380's budget case, 2,000
+    /// sliding nodes over every slot. Printed: the flush, the submit that
+    /// hands its writes to the GPU, and the wait until the GPU has done
+    /// them, median and p90 over 400 frames.
+    ///
+    /// ```text
+    /// cargo test -p cubara-render --release --lib -- --ignored --nocapture lift_flush_cost_report
+    /// ```
+    #[test]
+    #[ignore = "a measurement, not a check: prints what a flush of the slides' origins costs"]
+    fn lift_flush_cost_report() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 80.0, 8.0),
+            look_dir: glam::Vec3::NEG_Z,
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(16, 16, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu("lift_flush_cost_report");
+            return;
+        };
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        let mesh = cubara_voxel::Mesh {
+            vertices: vec![v; 4],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Default::default()
+        };
+        let local = crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(16.0));
+        let id = |k: u32| NodeId {
+            level: 0,
+            pos: [(k % 128) as i32, 0, (k / 128) as i32],
+        };
+        let slots = crate::arena::MAX_NODES;
+        for k in 0..slots {
+            let [x, _, z] = id(k).pos;
+            assert!(r
+                .arena
+                .insert(&r.queue, id(k), [16 * x, 0, 16 * z], 1.0, &mesh, local));
+        }
+        r.queue.submit([]);
+        let _ = r.device.poll(wgpu::PollType::wait_indefinitely());
+        // A fixed scatter: `count` distinct slots below `span`.
+        let scatter = |count: u32, span: u32| -> Vec<u32> {
+            let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+            let mut chosen = std::collections::BTreeSet::new();
+            while chosen.len() < count as usize {
+                seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                chosen.insert(((seed >> 33) % u64::from(span)) as u32);
+            }
+            chosen.into_iter().collect()
+        };
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
+        for (name, count, span) in [
+            ("low flight p50", 31, 1_400),
+            ("low flight p99", 115, 1_790),
+            ("2,000 sliding", 2_000, slots),
+        ] {
+            let chosen = scatter(count, span);
+            for gap in [0, 4, 16, 64, 256, 1_024, u32::MAX] {
+                let (mut flush, mut submit, mut wait) = (Vec::new(), Vec::new(), Vec::new());
+                let mut last = crate::arena::LiftFlush::default();
+                for frame in 0..400u32 {
+                    let lift = -0.25 * (1 + frame % 20) as f32;
+                    for &k in &chosen {
+                        r.arena.set_lift(id(k), lift);
+                    }
+                    let t0 = std::time::Instant::now();
+                    last = r.arena.flush_lifts_merging(&r.queue, gap);
+                    let t1 = std::time::Instant::now();
+                    r.queue.submit([]);
+                    let t2 = std::time::Instant::now();
+                    let _ = r.device.poll(wgpu::PollType::wait_indefinitely());
+                    flush.push(t1 - t0);
+                    submit.push(t2 - t1);
+                    wait.push(t2.elapsed());
+                }
+                flush.sort_unstable();
+                submit.sort_unstable();
+                wait.sort_unstable();
+                let at = |v: &[std::time::Duration], q: usize| ms(v[v.len() * q / 100]);
+                eprintln!(
+                    "MEASURE #477 {name}, gap {gap}: {} changed slots, {} written in {} \
+                     writes; flush median {:.4} ms p90 {:.4}, submit median {:.4} ms p90 {:.4}, \
+                     the GPU done after median {:.4} ms p90 {:.4}",
+                    last.changed,
+                    last.written,
+                    last.writes,
+                    at(&flush, 50),
+                    at(&flush, 90),
+                    at(&submit, 50),
+                    at(&submit, 90),
+                    at(&wait, 50),
+                    at(&wait, 90),
+                );
+            }
+        }
+    }
+
+    /// **The far trees follow the far terrain's `set_far_shown`** (#424,
+    /// #477): they stand on it, so while none of it can be seen they are
+    /// not drawn -- the frame is the one with no far trees at all -- and
+    /// shown again, the same frame as before.
+    #[test]
+    fn the_far_trees_are_not_drawn_while_the_far_terrain_is_not() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
+        use crate::far_trees::FarTreePlacement;
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 300.0, 8.0),
+            look_dir: glam::Vec3::new(1.0, -0.2, 0.0).normalize(),
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(64, 1080, pose, ArenaCapacity::FLOOR)
+        else {
+            crate::headless::skip_or_require_gpu(
+                "the_far_trees_are_not_drawn_while_the_far_terrain_is_not",
+            );
+            return;
+        };
+        let frame = |r: &mut Renderer| {
+            r.render(
+                pose,
+                None,
+                None,
+                &[],
+                crate::scene::Hud {
+                    hotbar: None,
+                    panel: None,
+                    health: None,
+                    crosshair: false,
+                    menu: None,
+                },
+                300_000.0,
+            );
+            (
+                r.read_frame().expect("an offscreen frame").pixels,
+                r.last_work().encoded.far_trees,
+            )
+        };
+        frame(&mut r);
+        let (bare, none) = frame(&mut r);
+        assert_eq!(none, 0);
+        let row: Vec<FarTreePlacement> = (0..20)
+            .map(|k| FarTreePlacement {
+                base: [1100 + 40 * k, 40, 8],
+                height: 5,
+            })
+            .collect();
+        r.far_trees.insert(1, row.clone());
+        let (shown, drawn) = frame(&mut r);
+        assert_eq!(drawn, 20, "every tree in reach handed over and drawn");
+        let worked = r.far_trees.workings_out();
+        let changed = shown
+            .chunks(4)
+            .zip(bare.chunks(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(
+            changed > 20,
+            "only {changed} pixels of far trees in view: this pins little"
+        );
+        r.set_far_shown(false);
+        let (hidden, drawn) = frame(&mut r);
+        assert_eq!(drawn, 0, "far trees drawn while the far terrain is not");
+        assert!(
+            hidden == bare,
+            "far trees on screen while the far terrain is not"
+        );
+        // Their patch goes and comes back while hidden: the trees in reach
+        // are stale, and still not worked out while none can be seen.
+        r.far_trees.remove(1);
+        r.far_trees.insert(1, row);
+        frame(&mut r);
+        assert_eq!(
+            r.far_trees.workings_out(),
+            worked,
+            "far trees worked out while the far terrain is not shown"
+        );
+        r.set_far_shown(true);
+        let (again, drawn) = frame(&mut r);
+        assert_eq!(drawn, 20);
+        assert_eq!(
+            r.far_trees.workings_out(),
+            worked + 1,
+            "shown again, worked out again"
+        );
+        assert!(again == shown, "shown again, the same frame");
+    }
+
+    /// **A frame that draws no voxel node binds nothing of theirs** (#477):
+    /// not the nodes' pipeline nor its three bind groups -- the only voxel
+    /// work left at the gate's flight eye, which draws the far terrain
+    /// alone -- and with a node in view, it does.
+    #[test]
+    fn a_frame_with_no_voxel_node_binds_no_voxel_pipeline() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 40.0, 40.0),
+            look_dir: glam::Vec3::new(0.0, -32.0, -32.0).normalize(),
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(16, 16, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu(
+                "a_frame_with_no_voxel_node_binds_no_voxel_pipeline",
+            );
+            return;
+        };
+        let frame = |r: &mut Renderer| {
+            r.render(
+                pose,
+                None,
+                None,
+                &[],
+                crate::scene::Hud {
+                    hotbar: None,
+                    panel: None,
+                    health: None,
+                    crosshair: false,
+                    menu: None,
+                },
+                0.0,
+            );
+            r.last_work().encoded.voxels
+        };
+        assert!(!frame(&mut r), "bound with no voxel node resident");
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        r.apply_node_updates(
+            Vec::new(),
+            [MeshedNode {
+                id: NodeId {
+                    level: 0,
+                    pos: [0, 0, 0],
+                },
+                origin: [0, 0, 0],
+                scale: 1.0,
+                mesh: cubara_voxel::Mesh {
+                    vertices: vec![v; 4],
+                    indices: vec![0, 1, 2, 0, 2, 3],
+                    ..Default::default()
+                },
+                local_aabb: crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(16.0)),
+                trees: Vec::new(),
+                tree_model: crate::trees::TreeModel::Oak,
+                rise: 0.0,
+            }],
+        );
+        assert!(frame(&mut r), "a node in view, and its pipeline not bound");
+        r.render(
+            CameraPose {
+                eye: pose.eye,
+                look_dir: -pose.look_dir,
+            },
+            None,
+            None,
+            &[],
+            crate::scene::Hud {
+                hotbar: None,
+                panel: None,
+                health: None,
+                crosshair: false,
+                menu: None,
+            },
+            0.0,
+        );
+        assert!(
+            !r.last_work().encoded.voxels,
+            "bound with the only node behind the eye"
+        );
+    }
+
+    /// **A frame whose only nodes in view are dissolving still draws them**
+    /// (#477 on #492): `prepare` counts a dissolving node's draws apart from
+    /// the others', so the gate of the voxel block is on both counts -- the
+    /// dissolve's pipeline reads the three groups that block binds. On a
+    /// held frame too (`hold_streaming`), which draws what the last drew.
+    #[test]
+    fn a_frame_whose_only_nodes_dissolve_still_draws_them() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 40.0, 40.0),
+            look_dir: glam::Vec3::new(0.0, -32.0, -32.0).normalize(),
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(16, 16, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu(
+                "a_frame_whose_only_nodes_dissolve_still_draws_them",
+            );
+            return;
+        };
+        r.set_transition(crate::Transition::Dither);
+        let frame = |r: &mut Renderer| {
+            r.render(
+                pose,
+                None,
+                None,
+                &[],
+                crate::scene::Hud {
+                    hotbar: None,
+                    panel: None,
+                    health: None,
+                    crosshair: false,
+                    menu: None,
+                },
+                0.0,
+            );
+            r.last_work()
+        };
+        let id = NodeId {
+            level: 0,
+            pos: [0, 0, 0],
+        };
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        r.apply_node_updates(
+            Vec::new(),
+            [MeshedNode {
+                id,
+                origin: [0, 0, 0],
+                scale: 1.0,
+                mesh: cubara_voxel::Mesh {
+                    vertices: vec![v; 4],
+                    indices: vec![0, 1, 2, 0, 2, 3],
+                    ..Default::default()
+                },
+                local_aabb: crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(16.0)),
+                trees: Vec::new(),
+                tree_model: crate::trees::TreeModel::Oak,
+                rise: 0.0,
+            }],
+        );
+        frame(&mut r);
+        assert!(r.arena.contains(id));
+        // Half shown: the only node resident is dissolving.
+        r.arena.set_cover(id, [0.5, 0.0]);
+        for held in [false, true] {
+            r.hold_streaming(held);
+            let work = frame(&mut r);
+            assert_eq!(r.cover_of(id), [0.5, 0.0], "held {held}");
+            assert_eq!(
+                (work.resident_nodes, work.drawn_nodes),
+                (1, 1),
+                "held {held}: one node, in view"
+            );
+            assert!(
+                work.dissolving_draws > 0,
+                "held {held}: the node is not dissolving, so this pins nothing"
+            );
+            assert!(
+                work.encoded.voxels,
+                "held {held}: nothing bound for a frame whose only node dissolves"
+            );
+            assert_eq!(
+                work.encoded.dissolving, work.dissolving_draws,
+                "held {held}: dissolving draws listed and not drawn"
+            );
+        }
+        // Whole again: drawn by the nodes' own pipeline alone.
+        r.hold_streaming(false);
+        r.arena.set_cover(id, crate::dissolve::FULL);
+        let work = frame(&mut r);
+        assert_eq!((work.dissolving_draws, work.encoded.dissolving), (0, 0));
+        assert!(work.encoded.voxels);
     }
 
     #[test]
