@@ -113,6 +113,10 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-11-15 | Underground the far terrain is not drawn — cave eye, far terrain Off⁹¹ | 10 of 28 | 4,409 voxel | ~12,760 | 0.053 ms | 0.205 ms | *(this PR)* |
 | 2026-11-15 | Underground the far terrain is not drawn — eye in solid rock, far terrain High⁹¹ | 1 of 9 | 78 voxel + **0** far drawn | **~29,145** | 0.034 ms | 0.125 ms | *(this PR)* |
 | 2026-11-15 | Underground the far terrain is not drawn — gate eye ground, far terrain High: unchanged⁹¹ | 464 of 1,568 | 213,381 voxel + 720,819 far drawn | ~3,249 | 0.108 ms | 0.279 ms | *(this PR)* |
+| 2026-12-08 | **Gate eye: ground** at #500 (#491: the edge fog follows the drawn land), `--bench gate`, 2 runs alternating with main `45b50d0` (main: 3,091 / 3,046 FPS, GPU 0.269 / 0.280 ms)¹¹⁸ | 452 of 1,509 | 295,165 drawn | 2,922 / 3,031 (−2.9%) | 0.179 / 0.183 ms | 0.325 / 0.303 ms | *(this PR)* |
+| 2026-12-08 | Gate eye: hill at #500, the same runs (main: 3,018 / 3,016 FPS, GPU 0.280 / 0.281 ms)¹¹⁸ | 223 of 790 | 215,183 drawn | 3,045 / 3,025 (+0.6%) | 0.188 / 0.167 ms | 0.349 / 0.330 ms | *(this PR)* |
+| 2026-12-08 | Gate eye: flight at #500, the same runs; 0 draws (main: 6,690 / 6,634 FPS, GPU 0.124 / 0.124 ms)¹¹⁸ | 0 | far only | 6,604 / 6,553 (−1.2%) | 0.116 / 0.110 ms | 0.245 / 0.216 ms | *(this PR)* |
+| 2026-12-08 | **Cold start** at #500, `--bench walk --world <fresh>`, 2 fresh worlds: far terrain drawn to the horizon after 8.99 / 9.09 s, everything loaded and the fog at rest after 12.85 / 12.98 s¹¹⁸ | -- | -- | -- | -- | -- | *(this PR)* |
 
 ### macOS — Apple M3, 8 GB (integrated GPU, Metal)
 
@@ -3610,3 +3614,19 @@ The re-run was on 2026-12-02, 22:21-23:22, on a quiet machine with no agents run
   - The battery was failing that night. The first #460 run ended with AC reported offline and the GPU's `sw_thermal_slowdown` flag set; the second started with AC offline and the CPU at 883 MHz.
   - *The logs do not show why those two runs were hit and the others were not:* other runs also started with AC offline and were not slow.
 - **Current main** reads about 6% lower at ground and hill than `f04cf85`: these are #449's far trees, the Linux line of footnote ¹¹³. Its flight eye is unchanged.
+
+¹¹⁸ **#500 on the Windows laptop, 2026-12-08.** The gate eyes come from footnote ¹¹⁷'s alternating session, 06:26-06:44 UTC.
+
+- **GPU/frame against main:**
+
+  | eye | #500 | main |
+  |---|---|---|
+  | ground | 0.289 / 0.277 ms | 0.269 / 0.280 ms |
+  | hill | 0.277 / 0.280 ms | 0.280 / 0.281 ms |
+  | flight | 0.124 / 0.124 ms | 0.124 / 0.124 ms |
+
+- **Ground: possibly 1-3% more GPU time,** from the one `select` per vertex the mesh shader gains. That is inside main's own run-to-run spread of 4% here, and the hill and flight eyes show nothing.
+- **Cold start (issue #491, decision 2), 06:45-06:50 UTC, AC power, no agents.**
+  - Two runs of `--bench walk --world <fresh temp dir>`.
+  - The `COLD START:` line read 8.99 and 9.09 s to the far terrain drawn to the horizon, and 12.85 and 12.98 s to everything loaded with the fog at rest.
+  - So on main a fresh world shows the voxel box's hard edge against the sky for about 9 s on this machine. With this PR, that span is fogged instead.
