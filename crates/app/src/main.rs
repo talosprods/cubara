@@ -1023,8 +1023,14 @@ impl ApplicationHandler for App {
                     }
                     let voxels = streaming.voxel_box(renderer, eye);
                     far.update(renderer, eye, voxels);
+                    // Ground that left the voxels' box goes once the far
+                    // terrain draws it (#465).
+                    streaming.hand_over(renderer, |n| far.takes_over(n));
                     // Shut in underground, none of it can be seen (#424).
                     renderer.set_far_shown(streaming.far_in_sight(eye));
+                } else {
+                    // No far terrain: nothing takes over, nothing waits.
+                    streaming.hand_over(renderer, |_| true);
                 }
                 // The fog ends where the drawn land does (#491): the voxels'
                 // edge until the far terrain is drawn there, by the same
