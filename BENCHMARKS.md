@@ -121,6 +121,7 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-08 | Gate eye: flight at #500, the same runs; 0 draws (main: 6,690 / 6,634 FPS, GPU 0.124 / 0.124 ms)¹¹⁸ | 0 | far only | 6,604 / 6,553 (−1.2%) | 0.116 / 0.110 ms | 0.245 / 0.216 ms | *(this PR)* |
 | 2026-12-08 | **Cold start** at #500, `--bench walk --world <fresh>`, 2 fresh worlds: far terrain drawn to the horizon after 8.99 / 9.09 s, everything loaded and the fog at rest after 12.85 / 12.98 s¹¹⁸ | -- | -- | -- | -- | -- | *(this PR)* |
 | 2026-12-08 | #388's windowed walk (`--bench walk --window`, 60 s from process start) at main `3185739`: seven configurations, 3 runs each, round-robin with a fresh world per run. Fullscreen is 2560x1440 at 120 Hz, windowed is the default 800x600. Verdicts: (a) tune child and (c) rebuild at 30 s refuted, (b) Fifo refuted in fullscreen and **confirmed windowed**. AC power, 100%¹¹⁹ | -- | -- | -- | -- | -- | `3185739` |
+| 2026-12-08 | #501's levers for the windowed Fifo that #388 confirmed (`--bench walk --window`, 60 s, 3 runs per configuration). No lever is confirmed for frame latency 1, FifoRelaxed or a 1920x1080 window. **DX12 is confirmed better windowed** (median 2 gaps over 33.3 ms per run against Vulkan's 6) **and worse fullscreen** (median 12 over 25.0 ms against 1). No default changed. AC power, 100%¹²⁰ | -- | -- | -- | -- | -- | `4c2a80d` |
 
 ### macOS — Apple M3, 8 GB (integrated GPU, Metal)
 
@@ -3697,3 +3698,40 @@ The re-run was on 2026-12-02, 22:21-23:22, on a quiet machine with no agents run
   - So the Mailbox fullscreen tail is the swapchain holding the loop for about two refresh intervals now and then, not the loop's own work. It stays under 25 ms after 10 s in all six Mailbox fullscreen runs.
 - **The rebuild frame costs 68.6, 40.3 and 52.0 ms** (at 30.0-30.1 s), a confirmed cost per resize as on the M3. By the rule it is not a cause of random stutter.
 - **Windowed Mailbox** shows 2 to 3 gaps over 25 ms after 10 s in each run, the worst 41.9 ms. That is like the M3's windowed rows, at a quarter of the pixels.
+
+¹²⁰ **#501's levers on the Windows laptop: `--bench walk --window`, 60 s from process start, 3 runs per configuration, round-robin, a fresh `--world` per run** (2026-12-08). Conditions as in footnote ¹¹⁹: AC power at 100% at the start and end of both sets, no agents, the owner away. The second set overlapped a `gh` poll every 20 minutes (from 11:35), which retries GitHub's cancelled macOS jobs. The two commits were measured as built before they were rebased onto #502; the rebase changed only this file.
+
+- **Set 1 (11:05-11:22, `0808696`).** Vulkan, 120 Hz, the default 800x600 window unless a size is given. It tests `--frame-latency 1` (wgpu's default is 2), `--present fiforelaxed`, and a 1920x1080 window.
+- **Set 2 (11:30-11:47, `4c2a80d`).** Vulkan against DX12, chosen through `WGPU_BACKEND`.
+  - On DX12 the surface offers Mailbox, Fifo and Immediate.
+  - In each run the log names the backend it got (9 DX12, 6 Vulkan).
+
+| Configuration | Set | p99 ms | max ms | over 33.3 ms (after 10 s) | over 25.0 ms (after 10 s) | acquire p99.9 ms | frames |
+|---|---|---|---|---|---|---|---|
+| windowed Fifo, Vulkan | 1 | 24.2 / 22.1 / 22.1 | 39.1 / 42.6 / 41.1 | 7 / 10 / 5 (6 / 4 / 2) | 48 / 44 / 39 (25 / 17 / 14) | 27.4 / 29.4 / 27.8 | 6,168 / 6,759 / 6,751 |
+| windowed Fifo, latency 1 | 1 | 23.2 / 27.1 / 21.1 | 35.0 / 53.4 / 40.4 | 2 / 27 / 1 (0 / 26 / 0) | 38 / 88 / 20 (17 / 78 / 6) | 28.8 / 33.5 / 27.1 | 6,254 / 6,556 / 6,834 |
+| windowed FifoRelaxed | 1 | 23.5 / 21.6 / 21.9 | 50.0 / 37.5 / 38.7 | 4 / 4 / 5 (2 / 2 / 1) | 42 / 32 / 38 (13 / 8 / 18) | 27.5 / 26.9 / 28.3 | 6,319 / 6,780 / 6,812 |
+| 1920x1080 windowed Fifo | 1 | 22.0 / 22.1 / 21.9 | 39.8 / 43.2 / 44.2 | 12 / 4 / 6 (5 / 1 / 2) | 33 / 33 / 30 (15 / 13 / 12) | 30.7 / 26.3 / 28.0 | 6,697 / 6,753 / 6,772 |
+| 1920x1080 windowed Mailbox | 1 | 8.3 / 8.3 / 8.2 | 47.9 / 39.5 / 37.7 | 3 / 1 / 2 (2 / 0 / 1) | 10 / 12 / 12 (3 / 6 / 2) | 16.7 / 15.5 / 15.4 | 60,870 / 60,710 / 61,809 |
+| windowed Fifo, Vulkan | 2 | 22.7 / 24.3 / 25.5 | 45.1 / 39.1 / 42.0 | 7 / 6 / 5 (3 / 3 / 2) | 35 / 57 / 70 (18 / 26 / 33) | 30.0 / 30.0 / 29.9 | 6,679 / 6,139 / 6,089 |
+| windowed Fifo, **DX12** | 2 | 17.7 / 19.6 / 18.6 | 35.8 / 35.1 / 52.9 | 1 / 2 / 4 (1 / 0 / 1) | 13 / 17 / 9 (5 / 5 / 5) | 18.2 / 20.5 / 21.6 | 7,027 / 6,968 / 6,972 |
+| windowed Mailbox, DX12 | 2 | 9.0 / 9.1 / 9.2 | 34.3 / 32.1 / 30.9 | 1 / 0 / 0 (0 / 0 / 0) | 3 / 5 / 4 (1 / 1 / 1) | 9.9 / 9.8 / 9.6 | 46,954 / 43,703 / 43,832 |
+| fullscreen Fifo, Vulkan | 2 | 16.0 / 16.6 / 16.6 | 26.5 / 34.1 / 25.0 | 0 / 1 / 0 (0 / 0 / 0) | 1 / 4 / 1 (1 / 3 / 0) | 20.9 / 21.6 / 21.2 | 7,026 / 7,015 / 6,993 |
+| fullscreen Fifo, **DX12** | 2 | 21.0 / 19.9 / 19.7 | 32.7 / 29.5 / 30.1 | 0 / 0 / 0 (0 / 0 / 0) | 16 / 12 / 10 (15 / 12 / 10) | 11.1 / 11.1 / 12.4 | 7,090 / 7,100 / 7,097 |
+
+**Verdicts**, by #388's rule: medians, compared against the larger spread.
+
+| Lever, against windowed Fifo on Vulkan | Count | Medians | Larger spread | Verdict |
+|---|---|---|---|---|
+| frame latency 1 (set 1) | over 33.3 | 2 / 7 | 26 | not confirmed: run 2 is the worst of all |
+| FifoRelaxed (set 1) | over 33.3 | 4 / 7 | 5 | not confirmed |
+| a 1920x1080 window (set 1) | over 33.3 | 6 / 7 | 8 | not confirmed: 800x600 is not special |
+| DX12, windowed (set 2) | over 33.3 | 2 / 6 | 3 | **confirmed better** |
+| DX12, fullscreen (set 2, against fullscreen Vulkan) | over 25.0 | 12 / 1 | 6 | **confirmed worse** |
+
+**What it means:**
+- **No backend wins both modes.** DX12's windowed Fifo has about a third of Vulkan's gaps over 25 ms, but its fullscreen Fifo has 10-16 three-interval gaps where Vulkan has 1-4. The NVIDIA driver presents a windowed Vulkan swapchain through its own layer, and DX12 through the DXGI flip model. That is the likely reason, but it is not proven here.
+- **Every Fifo gap is a whole number of refresh intervals:** 16.7, 25 and 33 ms at 120 Hz. Mailbox at the same size has a p99 of 8.2-9.2 ms, and still 1-6 gaps over 25 ms after 10 s.
+  - So part of the Fifo tail is the walk's own frame work, rounded up to the next refresh: a 9 ms frame costs two intervals, a 17 ms frame three. The rest is the presentation path, which the backend moves.
+  - Which part is which needs the per-frame trace (`--trace`) set against the frame's work. That is #501's next step, not done here.
+- **Nothing in the game changed.** The levers are switches for measuring: `--frame-latency N`, `--present fiforelaxed`, and `WGPU_BACKEND`, the same way wgpu's other `WGPU_*` variables already apply.
