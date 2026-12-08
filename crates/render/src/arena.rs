@@ -1259,6 +1259,19 @@ impl ChunkArena {
     /// 5): the boxes it is tested against are relative to this arena's
     /// anchor, and so is the eye it recovers.
     pub fn prepare(&mut self, queue: &wgpu::Queue, frustum: &Frustum) -> u32 {
+        self.prepare_veiled(queue, frustum, &crate::veil::Veil::default())
+    }
+
+    /// [`prepare`](Self::prepare), leaving out the nodes `veil` hides
+    /// (issue #465, [`crate::veil`]): uploaded, resident, and in no draw
+    /// list until the caller lifts the veil. The live renderer's frame; a
+    /// one-shot scene has no veil and calls [`prepare`](Self::prepare).
+    pub fn prepare_veiled(
+        &mut self,
+        queue: &wgpu::Queue,
+        frustum: &Frustum,
+        veil: &crate::veil::Veil,
+    ) -> u32 {
         puffin::profile_function!();
         self.visible.clear();
         self.dissolving.clear();
@@ -1281,7 +1294,7 @@ impl ChunkArena {
         // `node_ids_sort_by_level_first_so_truncation_drops_the_coarsest` rather
         // than by this comment.
         'nodes: for (id, slot) in &self.slots {
-            if !frustum.intersects_aabb(&slot.aabb) {
+            if !frustum.intersects_aabb(&slot.aabb) || veil.hides(*id) {
                 continue;
             }
             // A node is drawn whole or not at all: never half its faces

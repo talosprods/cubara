@@ -41,6 +41,7 @@ mod scene;
 mod text;
 mod trees;
 mod uploads;
+mod veil;
 
 pub use anchor::Anchor;
 pub use arena::{
@@ -80,3 +81,4 @@ pub use trees::{
     TreeInstance, TreeModel, TreeModelMesh, TreePlacement, TreeShapes, TreeVertex,
 };
 pub use uploads::Leaving;
+pub use veil::Veil;

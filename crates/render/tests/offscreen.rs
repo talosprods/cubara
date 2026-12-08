@@ -104,6 +104,104 @@ fn an_offscreen_renderer_draws_what_it_is_handed_and_nothing_it_dropped() {
     );
 }
 
+/// **A veiled node is uploaded and not drawn, its trees neither, until it
+/// is unveiled -- and then in one frame** (issue #465, `cubara_render::Veil`):
+/// what keeps a node meshed beyond the voxels' frontier after a jump from
+/// being drawn on ground the far terrain still draws. And the veil goes with
+/// the node: one dropped while veiled does not hide the next of its id.
+#[test]
+fn a_veiled_node_is_uploaded_and_not_drawn_until_it_is_unveiled() {
+    // First, so it drops last -- after the device and queue it protects.
+    let _gpu = gpu_lifecycle::lock();
+    let world = World::new();
+    let surface = world.surface_height(8, 8) as f32;
+    let camera = CameraPose {
+        eye: glam::DVec3::new(8.0, surface as f64 + 24.0, 8.0),
+        look_dir: glam::Vec3::new(0.05, -1.0, 0.03),
+    };
+    let Some((mut renderer, assets)) = Renderer::offscreen(64, 48, camera, ArenaCapacity::FLOOR)
+    else {
+        cubara_render::headless::skip_or_require_gpu(
+            "a_veiled_node_is_uploaded_and_not_drawn_until_it_is_unveiled",
+        );
+        return;
+    };
+    let layer_of = |name: &str| assets.layers.layer_of(name);
+    let blocks = TerrainBlocks::from_registry(&assets.registry);
+    let node = NodeKey::containing(ChunkCoord::from_world_pos([8.0, surface, 8.0]), 1);
+    let meshed = |trees: bool| {
+        let geometry = mesh_node(&world, &assets.registry, &layer_of, node, blocks)
+            .expect("the ground under spawn has something to draw");
+        MeshedNode {
+            id: id(node),
+            origin: geometry.origin,
+            scale: geometry.scale,
+            mesh: geometry.mesh,
+            local_aabb: geometry.local_aabb,
+            // A tree right under the camera, on the ground it looks at.
+            trees: if trees {
+                vec![cubara_render::TreePlacement {
+                    base: [8, surface as i32 + 1, 8],
+                    height: 5,
+                    morph: 0,
+                }]
+            } else {
+                Vec::new()
+            },
+            tree_model: cubara_render::TreeModel::Oak,
+            rise: 0.0,
+        }
+    };
+
+    let sky = draw(&mut renderer, camera);
+    // The ground alone, to tell the tree by.
+    renderer.apply_node_updates([], [meshed(false)]);
+    let ground = draw(&mut renderer, camera);
+    assert_ne!(ground, sky, "the node draws nothing to veil");
+    renderer.apply_node_updates([id(node).into()], []);
+    assert_eq!(draw(&mut renderer, camera), sky);
+
+    // Veiled before it is handed over: uploaded, and no pixel of it drawn.
+    renderer.veil_nodes([id(node)]);
+    renderer.apply_node_updates([], [meshed(true)]);
+    assert_eq!(
+        draw(&mut renderer, camera),
+        sky,
+        "a veiled node, or its tree, is drawn"
+    );
+    assert_eq!(
+        renderer.uploads_pending(),
+        0,
+        "the veiled node was not uploaded"
+    );
+    assert_eq!(renderer.veiled_nodes(), 1);
+    assert_eq!(
+        draw(&mut renderer, camera),
+        sky,
+        "a veiled node is drawn a frame later"
+    );
+
+    // Unveiled: all of it in the next frame, the tree as well.
+    renderer.unveil_nodes([id(node)]);
+    let shown = draw(&mut renderer, camera);
+    assert_ne!(shown, sky, "an unveiled node is not drawn");
+    assert_ne!(shown, ground, "an unveiled node's tree is not drawn");
+
+    // Dropped while veiled, the veil goes with it: the next node of that
+    // id is drawn.
+    renderer.veil_nodes([id(node)]);
+    assert_eq!(draw(&mut renderer, camera), sky, "veiled again");
+    renderer.apply_node_updates([id(node).into()], []);
+    assert_eq!(draw(&mut renderer, camera), sky);
+    assert_eq!(renderer.veiled_nodes(), 0, "a dropped node stayed veiled");
+    renderer.apply_node_updates([], [meshed(true)]);
+    assert_eq!(
+        draw(&mut renderer, camera),
+        shown,
+        "the next node of a dropped veiled node's id is hidden"
+    );
+}
+
 /// Issue #379 through the window's own renderer: the camera jumps 2^20
 /// blocks (a `/tp`), the world's one node arrives at the matching place,
 /// and the frame is the same bytes as before the jump. That exercises what a

@@ -950,6 +950,10 @@ pub struct Renderer {
     /// The trees of nodes still rising: they go in when the rise is complete
     /// (#380 amendment C).
     rising_trees: BTreeMap<NodeId, RisingTrees>,
+    /// The nodes uploaded and not drawn ([`veil_nodes`](Self::veil_nodes),
+    /// issue #465): empty in every frame but those of a box opening after a
+    /// jump.
+    veil: crate::veil::Veil,
 }
 
 /// A rising node's trees, kept until its rise is complete (#380 amendment
@@ -1233,6 +1237,7 @@ impl Renderer {
             fade_step: std::time::Duration::ZERO,
             fade_events: FadeStep::default(),
             rising_trees: BTreeMap::new(),
+            veil: crate::veil::Veil::default(),
         };
         (renderer, mesh_assets)
     }
@@ -1434,6 +1439,39 @@ impl Renderer {
             .push(to_unload, meshed.into_iter().map(|node| (node.id, node)));
     }
 
+    /// **Upload these nodes without drawing them** (issue #465,
+    /// [`crate::veil`]): each is left out of every frame, its trees too,
+    /// from the frame it is placed until [`unveil_nodes`](Self::unveil_nodes)
+    /// names it. Asked before the node is handed to
+    /// [`apply_node_updates`](Self::apply_node_updates), so it is never
+    /// drawn in between. A veiled node that leaves is forgotten when it is
+    /// gone from the arena -- after its slide, if it has one.
+    ///
+    /// For ground something else still draws: after a jump the far terrain
+    /// stands in the voxels' box until the voxels round the camera are
+    /// complete, and a node meshed beyond them waits behind the veil. The
+    /// caller decides which nodes and for how long; drawn once, a node is
+    /// the caller's to keep drawn.
+    pub fn veil_nodes(&mut self, ids: impl IntoIterator<Item = NodeId>) {
+        for id in ids {
+            self.veil.veil(id);
+        }
+    }
+
+    /// Draw these nodes from the next frame on
+    /// ([`veil_nodes`](Self::veil_nodes)): the ones already uploaded all in
+    /// that one frame, whatever order they arrived in.
+    pub fn unveil_nodes(&mut self, ids: impl IntoIterator<Item = NodeId>) {
+        for id in ids {
+            self.veil.unveil(id);
+        }
+    }
+
+    /// How many nodes are veiled ([`veil_nodes`](Self::veil_nodes)).
+    pub fn veiled_nodes(&self) -> usize {
+        self.veil.len()
+    }
+
     /// Slide every detail swap from now on over `fade`, both halves (issue
     /// #380, R6; [`crate::fade::FADE`] is the game's); zero, the default,
     /// swaps at once. A caller that sets one hands every frame's step in
@@ -1513,6 +1551,7 @@ impl Renderer {
         self.trees.clear();
         self.fades.clear();
         self.rising_trees.clear();
+        self.veil.clear();
     }
 
     /// The arena's size now: what the selection it has to hold needs
@@ -1530,6 +1569,7 @@ impl Renderer {
         self.trees.clear();
         self.fades.clear();
         self.rising_trees.clear();
+        self.veil.clear();
         self.arena.reset_with_capacity(&self.device, capacity);
     }
 
@@ -1672,6 +1712,7 @@ impl Renderer {
             swapped_out: &mut self.swapped_out,
             fades: &mut self.fades,
             rising_trees: &mut self.rising_trees,
+            veil: &mut self.veil,
             room: true,
             placed: 0,
             placed_bytes: 0,
@@ -1779,7 +1820,9 @@ impl Renderer {
                 .set_moving_fog(&self.queue, &Lighting::default(), range);
         }
         let culling = Instant::now();
-        let draw_count = self.arena.prepare(&self.queue, &self.frustum);
+        let draw_count = self
+            .arena
+            .prepare_veiled(&self.queue, &self.frustum, &self.veil);
         self.visible_chunks = self.arena.visible_nodes() as usize;
         work.resident_nodes = self.arena.len() as u32;
         work.drawn_nodes = self.arena.visible_nodes();
@@ -1810,7 +1853,8 @@ impl Renderer {
         // frustum, re-filtering which resident node's trees actually draw
         // this frame -- cheap even every frame, since what it re-uploads is
         // at most a few hundred `[f32; 3]`s.
-        self.trees.prepare(&self.device, &self.queue, &self.frustum);
+        self.trees
+            .prepare_veiled(&self.device, &self.queue, &self.frustum, &self.veil);
         let encoding = Instant::now();
         work.trees = encoding - listing_trees;
 
@@ -2082,6 +2126,7 @@ impl Renderer {
             }
             self.trees.remove(id);
             self.rising_trees.remove(&id);
+            self.veil.forget(id);
         }
     }
 
@@ -3053,6 +3098,9 @@ struct ArenaSink<'a> {
     fades: &'a mut Fades,
     /// A rising node's trees, until its rise is complete (amendment C).
     rising_trees: &'a mut BTreeMap<NodeId, RisingTrees>,
+    /// The veil ([`crate::veil`], #465): a node gone from the arena is
+    /// forgotten here, so the next node of its id starts shown.
+    veil: &'a mut crate::veil::Veil,
     /// False once an Insert found the arena full this drain: a swap's
     /// Remove then applies at once, without its slide -- space beats
     /// smoothness (#380, cost).
@@ -3162,6 +3210,7 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
             self.fades.forget(id);
             self.trees.remove(id);
             self.rising_trees.remove(&id);
+            self.veil.forget(id);
             return;
         }
         // A swap's leaver holds and sinks first (#380): `Renderer::
@@ -3181,6 +3230,7 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
         }
         self.trees.remove(id);
         self.rising_trees.remove(&id);
+        self.veil.forget(id);
     }
 }
 
@@ -3501,6 +3551,7 @@ mod tests {
             swapped_out: &mut swapped_out,
             fades: &mut r.fades,
             rising_trees: &mut r.rising_trees,
+            veil: &mut r.veil,
             room: true,
             placed: 0,
             placed_bytes: 0,

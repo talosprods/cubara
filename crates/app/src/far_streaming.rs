@@ -1641,6 +1641,13 @@ impl FarStreaming {
         )
     }
 
+    /// Whether there is a far terrain to draw at all: its quality is not
+    /// off. What the voxels' veil asks (`NodeStreaming::voxel_box`, #465):
+    /// ground no far terrain draws is not drawn twice.
+    pub fn draws(&self) -> bool {
+        self.plan.quality.detail().is_some()
+    }
+
     /// How far from the eye the far terrain is drawn without a gap, in
     /// blocks ([`drawn_to`], issue #491): [`FAR_VIEW_RADIUS`] once all the
     /// selection wants is drawn or stood in for, no farther than the
