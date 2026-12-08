@@ -31,7 +31,9 @@
 //! 1/256 px, edges decided on the snapped corners -- show no pixel centre
 //! that the surface covers and no triangle does; nor does #469's third
 //! eye, a level-2 node drawn at rest (morph factor 0), where a vertex the
-//! morph's faces touch is sealed one way.
+//! morph's faces touch is sealed one way; nor its low eye, a level-1 node
+//! the band starts inside, which is not at rest and is sealed as the morph
+//! wants it.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -567,13 +569,13 @@ fn the_down_eyes_riser_shows_no_sky_through_it() {
 /// #469's third eye on the CPU: the level-2 node (2, 10, 0, 2), from the
 /// high flight's eyes at t 18.975-18.985 s, every 0.02 ms (501 eyes).
 /// Level 2's band starts 416 blocks out in the morph's metric and the
-/// node's vertices are 218-289 blocks away there: every vertex the morph
-/// moves is at factor 0, so the game draws this node exactly as
-/// `--no-morph` and `--transition dither` do. A pixel centre falls through
-/// at (746, 961), t 18.9785 s, on the -z riser plane z = 136 at (680, 24),
-/// when its copies -- one position at rest -- each keep their own quad's
-/// push because faces the morph moves touch it; sealed by their rest
-/// corner, none does (§9.18).
+/// node's vertices are 218-289 blocks away there: the node is at rest
+/// (`node_at_rest`), every vertex the morph moves at factor 0, so the game
+/// draws it exactly as `--no-morph` and `--transition dither` do. A pixel
+/// centre falls through at (746, 961), t 18.9785 s, on the -z riser plane
+/// z = 136 at (680, 24), when its copies -- one position at rest -- each
+/// keep their own quad's push because faces the morph moves touch it;
+/// sealed by their rest corner, none does (§9.18).
 #[test]
 fn the_third_eyes_riser_shows_no_sky_through_it_at_rest() {
     let (world, registry, blocks) = setup();
@@ -582,7 +584,7 @@ fn the_third_eyes_riser_shows_no_sky_through_it_at_rest() {
     let g = mesh_node(&snapshot, &registry, &|_: &str| 0, node, blocks).expect("ground");
     let eyes = (18.975, 18.985, 0.00002);
     assert_eq!(
-        raster::most_moved(&g.mesh, g.origin, raster::HIGH, eyes),
+        raster::moved(&g.mesh, g.origin, raster::HIGH, eyes).1,
         0.0,
         "every vertex the morph moves is at rest from these eyes"
     );
@@ -592,7 +594,45 @@ fn the_third_eyes_riser_shows_no_sky_through_it_at_rest() {
         raster::HIGH,
         (746, 961, 20),
         eyes,
-        raster::Morph::Rest,
+        raster::Morph::Game,
+    );
+    assert!(
+        holes.is_empty(),
+        "pixel centres through the ground: {holes:?}"
+    );
+}
+
+/// #469's low eye on the CPU: the level-1 node (1, 14, 0, -1), from the
+/// low flight's eyes at t 10.639-10.641 s, every 0.02 ms. Level 1's band
+/// starts 224 blocks out in the morph's metric and runs through the node:
+/// at (454, 23, -12), 232 blocks out, a top face the morph sinks has its
+/// corners at x 454 at factor 0 and those at x 456 past it. Sealed by the
+/// rest corner wherever a vertex is at factor 0, the copy there turned in
+/// toward the face's middle while the face's far side had sunk under the
+/// top beside it, which no longer covered the strip it gave up: the pixel
+/// centre (176, 731) fell through on 35 of these eyes -- on the GPU, a
+/// pixel of sky for one frame of the gate's low flight (FLICKER 1). The
+/// game seals by the rest corner only in a node at rest
+/// (`cubara_world::morph::node_at_rest`); this one is not, and none does.
+#[test]
+fn the_low_eyes_top_shows_no_sky_through_it_where_the_band_starts() {
+    let (world, registry, blocks) = setup();
+    let snapshot = world.snapshot();
+    let node = NodeKey::new(1, [14, 0, -1]);
+    let g = mesh_node(&snapshot, &registry, &|_: &str| 0, node, blocks).expect("ground");
+    let eyes = (10.639, 10.641, 0.00002);
+    let (least, most) = raster::moved(&g.mesh, g.origin, raster::LOW, eyes);
+    assert!(
+        least == 0.0 && most > 0.0,
+        "the band starts inside the node from these eyes: factors {least} to {most}"
+    );
+    let holes = raster::holes(
+        &g.mesh,
+        g.origin,
+        raster::LOW,
+        (176, 731, 8),
+        eyes,
+        raster::Morph::Game,
     );
     assert!(
         holes.is_empty(),
@@ -615,11 +655,12 @@ mod raster {
     const SNAP: i64 = 256;
 
     /// A flight's start and look (`cubara::flight`): the high one, `--eye
-    /// 8,400,8 --look 1,-0.35,0.3`, and the down one, `--eye 8,450,8 --look
-    /// 0.4,-0.8,0.2`.
+    /// 8,400,8 --look 1,-0.35,0.3`, the down one, `--eye 8,450,8 --look
+    /// 0.4,-0.8,0.2`, and the low one, `--eye 8,120,8 --look 1,-0.15,0.3`.
     pub type Flight = ([f32; 3], [f64; 3]);
     pub const HIGH: Flight = ([8.0, 400.0, 8.0], [1.0, -0.35, 0.3]);
     pub const DOWN: Flight = ([8.0, 450.0, 8.0], [0.4, -0.8, 0.2]);
+    pub const LOW: Flight = ([8.0, 120.0, 8.0], [1.0, -0.15, 0.3]);
 
     type V3 = [f64; 3];
     fn sub(a: V3, b: V3) -> V3 {
@@ -680,26 +721,44 @@ mod raster {
                 }
             }
         }
+
+        /// Whether `mesh.wgsl` seals vertex `v` of the node at `origin`
+        /// toward its rest corner, seen from `eye`: its node at rest
+        /// (`node_at_rest`, of the vertex's morph level -- its node's, on
+        /// every copy the pass turned).
+        fn at_rest(self, origin: [i32; 3], v: Vertex, eye: [f32; 3]) -> bool {
+            match self {
+                Morph::Rest => true,
+                Morph::Game => {
+                    let level = v.morph_level();
+                    let bands = morph::morph_bands(DEFAULT_RING_SCHEDULE, SQUASH);
+                    morph::node_at_rest(
+                        origin.map(|c| c as f32),
+                        level,
+                        eye,
+                        SQUASH,
+                        bands[level as usize],
+                    )
+                }
+            }
+        }
     }
 
     /// `mesh.wgsl`'s corner at morph factor `f`: moved up by its delta
     /// times `f` (the surface, `on_grid`), then sealed -- out along the
     /// face's two axes by `CRACK_SEAL` of its distance, toward its rest
-    /// corner at factor 0 and its corner above it, a latent riser's
-    /// vertical push scaled by `f` (no height, no push at rest).
-    fn drawn(origin: [i32; 3], v: Vertex, eye: V3, f: f64) -> (V3, V3) {
+    /// corner in a node `at_rest` (`node_at_rest`) and its corner in any
+    /// other, a latent riser's vertical push scaled by `f` (no height, no
+    /// push at rest).
+    fn drawn(origin: [i32; 3], v: Vertex, eye: V3, f: f64, at_rest: bool) -> (V3, V3) {
         let p = [
             origin[0] as f64 + v.x() as f64,
             origin[1] as f64 + v.y() as f64 + v.morph_delta() as f64 * f,
             origin[2] as f64 + v.z() as f64,
         ];
         let axis = v.face() as usize / 2;
-        // At rest the corner the pass gave every copy of the point.
-        let (cu, cv) = if f == 0.0 {
-            v.rest_corner()
-        } else {
-            v.corner()
-        };
+        // In a node at rest the corner the pass gave every copy of the point.
+        let (cu, cv) = if at_rest { v.rest_corner() } else { v.corner() };
         let mut out = [0.0; 3];
         out[(axis + 1) % 3] += if cu { 1.0 } else { -1.0 };
         out[(axis + 2) % 3] += if cv { 1.0 } else { -1.0 };
@@ -755,15 +814,15 @@ mod raster {
         [0, 1, 2].map(|k| start[k] + lf[k] * 24.0 * t as f32)
     }
 
-    /// The largest factor the game's morph moves any vertex of `mesh` by
-    /// (one with a delta, or a latent riser's) from the flight's eyes
-    /// `t0..=t1` every `dt` seconds.
-    pub fn most_moved(
+    /// The smallest and the largest factor the game's morph moves any
+    /// vertex of `mesh` by (one with a delta, or a latent riser's) from the
+    /// flight's eyes `t0..=t1` every `dt` seconds.
+    pub fn moved(
         mesh: &Mesh,
         origin: [i32; 3],
         flight: Flight,
         (t0, t1, dt): (f64, f64, f64),
-    ) -> f64 {
+    ) -> (f64, f64) {
         let steps = ((t1 - t0) / dt).round() as i64;
         let moved: Vec<Vertex> = mesh
             .vertices
@@ -776,7 +835,7 @@ mod raster {
                 let eye = eye_at(flight, t0 + n as f64 * dt);
                 moved.iter().map(move |&v| Morph::Game.of(origin, v, eye))
             })
-            .fold(0.0, f64::max)
+            .fold((f64::MAX, 0.0), |(lo, hi), f| (lo.min(f), hi.max(f)))
     }
 
     /// Pixel centres within `r` of `(cx, cy)` that the node's exact surface
@@ -815,7 +874,10 @@ mod raster {
             let mut near = Vec::new();
             for tri in mesh.indices.chunks(3) {
                 let vs = [0, 1, 2].map(|k| mesh.vertices[tri[k] as usize]);
-                let at = vs.map(|v| drawn(origin, v, eye, morph.of(origin, v, eye32)));
+                let at = vs.map(|v| {
+                    let f = morph.of(origin, v, eye32);
+                    drawn(origin, v, eye, f, morph.at_rest(origin, v, eye32))
+                });
                 let n = vs[0].face().normal().map(f64::from);
                 if dot(n, sub(eye, at[0].0)) <= 0.0 {
                     continue; // facing away: culled

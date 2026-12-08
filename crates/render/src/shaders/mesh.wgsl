@@ -192,14 +192,22 @@ fn vs_main(in: VsIn) -> VsOut {
     let axis = face / 2u;
     let ua = (axis + 1u) % 3u;
     let va = (axis + 2u) % 3u;
-    // At rest -- factor exactly 0, where every copy of a plane vertex is
-    // one position -- all of them are sealed one way, the plane's (word 3's
-    // bits 30-31, XOR the corner: `Vertex::with_rest_corner`, issue #469);
-    // once the morph parts them, each out of its own quad. A step, not a
-    // blend: half-way between the two a T-junction keeps only part of its
-    // overlap, short of the snap in any view at small factors.
+    // In a node at rest -- every vertex of it at factor exactly 0
+    // (`node_at_rest`), so every copy of a plane vertex is one position and
+    // every face lies where the watertight pass judged it -- all the copies
+    // of a point are sealed one way, the plane's (word 3's bits 30-31, XOR
+    // the corner: `Vertex::with_rest_corner`, issue #469); in a node any part
+    // of which the morph moves, each out of its own quad. Per node, not per
+    // vertex: where the band starts inside a quad, a corner short of it
+    // turned in toward its quad's middle while the quad's far corner had
+    // already sunk, and the face beside it no longer covered the strip it
+    // gave up -- a pixel of sky on the low flight, 232 blocks out. The
+    // node's level is the vertex's morph level: the pass gives every copy it
+    // turns its node's (a copy it does not turn is sealed alike either way).
+    // A step, not a blend: half-way between the two a T-junction keeps only
+    // part of its overlap, short of the snap in any view at small factors.
     let rest_corner = corner ^ ((in.packed3 >> 30u) & 3u);
-    let sealed = select(corner, rest_corner, morph == 0.0);
+    let sealed = select(corner, rest_corner, node_at_rest(node_origin.xyz, morph_level));
     let su = select(-1.0, 1.0, (sealed & 1u) != 0u);
     let sv = select(-1.0, 1.0, (sealed & 2u) != 0u);
     let outward = vec3<f32>(

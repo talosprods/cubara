@@ -215,6 +215,46 @@ pub fn morph_factor(metric: f32, band: MorphBand) -> f32 {
     ((metric - band.start) / (band.end - band.start).max(f32::MIN_POSITIVE)).clamp(0.0, 1.0)
 }
 
+/// Whether every vertex of the level-`level` node whose min corner is
+/// `origin` is at factor 0 seen from `eye`: the node's farthest corner from
+/// the eye, horizontally, short of `band` -- the metric's vertical part is
+/// the node's slab's ([`slab_gap`]), one for the whole node, so that corner
+/// has the node's largest metric. `None`, a level that does not morph:
+/// always at rest.
+///
+/// **Where the rest corner seals** (issue #469): in such a node every copy
+/// of a plane vertex is one position and every face lies where the
+/// watertight pass judged it at rest (`cubara_voxel::watertight`), so
+/// `mesh.wgsl` seals each copy toward its rest corner there, and in a node
+/// any part of which the morph moves, out of its own quad. Per node, not per
+/// vertex: on the low flight a level-1 top face straddled the band's start,
+/// its corner short of it turned in toward the face's middle while its far
+/// corner had sunk, and the face beside it no longer covered the strip it
+/// gave up -- a pixel of sky. `morph.wgsl`'s `node_at_rest` does exactly
+/// this, the level the vertex's morph level: the pass gives every copy it
+/// turns its node's, and `node_origins.w` is 1 at every level.
+pub fn node_at_rest(
+    origin: [f32; 3],
+    level: u32,
+    eye: [f32; 3],
+    squash: i32,
+    band: Option<MorphBand>,
+) -> bool {
+    let Some(band) = band else {
+        return true;
+    };
+    let size = CHUNK * (1u32 << level) as f32;
+    let far = |lo: f32, e: f32| {
+        if (lo + size - e).abs() > (lo - e).abs() {
+            lo + size
+        } else {
+            lo
+        }
+    };
+    let at = [far(origin[0], eye[0]), origin[1], far(origin[2], eye[2])];
+    morph_factor(morph_metric(at, origin[1], level, eye, squash), band) == 0.0
+}
+
 /// How many rings of columns around a node [`node_columns`] looks at: the
 /// ring the mesher reads, the ring whose purity that needs, and its
 /// neighbours' tops.
@@ -1377,6 +1417,58 @@ mod tests {
         assert_eq!(morph_factor(110.0, b), 0.25);
         assert_eq!(morph_factor(140.0, b), 1.0);
         assert_eq!(morph_factor(1e9, b), 1.0);
+    }
+
+    /// **A node is at rest exactly where every vertex of it is** (#469):
+    /// `node_at_rest` -- `mesh.wgsl`'s switch to the rest corner -- agrees,
+    /// for every node selected around eyes all over, with every lattice
+    /// point of the node at factor 0, measured as `mesh.wgsl` measures them
+    /// (the node's floor for the vertical part). And it is a node's answer,
+    /// not a vertex's: some nodes straddle the band's start, a vertex of
+    /// them at factor 0 and another past it, and are not at rest. A level
+    /// with no band always is.
+    #[test]
+    fn a_node_is_at_rest_exactly_where_every_vertex_of_it_is() {
+        let bands = morph_bands(DEFAULT_RING_SCHEDULE, SQUASH);
+        let (mut still, mut straddling, mut moving) = (0, 0, 0);
+        for eye in eyes(4) {
+            let center = ChunkCoord {
+                x: (eye[0] as i32).div_euclid(16),
+                y: (eye[1] as i32).div_euclid(16),
+                z: (eye[2] as i32).div_euclid(16),
+            };
+            for node in desired_nodes_3d(center, SQUASH, DEFAULT_RING_SCHEDULE) {
+                let band = bands[node.level as usize];
+                let o = node.world_origin().map(|c| c as f32);
+                let at_rest = node_at_rest(o, node.level, eye, SQUASH, band);
+                let Some(band) = band else {
+                    assert!(at_rest, "{node:?} has no band and is at rest");
+                    continue;
+                };
+                let w = (1u32 << node.level) as f32;
+                let factors: Vec<f32> = (0..=16)
+                    .flat_map(|i| (0..=16).map(move |j| (i, j)))
+                    .map(|(i, j)| {
+                        let at = [o[0] + i as f32 * w, o[1], o[2] + j as f32 * w];
+                        morph_factor(morph_metric(at, o[1], node.level, eye, SQUASH), band)
+                    })
+                    .collect();
+                assert_eq!(
+                    at_rest,
+                    factors.iter().all(|&f| f == 0.0),
+                    "{node:?} from {eye:?}: at rest by its farthest corner, or not, as its vertices are"
+                );
+                match (at_rest, factors.contains(&0.0)) {
+                    (true, _) => still += 1,
+                    (false, true) => straddling += 1,
+                    (false, false) => moving += 1,
+                }
+            }
+        }
+        assert!(
+            still > 0 && straddling > 0 && moving > 0,
+            "nodes at rest {still}, straddling the band's start {straddling}, moving {moving}"
+        );
     }
 
     /// **The morph's metric is the selection's, continued between chunks**:

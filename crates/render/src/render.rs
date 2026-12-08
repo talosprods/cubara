@@ -4245,18 +4245,24 @@ mod tests {
     }
 
     /// A copy of a plane vertex the morph parts (issue #469) is sealed
-    /// toward its rest corner where the morph factor is exactly 0 and
-    /// toward its own corner above it: `mesh.wgsl` reads the rest corner as
-    /// word 2's corner bits XOR word 3's bits 30-31, where
-    /// `Vertex::with_rest_corner` packs it, and seals by it in place of the
-    /// corner only at rest. Pinned here, since nothing ties the shader's
-    /// shifts to the packing.
+    /// toward its rest corner only in a node at rest -- every vertex of it
+    /// at factor 0, its farthest corner from its level's eye short of the
+    /// band (`morph.wgsl`'s `node_at_rest`, the level the vertex's morph
+    /// level, which the pass gives every copy it turns) -- and toward its
+    /// own corner in any other: `mesh.wgsl` reads the rest corner as word
+    /// 2's corner bits XOR word 3's bits 30-31, where
+    /// `Vertex::with_rest_corner` packs it. Pinned here, since nothing ties
+    /// the shader's shifts to the packing; `node_at_rest`'s arithmetic is
+    /// held to its CPU twin by `tests/morph_parity.rs`.
     #[test]
-    fn mesh_wgsl_seals_toward_the_rest_corner_only_at_rest() {
+    fn mesh_wgsl_seals_toward_the_rest_corner_only_in_a_node_at_rest() {
         let wgsl = crate::haze::MESH_WGSL;
         assert!(wgsl.contains("let corner = (in.packed2 >> 16u) & 3u;"));
+        assert!(wgsl.contains("let morph_level = (in.packed2 >> 20u) & 3u;"));
         assert!(wgsl.contains("let rest_corner = corner ^ ((in.packed3 >> 30u) & 3u);"));
-        assert!(wgsl.contains("let sealed = select(corner, rest_corner, morph == 0.0);"));
+        assert!(wgsl.contains(
+            "let sealed = select(corner, rest_corner, node_at_rest(node_origin.xyz, morph_level));"
+        ));
         assert!(wgsl.contains("let su = select(-1.0, 1.0, (sealed & 1u) != 0u);"));
         assert!(wgsl.contains("let sv = select(-1.0, 1.0, (sealed & 2u) != 0u);"));
         let words = |v: Vertex| bytemuck::cast::<Vertex, [u32; 4]>(v);

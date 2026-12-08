@@ -14,11 +14,12 @@
 //! included here, not a copy of it -- in a compute pass over seeded inputs
 //! and holds every output to the twin's: [`morph_factor`] with the bands
 //! set so that the factor is the metric itself, scaled by an exact power of
-//! two; with the game's own bands; and `node_floor` against
-//! [`cubara_render::node_floor`].
+//! two; with the game's own bands; `node_floor` against
+//! [`cubara_render::node_floor`]; and `node_at_rest` -- where `mesh.wgsl`
+//! seals toward the rest corner (#469) -- against [`node_at_rest`].
 
 use cubara_world::morph::{
-    morph_bands, morph_factor, morph_metric, vertical_shift_blocks, MorphBand,
+    morph_bands, morph_factor, morph_metric, node_at_rest, vertical_shift_blocks, MorphBand,
 };
 
 /// Serialises instance/device creation and teardown across this binary's
@@ -44,6 +45,8 @@ struct Frame {
 @group(0) @binding(3) var<storage, read> lifted: array<f32>;
 @group(0) @binding(4) var<storage, read_write> factors: array<f32>;
 @group(0) @binding(5) var<storage, read_write> floors: array<f32>;
+// Per point, whether the node whose origin is (x, row, z) is at rest.
+@group(0) @binding(6) var<storage, read_write> rests: array<u32>;
 
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -51,6 +54,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if (i < arrayLength(&points)) {
         let p = points[i];
         factors[i] = morph_factor(p.xyz, p.w, levels[i]);
+        rests[i] = select(0u, 1u, node_at_rest(vec3<f32>(p.x, p.w, p.z), levels[i]));
     }
     if (i < arrayLength(&lifted)) {
         floors[i] = node_floor(lifted[i]);
@@ -188,6 +192,20 @@ impl Case {
         case
     }
 
+    /// The game's bands with each level's eye 90 to 270 blocks apart from
+    /// the others', as a measurement sets them (`Renderer::set_morph_eyes`):
+    /// so that a node's farthest corner taken from another level's eye
+    /// shows.
+    fn game_apart(eye: [f32; 3], seed: u64) -> Self {
+        let mut case = Self::game(eye, seed);
+        case.name = format!("the game's bands, each level's eye apart, eye {eye:?}");
+        for (l, e) in case.eyes.iter_mut().enumerate() {
+            *e = [e[0] + 90.0 * l as f32, e[1], e[2] - 70.0 * l as f32];
+        }
+        case.draw(seed, 1200.0);
+        case
+    }
+
     /// The uniform the shader reads: `render.rs`'s `MorphParams::band_uniform`
     /// and `FrameUniform::with_morph`, laid out as `frame`'s two fields.
     fn uniform(&self) -> [[f32; 4]; 6] {
@@ -248,15 +266,16 @@ fn test_device() -> Option<(wgpu::Device, wgpu::Queue)> {
     .ok()
 }
 
-/// Run the harness once: `case`'s inputs through `morph_factor`, and
-/// `lifted` through `node_floor`. The two outputs, in input order.
+/// Run the harness once: `case`'s inputs through `morph_factor` and, each
+/// as the origin of a node, `node_at_rest`, and `lifted` through
+/// `node_floor`. The three outputs, in input order.
 fn run(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     pipeline: &wgpu::ComputePipeline,
     case: &Case,
     lifted: &[f32],
-) -> (Vec<f32>, Vec<f32>) {
+) -> (Vec<f32>, Vec<f32>, Vec<u32>) {
     use wgpu::util::DeviceExt;
     let storage = |label: &str, contents: &[u8]| {
         device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -289,6 +308,7 @@ fn run(
     };
     let factors = output("morph-parity-factors", case.inputs.len());
     let floors = output("morph-parity-floors", lifted.len());
+    let rests = output("morph-parity-rests", case.inputs.len());
     let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("morph-parity-bind"),
         layout: &pipeline.get_bind_group_layout(0),
@@ -299,6 +319,7 @@ fn run(
             (3, &lifted_buf),
             (4, &factors),
             (5, &floors),
+            (6, &rests),
         ]
         .map(|(binding, buffer)| wgpu::BindGroupEntry {
             binding,
@@ -314,6 +335,7 @@ fn run(
         })
     };
     let (factors_back, floors_back) = (readback(case.inputs.len()), readback(lifted.len()));
+    let rests_back = readback(case.inputs.len());
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("morph-parity-encoder"),
     });
@@ -329,6 +351,7 @@ fn run(
     }
     encoder.copy_buffer_to_buffer(&factors, 0, &factors_back, 0, factors.size());
     encoder.copy_buffer_to_buffer(&floors, 0, &floors_back, 0, floors.size());
+    encoder.copy_buffer_to_buffer(&rests, 0, &rests_back, 0, rests.size());
     queue.submit(std::iter::once(encoder.finish()));
     let read = |buffer: &wgpu::Buffer| -> Vec<f32> {
         let slice = buffer.slice(..);
@@ -345,7 +368,8 @@ fn run(
         buffer.unmap();
         out
     };
-    (read(&factors_back), read(&floors_back))
+    let rests = read(&rests_back).iter().map(|r| r.to_bits()).collect();
+    (read(&factors_back), read(&floors_back), rests)
 }
 
 /// What [`parity`] found: how many outputs differ (and the first few, said
@@ -360,6 +384,10 @@ struct Parity {
     worst_share: f32,
     cases: usize,
     floors: usize,
+    /// Of the game's bands' inputs, each the origin of a node: how many
+    /// nodes were at rest and how many not, as the twin has it.
+    still: usize,
+    not_still: usize,
 }
 
 /// `morph_wgsl`'s `morph_factor` and `node_floor`, run on `device`, against
@@ -401,6 +429,7 @@ fn parity(device: &wgpu::Device, queue: &wgpu::Queue, morph_wgsl: &str) -> Parit
             ));
         }
         cases.push(Case::game(eye, 0xBA4D + k as u64));
+        cases.push(Case::game_apart(eye, 0xA9A7 + k as u64));
     }
     let mut rng = Seeded(0xF1003);
     let lifted: Vec<f32> = (0..SAMPLES)
@@ -419,9 +448,51 @@ fn parity(device: &wgpu::Device, queue: &wgpu::Queue, morph_wgsl: &str) -> Parit
         worst_share: 0.0,
         cases: cases.len(),
         floors: lifted.len() * cases.len(),
+        still: 0,
+        not_still: 0,
     };
     for case in &cases {
-        let (factors, floors) = run(device, queue, &pipeline, case, &lifted);
+        let (factors, floors, rests) = run(device, queue, &pipeline, case, &lifted);
+        for (k, &gpu) in rests.iter().enumerate() {
+            let (at, row, level) = case.inputs[k];
+            let (eye, band) = (case.eyes[level as usize], case.bands[level as usize]);
+            let origin = [at[0], cubara_render::node_floor(row), at[2]];
+            let cpu = node_at_rest(origin, level, eye, case.squash, band);
+            if case.name.starts_with("the game's") {
+                *(if cpu {
+                    &mut out.still
+                } else {
+                    &mut out.not_still
+                }) += 1;
+            }
+            if (gpu == 1) == cpu {
+                continue;
+            }
+            // Where the node's largest metric is the band's start to within
+            // ULPS, either answer is the twin's.
+            let size = 16.0 * (1u32 << level) as f32;
+            let far = |lo: f32, e: f32| {
+                if (lo + size - e).abs() > (lo - e).abs() {
+                    lo + size
+                } else {
+                    lo
+                }
+            };
+            let corner = [far(origin[0], eye[0]), origin[1], far(origin[2], eye[2])];
+            let metric = morph_metric(corner, origin[1], level, eye, case.squash);
+            if band.is_some_and(|b| ulps_apart(metric, b.start) <= ULPS) {
+                continue;
+            }
+            out.wrong += 1;
+            if out.shown.len() < 12 {
+                out.shown.push(format!(
+                    "{}: node_at_rest of a level-{level} node at {origin:?}: shader {}, twin {cpu} \
+                     (its largest metric {metric}, band {band:?})",
+                    case.name,
+                    gpu == 1
+                ));
+            }
+        }
         for (k, &gpu) in factors.iter().enumerate() {
             let (cpu, metric) = case.twin(k);
             let (at, row, level) = case.inputs[k];
@@ -468,7 +539,9 @@ fn parity(device: &wgpu::Device, queue: &wgpu::Queue, morph_wgsl: &str) -> Parit
 /// **The game's morph, as the GPU runs it, is its CPU twin's** (issue
 /// #475): every output of [`parity`] over `morph.wgsl` as the game compiles
 /// it. And the inputs reach the vertical part: in a third or more of them it
-/// rules the metric, or #460's slab rule would hardly be tested.
+/// rules the metric, or #460's slab rule would hardly be tested; and with
+/// the game's bands some of the nodes are at rest and some not, or
+/// `node_at_rest` (#469) would hardly be.
 ///
 /// Red, each by thousands of inputs, with the shader's slab rule put back to
 /// the vertex's own height (#462's fix undone), with `16u << level` for the
@@ -492,8 +565,9 @@ fn the_shaders_morph_is_its_cpu_twin() {
     let p = parity(&device, &queue, MORPH_WGSL);
     println!(
         "morph parity: {} factors in {} cases, the vertical part ruling {}; \
-         worst {} ulp apart, {:.3} of the tolerance; {} node floors",
-        p.total, p.cases, p.vertical, p.worst_ulps, p.worst_share, p.floors
+         worst {} ulp apart, {:.3} of the tolerance; {} node floors; \
+         with the game's bands {} nodes at rest, {} not",
+        p.total, p.cases, p.vertical, p.worst_ulps, p.worst_share, p.floors, p.still, p.not_still
     );
     assert!(
         p.wrong == 0,
@@ -506,5 +580,11 @@ fn the_shaders_morph_is_its_cpu_twin() {
         "the inputs hardly reach the vertical part: {} of {}",
         p.vertical,
         p.total
+    );
+    assert!(
+        p.still > 0 && p.not_still > 0,
+        "nodes at rest {}, not {}: node_at_rest is hardly tested",
+        p.still,
+        p.not_still
     );
 }
