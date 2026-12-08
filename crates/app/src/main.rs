@@ -1718,6 +1718,24 @@ fn main() {
         } else {
             32
         };
+        // `--dirt-color RRGGBB`: a candidate soil colour for the owner to
+        // choose from (issue #493). Diagnostic, and a shot from an eye only.
+        // Refused rather than defaulted: a typo must not silently be the
+        // game's own colour in a comparison.
+        let palette = cubara_render::materials::Palette {
+            soil: args.iter().any(|a| a == "--dirt-color").then(|| {
+                value("--dirt-color")
+                    .and_then(cubara_render::materials::Palette::parse_soil)
+                    .unwrap_or_else(|| {
+                        eprintln!("--dirt-color needs RRGGBB in hex, e.g. --dirt-color 6b5138");
+                        std::process::exit(2);
+                    })
+            }),
+        };
+        if palette.soil.is_some() && eye.is_none() {
+            eprintln!("--dirt-color needs an eye: give --eye X,Y,Z or --stand X,Z");
+            std::process::exit(2);
+        }
         let view = eye.map(|eye| screenshot::View {
             eye,
             look: value("--look")
@@ -1731,6 +1749,7 @@ fn main() {
                 .unwrap_or((1920, 1080)),
             far_quad_scale,
             far_trees,
+            palette,
         });
         // Static overlay text -- the pause menu or console, for a review
         // screenshot of `Hud::menu` with no window (`--screenshot menu.png
