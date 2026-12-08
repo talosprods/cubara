@@ -4857,3 +4857,94 @@ the vertices, indices and node slots found. An overflow that still happens is
 counted (`ArenaUsage::refused_inserts`, `refused_nodes`) and reported by
 `--bench flight` as `ARENA OVERFLOWS:`, apart from `HOLES:` -- a hole from a
 full arena is not a hole from a mesh that is still loading.
+
+## §11 The voxel trees' CPU cost: a changed list is copied once (block 3.0b, [#392](../../issues/392))
+
+R2 ([#332](../../issues/332)) landed with a GPU budget and no CPU budget, and
+cost +0.039 ms of CPU a frame at the gate's ground eye (`BENCHMARKS.md` ⁸⁶).
+From #392 on **every render issue carries a CPU/frame budget beside its GPU
+one**; this one's is the ground eye within +0.010 ms of the frame without the
+instanced trees, and the hill eye by the same relative bound, as the median
+of three alternating runs.
+
+**Where the time goes is measured, not read** (decision 3):
+`TreeArena::prepare` times its three parts and counts its work
+(`TreeWork`: the frustum test over the tree-bearing nodes, laying out and
+copying the contributing nodes' instances, handing them to the queue; nodes
+tested and contributing, lists and instances written), and `--bench` prints
+them as its `TREES:` line. A time cannot be asserted in a test; the counts
+can, and are: a frame whose contributing nodes did not change writes no list
+and no instance (`a_frame_with_the_same_contributing_nodes_writes_no_instances`).
+
+**The lever taken is the one decision 3 names as the default: flatten into a
+reused buffer without reallocation.** A changed list used to be made in
+three copies and `heights + 1` growing allocations -- every contributing node
+looked up again in the `BTreeMap`, each instance pushed into a `Vec` per
+trunk height, those concatenated, and `write_buffer` copying the result --
+on every frame the set changed, which under a turning camera is nearly every
+frame. Now a node files its instances per trunk height when it is inserted,
+the visibility pass keeps the nodes it found, and the list is written once
+into the staging memory `Queue::write_buffer_with` hands out: one `memcpy`
+per node and height, no lookup, and no allocation of instances. The bytes
+and their order are the old ones, pinned before the rewrite over 1,000
+seeded frusta (`the_list_is_the_one_the_old_flatten_made_over_1000_frusta`,
+Rule 6), so no golden moves.
+
+**Not taken, and why:**
+
+- *The persistent per-node instance arena with a range list* needs one draw
+  per contributing node and height where the backend has no
+  `multi_draw_indirect`, and draws are the M3's constraint
+  (`docs/PHASE1_ARCHITECTURE.md` §2). Decision 3 allows it only if measured
+  cheaper on all three backends. It was not measured, so it was not built.
+- *Folding the tree test into `ChunkArena::prepare`'s pass* is decision 3's
+  lever for a dominant cull. The `TREES:` line is what says whether the cull
+  dominates; until it does, the trees keep their own pass over their own
+  (grown) boxes, through the one `Frustum::intersects_aabb` (Rule 5). A
+  node's tree box is not its slot's box -- it is grown to the trees, and a
+  sliding node's slot box moves -- so one pass would still test two boxes
+  for every tree-bearing node in view; what it saves is the walk over the
+  second map.
+
+**Two defects of "the same ids, so nothing changed"**, found while pinning
+it, each with a test that was red before the fix:
+
+- a contributing node replaced under its id, or removed and inserted again
+  in another slot of the origins buffer, kept its old instances on screen
+  until the contributing set happened to change
+  (`a_contributing_node_replaced_under_its_id_is_listed_again`);
+- a cleared arena (`Renderer::clear_nodes`: the world was replaced) went on
+  drawing the old world's trees, relative to slots that were other nodes' by
+  then, until a new tree-bearing node came into view
+  (`a_cleared_arena_draws_no_trees`).
+
+A model's list is now written again when a node it was written from is
+replaced or removed (`ModelList::stale`; a binary search of the sorted ids,
+so a node off screen costs no rewrite), and after a clear.
+
+**The low flight's doubled hole frames were not the cull** (decision 1).
+⁸⁶ guessed "trees appearing at the frustum's edge". Flown at R2's own commit
+(`5fc5a4c`, low flight, 1920×1080, two runs each, with every closed hole's
+pixel, frames and colour logged): 1,052 and 1,046 hole frames as it was;
+1,030 and 1,036 with the frustum test switched off, so that every resident
+node's trees are drawn on every frame and none can appear at an edge; 727
+and 713 with the instanced trees not drawn at all; and 731 and 708 at the
+commit before R2 (`4955e97`). On the Windows laptop, so the counts are not
+⁸⁶'s Linux ones; the ratio is. The extra frames need the trees and do not
+need the cull. Their pixels are not at the screen's edge either (32% within
+5% of an edge with trees, 43% without: the class at the right-hand edge is
+there in all of them, some 470 to 490 holes a flight), and of seven holes
+away from that edge whose frames were kept -- the frame before the hole, the
+frame it opened in and the frame it closed in -- five are a pocket of sky
+between a tree on a skyline and the ground it stands on: sky that is really
+there, enclosed by canopy, trunk and ridge, which that metric's "land on all
+four sides" read as inside land, opening and closing as the tree moves a
+pixel. The other two are a notch in a skyline where two levels of detail
+meet, the class the flight has without trees. No instance was missing in
+any of the seven, and the count of kept frames with nothing where the
+finished frame has land is the same with and without the trees (12 to 15).
+The box the cull tests has been the node's grown to its trees since #334
+(`TreeArena::insert`), pinned at the frustum's top and, from this PR, its
+side. The metric has since been told the class apart, by drawing the same
+frame without the trees' instances (`flight::holes_in_the_ground`, #461:
+"a tree's outline, not counted").

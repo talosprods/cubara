@@ -865,11 +865,11 @@ impl std::ops::AddAssign for TreeWork {
 /// (`Frustum::intersects_aabb`, called here rather than reimplemented,
 /// `ARCHITECTURE.md` Rule 5), every frame a camera is rendered from. That
 /// visibility test runs unconditionally every frame (it has to: the camera
-/// can move), but re-flattening the surviving positions into a fresh `Vec`
-/// and re-uploading them to the GPU does not -- `prepare` only does that
-/// when the actual *set* of contributing nodes changed since the last call,
-/// which on a still camera (most frames of most benches, and plenty of real
-/// play) is never. See [`ModelList::contributors`].
+/// can move), but copying the surviving instances to the GPU does not --
+/// `prepare` only does that when the actual *set* of contributing nodes
+/// changed since the last call, which on a still camera (plenty of real
+/// play) is never, and then in one copy ([`InstanceBuffer::upload`], #392).
+/// See [`ModelList::contributors`].
 pub struct TreeArena {
     by_node: BTreeMap<NodeId, TreeNode>,
     /// The trunk heights there are models of, and how far the tallest tree
