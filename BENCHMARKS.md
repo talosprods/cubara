@@ -3657,17 +3657,17 @@ The re-run was on 2026-12-02, 22:21-23:22, on a quiet machine with no agents run
   - AC power, 100% charged, at the start and at the end. Windows reports no thermal state.
   - No agents ran, and no other session ran anything on this machine. The release build finished 6 minutes before the first run.
   - The owner was not at the laptop.
-- **Adapter and surface.** RTX 4060 Laptop GPU, Vulkan. The surface offers Fifo, FifoRelaxed, Mailbox and Immediate, and the game picks **Mailbox** unless `--present` is given.
+- **Adapter and surface.** RTX 4060 Laptop GPU, Vulkan. The surface offers Fifo, FifoRelaxed, Mailbox and Immediate. The measuring window picks **Mailbox** unless `--present` is given. **The game itself does not:** with the frame cap at its default, `Vsync`, it presents **Fifo** (`present_mode_for`), so the Fifo rows are the surface a default start of the game plays on, and the `fs`/`win` rows are not.
 - **Window sizes.**
   - Fullscreen came out at 2560x1440, 120 Hz.
   - Windowed is the game's default 800x600 here, 800x598 after the rebuild. This is not the M3's 2560x1500, so the windowed rows draw far fewer pixels than the fullscreen ones and are not comparable with the M3's windowed rows.
 
 | Suspect | Configuration | Runs | Size and mode | max ms | p99.9 ms | over 33.3 ms (after 10 s) | over 25.0 ms (after 10 s) | frames |
 |---|---|---|---|---|---|---|---|---|
-| (a) tune child **on** | `fs`: `--fullscreen` (default start) | 3 | 2560x1440 fullscreen, Mailbox | 25.2 / 29.1 / 23.3 | 18.6 / 18.8 / 19.3 | 0 / 0 / 0 (0 / 0 / 0) | 1 / 1 / 0 (0 / 0 / 0) | 14,035 / 13,996 / 14,053 |
+| (a) tune child **on** | `fs`: `--fullscreen` (the measuring window's default, Mailbox) | 3 | 2560x1440 fullscreen, Mailbox | 25.2 / 29.1 / 23.3 | 18.6 / 18.8 / 19.3 | 0 / 0 / 0 (0 / 0 / 0) | 1 / 1 / 0 (0 / 0 / 0) | 14,035 / 13,996 / 14,053 |
 | (a) tune child **off** | `fs-notune`: `--no-tune` | 3 | 2560x1440 fullscreen, Mailbox | 22.6 / 22.9 / 22.9 | 19.6 / 18.0 / 18.0 | 0 / 0 / 0 (0 / 0 / 0) | 0 / 0 / 0 (0 / 0 / 0) | 13,968 / 13,986 / 13,923 |
 | (b) **Fifo** | `fs-fifo`: `--present fifo` | 3 | 2560x1440 fullscreen, Fifo | 29.0 / 28.1 / 27.4 | 23.5 / 23.3 / 25.5 | 0 / 0 / 0 (0 / 0 / 0) | 6 / 3 / 9 (3 / 3 / 7) | 7,025 / 7,014 / 7,028 |
-| (b) Mailbox (default) | `fs`, as above | 3 | 2560x1440 fullscreen, Mailbox | as `fs` | as `fs` | 0 / 0 / 0 | 1 / 1 / 0 | as `fs` |
+| (b) Mailbox (the measuring window's default) | `fs`, as above | 3 | 2560x1440 fullscreen, Mailbox | as `fs` | as `fs` | 0 / 0 / 0 | 1 / 1 / 0 | as `fs` |
 | (b) extra: **Immediate** | `fs-immediate`: `--present immediate` | 3 | 2560x1440 fullscreen, Immediate | 30.0 / 23.1 / 23.6 | 4.7 / 5.3 / 5.1 | 0 / 0 / 0 (0 / 0 / 0) | 2 / 0 / 0 (0 / 0 / 0) | 51,269 / 50,874 / 51,003 |
 | (c) rebuild **at 30 s** | `win-rebuild`: `--rebuild-at 30` | 3 | 800x600 windowed, Mailbox | 68.6 / 40.3 / 52.0 | 17.0 / 16.7 / 15.8 | 2 / 1 / 2 (2 / 1 / 1) | 5 / 9 / 12 (3 / 3 / 2) | 70,391 / 73,953 / 75,055 |
 | (c) **no** rebuild | `win` | 3 | 800x600 windowed, Mailbox | 41.9 / 27.0 / 30.5 | 16.2 / 16.5 / 16.1 | 2 / 0 / 0 (2 / 0 / 0) | 5 / 4 / 13 (3 / 2 / 2) | 70,372 / 74,020 / 73,001 |
@@ -3691,7 +3691,7 @@ The re-run was on 2026-12-02, 22:21-23:22, on a quiet machine with no agents run
 - **Windowed Fifo** is the one confirmed suspect.
   - p99 is 21.7-23.3 ms against the 8.3 ms refresh interval, with 11 to 21 gaps over 25 ms after 10 s.
   - Its acquire wait has a p99.9 of 26.7-28.9 ms, so the time goes to waiting for the surface (DWM composition of a windowed Fifo swapchain), not into the frame.
-  - The game does not choose Fifo on this machine (it picks Mailbox), so this matters only where Mailbox is not offered. By decision 4, a confirmed suspect gets its own issue.
+  - **This is the default game's surface in a window:** the frame cap defaults to `Vsync`, and under it the game presents Fifo. By decision 4, a confirmed suspect gets its own issue: #501.
 - **Mailbox has the acquire wait in its tail.**
   - Fullscreen it runs at about 233 frames a second, where Immediate runs about 850. Its p99.9 of 18.0-19.6 ms is within 0.7 ms of its acquire wait's p99.9.
   - So the Mailbox fullscreen tail is the swapchain holding the loop for about two refresh intervals now and then, not the loop's own work. It stays under 25 ms after 10 s in all six Mailbox fullscreen runs.
