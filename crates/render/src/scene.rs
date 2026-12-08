@@ -713,6 +713,13 @@ impl SceneRenderer {
         }
     }
 
+    /// Whether the mesh pipeline drawing now is the one the last
+    /// [`set_lighting`](Self::set_lighting) asked for: no rebuild is still
+    /// being built in the background.
+    pub fn lighting_landed(&self) -> bool {
+        self.lighting_rebuild.is_none()
+    }
+
     /// Block until an in-flight [`set_lighting`](Self::set_lighting) rebuild
     /// lands, for a caller that draws exactly one measured/captured frame
     /// and cannot tolerate the window's usual "stale lighting for a frame or
@@ -774,6 +781,21 @@ impl SceneRenderer {
         }
         queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
         self.set_lighting(device, lighting);
+    }
+
+    /// After [`set_camera`](Self::set_camera), for a frame whose edge fog is
+    /// moving (issue #491, [`crate::render::FogReach`]): fog this frame from
+    /// `range` (start, end) instead of `lighting`'s own, which stays what
+    /// the mesh pipeline is built for. Only the uniform's fog is written --
+    /// no pipeline is rebuilt, so the range can change every frame -- and it
+    /// is flagged, so `mesh.wgsl`'s vertex stage carries this fog where its
+    /// fragment stage has the pipeline's.
+    pub fn set_moving_fog(&mut self, queue: &wgpu::Queue, lighting: &Lighting, range: (f32, f32)) {
+        queue.write_buffer(
+            &self.camera_buffer,
+            FrameUniform::FOG_OFFSET,
+            bytemuck::bytes_of(&FrameUniform::moving_fog(lighting, range)),
+        );
     }
 
     /// Encode one frame: the world, then an optional screen-space text overlay.

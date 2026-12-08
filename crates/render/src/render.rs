@@ -387,6 +387,65 @@ impl Lighting {
     }
 }
 
+/// How far out the edge fog ends this frame, as a render radius in blocks
+/// ([`Lighting::fog_range`] turns one into the fog's start and end).
+///
+/// Two radii, because `mesh.wgsl` has its fog as pipeline constants
+/// ([`mesh_pipeline_constants`]): a radius that moved every frame would
+/// build a pipeline every frame, and none would land before the next was
+/// asked for. So the pipeline is built for `steady`, which a caller changes
+/// only where a fade begins or ends, and `now` goes into the frame's
+/// uniform, which every other shader reads its fog from. While the two
+/// differ, the mesh's vertex stage carries the fog of `now` itself
+/// (`FrameUniform::fog`'s `.w`), so the caller keeps `steady` the *farther*
+/// of a fade's two ends: the fragment stage takes the thicker of the two
+/// fogs, and the pipeline's must be the thinner.
+///
+/// A plain `f32` is a radius that is not moving: both of them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FogReach {
+    /// The radius this frame is fogged for.
+    pub now: f32,
+    /// The radius the mesh pipeline's constants are for: `now` at rest.
+    pub steady: f32,
+}
+
+impl FogReach {
+    /// A radius that is not moving.
+    pub const fn at_rest(radius_blocks: f32) -> Self {
+        Self {
+            now: radius_blocks,
+            steady: radius_blocks,
+        }
+    }
+}
+
+impl FogReach {
+    /// The range the mesh pipeline is built for: `steady`'s, whatever
+    /// `now` is.
+    pub(crate) fn pipeline_range(self) -> (f32, f32) {
+        Lighting::fog_range(self.steady)
+    }
+
+    /// The range the mesh's vertex stage must carry this frame
+    /// ([`FrameUniform::moving_fog`]), if any: the range the fog is at now,
+    /// while it is moving -- and also while the pipeline for `steady` has
+    /// not `landed` yet (the window builds it in the background, a few
+    /// frames): the fog has arrived, and the pipeline drawing is still the
+    /// last one's. Without that, a fog that has come in to the voxels'
+    /// edge is gone for those frames. At rest on a landed pipeline, none:
+    /// the uniform is the pipeline's and the vertex stage adds nothing.
+    pub(crate) fn vertex_range(self, landed: bool) -> Option<(f32, f32)> {
+        (self.now != self.steady || !landed).then(|| Lighting::fog_range(self.now))
+    }
+}
+
+impl From<f32> for FogReach {
+    fn from(radius_blocks: f32) -> Self {
+        Self::at_rest(radius_blocks)
+    }
+}
+
 /// The uniform actually bound at `@group(0) @binding(0)`: the camera plus
 /// [`Lighting`], std140-safe (every field a full `vec4`, so nothing needs
 /// manual padding to hit 16-byte alignment). `figure.wgsl`, `far.wgsl`,
@@ -415,6 +474,9 @@ pub struct FrameUniform {
     ambient: [f32; 4],
     fog_color: [f32; 4],
     /// `.x` [`Lighting::fog_start`], `.y` `fog_end`, `.z` `time_of_day`.
+    /// `.w` is `1.0` while the edge fog is moving ([`FogReach`]): `.xy` are
+    /// then not the range `mesh.wgsl`'s pipeline was built for, and its
+    /// vertex stage carries this one ([`moving_fog`](Self::moving_fog)).
     fog: [f32; 4],
     /// [`crate::haze::Haze::uniform`].
     haze: [f32; 4],
@@ -516,6 +578,15 @@ impl FrameUniform {
             morph_band: MorphParams::OFF.band_uniform(),
             morph_eye: [[eye.x, eye.y, eye.z, 1.0]; 4],
         }
+    }
+
+    /// Where `fog` lies in the buffer, for a write of it alone.
+    pub(crate) const FOG_OFFSET: u64 = std::mem::offset_of!(FrameUniform, fog) as u64;
+
+    /// The `fog` field of a frame whose edge fog is moving ([`FogReach`]):
+    /// the range it is at now, flagged for `mesh.wgsl`'s vertex stage.
+    pub(crate) fn moving_fog(lighting: &Lighting, (start, end): (f32, f32)) -> [f32; 4] {
+        [start, end, lighting.time_of_day, 1.0]
     }
 
     /// This frame with the distance morph `params` on, each level's metric
@@ -852,8 +923,9 @@ pub struct Renderer {
     /// `cubara_world`'s streaming schedule). Used to fade distance fog out
     /// at the actual edge of what is drawn -- `FAR_PLANE` alone would put
     /// the fog past where anything is, leaving the old hard edge exactly as
-    /// visible as before this existed.
-    render_radius_blocks: f32,
+    /// visible as before this existed. Two radii while it moves
+    /// ([`FogReach`], issue #491).
+    fog_reach: FogReach,
     /// The distance morph's bands (issue #380's study), the caller's
     /// ([`set_morph`](Self::set_morph)); off until it says otherwise.
     morph: MorphParams,
@@ -1152,7 +1224,7 @@ impl Renderer {
             // `(0.0, 0.0)`, i.e. fog off, which is the honest state before
             // the first `render()` call tells this how far streaming
             // actually reaches.
-            render_radius_blocks: 0.0,
+            fog_reach: FogReach::at_rest(0.0),
             morph: MorphParams::OFF,
             morph_eyes: None,
             streaming_held: false,
@@ -1626,10 +1698,11 @@ impl Renderer {
     }
 
     /// `hud` is plain data the caller reduces its state to -- this crate never
-    /// learns what an item is, or what hurt the player (Rule 3). `render_radius_blocks`
+    /// learns what an item is, or what hurt the player (Rule 3). `fog_reach`
     /// is how far the caller's own streaming actually reaches (`ARCHITECTURE.md`
     /// Rule 3 again: this crate has no schedule of its own to derive it from) --
-    /// used only to fade distance fog out at that real edge.
+    /// used only to fade distance fog out at that real edge. A plain `f32`
+    /// is a reach that is not moving; one that is, is a [`FogReach`].
     ///
     /// Returns when `present` returned and how long the acquire took, for a
     /// window frame that was presented; `None` offscreen or when the surface
@@ -1641,7 +1714,7 @@ impl Renderer {
         cracking: Option<([i32; 3], f32)>,
         players: &[crate::figure::PlayerView],
         hud: crate::scene::Hud<'_>,
-        render_radius_blocks: f32,
+        fog_reach: impl Into<FogReach>,
     ) -> Option<Presented> {
         let crate::scene::Hud {
             hotbar,
@@ -1653,7 +1726,7 @@ impl Renderer {
         crate::profiling::Profiler::new_frame();
         puffin::profile_function!();
         let mut work = RenderWork::default();
-        self.render_radius_blocks = render_radius_blocks;
+        self.fog_reach = fog_reach.into();
         self.update(camera, &mut work);
         self.read_gpu_timing();
 
@@ -1697,6 +1770,14 @@ impl Renderer {
         };
 
         // CPU frustum-cull + upload the indirect draw list before the pass begins.
+        // The fog the mesh's vertex stage carries, if this frame's is not
+        // the pipeline's ([`FogReach::vertex_range`]): asked here, after an
+        // offscreen frame has waited for its pipeline, so a measurement's
+        // frame at rest is never flagged.
+        if let Some(range) = self.fog_reach.vertex_range(self.scene.lighting_landed()) {
+            self.scene
+                .set_moving_fog(&self.queue, &Lighting::default(), range);
+        }
         let culling = Instant::now();
         let draw_count = self.arena.prepare(&self.queue, &self.frustum);
         self.visible_chunks = self.arena.visible_nodes() as usize;
@@ -1849,7 +1930,7 @@ impl Renderer {
             0.0
         };
         let c = ChunkCoord::from_world_pos(p.as_vec3().to_array());
-        let (fog_start, fog_end) = Lighting::fog_range(self.render_radius_blocks);
+        let (fog_start, fog_end) = Lighting::fog_range(self.fog_reach.now);
         format!(
             "Cubara  (F3)\n\
              {fps:.0} fps  ({ms:.2} ms)\n\
@@ -1937,10 +2018,12 @@ impl Renderer {
 
         let vp = camera.view_proj(self.scene.aspect(), self.anchor);
         self.frustum = Frustum::from_view_proj(vp);
-        // `self.render_radius_blocks` came in with this frame's `render()`
-        // call -- `cubara-app`'s idea of how far streaming actually reaches
-        // (Rule 3: this crate has no schedule to derive it from itself).
-        let (fog_start, fog_end) = Lighting::fog_range(self.render_radius_blocks);
+        // `self.fog_reach` came in with this frame's `render()` call --
+        // `cubara-app`'s idea of how far streaming actually reaches (Rule 3:
+        // this crate has no schedule to derive it from itself). The pipeline
+        // is built for the radius it rests at; the one it is at now, while
+        // the two differ, goes into the uniform in `render` ([`FogReach`]).
+        let (fog_start, fog_end) = self.fog_reach.pipeline_range();
         let eyes = self
             .morph_eyes
             .unwrap_or([camera.eye; 4])
@@ -4347,6 +4430,58 @@ mod tests {
         // already uses for "no fog".
         assert_eq!(Lighting::fog_range(0.0), (0.0, 0.0));
         assert_eq!(Lighting::fog_range(32.0), (0.0, 0.0));
+    }
+
+    /// **A fog at rest is one fog; a fog on its way is two** (issue #491,
+    /// [`FogReach`]): the mesh pipeline's constants are the range of the
+    /// radius it rests at whatever it is at now -- a pipeline built for the
+    /// moving radius would be asked for every frame and never land -- and
+    /// the range it is at now goes into the uniform, flagged for the mesh's
+    /// vertex stage, only while the two differ or the pipeline has not
+    /// landed. An unflagged frame is byte for byte the uniform it always
+    /// was.
+    #[test]
+    fn a_moving_fog_keeps_the_pipelines_range_and_flags_the_uniforms() {
+        let far = Lighting::fog_range(262_144.0);
+        let near = Lighting::fog_range(1024.0);
+        let ranges = |fog: FogReach, landed| (fog.pipeline_range(), fog.vertex_range(landed));
+        assert_eq!(ranges(FogReach::from(262_144.0), true), (far, None));
+        assert_eq!(ranges(FogReach::at_rest(1024.0), true), (near, None));
+        let moving = FogReach {
+            now: 1024.0,
+            steady: 262_144.0,
+        };
+        assert_eq!(ranges(moving, true), (far, Some(near)));
+        assert_eq!(ranges(moving, false), (far, Some(near)));
+        // Arrived, the pipeline for where it rests still being built: the
+        // vertex stage carries the fog until it lands.
+        assert_eq!(ranges(FogReach::at_rest(1024.0), false), (near, Some(near)));
+
+        let lighting = Lighting {
+            fog_start: far.0,
+            fog_end: far.1,
+            time_of_day: 0.25,
+            ..Lighting::default()
+        };
+        let at_rest = FrameUniform::new(
+            glam::Mat4::IDENTITY,
+            glam::Vec3::ZERO,
+            Anchor::default(),
+            lighting,
+        );
+        assert_eq!(at_rest.fog, [far.0, far.1, 0.25, 0.0], "unflagged at rest");
+        assert_eq!(
+            FrameUniform::moving_fog(&lighting, near),
+            [near.0, near.1, 0.25, 1.0]
+        );
+        // Where the one field is written, in the buffer every shader binds.
+        let bytes = bytemuck::bytes_of(&at_rest);
+        let at = FrameUniform::FOG_OFFSET as usize;
+        assert_eq!(&bytes[at..at + 16], bytemuck::bytes_of(&at_rest.fog));
+        assert_eq!(
+            at, 144,
+            "after view_proj and five vec4s, as every shader declares it"
+        );
     }
 
     /// [`view_depth`] is the projection's own depth read backwards: a point

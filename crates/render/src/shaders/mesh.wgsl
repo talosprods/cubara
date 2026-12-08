@@ -17,7 +17,8 @@
 // `Lighting`; `SceneRenderer::set_lighting` rebuilds this pipeline in the
 // background whenever they actually change, not every frame.
 //
-// The vertex stage also reads `eye`, `haze` (the height haze, `haze.wgsl`)
+// The vertex stage also reads `eye`, `haze` (the height haze, `haze.wgsl`),
+// `fog` (only while the edge fog moves, issue #491: see `moving_fog` below)
 // and `anchor` (the render anchor, issue #379), per vertex; the haze reaches
 // the fragment stage packed with AO in `ao_haze`, so the fragment stage
 // still reads no uniform. The struct is the prefix of `FrameUniform`
@@ -247,10 +248,24 @@ fn vs_main(in: VsIn) -> VsOut {
     // no sample and blends over the whole band.
     let blend = select(0.0, clamp(2.0 * colour_morph - 1.0, 0.0, 1.0), parent_layer != tex_layer);
 
+    // The edge fog while it moves (issue #491, `render.rs`'s `FogReach`):
+    // the fragment stage has its range as pipeline constants, which cannot
+    // change every frame, so a frame whose fog is on its way from one range
+    // to another flags the uniform's (`fog.w`) and it is carried here, per
+    // vertex, with the haze -- the fragment stage takes the thicker of this
+    // and its own. Unflagged, on every frame the fog is at rest, this adds
+    // exactly 0.0 and the fragment stage's fog is all there is.
+    let moving_fog = select(
+        0.0,
+        smoothstep(frame.fog.x, frame.fog.y, distance(world_pos, frame.eye.xyz)),
+        frame.fog.w > 0.5 && frame.fog.y > frame.fog.x,
+    );
+    let haze = haze_amount(frame.eye.xyz, world_pos, frame.haze, frame.anchor.y);
+
     var out: VsOut;
     out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
     out.normal = FACE_NORMALS[face];
-    out.ao_haze = vec3<f32>(lit_ao, haze_amount(frame.eye.xyz, world_pos, frame.haze, frame.anchor.y), blend);
+    out.ao_haze = vec3<f32>(lit_ao, max(haze, moving_fog), blend);
     out.uv = vec2<f32>(u, v);
     out.layers = tex_layer | (parent_layer << 16u);
     return out;

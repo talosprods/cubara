@@ -947,6 +947,129 @@ fn search_every(opening: bool) -> u32 {
 /// A box with nothing in it.
 const EMPTY: ([i32; 3], [i32; 3]) = ([0; 3], [0; 3]);
 
+/// **How far out the frame draws land, in blocks: where the edge fog ends**
+/// (issue #491 decision 1). The voxels' edge until the far terrain is drawn
+/// there, then as far as the far terrain is drawn without a gap
+/// (`FarStreaming::drawn_to`): its whole reach at rest, which is where the
+/// fog has ended since the far terrain existed.
+///
+/// The one place this is decided (Rule 5), beside the far terrain's hole
+/// ([`next_far_hole`]), which is the same question asked of the voxels. Fog
+/// set for the far terrain's reach while none of it was drawn left the
+/// voxels' box ending in a straight line against the sky, about a kilometre
+/// out, for as long as a fresh world's far terrain took to load (the owner,
+/// 2026-12-05).
+pub(crate) fn drawn_reach(voxel_edge: f32, far_drawn_to: f64) -> f32 {
+    (far_drawn_to as f32).max(voxel_edge)
+}
+
+/// How fast the fog follows [`drawn_reach`]: the rate of a critically
+/// damped spring, per second. At 4 it is nine tenths of the way in a
+/// second and at rest in under three.
+const FOG_FOLLOW_PER_S: f64 = 4.0;
+
+/// The longest step the fog moves by in one frame. A frame longer than
+/// this is a hitch -- the far terrain arriving is exactly when one happens
+/// -- and the fog takes it as this long, so the frame after a hitch does
+/// not show the fog somewhere else.
+const FOG_LONGEST_STEP: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// How near its target, as a fraction of the radius (and of it per
+/// second), the fog counts as there: it then is, exactly.
+const FOG_AT_REST: f64 = 1.0e-3;
+
+/// **The edge fog's radius on its way to what is drawn** (issue #491
+/// decision 1: "it moves out smoothly over a short time, never as a
+/// one-frame change"): a critically damped spring on the radius's
+/// logarithm, so each second multiplies the radius by as much as the last
+/// -- it has a kilometre to 262 km to cross, and a straight line would have
+/// left the voxels in the first hundredth of it.
+///
+/// **A value, stepped by the time handed in** ([`step`](Self::step)): no
+/// clock is read and nothing is kept but this (Rules 1 and 2). The step is
+/// the spring's exact solution over `dt`, not an approximation of it, so
+/// the fog is where it is whatever frames the time was cut into -- and a
+/// target that moves under it, as it does while a cold start's patches
+/// arrive nearest first, bends the path without starting it again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FogFade {
+    /// The radius's natural logarithm now, and its rate per second.
+    ln_now: f64,
+    ln_per_s: f64,
+    /// The radius it is on its way to, in blocks.
+    to: f32,
+}
+
+impl FogFade {
+    /// At rest at `radius` blocks.
+    pub(crate) fn at(radius: f32) -> Self {
+        Self {
+            ln_now: Self::ln(radius),
+            ln_per_s: 0.0,
+            to: radius,
+        }
+    }
+
+    fn ln(radius: f32) -> f64 {
+        f64::from(radius.max(1.0)).ln()
+    }
+
+    /// This fade `dt` later, on its way to `drawn` blocks.
+    pub(crate) fn step(self, drawn: f32, dt: std::time::Duration) -> Self {
+        let target = Self::ln(drawn);
+        let t = dt.min(FOG_LONGEST_STEP).as_secs_f64();
+        let w = FOG_FOLLOW_PER_S;
+        // x'' = -2w x' - w^2 (x - target), solved: with d the distance to
+        // the target, d(t) = (d0 + (v0 + w d0) t) e^(-wt).
+        let d0 = self.ln_now - target;
+        let c = self.ln_per_s + w * d0;
+        let decay = (-w * t).exp();
+        let d = (d0 + c * t) * decay;
+        let v = (self.ln_per_s - c * w * t) * decay;
+        // There, or past it (a target that came back toward a moving fog):
+        // at rest on it. The fog never ends beyond what it is heading for.
+        let arrived = d.abs() < FOG_AT_REST && v.abs() < FOG_AT_REST;
+        if arrived || d * d0 <= 0.0 {
+            return Self::at(drawn);
+        }
+        Self {
+            ln_now: target + d,
+            ln_per_s: v,
+            to: drawn,
+        }
+    }
+
+    /// Whether it has arrived: the fog is where the drawn land ends.
+    pub(crate) fn at_rest(self) -> bool {
+        self.ln_per_s == 0.0 && self.ln_now == Self::ln(self.to)
+    }
+
+    /// The radius now, in blocks: exactly the target's once at rest.
+    pub(crate) fn now(self) -> f32 {
+        if self.at_rest() {
+            self.to
+        } else {
+            self.ln_now.exp() as f32
+        }
+    }
+
+    /// What the renderer fogs this frame with (`cubara_render::FogReach`):
+    /// the radius now, and for the mesh pipeline's constants the radius it
+    /// rests at -- or, on its way, `farthest`, the farthest any fade ends:
+    /// one pipeline for every frame of every fade, and its fog never the
+    /// thicker of the two.
+    pub(crate) fn reach(self, farthest: f32) -> cubara_render::FogReach {
+        cubara_render::FogReach {
+            now: self.now(),
+            steady: if self.at_rest() {
+                self.to
+            } else {
+                farthest.max(self.to)
+            },
+        }
+    }
+}
+
 /// The overlap of two boxes; [`EMPTY`] when there is none.
 fn intersect(a: ([i32; 3], [i32; 3]), b: ([i32; 3], [i32; 3])) -> ([i32; 3], [i32; 3]) {
     let min = [0, 1, 2].map(|i| a.0[i].max(b.0[i]));
@@ -1096,6 +1219,10 @@ pub struct NodeStreaming {
     /// ([`opening_far_hole`], #465): from a first frame or a jump until the
     /// hole is all of the box.
     far_opening: bool,
+    /// The edge fog's radius, on its way to what is drawn
+    /// ([`fog_reach`](Self::fog_reach), issue #491); `None` before the first
+    /// frame and in a new world: at rest at the voxels' edge.
+    fog: Option<FogFade>,
     /// The nodes the camera could see ([`visibility::search`]): what is
     /// asked for -- ground nothing has drawn yet is meshed only once it is
     /// seen.
@@ -1352,6 +1479,7 @@ impl NodeStreaming {
             far_hole: ([0; 3], [0; 3]),
             far_want: ([0; 3], [0; 3]),
             far_opening: false,
+            fog: None,
             center: None,
             links: Arc::new(HashMap::new()),
             visible: NodeSet::default(),
@@ -1501,6 +1629,8 @@ impl NodeStreaming {
         self.searched = None;
         self.far_hole = EMPTY;
         self.far_opening = false;
+        // And the fog is the first frame's: at the voxels' edge, at once.
+        self.fog = None;
         unload
     }
 
@@ -1744,6 +1874,42 @@ impl NodeStreaming {
         gone.into_iter().map(to_node_id).collect()
     }
 
+    /// **The edge fog for the frame `step` after the last** (issue #491):
+    /// its radius moved on toward where the drawn land ends
+    /// ([`drawn_reach`]) -- the voxels' edge, or as far as the far terrain
+    /// is drawn, `far_drawn_to` (`FarStreaming::drawn_to`; `0.0` with no far
+    /// terrain). Once a frame, after the far terrain's update; what the
+    /// renderer is handed as its fog.
+    ///
+    /// The first frame's fog, and a new world's, is at the voxels' edge at
+    /// once: that is where it starts from, not a change.
+    pub fn fog_reach(
+        &mut self,
+        far_drawn_to: f64,
+        step: std::time::Duration,
+    ) -> cubara_render::FogReach {
+        let edge = self.voxel_edge_blocks();
+        let fade = self
+            .fog
+            .unwrap_or(FogFade::at(edge))
+            .step(drawn_reach(edge, far_drawn_to), step);
+        self.fog = Some(fade);
+        self.fog()
+    }
+
+    /// The edge fog as [`fog_reach`](Self::fog_reach) last left it, for a
+    /// frame drawn again without time passing.
+    pub fn fog(&self) -> cubara_render::FogReach {
+        self.fog
+            .unwrap_or(FogFade::at(self.voxel_edge_blocks()))
+            .reach(crate::far_streaming::FAR_VIEW_RADIUS as f32)
+    }
+
+    /// How far the voxels reach, in blocks: the last ring's radius.
+    fn voxel_edge_blocks(&self) -> f32 {
+        (self.rings.reach_chunks() * 16) as f32
+    }
+
     /// Whether the voxels draw everything the stand-in over the strip draws
     /// ([`strip_drawn`]), every mesh through the renderer's upload queue
     /// (`uploads` still in it).
@@ -1817,8 +1983,9 @@ impl NodeStreaming {
     }
 
     /// Nothing left to do for this camera: no search running or due, nothing
-    /// being meshed, nothing drawn in place of what replaces it. What a
-    /// finished frame waits for (`crate::flight`).
+    /// being meshed, nothing drawn in place of what replaces it, and the
+    /// fog where the drawn land ends (#491). What a finished frame waits
+    /// for (`crate::flight`).
     pub fn settled(&self) -> bool {
         !self.searching
             && !self.visibility_stale
@@ -1826,6 +1993,7 @@ impl NodeStreaming {
             && self.beyond.is_empty()
             && self.mesh_pool.in_flight().next().is_none()
             && self.far_hole == self.far_want
+            && self.fog.is_none_or(FogFade::at_rest)
     }
 
     /// Where `node` is in the rendering lifecycle (§11.1).
@@ -3840,6 +4008,240 @@ mod tests {
         // Searches every frame while it opens, every ten otherwise.
         assert_eq!(search_every(true), 1);
         assert_eq!(search_every(false), VISIBILITY_EVERY_FRAMES);
+    }
+
+    const VOXEL_EDGE: f32 = 1024.0;
+    const FAR_REACH: f32 = crate::far_streaming::FAR_VIEW_RADIUS as f32;
+
+    fn ms(n: u64) -> std::time::Duration {
+        std::time::Duration::from_millis(n)
+    }
+
+    /// `fade` after `time`, cut into frames of `frame`, the target `drawn`
+    /// throughout; and the largest share of the whole way (on the radius's
+    /// logarithm, as the fade moves) any one frame covered.
+    fn faded(
+        mut fade: FogFade,
+        drawn: f32,
+        time: std::time::Duration,
+        frame: std::time::Duration,
+    ) -> (FogFade, f64) {
+        let whole = (f64::from(drawn).ln() - f64::from(fade.now()).ln()).abs();
+        let mut largest = 0.0f64;
+        let mut left = time;
+        while !left.is_zero() {
+            let dt = frame.min(left);
+            left -= dt;
+            let before = f64::from(fade.now()).ln();
+            fade = fade.step(drawn, dt);
+            largest = largest.max((f64::from(fade.now()).ln() - before).abs() / whole);
+        }
+        (fade, largest)
+    }
+
+    /// **The fog ends where the drawn land ends** (issue #491 decision 1):
+    /// at the voxels' edge until the far terrain is drawn there, then as
+    /// far as that is drawn -- and at rest, with all of it drawn, exactly
+    /// where it has ended since the far terrain existed, so no frame of a
+    /// loaded world (the gate's eyes, every golden image) is fogged
+    /// differently.
+    #[test]
+    fn the_fog_ends_where_the_drawn_land_ends() {
+        // No far terrain, or none drawn yet: the voxels' edge.
+        assert_eq!(drawn_reach(VOXEL_EDGE, 0.0), VOXEL_EDGE);
+        // Drawn part of the way: that far, never nearer than the voxels.
+        assert_eq!(drawn_reach(VOXEL_EDGE, 300.0), VOXEL_EDGE);
+        assert_eq!(drawn_reach(VOXEL_EDGE, 40_000.0), 40_000.0);
+        // All of it: the far terrain's reach, the number the renderer was
+        // handed on every frame before this.
+        let all = drawn_reach(VOXEL_EDGE, crate::far_streaming::FAR_VIEW_RADIUS);
+        assert_eq!(all, FAR_REACH);
+        let rest = FogFade::at(all).reach(FAR_REACH);
+        assert_eq!(rest, cubara_render::FogReach::from(FAR_REACH));
+        assert_eq!(
+            cubara_render::Lighting::fog_range(rest.now),
+            cubara_render::Lighting::fog_range(FAR_REACH),
+        );
+    }
+
+    /// **The streamer's fog starts at the voxels' edge, moves out once the
+    /// far terrain is drawn and comes to rest exactly at its reach**
+    /// (issue #491): the game's own calls, frame by frame -- and
+    /// [`settled`](NodeStreaming::settled) waits for it, so a finished
+    /// frame is never one with the fog still on its way.
+    #[test]
+    fn the_streamers_fog_follows_the_far_terrain_out_and_rests_at_its_reach() {
+        let mut s = real_streaming();
+        let edge = s.voxel_edge_blocks();
+        assert_eq!(edge, (render_radius_chunks() * 16) as f32);
+        // Before any frame, and for as long as no far terrain is drawn.
+        assert_eq!(s.fog(), cubara_render::FogReach::from(edge));
+        for _ in 0..10 {
+            assert_eq!(
+                s.fog_reach(0.0, ms(16)),
+                cubara_render::FogReach::from(edge)
+            );
+        }
+        assert!(s.settled(), "a fog at rest holds nothing up");
+        // The far terrain drawn: on its way, by a little a frame, the
+        // pipeline's constants at the far end from the first frame on.
+        let far = crate::far_streaming::FAR_VIEW_RADIUS;
+        let mut last = edge;
+        let mut frames = 0;
+        loop {
+            let fog = s.fog_reach(far, ms(16));
+            assert!(fog.now >= last && fog.now <= FAR_REACH, "{fog:?}");
+            assert!(fog.now / last < 1.2, "a jump from {last} to {}", fog.now);
+            assert_eq!(fog.steady, FAR_REACH);
+            assert_eq!(fog, s.fog(), "drawn again, the same fog");
+            last = fog.now;
+            frames += 1;
+            if s.settled() {
+                break;
+            }
+            assert!(frames < 600, "the fog never came to rest: {fog:?}");
+        }
+        assert!(frames > 30, "the fog was there in {frames} frames");
+        assert_eq!(s.fog(), cubara_render::FogReach::from(FAR_REACH));
+        // A new world starts at the voxels' edge again, at once.
+        s.forget_world();
+        assert_eq!(s.fog(), cubara_render::FogReach::from(edge));
+    }
+
+    /// **The fog never moves in one frame** (issue #491 decision 1), however
+    /// long the frame: from rest, the first frame after the far terrain
+    /// appears covers a small part of the way, and so does every frame
+    /// after it -- at 240 frames a second, at 10, and at a frame that hung
+    /// for ten seconds.
+    #[test]
+    fn the_fog_never_jumps_in_one_frame() {
+        let start = FogFade::at(VOXEL_EDGE);
+        for frame in [ms(4), ms(16), ms(33), ms(100), ms(10_000)] {
+            let first = start.step(FAR_REACH, frame);
+            let way = (f64::from(first.now()).ln() - f64::from(VOXEL_EDGE).ln())
+                / (f64::from(FAR_REACH).ln() - f64::from(VOXEL_EDGE).ln());
+            assert!(
+                (0.0..0.07).contains(&way),
+                "a first frame of {frame:?} moved the fog {way} of the way"
+            );
+            assert!(!first.at_rest());
+            for (from, to) in [(VOXEL_EDGE, FAR_REACH), (FAR_REACH, VOXEL_EDGE)] {
+                let time = std::time::Duration::from_secs(30).max(frame * 100);
+                let (end, largest) = faded(FogFade::at(from), to, time, frame);
+                assert!(
+                    largest < 0.16,
+                    "{from} to {to} in frames of {frame:?}: one covered {largest} of the way"
+                );
+                assert!(end.at_rest(), "{from} to {to}: never arrived ({end:?})");
+                assert_eq!(end.now(), to, "at rest it is exactly there");
+            }
+        }
+    }
+
+    /// **The same fade whatever the frame length** (issue #491): the fog a
+    /// second and a half after the far terrain appeared is the same at 30,
+    /// 60, 144 and 1,000 frames a second and in one piece of uneven frames
+    /// -- the step is the spring's exact solution, not an approximation
+    /// that a shorter frame would make better.
+    #[test]
+    fn the_fog_fade_does_not_depend_on_the_frame_length() {
+        for (from, to) in [(VOXEL_EDGE, FAR_REACH), (FAR_REACH, VOXEL_EDGE)] {
+            for at in [ms(100), ms(500), ms(1500)] {
+                let (reference, _) = faded(FogFade::at(from), to, at, ms(1));
+                assert!(!reference.at_rest(), "{at:?} is mid-fade");
+                let moved = (f64::from(reference.now()).ln() - f64::from(from).ln()).abs();
+                assert!(moved > 0.01, "{from} to {to} at {at:?} has not moved");
+                for frame in [ms(33), ms(16), ms(7), ms(100)] {
+                    let (fade, _) = faded(FogFade::at(from), to, at, frame);
+                    let off = (f64::from(fade.now()) / f64::from(reference.now()))
+                        .ln()
+                        .abs();
+                    assert!(
+                        off < 1.0e-4,
+                        "{from} to {to} at {at:?}: frames of {frame:?} give {}, of 1 ms {}",
+                        fade.now(),
+                        reference.now()
+                    );
+                }
+                // Uneven frames: 5, 40, 11, 27 ms, round and round.
+                let mut fade = FogFade::at(from);
+                let mut left = at;
+                for dt in [ms(5), ms(40), ms(11), ms(27)].into_iter().cycle() {
+                    let dt = dt.min(left);
+                    left -= dt;
+                    fade = fade.step(to, dt);
+                    if left.is_zero() {
+                        break;
+                    }
+                }
+                let off = (f64::from(fade.now()) / f64::from(reference.now()))
+                    .ln()
+                    .abs();
+                assert!(off < 1.0e-4, "{from} to {to} at {at:?}, uneven frames");
+            }
+        }
+    }
+
+    /// **A target that moves bends the fade and does not start it again**
+    /// (issue #491): a cold start's far terrain arrives nearest first, so
+    /// what is drawn moves out every few frames. A fade that began again
+    /// from a standstill each time would never get going; this one keeps
+    /// the speed it has. And a target that comes back -- the far terrain
+    /// gone again -- turns it round, never past the far reach it was
+    /// heading for, and brings it to rest at the voxels' edge exactly.
+    #[test]
+    fn a_moving_target_bends_the_fade() {
+        let mut fade = FogFade::at(VOXEL_EDGE);
+        let mut last = fade.now();
+        // The drawn land's edge moves out on every frame for a second and a
+        // half -- a little more each time, the voxels' edge to the far
+        // reach -- and then stays. (Found by injecting it: with the edge
+        // doubling every twelfth frame, a fade that began again at each
+        // move still got there.)
+        let frames = 94;
+        let whole = (FAR_REACH / VOXEL_EDGE).ln();
+        for frame in 1..=125 {
+            let share = (frame as f32 / frames as f32).min(1.0);
+            let drawn = if frame >= frames {
+                FAR_REACH
+            } else {
+                VOXEL_EDGE * (whole * share).exp()
+            };
+            fade = fade.step(drawn, ms(16));
+            assert!(fade.now() >= last && fade.now() <= drawn, "{fade:?}");
+            last = fade.now();
+            // It has kept up: the moment the last of it is drawn the fog
+            // is 43 km out. Begun again at every move, it is at 1.7 km.
+            assert!(
+                frame != frames || last > 16.0 * VOXEL_EDGE,
+                "with all of the far terrain just drawn the fog is only at {last}"
+            );
+        }
+        assert!(
+            last > 0.5 * FAR_REACH,
+            "half a second after the far terrain was all there the fog is at {last}"
+        );
+        // Gone again: back toward the voxels, from where it was and as fast
+        // as it was going -- it turns, it does not stop dead.
+        let mut back = fade;
+        for _ in 0..400 {
+            back = back.step(VOXEL_EDGE, ms(16));
+            assert!(
+                back.now() <= FAR_REACH && back.now() >= VOXEL_EDGE,
+                "{back:?}"
+            );
+        }
+        assert!(back.at_rest());
+        assert_eq!(back.now(), VOXEL_EDGE);
+        // On its way the pipeline is the far one; at rest, the fog's own.
+        assert_eq!(
+            fade.step(VOXEL_EDGE, ms(16)).reach(FAR_REACH).steady,
+            FAR_REACH
+        );
+        assert_eq!(
+            back.reach(FAR_REACH),
+            cubara_render::FogReach::from(VOXEL_EDGE)
+        );
     }
 
     /// **The strip's stand-in goes only when the voxels draw all it draws**
