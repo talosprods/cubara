@@ -1723,7 +1723,7 @@ impl WorldGen {
     /// stands at a mean of columns it covers, or the mean of one of its
     /// halves, and a morph moves it toward the cell that holds it. What a
     /// coarse node drawn late rises to (issue #423;
-    /// `docs/PHASE3_ARCHITECTURE.md` §9.18). Costs `w * w` column tops.
+    /// `docs/PHASE3_ARCHITECTURE.md` §9.23). Costs `w * w` column tops.
     pub fn cell_envelope(&self, x0: i32, z0: i32, w: i32) -> i32 {
         Self::top_over_by(TopRule::Max, &|x, z| self.column_top(x, z), x0, z0, w, w)
     }
@@ -2502,7 +2502,7 @@ impl WorldGen {
         });
         // Every cell's envelope, as the face row over its highest column in
         // the node's own block rows: what its top faces rise to when the
-        // node is drawn late (issue #423, `crate::mesh`'s `bake_rises`).
+        // node is drawn late (issue #423, `cubara_voxel::LateCover::of`).
         let row = |y: i32| (y + 1 - origin[1]).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
         let chunk = chunk.with_envelope(ground.envelopes.iter().map(|&e| row(e)).collect());
         if v == 1 {
@@ -3323,7 +3323,7 @@ mod tests {
     #[test]
     fn a_cells_envelope_stands_over_every_finer_level_at_every_factor() {
         // **What a node drawn late rises to is never under anything finer**
-        // (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.18): over cells of
+        // (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.23): over cells of
         // every coarse width on the default world -- drawn by a printed seed
         // round spawn's hills, #432's steep mountain and the owner's
         // mountain, and the cells that hold the owner's peak, whose summit

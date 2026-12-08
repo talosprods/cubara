@@ -2995,7 +2995,9 @@ mod r6 {
             far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
             far_trees: true,
             morph: true,
+            transition: cubara_render::Transition::Morph,
             swap_fade: cubara_render::FADE,
+            rings: crate::ring_schedule::Rings::GAME,
         };
         let steps = (seconds * 60.0).round().max(0.0) as u32;
         let mut prev_center: Option<ChunkCoord> = None;
@@ -3567,6 +3569,7 @@ mod tests {
                 ),
                 origin: lo.map(|v| v as i32),
                 scale: 1.0,
+                late_cover: cubara_voxel::LateCover::default(),
             }),
             links: cubara_world::visibility::OPEN,
             trees: Vec::new(),

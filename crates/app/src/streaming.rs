@@ -46,6 +46,8 @@ use crate::threads::{ThreadBudget, SEARCH_THREADS};
 /// would put it: level 0 now 128 blocks (`docs/PHASE3_ARCHITECTURE.md` §9.6.2).
 pub(crate) const VERTICAL_LOD_SQUASH: i32 = 2;
 
+use crate::ring_schedule::Rings;
+
 /// The distance morph's bands for the game's ring schedule and squash
 /// (issue #380's study; `cubara_world::morph`): what the renderer moves
 /// each level's vertices to their parent's height over.
@@ -224,6 +226,13 @@ impl Selection {
     /// empty, without working it out).
     fn replaced(&self, node: NodeKey) -> bool {
         !self.nodes.contains(&node) && self.roots.contains(&root_of(node))
+    }
+
+    /// Whether `node`'s space has left the render distance: nothing
+    /// selected draws it ([`tiling`](Self::tiling) is empty). Its ground
+    /// is the far terrain's now ([`NodeStreaming::hand_over`]).
+    fn beyond(&self, node: NodeKey) -> bool {
+        !self.nodes.contains(&node) && !self.roots.contains(&root_of(node))
     }
 
     /// **The selected nodes that draw `node`'s space now**, into `out`:
@@ -798,8 +807,268 @@ pub(crate) fn next_far_hole(
     }
 }
 
+/// **The far terrain's next hole while the voxels' box loads from nothing**
+/// (issue #465: the first frame, or a jump such as F4 out of Spectator or
+/// `/tp` that keeps none of the old box): the hole opens **behind the
+/// voxels' completed frontier**, and grows with it.
+///
+/// [`next_far_hole`] used to hand the whole new box to the voxels the
+/// moment nothing of the old one was kept. The far terrain is cached and
+/// cheap and was complete outside it within half a second, while the voxels
+/// filled the box from the camera outward over seconds: the horizon drawn
+/// round an empty box, the owner's layers loading one behind the other. Now
+/// the far terrain stays drawn inside the box, at its own selection -- finer
+/// the nearer the eye, as everywhere -- and gives way only where the voxels
+/// draw:
+///
+/// - `frontier`, the box round the camera inside which the voxels draw all
+///   they will ([`frontier_box`]), cut to `want`, is the hole -- once it
+///   holds what the hole already was. It never shrinks but with `want`.
+/// - `drawn(kept)` -- the search final, all it sees drawn ([`strip_drawn`])
+///   -- hands over all of `want`, as for a strip.
+///
+/// Returns the hole, and whether the box is still opening this way: once it
+/// is all of `want`, a move of the box is a strip's hand-over again
+/// ([`next_far_hole`], #318), untouched by this.
+pub(crate) fn opening_far_hole(
+    prev: ([i32; 3], [i32; 3]),
+    want: ([i32; 3], [i32; 3]),
+    frontier: impl FnOnce() -> ([i32; 3], [i32; 3]),
+    drawn: impl FnOnce(([i32; 3], [i32; 3])) -> bool,
+) -> (([i32; 3], [i32; 3]), bool) {
+    let kept = intersect(prev, want);
+    if kept == want || drawn(kept) {
+        return (want, false);
+    }
+    let reached = intersect(frontier(), want);
+    let hole = if reached != EMPTY && (kept == EMPTY || contains(reached, kept)) {
+        reached
+    } else {
+        kept
+    };
+    (hole, hole != want)
+}
+
+/// Whether a move from the hole `prev` to the box `want` starts from
+/// nothing: none of the old box is kept (a first frame, a jump), so there is
+/// no strip to stand in for and the box opens behind the voxels
+/// ([`opening_far_hole`]).
+pub(crate) fn far_hole_starts_over(prev: ([i32; 3], [i32; 3]), want: ([i32; 3], [i32; 3])) -> bool {
+    intersect(prev, want) == EMPTY
+}
+
+/// The step, in chunks, the frontier opens the far hole by
+/// ([`frontier_box`]): a level-1 node. Every move of the hole is a new
+/// selection of the far terrain and a new prefetch round it, so it does
+/// not move for every chunk -- and the rings are round, so the box inside
+/// a finished ring is about 0.7 of its radius (7, 12 and 22 chunks for
+/// levels 0 to 2): a coarser step would skip level 0's altogether. Chosen,
+/// not derived; what a move costs the far worker is not measured apart.
+const FRONTIER_STEP: i32 = 2;
+
+/// **The voxels' completed frontier**: the box, in chunks, of the camera's
+/// node `camera` grown `within` chunks across the ground on every side and
+/// `within / VERTICAL_LOD_SQUASH` up and down -- the shape of the rings the
+/// voxels load in -- with `within` cut down to a whole [`FRONTIER_STEP`].
+/// `within` is how far out nothing the voxels will draw of the ground is
+/// missing ([`frontier_gap`]): the nearest of the nodes the search could
+/// not see through and of the nodes it sees that are not drawn yet.
+/// [`EMPTY`] under one step.
+fn frontier_box(camera: NodeKey, within: i32) -> ([i32; 3], [i32; 3]) {
+    let within = within / FRONTIER_STEP * FRONTIER_STEP;
+    if within <= 0 {
+        return EMPTY;
+    }
+    let (lo, hi) = node_box(camera);
+    let by = [within, within / VERTICAL_LOD_SQUASH, within];
+    (
+        [0, 1, 2].map(|a| lo[a].saturating_sub(by[a])),
+        [0, 1, 2].map(|a| hi[a].saturating_add(by[a])),
+    )
+}
+
+/// How far `node` lies from the camera's node `camera`, in the frontier's
+/// measure ([`frontier_box`], #465): its gap in chunks across the ground,
+/// or [`VERTICAL_LOD_SQUASH`] times its gap up or down, whichever is more
+/// (0 where the boxes touch or overlap) -- so a box of that size does not
+/// reach it. `None` if it holds no height ground can have
+/// (`far::ground_range`).
+///
+/// A search never turns back on an axis (`visibility::Sight::sure_within`):
+/// what it reaches through a node lies as far out as that node on every
+/// axis, so outside any box the node is outside of. And what it reaches
+/// through a node over all the ground is higher still: no ground, which is
+/// all the far terrain draws.
+///
+/// Squashed as the rings are: the nodes over and under the camera turn
+/// coarse within a few chunks, and are meshed with their rings, last. In
+/// plain chunks they held the frontier at those few chunks until the whole
+/// box was drawn; measured this way a ring's nodes over the camera are as
+/// far as its nodes beside it.
+fn frontier_gap(camera: NodeKey, node: NodeKey) -> Option<i32> {
+    let (lo, hi) = cubara_world::far::ground_range();
+    let (min, max) = node_box(node);
+    if (max[1] * 16) as f64 <= lo || hi <= (min[1] * 16) as f64 {
+        return None;
+    }
+    let (c_min, c_max) = node_box(camera);
+    let gap = |a: usize| (min[a] - c_max[a]).max(c_min[a] - max[a]).max(0);
+    Some(
+        gap(0)
+            .max(gap(2))
+            .max(gap(1).saturating_mul(VERTICAL_LOD_SQUASH)),
+    )
+}
+
+/// [`frontier_gap`] to the nearest of `nodes`; `i32::MAX` if there is none.
+fn nearest_frontier_gap(camera: NodeKey, nodes: impl IntoIterator<Item = NodeKey>) -> i32 {
+    nodes
+        .into_iter()
+        .filter_map(|n| frontier_gap(camera, n))
+        .min()
+        .unwrap_or(i32::MAX)
+}
+
+/// How many frames arriving meshes wait before another search is started
+/// (issue #465): [`VISIBILITY_EVERY_FRAMES`], but **none while the box
+/// opens after a jump** (`opening`). Ground nothing is known about is seen
+/// but not searched through, so after a jump the visible set grows one wave
+/// of meshes per search -- some fifty of them -- and at one search every
+/// ten frames the mesh workers sat idle a quarter of the time. Still one
+/// search at a time (`searching`); only for the loading period.
+fn search_every(opening: bool) -> u32 {
+    if opening {
+        1
+    } else {
+        VISIBILITY_EVERY_FRAMES
+    }
+}
+
 /// A box with nothing in it.
 const EMPTY: ([i32; 3], [i32; 3]) = ([0; 3], [0; 3]);
+
+/// **How far out the frame draws land, in blocks: where the edge fog ends**
+/// (issue #491 decision 1). The voxels' edge until the far terrain is drawn
+/// there, then as far as the far terrain is drawn without a gap
+/// (`FarStreaming::drawn_to`): its whole reach at rest, which is where the
+/// fog has ended since the far terrain existed.
+///
+/// The one place this is decided (Rule 5), beside the far terrain's hole
+/// ([`next_far_hole`]), which is the same question asked of the voxels. Fog
+/// set for the far terrain's reach while none of it was drawn left the
+/// voxels' box ending in a straight line against the sky, about a kilometre
+/// out, for as long as a fresh world's far terrain took to load (the owner,
+/// 2026-12-05).
+pub(crate) fn drawn_reach(voxel_edge: f32, far_drawn_to: f64) -> f32 {
+    (far_drawn_to as f32).max(voxel_edge)
+}
+
+/// How fast the fog follows [`drawn_reach`]: the rate of a critically
+/// damped spring, per second. At 4 it is nine tenths of the way in a
+/// second and at rest in under three.
+const FOG_FOLLOW_PER_S: f64 = 4.0;
+
+/// The longest step the fog moves by in one frame. A frame longer than
+/// this is a hitch -- the far terrain arriving is exactly when one happens
+/// -- and the fog takes it as this long, so the frame after a hitch does
+/// not show the fog somewhere else.
+const FOG_LONGEST_STEP: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// How near its target, as a fraction of the radius (and of it per
+/// second), the fog counts as there: it then is, exactly.
+const FOG_AT_REST: f64 = 1.0e-3;
+
+/// **The edge fog's radius on its way to what is drawn** (issue #491
+/// decision 1: "it moves out smoothly over a short time, never as a
+/// one-frame change"): a critically damped spring on the radius's
+/// logarithm, so each second multiplies the radius by as much as the last
+/// -- it has a kilometre to 262 km to cross, and a straight line would have
+/// left the voxels in the first hundredth of it.
+///
+/// **A value, stepped by the time handed in** ([`step`](Self::step)): no
+/// clock is read and nothing is kept but this (Rules 1 and 2). The step is
+/// the spring's exact solution over `dt`, not an approximation of it, so
+/// the fog is where it is whatever frames the time was cut into -- and a
+/// target that moves under it, as it does while a cold start's patches
+/// arrive nearest first, bends the path without starting it again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FogFade {
+    /// The radius's natural logarithm now, and its rate per second.
+    ln_now: f64,
+    ln_per_s: f64,
+    /// The radius it is on its way to, in blocks.
+    to: f32,
+}
+
+impl FogFade {
+    /// At rest at `radius` blocks.
+    pub(crate) fn at(radius: f32) -> Self {
+        Self {
+            ln_now: Self::ln(radius),
+            ln_per_s: 0.0,
+            to: radius,
+        }
+    }
+
+    fn ln(radius: f32) -> f64 {
+        f64::from(radius.max(1.0)).ln()
+    }
+
+    /// This fade `dt` later, on its way to `drawn` blocks.
+    pub(crate) fn step(self, drawn: f32, dt: std::time::Duration) -> Self {
+        let target = Self::ln(drawn);
+        let t = dt.min(FOG_LONGEST_STEP).as_secs_f64();
+        let w = FOG_FOLLOW_PER_S;
+        // x'' = -2w x' - w^2 (x - target), solved: with d the distance to
+        // the target, d(t) = (d0 + (v0 + w d0) t) e^(-wt).
+        let d0 = self.ln_now - target;
+        let c = self.ln_per_s + w * d0;
+        let decay = (-w * t).exp();
+        let d = (d0 + c * t) * decay;
+        let v = (self.ln_per_s - c * w * t) * decay;
+        // There, or past it (a target that came back toward a moving fog):
+        // at rest on it. The fog never ends beyond what it is heading for.
+        let arrived = d.abs() < FOG_AT_REST && v.abs() < FOG_AT_REST;
+        if arrived || d * d0 <= 0.0 {
+            return Self::at(drawn);
+        }
+        Self {
+            ln_now: target + d,
+            ln_per_s: v,
+            to: drawn,
+        }
+    }
+
+    /// Whether it has arrived: the fog is where the drawn land ends.
+    pub(crate) fn at_rest(self) -> bool {
+        self.ln_per_s == 0.0 && self.ln_now == Self::ln(self.to)
+    }
+
+    /// The radius now, in blocks: exactly the target's once at rest.
+    pub(crate) fn now(self) -> f32 {
+        if self.at_rest() {
+            self.to
+        } else {
+            self.ln_now.exp() as f32
+        }
+    }
+
+    /// What the renderer fogs this frame with (`cubara_render::FogReach`):
+    /// the radius now, and for the mesh pipeline's constants the radius it
+    /// rests at -- or, on its way, `farthest`, the farthest any fade ends:
+    /// one pipeline for every frame of every fade, and its fog never the
+    /// thicker of the two.
+    pub(crate) fn reach(self, farthest: f32) -> cubara_render::FogReach {
+        cubara_render::FogReach {
+            now: self.now(),
+            steady: if self.at_rest() {
+                self.to
+            } else {
+                farthest.max(self.to)
+            },
+        }
+    }
+}
 
 /// The overlap of two boxes; [`EMPTY`] when there is none.
 fn intersect(a: ([i32; 3], [i32; 3]), b: ([i32; 3], [i32; 3])) -> ([i32; 3], [i32; 3]) {
@@ -817,7 +1086,6 @@ fn overlaps(a: ([i32; 3], [i32; 3]), b: ([i32; 3], [i32; 3])) -> bool {
     (0..3).all(|i| a.0[i] < b.1[i] && b.0[i] < a.1[i])
 }
 
-#[cfg(test)]
 fn contains(outer: ([i32; 3], [i32; 3]), inner: ([i32; 3], [i32; 3])) -> bool {
     (0..3).all(|i| outer.0[i] <= inner.0[i] && inner.1[i] <= outer.1[i])
 }
@@ -873,6 +1141,7 @@ pub(crate) fn to_meshed_node(built: BuiltNode) -> Option<MeshedNode> {
         origin: geometry.origin,
         scale: geometry.scale,
         mesh: geometry.mesh,
+        late_cover: geometry.late_cover,
         local_aabb: geometry.local_aabb,
         trees: tree_placements(&built.trees),
         tree_model,
@@ -934,6 +1203,12 @@ pub struct NodeStreaming {
     /// leave in the same `apply_node_updates` call that brings the last of
     /// it in.
     held: NodeSet,
+    /// Drawn nodes whose space has left the render distance, still drawn
+    /// until the far terrain draws their ground ([`hand_over`](Self::hand_over),
+    /// #465). Leaving at once, they left the old box's ground drawn by
+    /// nothing after a jump of a kilometre or more, for as long as the far
+    /// terrain took to generate it.
+    beyond: NodeSet,
     /// The centre of the last search applied: what `visible` was worked out
     /// around.
     searched: Option<ChunkCoord>,
@@ -942,6 +1217,14 @@ pub struct NodeStreaming {
     /// (`min == max`) before the first frame.
     far_hole: ([i32; 3], [i32; 3]),
     far_want: ([i32; 3], [i32; 3]),
+    /// The box is opening from nothing behind the voxels' frontier
+    /// ([`opening_far_hole`], #465): from a first frame or a jump until the
+    /// hole is all of the box.
+    far_opening: bool,
+    /// The edge fog's radius, on its way to what is drawn
+    /// ([`fog_reach`](Self::fog_reach), issue #491); `None` before the first
+    /// frame and in a new world: at rest at the voxels' edge.
+    fog: Option<FogFade>,
     /// The nodes the camera could see ([`visibility::search`]): what is
     /// asked for -- ground nothing has drawn yet is meshed only once it is
     /// seen.
@@ -953,6 +1236,9 @@ pub struct NodeStreaming {
     /// What of the selection that search did not see it is sure is hidden
     /// ([`Sure`]).
     sure: Sure,
+    /// How far across the ground that search saw through everything it met
+    /// ([`SearchDone::ground_known`]), in chunks from the camera's node.
+    ground_known: i32,
     /// Whether that search found a way out to the sky
     /// ([`visibility::Sight::open_to_sky`]): what the far terrain is drawn
     /// for ([`far_in_sight`](Self::far_in_sight)).
@@ -966,6 +1252,10 @@ pub struct NodeStreaming {
     /// tens of milliseconds, which on the main thread would be a hitch every
     /// time the camera crossed a chunk.
     searcher: Searcher,
+    /// The rings the selection is made by: the game's
+    /// (`node::DEFAULT_RING_SCHEDULE`) unless [`with_rings`](Self::with_rings)
+    /// set others.
+    rings: Rings,
     /// The newest search started, so an older answer arriving late is ignored.
     generation: u64,
     /// A search is running that has not answered yet.
@@ -1000,6 +1290,10 @@ struct SearchJob {
     /// issue #378 decision 1 counts as part of the swap lag.
     frame: u64,
     center: ChunkCoord,
+    /// The rings the render distance is selected by: the streamer's own
+    /// ([`NodeStreaming::with_rings`]), carried with each job so the search
+    /// thread has no schedule of its own.
+    rings: Rings,
     links: Arc<HashMap<NodeKey, visibility::NodeLinks>>,
 }
 
@@ -1024,6 +1318,10 @@ struct SearchDone {
     visible: NodeSet,
     /// What of the rest it is sure is hidden ([`Sure`]).
     sure: Sure,
+    /// How far across the ground the search saw through everything it met
+    /// ([`nearest_frontier_gap`] of the nodes it saw and had no links of):
+    /// the far hole's frontier can be no further out (#465).
+    ground_known: i32,
     open_to_sky: bool,
 }
 
@@ -1061,7 +1359,7 @@ impl Searcher {
                     let desired: HashSet<NodeKey> = node::desired_nodes_3d(
                         job.center,
                         VERTICAL_LOD_SQUASH,
-                        node::DEFAULT_RING_SCHEDULE,
+                        job.rings.schedule(),
                     )
                     .into_iter()
                     .collect();
@@ -1069,6 +1367,7 @@ impl Searcher {
                         generation,
                         frame,
                         center,
+                        rings: _,
                         links,
                     } = job;
                     let mut sight =
@@ -1077,6 +1376,10 @@ impl Searcher {
                         sight = visibility::search(center, &desired, |n| links.get(&n).copied());
                     }
                     let forget = links_to_forget(&links, &desired);
+                    let ground_known = sight.camera_node.map_or(0, |camera| {
+                        let unknown = sight.nodes.iter().filter(|n| !links.contains_key(n));
+                        nearest_frontier_gap(camera, unknown.copied())
+                    });
                     // Let go of the links before answering: the answer's
                     // `Arc::make_mut` then has no one to copy them for.
                     drop(links);
@@ -1089,6 +1392,7 @@ impl Searcher {
                         selection: Selection::of(desired),
                         visible: sight.nodes.into_iter().collect(),
                         sure: Sure::of(sight.camera_node, sight.sure_within),
+                        ground_known,
                         open_to_sky: sight.open_to_sky,
                     };
                     if done_tx.send(answer).is_err() {
@@ -1172,24 +1476,40 @@ impl NodeStreaming {
             mesh_pool: MeshPool::new(threads.mesh, threads.slow),
             resident: NodeSet::default(),
             held: NodeSet::default(),
+            beyond: NodeSet::default(),
             searched: None,
             far_hole: ([0; 3], [0; 3]),
             far_want: ([0; 3], [0; 3]),
+            far_opening: false,
+            fog: None,
             center: None,
             links: Arc::new(HashMap::new()),
             visible: NodeSet::default(),
             selection: Selection::default(),
             sure: Sure::NOTHING,
+            ground_known: 0,
             open_to_sky: true,
             visibility_stale: false,
             frames_since_visibility: 0,
             searcher: Searcher::new(threads.slow),
+            rings: Rings::GAME,
             generation: 0,
             searching: false,
             frame: 0,
             swap_pending: HashMap::default(),
             swap_lags: Vec::new(),
         }
+    }
+
+    /// Stream by `rings` instead of the game's schedule
+    /// (`--ring-schedule`, issue #492): every selection from here on, and
+    /// the box the far terrain leaves for the voxels. Asked for before the
+    /// first [`update`](Self::update); the renderer's morph bands and arena
+    /// follow from the same rings, at the caller
+    /// ([`morph_params_for`], `crate::arena_capacity::capacity_for`).
+    pub fn with_rings(mut self, rings: Rings) -> Self {
+        self.rings = rings;
+        self
     }
 
     /// Bring the streamed set in line with the camera's current chunk (if it
@@ -1222,7 +1542,7 @@ impl NodeStreaming {
             self.start_search(center);
         } else if self.visibility_stale
             && !self.searching
-            && self.frames_since_visibility >= VISIBILITY_EVERY_FRAMES
+            && self.frames_since_visibility >= search_every(self.far_opening)
         {
             self.start_search(center);
         }
@@ -1282,6 +1602,7 @@ impl NodeStreaming {
         // so draining `resident` unloads both.
         let unload = self.resident.drain().map(to_node_id).collect();
         self.held.clear();
+        self.beyond.clear();
         // Pending swaps are for terrain that no longer exists either; none of
         // them landed, so none is counted.
         self.swap_pending.clear();
@@ -1294,6 +1615,7 @@ impl NodeStreaming {
         self.visible.clear();
         self.selection = Selection::default();
         self.sure = Sure::NOTHING;
+        self.ground_known = 0;
         self.open_to_sky = true;
         self.visibility_stale = false;
         // A search still running was for the old world's links; moving the
@@ -1303,6 +1625,14 @@ impl NodeStreaming {
         // No centre means the next update starts a search wherever the camera
         // is, the same way the very first frame does.
         self.center = None;
+        // Nor is anything of the new world drawn: its box opens from
+        // nothing, behind its voxels ([`opening_far_hole`], #465), and no
+        // search has answered for it.
+        self.searched = None;
+        self.far_hole = EMPTY;
+        self.far_opening = false;
+        // And the fog is the first frame's: at the voxels' edge, at once.
+        self.fog = None;
         unload
     }
 
@@ -1316,6 +1646,7 @@ impl NodeStreaming {
             generation: self.generation,
             frame: self.frame,
             center,
+            rings: self.rings,
             links: Arc::clone(&self.links),
         };
         // A closed channel means the thread died with a panic, which it
@@ -1373,6 +1704,7 @@ impl NodeStreaming {
         self.visible = done.visible;
         self.selection = done.selection;
         self.sure = done.sure;
+        self.ground_known = done.ground_known;
         self.open_to_sky = done.open_to_sky;
 
         // **What is drawn stays drawn while it is selected -- unless the
@@ -1406,11 +1738,20 @@ impl NodeStreaming {
             mark_stale(&mut self.swap_pending, node, &self.selection, done.frame);
         }
         let Stale {
-            leave: unload_now,
+            leave,
             hold: held,
             seen,
             replacing,
         } = self.leave_or_hold(resident_stale);
+        // **Ground that leaves the voxels' box stays drawn until the far
+        // terrain draws it** (#465): a node whose space has left the render
+        // distance waits for [`hand_over`](Self::hand_over) -- the rule of
+        // #454 across the hand-over to the far terrain as well. A node
+        // waiting so is stale again on every answer, so it is decided
+        // afresh: back in the render distance, it is the selection's again.
+        let (beyond, unload_now): (Vec<NodeKey>, Vec<NodeKey>) =
+            leave.into_iter().partition(|&n| self.selection.beyond(n));
+        self.beyond = beyond.into_iter().collect();
         // Nothing in flight is worth finishing once nothing asks for it --
         // not seen, and drawing no held node's space -- that is work, not
         // geometry, and cancelling it is what keeps walking back and forth
@@ -1465,9 +1806,13 @@ impl NodeStreaming {
     /// (`FarPlan::step`), and there is never a frame of neither -- at any
     /// speed of the mesh workers.
     ///
-    /// With nothing kept -- the first frame, or a jump such as `/tp` that
-    /// leaves the old box behind entirely -- the new box is taken at once, as
-    /// it always was: that is a loading moment, not a flight.
+    /// With nothing kept -- the first frame, a new world, or a jump such as
+    /// `/tp` or F4 out of Spectator that leaves the old box behind entirely
+    /// -- there is no strip: the far terrain keeps drawing inside the box,
+    /// and the part the voxels draw opens from nothing behind their
+    /// completed frontier ([`opening_far_hole`], #465). Taking the new box
+    /// at once, as this did, drew the horizon round an empty box for
+    /// seconds.
     pub fn voxel_box(&mut self, renderer: &Renderer, eye: [f32; 3]) -> VoxelBox {
         self.voxel_box_after(renderer.uploads_pending(), eye)
     }
@@ -1476,8 +1821,19 @@ impl NodeStreaming {
     /// way to the renderer.
     fn voxel_box_after(&mut self, uploads: usize, eye: [f32; 3]) -> VoxelBox {
         let center = ChunkCoord::from_world_pos(eye);
-        let want = node::covered_box_3d(center, node::DEFAULT_RING_SCHEDULE);
-        let hole = next_far_hole(self.far_hole, want, |_| self.drawn_within(uploads, center));
+        let want = node::covered_box_3d(center, self.rings.schedule());
+        let hole = if self.far_opening || far_hole_starts_over(self.far_hole, want) {
+            let (hole, opening) = opening_far_hole(
+                self.far_hole,
+                want,
+                || self.frontier(uploads, center),
+                |_| self.drawn_within(uploads, center),
+            );
+            self.far_opening = opening;
+            hole
+        } else {
+            next_far_hole(self.far_hole, want, |_| self.drawn_within(uploads, center))
+        };
         self.far_hole = hole;
         self.far_want = want;
         VoxelBox {
@@ -1486,11 +1842,97 @@ impl NodeStreaming {
         }
     }
 
+    /// **Let go of the nodes out of the render distance whose ground the
+    /// far terrain draws now** (#465): `takes_over` is the far terrain's
+    /// word (`FarStreaming::takes_over`), asked after it has been brought
+    /// up to date this frame, so the ground is drawn by one of the two in
+    /// every frame. With no far terrain, `|_| true`: nothing is waited for.
+    pub fn hand_over(&mut self, renderer: &mut Renderer, takes_over: impl Fn(NodeKey) -> bool) {
+        if self.beyond.is_empty() {
+            return;
+        }
+        let gone = self.take_over(takes_over);
+        if !gone.is_empty() {
+            // Nothing selected replaces them: they leave at once, sinking
+            // nowhere (`sink_of`).
+            renderer.apply_node_updates(leaving(gone, &self.selection), std::iter::empty());
+        }
+    }
+
+    /// [`hand_over`](Self::hand_over)'s bookkeeping, apart from the GPU:
+    /// the nodes that leave, in key order.
+    fn take_over(&mut self, takes_over: impl Fn(NodeKey) -> bool) -> Vec<NodeId> {
+        let mut gone: Vec<NodeKey> = self
+            .beyond
+            .iter()
+            .copied()
+            .filter(|&n| takes_over(n))
+            .collect();
+        gone.sort();
+        for n in &gone {
+            self.beyond.remove(n);
+            self.resident.remove(n);
+        }
+        gone.into_iter().map(to_node_id).collect()
+    }
+
+    /// **The edge fog for the frame `step` after the last** (issue #491):
+    /// its radius moved on toward where the drawn land ends
+    /// ([`drawn_reach`]) -- the voxels' edge, or as far as the far terrain
+    /// is drawn, `far_drawn_to` (`FarStreaming::drawn_to`; `0.0` with no far
+    /// terrain). Once a frame, after the far terrain's update; what the
+    /// renderer is handed as its fog.
+    ///
+    /// The first frame's fog, and a new world's, is at the voxels' edge at
+    /// once: that is where it starts from, not a change.
+    pub fn fog_reach(
+        &mut self,
+        far_drawn_to: f64,
+        step: std::time::Duration,
+    ) -> cubara_render::FogReach {
+        let edge = self.voxel_edge_blocks();
+        let fade = self
+            .fog
+            .unwrap_or(FogFade::at(edge))
+            .step(drawn_reach(edge, far_drawn_to), step);
+        self.fog = Some(fade);
+        self.fog()
+    }
+
+    /// The edge fog as [`fog_reach`](Self::fog_reach) last left it, for a
+    /// frame drawn again without time passing.
+    pub fn fog(&self) -> cubara_render::FogReach {
+        self.fog
+            .unwrap_or(FogFade::at(self.voxel_edge_blocks()))
+            .reach(crate::far_streaming::FAR_VIEW_RADIUS as f32)
+    }
+
+    /// How far the voxels reach, in blocks: the last ring's radius.
+    fn voxel_edge_blocks(&self) -> f32 {
+        (self.rings.reach_chunks() * 16) as f32
+    }
+
     /// Whether the voxels draw everything the stand-in over the strip draws
     /// ([`strip_drawn`]), every mesh through the renderer's upload queue
     /// (`uploads` still in it).
     fn drawn_within(&self, uploads: usize, center: ChunkCoord) -> bool {
         uploads == 0 && strip_drawn(self.search_state(), center, &self.visible, &self.resident)
+    }
+
+    /// The voxels' completed frontier round the camera ([`frontier_box`]),
+    /// as the last search -- made from `center` -- and what is drawn since
+    /// say: nothing while a mesh is still on its way to the renderer
+    /// (`uploads`), or before a search from here has answered.
+    fn frontier(&self, uploads: usize, center: ChunkCoord) -> ([i32; 3], [i32; 3]) {
+        let Some(camera) = self.sure.camera else {
+            return EMPTY;
+        };
+        if uploads != 0 || self.searched != Some(center) {
+            return EMPTY;
+        }
+        let undrawn = self.visible.iter().filter(|n| !self.resident.contains(n));
+        let within = nearest_frontier_gap(camera, undrawn.copied()).min(self.ground_known);
+        frontier_box(camera, within)
     }
 
     /// What is known of the last search ([`SearchState`]).
@@ -1535,15 +1977,25 @@ impl NodeStreaming {
         out
     }
 
+    /// How many drawn nodes out of the render distance wait for the far
+    /// terrain to draw their ground ([`hand_over`](Self::hand_over), #465)
+    /// -- for a measurement's log (`crate::reload`).
+    pub fn waiting_for_far(&self) -> usize {
+        self.beyond.len()
+    }
+
     /// Nothing left to do for this camera: no search running or due, nothing
-    /// being meshed, nothing drawn in place of what replaces it. What a
-    /// finished frame waits for (`crate::flight`).
+    /// being meshed, nothing drawn in place of what replaces it, and the
+    /// fog where the drawn land ends (#491). What a finished frame waits
+    /// for (`crate::flight`).
     pub fn settled(&self) -> bool {
         !self.searching
             && !self.visibility_stale
             && self.held.is_empty()
+            && self.beyond.is_empty()
             && self.mesh_pool.in_flight().next().is_none()
             && self.far_hole == self.far_want
+            && self.fog.is_none_or(FogFade::at_rest)
     }
 
     /// Where `node` is in the rendering lifecycle (§11.1).
@@ -1970,6 +2422,38 @@ mod tests {
         )
     }
 
+    /// **A streamer selects by the rings it was given** (`--ring-schedule`,
+    /// issue #492): the chunk 13 east of the eye is level 1's in the game's
+    /// schedule (level 0 ends at 10) and level 0's with level 0 out to 16;
+    /// and the search's answer is the selection `desired_nodes_3d` makes
+    /// of those rings, whole.
+    #[test]
+    fn a_search_selects_by_the_streamers_own_rings() {
+        let wide = Rings::parse("0:16,1:24,2:38,3:64").expect("a schedule the flag accepts");
+        let center = ChunkCoord::new(0, 4, 0);
+        let chunk = ChunkCoord::new(13, 4, 0);
+        for (rings, level) in [(Rings::GAME, 1), (wide, 0)] {
+            let mut s = real_streaming().with_rings(rings);
+            s.start_search(center);
+            let done = s
+                .searcher
+                .done
+                .recv_timeout(std::time::Duration::from_secs(120))
+                .expect("the search answers");
+            let holding: Vec<u32> = (0..=ROOT_LEVEL)
+                .filter(|&l| {
+                    done.selection
+                        .nodes
+                        .contains(&NodeKey::containing(chunk, l))
+                })
+                .collect();
+            assert_eq!(holding, [level], "{rings}");
+            let whole = node::desired_nodes_3d(center, VERTICAL_LOD_SQUASH, rings.schedule());
+            assert_eq!(done.selection.nodes.len(), whole.len(), "{rings}");
+            assert!(whole.iter().all(|n| done.selection.nodes.contains(n)));
+        }
+    }
+
     /// **The mesh pool runs the budget's workers**, not a number of its own
     /// (issue #454): two machines' budgets, so a pool that sized itself
     /// could not pass by matching the one it runs on.
@@ -2079,7 +2563,9 @@ mod tests {
                 far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
                 far_trees: true,
                 morph: true,
+                transition: cubara_render::Transition::Morph,
                 swap_fade: cubara_render::FADE,
+                rings: crate::ring_schedule::Rings::GAME,
             };
             let mut links: HashMap<NodeKey, visibility::NodeLinks> = HashMap::new();
             let mut resident: HashSet<NodeKey> = HashSet::new();
@@ -2536,6 +3022,7 @@ mod tests {
             selection: Selection::of(selected),
             visible: seen.into_iter().collect(),
             sure: Sure::NOTHING,
+            ground_known: 0,
             open_to_sky: true,
         }
     }
@@ -2789,14 +3276,31 @@ mod tests {
     /// selected draws any of it -- leaves at once: the far terrain draws
     /// there.
     #[test]
-    fn a_node_out_of_the_render_distance_leaves_at_once() {
+    fn a_node_out_of_the_render_distance_stays_until_the_far_terrain_draws_its_ground() {
         let mut s = real_streaming();
         let center = ChunkCoord::new(3, 4, -2);
         let gone = NodeKey::new(3, [40, 0, 40]);
-        s.resident.insert(gone);
+        let other = NodeKey::new(3, [41, 0, 40]);
+        s.resident.extend([gone, other]);
         let answered = s.take_answer(answer_of(&s, center, selection_round(center), []));
-        assert_eq!(answered.unload, vec![to_node_id(gone)]);
-        assert!(s.held.is_empty() && !s.resident.contains(&gone));
+        // Not let go with the answer, nor held for a replacement: nothing
+        // selected draws its space.
+        assert!(answered.unload.is_empty(), "{:?}", answered.unload);
+        assert!(s.held.is_empty() && s.resident.contains(&gone));
+        assert_eq!(s.beyond.len(), 2);
+        assert!(!s.settled(), "ground waiting for the far terrain");
+        // The far terrain draws one of them: that one goes, the other stays.
+        assert!(s.take_over(|_| false).is_empty());
+        assert_eq!(s.take_over(|n| n == gone), vec![to_node_id(gone)]);
+        assert!(!s.resident.contains(&gone) && s.resident.contains(&other));
+        // Back in the render distance before it went: the selection's again.
+        let home = ChunkCoord::new(41 * 8, 4, 40 * 8);
+        s.take_answer(answer_of(&s, home, selection_round(home), [other]));
+        assert!(s.beyond.is_empty() && s.resident.contains(&other));
+        // With no far terrain nothing is waited for: the next hand-over.
+        s.take_answer(answer_of(&s, center, selection_round(center), []));
+        assert_eq!(s.take_over(|_| true), vec![to_node_id(other)]);
+        assert!(s.beyond.is_empty() && !s.resident.contains(&other));
     }
 
     /// An answer drops the links it found not worth remembering -- but not
@@ -3383,9 +3887,374 @@ mod tests {
             next_far_hole(old, ([0, 0, 0], [4, 8, 8]), |_| false),
             ([0, 0, 0], [4, 8, 8])
         );
-        // Nothing kept (first frame, a jump): the new box at once.
-        assert_eq!(next_far_hole(EMPTY, old, |_| false), old);
-        assert_eq!(next_far_hole(old, moved, |_| false), moved);
+        // Nothing kept (first frame, a jump) is not this rule's: the box
+        // opens behind the voxels (`opening_far_hole`, #465).
+        assert!(far_hole_starts_over(EMPTY, old));
+        assert!(far_hole_starts_over(old, moved));
+        assert!(!far_hole_starts_over(old, shifted));
+    }
+
+    /// **After a jump the far hole opens behind the voxels' frontier**
+    /// (#465): nothing of the box is handed to the voxels before they draw
+    /// it, the hole follows the frontier outward and never falls back, and
+    /// only the search's last word hands over the rest.
+    #[test]
+    fn after_a_jump_the_far_hole_opens_behind_the_voxels_frontier() {
+        let want = ([-72, -64, -72], [72, 64, 72]);
+        let camera = NodeKey::new(0, [3, 7, -2]);
+        let never = |_| false;
+        // The jump: none of the old box kept, nothing drawn, no frontier --
+        // no hole at all, the far terrain draws the whole box.
+        let old = ([300, -64, 300], [444, 64, 444]);
+        assert!(far_hole_starts_over(old, want));
+        assert_eq!(opening_far_hole(old, want, || EMPTY, never), (EMPTY, true));
+        // The voxels draw everything eight chunks round the camera's node:
+        // that box is the hole, no more.
+        // (A whole step of it: under one, nothing; half as far up and down.)
+        assert_eq!(frontier_box(camera, 1), EMPTY);
+        let two = frontier_box(camera, 8);
+        assert_eq!(two, ([-5, 3, -10], [12, 12, 7]));
+        assert_eq!(frontier_box(camera, 9), two);
+        assert_eq!(opening_far_hole(EMPTY, want, || two, never), (two, true));
+        // It grows with the frontier...
+        let nine = frontier_box(camera, 24);
+        assert_eq!(opening_far_hole(two, want, || nine, never), (nine, true));
+        // ...does not fall back when the frontier does (a mesh on its way
+        // up, a search not answered yet)...
+        assert_eq!(opening_far_hole(nine, want, || two, never), (nine, true));
+        assert_eq!(opening_far_hole(nine, want, || EMPTY, never), (nine, true));
+        // ...and stops at the box the voxels want: a frontier past it on
+        // one side opens no more than the box there, and is not the end.
+        let (far_x, opening) = opening_far_hole(nine, want, || frontier_box(camera, 72), never);
+        assert!(
+            contains(want, far_x) && far_x != want && opening,
+            "{far_x:?}"
+        );
+        assert_eq!(far_x.1[0], want.1[0], "cut to the box on +x");
+        // A frontier over all of the box, or the search's last word with
+        // all it sees drawn, is the end: the box is the voxels'.
+        assert_eq!(
+            opening_far_hole(far_x, want, || frontier_box(camera, i32::MAX), never),
+            (want, false)
+        );
+        let mut asked = None;
+        let done = opening_far_hole(
+            nine,
+            want,
+            || unreachable!("not asked once all is drawn"),
+            |kept| {
+                asked = Some(kept);
+                true
+            },
+        );
+        assert_eq!((done, asked), ((want, false), Some(nine)));
+        // Nothing sure, not even the camera's own node: no box.
+        assert_eq!(frontier_box(camera, 0), EMPTY);
+    }
+
+    /// The frontier is measured as the rings are shaped, to nodes that can
+    /// hold ground ([`frontier_gap`], #465): twice as far for a node over or
+    /// under the camera, and a node over every hill does not count.
+    #[test]
+    fn the_frontier_is_measured_as_the_rings_are_shaped_to_nodes_that_hold_ground() {
+        let camera = NodeKey::new(0, [0, 6, 0]);
+        let (lo, hi) = cubara_world::far::ground_range();
+        let sky = NodeKey::new(3, [0, (hi / 128.0).ceil() as i32 + 1, 0]);
+        let deep = NodeKey::new(0, [0, (lo / 16.0).floor() as i32 - 2, 0]);
+        assert_eq!(frontier_gap(camera, sky), None, "over every hill");
+        assert_eq!(frontier_gap(camera, deep), None, "under every pit");
+        // Three chunks under the camera's node: as far as six beside it.
+        assert_eq!(frontier_gap(camera, NodeKey::new(0, [0, 2, 0])), Some(6));
+        assert_eq!(frontier_gap(camera, camera), Some(0));
+        assert_eq!(frontier_gap(camera, NodeKey::new(0, [4, 6, -7])), Some(6));
+        assert_eq!(frontier_gap(camera, NodeKey::new(1, [-3, 2, 0])), Some(4));
+        assert_eq!(
+            nearest_frontier_gap(camera, [sky, NodeKey::new(0, [4, 6, -7])]),
+            6
+        );
+        assert_eq!(nearest_frontier_gap(camera, [sky, deep]), i32::MAX);
+    }
+
+    /// **The streamer's frontier is the nearest thing missing** (#465): the
+    /// search's nearest unknown node, or a node it sees that is not drawn
+    /// yet, whichever is nearer -- and nothing while a mesh is still on its
+    /// way to the renderer or the search is another chunk's. And while the
+    /// box opens, a search starts on the next frame.
+    #[test]
+    fn the_frontier_stops_at_the_nearest_node_seen_and_not_drawn() {
+        let mut s = real_streaming();
+        let center = ChunkCoord::new(0, 6, 0);
+        let eye = [8.0, 104.0, 8.0];
+        assert_eq!(ChunkCoord::from_world_pos(eye), center);
+        let camera = NodeKey::new(0, [0, 6, 0]);
+        let near = NodeKey::new(0, [1, 6, 0]);
+        let far = NodeKey::new(0, [9, 6, 0]);
+        s.searched = Some(center);
+        s.searching = true;
+        s.sure = Sure::of(Some(camera), Some(8));
+        s.ground_known = 16;
+        s.visible = [camera, near, far].into_iter().collect();
+        s.resident = [camera, near].into_iter().collect();
+        // `far` is seen, not drawn, eight chunks from the camera's node.
+        assert_ne!(frontier_box(camera, 8), EMPTY);
+        assert_eq!(s.frontier(0, center), frontier_box(camera, 8));
+        assert_eq!(s.frontier(1, center), EMPTY, "a mesh still to go up");
+        assert_eq!(
+            s.frontier(0, ChunkCoord::new(1, 6, 0)),
+            EMPTY,
+            "another chunk's search"
+        );
+        // Drawn: what the search could not see through is the limit.
+        s.resident.insert(far);
+        assert_eq!(s.frontier(0, center), frontier_box(camera, 16));
+        // The game's frame: a jump here opens the box to that frontier, not
+        // to all of it, and says so.
+        s.far_hole = ([900, 0, 900], [1044, 128, 1044]);
+        let opened = s.voxel_box_after(0, eye);
+        assert!(s.far_opening);
+        assert_eq!(
+            opened.drawn,
+            hole_in_blocks(intersect(frontier_box(camera, 16), s.far_want))
+        );
+        assert_ne!(opened.drawn, opened.wanted);
+        assert!(!s.settled(), "the box is not the voxels' yet");
+        // Searches every frame while it opens, every ten otherwise.
+        assert_eq!(search_every(true), 1);
+        assert_eq!(search_every(false), VISIBILITY_EVERY_FRAMES);
+    }
+
+    const VOXEL_EDGE: f32 = 1024.0;
+    const FAR_REACH: f32 = crate::far_streaming::FAR_VIEW_RADIUS as f32;
+
+    fn ms(n: u64) -> std::time::Duration {
+        std::time::Duration::from_millis(n)
+    }
+
+    /// `fade` after `time`, cut into frames of `frame`, the target `drawn`
+    /// throughout; and the largest share of the whole way (on the radius's
+    /// logarithm, as the fade moves) any one frame covered.
+    fn faded(
+        mut fade: FogFade,
+        drawn: f32,
+        time: std::time::Duration,
+        frame: std::time::Duration,
+    ) -> (FogFade, f64) {
+        let whole = (f64::from(drawn).ln() - f64::from(fade.now()).ln()).abs();
+        let mut largest = 0.0f64;
+        let mut left = time;
+        while !left.is_zero() {
+            let dt = frame.min(left);
+            left -= dt;
+            let before = f64::from(fade.now()).ln();
+            fade = fade.step(drawn, dt);
+            largest = largest.max((f64::from(fade.now()).ln() - before).abs() / whole);
+        }
+        (fade, largest)
+    }
+
+    /// **The fog ends where the drawn land ends** (issue #491 decision 1):
+    /// at the voxels' edge until the far terrain is drawn there, then as
+    /// far as that is drawn -- and at rest, with all of it drawn, exactly
+    /// where it has ended since the far terrain existed, so no frame of a
+    /// loaded world (the gate's eyes, every golden image) is fogged
+    /// differently.
+    #[test]
+    fn the_fog_ends_where_the_drawn_land_ends() {
+        // No far terrain, or none drawn yet: the voxels' edge.
+        assert_eq!(drawn_reach(VOXEL_EDGE, 0.0), VOXEL_EDGE);
+        // Drawn part of the way: that far, never nearer than the voxels.
+        assert_eq!(drawn_reach(VOXEL_EDGE, 300.0), VOXEL_EDGE);
+        assert_eq!(drawn_reach(VOXEL_EDGE, 40_000.0), 40_000.0);
+        // All of it: the far terrain's reach, the number the renderer was
+        // handed on every frame before this.
+        let all = drawn_reach(VOXEL_EDGE, crate::far_streaming::FAR_VIEW_RADIUS);
+        assert_eq!(all, FAR_REACH);
+        let rest = FogFade::at(all).reach(FAR_REACH);
+        assert_eq!(rest, cubara_render::FogReach::from(FAR_REACH));
+        assert_eq!(
+            cubara_render::Lighting::fog_range(rest.now),
+            cubara_render::Lighting::fog_range(FAR_REACH),
+        );
+    }
+
+    /// **The streamer's fog starts at the voxels' edge, moves out once the
+    /// far terrain is drawn and comes to rest exactly at its reach**
+    /// (issue #491): the game's own calls, frame by frame -- and
+    /// [`settled`](NodeStreaming::settled) waits for it, so a finished
+    /// frame is never one with the fog still on its way.
+    #[test]
+    fn the_streamers_fog_follows_the_far_terrain_out_and_rests_at_its_reach() {
+        let mut s = real_streaming();
+        let edge = s.voxel_edge_blocks();
+        assert_eq!(edge, (render_radius_chunks() * 16) as f32);
+        // Before any frame, and for as long as no far terrain is drawn.
+        assert_eq!(s.fog(), cubara_render::FogReach::from(edge));
+        for _ in 0..10 {
+            assert_eq!(
+                s.fog_reach(0.0, ms(16)),
+                cubara_render::FogReach::from(edge)
+            );
+        }
+        assert!(s.settled(), "a fog at rest holds nothing up");
+        // The far terrain drawn: on its way, by a little a frame, the
+        // pipeline's constants at the far end from the first frame on.
+        let far = crate::far_streaming::FAR_VIEW_RADIUS;
+        let mut last = edge;
+        let mut frames = 0;
+        loop {
+            let fog = s.fog_reach(far, ms(16));
+            assert!(fog.now >= last && fog.now <= FAR_REACH, "{fog:?}");
+            assert!(fog.now / last < 1.2, "a jump from {last} to {}", fog.now);
+            assert_eq!(fog.steady, FAR_REACH);
+            assert_eq!(fog, s.fog(), "drawn again, the same fog");
+            last = fog.now;
+            frames += 1;
+            if s.settled() {
+                break;
+            }
+            assert!(frames < 600, "the fog never came to rest: {fog:?}");
+        }
+        assert!(frames > 30, "the fog was there in {frames} frames");
+        assert_eq!(s.fog(), cubara_render::FogReach::from(FAR_REACH));
+        // A new world starts at the voxels' edge again, at once.
+        s.forget_world();
+        assert_eq!(s.fog(), cubara_render::FogReach::from(edge));
+    }
+
+    /// **The fog never moves in one frame** (issue #491 decision 1), however
+    /// long the frame: from rest, the first frame after the far terrain
+    /// appears covers a small part of the way, and so does every frame
+    /// after it -- at 240 frames a second, at 10, and at a frame that hung
+    /// for ten seconds.
+    #[test]
+    fn the_fog_never_jumps_in_one_frame() {
+        let start = FogFade::at(VOXEL_EDGE);
+        for frame in [ms(4), ms(16), ms(33), ms(100), ms(10_000)] {
+            let first = start.step(FAR_REACH, frame);
+            let way = (f64::from(first.now()).ln() - f64::from(VOXEL_EDGE).ln())
+                / (f64::from(FAR_REACH).ln() - f64::from(VOXEL_EDGE).ln());
+            assert!(
+                (0.0..0.07).contains(&way),
+                "a first frame of {frame:?} moved the fog {way} of the way"
+            );
+            assert!(!first.at_rest());
+            for (from, to) in [(VOXEL_EDGE, FAR_REACH), (FAR_REACH, VOXEL_EDGE)] {
+                let time = std::time::Duration::from_secs(30).max(frame * 100);
+                let (end, largest) = faded(FogFade::at(from), to, time, frame);
+                assert!(
+                    largest < 0.16,
+                    "{from} to {to} in frames of {frame:?}: one covered {largest} of the way"
+                );
+                assert!(end.at_rest(), "{from} to {to}: never arrived ({end:?})");
+                assert_eq!(end.now(), to, "at rest it is exactly there");
+            }
+        }
+    }
+
+    /// **The same fade whatever the frame length** (issue #491): the fog a
+    /// second and a half after the far terrain appeared is the same at 30,
+    /// 60, 144 and 1,000 frames a second and in one piece of uneven frames
+    /// -- the step is the spring's exact solution, not an approximation
+    /// that a shorter frame would make better.
+    #[test]
+    fn the_fog_fade_does_not_depend_on_the_frame_length() {
+        for (from, to) in [(VOXEL_EDGE, FAR_REACH), (FAR_REACH, VOXEL_EDGE)] {
+            for at in [ms(100), ms(500), ms(1500)] {
+                let (reference, _) = faded(FogFade::at(from), to, at, ms(1));
+                assert!(!reference.at_rest(), "{at:?} is mid-fade");
+                let moved = (f64::from(reference.now()).ln() - f64::from(from).ln()).abs();
+                assert!(moved > 0.01, "{from} to {to} at {at:?} has not moved");
+                for frame in [ms(33), ms(16), ms(7), ms(100)] {
+                    let (fade, _) = faded(FogFade::at(from), to, at, frame);
+                    let off = (f64::from(fade.now()) / f64::from(reference.now()))
+                        .ln()
+                        .abs();
+                    assert!(
+                        off < 1.0e-4,
+                        "{from} to {to} at {at:?}: frames of {frame:?} give {}, of 1 ms {}",
+                        fade.now(),
+                        reference.now()
+                    );
+                }
+                // Uneven frames: 5, 40, 11, 27 ms, round and round.
+                let mut fade = FogFade::at(from);
+                let mut left = at;
+                for dt in [ms(5), ms(40), ms(11), ms(27)].into_iter().cycle() {
+                    let dt = dt.min(left);
+                    left -= dt;
+                    fade = fade.step(to, dt);
+                    if left.is_zero() {
+                        break;
+                    }
+                }
+                let off = (f64::from(fade.now()) / f64::from(reference.now()))
+                    .ln()
+                    .abs();
+                assert!(off < 1.0e-4, "{from} to {to} at {at:?}, uneven frames");
+            }
+        }
+    }
+
+    /// **A target that moves bends the fade and does not start it again**
+    /// (issue #491): a cold start's far terrain arrives nearest first, so
+    /// what is drawn moves out every few frames. A fade that began again
+    /// from a standstill each time would never get going; this one keeps
+    /// the speed it has. And a target that comes back -- the far terrain
+    /// gone again -- turns it round, never past the far reach it was
+    /// heading for, and brings it to rest at the voxels' edge exactly.
+    #[test]
+    fn a_moving_target_bends_the_fade() {
+        let mut fade = FogFade::at(VOXEL_EDGE);
+        let mut last = fade.now();
+        // The drawn land's edge moves out on every frame for a second and a
+        // half -- a little more each time, the voxels' edge to the far
+        // reach -- and then stays. (Found by injecting it: with the edge
+        // doubling every twelfth frame, a fade that began again at each
+        // move still got there.)
+        let frames = 94;
+        let whole = (FAR_REACH / VOXEL_EDGE).ln();
+        for frame in 1..=125 {
+            let share = (frame as f32 / frames as f32).min(1.0);
+            let drawn = if frame >= frames {
+                FAR_REACH
+            } else {
+                VOXEL_EDGE * (whole * share).exp()
+            };
+            fade = fade.step(drawn, ms(16));
+            assert!(fade.now() >= last && fade.now() <= drawn, "{fade:?}");
+            last = fade.now();
+            // It has kept up: the moment the last of it is drawn the fog
+            // is 43 km out. Begun again at every move, it is at 1.7 km.
+            assert!(
+                frame != frames || last > 16.0 * VOXEL_EDGE,
+                "with all of the far terrain just drawn the fog is only at {last}"
+            );
+        }
+        assert!(
+            last > 0.5 * FAR_REACH,
+            "half a second after the far terrain was all there the fog is at {last}"
+        );
+        // Gone again: back toward the voxels, from where it was and as fast
+        // as it was going -- it turns, it does not stop dead.
+        let mut back = fade;
+        for _ in 0..400 {
+            back = back.step(VOXEL_EDGE, ms(16));
+            assert!(
+                back.now() <= FAR_REACH && back.now() >= VOXEL_EDGE,
+                "{back:?}"
+            );
+        }
+        assert!(back.at_rest());
+        assert_eq!(back.now(), VOXEL_EDGE);
+        // On its way the pipeline is the far one; at rest, the fog's own.
+        assert_eq!(
+            fade.step(VOXEL_EDGE, ms(16)).reach(FAR_REACH).steady,
+            FAR_REACH
+        );
+        assert_eq!(
+            back.reach(FAR_REACH),
+            cubara_render::FogReach::from(VOXEL_EDGE)
+        );
     }
 
     /// **The strip's stand-in goes only when the voxels draw all it draws**
@@ -4116,7 +4985,9 @@ mod tests {
                 far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
                 far_trees: true,
                 morph: true,
+                transition: cubara_render::Transition::Morph,
                 swap_fade: cubara_render::FADE,
+                rings: crate::ring_schedule::Rings::GAME,
             };
             let mut links: HashMap<NodeKey, visibility::NodeLinks> = HashMap::new();
             // The streamer's own sets, with its hasher; the links and what

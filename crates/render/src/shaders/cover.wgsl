@@ -1,29 +1,48 @@
-// The cover pass (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.18). A coarse
+// The cover pass (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.23). A coarse
 // node drawn **late** -- nearer the camera than the distance at which it
 // should already have been replaced by finer nodes, whose meshes have not
-// landed -- draws each of its top faces a second time, raised by how late it
-// is times the face's rise (`cubara_voxel::Vertex::with_rise`: up to the
-// highest column under the face, which no finer level draws ground above),
-// and closed by four walls down to where the face stands. So a late node is
-// never lower than what replaces it, however slow the machine: a late split
-// shows land where the finished frame has sky, never sky where it has land.
-// Nothing here is drawn at rest: no node is drawn that near
+// landed -- draws each of its top faces that rise a second time, raised by
+// how late it is times the face's rise (`cubara_voxel::CoverVertex`: up to
+// the highest column under the face, which no finer level draws ground
+// above), and closed by walls down to where the face stands. So a late node
+// is never lower than what replaces it, however slow the machine: a late
+// split shows land where the finished frame has sky, never sky where it has
+// land. Nothing here is drawn at rest: no node is drawn that near
 // (`crates/render/src/late.rs`, which picks the nodes and their rise).
 //
-// Each top face that rises is drawn as three instances (`instance_index`):
-// the raised face (0), the wall across x on the eye's side (1) and the wall
-// across z on the eye's side (2) -- the faces of its box that can face the
-// eye, each drawn only when it does. The two walls behind are never seen past
-// the box's own faces, and from inside the box none is needed: a ray from
-// there meets the face the box stands on, which the main pass draws, or
-// leaves the box where no finer ground stands over it. How late its node
-// stands, 0 to 1 (`late_rise`), is `node_late` at the node's slot. Each box
-// is closed on its own -- its foot stands on the face it rises from -- so it
-// needs nothing of the nodes around it. A wall's corners come from the
-// face's own: every corner of a top face carries the face's extent in its
-// tile fields (`Mesh::bake_rises`) and says by its corner bits which side it
-// is on. The arena draws only the tops that rise (`Mesh::rising_tops`); a
-// face that does not, and a face that is not a top, is drawn nowhere.
+// **The vertices are the cover's own** (`cubara_voxel::LateCover`), a copy
+// of each rising top's four corners that the arena keeps behind the node's
+// own vertices (`ChunkArena::insert_covered`), not the vertices `mesh.wgsl`
+// draws: 16 bytes each, laid out as a `Vertex` in words 0 to 2 -- but the
+// tile fields carry the face's extent at every corner, and the corner bits
+// say which side of **the face** the corner is on (read off where it stands
+// in the mesher's quad, so the watertight pass's seal directions and splits
+// of issue #469 never reach here) -- and word 3 is the rise in whole blocks,
+// nothing else. Only tops that rise have a copy; a face that does not, and a
+// face that is not a top, is drawn nowhere.
+//
+// Each top that rises is drawn three times, **once by each of three
+// pipelines** that differ only in their vertex entry point: the raised face
+// (`vs_cover_top`), the wall across x on the eye's side (`vs_cover_wall_x`)
+// and the wall across z on the eye's side (`vs_cover_wall_z`) -- the faces
+// of its box that can face the eye, each drawn only when it does. The two
+// walls behind are never seen past the box's own faces, and from inside the
+// box none is needed: a ray from there meets the face the box stands on,
+// which the main pass draws, or leaves the box where no finer ground stands
+// over it. How late its node stands, 0 to 1 (`late_rise`), is `node_late` at
+// the node's slot. Each box is closed on its own -- its foot stands on the
+// face it rises from -- so it needs nothing of the nodes around it. A wall's
+// corners come from the face's own, by the extent and the side each carries.
+//
+// **No `instance_index`, no `vertex_index`.** Which of the three faces a
+// vertex belongs to is the pipeline's entry point, not an instance: the
+// first version drew three instances and read `@builtin(instance_index)`,
+// and on macOS CI's virtualized Metal adapter one whole node's instanced
+// draw came out as nothing (§9.23; the same adapter that failed #43's
+// instanced fallback, `docs/PHASE1_ARCHITECTURE.md` §5.3). So the cover is
+// drawn as the terrain is -- the arena's indirect draws, one instance each
+// (`ChunkArena::encode_late_covers`) -- and, drawn indirectly, must read
+// neither builtin (`scripts/check-architecture.sh`, Rule 5).
 //
 // Lit as the trees are (`trees.wgsl`): from the frame uniform -- the sun, the
 // hemisphere ambient (`face.wgsl`'s `face_brightness`), fog and haze as
@@ -71,8 +90,28 @@ struct VsOut {
     @location(4) shade: f32,
 };
 
+// The raised face.
 @vertex
-fn vs_cover(in: VsIn, @builtin(instance_index) instance: u32) -> VsOut {
+fn vs_cover_top(in: VsIn) -> VsOut {
+    return cover_vertex(in, 0u);
+}
+
+// The wall across x on the eye's side.
+@vertex
+fn vs_cover_wall_x(in: VsIn) -> VsOut {
+    return cover_vertex(in, 1u);
+}
+
+// The wall across z on the eye's side.
+@vertex
+fn vs_cover_wall_z(in: VsIn) -> VsOut {
+    return cover_vertex(in, 2u);
+}
+
+// One corner of the box's face `part` (0: the raised face, 1: the wall
+// across x, 2: the wall across z) over the top face this vertex is a corner
+// of.
+fn cover_vertex(in: VsIn, part: u32) -> VsOut {
     var out: VsOut;
     // Nowhere: past the far end of a reverse-z depth range, so clipped.
     out.clip_pos = vec4<f32>(0.0, 0.0, -1.0, 1.0);
@@ -82,15 +121,14 @@ fn vs_cover(in: VsIn, @builtin(instance_index) instance: u32) -> VsOut {
     out.world_pos = vec3<f32>(0.0, 0.0, 0.0);
     out.shade = 1.0;
 
-    let face = (in.packed1 >> 12u) & 0x7u;
     let node_index = in.packed2 & 0xFFFFu;
-    let lift = f32((in.packed3 >> 21u) & 0x3FFu) * node_late[node_index];
-    if (face != 2u || lift <= 0.0) {
+    // Word 3 of a cover vertex is its face's rise, in whole blocks.
+    let lift = f32(in.packed3) * node_late[node_index];
+    if (lift <= 0.0) {
         return out;
     }
-    let part = instance;
 
-    // The corner as `mesh.wgsl` places it, its morph included.
+    // The corner as `mesh.wgsl` places the quad's, its morph included.
     let local = vec3<f32>(
         f32(in.packed0 & 0x3FFu),
         f32((in.packed0 >> 10u) & 0x3FFu),

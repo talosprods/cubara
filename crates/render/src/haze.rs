@@ -21,6 +21,41 @@ pub(crate) const MESH_WGSL: &str = concat!(
     include_str!("shaders/morph.wgsl"),
     include_str!("shaders/mesh.wgsl")
 );
+/// The dissolve's shader (issue #492; `dissolve.wgsl`): [`MESH_WGSL`] with
+/// its two entry points made plain functions and a node's cover added to
+/// what the vertex stage hands on, then `dissolve.wgsl`, whose entry points
+/// call them. Made from `mesh.wgsl`'s text rather than by changing it, so
+/// the pipeline every frame draws with is byte for byte what it was; each
+/// edit must find its line exactly once, or `mesh.wgsl` has changed under
+/// it (`the_dissolve_shader_is_mesh_wgsl_with_its_five_edits`).
+pub(crate) fn dissolve_wgsl() -> String {
+    let mut source = MESH_WGSL.to_string();
+    for (from, to) in DISSOLVE_EDITS {
+        assert_eq!(
+            source.matches(from).count(),
+            1,
+            "mesh.wgsl no longer has exactly one `{from}`"
+        );
+        source = source.replacen(from, to, 1);
+    }
+    source + include_str!("shaders/dissolve.wgsl")
+}
+
+/// [`dissolve_wgsl`]'s edits of [`MESH_WGSL`]: what to find, once, and what
+/// to put there.
+const DISSOLVE_EDITS: [(&str, &str); 5] = [
+    ("@vertex", ""),
+    ("fn vs_main(", "fn mesh_vertex("),
+    ("@fragment", ""),
+    (
+        "fn fs_main(in: VsOut) -> @location(0) vec4<f32> {",
+        "fn mesh_colour(in: VsOut) -> vec4<f32> {",
+    ),
+    (
+        "@location(3) @interpolate(flat) layers: u32,",
+        "@location(3) @interpolate(flat) layers: u32, @location(4) @interpolate(flat) cover: vec2<f32>,",
+    ),
+];
 /// `haze.wgsl`, `face.wgsl` and the far trees' fade by screen size
 /// (`fade.wgsl`, the tint's, issue #433 item 1) prepended to `far.wgsl`.
 pub(crate) const FAR_WGSL: &str = concat!(
@@ -186,5 +221,29 @@ mod tests {
     fn the_uniform_packs_density_and_inverse_scale_height() {
         let u = Haze::default().uniform();
         assert_eq!(u, [1.0 / 20_000.0, 1.0 / 600.0, 0.0, 0.0]);
+    }
+
+    /// The dissolve's shader is `mesh.wgsl` with its entry points renamed
+    /// and the cover added: every edit found its line (it panics if not),
+    /// and what is left has one vertex and one fragment entry point, the
+    /// dissolve's own.
+    #[test]
+    fn the_dissolve_shader_is_mesh_wgsl_with_its_five_edits() {
+        let source = dissolve_wgsl();
+        for once in [
+            "@vertex",
+            "@fragment",
+            "fn vs_main(",
+            "fn fs_main(",
+            "fn mesh_vertex(",
+            "fn mesh_colour(",
+            "cover: vec2<f32>,",
+        ] {
+            assert_eq!(source.matches(once).count(), 1, "`{once}`");
+        }
+        assert!(source.contains("var out = mesh_vertex(in);"));
+        assert!(source.contains("let color = mesh_colour(in);"));
+        // And the frame's own shader is untouched by any of it.
+        assert!(!MESH_WGSL.contains("node_covers"));
     }
 }

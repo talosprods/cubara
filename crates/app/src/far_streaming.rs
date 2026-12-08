@@ -410,11 +410,25 @@ fn finest_patches_between(outer: Hole, inner: Hole) -> Vec<PatchKey> {
 /// box up or down hands over a slab of ground under all of it, and the far
 /// terrain stands in for that as it always did: selected and holed at
 /// `drawn`.
+///
+/// **Nor while the box opens from nothing** (a first frame, a jump: issue
+/// #465, `streaming::opening_far_hole`): the stand-in is for a strip, what
+/// a move of the box gains on the side it moved to -- so on each ground
+/// axis `drawn` still reaches one of `wanted`'s two sides. A box opening
+/// round the camera reaches neither: the ground between the two is the
+/// fine rings' as well, which level 3's cells are not, and it is far more
+/// than the ring generates ahead ([`standin_ring`]). The far terrain draws
+/// it at its own selection -- finer the nearer the eye.
 fn standin_possible(voxels: VoxelBox) -> bool {
     let (lo, hi) = far::ground_range();
-    [voxels.wanted, voxels.drawn]
+    let (w, d) = (voxels.wanted, voxels.drawn);
+    let a_strip = [0, 2]
         .iter()
-        .all(|b| b.min[1] < lo && hi <= b.max[1])
+        .all(|&a| d.min[a] == w.min[a] || d.max[a] == w.max[a]);
+    a_strip
+        && [voxels.wanted, voxels.drawn]
+            .iter()
+            .all(|b| b.min[1] < lo && hi <= b.max[1])
 }
 
 /// **The far terrain's stand-in for the strip** (`docs/PHASE3_ARCHITECTURE.md`
@@ -585,6 +599,45 @@ fn draw_set(
     out
 }
 
+/// **How far from `eye` the far terrain is drawn without a gap**, in blocks
+/// along the ground (issue #491): the distance to the nearest patch the
+/// selection `wanted` that nothing in `draw` draws -- not itself, no coarser
+/// patch over it, no finer ones under it ([`draw_set`]'s own two cases) --
+/// and `radius`, the far terrain's whole reach, when there is none. `0.0`
+/// while the ground at the eye itself is missing, or nothing is wanted at
+/// all: no far terrain, so nothing drawn beyond the voxels.
+///
+/// The nearest gap rather than "is everything there": the edge fog ends
+/// where this says ([`crate::streaming::drawn_reach`]), and a patch missing
+/// at the horizon while the eye flies must not pull it in to the voxels.
+fn drawn_to(wanted: &[PatchKey], draw: &HashSet<PatchKey>, eye: [f64; 3], radius: f64) -> f64 {
+    if wanted.is_empty() {
+        return 0.0;
+    }
+    let missing: Vec<PatchKey> = wanted
+        .iter()
+        .copied()
+        .filter(|k| !draw.contains(k))
+        .collect();
+    if missing.is_empty() {
+        return radius;
+    }
+    let top = top_level(wanted).max(draw.iter().map(|k| k.level).max().unwrap_or(0));
+    // Every patch with a drawn patch somewhere under it.
+    let over_drawn: HashSet<PatchKey> = draw.iter().flat_map(|&d| ancestors(d, top)).collect();
+    missing
+        .into_iter()
+        .filter(|m| !over_drawn.contains(m) && !ancestors(*m, top).any(|a| draw.contains(&a)))
+        .map(|m| {
+            let [x, z] = m.origin().map(|v| v as f64);
+            let side = m.size() as f64;
+            let dx = (x - eye[0]).max(eye[0] - (x + side)).max(0.0);
+            let dz = (z - eye[2]).max(eye[2] - (z + side)).max(0.0);
+            dx.hypot(dz)
+        })
+        .fold(radius, f64::min)
+}
+
 /// What changes on the renderer to go from drawing `drawn` to drawing `draw`:
 /// the patches that leave, and the ones that arrive. A patch in both stays
 /// where it is -- uploading it again would be work, and dropping it would be a
@@ -669,6 +722,24 @@ impl Queues {
             let job = self.ahead.remove(at).expect("found it");
             self.now.push_back(job);
         }
+    }
+
+    /// Forget the jobs for `keys` no worker has taken yet (#465): the plan
+    /// no longer needs them. Returns the keys of the jobs forgotten, in
+    /// `keys`' order; a job a worker has taken still arrives.
+    fn cancel(&mut self, keys: &[PatchKey]) -> Vec<PatchKey> {
+        let unwanted: HashSet<PatchKey> = keys.iter().copied().collect();
+        let mut gone = HashSet::new();
+        for queue in [&mut self.now, &mut self.ahead] {
+            queue.retain(|j| {
+                let keep = !unwanted.contains(&j.2);
+                if !keep {
+                    gone.insert(j.2);
+                }
+                keep
+            });
+        }
+        keys.iter().copied().filter(|k| gone.contains(k)).collect()
     }
 
     /// The oldest urgent job, else the oldest prefetch.
@@ -761,6 +832,16 @@ impl Pool {
         self.with_queues(|q| q.promote(key));
     }
 
+    /// [`Queues::cancel`]: the jobs for `keys` not taken yet, forgotten.
+    fn cancel(&self, keys: &[PatchKey]) -> Vec<PatchKey> {
+        if keys.is_empty() {
+            return Vec::new();
+        }
+        let mut gone = Vec::new();
+        self.with_queues(|q| gone = q.cancel(keys));
+        gone
+    }
+
     /// Forget everything not taken yet (a reset: a new world).
     fn clear(&self) {
         self.with_queues(Queues::clear);
@@ -801,6 +882,11 @@ struct Step {
     prefetch: Vec<PatchKey>,
     /// Asked for by the prefetch, wanted now ([`Pool::promote`]).
     promote: Vec<PatchKey>,
+    /// Asked for, and of no use any more (#465): not wanted, not deciding
+    /// a split, not walked by the prefetch, not the ring's or the strip's
+    /// -- what a box the voxels opened over has swallowed. Not generated
+    /// if no worker has taken it yet ([`Pool::cancel`]).
+    cancel: Vec<PatchKey>,
     leave: Vec<PatchKey>,
     arrive: Vec<PatchKey>,
     /// The stand-in for the strip to take away, and the one to draw, cut
@@ -869,6 +955,9 @@ struct FarPlan {
     arrived: bool,
     /// A patch the prefetch walked arrived since it was last worked out.
     ahead_arrived: bool,
+    /// How far from the eye the last selection's ground is drawn without a
+    /// gap ([`drawn_to`]); `0.0` before the first.
+    drawn_to: f64,
     /// How many times the selection and the prefetch have been worked out,
     /// for tests of what a frame costs.
     #[cfg(test)]
@@ -903,6 +992,7 @@ impl FarPlan {
             screen_height: 0,
             arrived: false,
             ahead_arrived: false,
+            drawn_to: 0.0,
             #[cfg(test)]
             selects: 0,
             #[cfg(test)]
@@ -925,6 +1015,7 @@ impl FarPlan {
         self.standin = None;
         self.arrived = false;
         self.ahead_arrived = false;
+        self.drawn_to = 0.0;
     }
 
     /// A patch finished generating. The selection is worked out again only
@@ -981,6 +1072,19 @@ impl FarPlan {
                 Some(Urgency::Now) => continue,
             }
             self.in_flight.insert(k, Urgency::Now);
+        }
+        // In key order, ahead of the selection's own (`select`): the strip
+        // is in sight now.
+        step.request.sort();
+        step.promote.sort();
+    }
+
+    /// The patches the pool forgot of those [`Step::cancel`] named: no
+    /// longer in flight. (A patch a worker had taken still arrives, and is
+    /// in flight until it does.)
+    fn cancelled(&mut self, keys: &[PatchKey]) {
+        for k in keys {
+            self.in_flight.remove(k);
         }
     }
 
@@ -1074,7 +1178,7 @@ impl FarPlan {
         } else {
             (voxels.drawn, Vec::new())
         };
-        let mut step = self.select(eye, screen_height, hole, drawn, step);
+        let mut step = self.select(eye, screen_height, hole, voxels.wanted, drawn, step);
         // **The stand-in drawn now stays until what replaces it is drawn**
         // (#454, the owner's rule of 2026-11-29): the next stand-in, or the
         // voxels -- or, once no strip waits any more, the far terrain's own
@@ -1100,12 +1204,15 @@ impl FarPlan {
     }
 
     /// [`step`](Self::step)'s far terrain: the selection and the prefetch
-    /// for the voxels' box `hole`, into `step`.
+    /// for the voxels' box `hole`, into `step`. `box_wanted` is the box the
+    /// voxels draw once loaded: ground in it is the far terrain's only
+    /// until they do ([`ask_order`]).
     fn select(
         &mut self,
         eye: [f64; 3],
         screen_height: u32,
         hole: Hole,
+        box_wanted: Hole,
         drawn: impl FnOnce() -> HashSet<PatchKey>,
         mut step: Step,
     ) -> Step {
@@ -1144,6 +1251,7 @@ impl FarPlan {
             self.ahead_at = Some(eye);
             self.wanted.clear();
             self.ahead.clear();
+            self.drawn_to = 0.0;
             step.leave = drawn.into_iter().collect();
             step.leave.sort();
             return step;
@@ -1166,23 +1274,36 @@ impl FarPlan {
             }
             let walk = far::select_walk(&view, |k| error_of(&self.heights, k));
             self.slack = walk.slack;
-            // Ask for what is missing, nearest first: the ground under the
-            // eye matters more than the horizon. What the prefetch asked
-            // for and no worker has started moves to the urgent queue.
-            for &k in &walk.patches {
-                if self.heights.contains_key(&k) {
-                    continue;
+            // Ask for what is missing, in [`ask_order`]: ground nothing
+            // drawn covers first, then the ground the far terrain keeps --
+            // and ground the voxels will draw behind everything else, in
+            // the prefetch's queue: drawn there only until they do, and
+            // covered meanwhile (#465). What the prefetch asked for and no
+            // worker has started moves to the urgent queue, unless the
+            // voxels will draw it.
+            let mut missing: Vec<PatchKey> = walk
+                .patches
+                .iter()
+                .copied()
+                .filter(|k| !self.heights.contains_key(k))
+                .collect();
+            if !missing.is_empty() {
+                let order = ask_order(&drawn, box_wanted, far::root_level_for(view.radius));
+                missing.sort_by_cached_key(|&k| (order(k), k));
+                for k in missing {
+                    let urgency = if order(k) == VOXELS_WILL_DRAW {
+                        Urgency::Ahead
+                    } else {
+                        Urgency::Now
+                    };
+                    match (self.in_flight.get(&k), urgency) {
+                        (None, Urgency::Now) => step.request.push(k),
+                        (None, Urgency::Ahead) => step.prefetch.push(k),
+                        (Some(Urgency::Ahead), Urgency::Now) => step.promote.push(k),
+                        (Some(_), _) => continue,
+                    }
+                    self.in_flight.insert(k, urgency);
                 }
-                match self.in_flight.get(&k) {
-                    None => step.request.push(k),
-                    Some(Urgency::Ahead) => step.promote.push(k),
-                    Some(Urgency::Now) => {}
-                }
-            }
-            step.request.sort();
-            step.promote.sort();
-            for &k in step.request.iter().chain(&step.promote) {
-                self.in_flight.insert(k, Urgency::Now);
             }
             walk.patches
         });
@@ -1216,14 +1337,119 @@ impl FarPlan {
             // Swap the drawn set, never leaving ground uncovered.
             let draw = draw_set(&wanted, &|k| self.heights.contains_key(&k), &drawn);
             (step.leave, step.arrive) = swap(&drawn, &draw);
+            self.drawn_to = drawn_to(&wanted, &draw, eye, self.radius);
             let mut keep = to_keep(&wanted, draw, far::root_level_for(view.radius));
             keep.extend(self.ahead.iter().copied());
             keep.extend(self.ring.iter().copied());
             keep.extend(self.strip.iter().copied());
             self.heights.retain(|k, _| keep.contains(k));
+            // **What is of no use is not generated either** (#465): asked
+            // for, and now neither wanted, nor deciding a split, nor walked
+            // by the prefetch, nor the ring's or the strip's -- the rule the
+            // heights are held by. After a jump the far terrain draws the
+            // voxels' box until their frontier passes, and asks for the
+            // ground there (`streaming::opening_far_hole`); what the box
+            // has swallowed by the time a worker would take it is of use to
+            // nobody, and generating it anyway kept the far worker busy for
+            // seconds after the picture was finished.
+            let mut cancel: Vec<PatchKey> = self
+                .in_flight
+                .keys()
+                .copied()
+                .filter(|k| !keep.contains(k))
+                .collect();
+            cancel.sort();
+            step.cancel = cancel;
             self.wanted = wanted.into_iter().collect();
         }
         step
+    }
+}
+
+/// Where the far terrain draws, for [`far_takes_over`]: whether it is on,
+/// its hole, and the eye its selection was made at and how far that
+/// reaches.
+#[derive(Clone, Copy, Debug)]
+struct FarReach {
+    on: bool,
+    hole: Option<Hole>,
+    eye: Option<[f64; 3]>,
+    radius: f64,
+}
+
+/// [`FarStreaming::takes_over`], apart from the far terrain's state:
+/// `drawn` says which patches are drawn.
+fn far_takes_over(reach: FarReach, drawn: impl Fn(PatchKey) -> bool, node: NodeKey) -> bool {
+    if !reach.on {
+        return true;
+    }
+    let origin = node.chunk_origin();
+    let side = node.extent_chunks() as i64 * 16;
+    let (x, z) = (origin.x as i64 * 16, origin.z as i64 * 16);
+    let (lo, hi) = ([x as f64, z as f64], [(x + side) as f64, (z + side) as f64]);
+    // Over or under the hole: the far terrain draws nothing there.
+    let meets_hole = reach.hole.is_some_and(|h| {
+        lo[0] < h.max[0] && h.min[0] < hi[0] && lo[1] < h.max[2] && h.min[2] < hi[1]
+    });
+    // Beyond its reach: nothing will draw it.
+    let beyond_reach = reach.eye.is_some_and(|[ex, _, ez]| {
+        let gap = |e: f64, a: usize| (lo[a] - e).max(e - hi[a]).max(0.0);
+        gap(ex, 0).hypot(gap(ez, 1)) > reach.radius
+    });
+    if meets_hole || beyond_reach {
+        return true;
+    }
+    (far::FINEST_LEVEL..=far::root_level_for(reach.radius)).any(|level| {
+        let patch = PatchKey::containing(level, x, z);
+        let [px, pz] = patch.origin();
+        let size = patch.size();
+        drawn(patch) && x + side <= px + size && z + side <= pz + size
+    })
+}
+
+/// [`ask_order`]'s last class: ground the voxels will draw.
+const VOXELS_WILL_DRAW: u8 = 2;
+
+/// **The order the selection asks for missing patches in** (#465), as a
+/// key to sort by -- the lower first, then the patch's own key (finest
+/// first, rule 1):
+///
+/// - `0`: ground nothing `drawn` covers any of -- a hole until it comes.
+///   After a jump that is the old box's ground, which its voxels drew and
+///   let go of: the far band's holes after a jump of 1 to 1.5 km.
+/// - `1`: ground outside `box_wanted`, the box the voxels draw once loaded:
+///   the far terrain's own for as long as the eye stays.
+/// - `2` ([`VOXELS_WILL_DRAW`]): ground inside it -- the far terrain's only
+///   until the voxels draw it (after a jump, `streaming::opening_far_hole`;
+///   or a strip whose stand-in is not generated yet). Asked for behind
+///   everything, in the prefetch's queue.
+///
+/// By key alone the finest came first, and after a jump the finest patches
+/// over the box -- ground the voxels were about to draw -- went ahead of
+/// the horizon's.
+///
+/// `top` is the roots' level (`far::root_level_for`): a patch is covered
+/// by any drawn patch up to there, and covers in part any drawn one under
+/// it, whatever the drawn set's own coarsest level.
+fn ask_order(
+    drawn: &HashSet<PatchKey>,
+    box_wanted: Hole,
+    top: u32,
+) -> impl Fn(PatchKey) -> u8 + '_ {
+    // Every patch some drawn patch lies in: covered in part.
+    let over_drawn: HashSet<PatchKey> = drawn.iter().flat_map(|&k| ancestors(k, top)).collect();
+    move |k: PatchKey| {
+        let covered = drawn.contains(&k)
+            || over_drawn.contains(&k)
+            || ancestors(k, top).any(|a| drawn.contains(&a));
+        let [ox, oz] = k.origin().map(|o| o as f64);
+        if !covered {
+            0
+        } else if !within(box_wanted, [ox, oz], k.size() as f64) {
+            1
+        } else {
+            VOXELS_WILL_DRAW
+        }
     }
 }
 
@@ -1395,6 +1621,52 @@ impl FarStreaming {
         self.plan.settled()
     }
 
+    /// **Whether the far terrain takes over the ground of `node`**, a voxel
+    /// node whose space has left the voxels' box (#465,
+    /// `NodeStreaming::hand_over`): a patch it draws holds all of the
+    /// node's square, outside its hole -- or it never will draw there,
+    /// and nothing is worth waiting for: it is off, the square is in its
+    /// hole across the ground (the node is over or under the box), or it
+    /// is beyond the far terrain's reach.
+    ///
+    /// Asked after [`update`](Self::update), so a patch counts in the very
+    /// frame it is drawn: the node leaves in that frame, and the ground is
+    /// drawn by one of the two in every frame.
+    pub fn takes_over(&self, node: NodeKey) -> bool {
+        far_takes_over(
+            FarReach {
+                on: self.plan.quality.detail().is_some(),
+                hole: self.plan.hole(),
+                eye: self.plan.selected_at,
+                radius: self.plan.radius,
+            },
+            |p| self.slots.contains_key(&p),
+            node,
+        )
+    }
+
+    /// How far from the eye the far terrain is drawn without a gap, in
+    /// blocks ([`drawn_to`], issue #491): [`FAR_VIEW_RADIUS`] once all the
+    /// selection wants is drawn or stood in for, no farther than the
+    /// voxels' edge while there is none there. What the edge fog follows
+    /// (`NodeStreaming::fog_reach`).
+    pub fn drawn_to(&self) -> f64 {
+        self.plan.drawn_to
+    }
+
+    /// Patches held, patches still generating, and patches the renderer
+    /// draws: a test waiting for [`settled`](Self::settled) gives up only
+    /// when none of these has moved for its whole budget, so a machine
+    /// that is merely busy is not taken for one that is stuck (#488).
+    #[cfg(test)]
+    pub fn progress(&self) -> (usize, usize, usize) {
+        (
+            self.plan.heights.len(),
+            self.plan.in_flight.len(),
+            self.slots.len() + self.standin_slots.len(),
+        )
+    }
+
     /// Work the selection out again on the next [`update`](Self::update),
     /// however little the eye has moved. The slack already makes it the
     /// eye's own; a finished frame asks anyway, so that what it compares
@@ -1510,6 +1782,10 @@ impl FarStreaming {
             Count::FarAsks,
             (step.promote.len() + step.request.len() + step.prefetch.len()) as u64,
         );
+        // What no worker has taken of what is of no use any more is not
+        // generated (#465).
+        let cancelled = self.pool.cancel(&step.cancel);
+        self.plan.cancelled(&cancelled);
         for key in step.promote {
             self.pool.promote(key);
         }
@@ -2508,6 +2784,452 @@ mod tests {
         assert_eq!(sim.standin, next, "the next stand-in never took over");
     }
 
+    // --- After a jump (#465), without a GPU ------------------------------
+
+    /// How the voxels' box opens after a jump, as `NodeStreaming::voxel_box`
+    /// hands it to the far terrain: modelled, frame by frame.
+    #[derive(Clone, Copy, Debug)]
+    enum Opens {
+        /// The whole box on the frame of the jump (main before #465).
+        AtOnce,
+        /// What the old box and the new one share, then the whole box
+        /// `after` frames on: a jump short enough for the boxes to overlap,
+        /// a strip's hand-over (#318).
+        Strip { after: usize },
+        /// Behind the voxels' frontier: a box round the camera's chunk,
+        /// grown 2 chunks every `every` frames (`FRONTIER_STEP`), half as
+        /// high as wide -- and the whole box from frame `end` on, when
+        /// the search is final and all it sees is drawn (#465).
+        Frontier { every: usize, end: usize },
+    }
+
+    /// The jump's two eyes: home, and `away` blocks off along the low
+    /// flight's look, level, above the ground there -- where
+    /// `reload::reload` puts them.
+    fn jump_eyes(gen: &WorldGen, away: f64) -> ([f64; 3], [f64; 3]) {
+        let home = [8.0, 120.0, 8.0];
+        let n = (1.0f64 + 0.09).sqrt();
+        let (x, z) = (home[0] + away / n, home[2] + 0.3 * away / n);
+        let ground = gen.surface_height(x.floor() as i32, z.floor() as i32) as f64;
+        (home, [x, home[1].max(ground + 10.0), z])
+    }
+
+    /// A box in chunks, `(min, max)`, `max` exclusive.
+    type Chunks = ([i32; 3], [i32; 3]);
+
+    fn chunk_box(eye: [f64; 3]) -> Chunks {
+        node::covered_box_3d(
+            ChunkCoord::from_world_pos(eye.map(|v| v as f32)),
+            node::DEFAULT_RING_SCHEDULE,
+        )
+    }
+
+    fn chunks_meet(a: Chunks, b: Chunks) -> Chunks {
+        let min = [0, 1, 2].map(|i| a.0[i].max(b.0[i]));
+        let max = [0, 1, 2].map(|i| a.1[i].min(b.1[i]));
+        if (0..3).all(|i| min[i] < max[i]) {
+            (min, max)
+        } else {
+            ([0; 3], [0; 3])
+        }
+    }
+
+    /// The voxels' box `f` frames after the jump to `home`, from the box
+    /// `away` it left.
+    fn opened(opens: Opens, f: usize, home: [f64; 3], away: Chunks) -> VoxelBox {
+        let want = chunk_box(home);
+        let drawn = match opens {
+            Opens::AtOnce => want,
+            Opens::Strip { after } if f >= after => want,
+            Opens::Strip { .. } => chunks_meet(away, want),
+            Opens::Frontier { end, .. } if f >= end => want,
+            Opens::Frontier { every, .. } => {
+                let c = ChunkCoord::from_world_pos(home.map(|v| v as f32));
+                let w = (f / every) as i32 * 2;
+                let frontier = if w == 0 {
+                    ([0; 3], [0; 3])
+                } else {
+                    (
+                        [c.x - w, c.y - w / 2, c.z - w],
+                        [c.x + 1 + w, c.y + 1 + w / 2, c.z + 1 + w],
+                    )
+                };
+                let met = chunks_meet(frontier, want);
+                if met == want {
+                    want
+                } else {
+                    met
+                }
+            }
+        };
+        VoxelBox {
+            wanted: hole_in_blocks(want),
+            drawn: hole_in_blocks(drawn),
+        }
+    }
+
+    /// Whether `key`'s square of ground lies inside `hole`'s, across the
+    /// ground only.
+    fn ground_inside(key: PatchKey, hole: Hole) -> bool {
+        let [ox, oz] = key.origin().map(|o| o as f64);
+        let size = key.size() as f64;
+        hole.min[0] <= ox
+            && ox + size <= hole.max[0]
+            && hole.min[2] <= oz
+            && oz + size <= hole.max[2]
+    }
+
+    /// What one replayed jump showed, in frames after it.
+    #[derive(Debug, Default)]
+    struct JumpRun {
+        /// From when every patch the finished frame draws outside the box
+        /// is covered by something drawn: the far band without holes.
+        far_covered: Option<usize>,
+        /// From when every one of them is drawn itself: the far band
+        /// finished.
+        far_done: Option<usize>,
+        /// Frames in which some of the box the voxels did not draw yet
+        /// had no far patch over it: nothing at all drawn there.
+        interior_uncovered: usize,
+        /// From when the plan had nothing more to do.
+        settled: Option<usize>,
+        /// Patches generated after the jump; of them, inside the box the
+        /// voxels want, and inside the part they drew when it arrived.
+        generated: usize,
+        in_box: usize,
+        swallowed: usize,
+        frames: usize,
+    }
+
+    /// Settle at `away` blocks off, jump home, open the box as `opens`
+    /// says, and follow the far terrain frame by frame through `pool`
+    /// until it has nothing left to do (or `cap` frames).
+    fn far_jump(
+        radius: f64,
+        scale: f64,
+        away: f64,
+        opens: Opens,
+        pool: PoolModel,
+        cap: usize,
+    ) -> JumpRun {
+        let gen = WorldGen::new(cubara_world::World::new().seed());
+        let (home, off) = jump_eyes(&gen, away);
+        let mut sim = Sim::at_scale(radius, voxel_hole(off.map(|v| v as f32)), pool, scale);
+        sim.settle(off);
+        let away_box = chunk_box(off);
+        let want = hole_in_blocks(chunk_box(home));
+        let finished: Vec<PatchKey> = {
+            let mut v: Vec<PatchKey> = sim.exact_holed(home, want).into_iter().collect();
+            v.sort();
+            v
+        };
+        // The finest patches over the box: what has to be drawn by one or
+        // the other.
+        let interior: Vec<PatchKey> = finest_patches_between(
+            want,
+            Hole {
+                min: [0.0; 3],
+                max: [0.0; 3],
+            },
+        );
+        let mut run = JumpRun::default();
+        if std::env::var("JUMP_DEBUG").is_ok() {
+            let uncovered: Vec<PatchKey> = finished
+                .iter()
+                .copied()
+                .filter(|&k| !covered(&sim.shown, k))
+                .collect();
+            let away_hole = hole_in_blocks(away_box);
+            let in_away = finished
+                .iter()
+                .filter(|&&k| {
+                    let [ox, oz] = k.origin().map(|o| o as f64);
+                    let size = k.size() as f64;
+                    ox < away_hole.max[0]
+                        && away_hole.min[0] < ox + size
+                        && oz < away_hole.max[2]
+                        && away_hole.min[2] < oz + size
+                })
+                .count();
+            println!(
+                "away {away}: {} finished patches, {} meet the old box, {} not covered before the jump: {:?}; shown {}",
+                finished.len(),
+                in_away,
+                uncovered.len(),
+                &uncovered[..uncovered.len().min(8)],
+                sim.shown.len()
+            );
+        }
+        let mut covered_since = None;
+        let mut done_since = None;
+        for f in 0..cap {
+            sim.voxels = opened(opens, f, home, away_box);
+            let done = sim.pool.tick();
+            run.generated += done.len();
+            for &k in &done {
+                run.in_box += usize::from(ground_inside(k, sim.voxels.wanted));
+                run.swallowed += usize::from(ground_inside(k, sim.voxels.drawn));
+            }
+            sim.frame(home, done);
+            let all_covered = finished.iter().all(|&k| covered(&sim.shown, k));
+            covered_since = if all_covered {
+                covered_since.or(Some(f))
+            } else {
+                None
+            };
+            let all_done = finished.iter().all(|k| sim.shown.contains(k));
+            done_since = if all_done {
+                done_since.or(Some(f))
+            } else {
+                None
+            };
+            let hole = sim.voxels.drawn;
+            if interior
+                .iter()
+                .any(|&k| !ground_inside(k, hole) && !covered(&sim.shown, k))
+            {
+                run.interior_uncovered += 1;
+            }
+            run.frames = f + 1;
+            if sim.voxels.drawn == sim.voxels.wanted
+                && sim.plan.settled()
+                && sim.pool.queued() == 0
+                && sim.pool.busy.is_empty()
+            {
+                run.settled = Some(f);
+                break;
+            }
+        }
+        run.far_covered = covered_since;
+        run.far_done = done_since;
+        run
+    }
+
+    /// **After a jump the far terrain is as quick as with the box handed
+    /// over at once** (#465), while it draws the voxels' box behind their
+    /// frontier: it asks for the ground the voxels will draw behind the
+    /// rest ([`ask_order`]), and what their box has swallowed by the time a
+    /// worker would take it is not generated (`Step::cancel`). Replayed
+    /// without a GPU, the voxels' box opening behind a frontier that
+    /// reaches it in 7 s: as quick as the M3's one far worker (two patches
+    /// a frame), the far band is finished no later; on a machine ten times
+    /// slower (a patch every ten frames), no more is generated.
+    ///
+    /// Red without either change (#472 as it was): the box's finest
+    /// patches went first, by key, and were generated whether or not the
+    /// frontier had passed them -- the far band later, and more work.
+    #[test]
+    fn after_a_jump_the_far_terrain_is_as_quick_as_with_the_box_handed_over_at_once() {
+        // Far enough to leave the box behind, near enough for the far
+        // terrain at the old eye to reach the new box at the tests' radius.
+        let away = 2500.0;
+        let opening = Opens::Frontier { every: 6, end: 420 };
+        let run = |opens, pool| far_jump(TEST_RADIUS, FAR_QUAD_SCALE, away, opens, pool, 6000);
+        let (at_once, opened) = (
+            run(Opens::AtOnce, PoolModel::new(2, 1)),
+            run(opening, PoolModel::new(2, 1)),
+        );
+        println!("quick: at once {at_once:?}\nquick: opened {opened:?}");
+        assert!(
+            at_once.far_done.is_some() && opened.far_done <= at_once.far_done,
+            "the far band finished at frame {:?} with the box opening, {:?} with it handed over",
+            opened.far_done,
+            at_once.far_done
+        );
+        // Not vacuous: the far terrain drew the box's ground, and asked for
+        // some of it.
+        assert!(opened.in_box > 0, "nothing of the box was generated");
+        let (at_once, opened) = (
+            run(Opens::AtOnce, PoolModel::new(1, 10)),
+            run(opening, PoolModel::new(1, 10)),
+        );
+        println!("slow: at once {at_once:?}\nslow: opened {opened:?}");
+        assert!(
+            opened.generated <= at_once.generated,
+            "{} patches generated with the box opening, {} with it handed over",
+            opened.generated,
+            at_once.generated
+        );
+        assert!(
+            opened.settled.is_some(),
+            "the slow far terrain never settled"
+        );
+    }
+
+    /// **The far terrain asks for ground nothing drawn covers first, then
+    /// its own, and ground the voxels will draw last** ([`ask_order`],
+    /// #465).
+    #[test]
+    fn the_far_asks_for_uncovered_ground_first_and_the_voxels_box_last() {
+        let drawn: HashSet<PatchKey> = [PatchKey::new(5, 0, 0)].into_iter().collect();
+        let box_wanted = Hole {
+            min: [0.0, -1000.0, 0.0],
+            max: [384.0, 1000.0, 384.0],
+        };
+        // The roots' level: above every patch here, as in the game.
+        let top = 10;
+        let order = ask_order(&drawn, box_wanted, top);
+        // Under the drawn patch and in the box: the voxels', soon.
+        assert_eq!(order(PatchKey::new(3, 0, 0)), VOXELS_WILL_DRAW);
+        // Under it and out of the box: the far terrain's own.
+        assert_eq!(order(PatchKey::new(3, 3, 3)), 1);
+        assert_eq!(order(PatchKey::new(3, 1, 0)), 1, "half in the box");
+        // Over it: covered in part, the far terrain's own.
+        assert_eq!(order(PatchKey::new(6, 0, 0)), 1);
+        // Nothing drawn over any of it: first, in the box or not.
+        assert_eq!(order(PatchKey::new(3, 10, 0)), 0);
+        let nothing = HashSet::new();
+        assert_eq!(
+            ask_order(&nothing, box_wanted, top)(PatchKey::new(3, 0, 0)),
+            0
+        );
+    }
+
+    /// The pool forgets the cancelled jobs no worker has taken, in either
+    /// queue, and nothing else (#465).
+    #[test]
+    fn the_pool_forgets_only_the_cancelled_jobs_no_worker_has_taken() {
+        let gen = WorldGen::new(7);
+        let job = |k: PatchKey| (0u64, gen, k, None, None);
+        let (a, b, c, d) = (
+            PatchKey::new(3, 0, 0),
+            PatchKey::new(3, 1, 0),
+            PatchKey::new(3, 2, 0),
+            PatchKey::new(3, 3, 0),
+        );
+        let mut q = Queues::default();
+        q.push(job(a), Urgency::Now);
+        q.push(job(b), Urgency::Ahead);
+        q.push(job(c), Urgency::Now);
+        q.push(job(d), Urgency::Ahead);
+        assert_eq!(q.take().map(|j| j.2), Some(a), "a worker took it");
+        let never = PatchKey::new(3, 9, 9);
+        assert_eq!(q.cancel(&[never, b, a, c]), vec![b, c]);
+        assert_eq!(q.take().map(|j| j.2), Some(d));
+        assert!(q.take().is_none());
+    }
+
+    /// **The far terrain takes over a voxel node's ground** only once a
+    /// patch it draws holds all of the node's square -- or when it never
+    /// will: off, the square in its hole (the node over or under the
+    /// box), or beyond its reach ([`far_takes_over`], #465).
+    #[test]
+    fn the_far_terrain_takes_over_a_nodes_ground_once_it_draws_all_of_it() {
+        let hole = Hole {
+            min: [-1024.0, -1000.0, -1024.0],
+            max: [1024.0, 1000.0, 1024.0],
+        };
+        let reach = FarReach {
+            on: true,
+            hole: Some(hole),
+            eye: Some([0.0, 100.0, 0.0]),
+            radius: 4096.0,
+        };
+        // A level-3 node 1,280 blocks out: in the finest patch (3, 5, 0).
+        let node = NodeKey::new(3, [10, 0, 0]);
+        let none = |_: PatchKey| false;
+        assert!(
+            !far_takes_over(reach, none, node),
+            "nothing drawn: it waits"
+        );
+        let fine = PatchKey::new(3, 5, 0);
+        assert!(far_takes_over(reach, |p| p == fine, node));
+        assert!(
+            far_takes_over(reach, |p| p == PatchKey::new(6, 0, 0), node),
+            "a coarser one"
+        );
+        assert!(
+            !far_takes_over(reach, |p| p == PatchKey::new(3, 4, 0), node),
+            "a patch beside it"
+        );
+        // A level-2 node straddles no patch line, but a drawn patch must
+        // hold it whole: the finest one it is in.
+        let small = NodeKey::new(2, [20, 0, 1]);
+        assert!(far_takes_over(reach, |p| p == fine, small));
+        // Never drawn by the far terrain: nothing to wait for.
+        assert!(
+            far_takes_over(FarReach { on: false, ..reach }, none, node),
+            "off"
+        );
+        let over_the_box = NodeKey::new(3, [0, 40, 0]);
+        assert!(
+            far_takes_over(reach, none, over_the_box),
+            "in the hole across the ground"
+        );
+        let far_off = NodeKey::new(3, [400, 0, 0]);
+        assert!(
+            far_takes_over(reach, none, far_off),
+            "beyond the far terrain's reach"
+        );
+        // Before any selection, the reach is not known: it waits.
+        assert!(!far_takes_over(
+            FarReach { eye: None, ..reach },
+            none,
+            far_off
+        ));
+    }
+
+    /// **What the far terrain does after a jump** (#465), replayed without
+    /// a GPU: how long the far band has holes, how long until it is
+    /// finished and the plan has nothing left to do, and how much of what
+    /// the far worker generated was inside the voxels' box. Asserts
+    /// nothing.
+    #[test]
+    #[ignore = "a report, minutes at the game's radius: cargo test -p cubara --release far_jump_report -- --ignored --nocapture"]
+    fn far_jump_report() {
+        let s =
+            |f: Option<usize>| f.map_or("   -".to_string(), |f| format!("{:5.2}", f as f64 / 60.0));
+        let only: Option<f64> = std::env::var("JUMP_AWAY").ok().and_then(|v| v.parse().ok());
+        for (radius, name) in [
+            (TEST_RADIUS, "test radius"),
+            (FAR_VIEW_RADIUS, "game radius"),
+        ] {
+            if std::env::var("JUMP_GAME_ONLY").is_ok() && radius != FAR_VIEW_RADIUS {
+                continue;
+            }
+            for away in [1000.0, 1500.0, 5000.0, 20000.0] {
+                if only.is_some_and(|o| o != away) {
+                    continue;
+                }
+                let rules: Vec<(&str, Opens)> = if away < 2000.0 {
+                    vec![("strip, 6 s", Opens::Strip { after: 360 })]
+                } else {
+                    vec![
+                        ("at once", Opens::AtOnce),
+                        ("frontier, 7 s", Opens::Frontier { every: 6, end: 420 }),
+                    ]
+                };
+                for (rule, opens) in rules {
+                    for (pool, workers, service) in [
+                        ("1 x 1 frame", 1, 1),
+                        ("2 x 1 frame", 2, 1),
+                        ("1 x 10 frames", 1, 10),
+                    ] {
+                        let r = far_jump(
+                            radius,
+                            FAR_QUAD_SCALE,
+                            away,
+                            opens,
+                            PoolModel::new(workers, service),
+                            6000,
+                        );
+                        println!(
+                            "{name}, {away:>6} blocks, {rule:<14} {pool:<13}: far covered {} s, finished {} s, settled {} s; \
+                             box uncovered in {} frames; generated {} ({} in the box, {} already drawn by the voxels)",
+                            s(r.far_covered),
+                            s(r.far_done),
+                            s(r.settled),
+                            r.interior_uncovered,
+                            r.generated,
+                            r.in_box,
+                            r.swallowed,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     // --- The plan without a GPU (#398, rule 6) --------------------------
 
     use std::cell::RefCell;
@@ -2584,6 +3306,19 @@ mod tests {
 
         fn queued(&self) -> usize {
             self.now.len() + self.ahead.len()
+        }
+
+        /// What [`Pool::cancel`] does: the queued ones of `keys` forgotten,
+        /// returned in `keys`' order; a busy one still finishes.
+        fn cancel(&mut self, keys: &[PatchKey]) -> Vec<PatchKey> {
+            let gone: Vec<PatchKey> = keys
+                .iter()
+                .copied()
+                .filter(|k| self.now.contains(k) || self.ahead.contains(k))
+                .collect();
+            self.now.retain(|k| !gone.contains(k));
+            self.ahead.retain(|k| !gone.contains(k));
+            gone
         }
 
         /// One frame passes: what finished.
@@ -2761,6 +3496,8 @@ mod tests {
                 }
                 self.standin_box = Some(strip);
             }
+            let cancelled = self.pool.cancel(&step.cancel);
+            self.plan.cancelled(&cancelled);
             self.pool.apply(step);
         }
 
@@ -3007,6 +3744,21 @@ mod tests {
         sim.settle(start);
         assert_eq!(sim.shown, sim.exact(start));
         assert!(sim.shown.len() > 100, "{} patches", sim.shown.len());
+        // And it is drawn to its radius, exactly: where the fog then ends
+        // (issue #491, `drawn_to`).
+        assert_eq!(sim.plan.drawn_to, TEST_RADIUS);
+        // Flying on from there, no frame's far terrain has a gap near the
+        // eye: the prefetch has what the selection comes to want, and a
+        // patch asked for late has a drawn one over or under it meanwhile.
+        for eye in low_flight(30) {
+            let done = sim.pool.flush();
+            sim.frame(eye, done);
+            assert!(
+                sim.plan.drawn_to >= 0.5 * TEST_RADIUS,
+                "at {eye:?} the far terrain is drawn only to {}",
+                sim.plan.drawn_to
+            );
+        }
     }
 
     /// **At the game's quad scale the plan settles, on the exact
@@ -3510,6 +4262,82 @@ mod tests {
 
     /// A patch taken in is not "settled" until a selection has seen it; and
     /// clearing forgets what was being generated.
+    /// **How far the far terrain is drawn is the distance to its nearest
+    /// gap** (issue #491, [`drawn_to`]): nothing while the ground at the eye
+    /// is missing, the whole reach once every wanted patch is drawn or has a
+    /// drawn patch over or under it -- and a patch missing far off costs
+    /// only the distance beyond it, not all of it.
+    #[test]
+    fn the_far_terrain_is_drawn_as_far_as_its_nearest_gap() {
+        let eye = [100.0, 80.0, 100.0];
+        let radius = 50_000.0;
+        let near = PatchKey::containing(2, 100, 100);
+        let side = near.size();
+        let beside = PatchKey::new(2, near.x + 1, near.z);
+        let far_off = PatchKey::new(2, near.x + 40, near.z);
+        let wanted = [near, beside, far_off];
+        let set = |keys: &[PatchKey]| keys.iter().copied().collect::<HashSet<_>>();
+
+        // Nothing wanted is no far terrain; nothing drawn is none at the eye.
+        assert_eq!(drawn_to(&[], &set(&wanted), eye, radius), 0.0);
+        assert_eq!(drawn_to(&wanted, &HashSet::new(), eye, radius), 0.0);
+        // All of it drawn: the whole reach, exactly.
+        assert_eq!(drawn_to(&wanted, &set(&wanted), eye, radius), radius);
+        // The patch beside the eye's missing: as far as its near edge.
+        let to_beside = (beside.origin()[0] as f64) - eye[0];
+        assert_eq!(
+            drawn_to(&wanted, &set(&[near, far_off]), eye, radius),
+            to_beside
+        );
+        // The one far off missing: as far as that, not back to the voxels.
+        let to_far_off = (far_off.origin()[0] as f64) - eye[0];
+        assert_eq!(
+            drawn_to(&wanted, &set(&[near, beside]), eye, radius),
+            to_far_off
+        );
+        assert!(to_far_off > 30.0 * side as f64);
+        // A coarser patch drawn over a missing one stands in for it, and so
+        // do finer ones under it (#262's rule, `draw_set`).
+        let parent = PatchKey::new(3, beside.x >> 1, beside.z >> 1);
+        let child = beside.children()[0];
+        for stand_in in [parent, child] {
+            assert_eq!(
+                drawn_to(&wanted, &set(&[near, far_off, stand_in]), eye, radius),
+                radius,
+                "{stand_in:?} draws the ground of {beside:?}"
+            );
+        }
+    }
+
+    /// **A plan that has not begun is drawn nowhere beyond the voxels**
+    /// (issue #491): what `NodeStreaming::fog_reach` reads at a cold start,
+    /// with the far terrain off, and in a new world. A settled one is drawn
+    /// to its radius (`a_settled_plan_shows_the_exact_selection`).
+    #[test]
+    fn a_cold_plan_is_drawn_nowhere_beyond_the_voxels() {
+        let (mut sim, start) = sim_at_start(PoolModel::new(4, 2));
+        assert_eq!(sim.plan.drawn_to, 0.0, "before the first selection");
+        sim.frame(start, Vec::new());
+        // Asked for, none generated: the nearest gap is the first patch
+        // past the voxels' box, so the land ends at the voxels' edge.
+        let edge = (crate::streaming::render_radius_chunks() * 16) as f32;
+        assert!(
+            sim.plan.drawn_to <= f64::from(edge),
+            "{}",
+            sim.plan.drawn_to
+        );
+        assert_eq!(crate::streaming::drawn_reach(edge, sim.plan.drawn_to), edge);
+        // The far terrain off: nothing wanted, nothing drawn.
+        sim.plan.drawn_to = 1.0;
+        sim.plan.quality = FarQuality::Off;
+        sim.plan.reselect();
+        sim.frame(start, Vec::new());
+        assert_eq!(sim.plan.drawn_to, 0.0, "off");
+        sim.plan.drawn_to = 1.0;
+        sim.plan.clear();
+        assert_eq!(sim.plan.drawn_to, 0.0, "a new world");
+    }
+
     #[test]
     fn settled_means_nothing_generating_and_nothing_unseen() {
         let (mut sim, start) = sim_at_start(PoolModel::new(4, 2));
@@ -3636,7 +4464,9 @@ mod tests {
                 far_quad_scale: FAR_QUAD_SCALE,
                 far_trees: true,
                 morph: true,
+                transition: cubara_render::Transition::Morph,
                 swap_fade: cubara_render::FADE,
+                rings: crate::ring_schedule::Rings::GAME,
             };
             let frames = (seconds * 60.0) as u32;
             let eye = |f: u32| eye_at(&flight, f as f32 / 60.0).map(f64::from);
@@ -3908,7 +4738,9 @@ mod tests {
                     far_quad_scale: FAR_QUAD_SCALE,
                     far_trees: true,
                     morph: true,
+                    transition: cubara_render::Transition::Morph,
                     swap_fade: cubara_render::FADE,
+                    rings: crate::ring_schedule::Rings::GAME,
                 };
                 let frames = (seconds * 60.0) as u32;
                 let eye = |f: u32| eye_at(&flight, f as f32 / 60.0).map(f64::from);

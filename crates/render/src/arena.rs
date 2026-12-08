@@ -22,7 +22,7 @@
 
 use std::collections::BTreeMap;
 
-use cubara_voxel::{build_mesh_bounded, Chunk, Mesh, MeshContext, Vertex};
+use cubara_voxel::{build_mesh_bounded, Chunk, CoverVertex, LateCover, Mesh, MeshContext, Vertex};
 
 use crate::anchor::{self, Anchor, NodeBox};
 use crate::culling::{Aabb, Frustum};
@@ -279,15 +279,23 @@ struct NodeSlot {
     /// rebase rewrites the lifted origin rather than undoing the lift
     /// (`docs/PHASE3_ARCHITECTURE.md` §7, review finding S2).
     lift: f32,
+    /// Where the node shows while a detail swap dissolves (issue #492;
+    /// [`crate::dissolve`]): [`FULL`](crate::dissolve::FULL) for every node
+    /// not dissolving, which [`ChunkArena::prepare`] draws with the frame's
+    /// own pipeline.
+    cover: [f32; 2],
+    /// The cover pass's own copy of this node's rising tops (issue #423;
+    /// [`cubara_voxel::LateCover`]): how many vertices and indices of it
+    /// follow the node's own in the two buffers -- at `base_vertex +
+    /// vertex_len` and `first_index + index_count`, one allocation with
+    /// them -- which the main pass never draws. Both 0 for a node with
+    /// nothing to cover, which the cover pass never draws.
+    late_vertices: u32,
+    late_indices: u32,
     /// The most any top face of this node rises when it is drawn late
-    /// ([`Vertex::rise`], issue #423), in blocks: 0 for a node with nothing
-    /// to cover, which the cover pass never draws, and how far up its
+    /// ([`cubara_voxel::LateCover::max_rise`]), in blocks: how far up its
     /// culling box grows while it is late.
     max_rise: u32,
-    /// The top faces that rise, as `(first_index, index_count)` in the
-    /// arena's index buffer ([`Mesh::rising_tops`]): what the cover pass
-    /// draws of this node.
-    rising_tops: (u32, u32),
 }
 
 impl NodeSlot {
@@ -577,15 +585,34 @@ pub struct ChunkArena {
     /// (anchor-relative), for [`morph_may_tilt`] in [`prepare`](Self::prepare):
     /// set every frame with the camera ([`set_morph`](Self::set_morph)).
     morph: [(Option<(f32, f32)>, glam::Vec3); 4],
-    /// The range of origin slots [`set_lift`](Self::set_lift) changed since
-    /// the last [`flush_lifts`](Self::flush_lifts), inclusive.
-    lifted: Option<(u32, u32)>,
+    /// The origin slots [`set_lift`](Self::set_lift) changed since the last
+    /// [`flush_lifts`](Self::flush_lifts): one bit a slot.
+    lifted: LiftedSlots,
+
+    /// One cover per origin slot (issue #492; [`crate::dissolve`]): read by
+    /// `dissolve.wgsl` only, and only for the nodes drawn through it, whose
+    /// cover [`set_cover`](Self::set_cover) wrote -- so a slot's entry is
+    /// not written when a node takes it.
+    covers_buffer: wgpu::Buffer,
+    covers_bind_group: wgpu::BindGroup,
+    /// The CPU copy of `covers_buffer`, and the range of it changed since
+    /// the last [`flush_covers`](Self::flush_covers), inclusive.
+    covers: Vec<[f32; 2]>,
+    covered: Option<(u32, u32)>,
+    /// Per-frame scratch: the draws of the nodes in view that are
+    /// dissolving, which [`prepare`](Self::prepare) puts after the others
+    /// in `visible` and the indirect buffer.
+    dissolving: Vec<DrawIndexedIndirect>,
+    /// How many of `visible`'s draws, the last ones, are dissolving nodes'.
+    dissolving_draws: u32,
     /// The distance morph's parameters as [`set_morph`](Self::set_morph)
     /// last had them: what [`crate::late::late_rise`] reads.
     morph_params: crate::render::MorphParams,
-    /// The cover pass (issue #423, [`crate::late`]): the draws of the late
-    /// nodes' top faces built by [`prepare`](Self::prepare), in draw order.
-    covers: Vec<CoverDraw>,
+    /// The cover pass (issue #423, [`crate::late`]): how many of `visible`'s
+    /// draws, after the `visible_draws` of the main pass, are late nodes'
+    /// covers -- listed by [`prepare`](Self::prepare) in the same indirect
+    /// buffer. 0 at rest.
+    late_cover_draws: u32,
     /// How late each node stands, by slot (`node_late` in `cover.wgsl` and
     /// `trees.wgsl`, the origins group's second binding): the CPU copy of
     /// `late_buffer`, and the slots the last [`prepare`](Self::prepare) set,
@@ -596,12 +623,126 @@ pub struct ChunkArena {
     late_buffer: wgpu::Buffer,
 }
 
-/// One late node's top faces for the cover pass ([`ChunkArena::encode_covers`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CoverDraw {
-    first_index: u32,
-    index_count: u32,
-    base_vertex: i32,
+/// **The origin slots a lift changed** since the last flush (#380, #477):
+/// one bit a slot of the origins buffer, and the range of words any is in,
+/// so a flush looks at no word outside it. Slots are reused
+/// last-in-first-out (`NodeIndexAllocator`), so after some streaming the
+/// sliding nodes' slots are scattered, and the range between the lowest and
+/// the highest -- what one write of it covers -- tends towards the whole
+/// used prefix, up to [`MAX_NODES`] x 16 bytes, every frame of a slide.
+#[derive(Clone, Debug)]
+struct LiftedSlots {
+    bits: Vec<u64>,
+    /// The words of `bits` any set bit is in, inclusive.
+    words: Option<(usize, usize)>,
+}
+
+/// What one [`ChunkArena::flush_lifts`] wrote (#477): the slots a slide
+/// changed; the slots written -- those, and the unchanged slots of any gap
+/// the flush closed ([`LIFT_MERGE_GAP`]); in how many writes; and the range
+/// from the lowest changed slot to the highest, which one write of it
+/// covers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LiftFlush {
+    pub changed: u32,
+    pub written: u32,
+    pub writes: u32,
+    pub span: u32,
+}
+
+impl LiftFlush {
+    /// The bytes written: a slot's origin is a `vec4<f32>`.
+    pub fn bytes(&self) -> u64 {
+        u64::from(self.written) * 16
+    }
+
+    /// The bytes one write of the range covers.
+    pub fn span_bytes(&self) -> u64 {
+        u64::from(self.span) * 16
+    }
+}
+
+/// Runs of changed slots no more than `gap` unchanged slots apart, written
+/// as one (#477): the slots between are written again from the arena's
+/// mirror, which changes nothing on the GPU, and the write they would have
+/// split off is saved. `runs` lowest first, as [`LiftedSlots::take_runs`]
+/// gives them; `u32::MAX` closes every gap, one write of the range.
+fn merge_runs(runs: &[(u32, u32)], gap: u32) -> Vec<(u32, u32)> {
+    let mut out: Vec<(u32, u32)> = Vec::with_capacity(runs.len());
+    for &(first, count) in runs {
+        match out.last_mut() {
+            Some((f, n)) if first - (*f + *n) <= gap => *n = first + count - *f,
+            _ => out.push((first, count)),
+        }
+    }
+    out
+}
+
+/// **How many unchanged slots a flush writes again to save a write**
+/// ([`merge_runs`], #477): runs of sliding slots at most this far apart go
+/// up in one `write_buffer`. wgpu makes a staging buffer for every write,
+/// so a write costs something of its own besides its bytes: on the M3, 2.3
+/// to 5.7 us a write, and a slot's 16 bytes about 1.7 ns
+/// (`lift_flush_cost_report`), so closing a gap is the cheaper up to some
+/// 1,400 to 3,400 slots. Scattered as the low flight's slides are -- 31
+/// sliding slots over 1,400 at p50, 115 over 1,790 at p99 -- that is one
+/// write a frame, 0.013 ms, where a write a run took 0.072 and 0.258 ms;
+/// with 2,000 sliding over every slot (#380's budget case), 0.037 ms
+/// against 4.97. **Chosen, not derived**: a power of two under the
+/// break-even, so that slides in clusters further apart than that -- where
+/// one write of the range would be mostly unchanged slots -- are written
+/// apart.
+pub const LIFT_MERGE_GAP: u32 = 1_024;
+
+impl LiftedSlots {
+    fn new() -> Self {
+        Self {
+            bits: vec![0; (MAX_NODES as usize).div_ceil(64)],
+            words: None,
+        }
+    }
+
+    fn set(&mut self, slot: u32) {
+        let w = slot as usize / 64;
+        self.bits[w] |= 1 << (slot % 64);
+        self.words = Some(match self.words {
+            Some((lo, hi)) => (lo.min(w), hi.max(w)),
+            None => (w, w),
+        });
+    }
+
+    fn clear(&mut self) {
+        if let Some((lo, hi)) = self.words.take() {
+            self.bits[lo..=hi].fill(0);
+        }
+    }
+
+    /// Every run of adjacent set slots, `(first, count)`, lowest first; all
+    /// cleared.
+    fn take_runs(&mut self) -> Vec<(u32, u32)> {
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        let Some((lo, hi)) = self.words.take() else {
+            return runs;
+        };
+        for w in lo..=hi {
+            let mut word = std::mem::take(&mut self.bits[w]);
+            while word != 0 {
+                let start = word.trailing_zeros();
+                let len = (word >> start).trailing_ones();
+                let first = (w * 64) as u32 + start;
+                match runs.last_mut() {
+                    Some((f, n)) if *f + *n == first => *n += len,
+                    _ => runs.push((first, len)),
+                }
+                word &= if start + len >= 64 {
+                    0
+                } else {
+                    !((1u64 << (start + len)) - 1)
+                };
+            }
+        }
+        runs
+    }
 }
 
 impl ChunkArena {
@@ -678,6 +819,23 @@ impl ChunkArena {
                 },
             ],
         });
+        // A vec2 per node (issue #492): 128 KiB, written only while a swap
+        // dissolves. One read-only storage buffer the vertex stage reads
+        // (`covers_bind_group_layout`).
+        let covers_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("chunk-arena-node-covers"),
+            size: MAX_NODES as u64 * 8,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let covers_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("chunk-arena-node-covers-bind-group"),
+            layout: &crate::render::covers_bind_group_layout(device),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: covers_buffer.as_entire_binding(),
+            }],
+        });
 
         Self {
             vertex_buffer,
@@ -701,9 +859,15 @@ impl ChunkArena {
             refused: 0,
             refused_nodes: std::collections::BTreeSet::new(),
             morph: [(None, glam::Vec3::ZERO); 4],
-            lifted: None,
+            lifted: LiftedSlots::new(),
+            covers_buffer,
+            covers_bind_group,
+            covers: vec![crate::dissolve::FULL; MAX_NODES as usize],
+            covered: None,
+            dissolving: Vec::new(),
+            dissolving_draws: 0,
             morph_params: crate::render::MorphParams::OFF,
-            covers: Vec::new(),
+            late_cover_draws: 0,
             late: vec![0.0; MAX_NODES as usize],
             late_slots: Vec::new(),
             late_buffer,
@@ -740,6 +904,12 @@ impl ChunkArena {
         &self.origins_bind_group
     }
 
+    /// The bind group for `@group(3)` in `dissolve.wgsl`: every node's
+    /// cover, by the slot its origin is read by (issue #492).
+    pub fn covers_bind_group(&self) -> &wgpu::BindGroup {
+        &self.covers_bind_group
+    }
+
     /// The render anchor every origin and culling box here is relative to.
     pub fn anchor(&self) -> Anchor {
         self.anchor
@@ -769,7 +939,7 @@ impl ChunkArena {
             self.origins[slot.node_index as usize] = slot.origin_entry(anchor);
         }
         // The used prefix goes up whole below, lifts and all.
-        self.lifted = None;
+        self.lifted.clear();
         // Every slot ever handed out, in one write; an empty arena writes
         // zero bytes, which wgpu ignores.
         let used = self.nodes.next as usize;
@@ -825,11 +995,47 @@ impl ChunkArena {
         mesh: &Mesh,
         local_aabb: Aabb,
     ) -> bool {
+        self.insert_covered(
+            queue,
+            id,
+            origin,
+            scale,
+            mesh,
+            &LateCover::default(),
+            local_aabb,
+        )
+    }
+
+    /// [`insert`](Self::insert), with the node's **late cover** (issue #423;
+    /// [`cubara_voxel::LateCover`]): the cover pass's own copy of the
+    /// corners of its tops that rise, 88 bytes a top, uploaded behind the
+    /// node's own vertices and indices in the same allocation -- so a node
+    /// and its cover come and go together, and the arena's usage counts
+    /// both. The main pass draws none of it (its draws end at the node's
+    /// own indices); the cover pass draws nothing else
+    /// ([`encode_late_covers`](Self::encode_late_covers)). An empty cover is
+    /// [`insert`](Self::insert) exactly: not a byte more.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_covered(
+        &mut self,
+        queue: &wgpu::Queue,
+        id: NodeId,
+        origin: [i32; 3],
+        scale: f32,
+        mesh: &Mesh,
+        late_cover: &LateCover,
+        local_aabb: Aabb,
+    ) -> bool {
         if self.slots.contains_key(&id) {
             return false;
         }
-        let vertex_len = mesh.vertices.len() as u32;
-        let index_count = mesh.indices.len() as u32;
+        let late_vertices = late_cover.vertices.len() as u32;
+        let late_indices = late_cover.indices.len() as u32;
+        // What is allocated: the node's own and its cover's, as one run.
+        let own_vertices = mesh.vertices.len() as u32;
+        let own_indices = mesh.indices.len() as u32;
+        let vertex_len = own_vertices + late_vertices;
+        let index_count = own_indices + late_indices;
 
         // Attempt all three up front and name every result, so a partial
         // failure below can free exactly what *did* succeed rather than
@@ -878,6 +1084,14 @@ impl ChunkArena {
         self.stamped.clear();
         self.stamped
             .extend(mesh.vertices.iter().map(|v| v.with_node_index(node_index)));
+        // The cover's corners behind them, stamped with the same slot: 16
+        // bytes each as a `Vertex` is, read by `cover.wgsl` alone.
+        self.stamped.extend(
+            late_cover
+                .vertices
+                .iter()
+                .map(|v| bytemuck::cast::<CoverVertex, Vertex>(v.with_node_index(node_index))),
+        );
         queue.write_buffer(
             &self.vertex_buffer,
             base_vertex as u64 * std::mem::size_of::<Vertex>() as u64,
@@ -888,6 +1102,13 @@ impl ChunkArena {
             first_index as u64 * std::mem::size_of::<u32>() as u64,
             bytemuck::cast_slice(&mesh.indices),
         );
+        if late_indices > 0 {
+            queue.write_buffer(
+                &self.index_buffer,
+                (first_index + own_indices) as u64 * std::mem::size_of::<u32>() as u64,
+                bytemuck::cast_slice(&late_cover.indices),
+            );
+        }
         // `.w` carries the node's scale (world units per lattice step, §5.2/
         // §5.3): 1.0 at level 0, exactly matching every chunk's implicit
         // scale before nodes existed; `mesh.wgsl` multiplies it into the
@@ -911,23 +1132,19 @@ impl ChunkArena {
             id,
             NodeSlot {
                 base_vertex,
-                vertex_len,
+                vertex_len: own_vertices,
                 first_index,
-                index_count,
+                index_count: own_indices,
                 aabb: place.relative_to(self.anchor),
                 place,
                 scale,
                 node_index,
                 face_indices: mesh.is_grouped_by_face().then_some(mesh.face_indices),
                 lift: 0.0,
-                max_rise: mesh.vertices.iter().map(|v| v.rise()).max().unwrap_or(0),
-                // A mesh not grouped by face is drawn whole: the shader
-                // draws only the tops that rise of what it is given.
-                rising_tops: mesh
-                    .rising_tops()
-                    .map_or((first_index, index_count), |(start, count)| {
-                        (first_index + start, count)
-                    }),
+                cover: crate::dissolve::FULL,
+                late_vertices,
+                late_indices,
+                max_rise: late_cover.max_rise(),
             },
         );
         true
@@ -949,10 +1166,7 @@ impl ChunkArena {
         slot.aabb = slot.culling_box(self.anchor);
         let i = slot.node_index;
         self.origins[i as usize] = slot.origin_entry(self.anchor);
-        self.lifted = Some(match self.lifted {
-            Some((lo, hi)) => (lo.min(i), hi.max(i)),
-            None => (i, i),
-        });
+        self.lifted.set(i);
     }
 
     /// Where `id` is drawn now, in blocks below its place (0 for a node not
@@ -970,17 +1184,77 @@ impl ChunkArena {
     }
 
     /// Upload the origins [`set_lift`](Self::set_lift) changed since the last
-    /// call, in one `write_buffer` of the range they span (#380's cost: "the
-    /// lifts are flushed in one write_buffer per frame from the arena's own
-    /// mirror, not one per node"). Nothing when none changed.
-    pub fn flush_lifts(&mut self, queue: &wgpu::Queue) {
-        let Some((lo, hi)) = self.lifted.take() else {
+    /// call, from the arena's own mirror (#380), runs of changed slots no
+    /// more than [`LIFT_MERGE_GAP`] apart in one `write_buffer` (#477).
+    /// Nothing when none changed. Returns what it wrote.
+    pub fn flush_lifts(&mut self, queue: &wgpu::Queue) -> LiftFlush {
+        self.flush_lifts_merging(queue, LIFT_MERGE_GAP)
+    }
+
+    /// [`flush_lifts`](Self::flush_lifts) closing gaps of up to `gap`
+    /// unchanged slots ([`merge_runs`]): 0 writes each run of adjacent
+    /// changed slots alone, `u32::MAX` the whole range in one write. The
+    /// game's is [`LIFT_MERGE_GAP`]; another is a measurement's
+    /// (`lift_flush_cost_report`).
+    pub fn flush_lifts_merging(&mut self, queue: &wgpu::Queue, gap: u32) -> LiftFlush {
+        let runs = self.lifted.take_runs();
+        let mut out = LiftFlush::default();
+        if let (Some(first), Some(last)) = (runs.first(), runs.last()) {
+            out.span = last.0 + last.1 - first.0;
+        }
+        out.changed = runs.iter().map(|&(_, count)| count).sum();
+        for (first, count) in merge_runs(&runs, gap) {
+            let written = &self.origins[first as usize..(first + count) as usize];
+            queue.write_buffer(
+                &self.origins_buffer,
+                u64::from(first) * 16,
+                bytemuck::cast_slice(written),
+            );
+            // What was handed to the write, not what was meant to be.
+            out.written += written.len() as u32;
+            out.writes += 1;
+        }
+        out
+    }
+
+    /// Show `id` where `cover` says (issue #492; [`crate::dissolve`]):
+    /// [`FULL`](crate::dissolve::FULL) is a node drawn everywhere, by the
+    /// frame's own pipeline; any other is drawn by the dissolve's. The
+    /// buffer catches up in one write per frame,
+    /// [`flush_covers`](Self::flush_covers). A no-op for a node not
+    /// resident.
+    pub fn set_cover(&mut self, id: NodeId, cover: [f32; 2]) {
+        let Some(slot) = self.slots.get_mut(&id) else {
+            return;
+        };
+        slot.cover = cover;
+        let i = slot.node_index;
+        self.covers[i as usize] = cover;
+        self.covered = Some(match self.covered {
+            Some((lo, hi)) => (lo.min(i), hi.max(i)),
+            None => (i, i),
+        });
+    }
+
+    /// Where `id` shows now ([`FULL`](crate::dissolve::FULL) for a node not
+    /// dissolving, or not resident).
+    pub fn cover(&self, id: NodeId) -> [f32; 2] {
+        self.slots
+            .get(&id)
+            .map_or(crate::dissolve::FULL, |slot| slot.cover)
+    }
+
+    /// Upload the covers [`set_cover`](Self::set_cover) changed since the
+    /// last call, in one `write_buffer` of the range they span. Nothing
+    /// when none changed -- every frame in which nothing dissolves.
+    pub fn flush_covers(&mut self, queue: &wgpu::Queue) {
+        let Some((lo, hi)) = self.covered.take() else {
             return;
         };
         queue.write_buffer(
-            &self.origins_buffer,
-            lo as u64 * 16,
-            bytemuck::cast_slice(&self.origins[lo as usize..=hi as usize]),
+            &self.covers_buffer,
+            lo as u64 * 8,
+            bytemuck::cast_slice(&self.covers[lo as usize..=hi as usize]),
         );
     }
 
@@ -991,9 +1265,14 @@ impl ChunkArena {
     /// not resident.
     pub fn remove(&mut self, id: NodeId) -> Option<Aabb> {
         let slot = self.slots.remove(&id)?;
-        self.vertices.free(slot.base_vertex, slot.vertex_len);
-        self.indices.free(slot.first_index, slot.index_count);
+        // The node's own and its late cover's: one allocation (`insert_covered`).
+        self.vertices
+            .free(slot.base_vertex, slot.vertex_len + slot.late_vertices);
+        self.indices
+            .free(slot.first_index, slot.index_count + slot.late_indices);
         self.nodes.free(slot.node_index);
+        // A slot freed while its node stood late is not left late for the
+        // node that takes it next: the next `prepare` writes its 0.
         Some(slot.aabb)
     }
 
@@ -1077,7 +1356,10 @@ impl ChunkArena {
 
     /// CPU frustum-cull the resident nodes and upload the visible set's indirect
     /// draw args: for each node in view, one draw per run of face directions
-    /// that can face the camera ([`faces_facing`]). Returns the number of draws.
+    /// that can face the camera ([`faces_facing`]). Returns the number of draws
+    /// of the nodes drawn everywhere, [`encode`](Self::encode)'s; the nodes
+    /// a swap is dissolving (issue #492) are listed after them, for
+    /// [`encode_dissolving`](Self::encode_dissolving).
     /// Call once per frame, before beginning the render pass; then
     /// [`encode`](Self::encode). `frustum` must be built from the same
     /// anchor-relative `view_proj` the frame draws with (issue #379 decision
@@ -1086,6 +1368,7 @@ impl ChunkArena {
     pub fn prepare(&mut self, queue: &wgpu::Queue, frustum: &Frustum) -> u32 {
         puffin::profile_function!();
         self.visible.clear();
+        self.dissolving.clear();
         self.visible_nodes = 0;
         self.visible_triangles = 0;
         let eye = frustum.eye();
@@ -1110,9 +1393,16 @@ impl ChunkArena {
             }
             // A node is drawn whole or not at all: never half its faces
             // because the draw list ran out part-way through it.
-            if self.visible.len() as u32 + 3 > MAX_DRAWS {
+            if (self.visible.len() + self.dissolving.len()) as u32 + 3 > MAX_DRAWS {
                 break 'nodes;
             }
+            // A node of a swap that dissolves goes to the dissolve's
+            // pipeline; on every other frame this list stays empty.
+            let draws = if slot.cover == crate::dissolve::FULL {
+                &mut self.visible
+            } else {
+                &mut self.dissolving
+            };
             self.visible_nodes += 1;
             let draw = |first_index: u32, index_count: u32| DrawIndexedIndirect {
                 index_count,
@@ -1125,17 +1415,24 @@ impl ChunkArena {
                 first_instance: 0,
             };
             let Some(counts) = slot.face_indices else {
-                self.visible.push(draw(slot.first_index, slot.index_count));
+                draws.push(draw(slot.first_index, slot.index_count));
                 self.visible_triangles += slot.index_count as u64 / 3;
                 continue;
             };
             let morph = self.morph[(id.level as usize).min(3)];
             let facing = faces_facing_morphed(&slot.aabb, eye, morph);
             facing_runs(slot.first_index, counts, facing, |first, n| {
-                self.visible.push(draw(first, n));
+                draws.push(draw(first, n));
                 self.visible_triangles += n as u64 / 3;
             });
         }
+        let solid = self.visible.len() as u32;
+        self.dissolving_draws = self.dissolving.len() as u32;
+        self.visible.append(&mut self.dissolving);
+        self.visible_draws = self.visible.len() as u32;
+        // The late nodes' covers after them, in the same buffer (issue
+        // #423): none at rest.
+        self.prepare_late_covers(queue, frustum);
         if !self.visible.is_empty() {
             queue.write_buffer(
                 &self.indirect_buffer,
@@ -1143,22 +1440,28 @@ impl ChunkArena {
                 bytemuck::cast_slice(&self.visible),
             );
         }
-        self.visible_draws = self.visible.len() as u32;
-        self.prepare_covers(queue, frustum);
-        self.visible_draws
+        solid
+    }
+
+    /// Draws of dissolving nodes the last [`prepare`](Self::prepare)
+    /// listed (issue #492): 0 on every frame in which no swap dissolves.
+    pub fn dissolving_draws(&self) -> u32 {
+        self.dissolving_draws
     }
 
     /// **The cover pass's draws** (issue #423, [`crate::late`]): every
     /// resident node standing late at this frame's eye -- its rise
     /// ([`crate::late::late_rise`], from the finer level's band and eye) over
     /// 0 -- with a top face that rises, in view once its culling box is
-    /// grown up by how far its faces rise. Its top faces that rise (the
-    /// whole mesh, for one that was never grouped by face: the shader draws
-    /// only tops that rise) and its rise, for
-    /// [`encode_covers`](Self::encode_covers). At rest none: no node is
-    /// drawn that near.
-    fn prepare_covers(&mut self, queue: &wgpu::Queue, frustum: &Frustum) {
-        self.covers.clear();
+    /// grown up by how far its faces rise. Its cover -- the copy of its
+    /// rising tops' corners behind its own vertices
+    /// ([`insert_covered`](Self::insert_covered)) -- and its rise, for
+    /// [`encode_late_covers`](Self::encode_late_covers): one draw a node,
+    /// listed in `visible` after the main pass's (the caller writes the
+    /// indirect buffer once, after this). At rest none: no node is drawn
+    /// that near, and nothing is written.
+    fn prepare_late_covers(&mut self, queue: &wgpu::Queue, frustum: &Frustum) {
+        debug_assert_eq!(self.visible.len() as u32, self.visible_draws);
         // The slots the last frame set, back to 0, and the range written.
         let mut changed: Option<(u32, u32)> = None;
         let touch = |slot: u32, changed: &mut Option<(u32, u32)>| {
@@ -1194,16 +1497,20 @@ impl ChunkArena {
             if !frustum.intersects_aabb(&shown) {
                 continue;
             }
-            let (first_index, index_count) = slot.rising_tops;
-            if index_count == 0 {
+            // A cover past the draw list's end is not drawn, as a node past
+            // it is not (`MAX_DRAWS`): the node's own draws came first.
+            if slot.late_indices == 0 || self.visible.len() as u32 >= MAX_DRAWS {
                 continue;
             }
-            self.covers.push(CoverDraw {
-                first_index,
-                index_count,
-                base_vertex: slot.base_vertex as i32,
+            self.visible.push(DrawIndexedIndirect {
+                index_count: slot.late_indices,
+                instance_count: 1,
+                first_index: slot.first_index + slot.index_count,
+                base_vertex: (slot.base_vertex + slot.vertex_len) as i32,
+                first_instance: 0,
             });
         }
+        self.late_cover_draws = self.visible.len() as u32 - self.visible_draws;
         if let Some((a, b)) = changed {
             queue.write_buffer(
                 &self.late_buffer,
@@ -1215,8 +1522,8 @@ impl ChunkArena {
 
     /// How many late nodes the last [`prepare`](Self::prepare) found for
     /// the cover pass: 0 at rest.
-    pub fn covers(&self) -> usize {
-        self.covers.len()
+    pub fn late_covers(&self) -> usize {
+        self.late_cover_draws as usize
     }
 
     /// How late each slot stood at the last [`prepare`](Self::prepare), by
@@ -1227,27 +1534,26 @@ impl ChunkArena {
         &self.late
     }
 
-    /// Draw the cover pass (issue #423): each late node's top faces that
-    /// rise, three instances a face -- the face raised and the two walls on
-    /// the eye's side, each where it faces the eye (`cover.wgsl`), how late
-    /// it stands read by its slot. **Direct
-    /// draws**: the shader reads `instance_index`, which an indirect draw on
-    /// D3D12 without indirect validation would not hand over right
-    /// (`instance.rs`). The caller has set the cover pipeline and its bind
-    /// groups.
-    pub fn encode_covers(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if self.covers.is_empty() {
-            return;
-        }
-        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-        for draw in &self.covers {
-            pass.draw_indexed(
-                draw.first_index..draw.first_index + draw.index_count,
-                draw.base_vertex,
-                0..3,
-            );
-        }
+    /// What the late covers resident now take of the two buffers, as
+    /// `(vertices, indices)`: 4 and 6 per top that rises, 88 bytes. Part of
+    /// [`usage`](Self::usage)'s totals, counted apart here.
+    pub fn late_cover_usage(&self) -> (u64, u64) {
+        self.slots.values().fold((0, 0), |(v, i), slot| {
+            (v + slot.late_vertices as u64, i + slot.late_indices as u64)
+        })
+    }
+
+    /// Draw the late nodes' covers (issue #423) with the pipeline the caller
+    /// has set, one of the cover pass's three (`cover.wgsl`: the raised
+    /// faces, the walls across x, the walls across z): each late node's own
+    /// copy of its rising tops, one draw a node, how late it stands read by
+    /// its slot. **Indirect, like the terrain** -- the same call, over the
+    /// draws [`prepare`](Self::prepare) listed after the main pass's -- so
+    /// the cover's shader reads neither `instance_index` nor `vertex_index`
+    /// (`scripts/check-architecture.sh`, Rule 5). The caller has set the
+    /// cover's bind groups.
+    pub fn encode_late_covers(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.encode_draws(pass, self.visible_draws, self.late_cover_draws);
     }
 
     /// Nodes the last [`prepare`](Self::prepare) found in view.
@@ -1264,15 +1570,32 @@ impl ChunkArena {
     /// prepared this frame — one `multi_draw_indexed_indirect` on MDI backends, or a
     /// `draw_indexed` loop over the same buffers otherwise.
     pub fn encode(&self, pass: &mut wgpu::RenderPass<'_>, count: u32) {
+        self.encode_draws(pass, 0, count);
+    }
+
+    /// The draws of the nodes a swap is dissolving (issue #492), listed by
+    /// the last [`prepare`](Self::prepare) after the others: the same
+    /// buffers, for the dissolve's pipeline. Nothing when none is.
+    pub fn encode_dissolving(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let first = self.visible_draws - self.dissolving_draws;
+        self.encode_draws(pass, first, self.dissolving_draws);
+    }
+
+    /// `count` of the prepared draws from `first` on.
+    fn encode_draws(&self, pass: &mut wgpu::RenderPass<'_>, first: u32, count: u32) {
         if count == 0 {
             return;
         }
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         if self.multi_draw {
-            pass.multi_draw_indexed_indirect(&self.indirect_buffer, 0, count);
+            pass.multi_draw_indexed_indirect(
+                &self.indirect_buffer,
+                first as u64 * std::mem::size_of::<DrawIndexedIndirect>() as u64,
+                count,
+            );
         } else {
-            for draw in &self.visible[..count as usize] {
+            for draw in &self.visible[first as usize..(first + count) as usize] {
                 pass.draw_indexed(
                     draw.first_index..draw.first_index + draw.index_count,
                     draw.base_vertex,
@@ -1307,8 +1630,8 @@ impl ChunkArena {
         let meshed: Vec<MeshedNode> = meshed.into_iter().collect();
         let (vertices, indices) = meshed.iter().fold((0u64, 0u64), |(v, i), n| {
             (
-                v + n.mesh.vertices.len() as u64,
-                i + n.mesh.indices.len() as u64,
+                v + (n.mesh.vertices.len() + n.late_cover.vertices.len()) as u64,
+                i + (n.mesh.indices.len() + n.late_cover.indices.len()) as u64,
             )
         });
         let mut arena = Self::new(
@@ -1319,12 +1642,13 @@ impl ChunkArena {
         );
         let mut total_tris = 0u32;
         for node in meshed {
-            if arena.insert(
+            if arena.insert_covered(
                 queue,
                 node.id,
                 node.origin,
                 node.scale,
                 &node.mesh,
+                &node.late_cover,
                 node.local_aabb,
             ) {
                 if let Some(slot) = arena.slots.get(&node.id) {
@@ -1376,6 +1700,12 @@ pub struct MeshedNode {
     pub origin: [i32; 3],
     pub scale: f32,
     pub mesh: Mesh,
+    /// What the node draws over its tops when it is drawn late (issue #423;
+    /// `cubara_world::mesh::NodeGeometry::late_cover`): the cover pass's own
+    /// copy of the corners of its tops that rise. Empty
+    /// (`LateCover::default()`) for level 0 and for any scene that is never
+    /// drawn late.
+    pub late_cover: LateCover,
     /// The mesh's bounds **relative to `origin`** (what the mesher
     /// produces, `cubara_voxel::build_mesh_bounded`): the renderer places
     /// them against its anchor with one exact integer subtraction, so no
@@ -1402,6 +1732,61 @@ pub struct MeshedNode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A flush finds exactly the slots a lift changed** (#477): every run
+    /// of adjacent set slots, lowest first, across word boundaries, each
+    /// slot once however often it was set -- and then none.
+    #[test]
+    fn the_lifted_slots_are_the_runs_of_the_slots_set() {
+        let mut lifted = LiftedSlots::new();
+        assert!(lifted.take_runs().is_empty(), "nothing set");
+        let set = [
+            3, 4, 5, 4, 63, 64, 65, 200, 1000, 999, 16_383, 0, 3, 127, 128,
+        ];
+        for slot in set {
+            lifted.set(slot);
+        }
+        assert_eq!(
+            lifted.take_runs(),
+            vec![
+                (0, 1),
+                (3, 3),
+                (63, 3),
+                (127, 2),
+                (200, 1),
+                (999, 2),
+                (16_383, 1)
+            ]
+        );
+        assert!(lifted.take_runs().is_empty(), "taken, so cleared");
+        // Every slot of a word, and of the next: one run.
+        for slot in 64..192 {
+            lifted.set(slot);
+        }
+        assert_eq!(lifted.take_runs(), vec![(64, 128)]);
+        lifted.set(9);
+        lifted.clear();
+        assert!(lifted.take_runs().is_empty(), "cleared by a rebase");
+    }
+
+    /// **A flush closes only the gaps it may** (#477): runs of changed
+    /// slots at most `gap` unchanged slots apart are written as one, and a
+    /// wider gap is never written; 0 closes none, `u32::MAX` every one --
+    /// one write of the range, as #470 built it.
+    #[test]
+    fn a_flush_closes_only_the_gaps_it_may() {
+        let runs = [(0, 1), (3, 3), (63, 3), (127, 2), (200, 1)];
+        assert_eq!(merge_runs(&runs, 0), runs.to_vec());
+        assert_eq!(merge_runs(&runs, 1), runs.to_vec(), "a gap of 2 stays");
+        assert_eq!(
+            merge_runs(&runs, 2),
+            vec![(0, 6), (63, 3), (127, 2), (200, 1)]
+        );
+        assert_eq!(merge_runs(&runs, 57), vec![(0, 66), (127, 2), (200, 1)]);
+        assert_eq!(merge_runs(&runs, 70), vec![(0, 129), (200, 1)]);
+        assert_eq!(merge_runs(&runs, u32::MAX), vec![(0, 201)]);
+        assert!(merge_runs(&[], u32::MAX).is_empty());
+    }
 
     /// `node_floor`, the CPU twin of `morph.wgsl`'s (#380): from a sliding
     /// node's lifted origin, its floor -- and so the slab the morph measures

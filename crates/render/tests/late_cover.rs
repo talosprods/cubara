@@ -1,5 +1,5 @@
 //! **A node drawn late stands over what replaces it** (issue #423;
-//! `docs/PHASE3_ARCHITECTURE.md` §9.18), through the window's own renderer
+//! `docs/PHASE3_ARCHITECTURE.md` §9.23), through the window's own renderer
 //! with no window: the cover pass (`cover.wgsl`) and the swept trees
 //! (`trees.wgsl`) on the GPU.
 //!
@@ -69,6 +69,7 @@ fn meshed(built: BuiltNode) -> Option<MeshedNode> {
         origin: geometry.origin,
         scale: geometry.scale,
         mesh: geometry.mesh,
+        late_cover: geometry.late_cover,
         local_aabb: geometry.local_aabb,
         trees: built
             .trees
@@ -161,7 +162,7 @@ fn blocks(registry: &cubara_voxel::BlockRegistry) -> TerrainBlocks {
 /// that holds some of its ground, late and bare, against their level-1
 /// nodes. Returns the pixels of nothing where the finished frame has land,
 /// late and bare, and how many trees the finished frame stands.
-fn place(name: &str, (px, pz): (i32, i32)) -> Option<(usize, usize, usize)> {
+fn stand_late_at(name: &str, (px, pz): (i32, i32)) -> Option<(usize, usize, usize)> {
     let world = World::new();
     let snapshot = world.snapshot();
     let extent = 16 << 3;
@@ -249,6 +250,13 @@ fn place(name: &str, (px, pz): (i32, i32)) -> Option<(usize, usize, usize)> {
         .collect();
 
     // The same ground, the level-3 nodes standing in for the level-1 ones.
+    // Brought in with the morph off, so that nothing has stood late when
+    // the first bare frames are drawn: they are what "at rest" looks like,
+    // not what is left after a late frame. (Brought in under the late
+    // morph, as this test first did it, the nodes stood late while they
+    // settled, both bare passes came after a late one, and a slot never put
+    // back to 0 looked the same in both: mutation M12 survived.)
+    renderer.set_morph(MorphParams::OFF);
     renderer.apply_node_updates(fine_ids.into_iter().map(Leaving::from), coarse);
     settle(&mut renderer, eye(views[0].1));
     // Bare, late, and bare again: once nothing stands late any more, the
@@ -297,7 +305,7 @@ fn a_late_node_shows_no_sky_where_what_replaces_it_shows_land() {
     let _gpu = gpu_lifecycle::lock();
     let (mut late, mut bare) = (0, 0);
     for (name, at) in [("steep mountain", (336 * 16, 213 * 16)), ("hills", (0, 0))] {
-        let Some((l, b, trees)) = place(name, at) else {
+        let Some((l, b, trees)) = stand_late_at(name, at) else {
             cubara_render::headless::skip_or_require_gpu(
                 "a_late_node_shows_no_sky_where_what_replaces_it_shows_land",
             );

@@ -22,8 +22,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use cubara_voxel::{
-    build_mesh_bounded_occluded_node_morph, Aabb, BlockRegistry, ChunkCoord, Envelope, Mesh,
-    MeshContext, MorphColumns, NodeChunk, ParentFaces, ParentView,
+    build_mesh_bounded_occluded_node_morph, Aabb, BlockRegistry, ChunkCoord, Envelope, LateCover,
+    Mesh, MeshContext, MorphColumns, NodeChunk, ParentFaces, ParentView,
 };
 
 use crate::node::{desired_nodes, NodeKey, RingSchedule};
@@ -48,6 +48,13 @@ pub struct NodeGeometry {
     /// subtracted from it exactly.
     pub origin: [i32; 3],
     pub scale: f32,
+    /// What the node draws over its tops when it is drawn late (issue #423;
+    /// `docs/PHASE3_ARCHITECTURE.md` §9.23): the cover pass's own copy of
+    /// the corners of every top face that rises
+    /// ([`cubara_voxel::LateCover`]), 88 bytes a top. Read off the mesher's
+    /// whole quads, before `mesh` is made watertight. Empty at level 0 and
+    /// for a node none of whose tops rise.
+    pub late_cover: LateCover,
 }
 
 impl NodeGeometry {
@@ -95,7 +102,7 @@ pub struct NodeTree {
     pub site: TreeSite,
     pub morph: i32,
     /// How far the tree sweeps up when its node is drawn late (issue #423;
-    /// `docs/PHASE3_ARCHITECTURE.md` §9.18): the envelope of the cell its
+    /// `docs/PHASE3_ARCHITECTURE.md` §9.23): the envelope of the cell its
     /// trunk stands on (`WorldSnapshot::cell_envelope`, what the node's top
     /// face there rises to) less the top it stands on, in blocks. No finer
     /// level stands the tree higher than that.
@@ -290,6 +297,31 @@ pub fn mesh_node_with(
     )
 }
 
+/// [`mesh_node`]'s faces as the mesher makes them, before the watertight
+/// pass ([`Watertight`]): whole quads, the morph baked in. What a census
+/// or a study draws each variant from ([`Watertight::drawn`]), so the
+/// variants are weighed on one meshing.
+pub fn mesh_node_faces(
+    world: &WorldSnapshot,
+    registry: &BlockRegistry,
+    layer_of: &dyn Fn(&str) -> u32,
+    node: NodeKey,
+    blocks: TerrainBlocks,
+) -> Option<NodeGeometry> {
+    let chunk = world.node_at(node, blocks)?;
+    let parents = |parent| parent_faces(world, registry, layer_of, parent, blocks);
+    let columns = morph_columns(world, node, blocks, &parents);
+    mesh_faces_with(
+        world,
+        registry,
+        layer_of,
+        node,
+        blocks,
+        &chunk,
+        columns.as_ref(),
+    )
+}
+
 /// The distance morph's columns for `node` ([`crate::morph::node_columns`]),
 /// with its parent's faces for the colour morph; `None` at a level that
 /// does not morph.
@@ -396,8 +428,118 @@ impl<'a> NeighbourBlocks<'a> {
 /// The distance morph is baked in where `columns` gives it ([`morph_columns`]:
 /// the node's level morphs, and the parent's faces are the colour morph's
 /// source, `docs/PHASE3_ARCHITECTURE.md` §9.6); `None` meshes it as built.
+///
+/// **A coarse node is drawn watertight** ([`cubara_voxel::watertight`],
+/// issue #469, `docs/PHASE3_ARCHITECTURE.md` §9.18), as far as this build's
+/// [`WATERTIGHT`] goes: one seal direction for every copy of a vertex in a
+/// plane of faces the morph leaves still, and, where it splits, no
+/// T-junction between two of them either. Level 0 is drawn as the mesher
+/// makes it (§9.18 says why, and what it would cost).
 #[allow(clippy::too_many_arguments)]
 fn mesh_chunk_with(
+    world: &WorldSnapshot,
+    registry: &BlockRegistry,
+    layer_of: &dyn Fn(&str) -> u32,
+    node: NodeKey,
+    blocks: TerrainBlocks,
+    chunk: &NodeChunk,
+    columns: Option<&MorphColumns>,
+) -> Option<NodeGeometry> {
+    let mut geometry = mesh_faces_with(world, registry, layer_of, node, blocks, chunk, columns)?;
+    // What its top faces rise to when it is drawn late (issue #423, §9.23):
+    // the envelope its generation worked out (`AnisoChunk::with_envelope`),
+    // and the cover's own copy of the corners of the tops that rise. Read
+    // off the mesher's whole quads, here, before the watertight pass turns
+    // their corner bits into seal directions and fans the ones it splits;
+    // `LateCover::of` reads neither, so the order is not what keeps it
+    // right (`the_cover_is_the_whole_quads_whatever_the_watertight_pass_split`).
+    if let Some(envelope) = chunk.envelope() {
+        geometry.late_cover = LateCover::of(&geometry.mesh, &envelope);
+    }
+    geometry.mesh = WATERTIGHT.drawn(node.level, geometry.mesh);
+    Some(geometry)
+}
+
+/// How far the watertight pass goes on a coarse node's mesh (issue #469,
+/// `docs/PHASE3_ARCHITECTURE.md` §9.18). **A measurement switch, not a
+/// setting**: the build draws by one of them, [`WATERTIGHT`], and the
+/// others are built to be flown and benched against it.
+///
+/// Every one gives each copy of a vertex in a plane of still faces one seal
+/// direction -- what closes the shared vertices #469's level-3 eyes opened
+/// at. They differ in the T-junctions they split
+/// ([`cubara_voxel::watertight::Split`]), each one vertex and one triangle
+/// more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Watertight {
+    /// One seal direction per plane vertex, no T-junction split: not a
+    /// triangle more, and some T-junctions left with no overlap at all.
+    Seal,
+    /// [`Seal`](Self::Seal), and the T-junctions it leaves short of the
+    /// overlap the mesher's own push gave them split, at every coarse level:
+    /// every T-junction left keeps the overlap main gives it.
+    SplitWeakened,
+    /// [`Seal`](Self::Seal), and every T-junction of level 3 split -- where
+    /// most of them are, on the risers of the coarsest level.
+    SplitLevel3,
+    /// [`Seal`](Self::Seal), and every T-junction of every coarse level
+    /// split: watertight in every still plane by construction.
+    SplitAll,
+}
+
+impl Watertight {
+    /// The T-junctions this variant splits at a coarse `level`.
+    pub const fn split(self, level: u32) -> cubara_voxel::watertight::Split {
+        use cubara_voxel::watertight::Split;
+        match self {
+            Self::Seal => Split::Never,
+            Self::SplitWeakened => Split::Weakened,
+            Self::SplitLevel3 if level >= 3 => Split::Always,
+            Self::SplitLevel3 => Split::Never,
+            Self::SplitAll => Split::Always,
+        }
+    }
+
+    /// `mesh`, a `level` node's faces as the mesher makes them, as this
+    /// variant draws them: level 0 unchanged, a coarse level through
+    /// [`cubara_voxel::watertight()`].
+    pub fn drawn(self, level: u32, mesh: Mesh) -> Mesh {
+        if level == 0 {
+            return mesh;
+        }
+        cubara_voxel::watertight(&mesh, self.split(level))
+    }
+}
+
+/// The variant this build draws by: [`Watertight::SplitWeakened`], unless
+/// built with one of the features `watertight-seal`, `watertight-split-l3`
+/// or `watertight-split-all` (`cargo build --release --features
+/// watertight-split-all`), so the variants can be flown and benched against
+/// each other. Fixed at build time, like [`crate::TOP_RULE`].
+///
+/// **Why this one** (§9.18): it is the cheapest that closes #469's eyes.
+/// [`Watertight::Seal`] costs nothing and opens new holes -- at the down
+/// eye itself, and at T-junctions seen from any angle. What
+/// [`Watertight::SplitAll`] closes beyond it are the T-junctions left with
+/// main's overlap, which open only seen within a degree or so of edge-on,
+/// as main's do; for that it draws three to four times the triangles
+/// (+5.15% and +6.10% at the gate's ground and hill eyes, against +1.15%
+/// and +1.88%).
+pub const WATERTIGHT: Watertight = if cfg!(feature = "watertight-seal") {
+    Watertight::Seal
+} else if cfg!(feature = "watertight-split-l3") {
+    Watertight::SplitLevel3
+} else if cfg!(feature = "watertight-split-all") {
+    Watertight::SplitAll
+} else {
+    Watertight::SplitWeakened
+};
+
+/// [`mesh_chunk_with`]'s faces as the mesher makes them -- whole quads, as
+/// a parent's are read for the colour morph ([`parent_faces`]): the same
+/// surface, shaded the same, as the watertight mesh drawn of it.
+#[allow(clippy::too_many_arguments)]
+fn mesh_faces_with(
     world: &WorldSnapshot,
     registry: &BlockRegistry,
     layer_of: &dyn Fn(&str) -> u32,
@@ -416,7 +558,7 @@ fn mesh_chunk_with(
     let covered = |gx, gy, gz| border_samples(world, node, blocks, ground, [gx, gy, gz], Want::All);
     let may_be_solid =
         |gx, gy, gz| border_samples(world, node, blocks, ground, [gx, gy, gz], Want::Any);
-    let (mut mesh, local_aabb) = build_mesh_bounded_occluded_node_morph(
+    let (mesh, local_aabb) = build_mesh_bounded_occluded_node_morph(
         chunk,
         &ctx,
         covered,
@@ -424,16 +566,12 @@ fn mesh_chunk_with(
         |gx, gy, gz| neighbours.solid(gx, gy, gz),
         columns,
     )?;
-    // What its top faces rise to when it is drawn late (issue #423): the
-    // envelope its generation worked out (`AnisoChunk::with_envelope`).
-    if let Some(envelope) = chunk.envelope() {
-        mesh.bake_rises(&envelope);
-    }
     Some(NodeGeometry {
         mesh,
         local_aabb,
         origin,
         scale,
+        late_cover: LateCover::default(),
     })
 }
 
@@ -459,7 +597,7 @@ fn parent_faces(
     blocks: TerrainBlocks,
 ) -> Option<Arc<ParentFaces>> {
     let chunk = world.node_at(parent, blocks)?;
-    let geometry = mesh_chunk_with(world, registry, layer_of, parent, blocks, &chunk, None)?;
+    let geometry = mesh_faces_with(world, registry, layer_of, parent, blocks, &chunk, None)?;
     let w = parent.extent_chunks();
     Some(Arc::new(ParentFaces::from_mesh(&geometry.mesh, [w, 1, w])))
 }
@@ -1022,7 +1160,7 @@ mod tests {
             ]
         };
         let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
-        mesh.vertices.chunks(4).any(|q| {
+        mesh.quads().any(|q| {
             if q[0].face() != face || world(q[0])[axis] != at {
                 return false;
             }
@@ -1141,15 +1279,16 @@ mod tests {
         );
     }
 
-    /// **A coarse node carries the world's envelope, and its mesh rises to
-    /// it** (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.18): the nodes of
+    /// **A coarse node carries the world's envelope, and its cover rises to
+    /// it** (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.23): the nodes of
     /// levels 1 to 3 holding the surface of #432's steep mountain. Each
     /// column's envelope row is the face row over the highest column of its
-    /// cell (`WorldSnapshot::cell_envelope`), and every top face the game's
-    /// mesher draws there rises to the highest row it covers, with its
-    /// extent at every corner and its own tile coordinate drawn as before.
-    /// Goes red if the generation hands over another rule's top or the bake
-    /// takes a merged face's first cell instead of its highest.
+    /// cell (`WorldSnapshot::cell_envelope`), and the cover the game's
+    /// mesher hands over holds every top face that rises -- to the highest
+    /// row it covers, with its extent at every corner and each corner on
+    /// the side of the quad it stands on -- and no other. Goes red if the
+    /// generation hands over another rule's top or the cover takes a merged
+    /// face's first cell instead of its highest.
     #[test]
     fn a_coarse_node_rises_to_the_worlds_envelope() {
         let world = World::new();
@@ -1186,9 +1325,18 @@ mod tests {
             }
             let geometry = mesh_node(&snapshot, &registry, &|_| 0, node, blocks)
                 .expect("the node holding the surface is drawn");
-            for quad in geometry.mesh.vertices.as_chunks::<4>().0 {
+            // What rises, from the mesher's whole quads: per top its four
+            // corners as `(place, side)` in the cover's order, its extent
+            // and its rise.
+            let faces = mesh_node_faces(&snapshot, &registry, &|_| 0, node, blocks)
+                .expect("the node holding the surface has faces");
+            assert!(
+                faces.late_cover.is_empty(),
+                "the faces alone carry no cover"
+            );
+            let mut want = Vec::new();
+            for quad in faces.mesh.quads() {
                 if quad[0].face() != cubara_voxel::Face::PosY {
-                    assert!(quad.iter().all(|v| v.rise() == 0));
                     continue;
                 }
                 tops += 1;
@@ -1207,20 +1355,32 @@ mod tests {
                     .max()
                     .expect("a top covers a cell");
                 let rise = (highest - row).max(0) as u32;
-                rising += (rise > 0) as u32;
-                for v in quad {
-                    assert_eq!(
-                        v.rise(),
-                        rise,
-                        "level {level}, top over x {x0}..{x1} z {z0}..{z1}"
+                if rise == 0 {
+                    continue;
+                }
+                rising += 1;
+                let y = quad[0].y();
+                for (high_z, high_x) in [(false, false), (true, false), (true, true), (false, true)]
+                {
+                    let place = (
+                        if high_x { x1 } else { x0 },
+                        y,
+                        if high_z { z1 } else { z0 },
                     );
-                    assert_eq!(
-                        (v.u(), v.v()),
-                        (z1 - z0, x1 - x0),
-                        "its extent at every corner"
-                    );
+                    want.push((place, (high_z, high_x), (z1 - z0, x1 - x0), rise));
                 }
             }
+            let got: Vec<_> = geometry
+                .late_cover
+                .vertices
+                .iter()
+                .map(|v| (v.position(), v.high(), v.extent(), v.rise()))
+                .collect();
+            assert_eq!(
+                got, want,
+                "level {level}: every top that rises, by its own corners"
+            );
+            assert_eq!(geometry.late_cover.indices.len(), want.len() / 4 * 6);
         }
         assert!(
             tops > 100 && rising * 4 > tops,
@@ -1228,8 +1388,95 @@ mod tests {
         );
     }
 
+    /// **The cover is the whole quads', whatever the watertight pass split**
+    /// (collision 3 of #484's parking note; §9.23): over the same mountain,
+    /// with every T-junction split ([`Watertight::SplitAll`], the variant
+    /// that splits most), tops that rise are among the quads the pass fans
+    /// into more triangles and whose corner bits it turns into seal
+    /// directions -- and the cover read off that drawn mesh is the one the
+    /// game hands over, read off the whole quads. Goes red if the cover is
+    /// read six indices at a time or a corner's side off its corner bits.
+    #[test]
+    fn the_cover_is_the_whole_quads_whatever_the_watertight_pass_split() {
+        let world = World::new();
+        let snapshot = world.snapshot();
+        let registry = test_registry();
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let (px, pz) = (336 * 16, 213 * 16);
+        let (mut turned, mut split, mut covered) = (0, 0, 0);
+        for level in 1..=3u32 {
+            let extent = 16 << level;
+            let ground = snapshot.surface_height(px, pz).div_euclid(extent);
+            for (dx, dy, dz) in [(0, 0, 0), (1, 0, 0), (0, 0, 1), (-1, 0, 0), (0, -1, 0)] {
+                let node = NodeKey::new(
+                    level,
+                    [
+                        px.div_euclid(extent) + dx,
+                        ground + dy,
+                        pz.div_euclid(extent) + dz,
+                    ],
+                );
+                let Some(chunk) = snapshot.node_at(node, blocks) else {
+                    continue;
+                };
+                let (Some(envelope), Some(faces), Some(game)) = (
+                    chunk.envelope(),
+                    mesh_node_faces(&snapshot, &registry, &|_| 0, node, blocks),
+                    mesh_node(&snapshot, &registry, &|_| 0, node, blocks),
+                ) else {
+                    continue;
+                };
+                let whole = LateCover::of(&faces.mesh, &envelope);
+                assert_eq!(game.late_cover, whole, "{node:?}: the game's cover");
+                let drawn = Watertight::SplitAll.drawn(level, faces.mesh);
+                assert_eq!(
+                    LateCover::of(&drawn, &envelope),
+                    whole,
+                    "{node:?}: read off the drawn mesh"
+                );
+                assert_eq!(
+                    LateCover::of(&game.mesh, &envelope),
+                    whole,
+                    "{node:?}: read off the game's own drawn mesh"
+                );
+                covered += whole.tops();
+                // How much of the hazard this node shows: rising tops whose
+                // corner bits the pass turned, and whose edges it split.
+                let rises: std::collections::BTreeSet<(u32, u32, u32)> =
+                    whole.vertices.chunks(4).map(|q| q[0].position()).collect();
+                let before = mesh_node_faces(&snapshot, &registry, &|_| 0, node, blocks)
+                    .expect("meshed a moment ago")
+                    .mesh;
+                for (k, (a, b)) in before.quads().zip(drawn.quads()).enumerate() {
+                    let low = a
+                        .iter()
+                        .map(|v| (v.x(), v.y(), v.z()))
+                        .min_by_key(|&(x, _, z)| (z, x))
+                        .unwrap();
+                    if a[0].face() != cubara_voxel::Face::PosY || !rises.contains(&low) {
+                        continue;
+                    }
+                    turned += a.iter().zip(b).any(|(a, b)| a.corner() != b.corner()) as u32;
+                    let base = 4 * k as u32;
+                    let triangles = drawn
+                        .indices
+                        .chunks(3)
+                        .filter(|t| t.iter().any(|&i| (base..base + 4).contains(&i)))
+                        .count();
+                    split += (triangles > 2) as u32;
+                }
+            }
+        }
+        println!("{covered} rising tops, {turned} with a corner the pass turned, {split} split");
+        assert!(
+            covered > 100 && turned > 0 && split > 0,
+            "of {covered} tops that rise, the pass turned the corner bits of {turned} and split {split}: \
+             the fixture must show both"
+        );
+    }
+
     /// **A coarse node's tree sweeps up to its trunk's cell's envelope**
-    /// (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.18): over the hills
+    /// (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.23): over the hills
     /// round spawn, every tree a node of levels 1 to 3 draws carries the
     /// face row over the highest column of the cell its trunk stands on,
     /// less its foot -- what the node's top face there rises to. Read off

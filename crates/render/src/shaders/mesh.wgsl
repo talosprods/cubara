@@ -17,7 +17,8 @@
 // `Lighting`; `SceneRenderer::set_lighting` rebuilds this pipeline in the
 // background whenever they actually change, not every frame.
 //
-// The vertex stage also reads `eye`, `haze` (the height haze, `haze.wgsl`)
+// The vertex stage also reads `eye`, `haze` (the height haze, `haze.wgsl`),
+// `fog` (only while the edge fog moves, issue #491: see `moving_fog` below)
 // and `anchor` (the render anchor, issue #379), per vertex; the haze reaches
 // the fragment stage packed with AO in `ao_haze`, so the fragment stage
 // still reads no uniform. The struct is the prefix of `FrameUniform`
@@ -218,7 +219,16 @@ fn vs_main(in: VsIn) -> VsOut {
     let ao_frac = f32(ao_raw) / 3.0;
     let ao_width = f32(1u << ao_width_log2);
     let ao_floor_scaled = mix(ao_floor, 1.0, 1.0 - 1.0 / ao_width);
-    let ao = mix(ao_floor_scaled, 1.0, ao_frac);
+    // A vertex the watertight pass put on a quad's edge (issue #469,
+    // `Vertex::with_own_openness`) carries the quad's shade there, in 255ths
+    // (word 3, bits 21-28, with bit 29 set): a point of a shade ramp is not
+    // a whole third. Every corner of a quad is lit by its AO bits as before.
+    let own_open = (in.packed3 & (1u << 29u)) != 0u;
+    let ao = select(
+        mix(ao_floor_scaled, 1.0, ao_frac),
+        mix(ao_floor, 1.0, f32((in.packed3 >> 21u) & 0xFFu) / 255.0),
+        own_open,
+    );
 
     // The colour morph (word 3, `Vertex::with_parent`): the texture layer
     // and the openness the parent level draws where this vertex goes at full
@@ -238,17 +248,25 @@ fn vs_main(in: VsIn) -> VsOut {
     // no sample and blends over the whole band.
     let blend = select(0.0, clamp(2.0 * colour_morph - 1.0, 0.0, 1.0), parent_layer != tex_layer);
 
+    // The edge fog while it moves (issue #491, `render.rs`'s `FogReach`):
+    // the fragment stage has its range as pipeline constants, which cannot
+    // change every frame, so a frame whose fog is on its way from one range
+    // to another flags the uniform's (`fog.w`) and it is carried here, per
+    // vertex, with the haze -- the fragment stage takes the thicker of this
+    // and its own. Unflagged, on every frame the fog is at rest, this adds
+    // exactly 0.0 and the fragment stage's fog is all there is.
+    let moving_fog = select(
+        0.0,
+        smoothstep(frame.fog.x, frame.fog.y, distance(world_pos, frame.eye.xyz)),
+        frame.fog.w > 0.5 && frame.fog.y > frame.fog.x,
+    );
+    let haze = haze_amount(frame.eye.xyz, world_pos, frame.haze, frame.anchor.y);
+
     var out: VsOut;
     out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
     out.normal = FACE_NORMALS[face];
-    out.ao_haze = vec3<f32>(lit_ao, haze_amount(frame.eye.xyz, world_pos, frame.haze, frame.anchor.y), blend);
-    // A coarse top face's corners all carry the face's extent in their tile
-    // fields (`Mesh::bake_rises`, issue #423: the cover pass walls a late
-    // node's tops from it); its corner's own tile coordinate is that extent
-    // on the high side of each axis and 0 on the low side, as the mesher
-    // lays every top. Every other face's fields are its corner's own.
-    let high = vec2<f32>(f32(corner & 1u), f32((corner >> 1u) & 1u));
-    out.uv = select(vec2<f32>(u, v), vec2<f32>(u, v) * high, face == 2u);
+    out.ao_haze = vec3<f32>(lit_ao, max(haze, moving_fog), blend);
+    out.uv = vec2<f32>(u, v);
     out.layers = tex_layer | (parent_layer << 16u);
     return out;
 }

@@ -1,5 +1,5 @@
 //! **The cover pass's guarantee, held without a GPU** (issue #423;
-//! `docs/PHASE3_ARCHITECTURE.md` §9.18).
+//! `docs/PHASE3_ARCHITECTURE.md` §9.23).
 //!
 //! A coarse node drawn late -- nearer than the distance at which it should
 //! already have split, its finer nodes not meshed yet -- draws its top faces
@@ -137,7 +137,7 @@ mod tests {
     ///
     /// A column whose cell's top lies under the node's rows while what
     /// replaces it reaches into them is counted, not asserted: the node has
-    /// no top face there to raise (§9.18, what is left). It is counted by
+    /// no top face there to raise (§9.23, what is left). It is counted by
     /// what draws the cell's top instead: the node below, standing late,
     /// whose own cover holds the finer ground; the same node not standing
     /// late enough (open); or a node of another level.
@@ -305,7 +305,7 @@ mod tests {
         );
     }
 
-    /// **What the cover pass draws while late** (§9.18's cost): the nodes
+    /// **What the cover pass draws while late** (§9.23's cost): the nodes
     /// standing late along the low flight -- selected 3 seconds back, not
     /// now, `late_rise` over 0 -- every eighth meshed as the game meshes it:
     /// its triangles, its top faces', those that rise, and of those the ones
@@ -323,8 +323,9 @@ mod tests {
         let (_, start, look, _) = flights(&gen)[0];
         let mut seen = HashSet::new();
         // Per level: nodes, triangles, top triangles, rising top
-        // triangles, of which not the sky's top.
-        let mut count = [[0u64; 5]; 4];
+        // triangles, of which not the sky's top, the mesh's bytes and the
+        // cover's own (88 a top that rises).
+        let mut count = [[0u64; 7]; 4];
         for t in [6.0f32, 9.0, 12.0, 15.0, 18.0] {
             let eye = eye_at(start, look, t);
             let now: HashSet<NodeKey> = selection(eye).into_iter().collect();
@@ -347,12 +348,27 @@ mod tests {
                 let c = &mut count[node.level as usize];
                 c[0] += 1;
                 c[1] += g.mesh.indices.len() as u64 / 3;
-                for quad in g.mesh.vertices.as_chunks::<4>().0 {
+                c[5] += (g.mesh.vertices.len() * 16 + g.mesh.indices.len() * 4) as u64;
+                c[6] += g.late_cover.bytes();
+                // The tops that rise, by their low corner: what the cover
+                // holds a copy of (`cubara_voxel::LateCover`).
+                let rises: HashSet<(u32, u32, u32)> = g
+                    .late_cover
+                    .vertices
+                    .chunks(4)
+                    .map(|q| q[0].position())
+                    .collect();
+                for quad in g.mesh.quads() {
                     if quad[0].face() != cubara_voxel::Face::PosY {
                         continue;
                     }
                     c[2] += 2;
-                    if quad[0].rise() == 0 {
+                    let low = (
+                        quad.iter().map(|v| v.x()).min().unwrap(),
+                        quad[0].y(),
+                        quad.iter().map(|v| v.z()).min().unwrap(),
+                    );
+                    if !rises.contains(&low) {
                         continue;
                     }
                     c[3] += 2;
@@ -374,8 +390,9 @@ mod tests {
             let pct = |a: u64, b: u64| 100.0 * a as f64 / b.max(1) as f64;
             println!(
                 "level {level}: {} late nodes meshed, {} triangles; tops {} ({:.0}%), rising {} \
-                 ({:.0}% of tops), of which not the sky's top {} ({:.0}%); the cover's five \
-                 instances of every top: {:.2}x the node's own triangles",
+                 ({:.0}% of tops), of which not the sky's top {} ({:.0}%); the cover's three \
+                 instances of the tops that rise: {:.2}x the node's own triangles; its own \
+                 copy of their corners: {} bytes beside the mesh's {} (+{:.1}%)",
                 c[0],
                 c[1],
                 c[2],
@@ -384,7 +401,10 @@ mod tests {
                 pct(c[3], c[2]),
                 c[4],
                 pct(c[4], c[3]),
-                5.0 * c[2] as f64 / c[1].max(1) as f64,
+                3.0 * c[3] as f64 / c[1].max(1) as f64,
+                c[6],
+                c[5],
+                pct(c[6], c[5]),
             );
         }
     }

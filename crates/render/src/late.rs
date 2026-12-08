@@ -1,5 +1,5 @@
 //! **A node drawn late stands on its envelope** (issue #423;
-//! `docs/PHASE3_ARCHITECTURE.md` §9.18).
+//! `docs/PHASE3_ARCHITECTURE.md` §9.23).
 //!
 //! The coarse levels' tops are the mean of the columns they cover (§9.3), so
 //! a finer level stands above a coarser one over part of every slope. At
@@ -12,7 +12,7 @@
 //!
 //! The rule: a coarse node drawn nearer than the distance at which it should
 //! already have split draws its top faces a second time, raised toward the
-//! highest column under each (`cubara_voxel::Vertex::with_rise`) and closed
+//! highest column under each (from its own copy of their corners, `cubara_voxel::LateCover`) and closed
 //! by their side walls (the **cover pass**, `cover.wgsl`), by how far its
 //! finer replacements would have moved away from its heights by now: one
 //! minus the finer level's morph factor at the node's nearest point

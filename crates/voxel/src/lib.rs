@@ -14,6 +14,7 @@ pub mod coord;
 pub mod fingerprint;
 pub mod fixed;
 pub mod item;
+pub mod late_cover;
 pub mod mesh;
 pub mod ore;
 pub mod parent;
@@ -24,6 +25,7 @@ pub mod storage;
 pub mod structure;
 pub mod tree_shape;
 pub mod voxel;
+pub mod watertight;
 
 pub use angle::Angle;
 pub use aniso::{AnisoChunk, NodeChunk};
@@ -38,7 +40,8 @@ pub use fixed::{Fixed, FixedVec3, FRAC_BITS};
 pub use item::{
     ItemDef, ItemId, ItemRegistry, ItemRegistryError, ItemStack, ItemState, Rarity, StackError,
 };
-pub use mesh::{Envelope, Face, Mesh, Vertex, MAX_MORPH_DELTA, MAX_RISE, MORPH_DELTA_STEP};
+pub use late_cover::{CoverVertex, Envelope, LateCover, MAX_RISE};
+pub use mesh::{Face, Mesh, Vertex, MAX_MORPH_DELTA, MORPH_DELTA_STEP};
 pub use ore::{OreDef, OreError, OreRegistry};
 pub use parent::{ParentFaces, ParentLook, ParentView};
 pub use recipe::{Recipe, RecipeBook, RecipeDef, RecipeError, RecipeOutputDef, MAX_GRID};
@@ -50,3 +53,4 @@ pub use storage::{ChunkPayloadError, ChunkStorage};
 pub use structure::{StructureDef, StructureError, StructureRegistry};
 pub use tree_shape::{tree_bounds, tree_part_at, TreePart};
 pub use voxel::{face_ao_of, riser_map, Chunk, MeshContext, MorphColumns};
+pub use watertight::{watertight, Split};

@@ -70,8 +70,7 @@ pub(crate) fn inside_land(land: &[bool], width: usize, i: usize) -> bool {
 }
 
 /// Whether pixel `i` of a frame `width` pixels wide has `land` on all four
-/// sides of it, whatever it shows itself: [`inside_land`]'s neighbourhood,
-/// the one rule for both.
+/// sides of it, whatever it shows itself: [`inside_land`]'s neighbourhood.
 fn land_on_four_sides(land: &[bool], width: usize, i: usize) -> bool {
     let w = width.max(1);
     let (x, y) = (i % w, i / w);
@@ -86,25 +85,101 @@ fn land_on_four_sides(land: &[bool], width: usize, i: usize) -> bool {
         && land[i + w]
 }
 
-/// **The see-through pixels of a settled frame** (issue #460): each shows
-/// [`NOTHING`] and has land on all four sides -- by [`inside_land`]'s rule,
-/// a pixel that would be inside land if it showed any. The flight's counters
-/// cannot see one: they hold each frame against the finished frame at its
-/// eye, and a crack the finished frame has too is no difference. In order.
+/// **The see-through pixels of a settled frame** (issues #460, #474): each
+/// shows [`NOTHING`] and is **enclosed** ([`enclosed_nothing`]) -- land
+/// closes it off from the screen's border, so it is not sky a skyline
+/// shows. The flight's counters cannot see one: they hold each frame
+/// against the finished frame at its eye, and a crack the finished frame has
+/// too is no difference. In order.
+///
+/// Until #474 it counted a pixel only with land on all four sides
+/// ([`inside_land`]'s neighbourhood): a hole whose pixels are each alone --
+/// one pixel, a diagonal line -- but not one two pixels wide or tall, so a
+/// crack seen face-on, a missing patch or a missing node read 0.
 #[cfg(test)]
 pub(crate) fn see_through_pixels(frame: &Frame) -> Vec<u32> {
-    let land = land_of(frame);
-    let width = frame.width as usize;
+    enclosed_nothing(&land_of(frame), frame.width as usize)
+}
+
+/// **The pixels showing nothing that land encloses** (issue #474): those
+/// not 4-connected to the border of a screen `width` pixels wide through
+/// pixels showing nothing -- a flood fill from the border, through
+/// everything that is not `land`. A hole of any size or shape counts: one
+/// pixel, a crack, a missing patch, a ring round an island of land. Sky over
+/// a skyline does not: it reaches the border. Neither does a hole that opens
+/// onto that sky, or onto the border; only a reference frame can see those.
+/// In order.
+#[cfg(test)]
+pub(crate) fn enclosed_nothing(land: &[bool], width: usize) -> Vec<u32> {
+    let w = width.max(1);
+    let rows = land.len() / w;
+    let on_border = |i: usize| {
+        let (x, y) = (i % w, i / w);
+        x == 0 || x + 1 == w || y == 0 || y + 1 >= rows
+    };
+    // Reached from the border through nothing.
+    let mut open = vec![false; land.len()];
+    let mut stack: Vec<usize> = (0..land.len())
+        .filter(|&i| !land[i] && on_border(i))
+        .collect();
+    for &i in &stack {
+        open[i] = true;
+    }
+    while let Some(i) = stack.pop() {
+        let (x, y) = (i % w, i / w);
+        for (on_screen, j) in [
+            (x > 0, i.wrapping_sub(1)),
+            (x + 1 < w, i + 1),
+            (y > 0, i.wrapping_sub(w)),
+            (y + 1 < rows, i + w),
+        ] {
+            if on_screen && !land[j] && !open[j] {
+                open[j] = true;
+                stack.push(j);
+            }
+        }
+    }
     (0..land.len())
-        .filter(|&i| !land[i] && land_on_four_sides(&land, width, i))
+        .filter(|&i| !land[i] && !open[i])
         .map(|i| i as u32)
         .collect()
 }
 
+/// **Whether the ray through a see-through pixel meets level 0's ground**
+/// (issue #474): from `eye` along `dir` (a [`pixel_ray`]), through the
+/// blocks `solid` says are ground, out to `reach` blocks across the ground
+/// -- the distance it meets it at, or `None` if it rises clear of `ceiling`
+/// or leaves `reach` first. What tells **enclosed sky the world really
+/// has** -- seen through an arch, under an overhang -- from a hole in what
+/// is drawn: through a hole the world's own ground is behind the pixel;
+/// through an arch it is not. Never a size: a missing patch and an arch's
+/// window can be the same size on screen.
+///
+/// `ceiling`: no ground stands above it, so a ray rising past it meets
+/// none again.
+#[cfg(test)]
+pub(crate) fn meets_ground(
+    eye: [f32; 3],
+    dir: [f32; 3],
+    reach: f32,
+    ceiling: f32,
+    solid: impl Fn([i32; 3]) -> bool,
+) -> Option<f32> {
+    let d = glam::Vec3::from(dir).normalize_or_zero();
+    let across = d.x.hypot(d.z);
+    // Along the ray: out to `reach` across the ground (straight up or down,
+    // `reach` itself), and no further than the ceiling when it rises.
+    let mut max = if across > 1e-6 { reach / across } else { reach };
+    if d.y > 0.0 {
+        max = max.min((ceiling - eye[1]) / d.y);
+    }
+    cubara_world::raycast(eye, d.to_array(), max, solid).map(|hit| hit.distance)
+}
+
 /// **Of a settled frame's see-through `candidates`
 /// ([`see_through_pixels`]), the holes in the ground** (issue #461): those
-/// still showing nothing with land on all four sides in `bare`, the same
-/// frame drawn without the trees' instances (`Renderer::set_trees_shown`);
+/// `bare` still encloses -- the same frame drawn without the trees'
+/// instances (`Renderer::set_trees_shown`), by the same rule;
 /// and, second, the rest -- sky enclosed only with the trees drawn, under a
 /// canopy or beside a trunk: a tree's outline, which is #433's measure
 /// (one tree at every distance), not a hole. A hole in the ground is
@@ -612,10 +687,20 @@ pub struct Flight {
     /// (issue #380's study, the game's default) or swap as before
     /// (`--no-morph`), so one binary flies both.
     pub morph: bool,
-    /// How long a detail swap slides (issue #380, R6): the game's
-    /// `cubara_render::FADE`, or `--swap-fade-ms N` (0: at once, as before
-    /// R6), so one binary flies both.
+    /// How a detail swap is shown (issue #492's A/B): the morph and the
+    /// slide, the game's, or `--transition dither`, a dithered cross-fade
+    /// with every level at its own heights -- [`morph`](Self::morph) is
+    /// then not read.
+    pub transition: cubara_render::Transition,
+    /// How long a detail swap slides (issue #380, R6) or dissolves (#492):
+    /// the game's `cubara_render::FADE` (`DITHER_FADE` dissolving), or
+    /// `--swap-fade-ms N` (0: at once, as before R6), so one binary flies
+    /// all of them.
     pub swap_fade: Duration,
+    /// The voxel rings flown with: the game's
+    /// ([`Rings::GAME`](crate::ring_schedule::Rings::GAME)), or
+    /// `--ring-schedule`'s (issue #492), so one binary flies both.
+    pub rings: crate::ring_schedule::Rings,
 }
 
 /// Where the eye is `t` seconds into `flight`.
@@ -995,6 +1080,87 @@ pub struct FlightReport {
     pub arena_overflows: ArenaOverflows,
 }
 
+/// What a flight's detail swaps cost its frames ([`FlightReport::transition_line`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TransitionCost {
+    pub frames: usize,
+    /// Frames with a node sliding or dissolving.
+    pub fading_frames: usize,
+    /// Frames that drew a dissolving node.
+    pub dissolving_frames: usize,
+    /// Nodes in the arena, and in view: mean and most.
+    pub resident: (f64, u64),
+    pub drawn: (f64, u64),
+    /// Nodes fading, over the frames with one: mean and most.
+    pub fading: (f64, u64),
+    /// Draws of dissolving nodes, over the frames with one: mean and most.
+    pub dissolving_draws: (f64, u64),
+    /// Mean work of a frame with a fade under way and of one without, ms.
+    pub work_fading_ms: f64,
+    pub work_resting_ms: f64,
+}
+
+impl TransitionCost {
+    pub fn of(frames: &[FrameWork]) -> Self {
+        use crate::frame_work::Count;
+        let stat = |of: &[&FrameWork], what: Count| {
+            let sum: u64 = of.iter().map(|f| f.count(what)).sum();
+            let most = of.iter().map(|f| f.count(what)).max().unwrap_or(0);
+            (sum as f64 / of.len().max(1) as f64, most)
+        };
+        let work_ms = |of: &[&FrameWork]| {
+            of.iter().map(|f| f.total().as_secs_f64()).sum::<f64>() * 1e3 / of.len().max(1) as f64
+        };
+        let all: Vec<&FrameWork> = frames.iter().collect();
+        let (fading, resting): (Vec<&FrameWork>, Vec<&FrameWork>) =
+            all.iter().partition(|f| f.count(Count::Fading) > 0);
+        let dissolving: Vec<&FrameWork> = all
+            .iter()
+            .copied()
+            .filter(|f| f.count(Count::DissolvingDraws) > 0)
+            .collect();
+        Self {
+            frames: all.len(),
+            fading_frames: fading.len(),
+            dissolving_frames: dissolving.len(),
+            resident: stat(&all, Count::Resident),
+            drawn: stat(&all, Count::Drawn),
+            fading: stat(&fading, Count::Fading),
+            dissolving_draws: stat(&dissolving, Count::DissolvingDraws),
+            work_fading_ms: work_ms(&fading),
+            work_resting_ms: work_ms(&resting),
+        }
+    }
+
+    pub fn line(&self, flight: &Flight) -> String {
+        let how = match flight.transition {
+            cubara_render::Transition::Dither => "dither",
+            cubara_render::Transition::Morph if flight.morph => "morph",
+            cubara_render::Transition::Morph => "morph (off)",
+        };
+        format!(
+            "TRANSITION: {how}, {} ms | nodes resident mean {:.0} max {}, drawn mean {:.0} \
+             max {} | a fade under way on {} of {} frames, fading nodes mean {:.1} max {} | \
+             dissolving nodes drawn on {} frames, their draws mean {:.1} max {} | work mean \
+             {:.2} ms with a fade under way, {:.2} ms without",
+            flight.swap_fade.as_millis(),
+            self.resident.0,
+            self.resident.1,
+            self.drawn.0,
+            self.drawn.1,
+            self.fading_frames,
+            self.frames,
+            self.fading.0,
+            self.fading.1,
+            self.dissolving_frames,
+            self.dissolving_draws.0,
+            self.dissolving_draws.1,
+            self.work_fading_ms,
+            self.work_resting_ms,
+        )
+    }
+}
+
 /// What a run's chunk arena refused for want of room, and what room it had
 /// (issue #434). Every one is a hole that is not a late mesh: the capacity
 /// did not hold the selection. Zero on every standard flight.
@@ -1188,12 +1354,60 @@ impl FlightReport {
         )
     }
 
+    /// The `LIFTS` line (#477): per frame, the bytes of the origins the
+    /// slides changed, the bytes written for them and in how many writes,
+    /// and the bytes one write of the range from the lowest changed slot to
+    /// the highest covers -- p50/p99/max over every frame of the flight, and
+    /// how many frames wrote any.
+    pub fn lifts_line(&self) -> String {
+        use crate::frame_work::Count;
+        let dist = |what: Count, scale: u64| {
+            let mut v: Vec<u64> = self
+                .frame_work
+                .iter()
+                .map(|f| f.count(what) * scale)
+                .collect();
+            v.sort_unstable();
+            let at = |q: usize| {
+                v.get((v.len() * q / 1000).min(v.len().saturating_sub(1)))
+                    .copied()
+            };
+            match (at(500), at(990), v.last()) {
+                (Some(a), Some(b), Some(c)) => format!("{a}/{b}/{c}"),
+                _ => "-".to_string(),
+            }
+        };
+        let flushed = self
+            .frame_work
+            .iter()
+            .filter(|f| f.count(Count::LiftWrites) > 0)
+            .count();
+        format!(
+            "LIFTS: {flushed} of {} frames wrote slides' origins; per frame p50/p99/max: \
+             changed {} bytes, written {} bytes in {} writes; one write of the range {} bytes",
+            self.frame_work.len(),
+            dist(Count::LiftChanged, 16),
+            dist(Count::LiftWritten, 16),
+            dist(Count::LiftWrites, 1),
+            dist(Count::LiftSpan, 16),
+        )
+    }
+
     /// The `WORST FRAMES` line ([`crate::frame_work::worst_line`]): which
     /// phase of the longest frames took the time (issue #454). Printed
     /// beside [`line`](Self::line), not in it: the gate script parses that
     /// one.
     pub fn worst_frames_line(&self) -> String {
         crate::frame_work::worst_line(&self.frame_work)
+    }
+
+    /// The `TRANSITION` line (issue #492): what holding and drawing a
+    /// swap's old level beside its new one cost the flight's frames -- the
+    /// nodes resident and in view, how many frames had a fade under way
+    /// and how much was drawn twice on them, and the frames' work with and
+    /// without one. `flight` is the flight this is the report of.
+    pub fn transition_line(&self, flight: &Flight) -> String {
+        TransitionCost::of(&self.frame_work).line(flight)
     }
 
     /// **The owner's flicker over the flight** (#398): the frames that
@@ -1324,6 +1538,8 @@ impl WorkTail {
 
 /// What `--bench walk` found: every frame's whole time, start to GPU done.
 pub struct WalkReport {
+    /// How the fresh world the walk starts in loaded, before the walk.
+    pub cold_start: ColdStart,
     pub frame_times: Vec<f32>,
     pub ticks: u64,
     pub distance: f32,
@@ -1347,6 +1563,38 @@ impl WalkReport {
             t.over_one,
             t.over_two,
             self.world_clones.term(),
+        )
+    }
+}
+
+/// **How long a fresh world takes to load, standing at the spawn** (issue
+/// #491 decision 2): `--bench walk` loads one before it walks, through the
+/// game's own loop, and this is what that took -- above all, how long the
+/// voxels' edge stood against the sky with no far terrain behind it, which
+/// is how long the edge fog stays at the voxels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ColdStart {
+    /// From the start of the first frame until the far terrain was drawn to
+    /// the horizon (`FarStreaming::drawn_to` at its whole reach), and the
+    /// frames that took; `None` if it never was.
+    pub far_drawn: Option<(Duration, usize)>,
+    /// From the start of the first frame until nothing was left to load --
+    /// the fog at rest included -- and the frames that took; `None` if the
+    /// spawn did not settle.
+    pub settled: Option<(Duration, usize)>,
+}
+
+impl ColdStart {
+    pub fn line(&self) -> String {
+        let term = |at: Option<(Duration, usize)>| match at {
+            Some((t, frames)) => format!("after {:.2} s ({frames} frames)", t.as_secs_f64()),
+            None => "never".to_string(),
+        };
+        format!(
+            "COLD START: far terrain drawn to the horizon {}, everything loaded and the fog at \
+             rest {}, from the start of the first frame",
+            term(self.far_drawn),
+            term(self.settled),
         )
     }
 }
@@ -1464,7 +1712,9 @@ pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkR
         nodes.update(renderer, game.world(), eye);
         let voxels = nodes.voxel_box(renderer, eye);
         far.update(renderer, eye, voxels);
+        nodes.hand_over(renderer, |n| far.takes_over(n));
         renderer.set_far_shown(nodes.far_in_sight(eye));
+        let fog = nodes.fog_reach(far.drawn_to(), Duration::from_secs_f32(dt.max(0.0)));
         renderer.render(
             camera,
             game.selected_block(),
@@ -1477,18 +1727,37 @@ pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkR
                 crosshair: true,
                 menu: None,
             },
-            FAR_VIEW_RADIUS as f32,
+            fog,
         );
         let _ = renderer.device().poll(wgpu::PollType::wait_indefinitely());
-        nodes.settled()
+        let settled = nodes.settled()
             && far.settled()
             && renderer.uploads_pending() == 0
-            && renderer.fades_pending() == 0
+            && renderer.fades_pending() == 0;
+        (settled, far.drawn_to() >= FAR_VIEW_RADIUS)
     };
     // Load the spawn first, standing still: what the walk measures is
     // walking through a loaded world, not loading one.
+    // In real time, as the game's frames are: the fog moves by the time a
+    // frame took, and how long the load takes is itself reported (#491).
     let waiting = Instant::now();
-    while !frame(&mut game, budget.as_secs_f32(), &mut renderer) {
+    let mut cold_start = ColdStart {
+        far_drawn: None,
+        settled: None,
+    };
+    let mut last = waiting;
+    for frames in 1.. {
+        let began = Instant::now();
+        let dt = (began - last).as_secs_f32();
+        last = began;
+        let (settled, far_drawn) = frame(&mut game, dt, &mut renderer);
+        if far_drawn && cold_start.far_drawn.is_none() {
+            cold_start.far_drawn = Some((waiting.elapsed(), frames));
+        }
+        if settled {
+            cold_start.settled = Some((waiting.elapsed(), frames));
+            break;
+        }
         if waiting.elapsed() > Duration::from_secs(120) {
             log::warn!("walk: the spawn did not settle in two minutes");
             break;
@@ -1524,6 +1793,7 @@ pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkR
         }
     }
     Some(WalkReport {
+        cold_start,
         frame_times,
         ticks: game.sim_tick() - ticks_before,
         distance: (game.camera_pose().eye - start_pos).length() as f32,
@@ -1545,6 +1815,21 @@ pub(crate) struct Streamed {
     /// How long a settle may wait for everything to load: a minute, times
     /// how slow the pools were made ([`crate::threads::ThreadBudget::slow`]).
     patience: Duration,
+    /// What the GPU still had to finish as each frame was drawn, for the
+    /// test of [`finish_frame`](Self::finish_frame).
+    #[cfg(test)]
+    gpu_frames: GpuFrames,
+}
+
+/// The frames a [`Streamed`] drew, as the GPU finished them: how many were
+/// drawn, how many of them the GPU has not finished, and the most
+/// unfinished ones a frame was drawn behind.
+#[cfg(test)]
+#[derive(Default)]
+struct GpuFrames {
+    drawn: usize,
+    unfinished: Arc<std::sync::atomic::AtomicUsize>,
+    most_ahead: usize,
 }
 
 impl Streamed {
@@ -1556,24 +1841,30 @@ impl Streamed {
 
     /// [`new`](Self::new), its pools sized and slowed by `threads` -- a slow
     /// machine's, for #454's test of one.
-    fn with_threads(
+    pub(crate) fn with_threads(
         flight: &Flight,
         sky: bool,
         threads: crate::threads::ThreadBudget,
     ) -> Option<Self> {
         let camera = pose(flight, flight.start);
+        // The arena and the morph's bands follow from the rings flown with
+        // (the game's, unless `--ring-schedule` set others): for the game's
+        // these are `game_capacity` and `morph_params` exactly.
+        let schedule = flight.rings.schedule();
+        let squash = crate::streaming::VERTICAL_LOD_SQUASH;
         let (mut renderer, assets) = Renderer::offscreen(
             flight.size.0,
             flight.size.1,
             camera,
-            crate::arena_capacity::game_capacity(),
+            crate::arena_capacity::capacity_for(schedule, squash),
         )?;
         if !sky {
             renderer.set_clear_color(NOTHING);
         }
-        if flight.morph {
-            renderer.set_morph(crate::streaming::morph_params());
+        if flight.morph && flight.transition == cubara_render::Transition::Morph {
+            renderer.set_morph(crate::streaming::morph_params_for(schedule, squash));
         }
+        renderer.set_transition(flight.transition);
         renderer.set_swap_fade(flight.swap_fade);
         let layers = assets.layers;
         let registry = Arc::new(assets.registry);
@@ -1583,7 +1874,8 @@ impl Streamed {
             &crate::game::load_ore_registry(),
             move |name: &str| layers.layer_of(name),
             threads,
-        );
+        )
+        .with_rings(flight.rings);
         let world = Arc::new(World::new());
         let far = FarStreaming::new(world.seed(), flight.quality, threads)
             .with_quad_scale(flight.far_quad_scale)
@@ -1599,6 +1891,8 @@ impl Streamed {
             far,
             renderer,
             patience: Duration::from_secs(60) * threads.slow.max(1),
+            #[cfg(test)]
+            gpu_frames: GpuFrames::default(),
         })
     }
 
@@ -1615,7 +1909,7 @@ impl Streamed {
     /// `step` is the frame's wall-clock step, for the detail swaps' slides
     /// (#380 decision 4): the time since the last frame in a real-time
     /// pass, a fixed one in a measurement.
-    fn frame_at(
+    pub(crate) fn frame_at(
         &mut self,
         flight: &Flight,
         stream_eye: [f32; 3],
@@ -1630,9 +1924,46 @@ impl Streamed {
         laps.lap(Phase::VoxelBox);
         self.far
             .update_lapped(&mut self.renderer, stream_eye, voxels, &mut laps);
+        let far = &self.far;
+        self.nodes
+            .hand_over(&mut self.renderer, |n| far.takes_over(n));
         self.renderer
             .set_far_shown(self.nodes.far_in_sight(stream_eye));
+        // The fog follows what is drawn, as in the game's frame (#491).
+        self.nodes.fog_reach(self.far.drawn_to(), step);
         laps.lap(Phase::VoxelBox);
+        self.draw(flight, camera_eye);
+        laps.lap_render(&self.renderer.last_work());
+        laps.finish()
+    }
+
+    /// Draw one frame from `camera_eye` with what is streamed now: the
+    /// drawing half of [`frame_at`](Self::frame_at), which is its only
+    /// caller but for `crate::lod_motion` -- that draws the last frame's
+    /// level of detail again from the next frame's camera, the renderer
+    /// holding its uploads meanwhile (issue #492).
+    pub(crate) fn draw(&mut self, flight: &Flight, camera_eye: [f32; 3]) {
+        #[cfg(test)]
+        {
+            use std::sync::atomic::Ordering;
+            let ahead = self.gpu_frames.unfinished.load(Ordering::SeqCst);
+            self.gpu_frames.most_ahead = self.gpu_frames.most_ahead.max(ahead);
+        }
+        self.render(flight, camera_eye);
+        #[cfg(test)]
+        {
+            use std::sync::atomic::Ordering;
+            self.gpu_frames.drawn += 1;
+            self.gpu_frames.unfinished.fetch_add(1, Ordering::SeqCst);
+            let unfinished = Arc::clone(&self.gpu_frames.unfinished);
+            self.renderer.queue().on_submitted_work_done(move || {
+                unfinished.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+    }
+
+    /// [`draw`](Self::draw)'s frame, through the game's renderer.
+    fn render(&mut self, flight: &Flight, camera_eye: [f32; 3]) {
         self.renderer.render(
             pose(flight, camera_eye),
             None,
@@ -1645,10 +1976,8 @@ impl Streamed {
                 crosshair: false,
                 menu: None,
             },
-            FAR_VIEW_RADIUS as f32,
+            self.nodes.fog(),
         );
-        laps.lap_render(&self.renderer.last_work());
-        laps.finish()
     }
 
     /// Stream for `eye` and draw one frame `step` after the last, the way
@@ -1657,8 +1986,28 @@ impl Streamed {
         self.frame_at(flight, eye, eye, step)
     }
 
+    /// **Wait until the GPU has finished every frame drawn.** An offscreen
+    /// frame is submitted and never presented, so nothing holds a loop of
+    /// them back: [`settle_at`](Self::settle_at) drew a frame a millisecond
+    /// whether or not the GPU had finished the last. A graphics card keeps
+    /// up; a software adapter does not -- CI's Windows runner draws on
+    /// D3D12's WARP at a few frames a second -- and every frame waiting
+    /// there holds its uploads and its commands in memory: the jump tests'
+    /// first settle (#465) reached 13.7 GB within 17 s on WARP, and CI's
+    /// runner failed an allocation and aborted. With the wait the same test
+    /// peaks at 1.0 GB there. A frame that is read back has waited already
+    /// (`Renderer::read_frame`); `walk` waits the same way.
+    pub(crate) fn finish_frame(&self) {
+        let _ = self
+            .renderer
+            .device()
+            .poll(wgpu::PollType::wait_indefinitely());
+    }
+
     /// Stream for `stream_eye` and draw from `camera_eye` until nothing is
-    /// left to load, then once more so what arrived last is drawn.
+    /// left to load, then once more so what arrived last is drawn. Every
+    /// frame is finished by the GPU before the next is drawn, and the last
+    /// before this returns ([`finish_frame`](Self::finish_frame)).
     fn settle_at(&mut self, flight: &Flight, stream_eye: [f32; 3], camera_eye: [f32; 3]) {
         let waiting = Instant::now();
         // Each frame a frame of the flight's display rate on, so a slide
@@ -1666,6 +2015,7 @@ impl Streamed {
         let step = Duration::from_secs_f64(1.0 / flight.fps.max(1) as f64);
         loop {
             self.frame_at(flight, stream_eye, camera_eye, step);
+            self.finish_frame();
             if self.settled() {
                 break;
             }
@@ -1679,6 +2029,7 @@ impl Streamed {
             std::thread::sleep(Duration::from_millis(1));
         }
         self.frame_at(flight, stream_eye, camera_eye, step);
+        self.finish_frame();
     }
 
     /// Stream and draw at `eye` until nothing is left to load, then once more
@@ -1687,12 +2038,26 @@ impl Streamed {
         self.settle_at(flight, eye, eye);
     }
 
+    /// [`settle`](Self::settle), waiting up to `patience` for everything to
+    /// load (`crate::reload`'s tests: a debug build loads the same world,
+    /// slower).
+    #[cfg(test)]
+    pub(crate) fn settle_within(&mut self, flight: &Flight, eye: [f32; 3], patience: Duration) {
+        let kept = std::mem::replace(&mut self.patience, patience);
+        self.settle_at(flight, eye, eye);
+        self.patience = kept;
+    }
+
     /// Nothing left to load, and no detail swap still sliding (#380).
     pub(crate) fn settled(&self) -> bool {
-        self.nodes.settled()
-            && self.far.settled()
-            && self.renderer.uploads_pending() == 0
-            && self.renderer.fades_pending() == 0
+        self.streamed() && self.renderer.fades_pending() == 0
+    }
+
+    /// Nothing left to load -- whatever is still sliding (#380): a frame of
+    /// `crate::lod_motion`, which waits for every node but lets a slide take
+    /// the frames it takes.
+    pub(crate) fn streamed(&self) -> bool {
+        self.nodes.settled() && self.far.settled() && self.renderer.uploads_pending() == 0
     }
 }
 
@@ -1941,6 +2306,9 @@ pub fn fly_with(
     let mut frame_work: Vec<FrameWork> = Vec::new();
     let mut holes: Option<HoleTracker> = None;
     let mut pops = Vec::new();
+    // The most nodes resident at a kept frame, and how many of each level
+    // were drawn then: what a ring schedule costs in nodes (issue #492).
+    let mut most_nodes = (0usize, [0usize; 4]);
     let start = Instant::now();
     let mut next_frame = start;
     let mut next_keep = 0.0;
@@ -2014,6 +2382,9 @@ pub fn fly_with(
         }
         if t >= next_keep {
             let (resident, held, meshing, visible) = live.nodes.counts();
+            if resident + held > most_nodes.0 {
+                most_nodes = (resident + held, live.nodes.drawn_per_level());
+            }
             log::debug!(
                 "flight: t {t:5.2} s: {resident} resident, {held} held, {meshing} meshing, \
                  {visible} visible, {} uploads queued",
@@ -2057,6 +2428,13 @@ pub fn fly_with(
         seconds: start.elapsed().as_secs_f32(),
     };
     let arena_overflows = ArenaOverflows::of(live.renderer.arena_usage());
+    log::info!(
+        "FLIGHT NODES: rings {}: at most {} nodes resident at a kept frame ({:?} drawn at \
+         levels 0 to 3)",
+        flight.rings,
+        most_nodes.0,
+        most_nodes.1
+    );
     drop(live);
     let (candidates, counts) = holes.map_or((Vec::new(), Vec::new()), |h| {
         let counts = h.counts();
@@ -2069,7 +2447,9 @@ pub fn fly_with(
     // order, so the settled world has little to load from one eye to the
     // next.
     // Settled frames are what the world looks like once everything has
-    // landed: no slide is under way in one (#380), so none is drawn.
+    // landed: no slide is under way in one (#380), so none is drawn -- and
+    // no dissolve (#492): the flight's own transition, so its levels stand
+    // at the heights the live pass draws them at, swapped at once.
     let mut settled = Streamed::new(
         &Flight {
             swap_fade: Duration::ZERO,
@@ -2223,7 +2603,7 @@ pub fn fly_with(
                 let reach = {
                     let b = cubara_world::node::covered_box_3d(
                         cubara_voxel::ChunkCoord::from_world_pos(eye),
-                        cubara_world::node::DEFAULT_RING_SCHEDULE,
+                        flight.rings.schedule(),
                     );
                     (b.0.map(|c| (c * 16) as f32), b.1.map(|c| (c * 16) as f32))
                 };
@@ -2672,6 +3052,53 @@ fn pop_passes(on: &[u32], off: &[u32]) -> bool {
 mod tests {
     use super::*;
 
+    /// The `TRANSITION` line's numbers (#492): the frames with a fade under
+    /// way are told from those without, the dissolving draws are taken over
+    /// the frames that drew one, and the work of each kind is its own mean.
+    #[test]
+    fn a_fades_cost_is_read_off_the_frames_that_had_one() {
+        use crate::frame_work::{Count, Phase};
+        let frame = |resident, drawn, fading, draws, ms| {
+            let mut f = FrameWork::default();
+            f.add(Phase::Encode, Duration::from_millis(ms));
+            f.add_count(Count::Resident, resident);
+            f.add_count(Count::Drawn, drawn);
+            f.add_count(Count::Fading, fading);
+            f.add_count(Count::DissolvingDraws, draws);
+            f
+        };
+        let cost = TransitionCost::of(&[
+            frame(100, 40, 0, 0, 2),
+            frame(110, 50, 8, 6, 4),
+            // Fading, but none of it in view: nothing drawn twice.
+            frame(120, 60, 4, 0, 6),
+            frame(100, 40, 0, 0, 4),
+        ]);
+        assert_eq!(
+            cost,
+            TransitionCost {
+                frames: 4,
+                fading_frames: 2,
+                dissolving_frames: 1,
+                resident: (107.5, 120),
+                drawn: (47.5, 60),
+                fading: (6.0, 8),
+                dissolving_draws: (6.0, 6),
+                work_fading_ms: 5.0,
+                work_resting_ms: 3.0,
+            }
+        );
+        let flight = Flight {
+            transition: cubara_render::Transition::Dither,
+            swap_fade: cubara_render::DITHER_FADE,
+            ..flight()
+        };
+        let line = cost.line(&flight);
+        assert!(line.starts_with("TRANSITION: dither, 400 ms | "), "{line}");
+        assert!(line.contains("a fade under way on 2 of 4 frames"), "{line}");
+        assert_eq!(TransitionCost::of(&[]), TransitionCost::default());
+    }
+
     #[test]
     fn every_nth_frame_is_a_video_frame() {
         let kept: Vec<u32> = (0..10).filter(|&f| video_frame_selected(f, 3)).collect();
@@ -2718,8 +3145,51 @@ mod tests {
             far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
             far_trees: true,
             morph: true,
+            transition: cubara_render::Transition::Morph,
             swap_fade: cubara_render::FADE,
+            rings: crate::ring_schedule::Rings::GAME,
         }
+    }
+
+    /// **A settle draws no frame while the GPU has not finished the last**
+    /// ([`Streamed::finish_frame`]). Nothing else holds an offscreen loop
+    /// back, and on a software adapter -- CI's Windows runner -- the frames
+    /// waiting to be drawn took all the memory there was: #465's jump tests,
+    /// the first to settle the game's world in CI, aborted there.
+    ///
+    /// A settle with no patience is two frames, the loop's one and the last:
+    /// the second must find none ahead of it, and the settle must leave
+    /// none behind. A frame counts as finished when wgpu says so
+    /// (`Queue::on_submitted_work_done`), which it only does while the
+    /// device is polled -- so without the wait this fails on any GPU, not
+    /// only on a slow one. Needs a GPU; skipped loudly without one.
+    #[test]
+    fn a_settle_draws_no_frame_before_the_gpu_finished_the_last() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
+        let f = Flight {
+            quality: FarQuality::Off,
+            ..flight()
+        };
+        let Some(mut live) = Streamed::new(&f, false) else {
+            cubara_render::headless::skip_or_require_gpu(
+                "a_settle_draws_no_frame_before_the_gpu_finished_the_last",
+            );
+            return;
+        };
+        live.settle_within(&f, f.start, Duration::ZERO);
+        let frames = &live.gpu_frames;
+        assert_eq!(frames.drawn, 2, "the loop's frame and the last one");
+        assert_eq!(
+            frames.most_ahead, 0,
+            "a frame was drawn with {} before it unfinished",
+            frames.most_ahead
+        );
+        assert_eq!(
+            frames.unfinished.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the settle left a frame the GPU has not finished"
+        );
     }
 
     /// **A slow machine shows no land drawn before as nothing** (#454, the
@@ -2777,10 +3247,12 @@ mod tests {
             far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
             far_trees: true,
             morph: true,
+            transition: cubara_render::Transition::Morph,
             swap_fade: std::env::var("CUBARA_SWAP_FADE_MS")
                 .ok()
                 .and_then(|ms| ms.parse().ok())
                 .map_or(cubara_render::FADE, Duration::from_millis),
+            rings: crate::ring_schedule::Rings::GAME,
         }
     }
 
@@ -2792,6 +3264,8 @@ mod tests {
     #[test]
     #[ignore = "the gate's four flights, minutes: cargo test --release -p cubara the_gate_flights_show -- --ignored --nocapture"]
     fn the_gate_flights_show_no_land_drawn_before_as_nothing() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let _ = env_logger::builder().is_test(true).try_init();
         let names = std::env::var("CUBARA_FLIGHTS").unwrap_or_else(|_| "low,high,down,peak".into());
         let dumps = std::env::var("CUBARA_FLIGHT_FRAMES")
@@ -2817,15 +3291,51 @@ mod tests {
         );
     }
 
+    /// No ground the generator makes stands above this height, so a ray
+    /// rising past it meets none again ([`meets_ground`]). **Chosen, not
+    /// derived**: the highest surface `WorldGen::surface_height` can make is
+    /// about 258 -- base 24, amplitude 14, uplift 30 and peak 190, its
+    /// noises in about [-1, 1] and [0, 1] -- and this is twice that.
+    const GROUND_CEILING: f32 = 512.0;
+
+    /// Of the see-through `pixels` of `frame`, drawn from `eye` looking
+    /// along `look`, **those through which level 0's ground is met**
+    /// ([`meets_ground`]: `gen`'s terrain with its caves carved, trees
+    /// aside -- the ground a hole is a hole in -- out to the far terrain's
+    /// reach); and, second, the rest: enclosed sky the world has there too,
+    /// through an arch or under an overhang (issue #474). Both in order.
+    fn through_level_0(
+        pixels: &[u32],
+        eye: [f32; 3],
+        look: [f32; 3],
+        frame: &Frame,
+        gen: &cubara_world::WorldGen,
+    ) -> (Vec<u32>, Vec<u32>) {
+        let (w, h) = (frame.width, frame.height);
+        pixels.iter().copied().partition(|&i| {
+            meets_ground(
+                eye,
+                pixel_ray(look, w, h, i % w, i / w),
+                FAR_VIEW_RADIUS as f32,
+                GROUND_CEILING,
+                |b| gen.is_solid(b[0], b[1], b[2]),
+            )
+            .is_some()
+        })
+    }
+
     /// Each of `poses` (a name, an eye, a look) loaded from nothing -- no
     /// history, every node and far tile the eye's selection wants, drawn as
     /// the game draws them, cleared to [`NOTHING`] -- and its see-through
-    /// pixels ([`see_through_pixels`]): one line per eye that shows any.
-    /// With `ground_only`, only the holes in the ground count
-    /// ([`holes_in_the_ground`]: a frame that shows any is drawn again
+    /// pixels ([`see_through_pixels`]: enclosed, of any size): one line per
+    /// eye that shows any. With `ground_only`, only the holes in the ground
+    /// count ([`holes_in_the_ground`]: a frame that shows any is drawn again
     /// without the trees' instances, and what that frame no longer encloses
-    /// is named and left out). `CUBARA_SETTLED_ONLY=TEXT` keeps only the
-    /// eyes whose name holds it; `CUBARA_SETTLED_FRAMES=DIR` writes each
+    /// is named and left out). Of those, a pixel counts only if level 0's
+    /// ground is behind it ([`through_level_0`]): enclosed sky the world
+    /// has too -- an arch's window -- is named and left out, by a ray cast,
+    /// never by its size (issue #474). `CUBARA_SETTLED_ONLY=TEXT` keeps only
+    /// the eyes whose name holds it; `CUBARA_SETTLED_FRAMES=DIR` writes each
     /// frame that shows any there, the pixels ringed. `None` without a GPU.
     fn settled_see_through(
         mut poses: Vec<(String, [f32; 3], [f32; 3])>,
@@ -2847,6 +3357,7 @@ mod tests {
             let mut settled = Streamed::new(&flight, false)?;
             settled.far.reselect();
             settled.settle(&flight, eye);
+            let gen = cubara_world::WorldGen::new(settled.world.seed());
             let frame = settled.renderer.read_frame()?;
             let land = land_of(&frame).iter().filter(|l| **l).count();
             let mut through = see_through_pixels(&frame);
@@ -2866,6 +3377,16 @@ mod tests {
                     .collect();
                 println!(
                     "{name}: {} enclosed only with the trees drawn (a tree's outline, not counted): {:?}",
+                    at.len(),
+                    &at[..at.len().min(12)]
+                );
+            }
+            if !through.is_empty() {
+                let (holes, sky) = through_level_0(&through, eye, look, &frame, &gen);
+                through = holes;
+                let at: Vec<(u32, u32)> = sky.iter().map(|&i| (i % width, i / width)).collect();
+                println!(
+                    "{name}: {} enclosed, level 0 sees sky through them too (an arch, an overhang; not counted): {:?}",
                     at.len(),
                     &at[..at.len().min(12)]
                 );
@@ -2914,10 +3435,14 @@ mod tests {
     /// (`cubara_world::morph::morph_metric`). At the flight's eyes from
     /// 12.32 to 12.41 s, settled from nothing: no see-through pixel. Red
     /// with the morph's vertical part taken at each vertex again (9 pixels
-    /// at 12.33 s: the line and four more). GPU-backed; under a minute.
+    /// at 12.33 s by #460's rule, land on four sides: the line and four
+    /// more; the enclosed rule of #474 counts each of them too). GPU-backed;
+    /// under a minute.
     #[test]
     #[ignore = "GPU, settles the down flight's eyes from nothing: cargo test --release -p cubara the_down_flights_pit_floor -- --ignored --nocapture"]
     fn the_down_flights_pit_floor_shows_nothing_through_it_settled() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let _ = env_logger::builder().is_test(true).try_init();
         let down = gate_flight("down");
         let mut poses = vec![(
@@ -2972,12 +3497,12 @@ mod tests {
         [look[0], 0.0, look[2]]
     }
 
-    /// **A settled frame shows nothing through land** (issues #460, #461),
-    /// by [`see_through_pixels`]' rule -- the flight's `inside_land` -- at
-    /// the gate's three eyes (`bench::GATE_EYES`), four ways each; and with
-    /// `CUBARA_SETTLED_EVERY=S`, every `S` seconds along the gate's four
-    /// flights (`CUBARA_SETTLED_FLIGHTS=low,down`: only those). See
-    /// [`settled_see_through`] for the other switches.
+    /// **A settled frame shows nothing through land** (issues #460, #461,
+    /// #474), by [`see_through_pixels`]' rule -- nothing that land encloses,
+    /// of any size -- at the gate's three eyes (`bench::GATE_EYES`), four
+    /// ways each; and with `CUBARA_SETTLED_EVERY=S`, every `S` seconds along
+    /// the gate's four flights (`CUBARA_SETTLED_FLIGHTS=low,down`: only
+    /// those). See [`settled_see_through`] for the other switches.
     ///
     /// **It counts holes in the ground, not outlines** (#461). Every look
     /// is level ([`level`]): pitched as `--bench gate` turns them, the
@@ -2994,6 +3519,8 @@ mod tests {
     #[test]
     #[ignore = "GPU, settles eyes from nothing: cargo test --release -p cubara settled_frames_show -- --ignored --nocapture"]
     fn settled_frames_show_nothing_through_land() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let _ = env_logger::builder().is_test(true).try_init();
         let mut poses: Vec<(String, [f32; 3], [f32; 3])> = Vec::new();
         for gate in crate::bench::GATE_EYES {
@@ -3042,8 +3569,10 @@ mod tests {
     const SLOW_SKYLINE_PX: u32 = 32;
 
     #[test]
-    #[ignore = "a slow machine flies the gate's low flight, minutes: cargo test --release -p cubara a_slow_machine -- --ignored --nocapture"]
+    #[ignore = "a slow machine flies the gate's low flight, minutes: cargo test --release -p cubara a_slow_machine_shows -- --ignored --nocapture"]
     fn a_slow_machine_shows_no_land_drawn_before_as_nothing() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let _ = env_logger::builder().is_test(true).try_init();
         // `CUBARA_SLOW_FLIGHT=high|down|peak`: another of the gate's four
         // flights (the low one by default).
@@ -3382,6 +3911,8 @@ mod tests {
     #[test]
     #[ignore = "a measurement, minutes: cargo test --release -p cubara print_swap_pop -- --ignored --nocapture"]
     fn print_swap_pop() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let _ = env_logger::builder().is_test(true).try_init();
         let flight = Flight {
             start: [8.0, 120.0, 8.0],
@@ -3395,9 +3926,12 @@ mod tests {
             far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
             far_trees: true,
             morph: true,
+            transition: cubara_render::Transition::Morph,
             swap_fade: cubara_render::FADE,
+            rings: crate::ring_schedule::Rings::GAME,
         };
         let off = Flight {
+            transition: cubara_render::Transition::Morph,
             swap_fade: Duration::ZERO,
             ..flight
         };
@@ -3590,28 +4124,162 @@ mod tests {
         assert_eq!(inside(&land, 5), vec![6, 8, 16, 18]);
     }
 
-    /// **A see-through pixel shows nothing with land on all four sides**
-    /// (issue #460), by `inside_land`'s rule: a line of single pixels
-    /// across land, one a pixel apart diagonally, is three of them; a
-    /// pixel on the border, one with nothing beside it (a skyline, a gap
-    /// two wide) and land itself are none.
+    /// Where `frame` shows see-through pixels ([`see_through_pixels`]), as
+    /// `(x, y)`.
+    fn see_through_at(frame: &Frame) -> Vec<(u32, u32)> {
+        let width = frame.width;
+        see_through_pixels(frame)
+            .iter()
+            .map(|&i| (i % width, i / width))
+            .collect()
+    }
+
+    /// **A see-through pixel shows nothing and land encloses it** (issues
+    /// #460, #474). The cases of #460's rule, land on all four sides, still
+    /// hold: a line of single pixels across land, one a pixel apart
+    /// diagonally, is three of them; a pixel on the border and land itself
+    /// are none. And the case that rule could not see is no longer none: a
+    /// gap two wide, land all round it, is two.
     #[test]
-    fn a_see_through_pixel_shows_nothing_with_land_on_four_sides() {
+    fn a_see_through_pixel_shows_nothing_with_land_all_round_it() {
         let frame = picture(&[
             "#.######", // on the border: none
             "##.#####", // (2,1): land on four sides
             "###.####", // (3,2)
             "####.###", // (4,3)
-            "#####..#", // a gap two wide: none
+            "#####..#", // a gap two wide: (5,4) and (6,4), since #474
             "########",
         ]);
-        let width = frame.width;
-        let at: Vec<(u32, u32)> = see_through_pixels(&frame)
-            .iter()
-            .map(|&i| (i % width, i / width))
-            .collect();
-        assert_eq!(at, vec![(2, 1), (3, 2), (4, 3)]);
+        assert_eq!(
+            see_through_at(&frame),
+            vec![(2, 1), (3, 2), (4, 3), (5, 4), (6, 4)]
+        );
         assert!(see_through_pixels(&picture(&["###", "###", "###"])).is_empty());
+    }
+
+    /// **A hole of any size or shape is seen** (issue #474): a crack three
+    /// pixels long, a slit two tall, a 2 x 2 hole, a missing patch 6 x 3 and
+    /// a ring of nothing round an island of land -- with land all round each,
+    /// every pixel of it counts. Each is a hole #460's rule read as 0: none
+    /// of their pixels has land on all four sides.
+    #[test]
+    fn a_hole_of_any_size_or_shape_is_seen() {
+        let shapes: [(&str, &[&str], usize); 5] = [
+            ("a crack 3 x 1", &["#####", "#...#", "#####"], 3),
+            ("a slit 1 x 2", &["###", "#.#", "#.#", "###"], 2),
+            ("2 x 2", &["####", "#..#", "#..#", "####"], 4),
+            (
+                "a missing patch 6 x 3",
+                &["########", "#......#", "#......#", "#......#", "########"],
+                18,
+            ),
+            (
+                "a ring round an island",
+                &["#####", "#...#", "#.#.#", "#...#", "#####"],
+                8,
+            ),
+        ];
+        let mut missed = Vec::new();
+        for (name, rows, area) in shapes {
+            let frame = picture(rows);
+            let nothing = land_of(&frame).iter().filter(|l| !**l).count();
+            assert_eq!(nothing, area, "{name}: the picture");
+            let seen = see_through_pixels(&frame).len();
+            if seen != area {
+                missed.push(format!("{name}: {seen} of {area} pixels seen"));
+            }
+        }
+        assert!(missed.is_empty(), "{missed:#?}");
+    }
+
+    /// **Nothing that reaches the border is enclosed** (issue #474): sky
+    /// over a skyline; a bay open to that sky through a channel a pixel
+    /// wide -- a crack that opens onto the sky at its top, which a rule of
+    /// this kind cannot tell from a valley (only a frame to hold it against
+    /// can); and nothing on the border itself. A hole that touches the sky
+    /// only at a corner is enclosed: its pixels and the sky's share no side.
+    #[test]
+    fn nothing_that_reaches_the_border_is_enclosed() {
+        let skyline = picture(&[
+            "........", //
+            "...##...", //
+            "..####.#", //
+            "########",
+        ]);
+        assert!(see_through_at(&skyline).is_empty(), "a skyline");
+        let bay = picture(&[
+            ".......", //
+            "###.###", // the channel
+            "##...##", // the bay
+            "#######",
+        ]);
+        assert!(see_through_at(&bay).is_empty(), "a bay");
+        let border = picture(&["####", "....", "####"]);
+        assert!(see_through_at(&border).is_empty(), "nothing on the border");
+        let corner = picture(&[
+            "......", //
+            "#.####", //
+            "##..##", // touches (1, 1) only at its corner
+            "######",
+        ]);
+        assert_eq!(see_through_at(&corner), vec![(2, 2), (3, 2)], "a corner");
+    }
+
+    /// **A ray meets the ground a solid field says is there, and passes an
+    /// arch's window** (issue #474, [`meets_ground`]). Over flat ground (y
+    /// under 0) from 10.5 blocks up, a ray down 45 degrees meets it about
+    /// 14.8 blocks out; a level ray meets nothing in its reach. A rising
+    /// ray stops looking at the ceiling: ground put above it (which the
+    /// ceiling says is never there) is not met. A wall at x 20 with a
+    /// window from y 9 to 11: a level ray at y 10.5 passes through the
+    /// window, one at y 12.5 meets the wall's face 19.5 blocks out.
+    #[test]
+    fn a_ray_meets_the_ground_and_passes_an_arch() {
+        let flat = |b: [i32; 3]| b[1] < 0;
+        let eye = [0.5, 10.5, 0.5];
+        let down = [1.0, -1.0, 0.0];
+        let d = meets_ground(eye, down, 1000.0, 512.0, flat).expect("down meets it");
+        assert!((d - 10.5 * 2f32.sqrt()).abs() < 1e-3, "{d}");
+        assert_eq!(
+            meets_ground(eye, [1.0, 0.0, 0.0], 1000.0, 512.0, flat),
+            None
+        );
+        let overhead = |b: [i32; 3]| b[1] >= 600;
+        let up = [1.0, 1.0, 0.0];
+        assert!(
+            meets_ground(eye, up, 1e4, 1e4, overhead).is_some(),
+            "no ceiling"
+        );
+        assert_eq!(meets_ground(eye, up, 1e4, 512.0, overhead), None);
+        let arch = |b: [i32; 3]| b[1] < 0 || (b[0] == 20 && !(9..=11).contains(&b[1]));
+        assert_eq!(
+            meets_ground(eye, [1.0, 0.0, 0.0], 1000.0, 512.0, arch),
+            None
+        );
+        let over = [0.5, 12.5, 0.5];
+        let d = meets_ground(over, [1.0, 0.0, 0.0], 1000.0, 512.0, arch).expect("the wall");
+        assert!((d - 19.5).abs() < 1e-3, "{d}");
+        // Out of reach: the wall is 19.5 out, the reach 10.
+        assert_eq!(meets_ground(over, [1.0, 0.0, 0.0], 10.0, 512.0, arch), None);
+    }
+
+    /// **Level 0's ground is behind a pixel looking down at it, not behind
+    /// one looking up** ([`through_level_0`], issue #474): over spawn, 300
+    /// blocks up, a 4 x 3 frame looking level across the ground -- every
+    /// pixel of its bottom row looks about 21 degrees down and meets the
+    /// world's ground; every pixel of its top row looks as far up and
+    /// meets none.
+    #[test]
+    fn level_0_is_behind_a_pixel_looking_down_not_one_looking_up() {
+        let gen = cubara_world::WorldGen::new(cubara_world::World::new().seed());
+        let frame = picture(&["....", "....", "...."]);
+        let (bottom, top): (Vec<u32>, Vec<u32>) = ((8..12).collect(), (0..4).collect());
+        let eye = [8.5, 300.0, 8.5];
+        let look = [1.0, 0.0, 0.3];
+        let (met, sky) = through_level_0(&bottom, eye, look, &frame, &gen);
+        assert_eq!((met, sky), (bottom.clone(), vec![]), "looking down");
+        let (met, sky) = through_level_0(&top, eye, look, &frame, &gen);
+        assert_eq!((met, sky), (vec![], top.clone()), "looking up");
     }
 
     /// **A hole in the ground is enclosed whatever stands on it; sky under
@@ -4410,6 +5078,31 @@ mod tests {
         assert!((s.max_blocks - 24.0).abs() < 1e-9);
     }
 
+    /// `--bench walk`'s `COLD START:` line (issue #491 decision 2) gives
+    /// both times with their frames, and says so when one never came.
+    #[test]
+    fn the_cold_start_line_gives_both_times_or_says_never() {
+        let loaded = ColdStart {
+            far_drawn: Some((Duration::from_millis(4250), 255)),
+            settled: Some((Duration::from_millis(7130), 428)),
+        };
+        assert_eq!(
+            loaded.line(),
+            "COLD START: far terrain drawn to the horizon after 4.25 s (255 frames), everything \
+             loaded and the fog at rest after 7.13 s (428 frames), from the start of the first \
+             frame"
+        );
+        let stuck = ColdStart {
+            far_drawn: None,
+            settled: None,
+        };
+        assert_eq!(
+            stuck.line(),
+            "COLD START: far terrain drawn to the horizon never, everything loaded and the fog \
+             at rest never, from the start of the first frame"
+        );
+    }
+
     #[test]
     fn swap_lag_stats_of_nothing_is_the_default() {
         assert_eq!(SwapLagStats::of(&[], 60.0, 24.0), SwapLagStats::default());
@@ -4427,6 +5120,8 @@ mod tests {
     /// skips.
     #[test]
     fn a_flight_frames_work_holds_the_renderers_own_split() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         let f = Flight {
             quality: FarQuality::Off,
             ..flight()

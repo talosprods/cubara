@@ -159,10 +159,21 @@ pub fn load_mesh_assets(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
 ) -> (MeshAssets, wgpu::TextureView, wgpu::Sampler) {
+    load_mesh_assets_in(device, queue, &materials::Palette::default())
+}
+
+/// [`load_mesh_assets`] with the ground recoloured by `palette` -- the
+/// diagnostic `--dirt-color` of issue #493; the default palette is the game.
+pub fn load_mesh_assets_in(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    palette: &materials::Palette,
+) -> (MeshAssets, wgpu::TextureView, wgpu::Sampler) {
     let registry = load_registry();
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let textures_dir = repo_root.join("assets/textures");
-    let (view, sampler, layers) = materials::build(device, queue, &registry, &textures_dir);
+    let (view, sampler, layers) =
+        materials::build(device, queue, &registry, &textures_dir, palette);
     (MeshAssets { registry, layers }, view, sampler)
 }
 
@@ -376,6 +387,65 @@ impl Lighting {
     }
 }
 
+/// How far out the edge fog ends this frame, as a render radius in blocks
+/// ([`Lighting::fog_range`] turns one into the fog's start and end).
+///
+/// Two radii, because `mesh.wgsl` has its fog as pipeline constants
+/// ([`mesh_pipeline_constants`]): a radius that moved every frame would
+/// build a pipeline every frame, and none would land before the next was
+/// asked for. So the pipeline is built for `steady`, which a caller changes
+/// only where a fade begins or ends, and `now` goes into the frame's
+/// uniform, which every other shader reads its fog from. While the two
+/// differ, the mesh's vertex stage carries the fog of `now` itself
+/// (`FrameUniform::fog`'s `.w`), so the caller keeps `steady` the *farther*
+/// of a fade's two ends: the fragment stage takes the thicker of the two
+/// fogs, and the pipeline's must be the thinner.
+///
+/// A plain `f32` is a radius that is not moving: both of them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FogReach {
+    /// The radius this frame is fogged for.
+    pub now: f32,
+    /// The radius the mesh pipeline's constants are for: `now` at rest.
+    pub steady: f32,
+}
+
+impl FogReach {
+    /// A radius that is not moving.
+    pub const fn at_rest(radius_blocks: f32) -> Self {
+        Self {
+            now: radius_blocks,
+            steady: radius_blocks,
+        }
+    }
+}
+
+impl FogReach {
+    /// The range the mesh pipeline is built for: `steady`'s, whatever
+    /// `now` is.
+    pub(crate) fn pipeline_range(self) -> (f32, f32) {
+        Lighting::fog_range(self.steady)
+    }
+
+    /// The range the mesh's vertex stage must carry this frame
+    /// ([`FrameUniform::moving_fog`]), if any: the range the fog is at now,
+    /// while it is moving -- and also while the pipeline for `steady` has
+    /// not `landed` yet (the window builds it in the background, a few
+    /// frames): the fog has arrived, and the pipeline drawing is still the
+    /// last one's. Without that, a fog that has come in to the voxels'
+    /// edge is gone for those frames. At rest on a landed pipeline, none:
+    /// the uniform is the pipeline's and the vertex stage adds nothing.
+    pub(crate) fn vertex_range(self, landed: bool) -> Option<(f32, f32)> {
+        (self.now != self.steady || !landed).then(|| Lighting::fog_range(self.now))
+    }
+}
+
+impl From<f32> for FogReach {
+    fn from(radius_blocks: f32) -> Self {
+        Self::at_rest(radius_blocks)
+    }
+}
+
 /// The uniform actually bound at `@group(0) @binding(0)`: the camera plus
 /// [`Lighting`], std140-safe (every field a full `vec4`, so nothing needs
 /// manual padding to hit 16-byte alignment). `figure.wgsl`, `far.wgsl`,
@@ -404,6 +474,9 @@ pub struct FrameUniform {
     ambient: [f32; 4],
     fog_color: [f32; 4],
     /// `.x` [`Lighting::fog_start`], `.y` `fog_end`, `.z` `time_of_day`.
+    /// `.w` is `1.0` while the edge fog is moving ([`FogReach`]): `.xy` are
+    /// then not the range `mesh.wgsl`'s pipeline was built for, and its
+    /// vertex stage carries this one ([`moving_fog`](Self::moving_fog)).
     fog: [f32; 4],
     /// [`crate::haze::Haze::uniform`].
     haze: [f32; 4],
@@ -505,6 +578,15 @@ impl FrameUniform {
             morph_band: MorphParams::OFF.band_uniform(),
             morph_eye: [[eye.x, eye.y, eye.z, 1.0]; 4],
         }
+    }
+
+    /// Where `fog` lies in the buffer, for a write of it alone.
+    pub(crate) const FOG_OFFSET: u64 = std::mem::offset_of!(FrameUniform, fog) as u64;
+
+    /// The `fog` field of a frame whose edge fog is moving ([`FogReach`]):
+    /// the range it is at now, flagged for `mesh.wgsl`'s vertex stage.
+    pub(crate) fn moving_fog(lighting: &Lighting, (start, end): (f32, f32)) -> [f32; 4] {
+        [start, end, lighting.time_of_day, 1.0]
     }
 
     /// This frame with the distance morph `params` on, each level's metric
@@ -725,6 +807,10 @@ pub struct RenderWork {
     pub uploaded_nodes: u32,
     pub uploaded_bytes: u64,
     pub dropped_nodes: u32,
+    /// What the slides' origins came to ([`ChunkArena::flush_lifts`], #477).
+    pub lifts: crate::arena::LiftFlush,
+    /// What the frame's main pass encoded ([`crate::scene::Encoded`]).
+    pub encoded: crate::scene::Encoded,
     /// Waiting for a lighting pipeline rebuild: an offscreen frame draws
     /// with the lighting it was asked for.
     pub lighting_wait: std::time::Duration,
@@ -739,6 +825,16 @@ pub struct RenderWork {
     pub encode: std::time::Duration,
     /// `Queue::submit`: the frame's commands and every buffer written for it.
     pub submit: std::time::Duration,
+    /// Voxel nodes in the arena when the frame was drawn, and those of them
+    /// in view. A swap's old node is among them until its slide or its
+    /// dissolve is over.
+    pub resident_nodes: u32,
+    pub drawn_nodes: u32,
+    /// Nodes sliding or dissolving (`Renderer::fades_pending`), and the
+    /// draws of the dissolving ones in view (issue #492): what a fade's
+    /// second level costs the frame.
+    pub fading_nodes: u32,
+    pub dissolving_draws: u32,
 }
 
 /// All GPU + window state. Created once the event loop has `resumed`.
@@ -827,14 +923,18 @@ pub struct Renderer {
     /// `cubara_world`'s streaming schedule). Used to fade distance fog out
     /// at the actual edge of what is drawn -- `FAR_PLANE` alone would put
     /// the fog past where anything is, leaving the old hard edge exactly as
-    /// visible as before this existed.
-    render_radius_blocks: f32,
+    /// visible as before this existed. Two radii while it moves
+    /// ([`FogReach`], issue #491).
+    fog_reach: FogReach,
     /// The distance morph's bands (issue #380's study), the caller's
     /// ([`set_morph`](Self::set_morph)); off until it says otherwise.
     morph: MorphParams,
     /// Where each level's morph is measured from instead of the camera --
     /// a measurement's ([`set_morph_eyes`](Self::set_morph_eyes)).
     morph_eyes: Option<[glam::DVec3; 4]>,
+    /// A measurement's ([`hold_streaming`](Self::hold_streaming)): while
+    /// set, a frame applies no upload, no drop and no slide.
+    streaming_held: bool,
     /// What the last [`render`](Self::render) spent its time on
     /// ([`last_work`](Self::last_work)).
     last_work: RenderWork,
@@ -1124,9 +1224,10 @@ impl Renderer {
             // `(0.0, 0.0)`, i.e. fog off, which is the honest state before
             // the first `render()` call tells this how far streaming
             // actually reaches.
-            render_radius_blocks: 0.0,
+            fog_reach: FogReach::at_rest(0.0),
             morph: MorphParams::OFF,
             morph_eyes: None,
+            streaming_held: false,
             last_work: RenderWork::default(),
             fades: Fades::new(),
             fade_step: std::time::Duration::ZERO,
@@ -1340,6 +1441,34 @@ impl Renderer {
     /// ever settles.
     pub fn set_swap_fade(&mut self, fade: std::time::Duration) {
         self.fades.set_fade(fade);
+    }
+
+    /// Slide the detail swaps (the default) or dissolve them (issue #492's
+    /// A/B; [`crate::dissolve`]): with [`Transition::Dither`] a swap's old
+    /// and new nodes are both drawn for the fade
+    /// ([`set_swap_fade`](Self::set_swap_fade)), each pixel showing one of
+    /// them by an ordered-dither mask, and nothing is lowered or raised.
+    /// Set before any node is handed over. The distance morph is the
+    /// caller's to leave off ([`set_morph`](Self::set_morph)): dissolving,
+    /// every level is drawn at its own heights.
+    pub fn set_transition(&mut self, transition: crate::Transition) {
+        self.fades.set_transition(transition);
+        if transition == crate::Transition::Dither {
+            self.scene.enable_dissolve(&self.device);
+        }
+    }
+
+    /// Where `id` shows now ([`crate::dissolve`]): `[1, 0]` for a node not
+    /// dissolving. What a test of the mask reads.
+    #[doc(hidden)]
+    pub fn cover_of(&self, id: NodeId) -> [f32; 2] {
+        self.arena.cover(id)
+    }
+
+    /// Draws of dissolving nodes in the last frame (issue #492): what the
+    /// doubled draw of a fade costs is these.
+    pub fn dissolving_draws(&self) -> u32 {
+        self.arena.dissolving_draws()
     }
 
     /// The wall-clock step of the frame about to be drawn, for the slides
@@ -1558,7 +1687,8 @@ impl Renderer {
         work.dropped_nodes += sink.removed;
         // What the slides and the uploads lowered or raised this frame, in
         // one write (#380's cost).
-        self.arena.flush_lifts(&self.queue);
+        work.lifts = self.arena.flush_lifts(&self.queue);
+        self.arena.flush_covers(&self.queue);
         work.uploads = started.elapsed();
         // Not re-filtered by the frustum here -- `self.trees.prepare` does
         // that once per frame, alongside `self.arena.prepare` (issue #332
@@ -1568,10 +1698,11 @@ impl Renderer {
     }
 
     /// `hud` is plain data the caller reduces its state to -- this crate never
-    /// learns what an item is, or what hurt the player (Rule 3). `render_radius_blocks`
+    /// learns what an item is, or what hurt the player (Rule 3). `fog_reach`
     /// is how far the caller's own streaming actually reaches (`ARCHITECTURE.md`
     /// Rule 3 again: this crate has no schedule of its own to derive it from) --
-    /// used only to fade distance fog out at that real edge.
+    /// used only to fade distance fog out at that real edge. A plain `f32`
+    /// is a reach that is not moving; one that is, is a [`FogReach`].
     ///
     /// Returns when `present` returned and how long the acquire took, for a
     /// window frame that was presented; `None` offscreen or when the surface
@@ -1583,7 +1714,7 @@ impl Renderer {
         cracking: Option<([i32; 3], f32)>,
         players: &[crate::figure::PlayerView],
         hud: crate::scene::Hud<'_>,
-        render_radius_blocks: f32,
+        fog_reach: impl Into<FogReach>,
     ) -> Option<Presented> {
         let crate::scene::Hud {
             hotbar,
@@ -1595,7 +1726,7 @@ impl Renderer {
         crate::profiling::Profiler::new_frame();
         puffin::profile_function!();
         let mut work = RenderWork::default();
-        self.render_radius_blocks = render_radius_blocks;
+        self.fog_reach = fog_reach.into();
         self.update(camera, &mut work);
         self.read_gpu_timing();
 
@@ -1639,9 +1770,21 @@ impl Renderer {
         };
 
         // CPU frustum-cull + upload the indirect draw list before the pass begins.
+        // The fog the mesh's vertex stage carries, if this frame's is not
+        // the pipeline's ([`FogReach::vertex_range`]): asked here, after an
+        // offscreen frame has waited for its pipeline, so a measurement's
+        // frame at rest is never flagged.
+        if let Some(range) = self.fog_reach.vertex_range(self.scene.lighting_landed()) {
+            self.scene
+                .set_moving_fog(&self.queue, &Lighting::default(), range);
+        }
         let culling = Instant::now();
         let draw_count = self.arena.prepare(&self.queue, &self.frustum);
         self.visible_chunks = self.arena.visible_nodes() as usize;
+        work.resident_nodes = self.arena.len() as u32;
+        work.drawn_nodes = self.arena.visible_nodes();
+        work.fading_nodes = self.fades.len() as u32;
+        work.dissolving_draws = self.arena.dissolving_draws();
         let far_culling = Instant::now();
         work.cull = far_culling - culling;
         self.far
@@ -1651,14 +1794,18 @@ impl Renderer {
         // The far trees in reach (issue #433 item 1), counted with the other
         // trees' instance lists: worked out and uploaded only when they can
         // have changed, so a standing eye spends nothing here.
+        // Not while none of the far terrain can be seen (#424): the trees
+        // stand on it, and are neither worked out nor drawn (#477).
         let screen_height = self.size().1;
-        self.far_trees.prepare(
-            &self.device,
-            &self.queue,
-            camera.relative_eye(self.anchor),
-            self.anchor,
-            screen_height,
-        );
+        if self.far.shown() {
+            self.far_trees.prepare(
+                &self.device,
+                &self.queue,
+                camera.relative_eye(self.anchor),
+                self.anchor,
+                screen_height,
+            );
+        }
         // Trees beyond the first ring (issue #332 decision 2): the same
         // frustum, re-filtering which resident node's trees actually draw
         // this frame -- cheap even every frame, since what it re-uploads is
@@ -1692,7 +1839,7 @@ impl Renderer {
                 Some(text) => Some(text.to_string()),
                 None => self.show_debug.then(|| self.debug_text(camera)),
             };
-            self.scene.encode_scene(
+            work.encoded = self.scene.encode_scene(
                 &self.device,
                 &self.queue,
                 &mut encoder,
@@ -1707,8 +1854,10 @@ impl Renderer {
                     far: Some(&self.far),
                     // The far terrain's trees are trees' instances too: a
                     // frame without them draws the ground alone (#461's
-                    // settled check, issue #433 item 1).
-                    far_trees: self.trees_shown.then_some(&self.far_trees),
+                    // settled check, issue #433 item 1). And they stand on
+                    // the far terrain: none while none of it can be seen
+                    // (#424, #477).
+                    far_trees: (self.trees_shown && self.far.shown()).then_some(&self.far_trees),
                     trees: self.trees_shown.then(|| crate::scene::TreeDraw {
                         oak: self.trees.oak_instances(),
                         silhouette: self.trees.silhouette_instances(),
@@ -1782,7 +1931,7 @@ impl Renderer {
             0.0
         };
         let c = ChunkCoord::from_world_pos(p.as_vec3().to_array());
-        let (fog_start, fog_end) = Lighting::fog_range(self.render_radius_blocks);
+        let (fog_start, fog_end) = Lighting::fog_range(self.fog_reach.now);
         format!(
             "Cubara  (F3)\n\
              {fps:.0} fps  ({ms:.2} ms)\n\
@@ -1860,16 +2009,22 @@ impl Renderer {
         }
         // The nodes the frame stops drawing: those the slides finish, then
         // those the uploads drop at once (`swapped_out`).
-        self.swapped_out.clear();
-        self.advance_slides(spent);
-        self.drain_uploads(std::time::Duration::from_secs_f32(dt), spent);
+        // Unless a measurement holds them (`hold_streaming`): then this
+        // frame draws exactly the nodes the last one drew.
+        if !self.streaming_held {
+            self.swapped_out.clear();
+            self.advance_slides(spent);
+            self.drain_uploads(std::time::Duration::from_secs_f32(dt), spent);
+        }
 
         let vp = camera.view_proj(self.scene.aspect(), self.anchor);
         self.frustum = Frustum::from_view_proj(vp);
-        // `self.render_radius_blocks` came in with this frame's `render()`
-        // call -- `cubara-app`'s idea of how far streaming actually reaches
-        // (Rule 3: this crate has no schedule to derive it from itself).
-        let (fog_start, fog_end) = Lighting::fog_range(self.render_radius_blocks);
+        // `self.fog_reach` came in with this frame's `render()` call --
+        // `cubara-app`'s idea of how far streaming actually reaches (Rule 3:
+        // this crate has no schedule to derive it from itself). The pipeline
+        // is built for the radius it rests at; the one it is at now, while
+        // the two differ, goes into the uniform in `render` ([`FogReach`]).
+        let (fog_start, fog_end) = self.fog_reach.pipeline_range();
         let eyes = self
             .morph_eyes
             .unwrap_or([camera.eye; 4])
@@ -1907,6 +2062,9 @@ impl Renderer {
         for &(id, lift) in &self.fade_events.lifts {
             self.arena.set_lift(id, lift);
         }
+        for &(id, cover) in &self.fade_events.covers {
+            self.arena.set_cover(id, cover);
+        }
         for &id in &self.fade_events.trees_in {
             if let (Some(t), Some(slot)) =
                 (self.rising_trees.remove(&id), self.arena.node_index(id))
@@ -1940,6 +2098,53 @@ impl Renderer {
     /// still, or the reverse.
     pub fn set_morph_eyes(&mut self, eyes: Option<[glam::DVec3; 4]>) {
         self.morph_eyes = eyes;
+    }
+
+    /// Hold the streaming where it is (`true`) or let it go on (`false`,
+    /// every frame of the game): while held, a [`render`](Self::render)
+    /// applies no queued upload, drops nothing and moves no slide on, so
+    /// it draws the nodes the frame before drew, from whatever camera it
+    /// is given. With [`set_morph_eyes`](Self::set_morph_eyes) that is the
+    /// last frame's level of detail seen from the next frame's camera --
+    /// what `--bench flight --lod-motion` compares the next frame with
+    /// (issue #492). The step handed to
+    /// [`advance_fades`](Self::advance_fades) meanwhile is kept for the
+    /// first frame after.
+    pub fn hold_streaming(&mut self, held: bool) {
+        self.streaming_held = held;
+    }
+
+    /// Keep the depth buffer where it can be read back
+    /// ([`read_depth`](Self::read_depth)): a measurement's, asked for once
+    /// before the first frame it reads. The game never asks.
+    pub fn enable_depth_readback(&mut self) {
+        self.scene.make_depth_readable(&self.device);
+    }
+
+    /// The last frame's depth buffer as distances in front of the camera,
+    /// in blocks along its forward axis ([`view_depth`]), row by row from
+    /// the top like [`read_frame`](Self::read_frame)'s pixels; infinite
+    /// where nothing was drawn. `None` unless
+    /// [`enable_depth_readback`](Self::enable_depth_readback) was called.
+    pub fn read_depth(&self) -> Option<Vec<f32>> {
+        let depth = self.scene.readable_depth()?;
+        let (width, height) = self.size();
+        let bytes = crate::headless::read_texels(
+            &self.device,
+            &self.queue,
+            depth,
+            wgpu::TextureAspect::DepthOnly,
+            width,
+            height,
+        );
+        Some(
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| view_depth(f32::from_le_bytes(*b)))
+                .collect(),
+        )
     }
 
     /// Take whatever GPU timestamps have come back, and judge the backend on
@@ -2058,22 +2263,53 @@ pub fn origins_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout
     })
 }
 
-/// The cover pass's pipeline (`cover.wgsl`, issue #423): the terrain's
-/// vertices and bind groups, each top face of a late node that rises drawn
-/// as three instances -- the face raised and the walls on the eye's side --
-/// each only where it faces the eye, which the shader decides (a wall's
-/// winding is not kept, so the rasterizer culls nothing). Lit from the frame uniform like the
-/// trees (no `override` constants), so a lighting change rebuilds nothing
-/// here. Drawn directly, never indirectly: it reads `instance_index`
-/// (`scripts/check-architecture.sh`'s Rule 5). How late each node stands
-/// is the origins group's second binding ([`origins_bind_group_layout`]).
-pub fn build_cover_pipeline(
+/// The dissolve's covers, `@group(3)` in `dissolve.wgsl` (issue #492): one
+/// read-only storage buffer the vertex stage reads. It was the origins'
+/// layout while that had one binding; the origins group now carries how
+/// late each node stands beside them (issue #423), so the covers have
+/// their own.
+pub fn covers_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("node-covers-bgl"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    })
+}
+
+/// The cover pass's vertex entry points in `cover.wgsl`, in the order its
+/// pipelines are built and drawn: the raised face, the wall across x and
+/// the wall across z.
+pub const COVER_ENTRY_POINTS: [&str; 3] = ["vs_cover_top", "vs_cover_wall_x", "vs_cover_wall_z"];
+
+/// The cover pass's pipelines (`cover.wgsl`, issue #423): the terrain's
+/// vertex layout and bind groups, over the cover's own copy of each rising
+/// top's corners (`cubara_voxel::LateCover`). **Three, differing only in
+/// their vertex entry point** ([`COVER_ENTRY_POINTS`]): each draws one face
+/// of every top's box -- the face raised, or a wall on the eye's side --
+/// and only where it faces the eye, which the shader decides (a wall's
+/// winding is not kept, so the rasterizer culls nothing). Which face is the
+/// pipeline's, not an instance's: the shader reads no `instance_index`, so
+/// the arena draws the cover indirectly like the terrain
+/// (`ChunkArena::encode_late_covers`; §9.23 says what the instanced draw
+/// did on macOS CI's adapter). Lit from the frame uniform like the trees
+/// (no `override` constants), so a lighting change rebuilds nothing here.
+/// How late each node stands is the origins group's second binding
+/// ([`origins_bind_group_layout`]).
+pub fn build_cover_pipelines(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     camera_bgl: &wgpu::BindGroupLayout,
     origins_bgl: &wgpu::BindGroupLayout,
     textures_bgl: &wgpu::BindGroupLayout,
-) -> wgpu::RenderPipeline {
+) -> [wgpu::RenderPipeline; 3] {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("cover-shader"),
         source: wgpu::ShaderSource::Wgsl(crate::haze::COVER_WGSL.into()),
@@ -2083,17 +2319,29 @@ pub fn build_cover_pipeline(
         bind_group_layouts: &[Some(camera_bgl), Some(origins_bgl), Some(textures_bgl)],
         immediate_size: 0,
     });
+    COVER_ENTRY_POINTS
+        .map(|entry_point| build_cover_pipeline(device, format, &shader, &layout, entry_point))
+}
+
+/// One of [`build_cover_pipelines`]' three: the face `entry_point` draws.
+fn build_cover_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    entry_point: &str,
+) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("cover-pipeline"),
-        layout: Some(&layout),
+        layout: Some(layout),
         vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_cover"),
+            module: shader,
+            entry_point: Some(entry_point),
             buffers: &[Some(vertex_layout())],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: Some(wgpu::FragmentState {
-            module: &shader,
+            module: shader,
             entry_point: Some("fs_cover"),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
@@ -2143,7 +2391,25 @@ pub fn outline_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout
 }
 
 pub fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+    create_depth_texture(device, width, height, false)
+        .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+/// The depth buffer's texture. `readable` adds `COPY_SRC`, for a
+/// measurement that reads the depths back ([`Renderer::read_depth`]); the
+/// game's own is a render attachment and nothing else.
+pub(crate) fn create_depth_texture(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+    readable: bool,
+) -> wgpu::Texture {
+    let usage = if readable {
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC
+    } else {
+        wgpu::TextureUsages::RENDER_ATTACHMENT
+    };
+    device.create_texture(&wgpu::TextureDescriptor {
         label: Some("depth-texture"),
         size: wgpu::Extent3d {
             width,
@@ -2154,10 +2420,21 @@ pub fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: DEPTH_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        usage,
         view_formats: &[],
-    });
-    texture.create_view(&wgpu::TextureViewDescriptor::default())
+    })
+}
+
+/// How far in front of the camera, in blocks along its forward axis, a
+/// depth-buffer value lies ([`reverse_z`]'s inverse, the pair the fog
+/// reads): infinite for `0.0`, the value a frame clears to -- a pixel
+/// nothing was drawn on.
+pub fn view_depth(ndc_z: f32) -> f32 {
+    if ndc_z <= 0.0 {
+        return f32::INFINITY;
+    }
+    let (a, b) = reverse_z_depth_constants();
+    a / (ndc_z + b)
 }
 
 /// [`mesh.wgsl`]'s `override` pipeline constants, derived from a [`Lighting`]
@@ -2231,6 +2508,36 @@ pub fn build_mesh_layout(
         bind_group_layouts: &[Some(camera_bgl), Some(origins_bgl), Some(textures_bgl)],
         immediate_size: 0,
     })
+}
+
+/// The dissolve's shader module and pipeline layout (issue #492;
+/// `dissolve.wgsl`, [`crate::haze::dissolve_wgsl`]): `mesh.wgsl`'s three
+/// groups and, as `@group(3)`, the nodes' covers -- a storage buffer the
+/// vertex stage reads, like the origins. The pipeline itself is
+/// [`build_mesh_pipeline_from_module`]'s: the same vertices, targets, depth
+/// test and constants.
+pub(crate) fn build_dissolve_shader_and_layout(
+    device: &wgpu::Device,
+) -> (wgpu::ShaderModule, wgpu::PipelineLayout) {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("dissolve-shader"),
+        source: wgpu::ShaderSource::Wgsl(crate::haze::dissolve_wgsl().into()),
+    });
+    let camera_bgl = camera_bind_group_layout(device);
+    let origins_bgl = origins_bind_group_layout(device);
+    let covers_bgl = covers_bind_group_layout(device);
+    let textures_bgl = crate::materials::bind_group_layout(device);
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("dissolve-layout"),
+        bind_group_layouts: &[
+            Some(&camera_bgl),
+            Some(&origins_bgl),
+            Some(&textures_bgl),
+            Some(&covers_bgl),
+        ],
+        immediate_size: 0,
+    });
+    (shader, layout)
 }
 
 /// The part of building the mesh pipeline that actually changes with
@@ -2870,10 +3177,12 @@ struct ArenaSink<'a> {
     removed: u32,
 }
 
-/// What a node's geometry writes to the arena: its vertices and indices.
-fn mesh_bytes(mesh: &cubara_voxel::Mesh) -> u64 {
+/// What a node's geometry writes to the arena: its vertices and indices,
+/// and its late cover's (issue #423: 88 bytes per top that rises).
+fn mesh_bytes(mesh: &cubara_voxel::Mesh, late_cover: &cubara_voxel::LateCover) -> u64 {
     (mesh.vertices.len() * std::mem::size_of::<Vertex>()
         + mesh.indices.len() * std::mem::size_of::<u32>()) as u64
+        + late_cover.bytes()
 }
 
 impl Sink<MeshedNode> for ArenaSink<'_> {
@@ -2895,22 +3204,29 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
         // requeued. Cheap either way -- a node's own tree list
         // is at most a handful of positions.
         let (trees, tree_model) = (node.trees.clone(), node.tree_model);
-        let placed = self.arena.insert(
+        let placed = self.arena.insert_covered(
             self.queue,
             id,
             node.origin,
             node.scale,
             &node.mesh,
+            &node.late_cover,
             node.local_aabb,
         );
         if placed {
             self.placed += 1;
-            self.placed_bytes += mesh_bytes(&node.mesh);
+            self.placed_bytes += mesh_bytes(&node.mesh, &node.late_cover);
             // Where its slide puts it: below its place if it replaces drawn
             // nodes and rises, where it was if it slid already (#380).
             let lift = self.fades.arrive(id, node.rise, resident);
             if lift != 0.0 {
                 self.arena.set_lift(id, lift);
+            }
+            // Or where its dissolve shows it (#492): nowhere yet if it
+            // replaces drawn nodes, where it showed if it was dissolving.
+            let cover = self.fades.cover_of(id);
+            if cover != crate::dissolve::FULL {
+                self.arena.set_cover(id, cover);
             }
             if self.fades.trees_drawn(id) {
                 // Just placed, so the slot exists; the instances are
@@ -2949,6 +3265,7 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
                 self.room = false;
                 for risen in self.fades.stand_all() {
                     self.arena.set_lift(risen, 0.0);
+                    self.arena.set_cover(risen, self.fades.cover_of(risen));
                 }
             }
             Err(node)
@@ -2970,6 +3287,8 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
             if lift != self.arena.lift(id) {
                 self.arena.set_lift(id, lift);
             }
+            // A dissolving leaver's cover changes at the next step
+            // (`advance_slides`): asked to leave, it shows where it did.
             return;
         }
         self.removed += 1;
@@ -3065,6 +3384,8 @@ mod tests {
     /// in reach, whichever way the camera looks.
     #[test]
     fn the_far_trees_are_worked_out_again_only_when_they_can_change() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
         use crate::far_trees::{FarTreePlacement, REACH_MARGIN};
         let pose = CameraPose {
             eye: glam::DVec3::new(8.0, 300.0, 8.0),
@@ -3130,6 +3451,8 @@ mod tests {
     /// pixel tall.
     #[test]
     fn a_frame_hands_the_far_trees_in_reach_to_the_gpu() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
         use crate::far_trees::FarTreePlacement;
         let pose = CameraPose {
             eye: glam::DVec3::new(8.0, 300.0, 8.0),
@@ -3180,6 +3503,8 @@ mod tests {
     /// the frame is the one drawn with no far trees at all.
     #[test]
     fn a_frame_without_the_trees_draws_no_far_tree_either() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
         use crate::far_trees::FarTreePlacement;
         let pose = CameraPose {
             eye: glam::DVec3::new(8.0, 300.0, 8.0),
@@ -3242,6 +3567,8 @@ mod tests {
 
     #[test]
     fn a_failed_reinsert_takes_the_nodes_trees_with_its_freed_slot() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
         let pose = CameraPose {
             eye: glam::DVec3::new(8.0, 80.0, 8.0),
             look_dir: glam::Vec3::NEG_Z,
@@ -3279,6 +3606,7 @@ mod tests {
             origin: [0, 0, 0],
             scale: 1.0,
             mesh,
+            late_cover: cubara_voxel::LateCover::default(),
             local_aabb: crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(32.0)),
             tree_model: crate::trees::TreeModel::Oak,
             rise: 0.0,
@@ -3374,6 +3702,8 @@ mod tests {
     /// slots, so a lift kept anywhere else would be undone by the next one.
     #[test]
     fn a_lift_lowers_the_origin_and_the_culling_box_and_survives_a_rebase() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
         let pose = CameraPose {
             eye: glam::DVec3::new(8.0, 80.0, 8.0),
             look_dir: glam::Vec3::NEG_Z,
@@ -3413,8 +3743,678 @@ mod tests {
         assert_eq!((origin[1], aabb.min.y), (32.0 - 4096.0, 32.0 - 4096.0));
     }
 
+    /// **A node stands late only while it is late, and its slot goes back
+    /// to rest** (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.23): how late
+    /// a node stands is kept by its origin slot (`node_late`, which the
+    /// cover pass and the trees read), set on every frame it stands late and
+    /// put back to 0 on the first frame it does not -- when the eye moves
+    /// off, and when the node goes and another takes its slot. A slot left
+    /// late would sweep the next node's trees up at rest. And the cover's
+    /// own copy of the rising tops' corners comes and goes with its node:
+    /// in the arena's usage while it is resident, given back whole when it
+    /// leaves.
+    #[test]
+    fn a_node_stands_late_only_while_it_is_late_and_its_slot_goes_back_to_rest() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
+        // Over a level-3 node at the origin, looking down into it.
+        let pose = CameraPose {
+            eye: glam::DVec3::new(64.0, 150.0, 64.0),
+            look_dir: glam::Vec3::new(0.3, -1.0, 0.2).normalize(),
+        };
+        let name = "a_node_stands_late_only_while_it_is_late_and_its_slot_goes_back_to_rest";
+        let Some((mut r, _assets)) = Renderer::offscreen(16, 16, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu(name);
+            return;
+        };
+        // One top face over the node's first cell at row 10, and an envelope
+        // 30 blocks over it: a cover of one top.
+        let top = |x: u32, z: u32, u_max, v_max| {
+            cubara_voxel::Vertex::new(x, 10, z, 3, cubara_voxel::Face::PosY, 0, z, x)
+                .with_corner(u_max, v_max)
+        };
+        let mut mesh = cubara_voxel::Mesh {
+            vertices: vec![
+                top(0, 0, false, false),
+                top(0, 8, true, false),
+                top(8, 8, true, true),
+                top(8, 0, false, true),
+            ],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Default::default()
+        };
+        mesh.group_by_face();
+        let envelope = cubara_voxel::Envelope {
+            n: 16,
+            cell: 8,
+            rows: vec![40; 256],
+        };
+        let cover = cubara_voxel::LateCover::of(&mesh, &envelope);
+        assert_eq!((cover.tops(), cover.max_rise()), (1, 30));
+        let local = crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(128.0));
+        let covered = NodeId {
+            level: 3,
+            pos: [0, 0, 0],
+        };
+        // Beside it, the same mesh with no cover: a node that never rises.
+        let flat = NodeId {
+            level: 3,
+            pos: [1, 0, 0],
+        };
+        let empty = r.arena.usage();
+        assert!(r
+            .arena
+            .insert_covered(&r.queue, covered, [0, 0, 0], 1.0, &mesh, &cover, local));
+        assert!(r
+            .arena
+            .insert(&r.queue, flat, [128, 0, 0], 1.0, &mesh, local));
+        let slot = |r: &Renderer, id| r.arena.node_index(id).expect("resident") as usize;
+        let (covered_slot, flat_slot) = (slot(&r, covered), slot(&r, flat));
+        // The cover's four vertices and six indices beside the two meshes'.
+        assert_eq!(r.arena.late_cover_usage(), (4, 6));
+        let usage = r.arena.usage();
+        assert_eq!(
+            (
+                usage.vertices_used - empty.vertices_used,
+                usage.indices_used - empty.indices_used
+            ),
+            (4 + 4 + 4, 6 + 6 + 6),
+            "two meshes and one cover"
+        );
+        let offsets = r.arena.slot_offsets();
+
+        // The game's level-2 band alone: a level-3 node this near stands
+        // wholly late.
+        let late = MorphParams {
+            bands: [None, None, Some((416.0, 480.0)), None],
+            squash: 2.0,
+            shift: 48.0,
+        };
+        let frame = |r: &mut Renderer, morph: MorphParams| {
+            r.set_morph(morph);
+            r.render(
+                pose,
+                None,
+                None,
+                &[],
+                crate::scene::Hud {
+                    hotbar: None,
+                    panel: None,
+                    health: None,
+                    crosshair: false,
+                    menu: None,
+                },
+                0.0,
+            );
+        };
+        let at_rest = |r: &Renderer, when: &str| {
+            assert_eq!(r.arena.late_covers(), 0, "{when}: a cover drawn at rest");
+            let late: Vec<usize> = (0..r.arena.late().len())
+                .filter(|&i| r.arena.late()[i] != 0.0)
+                .collect();
+            assert!(late.is_empty(), "{when}: slots {late:?} left late");
+        };
+
+        frame(&mut r, MorphParams::OFF);
+        at_rest(&r, "before anything stood late");
+
+        frame(&mut r, late);
+        assert_eq!(r.arena.late()[covered_slot], 1.0, "the covered node");
+        assert_eq!(
+            r.arena.late()[flat_slot],
+            0.0,
+            "a node with nothing to raise"
+        );
+        assert_eq!(r.arena.late_covers(), 1, "one late node in view, one draw");
+        // A second late frame keeps it late, once.
+        frame(&mut r, late);
+        assert_eq!(r.arena.late()[covered_slot], 1.0);
+        assert_eq!(r.arena.late_covers(), 1);
+
+        // The eye's band moves off: back at rest, the slot back to 0.
+        frame(&mut r, MorphParams::OFF);
+        at_rest(&r, "after standing late");
+
+        // Late again, and then the node goes while it stands late: the node
+        // that takes its slot (the free list hands the last one back first)
+        // does not inherit how late it stood.
+        frame(&mut r, late);
+        assert_eq!(r.arena.late()[covered_slot], 1.0);
+        r.arena.remove(covered);
+        let heir = NodeId {
+            level: 3,
+            pos: [0, 0, 1],
+        };
+        assert!(r
+            .arena
+            .insert(&r.queue, heir, [0, 0, 128], 1.0, &mesh, local));
+        assert_eq!(slot(&r, heir), covered_slot, "the freed slot, taken again");
+        assert_eq!(
+            r.arena.late_cover_usage(),
+            (0, 0),
+            "the cover left with its node"
+        );
+        frame(&mut r, late);
+        at_rest(
+            &r,
+            "after a late node's slot was taken by a node that does not rise",
+        );
+
+        // And the cover's room was given back whole: the same nodes put
+        // back land where they were.
+        r.arena.remove(heir);
+        r.arena.remove(flat);
+        assert!(r
+            .arena
+            .insert_covered(&r.queue, covered, [0, 0, 0], 1.0, &mesh, &cover, local));
+        assert!(r
+            .arena
+            .insert(&r.queue, flat, [128, 0, 0], 1.0, &mesh, local));
+        assert_eq!(r.arena.slot_offsets(), offsets, "the cover's room leaked");
+    }
+
+    /// **A flush writes the sliding nodes' origins, and of the slots between
+    /// them only the gaps it may close** (#477). Slots come from a
+    /// last-in-first-out free list, so after some streaming the sliding
+    /// nodes' slots are scattered. A write costs more than
+    /// [`LIFT_MERGE_GAP`](crate::arena::LIFT_MERGE_GAP) slots' bytes
+    /// (`lift_flush_cost_report`), so runs of sliding slots at most that far
+    /// apart go up in one write, the unchanged slots between them written
+    /// again from the arena's own copy; runs further apart are written
+    /// apart, never the range between them, which is what one write of the
+    /// range (#470) did. The bytes counted are those handed to the writes.
+    #[test]
+    fn a_flush_writes_the_sliding_nodes_origins_and_only_the_gaps_it_may() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
+        use crate::arena::{LiftFlush, LIFT_MERGE_GAP};
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 80.0, 8.0),
+            look_dir: glam::Vec3::NEG_Z,
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(16, 16, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu(
+                "a_flush_writes_the_sliding_nodes_origins_and_only_the_gaps_it_may",
+            );
+            return;
+        };
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        let mesh = cubara_voxel::Mesh {
+            vertices: vec![v; 4],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Default::default()
+        };
+        let local = crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(16.0));
+        let id = |x: i32| NodeId {
+            level: 0,
+            pos: [x, 0, 0],
+        };
+        let insert = |r: &mut Renderer, x: i32| {
+            assert!(r
+                .arena
+                .insert(&r.queue, id(x), [16 * x, 0, 0], 1.0, &mesh, local));
+        };
+        for x in 0..10 {
+            insert(&mut r, x);
+        }
+        // Slots 1, 4 and 7 freed and taken again: 7, 4, 1.
+        for x in [1, 4, 7] {
+            r.arena.remove(id(x));
+        }
+        for x in [11, 14, 17] {
+            insert(&mut r, x);
+        }
+        assert_eq!(
+            [11, 14, 17, 2].map(|x| r.arena.node_index(id(x))),
+            [Some(7), Some(4), Some(1), Some(2)]
+        );
+        assert_eq!(
+            r.arena.flush_lifts(&r.queue),
+            LiftFlush::default(),
+            "nothing slides"
+        );
+        // Three nodes slide, one of them lowered twice: slots 7, 1 and 2.
+        let slide = |r: &mut Renderer| {
+            for (x, lift) in [(11, -1.0), (17, -2.0), (2, -0.5), (11, -1.5)] {
+                r.arena.set_lift(id(x), lift);
+            }
+        };
+        slide(&mut r);
+        let exact = r.arena.flush_lifts_merging(&r.queue, 0);
+        assert_eq!(
+            exact,
+            LiftFlush {
+                changed: 3,
+                written: 3,
+                writes: 2,
+                span: 7
+            },
+            "each run alone: slots 1 and 2, then 7"
+        );
+        assert_eq!((exact.bytes(), exact.span_bytes()), (48, 112));
+        assert_eq!(
+            r.arena.flush_lifts(&r.queue),
+            LiftFlush::default(),
+            "flushed once"
+        );
+        // The game's: the gap of four slots closed, one write.
+        slide(&mut r);
+        assert_eq!(
+            r.arena.flush_lifts(&r.queue),
+            LiftFlush {
+                changed: 3,
+                written: 7,
+                writes: 1,
+                span: 7
+            }
+        );
+        // A slot further from these than the gap: two writes, of the
+        // sliding slots alone.
+        let far = LIFT_MERGE_GAP as i32 + 9;
+        for x in 10..=far {
+            if !r.arena.contains(id(x)) {
+                insert(&mut r, x);
+            }
+        }
+        let far_slot = r.arena.node_index(id(far)).expect("resident");
+        assert!(
+            far_slot - 3 > LIFT_MERGE_GAP,
+            "{} unchanged slots from slot 2: no wider than the game closes",
+            far_slot - 3
+        );
+        r.arena.set_lift(id(2), -0.5);
+        r.arena.set_lift(id(far), -0.5);
+        let apart = r.arena.flush_lifts(&r.queue);
+        assert_eq!(
+            apart,
+            LiftFlush {
+                changed: 2,
+                written: 2,
+                writes: 2,
+                span: far_slot - 1
+            },
+            "the slots between written, though the gap is wider than the game closes"
+        );
+        assert_eq!(apart.bytes(), 32);
+    }
+
+    /// MEASUREMENT (#477): what a flush of the slides' origins costs on the
+    /// CPU, by how many unchanged slots it may write to save a write
+    /// (`flush_lifts_merging`'s gap: 0 writes each run of changed slots
+    /// alone, `u32::MAX` the whole range in one, as #470 built it). wgpu
+    /// makes a staging buffer for every `write_buffer`, so a write has a
+    /// cost of its own besides its bytes. The slots are the low flight's
+    /// shape (its `LIFTS` line: 31 changed slots in 26 runs over 1,400 at
+    /// p50, 115 in 101 over 1,788 at p99) and #380's budget case, 2,000
+    /// sliding nodes over every slot. Printed: the flush, the submit that
+    /// hands its writes to the GPU, and the wait until the GPU has done
+    /// them, median and p90 over 400 frames.
+    ///
+    /// ```text
+    /// cargo test -p cubara-render --release --lib -- --ignored --nocapture lift_flush_cost_report
+    /// ```
+    #[test]
+    #[ignore = "a measurement, not a check: prints what a flush of the slides' origins costs"]
+    fn lift_flush_cost_report() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 80.0, 8.0),
+            look_dir: glam::Vec3::NEG_Z,
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(16, 16, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu("lift_flush_cost_report");
+            return;
+        };
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        let mesh = cubara_voxel::Mesh {
+            vertices: vec![v; 4],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Default::default()
+        };
+        let local = crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(16.0));
+        let id = |k: u32| NodeId {
+            level: 0,
+            pos: [(k % 128) as i32, 0, (k / 128) as i32],
+        };
+        let slots = crate::arena::MAX_NODES;
+        for k in 0..slots {
+            let [x, _, z] = id(k).pos;
+            assert!(r
+                .arena
+                .insert(&r.queue, id(k), [16 * x, 0, 16 * z], 1.0, &mesh, local));
+        }
+        r.queue.submit([]);
+        let _ = r.device.poll(wgpu::PollType::wait_indefinitely());
+        // A fixed scatter: `count` distinct slots below `span`.
+        let scatter = |count: u32, span: u32| -> Vec<u32> {
+            let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+            let mut chosen = std::collections::BTreeSet::new();
+            while chosen.len() < count as usize {
+                seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                chosen.insert(((seed >> 33) % u64::from(span)) as u32);
+            }
+            chosen.into_iter().collect()
+        };
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
+        for (name, count, span) in [
+            ("low flight p50", 31, 1_400),
+            ("low flight p99", 115, 1_790),
+            ("2,000 sliding", 2_000, slots),
+        ] {
+            let chosen = scatter(count, span);
+            for gap in [0, 4, 16, 64, 256, 1_024, u32::MAX] {
+                let (mut flush, mut submit, mut wait) = (Vec::new(), Vec::new(), Vec::new());
+                let mut last = crate::arena::LiftFlush::default();
+                for frame in 0..400u32 {
+                    let lift = -0.25 * (1 + frame % 20) as f32;
+                    for &k in &chosen {
+                        r.arena.set_lift(id(k), lift);
+                    }
+                    let t0 = std::time::Instant::now();
+                    last = r.arena.flush_lifts_merging(&r.queue, gap);
+                    let t1 = std::time::Instant::now();
+                    r.queue.submit([]);
+                    let t2 = std::time::Instant::now();
+                    let _ = r.device.poll(wgpu::PollType::wait_indefinitely());
+                    flush.push(t1 - t0);
+                    submit.push(t2 - t1);
+                    wait.push(t2.elapsed());
+                }
+                flush.sort_unstable();
+                submit.sort_unstable();
+                wait.sort_unstable();
+                let at = |v: &[std::time::Duration], q: usize| ms(v[v.len() * q / 100]);
+                eprintln!(
+                    "MEASURE #477 {name}, gap {gap}: {} changed slots, {} written in {} \
+                     writes; flush median {:.4} ms p90 {:.4}, submit median {:.4} ms p90 {:.4}, \
+                     the GPU done after median {:.4} ms p90 {:.4}",
+                    last.changed,
+                    last.written,
+                    last.writes,
+                    at(&flush, 50),
+                    at(&flush, 90),
+                    at(&submit, 50),
+                    at(&submit, 90),
+                    at(&wait, 50),
+                    at(&wait, 90),
+                );
+            }
+        }
+    }
+
+    /// **The far trees follow the far terrain's `set_far_shown`** (#424,
+    /// #477): they stand on it, so while none of it can be seen they are
+    /// not drawn -- the frame is the one with no far trees at all -- and
+    /// shown again, the same frame as before.
+    #[test]
+    fn the_far_trees_are_not_drawn_while_the_far_terrain_is_not() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
+        use crate::far_trees::FarTreePlacement;
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 300.0, 8.0),
+            look_dir: glam::Vec3::new(1.0, -0.2, 0.0).normalize(),
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(64, 1080, pose, ArenaCapacity::FLOOR)
+        else {
+            crate::headless::skip_or_require_gpu(
+                "the_far_trees_are_not_drawn_while_the_far_terrain_is_not",
+            );
+            return;
+        };
+        let frame = |r: &mut Renderer| {
+            r.render(
+                pose,
+                None,
+                None,
+                &[],
+                crate::scene::Hud {
+                    hotbar: None,
+                    panel: None,
+                    health: None,
+                    crosshair: false,
+                    menu: None,
+                },
+                300_000.0,
+            );
+            (
+                r.read_frame().expect("an offscreen frame").pixels,
+                r.last_work().encoded.far_trees,
+            )
+        };
+        frame(&mut r);
+        let (bare, none) = frame(&mut r);
+        assert_eq!(none, 0);
+        let row: Vec<FarTreePlacement> = (0..20)
+            .map(|k| FarTreePlacement {
+                base: [1100 + 40 * k, 40, 8],
+                height: 5,
+            })
+            .collect();
+        r.far_trees.insert(1, row.clone());
+        let (shown, drawn) = frame(&mut r);
+        assert_eq!(drawn, 20, "every tree in reach handed over and drawn");
+        let worked = r.far_trees.workings_out();
+        let changed = shown
+            .chunks(4)
+            .zip(bare.chunks(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(
+            changed > 20,
+            "only {changed} pixels of far trees in view: this pins little"
+        );
+        r.set_far_shown(false);
+        let (hidden, drawn) = frame(&mut r);
+        assert_eq!(drawn, 0, "far trees drawn while the far terrain is not");
+        assert!(
+            hidden == bare,
+            "far trees on screen while the far terrain is not"
+        );
+        // Their patch goes and comes back while hidden: the trees in reach
+        // are stale, and still not worked out while none can be seen.
+        r.far_trees.remove(1);
+        r.far_trees.insert(1, row);
+        frame(&mut r);
+        assert_eq!(
+            r.far_trees.workings_out(),
+            worked,
+            "far trees worked out while the far terrain is not shown"
+        );
+        r.set_far_shown(true);
+        let (again, drawn) = frame(&mut r);
+        assert_eq!(drawn, 20);
+        assert_eq!(
+            r.far_trees.workings_out(),
+            worked + 1,
+            "shown again, worked out again"
+        );
+        assert!(again == shown, "shown again, the same frame");
+    }
+
+    /// **A frame that draws no voxel node binds nothing of theirs** (#477):
+    /// not the nodes' pipeline nor its three bind groups -- the only voxel
+    /// work left at the gate's flight eye, which draws the far terrain
+    /// alone -- and with a node in view, it does.
+    #[test]
+    fn a_frame_with_no_voxel_node_binds_no_voxel_pipeline() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 40.0, 40.0),
+            look_dir: glam::Vec3::new(0.0, -32.0, -32.0).normalize(),
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(16, 16, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu(
+                "a_frame_with_no_voxel_node_binds_no_voxel_pipeline",
+            );
+            return;
+        };
+        let frame = |r: &mut Renderer| {
+            r.render(
+                pose,
+                None,
+                None,
+                &[],
+                crate::scene::Hud {
+                    hotbar: None,
+                    panel: None,
+                    health: None,
+                    crosshair: false,
+                    menu: None,
+                },
+                0.0,
+            );
+            r.last_work().encoded.voxels
+        };
+        assert!(!frame(&mut r), "bound with no voxel node resident");
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        r.apply_node_updates(
+            Vec::new(),
+            [MeshedNode {
+                id: NodeId {
+                    level: 0,
+                    pos: [0, 0, 0],
+                },
+                origin: [0, 0, 0],
+                scale: 1.0,
+                mesh: cubara_voxel::Mesh {
+                    vertices: vec![v; 4],
+                    indices: vec![0, 1, 2, 0, 2, 3],
+                    ..Default::default()
+                },
+                late_cover: cubara_voxel::LateCover::default(),
+                local_aabb: crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(16.0)),
+                trees: Vec::new(),
+                tree_model: crate::trees::TreeModel::Oak,
+                rise: 0.0,
+            }],
+        );
+        assert!(frame(&mut r), "a node in view, and its pipeline not bound");
+        r.render(
+            CameraPose {
+                eye: pose.eye,
+                look_dir: -pose.look_dir,
+            },
+            None,
+            None,
+            &[],
+            crate::scene::Hud {
+                hotbar: None,
+                panel: None,
+                health: None,
+                crosshair: false,
+                menu: None,
+            },
+            0.0,
+        );
+        assert!(
+            !r.last_work().encoded.voxels,
+            "bound with the only node behind the eye"
+        );
+    }
+
+    /// **A frame whose only nodes in view are dissolving still draws them**
+    /// (#477 on #492): `prepare` counts a dissolving node's draws apart from
+    /// the others', so the gate of the voxel block is on both counts -- the
+    /// dissolve's pipeline reads the three groups that block binds. On a
+    /// held frame too (`hold_streaming`), which draws what the last drew.
+    #[test]
+    fn a_frame_whose_only_nodes_dissolve_still_draws_them() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 40.0, 40.0),
+            look_dir: glam::Vec3::new(0.0, -32.0, -32.0).normalize(),
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(16, 16, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu(
+                "a_frame_whose_only_nodes_dissolve_still_draws_them",
+            );
+            return;
+        };
+        r.set_transition(crate::Transition::Dither);
+        let frame = |r: &mut Renderer| {
+            r.render(
+                pose,
+                None,
+                None,
+                &[],
+                crate::scene::Hud {
+                    hotbar: None,
+                    panel: None,
+                    health: None,
+                    crosshair: false,
+                    menu: None,
+                },
+                0.0,
+            );
+            r.last_work()
+        };
+        let id = NodeId {
+            level: 0,
+            pos: [0, 0, 0],
+        };
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        r.apply_node_updates(
+            Vec::new(),
+            [MeshedNode {
+                id,
+                origin: [0, 0, 0],
+                scale: 1.0,
+                mesh: cubara_voxel::Mesh {
+                    vertices: vec![v; 4],
+                    indices: vec![0, 1, 2, 0, 2, 3],
+                    ..Default::default()
+                },
+                late_cover: cubara_voxel::LateCover::default(),
+                local_aabb: crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(16.0)),
+                trees: Vec::new(),
+                tree_model: crate::trees::TreeModel::Oak,
+                rise: 0.0,
+            }],
+        );
+        frame(&mut r);
+        assert!(r.arena.contains(id));
+        // Half shown: the only node resident is dissolving.
+        r.arena.set_cover(id, [0.5, 0.0]);
+        for held in [false, true] {
+            r.hold_streaming(held);
+            let work = frame(&mut r);
+            assert_eq!(r.cover_of(id), [0.5, 0.0], "held {held}");
+            assert_eq!(
+                (work.resident_nodes, work.drawn_nodes),
+                (1, 1),
+                "held {held}: one node, in view"
+            );
+            assert!(
+                work.dissolving_draws > 0,
+                "held {held}: the node is not dissolving, so this pins nothing"
+            );
+            assert!(
+                work.encoded.voxels,
+                "held {held}: nothing bound for a frame whose only node dissolves"
+            );
+            assert_eq!(
+                work.encoded.dissolving, work.dissolving_draws,
+                "held {held}: dissolving draws listed and not drawn"
+            );
+        }
+        // Whole again: drawn by the nodes' own pipeline alone.
+        r.hold_streaming(false);
+        r.arena.set_cover(id, crate::dissolve::FULL);
+        let work = frame(&mut r);
+        assert_eq!((work.dissolving_draws, work.encoded.dissolving), (0, 0));
+        assert!(work.encoded.voxels);
+    }
+
     #[test]
     fn a_frames_work_counts_its_uploads_and_drops() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
         let pose = CameraPose {
             eye: glam::DVec3::new(8.0, 80.0, 8.0),
             look_dir: glam::Vec3::NEG_Z,
@@ -3439,6 +4439,7 @@ mod tests {
                     indices: [0, 1, 2, 0, 2, 3].repeat(quads),
                     ..Default::default()
                 },
+                late_cover: cubara_voxel::LateCover::default(),
                 local_aabb: crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(16.0)),
                 trees: Vec::new(),
                 tree_model: crate::trees::TreeModel::Oak,
@@ -3532,6 +4533,36 @@ mod tests {
         // Offsets must land on the real field boundaries.
         let offsets: Vec<u64> = layout.attributes.iter().map(|a| a.offset).collect();
         assert_eq!(offsets, vec![0, 4, 8, 12]);
+    }
+
+    /// A vertex the watertight pass put on a quad's edge (issue #469) is lit
+    /// by the openness it carries, and `mesh.wgsl` reads it from the bits
+    /// `Vertex::with_own_openness` packs: word 3's bit 29 says it is one,
+    /// bits 21-28 are the openness in 255ths. Pinned here, since nothing
+    /// ties the shader's shifts to the packing; a corner's word 3 has no
+    /// such bit, and keeps the AO bits' light.
+    #[test]
+    fn mesh_wgsl_reads_a_vertexs_own_openness_where_the_cpu_packs_it() {
+        let wgsl = crate::haze::MESH_WGSL;
+        assert!(wgsl.contains("let own_open = (in.packed3 & (1u << 29u)) != 0u;"));
+        assert!(wgsl.contains("f32((in.packed3 >> 21u) & 0xFFu) / 255.0"));
+        let corner = Vertex::new(1, 2, 3, 1, cubara_voxel::Face::PosZ, 7, 4, 5).with_parent(9, 0.5);
+        let word3 = |v: Vertex| bytemuck::cast::<Vertex, [u32; 4]>(v)[3];
+        assert_eq!(
+            word3(corner) & (1 << 29),
+            0,
+            "a corner is lit by its AO bits"
+        );
+        for open in [0.0f32, 0.2, 2.0 / 3.0, 1.0] {
+            let v = corner.with_own_openness(open);
+            assert_ne!(word3(v) & (1 << 29), 0);
+            let read = ((word3(v) >> 21) & 0xFF) as f32 / 255.0;
+            assert!(
+                (read - open).abs() <= 0.5 / 255.0 + 1e-6,
+                "{read} for {open}"
+            );
+            assert_eq!(v.own_openness(), Some(read));
+        }
     }
 
     #[test]
@@ -3690,5 +4721,211 @@ mod tests {
         // already uses for "no fog".
         assert_eq!(Lighting::fog_range(0.0), (0.0, 0.0));
         assert_eq!(Lighting::fog_range(32.0), (0.0, 0.0));
+    }
+
+    /// **A fog at rest is one fog; a fog on its way is two** (issue #491,
+    /// [`FogReach`]): the mesh pipeline's constants are the range of the
+    /// radius it rests at whatever it is at now -- a pipeline built for the
+    /// moving radius would be asked for every frame and never land -- and
+    /// the range it is at now goes into the uniform, flagged for the mesh's
+    /// vertex stage, only while the two differ or the pipeline has not
+    /// landed. An unflagged frame is byte for byte the uniform it always
+    /// was.
+    #[test]
+    fn a_moving_fog_keeps_the_pipelines_range_and_flags_the_uniforms() {
+        let far = Lighting::fog_range(262_144.0);
+        let near = Lighting::fog_range(1024.0);
+        let ranges = |fog: FogReach, landed| (fog.pipeline_range(), fog.vertex_range(landed));
+        assert_eq!(ranges(FogReach::from(262_144.0), true), (far, None));
+        assert_eq!(ranges(FogReach::at_rest(1024.0), true), (near, None));
+        let moving = FogReach {
+            now: 1024.0,
+            steady: 262_144.0,
+        };
+        assert_eq!(ranges(moving, true), (far, Some(near)));
+        assert_eq!(ranges(moving, false), (far, Some(near)));
+        // Arrived, the pipeline for where it rests still being built: the
+        // vertex stage carries the fog until it lands.
+        assert_eq!(ranges(FogReach::at_rest(1024.0), false), (near, Some(near)));
+
+        let lighting = Lighting {
+            fog_start: far.0,
+            fog_end: far.1,
+            time_of_day: 0.25,
+            ..Lighting::default()
+        };
+        let at_rest = FrameUniform::new(
+            glam::Mat4::IDENTITY,
+            glam::Vec3::ZERO,
+            Anchor::default(),
+            lighting,
+        );
+        assert_eq!(at_rest.fog, [far.0, far.1, 0.25, 0.0], "unflagged at rest");
+        assert_eq!(
+            FrameUniform::moving_fog(&lighting, near),
+            [near.0, near.1, 0.25, 1.0]
+        );
+        // Where the one field is written, in the buffer every shader binds.
+        let bytes = bytemuck::bytes_of(&at_rest);
+        let at = FrameUniform::FOG_OFFSET as usize;
+        assert_eq!(&bytes[at..at + 16], bytemuck::bytes_of(&at_rest.fog));
+        assert_eq!(
+            at, 144,
+            "after view_proj and five vec4s, as every shader declares it"
+        );
+    }
+
+    /// [`view_depth`] is the projection's own depth read backwards: a point
+    /// that far along the look comes back that far, and the value a frame
+    /// clears to is nothing at any distance.
+    #[test]
+    fn view_depth_inverts_the_projection_and_a_cleared_pixel_is_nowhere() {
+        let look_dir = glam::vec3(0.6, -0.2, 0.3).normalize();
+        let vp = CameraUniform::look_view_proj(16.0 / 9.0, glam::Vec3::ZERO, look_dir);
+        for depth in [0.5f32, 10.0, 160.0, 960.0, 5000.0] {
+            let clip = vp * (look_dir * depth).extend(1.0);
+            let recovered = view_depth(clip.z / clip.w);
+            assert!(
+                ((recovered - depth) / depth).abs() < 2e-3,
+                "depth {depth}: recovered {recovered}"
+            );
+        }
+        assert_eq!(view_depth(0.0), f32::INFINITY);
+    }
+
+    /// One frame of `r` from `pose`, nothing else on it.
+    fn bare_frame(r: &mut Renderer, pose: CameraPose) {
+        r.render(
+            pose,
+            None,
+            None,
+            &[],
+            crate::scene::Hud {
+                hotbar: None,
+                panel: None,
+                health: None,
+                crosshair: false,
+                menu: None,
+            },
+            300_000.0,
+        );
+    }
+
+    /// **A held frame applies nothing that is queued** (issue #492's
+    /// measure draws the last frame's nodes again from the next camera): an
+    /// upload waits, a drop waits, and the first frame after the hold does
+    /// both -- so what `swapped_out` reports is not lost to a held frame.
+    #[test]
+    fn a_held_frame_applies_no_upload_and_no_drop() {
+        let _gpu = crate::gpu_lifecycle::lock();
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 80.0, 8.0),
+            look_dir: glam::Vec3::NEG_Z,
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(16, 16, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu("a_held_frame_applies_no_upload_and_no_drop");
+            return;
+        };
+        let id = NodeId {
+            level: 0,
+            pos: [0, 0, 0],
+        };
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        let node = MeshedNode {
+            trees: Vec::new(),
+            id,
+            origin: [0, 0, 0],
+            scale: 1.0,
+            mesh: cubara_voxel::Mesh {
+                vertices: vec![v; 4],
+                indices: vec![0, 1, 2, 0, 2, 3],
+                ..Default::default()
+            },
+            late_cover: cubara_voxel::LateCover::default(),
+            local_aabb: crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(16.0)),
+            tree_model: crate::trees::TreeModel::Oak,
+            rise: 0.0,
+        };
+        r.apply_node_updates(std::iter::empty::<Leaving>(), [node]);
+        r.hold_streaming(true);
+        bare_frame(&mut r, pose);
+        bare_frame(&mut r, pose);
+        assert_eq!(r.uploads_pending(), 1, "a held frame uploaded");
+        assert!(!r.arena.contains(id));
+        r.hold_streaming(false);
+        bare_frame(&mut r, pose);
+        assert_eq!(r.uploads_pending(), 0, "the frame after the hold did not");
+        assert!(r.arena.contains(id));
+
+        r.apply_node_updates([Leaving::from(id)], std::iter::empty());
+        r.hold_streaming(true);
+        bare_frame(&mut r, pose);
+        assert!(r.arena.contains(id), "a held frame dropped a node");
+        assert!(r.swapped_out().is_empty());
+        r.hold_streaming(false);
+        bare_frame(&mut r, pose);
+        assert!(!r.arena.contains(id));
+        assert_eq!(r.swapped_out().len(), 1, "the drop was not reported");
+    }
+
+    /// **The depth read back is where the frame drew** (issue #492): not
+    /// readable until asked for; then infinite where nothing was drawn and,
+    /// on a row of far trees 1,100 to 1,900 blocks ahead, that far -- the
+    /// same on a second frame, bit for bit, which is what lets two drawings
+    /// from one camera be compared pixel by pixel.
+    #[test]
+    fn the_depth_read_back_is_where_the_frame_drew() {
+        let _gpu = crate::gpu_lifecycle::lock();
+        use crate::far_trees::FarTreePlacement;
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 300.0, 8.0),
+            look_dir: glam::Vec3::new(1.0, -0.2, 0.0).normalize(),
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(64, 1080, pose, ArenaCapacity::FLOOR)
+        else {
+            crate::headless::skip_or_require_gpu("the_depth_read_back_is_where_the_frame_drew");
+            return;
+        };
+        bare_frame(&mut r, pose);
+        assert!(r.read_depth().is_none(), "readable without being asked");
+        r.enable_depth_readback();
+        bare_frame(&mut r, pose);
+        let empty = r.read_depth().expect("readable once asked");
+        assert_eq!(empty.len(), 64 * 1080);
+        assert!(empty.iter().all(|d| *d == f32::INFINITY), "an empty frame");
+
+        let row: Vec<FarTreePlacement> = (0..20)
+            .map(|k| FarTreePlacement {
+                base: [1100 + 40 * k, 40, 8],
+                height: 5,
+            })
+            .collect();
+        r.far_trees.insert(1, row);
+        bare_frame(&mut r, pose);
+        let trees = r.read_depth().expect("readable");
+        let drawn: Vec<f32> = trees.iter().copied().filter(|d| d.is_finite()).collect();
+        assert!(drawn.len() > 20, "only {} pixels of trees", drawn.len());
+        // Along the look, a tree `x` blocks east and 255 below is
+        // `(x - 8) * 0.98 + 255 * 0.196` in front: 1,120 to 1,870 blocks
+        // for the row (its last trees are under a pixel wide on 64
+        // columns, and not all of them land on one).
+        let (near, far) = drawn
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(lo, hi), &d| (lo.min(d), hi.max(d)));
+        assert!(near > 1100.0 && near < 1140.0, "the nearest at {near}");
+        assert!(far > 1500.0 && far < 1900.0, "the farthest at {far}");
+        // The pixels drawn are the ones the colours show changed.
+        let shown = r.read_frame().expect("an offscreen frame").pixels;
+        r.set_trees_shown(false);
+        bare_frame(&mut r, pose);
+        let bare = r.read_frame().expect("an offscreen frame").pixels;
+        let changed = shown.chunks(4).zip(bare.chunks(4)).filter(|(a, b)| a != b);
+        assert!(changed.count() <= drawn.len());
+        r.set_trees_shown(true);
+        bare_frame(&mut r, pose);
+        assert!(
+            r.read_depth().expect("readable") == trees,
+            "not the same twice"
+        );
     }
 }

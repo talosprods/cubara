@@ -127,6 +127,33 @@ pub enum TintView {
     FromAbove,
 }
 
+/// Which area of a stand-in the tint counts per face direction (issue #476).
+///
+/// **The game's is [`FacesSummed`](Self::FacesSummed), a calibration:
+/// chosen, not derived.** Every face of every box added up
+/// ([`StandIn::by_direction`]): the crossed canopy's arms overlap in a 3 x 3
+/// column, which this counts twice -- 30 square blocks from above where the
+/// canopies cover 21, 33 to 35 from each side where 21 to 23 show. What the
+/// stand-in shows looking along each axis ([`Seen`](Self::Seen),
+/// [`StandIn::seen_by_direction`]) is the geometry; but drawn against every
+/// tree whole, it leaves a fading wood lighter: from a steep eye, where the
+/// wooded tops are what is seen, it shows 63%, 65% and 78% of the trees'
+/// colour at 2.2, 5 and 20 km, and the faces summed 94%, 98% and 115%; from
+/// lower eyes, where the far terrain's walls are most of what is seen and
+/// the trees over them are not tinted, both show less and the faces summed
+/// come nearer at every distance (`golden.rs`'s
+/// `a_fading_wood_keeps_its_colour_out_to_20_km` and
+/// `fading_wood_by_distance_report`, `docs/PHASE3_ARCHITECTURE.md` §9.16).
+/// So something else in the tint's model counts the drawn trees short by
+/// about what the overlap adds; it is not found. `Seen` is kept so the test
+/// can show the calibration is still needed, as [`TintView::FromAbove`] is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TintArea {
+    #[default]
+    FacesSummed,
+    Seen,
+}
+
 /// One tree on the far terrain, as this crate needs it: its trunk's base
 /// block, in world blocks -- the first trunk block, standing on the far
 /// quad's top (`cubara_world::far_trees::FarTree`, field for field) -- and
@@ -286,7 +313,10 @@ impl StandIn {
     /// that way, the sum of area times colour, and of area times colour
     /// times openness -- what the tint lights the missing trees with
     /// ([`FarTreeTint`]): `mix(ao_floor, 1, open)` is linear in `open`, so
-    /// the two sums light them exactly as the faces are lit.
+    /// the two sums light them exactly as the faces are lit. Every face of
+    /// every box, where the crossed arms overlap too: the tint's
+    /// calibration ([`TintArea::FacesSummed`]), not what the stand-in shows
+    /// ([`seen_by_direction`](Self::seen_by_direction)).
     pub fn by_direction(&self) -> [(f32, [f32; 3], [f32; 3]); 6] {
         let mut out = [(0.0, [0.0; 3], [0.0; 3]); 6];
         for b in &self.boxes {
@@ -299,6 +329,66 @@ impl StandIn {
                 for c in 0..3 {
                     out[d].1[c] += area * face.colour[c];
                     out[d].2[c] += area * face.colour[c] * face.open;
+                }
+            }
+        }
+        out
+    }
+
+    /// [`by_direction`](Self::by_direction) of what the stand-in **shows**
+    /// looking along each axis: per face direction, the area of its faces
+    /// that way no box in front of them hides -- the projection of the
+    /// boxes' union -- and the colour sums of what is seen there. Where the
+    /// box nearest the eye that way has no face (a trunk's foot, seen from
+    /// below), nothing is seen. Exact for any axis-aligned boxes: the plane
+    /// across the axis is cut at every box edge, and each cell is the
+    /// nearest box's.
+    pub fn seen_by_direction(&self) -> [(f32, [f32; 3], [f32; 3]); 6] {
+        let mut out = [(0.0, [0.0; 3], [0.0; 3]); 6];
+        for (d, slot) in out.iter_mut().enumerate() {
+            let axis = d / 2;
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            let edges = |a: usize| {
+                let mut e: Vec<f32> = self
+                    .boxes
+                    .iter()
+                    .flat_map(|b| [b.min[a], b.max[a]])
+                    .collect();
+                e.sort_by(f32::total_cmp);
+                e.dedup();
+                e
+            };
+            let (eu, ev) = (edges(u), edges(v));
+            for cu in eu.windows(2) {
+                for cv in ev.windows(2) {
+                    let (mu, mv) = ((cu[0] + cu[1]) / 2.0, (cv[0] + cv[1]) / 2.0);
+                    // The box nearest the eye looking against `d`: the
+                    // highest face plane for a + face, the lowest for a -.
+                    let near = self
+                        .boxes
+                        .iter()
+                        .filter(|b| {
+                            b.min[u] < mu && mu < b.max[u] && b.min[v] < mv && mv < b.max[v]
+                        })
+                        .max_by(|a, b| {
+                            let plane = |x: &StandInBox| {
+                                if d.is_multiple_of(2) {
+                                    x.max[axis]
+                                } else {
+                                    -x.min[axis]
+                                }
+                            };
+                            plane(a).total_cmp(&plane(b))
+                        });
+                    let Some(face) = near.and_then(|b| b.faces[d]) else {
+                        continue;
+                    };
+                    let area = (cu[1] - cu[0]) * (cv[1] - cv[0]);
+                    slot.0 += area;
+                    for c in 0..3 {
+                        slot.1[c] += area * face.colour[c];
+                        slot.2[c] += area * face.colour[c] * face.open;
+                    }
                 }
             }
         }
@@ -438,6 +528,7 @@ pub struct FarTreeTint {
     /// The fade the trees are drawn with: the tint is what it leaves out.
     pub fade: Fade,
     pub view: TintView,
+    pub area: TintArea,
 }
 
 impl FarTreeTint {
@@ -454,6 +545,7 @@ impl FarTreeTint {
                 .collect(),
             fade: Fade::GAME,
             view: TintView::LineOfSight,
+            area: TintArea::default(),
         }
     }
 }
@@ -511,7 +603,10 @@ impl TintGpu {
             .fold(f32::INFINITY, f32::min);
         for (k, (density, stand_in)) in tint.heights.iter().enumerate() {
             out.height[k] = [*density, stand_in.tall, 0.0, 0.0];
-            let dirs = stand_in.by_direction();
+            let dirs = match tint.area {
+                TintArea::FacesSummed => stand_in.by_direction(),
+                TintArea::Seen => stand_in.seen_by_direction(),
+            };
             for (slot, &d) in TINT_DIRECTIONS.iter().enumerate() {
                 let (area, colour, open) = dirs[d];
                 out.colour[k][slot] = [colour[0], colour[1], colour[2], area];
@@ -1493,14 +1588,53 @@ mod tests {
         let gpu = TintGpu::of(Some(&tint), 935.0);
         assert_eq!(gpu.fade, [3.0, FULL_PX, GONE_PX, 935.0]);
         assert_eq!(gpu.view[0], 0.0);
+        assert_eq!(tint.area, TintArea::FacesSummed, "the game's calibration");
+        let seen_gpu = TintGpu::of(
+            Some(&FarTreeTint {
+                area: TintArea::Seen,
+                ..tint.clone()
+            }),
+            935.0,
+        );
         for (k, s) in all.iter().enumerate() {
             assert_eq!(gpu.height[k], [density[k], s.tall, 0.0, 0.0]);
             let dirs = s.by_direction();
-            // +Y: the canopy's tops, two arms of 15 square blocks of leaves.
+            // The calibration (#476): every face of both crossed arms, their
+            // overlap twice. +Y: two arms of 15 square blocks of leaves; each
+            // side, an arm's end and the other's length, 3 and 5 blocks wide
+            // by the canopy's height, and the trunk's block or blocks below.
             assert_eq!(gpu.colour[k][2][3], 30.0);
+            let canopy = s.tall - s.boxes[2].max[1];
+            let trunk = s.boxes[2].max[1];
+            assert_eq!(gpu.colour[k][0][3], 8.0 * canopy + trunk);
             for (slot, &d) in TINT_DIRECTIONS.iter().enumerate() {
                 assert_eq!(gpu.colour[k][slot][3], dirs[d].0);
                 assert_eq!(gpu.open[k][slot][..3], dirs[d].2);
+            }
+            // What the stand-in shows: from above the canopies' 21 square
+            // blocks, from each side the long arm and the trunk below it --
+            // and from below the canopy less the trunk's foot.
+            let seen = s.seen_by_direction();
+            assert_eq!(
+                seen.map(|(area, _, _)| area),
+                [
+                    5.0 * canopy + trunk,
+                    5.0 * canopy + trunk,
+                    21.0,
+                    20.0,
+                    5.0 * canopy + trunk,
+                    5.0 * canopy + trunk
+                ],
+                "height {k}"
+            );
+            for (slot, &d) in TINT_DIRECTIONS.iter().enumerate() {
+                assert_eq!(seen_gpu.colour[k][slot][3], seen[d].0);
+                assert_eq!(seen_gpu.open[k][slot][..3], seen[d].2);
+                // The same faces' colours, as much of each as shows.
+                let leaf = |sums: (f32, [f32; 3], [f32; 3])| sums.1[1] / sums.0;
+                if d == 2 {
+                    assert!((leaf(seen[d]) - leaf(dirs[d])).abs() < 1e-5);
+                }
             }
         }
         let above = FarTreeTint {
