@@ -186,6 +186,16 @@ pub fn run(path: &str, view: Option<View>, menu: Option<String>, paths: &crate::
                     fog_end,
                     ..Lighting::default()
                 },
+                // The view of the water, as the game's frame asks for it
+                // (#341): under it by the world's own blocks, and opaque by
+                // the voxels' edge when the far terrain is drawn beyond it.
+                water: cubara_render::WaterView {
+                    under_water: crate::streaming::eye_under_water(
+                        glam::DVec3::from(eye),
+                        |[x, y, z]| world.block_at(x, y, z, blocks) == blocks.water,
+                    ),
+                    join: (!far.is_empty()).then_some((v.radius * 16) as f32),
+                },
                 ..shot
             };
             (shot, built)

@@ -1129,17 +1129,15 @@ pub(crate) fn tree_placements(
 }
 
 /// The nodes that cover `node`'s ground more coarsely: its ancestors, up to
-/// the coarsest level a ring is drawn at. What the renderer's water arena
-/// is told with a node's water (issue #341, `cubara_render::WaterMesh`), so
-/// that the sea is drawn once while a node and its replacement are both
-/// resident -- the renderer has no tree of its own to find them in (Rule 3).
+/// the coarsest level a ring is drawn at ([`ROOT_LEVEL`], whatever the
+/// rings' radii). What the renderer's water arena is told with a node's
+/// water (issue #341, `cubara_render::WaterMesh`), so that the sea is drawn
+/// once while a node and its replacement are both resident -- the renderer
+/// has no tree of its own to find them in (Rule 3).
 pub(crate) fn coarser_nodes(node: NodeKey) -> Vec<NodeId> {
-    let (coarsest, _) = *node::DEFAULT_RING_SCHEDULE
-        .last()
-        .expect("the ring schedule has a coarsest ring");
     let mut coarser = Vec::new();
     let mut at = node;
-    while at.level < coarsest {
+    while at.level < ROOT_LEVEL {
         at = at.parent();
         coarser.push(to_node_id(at));
     }
@@ -2340,6 +2338,53 @@ fn boxes_in_blocks(nodes: Vec<NodeKey>) -> Vec<BlockBox> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #341, decision 5: the eye is under water when its cell is
+    /// water and it is below the surface as that is drawn -- an eighth of a
+    /// block under the top of a water cell with none over it. Standing in
+    /// the top cell with the eye above the lowered surface is not under
+    /// water; one cell down, under more water, it is at any height.
+    #[test]
+    fn the_eye_is_under_water_below_the_surface_it_sees() {
+        // Water in the column x = z = 0 from y = 10 up to and with y = 19.
+        let sea = |[x, y, z]: [i32; 3]| x == 0 && z == 0 && (10..20).contains(&y);
+        let at = |y: f64| eye_under_water(glam::DVec3::new(0.5, y, 0.5), sea);
+        let drop = cubara_voxel::WATER_SURFACE_DROP_16THS as f64 / 16.0;
+        assert!(drop > 0.0, "the surface is drawn below the cell's top");
+        // The top cell: under water below the drawn surface, not above it.
+        assert!(at(19.5));
+        assert!(at(20.0 - drop - 0.01));
+        assert!(!at(20.0 - drop + 0.01), "above the surface, in its cell");
+        assert!(!at(20.5), "in the air over the sea");
+        // A cell under more water: at any height in it.
+        assert!(at(18.99), "the top of a cell with water over it");
+        assert!(at(10.0));
+        // Under the bed, and beside the water.
+        assert!(!at(9.5));
+        assert!(!eye_under_water(glam::DVec3::new(1.5, 15.0, 0.5), sea));
+        // Below zero the cell is the floor's, not the truncation's.
+        let low = |[_, y, _]: [i32; 3]| y == -1;
+        assert!(eye_under_water(glam::DVec3::new(-0.5, -0.5, -0.5), low));
+        assert!(!eye_under_water(glam::DVec3::new(-0.5, 0.5, -0.5), low));
+    }
+
+    /// Issue #341: a node's water names every node over its ground at a
+    /// coarser level, nearest first, up to the coarsest a ring is drawn at
+    /// -- and a node of that level names none.
+    #[test]
+    fn a_nodes_water_names_every_coarser_node_over_it() {
+        let low = NodeKey::new(0, [5, -3, 9]);
+        let named = coarser_nodes(low);
+        let mut at = low;
+        let mut expected = Vec::new();
+        while at.level < ROOT_LEVEL {
+            at = at.parent();
+            expected.push(to_node_id(at));
+        }
+        assert_eq!(named.len(), ROOT_LEVEL as usize);
+        assert_eq!(named, expected, "its ancestors, in order");
+        assert!(coarser_nodes(NodeKey::new(ROOT_LEVEL, [1, 0, -1])).is_empty());
+    }
 
     /// Issue #380, amendment A: a node that replaces a held one comes in
     /// one cell of the coarser level low -- whether it split from it (the

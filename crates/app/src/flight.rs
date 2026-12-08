@@ -1715,6 +1715,8 @@ pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkR
         nodes.hand_over(renderer, |n| far.takes_over(n));
         renderer.set_far_shown(nodes.far_in_sight(eye));
         let fog = nodes.fog_reach(far.drawn_to(), Duration::from_secs_f32(dt.max(0.0)));
+        // The view of the water, asked as the game's frame asks it (#341).
+        renderer.set_water_view(nodes.water_view(game.world(), nodes.blocks(), camera.eye, true));
         renderer.render(
             camera,
             game.selected_block(),
@@ -1964,8 +1966,18 @@ impl Streamed {
 
     /// [`draw`](Self::draw)'s frame, through the game's renderer.
     fn render(&mut self, flight: &Flight, camera_eye: [f32; 3]) {
+        let pose = pose(flight, camera_eye);
+        // The view of the water, asked as the game's frame asks it (#341):
+        // a flight that dips under the sea is hazed and tinted as the game
+        // is, and its water is opaque by where the far terrain takes over.
+        self.renderer.set_water_view(self.nodes.water_view(
+            &self.world,
+            self.nodes.blocks(),
+            pose.eye,
+            true,
+        ));
         self.renderer.render(
-            pose(flight, camera_eye),
+            pose,
             None,
             None,
             &[],

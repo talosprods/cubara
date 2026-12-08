@@ -320,8 +320,13 @@ fn a_scene_arena_is_as_big_as_its_scene() {
 /// One 16 x 16 quad of water surface, as the mesher makes a calm sea's: the
 /// top face of a node's water, lowered by the surface's drop.
 fn sea_quad(coarser: Vec<cubara_render::NodeId>) -> cubara_render::WaterMesh {
+    sea_quad_at(8, coarser)
+}
+
+/// [`sea_quad`] with its surface in the node's block row `y`.
+fn sea_quad_at(y: u32, coarser: Vec<cubara_render::NodeId>) -> cubara_render::WaterMesh {
     let corner = |x: u32, z: u32| {
-        cubara_voxel::Vertex::new(x, 8, z, 3, cubara_voxel::Face::PosY, 0, x, z)
+        cubara_voxel::Vertex::new(x, y, z, 3, cubara_voxel::Face::PosY, 0, x, z)
             .with_drop(cubara_voxel::WATER_SURFACE_DROP_16THS)
     };
     cubara_render::WaterMesh {
@@ -377,10 +382,8 @@ fn sea_frame(renderer: &mut cubara_render::Renderer, camera: cubara_render::Came
 }
 
 fn differing(a: &[u8], b: &[u8]) -> usize {
-    a.chunks_exact(4)
-        .zip(b.chunks_exact(4))
-        .filter(|(a, b)| a != b)
-        .count()
+    let (a, b) = (a.as_chunks::<4>().0, b.as_chunks::<4>().0);
+    a.iter().zip(b).filter(|(a, b)| a != b).count()
 }
 
 /// Looking down on three nodes of sea side by side along x.
@@ -414,6 +417,11 @@ fn a_freed_water_allocation_draws_no_pixels() {
     let three = sea_frame(&mut renderer, SEA_CAMERA);
     let water = renderer.water_usage();
     assert_eq!((water.nodes, water.drawn_indices), (3, 18));
+    assert_eq!(
+        renderer.arena_usage().resident_nodes,
+        0,
+        "a node of nothing but water took a slot among the blocks"
+    );
     let wet = differing(&three, &sky);
     assert!(wet > 300, "three seas cover {wet} pixels of 3,072");
 
@@ -496,4 +504,74 @@ fn the_sea_is_drawn_once_while_a_node_and_a_coarser_one_are_both_resident() {
         0,
         "the sea changed when the coarser node left"
     );
+}
+
+/// A node's water is placed with its blocks and replaced with them: a node
+/// that has both shows both, and when it is meshed again with no water (an
+/// edit drained it) the water it had is gone and its blocks are as they
+/// were. Through the upload queue's own sink, which the scenes built whole
+/// (`from_meshed`) do not go through.
+#[test]
+fn a_nodes_water_comes_and_goes_with_its_blocks() {
+    let _gpu = gpu_lifecycle::lock();
+    let world = World::new();
+    let surface = world.surface_height(8, 8);
+    let camera = cubara_render::CameraPose {
+        eye: glam::DVec3::new(8.0, surface as f64 + 24.0, 8.0),
+        look_dir: glam::Vec3::new(0.05, -1.0, 0.03),
+    };
+    let Some((mut renderer, assets)) =
+        cubara_render::Renderer::offscreen(64, 48, camera, cubara_render::ArenaCapacity::FLOOR)
+    else {
+        cubara_render::headless::skip_or_require_gpu(
+            "a_nodes_water_comes_and_goes_with_its_blocks",
+        );
+        return;
+    };
+    let layer_of = |name: &str| assets.layers.layer_of(name);
+    let blocks = TerrainBlocks::from_registry(&assets.registry);
+    let key = cubara_world::node::NodeKey::containing(ChunkCoord::from_block(8, surface, 8), 1);
+    let id = cubara_render::NodeId {
+        level: key.level,
+        pos: key.pos,
+    };
+    // The ground under the eye, and a sheet of water four blocks over it.
+    let node = |water: bool| {
+        let g = cubara_world::mesh::mesh_node(&world, &assets.registry, &layer_of, key, blocks)
+            .expect("the ground under spawn has something to draw");
+        let over = (surface - g.origin[1] + 4) as u32;
+        cubara_render::MeshedNode {
+            id,
+            origin: g.origin,
+            scale: g.scale,
+            mesh: g.mesh,
+            local_aabb: g.local_aabb,
+            trees: Vec::new(),
+            tree_model: cubara_render::TreeModel::Oak,
+            rise: 0.0,
+            water: water.then(|| sea_quad_at(over, Vec::new())),
+        }
+    };
+
+    renderer.apply_node_updates([], [node(false)]);
+    let dry = sea_frame(&mut renderer, camera);
+    assert_eq!(renderer.water_usage().nodes, 0);
+
+    renderer.apply_node_updates([], [node(true)]);
+    let wet = sea_frame(&mut renderer, camera);
+    assert_eq!(renderer.water_usage().nodes, 1);
+    assert_eq!(renderer.arena_usage().resident_nodes, 1);
+    let changed = differing(&wet, &dry);
+    assert!(
+        changed > 100,
+        "the node's water changed {changed} pixels of its blocks' frame"
+    );
+
+    renderer.apply_node_updates([], [node(false)]);
+    assert_eq!(
+        differing(&sea_frame(&mut renderer, camera), &dry),
+        0,
+        "a node meshed again without water still shows the water it had"
+    );
+    assert_eq!(renderer.water_usage().nodes, 0);
 }

@@ -67,13 +67,41 @@ fn tree_model_for(level: u32) -> TreeModel {
 /// `cubara_app::streaming::to_meshed_node` for the same reason
 /// [`tree_model_for`] does.
 fn to_meshed_node(built: cubara_world::mesh::BuiltNode) -> Option<MeshedNode> {
-    let geometry = built.geometry?;
     let tree_model = tree_model_for(built.node.level);
+    let id = |node: NodeKey| NodeId {
+        level: node.level,
+        pos: node.pos,
+    };
+    // The node's water (issue #341), with the nodes coarser than it: its
+    // ancestors up to the coarsest ring's level.
+    let water = built.water.map(|mesh| {
+        let coarsest = cubara_world::node::DEFAULT_RING_SCHEDULE
+            .last()
+            .map_or(0, |ring| ring.0);
+        let mut coarser = Vec::new();
+        let mut at = built.node;
+        while at.level < coarsest {
+            at = at.parent();
+            coarser.push(id(at));
+        }
+        cubara_render::WaterMesh { mesh, coarser }
+    });
+    let Some(geometry) = built.geometry else {
+        // A node of nothing but water: only its water is drawn.
+        return Some(MeshedNode {
+            id: id(built.node),
+            origin: built.node.world_origin(),
+            scale: (1u32 << built.node.level) as f32,
+            mesh: cubara_voxel::Mesh::default(),
+            local_aabb: cubara_render::Aabb::new(glam::Vec3::ZERO, glam::Vec3::ZERO),
+            trees: Vec::new(),
+            tree_model,
+            rise: 0.0,
+            water: Some(water?),
+        });
+    };
     Some(MeshedNode {
-        id: NodeId {
-            level: built.node.level,
-            pos: built.node.pos,
-        },
+        id: id(built.node),
         origin: geometry.origin,
         scale: geometry.scale,
         mesh: geometry.mesh,
@@ -89,8 +117,27 @@ fn to_meshed_node(built: cubara_world::mesh::BuiltNode) -> Option<MeshedNode> {
             .collect(),
         tree_model,
         rise: 0.0,
-        water: None,
+        water,
     })
+}
+
+/// Save `frame` as `<name>.png` in the directory `CUBARA_GOLDEN_FRAMES`
+/// names, if it is set: every frame the golden tests render, as rendered.
+/// For looking at what a change draws, and for comparing two runs byte for
+/// byte, **without touching a reference image** -- which `CUBARA_BLESS`
+/// does. Nothing is compared against these.
+fn keep_frame(name: &str, frame: &Frame) {
+    let Some(dir) = std::env::var_os("CUBARA_GOLDEN_FRAMES") else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("CUBARA_GOLDEN_FRAMES names a directory");
+    save_png(
+        &dir.join(format!("{name}.png")),
+        frame.width,
+        frame.height,
+        &frame.pixels,
+    );
 }
 
 /// The one GPU setup/teardown lock every GPU test binary in this crate
@@ -230,6 +277,7 @@ fn assert_frame_golden(name: &str, frame: Option<Frame>) {
         return;
     };
 
+    keep_frame(name, &frame);
     let path = golden_dir().join(format!("{name}.png"));
 
     if std::env::var_os("CUBARA_BLESS").is_some() {
@@ -2350,6 +2398,7 @@ fn distinct_materials_render_with_distinct_textures() {
         return;
     };
 
+    keep_frame("materials", &frame);
     let path = golden_dir().join("materials.png");
 
     if std::env::var_os("CUBARA_BLESS").is_some() {

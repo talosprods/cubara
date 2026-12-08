@@ -112,36 +112,47 @@ for grass, say — would cost a fourth vertex word rather than fitting in what
 seasons leave over ([#337](../../issues/337) risk 7: "the vertex bit budget is
 used up by seasons").
 
-**The bit budget**, every spare bit assigned, from [#371](../../issues/371)
-(seasons), [#341](../../issues/341) and [#347](../../issues/347) (water,
-block 3.1–3.2) as they stand today. Opaque and water vertices are two
-disjoint meshes (`NodeMesh { opaque, water }`, #341 decision 1), never the
-same vertex, so the same bit range carries a different, non-conflicting
-meaning in each:
+**The bit budget.** Opaque and water vertices are two disjoint meshes
+(`NodeMesh { opaque, water }`, #341 decision 1), never the same vertex, so
+the same bit range carries a different, non-conflicting meaning in each. As
+built on the head block 3.1c ([#341](../../issues/341)) lands on:
 
-| bit           | opaque-vertex owner                     | water-vertex owner           | issue              |
-|---------------|------------------------------------------|-------------------------------|--------------------|
-| word 1 bit 31 | season kind (0 = ground, 1 = foliage)    | unused                         | #371 decision 1    |
-| word 2 bit 20 | window `on` bit 0 (of `on:6`, bits 20–25)| `drop_16ths` bit 0 (of bits 20–23) | #371 d1 / #341 d2 |
-| word 2 bit 21 | window `on` bit 1                        | `drop_16ths` bit 1             | #371 d1 / #341 d2  |
-| word 2 bit 22 | window `on` bit 2                        | `drop_16ths` bit 2             | #371 d1 / #341 d2  |
-| word 2 bit 23 | window `on` bit 3                        | `drop_16ths` bit 3             | #371 d1 / #341 d2  |
-| word 2 bit 24 | window `on` bit 4                        | `flow_dir` bit 0 (of bits 24–27)| #371 d1 / #347 d2  |
-| word 2 bit 25 | window `on` bit 5                        | `flow_dir` bit 1               | #371 d1 / #347 d2  |
-| word 2 bit 26 | window `len` bit 0 (of `len:6`, bits 26–31)| `flow_dir` bit 2             | #371 d1 / #347 d2  |
-| word 2 bit 27 | window `len` bit 1                       | `flow_dir` bit 3               | #371 d1 / #347 d2  |
-| word 2 bit 28 | window `len` bit 2                       | unused                         | #371 decision 1    |
-| word 2 bit 29 | window `len` bit 3                       | unused                         | #371 decision 1    |
-| word 2 bit 30 | window `len` bit 4                       | unused                         | #371 decision 1    |
-| word 2 bit 31 | window `len` bit 5                       | unused                         | #371 decision 1    |
+| bits              | opaque-vertex owner                                                        | water-vertex owner                  | issue             |
+|-------------------|-----------------------------------------------------------------------------|--------------------------------------|-------------------|
+| word 1 bit 31     | `latent`: a riser with no height until the morph opens it                    | unused                               | #380              |
+| word 2 bits 20–21 | `morph_level`: the level whose band moves this vertex                        | `drop_16ths` bits 0–1 (of bits 20–23)| #380 / #341 d2    |
+| word 2 bits 22–23 | `morph_delta` bits 0–1 (of bits 22–31, signed, quarter blocks)              | `drop_16ths` bits 2–3                | #380 / #341 d2    |
+| word 2 bits 24–27 | `morph_delta` bits 2–5                                                       | `flow_dir` (reserved, bits 24–27)    | #380 / #347 d2    |
+| word 2 bits 28–31 | `morph_delta` bits 6–9                                                       | unused                               | #380              |
 
-That accounts for the 13 bits named above (1 + 12), all of them, with no two
-owners claiming the same bit for the same vertex kind. The ice window is a
-separate case, not one of these spare bits: the top water face's `tex_layer`
-field (word 1, 12 bits — unused for water because water has one texture, a
-pipeline constant) carries it as `on:6`/`len:6` instead (#371 decision 2).
-Opaque vertices keep using `tex_layer` for its original purpose, the texture
-array layer.
+**Amended in block 3.1c ([#341](../../issues/341)).** This table was written
+on 2026-11-10 for the season window of [#371](../../issues/371): its kind in
+word 1 bit 31, `on:6` in word 2 bits 20–25 and `len:6` in bits 26–31 of an
+opaque vertex, "the 13 spare bits" named above. Before any of that was
+built, the distance morph ([#380](../../issues/380); §9.6, §9.17) took all
+thirteen, as the table now says (`Vertex::with_morph`, `Vertex::with_latent`;
+`mesh.wgsl` reads them). Two things follow.
+
+- **For #341: nothing breaks, but its decision 2 is out of date.** It says
+  "opaque vertices keep these bits 0" of word 2 bits 20–23. They do not:
+  those are an opaque vertex's `morph_level` and the low bits of its
+  `morph_delta`. The drop is safe there all the same, for the reason the two
+  columns exist: only a water vertex is ever given a drop
+  (`Vertex::with_drop`, called by the water half of the mesher alone), a
+  water vertex takes no part in the distance morph, and the two meshes go to
+  two arenas and two shaders, each reading its own meaning.
+  `the_drop_is_in_the_bits_an_opaque_vertex_morphs_with` pins that the two
+  share the range on purpose, so a change to either field is seen.
+- **For #371: the season window has no home in word 2 any more.** The
+  vertex has grown a fourth word since (the colour morph, §9.6), of which
+  `mesh.wgsl` reads bits 0–29. Where the window goes is #371's to decide
+  again; it is not decided here.
+
+The ice window is a separate case, unchanged: the top water face's
+`tex_layer` field (word 1, 12 bits — unused for water because water has one
+texture, a pipeline constant: `water.wgsl`'s `water_layer`) carries it as
+`on:6`/`len:6` instead (#371 decision 2). Opaque vertices keep using
+`tex_layer` for its original purpose, the texture array layer.
 
 Decided in [#370](../../issues/370)/[#371](../../issues/371) (blocks 3.8a,
 3.8b).
@@ -4966,6 +4977,122 @@ cave ran into what is now a flooded one, and the seal closes them.
 
 **Cost budget** (§6; issue #340): generation at most 30% slower, frame
 time within noise. Not measured in this PR.
+
+### 9.24 Water is drawn: one translucent draw, and the view under water (block 3.1c, [#341](../../issues/341))
+
+**What is built.** The mesher gives every node a second mesh, its water
+(`NodeMesh { opaque, water }`); the renderer keeps all of it in one
+`WaterArena` and draws it with one direct `draw_indexed` after everything
+opaque; `water.wgsl` blends it over what is behind it; and a frame whose eye
+is in water is hazed as water hazes and tinted. Until this block a sea was a
+dry basin on screen (§9.23).
+
+**The mesher** (decisions 1 and 2; `crates/voxel/src/voxel.rs`). One pass,
+two outputs: the slice masks of `greedy_mesh_morph` are built once and each
+pair of cells gives the opaque mask a face, the water mask a face, or
+neither. A water face stands between a water cell and a cell that is neither
+water nor solid; between water and stone the face is the stone's, as before;
+between water and water there is none. The opaque mesh is byte for byte what
+it was (`r1a_refactor_is_byte_identical_to_pre_refactor_main`).
+
+- *The surface.* Where the cell above a water cell is not water, its top
+  face and the upper edge of its side faces are drawn
+  `WATER_SURFACE_DROP_16THS = 2` sixteenths of a block lower. The drop is in
+  the vertex (word 2 bits 20–23, §5's table) and in the merge key, so two
+  faces with different drops never merge; it is in blocks whatever the
+  node's cell is, so a coarse node's sea is where the fine one's is.
+- *At a node's border* the mesher asks what the cell outside is to the water
+  inside: `Beside { Open, Water, Solid }`, answered by the same
+  `NeighbourBlocks` that answers "is it solid" for the opaque faces. A face
+  belongs to the node that holds the water cell, so a sea is drawn once
+  across its nodes and never twice along a seam
+  (`a_sea_is_drawn_once_across_its_nodes`, an oracle over generated nodes of
+  levels 0–3). The neighbour is taken to be of the node's own level: where
+  two levels meet at a shore a thin strip of a side face may be missing or
+  extra. Not measured; listed under what is open.
+- *A coarse node's water is meshed in blocks*, not in its cells: the column
+  record carries the water's top to the block (§2, §9.23), so the surface
+  does not move when a level swaps.
+
+**One draw, not sorted** (decision 3; `crates/render/src/water.rs`).
+Every node's water is in one vertex and one index buffer. A vertex finds its
+node's origin by the `node_index` it carries, as a block's does, so the
+indices are written already offset by where their node's vertices are and
+the frame draws the used range of them directly: no draw per node, no
+indirect draw (the D3D12 rule in `check-architecture.sh` stays without an
+exception). What is not drawn is not left out of the range but written as
+zeros -- three times vertex 0, a triangle with no area. `PHASE1_ARCHITECTURE.md`
+§11 said "sorted back-to-front"; it is amended there, with the reason. No
+frustum cull: the GPU clips.
+
+The arena has its own origins buffer, not the chunk arena's: a node of
+nothing but water (the sea's surface over a bed that is another node's) has
+no slot there, and a node sliding into place (§9.17) lowers its blocks'
+origin, which the sea must not follow.
+
+**Which water is drawn while a swap is on its way.** Not in the issue, and
+forced by §9.13: what is drawn stays drawn until what replaces it is drawn,
+so a node and its replacement are resident together for some frames. For
+blocks that is two nearly identical opaque surfaces. For water it is the sea
+drawn twice, a patch 88% opaque where it should be 65%, appearing and
+clearing with every swap. So the arena keeps one rule (`Cover`): **a node's
+water is drawn unless a coarser node over it is resident with water of its
+own.** While a coarse node is held and its finer replacements arrive, the
+coarse water is the one drawn; the frame the coarse node leaves, all the
+finer water shows at once. The other way round, the coarse node's water
+shows the frame it arrives and the finer nodes' is hidden from then on.
+Hidden is zeros in the index buffer, as freed is. The renderer does not know
+what a level is (Rule 3): the caller names a node's ancestors with its water
+(`WaterMesh::coarser`). Water does not slide and does not dissolve; the
+sink frees it the moment the node is asked to leave.
+
+**The pipeline and the shader** (decision 4). `vertex_decode.wgsl` holds
+what every shader reads alike of a packed vertex and is prepended to
+`mesh.wgsl` and `water.wgsl` both (`haze.rs`). The water pipeline is built in
+`scene.rs` from the mesh pipeline's own constants (`water::pipeline_constants`:
+the same light, fog and viewport, less the AO floor, plus the water's texture
+layer and `WATER_ALPHA`), rebuilt wherever that one is and landed with it.
+Alpha blend, depth test on, depth write off, no cull. Encoded after
+everything that writes depth -- the voxels, the trees, the far terrain, the
+figures, the outline -- so water never hides what is in front of it and a
+figure behind it is seen through it. The fragment stage reads no uniform.
+
+- *Alpha.* `WATER_ALPHA = 0.65` up to half the far terrain's join distance,
+  rising linearly to 1 at the join (the voxels' edge, 1,024 blocks at radius
+  64), per vertex: `FrameUniform.water`, which the frame's caller fills
+  (`WaterView::join`; the ring schedule is the app's). With no far terrain
+  there is no join and the water is 0.65 at any distance.
+- *No crack seal.* `mesh.wgsl` pushes every corner out of its quad by 0.06
+  px to close a greedy mesh's T-junctions. `water.wgsl` does not: sealed
+  quads overlap, and where two translucent quads overlap the water is drawn
+  twice, a darker dotted line along every seam. What a T-junction can lose
+  here is one pixel of water over the bed, not a pixel of sky.
+
+**Under water** (decision 5). The app asks the world whether the eye is
+under water (`eye_under_water`: the eye's cell is water, and the eye is
+below the lowered surface or has water above it -- without the second half
+the view from within would begin an eighth of a block before the eye went
+through the surface it sees). `encode_scene` then writes the under-water
+haze over the uniform's haze -- read in the vertex stages, so no pipeline is
+rebuilt when the eye crosses the surface -- and draws one tint triangle over
+the whole frame, last (`tint.wgsl`). The haze is uniform with height and
+leaves `UNDER_WATER_REMAINDER = 1/256` of a thing at `UNDER_WATER_SIGHT =
+24` blocks: "fully hazed at 24 blocks" read as one step of an 8-bit colour,
+which is chosen, not derived, as is `UNDER_WATER_TINT`.
+
+**What is open.**
+
+- The far terrain draws no water: beyond the join the sea is its bed
+  ([#342](../../issues/342)).
+- Water takes no part in the distance morph (§9.6): where the ground under a
+  shore moves with the morph, the water's edge does not move with it.
+- The haze is per vertex, as it is for blocks. Under water it is dense, and
+  a large quad near the eye takes the haze of its far corners.
+- `WaterArena::VERTICES` and `INDICES` are chosen, not derived from the
+  selection as the chunk arena's are (§10); an insert past them is refused,
+  counted (`WaterUsage::refused`) and warned about.
+- The neighbour across a node's border is taken at the node's own level
+  (above).
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
