@@ -1721,6 +1721,21 @@ pub(crate) struct Streamed {
     /// How long a settle may wait for everything to load: a minute, times
     /// how slow the pools were made ([`crate::threads::ThreadBudget::slow`]).
     patience: Duration,
+    /// What the GPU still had to finish as each frame was drawn, for the
+    /// test of [`finish_frame`](Self::finish_frame).
+    #[cfg(test)]
+    gpu_frames: GpuFrames,
+}
+
+/// The frames a [`Streamed`] drew, as the GPU finished them: how many were
+/// drawn, how many of them the GPU has not finished, and the most
+/// unfinished ones a frame was drawn behind.
+#[cfg(test)]
+#[derive(Default)]
+struct GpuFrames {
+    drawn: usize,
+    unfinished: Arc<std::sync::atomic::AtomicUsize>,
+    most_ahead: usize,
 }
 
 impl Streamed {
@@ -1782,6 +1797,8 @@ impl Streamed {
             far,
             renderer,
             patience: Duration::from_secs(60) * threads.slow.max(1),
+            #[cfg(test)]
+            gpu_frames: GpuFrames::default(),
         })
     }
 
@@ -1830,6 +1847,27 @@ impl Streamed {
     /// level of detail again from the next frame's camera, the renderer
     /// holding its uploads meanwhile (issue #492).
     pub(crate) fn draw(&mut self, flight: &Flight, camera_eye: [f32; 3]) {
+        #[cfg(test)]
+        {
+            use std::sync::atomic::Ordering;
+            let ahead = self.gpu_frames.unfinished.load(Ordering::SeqCst);
+            self.gpu_frames.most_ahead = self.gpu_frames.most_ahead.max(ahead);
+        }
+        self.render(flight, camera_eye);
+        #[cfg(test)]
+        {
+            use std::sync::atomic::Ordering;
+            self.gpu_frames.drawn += 1;
+            self.gpu_frames.unfinished.fetch_add(1, Ordering::SeqCst);
+            let unfinished = Arc::clone(&self.gpu_frames.unfinished);
+            self.renderer.queue().on_submitted_work_done(move || {
+                unfinished.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+    }
+
+    /// [`draw`](Self::draw)'s frame, through the game's renderer.
+    fn render(&mut self, flight: &Flight, camera_eye: [f32; 3]) {
         self.renderer.render(
             pose(flight, camera_eye),
             None,
@@ -1852,8 +1890,28 @@ impl Streamed {
         self.frame_at(flight, eye, eye, step)
     }
 
+    /// **Wait until the GPU has finished every frame drawn.** An offscreen
+    /// frame is submitted and never presented, so nothing holds a loop of
+    /// them back: [`settle_at`](Self::settle_at) drew a frame a millisecond
+    /// whether or not the GPU had finished the last. A graphics card keeps
+    /// up; a software adapter does not -- CI's Windows runner draws on
+    /// D3D12's WARP at a few frames a second -- and every frame waiting
+    /// there holds its uploads and its commands in memory: the jump tests'
+    /// first settle (#465) reached 13.7 GB within 17 s on WARP, and CI's
+    /// runner failed an allocation and aborted. With the wait the same test
+    /// peaks at 1.0 GB there. A frame that is read back has waited already
+    /// (`Renderer::read_frame`); `walk` waits the same way.
+    pub(crate) fn finish_frame(&self) {
+        let _ = self
+            .renderer
+            .device()
+            .poll(wgpu::PollType::wait_indefinitely());
+    }
+
     /// Stream for `stream_eye` and draw from `camera_eye` until nothing is
-    /// left to load, then once more so what arrived last is drawn.
+    /// left to load, then once more so what arrived last is drawn. Every
+    /// frame is finished by the GPU before the next is drawn, and the last
+    /// before this returns ([`finish_frame`](Self::finish_frame)).
     fn settle_at(&mut self, flight: &Flight, stream_eye: [f32; 3], camera_eye: [f32; 3]) {
         let waiting = Instant::now();
         // Each frame a frame of the flight's display rate on, so a slide
@@ -1861,6 +1919,7 @@ impl Streamed {
         let step = Duration::from_secs_f64(1.0 / flight.fps.max(1) as f64);
         loop {
             self.frame_at(flight, stream_eye, camera_eye, step);
+            self.finish_frame();
             if self.settled() {
                 break;
             }
@@ -1874,6 +1933,7 @@ impl Streamed {
             std::thread::sleep(Duration::from_millis(1));
         }
         self.frame_at(flight, stream_eye, camera_eye, step);
+        self.finish_frame();
     }
 
     /// Stream and draw at `eye` until nothing is left to load, then once more
@@ -2993,6 +3053,47 @@ mod tests {
             swap_fade: cubara_render::FADE,
             rings: crate::ring_schedule::Rings::GAME,
         }
+    }
+
+    /// **A settle draws no frame while the GPU has not finished the last**
+    /// ([`Streamed::finish_frame`]). Nothing else holds an offscreen loop
+    /// back, and on a software adapter -- CI's Windows runner -- the frames
+    /// waiting to be drawn took all the memory there was: #465's jump tests,
+    /// the first to settle the game's world in CI, aborted there.
+    ///
+    /// A settle with no patience is two frames, the loop's one and the last:
+    /// the second must find none ahead of it, and the settle must leave
+    /// none behind. A frame counts as finished when wgpu says so
+    /// (`Queue::on_submitted_work_done`), which it only does while the
+    /// device is polled -- so without the wait this fails on any GPU, not
+    /// only on a slow one. Needs a GPU; skipped loudly without one.
+    #[test]
+    fn a_settle_draws_no_frame_before_the_gpu_finished_the_last() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
+        let f = Flight {
+            quality: FarQuality::Off,
+            ..flight()
+        };
+        let Some(mut live) = Streamed::new(&f, false) else {
+            cubara_render::headless::skip_or_require_gpu(
+                "a_settle_draws_no_frame_before_the_gpu_finished_the_last",
+            );
+            return;
+        };
+        live.settle_within(&f, f.start, Duration::ZERO);
+        let frames = &live.gpu_frames;
+        assert_eq!(frames.drawn, 2, "the loop's frame and the last one");
+        assert_eq!(
+            frames.most_ahead, 0,
+            "a frame was drawn with {} before it unfinished",
+            frames.most_ahead
+        );
+        assert_eq!(
+            frames.unfinished.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the settle left a frame the GPU has not finished"
+        );
     }
 
     /// **A slow machine shows no land drawn before as nothing** (#454, the
