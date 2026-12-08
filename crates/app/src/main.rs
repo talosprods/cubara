@@ -28,6 +28,8 @@ mod far_trees;
 #[cfg(test)]
 mod far_trees_census;
 mod flight;
+#[cfg(test)]
+mod fog_edge;
 mod frame_work;
 mod game;
 /// One lock around every GPU test's device, from creation to teardown: the
@@ -1024,6 +1026,13 @@ impl ApplicationHandler for App {
                     // Shut in underground, none of it can be seen (#424).
                     renderer.set_far_shown(streaming.far_in_sight(eye));
                 }
+                // The fog ends where the drawn land does (#491): the voxels'
+                // edge until the far terrain is drawn there, by the same
+                // wall-clock `dt` as the slides.
+                let fog = streaming.fog_reach(
+                    self.far.as_ref().map_or(0.0, |far| far.drawn_to()),
+                    std::time::Duration::from_secs_f32(dt.max(0.0)),
+                );
                 // Spectating hides the play HUD (#305): no hotbar, hearts or
                 // crosshair. The outline and cracks go too, because the sim
                 // gives a spectator no target and the server no swing.
@@ -1089,10 +1098,10 @@ impl ApplicationHandler for App {
                         crosshair: playing && self.cursor_captured && !self.game.inventory_open(),
                         menu: menu.as_deref(),
                     },
-                    // Fog at the far terrain's edge, not the voxels': until the
-                    // haze (`PROPOSAL_FAR_VIEW.md` block F5), that is no fog in
-                    // anything a player can see.
-                    far_streaming::FAR_VIEW_RADIUS as f32,
+                    // At rest, fog at the far terrain's edge, not the voxels':
+                    // until the haze (`PROPOSAL_FAR_VIEW.md` block F5), that is
+                    // no fog in anything a player can see.
+                    fog,
                 );
                 if let Some(b) = self.bench.as_mut() {
                     b.script.after(&mut self.game);
@@ -1458,7 +1467,10 @@ fn main() {
                 let fps = flag("--fps").and_then(|t| t.parse().ok()).unwrap_or(60);
                 let fly = args.iter().any(|a| a == "--fly");
                 match flight::walk(seconds, size, fps, fly) {
-                    Some(report) => log::info!("{}", report.line()),
+                    Some(report) => {
+                        log::info!("{}", report.cold_start.line());
+                        log::info!("{}", report.line());
+                    }
                     None => log::error!("WALK: no GPU to walk on"),
                 }
                 return;
