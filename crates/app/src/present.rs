@@ -33,11 +33,13 @@ pub const WORST_KEPT: usize = 5;
 /// Chosen, not derived.
 pub const REBUILD_WINDOW: f64 = 1.0;
 
-/// `--present fifo|mailbox|immediate` (case-insensitive); `None` for anything
-/// else.
+/// `--present fifo|fiforelaxed|mailbox|immediate` (case-insensitive); `None`
+/// for anything else. `fiforelaxed` is one of #501's levers: Fifo that
+/// presents a late frame at once instead of holding it for the next refresh.
 pub fn parse_present(text: &str) -> Option<wgpu::PresentMode> {
     match text.to_ascii_lowercase().as_str() {
         "fifo" => Some(wgpu::PresentMode::Fifo),
+        "fiforelaxed" => Some(wgpu::PresentMode::FifoRelaxed),
         "mailbox" => Some(wgpu::PresentMode::Mailbox),
         "immediate" => Some(wgpu::PresentMode::Immediate),
         _ => None,
@@ -88,6 +90,39 @@ pub fn present_mode_for(
     wgpu::PresentMode::Fifo
 }
 
+/// Whether `--pace` paces a window presenting `mode` (issue #501): only where
+/// the present itself does not already wait for the display. Under Fifo and
+/// FifoRelaxed the display paces the loop, and a second clock would fight it.
+pub fn paces(mode: wgpu::PresentMode) -> bool {
+    !matches!(
+        mode,
+        wgpu::PresentMode::Fifo | wgpu::PresentMode::FifoRelaxed
+    )
+}
+
+/// `--pace`'s schedule (issue #501): the deadline the loop waits for after a
+/// frame was presented at `now`, given the deadline before it (`None` for the
+/// first frame) and the display's refresh `interval`. All in seconds on one
+/// clock. A deadline at or before `now` means no wait.
+///
+/// - Deadlines are one interval apart, counted from the last deadline and not
+///   from `now`, so a wait that overshoots does not add up to drift.
+/// - A frame up to one interval late keeps the schedule: it does not wait,
+///   and the next frame is due at its usual time.
+/// - A frame more than one interval late starts the schedule again from
+///   `now`: catching up would be a burst of frames no refresh could show.
+pub fn next_deadline(last: Option<f64>, now: f64, interval: f64) -> f64 {
+    let Some(last) = last else {
+        return now;
+    };
+    let next = last + interval;
+    if now - next > interval {
+        now
+    } else {
+        next
+    }
+}
+
 /// One gap: when the later present returned (seconds since process start) and
 /// how long after the one before it (seconds).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -131,6 +166,49 @@ pub fn longest_after(gaps: &[Gap], from: f64) -> Option<Gap> {
     worst(&inside, 1).first().copied()
 }
 
+/// What the app itself spent inside each gap, in seconds: the gap without the
+/// acquire wait and the `present()` call that ended it (issue #501), and
+/// without `--pace`'s wait that began it. Gap `i` runs from present `i` to
+/// present `i + 1`, so it is charged the waits of frame `i + 1` and the pacing
+/// wait after present `i`; `acquires`, `presenting` and `paced` are one per
+/// present. Everything else between two presents is the app's: the tick,
+/// streaming, the uploads, the encode and the submit. Never negative: the
+/// clocks are read apart.
+pub fn own_work(gaps: &[Gap], acquires: &[f32], presenting: &[f32], paced: &[f32]) -> Vec<f32> {
+    gaps.iter()
+        .zip(acquires.iter().zip(presenting).skip(1))
+        .zip(paced)
+        .map(|((g, (a, p)), w)| (g.took - a - p - w).max(0.0))
+        .collect()
+}
+
+/// The gaps over [`MISSED_REFRESH`], by where the time was.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MissedSplit {
+    /// The gap's own work was longer than one refresh interval: the frame
+    /// could not have made the next refresh whatever the presentation path did.
+    pub work: usize,
+    /// It was not: the time was in the acquire or in `present()`.
+    pub waited: usize,
+}
+
+/// Splits the gaps over [`MISSED_REFRESH`] by whether their own work (`work`,
+/// one per gap, from [`own_work`]) was strictly longer than `interval`
+/// seconds, one refresh.
+pub fn split_missed(gaps: &[Gap], work: &[f32], interval: f32) -> MissedSplit {
+    let mut split = MissedSplit::default();
+    for (g, w) in gaps.iter().zip(work) {
+        if g.took > MISSED_REFRESH {
+            if *w > interval {
+                split.work += 1;
+            } else {
+                split.waited += 1;
+            }
+        }
+    }
+    split
+}
+
 /// `Err` with a message when `paths` are the owner's own.
 pub fn refuse_owners_world(paths: &SavePaths) -> Result<(), String> {
     let standard = SavePaths::standard();
@@ -172,18 +250,26 @@ pub const WATCHDOG_SLACK: f64 = 30.0;
 pub struct Trace {
     pub presents: Vec<f64>,
     pub acquires: Vec<f32>,
+    /// Seconds inside `present()`, one per present.
+    pub presenting: Vec<f32>,
+    /// Seconds `--pace` waited after each present, one per present (zeros
+    /// without it).
+    pub paced: Vec<f32>,
     pub skipped: u32,
 }
 
 impl Trace {
     /// One frame's outcome: `Some((present time in seconds from process
-    /// start, acquire wait in seconds))` when it was presented, `None` when
-    /// the surface had no texture and the frame was skipped.
-    pub fn record(&mut self, presented: Option<(f64, f32)>) {
+    /// start, acquire wait in seconds, seconds inside `present()`, seconds
+    /// `--pace` waited after it))` when it was presented, `None` when the
+    /// surface had no texture and the frame was skipped.
+    pub fn record(&mut self, presented: Option<(f64, f32, f32, f32)>) {
         match presented {
-            Some((at, acquire)) => {
+            Some((at, acquire, present, paced)) => {
                 self.presents.push(at);
                 self.acquires.push(acquire);
+                self.presenting.push(present);
+                self.paced.push(paced);
             }
             None => self.skipped += 1,
         }
@@ -207,8 +293,15 @@ pub struct PresentReport {
     pub presents: Vec<f64>,
     /// Seconds inside `get_current_texture`, one per present.
     pub acquires: Vec<f32>,
+    /// Seconds inside `present()`, one per present.
+    pub presenting: Vec<f32>,
+    /// Seconds `--pace` waited after each present, one per present.
+    pub paced: Vec<f32>,
     pub size: (u32, u32),
     pub mode: String,
+    /// `--pace` was on and the present mode is one it paces ([`paces`]): the
+    /// loop waited for a deadline every `1 / refresh_hz` seconds.
+    pub pacing: bool,
     pub refresh_hz: u32,
     pub fullscreen: bool,
     /// Frames `render` returned `None` for.
@@ -240,6 +333,13 @@ impl PresentReport {
         let t = WorkTail::of(&took(&all));
         let p = WorkTail::of(&took(&play));
         let a = WorkTail::of(&self.acquires);
+        // One refresh; a display that reported no rate splits nothing off.
+        let interval = 1.0 / self.refresh_hz.max(1) as f32;
+        let missed = split_missed(
+            &all,
+            &own_work(&all, &self.acquires, &self.presenting, &self.paced),
+            interval,
+        );
         let first = match self.presents.first() {
             Some(f) => format!("{f:.2} s"),
             None => "n/a".to_string(),
@@ -264,9 +364,10 @@ impl PresentReport {
         };
         format!(
             "PRESENT: p99 {:.1} / p99.9 {:.1} / max {:.1} ms, over 16.7 ms {} over 33.3 ms {} \
-             ({} frames) | {}x{} {} {} {} Hz | over 25.0 ms {} | after {:.0} s: p99.9 {:.1} \
+             ({} frames) | {}x{} {} {} {}{} Hz | over 25.0 ms {} | after {:.0} s: p99.9 {:.1} \
              max {:.1} ms, over 25.0 ms {} over 33.3 ms {} ({} frames) | acquire wait p99.9 \
-             {:.1} max {:.1} ms | first present {first} | worst {worst_gaps} | tune {tune} | \
+             {:.1} max {:.1} ms | of over 25.0 ms: own work over {:.1} ms {}, acquire or \
+             present {} | first present {first} | worst {worst_gaps} | tune {tune} | \
              far {} | rebuild {rebuild} | skipped {} focus lost {} | {} {:.0} blocks, {} ticks",
             ms(t.p99),
             ms(t.p999),
@@ -282,6 +383,7 @@ impl PresentReport {
                 "windowed"
             },
             self.mode,
+            if self.pacing { "paced " } else { "" },
             self.refresh_hz,
             over(&all, MISSED_REFRESH),
             STEADY_AFTER,
@@ -292,6 +394,9 @@ impl PresentReport {
             play.len(),
             ms(a.p999),
             ms(a.max),
+            ms(interval),
+            missed.work,
+            missed.waited,
             self.far,
             self.skipped,
             self.focus_lost,
@@ -302,11 +407,25 @@ impl PresentReport {
     }
 }
 
-/// `--trace`: every gap, for a plot.
-pub fn trace_csv(gaps: &[Gap]) -> String {
-    let mut out = String::from("t_s,gap_ms\n");
-    for g in gaps {
-        out.push_str(&format!("{:.4},{:.3}\n", g.at, ms(g.took)));
+/// `--trace`: every gap, for a plot, with where its time went: the app's own
+/// work ([`own_work`]), the acquire wait and the `present()` call of the
+/// frame that ended it, and `--pace`'s wait after the frame that began it.
+/// `acquires`, `presenting` and `paced` are one per present.
+pub fn trace_csv(presents: &[f64], acquires: &[f32], presenting: &[f32], paced: &[f32]) -> String {
+    let gaps = gaps(presents);
+    let work = own_work(&gaps, acquires, presenting, paced);
+    let mut out = String::from("t_s,gap_ms,work_ms,acquire_ms,present_ms,pace_ms\n");
+    let waits = acquires.iter().zip(presenting).skip(1);
+    for (((g, w), (a, p)), s) in gaps.iter().zip(&work).zip(waits).zip(paced) {
+        out.push_str(&format!(
+            "{:.4},{:.3},{:.3},{:.3},{:.3},{:.3}\n",
+            g.at,
+            ms(g.took),
+            ms(*w),
+            ms(*a),
+            ms(*p),
+            ms(*s)
+        ));
     }
     out
 }
@@ -320,8 +439,11 @@ mod tests {
         PresentReport {
             presents,
             acquires: vec![0.0001; n],
+            presenting: vec![0.0001; n],
+            paced: vec![0.0; n],
             size: (1280, 720),
             mode: "Immediate".to_string(),
+            pacing: false,
             refresh_hz: 60,
             fullscreen: false,
             skipped: 0,
@@ -504,6 +626,10 @@ mod tests {
     #[test]
     fn present_modes_parse_and_anything_else_does_not() {
         assert_eq!(parse_present("fifo"), Some(wgpu::PresentMode::Fifo));
+        assert_eq!(
+            parse_present("FifoRelaxed"),
+            Some(wgpu::PresentMode::FifoRelaxed)
+        );
         assert_eq!(parse_present("Mailbox"), Some(wgpu::PresentMode::Mailbox));
         assert_eq!(
             parse_present("IMMEDIATE"),
@@ -567,11 +693,13 @@ mod tests {
     #[test]
     fn a_presented_frame_counts_and_a_skipped_one_does_not() {
         let mut t = Trace::default();
-        t.record(Some((1.0, 0.001)));
+        t.record(Some((1.0, 0.001, 0.003, 0.005)));
         t.record(None);
-        t.record(Some((1.5, 0.002)));
+        t.record(Some((1.5, 0.002, 0.004, 0.006)));
         assert_eq!(t.presents, vec![1.0, 1.5]);
         assert_eq!(t.acquires, vec![0.001, 0.002]);
+        assert_eq!(t.presenting, vec![0.003, 0.004]);
+        assert_eq!(t.paced, vec![0.005, 0.006]);
         assert_eq!(t.skipped, 1);
     }
 
@@ -598,8 +726,184 @@ mod tests {
     }
 
     #[test]
-    fn the_trace_has_a_header_and_one_row_per_gap() {
-        let csv = trace_csv(&gaps(&[0.0, 0.5, 1.0]));
-        assert_eq!(csv, "t_s,gap_ms\n0.5000,500.000\n1.0000,500.000\n");
+    fn the_trace_has_a_header_and_one_row_per_gap_with_where_its_time_went() {
+        // The first present's waits belong to no gap; each gap is charged
+        // the waits of the present that ended it.
+        // The pacing wait is the one after the present that began the gap;
+        // the last present's (0.4) belongs to no gap.
+        let csv = trace_csv(
+            &[0.0, 0.5, 1.0],
+            &[0.25, 0.1, 0.2],
+            &[0.25, 0.05, 0.0],
+            &[0.05, 0.0, 0.4],
+        );
+        assert_eq!(
+            csv,
+            "t_s,gap_ms,work_ms,acquire_ms,present_ms,pace_ms\n\
+             0.5000,500.000,300.000,100.000,50.000,50.000\n\
+             1.0000,500.000,300.000,200.000,0.000,0.000\n"
+        );
+    }
+
+    /// Gaps of `took` seconds each, back to back.
+    fn gaps_of(took: &[f32]) -> Vec<Gap> {
+        let mut at = 0.0;
+        took.iter()
+            .map(|t| {
+                at += f64::from(*t);
+                Gap { at, took: *t }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn own_work_is_the_gap_without_the_waits_of_the_frame_that_ended_it() {
+        let g = gaps_of(&[0.016, 0.033]);
+        // Three presents: the first one's waits (0.5 s each) are before any gap.
+        let none = [0.0; 3];
+        let work = own_work(&g, &[0.5, 0.004, 0.020], &[0.5, 0.002, 0.004], &none);
+        assert_eq!(work.len(), 2);
+        assert!((work[0] - 0.010).abs() < 1e-6, "{work:?}");
+        assert!((work[1] - 0.009).abs() < 1e-6, "{work:?}");
+        // Waits read longer than the gap: no work, not negative work.
+        assert_eq!(
+            own_work(&g[..1], &[0.0, 0.020], &[0.0, 0.0], &none),
+            vec![0.0]
+        );
+    }
+
+    /// `--pace`'s wait is not the frame's work: gap `i` loses the wait after
+    /// present `i`, and the last present's wait (0.9 s) is in no gap.
+    #[test]
+    fn own_work_leaves_out_the_pacing_wait_that_began_the_gap() {
+        let g = gaps_of(&[0.016, 0.033]);
+        let work = own_work(
+            &g,
+            &[0.5, 0.004, 0.020],
+            &[0.5, 0.002, 0.004],
+            &[0.006, 0.002, 0.9],
+        );
+        assert!((work[0] - 0.004).abs() < 1e-6, "{work:?}");
+        assert!((work[1] - 0.007).abs() < 1e-6, "{work:?}");
+    }
+
+    const HZ120: f64 = 1.0 / 120.0;
+
+    #[test]
+    fn the_first_frame_starts_the_schedule_where_it_is() {
+        assert_eq!(next_deadline(None, 3.25, HZ120), 3.25);
+    }
+
+    /// A frame that ended early waits for the deadline one interval after the
+    /// last one, wherever inside the interval it ended.
+    #[test]
+    fn deadlines_are_one_interval_after_the_last_deadline_not_after_now() {
+        for now in [1.0, 1.0 + 0.3 * HZ120, 1.0 + 0.99 * HZ120] {
+            assert_eq!(next_deadline(Some(1.0), now, HZ120), 1.0 + HZ120, "{now}");
+        }
+    }
+
+    /// Ten thousand frames that each wake 0.3 ms after their deadline: the
+    /// schedule is still on the display's grid, with no drift.
+    #[test]
+    fn a_wait_that_overshoots_does_not_drift_the_schedule() {
+        let mut deadline = next_deadline(None, 0.0, HZ120);
+        for _ in 0..10_000 {
+            deadline = next_deadline(Some(deadline), deadline + 0.0003, HZ120);
+        }
+        assert!((deadline - 10_000.0 * HZ120).abs() < 1e-9, "{deadline}");
+    }
+
+    /// Late by less than one interval (and by exactly one): the deadline is
+    /// already past, so there is no wait, and the frame after it is due on
+    /// the old schedule.
+    #[test]
+    fn a_frame_up_to_one_interval_late_keeps_the_schedule() {
+        let due = 1.0 + HZ120;
+        for late in [0.001, 0.5 * HZ120, 0.999 * HZ120] {
+            let now = due + late;
+            let d = next_deadline(Some(1.0), now, HZ120);
+            assert_eq!(d, due, "{late}");
+            assert!(d <= now, "no wait");
+        }
+        // Exactly one interval late, in numbers a float holds exactly.
+        assert_eq!(next_deadline(Some(1.0), 1.5, 0.25), 1.25);
+        assert_eq!(next_deadline(Some(due), due + 0.004, HZ120), due + HZ120);
+    }
+
+    /// A 50 ms hitch at 120 Hz: the schedule starts again from now. Catching
+    /// up would run the next six frames with no wait at all.
+    #[test]
+    fn a_frame_over_one_interval_late_resyncs_from_now() {
+        let now = 1.0 + HZ120 + 0.050;
+        assert_eq!(next_deadline(Some(1.0), now, HZ120), now);
+        // Just over one interval late is enough.
+        let just = 1.0 + 2.0 * HZ120 + 0.0001;
+        assert_eq!(next_deadline(Some(1.0), just, HZ120), just);
+        // And the frame after a resync is due one interval after it.
+        assert_eq!(next_deadline(Some(now), now + 0.002, HZ120), now + HZ120);
+    }
+
+    #[test]
+    fn pacing_is_for_the_modes_that_do_not_wait_for_the_display() {
+        use wgpu::PresentMode::*;
+        assert!(paces(Mailbox));
+        assert!(paces(Immediate));
+        assert!(!paces(Fifo));
+        assert!(!paces(FifoRelaxed));
+    }
+
+    #[test]
+    fn the_line_says_when_the_loop_was_paced() {
+        let mut r = report(steady(0.0, 10));
+        r.mode = "Mailbox".to_string();
+        r.refresh_hz = 120;
+        let plain = r.line();
+        assert!(plain.contains("windowed Mailbox 120 Hz |"), "{plain}");
+        r.pacing = true;
+        let line = r.line();
+        assert!(line.contains("windowed Mailbox paced 120 Hz |"), "{line}");
+    }
+
+    /// #501 at 120 Hz: a missed refresh is the frame's own doing only when
+    /// its work was longer than one interval.
+    #[test]
+    fn missed_refreshes_split_by_whether_the_work_was_over_one_interval() {
+        let hz120 = 1.0 / 120.0;
+        // On time; slow work; waited; slow work; waited, its work exactly
+        // one interval.
+        let g = gaps_of(&[0.0083, 0.0333, 0.0333, 0.0500, 0.0417]);
+        let work = [0.0200, 0.0090, 0.0030, 0.0400, hz120];
+        assert_eq!(
+            split_missed(&g, &work, hz120),
+            MissedSplit { work: 2, waited: 2 }
+        );
+        // A gap that missed nothing is in neither count, however long its
+        // work: the first gap's 20 ms is not counted.
+        assert_eq!(
+            split_missed(&g[..1], &work[..1], hz120),
+            MissedSplit::default()
+        );
+        // The same gaps at 60 Hz: only the 40 ms of work is over one interval.
+        assert_eq!(
+            split_missed(&g, &work, 1.0 / 60.0),
+            MissedSplit { work: 1, waited: 3 }
+        );
+    }
+
+    #[test]
+    fn the_line_splits_the_missed_refreshes_by_cause() {
+        // 120 Hz; gaps of 8.3, 33.3, 33.3 and 41.7 ms. The first long gap
+        // waited 30 ms in the acquire, the second 30 ms in present(), and the
+        // third worked for all of it.
+        let mut r = report(vec![0.0, 0.0083, 0.0416, 0.0749, 0.1166]);
+        r.refresh_hz = 120;
+        r.acquires[2] = 0.030;
+        r.presenting[3] = 0.030;
+        let line = r.line();
+        assert!(
+            line.contains("| of over 25.0 ms: own work over 8.3 ms 1, acquire or present 2 |"),
+            "{line}"
+        );
     }
 }

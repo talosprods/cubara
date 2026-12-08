@@ -1581,6 +1581,26 @@ impl Renderer {
         }
     }
 
+    /// Ask the window's surface to queue at most `frames` frames ahead of the
+    /// display (`desired_maximum_frame_latency`, 2 unless asked) and
+    /// reconfigure it when that changed; nothing offscreen. One of #501's
+    /// levers, measured by `--bench walk --window --frame-latency N`. The
+    /// backend treats it as a hint and may clamp it.
+    pub fn set_frame_latency(&mut self, frames: u32) {
+        let Target::Window {
+            surface, config, ..
+        } = &mut self.target
+        else {
+            return;
+        };
+        let frames = frames.max(1);
+        if frames != config.desired_maximum_frame_latency {
+            config.desired_maximum_frame_latency = frames;
+            surface.configure(&self.device, config);
+            log::info!("surface frame latency now {frames}");
+        }
+    }
+
     /// Smoothed CPU work per frame in ms: the frame time without the wait for
     /// the display ([`work_time`]).
     pub fn work_ms(&self) -> f32 {

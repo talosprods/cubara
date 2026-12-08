@@ -186,12 +186,67 @@ struct App {
     /// `--far-trees off`: bare far ground, as before issue #433 item 1 --
     /// the same binary drawn both ways, to look at or measure.
     no_far_trees: bool,
-    /// `--present fifo|mailbox|immediate`: asked for when the surface offers it.
+    /// `--present fifo|fiforelaxed|mailbox|immediate`: asked for when the
+    /// surface offers it.
     present: Option<wgpu::PresentMode>,
+    /// `--frame-latency N`: the surface's frame queue, when not wgpu's 2
+    /// (#501's lever).
+    frame_latency: Option<u32>,
+    /// `--pace`: the loop waits for the display's next refresh on the CPU
+    /// after each present, where the present mode does not (#501's lever).
+    pace: Option<Pace>,
     /// Whether the window is covered, and whether it is minimised: either
     /// way its frames are not judged (`FrameWatch::set_visible`).
     occluded: bool,
     minimised: bool,
+}
+
+/// `--pace`'s clock (issue #501). The schedule is `present::next_deadline`;
+/// this holds the last deadline and does the waiting. Impure on purpose.
+struct Pace {
+    /// What the deadlines are counted from.
+    epoch: std::time::Instant,
+    /// The last deadline, in seconds after `epoch`.
+    deadline: Option<f64>,
+}
+
+impl Pace {
+    /// How close to the deadline the thread sleeps; the rest is spun. A
+    /// sleep wakes late by a scheduler's worth, and a wake past the deadline
+    /// is the judder this lever is measured for. Chosen, not derived: 1 ms,
+    /// about twice what a high-resolution Windows timer overshoots by.
+    const SPIN: std::time::Duration = std::time::Duration::from_millis(1);
+
+    fn new() -> Self {
+        Self {
+            epoch: std::time::Instant::now(),
+            deadline: None,
+        }
+    }
+
+    /// Waits for the next deadline, `interval` seconds after the last one,
+    /// and returns how long that was in seconds (0 for a frame that was
+    /// late). Blocks the event loop's thread, as a Fifo acquire does.
+    fn wait(&mut self, interval: f64) -> f32 {
+        let began = std::time::Instant::now();
+        let now = (began - self.epoch).as_secs_f64();
+        let deadline = present::next_deadline(self.deadline, now, interval);
+        self.deadline = Some(deadline);
+        if deadline <= now {
+            return 0.0;
+        }
+        let until = self.epoch + std::time::Duration::from_secs_f64(deadline);
+        if let Some(sleep) = until
+            .checked_duration_since(began)
+            .and_then(|d| d.checked_sub(Self::SPIN))
+        {
+            std::thread::sleep(sleep);
+        }
+        while std::time::Instant::now() < until {
+            std::hint::spin_loop();
+        }
+        began.elapsed().as_secs_f32()
+    }
 }
 
 /// What a windowed walk records while the game runs (`present.rs` turns it
@@ -626,6 +681,17 @@ impl ApplicationHandler for App {
         );
         if let Some(m) = wanted.filter(|m| Some(*m) != renderer.present_mode()) {
             log::warn!("--present {m:?} is not offered here");
+        }
+        if let Some(n) = self.frame_latency {
+            renderer.set_frame_latency(n);
+        }
+        if self.pace.is_some() {
+            match renderer.present_mode() {
+                Some(m) if present::paces(m) => {
+                    log::info!("--pace: the loop waits for each refresh, under {m:?}")
+                }
+                m => log::warn!("--pace does nothing under {m:?}: the display paces it"),
+            }
         }
         // Dissolving, every level stands at its own heights: no morph.
         if !self.no_morph && self.transition == cubara_render::Transition::Morph {
@@ -1103,12 +1169,25 @@ impl ApplicationHandler for App {
                     // no fog in anything a player can see.
                     fog,
                 );
+                // `--pace`: wait out the rest of the refresh interval, where
+                // the present mode did not already wait for the display. A
+                // skipped frame presented nothing and waits for nothing.
+                let pacing =
+                    self.pace.is_some() && renderer.present_mode().is_some_and(present::paces);
+                let paced = match self.pace.as_mut() {
+                    Some(pace) if pacing && presented.is_some() => {
+                        pace.wait(1.0 / f64::from(self.target_fps.max(1)))
+                    }
+                    _ => 0.0,
+                };
                 if let Some(b) = self.bench.as_mut() {
                     b.script.after(&mut self.game);
                     b.trace.record(presented.map(|p| {
                         (
                             (p.at - b.process_start).as_secs_f64(),
                             p.acquire.as_secs_f32(),
+                            p.present.as_secs_f32(),
+                            paced,
                         )
                     }));
                     if b.process_start.elapsed().as_secs_f32() >= b.seconds {
@@ -1116,10 +1195,13 @@ impl ApplicationHandler for App {
                         let report = present::PresentReport {
                             presents: std::mem::take(&mut b.trace.presents),
                             acquires: std::mem::take(&mut b.trace.acquires),
+                            presenting: std::mem::take(&mut b.trace.presenting),
+                            paced: std::mem::take(&mut b.trace.paced),
                             size: renderer.size(),
                             mode: renderer
                                 .present_mode()
                                 .map_or_else(String::new, |m| format!("{m:?}")),
+                            pacing,
                             refresh_hz: self.target_fps,
                             fullscreen: b.fullscreen,
                             skipped: b.trace.skipped,
@@ -1138,7 +1220,12 @@ impl ApplicationHandler for App {
                         };
                         log::info!("{}", report.line());
                         if let Some(path) = &b.trace_path {
-                            let csv = present::trace_csv(&present::gaps(&report.presents));
+                            let csv = present::trace_csv(
+                                &report.presents,
+                                &report.acquires,
+                                &report.presenting,
+                                &report.paced,
+                            );
                             if let Err(e) = std::fs::write(path, csv) {
                                 log::error!("--trace {}: {e}", path.display());
                             }
@@ -1227,7 +1314,8 @@ fn main() {
 
     // Diagnostic switches that also work on a normal start; absent, they change
     // nothing. `--no-tune` never starts the start-up tuning child; `--present`
-    // asks for a present mode when the surface offers it.
+    // asks for a present mode when the surface offers it; `--pace` waits for
+    // the display's refresh on the CPU where that mode does not (#501).
     // `--bench walk --window` is the one place the arguments can be wrong in a
     // way that must stop the run (`present::check_window_args`).
     let window_walk = present::check_window_args(&args, &paths).unwrap_or_else(|e| {
@@ -1280,7 +1368,16 @@ fn main() {
         args.get(i + 1)
             .and_then(|m| present::parse_present(m))
             .unwrap_or_else(|| {
-                eprintln!("--present needs fifo, mailbox or immediate");
+                eprintln!("--present needs fifo, fiforelaxed, mailbox or immediate");
+                std::process::exit(2);
+            })
+    });
+    let frame_latency = args.iter().position(|a| a == "--frame-latency").map(|i| {
+        args.get(i + 1)
+            .and_then(|n| n.parse::<u32>().ok())
+            .filter(|&n| n >= 1)
+            .unwrap_or_else(|| {
+                eprintln!("--frame-latency needs a whole number of frames, 1 or more");
                 std::process::exit(2);
             })
     });
@@ -1447,7 +1544,7 @@ fn main() {
             // time while a scripted player walks (or, with `--fly`, spectates
             // flying forward).
             // `--bench walk --window --world DIR [--seconds S] [--fly]
-            // [--fullscreen] [--size WxH] [--no-tune] [--present MODE]
+            // [--fullscreen] [--size WxH] [--no-tune] [--present MODE] [--pace]
             // [--rebuild-at S] [--trace FILE]`: the same walk in the game's own
             // window for 60 s from process start, timed present to present.
             // `--bench edits [--ticks N]`: the tick's CPU cost with 0 and
@@ -1803,6 +1900,8 @@ fn main() {
         rings,
         no_far_trees: !far_trees,
         present,
+        frame_latency,
+        pace: args.iter().any(|a| a == "--pace").then(Pace::new),
         ..App::default()
     };
     event_loop.run_app(&mut app).expect("run app");
