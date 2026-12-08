@@ -137,20 +137,26 @@ pub(crate) const MAX_NODES: u32 = 16_384;
 /// for why neither instance-indexing mechanism survived every real backend.
 /// Simpler than [`SlabAllocator`]: every unit is exactly one index, so
 /// there's no coalescing to do.
-struct NodeIndexAllocator {
+pub(crate) struct NodeIndexAllocator {
     next: u32,
     free: Vec<u32>,
 }
 
 impl NodeIndexAllocator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             next: 0,
             free: Vec::new(),
         }
     }
 
-    fn alloc(&mut self) -> Option<u32> {
+    /// How many indices have ever been handed out: every index in use is
+    /// below it, so it is the prefix of an origins buffer a rebase rewrites.
+    pub(crate) fn used(&self) -> u32 {
+        self.next
+    }
+
+    pub(crate) fn alloc(&mut self) -> Option<u32> {
         if let Some(i) = self.free.pop() {
             return Some(i);
         }
@@ -163,7 +169,7 @@ impl NodeIndexAllocator {
         }
     }
 
-    fn free(&mut self, index: u32) {
+    pub(crate) fn free(&mut self, index: u32) {
         self.free.push(index);
     }
 }
@@ -458,6 +464,17 @@ impl SlabAllocator {
 
     pub(crate) fn capacity(&self) -> u32 {
         self.capacity
+    }
+
+    /// One past the last unit in use: 0 for an empty arena, and never more
+    /// than the capacity. What a single draw of everything in use has to
+    /// cover (the water's, `water.rs`) -- unlike `high_water`, it comes back
+    /// down when the last allocation is freed.
+    pub(crate) fn used_end(&self) -> u32 {
+        match self.free.last() {
+            Some(&(off, len)) if off + len == self.capacity => off,
+            _ => self.capacity,
+        }
     }
 
     /// Reserve `n` contiguous units, returning the start offset, or `None` if no
@@ -1425,6 +1442,11 @@ impl ChunkArena {
         );
         let mut total_tris = 0u32;
         for node in meshed {
+            // A node of nothing but water (issue #341) has no blocks to
+            // place here: its water is the water arena's.
+            if node.mesh.indices.is_empty() {
+                continue;
+            }
             if arena.insert(
                 queue,
                 node.id,
@@ -1503,6 +1525,11 @@ pub struct MeshedNode {
     /// when it replaces nothing drawn. Ignored while no fade is set, and for
     /// a node already drawn and not sliding (an edit stands at once).
     pub rise: f32,
+    /// The node's water (issue #341), or `None` for a node with none. It
+    /// goes to its own arena ([`crate::WaterArena`]), not this one -- and a
+    /// node may be nothing but water: `mesh` is then empty and nothing of
+    /// the node is placed here.
+    pub water: Option<crate::water::WaterMesh>,
 }
 
 #[cfg(test)]
@@ -1732,6 +1759,24 @@ mod tests {
         assert_eq!(a.alloc(20), Some(10));
         assert_eq!(a.alloc(5), Some(30));
         assert_eq!(a.high_water, 35);
+    }
+
+    #[test]
+    fn used_end_is_one_past_the_last_unit_in_use() {
+        let mut a = SlabAllocator::new(100);
+        assert_eq!(a.used_end(), 0);
+        let first = a.alloc(10).unwrap();
+        let second = a.alloc(20).unwrap();
+        assert_eq!(a.used_end(), 30);
+        // A hole below the last allocation does not shorten what is in use.
+        a.free(first, 10);
+        assert_eq!(a.used_end(), 30);
+        // Freeing the last one does: back to nothing, the hole joined.
+        a.free(second, 20);
+        assert_eq!(a.used_end(), 0);
+        // Full to the last unit: there is no free range at the end.
+        assert_eq!(a.alloc(100), Some(0));
+        assert_eq!(a.used_end(), 100);
     }
 
     #[test]

@@ -116,6 +116,7 @@ fn to_meshed_node(built: &cubara_world::mesh::BuiltNode) -> Option<MeshedNode> {
         trees: Vec::new(),
         tree_model: TreeModel::Oak,
         rise: 0.0,
+        water: None,
     })
 }
 

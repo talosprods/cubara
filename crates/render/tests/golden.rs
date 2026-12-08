@@ -89,6 +89,7 @@ fn to_meshed_node(built: cubara_world::mesh::BuiltNode) -> Option<MeshedNode> {
             .collect(),
         tree_model,
         rise: 0.0,
+        water: None,
     })
 }
 
@@ -633,6 +634,7 @@ fn distance_fog_fades_the_far_ring_into_the_sky() {
     let target = glam::vec3(120.0, 15.0, 120.0);
     let (fog_start, fog_end) = Lighting::fog_range((region_radius * 16) as f32);
     let shot = Shot {
+        water: Default::default(),
         morph: None,
         width: 960,
         height: 540,
@@ -683,6 +685,7 @@ fn a_cave_mouth_is_visible() {
     let eye = glam::vec3(-6.0, 27.0, -2.0);
     let target = glam::vec3(-15.0, 29.0, -2.0);
     let shot = Shot {
+        water: Default::default(),
         morph: None,
         width: 960,
         height: 540,
@@ -727,6 +730,7 @@ fn iron_ore_is_visible_in_a_cave_wall() {
     let eye = glam::vec3(-25.5, 17.5, 5.5);
     let target = glam::vec3(-31.0, 17.5, 5.5);
     let shot = Shot {
+        water: Default::default(),
         morph: None,
         width: 960,
         height: 540,
@@ -1456,6 +1460,7 @@ fn the_selected_block_shows_an_outline() {
         .expect("the block this shot is framed around");
 
     let shot = Shot {
+        water: Default::default(),
         morph: None,
         width: 960,
         height: 540,
@@ -1533,6 +1538,7 @@ fn a_block_being_dug_shows_cracks() {
         .expect("the block this shot is framed around");
 
     let shot = Shot {
+        water: Default::default(),
         morph: None,
         width: 960,
         height: 540,
@@ -1612,6 +1618,7 @@ fn items_show_their_icons() {
 
     let world = World::new();
     let shot = Shot {
+        water: Default::default(),
         morph: None,
         width: 960,
         height: 540,
@@ -1692,6 +1699,7 @@ fn the_hotbar_shows_slots_counts_and_the_held_one() {
 
     let world = World::new();
     let shot = Shot {
+        water: Default::default(),
         morph: None,
         width: 960,
         height: 540,
@@ -1822,6 +1830,7 @@ fn the_inventory_screen_shows_slots_a_recipe_and_the_cursor() {
 
     let world = World::new();
     let shot = Shot {
+        water: Default::default(),
         morph: None,
         width: 960,
         height: 540,
@@ -1920,6 +1929,7 @@ fn an_item_name_shows_beside_the_cursor() {
 
     let world = World::new();
     let shot = Shot {
+        water: Default::default(),
         morph: None,
         width: 960,
         height: 540,
@@ -1978,6 +1988,7 @@ fn the_crosshair_marks_the_centre_of_the_screen() {
     // rim and the ground behind it.
     let world = World::new();
     let shot = Shot {
+        water: Default::default(),
         morph: None,
         width: 960,
         height: 540,
@@ -2027,6 +2038,7 @@ fn hearts_show_health_including_a_half() {
     // 13 of 20: six full hearts, one half, three empty.
     let world = World::new();
     let shot = Shot {
+        water: Default::default(),
         morph: None,
         width: 960,
         height: 540,
@@ -2100,6 +2112,7 @@ fn the_furnace_screen_shows_input_fuel_and_output() {
 
     let world = World::new();
     let shot = Shot {
+        water: Default::default(),
         morph: None,
         width: 960,
         height: 540,
@@ -2214,6 +2227,7 @@ fn a_furnace_shows_its_flame_and_progress() {
 
     let world = World::new();
     let shot = Shot {
+        water: Default::default(),
         morph: None,
         width: 960,
         height: 540,
@@ -2305,6 +2319,7 @@ fn distinct_materials_render_with_distinct_textures() {
     ];
 
     let shot = Shot {
+        water: Default::default(),
         morph: None,
         width: 960,
         height: 540,
@@ -2436,6 +2451,7 @@ fn three_players_stand_in_front_of_the_camera() {
         ]
     };
     let shot = Shot {
+        water: Default::default(),
         morph: None,
         width: 960,
         height: 540,
@@ -3699,6 +3715,7 @@ fn anchored_scene(shift: [i64; 3]) -> AnchoredScene {
     let add3 = |p: [i32; 3]| [p[0] + s32[0], p[1] + s32[1], p[2] + s32[2]];
     let hole = (add3(hole.0), add3(hole.1));
     let shot = Shot {
+        water: Default::default(),
         morph: None,
         width: 960,
         height: 540,

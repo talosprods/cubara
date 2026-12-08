@@ -15,6 +15,7 @@ use crate::render::{
 };
 use crate::scene::{SceneFrame, SceneRenderer, TreeDraw};
 use crate::trees::TreeArena;
+use crate::water::{WaterArena, WaterMesh};
 
 /// A rendered frame: tightly-packed RGBA8, `width * height * 4` bytes.
 #[derive(Clone)]
@@ -147,6 +148,11 @@ pub struct Shot {
     /// vertex is then drawn where it was meshed, as before the morph. `Some`
     /// measures each level's metric from the shot's own eye.
     pub morph: Option<crate::render::MorphParams>,
+    /// The shot's view of the water (issue #341): whether its eye is in
+    /// water, and where the far terrain joins. Explicit, like everything
+    /// else a shot shows: a headless shot has no world to ask whether its
+    /// eye's cell is water. The default is an eye in the air and no join.
+    pub water: crate::water::WaterView,
 }
 
 impl Default for Shot {
@@ -171,6 +177,7 @@ impl Default for Shot {
             menu: None,
             lighting: crate::render::Lighting::default(),
             morph: None,
+            water: crate::water::WaterView::default(),
         }
     }
 }
@@ -378,7 +385,11 @@ pub fn render_with_far_trees_in(
         far_trees,
         tree_data,
         |device, queue, multi_draw, anchor, _ctx| {
-            ChunkArena::from_meshed(device, queue, multi_draw, anchor, nodes)
+            let water = water_of(device, queue, anchor, &nodes);
+            (
+                ChunkArena::from_meshed(device, queue, multi_draw, anchor, nodes),
+                water,
+            )
         },
     )
 }
@@ -407,7 +418,11 @@ pub fn render_with_far_culled(
         FarTreesShot::NONE,
         tree_data,
         |device, queue, multi_draw, anchor, _ctx| {
-            ChunkArena::from_meshed(device, queue, multi_draw, anchor, nodes)
+            let water = water_of(device, queue, anchor, &nodes);
+            (
+                ChunkArena::from_meshed(device, queue, multi_draw, anchor, nodes),
+                water,
+            )
         },
     )
 }
@@ -428,15 +443,50 @@ pub fn render_chunks(chunks: &[(ChunkCoord, Chunk)], shot: Shot) -> Option<Frame
         |device, queue, multi_draw, anchor, ctx| {
             let mut arena =
                 ChunkArena::new(device, multi_draw, anchor, crate::ArenaCapacity::FLOOR);
+            // A chunk's water (issue #341), as the game draws it: each chunk
+            // on its own, so water shows a face at a chunk's border.
+            let mut water = Vec::new();
             for (coord, chunk) in chunks {
                 let id = NodeId {
                     level: 0,
                     pos: [coord.x, coord.y, coord.z],
                 };
                 arena.upload_node(queue, id, coord.world_block(), 1.0, chunk, ctx);
+                let mesh = chunk.build_node_mesh(ctx).water;
+                if !mesh.indices.is_empty() {
+                    let mesh = WaterMesh {
+                        mesh,
+                        coarser: Vec::new(),
+                    };
+                    water.push((id, coord.world_block(), mesh));
+                }
             }
-            arena
+            let water = WaterArena::from_meshed(
+                device,
+                queue,
+                anchor,
+                water.iter().map(|(id, origin, mesh)| (*id, *origin, mesh)),
+            );
+            (arena, water)
         },
+    )
+}
+
+/// The water arena of a whole meshed scene: every node's water, each node
+/// placed by its own origin.
+fn water_of(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    anchor: Anchor,
+    nodes: &[MeshedNode],
+) -> WaterArena {
+    WaterArena::from_meshed(
+        device,
+        queue,
+        anchor,
+        nodes
+            .iter()
+            .filter_map(|n| n.water.as_ref().map(|w| (n.id, n.origin, w))),
     )
 }
 
@@ -499,7 +549,13 @@ fn render_arena(
     ),
     far_trees: FarTreesShot<'_>,
     tree_data: Vec<NodeTrees>,
-    build_arena: impl FnOnce(&wgpu::Device, &wgpu::Queue, bool, Anchor, &MeshContext) -> ChunkArena,
+    build_arena: impl FnOnce(
+        &wgpu::Device,
+        &wgpu::Queue,
+        bool,
+        Anchor,
+        &MeshContext,
+    ) -> (ChunkArena, WaterArena),
 ) -> Option<Frame> {
     let instance = crate::new_instance();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -541,6 +597,7 @@ fn render_arena(
         menu,
         lighting,
         morph,
+        water: water_view,
     } = shot;
     // Slot 0 held: a fixed choice, so a golden reference has a stable
     // selection highlight to compare against.
@@ -563,7 +620,7 @@ fn render_arena(
     // bounds, which do not exist until it is built. Same code the window
     // runs when the eye crosses a grid line (`ChunkArena::rebase`), and a
     // no-op for every shot near the origin.
-    let mut arena = build_arena(&device, &queue, multi_draw, anchor::ORIGIN, &ctx);
+    let (mut arena, mut water) = build_arena(&device, &queue, multi_draw, anchor::ORIGIN, &ctx);
     let bounds = arena.bounds();
 
     let mut trees = TreeArena::new(
@@ -592,6 +649,7 @@ fn render_arena(
     let pose = crate::render::CameraPose { eye, look_dir };
     let anchor = forced_anchor.unwrap_or_else(|| anchor::anchor_for(eye));
     arena.rebase(&queue, anchor);
+    water.rebase(&queue, anchor);
     trees.rebase(anchor);
     let eye_rel = pose.relative_eye(anchor);
     let vp = pose.view_proj(width as f32 / height as f32, anchor);
@@ -649,6 +707,7 @@ fn render_arena(
         &tex_view,
         &tex_sampler,
         tree_models,
+        mesh_assets.water_layer(),
     );
     // Fog off: a golden test wants the same pixels every run, and this
     // crate's headless callers have no render-radius concept of their own
@@ -734,6 +793,10 @@ fn render_arena(
                     gauges: gauges
                         .map(|(burn, progress)| crate::scene::FurnaceGauges { burn, progress }),
                 }),
+            water: Some(crate::scene::WaterFrame {
+                arena: &water,
+                view: water_view,
+            }),
             crosshair,
             // No GPU timing: a golden test wants pixels, not a query set the
             // adapter may not even support.

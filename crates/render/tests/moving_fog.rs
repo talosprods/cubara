@@ -54,6 +54,7 @@ fn slab(assets: &cubara_render::MeshAssets, n: i32, origin: [i32; 3]) -> MeshedN
         trees: Vec::new(),
         tree_model: TreeModel::Oak,
         rise: 0.0,
+        water: None,
     }
 }
 

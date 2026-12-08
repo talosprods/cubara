@@ -294,6 +294,7 @@ fn a_scene_arena_is_as_big_as_its_scene() {
             trees: Vec::new(),
             tree_model: cubara_render::TreeModel::Oak,
             rise: 0.0,
+            water: None,
         }
     };
     // More vertices than the floor holds, in two nodes.

@@ -1,0 +1,1082 @@
+//! The voxel water: where its geometry lives, and which of it is drawn
+//! (issue #341).
+//!
+//! Water is the one translucent thing the world holds, and translucent
+//! geometry cannot be drawn the way the blocks are. A block's fragment
+//! replaces what is behind it, so it does not matter that two nodes are
+//! drawn over the same ground for a few frames while one replaces the other
+//! (`uploads.rs`: "two nearly identical surfaces rather than none"). Water
+//! drawn twice is water twice as thick: a patch of sea that darkens while a
+//! swap is on its way and clears when it lands. So water has its own arena,
+//! and its own rule for what is drawn.
+//!
+//! ## One draw
+//!
+//! Every node's water is in one vertex buffer and one index buffer, and the
+//! frame draws the used range of the indices with one **direct**
+//! `draw_indexed` (decision 3): not a draw per node, which on the machine
+//! where draws are the binding constraint is hundreds along a coast. A vertex
+//! finds its node's origin by the index it carries, as a block's does, so
+//! nothing per node is needed at draw time; the indices are written already
+//! offset by where their node's vertices are. What is not drawn is not left
+//! out of the range but written as zeros: three times vertex 0 is a triangle
+//! with no area, which no pixel is in. A freed allocation is zeros, and so is
+//! a node's water that is resident and not shown.
+//!
+//! Not sorted, and not culled: water's surfaces rarely overlap on screen, and
+//! the GPU clips what is out of view.
+//!
+//! ## Which water is drawn
+//!
+//! A node replaces coarser or finer nodes over the same ground, and for a
+//! while both are resident. **A node's water is drawn unless a coarser node
+//! over it is resident with water of its own** ([`Cover`]). While a coarse
+//! node is held and its finer replacements arrive one by one, the coarse
+//! water is the one drawn; the frame the coarse node leaves, the finer water
+//! shows, all of it at once. The other way round, the coarse node's water
+//! shows the frame it arrives and the finer nodes' is hidden from then on.
+//! At no time is the same sea drawn twice, and at no time is it not drawn.
+//!
+//! The renderer does not know what a level of detail is (Rule 3): the caller
+//! says which nodes are coarser than the one it hands over
+//! ([`WaterMesh::coarser`]), and this module only keeps the rule.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use cubara_voxel::{Mesh, Vertex};
+
+use crate::anchor::{self, Anchor};
+use crate::arena::{NodeId, NodeIndexAllocator, SlabAllocator};
+use crate::haze::Haze;
+
+/// How much of what is behind it water hides, near the eye (issue #341,
+/// decision 4): the issue's number. Toward the far terrain's join it rises
+/// to 1 ([`join_uniform`]).
+pub const WATER_ALPHA: f32 = 0.65;
+
+/// How far the eye sees under water, in blocks: past it everything is the
+/// haze's colour (issue #341, decision 5: "fully hazed at 24 blocks").
+pub const UNDER_WATER_SIGHT: f32 = 24.0;
+
+/// What "fully" is taken to mean in [`UNDER_WATER_SIGHT`]: an exponential
+/// haze never hides a thing altogether, so what is left of it at that
+/// distance is one step of an 8-bit colour. Chosen, not derived.
+pub const UNDER_WATER_REMAINDER: f32 = 1.0 / 256.0;
+
+/// The haze a frame is drawn with while the eye is in water: as thick at any
+/// height (`1 / scale_height` is 0, so it is `1 - exp(-density * distance)`),
+/// and thick enough that [`UNDER_WATER_REMAINDER`] of a thing is left at
+/// [`UNDER_WATER_SIGHT`].
+pub fn under_water_haze() -> Haze {
+    Haze {
+        density: -UNDER_WATER_REMAINDER.ln() / UNDER_WATER_SIGHT,
+        scale_height: f32::INFINITY,
+    }
+}
+
+/// The colour laid over the whole frame while the eye is in water, linear
+/// RGB and how much of it (issue #341, decision 5). Chosen from images, not
+/// derived (decision 7): the owner's to change.
+pub const UNDER_WATER_TINT: [f32; 4] = [0.02, 0.10, 0.30, 0.40];
+
+/// `FrameUniform::water` for a frame whose far terrain joins the voxels
+/// `join` blocks from the eye: the water is [`WATER_ALPHA`] up to half of
+/// that and opaque from the join on, as the far terrain's water beyond it is
+/// (#342). `None`, a frame with no far terrain to meet: `[0, 0]`, which
+/// `water.wgsl` reads as "[`WATER_ALPHA`] at any distance".
+pub fn join_uniform(join: Option<f32>) -> [f32; 4] {
+    match join {
+        Some(join) if join > 0.0 => [0.5 * join, join, 0.0, 0.0],
+        _ => [0.0; 4],
+    }
+}
+
+/// How opaque water `distance` blocks from the eye is, in a frame whose far
+/// terrain joins at `join`: `water.wgsl`'s vertex stage, on the CPU.
+pub fn alpha_at(distance: f32, join: Option<f32>) -> f32 {
+    let [start, end, ..] = join_uniform(join);
+    let toward_join = if end > start {
+        ((distance - start) / (end - start)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    WATER_ALPHA + (1.0 - WATER_ALPHA) * toward_join
+}
+
+/// `water.wgsl`'s pipeline constants: `mesh` is the mesh pipeline's
+/// ([`crate::render::mesh_pipeline_constants`]) -- the same light, fog and
+/// viewport -- less the ambient-occlusion floor, which water has none of,
+/// and with the water's own: its texture layer and its alpha.
+pub fn pipeline_constants(
+    mesh: &[(&'static str, f64)],
+    water_layer: u32,
+) -> Vec<(&'static str, f64)> {
+    mesh.iter()
+        .copied()
+        .filter(|(name, _)| *name != "ao_floor")
+        .chain([
+            ("water_layer", water_layer as f64),
+            ("water_alpha", WATER_ALPHA as f64),
+        ])
+        .collect()
+}
+
+/// What a frame's caller knows of its view of the water, and this crate
+/// cannot (Rule 3: it has no world and no ring schedule).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WaterView {
+    /// The eye is in water -- the world's to say, of the eye's cell. The
+    /// frame is then hazed as water hazes ([`under_water_haze`]) and tinted
+    /// ([`UNDER_WATER_TINT`]).
+    pub under_water: bool,
+    /// How far from the eye the far terrain takes over from the voxels, in
+    /// blocks, or `None` for a frame with no far terrain to meet: the water
+    /// is opaque from there on, as the far terrain's is ([`join_uniform`]).
+    pub join: Option<f32>,
+}
+
+/// A node's water, as the mesher made it, and what the arena needs to know
+/// to draw it once.
+#[derive(Default)]
+pub struct WaterMesh {
+    /// The water faces, in blocks from the node's corner whatever the
+    /// node's level (`cubara_voxel::NodeMesh::water`).
+    pub mesh: Mesh,
+    /// Every node that covers this one's ground more coarsely -- its
+    /// ancestors in the caller's tree, in any order. While one of them is
+    /// resident with water of its own, this node's is not drawn.
+    pub coarser: Vec<NodeId>,
+}
+
+/// Which resident water is drawn: the rule of the module's header, with no
+/// buffer in it.
+#[derive(Default)]
+struct Cover {
+    /// Every resident node, and the nodes coarser than it.
+    coarser: BTreeMap<NodeId, Vec<NodeId>>,
+    /// For a node, resident or not: the resident nodes it is coarser than.
+    finer: BTreeMap<NodeId, BTreeSet<NodeId>>,
+}
+
+impl Cover {
+    /// Whether a coarser node than `id` is resident: `id`'s water is then
+    /// not drawn.
+    fn covered(&self, id: NodeId) -> bool {
+        self.coarser
+            .get(&id)
+            .is_some_and(|coarser| coarser.iter().any(|c| self.coarser.contains_key(c)))
+    }
+
+    /// `id` becomes resident. Returns the resident nodes it is coarser
+    /// than: what it covers from now on.
+    fn arrive(&mut self, id: NodeId, coarser: Vec<NodeId>) -> Vec<NodeId> {
+        for &c in &coarser {
+            self.finer.entry(c).or_default().insert(id);
+        }
+        self.coarser.insert(id, coarser);
+        self.finer_than(id)
+    }
+
+    /// `id` is resident no longer. Returns the resident nodes it was
+    /// coarser than: what it covered, and may cover no longer.
+    fn leave(&mut self, id: NodeId) -> Vec<NodeId> {
+        for c in self.coarser.remove(&id).unwrap_or_default() {
+            if let Some(set) = self.finer.get_mut(&c) {
+                set.remove(&id);
+                if set.is_empty() {
+                    self.finer.remove(&c);
+                }
+            }
+        }
+        self.finer_than(id)
+    }
+
+    fn finer_than(&self, id: NodeId) -> Vec<NodeId> {
+        self.finer
+            .get(&id)
+            .map(|set| set.iter().copied().collect())
+            .unwrap_or_default()
+    }
+}
+
+/// Where a node's water is in the arena.
+struct Slot {
+    base_vertex: u32,
+    vertex_len: u32,
+    first_index: u32,
+    /// The node's indices as the index buffer holds them while it is drawn:
+    /// offset by `base_vertex`. Kept, so that water hidden under a coarser
+    /// node's can be shown again without its mesh.
+    indices: Vec<u32>,
+    /// The node's entry in the arena's origins.
+    node_index: u32,
+    /// The node's corner, in world blocks: what a rebase re-expresses.
+    origin: [i32; 3],
+    /// Whether the index buffer holds `indices` (drawn) or zeros (not).
+    drawn: bool,
+}
+
+/// Something to write to the index buffer: `indices` at index `at`.
+#[derive(Debug, PartialEq, Eq)]
+struct IndexWrite {
+    at: u32,
+    indices: Vec<u32>,
+}
+
+/// What a node's water was given, for the arena to upload its vertices by.
+struct Placed {
+    base_vertex: u32,
+    node_index: u32,
+    writes: Vec<IndexWrite>,
+}
+
+/// The arena without its buffers: what is allocated where, which water is
+/// drawn, and so what the index buffer has to hold. Everything the arena
+/// decides is decided here, where a test can read it with no GPU.
+///
+/// **Every index outside a drawn node's range is zero.** The buffer starts
+/// as zeros, a node that is hidden or freed has zeros written over it, and
+/// nothing else is written.
+struct Ledger {
+    vertices: SlabAllocator,
+    indices: SlabAllocator,
+    nodes: NodeIndexAllocator,
+    slots: BTreeMap<NodeId, Slot>,
+    cover: Cover,
+}
+
+impl Ledger {
+    fn new(vertices: u32, indices: u32) -> Self {
+        Self {
+            vertices: SlabAllocator::new(vertices),
+            indices: SlabAllocator::new(indices),
+            nodes: NodeIndexAllocator::new(),
+            slots: BTreeMap::new(),
+            cover: Cover::default(),
+        }
+    }
+
+    /// Take room for a node's water -- `vertex_len` vertices, and `indices`
+    /// counted from its own first vertex -- or `None` when there is none.
+    /// `id` must not be resident.
+    fn place(
+        &mut self,
+        id: NodeId,
+        origin: [i32; 3],
+        vertex_len: u32,
+        indices: &[u32],
+        coarser: Vec<NodeId>,
+    ) -> Option<Placed> {
+        debug_assert!(!self.slots.contains_key(&id), "placed twice");
+        let index_count = indices.len() as u32;
+        let base_vertex = self.vertices.alloc(vertex_len);
+        let first_index = self.indices.alloc(index_count);
+        let node_index = self.nodes.alloc();
+        let (Some(base_vertex), Some(first_index), Some(node_index)) =
+            (base_vertex, first_index, node_index)
+        else {
+            if let Some(v) = base_vertex {
+                self.vertices.free(v, vertex_len);
+            }
+            if let Some(i) = first_index {
+                self.indices.free(i, index_count);
+            }
+            if let Some(n) = node_index {
+                self.nodes.free(n);
+            }
+            return None;
+        };
+        self.slots.insert(
+            id,
+            Slot {
+                base_vertex,
+                vertex_len,
+                first_index,
+                indices: indices.iter().map(|i| i + base_vertex).collect(),
+                node_index,
+                origin,
+                // Its range of the buffer is zeros: nothing of it is drawn
+                // until `show` says so below.
+                drawn: false,
+            },
+        );
+        let covers = self.cover.arrive(id, coarser);
+        let mut writes = Vec::new();
+        for node in std::iter::once(id).chain(covers) {
+            writes.extend(self.show(node));
+        }
+        Some(Placed {
+            base_vertex,
+            node_index,
+            writes,
+        })
+    }
+
+    /// Free `id`'s water. `None` if it holds none.
+    fn remove(&mut self, id: NodeId) -> Option<Vec<IndexWrite>> {
+        let slot = self.slots.remove(&id)?;
+        let mut writes = Vec::new();
+        if slot.drawn {
+            writes.push(IndexWrite {
+                at: slot.first_index,
+                indices: vec![0; slot.indices.len()],
+            });
+        }
+        self.vertices.free(slot.base_vertex, slot.vertex_len);
+        self.indices
+            .free(slot.first_index, slot.indices.len() as u32);
+        self.nodes.free(slot.node_index);
+        for node in self.cover.leave(id) {
+            writes.extend(self.show(node));
+        }
+        Some(writes)
+    }
+
+    /// Make the index buffer hold what the rule says of `id`: its indices
+    /// if no coarser node is resident, zeros if one is. The write that does
+    /// it, or `None` when the buffer already does.
+    fn show(&mut self, id: NodeId) -> Option<IndexWrite> {
+        let drawn = !self.cover.covered(id);
+        let slot = self.slots.get_mut(&id)?;
+        if slot.drawn == drawn {
+            return None;
+        }
+        slot.drawn = drawn;
+        Some(IndexWrite {
+            at: slot.first_index,
+            indices: if drawn {
+                slot.indices.clone()
+            } else {
+                vec![0; slot.indices.len()]
+            },
+        })
+    }
+
+    /// One past the last index in use: what the frame's draw covers.
+    fn index_end(&self) -> u32 {
+        self.indices.used_end()
+    }
+}
+
+/// How full a [`WaterArena`] is, and what it has refused.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WaterUsage {
+    /// Nodes with water resident, drawn or not.
+    pub nodes: u32,
+    pub vertices_used: u32,
+    pub vertices_capacity: u32,
+    pub indices_used: u32,
+    pub indices_capacity: u32,
+    /// The index range the frame's one draw covers.
+    pub drawn_indices: u32,
+    /// Inserts refused because the arena was full, over its whole life:
+    /// each one is a node whose water is not drawn.
+    pub refused: u64,
+}
+
+/// Every resident node's water in one vertex and one index buffer, drawn
+/// with one direct `draw_indexed` (the module's header).
+pub struct WaterArena {
+    vertex_buffer: wgpu::Buffer,
+    index_buffer: wgpu::Buffer,
+    /// One origin per resident node, as [`ChunkArena`](crate::ChunkArena)'s
+    /// are -- anchor-relative, the scale in `.w` -- but this arena's own: a
+    /// node of nothing but water has no slot in that one, and a node sliding
+    /// into place (issue #380) lowers its blocks there, not the sea.
+    origins_buffer: wgpu::Buffer,
+    origins_bind_group: wgpu::BindGroup,
+    /// The CPU copy of `origins_buffer`: a rebase rewrites the resident
+    /// entries and uploads the used prefix in one write.
+    origins: Vec<[f32; 4]>,
+    anchor: Anchor,
+    ledger: Ledger,
+    /// Per-insert scratch: a node's vertices with its origin slot stamped in.
+    stamped: Vec<Vertex>,
+    refused: u64,
+    /// True while the current episode of being full has been warned about.
+    warned_full: bool,
+}
+
+impl WaterArena {
+    /// How many vertices and indices the streamed world's water may take.
+    /// Chosen, not derived: a calm sea is one quad a node (its surface
+    /// merges whole), so the 1,600 nodes resident at radius 64 need 6,400
+    /// vertices of it; this is forty times that, for shores, for water under
+    /// overhangs and in open caves. 4 MiB and 1.5 MiB. An insert past it is
+    /// refused, counted ([`WaterUsage::refused`]) and warned about.
+    pub const VERTICES: u32 = 262_144;
+    pub const INDICES: u32 = 393_216;
+
+    /// An empty arena of the streamed world's size.
+    pub fn new(device: &wgpu::Device, anchor: Anchor) -> Self {
+        Self::with_capacity(device, anchor, Self::VERTICES, Self::INDICES)
+    }
+
+    /// An empty arena holding at most `vertices` and `indices`.
+    pub fn with_capacity(
+        device: &wgpu::Device,
+        anchor: Anchor,
+        vertices: u32,
+        indices: u32,
+    ) -> Self {
+        // Never zero-sized: a buffer of no bytes cannot be bound.
+        let (vertices, indices) = (vertices.max(4), indices.max(6));
+        let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("water-arena-vertices"),
+            size: vertices as u64 * std::mem::size_of::<Vertex>() as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // Zeros until written (WebGPU's rule for a new buffer), which is
+        // what an index nothing draws has to be.
+        let index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("water-arena-indices"),
+            size: indices as u64 * std::mem::size_of::<u32>() as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let origins_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("water-arena-node-origins"),
+            size: crate::arena::MAX_NODES as u64 * 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let origins_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("water-arena-node-origins-bind-group"),
+            layout: &crate::render::origins_bind_group_layout(device),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: origins_buffer.as_entire_binding(),
+            }],
+        });
+        Self {
+            vertex_buffer,
+            index_buffer,
+            origins_buffer,
+            origins_bind_group,
+            origins: vec![[0.0; 4]; crate::arena::MAX_NODES as usize],
+            anchor,
+            ledger: Ledger::new(vertices, indices),
+            stamped: Vec::new(),
+            refused: 0,
+            warned_full: false,
+        }
+    }
+
+    /// An arena exactly as big as a whole, known scene's water, holding it:
+    /// each node's id, its corner in world blocks, and its water.
+    pub fn from_meshed<'a>(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        anchor: Anchor,
+        nodes: impl IntoIterator<Item = (NodeId, [i32; 3], &'a WaterMesh)>,
+    ) -> Self {
+        let nodes: Vec<_> = nodes.into_iter().collect();
+        let (vertices, indices) = nodes.iter().fold((0u32, 0u32), |(v, i), (_, _, w)| {
+            (
+                v + w.mesh.vertices.len() as u32,
+                i + w.mesh.indices.len() as u32,
+            )
+        });
+        let mut arena = Self::with_capacity(device, anchor, vertices, indices);
+        for (id, origin, water) in nodes {
+            arena.insert(queue, id, origin, water);
+        }
+        arena
+    }
+
+    /// Take `water`, the water of the node `id` whose corner is the block
+    /// `origin`, in place of any the node had. Returns whether it was taken:
+    /// not when it is empty, and not when the arena is full, which is
+    /// counted. Whether it is drawn is the rule's
+    /// ([`is_drawn`](Self::is_drawn)).
+    pub fn insert(
+        &mut self,
+        queue: &wgpu::Queue,
+        id: NodeId,
+        origin: [i32; 3],
+        water: &WaterMesh,
+    ) -> bool {
+        self.remove(queue, id);
+        if water.mesh.indices.is_empty() {
+            return false;
+        }
+        let Some(placed) = self.ledger.place(
+            id,
+            origin,
+            water.mesh.vertices.len() as u32,
+            &water.mesh.indices,
+            water.coarser.clone(),
+        ) else {
+            self.refused += 1;
+            if !self.warned_full {
+                let usage = self.usage();
+                log::warn!(
+                    "water arena full (v {}/{}, i {}/{}, nodes {}) -- a node's water is not \
+                     drawn; WaterArena::VERTICES and INDICES are chosen, not derived",
+                    usage.vertices_used,
+                    usage.vertices_capacity,
+                    usage.indices_used,
+                    usage.indices_capacity,
+                    usage.nodes,
+                );
+                self.warned_full = true;
+            }
+            return false;
+        };
+        self.warned_full = false;
+        self.stamped.clear();
+        self.stamped.extend(
+            water
+                .mesh
+                .vertices
+                .iter()
+                .map(|v| v.with_node_index(placed.node_index)),
+        );
+        queue.write_buffer(
+            &self.vertex_buffer,
+            placed.base_vertex as u64 * std::mem::size_of::<Vertex>() as u64,
+            bytemuck::cast_slice(&self.stamped),
+        );
+        // In blocks from the node's corner at any level, so the scale is 1.
+        let o = anchor::offset(origin, self.anchor);
+        self.origins[placed.node_index as usize] = [o.x, o.y, o.z, 1.0];
+        queue.write_buffer(
+            &self.origins_buffer,
+            placed.node_index as u64 * 16,
+            bytemuck::bytes_of(&self.origins[placed.node_index as usize]),
+        );
+        self.write(queue, &placed.writes);
+        true
+    }
+
+    /// Stop holding `id`'s water. Returns whether it held any.
+    pub fn remove(&mut self, queue: &wgpu::Queue, id: NodeId) -> bool {
+        match self.ledger.remove(id) {
+            Some(writes) => {
+                self.write(queue, &writes);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Free every node's water.
+    pub fn clear(&mut self, queue: &wgpu::Queue) {
+        let ids: Vec<NodeId> = self.ledger.slots.keys().copied().collect();
+        for id in ids {
+            self.remove(queue, id);
+        }
+    }
+
+    fn write(&self, queue: &wgpu::Queue, writes: &[IndexWrite]) {
+        for w in writes {
+            queue.write_buffer(
+                &self.index_buffer,
+                w.at as u64 * std::mem::size_of::<u32>() as u64,
+                bytemuck::cast_slice(&w.indices),
+            );
+        }
+    }
+
+    /// The render anchor the origins are relative to.
+    pub fn anchor(&self) -> Anchor {
+        self.anchor
+    }
+
+    /// Re-express every resident node's origin against `anchor` (issue
+    /// #379), as [`ChunkArena::rebase`](crate::ChunkArena::rebase) does: one
+    /// write of the used prefix, nothing per vertex.
+    pub fn rebase(&mut self, queue: &wgpu::Queue, anchor: Anchor) {
+        if anchor == self.anchor {
+            return;
+        }
+        self.anchor = anchor;
+        for slot in self.ledger.slots.values() {
+            let o = anchor::offset(slot.origin, anchor);
+            self.origins[slot.node_index as usize] = [o.x, o.y, o.z, 1.0];
+        }
+        let used = self.ledger.nodes.used() as usize;
+        queue.write_buffer(
+            &self.origins_buffer,
+            0,
+            bytemuck::cast_slice(&self.origins[..used]),
+        );
+    }
+
+    /// Whether `id` has water here, drawn or not.
+    pub fn contains(&self, id: NodeId) -> bool {
+        self.ledger.slots.contains_key(&id)
+    }
+
+    /// Whether `id`'s water is drawn: it is resident, and no coarser node
+    /// over it is.
+    pub fn is_drawn(&self, id: NodeId) -> bool {
+        self.ledger.slots.get(&id).is_some_and(|slot| slot.drawn)
+    }
+
+    pub fn usage(&self) -> WaterUsage {
+        let slots = || self.ledger.slots.values();
+        WaterUsage {
+            nodes: self.ledger.slots.len() as u32,
+            vertices_used: slots().map(|s| s.vertex_len).sum(),
+            vertices_capacity: self.ledger.vertices.capacity(),
+            indices_used: slots().map(|s| s.indices.len() as u32).sum(),
+            indices_capacity: self.ledger.indices.capacity(),
+            drawn_indices: self.ledger.index_end(),
+            refused: self.refused,
+        }
+    }
+
+    /// The index range the frame's draw covers: 0 when no water is resident,
+    /// and the frame then binds nothing for it.
+    pub fn drawn_indices(&self) -> u32 {
+        self.ledger.index_end()
+    }
+
+    /// `@group(1)` of `water.wgsl`: this arena's origins.
+    pub(crate) fn origins_bind_group(&self) -> &wgpu::BindGroup {
+        &self.origins_bind_group
+    }
+
+    /// The one draw: every index in use, directly. The pipeline and its
+    /// bind groups are the caller's (`scene.rs`).
+    pub(crate) fn encode(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..self.ledger.index_end(), 0, 0..1);
+    }
+}
+
+/// `water.wgsl`'s shader module and pipeline layout: built once, like the
+/// mesh pipeline's, and the same three groups -- the frame, an arena's
+/// origins, the block textures.
+pub(crate) fn build_water_shader_and_layout(
+    device: &wgpu::Device,
+    camera_bgl: &wgpu::BindGroupLayout,
+    origins_bgl: &wgpu::BindGroupLayout,
+    textures_bgl: &wgpu::BindGroupLayout,
+) -> (wgpu::ShaderModule, wgpu::PipelineLayout) {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("water-shader"),
+        source: wgpu::ShaderSource::Wgsl(crate::haze::WATER_WGSL.into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("water-layout"),
+        bind_group_layouts: &[Some(camera_bgl), Some(origins_bgl), Some(textures_bgl)],
+        immediate_size: 0,
+    });
+    (shader, layout)
+}
+
+/// The water pipeline for `constants` ([`pipeline_constants`]): the packed
+/// vertex of the mesh pipeline, blended over what is drawn already, tested
+/// against its depth and writing none, and not culled -- the surface is seen
+/// from below too (issue #341, decision 4).
+pub(crate) fn build_water_pipeline_from_module(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    constants: &[(&str, f64)],
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("water-pipeline"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            buffers: &[Some(crate::render::vertex_layout())],
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants,
+                ..Default::default()
+            },
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants,
+                ..Default::default()
+            },
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: crate::render::DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            // Reversed-Z: nearer fragments have greater depth.
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// The pipeline of the tint laid over the frame while the eye is in water
+/// (`tint.wgsl`): one triangle over the whole screen, blended, with no depth
+/// test and nothing bound. Built once: nothing it reads changes.
+pub(crate) fn build_tint_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("tint-shader"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("shaders/tint.wgsl").into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("tint-layout"),
+        bind_group_layouts: &[],
+        immediate_size: 0,
+    });
+    let [r, g, b, a] = UNDER_WATER_TINT.map(f64::from);
+    let constants = [("tint_r", r), ("tint_g", g), ("tint_b", b), ("tint_a", a)];
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("tint-pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &constants,
+                ..Default::default()
+            },
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: crate::render::DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(level: u32, x: i32) -> NodeId {
+        NodeId {
+            level,
+            pos: [x, 0, 0],
+        }
+    }
+
+    /// One quad of water: four vertices, six indices.
+    const QUAD: [u32; 6] = [0, 1, 2, 2, 3, 0];
+
+    /// The index buffer, as the ledger's writes leave it.
+    struct Buffer(Vec<u32>);
+
+    impl Buffer {
+        fn new(len: u32) -> Self {
+            Self(vec![0; len as usize])
+        }
+
+        fn apply(&mut self, writes: &[IndexWrite]) {
+            for w in writes {
+                let at = w.at as usize;
+                self.0[at..at + w.indices.len()].copy_from_slice(&w.indices);
+            }
+        }
+
+        /// How many triangles with any area the frame's draw holds: the
+        /// ones whose three indices are not one vertex.
+        fn triangles(&self, ledger: &Ledger) -> usize {
+            self.0[..ledger.index_end() as usize]
+                .chunks(3)
+                .filter(|t| !(t[0] == t[1] && t[1] == t[2]))
+                .count()
+        }
+    }
+
+    fn place(ledger: &mut Ledger, buffer: &mut Buffer, id: NodeId, coarser: &[NodeId]) -> bool {
+        match ledger.place(id, [0; 3], 4, &QUAD, coarser.to_vec()) {
+            Some(placed) => {
+                buffer.apply(&placed.writes);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn remove(ledger: &mut Ledger, buffer: &mut Buffer, id: NodeId) {
+        let writes = ledger.remove(id).expect("resident");
+        buffer.apply(&writes);
+    }
+
+    fn drawn(ledger: &Ledger) -> Vec<NodeId> {
+        ledger
+            .slots
+            .iter()
+            .filter(|(_, slot)| slot.drawn)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// The buffer holds exactly the drawn nodes' indices, each offset by
+    /// where its vertices are, and zeros everywhere else.
+    fn assert_buffer_is_the_drawn_nodes(ledger: &Ledger, buffer: &Buffer) {
+        let mut expected = vec![0u32; buffer.0.len()];
+        for slot in ledger.slots.values().filter(|s| s.drawn) {
+            for (k, i) in QUAD.iter().enumerate() {
+                expected[slot.first_index as usize + k] = i + slot.base_vertex;
+            }
+        }
+        assert_eq!(buffer.0, expected);
+    }
+
+    #[test]
+    fn a_nodes_indices_are_offset_by_where_its_vertices_are() {
+        let mut ledger = Ledger::new(64, 96);
+        let mut buffer = Buffer::new(96);
+        assert!(place(&mut ledger, &mut buffer, id(0, 0), &[]));
+        assert!(place(&mut ledger, &mut buffer, id(0, 1), &[]));
+        // The second node's vertices are after the first's four: a direct
+        // draw has no base vertex to add, so the indices carry it.
+        assert_eq!(&buffer.0[..12], &[0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4]);
+        assert_eq!(ledger.index_end(), 12);
+        assert_eq!(buffer.triangles(&ledger), 4);
+    }
+
+    /// Issue #341, decision 3: what a freed allocation leaves in the range
+    /// the frame still draws is triangles with no area.
+    #[test]
+    fn a_freed_allocation_is_zeros_in_the_range_still_drawn() {
+        let mut ledger = Ledger::new(64, 96);
+        let mut buffer = Buffer::new(96);
+        for x in 0..3 {
+            assert!(place(&mut ledger, &mut buffer, id(0, x), &[]));
+        }
+        remove(&mut ledger, &mut buffer, id(0, 1));
+        // The middle node's range is inside what is drawn, and holds zeros.
+        assert_eq!(ledger.index_end(), 18);
+        assert_eq!(&buffer.0[6..12], &[0; 6]);
+        assert_eq!(buffer.triangles(&ledger), 4);
+        assert_buffer_is_the_drawn_nodes(&ledger, &buffer);
+        // The last one freed: the range drawn ends where the first ends.
+        remove(&mut ledger, &mut buffer, id(0, 2));
+        assert_eq!(ledger.index_end(), 6);
+        // And its room is taken again by the next to come.
+        assert!(place(&mut ledger, &mut buffer, id(0, 7), &[]));
+        assert_eq!(ledger.index_end(), 12);
+        assert_buffer_is_the_drawn_nodes(&ledger, &buffer);
+    }
+
+    /// A coarse node held while its finer replacements arrive: the coarse
+    /// water is the one drawn until it leaves, and then the finer is, all of
+    /// it -- never both, never neither.
+    #[test]
+    fn finer_water_waits_for_the_coarser_node_over_it_to_leave() {
+        let mut ledger = Ledger::new(64, 96);
+        let mut buffer = Buffer::new(96);
+        let parent = id(1, 0);
+        assert!(place(&mut ledger, &mut buffer, parent, &[]));
+        for x in 0..4 {
+            assert!(place(&mut ledger, &mut buffer, id(0, x), &[parent]));
+            assert_eq!(drawn(&ledger), vec![parent], "after child {x}");
+            assert_eq!(buffer.triangles(&ledger), 2, "the sea is drawn once");
+        }
+        remove(&mut ledger, &mut buffer, parent);
+        assert_eq!(drawn(&ledger), (0..4).map(|x| id(0, x)).collect::<Vec<_>>());
+        assert_eq!(buffer.triangles(&ledger), 8);
+        assert_buffer_is_the_drawn_nodes(&ledger, &buffer);
+    }
+
+    /// The other way round: the coarse node's water shows the frame it
+    /// arrives, and the finer nodes' is hidden from then on.
+    #[test]
+    fn coarser_water_hides_the_finer_under_it_when_it_arrives() {
+        let mut ledger = Ledger::new(64, 96);
+        let mut buffer = Buffer::new(96);
+        let parent = id(1, 0);
+        for x in 0..4 {
+            assert!(place(&mut ledger, &mut buffer, id(0, x), &[parent]));
+        }
+        // A neighbour the parent is not over stays as it is.
+        let beside = id(0, 9);
+        assert!(place(&mut ledger, &mut buffer, beside, &[id(1, 1)]));
+        assert_eq!(buffer.triangles(&ledger), 10);
+
+        assert!(place(&mut ledger, &mut buffer, parent, &[]));
+        assert_eq!(drawn(&ledger), vec![beside, parent]);
+        assert_eq!(buffer.triangles(&ledger), 4);
+        assert_buffer_is_the_drawn_nodes(&ledger, &buffer);
+
+        // The finer nodes leave one by one: nothing changes on screen.
+        for x in 0..4 {
+            remove(&mut ledger, &mut buffer, id(0, x));
+            assert_eq!(drawn(&ledger), vec![beside, parent]);
+        }
+        assert_buffer_is_the_drawn_nodes(&ledger, &buffer);
+    }
+
+    /// Two levels up counts as much as one: a node is hidden while *any*
+    /// coarser node over it is resident, and shown only when the last is
+    /// gone.
+    #[test]
+    fn water_stays_hidden_until_every_coarser_node_over_it_has_left() {
+        let mut ledger = Ledger::new(64, 96);
+        let mut buffer = Buffer::new(96);
+        let (fine, parent, grandparent) = (id(0, 0), id(1, 0), id(2, 0));
+        assert!(place(
+            &mut ledger,
+            &mut buffer,
+            fine,
+            &[parent, grandparent]
+        ));
+        assert!(place(&mut ledger, &mut buffer, parent, &[grandparent]));
+        assert!(place(&mut ledger, &mut buffer, grandparent, &[]));
+        assert_eq!(drawn(&ledger), vec![grandparent]);
+        remove(&mut ledger, &mut buffer, parent);
+        assert_eq!(
+            drawn(&ledger),
+            vec![grandparent],
+            "the grandparent still covers it"
+        );
+        remove(&mut ledger, &mut buffer, grandparent);
+        assert_eq!(drawn(&ledger), vec![fine]);
+        assert_buffer_is_the_drawn_nodes(&ledger, &buffer);
+        // A coarser node that is named and not resident covers nothing; it
+        // is remembered only for as long as a node that names it is here.
+        assert!(ledger.cover.finer.contains_key(&parent));
+        remove(&mut ledger, &mut buffer, fine);
+        assert!(
+            ledger.cover.finer.is_empty(),
+            "nothing is remembered of a node that left"
+        );
+        assert!(ledger.cover.coarser.is_empty());
+    }
+
+    #[test]
+    fn a_full_arena_refuses_and_keeps_what_it_has() {
+        // Room for two quads' vertices and three quads' indices: the third
+        // quad fails on the vertices, and its indices must come back.
+        let mut ledger = Ledger::new(8, 18);
+        let mut buffer = Buffer::new(18);
+        assert!(place(&mut ledger, &mut buffer, id(0, 0), &[]));
+        assert!(place(&mut ledger, &mut buffer, id(0, 1), &[]));
+        assert!(!place(&mut ledger, &mut buffer, id(0, 2), &[]));
+        assert_eq!(drawn(&ledger), vec![id(0, 0), id(0, 1)]);
+        assert_eq!(
+            ledger.index_end(),
+            12,
+            "the refused node's indices were given back"
+        );
+        let slot = ledger.nodes.alloc();
+        assert_eq!(slot, Some(2), "and its origin slot");
+        ledger.nodes.free(2);
+        assert!(!ledger.cover.coarser.contains_key(&id(0, 2)));
+        assert_buffer_is_the_drawn_nodes(&ledger, &buffer);
+        // With room again it is taken.
+        remove(&mut ledger, &mut buffer, id(0, 0));
+        assert!(place(&mut ledger, &mut buffer, id(0, 2), &[]));
+        assert_buffer_is_the_drawn_nodes(&ledger, &buffer);
+    }
+
+    #[test]
+    fn the_water_is_opaque_by_the_join_and_translucent_up_to_half_of_it() {
+        let join = Some(1024.0);
+        assert_eq!(join_uniform(join), [512.0, 1024.0, 0.0, 0.0]);
+        assert_eq!(alpha_at(0.0, join), WATER_ALPHA);
+        assert_eq!(alpha_at(512.0, join), WATER_ALPHA);
+        assert!((alpha_at(768.0, join) - (WATER_ALPHA + 1.0) / 2.0).abs() < 1e-6);
+        assert_eq!(alpha_at(1024.0, join), 1.0);
+        assert_eq!(alpha_at(4000.0, join), 1.0);
+        // No far terrain to meet: the same water at any distance.
+        assert_eq!(join_uniform(None), [0.0; 4]);
+        assert_eq!(alpha_at(4000.0, None), WATER_ALPHA);
+    }
+
+    #[test]
+    fn under_water_a_thing_is_gone_at_the_sight_distance() {
+        let haze = under_water_haze();
+        let eye = glam::vec3(8.0, 12.0, 8.0);
+        let at = |d: f32, up: f32| haze.amount(eye, eye + glam::vec3(d, up, 0.0).normalize() * d);
+        // One 8-bit step is left at the sight distance, in every direction
+        // and at any depth: the haze does not thin with height.
+        for up in [-1.0, 0.0, 0.5, 3.0] {
+            let left = 1.0 - at(UNDER_WATER_SIGHT, up);
+            assert!(
+                (left - UNDER_WATER_REMAINDER).abs() < 1e-5,
+                "{left} looking {up}"
+            );
+        }
+        assert!(at(2.0, 0.0) < 0.4, "what is at arm's length is still seen");
+        assert_eq!(
+            haze.uniform()[1],
+            0.0,
+            "no scale height: as thick at any depth"
+        );
+    }
+
+    /// `water.wgsl` declares exactly the constants its pipeline is given: a
+    /// constant the shader does not declare fails the pipeline's creation,
+    /// which only a machine with a GPU would find.
+    #[test]
+    fn the_water_shader_declares_the_constants_its_pipeline_is_given() {
+        let lighting = crate::render::Lighting::default();
+        let mesh = crate::render::mesh_pipeline_constants(&lighting, 1280, 720);
+        let given: BTreeSet<&str> = pipeline_constants(&mesh, 3).iter().map(|c| c.0).collect();
+        let declared: BTreeSet<&str> = crate::haze::WATER_WGSL
+            .lines()
+            .filter_map(|line| line.strip_prefix("override "))
+            .filter_map(|rest| rest.split(':').next())
+            .collect();
+        assert_eq!(given, declared);
+        assert!(!given.contains("ao_floor"));
+        let layer = pipeline_constants(&mesh, 3)
+            .iter()
+            .find(|c| c.0 == "water_layer")
+            .map(|c| c.1);
+        assert_eq!(layer, Some(3.0));
+    }
+
+    /// The packed vertex is decoded by one text, in both shaders that draw
+    /// one (issue #341, decision 4).
+    #[test]
+    fn the_packed_vertex_is_decoded_once_for_both_shaders() {
+        let decode = include_str!("shaders/vertex_decode.wgsl");
+        for (name, source) in [
+            ("mesh.wgsl", crate::haze::MESH_WGSL),
+            ("water.wgsl", crate::haze::WATER_WGSL),
+        ] {
+            assert_eq!(source.matches(decode).count(), 1, "{name}");
+            assert_eq!(source.matches("struct VsIn").count(), 1, "{name}");
+            assert_eq!(source.matches("fn vertex_local_pos(").count(), 1, "{name}");
+        }
+        // And the drop is read where `Vertex::with_drop` packs it.
+        let v = Vertex::new(1, 2, 3, 3, cubara_voxel::Face::PosY, 0, 0, 0).with_drop(5);
+        let words: [u32; 4] = bytemuck::cast(v);
+        assert_eq!((words[2] >> 20) & 0xF, 5);
+        assert!(include_str!("shaders/water.wgsl").contains("(in.packed2 >> 20u) & 0xFu"));
+    }
+}

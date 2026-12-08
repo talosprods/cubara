@@ -1128,13 +1128,51 @@ pub(crate) fn tree_placements(
         .collect()
 }
 
+/// The nodes that cover `node`'s ground more coarsely: its ancestors, up to
+/// the coarsest level a ring is drawn at. What the renderer's water arena
+/// is told with a node's water (issue #341, `cubara_render::WaterMesh`), so
+/// that the sea is drawn once while a node and its replacement are both
+/// resident -- the renderer has no tree of its own to find them in (Rule 3).
+pub(crate) fn coarser_nodes(node: NodeKey) -> Vec<NodeId> {
+    let (coarsest, _) = *node::DEFAULT_RING_SCHEDULE
+        .last()
+        .expect("the ring schedule has a coarsest ring");
+    let mut coarser = Vec::new();
+    let mut at = node;
+    while at.level < coarsest {
+        at = at.parent();
+        coarser.push(to_node_id(at));
+    }
+    coarser
+}
+
 /// A finished `cubara_world::mesh` job, converted to what `cubara-render`
-/// understands -- `None` if the node was empty. Shared by the live
-/// (worker-pool) path here and the one-shot `--bench`/`--screenshot` paths,
-/// since both end up needing exactly this conversion.
+/// understands -- `None` if the node was empty: neither a block's face nor
+/// water's. Shared by the live (worker-pool) path here and the one-shot
+/// `--bench`/`--screenshot` paths, since both end up needing exactly this
+/// conversion.
 pub(crate) fn to_meshed_node(built: BuiltNode) -> Option<MeshedNode> {
-    let geometry = built.geometry?;
     let tree_model = tree_model_for(built.node.level);
+    let water = built.water.map(|mesh| cubara_render::WaterMesh {
+        mesh,
+        coarser: coarser_nodes(built.node),
+    });
+    let Some(geometry) = built.geometry else {
+        // A node of nothing but water (issue #341): the sea's surface over
+        // a bed that is another node's. It has no blocks to draw, and no
+        // trees -- only its water goes to the renderer.
+        return Some(MeshedNode {
+            id: to_node_id(built.node),
+            origin: built.node.world_origin(),
+            scale: (1u32 << built.node.level) as f32,
+            mesh: cubara_voxel::Mesh::default(),
+            local_aabb: cubara_render::Aabb::new(glam::Vec3::ZERO, glam::Vec3::ZERO),
+            trees: Vec::new(),
+            tree_model,
+            rise: 0.0,
+            water: Some(water?),
+        });
+    };
     Some(MeshedNode {
         id: to_node_id(built.node),
         origin: geometry.origin,
@@ -1144,7 +1182,25 @@ pub(crate) fn to_meshed_node(built: BuiltNode) -> Option<MeshedNode> {
         trees: tree_placements(&built.trees),
         tree_model,
         rise: 0.0,
+        water,
     })
+}
+
+/// Whether an eye at `eye` is under water as it is drawn (issue #341,
+/// decision 5): its cell is water -- `is_water` of a block position, the
+/// world's to answer -- and it is not above the surface, which is drawn
+/// [`WATER_SURFACE_DROP_16THS`](cubara_voxel::WATER_SURFACE_DROP_16THS)
+/// sixteenths under the top of a water cell with no water over it. Without
+/// the second half the frame would turn to the view from within an eighth
+/// of a block before the eye went through the surface it sees.
+pub(crate) fn eye_under_water(eye: glam::DVec3, is_water: impl Fn([i32; 3]) -> bool) -> bool {
+    let cell = eye.floor();
+    let [x, y, z] = [cell.x as i32, cell.y as i32, cell.z as i32];
+    if !is_water([x, y, z]) {
+        return false;
+    }
+    let surface = 1.0 - cubara_voxel::WATER_SURFACE_DROP_16THS as f64 / 16.0;
+    eye.y - cell.y < surface || is_water([x, y + 1, z])
 }
 
 /// Where a node is in the **rendering** lifecycle
@@ -1908,6 +1964,26 @@ impl NodeStreaming {
     /// How far the voxels reach, in blocks: the last ring's radius.
     fn voxel_edge_blocks(&self) -> f32 {
         (self.rings.reach_chunks() * 16) as f32
+    }
+
+    /// What a frame from `eye` is told of its view of the water (issue
+    /// #341): whether the eye is under it, by the world's own blocks, and --
+    /// when there is a far terrain (`far`) -- that the far terrain takes
+    /// over where the voxels end, which is where the water has to be opaque
+    /// by.
+    pub fn water_view(
+        &self,
+        world: &World,
+        blocks: TerrainBlocks,
+        eye: glam::DVec3,
+        far: bool,
+    ) -> cubara_render::WaterView {
+        cubara_render::WaterView {
+            under_water: eye_under_water(eye, |[x, y, z]| {
+                world.block_at(x, y, z, blocks) == blocks.water
+            }),
+            join: far.then(|| self.voxel_edge_blocks()),
+        }
     }
 
     /// Whether the voxels draw everything the stand-in over the strip draws

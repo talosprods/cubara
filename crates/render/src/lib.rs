@@ -41,6 +41,7 @@ mod scene;
 mod text;
 mod trees;
 mod uploads;
+pub mod water;
 
 pub use anchor::Anchor;
 pub use arena::{
@@ -72,7 +73,7 @@ pub use render::{
 pub use scene::HealthView;
 pub use scene::{
     Encoded, FurnaceGauges, GpuTimestamps, HotbarSlot, HotbarView, Hud, PanelView, SceneFrame,
-    SceneRenderer, TreeDraw,
+    SceneRenderer, TreeDraw, WaterFrame,
 };
 pub use text::TextRenderer;
 pub use trees::{
@@ -80,3 +81,4 @@ pub use trees::{
     TreeInstance, TreeModel, TreeModelMesh, TreePlacement, TreeShapes, TreeVertex,
 };
 pub use uploads::Leaving;
+pub use water::{WaterArena, WaterMesh, WaterUsage, WaterView};
