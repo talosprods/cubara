@@ -1,0 +1,10 @@
+// Water (block 3.1). Not solid: walked and looked through. Drawn in its own
+// translucent pass (3.1c). No hardness: it cannot be mined (no bucket).
+Material(
+    name:   "cubara:water",
+    solid:  false,
+    faces:  All("water"),
+    shapes: [Full],
+    pass:   Water,
+    drops:  Nothing,
+)

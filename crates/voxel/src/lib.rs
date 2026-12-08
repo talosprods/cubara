@@ -27,7 +27,7 @@ pub mod voxel;
 pub mod watertight;
 
 pub use angle::Angle;
-pub use aniso::{AnisoChunk, NodeChunk};
+pub use aniso::{AnisoChunk, NodeChunk, NO_WATER};
 pub use block::BlockId;
 pub use bounds::{
     build_mesh_bounded, build_mesh_bounded_occluded, build_mesh_bounded_occluded_node,
@@ -44,7 +44,7 @@ pub use ore::{OreDef, OreError, OreRegistry};
 pub use parent::{ParentFaces, ParentLook, ParentView};
 pub use recipe::{Recipe, RecipeBook, RecipeDef, RecipeError, RecipeOutputDef, MAX_GRID};
 pub use registry::{
-    BlockRegistry, DropRule, Faces, Interact, ItemDrop, Material, RegistryError, Shape,
+    BlockRegistry, DropRule, Faces, Interact, ItemDrop, Material, RegistryError, RenderPass, Shape,
 };
 pub use smelt::{SmeltBook, SmeltError, SmeltRecipe, SmeltRecipeDef};
 pub use storage::{ChunkPayloadError, ChunkStorage};

@@ -437,7 +437,7 @@ impl WorldSnapshot {
     /// [`WorldGen::column`]: the generated column at `(x, z)` -- its surface,
     /// and the highest block of ground the sky sees in it. Before trees and
     /// edits.
-    pub fn column(&self, x: i32, z: i32) -> crate::worldgen::GroundColumn {
+    pub fn column(&self, x: i32, z: i32) -> crate::worldgen::Column {
         self.worldgen.column(x, z)
     }
 
@@ -466,11 +466,12 @@ impl WorldSnapshot {
         match self.edits.get(&[x, y, z]) {
             // Solidity is derived from the recorded block rather than stored
             // beside it: one source of truth, so an edit cannot be solid here
-            // and air three lines down in `block_at`. Anything that is not AIR
-            // is solid -- this crate has no registry to ask, deliberately (the
-            // caller owns that, see `chunk_at`), and every block a player can
-            // place is solid in phase 2.
-            Some(&block) => block != BlockId::AIR,
+            // and air three lines down in `block_at`. Anything that is not air
+            // or water is solid (`TerrainBlocks::is_solid`, issue #340
+            // decision 6) -- this crate has no registry to ask, deliberately
+            // (the caller owns that, see `chunk_at`), and water is the one
+            // block that is not solid.
+            Some(&block) => blocks.is_solid(block),
             None => self.worldgen.is_solid_with_trees(x, y, z, blocks),
         }
     }
@@ -492,9 +493,16 @@ impl WorldSnapshot {
     /// keep a face that could have gone, never drop one that is needed. It
     /// is what makes this cheap -- finding the trees near a block costs more
     /// than the terrain.
-    pub fn certainly_solid_at(&self, x: i32, y: i32, z: i32, surface: i32) -> bool {
+    pub fn certainly_solid_at(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+        surface: i32,
+        blocks: TerrainBlocks,
+    ) -> bool {
         if let Some(&block) = self.edits.get(&[x, y, z]) {
-            return block != BlockId::AIR;
+            return blocks.is_solid(block);
         }
         self.worldgen.solid_on(x, y, z, surface)
     }
@@ -807,6 +815,7 @@ mod tests {
         BlockRegistry::from_materials(vec![(
             std::path::PathBuf::from("test-fixture.ron"),
             Material {
+                pass: Default::default(),
                 name: "cubara:stone".to_string(),
                 solid: true,
                 faces: Faces::All("stone".to_string()),
@@ -833,6 +842,7 @@ mod tests {
             grass: BlockId::STONE,
             soil: BlockId::STONE,
             stone: BlockId::STONE,
+            water: cubara_voxel::BlockId(u16::MAX),
         }
     }
 
@@ -900,6 +910,7 @@ mod tests {
             grass: stone,
             soil: stone,
             stone,
+            water: BlockId(u16::MAX),
         };
         let coords = streaming::desired_chunks(ChunkCoord::new(0, 0, 0), 2, 0..=2);
         let mut chunks = 0usize;
@@ -933,6 +944,7 @@ mod tests {
             grass: BlockId(4),
             soil: BlockId(4),
             stone: BlockId(3),
+            water: cubara_voxel::BlockId(u16::MAX),
         };
         // Deliberately none of the three above: an edit is not drawn from the
         // terrain palette, so a value outside it must survive untouched.
@@ -951,6 +963,91 @@ mod tests {
             BlockId::AIR,
             "a broken block is air regardless of what worldgen would say"
         );
+    }
+
+    /// Rule 1 on water (issue #340): the same seed gives the same world in
+    /// any chunk order. Chunks and coarse nodes along a coast -- the sea,
+    /// flooded caves and the seal in them -- built by one world front to
+    /// back and by another back to front, compared block for block and by a
+    /// hash of all of them.
+    #[test]
+    fn water_is_the_same_in_any_chunk_order() {
+        let blocks = layered_blocks();
+        let seed = 0x5EA5;
+        // Nodes of every level around the first columns under the sea.
+        let probe = World::with_seed(seed);
+        let (x, z) = (0..4000)
+            .map(|k| (k % 64 * 8, k / 64 * 8))
+            .find(|&(x, z)| probe.column(x, z).water_top.is_some())
+            .expect("the sea within 512 blocks");
+        let at = ChunkCoord::from_block(x, crate::SEA_LEVEL, z);
+        let mut keys = Vec::new();
+        for level in 0..=3u32 {
+            let centre = NodeKey::containing(at, level);
+            for k in 0..27 {
+                let d = [k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1];
+                keys.push(NodeKey::new(
+                    level,
+                    [
+                        centre.pos[0] + d[0],
+                        centre.pos[1] + d[1],
+                        centre.pos[2] + d[2],
+                    ],
+                ));
+            }
+        }
+        let build = |order: &[NodeKey]| -> std::collections::BTreeMap<NodeKey, Option<NodeChunk>> {
+            let world = World::with_seed(seed);
+            order
+                .iter()
+                .map(|&n| (n, world.node_at(n, blocks)))
+                .collect()
+        };
+        let forward = build(&keys);
+        let mut reversed = keys.clone();
+        reversed.reverse();
+        let backward = build(&reversed);
+        let hash = |nodes: &std::collections::BTreeMap<NodeKey, Option<NodeChunk>>| {
+            let (mut hash, mut water) = (0xcbf29ce484222325u64, 0u64);
+            for (key, chunk) in nodes {
+                let Some(chunk) = chunk else { continue };
+                let dims = chunk.mesh_dims();
+                for k in 0..dims[0] * dims[1] * dims[2] {
+                    let block =
+                        chunk.drawn(k % dims[0], k / dims[0] % dims[1], k / (dims[0] * dims[1]));
+                    water += (block == blocks.water) as u64;
+                    for b in block.0.to_le_bytes().into_iter().chain([key.level as u8]) {
+                        hash ^= b as u64;
+                        hash = hash.wrapping_mul(0x100000001b3);
+                    }
+                }
+            }
+            (hash, water)
+        };
+        assert_eq!(forward, backward, "node for node");
+        let (a, water) = hash(&forward);
+        assert_eq!((a, water), hash(&backward));
+        assert!(
+            water > 1000,
+            "only {water} water cells among the nodes compared"
+        );
+    }
+
+    /// Issue #340 decision 6: an edit is solid unless it is air or water.
+    /// (Nothing places water yet; 3.2's flowing water will, through here.)
+    #[test]
+    fn an_edit_of_water_is_not_solid() {
+        let blocks = layered_blocks();
+        let mut world = World::new();
+        let surface = world.surface_height(16, 16);
+        let deep = [16, surface - 30, 16];
+        assert!(world.is_solid_at(deep[0], deep[1], deep[2], blocks));
+        world.set_block(deep[0], deep[1], deep[2], blocks.water);
+        assert!(!world.is_solid_at(deep[0], deep[1], deep[2], blocks));
+        assert!(!world.certainly_solid_at(deep[0], deep[1], deep[2], surface, blocks));
+        world.set_block(deep[0], deep[1], deep[2], blocks.stone);
+        assert!(world.is_solid_at(deep[0], deep[1], deep[2], blocks));
+        assert!(world.certainly_solid_at(deep[0], deep[1], deep[2], surface, blocks));
     }
 
     #[test]
@@ -1175,6 +1272,7 @@ mod tests {
             grass: BlockId(1),
             soil: BlockId(2),
             stone: BlockId(3),
+            water: cubara_voxel::BlockId(u16::MAX),
         }
     }
 
@@ -1351,6 +1449,7 @@ mod tests {
             grass: BlockId(1),
             soil: BlockId(2),
             stone: BlockId(3),
+            water: cubara_voxel::BlockId(u16::MAX),
         }
     }
 
@@ -1403,7 +1502,7 @@ mod tests {
                                 continue;
                             };
                             let block = chunk.get(lx, ly, lz);
-                            if block == BlockId::AIR {
+                            if !blocks.is_solid(block) {
                                 continue; // a cave carved the predicted top away
                             }
                             sampled += 1;
@@ -1412,7 +1511,7 @@ mod tests {
                             let rows = chunk.mesh_scale()[1];
                             let drawn_top = (0..chunk.mesh_dims()[1])
                                 .rev()
-                                .find(|&row| chunk.drawn(lx, row, lz) != BlockId::AIR)
+                                .find(|&row| blocks.is_solid(chunk.drawn(lx, row, lz)))
                                 .map(|row| origin[1] + (row as i32 + 1) * rows);
                             if drawn_top == Some(surface + 1) {
                                 at_the_surface += 1;
@@ -1483,7 +1582,7 @@ mod tests {
                                 let y = origin[1] + row as i32;
                                 assert_eq!(
                                     world.certainly_solid_at_v(y, level, &cell),
-                                    chunk.drawn(lx, row, lz) != BlockId::AIR,
+                                    blocks.is_solid(chunk.drawn(lx, row, lz)),
                                     "level {level}, block ({x}, {y}, {z}), its cell's top at {surface}"
                                 );
                                 checked += 1;
@@ -1752,12 +1851,12 @@ mod tests {
         let surface = world.surface_height(16, 16);
         let deep = [16, surface - 30, 16];
         assert!(
-            world.certainly_solid_at(deep[0], deep[1], deep[2], surface),
+            world.certainly_solid_at(deep[0], deep[1], deep[2], surface, stone_blocks()),
             "deep rock is solid before the edit"
         );
         world.set_block(deep[0], deep[1], deep[2], BlockId::AIR);
         assert!(
-            !world.certainly_solid_at(deep[0], deep[1], deep[2], surface),
+            !world.certainly_solid_at(deep[0], deep[1], deep[2], surface, stone_blocks()),
             "level 0 sees the dug-out block"
         );
         let cell = world.cell_ground(16, 16, 2);

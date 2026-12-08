@@ -22,6 +22,7 @@ fn registry() -> BlockRegistry {
         (
             PathBuf::from(format!("{short}.ron")),
             Material {
+                pass: Default::default(),
                 name: name.to_string(),
                 solid: true,
                 faces: Faces::All(short.to_string()),
@@ -37,6 +38,14 @@ fn registry() -> BlockRegistry {
         block("cubara:grass"),
         block("cubara:soil"),
         block("cubara:stone"),
+        // Water: a required core block, and the one that is not solid
+        // (issue #340).
+        {
+            let mut water = block("cubara:water");
+            water.1.solid = false;
+            water.1.pass = cubara_voxel::RenderPass::Water;
+            water
+        },
     ])
     .expect("fixture registry is valid")
 }

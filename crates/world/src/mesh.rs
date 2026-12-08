@@ -776,7 +776,7 @@ fn border_samples(
                 .columns
                 .entry((q[0], q[2]))
                 .or_insert_with(|| world.surface_height(q[0], q[2]));
-            return world.certainly_solid_at(q[0], q[1], q[2], surface);
+            return world.certainly_solid_at(q[0], q[1], q[2], surface, blocks);
         }
         coarse_cell_solid(world, ground, q, at)
     };
@@ -1062,6 +1062,7 @@ mod tests {
             (
                 std::path::PathBuf::from("test-fixture.ron"),
                 Material {
+                    pass: Default::default(),
                     name: name.to_string(),
                     solid: true,
                     faces: Faces::All(name.to_string()),
@@ -1078,6 +1079,13 @@ mod tests {
                 material("cubara:grass"),
                 material("cubara:soil"),
                 material("cubara:stone"),
+                // Water: the one block that is not solid (issue #340).
+                {
+                    let mut water = material("cubara:water");
+                    water.1.solid = false;
+                    water.1.pass = cubara_voxel::RenderPass::Water;
+                    water
+                },
             ])
             .expect("fixture registry is valid"),
         )
@@ -1101,7 +1109,7 @@ mod tests {
             // cut at exact tops and drawn on block rows.
             let scale = c.mesh_scale();
             let i = |k: usize| ((p[k] - o[k]) / scale[k]) as usize;
-            c.drawn(i(0), i(1), i(2)) != cubara_voxel::BlockId::AIR
+            blocks.is_solid(c.drawn(i(0), i(1), i(2)))
         })
     }
 
@@ -1267,8 +1275,7 @@ mod tests {
             for level in 1..=3u32 {
                 let node = NodeKey::new(level, [0, 0, 0]);
                 let (w, v) = (node.extent_chunks(), node.cell_height_blocks());
-                let flat =
-                    NodeGround::over([0, 0], w, |_, _| crate::worldgen::GroundColumn::whole(t));
+                let flat = NodeGround::over([0, 0], w, |_, _| crate::worldgen::Column::whole(t));
                 // The node that holds the surface.
                 let oy = t.div_euclid(16 * w) * 16 * w;
                 let chunk = gen.generate_aniso_over([0, oy, 0], w, v, blocks, &flat);

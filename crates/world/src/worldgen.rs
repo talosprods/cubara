@@ -8,7 +8,9 @@
 //! unedited chunk be regenerated instead of saved (§7.4) and a far LOD node
 //! sample its own volume with no neighbours to ask (§6).
 
-use cubara_voxel::{AnisoChunk, BlockId, BlockRegistry, Chunk, OreRegistry, StructureRegistry};
+use cubara_voxel::{
+    AnisoChunk, BlockId, BlockRegistry, Chunk, OreRegistry, StructureRegistry, NO_WATER,
+};
 
 use crate::noise::{fbm2, fbm3, ridged2};
 
@@ -30,6 +32,10 @@ pub struct TerrainBlocks {
     /// carry a material choice yet, since there's no inventory/build system
     /// to choose one from.
     pub stone: BlockId,
+    /// Water (block 3.1, issue #340): what stands over every column whose
+    /// ground is below [`SEA_LEVEL`], and in the caves under it. **The one
+    /// block that is not solid** ([`is_solid`](Self::is_solid)).
+    pub water: BlockId,
     /// The oak's trunk and canopy, and the shape it grows in. `None` when no
     /// structure data was supplied -- a world with no trees, which every test
     /// that predates block 2.3 still expects.
@@ -229,7 +235,20 @@ impl TerrainBlocks {
             grass: id("cubara:grass"),
             soil: id("cubara:soil"),
             stone: id("cubara:stone"),
+            water: id("cubara:water"),
         }
+    }
+
+    /// Whether `block` is solid: anything but air and water.
+    ///
+    /// **Solidity without a registry** (issue #340 decision 6). `World` is
+    /// registry-free on purpose (`docs/PHASE1_ARCHITECTURE.md` §1), and
+    /// water is the only block that is not solid, so the one id answers it;
+    /// 3.2a adds water's flow states to this same check. Every reader of a
+    /// block that asks "is something standing here" asks this, an edit and a
+    /// generated cell alike.
+    pub fn is_solid(self, block: BlockId) -> bool {
+        block != BlockId::AIR && block != self.water
     }
 }
 
@@ -380,10 +399,38 @@ const COARSE_TOP_SEED_MIX: u64 = 0x7E0F_5A6B_2C19_D4E3;
 /// shallow.
 const PIT_FLOOR_SEARCH: i32 = 256;
 
-/// One level-0 column of ground, as every coarser level reads it
-/// ([`WorldGen::column`]).
+/// The `y` of the highest water block of the sea (block 3.1, issue #340
+/// decision 2; `docs/PHASE3_ARCHITECTURE.md` §1). Altitude for every
+/// climate, hydrology and biome calculation is `y - SEA_LEVEL`, never raw
+/// `y`: every later block refers to this constant and never to the number.
+pub const SEA_LEVEL: i32 = 20;
+
+/// No generated water stands higher than this: what lets a cell above it
+/// skip the question. The sea's level today; a lake above the sea (3.4b)
+/// raises it.
+const HIGHEST_WATER: i32 = SEA_LEVEL;
+
+/// What one cell of unedited level-0 terrain is ([`WorldGen::level0`]): the
+/// one cell rule every generation path reads (issue #340 decision 4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GroundColumn {
+enum Level0 {
+    /// Solid by the height field, and no cave has carved it.
+    Ground,
+    /// A cave cell in a dry column, beside a cell of water: ground all the
+    /// same, so that no water stands beside air (decision 5, the seal).
+    Sealed,
+    /// Not solid, in a column that holds water, at or under its water's top.
+    Water,
+    Air,
+}
+
+/// **The column record** (`docs/PHASE3_ARCHITECTURE.md` §2; issue #340
+/// decision 3): one level-0 column, as the voxels and every coarser level
+/// read it ([`WorldGen::column`]). Every world feature from block 3.1 on is
+/// a field of this or a pure function of one; rivers and lakes add their
+/// own water levels to `water_top` in 3.4b.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Column {
     /// The `y` of its surface block: the height field
     /// ([`WorldGen::surface_height`]), before caves. What the column is
     /// made of is by depth below this ([`WorldGen::ground_layer`]).
@@ -393,14 +440,22 @@ pub struct GroundColumn {
     /// pit a cave has opened there. Where the column stands, to every
     /// level.
     pub top: i32,
+    /// The `y` of the highest block of water standing in it, or `None` for
+    /// a dry column ([`WorldGen::water_top`]): `Some(SEA_LEVEL)` exactly
+    /// where `surface < SEA_LEVEL`. Every cell of the column that is not
+    /// solid and at or under it is water.
+    pub water_top: Option<i32>,
 }
 
-impl GroundColumn {
-    /// A column no cave has opened: its top is its surface block.
+impl Column {
+    /// A dry column no cave has opened: its top is its surface block, and
+    /// it holds no water whatever its height -- ground made by hand for a
+    /// test of the ground alone.
     pub const fn whole(surface: i32) -> Self {
         Self {
             surface,
             top: surface,
+            water_top: None,
         }
     }
 }
@@ -436,7 +491,7 @@ pub(crate) struct NodeGround<'a> {
     /// the ring around it asked once, anything further worked out when asked
     /// -- what the cave rule asks of the ground around a cell
     /// ([`WorldGen::cave_opens_only_where_level_0_does`]).
-    column: Box<dyn Fn(i32, i32) -> GroundColumn + 'a>,
+    column: Box<dyn Fn(i32, i32) -> Column + 'a>,
     /// The tops of cells other than the node's own, by corner and width, as
     /// they are worked out: an accelerator only (§3).
     other_tops: std::cell::RefCell<std::collections::HashMap<(i32, i32, i32), i32>>,
@@ -448,6 +503,9 @@ pub(crate) struct NodeGround<'a> {
     columns: Vec<Covered>,
     /// Every cell's top ([`WorldGen::cell_top`]).
     tops: Vec<i32>,
+    /// Every cell's water top: the highest among its columns'
+    /// ([`Column::water_top`]), `None` where all of them are dry.
+    waters: Vec<Option<i32>>,
     /// Per cell, the lowest top among its columns' neighbours: at or
     /// under it none of the cell's columns shows a side face at level 0.
     lows: Vec<i32>,
@@ -488,7 +546,7 @@ impl<'a> NodeGround<'a> {
     pub(crate) fn over(
         corner: [i32; 2],
         step: i32,
-        column: impl Fn(i32, i32) -> GroundColumn + 'a,
+        column: impl Fn(i32, i32) -> Column + 'a,
     ) -> Self {
         let height = |i: i32, j: i32| column(i, j).top;
         let surface = |i: i32, j: i32| column(i, j).surface;
@@ -497,15 +555,18 @@ impl<'a> NodeGround<'a> {
         let count = (cells * cells) as usize;
         let mut columns = Vec::with_capacity(count * per_cell);
         let (mut tops, mut lows) = (Vec::with_capacity(count), Vec::with_capacity(count));
+        let mut waters = Vec::with_capacity(count);
         // Every cell's top with no cave in the ground: the feet's.
         let mut whole = Vec::with_capacity(count);
         for cz in 0..cells {
             for cx in 0..cells {
                 let start = columns.len();
+                let mut water = None;
                 for dz in 0..step {
                     for dx in 0..step {
                         let (i, j) = (cx * step + dx, cz * step + dz);
                         let own = column(i, j);
+                        water = water.max(own.water_top);
                         let near = [(1, 0), (-1, 0), (0, 1), (0, -1)]
                             .map(|(di, dj): (i32, i32)| column(i + di, j + dj));
                         columns.push(Covered {
@@ -529,6 +590,7 @@ impl<'a> NodeGround<'a> {
                 );
                 let top = WorldGen::top_over(&height, cx * step, cz * step, step, step);
                 tops.push(top);
+                waters.push(water);
                 // The same over the surfaces: the same number wherever no
                 // cave has opened a column of the cells around.
                 whole.push(WorldGen::top_over(
@@ -578,6 +640,7 @@ impl<'a> NodeGround<'a> {
             per_cell,
             columns,
             tops,
+            waters,
             lows,
             feet,
         }
@@ -633,6 +696,8 @@ pub struct CellGround {
     pub top: i32,
     /// The `y` of the highest top among its columns.
     pub peak: i32,
+    /// The highest water top among its columns ([`Column::water_top`]).
+    pub water_top: Option<i32>,
     /// Each column's top ([`WorldGen::column_top`]), row by row (`z` outer).
     tops: Vec<i32>,
 }
@@ -684,7 +749,10 @@ fn ore_seed_mix(name: &str) -> u64 {
 /// old save's *unedited* chunks are regenerated on load (§7.4), so a
 /// changed generator would silently reshape the world around the player's
 /// edits if this weren't checked -- the failure mode §7.4 names directly.
-pub const WORLDGEN_VERSION: u32 = 3;
+///
+/// **4** (block 3.1, issue #340): water stands in every column below
+/// [`SEA_LEVEL`], and a cave cell beside it is sealed.
+pub const WORLDGEN_VERSION: u32 = 4;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
 /// ([`WorldGen::cell_top`]; issue #423). **A measurement switch, not a
@@ -919,7 +987,7 @@ impl WorldGen {
         // further out (`cave_opens_only_where_level_0_does`), whenever they
         // are asked.
         let side = (Chunk::SIZE as i32 + 2) * step;
-        let unasked = GroundColumn::whole(i32::MIN);
+        let unasked = Column::whole(i32::MIN);
         let grid = vec![std::cell::Cell::new(unasked); (side * side) as usize];
         let gen = *self;
         NodeGround::over([x0, z0], step, move |i, j| {
@@ -1155,9 +1223,10 @@ impl WorldGen {
         blocks: TerrainBlocks,
     ) -> BlockId {
         let c = covered[self.top_pick(x, z, top, covered.len())];
-        let column = GroundColumn {
+        let column = Column {
             surface: c.surface,
             top: c.top,
+            water_top: Self::water_top(c.surface),
         };
         match self.from_above(x + c.at[0] as i32, z + c.at[1] as i32, column, blocks) {
             Some(floor) => floor,
@@ -1252,7 +1321,7 @@ impl WorldGen {
         &self,
         x: i32,
         z: i32,
-        column: GroundColumn,
+        column: Column,
         blocks: TerrainBlocks,
     ) -> Option<BlockId> {
         (column.top < column.surface)
@@ -1260,7 +1329,7 @@ impl WorldGen {
     }
 
     /// The column at `(x, z)` as every level of detail reads it
-    /// ([`GroundColumn`]): its surface, and its top -- **the highest block
+    /// ([`Column`]): its surface, and its top -- **the highest block
     /// of ground the sky sees in it**. That is the surface block, or, where
     /// a cave has carved the surface block away, the floor of the pit
     /// ([`pit_floor`](Self::pit_floor)).
@@ -1277,11 +1346,186 @@ impl WorldGen {
     ///
     /// Costs one cave sample over the surface height, and a walk down the
     /// pit where there is one (about one column in fifteen).
-    pub fn column(&self, x: i32, z: i32) -> GroundColumn {
+    pub fn column(&self, x: i32, z: i32) -> Column {
         let surface = self.surface_height(x, z);
-        GroundColumn {
+        Column {
             surface,
             top: self.pit_floor(x, z, surface).unwrap_or(surface),
+            water_top: Self::water_top(surface),
+        }
+    }
+
+    /// The `y` of the highest block of water in a column whose surface
+    /// block is at `surface`, or `None` for a dry one: **the one place the
+    /// world decides where water stands** (issue #340 decision 3).
+    /// [`SEA_LEVEL`] exactly where the ground is below it. An integer
+    /// compare and nothing else (decision 10: no floats added).
+    pub const fn water_top(surface: i32) -> Option<i32> {
+        if surface < SEA_LEVEL {
+            Some(SEA_LEVEL)
+        } else {
+            None
+        }
+    }
+
+    /// The surfaces of the four columns beside `(x, z)`, by direction
+    /// ([`GROUND_DIRECTIONS`]), worked out when the first is asked for: what
+    /// a single-block path hands [`level0`](Self::level0), which asks only
+    /// of a cave cell at or under the water.
+    fn beside(&self, x: i32, z: i32) -> impl Fn(usize) -> i32 + '_ {
+        let asked = std::cell::Cell::new(None::<[i32; 4]>);
+        move |d| {
+            let all = asked.get().unwrap_or_else(|| {
+                let all = GROUND_DIRECTIONS.map(|[dx, dz]| self.surface_height(x + dx, z + dz));
+                asked.set(Some(all));
+                all
+            });
+            all[d]
+        }
+    }
+
+    /// **The cell rule** (issue #340 decision 4): what the cell `(x, y, z)`
+    /// of unedited level-0 terrain is, in a column whose surface block is at
+    /// `surface` and whose four neighbours' surfaces are `beside(d)`
+    /// ([`GROUND_DIRECTIONS`]). One function, read by every path:
+    /// [`generate`](Self::generate), [`block_at`](Self::block_at),
+    /// [`terrain_block_at`](Self::terrain_block_at), and every question of
+    /// solidity ([`is_solid`](Self::is_solid), [`solid_on`](Self::solid_on),
+    /// [`pit_floor`](Self::pit_floor)).
+    ///
+    /// - solid by the height field and not carved by a cave: ground;
+    /// - else, in a column that holds water, at or under its water's top:
+    ///   water -- so a cave under the sea is flooded;
+    /// - else, **the seal** (decision 5): a cave cell in a dry column, one
+    ///   of whose four neighbours holds water in the cell beside it at this
+    ///   `y`, stays ground -- the cave is not carved there. Generated water
+    ///   never stands beside air below its own top: no sheet of water at
+    ///   the edge of a dry cave. It is made of what its column is made of
+    ///   at that depth ([`material_at`](Self::material_at)): stone under
+    ///   the soil, which is where nearly every cave is, and soil or the
+    ///   surface block where a cave reaches a shore. The issue says
+    ///   "stone"; by depth, a sealed cell is ground like the ground around
+    ///   it to every reader of a column (a top's colour from above, the far
+    ///   terrain's, whether a tree may grow), none of which then needs to
+    ///   know the seal exists;
+    /// - else air.
+    ///
+    /// The seal is asked only of a cave cell at or under
+    /// [`HIGHEST_WATER`], so ground above the sea costs what it did.
+    fn level0(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+        surface: i32,
+        beside: &impl Fn(usize) -> i32,
+    ) -> Level0 {
+        let wet = |surface: i32| Self::water_top(surface).is_some_and(|w| y <= w);
+        if y > surface {
+            // Air by the height field alone: no cave is asked (see
+            // `density_at`), and water only ever fills what is not solid.
+            return if wet(surface) {
+                Level0::Water
+            } else {
+                Level0::Air
+            };
+        }
+        if !self.cave_at(x, y, z) {
+            return Level0::Ground;
+        }
+        if wet(surface) {
+            return Level0::Water;
+        }
+        if y > HIGHEST_WATER {
+            return Level0::Air;
+        }
+        let water_beside = |d: usize| {
+            let [dx, dz] = GROUND_DIRECTIONS[d];
+            let there = beside(d);
+            wet(there) && (y > there || self.cave_at(x + dx, y, z + dz))
+        };
+        if (0..GROUND_DIRECTIONS.len()).any(water_beside) {
+            Level0::Sealed
+        } else {
+            Level0::Air
+        }
+    }
+
+    /// What a coarse cell is in a row [`coarse_block`](Self::coarse_block)
+    /// leaves open -- above the cell's top, or carved by a cave under it:
+    /// **the cell rule for a coarse cell** (issue #340 decisions 4 and 5).
+    /// `own` is the cell's water top, the highest among the level-0 columns
+    /// it covers; `level_0_seals` whether level 0 seals a block of this row
+    /// in this cell.
+    ///
+    /// - **Ground** where level 0 seals any block of the row -- asked first,
+    ///   since a cell can cover a dry column beside a wet one, and level 0
+    ///   seals the dry one's cave against the wet one's. So a coarse row
+    ///   left open holds no block level 0 has sealed, in this cell or in
+    ///   any finer one inside it: caves still nest (`coarse_caves_nest`).
+    /// - **Water** where the row's middle block (`y + (v - 1) / 2`, the
+    ///   issue's rule for a row taller than a block) is at or under the
+    ///   cell's water top. A cell's top is the mean of its columns' tops and
+    ///   its water top the highest of theirs, so a cell holds water exactly
+    ///   where it is drawn under its water: no gap between the two.
+    /// - Air otherwise.
+    fn coarse_open(
+        y: i32,
+        v: i32,
+        own: Option<i32>,
+        level_0_seals: impl FnOnce() -> bool,
+    ) -> Level0 {
+        if y <= HIGHEST_WATER && level_0_seals() {
+            Level0::Sealed
+        } else if own.is_some_and(|w| y + (v - 1) / 2 <= w) {
+            Level0::Water
+        } else {
+            Level0::Air
+        }
+    }
+
+    /// The block a coarse cell at corner `(x, y, z)` stores:
+    /// [`coarse_block`](Self::coarse_block)'s ground, and where that leaves
+    /// the row open, water, the seal's ground or air
+    /// ([`coarse_open`](Self::coarse_open)).
+    fn coarse_cell(
+        &self,
+        [x, y, z]: [i32; 3],
+        ground: &NodeGround,
+        at: usize,
+        blocks: TerrainBlocks,
+        v: i32,
+    ) -> BlockId {
+        if let Some(block) = self.coarse_block([x, y, z], ground, at, blocks, v) {
+            return block;
+        }
+        let cell = ground.cell(at);
+        // Only a row a cave has carved under the cell's top: above the top
+        // is above the ground the cell draws, air or water and never stone.
+        let level_0_seals = || {
+            y <= cell.top
+                && cell.columns.iter().any(|c| {
+                    let (cx, cz) = (x + c.at[0] as i32, z + c.at[1] as i32);
+                    (y..=(y + v - 1).min(cell.top)).any(|row| {
+                        row <= c.top
+                            && self.level0(cx, row, cz, c.surface, &|d| c.beside[d])
+                                == Level0::Sealed
+                    })
+                })
+        };
+        match Self::coarse_open(y, v, ground.waters[at], level_0_seals) {
+            Level0::Water => blocks.water,
+            // Ground the cave did not carve: what the inside of the cell is
+            // made of at this row, as `coarse_block` ends.
+            Level0::Sealed => {
+                let row = y + v - 1;
+                let under = cell
+                    .columns
+                    .partition_point(|c| c.top < row)
+                    .min(cell.columns.len() - 1);
+                self.material_at(x, row, z, cell.columns[under].surface, blocks)
+            }
+            Level0::Ground | Level0::Air => BlockId::AIR,
         }
     }
 
@@ -1300,13 +1544,21 @@ impl WorldGen {
     /// found**: [`column`](Self::column) reads it, and every top and every
     /// top's colour reads that.
     pub fn pit_floor(&self, x: i32, z: i32, surface: i32) -> Option<i32> {
-        if !self.cave_at(x, surface, z) {
+        // Ground is what the cell rule says is: rock, and the seal's.
+        let beside = self.beside(x, z);
+        let ground = |y: i32| {
+            matches!(
+                self.level0(x, y, z, surface, &beside),
+                Level0::Ground | Level0::Sealed
+            )
+        };
+        if ground(surface) {
             return None;
         }
         Some(
             (1..=PIT_FLOOR_SEARCH)
                 .map(|d| surface - d)
-                .find(|&y| !self.cave_at(x, y, z))
+                .find(|&y| ground(y))
                 .unwrap_or(surface - PIT_FLOOR_SEARCH),
         )
     }
@@ -1537,9 +1789,10 @@ impl WorldGen {
     /// for a cell that might hold a summit a look at the cells around it.
     pub fn cell_ground(&self, x0: i32, z0: i32, w: i32) -> CellGround {
         let w = w.max(1);
-        let tops: Vec<i32> = (0..w * w)
-            .map(|k| self.column_top(x0 + k % w, z0 + k / w))
+        let columns: Vec<Column> = (0..w * w)
+            .map(|k| self.column(x0 + k % w, z0 + k / w))
             .collect();
+        let tops: Vec<i32> = columns.iter().map(|c| c.top).collect();
         let top = Self::top_over(
             &|x: i32, z: i32| {
                 if (x0..x0 + w).contains(&x) && (z0..z0 + w).contains(&z) {
@@ -1559,6 +1812,7 @@ impl WorldGen {
             w,
             top,
             peak: *tops.iter().max().expect("a cell covers a column"),
+            water_top: columns.iter().map(|c| c.water_top).max().flatten(),
             tops,
         }
     }
@@ -1603,13 +1857,30 @@ impl WorldGen {
             others.borrow_mut().insert((x, z), top);
             top
         };
-        !Self::cave_opens_only_where_level_0_does(
+        if !Self::cave_opens_only_where_level_0_does(
             &column_top,
             &|x0, z0, cw| Self::top_over(&column_top, x0, z0, cw, cw),
             [cell.x0, cell.z0, w],
             cell.top,
             (row, v),
-        )
+        ) {
+            return true;
+        }
+        // A carved row: open, unless level 0 seals a block of it.
+        let level_0_seals = || {
+            cell.tops.iter().enumerate().any(|(k, &top)| {
+                let (x, z) = (cell.x0 + k as i32 % w, cell.z0 + k as i32 / w);
+                let rows = row..=(row + v - 1).min(top).min(cell.top);
+                // The surface only where a row could be sealed at all.
+                !rows.is_empty() && {
+                    let surface = self.surface_height(x, z);
+                    let beside = self.beside(x, z);
+                    rows.into_iter()
+                        .any(|r| self.level0(x, r, z, surface, &beside) == Level0::Sealed)
+                }
+            })
+        };
+        Self::coarse_open(row, v, cell.water_top, level_0_seals) == Level0::Sealed
     }
 
     /// What a column is made of `depth` blocks below its own surface
@@ -1867,14 +2138,14 @@ impl WorldGen {
         // in the square and one ring around it, so they are worked out once.
         let exact = n >= w;
         let side = (w + 2) as usize;
-        let grid: Vec<GroundColumn> = if exact {
+        let grid: Vec<Column> = if exact {
             (0..side * side)
                 .map(|k| self.column(x0 - 1 + (k % side) as i32, z0 - 1 + (k / side) as i32))
                 .collect()
         } else {
             Vec::new()
         };
-        let column = |x: i32, z: i32| -> GroundColumn {
+        let column = |x: i32, z: i32| -> Column {
             if exact {
                 grid[(z - z0 + 1) as usize * side + (x - x0 + 1) as usize]
             } else {
@@ -1996,6 +2267,9 @@ impl WorldGen {
 
     /// Terrain density at a world position: positive means solid. The
     /// height field minus a threshold-gated 3D cave noise field (§8.3) -- a
+    /// **The field before water**: a cave cell the seal has kept ground
+    /// ([`level0`](Self::level0)) is still negative here. What is solid is
+    /// [`is_solid`](Self::is_solid)'s to say. A
     /// pure function of `(seed, x, y, z)` alone, so no chunk this feeds
     /// depends on any other chunk, generated in any order (§8.1). Caves are
     /// noise, not carved tunnels, specifically so a cave crossing a chunk
@@ -2017,7 +2291,7 @@ impl WorldGen {
     ///
     /// [`World::is_solid_at`]: crate::World::is_solid_at
     pub fn is_solid(&self, x: i32, y: i32, z: i32) -> bool {
-        self.density(x, y, z) > 0.0
+        self.solid_on(x, y, z, self.surface_height(x, z))
     }
 
     /// The material a solid position should render as, given an
@@ -2161,7 +2435,7 @@ impl WorldGen {
             x,
             z,
             surface,
-            self.density_at(x, surface, z, surface) <= 0.0,
+            !self.solid_on(x, surface, z, surface),
             blocks,
         ) {
             return None;
@@ -2238,8 +2512,28 @@ impl WorldGen {
         surface: i32,
         blocks: TerrainBlocks,
     ) -> Option<BlockId> {
-        (self.density_at(x, y, z, surface) > 0.0)
-            .then(|| self.material_at(x, y, z, surface, blocks))
+        self.block_of(
+            self.level0(x, y, z, surface, &self.beside(x, z)),
+            [x, y, z],
+            surface,
+            blocks,
+        )
+    }
+
+    /// The block a cell the rule has judged ([`level0`](Self::level0)) is
+    /// made of, or `None` for air.
+    fn block_of(
+        &self,
+        cell: Level0,
+        [x, y, z]: [i32; 3],
+        surface: i32,
+        blocks: TerrainBlocks,
+    ) -> Option<BlockId> {
+        match cell {
+            Level0::Ground | Level0::Sealed => Some(self.material_at(x, y, z, surface, blocks)),
+            Level0::Water => Some(blocks.water),
+            Level0::Air => None,
+        }
     }
 
     /// The block at a world position, or `None` for air. Exposed for
@@ -2257,7 +2551,10 @@ impl WorldGen {
     /// column's `surface_height` -- [`is_solid`](Self::is_solid) for a
     /// caller that has the height already.
     pub fn solid_on(&self, x: i32, y: i32, z: i32, surface: i32) -> bool {
-        self.density_at(x, y, z, surface) > 0.0
+        matches!(
+            self.level0(x, y, z, surface, &self.beside(x, z)),
+            Level0::Ground | Level0::Sealed
+        )
     }
 
     /// The lowest and highest value [`surface_height`](Self::surface_height)
@@ -2299,12 +2596,16 @@ impl WorldGen {
             + TERRAIN_AMPLITUDE.ceil() as i32
             + (MOUNTAIN_UPLIFT + MOUNTAIN_PEAK).ceil() as i32
             + 1;
-        match blocks.oak {
+        let highest = match blocks.oak {
             // A trunk starts one above the surface; the canopy reaches one
             // above the trunk's top. One more for good measure.
             Some(oak) => surface + 1 + oak.height.1 + oak.canopy_radius + 2,
             None => surface,
-        }
+        };
+        // Water is generated too (issue #340 decision 8). Under today's
+        // terrain the land is always the higher; the rule does not lean on
+        // that.
+        highest.max(HIGHEST_WATER)
     }
 
     pub fn terrain_block_at(
@@ -2396,22 +2697,37 @@ impl WorldGen {
                 let x = origin[0] + lx as i32 * step;
                 let y = origin[1] + ly as i32 * step;
                 let z = origin[2] + lz as i32 * step;
-                self.coarse_block([x, y, z], &ground, lz * Chunk::SIZE + lx, blocks, step)
-                    .unwrap_or(BlockId::AIR)
+                self.coarse_cell([x, y, z], &ground, lz * Chunk::SIZE + lx, blocks, step)
             });
         }
-        let mut surfaces = [[0i32; Chunk::SIZE]; Chunk::SIZE];
-        for (lz, row) in surfaces.iter_mut().enumerate() {
-            let z = origin[2] + lz as i32;
-            for (lx, cell) in row.iter_mut().enumerate() {
-                *cell = self.surface_height(origin[0] + lx as i32, z);
+        // The chunk's columns and **an apron of one column on each side**
+        // (18 x 18; issue #340 decision 5): the seal asks a cave cell's four
+        // neighbours whether they hold water beside it. Only a chunk that
+        // reaches down to the water asks, so one above it works out its own
+        // 256 columns as before.
+        const APRON: usize = Chunk::SIZE + 2;
+        let reaches_water = origin[1] <= HIGHEST_WATER;
+        let mut surfaces = [[i32::MAX; APRON]; APRON];
+        for (az, row) in surfaces.iter_mut().enumerate() {
+            let z = origin[2] + az as i32 - 1;
+            for (ax, cell) in row.iter_mut().enumerate() {
+                let inside = (1..=Chunk::SIZE).contains(&ax) && (1..=Chunk::SIZE).contains(&az);
+                if inside || reaches_water {
+                    *cell = self.surface_height(origin[0] + ax as i32 - 1, z);
+                }
             }
         }
         Chunk::from_fn(|lx, ly, lz| {
             let x = origin[0] + lx as i32;
             let y = origin[1] + ly as i32;
             let z = origin[2] + lz as i32;
-            self.block_at_on_surface(x, y, z, surfaces[lz][lx], blocks)
+            let beside = |d: usize| {
+                let [dx, dz] = GROUND_DIRECTIONS[d];
+                surfaces[(lz as i32 + 1 + dz) as usize][(lx as i32 + 1 + dx) as usize]
+            };
+            let surface = surfaces[lz + 1][lx + 1];
+            let cell = self.level0(x, y, z, surface, &beside);
+            self.block_of(cell, [x, y, z], surface, blocks)
                 .unwrap_or(BlockId::AIR)
         })
     }
@@ -2470,8 +2786,7 @@ impl WorldGen {
             let x = origin[0] + lx as i32 * step_h;
             let y = origin[1] + ly as i32 * v;
             let z = origin[2] + lz as i32 * step_h;
-            self.coarse_block([x, y, z], ground, lz * Chunk::SIZE + lx, blocks, v)
-                .unwrap_or(BlockId::AIR)
+            self.coarse_cell([x, y, z], ground, lz * Chunk::SIZE + lx, blocks, v)
         });
         if v == 1 {
             // Rows one block tall end at the top already.
@@ -2484,7 +2799,20 @@ impl WorldGen {
             .iter()
             .map(|top| (top - origin[1]).clamp(i16::MIN as i32, i16::MAX as i32) as i16)
             .collect();
-        chunk.with_tops(tops)
+        // And the water over them, to the block, for the reason the tops
+        // are: what stands above a column's top is not read from the rows
+        // (`AnisoChunk::with_water`).
+        let local = |y: i32| (y - origin[1]).clamp(i16::MIN as i32 + 1, i16::MAX as i32) as i16;
+        let waters = ground
+            .waters
+            .iter()
+            .zip(&ground.tops)
+            .map(|(water, &top)| match *water {
+                Some(w) if w > top => local(w),
+                _ => NO_WATER,
+            })
+            .collect();
+        chunk.with_tops(tops).with_water(blocks.water, waters)
     }
 }
 
@@ -2527,6 +2855,7 @@ mod tests {
             grass: BlockId(1),
             soil: BlockId(2),
             stone: BlockId(3),
+            water: cubara_voxel::BlockId(u16::MAX),
         }
     }
 
@@ -2748,6 +3077,7 @@ mod tests {
             grass: BlockId(1),
             soil: BlockId(2),
             stone: BlockId(3),
+            water: cubara_voxel::BlockId(u16::MAX),
         }
     }
 
@@ -3548,7 +3878,9 @@ mod tests {
             let mut any_step = false;
             for z in z0..z0 + w {
                 for x in x0..x0 + w {
-                    let GroundColumn { surface, top: h } = gen.column(x, z);
+                    let Column {
+                        surface, top: h, ..
+                    } = gen.column(x, z);
                     for (d, [dx, dz]) in GROUND_DIRECTIONS.into_iter().enumerate() {
                         let beside = gen.column(x + dx, z + dz);
                         for y in (beside.top + 1)..=h {
@@ -3762,7 +4094,7 @@ mod tests {
                             continue;
                         };
                         let block = node.get(lx, ly, lz);
-                        if block == BlockId::AIR {
+                        if !blocks.is_solid(block) {
                             continue;
                         }
                         tops += 1;
@@ -3844,7 +4176,7 @@ mod tests {
                             });
                             let ly = ((top - oy) / v) as usize;
                             let block = node.get(lx as usize, ly, lz as usize);
-                            if block == BlockId::AIR {
+                            if !blocks.is_solid(block) {
                                 continue; // the whole cell is pit
                             }
                             tops += 1;
@@ -3898,7 +4230,7 @@ mod tests {
                         gen.is_solid(x, surface, z),
                         "({x}, {z}): no pit, no surface"
                     );
-                    assert_eq!(gen.column(x, z), GroundColumn::whole(surface));
+                    assert_eq!(gen.column(x, z), Column::whole(surface));
                     assert_eq!(gen.from_above(x, z, gen.column(x, z), blocks), None);
                     whole += 1;
                     continue;
@@ -3913,9 +4245,10 @@ mod tests {
                 );
                 assert_eq!(
                     gen.column(x, z),
-                    GroundColumn {
+                    Column {
                         surface,
-                        top: floor
+                        top: floor,
+                        water_top: WorldGen::water_top(surface),
                     }
                 );
                 let shows = gen
@@ -3968,7 +4301,7 @@ mod tests {
                 for lx in 0..Chunk::SIZE as i32 {
                     let (x0, z0) = (ox + lx * step, oz + lz * step);
                     // Each column (`z` outer), and its four neighbours.
-                    let columns: Vec<(GroundColumn, [GroundColumn; 4])> = (0..step)
+                    let columns: Vec<(Column, [Column; 4])> = (0..step)
                         .flat_map(|dz| (0..step).map(move |dx| (x0 + dx, z0 + dz)))
                         .map(|(x, z)| {
                             let around = [(1, 0), (-1, 0), (0, 1), (0, -1)]
@@ -4005,7 +4338,7 @@ mod tests {
                                 continue;
                             }
                             let block = node.get(lx as usize, ly, lz as usize);
-                            if block == BlockId::AIR {
+                            if !blocks.is_solid(block) {
                                 continue; // above the top, or a cave
                             }
                             let wears = layer_of(block);
@@ -4194,8 +4527,12 @@ mod tests {
             let (mut carved, mut whole_with_cave, mut deep) = (0u32, 0u32, 0u32);
             // (Twelve node columns: a pit is no longer a carved row but a
             // sunk top, §9.9, so carved rows are the caves under a top and
-            // there are fewer of them to a node.)
+            // there are fewer of them to a node. And one more since a
+            // cave under the sea is sealed from a dry one, issue #340: a
+            // carved row that level 0 seals a block of stays ground.)
             for (ox, oz) in [
+                (1024, -128),
+                (-1024, 512),
                 (0, 0),
                 (-128, 64),
                 (256, -256),
@@ -4224,7 +4561,7 @@ mod tests {
                             for ly in 0..node.dims()[1] {
                                 let y = oy + ly as i32 * v;
                                 let at = format!("step {step} cell ({x0}, {y}, {z0}), top {top}");
-                                let air = node.get(lx, ly, lz) == BlockId::AIR;
+                                let air = !blocks.is_solid(node.get(lx, ly, lz));
                                 if y > top {
                                     assert!(air, "{at}: solid above its top");
                                     continue;
@@ -4234,7 +4571,10 @@ mod tests {
                                 for &(x, z, column_top) in &columns {
                                     for row in y..=(y + v - 1).min(top).min(column_top) {
                                         ground += 1;
-                                        cave += gen.block_at(x, row, z, blocks).is_none() as u32;
+                                        // Open at level 0: air, or the water that fills a
+                                        // cave under the sea. (A sealed cell is not.)
+                                        let block = gen.block_at(x, row, z, blocks);
+                                        cave += !block.is_some_and(|b| blocks.is_solid(b)) as u32;
                                     }
                                 }
                                 assert!(ground > 0, "{at}: no ground at or under its top");
@@ -4320,6 +4660,372 @@ mod tests {
             kept_for_what_is_beside >= 10,
             "only {kept_for_what_is_beside} rows kept whole for what is beside them: not enough to tell the rules apart"
         );
+    }
+
+    // ---- Water (block 3.1b, issue #340) ----
+
+    const WATER_SEEDS: [u64; 3] = [1, 99, 0xCAFE];
+
+    /// Chunk columns `(cx, cz)` in which the sea meets the land: some of
+    /// nine sampled columns are below [`SEA_LEVEL`] and some are not. Walked
+    /// in a fixed order from the origin outward, so the same `n` every run.
+    fn coast_chunks(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
+        let mut found = Vec::new();
+        for ring in 0..200i32 {
+            for cz in -ring..=ring {
+                for cx in -ring..=ring {
+                    if cx.abs().max(cz.abs()) != ring {
+                        continue;
+                    }
+                    let wet = (0..9)
+                        .filter(|k| {
+                            let (x, z) = (cx * 16 + k % 3 * 7, cz * 16 + k / 3 * 7);
+                            gen.column(x, z).water_top.is_some()
+                        })
+                        .count();
+                    if (1..9).contains(&wet) {
+                        found.push((cx, cz));
+                        if found.len() == n {
+                            return found;
+                        }
+                    }
+                }
+            }
+        }
+        panic!("only {} coast chunks within 200 chunks", found.len());
+    }
+
+    /// Issue #340's first done-when: every column whose ground is below sea
+    /// level holds water from its surface up to sea level and air above, and
+    /// no other column holds water above its surface.
+    #[test]
+    fn water_fills_every_column_below_sea_level() {
+        let blocks = test_blocks();
+        let (mut wet, mut dry) = (0u32, 0u32);
+        for seed in WATER_SEEDS {
+            let gen = WorldGen::new(seed);
+            // 58 x 58 columns, 23 blocks apart: 3,364 a seed, 10,092 in all.
+            for k in 0..58 * 58 {
+                let (x, z) = ((k % 58 - 29) * 23, (k / 58 - 29) * 23);
+                let column = gen.column(x, z);
+                let surface = gen.surface_height(x, z);
+                assert_eq!(column.surface, surface);
+                assert_eq!(
+                    column.water_top,
+                    (surface < SEA_LEVEL).then_some(SEA_LEVEL),
+                    "seed {seed} ({x}, {z}), surface {surface}"
+                );
+                let at = |y: i32| gen.block_at(x, y, z, blocks);
+                if surface < SEA_LEVEL {
+                    wet += 1;
+                    for y in surface + 1..=SEA_LEVEL {
+                        assert_eq!(
+                            at(y),
+                            Some(blocks.water),
+                            "seed {seed} ({x}, {y}, {z}), surface {surface}: no water"
+                        );
+                        assert!(!gen.is_solid(x, y, z), "water is not solid");
+                    }
+                    assert_eq!(at(SEA_LEVEL + 1), None, "air over the sea");
+                } else {
+                    dry += 1;
+                    for y in surface + 1..=surface.max(SEA_LEVEL) + 4 {
+                        assert_eq!(
+                            at(y),
+                            None,
+                            "seed {seed} ({x}, {y}, {z}), surface {surface}: not air"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(wet + dry >= 10_000);
+        assert!(
+            wet >= 300 && dry >= 300,
+            "{wet} columns under water, {dry} dry: both must turn up"
+        );
+    }
+
+    /// Issue #340's second done-when, **the seal**: in 300 chunks where the
+    /// sea meets the land and the caves under both, every water cell's four
+    /// horizontal neighbours and the cell below are water or solid -- and
+    /// the cell above is too, except over the water's top. A flooded cave
+    /// and a sealed one must both have turned up, or nothing was tested.
+    #[test]
+    fn no_generated_water_faces_air_below_its_top() {
+        let blocks = test_blocks();
+        let (mut chunks, mut water, mut flooded, mut sealed) = (0u32, 0u64, 0u64, 0u64);
+        for seed in WATER_SEEDS {
+            let gen = WorldGen::new(seed);
+            for (cx, cz) in coast_chunks(&gen, 25) {
+                // Four chunks down the column: y = -32 to 31.
+                for cy in -2..2 {
+                    chunks += 1;
+                    let origin = [cx * 16, cy * 16, cz * 16];
+                    let chunk = gen.generate(origin, 1, blocks);
+                    for k in 0..Chunk::SIZE.pow(3) {
+                        let (lx, ly, lz) = (k % 16, k / 16 % 16, k / 256);
+                        let block = chunk.get(lx, ly, lz);
+                        let (x, y, z) = (
+                            origin[0] + lx as i32,
+                            origin[1] + ly as i32,
+                            origin[2] + lz as i32,
+                        );
+                        let surface = gen.surface_height(x, z);
+                        if blocks.is_solid(block) && y <= surface && gen.cave_at(x, y, z) {
+                            sealed += 1;
+                            assert!(gen.is_solid(x, y, z), "a sealed cell is solid");
+                            assert_eq!(
+                                block,
+                                gen.material_at(x, y, z, surface, blocks),
+                                "and made of what its column is at that depth"
+                            );
+                        }
+                        if block != blocks.water {
+                            continue;
+                        }
+                        water += 1;
+                        flooded += (y <= surface) as u64;
+                        let top = gen.column(x, z).water_top.expect("water in a wet column");
+                        assert!(y <= top, "({x}, {y}, {z}): water over its column's top");
+                        // Through the single-block path, so a neighbour in
+                        // the next chunk is asked as readily.
+                        let closed =
+                            |p: [i32; 3]| gen.terrain_block_at(p[0], p[1], p[2], blocks).is_some();
+                        for (d, p) in [
+                            [x + 1, y, z],
+                            [x - 1, y, z],
+                            [x, y, z + 1],
+                            [x, y, z - 1],
+                            [x, y - 1, z],
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            assert!(
+                                closed(p),
+                                "seed {seed}: water at ({x}, {y}, {z}) faces air at {p:?} (side {d})"
+                            );
+                        }
+                        assert!(
+                            y == top || closed([x, y + 1, z]),
+                            "seed {seed}: air over water at ({x}, {y}, {z}) under its top {top}"
+                        );
+                    }
+                }
+            }
+        }
+        println!("{chunks} chunks: {water} water cells, {flooded} in flooded caves, {sealed} cave cells sealed");
+        assert_eq!(chunks, 300);
+        assert!(
+            flooded >= 100 && sealed >= 100,
+            "{flooded} flooded cave cells and {sealed} sealed ones: too few to tell"
+        );
+    }
+
+    /// Issue #340's third done-when, at step 1: `generate` and the
+    /// single-block paths are one rule on water, on flooded caves and on
+    /// the seal -- with a chunk's own apron of columns against four
+    /// neighbours asked one block at a time.
+    #[test]
+    fn generate_agrees_with_block_at_on_water() {
+        let blocks = test_blocks();
+        let (mut water, mut sealed) = (0u64, 0u64);
+        for seed in WATER_SEEDS {
+            let gen = WorldGen::new(seed);
+            for (cx, cz) in coast_chunks(&gen, 8) {
+                for cy in -1..2 {
+                    let origin = [cx * 16, cy * 16, cz * 16];
+                    let chunk = gen.generate(origin, 1, blocks);
+                    for k in 0..Chunk::SIZE.pow(3) {
+                        let (lx, ly, lz) = (k % 16, k / 16 % 16, k / 256);
+                        let (x, y, z) = (
+                            origin[0] + lx as i32,
+                            origin[1] + ly as i32,
+                            origin[2] + lz as i32,
+                        );
+                        let block = chunk.get(lx, ly, lz);
+                        assert_eq!(
+                            block,
+                            gen.block_at(x, y, z, blocks).unwrap_or(BlockId::AIR),
+                            "seed {seed} ({x}, {y}, {z})"
+                        );
+                        assert_eq!(
+                            blocks.is_solid(block),
+                            gen.is_solid(x, y, z),
+                            "seed {seed} ({x}, {y}, {z}): solidity"
+                        );
+                        water += (block == blocks.water) as u64;
+                        sealed += (blocks.is_solid(block)
+                            && y <= gen.surface_height(x, z)
+                            && gen.cave_at(x, y, z)) as u64;
+                    }
+                }
+            }
+        }
+        assert!(
+            water >= 1000 && sealed >= 10,
+            "{water} water cells and {sealed} sealed ones compared: too few to tell"
+        );
+    }
+
+    /// A sealed cell is ground to a column's record as well: `Column::top`
+    /// is the highest block of the column that is solid at or under its
+    /// surface, the seal's included, in every column of the coast chunks.
+    /// Some of those tops must be sealed cells, or nothing was tested.
+    #[test]
+    fn a_columns_top_is_its_highest_solid_block_the_seals_included() {
+        let mut sealed_tops = 0u32;
+        for seed in WATER_SEEDS {
+            let gen = WorldGen::new(seed);
+            for (cx, cz) in coast_chunks(&gen, 40) {
+                for k in 0..256 {
+                    let (x, z) = (cx * 16 + k % 16, cz * 16 + k / 16);
+                    let column = gen.column(x, z);
+                    let highest = (column.surface - 300..=column.surface)
+                        .rev()
+                        .find(|&y| gen.is_solid(x, y, z));
+                    assert_eq!(
+                        Some(column.top),
+                        highest,
+                        "seed {seed} ({x}, {z}), surface {}",
+                        column.surface
+                    );
+                    sealed_tops += gen.cave_at(x, column.top, z) as u32;
+                }
+            }
+        }
+        assert!(
+            sealed_tops >= 5,
+            "only {sealed_tops} columns stand on a sealed cell: too few to tell"
+        );
+    }
+
+    /// The same at steps 2 to 8, **the coarse rule**, worked out here from
+    /// the level-0 columns a cell covers and not by the rule's own body: a
+    /// cell holds water from its top up to the highest water top among its
+    /// columns. In a lattice of cubes (`generate`) and in one drawn as
+    /// stored (levels 1 and 2) a row is water where its middle block is at
+    /// or under that; a node cut at exact tops (level 3) holds it to the
+    /// block, as it does its ground.
+    #[test]
+    fn a_coarse_cell_holds_water_from_its_top_to_its_columns_water() {
+        let blocks = test_blocks();
+        let gen = WorldGen::new(99);
+        let mut water = [0u64; 3];
+        let mut cut_columns = 0u64;
+        for (which, (step, v)) in [(2i32, 1i32), (4, 1), (8, 4)].into_iter().enumerate() {
+            let size = 16 * step;
+            for (cx, cz) in coast_chunks(&gen, 6) {
+                let (ox, oz) = (
+                    (cx * 16).div_euclid(size) * size,
+                    (cz * 16).div_euclid(size) * size,
+                );
+                let oy = 0;
+                let node = gen.generate_aniso([ox, oy, oz], step, v, blocks);
+                let cubes = gen.generate([ox, oy, oz], step, blocks);
+                for lz in 0..Chunk::SIZE {
+                    for lx in 0..Chunk::SIZE {
+                        let (x0, z0) = (ox + lx as i32 * step, oz + lz as i32 * step);
+                        let top = gen.cell_top(x0, z0, step);
+                        let over = (0..step * step)
+                            .filter_map(|k| gen.column(x0 + k % step, z0 + k / step).water_top)
+                            .max();
+                        let at =
+                            format!("step {step} cell ({x0}, {z0}), top {top}, water {over:?}");
+                        // The node as it is drawn, block row by block row.
+                        let rows = node.mesh_scale()[1];
+                        assert_eq!(rows, 1, "{at}: drawn on block rows");
+                        for row in 0..node.mesh_dims()[1] {
+                            let y = oy + row as i32;
+                            if y <= top {
+                                continue; // ground, and the caves in it
+                            }
+                            let want = over.is_some_and(|w| y <= w);
+                            assert_eq!(
+                                node.drawn(lx, row, lz) == blocks.water,
+                                want,
+                                "{at}: block row {y}"
+                            );
+                            assert!(want || node.drawn(lx, row, lz) == BlockId::AIR, "{at}");
+                            water[which] += want as u64;
+                        }
+                        cut_columns += (v > 1 && over.is_some_and(|w| w > top)) as u64;
+                        // The lattice of cubes: the middle row decides.
+                        for ly in 0..Chunk::SIZE {
+                            let y = oy + ly as i32 * step;
+                            if y <= top {
+                                continue;
+                            }
+                            let want = over.is_some_and(|w| y + (step - 1) / 2 <= w);
+                            assert_eq!(
+                                cubes.get(lx, ly, lz) == blocks.water,
+                                want,
+                                "{at}: the cube at {y}"
+                            );
+                        }
+                        // And no cell holds water where none of its columns does.
+                        if over.is_none() {
+                            for ly in 0..node.dims()[1] {
+                                assert_ne!(node.get(lx, ly, lz), blocks.water, "{at}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            water.iter().all(|&n| n >= 200) && cut_columns >= 20,
+            "{water:?} water rows at steps 2, 4, 8 and {cut_columns} cut columns under water: too few to tell"
+        );
+    }
+
+    /// The fraction of the land that floods, over a 4 km square around the
+    /// origin, sampled every eighth column (issue #340 decision 2: "the PR
+    /// measures the fraction over a 4 km square and records it"). Run with
+    /// `--nocapture` for the number; held only to "some, not most".
+    #[test]
+    fn the_flooded_fraction_of_a_4_km_square() {
+        let gen = WorldGen::new(0);
+        let (mut wet, mut all) = (0u32, 0u32);
+        for z in (-2000..2000).step_by(8) {
+            for x in (-2000..2000).step_by(8) {
+                all += 1;
+                wet += WorldGen::water_top(gen.surface_height(x, z)).is_some() as u32;
+            }
+        }
+        let share = wet as f32 / all as f32;
+        println!(
+            "seed 0: {wet} of {all} columns under the sea, {:.1}%",
+            share * 100.0
+        );
+        assert!((0.01..0.5).contains(&share), "{share}");
+    }
+
+    /// §8.5's pin, on water: a chunk on the default seed's coast, with the
+    /// sea, a flooded cave and the seal in it. The same reasons as the pin
+    /// below, which holds a chunk the sea does not reach.
+    #[test]
+    fn cross_platform_water_is_bit_identical() {
+        let gen = WorldGen::new(0xC0FFEE);
+        let blocks = test_blocks();
+        let mut hash: u64 = 0xcbf29ce484222325;
+        let mut water = 0u32;
+        for (cx, cz) in coast_chunks(&gen, 4) {
+            for cy in 0..2 {
+                let chunk = gen.generate([cx * 16, cy * 16, cz * 16], 1, blocks);
+                for k in 0..Chunk::SIZE.pow(3) {
+                    let block = chunk.get(k % 16, k / 16 % 16, k / 256);
+                    water += (block == blocks.water) as u32;
+                    for b in block.0.to_le_bytes() {
+                        hash ^= b as u64;
+                        hash = hash.wrapping_mul(0x100000001b3);
+                    }
+                }
+            }
+        }
+        assert!(water > 100, "only {water} water cells in the pinned chunks");
+        assert_eq!(hash, 0x5b74_8ea9_009c_a72d, "the water pin: {hash:#018x}");
     }
 
     #[test]

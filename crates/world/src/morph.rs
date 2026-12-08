@@ -373,7 +373,7 @@ fn columns_for(
                 // (`top` for the column's surface: under a pit the top is
                 // the floor, and at or under a column's top the two give
                 // the same answer.)
-                (lowest..=top).all(|y| world.certainly_solid_at(x, y, z, top))
+                (lowest..=top).all(|y| world.certainly_solid_at(x, y, z, top, blocks))
                     && !world.is_solid_at(x, top + 1, z, blocks)
             } else {
                 let cell = world.cell_ground(x, z, w);
@@ -459,6 +459,7 @@ mod tests {
             (
                 std::path::PathBuf::from("test-fixture.ron"),
                 Material {
+                    pass: Default::default(),
                     name: name.to_string(),
                     solid: true,
                     faces: Faces::All(name.to_string()),
@@ -474,6 +475,13 @@ mod tests {
             material("cubara:grass"),
             material("cubara:soil"),
             material("cubara:stone"),
+            // Water: the one block that is not solid (issue #340).
+            {
+                let mut water = material("cubara:water");
+                water.1.solid = false;
+                water.1.pass = cubara_voxel::RenderPass::Water;
+                water
+            },
         ])
         .expect("fixture registry is valid")
     }
@@ -702,8 +710,8 @@ mod tests {
                 // is not, the morph must leave it still (below).
                 let height_field = |cx: i32, cz: i32, from: i32, top: i32, to: i32| {
                     (from.max(0)..to.min(ny)).all(|y| {
-                        let solid = chunk.drawn(cx as usize, y as usize, cz as usize)
-                            != cubara_voxel::BlockId::AIR;
+                        let solid =
+                            blocks.is_solid(chunk.drawn(cx as usize, y as usize, cz as usize));
                         solid == (y < top)
                     })
                 };
