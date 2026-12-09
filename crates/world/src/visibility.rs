@@ -653,6 +653,7 @@ mod tests {
             (
                 std::path::PathBuf::from("test-fixture.ron"),
                 Material {
+                    pass: Default::default(),
                     name: name.to_string(),
                     solid: true,
                     faces: Faces::All(name.to_string()),
@@ -668,6 +669,13 @@ mod tests {
             material("cubara:grass"),
             material("cubara:soil"),
             material("cubara:stone"),
+            // Water: the one block that is not solid (issue #340).
+            {
+                let mut water = material("cubara:water");
+                water.1.solid = false;
+                water.1.pass = cubara_voxel::RenderPass::Water;
+                water
+            },
         ])
         .expect("fixture registry")
     }
@@ -677,6 +685,7 @@ mod tests {
         nodes: HashSet<NodeKey>,
         chunks: HashMap<NodeKey, Option<NodeChunk>>,
         links: HashMap<NodeKey, NodeLinks>,
+        blocks: TerrainBlocks,
     }
 
     impl Scene {
@@ -706,6 +715,7 @@ mod tests {
                 nodes,
                 chunks,
                 links,
+                blocks,
             }
         }
 
@@ -720,7 +730,7 @@ mod tests {
             let i = |k: usize, step: i32| ((b[k] - o[k]) / step) as usize;
             let solid = self.chunks[&node]
                 .as_ref()
-                .is_some_and(|c| c.get(i(0, sh), i(1, sy), i(2, sh)) != BlockId::AIR);
+                .is_some_and(|c| self.blocks.is_solid(c.get(i(0, sh), i(1, sy), i(2, sh))));
             Some((node, solid))
         }
     }

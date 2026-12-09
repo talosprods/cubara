@@ -112,7 +112,16 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // (see `crates/sim/tests/determinism.rs`'s `KNOWN_FIXTURE_HASH` note) --
 // the script never enters creative mode, so this is the only reason the
 // value moved.
-const KNOWN_SURVIVAL_HASH: u64 = 0xCAE3_7250_90BB_BBC5;
+//
+// Updated for block 3.1b (#340), `WORLDGEN_VERSION` 4 (`0xCAE3_7250_90BB_BBC5`
+// before it): **the world the script runs in changed, on purpose.** The
+// default seed's origin is under a sea a block or two deep, so the spawn
+// moved from the origin column to the nearest dry one (`world_spawn`), the
+// script's nearest oaks and stone are other ones, and the chunks the digest
+// folds hold water. Every station still runs, in order
+// (`every_station_of_the_loop_actually_ran`); the one change to the script is
+// that a stance may be taken in water (`aim`), which is walked through.
+const KNOWN_SURVIVAL_HASH: u64 = 0x700E_F08B_2637_CD50;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so
@@ -306,7 +315,16 @@ impl Fixture {
                 target[1] + offset[1],
                 target[2] + offset[2],
             ];
-            if self.block_at(from) != BlockId::AIR {
+            // Somewhere to stand is a cell nothing solid fills: air, or
+            // since block 3.1b (#340) water, which is walked through. The
+            // default seed's spawn is on the shore of a sea a block or two
+            // deep, and its nearest oaks stand in it.
+            let terrain = self.server.terrain();
+            if self
+                .server
+                .world
+                .is_solid_at(from[0], from[1], from[2], terrain)
+            {
                 continue;
             }
             self.stand_at(from);

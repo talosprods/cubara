@@ -35,6 +35,7 @@ fn test_registry() -> BlockRegistry {
     BlockRegistry::from_materials(vec![(
         std::path::PathBuf::from("test-fixture.ron"),
         Material {
+            pass: Default::default(),
             name: "cubara:stone".to_string(),
             solid: true,
             faces: Faces::All("stone".to_string()),
@@ -131,6 +132,10 @@ fn radius_64_world_load_settles_within_budget() {
                     grass: stone,
                     soil: stone,
                     stone,
+                    // An id this registry does not hold: not solid, so the
+                    // sea is in the chunks and draws nothing, as in the game
+                    // until water is drawn (#341).
+                    water: cubara_voxel::BlockId(u16::MAX),
                 };
                 let ctx = MeshContext {
                     registry: &registry,

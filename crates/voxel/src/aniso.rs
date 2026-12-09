@@ -49,7 +49,15 @@ pub struct AnisoChunk {
     /// of its ground ([`with_tops`](Self::with_tops)); `None` for a lattice
     /// drawn as it is stored.
     tops: Option<Box<[i16]>>,
+    /// The water standing over the cut columns
+    /// ([`with_water`](Self::with_water)): the block it is, and per column
+    /// the node-local block row of its highest block ([`NO_WATER`] for a dry
+    /// column). `None` for a lattice with no water over its tops.
+    water: Option<(BlockId, Box<[i16]>)>,
 }
+
+/// A column with no water over its top, in [`AnisoChunk::with_water`]'s rows.
+pub const NO_WATER: i16 = i16::MIN;
 
 impl AnisoChunk {
     #[inline]
@@ -86,7 +94,49 @@ impl AnisoChunk {
             scale,
             storage: ChunkStorage::from_ids(&ids),
             tops: None,
+            water: None,
         }
+    }
+
+    /// **Water over the cut columns, to the block** (issue #340). Above a
+    /// column's top ([`with_tops`](Self::with_tops)) nothing stored is
+    /// drawn, so the water a level-0 column holds over its ground would be
+    /// cut away with the rest of the row. `tops` holds, per column
+    /// (`z * nx + x`), the node-local block row of the highest block of
+    /// `water` standing over it, or [`NO_WATER`]: every block row above the
+    /// ground's top and at or under that one is `water`. Exact for the
+    /// reason the ground's top is: rows of four alone would put the sea's
+    /// surface up to three blocks from where level 0 has it.
+    ///
+    /// Only for a lattice that is cut at its tops; a lattice drawn as it is
+    /// stored holds its water in its cells.
+    ///
+    /// A column whose water draws no row of this lattice -- it ends under
+    /// the lattice, or its ground's top is at or over the lattice's last
+    /// row -- is kept as [`NO_WATER`], so a node over the sea that draws
+    /// nothing but air stays [`is_empty`](Self::is_empty): water is kept
+    /// only where [`drawn`](Self::drawn) can return it.
+    pub fn with_water(mut self, water: BlockId, mut tops: Vec<i16>) -> Self {
+        let ground = self.tops.as_ref().expect("water tops over a cut lattice");
+        assert_eq!(
+            tops.len(),
+            self.dims[0] * self.dims[2],
+            "one water top per column"
+        );
+        let rows = (self.dims[1] as i32) * self.scale[1];
+        for (over, &top) in tops.iter_mut().zip(ground.iter()) {
+            // `drawn` gives water at the rows `top + 1 ..= over` inside
+            // `0..rows`.
+            let first = (top as i32 + 1).max(0);
+            let last = (*over as i32).min(rows - 1);
+            if *over == NO_WATER || first > last {
+                *over = NO_WATER;
+            }
+        }
+        if tops.iter().any(|&t| t != NO_WATER) {
+            self.water = Some((water, tops.into_boxed_slice()));
+        }
+        self
     }
 
     /// **Cut every column off at its exact top** (issue #423). `tops` holds,
@@ -147,8 +197,12 @@ impl AnisoChunk {
         match &self.tops {
             None => self.get(x, y, z),
             Some(tops) => {
-                if y as i32 > tops[z * self.dims[0] + x] as i32 {
-                    BlockId::AIR
+                let column = z * self.dims[0] + x;
+                if y as i32 > tops[column] as i32 {
+                    match &self.water {
+                        Some((water, over)) if y as i32 <= over[column] as i32 => *water,
+                        _ => BlockId::AIR,
+                    }
                 } else {
                     self.get(x, y / self.scale[1] as usize, z)
                 }
@@ -169,9 +223,12 @@ impl AnisoChunk {
         self.storage.get(self.index(x, y, z))
     }
 
-    /// Whether the lattice has no solid cells, same contract as
+    /// Whether the lattice holds nothing but air, same contract as
     /// [`Chunk::is_empty`].
     pub fn is_empty(&self) -> bool {
+        if self.water.is_some() {
+            return false;
+        }
         match &self.storage {
             ChunkStorage::Uniform(id) => *id == BlockId::AIR,
             ChunkStorage::Palette { .. } => {
@@ -362,6 +419,7 @@ mod tests {
         crate::registry::BlockRegistry::from_materials(vec![(
             std::path::PathBuf::from("test-fixture.ron"),
             Material {
+                pass: Default::default(),
                 name: "cubara:stone".to_string(),
                 solid: true,
                 faces: Faces::All("stone".to_string()),
@@ -450,6 +508,69 @@ mod tests {
             .iter()
             .filter(|v| v.face() == crate::Face::PosY)
             .all(|v| v.y() == 8));
+    }
+
+    /// Issue #340: the water over a cut lattice's columns, to the block. Two
+    /// columns of two rows of four blocks; ground up to block row 2 in both.
+    /// The first holds water up to row 5, the second none. Above the
+    /// ground's top the first is water through row 5 and air from 6 -- in
+    /// the stored row that holds the top and in the one above it alike --
+    /// and the second is air. Water is not solid, so nothing of it is
+    /// meshed: the mesh is the ground's.
+    #[test]
+    fn water_stands_over_a_cut_column_to_the_block() {
+        let water = BlockId(7);
+        let stored = AnisoChunk::from_fn([2, 2, 1], [8, 4, 8], |_, _, _| BlockId::STONE);
+        let dry = stored.clone().with_tops(vec![2, 2]);
+        let wet = dry.clone().with_water(water, vec![5, NO_WATER]);
+        for y in 0..8 {
+            let ground = if y <= 2 { BlockId::STONE } else { BlockId::AIR };
+            let over = if (3..=5).contains(&y) { water } else { ground };
+            assert_eq!(wet.drawn(0, y, 0), over, "the wet column, block row {y}");
+            assert_eq!(wet.drawn(1, y, 0), ground, "the dry column, block row {y}");
+            assert_eq!(dry.drawn(0, y, 0), ground, "no water given, block row {y}");
+        }
+        let r = registry();
+        let ctx = MeshContext {
+            registry: &r,
+            layer_of: &zero_layer,
+        };
+        assert_eq!(
+            wet.build_mesh(&ctx).vertices,
+            dry.build_mesh(&ctx).vertices,
+            "water is not meshed until it is drawn (#341)"
+        );
+        // A lattice of nothing but water over tops under it is not empty.
+        let sea = AnisoChunk::from_fn([1, 2, 1], [8, 4, 8], |_, _, _| BlockId::AIR)
+            .with_tops(vec![-1])
+            .with_water(water, vec![5]);
+        assert!(!sea.is_empty());
+        assert_eq!(sea.drawn(0, 5, 0), water);
+        // And water tops that are all dry change nothing.
+        assert_eq!(dry.clone().with_water(water, vec![NO_WATER; 2]), dry);
+        // Water that draws no row of the lattice is no water (the review
+        // of #507): it ends under the lattice (a node over the sea), or its
+        // ground stands at or over the lattice's last row. Both draw nothing
+        // but air and ground, so neither may make a node non-empty.
+        let air = AnisoChunk::from_fn([1, 2, 1], [8, 4, 8], |_, _, _| BlockId::AIR);
+        let under = air.clone().with_tops(vec![-9]).with_water(water, vec![-5]);
+        assert!(under.is_empty(), "water ending under the node");
+        assert_eq!(under, air.clone().with_tops(vec![-9]));
+        let covered = dry.clone().with_water(water, vec![9, NO_WATER]);
+        assert_eq!(
+            covered.drawn(0, 7, 0),
+            water,
+            "water over the top, inside the lattice"
+        );
+        let over_top = stored
+            .clone()
+            .with_tops(vec![7, 7])
+            .with_water(water, vec![12, NO_WATER]);
+        assert_eq!(
+            over_top,
+            stored.clone().with_tops(vec![7, 7]),
+            "ground to the last row: its water draws nothing here"
+        );
     }
 
     #[test]

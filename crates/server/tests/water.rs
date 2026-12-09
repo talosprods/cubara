@@ -1,0 +1,161 @@
+//! Water is in the world and is not solid (block 3.1b, issue #340): nobody
+//! spawns under it, a ray passes through it, and a block placed into it
+//! replaces it.
+
+use cubara_server::{Action, Server};
+use cubara_sim::{Player, PlayerId};
+use cubara_voxel::{Angle, FixedVec3};
+use cubara_world::SEA_LEVEL;
+
+fn world_with_seed(seed: u64) -> Server {
+    let mut s = Server::new();
+    s.open(std::path::Path::new("cubara-nonexistent-water-fixture"));
+    s.new_world(seed);
+    s
+}
+
+/// Issue #340 decision 7, over 200 seeds: the spawn column holds no water,
+/// and neither do the cells the player stands in. Water is not solid, so a
+/// seabed is "a solid surface under open sky" by every older test here.
+#[test]
+fn spawn_is_never_under_water() {
+    let mut beside_the_sea = 0;
+    for seed in 0..200u64 {
+        let s = world_with_seed(seed);
+        let terrain = s.terrain.expect("assets are loaded");
+        let spawn = s.world_spawn().expect("a spawn");
+        let b = |f: cubara_voxel::Fixed| f.to_f32().floor() as i32;
+        let (x, feet, z) = (b(spawn.x), b(spawn.y), b(spawn.z));
+        let column = s.world.column(x, z);
+        assert_eq!(
+            column.water_top, None,
+            "seed {seed}: spawn at ({x}, {feet}, {z}) is in a column of water"
+        );
+        for y in feet - 1..=feet + 1 {
+            assert_ne!(
+                s.world.block_at(x, y, z, terrain),
+                terrain.water,
+                "seed {seed}: water at the spawn, y = {y}"
+            );
+        }
+        // The origin column itself is under the sea in some of these worlds:
+        // the ones the rule is for.
+        beside_the_sea += s.world.column(0, 0).water_top.is_some() as u32;
+    }
+    assert!(
+        beside_the_sea >= 5,
+        "the origin is under water in only {beside_the_sea} of 200 worlds: too few to tell"
+    );
+}
+
+/// A column of water two or three blocks deep over a whole seabed, nearest
+/// the origin first, as `(x, surface, z)`.
+fn shallow_water(s: &Server) -> (i32, i32, i32) {
+    let terrain = s.terrain.expect("assets are loaded");
+    for ring in 0..400i32 {
+        for dz in -ring..=ring {
+            for dx in -ring..=ring {
+                if dx.abs().max(dz.abs()) != ring {
+                    continue;
+                }
+                let column = s.world.column(dx, dz);
+                let depth = SEA_LEVEL - column.surface;
+                if column.water_top == Some(SEA_LEVEL)
+                    && (2..=3).contains(&depth)
+                    && column.top == column.surface
+                    && s.world.is_solid_at(dx, column.surface, dz, terrain)
+                {
+                    return (dx, column.surface, dz);
+                }
+            }
+        }
+    }
+    panic!("no shallow water within 400 blocks of the origin");
+}
+
+/// A player hovering over the water at `(x, z)`, looking straight down.
+fn looking_down_at(s: &mut Server, x: i32, z: i32) -> PlayerId {
+    let eye = FixedVec3::new(
+        cubara_voxel::Fixed::from_f32(x as f32 + 0.5),
+        cubara_voxel::Fixed::from_f32(SEA_LEVEL as f32 + 1.5),
+        cubara_voxel::Fixed::from_f32(z as f32 + 0.5),
+    );
+    let who = s
+        .sim
+        .join(Player::new(eye, Angle::ZERO, Angle::from_turns(-0.25)));
+    s.open_view(who);
+    let dir = s.sim.player_mut(who).look_dir_f32().to_array();
+    assert!(dir[1] < -0.99, "looking down: {dir:?}");
+    who
+}
+
+#[test]
+fn rays_pass_through_water() {
+    let mut s = world_with_seed(3);
+    let terrain = s.terrain.expect("assets are loaded");
+    let (x, surface, z) = shallow_water(&s);
+    for y in surface + 1..=SEA_LEVEL {
+        assert_eq!(s.world.block_at(x, y, z, terrain), terrain.water);
+        assert!(!s.world.is_solid_at(x, y, z, terrain), "water is not solid");
+    }
+    let who = looking_down_at(&mut s, x, z);
+    let origin = s.sim.player_mut(who).pos.to_f32();
+    let dir = s.sim.player_mut(who).look_dir_f32().to_array();
+    let hit = s
+        .world
+        .raycast(origin, dir, cubara_sim::REACH, terrain)
+        .expect("the seabed is within reach");
+    assert_eq!(
+        hit.block,
+        [x, surface, z],
+        "the ray stops at the seabed, not at the water over it"
+    );
+    assert_eq!(hit.normal, [0, 1, 0]);
+}
+
+#[test]
+fn a_block_placed_into_water_replaces_it() {
+    let mut s = world_with_seed(3);
+    let terrain = s.terrain.expect("assets are loaded");
+    let (x, surface, z) = shallow_water(&s);
+    let who = looking_down_at(&mut s, x, z);
+    let items = s.items.as_ref().expect("assets").clone();
+    let cobble = items.id_of("cubara:cobble").expect("cobble is an item");
+    let stack = items.new_stack(cobble, 1).expect("a stack");
+    let slot = s.sim.player(who).inventory.selected_slot() as usize;
+    s.sim.player_mut(who).inventory.set_slot(slot, Some(stack));
+
+    let target = [x, surface + 1, z];
+    assert_eq!(
+        s.world.block_at(target[0], target[1], target[2], terrain),
+        terrain.water,
+        "water over the seabed before the click"
+    );
+    s.apply_as(who, Action::Place);
+
+    let registry = s.blocks_registry.as_deref().expect("assets");
+    let placed = s.world.block_at(target[0], target[1], target[2], terrain);
+    assert_eq!(
+        registry.name_of(placed),
+        Some("cubara:cobble"),
+        "the block went into the water cell in front of the seabed"
+    );
+    assert!(s
+        .world
+        .is_solid_at(target[0], target[1], target[2], terrain));
+    if surface + 2 <= SEA_LEVEL {
+        assert_eq!(
+            s.world.block_at(x, surface + 2, z, terrain),
+            terrain.water,
+            "the water above it stays"
+        );
+    }
+    // Water is never what a click breaks: the ray now stops at the cobble.
+    let origin = s.sim.player_mut(who).pos.to_f32();
+    let dir = s.sim.player_mut(who).look_dir_f32().to_array();
+    let hit = s
+        .world
+        .raycast(origin, dir, cubara_sim::REACH, terrain)
+        .expect("the cobble is within reach");
+    assert_eq!(hit.block, target);
+}

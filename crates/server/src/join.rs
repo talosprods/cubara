@@ -127,6 +127,7 @@ mod tests {
                     (
                         PathBuf::from(format!("{n}.ron")),
                         Material {
+                            pass: Default::default(),
                             name: (*n).to_string(),
                             solid: true,
                             faces: Faces::All("x".to_string()),

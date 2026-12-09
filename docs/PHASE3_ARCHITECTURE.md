@@ -4823,6 +4823,150 @@ minutes). `the_runs_of_nothing_count_the_holes_band_shares_counts` holds the
 tests' measure to the bench's. The report: `far_streaming::tests::far_jump_report`
 (ignored).
 
+### 9.23 Water exists: a sea level, flooded and sealed caves, not solid (block 3.1b, [#340](../../issues/340))
+
+**What is built.** `cubara:water` (`assets/blocks/water.ron`): not solid,
+of the render pass `Water` (`Material.pass`, absent = `Opaque`), no item, no
+hardness. `SEA_LEVEL = 20` (§1). Every column whose surface is below it
+holds water from its ground up to it; a cave under such a column is
+flooded; a cave cell in a dry column beside a cell of water is not carved
+(the seal). Water is walked and aimed through, a block placed into it replaces
+it, and nobody spawns in a column of it. **Nothing draws it yet**: the
+mesher draws a face only for a solid cell, so until #341 a sea is a dry
+basin on screen. `WORLDGEN_VERSION` is 4; `FORMAT_VERSION` is unchanged
+(nothing new is saved: water is generated, and an edit that replaces it is
+an edit like any other).
+
+The issue was written on 2026-11-10, before block 3.0b rebuilt the coarse
+levels (§9.3 to §9.12). Its decisions stand; where its words name code
+that has since changed shape, this is how they were carried over.
+
+**The column record is the one that was there** (§2). #423 had already
+given every level one record of a level-0 column, `GroundColumn { surface,
+top }` from `WorldGen::column`. #340's `Column { surface, water_top }` is
+that record with a field added, renamed `Column`: `surface`, `top` (the
+highest ground the sky sees, §9.9) and `water_top`. Two records of one
+column would have been two answers to one question (Rule 5).
+`WorldGen::water_top(surface)` is the one place the world decides where
+water stands: `Some(SEA_LEVEL)` iff `surface < SEA_LEVEL`, an integer
+compare (no float added). `Column::whole`, the hand-made column of the
+ground's own tests, is dry at any height.
+
+**The cell rule is `WorldGen::level0`**, one function returning `Ground`,
+`Sealed`, `Water` or `Air`, and *every* question about a level-0 cell reads
+it: the block paths the issue lists (`generate`, `block_at`,
+`terrain_block_at`) and the solidity paths it does not (`is_solid`,
+`solid_on`, `pit_floor`, and through that `Column::top`). The seal turns a
+cave cell into ground, so a cell rule read by the blocks alone would have
+drawn a block the player walks through, and stood a column's top under a
+block that is there. `density` stays the field before water and says so.
+
+**The seal asks four neighbours, and only where it can matter.** A cave
+cell in a dry column at or under `HIGHEST_WATER` is sealed where one of its
+four neighbour columns holds water at that `y` in a cell that is not solid.
+`generate` works out an apron of 18 x 18 surface heights for that, as the
+issue says, but only for a chunk whose lowest row is at or under the
+water: one above it works out its own 256 as before. The single-block paths
+work out the four neighbours' surfaces once, when the first is asked for,
+which is only for such a cave cell. **The game's level-0 chunks come
+through the single-block path** (`World::chunk_with` asks
+`terrain_block_at` block by block; `generate` at step 1 is called by tests
+alone), so that is the cost the game pays: nothing above the sea or in a
+wet column, up to four more surface heights for a cave cell under sea
+level beside none. Building level-0 chunks through `generate` would pay
+324 surface heights a chunk instead of one a block; it is a lever, and
+not pulled here, where it would be measured as water.
+
+**A sealed cell is made of what its column is made of at that depth,
+not always stone: the one place this departs from the issue's words.**
+Decision 5 says the cell "becomes `stone` instead of air". Under the soil,
+where nearly every cave is, it is stone. But a cave that reaches a shore
+carves soil and the surface block too, and stone there needs every reader
+of a column to know the seal: what a coarse top shows from above
+(`from_above`), the far terrain's layer of the same top (`top_cover`), and
+whether a tree may grow on it (`tree_may_grow`) all read "the surface
+block is there, so it is the surface block". The first version did write
+stone, and the first thing it broke was that: a coarse top wore grass over
+a column whose level-0 surface block was the seal's stone. So the seal is
+"the cave is not carved here", and the cell is `material_at` like the
+ground around it: grass at a surface, soil under it, stone below. No
+reader needs to know. If stone is wanted at the surface after all, it is
+one line in `WorldGen::block_of` and those three readers.
+
+**A coarse cell holds water from its top up to its columns' water.** The
+issue's rule for a coarse cell ("their middle row, `y + (v-1)/2`, the same
+rule density uses") was written when a coarse cell was a cube sampled at a
+point. A coarse cell is now the level-0 columns it covers (§9.3), so:
+
+- its water top is the **highest among its columns'** (`NodeGround.waters`,
+  `CellGround::water_top`). Its top is the mean of their tops, so a cell
+  stands under its water exactly where it holds water: a shore cell whose
+  mean is at sea level is land, one whose mean is under it is sea, and
+  there is no gap between a cell's ground and its water;
+- a stored row that `coarse_block` leaves open is water where its middle
+  block is at or under that (the issue's rule, as written: levels 1 and 2
+  store rows one block tall, so there it is the row itself);
+- **a node cut at exact tops carries exact water** (`AnisoChunk::with_water`,
+  level 3). Above a column's top nothing stored is drawn (§9.3), so the
+  water over a seabed would be cut away with the rest of the row, and the
+  middle-row rule on rows of four would stand the sea at 19. The node
+  carries, per column, the block row of its water's top, as it carries its
+  ground's: `drawn` is water above the ground's top and at or under it;
+- **the seal is level 0's**: a carved row stays ground where level 0 seals
+  any block of it, asked before water (a cell can cover a dry column beside a
+  wet one). A coarse row left open therefore holds no block level 0
+  sealed, in that cell or a finer one inside it, and caves still nest
+  (`coarse_caves_nest`, `a_coarse_cell_is_cave_only_where_all_its_ground_is`).
+  A first version sealed any carved row beside a cell that holds water at
+  that height, whether or not that cell is open there; it closed dry caves
+  21 blocks under the seabed next door, and that test caught it.
+  `cell_draws_solid` reads the same rule, so a neighbour judges a node by
+  what it draws. What it costs in caves: over the two squares
+  `no_level_opens_a_cave_through_level_0s_ground` sweeps, level 3 draws
+  2,344 cave rows where it would draw 2,724 without the coarse seal (a
+  level-3 cell is 8 x 8 columns and four rows, and one sealed block among
+  them keeps the row whole); they open on approach, as a cave narrower
+  than a cell does.
+
+**Solidity without a registry.** `TerrainBlocks.water`, resolved by name
+(`cubara:water` is a required core block), and `TerrainBlocks::is_solid`:
+anything but air and water. `World::is_solid_at` and `certainly_solid_at`
+ask it of an edit (the latter gained the `blocks` argument for it). Every
+test that took "not air" for "solid" asks it too.
+
+**What is not decided here**, and is left as it was: a tree still grows
+on a seabed column (the placement rule is untouched), and a player in
+water falls as through air (#343). Both are the owner's.
+
+**Pinned by** `water_fills_every_column_below_sea_level` (10,092 columns,
+3 seeds), `no_generated_water_faces_air_below_its_top` (300 coast chunks:
+36,908 water cells, 21,743 of them in flooded caves, 1,489 cave cells
+sealed), `generate_agrees_with_block_at_on_water`,
+`a_coarse_cell_holds_water_from_its_top_to_its_columns_water` (steps 2, 4
+and 8, worked out from the columns and not by the rule's body),
+`water_is_the_same_in_any_chunk_order` (nodes of every level, two orders,
+block for block and by hash),
+`a_columns_top_is_its_highest_solid_block_the_seals_included`,
+`an_edit_of_water_is_not_solid`, `cross_platform_water_is_bit_identical`
+(§8.5's pin on coast chunks; the older pin's chunk holds no water and its
+constant did not move), `water_stands_over_a_cut_column_to_the_block`,
+`water_is_a_block_of_the_water_pass_and_every_older_block_is_opaque`, and
+in `crates/server/tests/water.rs` `spawn_is_never_under_water` (200
+seeds), `rays_pass_through_water` and `a_block_placed_into_water_replaces_it`.
+On seed 0, 9.9% of a 4 km square around the origin is under the sea
+(`the_flooded_fraction_of_a_4_km_square`; the issue estimated a tenth).
+
+**The default seed's origin is under the sea**, by a block or two: its
+columns stand at 18 and 19. So the spawn moved from the origin column to
+the nearest dry one, (-6, 0), and the survival replay's script runs from
+there (its pinned hash moved, with the determinism fixture's and the save
+fixture's; each constant says why). One golden moved,
+`ring_edge_288m`: sky showed through 460 pixels of its pits, where a dry
+cave ran into what is now a flooded one, and the seal closes them.
+
+**Cost budget** (§6; issue #340): generation at most 30% slower, frame
+time within noise. Not measured in this PR.
+
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
 The arena had two constants, 8 million vertices and 12 million indices,

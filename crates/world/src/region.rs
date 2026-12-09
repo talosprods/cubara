@@ -307,6 +307,7 @@ mod tests {
             grass: BlockId::STONE,
             soil: BlockId::STONE,
             stone: BlockId::STONE,
+            water: cubara_voxel::BlockId(u16::MAX),
         }
     }
 

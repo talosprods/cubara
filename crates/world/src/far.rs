@@ -2281,6 +2281,7 @@ mod block_tests {
             grass: BlockId(1),
             soil: BlockId(2),
             stone: BlockId(3),
+            water: cubara_voxel::BlockId(u16::MAX),
         };
         let (step, v) = (8, 4);
         assert_eq!(1i64 << FINEST_LEVEL, step as i64, "level 3's cell");
@@ -2301,7 +2302,7 @@ mod block_tests {
                         .entry((ox, oy, oz))
                         .or_insert_with(|| gen.generate_aniso([ox, oy, oz], step, v, blocks));
                     let block = node.get(lx as usize, ((top - oy) / v) as usize, lz as usize);
-                    if block == BlockId::AIR {
+                    if !blocks.is_solid(block) {
                         continue; // every column a pit: level 3 draws the hole
                     }
                     let key = PatchKey::containing(FINEST_LEVEL, x0 as i64, z0 as i64);
