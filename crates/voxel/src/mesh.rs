@@ -130,6 +130,17 @@ const MORPH_DELTA_BITS: u32 = 32 - MORPH_DELTA_SHIFT;
 /// split into by material in between are rounded, and they stay inside the
 /// riser's plane. Chosen, not derived.
 pub const MORPH_DELTA_STEP: f32 = 0.25;
+/// A **water** vertex's drop (issue #341, decision 2): how far below its
+/// lattice position the vertex is drawn, in sixteenths of a block -- word 2's
+/// bits 20-23, the bits an opaque vertex's morph level and the low end of its
+/// morph delta are in. The two never meet: a vertex is in a node's opaque
+/// mesh or in its water mesh ([`NodeMesh`]), each drawn by its own shader,
+/// and water takes no part in the distance morph (`crate::voxel`).
+const DROP_SHIFT: u32 = MORPH_LEVEL_SHIFT;
+const DROP_MASK: u32 = 0b1111;
+/// The furthest [`Vertex::with_drop`] can lower a vertex: fifteen sixteenths
+/// of a block.
+pub const MAX_DROP_16THS: u32 = DROP_MASK;
 /// Word 1's one spare bit: this vertex is a corner of a latent riser, one
 /// the distance morph opens from no height (`crate::voxel`). `mesh.wgsl`
 /// scales its vertical crack seal by the morph factor, so unmorphed it stays
@@ -171,8 +182,16 @@ pub const MAX_MORPH_DELTA: f32 = ((1i32 << (MORPH_DELTA_BITS - 1)) - 1) as f32 *
 /// word 0:  x:10  y:10  z:10  ao:2
 /// word 1:  tex_layer:12  face:3  u:8  v:8  latent:1
 /// word 2:  node_index:16  corner_u:1  corner_v:1  ao_width_log2:2  morph_level:2  morph_delta:10
+///   (water)  node_index:16  (4 unused)  drop_16ths:4  (8 unused)
 /// word 3:  parent_layer:12  parent_open:8  has_parent:1  own_open:8  has_own_open:1  (2 spare)
 /// ```
+///
+/// A vertex of a node's **water** mesh ([`NodeMesh`]) is the same sixteen
+/// bytes read by another shader (`water.wgsl`): position, face and tile
+/// coordinate where an opaque vertex has them, and word 2's bits 20-23 its
+/// drop ([`Vertex::with_drop`]) where an opaque vertex has its morph. It has
+/// no shade, no corner bits, no morph and no parent, and its texture layer
+/// field is left 0: water has one texture, which its pipeline knows.
 ///
 /// Word 3 is the colour morph ([`Vertex::with_parent`]): the texture layer
 /// and the openness ([`Vertex::openness`]) the parent level draws at this
@@ -341,6 +360,33 @@ impl Vertex {
     /// carries the sign, as `mesh.wgsl`'s does.
     pub fn morph_delta(self) -> f32 {
         ((self.packed2 as i32) >> MORPH_DELTA_SHIFT) as f32 * MORPH_DELTA_STEP
+    }
+
+    /// Returns a copy of this **water** vertex drawn `drop_16ths` sixteenths
+    /// of a block below its lattice position (issue #341, decision 2: the
+    /// water surface, and the upper edge of the water's sides beneath it).
+    /// It overwrites the bits [`with_morph`](Self::with_morph) writes its
+    /// level and the low end of its delta to, so a vertex has a drop or a
+    /// morph, never both: debug builds refuse one whose morph delta reaches
+    /// past the drop's bits.
+    pub fn with_drop(self, drop_16ths: u32) -> Self {
+        debug_assert!(drop_16ths <= MAX_DROP_16THS, "drop out of range");
+        debug_assert!(
+            self.packed2 >> (DROP_SHIFT + DROP_MASK.count_ones()) == 0,
+            "a vertex has a drop or a morph, never both"
+        );
+        Self {
+            packed2: (self.packed2 & !(DROP_MASK << DROP_SHIFT))
+                | ((drop_16ths & DROP_MASK) << DROP_SHIFT),
+            ..self
+        }
+    }
+
+    /// The drop [`with_drop`](Self::with_drop) set, in sixteenths of a
+    /// block. Only a water vertex has one: in an opaque vertex these bits
+    /// are its morph.
+    pub fn drop_16ths(self) -> u32 {
+        (self.packed2 >> DROP_SHIFT) & DROP_MASK
     }
 
     /// Returns a copy of this vertex at node-local height `y` -- for a riser
@@ -546,6 +592,31 @@ impl Mesh {
     /// Whether `face_indices` accounts for every index.
     pub fn is_grouped_by_face(&self) -> bool {
         self.face_indices.iter().map(|&n| n as usize).sum::<usize>() == self.indices.len()
+    }
+}
+
+/// What one pass of the mesher makes of a node (issue #341, decision 1): the
+/// faces of its solid blocks, and the faces of its water.
+///
+/// They are two meshes because they are drawn differently -- the opaque one
+/// culled and front to back with depth, the water one blended after
+/// everything opaque -- and one pass because both are read off the same
+/// cells: a face is between two cells, and which mesh it belongs to, if
+/// either, follows from the pair.
+#[derive(Default)]
+pub struct NodeMesh {
+    /// Faces of solid blocks, toward anything that is not solid (air and
+    /// water alike).
+    pub opaque: Mesh,
+    /// Faces of water cells toward cells that are neither water nor solid.
+    /// Its vertices are water vertices ([`Vertex::with_drop`]).
+    pub water: Mesh,
+}
+
+impl NodeMesh {
+    /// Whether the node draws nothing at all.
+    pub fn is_empty(&self) -> bool {
+        self.opaque.indices.is_empty() && self.water.indices.is_empty()
     }
 }
 
@@ -803,5 +874,57 @@ mod tests {
         assert_eq!(Face::from_axis_sign(1, -1), Face::NegY);
         assert_eq!(Face::from_axis_sign(2, 1), Face::PosZ);
         assert_eq!(Face::from_axis_sign(2, -1), Face::NegZ);
+    }
+
+    /// Issue #341, decision 2: a water vertex's drop is word 2's bits 20-23,
+    /// and setting it leaves the fields `water.wgsl` reads beside it alone --
+    /// the position, the face, the tile coordinate and the node index, each
+    /// at its limit.
+    #[test]
+    fn a_water_vertex_carries_its_drop_and_keeps_the_rest() {
+        let base = Vertex::new(
+            POS_MASK,
+            POS_MASK,
+            POS_MASK,
+            AO_MASK,
+            Face::NegZ,
+            0,
+            EXTENT_MASK,
+            EXTENT_MASK,
+        )
+        .with_node_index(NODE_INDEX_MASK);
+        assert_eq!(base.drop_16ths(), 0, "no drop until one is set");
+        for drop in [0, 1, 2, 8, MAX_DROP_16THS] {
+            let v = base.with_drop(drop);
+            assert_eq!(v.drop_16ths(), drop);
+            assert_eq!((v.packed2 >> 20) & 0xF, drop, "bits 20-23 of word 2");
+            assert_eq!(
+                v.packed2 & !(0xF << 20),
+                base.packed2,
+                "and no other bit of word 2"
+            );
+            assert_eq!(
+                (v.packed0, v.packed1, v.packed3),
+                (base.packed0, base.packed1, base.packed3)
+            );
+            assert_eq!(v.node_index(), NODE_INDEX_MASK);
+        }
+        // Set twice, the second drop replaces the first.
+        assert_eq!(base.with_drop(MAX_DROP_16THS).with_drop(2).drop_16ths(), 2);
+    }
+
+    /// Why the drop is a water vertex's alone: it is in the bits an opaque
+    /// vertex's morph is in, so a morph reads back as a drop (and the other
+    /// way round). A vertex is one or the other by the mesh it is in.
+    #[test]
+    fn the_drop_is_in_the_bits_an_opaque_vertex_morphs_with() {
+        let morphed = Vertex::new(0, 0, 0, 0, Face::PosY, 0, 0, 0).with_morph(3, 0.25);
+        assert_eq!(
+            morphed.drop_16ths(),
+            3 | (1 << 2),
+            "the level, and the delta's lowest bits above it"
+        );
+        let dropped = Vertex::new(0, 0, 0, 0, Face::PosY, 0, 0, 0).with_drop(2);
+        assert_eq!(dropped.morph_level(), 2, "and a drop reads back as a level");
     }
 }

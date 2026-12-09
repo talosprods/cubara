@@ -861,9 +861,20 @@ three additions:
    samples the array; the flat green constant in `mesh.wgsl` is deleted.
 
 **Transparency is not in phase 1.** When water, glass and leaves arrive they are a
-*second* arena and a *second* pass, sorted back-to-front, sharing the same mesher
-and the same node tree. That is additive because the arena is parameterised by
-nothing gameplay-related — which is the seam this section exists to protect.
+*second* arena and a *second* pass, sharing the same mesher and the same node
+tree. That is additive because the arena is parameterised by nothing
+gameplay-related — which is the seam this section exists to protect.
+
+*Amended by block 3.1c ([#341](../../issues/341); `PHASE3_ARCHITECTURE.md`
+§9.24).* This paragraph used to say the second pass is "sorted back-to-front",
+which means a draw per node. Water, the first translucent material, is instead
+**one direct draw of everything in its arena, unsorted**. A draw per node that
+holds water is hundreds of draws along a coast, on the machine where draws are
+the binding constraint (§2) and the gate's headroom is 0.08 ms; and water is the
+only translucent material, whose surfaces rarely overlap on screen, so the order
+would buy almost nothing. A later translucent material that does overlap water
+(glass, leaves) reopens the question for itself; it is not settled here for
+them.
 
 ---
 

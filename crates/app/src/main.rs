@@ -1039,6 +1039,14 @@ impl ApplicationHandler for App {
                     self.far.as_ref().map_or(0.0, |far| far.drawn_to()),
                     std::time::Duration::from_secs_f32(dt.max(0.0)),
                 );
+                // Whether the eye is under water, and where the water has to
+                // be opaque by (issue #341): the world's and the rings' to say.
+                renderer.set_water_view(streaming.water_view(
+                    self.game.world(),
+                    self.game.terrain(),
+                    camera.eye,
+                    self.far.is_some(),
+                ));
                 // Spectating hides the play HUD (#305): no hotbar, hearts or
                 // crosshair. The outline and cracks go too, because the sim
                 // gives a spectator no target and the server no swing.

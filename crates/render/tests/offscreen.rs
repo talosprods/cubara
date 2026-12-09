@@ -73,6 +73,7 @@ fn an_offscreen_renderer_draws_what_it_is_handed_and_nothing_it_dropped() {
         trees: Vec::new(),
         tree_model: cubara_render::TreeModel::Oak,
         rise: 0.0,
+        water: None,
     };
 
     let sky = draw(&mut renderer, camera);
@@ -152,6 +153,7 @@ fn a_teleport_across_the_anchor_grid_leaves_the_frame_unchanged() {
             trees: Vec::new(),
             tree_model: cubara_render::TreeModel::Oak,
             rise: 0.0,
+            water: None,
         }
     };
 
@@ -265,6 +267,7 @@ fn rebase_cost_report() {
             trees,
             tree_model: cubara_render::TreeModel::Oak,
             rise: 0.0,
+            water: None,
         })
     })
     .collect();

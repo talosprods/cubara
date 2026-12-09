@@ -27,6 +27,7 @@ use crate::render::{
 use crate::text::font;
 use crate::text::TextRenderer;
 use crate::trees::{TreeModel, TreeModels};
+use crate::water::{self, WaterArena};
 
 /// The sky colour a frame clears to.
 const CLEAR_COLOR: wgpu::Color = wgpu::Color {
@@ -51,6 +52,12 @@ pub struct Encoded {
     /// Far trees drawn (handed to the GPU, which drops those off screen or
     /// faded out): none when their block was skipped.
     pub far_trees: u32,
+    /// The voxel water's one draw was encoded (issue #341): only for a
+    /// frame that holds water.
+    pub water: bool,
+    /// The under-water tint was drawn: only for a frame whose eye is in
+    /// water.
+    pub tint: bool,
 }
 
 /// What one frame draws, beyond the camera (already uploaded via
@@ -110,6 +117,9 @@ pub struct SceneFrame<'a> {
     /// the app passes both numbers (`ARCHITECTURE.md` Rule 3, the same
     /// boundary [`HotbarView`] draws).
     pub health: Option<HealthView>,
+    /// The voxel water (issue #341), or `None` to draw none: one
+    /// translucent draw after everything opaque, and the view from within.
+    pub water: Option<WaterFrame<'a>>,
     /// Whether to draw the crosshair at the centre of the screen.
     ///
     /// The caller decides, because only it knows whether the player is looking
@@ -121,6 +131,22 @@ pub struct SceneFrame<'a> {
     /// for GPU/frame timing; the window and headless paths pass `None` so
     /// this changes nothing about what either draws.
     pub gpu_timestamps: Option<GpuTimestamps<'a>>,
+}
+
+/// The voxel water of a frame (issue #341): what holds it, and the two
+/// things about the frame's view that change how it is drawn
+/// ([`water::WaterView`]).
+///
+/// [`SceneRenderer::encode_scene`] writes what follows from them into the
+/// frame's uniform, over what [`SceneRenderer::set_camera`] put there: so a
+/// frame's water, its haze and its tint cannot disagree, and `set_camera`
+/// comes first, as it does every frame.
+#[derive(Clone, Copy)]
+pub struct WaterFrame<'a> {
+    /// Every resident node's water, rebased to the frame's anchor.
+    pub arena: &'a WaterArena,
+    /// Whether the eye is in water, and where the far terrain joins.
+    pub view: water::WaterView,
 }
 
 /// Where [`SceneRenderer::encode_scene`] writes the two timestamps bracketing
@@ -309,9 +335,14 @@ impl DissolvePipelines {
     }
 }
 
-/// A lighting rebuild, landed: the lighting, the mesh pipeline built with
-/// it, and the dissolve's two if there are any.
-type Rebuilt = (Lighting, wgpu::RenderPipeline, Option<DissolvePipelines>);
+/// A lighting rebuild, landed: the lighting, the mesh pipeline and the
+/// water's built with it, and the dissolve's two if there are any.
+struct Rebuilt {
+    lighting: Lighting,
+    mesh: wgpu::RenderPipeline,
+    water: wgpu::RenderPipeline,
+    dissolve: Option<DissolvePipelines>,
+}
 
 /// Owns everything a frame needs that is not the geometry or the camera pose:
 /// the pipeline, the camera uniform, the depth buffer, and the debug-text overlay.
@@ -337,6 +368,17 @@ pub struct SceneRenderer {
     /// pipeline is `pipeline` with another shader, so it is rebuilt wherever
     /// that one is, with the same constants.
     dissolve: Option<Dissolve>,
+    /// The voxel water's pipeline (issue #341; `water.wgsl`), its shader
+    /// and layout: lit by the mesh pipeline's constants, so rebuilt wherever
+    /// that one is, and swapped in with it.
+    water_pipeline: wgpu::RenderPipeline,
+    water_shader: wgpu::ShaderModule,
+    water_layout: wgpu::PipelineLayout,
+    /// The water block's layer of the block texture array: a constant of
+    /// the water pipeline.
+    water_layer: u32,
+    /// The under-water tint's pipeline (`tint.wgsl`): built once.
+    tint_pipeline: wgpu::RenderPipeline,
     format: wgpu::TextureFormat,
     /// A lighting rebuild in flight on a background thread, if
     /// [`set_lighting`](Self::set_lighting) has kicked one off since the
@@ -400,7 +442,9 @@ impl SceneRenderer {
     /// [`crate::render::load_mesh_assets`] — `SceneRenderer` only binds it,
     /// it doesn't know about the registry that produced it. `tree_models`
     /// is the same story (issue #332, R2): built by the caller
-    /// ([`crate::render::load_tree_models`]), bound here.
+    /// ([`crate::render::load_tree_models`]), bound here. `water_layer` is
+    /// the layer of that array the water is drawn with
+    /// ([`crate::MeshAssets::water_layer`]).
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         device: &wgpu::Device,
@@ -411,6 +455,7 @@ impl SceneRenderer {
         texture_view: &wgpu::TextureView,
         texture_sampler: &wgpu::Sampler,
         tree_models: TreeModels,
+        water_layer: u32,
     ) -> Self {
         let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("camera-uniform"),
@@ -494,6 +539,16 @@ impl SceneRenderer {
             &textures_bgl,
             &constants,
         );
+        let (water_shader, water_layout) =
+            water::build_water_shader_and_layout(device, &camera_bgl, &origins_bgl, &textures_bgl);
+        let water_pipeline = water::build_water_pipeline_from_module(
+            device,
+            format,
+            &water_shader,
+            &water_layout,
+            &water::pipeline_constants(&constants, water_layer),
+        );
+        let tint_pipeline = water::build_tint_pipeline(device, format);
 
         Self {
             pipeline,
@@ -501,6 +556,11 @@ impl SceneRenderer {
             mesh_shader,
             mesh_layout,
             dissolve: None,
+            water_pipeline,
+            water_shader,
+            water_layout,
+            water_layer,
+            tint_pipeline,
             format,
             lighting_rebuild: None,
             camera_buffer,
@@ -621,6 +681,13 @@ impl SceneRenderer {
                     &constants,
                 );
             }
+            self.water_pipeline = water::build_water_pipeline_from_module(
+                device,
+                self.format,
+                &self.water_shader,
+                &self.water_layout,
+                &water::pipeline_constants(&constants, self.water_layer),
+            );
             self.lighting_rebuild = None;
         }
     }
@@ -675,10 +742,20 @@ impl SceneRenderer {
             .as_ref()
             .map(|d| (d.shader.clone(), d.layout.clone()));
         let (width, height) = (self.width, self.height);
+        let water_shader = self.water_shader.clone();
+        let water_layout = self.water_layout.clone();
+        let water_layer = self.water_layer;
         std::thread::spawn(move || {
             let constants = mesh_pipeline_constants(&lighting, width, height);
-            let pipeline =
+            let mesh =
                 build_mesh_pipeline_from_module(&device, format, &shader, &layout, &constants);
+            let water = water::build_water_pipeline_from_module(
+                &device,
+                format,
+                &water_shader,
+                &water_layout,
+                &water::pipeline_constants(&constants, water_layer),
+            );
             let dissolve = dissolve.map(|d| {
                 DissolvePipelines::build(
                     &device,
@@ -688,7 +765,12 @@ impl SceneRenderer {
                     &constants,
                 )
             });
-            let _ = tx.send((lighting, pipeline, dissolve));
+            let _ = tx.send(Rebuilt {
+                lighting,
+                mesh,
+                water,
+                dissolve,
+            });
         });
     }
 
@@ -737,13 +819,14 @@ impl SceneRenderer {
         }
     }
 
-    /// Swap a finished lighting rebuild in: both pipelines at once, so the
+    /// Swap a finished lighting rebuild in: every pipeline at once, so the
     /// nodes of a dissolving swap are never lit by another lighting than
-    /// their neighbours.
-    fn land(&mut self, (lighting, pipeline, dissolve): Rebuilt) {
-        self.pipeline = pipeline;
-        self.pipeline_lighting = lighting;
-        if let (Some(d), Some(pipelines)) = (&mut self.dissolve, dissolve) {
+    /// their neighbours, nor the water by another than its shore.
+    fn land(&mut self, rebuilt: Rebuilt) {
+        self.pipeline = rebuilt.mesh;
+        self.water_pipeline = rebuilt.water;
+        self.pipeline_lighting = rebuilt.lighting;
+        if let (Some(d), Some(pipelines)) = (&mut self.dissolve, rebuilt.dissolve) {
             d.pipelines = pipelines;
         }
     }
@@ -830,6 +913,7 @@ impl SceneRenderer {
             hotbar,
             panel,
             health,
+            water,
             crosshair,
             gpu_timestamps,
         } = frame;
@@ -898,6 +982,30 @@ impl SceneRenderer {
                 0,
                 bytemuck::bytes_of(&OutlineUniform::new(block, anchor)),
             );
+        }
+        // What the frame's water asks of the uniform (issue #341), over what
+        // `set_camera` wrote: where the water turns opaque toward the far
+        // terrain, and, with the eye in water, the haze of water in place of
+        // the air's. Fields the vertex stages read, so the eye can cross the
+        // surface on any frame with no pipeline rebuilt (decision 5).
+        if let Some(w) = &water {
+            debug_assert_eq!(
+                w.arena.anchor(),
+                anchor,
+                "the water was rebased to a different anchor than the frame draws with"
+            );
+            queue.write_buffer(
+                &self.camera_buffer,
+                FrameUniform::WATER_OFFSET,
+                bytemuck::bytes_of(&water::join_uniform(w.view.join)),
+            );
+            if w.view.under_water {
+                queue.write_buffer(
+                    &self.camera_buffer,
+                    FrameUniform::HAZE_OFFSET,
+                    bytemuck::bytes_of(&water::under_water_haze().uniform()),
+                );
+            }
         }
         {
             // Pass-scoped, not the encoder-level `write_timestamp` pair this
@@ -1121,6 +1229,27 @@ impl SceneRenderer {
                 pass.set_bind_group(1, &self.outline_bind_group, &[]);
                 pass.set_vertex_buffer(0, self.outline_vertex_buffer.slice(..));
                 pass.draw(0..OUTLINE_CUBE_EDGES.len() as u32, 0..1);
+            }
+
+            // The voxel water (issue #341), after everything that writes
+            // depth: one direct draw of every node's water, blended over
+            // what is behind it and hidden by what is in front. It writes no
+            // depth itself and is not sorted (decision 3). Gated like the
+            // blocks above it: a frame with no water binds nothing for it.
+            if let Some(w) = water.filter(|w| w.arena.drawn_indices() > 0) {
+                pass.set_pipeline(&self.water_pipeline);
+                pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                pass.set_bind_group(1, w.arena.origins_bind_group(), &[]);
+                pass.set_bind_group(2, &self.texture_bind_group, &[]);
+                w.arena.encode(&mut pass);
+                encoded.water = true;
+            }
+            // The tint of water over everything, last, while the eye is in
+            // it (decision 5): one draw, and none on any other frame.
+            if water.is_some_and(|w| w.view.under_water) {
+                pass.set_pipeline(&self.tint_pipeline);
+                pass.draw(0..3, 0..1);
+                encoded.tint = true;
             }
         }
 

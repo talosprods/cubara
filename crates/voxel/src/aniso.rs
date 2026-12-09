@@ -25,9 +25,9 @@
 //! [`AnisoChunk`] (level > 0), not a rewrite of either.
 
 use crate::block::BlockId;
-use crate::mesh::Mesh;
+use crate::mesh::{Mesh, NodeMesh};
 use crate::storage::ChunkStorage;
-use crate::voxel::{greedy_mesh_morph, Chunk, MeshContext, MorphColumns};
+use crate::voxel::{greedy_mesh_morph, Beside, Chunk, MeshContext, MorphColumns};
 
 /// A rectangular node lattice with independent per-axis cell counts and a
 /// fixed per-axis vertex-position scale (R1b). Never used for level 0, which
@@ -262,21 +262,34 @@ impl AnisoChunk {
         occluded: impl Fn(i32, i32, i32) -> bool,
         may_be_solid: impl Fn(i32, i32, i32) -> bool,
     ) -> Mesh {
-        self.build_mesh_morph(ctx, occluded, may_be_solid, |_, _, _| false, None)
+        self.build_mesh_morph(
+            ctx,
+            occluded,
+            may_be_solid,
+            |_, _, _| false,
+            |_, _, _| Beside::Open,
+            None,
+        )
+        .opaque
     }
 
     /// [`build_mesh_with_neighbours`](Self::build_mesh_with_neighbours),
     /// with the distance morph baked in where `morph` is given (issue #380's
     /// study, [`MorphColumns`]). Only a lattice drawn on block rows can
     /// morph: `None` is used for any other.
+    ///
+    /// Both meshes ([`NodeMesh`], issue #341), like
+    /// [`Chunk::build_mesh_morph`]: `beside` is asked in the mesh lattice's
+    /// coordinates, as `occluded` is.
     pub fn build_mesh_morph(
         &self,
         ctx: &MeshContext,
         occluded: impl Fn(i32, i32, i32) -> bool,
         may_be_solid: impl Fn(i32, i32, i32) -> bool,
         outside_solid: impl Fn(i32, i32, i32) -> bool,
+        beside: impl Fn(i32, i32, i32) -> Beside,
         morph: Option<&MorphColumns>,
-    ) -> Mesh {
+    ) -> NodeMesh {
         let dims = self.mesh_dims().map(|n| n as i32);
         let scale = self.mesh_scale();
         greedy_mesh_morph(
@@ -286,6 +299,7 @@ impl AnisoChunk {
             occluded,
             may_be_solid,
             outside_solid,
+            beside,
             ctx,
             morph.filter(|_| scale[1] == 1),
         )
@@ -376,26 +390,37 @@ impl NodeChunk {
         occluded: impl Fn(i32, i32, i32) -> bool,
         may_be_solid: impl Fn(i32, i32, i32) -> bool,
     ) -> Mesh {
-        self.build_mesh_morph(ctx, occluded, may_be_solid, |_, _, _| false, None)
+        self.build_mesh_morph(
+            ctx,
+            occluded,
+            may_be_solid,
+            |_, _, _| false,
+            |_, _, _| Beside::Open,
+            None,
+        )
+        .opaque
     }
 
     /// [`build_mesh_with_neighbours`](Self::build_mesh_with_neighbours),
     /// with the distance morph baked in where `morph` is given (issue #380's
-    /// study, [`MorphColumns`]).
+    /// study, [`MorphColumns`]) -- the whole pass, the node's opaque mesh
+    /// and its water ([`NodeMesh`], issue #341), with `beside` the
+    /// neighbours' word on the cells just outside it ([`Beside`]).
     pub fn build_mesh_morph(
         &self,
         ctx: &MeshContext,
         occluded: impl Fn(i32, i32, i32) -> bool,
         may_be_solid: impl Fn(i32, i32, i32) -> bool,
         outside_solid: impl Fn(i32, i32, i32) -> bool,
+        beside: impl Fn(i32, i32, i32) -> Beside,
         morph: Option<&MorphColumns>,
-    ) -> Mesh {
+    ) -> NodeMesh {
         match self {
             NodeChunk::Uniform(c) => {
-                c.build_mesh_morph(ctx, occluded, may_be_solid, outside_solid, morph)
+                c.build_mesh_morph(ctx, occluded, may_be_solid, outside_solid, beside, morph)
             }
             NodeChunk::Aniso(a) => {
-                a.build_mesh_morph(ctx, occluded, may_be_solid, outside_solid, morph)
+                a.build_mesh_morph(ctx, occluded, may_be_solid, outside_solid, beside, morph)
             }
         }
     }
@@ -515,8 +540,9 @@ mod tests {
     /// The first holds water up to row 5, the second none. Above the
     /// ground's top the first is water through row 5 and air from 6 -- in
     /// the stored row that holds the top and in the one above it alike --
-    /// and the second is air. Water is not solid, so nothing of it is
-    /// meshed: the mesh is the ground's.
+    /// and the second is air. Water is not solid, so the opaque mesh is the
+    /// ground's (and this registry does not know the id, so there is no
+    /// water mesh either: `the_water_over_a_cut_lattice_is_meshed_to_the_block`).
     #[test]
     fn water_stands_over_a_cut_column_to_the_block() {
         let water = BlockId(7);
@@ -538,7 +564,7 @@ mod tests {
         assert_eq!(
             wet.build_mesh(&ctx).vertices,
             dry.build_mesh(&ctx).vertices,
-            "water is not meshed until it is drawn (#341)"
+            "water is not solid: the opaque mesh is the ground's"
         );
         // A lattice of nothing but water over tops under it is not empty.
         let sea = AnisoChunk::from_fn([1, 2, 1], [8, 4, 8], |_, _, _| BlockId::AIR)
@@ -662,5 +688,87 @@ mod tests {
                 .triangle_count(),
             12
         );
+    }
+
+    /// Issue #341: the water over a cut lattice's columns is meshed where
+    /// [`AnisoChunk::drawn`] says it stands, in blocks. Two columns of cells
+    /// eight blocks wide, ground up to block row 2; the first holds water
+    /// through row 5. Its surface is one face over the whole cell, one above
+    /// the water's top block and lowered; toward the dry column it shows a
+    /// side, the row that holds the surface apart from the rows under it;
+    /// and the rest of the sea is beside it, so no face on the border.
+    #[test]
+    fn the_water_over_a_cut_lattice_is_meshed_to_the_block() {
+        let material = |name: &str, solid: bool, pass| {
+            (
+                std::path::PathBuf::from(format!("{name}.ron")),
+                Material {
+                    pass,
+                    name: name.to_string(),
+                    solid,
+                    faces: Faces::All("any".to_string()),
+                    shapes: vec![Shape::Full],
+                    drops: DropRule::SameName,
+                    requires_tier: 0,
+                    hardness: Some(1),
+                    interact: Interact::None,
+                },
+            )
+        };
+        let registry = crate::registry::BlockRegistry::from_materials(vec![
+            material("cubara:stone", true, crate::RenderPass::Opaque),
+            material("cubara:water", false, crate::RenderPass::Water),
+        ])
+        .expect("fixture registry is valid");
+        let water = registry.id_of("cubara:water").expect("water");
+        let ctx = MeshContext {
+            registry: &registry,
+            layer_of: &zero_layer,
+        };
+        let wet = AnisoChunk::from_fn([2, 2, 1], [8, 4, 8], |_, _, _| BlockId::STONE)
+            .with_tops(vec![2, 2])
+            .with_water(water, vec![5, NO_WATER]);
+        let mesh = wet.build_mesh_morph(
+            &ctx,
+            |_, _, _| false,
+            |_, _, _| true,
+            |_, _, _| false,
+            |_, _, _| Beside::Water,
+            None,
+        );
+        let span = |q: &[crate::Vertex], k: fn(&crate::Vertex) -> u32| {
+            [
+                q.iter().map(k).min().unwrap(),
+                q.iter().map(k).max().unwrap(),
+            ]
+        };
+        let mut quads: Vec<_> = mesh
+            .water
+            .vertices
+            .chunks(4)
+            .map(|q| {
+                (
+                    q[0].face(),
+                    span(q, |v| v.x()),
+                    span(q, |v| v.y()),
+                    span(q, |v| v.z()),
+                    q.iter().map(|v| v.drop_16ths()).max().unwrap(),
+                )
+            })
+            .collect();
+        quads.sort_by_key(|&(f, x, y, z, _)| (f as u32, x, y, z));
+        let drop = crate::WATER_SURFACE_DROP_16THS;
+        assert_eq!(
+            quads,
+            vec![
+                (crate::Face::PosX, [8, 8], [3, 5], [0, 8], 0),
+                (crate::Face::PosX, [8, 8], [5, 6], [0, 8], drop),
+                (crate::Face::PosY, [0, 8], [6, 6], [0, 8], drop),
+            ]
+        );
+        // The ground under it is drawn as it is with no water over it.
+        let dry = AnisoChunk::from_fn([2, 2, 1], [8, 4, 8], |_, _, _| BlockId::STONE)
+            .with_tops(vec![2, 2]);
+        assert_eq!(mesh.opaque.vertices, dry.build_mesh(&ctx).vertices);
     }
 }

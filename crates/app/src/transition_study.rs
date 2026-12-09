@@ -279,6 +279,7 @@ impl Scene {
             trees: b.trees.clone(),
             tree_model: b.model,
             rise: 0.0,
+            water: None,
         })
     }
 }

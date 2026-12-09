@@ -530,6 +530,21 @@ impl WorldSnapshot {
         self.worldgen.cell_draws_solid(cell, y, v)
     }
 
+    /// Whether a node of the coarse `level` holds water at block row `y` of
+    /// `cell`, where [`certainly_solid_at_v`](Self::certainly_solid_at_v)
+    /// says it does not draw the block solid
+    /// ([`WorldGen::cell_holds_water`]): what `cubara_world::mesh` asks of a
+    /// coarse neighbour to know where a node's water goes on past its
+    /// border (issue #341). The generator alone, like the node.
+    pub fn water_at_v(&self, y: i32, level: u32, cell: &crate::worldgen::CellGround) -> bool {
+        debug_assert!(
+            level >= 1 && cell.w == 1 << level,
+            "a cell of level {level}"
+        );
+        let v = crate::node::NodeKey::new(level, [0, 0, 0]).cell_height_blocks();
+        crate::worldgen::WorldGen::cell_holds_water(cell, y, v)
+    }
+
     /// Cast a ray through the world (terrain + edits) and return the first solid
     /// block hit (see [`raycast`](crate::raycast)) — the basis for targeting a block
     /// to break/place.

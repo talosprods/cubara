@@ -99,12 +99,8 @@ const TAN_HALF_FOV: f32 = 0.5773502691896257;
 @group(2) @binding(0) var block_textures: texture_2d_array<f32>;
 @group(2) @binding(1) var block_sampler: sampler;
 
-struct VsIn {
-    @location(0) packed0: u32,
-    @location(1) packed1: u32,
-    @location(2) packed2: u32,
-    @location(3) packed3: u32,
-};
+// `VsIn`, the packed vertex, and what every shader reads of it alike are
+// `vertex_decode.wgsl`'s (prepended, `haze.rs`), with `FACE_NORMALS`.
 
 struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
@@ -127,41 +123,28 @@ struct VsOut {
     @location(3) @interpolate(flat) layers: u32,
 };
 
-// Indexed by the packed `face` field (3 bits) -- always one of the six axis
-// directions, since greedy-meshed voxel faces never point anywhere else.
-const FACE_NORMALS = array<vec3<f32>, 6>(
-    vec3<f32>(1.0, 0.0, 0.0),
-    vec3<f32>(-1.0, 0.0, 0.0),
-    vec3<f32>(0.0, 1.0, 0.0),
-    vec3<f32>(0.0, -1.0, 0.0),
-    vec3<f32>(0.0, 0.0, 1.0),
-    vec3<f32>(0.0, 0.0, -1.0),
-);
-
 // `CRACK_SEAL`, how far a corner moves out of its quad, is `face.wgsl`'s:
 // the far terrain's blocks seal their T-junctions with the same number.
 
 @vertex
 fn vs_main(in: VsIn) -> VsOut {
+    // The position, the face, the tile coordinate and the node index are
+    // read by `vertex_decode.wgsl`, as `water.wgsl` reads them; what follows
+    // is the opaque mesh's own.
     // word 0: x:10 y:10 z:10 ao:2
-    let x = f32(in.packed0 & 0x3FFu);
-    let y = f32((in.packed0 >> 10u) & 0x3FFu);
-    let z = f32((in.packed0 >> 20u) & 0x3FFu);
     let ao_raw = (in.packed0 >> 30u) & 0x3u;
 
     // word 1: tex_layer:12 face:3 u:8 v:8 latent:1
     let tex_layer = in.packed1 & 0xFFFu;
-    let face = (in.packed1 >> 12u) & 0x7u;
-    let u = f32((in.packed1 >> 15u) & 0xFFu);
-    let v = f32((in.packed1 >> 23u) & 0xFFu);
+    let face = vertex_face(in);
 
     // word 2: node_index:16 corner_u:1 corner_v:1 ao_width_log2:2
     //         morph_level:2 morph_delta:10 (read below)
-    let node_index = in.packed2 & 0xFFFFu;
+    let node_index = vertex_node_index(in);
     let corner = (in.packed2 >> 16u) & 3u;
     let ao_width_log2 = (in.packed2 >> 18u) & 3u;
 
-    let local_pos = vec3<f32>(x, y, z);
+    let local_pos = vertex_local_pos(in);
     let node_origin = node_origins[node_index];
     let on_lattice = node_origin.xyz + local_pos * node_origin.w;
 
@@ -266,7 +249,7 @@ fn vs_main(in: VsIn) -> VsOut {
     out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
     out.normal = FACE_NORMALS[face];
     out.ao_haze = vec3<f32>(lit_ao, max(haze, moving_fog), blend);
-    out.uv = vec2<f32>(u, v);
+    out.uv = vertex_tile(in);
     out.layers = tex_layer | (parent_layer << 16u);
     return out;
 }

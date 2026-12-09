@@ -14,12 +14,23 @@
 /// its crack seal (`face.wgsl`), defined once and prepended to each.
 #[cfg(test)]
 pub(crate) const FACE_WGSL: &str = include_str!("shaders/face.wgsl");
-/// `haze.wgsl`, `face.wgsl` and `morph.wgsl` prepended to `mesh.wgsl`.
+/// `haze.wgsl`, `face.wgsl`, `morph.wgsl` and the packed vertex
+/// (`vertex_decode.wgsl`) prepended to `mesh.wgsl`.
 pub(crate) const MESH_WGSL: &str = concat!(
     include_str!("shaders/haze.wgsl"),
     include_str!("shaders/face.wgsl"),
     include_str!("shaders/morph.wgsl"),
+    include_str!("shaders/vertex_decode.wgsl"),
     include_str!("shaders/mesh.wgsl")
+);
+/// The voxel water's shader (issue #341; `water.wgsl`): the haze, a face's
+/// light and the packed vertex prepended, as they are to `mesh.wgsl` -- one
+/// definition of each, read by both (decision 4).
+pub(crate) const WATER_WGSL: &str = concat!(
+    include_str!("shaders/haze.wgsl"),
+    include_str!("shaders/face.wgsl"),
+    include_str!("shaders/vertex_decode.wgsl"),
+    include_str!("shaders/water.wgsl")
 );
 /// The dissolve's shader (issue #492; `dissolve.wgsl`): [`MESH_WGSL`] with
 /// its two entry points made plain functions and a node's cover added to

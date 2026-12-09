@@ -27,7 +27,7 @@ use crate::materials::{self, MeshAssets};
 use crate::scene::{SceneFrame, SceneRenderer};
 use crate::uploads::{Leaving, Sink, Uploads};
 
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// Camera near/far planes. See `FAR_PLANE` for why the far one is so large.
 const NEAR_PLANE: f32 = 0.1;
@@ -493,6 +493,11 @@ pub struct FrameUniform {
     /// level's morph on its own. `[0].w` is the metric's vertical squash,
     /// `[1].w` its vertical shift ([`MorphParams::shift`]).
     morph_eye: [[f32; 4]; 4],
+    /// [`crate::water::join_uniform`]: the distances between which the
+    /// voxel water turns opaque toward the far terrain (issue #341). Only
+    /// `water.wgsl` reads it; all zero, "no join", until a frame with water
+    /// writes it ([`crate::scene::WaterFrame`]).
+    water: [f32; 4],
 }
 
 /// A morph band no metric reaches: the level does not morph.
@@ -577,8 +582,16 @@ impl FrameUniform {
             anchor: anchor::anchor_f32(anchor),
             morph_band: MorphParams::OFF.band_uniform(),
             morph_eye: [[eye.x, eye.y, eye.z, 1.0]; 4],
+            water: [0.0; 4],
         }
     }
+
+    /// Where `haze` lies in the buffer, for a write of it alone: a frame
+    /// whose eye is in water is hazed as water hazes (issue #341).
+    pub(crate) const HAZE_OFFSET: u64 = std::mem::offset_of!(FrameUniform, haze) as u64;
+
+    /// Where `water` lies in the buffer, for a write of it alone.
+    pub(crate) const WATER_OFFSET: u64 = std::mem::offset_of!(FrameUniform, water) as u64;
 
     /// Where `fog` lies in the buffer, for a write of it alone.
     pub(crate) const FOG_OFFSET: u64 = std::mem::offset_of!(FrameUniform, fog) as u64;
@@ -867,6 +880,13 @@ pub struct Renderer {
     adapter_name: String,
     /// All resident node geometry in shared buffers, drawn with one indirect submit.
     arena: ChunkArena,
+    /// Every resident node's water (issue #341), drawn with one direct
+    /// draw after everything opaque; fed by the same uploads as `arena`.
+    water: crate::water::WaterArena,
+    /// What the caller last said of the frame's view of the water
+    /// ([`set_water_view`](Self::set_water_view)): whether the eye is in
+    /// it, and how far off the far terrain joins.
+    water_view: crate::water::WaterView,
     /// The far terrain beyond the voxels (`docs/PROPOSAL_FAR_VIEW.md`): its
     /// patches are the caller's to choose ([`far_insert`](Self::far_insert),
     /// [`far_remove`](Self::far_remove)); this only culls and draws them.
@@ -1158,6 +1178,7 @@ impl Renderer {
             &tex_view,
             &tex_sampler,
             tree_models,
+            mesh_assets.water_layer(),
         );
 
         let aspect = width as f32 / height as f32;
@@ -1166,6 +1187,7 @@ impl Renderer {
         let frustum = Frustum::from_view_proj(camera.view_proj(aspect, anchor));
 
         let arena = ChunkArena::new(&device, multi_draw, anchor, arena_capacity);
+        let water = crate::water::WaterArena::new(&device, anchor);
         let far = crate::far::FarTerrain::new(
             &device,
             &queue,
@@ -1198,6 +1220,8 @@ impl Renderer {
             last_rebase: None,
             adapter_name,
             arena,
+            water,
+            water_view: crate::water::WaterView::default(),
             far,
             far_trees,
             far_tree_density: Vec::new(),
@@ -1510,6 +1534,7 @@ impl Renderer {
     pub fn clear_nodes(&mut self) {
         self.uploads.clear();
         self.arena.clear();
+        self.water.clear(&self.queue);
         self.trees.clear();
         self.fades.clear();
         self.rising_trees.clear();
@@ -1519,6 +1544,21 @@ impl Renderer {
     /// (issue #434), and how often it was too small.
     pub fn arena_usage(&self) -> crate::ArenaUsage {
         self.arena.usage()
+    }
+
+    /// How much water is resident, and how often the water arena was too
+    /// small for a node's (issue #341).
+    pub fn water_usage(&self) -> crate::water::WaterUsage {
+        self.water.usage()
+    }
+
+    /// What the frames from now on are told of their view of the water
+    /// (issue #341): whether the eye is in water -- the world's to say, and
+    /// the caller asks it -- and how far from the eye the far terrain takes
+    /// over from the voxels, which is the caller's ring schedule's to say
+    /// (Rule 3).
+    pub fn set_water_view(&mut self, view: crate::water::WaterView) {
+        self.water_view = view;
     }
 
     /// Make the arena over for a selection that needs `capacity` -- the
@@ -1531,6 +1571,7 @@ impl Renderer {
         self.fades.clear();
         self.rising_trees.clear();
         self.arena.reset_with_capacity(&self.device, capacity);
+        self.water.clear(&self.queue);
     }
 
     /// The window this renders to. Only the game asks, and the game always
@@ -1667,6 +1708,7 @@ impl Renderer {
         let budget = crate::uploads::upload_budget(last_frame);
         let mut sink = ArenaSink {
             arena: &mut self.arena,
+            water: &mut self.water,
             trees: &mut self.trees,
             queue: &self.queue,
             swapped_out: &mut self.swapped_out,
@@ -1867,6 +1909,10 @@ impl Renderer {
                     hotbar,
                     panel,
                     health,
+                    water: Some(crate::scene::WaterFrame {
+                        arena: &self.water,
+                        view: self.water_view,
+                    }),
                     crosshair,
                     // The window's GPU work for F3 (issue #425): the same
                     // pass-scoped timestamps `--bench` reads.
@@ -1987,6 +2033,7 @@ impl Renderer {
                 camera.eye,
                 &self.queue,
                 &mut self.arena,
+                &mut self.water,
                 &mut self.trees,
                 Some(&mut self.far),
             )
@@ -3041,6 +3088,11 @@ pub fn build_outline_pipeline(
 /// fields at once.
 struct ArenaSink<'a> {
     arena: &'a mut ChunkArena,
+    /// Where a node's water goes (issue #341): placed with its blocks,
+    /// and freed the moment the node is asked to leave -- water does not
+    /// slide out, and what is drawn of it meanwhile is the water arena's
+    /// own rule ([`crate::water`]).
+    water: &'a mut crate::water::WaterArena,
     trees: &'a mut crate::trees::TreeArena,
     queue: &'a wgpu::Queue,
     /// The bounds of every node this drain stopped drawing
@@ -3070,6 +3122,23 @@ fn mesh_bytes(mesh: &cubara_voxel::Mesh) -> u64 {
         + mesh.indices.len() * std::mem::size_of::<u32>()) as u64
 }
 
+impl ArenaSink<'_> {
+    /// Put `node`'s water in the water arena in place of any it had there,
+    /// or take what it had away if it has none now (an edit drained it).
+    fn place_water(&mut self, id: NodeId, node: &MeshedNode) {
+        match &node.water {
+            Some(water) => {
+                if self.water.insert(self.queue, id, node.origin, water) {
+                    self.placed_bytes += mesh_bytes(&water.mesh);
+                }
+            }
+            None => {
+                self.water.remove(self.queue, id);
+            }
+        }
+    }
+}
+
 impl Sink<MeshedNode> for ArenaSink<'_> {
     fn try_insert(&mut self, id: NodeId, node: MeshedNode) -> Result<(), MeshedNode> {
         // Free any prior slot first -- and the trees that pointed
@@ -3089,6 +3158,14 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
         // requeued. Cheap either way -- a node's own tree list
         // is at most a handful of positions.
         let (trees, tree_model) = (node.trees.clone(), node.tree_model);
+        // A node of nothing but water (issue #341) has nothing for this
+        // arena: only its water is placed, below.
+        if node.mesh.indices.is_empty() {
+            self.fades.forget(id);
+            self.placed += 1;
+            self.place_water(id, &node);
+            return Ok(());
+        }
         let placed = self.arena.insert(
             self.queue,
             id,
@@ -3100,6 +3177,7 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
         if placed {
             self.placed += 1;
             self.placed_bytes += mesh_bytes(&node.mesh);
+            self.place_water(id, &node);
             // Where its slide puts it: below its place if it replaces drawn
             // nodes and rises, where it was if it slid already (#380).
             let lift = self.fades.arrive(id, node.rise, resident);
@@ -3141,8 +3219,10 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
             // Arena full: this node is not done. `Uploads::drain`
             // requeues it and keeps draining whatever else can land
             // this frame (the arena warns once per episode of being
-            // full). Whatever slide it had is over: it is not drawn.
+            // full). Whatever slide it had is over: it is not drawn -- and
+            // neither is the water it had.
             self.fades.forget(id);
+            self.water.remove(self.queue, id);
             if self.room {
                 // From here a swap's Remove applies at once (#380: space
                 // beats smoothness), so nothing it covers may be left low.
@@ -3157,6 +3237,10 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
     }
 
     fn remove(&mut self, id: NodeId, sink: f32) {
+        // The node's water leaves now, whether its blocks hold and sink
+        // first or not: what replaces it is resident (`Uploads::drain`'s
+        // rule), and its water shows the moment this one's is gone.
+        self.water.remove(self.queue, id);
         if !self.arena.contains(id) {
             self.removed += 1;
             self.fades.forget(id);
@@ -3492,10 +3576,12 @@ mod tests {
             local_aabb: crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(32.0)),
             tree_model: crate::trees::TreeModel::Oak,
             rise: 0.0,
+            water: None,
         };
         let mut swapped_out = Vec::new();
         let mut sink = ArenaSink {
             arena: &mut r.arena,
+            water: &mut r.water,
             trees: &mut r.trees,
             queue: &r.queue,
             swapped_out: &mut swapped_out,
@@ -4002,6 +4088,7 @@ mod tests {
                 trees: Vec::new(),
                 tree_model: crate::trees::TreeModel::Oak,
                 rise: 0.0,
+                water: None,
             }],
         );
         assert!(frame(&mut r), "a node in view, and its pipeline not bound");
@@ -4085,6 +4172,7 @@ mod tests {
                 trees: Vec::new(),
                 tree_model: crate::trees::TreeModel::Oak,
                 rise: 0.0,
+                water: None,
             }],
         );
         frame(&mut r);
@@ -4153,6 +4241,7 @@ mod tests {
                 trees: Vec::new(),
                 tree_model: crate::trees::TreeModel::Oak,
                 rise: 0.0,
+                water: None,
             }
         };
         let frame = |r: &mut Renderer| {
@@ -4312,8 +4401,15 @@ mod tests {
         assert_eq!(f.haze, Lighting::default().haze.uniform());
         assert_eq!(f.anchor, [4096.0, -8192.0, 1_048_576.0, 0.0]);
         // Eight vec4-sized fields after the matrix: what every shader's
-        // `Frame` struct declares, in this order.
-        assert_eq!(std::mem::size_of::<FrameUniform>(), 64 + 14 * 16);
+        // `Frame` struct declares, in this order -- then the morph's six,
+        // and the water's one (issue #341), which only `water.wgsl` declares.
+        assert_eq!(std::mem::size_of::<FrameUniform>(), 64 + 15 * 16);
+        assert_eq!(f.water, [0.0; 4], "no join until a frame with water says");
+        // The two fields a frame with water writes alone are where
+        // `water.wgsl`'s `Frame` reads them: the seventh vec4 after the
+        // matrix, and the last.
+        assert_eq!(FrameUniform::HAZE_OFFSET, 64 + 6 * 16);
+        assert_eq!(FrameUniform::WATER_OFFSET, 64 + 14 * 16);
     }
 
     /// Issue #379: the view-projection a pose yields against its anchor is
@@ -4553,6 +4649,7 @@ mod tests {
             local_aabb: crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(16.0)),
             tree_model: crate::trees::TreeModel::Oak,
             rise: 0.0,
+            water: None,
         };
         r.apply_node_updates(std::iter::empty::<Leaving>(), [node]);
         r.hold_streaming(true);

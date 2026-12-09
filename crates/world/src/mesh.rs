@@ -22,8 +22,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use cubara_voxel::{
-    build_mesh_bounded_occluded_node_morph, Aabb, BlockRegistry, ChunkCoord, Mesh, MeshContext,
-    MorphColumns, NodeChunk, ParentFaces, ParentView,
+    build_node_bounded, Aabb, Beside, BlockRegistry, ChunkCoord, Mesh, MeshContext, MorphColumns,
+    NodeChunk, ParentFaces, ParentView,
 };
 
 use crate::node::{desired_nodes, NodeKey, RingSchedule};
@@ -65,6 +65,12 @@ impl NodeGeometry {
 pub struct BuiltNode {
     pub node: NodeKey,
     pub geometry: Option<NodeGeometry>,
+    /// The node's water (issue #341): the other mesh of the same pass over
+    /// the same blocks, node-local like `geometry`'s and placed at the same
+    /// origin ([`NodeKey::world_origin`]) at a scale of 1. `None` where the
+    /// node has no water face -- and `Some` beside a `geometry` of `None`
+    /// for a node of open sea above its bed, which draws nothing else.
+    pub water: Option<Mesh>,
     /// What air joins inside each of the node's sub-blocks, for visibility
     /// culling ([`crate::visibility`]). Worked out from the same blocks the mesh
     /// was, in the same job, so the two can never describe different contents.
@@ -190,7 +196,7 @@ fn build_node_with(
     let columns = chunk
         .as_ref()
         .and_then(|_| morph_columns(world, node, blocks, parents));
-    let geometry = chunk.as_ref().and_then(|c| {
+    let (geometry, water) = chunk.as_ref().map_or((None, None), |c| {
         mesh_chunk_with(world, registry, layer_of, node, blocks, c, columns.as_ref())
     });
     // Both halves of this guard are belt-and-braces, not load-bearing on
@@ -210,6 +216,7 @@ fn build_node_with(
         node,
         links,
         geometry,
+        water,
         trees,
     }
 }
@@ -234,6 +241,9 @@ pub fn sort_batch(mut batch: Vec<BuiltNode>) -> Vec<BuiltNode> {
 /// Generate + mesh `node`'s content against `world`, resolving textures via
 /// `registry`/`layer_of` — the synchronous building block both the worker pool
 /// ([`MeshPool`]) and the whole-region helper ([`mesh_region`]) share.
+///
+/// The opaque geometry: what a census, a probe or a study of the ground
+/// reads. A node's water is beside it in [`build_node`]'s [`BuiltNode`].
 pub fn mesh_node(
     world: &WorldSnapshot,
     registry: &BlockRegistry,
@@ -269,6 +279,7 @@ pub fn mesh_node_with(
         &chunk,
         columns.as_ref(),
     )
+    .0
 }
 
 /// [`mesh_node`]'s faces as the mesher makes them, before the watertight
@@ -294,6 +305,7 @@ pub fn mesh_node_faces(
         &chunk,
         columns.as_ref(),
     )
+    .0
 }
 
 /// The distance morph's columns for `node` ([`crate::morph::node_columns`]),
@@ -332,6 +344,16 @@ fn morph_columns(
 ///   which a mesh built once cannot know; at rest, rings are the same level
 ///   across most of a border, and a node is shaded as if all were.
 ///
+/// **And for the node's water** (issue #341): whether the cell beside a cell
+/// of water at its border is more water, a bank, or open
+/// ([`beside`](Self::beside)) -- by the same reading, a neighbour of the
+/// node's own level. Water shows a face only toward what is open, so this is
+/// what keeps a sea from being cut into sheets at every node border. Where
+/// the neighbour is really drawn a level finer or coarser and the two levels
+/// disagree at a shore, a side of the water may be missing or drawn against
+/// the bank; its surface is never decided here unless water is stacked
+/// across a node's top, which generated water is not.
+///
 /// Each cell is looked up once -- a corner asks the same few cells again and
 /// again.
 pub struct NeighbourBlocks<'a> {
@@ -339,7 +361,7 @@ pub struct NeighbourBlocks<'a> {
     registry: &'a BlockRegistry,
     node: NodeKey,
     blocks: TerrainBlocks,
-    seen: std::cell::RefCell<HashMap<[i32; 3], bool>>,
+    seen: std::cell::RefCell<HashMap<[i32; 3], Beside>>,
     ground: std::cell::RefCell<BorderGround>,
 }
 
@@ -363,6 +385,12 @@ impl<'a> NeighbourBlocks<'a> {
     /// Whether the neighbour is solid at lattice cell `(gx, gy, gz)` outside
     /// the node.
     pub fn solid(&self, gx: i32, gy: i32, gz: i32) -> bool {
+        self.beside(gx, gy, gz) == Beside::Solid
+    }
+
+    /// What the neighbour holds at lattice cell `(gx, gy, gz)` outside the
+    /// node: a solid block, water, or neither.
+    pub fn beside(&self, gx: i32, gy: i32, gz: i32) -> Beside {
         *self
             .seen
             .borrow_mut()
@@ -379,10 +407,16 @@ impl<'a> NeighbourBlocks<'a> {
                     origin[2] + gz * step[2],
                 ];
                 if level == 0 {
-                    self.registry
-                        .is_solid(self.world.block_at(p[0], p[1], p[2], self.blocks))
+                    let block = self.world.block_at(p[0], p[1], p[2], self.blocks);
+                    if self.registry.is_solid(block) {
+                        Beside::Solid
+                    } else if self.registry.is_water(block) {
+                        Beside::Water
+                    } else {
+                        Beside::Open
+                    }
                 } else {
-                    coarse_cell_solid(self.world, &self.ground, p, level)
+                    coarse_cell_beside(self.world, &self.ground, p, level)
                 }
             })
     }
@@ -409,6 +443,10 @@ impl<'a> NeighbourBlocks<'a> {
 /// plane of faces the morph leaves still, and, where it splits, no
 /// T-junction between two of them either. Level 0 is drawn as the mesher
 /// makes it (§9.18 says why, and what it would cost).
+///
+/// The node's water comes out of the same pass, beside the geometry
+/// ([`BuiltNode::water`]), as the mesher makes it: the watertight pass is
+/// the opaque mesh's.
 #[allow(clippy::too_many_arguments)]
 fn mesh_chunk_with(
     world: &WorldSnapshot,
@@ -418,10 +456,14 @@ fn mesh_chunk_with(
     blocks: TerrainBlocks,
     chunk: &NodeChunk,
     columns: Option<&MorphColumns>,
-) -> Option<NodeGeometry> {
-    let mut geometry = mesh_faces_with(world, registry, layer_of, node, blocks, chunk, columns)?;
-    geometry.mesh = WATERTIGHT.drawn(node.level, geometry.mesh);
-    Some(geometry)
+) -> (Option<NodeGeometry>, Option<Mesh>) {
+    let (geometry, water) =
+        mesh_faces_with(world, registry, layer_of, node, blocks, chunk, columns);
+    let geometry = geometry.map(|mut geometry| {
+        geometry.mesh = WATERTIGHT.drawn(node.level, geometry.mesh);
+        geometry
+    });
+    (geometry, water)
 }
 
 /// How far the watertight pass goes on a coarse node's mesh (issue #469,
@@ -501,7 +543,8 @@ pub const WATERTIGHT: Watertight = if cfg!(feature = "watertight-seal") {
 
 /// [`mesh_chunk_with`]'s faces as the mesher makes them -- whole quads, as
 /// a parent's are read for the colour morph ([`parent_faces`]): the same
-/// surface, shaded the same, as the watertight mesh drawn of it.
+/// surface, shaded the same, as the watertight mesh drawn of it. And the
+/// node's water mesh, from the same pass.
 #[allow(clippy::too_many_arguments)]
 fn mesh_faces_with(
     world: &WorldSnapshot,
@@ -511,7 +554,7 @@ fn mesh_faces_with(
     blocks: TerrainBlocks,
     chunk: &NodeChunk,
     columns: Option<&MorphColumns>,
-) -> Option<NodeGeometry> {
+) -> (Option<NodeGeometry>, Option<Mesh>) {
     let ctx = MeshContext { registry, layer_of };
     let origin = node.world_origin();
     let scale = 1.0f32;
@@ -522,20 +565,22 @@ fn mesh_faces_with(
     let covered = |gx, gy, gz| border_samples(world, node, blocks, ground, [gx, gy, gz], Want::All);
     let may_be_solid =
         |gx, gy, gz| border_samples(world, node, blocks, ground, [gx, gy, gz], Want::Any);
-    let (mesh, local_aabb) = build_mesh_bounded_occluded_node_morph(
+    let built = build_node_bounded(
         chunk,
         &ctx,
         covered,
         may_be_solid,
         |gx, gy, gz| neighbours.solid(gx, gy, gz),
+        |gx, gy, gz| neighbours.beside(gx, gy, gz),
         columns,
-    )?;
-    Some(NodeGeometry {
+    );
+    let geometry = built.opaque.map(|(mesh, local_aabb)| NodeGeometry {
         mesh,
         local_aabb,
         origin,
         scale,
-    })
+    });
+    (geometry, built.water)
 }
 
 /// The faces of `parent`, indexed for the colour morph of its children
@@ -560,7 +605,7 @@ fn parent_faces(
     blocks: TerrainBlocks,
 ) -> Option<Arc<ParentFaces>> {
     let chunk = world.node_at(parent, blocks)?;
-    let geometry = mesh_faces_with(world, registry, layer_of, parent, blocks, &chunk, None)?;
+    let geometry = mesh_faces_with(world, registry, layer_of, parent, blocks, &chunk, None).0?;
     let w = parent.extent_chunks();
     Some(Arc::new(ParentFaces::from_mesh(&geometry.mesh, [w, 1, w])))
 }
@@ -703,6 +748,36 @@ fn coarse_cell_solid(
         .entry((x, z, step_h))
         .or_insert_with(|| world.cell_ground(x, z, step_h));
     world.certainly_solid_at_v(q[1], at, cell)
+}
+
+/// What the node of the coarse level `at` that holds block `q` holds there
+/// for the water beside it ([`Beside`]): solid where
+/// [`coarse_cell_solid`] says it draws the block, else water where its cell
+/// holds water at that row (`World::water_at_v`), else open.
+fn coarse_cell_beside(
+    world: &WorldSnapshot,
+    ground: &std::cell::RefCell<BorderGround>,
+    q: [i32; 3],
+    at: u32,
+) -> Beside {
+    if coarse_cell_solid(world, ground, q, at) {
+        return Beside::Solid;
+    }
+    let step_h = 1 << at;
+    let (x, z) = (
+        q[0].div_euclid(step_h) * step_h,
+        q[2].div_euclid(step_h) * step_h,
+    );
+    let ground = ground.borrow();
+    let cell = ground
+        .cells
+        .get(&(x, z, step_h))
+        .expect("the cell `coarse_cell_solid` has just read");
+    if world.water_at_v(q[1], at, cell) {
+        Beside::Water
+    } else {
+        Beside::Open
+    }
 }
 
 /// What `node`'s neighbours draw at its outside cell `g` -- coordinates in
@@ -1429,6 +1504,262 @@ mod tests {
             }
         }
         assert!(checked > 5000, "only {checked} border cells compared");
+    }
+
+    /// What a node of `level` draws at world block `p`, for the water beside
+    /// it: read off the node that holds the block, as the mesher reads it
+    /// ([`NodeChunk::drawn`]). `chunks` caches generated nodes across calls.
+    fn drawn_beside(
+        world: &WorldSnapshot,
+        registry: &BlockRegistry,
+        blocks: TerrainBlocks,
+        chunks: &mut HashMap<NodeKey, Option<NodeChunk>>,
+        level: u32,
+        p: [i32; 3],
+    ) -> Beside {
+        let size = 16 << level;
+        let node = NodeKey::new(level, p.map(|c| c.div_euclid(size)));
+        let chunk = chunks
+            .entry(node)
+            .or_insert_with(|| world.node_at(node, blocks));
+        let Some(c) = chunk.as_ref() else {
+            // A node of nothing: sky.
+            return Beside::Open;
+        };
+        let (o, scale) = (node.world_origin(), c.mesh_scale());
+        let i = |k: usize| ((p[k] - o[k]) / scale[k]) as usize;
+        let block = c.drawn(i(0), i(1), i(2));
+        if registry.is_solid(block) {
+            Beside::Solid
+        } else if registry.is_water(block) {
+            Beside::Water
+        } else {
+            Beside::Open
+        }
+    }
+
+    /// The nodes of `level` round the origin that the sea's surface runs
+    /// through, and at level 0 the ones under them, where its bed is: the
+    /// default world's origin is under a shallow sea with a shore beside it.
+    fn nodes_at_the_sea(level: u32) -> Vec<NodeKey> {
+        let size = 16 << level;
+        let ny = crate::worldgen::SEA_LEVEL.div_euclid(size);
+        let mut nodes = Vec::new();
+        for (nx, nz) in [(0, 0), (-1, 0), (0, -1), (-1, -1), (1, 0)] {
+            nodes.push(NodeKey::new(level, [nx, ny, nz]));
+            if level == 0 {
+                nodes.push(NodeKey::new(level, [nx, ny - 1, nz]));
+            }
+        }
+        nodes
+    }
+
+    /// **What a node reads beside its water is what the neighbour holds**
+    /// (issue #341): for the same-level node beside it, across every border
+    /// cell, [`NeighbourBlocks::beside`] says water, solid or open exactly
+    /// as that node's own drawn lattice has it -- at every level. Solid is
+    /// the #430 test above again, at the sea; water is what this adds, and
+    /// the rule a coarse node holds water by ([`World::water_at_v`]) is what
+    /// it holds to the nodes the generator makes.
+    #[test]
+    fn a_node_reads_the_water_its_neighbour_holds() {
+        let registry = test_registry();
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let world = World::new();
+        let mut chunks = HashMap::new();
+        for level in 0..=3u32 {
+            let mut seen = [0usize; 3];
+            for a in nodes_at_the_sea(level) {
+                if world.node_at(a, blocks).is_none() {
+                    continue;
+                }
+                let reads = NeighbourBlocks::new(&world, &registry, a, blocks);
+                let (o, w) = (a.world_origin(), a.extent_chunks());
+                let n = 16 * w;
+                // Every cell one step outside the node on one axis.
+                for axis in 0..3usize {
+                    let (b, c) = ((axis + 1) % 3, (axis + 2) % 3);
+                    let cells = |k: usize| if k == 1 { n } else { 16 };
+                    let step = |k: usize| if k == 1 { 1 } else { w };
+                    for out in [-1, cells(axis)] {
+                        for i in 0..cells(b) {
+                            for j in 0..cells(c) {
+                                let mut g = [0i32; 3];
+                                g[axis] = out;
+                                g[b] = i;
+                                g[c] = j;
+                                let p = [
+                                    o[0] + g[0] * step(0),
+                                    o[1] + g[1] * step(1),
+                                    o[2] + g[2] * step(2),
+                                ];
+                                let drawn =
+                                    drawn_beside(&world, &registry, blocks, &mut chunks, level, p);
+                                assert_eq!(
+                                    reads.beside(g[0], g[1], g[2]),
+                                    drawn,
+                                    "level {level}, {a:?} reads {g:?} (block {p:?})"
+                                );
+                                seen[drawn as usize] += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            let [open, water, solid] = seen;
+            assert!(
+                open > 100 && water > 100 && solid > 100,
+                "level {level}: {open} open, {water} water and {solid} solid cells compared"
+            );
+        }
+    }
+
+    /// **A sea is drawn once** (issue #341, decision 1, across node
+    /// borders): the water faces a node's mesh holds are exactly the faces
+    /// between a cell of its water and a cell that is neither water nor
+    /// solid, with the cell beside it read off the node that draws it --
+    /// the neighbour, at a border. No face toward more water or toward the
+    /// bank, so no sheet of water where two nodes of one sea meet; and no
+    /// face left out, so no side of the water open at a border either.
+    ///
+    /// Counted against an oracle that knows nothing of the mesher: every
+    /// cell of the node's lattice, and its six neighbours.
+    #[test]
+    fn a_sea_is_drawn_once_across_its_nodes() {
+        let registry = test_registry();
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let world = World::new();
+        let layer_of = |_: &str| 0;
+        let mut chunks = HashMap::new();
+        let drop = cubara_voxel::WATER_SURFACE_DROP_16THS;
+        for level in 0..=3u32 {
+            let (mut tops, mut others) = (0usize, 0usize);
+            for node in nodes_at_the_sea(level) {
+                let built = build_node(&world, &registry, &layer_of, node, blocks);
+                let (o, w) = (node.world_origin(), node.extent_chunks());
+                let step = [w, 1, w];
+                let cells = [16, 16 * w, 16];
+                let at = |g: [i32; 3]| [o[0] + g[0] * w, o[1] + g[1], o[2] + g[2] * w];
+                // The oracle: per direction, the cells of water that face
+                // an open cell.
+                let mut want: HashMap<(cubara_voxel::Face, [i32; 3]), bool> = HashMap::new();
+                for gx in 0..cells[0] {
+                    for gy in 0..cells[1] {
+                        for gz in 0..cells[2] {
+                            let g = [gx, gy, gz];
+                            let mut kind = |g| {
+                                drawn_beside(&world, &registry, blocks, &mut chunks, level, at(g))
+                            };
+                            if kind(g) != Beside::Water {
+                                continue;
+                            }
+                            let surface = kind([gx, gy + 1, gz]) != Beside::Water;
+                            for axis in 0..3usize {
+                                for sign in [1i8, -1] {
+                                    let mut to = g;
+                                    to[axis] += sign as i32;
+                                    if kind(to) == Beside::Open {
+                                        let face = cubara_voxel::Face::from_axis_sign(axis, sign);
+                                        want.insert((face, g), surface);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // The mesh: every cell each quad covers.
+                let mut drawn = 0usize;
+                for q in built
+                    .water
+                    .as_ref()
+                    .map_or(&[][..], |m| &m.vertices[..])
+                    .chunks(4)
+                {
+                    let face = q[0].face();
+                    let axis = face as usize / 2;
+                    let sign = match face {
+                        cubara_voxel::Face::PosX
+                        | cubara_voxel::Face::PosY
+                        | cubara_voxel::Face::PosZ => 1,
+                        _ => -1,
+                    };
+                    let lo = |k: usize, f: fn(&cubara_voxel::Vertex) -> u32| {
+                        q.iter().map(f).min().unwrap() as i32 / step[k]
+                    };
+                    let hi = |k: usize, f: fn(&cubara_voxel::Vertex) -> u32| {
+                        q.iter().map(f).max().unwrap() as i32 / step[k]
+                    };
+                    let (lo, hi) = (
+                        [lo(0, |v| v.x()), lo(1, |v| v.y()), lo(2, |v| v.z())],
+                        [hi(0, |v| v.x()), hi(1, |v| v.y()), hi(2, |v| v.z())],
+                    );
+                    // The cells behind the face: on its own axis, the one
+                    // the plane closes.
+                    let range = |k: usize| {
+                        if k != axis {
+                            lo[k]..hi[k]
+                        } else if sign == 1 {
+                            lo[k] - 1..lo[k]
+                        } else {
+                            lo[k]..lo[k] + 1
+                        }
+                    };
+                    let top_y = q.iter().map(|v| v.y()).max().unwrap();
+                    for gx in range(0) {
+                        for gy in range(1) {
+                            for gz in range(2) {
+                                let g = [gx, gy, gz];
+                                let surface = want.remove(&(face, g)).unwrap_or_else(|| {
+                                    panic!(
+                                        "level {level}, {node:?}: a water face {face:?} at cell \
+                                         {g:?} (block {:?}) that is not between water and open",
+                                        at(g)
+                                    )
+                                });
+                                // Lowered where the cell holds the surface.
+                                for v in q {
+                                    let lowered = match face {
+                                        cubara_voxel::Face::PosY => surface,
+                                        cubara_voxel::Face::NegY => false,
+                                        _ => surface && v.y() == top_y,
+                                    };
+                                    assert_eq!(
+                                        v.drop_16ths(),
+                                        if lowered { drop } else { 0 },
+                                        "level {level}, {node:?}, {face:?} at {g:?}"
+                                    );
+                                }
+                                drawn += 1;
+                                if face == cubara_voxel::Face::PosY {
+                                    tops += 1;
+                                } else {
+                                    others += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                assert!(
+                    want.is_empty(),
+                    "level {level}, {node:?}: {} faces of water toward open cells are not \
+                     drawn ({drawn} are), e.g. {:?}",
+                    want.len(),
+                    want.keys().next()
+                );
+                // Nothing of the water is in the opaque mesh, and a node
+                // with water is not thrown away for having nothing else.
+                assert_eq!(
+                    built.water.is_some(),
+                    drawn > 0,
+                    "level {level}, {node:?}: an empty water mesh is no mesh"
+                );
+            }
+            // The sea at the origin is a small one: a level-2 node is mostly its shore.
+            assert!(
+                tops > 100,
+                "level {level}: only {tops} cells of surface among the nodes ({others} other faces)"
+            );
+        }
     }
 
     /// A block dug out right at a node's border opens a hole the neighbour
