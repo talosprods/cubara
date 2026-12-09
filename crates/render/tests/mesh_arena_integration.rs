@@ -575,3 +575,163 @@ fn a_nodes_water_comes_and_goes_with_its_blocks() {
     );
     assert_eq!(renderer.water_usage().nodes, 0);
 }
+
+/// Issue #341, decision 4: the water pass tests depth, so water behind the
+/// ground is hidden by it -- the pass comes last and writes no depth, and
+/// without the test a sea would be drawn over every hill in front of it. A
+/// sheet of water over the ground changes its frame; the same sheet under
+/// the ground changes not one pixel of it.
+#[test]
+fn the_ground_hides_the_water_behind_it() {
+    let _gpu = gpu_lifecycle::lock();
+    let world = World::new();
+    let surface = world.surface_height(8, 8);
+    let camera = cubara_render::CameraPose {
+        eye: glam::DVec3::new(8.0, surface as f64 + 24.0, 8.0),
+        look_dir: glam::Vec3::new(0.05, -1.0, 0.03),
+    };
+    let Some((mut renderer, assets)) =
+        cubara_render::Renderer::offscreen(64, 48, camera, cubara_render::ArenaCapacity::FLOOR)
+    else {
+        cubara_render::headless::skip_or_require_gpu("the_ground_hides_the_water_behind_it");
+        return;
+    };
+    let layer_of = |name: &str| assets.layers.layer_of(name);
+    let blocks = TerrainBlocks::from_registry(&assets.registry);
+    let key = cubara_world::node::NodeKey::containing(ChunkCoord::from_block(8, surface, 8), 1);
+    let id = cubara_render::NodeId {
+        level: key.level,
+        pos: key.pos,
+    };
+    let ground = || {
+        cubara_world::mesh::mesh_node(&world, &assets.registry, &layer_of, key, blocks)
+            .expect("the ground under spawn has something to draw")
+    };
+    let origin = ground().origin;
+    // The lowest ground the sky sees over the sheet's 16 x 16 columns: the
+    // sheet goes well under that, so every ray to it meets the ground first.
+    let lowest = (0..16)
+        .flat_map(|x| (0..16).map(move |z| (x, z)))
+        .map(|(x, z)| world.column(origin[0] + x, origin[2] + z).top)
+        .min()
+        .expect("sixteen by sixteen columns");
+    let under = lowest - origin[1] - 4;
+    assert!(
+        under > 0,
+        "the ground at spawn leaves no room in its node for water under it"
+    );
+    let over = surface - origin[1] + 4;
+    let node = |row: Option<i32>| {
+        let g = ground();
+        cubara_render::MeshedNode {
+            id,
+            origin: g.origin,
+            scale: g.scale,
+            mesh: g.mesh,
+            local_aabb: g.local_aabb,
+            trees: Vec::new(),
+            tree_model: cubara_render::TreeModel::Oak,
+            rise: 0.0,
+            water: row.map(|y| sea_quad_at(y as u32, Vec::new())),
+        }
+    };
+
+    renderer.apply_node_updates([], [node(None)]);
+    let dry = sea_frame(&mut renderer, camera);
+
+    // In front of the ground the sheet is in the frame ...
+    renderer.apply_node_updates([], [node(Some(over))]);
+    let above = sea_frame(&mut renderer, camera);
+    let seen = differing(&above, &dry);
+    assert!(
+        seen > 100,
+        "the sheet over the ground changed {seen} pixels"
+    );
+
+    // ... and behind it, it is drawn and nothing of it shows.
+    renderer.apply_node_updates([], [node(Some(under))]);
+    let behind = sea_frame(&mut renderer, camera);
+    assert_eq!(
+        renderer.water_usage().drawn_indices,
+        6,
+        "the sheet under the ground is not drawn at all: this would not be \
+         testing what hides it"
+    );
+    assert_eq!(
+        differing(&behind, &dry),
+        0,
+        "water behind the ground is drawn over it"
+    );
+}
+
+/// Issue #341, decision 2: the shader lowers a water vertex by the drop it
+/// carries, a sixteenth of a block for each. A wall of water seen from the
+/// side, its upper edge across the middle of the frame: with the surface's
+/// drop on its upper corners that edge is lower, and the wall covers less
+/// of the frame.
+#[test]
+fn the_water_is_drawn_lower_by_its_drop() {
+    let _gpu = gpu_lifecycle::lock();
+    // Two blocks from the wall, level with its upper edge: an eighth of a
+    // block is between two and three rows of this frame there.
+    let camera = cubara_render::CameraPose {
+        eye: glam::DVec3::new(8.0, 8.0, -2.0),
+        look_dir: glam::Vec3::new(0.0, 0.0, 1.0),
+    };
+    let Some((mut renderer, _assets)) =
+        cubara_render::Renderer::offscreen(64, 48, camera, cubara_render::ArenaCapacity::FLOOR)
+    else {
+        cubara_render::headless::skip_or_require_gpu("the_water_is_drawn_lower_by_its_drop");
+        return;
+    };
+    let id = cubara_render::NodeId {
+        level: 0,
+        pos: [0, 0, 0],
+    };
+    // The water's side toward -z: sixteen blocks wide, eight high.
+    let wall = |drop: u32| {
+        let corner = |x: u32, y: u32| {
+            let v = cubara_voxel::Vertex::new(x, y, 0, 3, cubara_voxel::Face::NegZ, 0, x, y);
+            if y == 8 {
+                v.with_drop(drop)
+            } else {
+                v
+            }
+        };
+        cubara_render::WaterMesh {
+            mesh: cubara_voxel::Mesh {
+                vertices: vec![corner(0, 0), corner(16, 0), corner(16, 8), corner(0, 8)],
+                indices: vec![0, 1, 2, 2, 3, 0],
+                ..Default::default()
+            },
+            coarser: Vec::new(),
+        }
+    };
+
+    let sky = sea_frame(&mut renderer, camera);
+    renderer.apply_node_updates([], [sea_node(id, [0, 0, 0], wall(0))]);
+    let full = sea_frame(&mut renderer, camera);
+    renderer.apply_node_updates(
+        [],
+        [sea_node(
+            id,
+            [0, 0, 0],
+            wall(cubara_voxel::WATER_SURFACE_DROP_16THS),
+        )],
+    );
+    let lowered = sea_frame(&mut renderer, camera);
+    assert_eq!(renderer.water_usage().nodes, 1);
+
+    let (wet_full, wet_lowered) = (differing(&full, &sky), differing(&lowered, &sky));
+    assert!(
+        wet_full > 1_000,
+        "the wall covers {wet_full} pixels of 3,072: about the lower half"
+    );
+    // 64 pixels across, and 0.125 blocks at 20.8 pixels a block: 2.6 rows.
+    let rows = (wet_full as f64 - wet_lowered as f64) / 64.0;
+    assert!(
+        (1.5..=3.5).contains(&rows),
+        "the lowered wall covers {rows:.2} rows less than the full one \
+         ({wet_lowered} pixels against {wet_full}): its drop is 2.6"
+    );
+}
