@@ -735,3 +735,121 @@ fn the_water_is_drawn_lower_by_its_drop() {
          ({wet_lowered} pixels against {wet_full}): its drop is 2.6"
     );
 }
+
+/// Issue #341, decision 4: the water is translucent up to half the distance
+/// the far terrain takes over at and opaque by that distance, so that the
+/// far terrain -- which draws no sea bed under a sea it does not draw
+/// either -- never shows through the last of the voxels' water. On screen:
+/// a sheet of water over the ground, and the same sheet over nothing. Seen
+/// from nearer than half the join the ground shows through it; seen from
+/// past the join the sheet's pixels are the same with the ground under it
+/// as with the sky under it.
+#[test]
+fn the_water_is_opaque_by_the_join_on_screen() {
+    let _gpu = gpu_lifecycle::lock();
+    let world = World::new();
+    let surface = world.surface_height(8, 8);
+    let camera = cubara_render::CameraPose {
+        eye: glam::DVec3::new(8.0, surface as f64 + 24.0, 8.0),
+        look_dir: glam::Vec3::new(0.05, -1.0, 0.03),
+    };
+    let Some((mut renderer, assets)) =
+        cubara_render::Renderer::offscreen(64, 48, camera, cubara_render::ArenaCapacity::FLOOR)
+    else {
+        cubara_render::headless::skip_or_require_gpu("the_water_is_opaque_by_the_join_on_screen");
+        return;
+    };
+    let layer_of = |name: &str| assets.layers.layer_of(name);
+    let blocks = TerrainBlocks::from_registry(&assets.registry);
+    let key = cubara_world::node::NodeKey::containing(ChunkCoord::from_block(8, surface, 8), 1);
+    let id = cubara_render::NodeId {
+        level: key.level,
+        pos: key.pos,
+    };
+    let g = cubara_world::mesh::mesh_node(&world, &assets.registry, &layer_of, key, blocks)
+        .expect("the ground under spawn has something to draw");
+    let origin = g.origin;
+    // The sheet clears the highest ground under it, so that every pixel of
+    // it has the ground behind it and none has the ground in front.
+    let highest = (0..16)
+        .flat_map(|x| (0..16).map(move |z| (x, z)))
+        .map(|(x, z)| world.column(origin[0] + x, origin[2] + z).top)
+        .max()
+        .expect("sixteen by sixteen columns");
+    let row = highest - origin[1] + 3;
+    let under_eye = surface + 24 - (origin[1] + row);
+    assert!(
+        (10..=22).contains(&under_eye),
+        "the sheet is {under_eye} blocks under the eye: the joins below \
+         are chosen for one between 10 and 22"
+    );
+    let sheet = || sea_quad_at(row as u32, Vec::new());
+    let over_ground = cubara_render::MeshedNode {
+        id,
+        origin,
+        scale: g.scale,
+        mesh: g.mesh,
+        local_aabb: g.local_aabb,
+        trees: Vec::new(),
+        tree_model: cubara_render::TreeModel::Oak,
+        rise: 0.0,
+        water: Some(sheet()),
+    };
+    let view = |join: Option<f32>| cubara_render::WaterView {
+        under_water: false,
+        join,
+    };
+    // Every corner of the sheet is under 26 blocks from the eye and over
+    // 10: nearer than half of 64, and past a join of 8.
+    let (near, past) = (view(Some(64.0)), view(Some(8.0)));
+
+    let sky = sea_frame(&mut renderer, camera);
+    // The sheet with nothing under it, at both distances.
+    renderer.apply_node_updates([], [sea_node(id, origin, sheet())]);
+    renderer.set_water_view(near);
+    let alone_near = sea_frame(&mut renderer, camera);
+    renderer.set_water_view(past);
+    let alone_past = sea_frame(&mut renderer, camera);
+    // The sheet's pixels: where it changed the empty frame.
+    let wet: Vec<bool> = alone_past
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(sky.as_chunks::<4>().0)
+        .map(|(a, b)| a != b)
+        .collect();
+    let sheet_pixels = wet.iter().filter(|w| **w).count();
+    assert!(sheet_pixels > 300, "the sheet covers {sheet_pixels} pixels");
+    // Of the sheet's pixels, how many `a` and `b` draw differently.
+    let differing_in_sheet = |a: &[u8], b: &[u8]| {
+        let (a, b) = (a.as_chunks::<4>().0, b.as_chunks::<4>().0);
+        (0..wet.len()).filter(|&i| wet[i] && a[i] != b[i]).count()
+    };
+
+    // The same sheet with the ground under it.
+    renderer.clear_nodes();
+    renderer.apply_node_updates([], [over_ground]);
+    renderer.set_water_view(near);
+    let ground_near = sea_frame(&mut renderer, camera);
+    renderer.set_water_view(past);
+    let ground_past = sea_frame(&mut renderer, camera);
+
+    let through = differing_in_sheet(&ground_near, &alone_near);
+    assert!(
+        through * 2 > sheet_pixels,
+        "nearer than half the join the ground shows through {through} of \
+         the sheet's {sheet_pixels} pixels"
+    );
+    assert_eq!(
+        differing_in_sheet(&ground_past, &alone_past),
+        0,
+        "past the join the ground shows through the water"
+    );
+    // And with no far terrain there is no join: the water is as it is near.
+    renderer.set_water_view(view(None));
+    assert_eq!(
+        differing(&sea_frame(&mut renderer, camera), &ground_near),
+        0,
+        "with no join the water is not as translucent as it is near the eye"
+    );
+}

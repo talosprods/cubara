@@ -156,6 +156,13 @@ mod gpu_lifecycle;
 /// `headless::render` builds the real texture array afterwards, and the two
 /// are guaranteed to agree on layer numbers (see its doc comment).
 fn render_world(world: &World, shot: Shot) -> Option<Frame> {
+    render_world_with(world, shot, true)
+}
+
+/// [`render_world`] with the world's water, as the game draws it, or with
+/// the same blocks and no water over them: what a frame owes to its water
+/// is what differs between the two.
+fn render_world_with(world: &World, shot: Shot, water: bool) -> Option<Frame> {
     let registry = real_registry();
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);
@@ -170,9 +177,17 @@ fn render_world(world: &World, shot: Shot) -> Option<Frame> {
         real_blocks(),
     )
     .into_iter()
-    .filter_map(to_meshed_node);
+    .filter_map(to_meshed_node)
+    .filter_map(|node| if water { Some(node) } else { dry(node) });
     let _gpu = gpu_lifecycle::lock();
     headless::render(meshed, shot)
+}
+
+/// `node` with no water: its blocks alone, or nothing if water was all it
+/// had.
+fn dry(mut node: MeshedNode) -> Option<MeshedNode> {
+    node.water = None;
+    (!node.mesh.indices.is_empty()).then_some(node)
 }
 
 /// Per-channel difference treated as equal. The same scene rasterises slightly
@@ -5277,3 +5292,243 @@ fn fading_wood_by_distance_report() {
         }
     }
 }
+
+// ---------------------------------------------------------------------
+// Water (issue #341, block 3.1c): one translucent draw over what is
+// behind it, and the view from under it.
+//
+// The lake at the origin of the default world is about fifty blocks
+// across, a block deep along its shores and seven where it is deepest;
+// its water's top block is at `SEA_LEVEL` (20), drawn an eighth of a
+// block under that block's top (20.875).
+// ---------------------------------------------------------------------
+
+/// A 960 x 540 frame of the world round the origin from `eye`, looking
+/// along `look`, told `water` of its view of the water.
+fn lake_shot(eye: (f64, f64, f64), look: (f32, f32, f32), water: cubara_render::WaterView) -> Shot {
+    Shot {
+        width: 960,
+        height: 540,
+        region_radius: 6,
+        camera: Some((
+            glam::DVec3::new(eye.0, eye.1, eye.2),
+            glam::Vec3::new(look.0, look.1, look.2),
+        )),
+        water,
+        ..Shot::default()
+    }
+}
+
+/// The view of an eye in the water: hazed as water hazes, and tinted.
+const UNDER_WATER: cubara_render::WaterView = cubara_render::WaterView {
+    under_water: true,
+    join: None,
+};
+
+/// Whether the world's block at `eye` is water: the scenes below that say
+/// they are under water are, by the world's own blocks.
+fn in_water(world: &World, eye: (f64, f64, f64)) -> bool {
+    let blocks = real_blocks();
+    let cell = [eye.0, eye.1, eye.2].map(|c| c.floor() as i32);
+    world.block_at(cell[0], cell[1], cell[2], blocks) == blocks.water
+}
+
+/// The pixels `with` and `without` draw differently by more than the
+/// goldens' tolerance, as `(with, without)` colours.
+fn changed_by(with: &Frame, without: &Frame) -> Vec<([u8; 3], [u8; 3])> {
+    differing_pixels(with, without)
+        .iter()
+        .filter(|p| p.delta > TOLERANCE)
+        .map(|p| (p.a, p.b))
+        .collect()
+}
+
+/// Issue #341, decisions 3 and 4: water is drawn over what is behind it and
+/// lets it through. From where a player stands on the lake's east shore
+/// (`--stand 30,0`), looking across it: the water is in the frame -- a
+/// fifth of it and more differs from the same blocks drawn dry -- and the
+/// bed is still told apart through it, the pixels that are its dark risers
+/// without the water staying darker than its tops with it. Opaque water
+/// would leave no such difference; no water, no pixels to ask it of.
+#[test]
+fn the_seabed_shows_through_shallow_water() {
+    let world = World::new();
+    let shot = lake_shot((30.5, 22.62, 0.5), (-1.0, -0.2, 0.15), Default::default());
+    let Some(wet) = render_world(&world, shot.clone()) else {
+        headless::skip_or_require_gpu("the_seabed_shows_through_shallow_water");
+        return;
+    };
+    let dry = render_world_with(&world, shot, false).expect("a GPU");
+    let water = changed_by(&wet, &dry);
+    let share = water.len() as f64 / (wet.width * wet.height) as f64;
+    // The bed's own light and dark, by the frame without the water ...
+    let mut bed: Vec<u32> = water.iter().map(|(_, dry)| luma(dry)).collect();
+    bed.sort_unstable();
+    let median = bed.get(bed.len() / 2).copied().unwrap_or(0);
+    // ... and what is left of it in the frame with the water.
+    let mean = |dark: bool| {
+        let of: Vec<u32> = water
+            .iter()
+            .filter(|(_, dry)| (luma(dry) < median) == dark)
+            .map(|(wet, _)| luma(wet))
+            .collect();
+        of.iter().sum::<u32>() as f64 / of.len().max(1) as f64
+    };
+    let (dark, light) = (mean(true), mean(false));
+    eprintln!(
+        "the lake from its shore: water on {:.1}% of the frame; through it the \
+         bed's dark half is {dark:.1} and its light half {light:.1} (of 255)",
+        share * 100.0
+    );
+    assert!(
+        share > LAKE_IN_FRAME,
+        "the water is on {share:.3} of the frame"
+    );
+    assert!(
+        light - dark > BED_SHOWS_THROUGH,
+        "the bed's light and dark are {light:.1} and {dark:.1} through the water"
+    );
+    assert_frame_golden("seabed_through_shallow_water", Some(wet));
+}
+
+/// The least share of [`the_seabed_shows_through_shallow_water`]'s frame the
+/// water changes. Chosen, not derived: measured 0.232 on this scene (Apple
+/// M3, Metal).
+const LAKE_IN_FRAME: f64 = 0.15;
+
+/// The least the bed's light half stays lighter than its dark half through
+/// the water, in luminance of 255. Chosen, not derived: measured 15.9 on
+/// this scene, and 0.0 is what opaque water leaves.
+const BED_SHOWS_THROUGH: f64 = 6.0;
+
+/// Issue #341, decision 4: the water pipeline culls nothing, so the surface
+/// is drawn from below as it is from above. An eye half a block under the
+/// surface by the lake's east shore, looking across the lake and a little
+/// up: the surface is over the upper part of the frame, and the frame
+/// differs there from the same view of the same blocks with no water drawn.
+#[test]
+fn the_water_surface_seen_from_below() {
+    let world = World::new();
+    let eye = (24.5, 20.3, 0.5);
+    assert!(in_water(&world, eye), "the eye is not in the lake");
+    let shot = lake_shot(eye, (-1.0, 0.15, 0.1), UNDER_WATER);
+    let Some(wet) = render_world(&world, shot.clone()) else {
+        headless::skip_or_require_gpu("the_water_surface_seen_from_below");
+        return;
+    };
+    let dry = render_world_with(&world, shot, false).expect("a GPU");
+    let surface = changed_by(&wet, &dry).len();
+    let share = surface as f64 / (wet.width * wet.height) as f64;
+    eprintln!(
+        "the surface from below: {:.1}% of the frame differs from the frame without it",
+        share * 100.0
+    );
+    assert!(
+        share > SURFACE_FROM_BELOW,
+        "the surface is on {share:.3} of the frame from below"
+    );
+    assert_frame_golden("water_surface_from_below", Some(wet));
+}
+
+/// The least share of [`the_water_surface_seen_from_below`]'s frame the
+/// surface changes. Chosen, not derived: measured 0.518 on this scene (Apple
+/// M3, Metal).
+const SURFACE_FROM_BELOW: f64 = 0.25;
+
+/// Issue #341, decision 5: a frame whose eye is in water is hazed as water
+/// hazes and tinted, the whole of it. An eye just under the surface in the
+/// lake's shallows, looking down at the bed: told it is under water, every
+/// pixel of the frame is bluer than it is red, and the frame is another one
+/// than the same view not told so.
+#[test]
+fn the_screen_is_tinted_under_water() {
+    let world = World::new();
+    let eye = (10.5, 20.3, 18.5);
+    assert!(in_water(&world, eye), "the eye is not in the lake");
+    let look = (-0.5, -0.5, -1.0);
+    let Some(under) = render_world(&world, lake_shot(eye, look, UNDER_WATER)) else {
+        headless::skip_or_require_gpu("the_screen_is_tinted_under_water");
+        return;
+    };
+    let not_told = render_world(&world, lake_shot(eye, look, Default::default())).expect("a GPU");
+    let pixels = (under.width * under.height) as usize;
+    let changed = changed_by(&under, &not_told).len() as f64 / pixels as f64;
+    let blue = under
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| p[2] > p[0])
+        .count() as f64
+        / pixels as f64;
+    eprintln!(
+        "under water: {:.1}% of the frame differs from the view not told so, \
+         {:.1}% of it is bluer than it is red",
+        changed * 100.0,
+        blue * 100.0
+    );
+    assert!(
+        changed > 0.9,
+        "under water changed {changed:.3} of the frame"
+    );
+    assert!(
+        blue > 0.999,
+        "{blue:.4} of the frame under water is bluer than red"
+    );
+    assert_frame_golden("tinted_under_water", Some(under));
+}
+
+/// Issue #341, decision 7: the water as it is from the gate's hill eye
+/// (`GATE_EYES` in the app's bench: 300 blocks over the origin), looking
+/// down on the lakes round it. Nothing under that eye is nearer than the
+/// coarser rings draw, so this is the water of a coarse node -- meshed in
+/// blocks whatever the node's cell is, its surface where a fine node's is
+/// -- through the game's own selection and its distance morph.
+#[test]
+fn the_lakes_from_the_hill_eye() {
+    let world = World::new();
+    let eye = glam::DVec3::new(8.0, 300.0, 8.0);
+    let shot = Shot {
+        width: 960,
+        height: 540,
+        camera: Some((eye, glam::Vec3::new(0.5, -1.0, 0.3))),
+        morph: Some(game_morph()),
+        ..Shot::default()
+    };
+    let nodes = meshed(
+        &world,
+        selection_within(
+            eye.as_vec3(),
+            cubara_world::node::DEFAULT_RING_SCHEDULE,
+            HILL_EYE_REACH,
+        ),
+    );
+    // The water in the frame is the coarser rings': a node of level 0 is
+    // 160 blocks from the eye at most, and the ground is further.
+    let watered = |level: u32| {
+        nodes
+            .iter()
+            .filter(|n| n.id.level == level && n.water.is_some())
+            .count()
+    };
+    let by_level = [watered(0), watered(1), watered(2), watered(3)];
+    eprintln!("the hill eye: nodes with water, by level: {by_level:?}");
+    assert!(
+        by_level[0] == 0 && by_level[2] > 0 && by_level[3] > 0,
+        "nodes with water by level: {by_level:?}"
+    );
+    let frame = {
+        let _gpu = gpu_lifecycle::lock();
+        headless::render(nodes, shot)
+    };
+    let Some(frame) = frame else {
+        headless::skip_or_require_gpu("the_lakes_from_the_hill_eye");
+        return;
+    };
+    assert_frame_golden("hill_eye_over_water", Some(frame));
+}
+
+/// How far from the hill eye the nodes of [`the_lakes_from_the_hill_eye`]
+/// reach, in blocks: past what its frame looks at, but for its far corners.
+/// Chosen, not derived.
+const HILL_EYE_REACH: f32 = 640.0;
