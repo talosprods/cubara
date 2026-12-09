@@ -223,7 +223,7 @@ fn fixture_edits() -> Vec<(usize, [i32; 3], BlockId)> {
 //
 // Updated for block 3.1b (#340), `WORLDGEN_VERSION` 4: **the generator
 // changed, on purpose.** Every column under sea level now holds water, a
-// cave under it is flooded and a cave beside it is sealed with stone, and
+// cave under it is flooded and a cave beside it is sealed (ground of its own column, by depth), and
 // this digest folds the generated chunks of the fixture's region and the
 // player who walks across them. Neither what is hashed nor how changed.
 // Which of the two moved it (the chunks' blocks, or where the walk ends
