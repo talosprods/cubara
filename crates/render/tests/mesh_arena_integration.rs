@@ -413,8 +413,13 @@ fn a_freed_water_allocation_draws_no_pixels() {
     let sea = |x: i32| sea_node(id(x), [x * 16, 0, 0], sea_quad(Vec::new()));
 
     let sky = sea_frame(&mut renderer, SEA_CAMERA);
+    assert!(
+        !renderer.last_work().encoded.water,
+        "a frame with no water bound the water's pipeline"
+    );
     renderer.apply_node_updates([], [sea(0), sea(1), sea(2)]);
     let three = sea_frame(&mut renderer, SEA_CAMERA);
+    assert!(renderer.last_work().encoded.water);
     let water = renderer.water_usage();
     assert_eq!((water.nodes, water.drawn_indices), (3, 18));
     assert_eq!(
@@ -450,6 +455,7 @@ fn a_freed_water_allocation_draws_no_pixels() {
     // And with every node gone, nothing of the water is left in the frame.
     renderer.clear_nodes();
     assert_eq!(differing(&sea_frame(&mut renderer, SEA_CAMERA), &sky), 0);
+    assert!(!renderer.last_work().encoded.water);
 }
 
 /// Issue #341: while a node and the coarser node it replaces (or that
@@ -851,5 +857,84 @@ fn the_water_is_opaque_by_the_join_on_screen() {
         differing(&sea_frame(&mut renderer, camera), &ground_near),
         0,
         "with no join the water is not as translucent as it is near the eye"
+    );
+}
+
+/// Issue #341, decision 5: the view from under water is the frame's own
+/// affair -- its haze is written over the air's for that frame and the tint
+/// is one more draw in it -- so the eye can cross the surface on any frame.
+/// The ground at spawn, three frames: in the air, told it is under water,
+/// and in the air again. The middle one is tinted all over and draws the
+/// tint; the last is the first, byte for byte, and draws none.
+#[test]
+fn the_view_is_the_airs_again_once_the_eye_is_out_of_the_water() {
+    let _gpu = gpu_lifecycle::lock();
+    let world = World::new();
+    let surface = world.surface_height(8, 8);
+    let camera = cubara_render::CameraPose {
+        eye: glam::DVec3::new(8.0, surface as f64 + 24.0, 8.0),
+        look_dir: glam::Vec3::new(0.05, -1.0, 0.03),
+    };
+    let Some((mut renderer, assets)) =
+        cubara_render::Renderer::offscreen(64, 48, camera, cubara_render::ArenaCapacity::FLOOR)
+    else {
+        cubara_render::headless::skip_or_require_gpu(
+            "the_view_is_the_airs_again_once_the_eye_is_out_of_the_water",
+        );
+        return;
+    };
+    let layer_of = |name: &str| assets.layers.layer_of(name);
+    let blocks = TerrainBlocks::from_registry(&assets.registry);
+    let key = cubara_world::node::NodeKey::containing(ChunkCoord::from_block(8, surface, 8), 1);
+    let g = cubara_world::mesh::mesh_node(&world, &assets.registry, &layer_of, key, blocks)
+        .expect("the ground under spawn has something to draw");
+    renderer.apply_node_updates(
+        [],
+        [cubara_render::MeshedNode {
+            id: cubara_render::NodeId {
+                level: key.level,
+                pos: key.pos,
+            },
+            origin: g.origin,
+            scale: g.scale,
+            mesh: g.mesh,
+            local_aabb: g.local_aabb,
+            trees: Vec::new(),
+            tree_model: cubara_render::TreeModel::Oak,
+            rise: 0.0,
+            water: None,
+        }],
+    );
+    let view = |under_water: bool| cubara_render::WaterView {
+        under_water,
+        join: None,
+    };
+
+    let air = sea_frame(&mut renderer, camera);
+    let work = renderer.last_work().encoded;
+    assert!(
+        !work.tint && !work.water,
+        "the air's frame drew the water's"
+    );
+
+    renderer.set_water_view(view(true));
+    let under = sea_frame(&mut renderer, camera);
+    assert!(renderer.last_work().encoded.tint, "under water, no tint");
+    assert_eq!(
+        differing(&under, &air),
+        air.len() / 4,
+        "under water, some pixel of the frame is as it is in the air"
+    );
+
+    renderer.set_water_view(view(false));
+    let again = sea_frame(&mut renderer, camera);
+    assert!(
+        !renderer.last_work().encoded.tint,
+        "out of the water, a tint"
+    );
+    assert_eq!(
+        differing(&again, &air),
+        0,
+        "out of the water the frame is not the air's again"
     );
 }

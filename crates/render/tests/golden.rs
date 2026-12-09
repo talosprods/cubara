@@ -5481,9 +5481,9 @@ fn the_screen_is_tinted_under_water() {
 /// Issue #341, decision 7: the water as it is from the gate's hill eye
 /// (`GATE_EYES` in the app's bench: 300 blocks over the origin), looking
 /// down on the lakes round it. Nothing under that eye is nearer than the
-/// coarser rings draw, so this is the water of a coarse node -- meshed in
-/// blocks whatever the node's cell is, its surface where a fine node's is
-/// -- through the game's own selection and its distance morph.
+/// coarser rings draw, so this is the water of a coarse node -- on the
+/// node's own wide cells, its surface at the height a fine node's is --
+/// through the game's own selection and its distance morph.
 #[test]
 fn the_lakes_from_the_hill_eye() {
     let world = World::new();

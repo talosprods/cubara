@@ -75,8 +75,9 @@ pub fn under_water_haze() -> Haze {
 }
 
 /// The colour laid over the whole frame while the eye is in water, linear
-/// RGB and how much of it (issue #341, decision 5). Chosen from images, not
-/// derived (decision 7): the owner's to change.
+/// RGB and how much of it (issue #341, decision 5). Chosen, not derived:
+/// the first value tried, and the owner's to change from images
+/// (decision 7).
 pub const UNDER_WATER_TINT: [f32; 4] = [0.02, 0.10, 0.30, 0.40];
 
 /// `FrameUniform::water` for a frame whose far terrain joins the voxels
@@ -482,6 +483,13 @@ impl WaterArena {
         for (id, origin, water) in nodes {
             arena.insert(queue, id, origin, water);
         }
+        // What a whole scene's water comes to, beside the chunk arena's line
+        // (`ChunkArena::from_meshed`): the measure the streamed arena's
+        // fixed size ([`Self::VERTICES`]) is to be read against.
+        log::info!(
+            "{} nodes with water, {vertices} vertices and {indices} indices of it",
+            arena.usage().nodes
+        );
         arena
     }
 

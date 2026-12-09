@@ -5010,9 +5010,11 @@ it was (`r1a_refactor_is_byte_identical_to_pre_refactor_main`).
   levels 0–3). The neighbour is taken to be of the node's own level: where
   two levels meet at a shore a thin strip of a side face may be missing or
   extra. Not measured; listed under what is open.
-- *A coarse node's water is meshed in blocks*, not in its cells: the column
-  record carries the water's top to the block (§2, §9.23), so the surface
-  does not move when a level swaps.
+- *A coarse node's water is on that node's own cells*, as wide as its
+  blocks' are and on block rows, with its vertices in blocks: the column
+  record carries the water's top to the block (§2, §9.23), so a coarse
+  node's surface is at the height a fine node's is and does not move when a
+  level swaps. Its shore moves by a cell, as the ground's does.
 
 **One draw, not sorted** (decision 3; `crates/render/src/water.rs`).
 Every node's water is in one vertex and one index buffer. A vertex finds its
@@ -5080,19 +5082,62 @@ leaves `UNDER_WATER_REMAINDER = 1/256` of a thing at `UNDER_WATER_SIGHT =
 24` blocks: "fully hazed at 24 blocks" read as one step of an 8-bit colour,
 which is chosen, not derived, as is `UNDER_WATER_TINT`.
 
+**Pinned by.** Each of these was seen red with the defect it is for put in
+(the PR's table).
+
+- *The mesher* (`crates/voxel`, no GPU): which faces water has and has not,
+  the drop on the surface and the sides' upper edge, the merge key, the
+  node's border in both directions, a coarse lattice;
+  `a_sea_is_drawn_once_across_its_nodes` over generated nodes of four levels.
+- *The arena's bookkeeping* (`water.rs`, no GPU): indices offset by their
+  node's vertices, a freed allocation zeros, the three cases of the
+  coarser-node rule, a full arena's refusal; the alpha by distance and the
+  haze's density as the functions the shader mirrors; that the shader
+  declares exactly the constants its pipeline is given.
+- *On a GPU* (`tests/mesh_arena_integration.rs`, the window's own renderer):
+  `a_freed_water_allocation_draws_no_pixels`,
+  `the_sea_is_drawn_once_while_a_node_and_a_coarser_one_are_both_resident`,
+  `a_nodes_water_comes_and_goes_with_its_blocks`,
+  `the_ground_hides_the_water_behind_it`,
+  `the_water_is_drawn_lower_by_its_drop`,
+  `the_water_is_opaque_by_the_join_on_screen`.
+- *Goldens* (`tests/golden.rs`): `the_seabed_shows_through_shallow_water`,
+  `the_water_surface_seen_from_below`, `the_screen_is_tinted_under_water`,
+  `the_lakes_from_the_hill_eye`. The first three also assert what they are
+  named for without the reference image.
+- *The app*: `the_eye_is_under_water_below_the_surface_it_sees`,
+  `a_nodes_water_names_every_coarser_node_over_it`.
+
 **What is open.**
 
+- **The view under water hides what is near.** Haze is resolved per vertex,
+  for blocks and water alike, and a merged quad's corners are far from an
+  eye that stands on it: the whole quad takes its corners' haze. In the air
+  that is invisible, the haze being thin over the length of any quad. Under
+  water, at a density that leaves 1/256 at 24 blocks, a bed quad sixteen
+  blocks wide is nine tenths haze under the eye's own feet, and the surface
+  overhead is the colour of the sky. Decision 5 as written (the haze's
+  parameters switch; nothing else) gives this, so it is built that way and
+  left for the owner with two levers, neither pulled: a thinner haze
+  (`UNDER_WATER_REMAINDER`, chosen, not derived: 1/16 halves the density and
+  is still nothing to see at 24 blocks), which eases it and does not cure
+  it; or the haze per fragment while the eye is in water, through a second
+  set of pipelines built beside the first (a constant, so no cost above
+  water and still no pipeline built when the eye crosses the surface),
+  which cures it and is more than decision 5 says.
 - The far terrain draws no water: beyond the join the sea is its bed
   ([#342](../../issues/342)).
 - Water takes no part in the distance morph (§9.6): where the ground under a
   shore moves with the morph, the water's edge does not move with it.
-- The haze is per vertex, as it is for blocks. Under water it is dense, and
-  a large quad near the eye takes the haze of its far corners.
 - `WaterArena::VERTICES` and `INDICES` are chosen, not derived from the
   selection as the chunk arena's are (§10); an insert past them is refused,
-  counted (`WaterUsage::refused`) and warned about.
+  counted (`WaterUsage::refused`) and warned about. Not yet measured
+  against a sea-wide view.
 - The neighbour across a node's border is taken at the node's own level
   (above).
+- The mesher's faces between water and a solid block are the block's, with
+  the block's own ambient occlusion and no account of the water over them:
+  a bed is lit as dry ground is.
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
