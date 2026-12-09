@@ -61,7 +61,10 @@
 //! along a plane seen edge-on they let a pixel centre through as the level-3
 //! copies did (#469's third eye, a level-2 riser at rest). So every copy
 //! also carries a **rest corner** ([`Vertex::with_rest_corner`]), which
-//! `mesh.wgsl` seals toward where the factor is exactly 0: the plane's one
+//! `mesh.wgsl` seals toward in a node at rest -- one whose every vertex is
+//! at factor exactly 0 (`morph.wgsl`'s `node_at_rest`; per node, not per
+//! vertex, or a face that straddles the band's start turns one corner in
+//! while its far corners have sunk: #469's low eye): the plane's one
 //! push, worked out over every face with area at rest (all but the latent
 //! risers, which have none), with the T-junctions judged there as well. A
 //! short one on a still quad is split; on a quad the morph moves only where
@@ -69,8 +72,8 @@
 //! the point's delta a whole number of steps: `stays_on_its_edge`) --
 //! otherwise the points that leave it short keep their own push at rest
 //! too, the residual §9.18 records. A copy turned at rest carries the
-//! node's morph level, so every copy at a point changes direction on the
-//! same factor.
+//! node's morph level, which `mesh.wgsl` reads the node's level off, so
+//! every copy at a point changes direction at once, as the node leaves rest.
 //!
 //! The quads' corners keep their places in `vertices` (four per quad, in
 //! the mesher's order) and the vertices put on edges come after them:
@@ -462,9 +465,9 @@ pub fn watertight(mesh: &Mesh, split: Split) -> Mesh {
     }
 
     // The level whose band moves this node: a vertex given a rest corner
-    // switches by that level's factor, as every copy it shares a point with
-    // that the morph moves does (a still face's vertex with no colour morph
-    // carries no level of its own).
+    // switches when that level's band first reaches the node (`morph.wgsl`'s
+    // `node_at_rest`, per node), with every copy it shares a point with (a
+    // still face's vertex with no colour morph carries no level of its own).
     let level = mesh
         .vertices
         .iter()

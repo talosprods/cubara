@@ -155,10 +155,11 @@ const OWN_OPEN_SHIFT: u32 = 21;
 const OWN_OPEN_MASK: u32 = 0xFF;
 const HAS_OWN_OPEN_BIT: u32 = 1 << 29;
 const OWN_OPEN_BITS: u32 = (OWN_OPEN_MASK << OWN_OPEN_SHIFT) | HAS_OWN_OPEN_BIT;
-/// Word 3, bits 30-31: the seal corner a vertex takes **at rest** -- where
-/// `mesh.wgsl`'s morph factor is 0 -- stored as its XOR with
-/// [`Vertex::corner`], so a vertex nobody gives one is sealed toward its
-/// corner at every factor ([`Vertex::with_rest_corner`], issue #469).
+/// Word 3, bits 30-31: the seal corner a vertex takes in a node **at rest**
+/// -- one whose every vertex `mesh.wgsl` draws at morph factor 0
+/// (`morph.wgsl`'s `node_at_rest`; per node, not per vertex) -- stored as
+/// its XOR with [`Vertex::corner`], so a vertex nobody gives one is sealed
+/// toward its corner everywhere ([`Vertex::with_rest_corner`], issue #469).
 const REST_FLIP_SHIFT: u32 = 30;
 const REST_FLIP_BITS: u32 = 3 << REST_FLIP_SHIFT;
 /// Word 3's bits that are not the colour morph's: kept by
@@ -282,13 +283,17 @@ impl Vertex {
         )
     }
 
-    /// Returns a copy of this vertex sealed toward `(u_max, v_max)` **at
-    /// rest**, where `mesh.wgsl`'s morph factor is 0, and toward its
-    /// [`corner`](Self::corner) at every other factor (issue #469): the
-    /// watertight pass's one direction for all copies of a plane vertex
-    /// that the morph parts -- one position at rest, apart in its band.
-    /// Stored as the XOR with the corner (word 3, bits 30-31), so a vertex
-    /// nobody gives one is sealed toward its corner at every factor. Set
+    /// Returns a copy of this vertex sealed toward `(u_max, v_max)` in a
+    /// node **at rest** -- one whose every vertex `mesh.wgsl` draws at
+    /// morph factor 0 (`morph.wgsl`'s `node_at_rest`) -- and toward its
+    /// [`corner`](Self::corner) in a node any part of which the morph moves
+    /// (issue #469): the watertight pass's one direction for all copies of
+    /// a plane vertex that the morph parts -- one position at rest, apart
+    /// in its band. Per node, not per vertex: a face that straddles the
+    /// band's start must not turn one corner in while its far corners have
+    /// sunk (#469's low eye). Stored as the XOR with the corner (word 3,
+    /// bits 30-31), so a vertex nobody gives one is sealed toward its
+    /// corner everywhere. Set
     /// it after [`with_corner`](Self::with_corner): a later corner turns
     /// the rest corner with it.
     pub fn with_rest_corner(self, u_max: bool, v_max: bool) -> Self {

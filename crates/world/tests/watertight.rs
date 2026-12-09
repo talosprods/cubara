@@ -412,14 +412,19 @@ fn a_coarse_node_shares_every_edge_in_a_plane_whole() {
         println!(
             "level {level}: moving, {left} T-junctions left as main draws them, {residual} edges at a vertex the morph moves (residual, §9.18); at rest, {rest_left} T-junctions left, {own} shared edge ends whose copies keep their own push (residual), {turned} copies turned"
         );
-        // The rest residual is the exception: a pass that turned nothing
-        // would leave every edge at a vertex the morph moves in it. Chosen,
-        // not derived: one in a hundred turned copies (the gate's ground
-        // and hill selections have 12-34 plane points per level whose
-        // copies differ at rest, against 80,000-210,000 turned copies).
-        if own * 100 > turned {
+        // The rest residual, pinned at this seed's count: none, at every
+        // level. It is not none everywhere -- the gate's ground and hill
+        // selections have 12-34 plane points per level whose copies differ
+        // at rest (§9.18) -- but this seed's nodes have none, so a shared
+        // edge end that keeps its own push here is a change to the drop
+        // rule (`stays_on_its_edge`) to look at, not noise. A pass that
+        // turned nothing would leave every edge at a vertex the morph moves
+        // in it. (A share of the turned copies, the bound before, let 17-19
+        // edge ends per level through, and counted edge ends against
+        // copies.)
+        if own != 0 {
             bad.push(format!(
-                "level {level}: {own} shared edge ends at rest whose copies keep their own push, against {turned} copies turned"
+                "level {level}: {own} shared edge ends at rest whose copies keep their own push (this seed has none; {turned} copies turned)"
             ));
         }
     }
