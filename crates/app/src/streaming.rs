@@ -999,6 +999,80 @@ fn cut_to_nodes(
     b
 }
 
+/// **A patch the far terrain draws with quads wider than a chunk**, across
+/// the ground in chunks: its low corner, its width and one quad's
+/// (`FarStreaming::coarse_quads`). What [`ragged_margin`] needs of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FarQuads {
+    pub min: [i32; 2],
+    pub size: i32,
+    pub quad: i32,
+}
+
+/// A piece of ground, in chunks: `(min, max)` across x and z.
+type Ground = ([i32; 2], [i32; 2]);
+
+/// **The quads of the far terrain that a side of `hole` runs through**, as
+/// ground in chunks, in order and each once: where the far terrain cannot
+/// be relied on to draw the ground. Empty when every side is on the lines
+/// of every patch of `far` it crosses.
+///
+/// The far terrain gives way a quad at a time (`cubara_render::far::place`).
+/// A quad the hole's side runs through is neither in the hole nor out of
+/// it: its corners inside are moved as for a quad in the hole, and what the
+/// far terrain draws of that quad *outside* the hole is not the ground any
+/// more. The settled box has its sides on the lines of every quad drawn
+/// beside it; a box that opens after a jump has them where the voxels have
+/// got to, through the patches the far terrain still draws for an eye
+/// kilometres away -- quads of 128 and 512 blocks, coarser the longer the
+/// jump -- until their finer replacements are generated. Until the veil
+/// (#465) the voxels meshed beyond the hole covered that; veiled, they
+/// left it open: the lead's bench of the 20 km jump, 9 of 558 frames with
+/// a nearer band holed behind a farther one. So a node over such a quad is
+/// not veiled ([`over_cut_quad`]): the voxels are drawn there as they were
+/// before the veil, over whatever the far terrain makes of it.
+fn cut_quads(hole: ChunkBox, far: &[FarQuads]) -> Vec<Ground> {
+    let mut cut = Vec::new();
+    if hole == EMPTY {
+        return cut;
+    }
+    for p in far {
+        // `a`: the axis a side is on; `o`: the one it runs along.
+        for (i, (a, o)) in [(0usize, 2usize), (2, 0)].into_iter().enumerate() {
+            let (run_lo, run_hi) = (p.min[1 - i], p.min[1 - i] + p.size);
+            if run_lo >= hole.1[o] || run_hi <= hole.0[o] {
+                continue;
+            }
+            let (lo, hi) = (p.min[i], p.min[i] + p.size);
+            let under = |c: i32, from: i32| from + (c - from).div_euclid(p.quad) * p.quad;
+            // The quads along the side: the hole's run, out to quad lines.
+            let run = (
+                under(hole.0[o], run_lo).max(run_lo),
+                (under(hole.1[o] - 1, run_lo) + p.quad).min(run_hi),
+            );
+            for c in [hole.0[a], hole.1[a]] {
+                let line = under(c, lo);
+                if lo < c && c < hi && line != c {
+                    let (mut min, mut max) = ([0; 2], [0; 2]);
+                    (min[i], max[i]) = (line, line + p.quad);
+                    (min[1 - i], max[1 - i]) = run;
+                    cut.push((min, max));
+                }
+            }
+        }
+    }
+    cut.sort();
+    cut.dedup();
+    cut
+}
+
+/// Whether `node` stands over one of the quads `cut` ([`cut_quads`]).
+fn over_cut_quad(cut: &[Ground], node: NodeKey) -> bool {
+    let (min, max) = node_box(node);
+    cut.iter()
+        .any(|&(lo, hi)| min[0] < hi[0] && lo[0] < max[0] && min[2] < hi[1] && lo[1] < max[2])
+}
+
 /// Whether `node` reaches into the box `hole` (both in chunks): some of
 /// its space is ground the far terrain has given way on.
 fn reaches(hole: ([i32; 3], [i32; 3]), node: NodeKey) -> bool {
@@ -1025,6 +1099,30 @@ fn veiled_on_arrival(
     hidden: bool,
 ) -> bool {
     opening && hidden && !reaches(hole, node)
+}
+
+/// **What the renderer's veil is told of the meshes `arriving`** (#465):
+/// the ones to veil -- those the streamer holds `veiled` -- and the ones
+/// to unveil: every other, while the renderer veils anything at all
+/// (`renderer_veils`).
+///
+/// The second list is what keeps the two veils one. The streamer drops a
+/// node from `veiled` when it lets it go, and relies on the renderer
+/// forgetting the node as it leaves the arena. A node can come back before
+/// it has left: a newer insert takes the place of its queued removal, or
+/// it is inserted again while it slides out. The renderer then still holds
+/// it veiled, the streamer does not, and nothing would ever unveil it --
+/// uploaded, never drawn, a hole once the far terrain has given way there
+/// (the review of #510). So an arrival says which it is, every time.
+fn veil_orders(
+    veiled: &NodeSet,
+    renderer_veils: bool,
+    arriving: impl Iterator<Item = NodeId>,
+) -> (Vec<NodeId>, Vec<NodeId>) {
+    if veiled.is_empty() && !renderer_veils {
+        return (Vec::new(), Vec::new());
+    }
+    arriving.partition(|id| veiled.contains(&NodeKey::new(id.level, id.pos)))
 }
 
 /// [`frontier_gap`] to the nearest of `nodes`; `i32::MAX` if there is none.
@@ -1337,9 +1435,14 @@ pub struct NodeStreaming {
     /// nothing is veiled, for there is nothing to draw the ground twice.
     /// False until told: a streamer with no far terrain veils nothing.
     far_draws: bool,
-    /// The hole `veiled` was last looked through for
-    /// ([`unveil`](Self::unveil)): the same hole reaches no more of it.
-    unveiled_for: ([i32; 3], [i32; 3]),
+    /// The patches the far terrain draws with quads wider than a chunk, as
+    /// the last [`voxel_box`](Self::voxel_box) of an opening box was told
+    /// ([`cut_quads`]); empty while no box opens.
+    far_quads: Vec<FarQuads>,
+    /// The hole and the far terrain's cut quads `veiled` was last looked
+    /// through for ([`unveil`](Self::unveil)): the same reach no more of
+    /// it.
+    unveiled_for: (ChunkBox, Vec<Ground>),
     /// The last frontier cut back to the selection's nodes
     /// ([`cut_to_nodes`]): the box and the core it was asked for, and the
     /// answer -- the same until the selection changes, and asked every
@@ -1607,7 +1710,8 @@ impl NodeStreaming {
             far_opening: false,
             veiled: NodeSet::default(),
             far_draws: false,
-            unveiled_for: EMPTY,
+            far_quads: Vec::new(),
+            unveiled_for: (EMPTY, Vec::new()),
             frontier_cut: std::cell::Cell::new(None),
             fog: None,
             center: None,
@@ -1761,7 +1865,7 @@ impl NodeStreaming {
         self.far_opening = false;
         // The renderer forgets its veil with its nodes (`clear_nodes`).
         self.veiled.clear();
-        self.unveiled_for = EMPTY;
+        self.unveiled_for = (EMPTY, Vec::new());
         self.frontier_cut.set(None);
         // And the fog is the first frame's: at the voxels' edge, at once.
         self.fog = None;
@@ -1956,14 +2060,26 @@ impl NodeStreaming {
     /// the far terrain its new hole, so the two change places in one frame.
     /// `far_draws`: whether the far terrain is drawn at all this frame
     /// (`FarStreaming::draws`, and [`far_in_sight`](Self::far_in_sight));
-    /// while it is not, no node waits behind the veil.
+    /// while it is not, no node waits behind the veil. `far_quads`: its
+    /// patches of quads wider than a chunk (`FarStreaming::coarse_quads`),
+    /// asked for only while a box opens with the far terrain drawn: round
+    /// over a quad of one that the hole's side runs through, no node is
+    /// veiled ([`cut_quads`]).
     pub fn voxel_box(
         &mut self,
         renderer: &mut Renderer,
         eye: [f32; 3],
         far_draws: bool,
+        far_quads: impl FnOnce() -> Vec<FarQuads>,
     ) -> VoxelBox {
         self.far_draws = far_draws;
+        let want = node::covered_box_3d(ChunkCoord::from_world_pos(eye), self.rings.schedule());
+        let opens = self.far_opening || far_hole_starts_over(self.far_hole, want);
+        self.far_quads = if far_draws && opens {
+            far_quads()
+        } else {
+            Vec::new()
+        };
         let voxels = self.voxel_box_after(renderer.uploads_pending(), eye);
         let shown = self.unveil();
         if !shown.is_empty() {
@@ -1980,17 +2096,22 @@ impl NodeStreaming {
     /// bookkeeping, apart from the GPU.
     fn unveil(&mut self) -> Vec<NodeId> {
         let veiling = self.far_opening && self.far_draws;
-        if self.veiled.is_empty() || (veiling && self.unveiled_for == self.far_hole) {
+        if self.veiled.is_empty() {
             return Vec::new();
         }
-        self.unveiled_for = self.far_hole;
-        let (hole, all) = (self.far_hole, !veiling);
+        let hole = self.far_hole;
+        let cut = cut_quads(hole, &self.far_quads);
+        if veiling && self.unveiled_for.0 == hole && self.unveiled_for.1 == cut {
+            return Vec::new();
+        }
+        let all = !veiling;
         let mut shown: Vec<NodeKey> = self
             .veiled
             .iter()
             .copied()
-            .filter(|&n| all || reaches(hole, n))
+            .filter(|&n| all || reaches(hole, n) || over_cut_quad(&cut, n))
             .collect();
+        self.unveiled_for = (hole, cut);
         shown.sort();
         for n in &shown {
             self.veiled.remove(n);
@@ -2247,16 +2368,14 @@ impl NodeStreaming {
         let released = leaving(self.release_held(laps), &self.selection);
         laps.lap(Phase::Held);
         // Behind the veil before they are handed over (#465), so none is
-        // drawn in between.
-        if !self.veiled.is_empty() {
-            let veiled = &self.veiled;
-            renderer.veil_nodes(
-                meshed
-                    .iter()
-                    .map(|m| m.id)
-                    .filter(|id| veiled.contains(&NodeKey::new(id.level, id.pos))),
-            );
-        }
+        // drawn in between -- and every other arrival out from behind it.
+        let (veil, unveil) = veil_orders(
+            &self.veiled,
+            renderer.veiled_nodes() > 0,
+            meshed.iter().map(|m| m.id),
+        );
+        renderer.veil_nodes(veil);
+        renderer.unveil_nodes(unveil);
         renderer.apply_node_updates(released, meshed);
         laps.lap(Phase::Meshes);
     }
@@ -2291,7 +2410,10 @@ impl NodeStreaming {
                 // to hide.
                 let hidden = new || self.veiled.contains(&node);
                 let veiling = self.far_opening && self.far_draws;
-                if meshed.is_some() && veiled_on_arrival(veiling, self.far_hole, node, hidden) {
+                if meshed.is_some()
+                    && veiled_on_arrival(veiling, self.far_hole, node, hidden)
+                    && !over_cut_quad(&self.unveiled_for.1, node)
+                {
                     self.veiled.insert(node);
                 } else {
                     self.veiled.remove(&node);
@@ -4264,6 +4386,88 @@ mod tests {
     /// way out -- so the voxels inside it and the far terrain outside it
     /// are whole nodes -- it grows as the frontier does, and it gives up
     /// less than two coarsest nodes on any side.
+    /// **An arrival the streamer does not veil is unveiled in the
+    /// renderer** (#465, the review of #510): a node let go while veiled
+    /// and back before it left the arena -- its removal superseded, or
+    /// inserted again while sliding out -- is still veiled there, and no
+    /// one else would lift it.
+    #[test]
+    fn an_arrival_the_streamer_does_not_veil_is_unveiled_in_the_renderer() {
+        let (a, b) = (NodeKey::new(0, [1, 2, 3]), NodeKey::new(1, [4, 0, -2]));
+        let ids = || [a, b].into_iter().map(to_node_id);
+        let mut veiled = NodeSet::default();
+        veiled.insert(a);
+        // One veiled, one not: each is said, whether or not the renderer
+        // holds anything yet.
+        for renderer_veils in [false, true] {
+            let (veil, unveil) = veil_orders(&veiled, renderer_veils, ids());
+            assert_eq!((veil, unveil), (vec![to_node_id(a)], vec![to_node_id(b)]));
+        }
+        // The streamer has let `a` go; the renderer still veils it. Back
+        // again, it is unveiled.
+        veiled.clear();
+        let (veil, unveil) = veil_orders(&veiled, true, ids());
+        assert!(veil.is_empty());
+        assert_eq!(unveil, vec![to_node_id(a), to_node_id(b)]);
+        // Nothing veiled anywhere -- every frame but an opening's --
+        // nothing is said.
+        assert_eq!(veil_orders(&veiled, false, ids()), (vec![], vec![]));
+    }
+
+    /// **Over a quad of the far terrain that the hole's side runs through,
+    /// no node is veiled** (#465, the lead's bench of the 20 km jump: 9 of
+    /// 558 frames outside-in with every node beyond the hole veiled).
+    #[test]
+    fn no_node_is_veiled_over_a_far_quad_the_holes_side_runs_through() {
+        // Quads of 8 chunks east of x = 0, of 32 west of it; over all z.
+        let far = [
+            FarQuads {
+                min: [0, -256],
+                size: 512,
+                quad: 8,
+            },
+            FarQuads {
+                min: [-1024, -1024],
+                size: 1024,
+                quad: 32,
+            },
+        ];
+        // On every line: none.
+        assert_eq!(cut_quads(([-32, 0, -32], [16, 8, 32]), &far), vec![]);
+        // The east side through a row of quads of 8: that row, as far along
+        // z as the hole runs.
+        let east = ([-32, 0, -32], [20, 8, 32]);
+        assert_eq!(cut_quads(east, &far), vec![([16, -32], [24, 32])]);
+        // The north side through both patches' rows as well: each row as
+        // far along x as the hole runs, out to that patch's quad lines.
+        assert_eq!(
+            cut_quads(([-32, 0, -30], [20, 8, 32]), &far),
+            vec![
+                ([-32, -32], [0, 0]),
+                ([0, -32], [24, -24]),
+                ([16, -32], [24, 32])
+            ]
+        );
+        // A patch beside the hole asks nothing; nor no hole, nor no far.
+        assert_eq!(cut_quads(([4, 0, 300], [20, 8, 310]), &far), vec![]);
+        assert_eq!(cut_quads(EMPTY, &far), vec![]);
+        assert_eq!(cut_quads(east, &[]), vec![]);
+        // The west side through quads of 32, the east through quads of 8.
+        let both = cut_quads(([-20, 0, -32], [20, 8, 32]), &far);
+        assert_eq!(both, vec![([-32, -32], [0, 0]), ([16, -32], [24, 32])]);
+        // A node over the cut row is not veiled; one past it is, and one
+        // beside the row along z.
+        let cut = cut_quads(east, &far);
+        assert!(over_cut_quad(&cut, NodeKey::new(0, [22, 2, 0])));
+        assert!(
+            over_cut_quad(&cut, NodeKey::new(0, [23, -9, 31])),
+            "at any height"
+        );
+        assert!(!over_cut_quad(&cut, NodeKey::new(0, [24, 2, 0])));
+        assert!(!over_cut_quad(&cut, NodeKey::new(0, [22, 2, 32])));
+        assert!(!over_cut_quad(&[], NodeKey::new(0, [22, 2, 0])));
+    }
+
     #[test]
     fn the_frontier_is_cut_back_until_no_node_lies_across_it() {
         for center in [ChunkCoord::new(3, 7, -2), ChunkCoord::new(-17, 5, 40)] {

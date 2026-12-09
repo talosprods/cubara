@@ -1648,6 +1648,27 @@ impl FarStreaming {
         self.plan.quality.detail().is_some()
     }
 
+    /// **The patches drawn with quads wider than a chunk**, in key order:
+    /// what the voxels' veil asks while their box opens
+    /// (`streaming::cut_quads`, #465). A quad of a chunk or less has
+    /// its lines on every chunk edge, where the box's sides are anyway.
+    pub fn coarse_quads(&self) -> Vec<crate::streaming::FarQuads> {
+        let mut keys: Vec<PatchKey> = self
+            .slots
+            .keys()
+            .copied()
+            .filter(|k| k.quad() > 16)
+            .collect();
+        keys.sort();
+        keys.into_iter()
+            .map(|k| crate::streaming::FarQuads {
+                min: k.origin().map(|o| (o / 16) as i32),
+                size: (k.size() / 16) as i32,
+                quad: (k.quad() / 16) as i32,
+            })
+            .collect()
+    }
+
     /// How far from the eye the far terrain is drawn without a gap, in
     /// blocks ([`drawn_to`], issue #491): [`FAR_VIEW_RADIUS`] once all the
     /// selection wants is drawn or stood in for, no farther than the

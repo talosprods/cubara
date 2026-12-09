@@ -1025,7 +1025,8 @@ impl ApplicationHandler for App {
                     // sight (#424). Only then does a node meshed beyond the
                     // voxels' frontier wait behind the veil (#465).
                     let far_draws = far.draws() && streaming.far_in_sight(eye);
-                    let voxels = streaming.voxel_box(renderer, eye, far_draws);
+                    let voxels =
+                        streaming.voxel_box(renderer, eye, far_draws, || far.coarse_quads());
                     far.update(renderer, eye, voxels);
                     // Ground that left the voxels' box goes once the far
                     // terrain draws it (#465).
