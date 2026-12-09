@@ -5072,7 +5072,7 @@ empty and not drawn at all. The boxes need none of that.
   in 39 frames, a far patch 800 to 1,300 blocks out 55 in 24, the worst
   frame 97 -- over the slow test's `SLOW_SKYLINE_PX`. The same rule there
   needs a quad's highest column -- every column of it, or a max pyramid on
-  the far worker -- while it stands in: [#478](../../issues/478).
+  the far worker -- while it stands in: [#478](../../issues/478), §9.26.
 
 **Measured** (the M3; counts and correctness runs, not timings):
 
@@ -5143,6 +5143,125 @@ empty and not drawn at all. The boxes need none of that.
   slow flight above, as first built: 31 frames fewer in 20 seconds and 0.4
   ms more work per frame on the mean, while hundreds of nodes stand late
   at once.
+
+### 9.26 A far patch standing in stands on its envelope (#478)
+
+**What was left of the slow machine's flicker** (§9.23, #478's table of
+2026-12-02): the far terrain drawn in place of something finer that is
+late. Two cases, one shape:
+
+- *The strip before its stand-in exists.* The voxels' box has moved and the
+  level-3 patches of §9.11 are not all generated: the far terrain draws
+  the strip with its own quads of 16 to 32, sampled means, where the
+  finished frame has level 3's cells.
+- *A far patch drawn for its finer ones.* The selection wants a patch
+  split, the finer patches are not generated, and #262's rule keeps the
+  coarser one drawn (`draw_set`).
+
+Holding the box (option 2) was measured and refuted in the issue: the same
+quads draw the same strip on the same frames. What is drawn has to change.
+
+**The rule** is §9.23's, for far quads: **a far quad standing in is drawn
+at its envelope, never lower than what replaces it.** At rest a quad stands
+at `quad_top` as before -- the mean stays the resting rule.
+
+**The envelope** (`far::quad_envelope`, the one place): the highest column
+top among the columns the *next finer level's* quads over the quad are
+judged on, and never under the quad's own top. A finer quad's top is a mean
+of its sample columns or of a half of them (`top_over_by`), so it is at
+most its highest sample; the four finer quads' sample grids together are
+one grid of twice the count over the coarser quad (`WorldGen::sampling`:
+the same spacing from the same lead), and that grid is what the envelope
+reads (`envelope_samples`).
+
+| quad | reads | holds against |
+|---|---|---|
+| 16 (level 4) | every column, 256: it is `WorldGen::cell_envelope` | everything finer: level 3's cells, those cells standing late (§9.23), level 0 |
+| 32 and wider | 8 x 8 columns, 64 | the next finer far level, which is what replaces it |
+
+**Weighed and not taken.**
+
+- *Every column of every quad* (q^2 heights): the only number that holds
+  against every finer level. 1,024 a quad at 32 and four times that per
+  level: 1.05 M column tops for a level-5 patch, 4.2 M at level 6, where a
+  patch reads some 10^5 heights today (counted from the sample counts, not
+  timed). Not affordable on the far workers above quads of 16.
+- *A max pyramid carried up from the finest patches' cells.* The same
+  columns read once, but only where the finest patches under a quad are
+  already generated -- and a patch stands in exactly when the finer ground
+  under it is *not* generated. A pyramid that is there when it is needed
+  costs what every column does; one that is cheap is missing when the
+  stand-in is drawn.
+- *A bound from the generator's slope* over the sample spacing: cheap, but
+  not tight -- towers of many blocks on gentle ground for as long as the
+  patch stands in.
+- *A second height per vertex and a lift in `far.wgsl`* (the cover pass's
+  shape): bytes on every far vertex and a branch in the shader at rest.
+  Not needed: see below.
+
+**How it is drawn: the patch meshed again, by the one mesher.** The far
+worker hands over the envelope beside the tops (`PatchHeights::envelope`,
+1,024 numbers a patch). When a drawn patch begins to stand in, the main
+thread meshes it with the standing-in quads on their envelope
+(`PatchHeights::faces_standing_in` -- `far::mesh` over other tops) and
+uploads that in place of the resting upload, old slot freed in the same
+frame; when it stops, the resting upload goes back
+(`FarStreaming::restand`). A wall wherever two tops differ, as tall as the
+step, so the raised patch is closed exactly as a resting one is. The apron
+stays the neighbours' *resting* tops: a wall on the patch's edge goes down
+to the neighbour's resting quad, which closes the step whether or not the
+neighbour stands in too.
+
+Which patch stands in, and which of its quads, is `far_streaming::stands_in`
+(the one place): a drawn patch the selection does not want, with a wanted
+patch under it, stands in whole (`StandsIn::Finer`; any other unwanted
+patch rests -- the finer side of a late merge, or one leaving); while the far
+terrain is holed at the box the voxels draw and they want another
+(`far_stand`'s second arm), a patch with ground in the strip stands in with
+its quads there (`StandsIn::Strip`).
+
+**What it costs.**
+
+- *On the GPU at rest: nothing.* No vertex byte, no shader line, no
+  pipeline, no draw: `far.wgsl`, `FarFace` and the renderer are untouched.
+  A resting patch's upload is the worker's, byte for byte.
+- *On the main thread at rest:* `stands_in` once per drawn patch per frame
+  -- a set lookup each, a few hundred -- finding nothing changed.
+- *On the far worker, always:* the envelope's columns with every patch,
+  counted, not timed: 262,144 column tops for a patch of quads of 16;
+  65,536 for every other level (at quads of 8 it is the columns the top
+  reads already, read again). **This is the cost to measure**: patch
+  generation is where it lands (`walk`, the flights' far arrivals, swap
+  lag), not the frame.
+- *While something stands in:* one `far::mesh` of the patch on the main
+  thread and one upload when it begins, the same when it ends (the
+  resting upload is kept, so only the write). A raised patch merges fewer
+  tops, so it has more faces than at rest.
+- *Memory:* 4 KB a patch held by the plan.
+
+**What it does not do** (left in #478):
+
+- *A quad of 32 over the strip* stands in for level 3 directly, two levels
+  finer: its 64 columns hold it over level 4's quads, not over every
+  level-3 cell. The strip's quads of 16 are held exactly. Closing it is
+  every column for level 5 too (1.05 M column tops a patch), or level 5's
+  patches by the box generated with a finer envelope; not measured.
+- *A patch standing in for a level two or more finer* (the finished frame
+  wants grandchildren): bounded one swap at a time, not against the
+  finished frame.
+- *Far trees* on a patch standing in stay on its resting tops.
+- *The slow-machine flight* (`a_slow_machine_shows_no_land_drawn_before_as_nothing`)
+  was not run on this version: it is the lead's, agent-free.
+
+**Tests.** `far::…::a_quad_standing_in_is_never_below_the_finer_level_it_stands_in_for`
+(levels 4 to 7 over plain, hills and the range; it also asserts the resting
+tops do *not* hold the rule there, so it cannot pass where the rule asks
+nothing), `a_quad_of_16_stands_in_at_its_highest_column` (against
+`cell_envelope`), `a_patch_standing_in_draws_the_raised_quads_on_their_envelope`
+(the mesh: raised quads on the envelope, the others where they stood, one
+top a quad, and the resting mesh when nothing is raised);
+`far_streaming::…::a_drawn_patch_stands_in_only_for_something_finer_that_is_late`
+(`stands_in` and the strip's quads).
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
