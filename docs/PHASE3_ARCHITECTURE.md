@@ -4073,7 +4073,10 @@ set at build time like `TOP_RULE` (features `watertight-seal`,
 | `SplitAll`: every T-junction | +5.15% | +6.10% | 0 | 0 | 0 | nothing in a still plane |
 
 The triangles are the whole selection at the gate's ground and hill eyes
-(squash 2, the default rings; vertices rise by about half as much); the
+(squash 2, the default rings; vertices rise by about half as much), as
+#482 weighed them -- the rest corner (below) adds 0.33 and 0.55 points to
+`SplitWeakened`'s, to +1.48% and +2.43%, and 0.51 and 0.75 to
+`SplitAll`'s, to +5.66% and +6.85%; the
 CPU eyes are the raster above at #469's windows; the grazing sweep aims
 89,280 eyes at T-junctions and shared vertices of 36 seeded nodes of
 levels 1-3, from 0.1 to 30 degrees off their plane, at 250 and 700 blocks,
@@ -4095,18 +4098,60 @@ still plane by construction for +5.15% and +6.10% at the gate's ground and
 hill eyes, against +1.15% and +1.88% -- and the hill eye stood 3% over the
 gate (`BENCHMARKS.md` ¹¹³).
 
-**Only where the copies stay one position.** The distance morph moves a
-riser with its column's top and a top with its parent's; two faces of one
-plane that move apart -- the risers of two neighbouring columns, each with
-its own top -- cannot share a vertex that is still. So the pass takes the
-faces the morph does not move (every face of level 3, which does not
-morph; the static faces of levels 1 and 2) and leaves the rest as the
-mesher made them: where a moving face touches a vertex, no edge is split
-there and its copies keep their own quads' pushes -- the overlap the morph
-needs when they part, since a shared push would part them with nothing
-between. The parent faces the colour morph reads (`ParentFaces`) are the
-mesher's quads; the watertight mesh drawn of them is the same surface,
-shaded the same.
+**In the morph's band, each quad's own push; at rest, the plane's.** The
+distance morph moves a riser with its column's top and a top with its
+parent's; two faces of one plane that move apart -- the risers of two
+neighbouring columns, each with its own top -- cannot share a vertex inside
+the morph's band. There the pass leaves them as the mesher made them: where
+a moving face touches a vertex, its copies keep their own quads' pushes
+(`Vertex::corner`) -- the overlap the morph needs when they part, since a
+shared push would part them with nothing between. But a band is only 32
+to 64 blocks of its ring in the morph's metric, and short of it the factor
+is 0: the copies are one position, and pushed apart along a plane
+seen edge-on they let a pixel centre through as the level-3 copies did.
+That is #469's third eye -- (748, 981) on the high flight, the vertex
+(680, 24, 136) of a level-2 -z riser plane seen 0.65 degrees from edge-on,
+at factor 0 (the node's vertices are 218-289 blocks out in the metric;
+level 2's band starts at 416), so the morph, `--no-morph` and
+`--transition dither` all draw it alike. So every copy also carries a
+**rest corner** (`Vertex::with_rest_corner`: word 3's bits 30-31, as its
+XOR with the corner, so a vertex given none is sealed by its corner at
+every factor), and `mesh.wgsl` seals toward it in a node at rest -- every
+vertex of it at factor exactly 0:
+
+- **The plane's one push at rest**, found as above over every face with
+  area at rest -- all but the latent risers, which have none -- with the
+  T-junctions judged at rest too. A short one on a still quad is split. On
+  a quad the morph moves, a split point has to stay on the edge at every
+  factor: it does on an edge along a column (one column, one factor) where
+  the delta it takes there, between its ends', is a whole number of the
+  morph's quarter-block steps, and is split there; anywhere else the
+  points that leave it short keep their own push at rest as well -- the
+  residual below.
+- **Per node, not per vertex.** `node_at_rest` (`morph.wgsl`; its CPU
+  twin `cubara_world::morph::node_at_rest`) holds where the node's farthest
+  corner from its level's eye, horizontally, is short of the band -- the
+  metric's vertical part is the node's slab's, one for the whole node. A
+  node the band starts inside is sealed by its own pushes everywhere, as
+  main seals it. Switched per vertex, a corner short of the band turned in
+  toward its face's middle while the face's far corners, past it, had
+  sunk; the top beside it, still at the old height, no longer covered the
+  strip the turn gave up, and on the gate's low flight a pixel showed sky
+  for one frame -- #469's **low eye**: (176, 731) at t 10.64 s, a level-1
+  top face at (454, 23, -12) 232 blocks out, level 1's band starting at
+  224 (FLICKER 1, one pixel for one frame, in two of five low flights
+  flown with the switch per vertex; none in the two flown on main).
+- **A step, not a blend.** Part-way between the two directions a
+  T-junction keeps only part of its overlap -- at small factors less than
+  the snap, short in any view, not only edge-on.
+- **A copy turned at rest carries its node's level**: the pass gives it
+  the node's morph level, which the copies the morph moves carry, and
+  `mesh.wgsl` reads the node's level off it -- `node_origins.w`, which once
+  held a node's scale, is 1 at every level.
+
+The parent faces the colour morph reads (`ParentFaces`) are the mesher's
+quads; the watertight mesh drawn of them is the same surface, shaded the
+same.
 
 **What it does not close.**
 
@@ -4115,17 +4160,30 @@ shaded the same.
   left so, and the grazing sweep shows them (above); no flight or GPU
   sweep has. `SplitAll` closes them by construction, for four points more
   of the triangles -- one feature away for the bench.
-- **Levels 1 and 2 where two faces move apart.** #469's third eye is one:
-  (748, 981) at level 2, where the -z riser plane z = 136 is made of riser
-  segments moving by 0, +1, +2 and -1 blocks (the GPU sweep: main 2 eyes,
-  `SplitWeakened` 3, of 525). At rest their
-  copies are one position, during the morph they are not, and a fixed seal
-  direction can give either the identity at rest or the overlap in the
-  band, not both. What would: a seal that grows with the morph at such a
-  vertex -- none at rest, where the copies are one; out of each quad once
-  they part -- which is the seal's change, #394's, not the mesher's (a
-  follow-up issue). The count of such edges is printed by the test
-  below.
+- **Levels 1 and 2 in every node the morph's band reaches**: a node any
+  part of which is past its band's start keeps each quad's own push, as
+  main draws it -- in the band, past its end (factor 1: the ring reaches
+  beyond the band, most of all in its corners), and at factor 0 too, in
+  the part short of the band -- and a plane seen edge-on there can show
+  what the third eye showed at rest. That is most of the copies the pass
+  turns. At the gate's eyes (squash 2, the default rings):
+
+  | eye, level | copies turned | in a node at rest: sealed at rest | at factor 0 (what a per-vertex switch reached) | between 0 and 1 | at factor 1 |
+  |---|---|---|---|---|---|
+  | ground, 1 | 81,665 | 13,018 (15.9%; 240 of the 1,641 nodes drawn) | 22,031 (27.0%) | 17,564 (21.5%) | 42,070 (51.5%) |
+  | ground, 2 | 155,145 | 27,937 (18.0%; 56 of the 322 drawn) | 47,361 (30.5%) | 42,527 (27.4%) | 65,257 (42.1%) |
+  | hill, 2 | 206,983 | 78,640 (38.0%; 117 of the 467 drawn) | 97,957 (47.3%) | 41,821 (20.2%) | 67,205 (32.5%) |
+
+  The transition #492 weighs decides how much of that there is:
+  `--transition dither` draws no morph, so every coarse node is at rest
+  and every copy turned is sealed at rest.
+- **At rest, the points no one direction keeps whole** -- a T-junction on
+  the edge of a face the morph moves that its rest direction would leave
+  short and no split can stay on: 12 and 23 at levels 1 and 2 at the
+  gate's ground eye and 34 at level 2 at the hill eye, against 81,665,
+  155,145 and 206,983 copies turned. Drawn as main draws them; the test
+  below holds them under one in a hundred turned copies and prints the
+  count.
 - **The seam between two nodes**: two meshes, made apart, meet there with
   the seal's per-node push as before.
 - **Level 0**, drawn as the mesher makes it. Making it watertight is the
@@ -4133,17 +4191,22 @@ shaded the same.
   at the ground eye.
 
 **What it costs**, triangles of the whole selection at the gate's ground
-eye, per level (vertices rise by half as much: +0.57% in all for
-`SplitWeakened`, +2.58% for `SplitAll`; at the hill eye +1.88% / +0.94%
-and +6.10% / +3.05%):
+eye, per level, with the rest corner (vertices rise by half as much:
++0.74% in all for `SplitWeakened`, +2.83% for `SplitAll`; at the hill eye
++2.43% / +1.22% and +6.85% / +3.42%):
 
 | level | main | `SplitWeakened` | `SplitAll` |
 |---|---|---|---|
 | 0 | 591,928 | the same | the same |
-| 1 | 385,136 | 387,014 (+0.49%) | 419,197 (+8.84%) |
-| 2 | 407,902 | 409,012 (+0.27%) | 413,460 (+1.36%) |
+| 1 | 385,136 | 388,308 (+0.82%) | 422,358 (+9.66%) |
+| 2 | 407,902 | 413,882 (+1.47%) | 419,826 (+2.92%) |
 | 3 | 497,242 | 515,860 (+3.74%) | 554,619 (+11.54%) |
-| all | 1,882,208 | 1,903,814 (+1.15%) | 1,979,204 (+5.15%) |
+| all | 1,882,208 | 1,909,978 (+1.48%) | 1,988,731 (+5.66%) |
+
+The rest view's splits are 6,164 of `SplitWeakened`'s at the ground eye
+(1,294 at level 1, 4,870 at level 2: before it, 387,014 and 409,012) and
+5,961 at the hill eye (1,096,403 before it); `SplitAll`'s 9,527 at the
+ground eye. Level 3, which does not morph, is drawn as before.
 
 Every point put on an edge is one vertex and one triangle more -- the
 least a triangulation of that polygon can have -- and level 3's risers,
@@ -4157,30 +4220,49 @@ rest main's overlap back.
 1 to 3, meshed as the game meshes them, the morph baked in, and the game's
 mesh checked to be its faces drawn by `WATERTIGHT`: no shared edge whose
 copies differ -- position, seal corner and morph -- and no T-junction short
-of main's overlap, wherever nothing the morph moves touches it; drawn by
-`SplitAll`, no T-junction at all; the residual is counted and printed),
+of main's overlap, wherever nothing the morph moves touches it, and at rest
+in every face with area by its rest corners; a copy turned at rest
+carrying its node's level; drawn by `SplitAll`, no T-junction at all where
+nothing moves; both residuals counted and printed, the one at rest held
+under one in a hundred turned copies),
 `the_check_sees_a_t_junction_short_ones_and_split_copies`, and the CPU
-raster at #469's level-3 eyes, `the_high_eyes_riser_shows_no_sky_through_it`
-(2 pixel centres on the mesher's mesh, none drawn as the game draws it) and
+raster at #469's eyes: `the_high_eyes_riser_shows_no_sky_through_it`
+(2 pixel centres on the mesher's mesh, none drawn as the game draws it),
 `the_down_eyes_riser_shows_no_sky_through_it` (15 on the mesher's mesh, 6
-with `Seal`, none drawn as the game draws it). In `cubara-voxel`,
-`watertight::tests` hold the split, the push rule and its free axis, which
-T-junctions `Weakened` leaves and which it splits, the shade on a ramp, the
-pieces' cover and winding, the moving faces left alone and the quads still
-read off; `mesh::tests::a_vertex_keeps_its_own_openness_beside_its_parent`
-the bits; in `cubara-render`,
-`mesh_wgsl_reads_a_vertexs_own_openness_where_the_cpu_packs_it` the
-shader's shifts against the packing. On the GPU, the sweep of #469's three
-eyes (the selection settled before each crossing, drawn from the flight's
+with `Seal`, none drawn as the game draws it) and
+`the_third_eyes_riser_shows_no_sky_through_it_at_rest` (level 2 at factor
+0: 1 pixel centre with each copy sealed by its own corner, none by its rest
+corner) and `the_low_eyes_top_shows_no_sky_through_it_where_the_band_starts`
+(a level-1 node the band starts inside: 35 eyes put a pixel centre through
+with the rest corner switched per vertex, none per node);
+`morph::tests::a_node_is_at_rest_exactly_where_every_vertex_of_it_is`
+holds the node's answer to its vertices'. In `cubara-voxel`, `watertight::tests` hold the split, the push
+rule and its free axis, which T-junctions `Weakened` leaves and which it
+splits, the shade on a ramp, the pieces' cover and winding, the moving
+faces' own pushes and their one direction at rest, which T-junctions on a
+moving face's edge are split at rest and which keep their own pushes, and
+the quads still read off;
+`mesh::tests::a_vertex_keeps_its_own_openness_beside_its_parent` and
+`a_vertex_keeps_its_rest_corner_beside_the_rest_of_word_3` the bits; in
+`cubara-render`, `mesh_wgsl_reads_a_vertexs_own_openness_where_the_cpu_packs_it`
+and `mesh_wgsl_seals_toward_the_rest_corner_only_in_a_node_at_rest` the
+shader's shifts against the packing, and `tests/morph_parity.rs` the
+shader's `node_at_rest` against its twin, on the GPU. On the GPU too, the
+sweep of #469's four eyes (the selection settled before each crossing, drawn from the flight's
 eyes every 0.02 ms; a hole is a pixel the frame of the selection before the
 crossing shows as nothing where the finished frame shows land on it and on
 its four sides, counted over the whole frame):
 
-| eye | eyes | main | `Seal` | `SplitWeakened` | `SplitAll` |
-|---|---|---|---|---|---|
-| high, t 5.5530-5.5560 s | 150 | 4 eyes, 4 px, all (704, 716) | -- | 0 | 0 |
-| down, t 0.893-0.907 s | 700 | 11 eyes, 11 px, all within 60 px of (1134, 967) | **354 eyes, 491 px across the frame** | 0 | 0 |
-| high, t 18.975-18.985 s | 525 | 2 eyes, 2 px, near (748, 981) | -- | 3 eyes, 3 px, near (748, 981): the residual below | -- |
+| eye | eyes | main | `Seal` | `SplitWeakened`, no rest corner (#482) | `SplitAll` | `SplitWeakened` with the rest corner (the game's) |
+|---|---|---|---|---|---|---|
+| high, t 5.5530-5.5560 s | 150 | 4 eyes, 4 px, all (704, 716) | -- | 0 | 0 | 0 |
+| down, t 0.893-0.907 s | 700 | 11 eyes, 11 px, all within 60 px of (1134, 967) | **354 eyes, 491 px across the frame** | 0 | 0 | 0 |
+| high, t 18.975-18.985 s | 525 | 2 eyes, 2 px, near (748, 981) | -- | 3 eyes, 3 px: (748, 981) twice, (725, 1014) | -- | **0**; 0 with `--no-morph`, 0 with `--transition dither` |
+| low, t 10.630-10.650 s, the selection of 10.40 s | 41 | -- | -- | 0 | -- | **0**; switched per vertex, 1 eye, 1 px: (176, 731) at 10.6400 |
+
+The third eye's row is the rest corner's: the same build with `mesh.wgsl`'s
+select taken out (each copy sealed by its own corner at factor 0, the
+pass's splits kept) shows its three pixels again, at the same eyes.
 
 `Seal` at the down eye is the by-construction weakness made visible: the
 T-junctions whose long edges have both ends pushed back open all over the
