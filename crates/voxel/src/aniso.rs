@@ -110,13 +110,29 @@ impl AnisoChunk {
     ///
     /// Only for a lattice that is cut at its tops; a lattice drawn as it is
     /// stored holds its water in its cells.
-    pub fn with_water(mut self, water: BlockId, tops: Vec<i16>) -> Self {
-        assert!(self.tops.is_some(), "water tops over a cut lattice");
+    ///
+    /// A column whose water draws no row of this lattice -- it ends under
+    /// the lattice, or its ground's top is at or over the lattice's last
+    /// row -- is kept as [`NO_WATER`], so a node over the sea that draws
+    /// nothing but air stays [`is_empty`](Self::is_empty): water is kept
+    /// only where [`drawn`](Self::drawn) can return it.
+    pub fn with_water(mut self, water: BlockId, mut tops: Vec<i16>) -> Self {
+        let ground = self.tops.as_ref().expect("water tops over a cut lattice");
         assert_eq!(
             tops.len(),
             self.dims[0] * self.dims[2],
             "one water top per column"
         );
+        let rows = (self.dims[1] as i32) * self.scale[1];
+        for (over, &top) in tops.iter_mut().zip(ground.iter()) {
+            // `drawn` gives water at the rows `top + 1 ..= over` inside
+            // `0..rows`.
+            let first = (top as i32 + 1).max(0);
+            let last = (*over as i32).min(rows - 1);
+            if *over == NO_WATER || first > last {
+                *over = NO_WATER;
+            }
+        }
         if tops.iter().any(|&t| t != NO_WATER) {
             self.water = Some((water, tops.into_boxed_slice()));
         }
@@ -532,6 +548,29 @@ mod tests {
         assert_eq!(sea.drawn(0, 5, 0), water);
         // And water tops that are all dry change nothing.
         assert_eq!(dry.clone().with_water(water, vec![NO_WATER; 2]), dry);
+        // Water that draws no row of the lattice is no water (the review
+        // of #507): it ends under the lattice (a node over the sea), or its
+        // ground stands at or over the lattice's last row. Both draw nothing
+        // but air and ground, so neither may make a node non-empty.
+        let air = AnisoChunk::from_fn([1, 2, 1], [8, 4, 8], |_, _, _| BlockId::AIR);
+        let under = air.clone().with_tops(vec![-9]).with_water(water, vec![-5]);
+        assert!(under.is_empty(), "water ending under the node");
+        assert_eq!(under, air.clone().with_tops(vec![-9]));
+        let covered = dry.clone().with_water(water, vec![9, NO_WATER]);
+        assert_eq!(
+            covered.drawn(0, 7, 0),
+            water,
+            "water over the top, inside the lattice"
+        );
+        let over_top = stored
+            .clone()
+            .with_tops(vec![7, 7])
+            .with_water(water, vec![12, NO_WATER]);
+        assert_eq!(
+            over_top,
+            stored.clone().with_tops(vec![7, 7]),
+            "ground to the last row: its water draws nothing here"
+        );
     }
 
     #[test]

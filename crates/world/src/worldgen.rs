@@ -4908,6 +4908,56 @@ mod tests {
     /// stored (levels 1 and 2) a row is water where its middle block is at
     /// or under that; a node cut at exact tops (level 3) holds it to the
     /// block, as it does its ground.
+    /// **A level-3 node over the sea, above the water, is empty** (the
+    /// review of #507): the sea's top is a column's water top, and a node
+    /// that starts above it draws nothing but air there. Keeping that water
+    /// top made every such node non-empty, so it was meshed to nothing and
+    /// kept where main keeps nothing (`World::node_at` gives `None` for an
+    /// empty node).
+    #[test]
+    fn a_level_3_node_above_the_sea_is_empty() {
+        let blocks = test_blocks();
+        let gen = WorldGen::new(99);
+        let (step, v, size) = (8i32, 4i32, 128i32);
+        let mut over_the_sea = 0;
+        for (cx, cz) in coast_chunks(&gen, 6) {
+            let (ox, oz) = (
+                (cx * 16).div_euclid(size) * size,
+                (cz * 16).div_euclid(size) * size,
+            );
+            let highest = (0..Chunk::SIZE * Chunk::SIZE)
+                .map(|k| {
+                    gen.cell_top(
+                        ox + (k % 16) as i32 * step,
+                        oz + (k / 16) as i32 * step,
+                        step,
+                    )
+                })
+                .max()
+                .unwrap();
+            let wet = (0..Chunk::SIZE * Chunk::SIZE).any(|k| {
+                let (x0, z0) = (ox + (k % 16) as i32 * step, oz + (k / 16) as i32 * step);
+                (0..step * step)
+                    .any(|i| gen.column(x0 + i % step, z0 + i / step).water_top.is_some())
+            });
+            for oy in [128, 256] {
+                if !wet || highest >= oy {
+                    continue; // ground reaches the node, or no sea under it
+                }
+                let node = gen.generate_aniso([ox, oy, oz], step, v, blocks);
+                assert!(
+                    node.is_empty(),
+                    "the node at ({ox}, {oy}, {oz}) over the sea"
+                );
+                over_the_sea += 1;
+            }
+        }
+        assert!(
+            over_the_sea >= 2,
+            "only {over_the_sea} nodes over the sea were tried"
+        );
+    }
+
     #[test]
     fn a_coarse_cell_holds_water_from_its_top_to_its_columns_water() {
         let blocks = test_blocks();
