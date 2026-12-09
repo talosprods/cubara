@@ -1021,7 +1021,12 @@ impl ApplicationHandler for App {
                             w.settle();
                         }
                     }
-                    let voxels = streaming.voxel_box(renderer, eye);
+                    // The far terrain drawn this frame: not off, and in
+                    // sight (#424). Only then does a node meshed beyond the
+                    // voxels' frontier wait behind the veil (#465).
+                    let far_draws = far.draws() && streaming.far_in_sight(eye);
+                    let voxels =
+                        streaming.voxel_box(renderer, eye, far_draws, || far.coarse_quads());
                     far.update(renderer, eye, voxels);
                     // Ground that left the voxels' box goes once the far
                     // terrain draws it (#465).
@@ -1482,8 +1487,12 @@ fn main() {
                 return;
             }
             // `--bench reload [--eye X,Y,Z] [--look DX,DY,DZ] [--away BLOCKS]
-            // [--fps F] [--frames DIR]`: jump the eye away, let that settle,
-            // jump back, and say in what order the picture returns.
+            // [--fps F] [--frames DIR] [--overlap]`: jump the eye away, let
+            // that settle, jump back, and say in what order the picture
+            // returns. `--overlap` also probes every frame for the far
+            // terrain drawn in front of drawn voxels (#465) and sizes the
+            // opening's last step: two more draws a frame, so its times do
+            // not compare with a run without it.
             bench::Target::Reload => {
                 let number = |name: &str, default: f32| {
                     flag(name).map_or(default, |t| {
@@ -1517,6 +1526,7 @@ fn main() {
                         rings,
                     },
                     away: number("--away", 5000.0),
+                    overlap: args.iter().any(|a| a == "--overlap"),
                 };
                 match reload::reload(&reload, flag("--frames").map(std::path::Path::new)) {
                     Some(report) => {
@@ -1525,6 +1535,9 @@ fn main() {
                         }
                         log::info!("{}", report.line());
                         log::info!("{}", report.stall_line());
+                        if let Some(line) = report.overlap_line() {
+                            log::info!("{line}");
+                        }
                     }
                     None => log::error!("RELOAD: no GPU to reload on"),
                 }

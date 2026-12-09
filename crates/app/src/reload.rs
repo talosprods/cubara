@@ -34,6 +34,17 @@
 //! [`STALL`] of work and breaks the longest down
 //! ([`ReloadReport::stall_line`]).
 //!
+//! **And whether the far terrain stood in front of drawn voxels** (issue
+//! #465's done-when 4), with `--overlap`: after each frame the same nodes
+//! are drawn twice more, the trees left out -- once with the far terrain
+//! and once without -- and a pixel whose voxels lie in the voxels' box
+//! with the far terrain nearer than them is the far terrain drawn where
+//! the voxels are ([`far_in_front`]). The same flag counts the pixels each
+//! frame changed, which sizes the opening's last step
+//! ([`ReloadReport::last_step`]). Two more draws and two depth read-backs
+//! a frame, so it is asked for: without the flag the bench does what it
+//! did, and its times compare with earlier runs.
+//!
 //! The game's own streamers and renderer ([`crate::flight::Streamed`]), paced
 //! like a display, in real time: the mesh workers get exactly the time a
 //! player's would.
@@ -187,6 +198,69 @@ pub fn left_behind(
         .collect()
 }
 
+/// How much nearer than the voxels the far terrain must be drawn to count
+/// as in front of them ([`far_in_front`]): a thousandth of the distance and
+/// a twentieth of a block. The two draws compared draw the same voxels
+/// bit for bit, so this is not for noise; it leaves out a far top lying in
+/// the plane of the voxels' own (flat ground: the same ground, drawn
+/// twice, with nothing of one in front of the other).
+const IN_FRONT: (f32, f32) = (1.0e-3, 0.05);
+
+/// **The pixels in which the far terrain is drawn in front of drawn
+/// voxels of the voxels' box** (issue #465's done-when 4): `with_far` and
+/// `voxels` are one frame's depths (`Renderer::read_depth`: blocks along
+/// the camera's forward axis, infinite where nothing is drawn), drawn with
+/// the far terrain and without it, the same nodes both times and no trees;
+/// `in_box(pixel, depth)` says whether what `voxels` shows at that pixel
+/// lies in the box the voxels draw once loaded.
+///
+/// With the eye in that box, a voxel inside it has only the box between it
+/// and the eye, where a finished frame draws no far terrain. So far
+/// terrain nearer than such a voxel is far terrain drawn on the voxels'
+/// own ground: the overlap of a box still opening. Voxels outside the box
+/// -- ground a jump left behind, waiting for the far terrain
+/// (`NodeStreaming::hand_over`) -- may have far terrain in front of them
+/// that is simply nearer, and are not counted.
+pub fn far_in_front(with_far: &[f32], voxels: &[f32], in_box: impl Fn(usize, f32) -> bool) -> u32 {
+    with_far
+        .iter()
+        .zip(voxels)
+        .enumerate()
+        .filter(|&(i, (&far, &voxel))| {
+            voxel.is_finite() && far < voxel * (1.0 - IN_FRONT.0) - IN_FRONT.1 && in_box(i, voxel)
+        })
+        .count() as u32
+}
+
+/// Whether the point `depth` blocks in front of the camera (along its
+/// forward axis, `Renderer::read_depth`) in pixel `index` of a `size`
+/// frame, seen from `eye` along `look`, lies in the box `(min, max)` in
+/// blocks: [`far_in_front`]'s `in_box` for the voxels' box.
+pub fn point_in_box(
+    (eye, look, size): ([f32; 3], [f32; 3], (u32, u32)),
+    (min, max): ([f32; 3], [f32; 3]),
+    index: usize,
+    depth: f32,
+) -> bool {
+    let (x, y) = (index as u32 % size.0, index as u32 / size.0);
+    let dir = glam::Vec3::from(pixel_ray(look, size.0, size.1, x, y));
+    let forward = glam::Vec3::from(look).normalize_or(glam::Vec3::X);
+    let p = glam::Vec3::from(eye) + dir * (depth / dir.dot(forward));
+    (0..3).all(|a| min[a] <= p[a] && p[a] <= max[a])
+}
+
+/// The pixels `now` shows otherwise than `before`: more than [`TOLERANCE`]
+/// off in a channel. What one frame changed on screen.
+pub fn changed_pixels(before: &[u8], now: &[u8]) -> u32 {
+    before
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(now.as_chunks::<4>().0)
+        .filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > TOLERANCE))
+        .count() as u32
+}
+
 /// One band of one frame, in pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BandShare {
@@ -305,6 +379,17 @@ pub struct Row {
     /// The ground the jump left behind ([`left_behind`]): its pixels, and
     /// those showing nothing in this frame (`stand_in` is not counted).
     pub left: BandShare,
+    /// Nodes uploaded and not drawn: meshed beyond the frontier of the box
+    /// still opening (`NodeStreaming::veiled`, #465's clip).
+    pub veiled: usize,
+    /// The pixels in which the far terrain was drawn in front of drawn
+    /// voxels of the voxels' box ([`far_in_front`]); `None` when not
+    /// probed ([`Reload::overlap`]).
+    pub overlap: Option<u32>,
+    /// The pixels this frame changed from the one before
+    /// ([`changed_pixels`]); `None` for the first frame, and when not
+    /// probed.
+    pub changed: Option<u32>,
 }
 
 /// What to measure: [`Flight`]'s eye, look, size, pace and quality, and how
@@ -314,6 +399,10 @@ pub struct Reload {
     pub flight: Flight,
     /// How far off the eye jumps, in blocks, level along the look.
     pub away: f32,
+    /// Also probe every frame for the far terrain drawn in front of drawn
+    /// voxels ([`far_in_front`]) and count the pixels it changed
+    /// (`--overlap`): two more draws and two depth read-backs a frame.
+    pub overlap: bool,
 }
 
 /// What a jump back showed.
@@ -429,6 +518,77 @@ impl ReloadReport {
         let waiting = |r: &&Row| r.waiting > 0;
         let count = self.rows.iter().filter(waiting).count();
         (count, self.rows.iter().rfind(waiting).map(|r| r.t))
+    }
+
+    /// **The frames in which the far terrain stood in front of drawn
+    /// voxels** ([`Row::overlap`], issue #465's done-when 4): how many, how
+    /// many of them after the box had opened (the hand-over), the most
+    /// pixels in one frame, and when the last was drawn. `None` when the
+    /// run did not probe.
+    pub fn overlap_frames(&self) -> Option<(usize, usize, u32, Option<f32>)> {
+        self.rows.iter().any(|r| r.overlap.is_some()).then(|| {
+            let over = |r: &&Row| r.overlap.is_some_and(|px| px > 0);
+            (
+                self.rows.iter().filter(over).count(),
+                self.rows
+                    .iter()
+                    .filter(|r| over(r) && !r.box_opening)
+                    .count(),
+                self.rows
+                    .iter()
+                    .filter_map(|r| r.overlap)
+                    .max()
+                    .unwrap_or(0),
+                self.rows.iter().rfind(over).map(|r| r.t),
+            )
+        })
+    }
+
+    /// The most nodes that waited behind the veil in one frame
+    /// ([`Row::veiled`]).
+    pub fn most_veiled(&self) -> usize {
+        self.rows.iter().map(|r| r.veiled).max().unwrap_or(0)
+    }
+
+    /// **The opening's last step** (#465): the frame in which the rest of
+    /// the box is handed to the voxels at once -- the first after the far
+    /// terrain last drew in their box -- when it was drawn, the pixels it
+    /// changed ([`Row::changed`]), and the most any frame before it
+    /// changed, the first left out (it draws the far terrain from nothing).
+    /// `None` when the box never opened that way or the run did not count.
+    pub fn last_step(&self) -> Option<(f32, u32, u32)> {
+        let last = self.rows.iter().rposition(|r| r.box_opening)? + 1;
+        let step = self.rows.get(last)?;
+        let before = self.rows[..last].iter().filter_map(|r| r.changed).max();
+        Some((step.t, step.changed?, before.unwrap_or(0)))
+    }
+
+    /// The `OVERLAP` line (issue #465's done-when 4), for a run that probed
+    /// ([`Reload::overlap`]): the frames with the far terrain in front of
+    /// drawn voxels, and the opening's last step in pixels.
+    pub fn overlap_line(&self) -> Option<String> {
+        let (frames, after, most, last) = self.overlap_frames()?;
+        let land: u32 = self
+            .rows
+            .last()
+            .map_or(0, |r| r.shares.iter().map(|s| s.pixels).sum());
+        let step = match self.last_step() {
+            Some((t, px, before)) => format!(
+                "the opening's last step, at {t:.2} s, changed {px} pixels ({:.2}% of the \
+                 {land} of land), the most in a frame before it {before}",
+                px as f64 * 100.0 / land.max(1) as f64
+            ),
+            None => "no last step of an opening".to_string(),
+        };
+        Some(format!(
+            "OVERLAP: away {:.0} blocks: the far terrain in front of drawn voxels of their box \
+             in {frames} of {} frames ({after} after the box had opened), at most {most} pixels, \
+             the last at {} s; at most {} nodes waited behind the veil; {step}",
+            self.away,
+            self.rows.len(),
+            last.map_or("-".to_string(), |t| format!("{t:.2}")),
+            self.most_veiled(),
+        ))
     }
 
     /// The frames, of those before the last voxel band was finished, in
@@ -561,7 +721,7 @@ impl ReloadReport {
             .join(" | ");
         format!(
             "reload: t {:5.2} s  hole%/stand-in%: {bands}  drawn {:?}, {} meshing, {} seen, \
-             {} uploads{}{}",
+             {} uploads{}{}{}{}",
             row.t,
             row.drawn,
             row.meshing,
@@ -570,6 +730,14 @@ impl ReloadReport {
             match row.waiting {
                 0 => String::new(),
                 n => format!(", {n} waiting for the far terrain"),
+            },
+            match row.veiled {
+                0 => String::new(),
+                n => format!(", {n} veiled"),
+            },
+            match row.overlap {
+                None | Some(0) => String::new(),
+                Some(px) => format!(", far in front of voxels in {px} px"),
             },
             match outside_in(&row.shares) {
                 Some((near, far)) => format!(
@@ -626,7 +794,7 @@ fn away_eye(gen: &cubara_world::WorldGen, home: [f32; 3], look: [f32; 3], away: 
 
 /// What the jump back's loop hands each frame to its measurement: when it
 /// was drawn, the frame, and the streamers that drew it.
-type EachFrame<'a> = dyn FnMut(f32, &Frame, &Streamed) + 'a;
+type EachFrame<'a> = dyn FnMut(f32, &Frame, &mut Streamed) + 'a;
 
 /// **The jump back**: draw `home` frame by frame, paced like a display, in
 /// real time -- the mesh workers get exactly the time a player's would --
@@ -689,7 +857,54 @@ fn row_of(t: f32, shares: [BandShare; BANDS], left: BandShare, s: &Streamed) -> 
         uploads: s.renderer.uploads_pending(),
         box_opening: s.nodes.far_strip().is_some(),
         waiting: s.nodes.waiting_for_far(),
+        veiled: s.nodes.veiled(),
+        overlap: None,
+        changed: None,
     }
+}
+
+/// **The frame just drawn, probed for the far terrain in front of drawn
+/// voxels** ([`far_in_front`]): the same nodes drawn twice more from
+/// `home` -- the renderer holding its uploads and slides, so they are the
+/// frame's own -- without trees, with the far terrain and without it, and
+/// the two depths compared inside the voxels' box. `None` if a depth could
+/// not be read (`Renderer::enable_depth_readback` not asked).
+///
+/// The trees are left out because a far tree's crown at the box's side may
+/// hang over voxels just inside it, which is a tree in front of ground and
+/// not ground drawn twice. Leaves the renderer showing what it showed,
+/// but its colour target holds the probe's last draw: a caller that reads
+/// the frame afterwards draws it again ([`redraw`]).
+fn probe_overlap(s: &mut Streamed, flight: &Flight, home: [f32; 3]) -> Option<u32> {
+    s.renderer.hold_streaming(true);
+    s.renderer.set_trees_shown(false);
+    s.draw(flight, home);
+    let with_far = s.renderer.read_depth();
+    s.renderer.set_far_shown(false);
+    s.draw(flight, home);
+    let voxels = s.renderer.read_depth();
+    s.renderer.set_far_shown(s.nodes.far_in_sight(home));
+    s.renderer.set_trees_shown(true);
+    s.renderer.hold_streaming(false);
+    let (min, max) = node::covered_box_3d(
+        ChunkCoord::from_world_pos(home),
+        node::DEFAULT_RING_SCHEDULE,
+    );
+    let blocks = (min.map(|c| (c * 16) as f32), max.map(|c| (c * 16) as f32));
+    let view = (home, flight.look, s.renderer.size());
+    Some(far_in_front(&with_far?, &voxels?, |i, depth| {
+        point_in_box(view, blocks, i, depth)
+    }))
+}
+
+/// Draw the last frame again as it was, the renderer holding its uploads
+/// and slides: after [`probe_overlap`], whose draws are what the colour
+/// target holds.
+#[cfg(test)]
+fn redraw(s: &mut Streamed, flight: &Flight, home: [f32; 3]) {
+    s.renderer.hold_streaming(true);
+    s.draw(flight, home);
+    s.renderer.hold_streaming(false);
 }
 
 /// The bands of the frame `finished` drawn from `home` ([`bands`]), and its
@@ -765,12 +980,22 @@ pub fn reload(reload: &Reload, frames: Option<&Path>) -> Option<ReloadReport> {
          back to {home:.0?}"
     );
 
+    if reload.overlap {
+        s.renderer.enable_depth_readback();
+    }
     let mut rows = Vec::new();
     let mut dumps = DUMP_AT.iter().copied().peekable();
     let wait = patience(RELOAD_TIMEOUT);
+    let mut before: Option<Vec<u8>> = None;
     let (settled, frame_work) = follow_jump(&mut s, flight, home, wait, &mut |t, shown, s| {
         let left = mask_holes(&nothing_runs(shown), &left);
-        rows.push(row_of(t, band_shares(shown, &finished, &bands), left, s));
+        let mut row = row_of(t, band_shares(shown, &finished, &bands), left, s);
+        if reload.overlap {
+            row.overlap = probe_overlap(s, flight, home);
+            row.changed = before.as_ref().map(|b| changed_pixels(b, &shown.pixels));
+            before = Some(shown.pixels.clone());
+        }
+        rows.push(row);
         if let (Some(dir), Some(&at)) = (frames, dumps.peek()) {
             if t >= at {
                 dumps.next();
@@ -853,11 +1078,17 @@ fn hole_shares(nothing: &[(u32, u32)], bands: &[u8]) -> [BandShare; BANDS] {
 /// stand-in shares (each row's `stand_in` is 0, and `end_differs` is
 /// `None`). Both waits are [`patience`]'s, times `threads.slow`. `None`
 /// without a GPU. The tests' measurement: the bench is [`reload`].
+///
+/// With [`Reload::overlap`], also **the probe's control**: the settled
+/// frame probed once more with the far terrain's hole taken away, so the
+/// far terrain is drawn in the voxels' box over drawn voxels -- the pixels
+/// [`far_in_front`] then counts. A probe that could not see would count
+/// none, there as in every frame of the jump.
 #[cfg(test)]
 pub(crate) fn reload_from_afar(
     reload: &Reload,
     threads: crate::threads::ThreadBudget,
-) -> Option<ReloadReport> {
+) -> Option<(ReloadReport, Option<u32>)> {
     let flight = &reload.flight;
     let home = flight.start;
     let mut s = Streamed::with_threads(flight, false, threads)?;
@@ -865,14 +1096,28 @@ pub(crate) fn reload_from_afar(
     let off = away_eye(&gen, home, flight.look, reload.away);
     let slow = threads.slow.max(1);
     s.settle_within(flight, off, patience(Duration::from_secs(60)) * slow);
+    if reload.overlap {
+        s.renderer.enable_depth_readback();
+    }
     let mut shown = Vec::new();
     let wait = patience(RELOAD_TIMEOUT) * slow;
+    let mut before: Option<Vec<u8>> = None;
     let (settled, frame_work) = follow_jump(&mut s, flight, home, wait, &mut |t, frame, s| {
+        let mut row = row_of(t, [BandShare::default(); BANDS], BandShare::default(), s);
+        if reload.overlap {
+            row.overlap = probe_overlap(s, flight, home);
+            row.changed = before.as_ref().map(|b| changed_pixels(b, &frame.pixels));
+            before = Some(frame.pixels.clone());
+        }
         shown.push(Shown {
             nothing: nothing_runs(frame),
-            row: row_of(t, [BandShare::default(); BANDS], BandShare::default(), s),
+            row,
         });
     })?;
+    if reload.overlap {
+        // The probe's draws are what the target holds: the last frame again.
+        redraw(&mut s, flight, home);
+    }
     let finished = s.renderer.read_frame()?;
     let (bands, left) = measure_at(&finished, &s, home, flight.look, off);
     let rows = shown
@@ -883,13 +1128,21 @@ pub(crate) fn reload_from_afar(
             ..row
         })
         .collect();
-    Some(ReloadReport {
+    let control = reload.overlap.then(|| {
+        s.renderer.set_far_params(cubara_render::FarParams {
+            hole: None,
+            materials: crate::far_streaming::far_materials(),
+        });
+        probe_overlap(&mut s, flight, home)
+    });
+    let report = ReloadReport {
         away: reload.away,
         rows,
         settled,
         end_differs: None,
         frame_work,
-    })
+    };
+    Some((report, control.flatten()))
 }
 
 #[cfg(test)]
@@ -1056,7 +1309,121 @@ mod tests {
             box_opening: false,
             waiting: 0,
             left: BandShare::default(),
+            veiled: 0,
+            overlap: None,
+            changed: None,
         }
+    }
+
+    /// **The probe counts far terrain nearer than a voxel of the voxels'
+    /// box, and nothing else** ([`far_in_front`], #465's done-when 4): not
+    /// a pixel with no voxel, not far terrain behind the voxel or in its
+    /// plane, not a voxel outside the box.
+    #[test]
+    fn the_probe_counts_the_far_terrain_in_front_of_a_voxel_of_the_box() {
+        let none = f32::INFINITY;
+        // Pixel by pixel: the voxels alone, and with the far terrain.
+        let voxels = [none, 100.0, 100.0, 100.0, 100.0, 100.0, 900.0];
+        let with_far = [50.0, 100.0, 60.0, 99.96, 99.5, 60.0, 400.0];
+        // Every voxel in the box: pixels 2, 4, 5 and 6 have the far terrain
+        // well in front. 0 has no voxel, 1 none in front, 3 is the same
+        // plane (a thousandth of the way and a twentieth of a block).
+        assert_eq!(far_in_front(&with_far, &voxels, |_, _| true), 4);
+        // Pixel 6's voxel is outside the box (ground a jump left behind),
+        // and is asked with its own depth.
+        let in_box = |i: usize, depth: f32| {
+            assert_eq!(depth, voxels[i]);
+            i != 6
+        };
+        assert_eq!(far_in_front(&with_far, &voxels, in_box), 3);
+        assert_eq!(far_in_front(&voxels, &voxels, |_, _| true), 0);
+    }
+
+    /// A pixel's depth is placed in the world as the renderer draws it
+    /// ([`point_in_box`]): along the pixel's ray, as far as puts it `depth`
+    /// blocks in front of the camera.
+    #[test]
+    fn a_pixels_depth_is_placed_in_the_world() {
+        let view = ([8.0, 120.0, 8.0], [1.0, 0.0, 0.0], (101, 101));
+        // The middle pixel looks straight along +x.
+        let middle = 50 * 101 + 50;
+        let slab = |x0: f32, x1: f32| ([x0, 0.0, -500.0], [x1, 500.0, 500.0]);
+        assert!(point_in_box(view, slab(100.0, 110.0), middle, 100.0));
+        assert!(!point_in_box(view, slab(100.0, 110.0), middle, 80.0));
+        assert!(!point_in_box(view, slab(100.0, 110.0), middle, 110.0));
+        // A corner pixel at the same depth is as far along +x, and off to
+        // the side and up or down by the field of view: 30 degrees up at
+        // the top row, so about 57 blocks at 100.
+        let top = 50;
+        let high = ([100.0, 170.0, -500.0], [110.0, 185.0, 500.0]);
+        assert!(point_in_box(view, slab(100.0, 110.0), top, 100.0));
+        assert!(point_in_box(view, high, top, 100.0));
+        assert!(!point_in_box(view, high, middle, 100.0));
+    }
+
+    /// The pixels a frame changed are those more than the tolerance off in
+    /// a channel ([`changed_pixels`]).
+    #[test]
+    fn a_changed_pixel_is_one_off_by_more_than_the_tolerance() {
+        let before = [LAND, LAND, NOTHING, LAND].concat();
+        let mut near = LAND;
+        near[1] += TOLERANCE;
+        let mut off = LAND;
+        off[2] += TOLERANCE + 1;
+        let now = [LAND, near, LAND, off].concat();
+        assert_eq!(changed_pixels(&before, &now), 2);
+        assert_eq!(changed_pixels(&before, &before), 0);
+    }
+
+    /// **The report's overlap and last step** ([`ReloadReport::overlap_frames`],
+    /// [`ReloadReport::last_step`]): the frames with any pixel of overlap,
+    /// those of them after the box had opened, the most pixels and the
+    /// last such frame; the last step is the first frame after the box
+    /// last opened, against the most any frame before it changed -- and a
+    /// run that did not probe says nothing.
+    #[test]
+    fn the_report_counts_the_overlap_and_sizes_the_last_step() {
+        let frame = |t: f32, opening: bool, overlap: u32, changed: Option<u32>, veiled| Row {
+            box_opening: opening,
+            overlap: Some(overlap),
+            changed,
+            veiled,
+            ..row(t, [BandShare::default(); BANDS], 0)
+        };
+        let mut report = ReloadReport {
+            away: 5000.0,
+            rows: vec![
+                frame(0.0, true, 0, None, 0),
+                frame(0.1, true, 7, Some(4000), 30),
+                frame(0.2, true, 0, Some(90), 55),
+                frame(0.3, true, 12, Some(250), 20),
+                frame(0.4, false, 0, Some(610), 0),
+                frame(0.5, false, 3, Some(5), 0),
+                frame(0.6, false, 0, Some(0), 0),
+            ],
+            settled: true,
+            end_differs: None,
+            frame_work: Vec::new(),
+        };
+        assert_eq!(report.overlap_frames(), Some((3, 1, 12, Some(0.5))));
+        assert_eq!(report.most_veiled(), 55);
+        assert_eq!(report.last_step(), Some((0.4, 610, 4000)));
+        let line = report.overlap_line().expect("a run that probed");
+        assert!(line.starts_with("OVERLAP: away 5000 blocks"), "{line}");
+        assert!(line.contains("in 3 of 7 frames (1 after the box had opened)"));
+        assert!(line.contains("at most 12 pixels, the last at 0.50 s"));
+        assert!(line.contains("at 0.40 s, changed 610 pixels"), "{line}");
+        // Not probed: no overlap to report, and no step sized.
+        for r in &mut report.rows {
+            r.overlap = None;
+            r.changed = None;
+        }
+        assert_eq!(report.overlap_frames(), None);
+        assert_eq!(report.last_step(), None);
+        assert_eq!(report.overlap_line(), None);
+        // A box that never opened has no last step.
+        report.rows.iter_mut().for_each(|r| r.box_opening = false);
+        assert_eq!(report.last_step(), None);
     }
 
     #[test]
@@ -1150,14 +1517,23 @@ mod tests {
     /// from its first statement, as every test that makes a device does
     /// (#497), and that lock is the binary's one. (This had a lock of its
     /// own before #497 made that one the rule.)
-    fn jump_from_afar(away: f32, threads: crate::threads::ThreadBudget) -> Option<ReloadReport> {
+    fn jump_from_afar(
+        away: f32,
+        threads: crate::threads::ThreadBudget,
+    ) -> Option<(ReloadReport, Option<u32>)> {
         reload_from_afar(&jump_back(away), threads)
     }
 
     /// The jump back the owner made: 5 km away and back, the game's own eye
     /// and look, at a small frame so it takes seconds.
+    ///
+    /// The jump from 5 km is probed for the far terrain in front of drawn
+    /// voxels ([`far_in_front`], #465): its box opens from nothing. The
+    /// shorter one's does not -- a strip's hand-over, which the probe is
+    /// not about -- and is spared the two draws a frame.
     fn jump_back(away: f32) -> Reload {
         Reload {
+            overlap: away >= 5000.0,
             flight: Flight {
                 start: [8.0, 120.0, 8.0],
                 look: [1.0, -0.15, 0.3],
@@ -1194,11 +1570,11 @@ mod tests {
         let _gpu = crate::gpu_lifecycle::lock();
         let name = "a_jump_back_never_shows_a_farther_band_behind_a_hole";
         let threads = crate::threads::ThreadBudget::of_this_machine();
-        let Some(report) = jump_from_afar(5000.0, threads) else {
+        let Some((report, control)) = jump_from_afar(5000.0, threads) else {
             cubara_render::headless::skip_or_require_gpu(name);
             return;
         };
-        assert_no_band_behind_a_hole(&report);
+        assert_no_band_behind_a_hole(&report, control);
     }
 
     /// [`a_jump_back_never_shows_a_farther_band_behind_a_hole`] **on a slow
@@ -1214,15 +1590,30 @@ mod tests {
         let _gpu = crate::gpu_lifecycle::lock();
         let name = "a_slow_machine_jumping_back_never_shows_a_farther_band_behind_a_hole";
         let threads = crate::threads::ThreadBudget::slow_machine(10);
-        let Some(report) = jump_from_afar(5000.0, threads) else {
+        let Some((report, control)) = jump_from_afar(5000.0, threads) else {
             cubara_render::headless::skip_or_require_gpu(name);
             return;
         };
-        assert_no_band_behind_a_hole(&report);
+        assert_no_band_behind_a_hole(&report, control);
     }
 
-    fn assert_no_band_behind_a_hole(report: &ReloadReport) {
+    /// **The most pixels of a 480 x 270 frame the far terrain may stand in
+    /// front of drawn voxels in while the box opens** (#465, §9.25): what
+    /// the clip leaves. The voxels are drawn inside the hole only, but the
+    /// far terrain gives way a quad at a time, and a jump leaves it with
+    /// the quads it drew for an eye kilometres away -- 128 and 512 blocks
+    /// wide -- until finer ones are generated: a wall of one the hole's
+    /// side runs through stands in the hole whole. Measured on the 5 km
+    /// jump: no frame in about half the runs; in the others 7 to 35 frames
+    /// of some 340, at most 23 or 143 pixels. Without the clip: 258
+    /// frames, up to 29,503 pixels. Chosen between the two, not derived.
+    const OVERLAP_LEFT: u32 = 1000;
+
+    fn assert_no_band_behind_a_hole(report: &ReloadReport, control: Option<u32>) {
         println!("{}", report.line());
+        if let Some(line) = report.overlap_line() {
+            println!("{line}");
+        }
         for line in report.timeline(0.25) {
             println!("{line}");
         }
@@ -1242,6 +1633,45 @@ mod tests {
         let last = report.rows.last().expect("a frame");
         let judged = (0..FAR).filter(|&b| last.shares[b].judged()).count();
         assert!(judged >= 3, "only {judged} voxel bands in the frame");
+        // **And the far terrain is not drawn in front of drawn voxels**
+        // (#465's decision 1 and done-when 4, the clip): while the box
+        // opens the voxels are drawn only inside the far terrain's hole,
+        // so the two do not draw the same ground. Never once the box has
+        // opened; while it opens, never over [`OVERLAP_LEFT`] pixels --
+        // without the clip it is tens of thousands, and what is left is
+        // not the voxels' doing. Not vacuous: every frame was probed, and
+        // nodes did wait behind the veil, meshed beyond the frontier.
+        let (frames, after, most, at) = report
+            .overlap_frames()
+            .expect("the jump from afar is probed");
+        assert!(report.rows.iter().all(|r| r.overlap.is_some()));
+        assert!(
+            after == 0 && most <= OVERLAP_LEFT,
+            "{frames} frames drew the far terrain in front of drawn voxels of their box \
+             ({after} after the box had opened), at most {most} pixels, the last {:.2} s \
+             after the jump back",
+            at.unwrap_or(0.0)
+        );
+        assert!(
+            report.most_veiled() >= 10,
+            "only {} nodes were ever meshed beyond the frontier",
+            report.most_veiled()
+        );
+        // The opening's last step was a frame of the run, and is sized.
+        let (t, step, _) = report
+            .last_step()
+            .expect("the box opened, and its end is sized");
+        assert!(t > 0.0 && step as usize <= last.shares.len() * 480 * 270);
+        // And the probe can see: with the far terrain's hole taken away
+        // from the settled frame, it is drawn in the voxels' box and stands
+        // in front of them somewhere.
+        let control = control.expect("the jump from afar is probed");
+        println!("the probe's control: the far terrain without its hole in front of drawn voxels in {control} pixels");
+        assert!(
+            control >= 100,
+            "the probe saw the far terrain in front of the voxels in {control} pixels of a \
+             frame that draws it all over their box"
+        );
     }
 
     /// **A short jump back leaves no hole in the far band** (#465, #466): at
@@ -1260,7 +1690,7 @@ mod tests {
         let _gpu = crate::gpu_lifecycle::lock();
         let name = "a_short_jump_back_leaves_no_hole_in_the_far_band";
         let threads = crate::threads::ThreadBudget::of_this_machine();
-        let Some(report) = jump_from_afar(1500.0, threads) else {
+        let Some((report, _)) = jump_from_afar(1500.0, threads) else {
             cubara_render::headless::skip_or_require_gpu(name);
             return;
         };
@@ -1281,7 +1711,7 @@ mod tests {
         let _gpu = crate::gpu_lifecycle::lock();
         let name = "a_slow_machine_short_jump_back_leaves_no_hole_in_the_far_band";
         let threads = crate::threads::ThreadBudget::slow_machine(10);
-        let Some(report) = jump_from_afar(1500.0, threads) else {
+        let Some((report, _)) = jump_from_afar(1500.0, threads) else {
             cubara_render::headless::skip_or_require_gpu(name);
             return;
         };

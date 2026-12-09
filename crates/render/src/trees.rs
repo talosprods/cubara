@@ -991,6 +991,20 @@ impl TreeArena {
         queue: &wgpu::Queue,
         frustum: &crate::culling::Frustum,
     ) {
+        self.prepare_veiled(device, queue, frustum, &crate::veil::Veil::default());
+    }
+
+    /// [`prepare`](Self::prepare), leaving out the trees of the nodes
+    /// `veil` hides (issue #465, [`crate::veil`]): a veiled node draws
+    /// nothing, its trees included -- the far terrain still draws that
+    /// ground, with its own.
+    pub fn prepare_veiled(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frustum: &crate::culling::Frustum,
+        veil: &crate::veil::Veil,
+    ) {
         puffin::profile_function!();
         // `BTreeMap` iteration order is `NodeId`'s `Ord` (level then pos) --
         // fixed, so two calls that found the same nodes in view produce
@@ -1000,7 +1014,7 @@ impl TreeArena {
         let mut oak_contributors = Vec::new();
         let mut silhouette_contributors = Vec::new();
         for (&id, node) in &self.by_node {
-            if !frustum.intersects_aabb(&node.aabb) {
+            if !frustum.intersects_aabb(&node.aabb) || veil.hides(id) {
                 continue;
             }
             match node.model {
