@@ -274,7 +274,13 @@ pub fn voxel_hole(eye: [f32; 3]) -> Hole {
 /// The renderer's form of a patch's faces: the same rectangles, field for
 /// field (the render crate does not know the world crate, Rule 3).
 pub fn to_far_faces(p: &PatchHeights) -> Vec<FarFace> {
-    p.faces
+    far_faces_of(&p.faces)
+}
+
+/// [`to_far_faces`] of any faces of a patch: its resting ones, or those it
+/// stands in with ([`PatchHeights::faces_standing_in`]).
+pub fn far_faces_of(faces: &[far::Face]) -> Vec<FarFace> {
+    faces
         .iter()
         .map(|f| FarFace {
             dir: match f.dir {
@@ -498,6 +504,80 @@ pub fn standin_faces(patch: &PatchHeights, voxels: VoxelBox) -> Vec<FarFace> {
             within(voxels.wanted, at, quad) && !within(voxels.drawn, at, quad)
         })
         .collect()
+}
+
+/// How a drawn far patch stands in for something finer that is not drawn
+/// yet ([`stands_in`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StandsIn {
+    /// For its own finer patches, which the selection wants and which are
+    /// not generated yet (#262's rule keeps it drawn): every quad of it.
+    Finer,
+    /// For the voxels' nodes of the strip their box gained, before the
+    /// strip's level-3 stand-in is generated (§9.11): its quads in the
+    /// strip of this box.
+    Strip(VoxelBox),
+}
+
+impl StandsIn {
+    /// Whether the quad `(i, j)` of the patch `key` is one that stands in:
+    /// drawn on its envelope ([`PatchHeights::faces_standing_in`]).
+    pub fn raises(self, key: PatchKey, i: i32, j: i32) -> bool {
+        match self {
+            StandsIn::Finer => true,
+            StandsIn::Strip(voxels) => {
+                let [ox, oz] = key.origin().map(|o| o as f64);
+                let quad = key.quad() as f64;
+                let at = [ox + i as f64 * quad, oz + j as f64 * quad];
+                // Any of its ground in the box the voxels want and not in
+                // the one they draw: a quad wider than the strip's edge
+                // lines stands in whole.
+                overlaps(voxels.wanted, at, quad) && !within(voxels.drawn, at, quad)
+            }
+        }
+    }
+}
+
+/// Whether the square of ground from `(x, z)` to `(x + side, z + side)` has
+/// ground inside `hole` (edges excluded).
+fn overlaps(hole: Hole, [x, z]: [f64; 2], side: f64) -> bool {
+    hole.min[0] < x + side && x < hole.max[0] && hole.min[2] < z + side && z < hole.max[2]
+}
+
+/// **Whether the drawn far patch `key` stands in for something finer, and
+/// how** (issue #478; the one place it is decided). `wanted` is the
+/// selection, `hole` the box the far terrain is holed at ([`far_stand`]),
+/// `voxels` the voxels' box.
+///
+/// - A drawn patch the selection does not want, with no patch over it that
+///   the selection wants, is drawn in place of finer ones still being
+///   generated ([`draw_set`]): [`StandsIn::Finer`]. (With a wanted patch
+///   over it, it is the finer one of a late merge: at rest, §9.14.)
+/// - While the voxels' box has moved and the far terrain is still holed at
+///   the box they draw, the strip's level-3 stand-in is not there
+///   ([`far_stand`]) and the far terrain draws the strip with its own
+///   quads: [`StandsIn::Strip`] for a patch with ground in it.
+///
+/// `None` at rest: every drawn patch wanted, the far terrain holed at the
+/// box the voxels want.
+pub fn stands_in(
+    key: PatchKey,
+    wanted: &HashSet<PatchKey>,
+    top_level: u32,
+    hole: Hole,
+    voxels: VoxelBox,
+) -> Option<StandsIn> {
+    if !wanted.contains(&key) {
+        return (!ancestors(key, top_level).any(|a| wanted.contains(&a)))
+            .then_some(StandsIn::Finer);
+    }
+    let strip_waits = voxels.wanted != voxels.drawn && hole == voxels.drawn;
+    let [ox, oz] = key.origin().map(|o| o as f64);
+    let size = key.size() as f64;
+    (strip_waits
+        && overlaps(voxels.wanted, [ox, oz], size)
+        && !within(voxels.drawn, [ox, oz], size))
+    .then_some(StandsIn::Strip(voxels))
 }
 
 /// **The voxel level the stand-in draws the strip as**: the coarsest, the
@@ -1470,6 +1550,10 @@ pub struct FarStreaming {
     /// ([`prepare_patch`]), for as long as the plan holds the patch: it can
     /// arrive, leave and arrive again, and the main thread only writes.
     uploads: Uploads,
+    /// The drawn patches standing in for something finer ([`stands_in`]),
+    /// and how: uploaded with the faces they stand in with instead of their
+    /// resting ones. Empty at rest.
+    standing_in: HashMap<PatchKey, StandsIn>,
     /// The blocks the stand-in's trees grow from ([`with_trees`](Self::with_trees)):
     /// `None`, no trees.
     blocks: Option<TerrainBlocks>,
@@ -1534,6 +1618,7 @@ impl FarStreaming {
             plan: FarPlan::new(quality, FAR_VIEW_RADIUS),
             slots: HashMap::new(),
             standin_slots: HashMap::new(),
+            standing_in: HashMap::new(),
             uploads: Uploads::default(),
             blocks: None,
             trees: HashMap::new(),
@@ -1602,6 +1687,7 @@ impl FarStreaming {
     /// A different world -- New World, a load, joining a server: drop every
     /// patch, drawn or generating, and start again from `seed`.
     pub fn reset(&mut self, seed: u64, renderer: &mut Renderer) {
+        self.standing_in.clear();
         for (_, slot) in self.slots.drain().chain(self.standin_slots.drain()) {
             renderer.far_remove(slot);
         }
@@ -1803,6 +1889,7 @@ impl FarStreaming {
         }
         laps.lap(Phase::FarAsks);
         for key in step.leave {
+            self.standing_in.remove(&key);
             if let Some(slot) = self.slots.remove(&key) {
                 laps.count(Count::FarFreed, 1);
                 renderer.far_remove(slot);
@@ -1835,7 +1922,63 @@ impl FarStreaming {
                 None => {}
             }
         }
+        self.restand(renderer, voxels, hole, laps);
         laps.lap(Phase::FarInserts);
+    }
+
+    /// **Draw every patch that stands in on its envelope, and every one
+    /// that no longer does at rest again** (issue #478): each drawn patch
+    /// whose [`stands_in`] changed is uploaded again with the faces for it
+    /// ([`PatchHeights::faces_standing_in`], or its resting upload) and its
+    /// old slot freed, in this frame -- never a frame of neither. At rest
+    /// nothing stands in and nothing changed: no upload, and the renderer
+    /// draws what it drew.
+    fn restand(
+        &mut self,
+        renderer: &mut Renderer,
+        voxels: VoxelBox,
+        hole: Hole,
+        laps: &mut impl Laps,
+    ) {
+        let top = self.plan.wanted.iter().map(|k| k.level).max().unwrap_or(0);
+        let wanted = &self.plan.wanted;
+        let standing_in = &self.standing_in;
+        let changed: Vec<(PatchKey, Option<StandsIn>)> = self
+            .slots
+            .keys()
+            .map(|&key| (key, stands_in(key, wanted, top, hole, voxels)))
+            .filter(|(key, now)| standing_in.get(key).copied() != *now)
+            .collect();
+        for (key, now) in changed {
+            let Some(patch) = self.plan.patch(key) else {
+                continue;
+            };
+            let slot = match now {
+                Some(how) => {
+                    let faces =
+                        far_faces_of(&patch.faces_standing_in(|i, j| how.raises(key, i, j)));
+                    laps.count(Count::FarBytes, face_bytes(&faces));
+                    renderer.far_insert_as(to_far_patch(patch, &faces), FarRole::Terrain)
+                }
+                None => renderer.far_insert_prepared(self.uploads.of(key, patch), FarRole::Terrain),
+            };
+            // Out of slots or vertices: it stays drawn as it was.
+            let Some(slot) = slot else {
+                continue;
+            };
+            laps.count(Count::FarInserts, 1);
+            if !patch.trees.is_empty() {
+                renderer.far_trees_insert(slot, crate::far_trees::to_far_trees(patch));
+            }
+            if let Some(old) = self.slots.insert(key, slot) {
+                laps.count(Count::FarFreed, 1);
+                renderer.far_remove(old);
+            }
+            match now {
+                Some(how) => self.standing_in.insert(key, how),
+                None => self.standing_in.remove(&key),
+            };
+        }
     }
 }
 
@@ -5068,5 +5211,51 @@ mod tests {
             "only {needed} columns needed the seam closed"
         );
         assert!(skirted > 500, "only {skirted} columns needed the skirt");
+    }
+
+    /// Issue #478's rule for which drawn patch stands in: one the selection
+    /// does not want and has nothing wanted over it (drawn for its finer
+    /// ones, late), all of it; one with ground in a strip the far terrain
+    /// still draws itself, its quads there; and nothing at rest -- a late
+    /// merge's finer patches included, and every patch once the far terrain
+    /// is holed at the box the voxels want.
+    #[test]
+    fn a_drawn_patch_stands_in_only_for_something_finer_that_is_late() {
+        let box_of = |x0: f64, x1: f64| Hole {
+            min: [x0, -512.0, -1024.0],
+            max: [x1, 512.0, 1024.0],
+        };
+        let rest = VoxelBox::settled(box_of(-1024.0, 1024.0));
+        let moved = VoxelBox {
+            wanted: box_of(-896.0, 1152.0),
+            drawn: box_of(-896.0, 1024.0),
+        };
+        // Level 4: patches of 512 blocks, quads of 16. This one is x 1024
+        // to 1536, z 0 to 512: the strip is its quads 0 to 7 along x.
+        let beside = PatchKey::new(4, 2, 0);
+        let parent = PatchKey::new(5, 1, 0);
+        let far_off = PatchKey::new(4, 6, 0);
+        let wanted: HashSet<PatchKey> = [beside, far_off].into_iter().collect();
+        let at =
+            |key, wanted: &HashSet<PatchKey>, hole, voxels| stands_in(key, wanted, 6, hole, voxels);
+        // At rest: nothing.
+        assert_eq!(at(beside, &wanted, rest.drawn, rest), None);
+        // The box moved, the far terrain still holed at what is drawn.
+        let strip = at(beside, &wanted, moved.drawn, moved);
+        assert_eq!(strip, Some(StandsIn::Strip(moved)));
+        assert_eq!(at(far_off, &wanted, moved.drawn, moved), None);
+        let how = strip.unwrap();
+        for j in [0, 31] {
+            assert!(how.raises(beside, 0, j) && how.raises(beside, 7, j));
+            assert!(!how.raises(beside, 8, j) && !how.raises(beside, 31, j));
+        }
+        // The level-3 stand-in took the strip: holed at the wanted box.
+        assert_eq!(at(beside, &wanted, moved.wanted, moved), None);
+        // Drawn for its finer patches: all of it, at rest or not.
+        assert_eq!(at(parent, &wanted, rest.drawn, rest), Some(StandsIn::Finer));
+        assert!(StandsIn::Finer.raises(parent, 31, 31));
+        // A late merge: the finer patch drawn while its parent is wanted.
+        let merged: HashSet<PatchKey> = [parent].into_iter().collect();
+        assert_eq!(at(beside, &merged, rest.drawn, rest), None);
     }
 }

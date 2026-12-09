@@ -367,6 +367,14 @@ pub struct PatchHeights {
     pub tops: Vec<i32>,
     /// The patch as blocks: what [`mesh`] makes of `tops`.
     pub faces: Vec<Face>,
+    /// **Where every quad stands while the patch stands in for something
+    /// finer** ([`quad_envelope`]), in whole blocks like `tops`, row by row,
+    /// [`PATCH_QUADS`] on a side -- the patch's own quads only: a
+    /// neighbour's is its own to raise. Never under the quad's own top.
+    /// Read only while the patch stands in
+    /// ([`faces_standing_in`](Self::faces_standing_in)); at rest nothing
+    /// draws by it.
+    pub envelope: Vec<i32>,
     /// The trees whose trunks stand in the patch, each on its quad's top
     /// ([`crate::far_trees::patch_trees`]): what the far terrain draws one
     /// by one (issue #433 item 1). Empty unless the patch was generated
@@ -441,6 +449,57 @@ pub fn quad_top(gen: &WorldGen, key: PatchKey, i: i32, j: i32) -> i32 {
     let [ox, oz] = key.origin();
     let (x0, z0) = (ox + i as i64 * q, oz + j as i64 * q);
     gen.cell_top_sampled(x0 as i32, z0 as i32, q as i32, top_samples(key)) + 1
+}
+
+/// Sample columns along a side of the quads of `key` for their envelope
+/// ([`quad_envelope`]): twice what a quad of the next finer level is judged
+/// on ([`top_samples`]), which is every column that level's four quads over
+/// this one read between them -- the two samplings are the same grid
+/// (`WorldGen::sampling`: the same spacing from the same lead). So every
+/// column for a quad up to twice [`EXACT_TOP_QUAD`] (16 blocks, whose
+/// children are the voxels' coarsest cells), eight a side beyond.
+fn envelope_samples(key: PatchKey) -> i32 {
+    match key.level {
+        0 => 1,
+        level => 2 * top_samples(PatchKey::new(level - 1, 0, 0)),
+    }
+}
+
+/// **The one place a quad's envelope is decided** (issue #478): the height,
+/// in whole blocks, the quad `(i, j)` of the patch `key` is drawn at while
+/// its patch stands in for something finer that is not drawn yet -- the
+/// highest column top among the columns the next finer level's quads over
+/// it are judged on, plus one for the top face, and never under the quad's
+/// own top ([`quad_top`], whose own sample columns are others).
+///
+/// **A stand-in is never lower than what replaces it.** A finer quad's top
+/// is a mean of its sample columns, or the mean of a half of them
+/// (`WorldGen::top_over_by`), so it is at most its highest sample, and that
+/// column is one of this quad's. For a quad of twice [`EXACT_TOP_QUAD`]
+/// that is every column: its envelope is `WorldGen::cell_envelope`, the
+/// number a late voxel node rises to (`docs/PHASE3_ARCHITECTURE.md` §9.23),
+/// and nothing of any finer level stands above it. Wider, it holds against
+/// the next finer far level -- the one that replaces it -- and not against
+/// a level two or more finer, which reads columns this does not.
+pub fn quad_envelope(gen: &WorldGen, key: PatchKey, i: i32, j: i32) -> i32 {
+    highest_sample(gen, key, i, j).max(quad_top(gen, key, i, j))
+}
+
+/// The highest column top among the quad's envelope samples
+/// ([`envelope_samples`]), plus one for the top face: [`quad_envelope`]
+/// before the quad's own top is held against it.
+fn highest_sample(gen: &WorldGen, key: PatchKey, i: i32, j: i32) -> i32 {
+    let q = key.quad();
+    let [ox, oz] = key.origin();
+    let (x0, z0) = (ox + i as i64 * q, oz + j as i64 * q);
+    WorldGen::top_over_by(
+        crate::worldgen::TopRule::Max,
+        &|x, z| gen.column_top(x, z),
+        x0 as i32,
+        z0 as i32,
+        q as i32,
+        envelope_samples(key),
+    ) + 1
 }
 
 /// What a quad's faces show besides their height, from what level 0 shows
@@ -605,6 +664,14 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
             ground.push(QuadGround::of(gen, key, i, j, top, trees.map(|t| t.blocks)));
         }
     }
+    let mut envelope = Vec::with_capacity(PATCH_QUADS * PATCH_QUADS);
+    for j in 0..PATCH_QUADS as i32 {
+        for i in 0..PATCH_QUADS as i32 {
+            // `quad_envelope`, the quad's own top read off `tops`.
+            let top = tops[(j + 1) as usize * TOPS_SIDE + (i + 1) as usize];
+            envelope.push(highest_sample(gen, key, i, j).max(top));
+        }
+    }
     let min = heights.iter().copied().fold(f32::INFINITY, f32::min);
     let max = heights.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let (error_max, error) = if q < 2 {
@@ -622,6 +689,7 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
         ground,
         tops,
         faces: Vec::new(),
+        envelope,
         trees: Vec::new(),
     };
     patch.faces = mesh(key, &patch.tops, &patch.ground);
@@ -1018,6 +1086,37 @@ impl PatchHeights {
     /// [`PATCH_QUADS`] are the neighbouring patches' nearest quads.
     pub fn top(&self, i: i32, j: i32) -> i32 {
         self.tops[(j + 1) as usize * TOPS_SIDE + (i + 1) as usize]
+    }
+
+    /// The quad `(i, j)`'s top while the patch stands in
+    /// ([`envelope`](Self::envelope)); the patch's own quads only.
+    pub fn envelope_top(&self, i: i32, j: i32) -> i32 {
+        self.envelope[j as usize * PATCH_QUADS + i as usize]
+    }
+
+    /// **The patch as blocks while it stands in for something finer** (issue
+    /// #478): [`mesh`] of its tops with every quad `raised` picks standing
+    /// on its envelope instead -- all of them for a patch drawn in place of
+    /// its finer ones, those of the strip for one drawn in place of the
+    /// voxels' nodes there. The one mesher makes it, so it is closed as the
+    /// resting patch is: a wall wherever two tops differ, as tall as the
+    /// step.
+    ///
+    /// The apron stays the neighbours' resting tops. A wall on the patch's
+    /// edge is drawn by both patches, each down to the other's quad as it
+    /// knows it; down to the neighbour's *resting* top it closes the step
+    /// whether the neighbour stands in or not, since a neighbour standing in
+    /// is no lower than that.
+    pub fn faces_standing_in(&self, raised: impl Fn(i32, i32) -> bool) -> Vec<Face> {
+        let mut tops = self.tops.clone();
+        for j in 0..PATCH_QUADS as i32 {
+            for i in 0..PATCH_QUADS as i32 {
+                if raised(i, j) {
+                    tops[(j + 1) as usize * TOPS_SIDE + (i + 1) as usize] = self.envelope_top(i, j);
+                }
+            }
+        }
+        mesh(self.key, &tops, &self.ground)
     }
 
     /// [`skirt`](Self::skirt) in whole blocks, rounded up: how far a wall on
@@ -1971,6 +2070,104 @@ mod measure {
                 },
             );
         }
+    }
+
+    /// Issue #478's rule, on the CPU: a far patch drawn in place of the
+    /// next finer level -- its own finer patches, or at quads of 16 the
+    /// voxels' coarsest cells -- stands every quad no lower than any quad
+    /// that replaces it. Over plain, hills and the mountain range, at every
+    /// level looked at. The resting tops do not hold it (the mean does not
+    /// nest, `a_child_above_its_parent`), which the test says too, so that
+    /// it cannot pass on ground where the rule asks nothing.
+    #[test]
+    fn a_quad_standing_in_is_never_below_the_finer_level_it_stands_in_for() {
+        let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
+        let mut resting_below = 0u32;
+        for level in FINEST_LEVEL + 1..FINEST_LEVEL + 5 {
+            for (x, z) in [(8, 8), (-848, 4832), (5000, -3000), (-20_000, 9000)] {
+                let key = PatchKey::containing(level, x, z);
+                let patch = generate(&gen, key);
+                // A corner of the patch: 8 x 8 quads over 16 x 16 finer ones.
+                let child = key.children()[0];
+                for j in 0..8 {
+                    for i in 0..8 {
+                        let finer = [(0, 0), (1, 0), (0, 1), (1, 1)]
+                            .map(|(a, b)| quad_top(&gen, child, 2 * i + a, 2 * j + b))
+                            .into_iter()
+                            .max()
+                            .unwrap();
+                        assert!(
+                            patch.envelope_top(i, j) >= finer,
+                            "level {level} quad ({i}, {j}) of {key:?} stands in at {} \
+                             under a finer quad at {finer}",
+                            patch.envelope_top(i, j),
+                        );
+                        assert!(patch.envelope_top(i, j) >= patch.top(i, j));
+                        resting_below += (patch.top(i, j) < finer) as u32;
+                    }
+                }
+            }
+        }
+        assert!(
+            resting_below > 50,
+            "the resting tops already stood over the finer ones ({resting_below} under)"
+        );
+    }
+
+    /// At quads of twice [`EXACT_TOP_QUAD`] the envelope reads every column:
+    /// it is the voxels' own envelope (`WorldGen::cell_envelope`, §9.23), so
+    /// nothing any finer level draws stands above it -- the strip's level-3
+    /// cells, and those cells standing late themselves.
+    #[test]
+    fn a_quad_of_16_stands_in_at_its_highest_column() {
+        let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
+        let key = PatchKey::containing(FINEST_LEVEL + 1, -848, 4832);
+        assert_eq!(key.quad(), 2 * EXACT_TOP_QUAD);
+        let [ox, oz] = key.origin();
+        let mut raised = 0;
+        for (i, j) in [(0, 0), (5, 9), (17, 3), (31, 31)] {
+            let (x0, z0) = ((ox + i as i64 * 16) as i32, (oz + j as i64 * 16) as i32);
+            let envelope = quad_envelope(&gen, key, i, j);
+            assert_eq!(envelope, gen.cell_envelope(x0, z0, 16) + 1);
+            raised += (envelope > quad_top(&gen, key, i, j)) as u32;
+        }
+        assert!(raised > 0, "no quad looked at rises");
+    }
+
+    /// The stand-in's mesh is the patch's own with the raised quads on
+    /// their envelope: the tops asked for stand there and the others where
+    /// they stood, every quad still under exactly one top, and with nothing
+    /// raised it is the resting mesh, face for face.
+    #[test]
+    fn a_patch_standing_in_draws_the_raised_quads_on_their_envelope() {
+        let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
+        let patch = generate(&gen, PatchKey::containing(FINEST_LEVEL + 1, -848, 4832));
+        assert_eq!(patch.faces_standing_in(|_, _| false), patch.faces);
+        let strip = |i: i32, _j: i32| i >= 16;
+        let faces = patch.faces_standing_in(strip);
+        let mut seen = vec![None; PATCH_QUADS * PATCH_QUADS];
+        for f in faces.iter().filter(|f| f.dir == FaceDir::Top) {
+            for j in f.j0..f.j1 {
+                for i in f.i0..f.i1 {
+                    let at = &mut seen[j as usize * PATCH_QUADS + i as usize];
+                    assert!(at.is_none(), "quad ({i}, {j}) under two tops");
+                    *at = Some(f.top);
+                }
+            }
+        }
+        let mut raised = 0;
+        for j in 0..PATCH_QUADS as i32 {
+            for i in 0..PATCH_QUADS as i32 {
+                let want = if strip(i, j) {
+                    patch.envelope_top(i, j)
+                } else {
+                    patch.top(i, j)
+                };
+                assert_eq!(seen[j as usize * PATCH_QUADS + i as usize], Some(want));
+                raised += (want > patch.top(i, j)) as u32;
+            }
+        }
+        assert!(raised > 0, "no quad of the strip rises");
     }
 
     /// Measurement, not a check: triangles per level, the smooth surface
