@@ -549,10 +549,11 @@ fn overlaps(hole: Hole, [x, z]: [f64; 2], side: f64) -> bool {
 /// selection, `hole` the box the far terrain is holed at ([`far_stand`]),
 /// `voxels` the voxels' box.
 ///
-/// - A drawn patch the selection does not want, with no patch over it that
-///   the selection wants, is drawn in place of finer ones still being
-///   generated ([`draw_set`]): [`StandsIn::Finer`]. (With a wanted patch
-///   over it, it is the finer one of a late merge: at rest, §9.14.)
+/// - A drawn patch the selection does not want, with a patch under it that
+///   the selection does want, is drawn in place of finer ones still being
+///   generated ([`draw_set`]): [`StandsIn::Finer`]. Any other patch the
+///   selection does not want rests: the finer one of a late merge (a
+///   wanted patch over it, §9.14), or one about to leave.
 /// - While the voxels' box has moved and the far terrain is still holed at
 ///   the box they draw, the strip's level-3 stand-in is not there
 ///   ([`far_stand`]) and the far terrain draws the strip with its own
@@ -563,13 +564,15 @@ fn overlaps(hole: Hole, [x, z]: [f64; 2], side: f64) -> bool {
 pub fn stands_in(
     key: PatchKey,
     wanted: &HashSet<PatchKey>,
-    top_level: u32,
     hole: Hole,
     voxels: VoxelBox,
 ) -> Option<StandsIn> {
     if !wanted.contains(&key) {
-        return (!ancestors(key, top_level).any(|a| wanted.contains(&a)))
-            .then_some(StandsIn::Finer);
+        // Only for a patch drawn late, so the walk over the selection is
+        // not a resting frame's.
+        let under =
+            |w: &PatchKey| w.level < key.level && ancestors(*w, key.level).last() == Some(key);
+        return wanted.iter().any(under).then_some(StandsIn::Finer);
     }
     let strip_waits = voxels.wanted != voxels.drawn && hole == voxels.drawn;
     let [ox, oz] = key.origin().map(|o| o as f64);
@@ -1940,13 +1943,12 @@ impl FarStreaming {
         hole: Hole,
         laps: &mut impl Laps,
     ) {
-        let top = self.plan.wanted.iter().map(|k| k.level).max().unwrap_or(0);
         let wanted = &self.plan.wanted;
         let standing_in = &self.standing_in;
         let changed: Vec<(PatchKey, Option<StandsIn>)> = self
             .slots
             .keys()
-            .map(|&key| (key, stands_in(key, wanted, top, hole, voxels)))
+            .map(|&key| (key, stands_in(key, wanted, hole, voxels)))
             .filter(|(key, now)| standing_in.get(key).copied() != *now)
             .collect();
         for (key, now) in changed {
@@ -5237,7 +5239,7 @@ mod tests {
         let far_off = PatchKey::new(4, 6, 0);
         let wanted: HashSet<PatchKey> = [beside, far_off].into_iter().collect();
         let at =
-            |key, wanted: &HashSet<PatchKey>, hole, voxels| stands_in(key, wanted, 6, hole, voxels);
+            |key, wanted: &HashSet<PatchKey>, hole, voxels| stands_in(key, wanted, hole, voxels);
         // At rest: nothing.
         assert_eq!(at(beside, &wanted, rest.drawn, rest), None);
         // The box moved, the far terrain still holed at what is drawn.
@@ -5254,6 +5256,8 @@ mod tests {
         // Drawn for its finer patches: all of it, at rest or not.
         assert_eq!(at(parent, &wanted, rest.drawn, rest), Some(StandsIn::Finer));
         assert!(StandsIn::Finer.raises(parent, 31, 31));
+        // Drawn and not wanted, with nothing wanted under it: leaving.
+        assert_eq!(at(PatchKey::new(5, 9, 9), &wanted, rest.drawn, rest), None);
         // A late merge: the finer patch drawn while its parent is wanted.
         let merged: HashSet<PatchKey> = [parent].into_iter().collect();
         assert_eq!(at(beside, &merged, rest.drawn, rest), None);

@@ -5213,9 +5213,9 @@ to the neighbour's resting quad, which closes the step whether or not the
 neighbour stands in too.
 
 Which patch stands in, and which of its quads, is `far_streaming::stands_in`
-(the one place): a drawn patch the selection does not want, with nothing
-wanted over it, stands in whole (`StandsIn::Finer`; with a wanted patch
-over it, it is the finer side of a late merge and rests); while the far
+(the one place): a drawn patch the selection does not want, with a wanted
+patch under it, stands in whole (`StandsIn::Finer`; any other unwanted
+patch rests -- the finer side of a late merge, or one leaving); while the far
 terrain is holed at the box the voxels draw and they want another
 (`far_stand`'s second arm), a patch with ground in the strip stands in with
 its quads there (`StandsIn::Strip`).
