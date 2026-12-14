@@ -1624,18 +1624,6 @@ mod tests {
         assert_no_band_behind_a_hole(&report, control);
     }
 
-    /// **The most pixels of a 480 x 270 frame the far terrain may stand in
-    /// front of drawn voxels in while the box opens** (#465, §9.26): what
-    /// the clip leaves. The voxels are drawn inside the hole only, but the
-    /// far terrain gives way a quad at a time, and a jump leaves it with
-    /// the quads it drew for an eye kilometres away -- 128 and 512 blocks
-    /// wide -- until finer ones are generated: a wall of one the hole's
-    /// side runs through stands in the hole whole. Measured on the 5 km
-    /// jump: no frame in about half the runs; in the others 7 to 35 frames
-    /// of some 340, at most 23 or 143 pixels. Without the clip: 258
-    /// frames, up to 29,503 pixels. Chosen between the two, not derived.
-    const OVERLAP_LEFT: u32 = 1000;
-
     fn assert_no_band_behind_a_hole(report: &ReloadReport, control: Option<u32>) {
         println!("{}", report.line());
         if let Some(line) = report.overlap_line() {
@@ -1660,23 +1648,37 @@ mod tests {
         let last = report.rows.last().expect("a frame");
         let judged = (0..FAR).filter(|&b| last.shares[b].judged()).count();
         assert!(judged >= 3, "only {judged} voxel bands in the frame");
-        // **And the far terrain is not drawn in front of drawn voxels**
-        // (#465's decision 1 and done-when 4, the clip): while the box
-        // opens the voxels are drawn only inside the far terrain's hole,
-        // so the two do not draw the same ground. Never once the box has
-        // opened; while it opens, never over [`OVERLAP_LEFT`] pixels --
-        // without the clip it is tens of thousands, and what is left is
-        // not the voxels' doing. Not vacuous: every frame was probed, and
-        // nodes did wait behind the veil, meshed beyond the frontier.
+        // **And the far terrain is not drawn in front of drawn voxels once
+        // the box has opened** (#465's done-when 4, §9.26), and while it
+        // opens nodes do wait behind the veil, meshed beyond the frontier.
+        // Not vacuous: every frame was probed.
+        //
+        // **How much of it is in front while the box opens is printed, not
+        // bounded.** The voxels are drawn inside the hole only -- and over
+        // the rows of far quads a side of the hole runs through
+        // (`streaming::cut_quads`), where the far terrain gives up the
+        // ground outside the hole. A jump leaves the far terrain with the
+        // quads it drew for an eye kilometres away until finer ones are
+        // generated, so how wide those rows are and how long they last is
+        // the far workers' timing: on the M3, 2026-12-14, the most pixels
+        // in a frame were 331 in a debug run and 1,705, 1,705, 7,893,
+        // 14,650 and 14,650 in five release runs, where nothing veiled
+        // gave 17,656 (debug). Before the rows were drawn the most seen was 143 and
+        // this held a bound of 1,000; no bound under what nothing veiled
+        // gives holds with them, because a row can be all of the box.
         let (frames, after, most, at) = report
             .overlap_frames()
             .expect("the jump from afar is probed");
         assert!(report.rows.iter().all(|r| r.overlap.is_some()));
+        println!(
+            "while the box opened: the far terrain in front of drawn voxels in {frames} \
+             frames, at most {most} pixels"
+        );
         assert!(
-            after == 0 && most <= OVERLAP_LEFT,
-            "{frames} frames drew the far terrain in front of drawn voxels of their box \
-             ({after} after the box had opened), at most {most} pixels, the last {:.2} s \
-             after the jump back",
+            after == 0,
+            "{after} frames drew the far terrain in front of drawn voxels of their box after \
+             it had opened ({frames} in all, at most {most} pixels), the last {:.2} s after \
+             the jump back",
             at.unwrap_or(0.0)
         );
         assert!(

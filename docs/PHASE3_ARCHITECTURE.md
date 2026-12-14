@@ -5307,10 +5307,12 @@ release, from `reload::tests` -- counts of pixels, not timings:
   remainder needs the far join looked at with coarse quads beside a small
   hole -- or the far terrain near the eye replaced sooner after a jump --
   and neither is this section.
-- *The test holds a bound, not zero* (`reload::tests::OVERLAP_LEFT`, 1,000
+- *The test held a bound, not zero* (`reload::tests::OVERLAP_LEFT`, 1,000
   pixels in a frame, between the 143 seen and the 29,503 without; and zero
-  once the box has opened). A test asserting zero would fail every second
-  run for a reason this section does not remove.
+  once the box has opened). A test asserting zero would have failed every
+  second run for a reason this section does not remove. The bound is gone
+  since the rows of cut quads are drawn (below, with the runs that took
+  it); "zero once the box has opened" is still asserted.
 - *A node across the hole that reaches into it is drawn whole*
   (`reaches`): the selection changed under an opening hole, the eye having
   crossed a chunk. Its part beyond the hole overlaps the far terrain as
@@ -5419,21 +5421,64 @@ the box with it -- exactly when `cut_quads` names it. A box thinner than a
 quad moves no corner; its quad is named all the same, which costs the
 overlap there and never a hole.
 
-**On the Mac (M3), so far.** Debug, 480 x 270, one run of `reload::tests`
-with the above in -- counts, not timings; the release `--bench reload`
-counts, main against this, are not taken yet:
+**Measured on the Mac (M3), 2026-12-14.** Release, 1080p, `--bench
+reload`, one run each on a machine doing other work: counts, not timings.
+Main is `e35394b`. "No cut rows" and "no veil" are this branch with one
+line broken on purpose (`cut_quads` naming nothing; `veiled_on_arrival`
+false), to have the probe on this section as it was before the rows, and
+on what main draws. The last two columns are from the runs with
+`--overlap`, whose frames are fewer:
 
-| jump back | frames outside-in | far terrain in front of drawn voxels |
-|---|---|---|
-| 5 km | 0 of 572 | 241 frames while the box opened, at most 331 pixels; 0 after it had opened |
-| 1.5 km | 0 of 1,249 | not probed: not an opening (open point 1) |
+| jump back | binary | frames outside-in | settled | the far terrain in front of drawn voxels: frames, most pixels (of the 1,371,653 of land) | most nodes veiled |
+|---|---|---|---|---|---|
+| 20 km | main | 0 of 355 | 5.94 s | no probe | -- |
+| | this | 0 of 349 | 5.83 s | 153 of 235, 280,779 (20.5%) | 488 |
+| | no cut rows | 0 of 356 | 5.96 s | 27 of 254, 37 | 1,424 |
+| | no veil | -- | -- | 158 of 226, 574,040 (41.9%) | 0 |
+| 5 km | main | 0 of 340 | 5.78 s | no probe | -- |
+| | this | 0 of 342 | 5.78 s | 126 of 239, 21,538 (1.6%) | 1,071 |
+| | no cut rows | -- | -- | 0 of 251, 0 | 1,382 |
+| | no veil | -- | -- | 155 of 222, 585,241 (42.7%) | 0 |
+| 2 km | main | 0 of 446 | 7.53 s | no probe | -- |
+| | this | 0 of 446 | 7.54 s | 384 of 386, 254,345 (18.5%) | 0 |
+| 1.5 km | main | 0 of 426 | 7.19 s | no probe | -- |
+| | this | 0 of 436 | 7.36 s | not probed | -- |
 
-At 5 km at most 826 nodes waited behind the veil, the probe's control saw
-676 pixels, and the opening's last step changed 810 pixels (0.95% of the
-85,483 of land) where an earlier frame changed 8,983. The overlap is on
-the rows of far quads a side of the hole runs through, where the voxels
-are drawn as on main: more frames than the Windows runs before that rule
-(0 to 35 of ~340, at most 143 pixels), each within `OVERLAP_LEFT`.
+No run had a frame of overlap after the box had opened, and none of the
+probed runs a frame outside-in. The four gate flights on this branch (low,
+high, down, toward a mountain): HOLES 0 of 1,200, 1,200, 900 and 1,799
+frames, FLICKER 0 in each.
+
+- *The rows of cut quads cost most of what the veil gains at 20 km, and
+  some of it at 5 km.* Against what main draws the worst frame of these
+  runs has 96% less of the far terrain in front of the voxels at 5 km and
+  51% less at 20 km; without the rows it had none at 5 km and 37 pixels
+  at 20 km.
+  After a 20 km jump the far terrain near the eye is quads of 512 blocks
+  and more for the first seconds, a row of them is most of the box, and
+  every node over it is drawn as on main.
+- *What the rows buy was not seen here.* The 9 frames outside-in of the
+  lead's bench (one run of two, 20 km, `03f457a`) did not come back in the
+  three runs without the rows above. What is shown is the mechanism
+  (`the_cut_quads_are_the_far_quads_the_join_gives_up_outside_the_hole`):
+  without the rows that ground is drawn by nobody for as long as the side
+  stays in the quad, and whether a frame shows it is a matter of timing.
+  The rows are kept for that reason: a hole that depends on loading speed
+  is the one thing #465 is about, and the overlap is never more than
+  main's.
+- *The test's bound went with them* (`reload::tests`, the 5 km jump at
+  480 x 270; the far quads beside the box are sized by the screen's
+  rows). With the rows the most pixels in a frame were 331 in a debug
+  run, 1,705, 1,705, 7,893, 14,650 and 14,650 in five release runs, and
+  1,705 on the slow machine (release; 0 of 6,638 frames outside-in). With
+  nothing veiled: 17,656 (debug, here) and 29,503 (release, the Windows
+  laptop).
+  The bound of 1,000 -- chosen when the most seen was 143 -- failed every
+  release run, and no bound under what nothing veiled gives holds: a row
+  can be all of the box. The test prints the count now and asserts what
+  holds by construction: no frame of it once the box has opened, and
+  nodes did wait behind the veil. That the veil hides and shows what it
+  should is the unit tests' and the renderer's GPU tests'.
 
 **What stays open** (for #465, after this section):
 
@@ -5453,10 +5498,17 @@ are drawn as on main: more frames than the Windows runs before that rule
    runs before and after.
 2. *The overlap left while the box opens* is on the rows of far quads a
    side of the hole runs through: there the voxels are drawn beyond the
-   hole, as on main, because the far terrain does not draw that ground.
-   Removing it needs the far terrain to give way on a line that is not one
-   of its quad lines, or its coarse patches near the eye replaced sooner
-   after a jump.
+   hole, as on main, because the far terrain does not draw that ground --
+   up to a fifth of the land in a frame at 20 km (the table). Removing it
+   means no quad is cut: the far terrain giving way only on quads that lie
+   in the hole whole (its join, `far::place` and `far.wgsl`, or the hole
+   it is handed cut back to its quad lines -- the `cut_to_far` tried above,
+   which left 14 to 995 pixels of a 480 x 270 frame that were not
+   explained and makes the hole wait where the far terrain is coarse), or
+   its coarse patches near the eye replaced sooner after a jump. A change
+   of the far join, with its own tests; not this section. Taking the rows
+   out instead gives the clip back whole and the hole with it, which is
+   the owner's to weigh, not an engineering default.
 3. *Overlap after the box has opened, at 20 km* (finding 3): the far
    terrain's alone, and main's as well.
 4. *Ground that crosses the hole's floor or ceiling.* The cut quads are
@@ -5489,8 +5541,8 @@ probe's box by the rings a run streams with, `--ring-schedule`; the box is
 the same for every schedule the flag accepts, the bands were not). On the
 GPU, the 5 km jump of §9.22
 (`a_jump_back_never_shows_a_farther_band_behind_a_hole`) now probes every
-frame and holds: no overlap once the box has opened, never over
-`OVERLAP_LEFT` while it opens, nodes did wait behind the veil, the last
+frame and holds: no overlap once the box has opened, nodes did wait
+behind the veil (how much overlaps while it opens is printed), the last
 step is sized, and the probe's control sees at least 100 pixels with the
 far hole taken away.
 
