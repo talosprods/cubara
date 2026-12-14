@@ -5298,27 +5298,106 @@ from the code, and the lead's next runs decide.
    run; neither is milliseconds. A maximum of one frame in two runs; the
    `STALL:` line's phases of the worst frames would say where it went.
 
-**The two veils are kept one** (the review of #510). The streamer drops a
-node from its veiled set when it lets it go and relied on the renderer
-forgetting the node as it left the arena. A node can be back before it has
-left -- a newer insert in place of its queued removal, or inserted again
-while it slides out -- and was then veiled in the renderer for good:
-uploaded, never drawn. So every arriving mesh says which it is
-(`streaming::veil_orders`): veiled, or not, and the renderer is told both.
+**The two veils are kept one** (the review of #510, its first finding).
+The streamer forgets a node it lets go, and the renderer's veil forgets one
+only when it is gone from the arena. A node can be back before it has gone:
+a newer upload takes the place of its queued drop (`uploads`, newest wins),
+or it is handed over again while it slides out (`Fades::arrive` undoes the
+leave) -- and the drop never comes. Veiled before, it stayed veiled in the
+renderer while the streamer drew it: uploaded, never drawn, a hole once the
+far terrain had given way there. So **the veil of a node is what its latest
+mesh said**: a mesh is handed over with `Renderer::apply_node_updates_veiled`,
+which veils its node or takes it out from behind the veil as the caller
+says, every time (`Veil::arrive`). There is no handing a mesh over without
+saying which -- `apply_node_updates` is the same call with nothing veiled --
+and no call that only veils. (`11b2cae` said it from the streamer, in a
+`veil_orders` of its own; the rule is the renderer's hand-over now, where
+the two paths it guards are, and where a test can reach them.)
 
-**Tests.** `cubara_render::veil::tests::a_veiled_node_is_hidden_until_it_is_unveiled_or_gone`;
-on the GPU `offscreen::a_veiled_node_is_uploaded_and_not_drawn_until_it_is_unveiled`.
+**Nothing is remembered between frames but the veiled nodes** (the
+review's second finding). `unveil` kept the hole it had last looked through
+its veiled nodes for, to skip the frames the hole had not moved -- and
+recorded nothing in a frame with no node veiled. A hole stepping onto the
+very box an earlier opening had stopped at was then taken for one already
+looked through. The game's frame could not get there (a mesh that arrives
+is in the upload queue that frame, and nothing opens while one is), which
+was one rule holding up another; the skip is gone. Every veiled node is
+looked at in every frame there is one -- a ring's nodes at most, for the
+seconds a box opens -- and the far terrain's cut quads are worked out for
+the hole in every frame of an opening (`NodeStreaming::open_box`), veiled
+nodes or none, so the next mesh to arrive is judged by this frame's.
+
+**On the Mac (M3), so far.** Debug, 480 x 270, one run of `reload::tests`
+with the above in -- counts, not timings; the release `--bench reload`
+counts, main against this, are not taken yet:
+
+| jump back | frames outside-in | far terrain in front of drawn voxels |
+|---|---|---|
+| 5 km | 0 of 572 | 241 frames while the box opened, at most 331 pixels; 0 after it had opened |
+| 1.5 km | 0 of 1,249 | not probed: not an opening (open point 1) |
+
+At 5 km at most 826 nodes waited behind the veil, the probe's control saw
+676 pixels, and the opening's last step changed 810 pixels (0.95% of the
+85,483 of land) where an earlier frame changed 8,983. The overlap is on
+the rows of far quads a side of the hole runs through, where the voxels
+are drawn as on main: more frames than the Windows runs before that rule
+(0 to 35 of ~340, at most 143 pixels), each within `OVERLAP_LEFT`.
+
+**What stays open** (for #465, after this section):
+
+1. *A jump of 1.1 to 2.2 km is not an opening* (finding 2 of the lead's
+   bench). The far hole is one box; the sliver the old box and the new one
+   share does not hold the camera, the hole stays that sliver until all of
+   the new box is drawn, nothing is veiled, and the far terrain stands in
+   front of the voxels over nearly the whole box while they load -- as on
+   main. Three ways, and it is a decision: (a) open from the camera with
+   frontier and veil and give the sliver back to the far terrain, whose
+   nodes stay drawn over ground the far terrain then has to generate and
+   draws under them -- overlap in the sliver, 900 blocks and more from the
+   eye, until the frontier gets there; it changes what #466's rules and the
+   1.5 km tests measure. (b) Two holes, the sliver and the frontier box:
+   the far join, its shader and `far::place` for a list of boxes. (c) Leave
+   it. Recommended: (a), as a change of its own with the 1.5 km and 2 km
+   runs before and after.
+2. *The overlap left while the box opens* is on the rows of far quads a
+   side of the hole runs through: there the voxels are drawn beyond the
+   hole, as on main, because the far terrain does not draw that ground.
+   Removing it needs the far terrain to give way on a line that is not one
+   of its quad lines, or its coarse patches near the eye replaced sooner
+   after a jump.
+3. *Overlap after the box has opened, at 20 km* (finding 3): the far
+   terrain's alone, and main's as well.
+4. *Ground that crosses the hole's floor or ceiling.* The cut quads are
+   worked out for the hole's four sides across the ground. A far quad inside
+   the hole's footprint whose ground crosses its floor or ceiling has
+   corners in the hole and corners out of it in the same way, and the nodes
+   over or under the hole there are veiled. Not measured.
+5. *A node across the hole that reaches into it is drawn whole* (above).
+6. *Timings*: the lead's quiet runs.
+
+**Tests.** `cubara_render::veil::tests::a_veiled_node_is_hidden_until_it_is_unveiled_or_gone`
+and `a_mesh_handed_over_says_whether_its_node_is_veiled`; on the GPU
+`offscreen::a_veiled_node_is_uploaded_and_not_drawn_until_it_is_unveiled`,
+`a_veiled_node_back_before_its_drop_applied_is_drawn` and
+`a_veiled_node_back_while_it_slides_out_is_drawn` (the two paths of the
+review's first finding), and through the streamer's own hand-overs
+`streaming::tests::a_node_let_go_while_veiled_and_back_before_it_was_dropped_is_drawn`.
 `streaming::tests::the_frontier_is_cut_back_until_no_node_lies_across_it`,
 `while_the_box_opens_a_node_beyond_the_hole_waits_behind_the_veil`,
+`the_hole_reaching_a_veiled_node_draws_it_whatever_an_earlier_opening_stopped_at`,
 `no_node_is_veiled_over_a_far_quad_the_holes_side_runs_through`,
-`an_arrival_the_streamer_does_not_veil_is_unveiled_in_the_renderer`, and
+`over_a_far_quad_the_holes_side_runs_through_the_voxels_are_drawn`, and
 `the_frontier_stops_at_the_nearest_node_seen_and_not_drawn` (the streamer's
 frontier, cut). The probe: `reload::tests::the_probe_counts_the_far_terrain_in_front_of_a_voxel_of_the_box`,
 `a_pixels_depth_is_placed_in_the_world`, `a_changed_pixel_is_one_off_by_more_than_the_tolerance`,
-`the_report_counts_the_overlap_and_sizes_the_last_step`. On the GPU, the
-5 km jump of §9.22 (`a_jump_back_never_shows_a_farther_band_behind_a_hole`)
-now probes every frame and holds: no overlap once the box has opened, never
-over `OVERLAP_LEFT` while it opens, nodes did wait behind the veil, the last
+`the_report_counts_the_overlap_and_sizes_the_last_step`, and
+`a_runs_bands_are_read_from_the_rings_it_streams_with` (the bands and the
+probe's box by the rings a run streams with, `--ring-schedule`; the box is
+the same for every schedule the flag accepts, the bands were not). On the
+GPU, the 5 km jump of §9.22
+(`a_jump_back_never_shows_a_farther_band_behind_a_hole`) now probes every
+frame and holds: no overlap once the box has opened, never over
+`OVERLAP_LEFT` while it opens, nodes did wait behind the veil, the last
 step is sized, and the probe's control sees at least 100 pixels with the
 far hole taken away.
 
