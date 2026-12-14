@@ -615,12 +615,17 @@ impl Server {
     /// The y of the generated surface at column `(x, z)` if it is somewhere to
     /// stand: the surface block itself is solid (not a cave mouth, whose
     /// highest solid block is lower down) and nothing solid -- a tree, a hill
-    /// overhang -- is within `SPAWN_CLEARANCE` blocks above it.
+    /// overhang -- is within `SPAWN_CLEARANCE` blocks above it. **And the
+    /// column holds no water** (issue #340 decision 7): water is not solid,
+    /// so a seabed passes every other test here, and nobody spawns on one.
     fn open_surface_at(&self, x: i32, z: i32, terrain: TerrainBlocks) -> Option<i32> {
-        let surface = self.world.surface_height(x, z);
+        let column = self.world.column(x, z);
+        let surface = column.surface;
         let solid = |y| self.world.is_solid_at(x, y, z, terrain);
-        (solid(surface) && (surface + 1..=surface + SPAWN_CLEARANCE).all(|y| !solid(y)))
-            .then_some(surface)
+        (column.water_top.is_none()
+            && solid(surface)
+            && (surface + 1..=surface + SPAWN_CLEARANCE).all(|y| !solid(y)))
+        .then_some(surface)
     }
 
     /// The local client's player, or a panic explaining why there isn't one.
@@ -1807,6 +1812,7 @@ impl Server {
             grass: cubara_voxel::BlockId::AIR,
             soil: cubara_voxel::BlockId::AIR,
             stone: cubara_voxel::BlockId::AIR,
+            water: cubara_voxel::BlockId::AIR,
         })
     }
     /// Break the block at `block`, applying §4's drop and durability rules.
