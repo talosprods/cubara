@@ -985,6 +985,17 @@ mod tests {
     /// flooded caves and the seal in them -- built by one world front to
     /// back and by another back to front, compared block for block and by a
     /// hash of all of them.
+    ///
+    /// **What it can catch, said plainly** (the review of #507): today
+    /// nothing is kept between two calls -- `node_at` is a pure function of
+    /// the seed, and the only memo tables (`NodeGround`'s, and
+    /// `cell_draws_solid`'s) live for one node or one call -- so with the
+    /// code as it is this re-checks purity. It is here for the cache a later
+    /// block adds (§3's cache rule): a memo that outlives a call and is keyed
+    /// by less than what it answers gives a node that depends on what was
+    /// asked before it, and the two orders then disagree. Seen red that way
+    /// once: a world's memo of its columns, keyed by `x` alone, put into
+    /// `WorldGen::column` (the PR's table).
     #[test]
     fn water_is_the_same_in_any_chunk_order() {
         let blocks = layered_blocks();

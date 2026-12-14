@@ -4922,6 +4922,56 @@ mod tests {
         );
     }
 
+    /// **A level-3 node over the sea, above the water, is empty** (the
+    /// review of #507): the sea's top is a column's water top, and a node
+    /// that starts above it draws nothing but air there. Keeping that water
+    /// top made every such node non-empty, so it was meshed to nothing and
+    /// kept where main keeps nothing (`World::node_at` gives `None` for an
+    /// empty node).
+    #[test]
+    fn a_level_3_node_above_the_sea_is_empty() {
+        let blocks = test_blocks();
+        let gen = WorldGen::new(99);
+        let (step, v, size) = (8i32, 4i32, 128i32);
+        let mut over_the_sea = 0;
+        for (cx, cz) in coast_chunks(&gen, 6) {
+            let (ox, oz) = (
+                (cx * 16).div_euclid(size) * size,
+                (cz * 16).div_euclid(size) * size,
+            );
+            let highest = (0..Chunk::SIZE * Chunk::SIZE)
+                .map(|k| {
+                    gen.cell_top(
+                        ox + (k % 16) as i32 * step,
+                        oz + (k / 16) as i32 * step,
+                        step,
+                    )
+                })
+                .max()
+                .unwrap();
+            let wet = (0..Chunk::SIZE * Chunk::SIZE).any(|k| {
+                let (x0, z0) = (ox + (k % 16) as i32 * step, oz + (k / 16) as i32 * step);
+                (0..step * step)
+                    .any(|i| gen.column(x0 + i % step, z0 + i / step).water_top.is_some())
+            });
+            for oy in [128, 256] {
+                if !wet || highest >= oy {
+                    continue; // ground reaches the node, or no sea under it
+                }
+                let node = gen.generate_aniso([ox, oy, oz], step, v, blocks);
+                assert!(
+                    node.is_empty(),
+                    "the node at ({ox}, {oy}, {oz}) over the sea"
+                );
+                over_the_sea += 1;
+            }
+        }
+        assert!(
+            over_the_sea >= 2,
+            "only {over_the_sea} nodes over the sea were tried"
+        );
+    }
+
     /// The same at steps 2 to 8, **the coarse rule**, worked out here from
     /// the level-0 columns a cell covers and not by the rule's own body: a
     /// cell holds water from its top up to the highest water top among its
@@ -4929,20 +4979,46 @@ mod tests {
     /// stored (levels 1 and 2) a row is water where its middle block is at
     /// or under that; a node cut at exact tops (level 3) holds it to the
     /// block, as it does its ground.
+    ///
+    /// **And under the top, a flooded cave** (decision 4 at a coarse level;
+    /// the review of #507): a stored row at or under its cell's top that is
+    /// not ground -- a cave carved it, and level 0 seals none of it -- is
+    /// water where its middle block is at or under the cell's water, and air
+    /// above that. Reading solidity alone cannot tell the two apart, and a
+    /// coarse cave that came out dry under the sea would pass every other
+    /// test here.
     #[test]
     fn a_coarse_cell_holds_water_from_its_top_to_its_columns_water() {
         let blocks = test_blocks();
         let gen = WorldGen::new(99);
         let mut water = [0u64; 3];
+        // Carved rows under a top, in the node and in the cubes: flooded,
+        // and dry (a cave above its cell's water).
+        let mut flooded = [[0u64; 2]; 3];
+        let mut dry_caves = [[0u64; 2]; 3];
         let mut cut_columns = 0u64;
         for (which, (step, v)) in [(2i32, 1i32), (4, 1), (8, 4)].into_iter().enumerate() {
             let size = 16 * step;
-            for (cx, cz) in coast_chunks(&gen, 6) {
+            // Sixty coast chunks, and for each the node the sea's surface
+            // is in and the one under it: a cave under the sea is flooded
+            // at any depth a coarse level draws caves to. A flooded cave
+            // row of level 3 is rare (every one of a cell's 64 columns
+            // carved, none of them sealed): three more node columns that
+            // hold some, found by walking 600 coast chunks of this seed.
+            let mut chunks = coast_chunks(&gen, 60);
+            if step == 8 {
+                chunks.extend([(40, 13), (-32, 40), (26, 40)]);
+            }
+            let mut seen = std::collections::HashSet::new();
+            for ((cx, cz), oy) in chunks.into_iter().flat_map(|at| [(at, 0), (at, -size)]) {
+                // Many coast chunks share a coarse node: each node once.
+                if !seen.insert(((cx * 16).div_euclid(size), (cz * 16).div_euclid(size), oy)) {
+                    continue;
+                }
                 let (ox, oz) = (
                     (cx * 16).div_euclid(size) * size,
                     (cz * 16).div_euclid(size) * size,
                 );
-                let oy = 0;
                 let node = gen.generate_aniso([ox, oy, oz], step, v, blocks);
                 let cubes = gen.generate([ox, oy, oz], step, blocks);
                 for lz in 0..Chunk::SIZE {
@@ -4971,19 +5047,41 @@ mod tests {
                             assert!(want || node.drawn(lx, row, lz) == BlockId::AIR, "{at}");
                             water[which] += want as u64;
                         }
-                        cut_columns += (v > 1 && over.is_some_and(|w| w > top)) as u64;
-                        // The lattice of cubes: the middle row decides.
+                        cut_columns += (oy == 0 && v > 1 && over.is_some_and(|w| w > top)) as u64;
+                        // The rows the node stores at or under its top, `v`
+                        // blocks tall: ground, or a cave -- flooded where
+                        // its middle block is at or under the cell's water.
+                        for ly in 0..node.dims()[1] {
+                            let y = oy + ly as i32 * v;
+                            let block = node.get(lx, ly, lz);
+                            if y > top || blocks.is_solid(block) {
+                                continue;
+                            }
+                            let want = over.is_some_and(|w| y + (v - 1) / 2 <= w);
+                            assert_eq!(
+                                block == blocks.water,
+                                want,
+                                "{at}: the carved row stored at {y}"
+                            );
+                            assert!(want || block == BlockId::AIR, "{at}");
+                            flooded[which][0] += want as u64;
+                            dry_caves[which][0] += !want as u64;
+                        }
+                        // The lattice of cubes: the middle row decides, over
+                        // the top and in a cave under it.
                         for ly in 0..Chunk::SIZE {
                             let y = oy + ly as i32 * step;
-                            if y <= top {
+                            let block = cubes.get(lx, ly, lz);
+                            if y <= top && blocks.is_solid(block) {
                                 continue;
                             }
                             let want = over.is_some_and(|w| y + (step - 1) / 2 <= w);
-                            assert_eq!(
-                                cubes.get(lx, ly, lz) == blocks.water,
-                                want,
-                                "{at}: the cube at {y}"
-                            );
+                            assert_eq!(block == blocks.water, want, "{at}: the cube at {y}");
+                            if y <= top {
+                                assert!(want || block == BlockId::AIR, "{at}");
+                                flooded[which][1] += want as u64;
+                                dry_caves[which][1] += !want as u64;
+                            }
                         }
                         // And no cell holds water where none of its columns does.
                         if over.is_none() {
@@ -4998,6 +5096,26 @@ mod tests {
         assert!(
             water.iter().all(|&n| n >= 200) && cut_columns >= 20,
             "{water:?} water rows at steps 2, 4, 8 and {cut_columns} cut columns under water: too few to tell"
+        );
+        println!(
+            "cave rows under a top (node, cubes) at steps 2, 4, 8: flooded {flooded:?}, dry {dry_caves:?}"
+        );
+        // Floors chosen, not derived: about half of what these sites hold
+        // -- flooded [[469, 212], [61, 13], [15, 0]], dry [[2972, 1223],
+        // [863, 100], [20, 2]]. No cube of 8 at them is a flooded cave, so
+        // that one lattice is counted and not required.
+        const FLOODED_FLOOR: [[u64; 2]; 3] = [[200, 100], [30, 6], [8, 0]];
+        assert!(
+            flooded
+                .iter()
+                .flatten()
+                .zip(FLOODED_FLOOR.iter().flatten())
+                .all(|(n, floor)| n >= floor),
+            "{flooded:?} flooded cave rows (node, cubes) at steps 2, 4, 8, under {FLOODED_FLOOR:?}: too few to tell"
+        );
+        assert!(
+            dry_caves.iter().all(|n| n[0] >= 10),
+            "{dry_caves:?} dry cave rows: too few to tell a cave above its water from one under it"
         );
     }
 

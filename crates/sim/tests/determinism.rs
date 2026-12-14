@@ -182,7 +182,8 @@ fn fixture_edits() -> Vec<(usize, [i32; 3], BlockId)> {
 /// | `0x7616_a4bd_6251_ca49` | fixed-point angles — **the last float left the digest** |
 /// | `0x3935_6967_c3f3_6b29` | block 2.10, many players — the digest's shape |
 /// | `0x3972_1613_3f68_ecc0` | step-up removed — a rule changed, not the hash (see below) |
-/// | `0x605c_cd6d_4fa6_0bee` | creative joined the digest (2026-09-18); **then block 3.1b (#340): the world itself changed** (see below) |
+/// | `0x605c_cd6d_4fa6_0bee` | creative joined the digest (2026-09-18) |
+/// | `0x175b_413b_f137_4c4b` | block 3.1b (#340): **the world itself changed** -- the sea, flooded and sealed caves (see below) |
 ///
 /// The last two are a different *kind* of change from the four before them,
 /// which were all "new player state joined the digest". These changed the
@@ -223,9 +224,10 @@ fn fixture_edits() -> Vec<(usize, [i32; 3], BlockId)> {
 //
 // Updated for block 3.1b (#340), `WORLDGEN_VERSION` 4: **the generator
 // changed, on purpose.** Every column under sea level now holds water, a
-// cave under it is flooded and a cave beside it is sealed with stone, and
-// this digest folds the generated chunks of the fixture's region and the
-// player who walks across them. Neither what is hashed nor how changed.
+// cave under it is flooded and a cave beside it is sealed (ground of its
+// own column, by depth), and this digest folds the generated chunks of the
+// fixture's region and the player who walks across them. Neither what is
+// hashed nor how changed.
 // Which of the two moved it (the chunks' blocks, or where the walk ends
 // now that a hollow may hold water the player falls through) was not
 // separated; a new generator moves this number either way, as mountain
