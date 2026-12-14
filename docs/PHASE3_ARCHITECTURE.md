@@ -5025,9 +5025,17 @@ water falls as through air (#343). Both are the owner's.
 36,908 water cells, 21,743 of them in flooded caves, 1,489 cave cells
 sealed), `generate_agrees_with_block_at_on_water`,
 `a_coarse_cell_holds_water_from_its_top_to_its_columns_water` (steps 2, 4
-and 8, worked out from the columns and not by the rule's body),
+and 8, worked out from the columns and not by the rule's body: the water
+over a cell's top, and under it the cave rows a coarse level leaves open,
+flooded where their middle block is at or under the cell's water -- 469,
+61 and 15 such rows at levels 1, 2 and 3; solidity alone cannot tell a
+flooded cave from a dry one),
+`a_level_3_node_above_the_sea_is_empty` (a cut node keeps a column's water
+top only where that water draws one of its rows, so a node over the sea
+that is all air is `None` as it is without a sea),
 `water_is_the_same_in_any_chunk_order` (nodes of every level, two orders,
-block for block and by hash),
+block for block and by hash; nothing is kept between two calls today, so
+it guards the cache rule of §3 against a memo a later block adds),
 `a_columns_top_is_its_highest_solid_block_the_seals_included`,
 `an_edit_of_water_is_not_solid`, `cross_platform_water_is_bit_identical`
 (§8.5's pin on coast chunks; the older pin's chunk holds no water and its
@@ -5043,11 +5051,58 @@ columns stand at 18 and 19. So the spawn moved from the origin column to
 the nearest dry one, (-6, 0), and the survival replay's script runs from
 there (its pinned hash moved, with the determinism fixture's and the save
 fixture's; each constant says why). One golden moved,
-`ring_edge_288m`: sky showed through 460 pixels of its pits, where a dry
-cave ran into what is now a flooded one, and the seal closes them.
+`ring_edge_288m`: 460 pixels that were sky inside two of its pits are
+ground, where a dry cave ran into what is now a flooded one and the seal
+closes it.
+
+**That sky was the golden's scene, not a hole in what the game draws.**
+The scene is a slab, chunk layers 0 to 2 (`render_frustum_nodes`: y 0 to
+47), and both pits go down through its floor, in the level-1 ring 11 to
+13 chunks from the eye. Level 0's own ray through each of the 460 pixels
+(`World::raycast` from the eye at (8, 300, 8), on main): 419 hit ground
+under y = 0, at y -1 to -19, where the slab has no node to draw it; 39
+hit a block of a pit's rim at y 17 to 19, which a level-1 cell stands
+under (its top is the mean of its columns', §9.9, and some of those are
+the pit's floor), and go on into the same shaft; 2 are on the far
+silhouette, beyond the region. The game selects its nodes in three
+dimensions and has the nodes under y = 0. The same reading holds for the
+143 pixels of sky still inside two pits of the new image. A golden over a
+slab shows sky in any pit deeper than the slab; that is the scene's, and
+it is why a pit's floor moving can move such a golden.
 
 **Cost budget** (§6; issue #340): generation at most 30% slower, frame
-time within noise. Not measured in this PR.
+time within noise. **Both met** (`BENCHMARKS.md` ¹²⁵, the Windows laptop):
+the radius-64 scan +17%, a cold start +9%, the swap lag of the low flight
++19% at p90, and the gate eyes' frame time inside main's spread. The cost
+is the seal's: up to four more surface heights for a cave cell at or
+under sea level in a dry column.
+
+**No node is kept that main does not keep.** Counted on the CPU over the
+gate's three scenes (the game's selection at 64 chunks; ground, hill and
+flight eye), main `ea71df6` against this block with main merged:
+
+| | main | water exists |
+|---|---|---|
+| nodes selected | 17,156 / 17,156 / 16,722 | the same |
+| nodes that hold anything (`node_at` is `Some`) | 8,732 / 2,762 / 0 | the same, at every level |
+| nodes with a mesh | 3,834 / 902 / 0 | the same, at every level |
+| triangles meshed | 1,909,978 / 1,102,364 / 0 | 1,924,947 / 1,098,987 / 0 (+0.8% / -0.3%) |
+| nodes with a mesh in sight of the eye's node | 1,509 / 790 / 0 | 1,497 / 779 / 0 |
+| their triangles | 1,536,787 / 1,100,121 / 0 | 1,540,349 / 1,096,589 / 0 (+0.2% / -0.3%) |
+
+Water only adds cells and the seal only adds ground, so equal counts are
+the same nodes. The triangles that moved are in ground the seal changed
+(sealed cave cells, and the pit floors that moved with them; not broken
+down further), and fewer nodes are in sight because a sealed cave ends a
+sight line (`crate::visibility` follows open cells, and water is open).
+A first version did keep more:
+a level-3 node above a sea came back non-empty because it carried the
+water tops of the columns under it, and was meshed to nothing
+(`AnisoChunk::with_water` now keeps a water top only where it draws a row
+of the node). What is left that main has not is a level-0 chunk of open
+sea over a bed below it: it holds water and no ground, none stands at the
+gate's eyes (the lagoon at the origin is a block or two deep), and it is
+what block 3.1c draws the sea's surface from.
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
