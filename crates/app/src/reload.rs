@@ -886,10 +886,10 @@ fn probe_overlap(s: &mut Streamed, flight: &Flight, home: [f32; 3]) -> Option<u3
     s.renderer.set_far_shown(s.nodes.far_in_sight(home));
     s.renderer.set_trees_shown(true);
     s.renderer.hold_streaming(false);
-    let (min, max) = node::covered_box_3d(
-        ChunkCoord::from_world_pos(home),
-        node::DEFAULT_RING_SCHEDULE,
-    );
+    // The box of the rings this run streams with (`--ring-schedule`), as
+    // the streamer's own is (`NodeStreaming::voxel_box`).
+    let (min, max) =
+        node::covered_box_3d(ChunkCoord::from_world_pos(home), flight.rings.schedule());
     let blocks = (min.map(|c| (c * 16) as f32), max.map(|c| (c * 16) as f32));
     let view = (home, flight.look, s.renderer.size());
     Some(far_in_front(&with_far?, &voxels?, |i, depth| {
@@ -907,33 +907,41 @@ fn redraw(s: &mut Streamed, flight: &Flight, home: [f32; 3]) {
     s.renderer.hold_streaming(false);
 }
 
+/// The nodes the voxels draw round `home` once loaded, by the rings a run
+/// streams with ([`Flight::rings`], `--ring-schedule`): what a pixel's band
+/// is read from ([`band_of`]). The run's own rings and not the game's --
+/// with level 0 out to 16 chunks, ground 13 chunks off is level 0's band,
+/// and judged as level 1's it was a band the run never drew (the review of
+/// #510).
+fn desired_round(home: [f32; 3], rings: &crate::ring_schedule::Rings) -> HashSet<NodeKey> {
+    let center = ChunkCoord::from_world_pos(home);
+    node::desired_nodes_3d(center, VERTICAL_LOD_SQUASH, rings.schedule())
+        .into_iter()
+        .collect()
+}
+
 /// The bands of the frame `finished` drawn from `home` ([`bands`]), and its
 /// pixels whose ground the voxels' box round `away` drew and the box round
-/// `home` does not ([`left_behind`]).
+/// `home` does not ([`left_behind`]) -- both by the rings `flight` streams
+/// with.
 fn measure_at(
     finished: &Frame,
     s: &Streamed,
-    home: [f32; 3],
-    look: [f32; 3],
+    flight: &Flight,
     away: [f32; 3],
 ) -> (Vec<u8>, Vec<bool>) {
+    let (home, look, rings) = (flight.start, flight.look, flight.rings.schedule());
     let gen = cubara_world::WorldGen::new(s.world.seed());
     let center = ChunkCoord::from_world_pos(home);
-    let desired: HashSet<NodeKey> =
-        node::desired_nodes_3d(center, VERTICAL_LOD_SQUASH, node::DEFAULT_RING_SCHEDULE)
-            .into_iter()
-            .collect();
+    let desired = desired_round(home, &flight.rings);
     // Far enough to leave the rings' box by any corner.
-    let (min, max) = node::covered_box_3d(center, node::DEFAULT_RING_SCHEDULE);
+    let (min, max) = node::covered_box_3d(center, rings);
     let reach = (0..3)
         .map(|a| ((max[a] - min[a]) * 16) as f32)
         .fold(0.0f32, |sum, side| sum + side * side)
         .sqrt();
     let hits = hits(finished, home, look, reach, |x, z| gen.surface_height(x, z));
-    let old = node::covered_box_3d(
-        ChunkCoord::from_world_pos(away),
-        node::DEFAULT_RING_SCHEDULE,
-    );
+    let old = node::covered_box_3d(ChunkCoord::from_world_pos(away), rings);
     (bands(&hits, &desired), left_behind(&hits, old, (min, max)))
 }
 
@@ -964,7 +972,7 @@ pub fn reload(reload: &Reload, frames: Option<&Path>) -> Option<ReloadReport> {
     let finished = s.renderer.read_frame()?;
     let gen = cubara_world::WorldGen::new(s.world.seed());
     let off = away_eye(&gen, home, flight.look, reload.away);
-    let (bands, left) = measure_at(&finished, &s, home, flight.look, off);
+    let (bands, left) = measure_at(&finished, &s, flight, off);
     if let Some(dir) = frames {
         if let Err(e) = std::fs::create_dir_all(dir) {
             log::error!("reload: could not create {}: {e}", dir.display());
@@ -1119,7 +1127,7 @@ pub(crate) fn reload_from_afar(
         redraw(&mut s, flight, home);
     }
     let finished = s.renderer.read_frame()?;
-    let (bands, left) = measure_at(&finished, &s, home, flight.look, off);
+    let (bands, left) = measure_at(&finished, &s, flight, off);
     let rows = shown
         .into_iter()
         .map(|Shown { nothing, row }| Row {
@@ -1183,6 +1191,25 @@ mod tests {
         assert_eq!(band_of([26.0 * 16.0, 8.0, 8.0], &desired), 2);
         assert_eq!(band_of([50.0 * 16.0, 8.0, 8.0], &desired), 3);
         assert_eq!(band_of([200.0 * 16.0, 8.0, 8.0], &desired), FAR);
+    }
+
+    /// **The bands are the run's own rings** (`--ring-schedule`; the review
+    /// of #510): with level 0 out to 16 chunks, ground 13 chunks from the
+    /// eye is level 0's and 20 chunks is level 1's, where the game's rings
+    /// make them level 1's and level 2's.
+    #[test]
+    fn a_runs_bands_are_read_from_the_rings_it_streams_with() {
+        use crate::ring_schedule::Rings;
+        let home = [8.0, 8.0, 8.0];
+        let at = |chunks: f32| [chunks * 16.0 + 8.0, 8.0, 8.0];
+        let game = desired_round(home, &Rings::GAME);
+        assert_eq!(band_of(at(13.0), &game), 1);
+        assert_eq!(band_of(at(20.0), &game), 2);
+        let wide = Rings::parse("0:16,1:24,2:38,3:64").expect("a schedule the flag accepts");
+        let wide = desired_round(home, &wide);
+        assert_eq!(band_of(at(13.0), &wide), 0, "judged by the game's rings");
+        assert_eq!(band_of(at(20.0), &wide), 1, "judged by the game's rings");
+        assert_eq!(band_of(at(200.0), &wide), FAR);
     }
 
     #[test]

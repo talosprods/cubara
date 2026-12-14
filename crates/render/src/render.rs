@@ -950,7 +950,8 @@ pub struct Renderer {
     /// The trees of nodes still rising: they go in when the rise is complete
     /// (#380 amendment C).
     rising_trees: BTreeMap<NodeId, RisingTrees>,
-    /// The nodes uploaded and not drawn ([`veil_nodes`](Self::veil_nodes),
+    /// The nodes uploaded and not drawn
+    /// ([`apply_node_updates_veiled`](Self::apply_node_updates_veiled),
     /// issue #465): empty in every frame but those of a box opening after a
     /// jump.
     veil: crate::veil::Veil,
@@ -1430,44 +1431,68 @@ impl Renderer {
     /// that far below its place and rises, and a [`Leaving`] with a `sink`
     /// holds and then sinks that far before it goes ([`crate::fade`]). One
     /// made from a bare [`NodeId`] leaves at once, as every drop did before.
+    ///
+    /// Every mesh handed over this way is to be drawn:
+    /// [`apply_node_updates_veiled`](Self::apply_node_updates_veiled) with
+    /// nothing veiled.
     pub fn apply_node_updates(
         &mut self,
         to_unload: impl IntoIterator<Item = Leaving>,
         meshed: impl IntoIterator<Item = MeshedNode>,
     ) {
-        self.uploads
-            .push(to_unload, meshed.into_iter().map(|node| (node.id, node)));
+        self.apply_node_updates_veiled(to_unload, meshed, |_| false);
     }
 
-    /// **Upload these nodes without drawing them** (issue #465,
-    /// [`crate::veil`]): each is left out of every frame, its trees too,
-    /// from the frame it is placed until [`unveil_nodes`](Self::unveil_nodes)
-    /// names it. Asked before the node is handed to
-    /// [`apply_node_updates`](Self::apply_node_updates), so it is never
-    /// drawn in between. A veiled node that leaves is forgotten when it is
-    /// gone from the arena -- after its slide, if it has one.
+    /// [`apply_node_updates`](Self::apply_node_updates), **each mesh saying
+    /// whether its node is uploaded without being drawn** (issue #465,
+    /// [`crate::veil`]): a node `veiled` names is left out of every frame,
+    /// its trees too, from now -- before it is placed, so it is never drawn
+    /// in between -- until [`unveil_nodes`](Self::unveil_nodes) names it, or
+    /// a later mesh of it is handed over to be drawn. A veiled node that
+    /// leaves is forgotten when it is gone from the arena -- after its
+    /// slide, if it has one.
+    ///
+    /// **And every other mesh is out from behind the veil**, whatever an
+    /// earlier one of its id was: a node can be handed over again before
+    /// its drop has applied, or while it slides out, and that drop then
+    /// never comes ([`crate::veil`]). The veil of a node is what its latest
+    /// mesh said, so the caller's set of veiled nodes and this one cannot
+    /// part ways.
     ///
     /// For ground something else still draws: after a jump the far terrain
     /// stands in the voxels' box until the voxels round the camera are
     /// complete, and a node meshed beyond them waits behind the veil. The
     /// caller decides which nodes and for how long; drawn once, a node is
     /// the caller's to keep drawn.
-    pub fn veil_nodes(&mut self, ids: impl IntoIterator<Item = NodeId>) {
-        for id in ids {
-            self.veil.veil(id);
-        }
+    pub fn apply_node_updates_veiled(
+        &mut self,
+        to_unload: impl IntoIterator<Item = Leaving>,
+        meshed: impl IntoIterator<Item = MeshedNode>,
+        veiled: impl Fn(NodeId) -> bool,
+    ) {
+        let veil = &mut self.veil;
+        self.uploads.push(
+            to_unload,
+            meshed.into_iter().map(|node| {
+                veil.arrive(node.id, veiled(node.id));
+                (node.id, node)
+            }),
+        );
     }
 
-    /// Draw these nodes from the next frame on
-    /// ([`veil_nodes`](Self::veil_nodes)): the ones already uploaded all in
-    /// that one frame, whatever order they arrived in.
+    /// Draw these nodes from the next frame on, veiled when they were
+    /// handed over
+    /// ([`apply_node_updates_veiled`](Self::apply_node_updates_veiled)):
+    /// the ones already uploaded all in that one frame, whatever order they
+    /// arrived in.
     pub fn unveil_nodes(&mut self, ids: impl IntoIterator<Item = NodeId>) {
         for id in ids {
             self.veil.unveil(id);
         }
     }
 
-    /// How many nodes are veiled ([`veil_nodes`](Self::veil_nodes)).
+    /// How many nodes are veiled
+    /// ([`apply_node_updates_veiled`](Self::apply_node_updates_veiled)).
     pub fn veiled_nodes(&self) -> usize {
         self.veil.len()
     }

@@ -5120,13 +5120,14 @@ voxels of their box in **258 of 339 frames, up to 29,503 pixels of a
 drawn, *a node is drawn only if it reaches into the far hole*. Three parts,
 all in `streaming.rs` but the first:
 
-1. *The veil* (`cubara_render::Veil`, `Renderer::veil_nodes` /
-   `unveil_nodes`). A node that arrives beyond the hole
+1. *The veil* (`cubara_render::Veil`, `Renderer::apply_node_updates_veiled`
+   / `unveil_nodes`). A node that arrives beyond the hole
    (`streaming::veiled_on_arrival`) is uploaded as always -- at the uploads'
    own pace, nothing held back in a queue -- and left out of the draw list:
    one more condition on the one cull the node arena and the tree arena
    each have (`prepare_veiled`). The renderer keeps the set and knows no box
-   (Rule 3); a node that leaves the arena leaves the set.
+   (Rule 3); a node that leaves the arena leaves the set, and every mesh
+   handed over says whether its node is veiled (below, "the two veils").
 2. *The veil is lifted in the call that moves the hole*
    (`NodeStreaming::voxel_box` -> `unveil`): the nodes the new hole reaches
    are drawn from the same frame the far terrain is holed there. The two
@@ -5140,8 +5141,8 @@ all in `streaming.rs` but the first:
    beside it stick out through it too), then the cheapest, a chunk up or
    down counted as `VERTICAL_LOD_SQUASH` across. It never cuts into the hole
    as it is, so the hole still only grows. Measured against the plain
-   frontier on a flat selection: under 16 chunks lost on a side, less than
-   one coarsest node.
+   frontier on a flat selection: under 16 chunks lost on a side, which is
+   under two coarsest nodes (a level-3 node is 8 chunks wide).
 
 *Drawn stays drawn* (§9.13): only a node of which nothing has been drawn is
 veiled. A mesh replacing a drawn node's own (an edit) is not, and a node
@@ -5233,8 +5234,9 @@ release, from `reload::tests` -- counts of pixels, not timings:
   (`reaches`): the selection changed under an opening hole, the eye having
   crossed a chunk. Its part beyond the hole overlaps the far terrain as
   before. Not seen in the standing-eye runs; not measured in flight.
-- *The frontier lags by up to a node* where the cut moved it in, so the
-  hole reaches a given piece of ground a little later than in §9.22.
+- *The frontier lags by up to two coarsest nodes* (under 16 chunks) where
+  the cut moved it in, so the hole reaches a given piece of ground a little
+  later than in §9.22.
 - *Per-frame cost is not measured here*: the lead's quiet runs, main
   against this, with and without `--overlap`.
 
