@@ -1283,9 +1283,10 @@ mod tests {
     /// ¹²⁴), and it was in the one entry point there was.
     #[test]
     fn at_rest_a_tree_vertex_reads_nothing_of_lateness() {
-        let wgsl = include_str!("shaders/trees.wgsl");
-        // The code of the function `name`: from its `fn` to the next blank
-        // line before a new item, comments dropped.
+        // A Windows checkout ends its lines with `\r\n`.
+        let wgsl = include_str!("shaders/trees.wgsl").replace("\r\n", "\n");
+        // The code of the function `name`: from its `fn` to the brace that
+        // closes it at the start of a line, comments dropped.
         let body = |name: &str| -> String {
             let start = wgsl
                 .find(&format!("fn {name}("))
