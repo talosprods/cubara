@@ -866,7 +866,7 @@ tree. That is additive because the arena is parameterised by nothing
 gameplay-related — which is the seam this section exists to protect.
 
 *Amended by block 3.1c ([#341](../../issues/341); `PHASE3_ARCHITECTURE.md`
-§9.24).* This paragraph used to say the second pass is "sorted back-to-front",
+§9.27).* This paragraph used to say the second pass is "sorted back-to-front",
 which means a draw per node. Water, the first translucent material, is instead
 **one direct draw of everything in its arena, unsorted**. A draw per node that
 holds water is hundreds of draws along a coast, on the machine where draws are
