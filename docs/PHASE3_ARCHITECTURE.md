@@ -4977,6 +4977,30 @@ vertex's slab (§9.6.3). 0 for level 0 and for a finer level with no band.
   vertex: two interpolations of a per-vertex factor over cells of different
   widths differ to second order, and the bound would hold only to a
   fraction of a pixel.
+- **Whatever the transition** (2026-12-14, from the review of 2026-12-09).
+  As first written the rise was read off the bands the frame *draws* its
+  morph with, and the game sets those only for the morph: under
+  `--transition dither` (§9.20) and `--no-morph` no node ever stood late,
+  the cover pass drew nothing, and -- every level standing at its own
+  heights there -- a late split was the wholly-late case at every distance.
+  The slow machine's flicker was back in full with no test red, and #492's
+  A/B on a slow machine would have charged it to the dither. Now the game
+  hands the renderer **the schedule's bands for lateness beside the morph
+  it draws** (`Renderer::set_late_bands`, `LateBands`; one helper,
+  `streaming::set_lod_bands`, for the window and the flight harness, so
+  neither sets one and forgets the other). It turns no morph on and moves
+  no vertex. Where the frame morphs the finer level the rise is what it
+  was, to the bit; where it does not, the rise is **a step: 1 inside the
+  finer band's end, 0 from there out** -- the finer nodes stand wholly at
+  their own tops the moment they are due, so anything less would leave them
+  over the cover. At rest it is still 0, by the same margin
+  (`no_node_drawn_at_rest_stands_late` asks under all three: the morph,
+  dither, `--no-morph`).
+- **A node a swap is dissolving does not stand late** (dither only: under
+  the morph no node dissolves). What replaces it has landed, and the
+  dissolve shows the change with its own backstop against the sky
+  (§9.20). A cover is drawn whole, not dithered: left standing it would
+  hide the dissolve under it and go on one frame at its end.
 
 **What it rises to: the envelope** (`WorldGen::cell_envelope`): per cell,
 the highest column top under it -- `TopRule::Max` through `top_over_by`, the
@@ -5015,6 +5039,17 @@ across x and across z on the eye's side, each only where it does.
   `a_coarse_node_rises_to_the_worlds_envelope` holds both to the world's
   rule on #432's steep mountain at levels 1 to 3. Why a copy, and not bits
   of the vertices the main pass draws: below.
+- *Only a column's own top rises* (2026-12-14, the review's point 3). The
+  envelope is the cell's highest *ground*, so what it stands over is the
+  cell's top. As first built every top face under the envelope rose -- a
+  cave's floor, every top of a node wholly under the ground -- which never
+  showed sky but cost its 88 bytes and its share of the pass, and at full
+  rise stood in the surface: over the raised top beside it wherever the two
+  cells' highest columns differ. The envelope now carries each cell's own
+  top beside its highest column (`Envelope::tops`), and a face rises only
+  over the cells it stands on the top of (`only_a_columns_own_top_rises`;
+  on the mountain, every cell whose own top lies in the node and under its
+  envelope still has its cover, `a_coarse_node_rises_to_the_worlds_envelope`).
 - *Its walls from its own corners.* The extent and the side at every corner
   are enough to find the whole face from any one of them, so a wall needs
   no vertex of its own.
@@ -5107,20 +5142,45 @@ three multi-draw calls a frame while anything is late for one direct draw
 per late node; the vertex work is the same (each rising top's four corners,
 three times).
 
-**Trees ride it, swept.** A late node's tree stands on the node's mean, a
-finer node's anywhere up to the envelope. Raised whole, the tree would
-leave the finer one's lower canopy uncovered; so it is drawn swept over
-every height: the corners on each quad's upper edge, unless the face looks
-down, are lifted by `late * rise` (`TreeVertex::upper`, `mark_upper`), its
-foot stays. Every vertical line through the oak meets it in one run of
+**Trees ride it, swept both ways.** A tree stands on its cell's top at
+every level, so a late node's tree stands on the node's mean and the same
+tree in what replaces it anywhere between the cell's lowest column and its
+highest. Raised whole, the tree would leave the finer one's lower canopy
+uncovered; so it is drawn swept over every height: the corners on each
+quad's upper edge, unless the face looks down, are lifted by `late * rise`
+(`TreeVertex::upper`, `mark_upper`), **and every other corner is lowered by
+`late * drop`**. Every vertical line through the oak meets it in one run of
 blocks, so the swept tree covers it at every height in between
-(`a_late_tree_is_drawn_swept_from_its_foot`, on every model). Its rise
+(`a_late_tree_is_drawn_swept_both_ways`, on every model). Its rise
 (`NodeTree::rise`) is the trunk's cell's envelope less its foot, read off
 the node's own envelope -- the number its top face there rises by, no
-column worked out twice (`a_coarse_nodes_trees_rise_to_their_cells_envelope`)
--- and while the node stands late its trees' culling box grows up by as
-much, as the cover's does. The level-3 silhouette is the oak's own outline
-(§9.7), so it hides what the finer levels' oak does.
+column worked out twice -- and its drop (`NodeTree::drop`) its foot less the
+cell's lowest column (`WorldGen::cell_floor`, `Envelope::floors`), which
+nothing finer stands under at any factor
+(`a_cells_envelope_stands_over_every_finer_level_at_every_factor`,
+`a_coarse_nodes_trees_rise_to_their_cells_envelope`: every finer level's
+foot for the same site lies inside the sweep). While the node stands late
+its trees' culling box grows by as much each way, as the cover's does. The
+level-3 silhouette is the oak's own outline (§9.7), so it hides what the
+finer levels' oak does.
+
+*The drop is of 2026-12-14* (the review's point 2). Swept up only, as first
+built, the late tree covered a finer tree that stood higher and not one
+that stood lower -- on a slope about half of them: from the top of the
+raised ground up to the late tree's lowest leaves the finished frame had
+the finer tree's lowest leaves and the late frame its trunk alone. Against
+the sky that is the pixel this section exists to rule out. The GPU test
+looked down from 24 blocks over the ground and could not see a canopy's
+underside; nothing was red.
+
+**The trees are drawn by one of two pipelines** (`TreePipelines`,
+2026-12-14, the review's point 4): `vs_main` on every frame in which no node
+stands late, `vs_late` while one does (`ChunkArena::any_late`). `vs_main`
+reads what a tree vertex read before this section existed: not
+`node_late`, not `upper`, not the sweep. As first built the one tree shader
+read `node_late` at every vertex of every tree on every frame to multiply
+the sweep by a 0, and that was the cover pass's GPU cost at rest (¹²⁴:
++2.2% at the gate's ground eye, +2.4% in `--bench 64`).
 
 **Why not a second morph target in the mesh** (the first design looked
 at). The morph's riser machinery (§9.6) with the envelope as a second
@@ -5130,7 +5190,13 @@ case only a slow machine meets -- and a column whose envelope crosses its
 node's ceiling would have needed geometry in the node above, which may be
 empty and not drawn at all. The boxes need none of that.
 
-**What it does not do.**
+**What it does not do: the open points.** The owner landed this on
+2026-12-14 as it stands, with the rest written down here: *"We ronden dit nu
+zo goed mogelijk af en mergen de branch. we houden het in de documentatie
+als open puntje. afhankelijk van hoe erg het terugkomt later tijdens het
+testen, kan er nog aan gewerkt worden."* So: **late nodes on a slow machine
+are an open point, to be taken up again if they show in a play-test** -- not
+a closed one. What is known to be left, in the order it is likely to show:
 
 - *A cell whose top is under the late node's floor* while the finer ground
   reaches into its rows: the node has no top face there to raise. The node
@@ -5154,16 +5220,56 @@ empty and not drawn at all. The boxes need none of that.
   in 39 frames, a far patch 800 to 1,300 blocks out 55 in 24, the worst
   frame 97 -- over the slow test's `SLOW_SKYLINE_PX`. The same rule there
   needs a quad's highest column -- every column of it, or a max pyramid on
-  the far worker -- while it stands in: [#478](../../issues/478).
+  the far worker -- while it stands in: [#478](../../issues/478). On the
+  Windows laptop's slow run of this version (¹²⁴) the 68 FLICKER frames left
+  of main's 293 are these rows.
+- *A late cover is a pop, and under dither a step.* The guarantee is land
+  where the finished frame has sky, never the reverse: a box appears when
+  its node is late and goes when it is replaced. Under the morph it grows
+  with the finer band; with no morph drawn it stands at full rise from the
+  first late frame, and goes on the frame its node starts to dissolve.
+  Whether that reads worse than the flicker it replaces under
+  `--transition dither` is for a play-test on a slow machine; #492's A/B
+  now at least compares the two transitions with the same cover.
+- *What a late frame costs a slow machine* (¹²⁴, the Windows laptop): a
+  heavier p99.9 in flight toward the peak (about +6 ms; the mesh worker's
+  extra pass and 9% to 19% more to upload per coarse node, not split out),
+  and about 12% more arena.
+- *Not flown on a slow machine today under the morph against main*: the
+  numbers below for main are the runs of 2026-12-02 and 2026-12-08.
+- *`SLOW_SKYLINE_PX`* (32, the slow test's bound on one frame's flicker)
+  is left where it was: the far terrain's rows (#478) still count against
+  it.
 
 **Measured** (the M3; counts and correctness runs, not timings):
 
-- *At rest nothing changes.* The gate's four flights at normal speed show
-  FLICKER 0 and HOLES 0 in every one (low 0 of 1,197 frames, high 0 of
-  1,194, down 0 of 886, peak 0 of 1,779; flown on the first version, not
-  again on this one). The goldens all pass, and none was made again. At rest this version draws what main
-  draws: the mesh, `mesh.wgsl` and the watertight pass are main's, and
-  the cover list is empty.
+- *At rest nothing changes on screen.* The gate's four flights at normal
+  speed show FLICKER 0 and HOLES 0 in every one (low 0 of 1,197 frames,
+  high 0 of 1,194, down 0 of 886, peak 0 of 1,779; flown on the first
+  version, and on the Windows laptop on this one, ¹²⁴). The goldens all
+  pass, and none was made again. At rest this version draws what main
+  draws: the mesh, `mesh.wgsl` and the watertight pass are main's, the
+  cover list is empty, and the trees are drawn by `vs_main`.
+- *At rest it was not free, and the first text here said it was* (the
+  review of 2026-12-09, point 4). ¹²⁴ measured the version of 2026-12-08
+  against main on the Windows laptop, quiet, on AC: GPU time +2.2% at the
+  gate's ground eye and +2.4% in `--bench 64`, beyond either side's spread,
+  FPS -2.2% and -3.1%; in `--bench 64` CPU 0.102 / 0.107 ms a frame against
+  0.096 / 0.091, which ¹²⁴ put inside the build-to-build spread. It did
+  not separate the causes. **What the resting frame did that main's does
+  not was two things, and both are gone as of 2026-12-14 -- not measured
+  again since: that is the lead's quiet bench.** On the GPU, the read of
+  `node_late` and two more attributes at every tree vertex (now
+  `vs_late`'s alone, above); nothing else a shader runs at rest differed
+  from main. On the CPU, the scan for late nodes, which walked every
+  resident node and asked each coarse one with a rising top its rise, a
+  `hypot` each (now: level 0 passed by whole, and a coarse node passed by
+  on two products and a compare where it is past its finer band's end on
+  the ground plane, `late::past_reach` -- nearly all of them at rest).
+  What cannot go: that scan over the coarse nodes, every frame, because
+  the eye moves; 4 and 8 bytes of stride in the trees' two vertex
+  buffers; and the arena's 12% (below). If the bench still shows the 2%,
+  the cause is one of those three and not a shader.
 - *Late, on the CPU*: `a_late_node_stands_over_all_that_replaces_it` holds
   542,342 columns under 19,160 nodes 1, 3 and 6 seconds late along the
   gate flights; the least headroom is 0.00 blocks (a column that is its
@@ -5172,7 +5278,12 @@ empty and not drawn at all. The boxes need none of that.
   nodes of #432's steep mountain and of the hills round spawn, drawn late
   against their level-1 nodes, trees and all, looked at from above in four
   directions: 0 pixels of nothing where the finished frame has land; with
-  the morph off, 7,118 (4,404 and 2,714). Back at rest after standing
+  the morph off, 7,118 (4,404 and 2,714). **With no morph drawn and the
+  schedule's bands handed in** -- the frame of `--transition dither` and
+  `--no-morph` -- 0 as well. One oak seen side-on reaches higher by its
+  rise and lower by its drop while its node stands late, and stands as it
+  was at rest (`a_late_nodes_tree_is_swept_up_and_down_and_a_resting_ones_stands_still`).
+  Back at rest after standing
   late, the frame is the one drawn before anything stood late, to the
   pixel (the level-3 nodes are brought in with the morph off for that:
   brought in late, both resting frames came after a late one and a slot
@@ -5208,19 +5319,25 @@ empty and not drawn at all. The boxes need none of that.
   this. **88 bytes per top face that rises** -- four 16-byte corners and
   six indices, the cover's own copy -- in the arena beside the node's
   mesh: 12.6 MB at 64 chunks over the steep mountain, 9.5% on its
-  meshes, and 21.9 MB more arena for the game (above). A tree vertex 52
-  to 56 bytes (`upper`), a tree instance 16 to 20 (`rise`). `node_late`: 16,384 slots of 4 bytes, 64 KiB on the
-  GPU and its copy on the CPU; 16 bytes for the stand-in trees' slot.
-  Three more pipelines, built at startup.
-- *At rest*: no draw, no pipeline switch, no buffer write. On the CPU, one
-  `late_rise` per resident coarse node with a rise, every frame (the scan
-  that finds none late).
+  meshes, and 21.9 MB more arena for the game (above; counted before only
+  a column's own top rose, so both are now upper bounds, and `COLUMN_COST`
+  is left at them). A tree vertex 52 to 56 bytes (`upper`), a tree instance
+  16 to 24 (`sweep`: rise and drop). `node_late`: 16,384 slots of 4 bytes,
+  64 KiB on the GPU and its copy on the CPU; 16 bytes for the stand-in
+  trees' slot. Four more pipelines, built at startup: the cover's three and
+  the trees' late one. Three `i16` a column of every resident coarse
+  lattice (the cell's top, its highest and its lowest column) where there
+  was one.
+- *At rest*: no draw, no pipeline switch, no buffer write, and no read of
+  `node_late` by any shader. On the CPU, the scan above: per resident
+  coarse node two products and a compare, every frame.
 - *On the mesh worker*: one maximum per cell over the columns the node's
   generation reads anyway, and one pass over the mesher's quads to copy the
   corners of the tops that rise; the trees read theirs off the same
   numbers.
 - *While late*: per late node in view, one entry in the indirect buffer --
-  its cover -- and its trees' upper corners lifted; per frame, three
+  its cover -- and every tree drawn by `vs_late`, a late node's swept; per
+  frame, three
   pipeline switches and three multi-draw calls over those entries. On the
   slow flight above, as first built: 31 frames fewer in 20 seconds and 0.4
   ms more work per frame on the mean, while hundreds of nodes stand late

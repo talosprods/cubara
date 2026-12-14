@@ -107,13 +107,22 @@ pub struct NodeTree {
     /// face there rises to) less the top it stands on, in blocks. No finer
     /// level stands the tree higher than that.
     pub rise: i32,
+    /// How far the tree sweeps **down** when its node is drawn late (the
+    /// review of 2026-12-09 on #484): the top it stands on less the lowest
+    /// column of its trunk's cell (`WorldSnapshot::cell_floor`), in blocks.
+    /// The same site at a finer level stands on that level's top for its
+    /// cell -- a mean of fewer columns, on a slope as often under this
+    /// node's as over it -- and no finer level stands it lower than the
+    /// cell's lowest column. Swept up alone, the late tree left a finer
+    /// tree's lowest leaves bare wherever that one stood lower.
+    pub drop: i32,
 }
 
 /// The trees `node` draws as instances ([`NodeTree`]), their morph read off
 /// `columns` -- the node's own [`MorphColumns`], the ones its mesh is built
-/// with -- and their rise off `envelope` -- the node's own
-/// ([`NodeChunk::envelope`], what its top faces rise to) -- or each worked
-/// out here where it is not given.
+/// with -- and their rise and drop off `envelope` -- the node's own
+/// ([`NodeChunk::envelope`], what its top faces rise to, and its cells'
+/// lowest columns) -- or each worked out here where it is not given.
 pub fn node_trees(
     world: &WorldSnapshot,
     node: NodeKey,
@@ -161,7 +170,19 @@ pub fn node_trees(
                 |e| e.row(cx, cz) + oy,
             );
             let rise = (face - site.base).max(0);
-            NodeTree { site, morph, rise }
+            // And the face row over the cell's lowest column: where the
+            // same tree stands at most this far under this node's.
+            let floor = envelope.map_or_else(
+                || world.cell_floor(ox + cx * w, oz + cz * w, w) + 1,
+                |e| e.floor(cx, cz) + oy,
+            );
+            let drop = (site.base - floor).max(0);
+            NodeTree {
+                site,
+                morph,
+                rise,
+                drop,
+            }
         })
         .collect()
 }
@@ -1292,6 +1313,16 @@ mod tests {
     /// the side of the quad it stands on -- and no other. Goes red if the
     /// generation hands over another rule's top or the cover takes a merged
     /// face's first cell instead of its highest.
+    ///
+    /// **Only a column's own top rises, and every one that must does** (the
+    /// review of 2026-12-09): a top face under its columns' own tops -- a
+    /// cave's floor -- has no cover (`under`, counted; the rule itself is
+    /// pinned on a made fixture, `only_a_columns_own_top_rises`), and over
+    /// every cell whose own top lies in the node and under its envelope a
+    /// cover stands from that top to the envelope -- in the node holding
+    /// the surface here and in the one under it, which holds the surface
+    /// down the slope. Goes red with the tops' rows read a block off (the
+    /// surface loses its cover).
     #[test]
     fn a_coarse_node_rises_to_the_worlds_envelope() {
         let world = World::new();
@@ -1299,18 +1330,22 @@ mod tests {
         let registry = test_registry();
         let blocks = TerrainBlocks::from_registry(&registry);
         let (px, pz) = (336 * 16, 213 * 16);
-        let (mut tops, mut rising) = (0, 0);
-        for level in 1..=3u32 {
+        let (mut tops, mut rising, mut under, mut held) = (0, 0, 0, 0);
+        for (level, below) in (1..=3u32).flat_map(|l| [(l, 0), (l, 1)]) {
             let extent = 16 << level;
             let y = snapshot.surface_height(px, pz);
+            // The node holding the surface here, and the one under it.
             let node = NodeKey::new(
                 level,
                 [
                     px.div_euclid(extent),
-                    y.div_euclid(extent),
+                    y.div_euclid(extent) - below,
                     pz.div_euclid(extent),
                 ],
             );
+            if below == 1 && snapshot.node_at(node, blocks).is_none() {
+                continue;
+            }
             let chunk = snapshot
                 .node_at(node, blocks)
                 .expect("the node holding the surface has ground");
@@ -1322,17 +1357,32 @@ mod tests {
             assert_eq!((envelope.n, envelope.cell), (16, cell));
             for z in 0..16 {
                 for x in 0..16 {
-                    let want = snapshot.cell_envelope(ox + x * cell, oz + z * cell, cell) + 1 - oy;
+                    let (cx, cz) = (ox + x * cell, oz + z * cell);
+                    let want = snapshot.cell_envelope(cx, cz, cell) + 1 - oy;
                     assert_eq!(envelope.row(x, z), want, "level {level}, column ({x}, {z})");
+                    assert_eq!(
+                        envelope.top(x, z),
+                        snapshot.cell_surface_height(cx, cz, cell) + 1 - oy,
+                        "level {level}, column ({x}, {z}): its own top"
+                    );
+                    assert_eq!(
+                        envelope.floor(x, z),
+                        snapshot.cell_floor(cx, cz, cell) + 1 - oy,
+                        "level {level}, column ({x}, {z}): its lowest column"
+                    );
                 }
             }
-            let geometry = mesh_node(&snapshot, &registry, &|_| 0, node, blocks)
-                .expect("the node holding the surface is drawn");
+            let Some(geometry) = mesh_node(&snapshot, &registry, &|_| 0, node, blocks) else {
+                assert_eq!(below, 1, "the node holding the surface is drawn");
+                continue;
+            };
             // What rises, from the mesher's whole quads: per top its four
             // corners as `(place, side)` in the cover's order, its extent
             // and its rise.
             let faces = mesh_node_faces(&snapshot, &registry, &|_| 0, node, blocks)
-                .expect("the node holding the surface has faces");
+                .expect("a drawn node has faces");
+            // Every cover as a box: its footprint, its row and its rise.
+            let mut boxes = Vec::new();
             assert!(
                 faces.late_cover.is_empty(),
                 "the faces alone carry no cover"
@@ -1352,16 +1402,23 @@ mod tests {
                 let ((x0, x1), (z0, z1)) = (span(|v| v.x()), span(|v| v.z()));
                 let row = quad[0].y() as i32;
                 let c = cell as u32;
-                let highest = (z0 / c..z1 / c)
+                // Over the cells it is the top of; none, and it is a cave's
+                // floor, which does not rise.
+                let Some(highest) = (z0 / c..z1 / c)
                     .flat_map(|z| (x0 / c..x1 / c).map(move |x| (x, z)))
+                    .filter(|&(x, z)| row >= envelope.top(x as i32, z as i32))
                     .map(|(x, z)| envelope.row(x as i32, z as i32))
                     .max()
-                    .expect("a top covers a cell");
+                else {
+                    under += 1;
+                    continue;
+                };
                 let rise = (highest - row).max(0) as u32;
                 if rise == 0 {
                     continue;
                 }
                 rising += 1;
+                boxes.push(((x0, x1), (z0, z1), row, rise as i32));
                 let y = quad[0].y();
                 for (high_z, high_x) in [(false, false), (true, false), (true, true), (false, true)]
                 {
@@ -1384,11 +1441,36 @@ mod tests {
                 "level {level}: every top that rises, by its own corners"
             );
             assert_eq!(geometry.late_cover.indices.len(), want.len() / 4 * 6);
+            // Every cell whose own top lies in this node and under its
+            // envelope has a cover standing from that top to the envelope:
+            // the ground the sky sees is raised, all of it.
+            for z in 0..16 {
+                for x in 0..16 {
+                    let (top, high) = (envelope.top(x, z), envelope.row(x, z));
+                    if !(1..=extent).contains(&top) || high <= top {
+                        continue;
+                    }
+                    let (bx, bz) = ((x * cell) as u32, (z * cell) as u32);
+                    assert!(
+                        boxes.iter().any(|&((x0, x1), (z0, z1), row, rise)| {
+                            (x0..x1).contains(&bx)
+                                && (z0..z1).contains(&bz)
+                                && row == top
+                                && row + rise >= high
+                        }),
+                        "level {level}, column ({x}, {z}): its top at row {top} has no cover \
+                         up to {high}"
+                    );
+                    held += 1;
+                }
+            }
         }
         assert!(
             tops > 100 && rising * 4 > tops,
             "{rising} of {tops} tops rise"
         );
+        println!("{under} tops under their columns' own, {held} cells held");
+        assert!(held > 100, "{held} cells whose own top is held to its envelope");
     }
 
     /// **The cover is the whole quads', whatever the watertight pass split**
@@ -1503,7 +1585,7 @@ mod tests {
             }),
             ..ground
         };
-        let (mut trees, mut rising) = (0, 0);
+        let (mut trees, mut rising, mut dropping, mut lower) = (0, 0, 0, 0);
         for (px, pz) in [(0i32, 0i32), (300, -200), (-250, 350), (640, 640)] {
             for level in 1..=3u32 {
                 let extent = 16 << level;
@@ -1524,11 +1606,11 @@ mod tests {
                     built
                         .trees
                         .iter()
-                        .map(|t| (t.site, t.rise))
+                        .map(|t| (t.site, t.rise, t.drop))
                         .collect::<Vec<_>>(),
                     worked_out
                         .iter()
-                        .map(|t| (t.site, t.rise))
+                        .map(|t| (t.site, t.rise, t.drop))
                         .collect::<Vec<_>>(),
                     "level {level} at ({px}, {pz}): its own envelope against the world's"
                 );
@@ -1537,14 +1619,45 @@ mod tests {
                     let (x0, z0) = (t.site.x.div_euclid(w) * w, t.site.z.div_euclid(w) * w);
                     let want = (snapshot.cell_envelope(x0, z0, w) + 1 - t.site.base).max(0);
                     assert_eq!(t.rise, want, "level {level}: {:?}", t.site);
+                    // And down to its cell's lowest column: the same site
+                    // at a finer level stands no lower.
+                    let want = (t.site.base - (snapshot.cell_floor(x0, z0, w) + 1)).max(0);
+                    assert_eq!(t.drop, want, "level {level}: {:?} sweeps down", t.site);
+                    // Where every finer level stands this tree, by its own
+                    // top for the trunk's cell: inside the sweep.
+                    let mut finer = w / 2;
+                    while finer >= 1 {
+                        let foot = snapshot.cell_surface_height(
+                            t.site.x.div_euclid(finer) * finer,
+                            t.site.z.div_euclid(finer) * finer,
+                            finer,
+                        ) + 1;
+                        assert!(
+                            (t.site.base - t.drop..=t.site.base + t.rise).contains(&foot),
+                            "level {level}: {:?} stands at {foot} in cells {finer} wide, \
+                             outside its sweep of -{} to +{}",
+                            t.site,
+                            t.drop,
+                            t.rise
+                        );
+                        lower += (foot < t.site.base) as u32;
+                        finer /= 2;
+                    }
                     trees += 1;
                     rising += (t.rise > 0) as u32;
+                    dropping += (t.drop > 0) as u32;
                 }
             }
         }
         assert!(
             trees > 20 && rising * 4 > trees,
             "{rising} of {trees} trees rise"
+        );
+        // The case the drop exists for is not a corner: trees that sweep
+        // down, and finer levels standing a tree under the coarse one.
+        assert!(
+            dropping * 4 > trees && lower > 0,
+            "{dropping} of {trees} trees sweep down; {lower} finer feet stand lower"
         );
     }
 

@@ -29,7 +29,8 @@ mod tests {
     use glam::Vec3;
 
     use crate::flight::{toward_peak, FLY_SPEED};
-    use crate::streaming::{morph_params, VERTICAL_LOD_SQUASH};
+    use crate::streaming::{lod_bands, VERTICAL_LOD_SQUASH};
+    use cubara_render::late::LateBands;
 
     /// The gate's four flights: start, look, seconds (`flight`'s
     /// `gate_flight`).
@@ -63,9 +64,26 @@ mod tests {
         (min, min + Vec3::splat(side))
     }
 
-    fn rise(node: NodeKey, eye: Vec3) -> f32 {
+    /// The game's bands as it hands them to the renderer under the morph
+    /// (`crate::streaming::lod_bands`): drawn, and the schedule's beside
+    /// them.
+    fn morphing() -> LateBands {
+        bands(true, cubara_render::Transition::Morph)
+    }
+
+    fn bands(morph: bool, transition: cubara_render::Transition) -> LateBands {
+        let (drawn, schedule) =
+            lod_bands(DEFAULT_RING_SCHEDULE, VERTICAL_LOD_SQUASH, morph, transition);
+        LateBands { drawn, schedule }
+    }
+
+    fn rise_by(node: NodeKey, eye: Vec3, bands: &LateBands) -> f32 {
         let (min, max) = node_box(node);
-        cubara_render::late::late_rise(min, max, node.level, eye, &morph_params())
+        cubara_render::late::late_rise(min, max, node.level, eye, bands)
+    }
+
+    fn rise(node: NodeKey, eye: Vec3) -> f32 {
+        rise_by(node, eye, &morphing())
     }
 
     /// **At rest nothing rises.** Every node the selection draws at an eye,
@@ -74,17 +92,32 @@ mod tests {
     /// (`cubara_world::morph::outer_margin`), and the rise is measured at the
     /// node's nearest point as the selection measures a node. Goes red if
     /// the rise is read a chunk nearer (a margin the band does not leave).
+    ///
+    /// **Whatever the transition**: the same holds by the bands the game
+    /// hands over under `--transition dither` and under `--no-morph`, where
+    /// the rise is a step at the band's end and a node a hair inside it
+    /// would stand wholly late, at rest, on every frame.
     #[test]
     fn no_node_drawn_at_rest_stands_late() {
         let gen = WorldGen::new(World::new().seed());
         let (mut nodes, mut eyes) = (0usize, 0usize);
+        let every = [
+            ("the morph", morphing()),
+            ("dither", bands(true, cubara_render::Transition::Dither)),
+            ("--no-morph", bands(false, cubara_render::Transition::Morph)),
+        ];
         for (name, start, look, seconds) in flights(&gen) {
             let mut t = 0.0;
             while t <= seconds {
                 let eye = eye_at(start, look, t);
                 for node in selection(eye) {
-                    let r = rise(node, eye);
-                    assert_eq!(r, 0.0, "{name} at t {t}: {node:?} stands {r} late at rest");
+                    for (how, bands) in &every {
+                        let r = rise_by(node, eye, bands);
+                        assert_eq!(
+                            r, 0.0,
+                            "{name} at t {t}, {how}: {node:?} stands {r} late at rest"
+                        );
+                    }
                     nodes += 1;
                 }
                 eyes += 1;
@@ -92,6 +125,38 @@ mod tests {
             }
         }
         assert!(eyes > 300 && nodes > 300_000, "{eyes} eyes, {nodes} nodes");
+    }
+
+    /// **The bands reach the renderer whatever the transition** (the review
+    /// of 2026-12-09 on #484): under `--transition dither` and `--no-morph`
+    /// the game draws no morph and still hands over the schedule's bands
+    /// for lateness, so a node inside its finer level's band stands late --
+    /// wholly. Under the morph both are the schedule's, as before. Goes red
+    /// with the late bands handed over only where the morph is drawn, which
+    /// is how it was first written: no node ever stood late under dither.
+    #[test]
+    fn the_late_bands_are_the_schedules_whatever_the_transition() {
+        use cubara_render::{MorphParams, Transition};
+        let schedule = crate::streaming::morph_params();
+        assert_ne!(schedule, MorphParams::OFF);
+        for (morph, transition, drawn) in [
+            (true, Transition::Morph, schedule),
+            (false, Transition::Morph, MorphParams::OFF),
+            (true, Transition::Dither, MorphParams::OFF),
+            (false, Transition::Dither, MorphParams::OFF),
+        ] {
+            let b = bands(morph, transition);
+            assert_eq!(b.drawn, drawn, "morph {morph}, {transition:?}: what is drawn");
+            assert_eq!(
+                b.schedule, schedule,
+                "morph {morph}, {transition:?}: what lateness goes by"
+            );
+            // A level-3 node 300 blocks off, well inside level 2's band
+            // (416 to 480): late however the swap is shown, and wholly.
+            let node = NodeKey::new(3, [3, 0, 0]);
+            let eye = Vec3::new(84.0, 40.0, 64.0);
+            assert_eq!(rise_by(node, eye, &b), 1.0, "morph {morph}, {transition:?}");
+        }
     }
 
     /// The world's columns and cells, asked once each.

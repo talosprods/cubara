@@ -49,15 +49,18 @@ pub enum TreeModel {
 /// drawn with); and how far the distance morph moves it at the end of its
 /// node's band, in blocks -- the move of the ground under its trunk
 /// (`cubara_world::mesh::NodeTree`), so the two ride the band together.
-/// And how far it sweeps up when its node is drawn late (issue #423,
-/// [`crate::late`]): its cell's envelope less the top it stands on, in
-/// blocks (`cubara_world::mesh::NodeTree::rise`).
+/// And how far it sweeps when its node is drawn late (issue #423,
+/// [`crate::late`]), in blocks: **up**, its cell's envelope less the top it
+/// stands on (`cubara_world::mesh::NodeTree::rise`), and **down**, that top
+/// less its cell's lowest column (`NodeTree::drop`) -- the heights between
+/// which the same tree stands at any finer level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TreePlacement {
     pub base: [i32; 3],
     pub height: i32,
     pub morph: i32,
     pub rise: i32,
+    pub drop: i32,
 }
 
 /// The shapes every tree model is built for, from `assets/structures`: the
@@ -159,9 +162,11 @@ pub struct TreeVertex {
     pub open: f32,
     /// 1 for a corner on its quad's upper edge that does not look down -- a
     /// top face's every corner, a wall's top two -- else 0 ([`mark_upper`]):
-    /// what `trees.wgsl` lifts when the tree's node is drawn late (issue
-    /// #423), so the tree is drawn swept over every height it can stand at
-    /// up to its cell's envelope.
+    /// what `trees.wgsl`'s `vs_late` lifts when the tree's node is drawn
+    /// late (issue #423), while it lowers every other corner, so the tree
+    /// is drawn swept over every height it can stand at between its cell's
+    /// lowest column and its envelope. `vs_main`, which draws every resting
+    /// frame, does not read it.
     pub upper: f32,
 }
 
@@ -190,10 +195,13 @@ pub struct TreeVertex {
 pub struct TreeInstance {
     pub position: [f32; 3],
     pub packed: u32,
-    /// How far the tree sweeps up when its node is drawn late, in blocks
-    /// ([`TreePlacement::rise`], issue #423): `trees.wgsl` lifts the
-    /// model's upper corners by it times how late the node stands.
-    pub rise: f32,
+    /// How far the tree sweeps when its node is drawn late, in blocks: up
+    /// ([`TreePlacement::rise`]) and down ([`TreePlacement::drop`], issue
+    /// #423). `trees.wgsl`'s `vs_late` lifts the model's upper corners by
+    /// the first and lowers the others by the second, times how late the
+    /// node stands; `vs_main`, which draws every resting frame, reads
+    /// neither.
+    pub sweep: [f32; 2],
 }
 
 const NODE_INDEX_MASK: u32 = 0xFFFF;
@@ -219,15 +227,15 @@ impl TreeInstance {
             packed: (node_index & NODE_INDEX_MASK)
                 | ((morph_level & 0b11) << MORPH_LEVEL_SHIFT)
                 | ((steps as u32) << MORPH_DELTA_SHIFT),
-            rise: 0.0,
+            sweep: [0.0; 2],
         }
     }
 
-    /// This instance sweeping `rise` blocks up when its node is drawn late
-    /// (issue #423).
-    pub fn with_rise(self, rise: i32) -> Self {
+    /// This instance sweeping `rise` blocks up and `drop` blocks down when
+    /// its node is drawn late (issue #423).
+    pub fn with_sweep(self, rise: i32, drop: i32) -> Self {
         Self {
-            rise: rise.max(0) as f32,
+            sweep: [rise.max(0) as f32, drop.max(0) as f32],
             ..self
         }
     }
@@ -385,12 +393,14 @@ pub fn build_oak_mesh(
 
 /// Mark every corner of `model` that a late node's tree lifts (issue #423,
 /// [`TreeVertex::upper`]): per quad, the corners on its upper edge, unless
-/// the face looks down. Lifting those by `d` and leaving the rest draws the
-/// tree swept over every height from where it stands to `d` above -- each
-/// vertical line through the oak meets it in one run of blocks (trunk under
-/// canopy, layers narrowing upward), whose foot stays and whose top rises --
-/// so a late node's tree hides at least what its finer replacement's does,
-/// standing anywhere up to its cell's envelope.
+/// the face looks down. Lifting those by `d` and lowering the rest by `e`
+/// draws the tree swept over every height from `e` under where it stands to
+/// `d` above -- each vertical line through the oak meets it in one run of
+/// blocks (trunk under canopy, layers narrowing upward), whose foot sinks
+/// and whose top rises -- so a late node's tree hides at least what its
+/// finer replacement's does, standing anywhere between its cell's lowest
+/// column and its envelope. (Lifted only, as first built, it left a finer
+/// tree that stands *lower* bare under the late tree's lowest leaves.)
 pub fn mark_upper(model: &mut TreeModelMesh) {
     for six in model.indices.chunks(6) {
         let mut corners: Vec<u32> = six.to_vec();
@@ -979,12 +989,15 @@ impl TreeArena {
                 (
                     self.shapes.index(t.height),
                     TreeInstance::new(rel.to_array(), node_index, id.level, t.morph)
-                        .with_rise(t.rise),
+                        .with_sweep(t.rise, t.drop),
                 )
             })
             .collect();
         let place = NodeBox::new(origin, crate::culling::Aabb::new(min, max));
-        let max_rise = trees.iter().map(|t| t.rise.max(0)).max().unwrap_or(0) as f32;
+        let most = |of: fn(&TreePlacement) -> i32| {
+            trees.iter().map(|t| of(t).max(0)).max().unwrap_or(0) as f32
+        };
+        let (max_rise, max_drop) = (most(|t| t.rise), most(|t| t.drop));
         self.by_node.insert(
             id,
             TreeNode {
@@ -994,6 +1007,7 @@ impl TreeArena {
                 place,
                 node_index,
                 max_rise,
+                max_drop,
             },
         );
     }
@@ -1044,10 +1058,11 @@ impl TreeArena {
     /// frame, alongside `ChunkArena::prepare`.
     ///
     /// `late` is how late each arena slot stands (issue #423,
-    /// `crate::arena::ChunkArena::late`; empty or 0 at rest): a late node's
-    /// trees are drawn swept up by their rise times it (`trees.wgsl`), so
-    /// its box grows up by as much before it is tested -- the cover pass's
-    /// rule for the terrain. At rest no box grows.
+    /// `crate::arena::ChunkArena::late`; **empty at rest**): a late node's
+    /// trees are drawn swept up by their rise and down by their drop, times
+    /// it (`trees.wgsl`'s `vs_late`), so its box grows by as much each way
+    /// before it is tested -- the cover pass's rule for the terrain. At
+    /// rest no box grows, and no slot is looked up.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -1065,9 +1080,12 @@ impl TreeArena {
         let mut silhouette_contributors = Vec::new();
         for (&id, node) in &self.by_node {
             let mut aabb = node.aabb;
-            let r = late.get(node.node_index as usize).copied().unwrap_or(0.0);
-            if r > 0.0 {
-                aabb.max.y += r * node.max_rise;
+            if !late.is_empty() {
+                let r = late.get(node.node_index as usize).copied().unwrap_or(0.0);
+                if r > 0.0 {
+                    aabb.max.y += r * node.max_rise;
+                    aabb.min.y -= r * node.max_drop;
+                }
             }
             if !frustum.intersects_aabb(&aabb) {
                 continue;
@@ -1185,10 +1203,12 @@ struct TreeNode {
     aabb: crate::culling::Aabb,
     /// The node's slot in the arena (`node_index`), where how late it
     /// stands is read ([`TreeArena::prepare`]'s `late`), and the most any of
-    /// its trees sweeps up when it does ([`TreePlacement::rise`], issue
-    /// #423): how far up its culling box grows while it is late.
+    /// its trees sweeps up and down when it does ([`TreePlacement::rise`]
+    /// and [`drop`](TreePlacement::drop), issue #423): how far its culling
+    /// box grows each way while it is late.
     node_index: u32,
     max_rise: f32,
+    max_drop: f32,
 }
 
 /// The instances every node in `ids` contributed, per trunk height, each
@@ -1252,23 +1272,84 @@ mod tests {
         }
     }
 
-    /// **A late node's tree is drawn swept from its foot** (issue #423,
-    /// [`mark_upper`]): lifted by `d` where it is marked, every model covers
-    /// itself standing anywhere from where it stands to `d` above. Every
+    /// **At rest a tree vertex reads nothing of lateness** (issue #423; the
+    /// review of 2026-12-09, point 4): `trees.wgsl`'s `vs_main`, which draws
+    /// every frame in which no node stands late, and the two functions it
+    /// calls mention neither `node_late` nor the two attributes only the
+    /// sweep reads -- so the resting frame costs a tree vertex what it did
+    /// before the cover pass. `vs_late` reads all three. Read off the
+    /// shader's text, since no pixel shows a read that is multiplied by 0:
+    /// that read was the cover pass's whole cost at rest (`BENCHMARKS.md`
+    /// ¹²⁴), and it was in the one entry point there was.
+    #[test]
+    fn at_rest_a_tree_vertex_reads_nothing_of_lateness() {
+        let wgsl = include_str!("shaders/trees.wgsl");
+        // The code of the function `name`: from its `fn` to the next blank
+        // line before a new item, comments dropped.
+        let body = |name: &str| -> String {
+            let start = wgsl
+                .find(&format!("fn {name}("))
+                .unwrap_or_else(|| panic!("trees.wgsl has no fn {name}"));
+            let rest = &wgsl[start..];
+            let end = rest.find("\n}\n").expect("the function ends") + 2;
+            rest[..end]
+                .lines()
+                .map(|l| l.split("//").next().unwrap_or(""))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let late_only = ["node_late", "sweep", "upper"];
+        for name in ["vs_main", "stands", "placed"] {
+            let code = body(name);
+            for word in late_only {
+                assert!(
+                    !code.contains(word),
+                    "trees.wgsl: `{name}`, which every resting frame runs, reads `{word}`"
+                );
+            }
+        }
+        let main = body("vs_main");
+        assert!(main.contains("stands(in)") && main.contains("placed(in,"));
+        let late = body("vs_late");
+        for word in late_only {
+            assert!(late.contains(word), "trees.wgsl: `vs_late` reads no `{word}`");
+        }
+        // And the resting pipeline's layouts hand it neither attribute.
+        for late in [false, true] {
+            let locations: Vec<u32> = crate::render::tree_vertex_layout(late)
+                .attributes
+                .iter()
+                .chain(crate::render::tree_instance_layout(late).attributes)
+                .map(|a| a.shader_location)
+                .collect();
+            assert_eq!(
+                (locations.contains(&8), locations.contains(&9)),
+                (late, late),
+                "late {late}: locations {locations:?}"
+            );
+        }
+        assert_eq!(crate::render::TREE_ENTRY_POINTS, ["vs_main", "vs_late"]);
+    }
+
+    /// **A late node's tree is drawn swept both ways** (issue #423,
+    /// [`mark_upper`]; `trees.wgsl`'s `vs_late`): its marked corners lifted
+    /// by `d` and the others lowered by `e`, every model covers itself
+    /// standing anywhere from `e` under where it stands to `d` above. Every
     /// vertical line through a block column of a model meets it in one run
     /// -- its top a face looking up, its foot a face looking down or the
     /// open trunk's foot -- and swept, in the same run with its top `d`
-    /// higher and its foot where it was; every wall keeps its foot and lifts
-    /// its top by `d`. Goes red with a face that looks down marked, a wall's
-    /// foot marked, or nothing marked.
+    /// higher and its foot `e` lower; every wall lifts its top by `d` and
+    /// lowers its foot by `e`. Goes red with a face that looks down marked,
+    /// a wall's foot marked, or nothing marked.
     #[test]
-    fn a_late_tree_is_drawn_swept_from_its_foot() {
+    fn a_late_tree_is_drawn_swept_both_ways() {
         let (registry, structures, layers) = real_assets();
         let (oaks, silhouettes) =
             tree_model_meshes(&registry, &structures, &|n| layers.layer_of(n));
-        let d = 5.0;
+        let (d, e) = (5.0, 3.0);
         for (m, mesh) in oaks.iter().chain(&silhouettes).enumerate() {
-            let swept = |v: &TreeVertex| v.position[1] + v.upper * d;
+            // As `vs_late` moves a corner of a node standing wholly late.
+            let swept = |v: &TreeVertex| v.position[1] + v.upper * d - (1.0 - v.upper) * e;
             let quads: Vec<Vec<&TreeVertex>> = mesh
                 .indices
                 .chunks(6)
@@ -1284,19 +1365,24 @@ mod tests {
                     .map(|v| f(v))
                     .fold((f32::MAX, f32::MIN), |(a, b), y| (a.min(y), b.max(y)))
             };
-            for q in quads.iter().filter(|q| q[0].normal[1] == 0.0) {
-                let (lo, hi) = span(q, &|v| v.position[1]);
-                assert_eq!(
-                    span(q, &swept),
-                    (lo, hi + d),
-                    "model {m}: a wall from {lo} to {hi}"
-                );
-            }
+            let mut walls_to_the_foot = 0;
             let foot = mesh
                 .vertices
                 .iter()
                 .map(|v| v.position[1])
                 .fold(f32::MAX, f32::min);
+            for q in quads.iter().filter(|q| q[0].normal[1] == 0.0) {
+                let (lo, hi) = span(q, &|v| v.position[1]);
+                assert_eq!(
+                    span(q, &swept),
+                    (lo - e, hi + d),
+                    "model {m}: a wall from {lo} to {hi}"
+                );
+                walls_to_the_foot += (lo == foot) as usize;
+            }
+            // The open trunk's foot is closed by its walls: they reach it,
+            // and sink with it.
+            assert!(walls_to_the_foot >= 4, "model {m}: no wall at its foot");
             let (x0, x1) = span(&mesh.vertices.iter().collect::<Vec<_>>(), &|v| {
                 v.position[0]
             });
@@ -1332,11 +1418,14 @@ mod tests {
                          tops {ups:?}, feet {downs:?}"
                     );
                     let (top, top_swept) = ups[0];
-                    let (bottom, bottom_swept) = downs.first().copied().unwrap_or((foot, foot));
+                    // No face looking down: the trunk's open foot, which
+                    // its walls take down with them (above).
+                    let (bottom, bottom_swept) =
+                        downs.first().copied().unwrap_or((foot, foot - e));
                     assert!(bottom < top, "model {m} at ({px}, {pz})");
                     assert_eq!(
                         (bottom_swept, top_swept),
-                        (bottom, top + d),
+                        (bottom - e, top + d),
                         "model {m}: the line ({px}, {pz}), {bottom} to {top}"
                     );
                 }
@@ -1548,6 +1637,7 @@ mod tests {
             height: 5,
             morph: 0,
             rise: 0,
+            drop: 0,
         }
     }
 
@@ -1679,12 +1769,14 @@ mod tests {
             height: 6,
             morph: 3,
             rise: 0,
+            drop: 0,
         };
         let sunk = TreePlacement {
             base: [1, 1, 1],
             height: 4,
             morph: -5,
             rise: 0,
+            drop: 0,
         };
         arena.insert(id, 0, [0; 3], TreeModel::Oak, vec![tall, sunk], node_aabb);
         let stored = arena.aabb_of(id).expect("just inserted");
@@ -1755,12 +1847,14 @@ mod tests {
                     height: 6,
                     morph: -2,
                     rise: 0,
+                    drop: 0,
                 },
                 TreePlacement {
                     base: [255, 9, -1],
                     height: 4,
                     morph: 0,
                     rise: 0,
+                    drop: 0,
                 },
             ],
             node_local_aabb,
@@ -1806,12 +1900,14 @@ mod tests {
                 height: 6,
                 morph: 0,
                 rise: 0,
+                drop: 0,
             },
             TreePlacement {
                 base: [origin[0] + 127, 140, origin[2]],
                 height: 4,
                 morph: 0,
                 rise: 0,
+                drop: 0,
             },
         ];
         let id = NodeId {

@@ -68,6 +68,50 @@ pub(crate) fn morph_params_for(
     }
 }
 
+/// **The bands a renderer draws and picks its late nodes by**, for a ring
+/// schedule, a squash and how detail swaps are shown: `(drawn, late)`.
+///
+/// - `drawn` ([`cubara_render::Renderer::set_morph`]): the distance morph's
+///   bands where the transition is the morph and it was not turned off
+///   (`--no-morph`); off otherwise -- dissolving, every level stands at its
+///   own heights.
+/// - `late` ([`cubara_render::Renderer::set_late_bands`]): the schedule's
+///   bands **always**. A coarse node still drawn where the selection has
+///   split it is late whatever the frame draws, and the cover pass stands it
+///   over what should have replaced it (issue #423). As first written the
+///   cover read the drawn bands alone, so under `--transition dither` and
+///   `--no-morph` nothing ever stood late and a slow machine showed sky
+///   through land again, with no test red.
+pub(crate) fn lod_bands(
+    schedule: &node::RingSchedule,
+    squash: i32,
+    morph: bool,
+    transition: cubara_render::Transition,
+) -> (cubara_render::MorphParams, cubara_render::MorphParams) {
+    let bands = morph_params_for(schedule, squash);
+    let drawn = if morph && transition == cubara_render::Transition::Morph {
+        bands
+    } else {
+        cubara_render::MorphParams::OFF
+    };
+    (drawn, bands)
+}
+
+/// Hand `renderer` [`lod_bands`]: the one place the game's window and the
+/// flight harness set what is morphed and what stands late, so neither can
+/// set one and forget the other.
+pub(crate) fn set_lod_bands(
+    renderer: &mut cubara_render::Renderer,
+    schedule: &node::RingSchedule,
+    squash: i32,
+    morph: bool,
+    transition: cubara_render::Transition,
+) {
+    let (drawn, late) = lod_bands(schedule, squash, morph, transition);
+    renderer.set_morph(drawn);
+    renderer.set_late_bands(late);
+}
+
 /// How far the voxel nodes reach, in chunks: the outer edge of
 /// [`node::DEFAULT_RING_SCHEDULE`]'s last (coarsest) ring. Beyond it the far
 /// terrain takes over (`crate::far_streaming`).
@@ -1125,6 +1169,7 @@ pub(crate) fn tree_placements(
             height: t.site.height,
             morph: t.morph,
             rise: t.rise,
+            drop: t.drop,
         })
         .collect()
 }
@@ -2753,6 +2798,7 @@ mod tests {
             },
             morph,
             rise: morph.abs() + 1,
+            drop: 0,
         };
         let placed = tree_placements(&[tree(10, -20, 31, 4, -2), tree(-7, 3, 55, 6, 3)]);
         assert_eq!(placed.len(), 2);

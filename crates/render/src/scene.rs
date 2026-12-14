@@ -19,7 +19,7 @@ use crate::materials;
 use crate::panel::{InventoryPanel, PanelSlotKind};
 use crate::render::{
     build_far_pipeline, build_far_tree_pipeline, build_figure_pipeline,
-    build_mesh_pipeline_from_module, build_outline_pipeline, build_pipeline, build_tree_pipeline,
+    build_mesh_pipeline_from_module, build_outline_pipeline, build_pipeline, build_tree_pipelines,
     camera_bind_group_layout, create_depth_view, far_bind_group_layout, mesh_pipeline_constants,
     origins_bind_group_layout, outline_bind_group_layout, FrameUniform, Lighting, OutlineUniform,
     OUTLINE_CUBE_EDGES,
@@ -366,8 +366,11 @@ pub struct SceneRenderer {
     /// The trees on the far terrain (`far_trees.wgsl`, issue #433 item 1).
     far_tree_pipeline: wgpu::RenderPipeline,
     /// Trees beyond the first ring (`trees.wgsl`, issue #332 R2): one
-    /// instanced pipeline, shared by both static models.
-    tree_pipeline: wgpu::RenderPipeline,
+    /// instanced pipeline, shared by both static models -- and beside it
+    /// the one that sweeps a late node's trees (issue #423), which draws
+    /// them only while some node stands late
+    /// ([`crate::render::TreePipelines`]).
+    tree_pipelines: crate::render::TreePipelines,
     /// The cover pass (`cover.wgsl`, issue #423): the top faces of nodes
     /// drawn late, raised to their envelope and walled -- one pipeline per
     /// face of a top's box ([`crate::render::build_cover_pipelines`]). Drawn
@@ -451,8 +454,8 @@ impl SceneRenderer {
         // the trees pipeline reads the same block texture array (decision
         // 4: "from the same uniforms") and, since issue #379 made its
         // instances node-relative, the same node origins at @group(1).
-        let tree_pipeline =
-            build_tree_pipeline(device, format, &camera_bgl, &origins_bgl, &textures_bgl);
+        let tree_pipelines =
+            build_tree_pipelines(device, format, &camera_bgl, &origins_bgl, &textures_bgl);
         let cover_pipelines = crate::render::build_cover_pipelines(
             device,
             format,
@@ -521,7 +524,7 @@ impl SceneRenderer {
             figure_pipeline,
             far_pipeline,
             far_tree_pipeline,
-            tree_pipeline,
+            tree_pipelines,
             cover_pipelines,
             tree_models,
             figure_vertex_buffer,
@@ -542,6 +545,21 @@ impl SceneRenderer {
     /// Build the dissolve's pipeline (issue #492): from now on
     /// [`encode_scene`](Self::encode_scene) draws the nodes the arena lists
     /// as dissolving through it. Once; a second call does nothing.
+    /// **The pipeline this frame's trees are drawn with** (issue #423): the
+    /// resting one unless some node of `arena` stood late at its last
+    /// `prepare`, in view or not. At rest a tree vertex costs what it did
+    /// before the cover pass existed (`crate::render::TreePipelines`).
+    pub(crate) fn tree_pipeline(&self, arena: &ChunkArena) -> &wgpu::RenderPipeline {
+        self.tree_pipelines.for_frame(arena.any_late())
+    }
+
+    /// Whether [`tree_pipeline`](Self::tree_pipeline) is the one that
+    /// sweeps a late node's trees: what a test asks.
+    #[cfg(test)]
+    pub(crate) fn sweeps_trees(&self, arena: &ChunkArena) -> bool {
+        std::ptr::eq(self.tree_pipeline(arena), &self.tree_pipelines.late)
+    }
+
     pub fn enable_dissolve(&mut self, device: &wgpu::Device) {
         if self.dissolve.is_some() {
             return;
@@ -1037,7 +1055,10 @@ impl SceneRenderer {
                     trees.anchor, anchor,
                     "the tree arena was rebased to a different anchor than the frame draws with"
                 );
-                pass.set_pipeline(&self.tree_pipeline);
+                // At rest the pipeline that reads nothing of lateness; the
+                // one that sweeps a late node's trees only while some node
+                // stands late (issue #423), in view or not.
+                pass.set_pipeline(self.tree_pipeline(arena));
                 pass.set_bind_group(0, &self.camera_bind_group, &[]);
                 // The arena's origins: this is where an instance's node is.
                 pass.set_bind_group(1, arena.origins_bind_group(), &[]);

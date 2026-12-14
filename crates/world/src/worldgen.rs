@@ -452,6 +452,10 @@ pub(crate) struct NodeGround<'a> {
     /// column top, what the node's top faces rise to when it is drawn late
     /// (issue #423).
     envelopes: Vec<i32>,
+    /// Every cell's floor ([`WorldGen::cell_floor`]): its lowest column
+    /// top, which no finer level stands ground -- or a tree -- under: how
+    /// far down a late node's tree is swept (issue #423).
+    floors: Vec<i32>,
     /// Per cell, the lowest top among its columns' neighbours: at or
     /// under it none of the cell's columns shows a side face at level 0.
     lows: Vec<i32>,
@@ -501,7 +505,7 @@ impl<'a> NodeGround<'a> {
         let count = (cells * cells) as usize;
         let mut columns = Vec::with_capacity(count * per_cell);
         let (mut tops, mut lows) = (Vec::with_capacity(count), Vec::with_capacity(count));
-        let mut envelopes = Vec::with_capacity(count);
+        let (mut envelopes, mut floors) = (Vec::with_capacity(count), Vec::with_capacity(count));
         // Every cell's top with no cave in the ground: the feet's.
         let mut whole = Vec::with_capacity(count);
         for cz in 0..cells {
@@ -532,6 +536,8 @@ impl<'a> NodeGround<'a> {
                         .min()
                         .expect("a cell covers a column"),
                 );
+                // The cell's columns are sorted by top: its lowest first.
+                floors.push(cell[0].top);
                 let top = WorldGen::top_over(&height, cx * step, cz * step, step, step);
                 tops.push(top);
                 envelopes.push(WorldGen::top_over_by(
@@ -592,6 +598,7 @@ impl<'a> NodeGround<'a> {
             columns,
             tops,
             envelopes,
+            floors,
             lows,
             feet,
         }
@@ -1728,6 +1735,25 @@ impl WorldGen {
         Self::top_over_by(TopRule::Max, &|x, z| self.column_top(x, z), x0, z0, w, w)
     }
 
+    /// **A cell's floor**: the y of the lowest column top over the columns
+    /// `[x0, x0 + w) x [z0, z0 + w)` -- the envelope's mirror. No level
+    /// finer than the cell stands ground under it there, at any morph
+    /// factor, for the same reason none stands over the envelope: a finer
+    /// cell stands at a mean of columns it covers, or the mean of one of
+    /// its halves, and a morph moves it toward the cell that holds it. A
+    /// tree stands on its cell's top at every level, so no finer level
+    /// stands the tree lower either: how far down a late node's tree is
+    /// swept (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.23). Costs
+    /// `w * w` column tops.
+    pub fn cell_floor(&self, x0: i32, z0: i32, w: i32) -> i32 {
+        let w = w.max(1);
+        (0..w)
+            .flat_map(|dz| (0..w).map(move |dx| (dx, dz)))
+            .map(|(dx, dz)| self.column_top(x0 + dx, z0 + dz))
+            .min()
+            .expect("a cell covers a column")
+    }
+
     /// [`cell_top`](Self::cell_top) over an `n` x `n` grid of the cell's
     /// columns instead of all of them: the mean of `min(n, w)^2` column
     /// tops, or the highest mean of the four quarters of the sample grid
@@ -2503,8 +2529,18 @@ impl WorldGen {
         // Every cell's envelope, as the face row over its highest column in
         // the node's own block rows: what its top faces rise to when the
         // node is drawn late (issue #423, `cubara_voxel::LateCover::of`).
+        // Beside it the cell's own top -- only a face standing there rises
+        // -- and its lowest column, which its tree is swept down to.
         let row = |y: i32| (y + 1 - origin[1]).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-        let chunk = chunk.with_envelope(ground.envelopes.iter().map(|&e| row(e)).collect());
+        let chunk = chunk.with_envelope(
+            (0..ground.envelopes.len())
+                .map(|i| cubara_voxel::ColumnRows {
+                    top: row(ground.tops[i]),
+                    high: row(ground.envelopes[i]),
+                    low: row(ground.floors[i]),
+                })
+                .collect(),
+        );
         if v == 1 {
             // Rows one block tall end at the top already.
             return chunk;
@@ -3335,6 +3371,11 @@ mod tests {
         // trunk's column at every level, so it is held by the same bound.
         // Goes red with the envelope taken by the mean, the rule the coarse
         // levels are drawn by.
+        //
+        // **And its floor under them** (`cell_floor`, the envelope's
+        // mirror): the lowest column of the cell, which nothing finer
+        // stands under at any factor -- how far down a late node's tree is
+        // swept. Goes red with the floor taken by the mean.
         let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let mut tops: std::collections::HashMap<(i32, i32, i32), i32> = Default::default();
         let mut top = |x: i32, z: i32, w: i32| {
@@ -3358,15 +3399,17 @@ mod tests {
         }
         // The owner's peak (§9.15).
         cells.push((-3069, -3236));
-        let (mut checked, mut above) = (0u64, 0u64);
+        let (mut checked, mut above, mut below) = (0u64, 0u64, 0u64);
         for (cx, cz) in cells {
             for w in [2, 4, 8] {
                 let (x0, z0) = (cx.div_euclid(w) * w, cz.div_euclid(w) * w);
                 let envelope = gen.cell_envelope(x0, z0, w);
-                let mut highest = i32::MIN;
+                let floor = gen.cell_floor(x0, z0, w);
+                let (mut highest, mut lowest) = (i32::MIN, i32::MAX);
                 for z in z0..z0 + w {
                     for x in x0..x0 + w {
                         highest = highest.max(gen.column_top(x, z));
+                        lowest = lowest.min(gen.column_top(x, z));
                         let mut finer = 1;
                         while finer < w {
                             let (own, parent) = (top(x, z, finer), top(x, z, 2 * finer));
@@ -3377,9 +3420,15 @@ mod tests {
                                     "column ({x}, {z}): width {finer} at factor {f} draws {drawn}, \
                                      over the width-{w} cell's envelope {envelope}"
                                 );
+                                assert!(
+                                    drawn >= floor as f32,
+                                    "column ({x}, {z}): width {finer} at factor {f} draws {drawn}, \
+                                     under the width-{w} cell's floor {floor}"
+                                );
                                 checked += 1;
                             }
                             above += (own > top(x, z, w)) as u64;
+                            below += (own < top(x, z, w)) as u64;
                             finer *= 2;
                         }
                     }
@@ -3388,13 +3437,17 @@ mod tests {
                     envelope, highest,
                     "width {w} at ({x0}, {z0}): its highest column"
                 );
+                assert_eq!(
+                    floor, lowest,
+                    "width {w} at ({x0}, {z0}): its lowest column"
+                );
             }
         }
         // The case the envelope exists for is common, not a corner: finer
         // tops standing over the coarser cell's.
         assert!(
-            above * 10 > checked / 5,
-            "{above} finer tops over their cell of {}",
+            above * 10 > checked / 5 && below * 10 > checked / 5,
+            "{above} finer tops over their cell and {below} under it, of {}",
             checked / 5
         );
     }

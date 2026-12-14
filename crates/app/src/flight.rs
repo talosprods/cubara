@@ -1682,7 +1682,13 @@ pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkR
         game.camera_pose(),
         crate::arena_capacity::game_capacity(),
     )?;
-    renderer.set_morph(crate::streaming::morph_params());
+    crate::streaming::set_lod_bands(
+        &mut renderer,
+        cubara_world::node::DEFAULT_RING_SCHEDULE,
+        crate::streaming::VERTICAL_LOD_SQUASH,
+        true,
+        cubara_render::Transition::Morph,
+    );
     renderer.set_swap_fade(cubara_render::FADE);
     let layers = assets.layers;
     let registry = Arc::new(assets.registry);
@@ -1861,9 +1867,13 @@ impl Streamed {
         if !sky {
             renderer.set_clear_color(NOTHING);
         }
-        if flight.morph && flight.transition == cubara_render::Transition::Morph {
-            renderer.set_morph(crate::streaming::morph_params_for(schedule, squash));
-        }
+        crate::streaming::set_lod_bands(
+            &mut renderer,
+            schedule,
+            squash,
+            flight.morph,
+            flight.transition,
+        );
         renderer.set_transition(flight.transition);
         renderer.set_swap_fade(flight.swap_fade);
         let layers = assets.layers;
@@ -3577,7 +3587,22 @@ mod tests {
         // `CUBARA_SLOW_FLIGHT=high|down|peak`: another of the gate's four
         // flights (the low one by default).
         let name = std::env::var("CUBARA_SLOW_FLIGHT").unwrap_or_else(|_| "low".into());
-        let flight = gate_flight(&name);
+        let mut flight = gate_flight(&name);
+        // `CUBARA_SLOW_TRANSITION=dither`: the same flight as `--transition
+        // dither` flies it (issue #492's A/B on a slow machine); and
+        // `CUBARA_SLOW_MORPH=off`: as `--no-morph` does. The cover pass
+        // stands a late node over what replaces it under either (#423).
+        match std::env::var("CUBARA_SLOW_TRANSITION").as_deref() {
+            Ok("dither") => {
+                flight.transition = cubara_render::Transition::Dither;
+                flight.swap_fade = cubara_render::DITHER_FADE;
+            }
+            Ok("morph") | Err(_) => {}
+            Ok(other) => panic!("no transition {other:?}: morph or dither"),
+        }
+        if std::env::var("CUBARA_SLOW_MORPH").as_deref() == Ok("off") {
+            flight.morph = false;
+        }
         let slow = std::env::var("CUBARA_SLOW")
             .ok()
             .and_then(|s| s.parse().ok())
@@ -3594,7 +3619,12 @@ mod tests {
             );
             return;
         };
-        println!("SLOW x{slow}: {}", report.line());
+        println!(
+            "SLOW x{slow} ({:?}, morph {}): {}",
+            flight.transition,
+            flight.morph,
+            report.line()
+        );
         println!("SLOW x{slow}: {}", report.worst_frames_line());
         let flicker = report.flicker_frames();
         assert!(

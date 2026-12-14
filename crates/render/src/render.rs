@@ -929,6 +929,10 @@ pub struct Renderer {
     /// The distance morph's bands (issue #380's study), the caller's
     /// ([`set_morph`](Self::set_morph)); off until it says otherwise.
     morph: MorphParams,
+    /// The ring schedule's bands, for which nodes stand late
+    /// ([`set_late_bands`](Self::set_late_bands), issue #423): the caller's,
+    /// whatever morph the frame draws; off until it says otherwise.
+    late_bands: MorphParams,
     /// Where each level's morph is measured from instead of the camera --
     /// a measurement's ([`set_morph_eyes`](Self::set_morph_eyes)).
     morph_eyes: Option<[glam::DVec3; 4]>,
@@ -1226,6 +1230,7 @@ impl Renderer {
             // actually reaches.
             fog_reach: FogReach::at_rest(0.0),
             morph: MorphParams::OFF,
+            late_bands: MorphParams::OFF,
             morph_eyes: None,
             streaming_held: false,
             last_work: RenderWork::default(),
@@ -2032,6 +2037,9 @@ impl Renderer {
         // The arena culls for the morph the frame draws with: a top face
         // the morph tilts may face a camera below it (`morph_may_tilt`).
         self.arena.set_morph(&self.morph, eyes);
+        // And picks the late nodes by the schedule's bands, whatever morph
+        // that is (issue #423).
+        self.arena.set_late_bands(&self.late_bands);
         self.scene.set_camera(
             &self.device,
             &self.queue,
@@ -2090,6 +2098,31 @@ impl Renderer {
     /// worked out by the caller from its ring schedule.
     pub fn set_morph(&mut self, params: MorphParams) {
         self.morph = params;
+    }
+
+    /// The distance morph's bands as last set ([`set_morph`](Self::set_morph)).
+    pub fn morph(&self) -> MorphParams {
+        self.morph
+    }
+
+    /// **The ring schedule's bands, for which nodes stand late** (issue
+    /// #423; `crate::late`): worked out by the caller from its ring
+    /// schedule, like [`set_morph`](Self::set_morph)'s -- the same numbers
+    /// -- and handed in **whatever the transition is**. Where a level's
+    /// band ends is where the selection splits the next coarser node; a
+    /// coarse node still drawn nearer than that is late, and the cover pass
+    /// raises it over what should have replaced it. With the morph drawn
+    /// that is read off the morph's own bands; under `--transition dither`
+    /// and `--no-morph` no morph is drawn, and without this no node ever
+    /// stood late there. It moves no vertex and turns no morph on.
+    pub fn set_late_bands(&mut self, schedule: MorphParams) {
+        self.late_bands = schedule;
+    }
+
+    /// The schedule's bands as last handed in
+    /// ([`set_late_bands`](Self::set_late_bands)).
+    pub fn late_bands(&self) -> MorphParams {
+        self.late_bands
     }
 
     /// Measure each level's morph from these eyes instead of the camera's
@@ -2798,44 +2831,111 @@ pub fn build_figure_pipeline(
     })
 }
 
-const TREE_VERTEX_ATTRS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+/// What `trees.wgsl` reads of a tree-model vertex **at rest** (`vs_main`):
+/// everything but [`TreeVertex::upper`](crate::trees::TreeVertex::upper),
+/// which only a late node's sweep reads ([`TREE_LATE_VERTEX_ATTRS`]).
+const TREE_VERTEX_ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
     0 => Float32x3, // position
     1 => Float32x3, // normal
     2 => Float32x2, // uv
     3 => Float32,   // layer
     4 => Float32x3, // color
     5 => Float32,   // open
-    9 => Float32,   // upper: lifted when the node is drawn late (#423)
+];
+
+/// [`TREE_VERTEX_ATTRS`] and `upper` behind them, for `vs_late` (issue
+/// #423): the same offsets, one attribute more.
+const TREE_LATE_VERTEX_ATTRS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+    0 => Float32x3, // position
+    1 => Float32x3, // normal
+    2 => Float32x2, // uv
+    3 => Float32,   // layer
+    4 => Float32x3, // color
+    5 => Float32,   // open
+    9 => Float32,   // upper: which way the corner sweeps when its node is late
 ];
 
 /// One tree-model vertex (`crate::trees::TreeVertex`): local position,
 /// normal, this corner's own tile coordinate, texture layer (or negative for
-/// "use `color`"), a flat colour, and how open the corner is (its baked AO).
-pub const fn tree_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
+/// "use `color`"), a flat colour, and how open the corner is (its baked AO)
+/// -- and, with `late`, which way a late node's sweep moves it (`upper`).
+/// One buffer for both: its stride is the whole vertex's either way.
+pub const fn tree_vertex_layout(late: bool) -> wgpu::VertexBufferLayout<'static> {
     wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<crate::trees::TreeVertex>() as wgpu::BufferAddress,
         step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &TREE_VERTEX_ATTRS,
+        attributes: if late {
+            &TREE_LATE_VERTEX_ATTRS
+        } else {
+            &TREE_VERTEX_ATTRS
+        },
     }
 }
 
-const TREE_INSTANCE_ATTRS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![
+const TREE_INSTANCE_ATTRS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![
     6 => Float32x3, // position, relative to the node's origin
     7 => Uint32,    // node_index into `node_origins`, and the morph
-    8 => Float32,   // rise: how far it sweeps up when its node is late (#423)
+];
+
+/// [`TREE_INSTANCE_ATTRS`] and the sweep behind them, for `vs_late`.
+const TREE_LATE_INSTANCE_ATTRS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![
+    6 => Float32x3, // position, relative to the node's origin
+    7 => Uint32,    // node_index into `node_origins`, and the morph
+    8 => Float32x2, // sweep: how far up and down when its node is late (#423)
 ];
 
 /// One tree instance (`crate::trees::TreeInstance`): a node-relative
-/// position added to the model's local one, and one word holding the node's
-/// slot in the origins buffer the shader adds back and the distance morph
-/// that moves the tree with the ground under it.
-pub const fn tree_instance_layout() -> wgpu::VertexBufferLayout<'static> {
+/// position and the word that finds its node and its morph -- and, with
+/// `late`, how far a late node's tree sweeps up and down.
+pub const fn tree_instance_layout(late: bool) -> wgpu::VertexBufferLayout<'static> {
     wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<crate::trees::TreeInstance>() as wgpu::BufferAddress,
         step_mode: wgpu::VertexStepMode::Instance,
-        attributes: &TREE_INSTANCE_ATTRS,
+        attributes: if late {
+            &TREE_LATE_INSTANCE_ATTRS
+        } else {
+            &TREE_INSTANCE_ATTRS
+        },
     }
 }
+
+/// **The trees' two pipelines** (`trees.wgsl`), differing only in the
+/// vertex entry point and the attributes it reads -- as the cover pass's
+/// three do ([`build_cover_pipelines`]).
+///
+/// - [`rest`](Self::rest), `vs_main`: every frame in which no node stands
+///   late. It reads what a tree vertex read before the cover pass existed
+///   and nothing else: not `node_late`, not `upper`, not the sweep.
+/// - [`late`](Self::late), `vs_late`: while some node stands late
+///   (`ChunkArena::any_late`), every tree is drawn by it, and a late node's
+///   is swept.
+///
+/// Why two: as first built the one pipeline read `node_late` at every tree
+/// vertex of every frame to multiply the sweep by a 0, and at rest that
+/// was the cover pass's whole GPU cost -- +2.2% at the gate's ground eye and
+/// +2.4% in `--bench 64` on the Windows laptop (`BENCHMARKS.md` ¹²⁴), with
+/// nothing late anywhere. What is left of it at rest is four bytes of
+/// stride in each of the two vertex buffers.
+pub struct TreePipelines {
+    pub rest: wgpu::RenderPipeline,
+    pub late: wgpu::RenderPipeline,
+}
+
+impl TreePipelines {
+    /// The pipeline for a frame in which some node stands late (`true`) or
+    /// none does.
+    pub fn for_frame(&self, any_late: bool) -> &wgpu::RenderPipeline {
+        if any_late {
+            &self.late
+        } else {
+            &self.rest
+        }
+    }
+}
+
+/// The trees' vertex entry points in `trees.wgsl`: at rest, and while some
+/// node stands late.
+pub const TREE_ENTRY_POINTS: [&str; 2] = ["vs_main", "vs_late"];
 
 /// The instanced pipeline trees beyond the first ring draw with (issue #332,
 /// R2 decision 2): one model buffer (`tree_vertex_layout`) plus one instance
@@ -2848,13 +2948,16 @@ pub const fn tree_instance_layout() -> wgpu::VertexBufferLayout<'static> {
 /// Depth-tested and back-face culled exactly like the terrain and the
 /// figures (decision 5: no discard, no alpha, so hidden-surface removal
 /// stays on), `REPLACE` blending (opaque).
-pub fn build_tree_pipeline(
+///
+/// Two of them ([`TreePipelines`]): the one every resting frame draws with,
+/// and the one that sweeps a late node's trees (issue #423).
+pub fn build_tree_pipelines(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     camera_bgl: &wgpu::BindGroupLayout,
     origins_bgl: &wgpu::BindGroupLayout,
     textures_bgl: &wgpu::BindGroupLayout,
-) -> wgpu::RenderPipeline {
+) -> TreePipelines {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("tree-shader"),
         source: wgpu::ShaderSource::Wgsl(crate::haze::TREES_WGSL.into()),
@@ -2865,18 +2968,38 @@ pub fn build_tree_pipeline(
         bind_group_layouts: &[Some(camera_bgl), Some(origins_bgl), Some(textures_bgl)],
         immediate_size: 0,
     });
+    let [rest, late] = [false, true]
+        .map(|late| build_tree_pipeline(device, format, &shader, &layout, late));
+    TreePipelines { rest, late }
+}
 
+/// One of [`build_tree_pipelines`]' two: the resting one, or with `late`
+/// the one that reads the sweep.
+fn build_tree_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    late: bool,
+) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("tree-pipeline"),
-        layout: Some(&layout),
+        label: Some(if late {
+            "tree-pipeline-late"
+        } else {
+            "tree-pipeline"
+        }),
+        layout: Some(layout),
         vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            buffers: &[Some(tree_vertex_layout()), Some(tree_instance_layout())],
+            module: shader,
+            entry_point: Some(TREE_ENTRY_POINTS[late as usize]),
+            buffers: &[
+                Some(tree_vertex_layout(late)),
+                Some(tree_instance_layout(late)),
+            ],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: Some(wgpu::FragmentState {
-            module: &shader,
+            module: shader,
             entry_point: Some("fs_main"),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
@@ -3600,6 +3723,7 @@ mod tests {
                     height: 5,
                     morph: 0,
                     rise: 0,
+                    drop: 0,
                 })
                 .collect(),
             id,
@@ -3784,10 +3908,14 @@ mod tests {
             ..Default::default()
         };
         mesh.group_by_face();
+        // The face at row 10 is its column's own top, 30 blocks under the
+        // cell's highest column.
         let envelope = cubara_voxel::Envelope {
             n: 16,
             cell: 8,
             rows: vec![40; 256],
+            tops: vec![10; 256],
+            floors: vec![10; 256],
         };
         let cover = cubara_voxel::LateCover::of(&mesh, &envelope);
         assert_eq!((cover.tops(), cover.max_rise()), (1, 30));
@@ -3808,7 +3936,7 @@ mod tests {
         assert!(r
             .arena
             .insert(&r.queue, flat, [128, 0, 0], 1.0, &mesh, local));
-        let slot = |r: &Renderer, id| r.arena.node_index(id).expect("resident") as usize;
+        let slot = |r: &Renderer, id| r.arena.node_index(id).expect("resident");
         let (covered_slot, flat_slot) = (slot(&r, covered), slot(&r, flat));
         // The cover's four vertices and six indices beside the two meshes'.
         assert_eq!(r.arena.late_cover_usage(), (4, 6));
@@ -3849,37 +3977,87 @@ mod tests {
         };
         let at_rest = |r: &Renderer, when: &str| {
             assert_eq!(r.arena.late_covers(), 0, "{when}: a cover drawn at rest");
-            let late: Vec<usize> = (0..r.arena.late().len())
-                .filter(|&i| r.arena.late()[i] != 0.0)
+            let late: Vec<u32> = (0..crate::arena::MAX_NODES)
+                .filter(|&i| r.arena.late_at(i) != 0.0)
                 .collect();
             assert!(late.is_empty(), "{when}: slots {late:?} left late");
+            // And what reads the slots reads nothing: the trees are drawn
+            // by the pipeline that does not look (`TreePipelines::rest`).
+            assert!(
+                !r.arena.any_late() && r.arena.late().is_empty() && !r.scene.sweeps_trees(&r.arena),
+                "{when}: the trees would be drawn by the late pipeline at rest"
+            );
         };
 
         frame(&mut r, MorphParams::OFF);
         at_rest(&r, "before anything stood late");
 
         frame(&mut r, late);
-        assert_eq!(r.arena.late()[covered_slot], 1.0, "the covered node");
+        assert_eq!(r.arena.late_at(covered_slot), 1.0, "the covered node");
         assert_eq!(
-            r.arena.late()[flat_slot],
-            0.0,
-            "a node with nothing to raise"
+            r.arena.late_at(flat_slot),
+            1.0,
+            "a node with nothing to raise stands late too: its trees are swept"
         );
-        assert_eq!(r.arena.late_covers(), 1, "one late node in view, one draw");
+        assert_eq!(
+            r.arena.late_covers(),
+            1,
+            "one late node with a cover in view, one draw"
+        );
+        assert!(
+            r.arena.any_late()
+                && r.arena.late().len() == crate::arena::MAX_NODES as usize
+                && r.scene.sweeps_trees(&r.arena),
+            "the trees are drawn swept while a node stands late"
+        );
         // A second late frame keeps it late, once.
         frame(&mut r, late);
-        assert_eq!(r.arena.late()[covered_slot], 1.0);
+        assert_eq!(r.arena.late_at(covered_slot), 1.0);
         assert_eq!(r.arena.late_covers(), 1);
 
         // The eye's band moves off: back at rest, the slot back to 0.
         frame(&mut r, MorphParams::OFF);
         at_rest(&r, "after standing late");
 
+        // **Whatever the transition** (the review of 2026-12-09): with no
+        // morph drawn -- `--transition dither`, `--no-morph` -- and the
+        // schedule's bands handed in for lateness, the node stands late all
+        // the same, and wholly: the finer level stands at its own heights.
+        // As first written lateness was read off the drawn bands alone,
+        // and this frame was at rest.
+        r.set_late_bands(late);
+        frame(&mut r, MorphParams::OFF);
+        assert_eq!(
+            r.arena.late_at(covered_slot),
+            1.0,
+            "no morph drawn, the schedule's bands handed in"
+        );
+        assert_eq!(r.arena.late_covers(), 1);
+        // A node a swap is dissolving does not stand late: what replaces
+        // it has landed, and the dissolve shows the change.
+        r.scene.enable_dissolve(&r.device);
+        r.arena.set_cover(covered, [1.0, 0.25]);
+        frame(&mut r, MorphParams::OFF);
+        assert_eq!(
+            (r.arena.late_at(covered_slot), r.arena.late_covers()),
+            (0.0, 0),
+            "while the late node dissolves"
+        );
+        assert_eq!(r.arena.late_at(flat_slot), 1.0, "the node beside it, whole");
+        r.arena.set_cover(covered, crate::dissolve::FULL);
+        frame(&mut r, MorphParams::OFF);
+        assert_eq!(r.arena.late_at(covered_slot), 1.0, "whole again, late again");
+        // And handing the bands in turned no morph on.
+        assert_eq!(r.morph(), MorphParams::OFF);
+        r.set_late_bands(MorphParams::OFF);
+        frame(&mut r, MorphParams::OFF);
+        at_rest(&r, "after the schedule's bands were taken away");
+
         // Late again, and then the node goes while it stands late: the node
         // that takes its slot (the free list hands the last one back first)
         // does not inherit how late it stood.
         frame(&mut r, late);
-        assert_eq!(r.arena.late()[covered_slot], 1.0);
+        assert_eq!(r.arena.late_at(covered_slot), 1.0);
         r.arena.remove(covered);
         let heir = NodeId {
             level: 3,
@@ -3894,11 +4072,8 @@ mod tests {
             (0, 0),
             "the cover left with its node"
         );
-        frame(&mut r, late);
-        at_rest(
-            &r,
-            "after a late node's slot was taken by a node that does not rise",
-        );
+        frame(&mut r, MorphParams::OFF);
+        at_rest(&r, "after a late node's slot was taken by another node");
 
         // And the cover's room was given back whole: the same nodes put
         // back land where they were.
@@ -3911,6 +4086,132 @@ mod tests {
             .arena
             .insert(&r.queue, flat, [128, 0, 0], 1.0, &mesh, local));
         assert_eq!(r.arena.slot_offsets(), offsets, "the cover's room leaked");
+    }
+
+    /// **A late node's tree is swept both ways on the GPU, and a resting
+    /// node's stands as it is** (issue #423; `trees.wgsl`'s `vs_late` and
+    /// `vs_main`, [`TreePipelines`]): one oak 60 blocks up in a level-3
+    /// node, seen side-on against nothing. Standing late, the node's tree
+    /// reaches higher by its rise and lower by its drop than at rest; back
+    /// at rest it is drawn where it was. Goes red with the drop left out of
+    /// `vs_late` (the finer tree that stands lower, uncovered: the review
+    /// of 2026-12-09), with the rise left out, with the scene drawing a
+    /// late frame's trees by the resting pipeline, and with a slot left
+    /// late.
+    #[test]
+    fn a_late_nodes_tree_is_swept_up_and_down_and_a_resting_ones_stands_still() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
+        let name = "a_late_nodes_tree_is_swept_up_and_down_and_a_resting_ones_stands_still";
+        // Level with the tree, 40 blocks off, looking along x.
+        let pose = CameraPose {
+            eye: glam::DVec3::new(-36.0, 64.0, 4.5),
+            look_dir: glam::Vec3::X,
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(96, 160, pose, ArenaCapacity::FLOOR)
+        else {
+            crate::headless::skip_or_require_gpu(name);
+            return;
+        };
+        r.set_clear_color(wgpu::Color {
+            r: 1.0,
+            g: 0.0,
+            b: 1.0,
+            a: 1.0,
+        });
+        // The node's ground: one top face far under the view.
+        let top = |x: u32, z: u32, u_max, v_max| {
+            cubara_voxel::Vertex::new(x, 10, z, 3, cubara_voxel::Face::PosY, 0, z, x)
+                .with_corner(u_max, v_max)
+        };
+        let mut mesh = cubara_voxel::Mesh {
+            vertices: vec![
+                top(0, 0, false, false),
+                top(0, 8, true, false),
+                top(8, 8, true, true),
+                top(8, 0, false, true),
+            ],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Default::default()
+        };
+        mesh.group_by_face();
+        let local = crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(128.0));
+        let id = NodeId {
+            level: 3,
+            pos: [0, 0, 0],
+        };
+        assert!(r.arena.insert(&r.queue, id, [0, 0, 0], 1.0, &mesh, local));
+        let slot = r.arena.node_index(id).expect("resident");
+        r.trees.insert(
+            id,
+            slot,
+            [0, 0, 0],
+            crate::trees::TreeModel::Oak,
+            vec![crate::trees::TreePlacement {
+                base: [4, 60, 4],
+                height: 5,
+                morph: 0,
+                rise: 5,
+                drop: 7,
+            }],
+            local,
+        );
+        let late = MorphParams {
+            bands: [None, None, Some((416.0, 480.0)), None],
+            squash: 2.0,
+            shift: 48.0,
+        };
+        // The first and the last row of the frame that show the tree.
+        let rows = |r: &mut Renderer, morph: MorphParams| -> (usize, usize) {
+            r.set_morph(morph);
+            r.render(
+                pose,
+                None,
+                None,
+                &[],
+                crate::scene::Hud {
+                    hotbar: None,
+                    panel: None,
+                    health: None,
+                    crosshair: false,
+                    menu: None,
+                },
+                0.0,
+            );
+            let frame = r.read_frame().expect("an offscreen frame");
+            let shown: Vec<usize> = frame
+                .pixels
+                .chunks(4 * frame.width as usize)
+                .enumerate()
+                .filter(|(_, row)| {
+                    row.chunks(4)
+                        .any(|p| !(p[0] >= 250 && p[1] <= 5 && p[2] >= 250))
+                })
+                .map(|(y, _)| y)
+                .collect();
+            (
+                *shown.first().expect("the tree is in view"),
+                *shown.last().expect("the tree is in view"),
+            )
+        };
+        let rest = rows(&mut r, MorphParams::OFF);
+        assert!(
+            rest.0 > 20 && rest.1 < 140 && rest.1 - rest.0 >= 10,
+            "the tree at rest, rows {rest:?}: whole in view, nothing else"
+        );
+        let swept = rows(&mut r, late);
+        assert!(r.scene.sweeps_trees(&r.arena));
+        // Rows count down the frame: higher is a smaller row.
+        assert!(
+            swept.0 + 5 <= rest.0,
+            "late, the tree reaches no higher: rows {swept:?}, at rest {rest:?}"
+        );
+        assert!(
+            swept.1 >= rest.1 + 5,
+            "late, the tree reaches no lower: rows {swept:?}, at rest {rest:?}"
+        );
+        assert_eq!(rows(&mut r, MorphParams::OFF), rest, "back at rest");
+        assert!(!r.scene.sweeps_trees(&r.arena));
     }
 
     /// **A flush writes the sliding nodes' origins, and of the slots between

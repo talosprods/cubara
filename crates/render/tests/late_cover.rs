@@ -79,6 +79,7 @@ fn meshed(built: BuiltNode) -> Option<MeshedNode> {
                 height: t.site.height,
                 morph: t.morph,
                 rise: t.rise,
+                drop: t.drop,
             })
             .collect(),
         tree_model: if built.node.level <= 2 {
@@ -158,11 +159,21 @@ fn blocks(registry: &cubara_voxel::BlockRegistry) -> TerrainBlocks {
     TerrainBlocks::from_registry(registry).with_oak(&structures, registry)
 }
 
+/// What [`stand_late_at`] counted at one place: the pixels of nothing where
+/// the finished frame has land -- late under the morph, late with no morph
+/// drawn and the schedule's bands handed in (`--transition dither`,
+/// `--no-morph`), and bare -- and how many trees the finished frame stands.
+struct Through {
+    late: usize,
+    late_unmorphed: usize,
+    bare: usize,
+    trees: usize,
+}
+
 /// One place: the column of level-3 nodes over block `(px, pz)`, every slab
 /// that holds some of its ground, late and bare, against their level-1
-/// nodes. Returns the pixels of nothing where the finished frame has land,
-/// late and bare, and how many trees the finished frame stands.
-fn stand_late_at(name: &str, (px, pz): (i32, i32)) -> Option<(usize, usize, usize)> {
+/// nodes.
+fn stand_late_at(name: &str, (px, pz): (i32, i32)) -> Option<Through> {
     let world = World::new();
     let snapshot = world.snapshot();
     let extent = 16 << 3;
@@ -264,12 +275,19 @@ fn stand_late_at(name: &str, (px, pz): (i32, i32)) -> Option<(usize, usize, usiz
     // cover left standing (the slots set late are put back).
     let mut through = Vec::new();
     let mut frames = Vec::new();
-    for (morph, how) in [
-        (MorphParams::OFF, "bare"),
-        (late_morph(), "late"),
-        (MorphParams::OFF, "bare again"),
+    // `schedule`: the bands handed in for lateness beside the drawn morph
+    // (`Renderer::set_late_bands`). "late, no morph drawn" is the frame of
+    // `--transition dither` and `--no-morph`: nothing morphs, and the node
+    // stands late by the schedule's band all the same.
+    for (morph, schedule, how) in [
+        (MorphParams::OFF, MorphParams::OFF, "bare"),
+        (late_morph(), MorphParams::OFF, "late"),
+        (MorphParams::OFF, MorphParams::OFF, "bare again"),
+        (MorphParams::OFF, late_morph(), "late, no morph drawn"),
+        (MorphParams::OFF, MorphParams::OFF, "bare a third time"),
     ] {
         renderer.set_morph(morph);
+        renderer.set_late_bands(schedule);
         let mut sum = 0;
         let mut these = Vec::new();
         for (&(view, look), finished) in views.iter().zip(&finished) {
@@ -283,37 +301,45 @@ fn stand_late_at(name: &str, (px, pz): (i32, i32)) -> Option<(usize, usize, usiz
         through.push(sum);
         frames.push(these);
     }
-    for (v, (before, after)) in frames[0].iter().zip(&frames[2]).enumerate() {
-        let changed = before
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(after.as_chunks::<4>().0)
-            .filter(|(a, b)| a != b)
-            .count();
-        assert_eq!(
-            changed, 0,
-            "{name}, looking {}: back at rest after standing late, {changed} pixels differ",
-            views[v].0
-        );
+    for again in [2, 4] {
+        for (v, (before, after)) in frames[0].iter().zip(&frames[again]).enumerate() {
+            let changed = before
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(after.as_chunks::<4>().0)
+                .filter(|(a, b)| a != b)
+                .count();
+            assert_eq!(
+                changed, 0,
+                "{name}, looking {}: back at rest after standing late, {changed} pixels differ",
+                views[v].0
+            );
+        }
     }
-    Some((through[1], through[0], trees))
+    Some(Through {
+        late: through[1],
+        late_unmorphed: through[3],
+        bare: through[0],
+        trees,
+    })
 }
 
 #[test]
 fn a_late_node_shows_no_sky_where_what_replaces_it_shows_land() {
     let _gpu = gpu_lifecycle::lock();
-    let (mut late, mut bare) = (0, 0);
+    let (mut late, mut unmorphed, mut bare) = (0, 0, 0);
     for (name, at) in [("steep mountain", (336 * 16, 213 * 16)), ("hills", (0, 0))] {
-        let Some((l, b, trees)) = stand_late_at(name, at) else {
+        let Some(through) = stand_late_at(name, at) else {
             cubara_render::headless::skip_or_require_gpu(
                 "a_late_node_shows_no_sky_where_what_replaces_it_shows_land",
             );
             return;
         };
-        println!("{name}: {trees} trees in the finished frame");
-        late += l;
-        bare += b;
+        println!("{name}: {} trees in the finished frame", through.trees);
+        late += through.late;
+        unmorphed += through.late_unmorphed;
+        bare += through.bare;
     }
     assert!(
         bare > 0,
@@ -322,5 +348,10 @@ fn a_late_node_shows_no_sky_where_what_replaces_it_shows_land() {
     assert_eq!(
         late, 0,
         "a late node let the sky through where what replaces it stands ({bare} without the cover)"
+    );
+    assert_eq!(
+        unmorphed, 0,
+        "with no morph drawn (--transition dither, --no-morph) a late node let the sky through \
+         where what replaces it stands ({bare} without the cover)"
     );
 }

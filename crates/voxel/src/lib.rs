@@ -40,7 +40,7 @@ pub use fixed::{Fixed, FixedVec3, FRAC_BITS};
 pub use item::{
     ItemDef, ItemId, ItemRegistry, ItemRegistryError, ItemStack, ItemState, Rarity, StackError,
 };
-pub use late_cover::{CoverVertex, Envelope, LateCover, MAX_RISE};
+pub use late_cover::{ColumnRows, CoverVertex, Envelope, LateCover, MAX_RISE};
 pub use mesh::{Face, Mesh, Vertex, MAX_MORPH_DELTA, MORPH_DELTA_STEP};
 pub use ore::{OreDef, OreError, OreRegistry};
 pub use parent::{ParentFaces, ParentLook, ParentView};

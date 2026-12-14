@@ -87,6 +87,7 @@ fn to_meshed_node(built: cubara_world::mesh::BuiltNode) -> Option<MeshedNode> {
                 height: t.site.height,
                 morph: t.morph,
                 rise: t.rise,
+                drop: t.drop,
             })
             .collect(),
         tree_model,
@@ -3645,6 +3646,7 @@ fn anchored_scene(shift: [i64; 3]) -> AnchoredScene {
                 height: 5,
                 morph: 0,
                 rise: 0,
+                drop: 0,
             });
             node.tree_model = TreeModel::Oak;
             planted += 1;

@@ -440,6 +440,12 @@ impl WorldSnapshot {
         self.worldgen.cell_envelope(x, z, step.max(1))
     }
 
+    /// [`WorldGen::cell_floor`]: the lowest column top over a cell of
+    /// `step` blocks, what a late node's tree is swept down to (issue #423).
+    pub fn cell_floor(&self, x: i32, z: i32, step: i32) -> i32 {
+        self.worldgen.cell_floor(x, z, step.max(1))
+    }
+
     /// [`WorldGen::column`]: the generated column at `(x, z)` -- its surface,
     /// and the highest block of ground the sky sees in it. Before trees and
     /// edits.

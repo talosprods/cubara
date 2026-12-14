@@ -255,6 +255,7 @@ fn rebase_cost_report() {
                 height: 5,
                 morph: 0,
                 rise: 0,
+                drop: 0,
             }]
         } else {
             Vec::new()

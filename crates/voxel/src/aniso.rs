@@ -25,7 +25,7 @@
 //! [`AnisoChunk`] (level > 0), not a rewrite of either.
 
 use crate::block::BlockId;
-use crate::late_cover::Envelope;
+use crate::late_cover::{ColumnRows, Envelope};
 use crate::mesh::Mesh;
 use crate::storage::ChunkStorage;
 use crate::voxel::{greedy_mesh_morph, Chunk, MeshContext, MorphColumns};
@@ -50,11 +50,12 @@ pub struct AnisoChunk {
     /// of its ground ([`with_tops`](Self::with_tops)); `None` for a lattice
     /// drawn as it is stored.
     tops: Option<Box<[i16]>>,
-    /// Per column (`z * nx + x`), the node-local face row of the highest
-    /// level-0 column under it ([`with_envelope`](Self::with_envelope)):
-    /// what its top faces rise to when the node is drawn late (issue #423).
+    /// Per column (`z * nx + x`), three node-local face rows
+    /// ([`with_envelope`](Self::with_envelope), [`ColumnRows`]): the cell's
+    /// own top, the highest level-0 column under it -- what its top faces
+    /// rise to when the node is drawn late (issue #423) -- and the lowest.
     /// `None` for a lattice made without one.
-    envelope: Option<Box<[i16]>>,
+    envelope: Option<Box<[ColumnRows]>>,
 }
 
 impl AnisoChunk {
@@ -124,13 +125,14 @@ impl AnisoChunk {
 
     /// **Carry each column's envelope** (issue #423;
     /// `docs/PHASE3_ARCHITECTURE.md` §9.23): per column (`z * nx + x`), the
-    /// node-local face row of the highest level-0 column under it -- the
-    /// one above that column's top block. Worked out where the node's
-    /// ground is ([`cubara_world::WorldGen::cell_envelope`]'s rule, over
-    /// the columns its generation has read already), and read by the
-    /// cover's [`LateCover::of`](crate::LateCover::of) through
+    /// node-local face rows ([`ColumnRows`]) of the cell's own top, of the
+    /// highest level-0 column under it and of the lowest -- each the row
+    /// above that top block. Worked out where the node's ground is
+    /// ([`cubara_world::WorldGen::cell_envelope`]'s rule, over the columns
+    /// its generation has read already), and read by the cover's
+    /// [`LateCover::of`](crate::LateCover::of) through
     /// [`envelope`](Self::envelope).
-    pub fn with_envelope(mut self, rows: Vec<i16>) -> Self {
+    pub fn with_envelope(mut self, rows: Vec<ColumnRows>) -> Self {
         assert_eq!(
             rows.len(),
             self.dims[0] * self.dims[2],
@@ -146,7 +148,9 @@ impl AnisoChunk {
         self.envelope.as_ref().map(|rows| Envelope {
             n: self.dims[0] as i32,
             cell: self.scale[0],
-            rows: rows.iter().map(|&r| r as i32).collect(),
+            rows: rows.iter().map(|r| r.high as i32).collect(),
+            tops: rows.iter().map(|r| r.top as i32).collect(),
+            floors: rows.iter().map(|r| r.low as i32).collect(),
         })
     }
 
@@ -450,11 +454,26 @@ mod tests {
                 BlockId::AIR
             }
         });
-        // Every column's envelope row, all different, some under the top.
+        // Every column's envelope row, all different, some under the top;
+        // its own top the face row over its ground.
         let rows: Vec<i16> = (0..n * n).map(|i| [2i16, 3, 4, 9, 5, 7][i % 6]).collect();
-        let chunk = chunk.with_envelope(rows.clone());
+        let chunk = chunk.with_envelope(
+            rows.iter()
+                .enumerate()
+                .map(|(i, &high)| ColumnRows {
+                    top: ground(i % n, i / n) as i16 + 1,
+                    high,
+                    low: 1,
+                })
+                .collect(),
+        );
         let envelope = chunk.envelope().expect("an envelope");
         assert_eq!((envelope.n, envelope.cell), (n as i32, cell));
+        assert_eq!(
+            (envelope.top(2, 1), envelope.top(0, 0), envelope.floor(3, 3)),
+            (4, 3, 1),
+            "the three rows, each where it was put"
+        );
         let node = NodeChunk::Aniso(chunk);
         let built = node.build_mesh(&ctx);
         let cover = LateCover::of(&built, &envelope);
