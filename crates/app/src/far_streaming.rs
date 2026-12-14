@@ -2579,10 +2579,12 @@ mod tests {
             standin.sort_by_key(key);
             nodes.sort_by_key(key);
             // A stand-in never stands late (issue #423: its one slot's
-            // `node_late` is 0), so the rise a node's tree sweeps up by when
-            // the node is late is never read for it: compared without it.
+            // `node_late` is 0), so the rise and the drop a node's tree
+            // sweeps by when the node is late are never read for it:
+            // compared without them.
             for t in &mut nodes {
                 t.rise = 0;
+                t.drop = 0;
             }
             assert_eq!(
                 standin, nodes,

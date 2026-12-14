@@ -5235,8 +5235,13 @@ a closed one. What is known to be left, in the order it is likely to show:
   heavier p99.9 in flight toward the peak (about +6 ms; the mesh worker's
   extra pass and 9% to 19% more to upload per coarse node, not split out),
   and about 12% more arena.
-- *Not flown on a slow machine today under the morph against main*: the
-  numbers below for main are the runs of 2026-12-02 and 2026-12-08.
+- *The 4 frames (2 px) the slow flight still shows under
+  `--transition dither`* (below) have no cause named: they were not
+  dumped and looked at.
+- *The slow flights of 2026-12-14 were not quiet* (below): other builds
+  shared the machine. The counts with and without the cover are far
+  enough apart to stand; the work per frame and the swap lag are not
+  timings to quote.
 - *`SLOW_SKYLINE_PX`* (32, the slow test's bound on one frame's flicker)
   is left where it was: the far terrain's rows (#478) still count against
   it.
@@ -5289,8 +5294,31 @@ a closed one. What is known to be left, in the order it is likely to show:
   brought in late, both resting frames came after a late one and a slot
   never put back to 0 looked the same in both). The arena's side of it,
   without pixels: `a_node_stands_late_only_while_it_is_late_and_its_slot_goes_back_to_rest`.
-- *The slow machine's low flight* (x10, on AC, the two builds back to
-  back):
+- *The slow machine's low flight on this version* (x10, the M3 on AC,
+  2026-12-14, release, one run each; "without" is the same build with
+  `late_rise` giving 0, which is what main draws). **Other agents' builds
+  were running on the machine during all four, so these are indicative
+  counts and not a measurement** -- the quiet runs are the lead's:
+
+  | | without the cover | with it |
+  |---|---:|---:|
+  | the morph: FLICKER frames of 1,200 (worst px) | 226 (14) | 0 (0) |
+  | the morph: frames with a hole | 221 | 0 |
+  | the morph: work per frame, mean / p99 | 0.80 / 3.3 ms | 0.79 / 3.3 ms |
+  | the morph: swap lag p50 | 3.5 s | 3.5 s |
+  | `--transition dither`: FLICKER frames (worst px) | 268 (15) | 4 (2) |
+  | `--transition dither`: frames with a hole | 267 | 4 |
+  | `--transition dither`: work per frame, mean / p99 | 0.77 / 3.1 ms | 0.82 / 3.6 ms |
+  | `--transition dither`: swap lag p50 | 3.6 s | 3.5 s |
+
+  The dither row is what the review's point 1 was about: before
+  2026-12-14 the cover did nothing there, and "with it" read as "without".
+  The 4 frames (2 px) left under dither were not looked into: the far
+  terrain's rows (above) or the frames between a cover going and its
+  dissolve covering -- an open point with the others. `ARENA OVERFLOWS` 0
+  in all four.
+- *The slow machine's low flight on the version before 2026-12-08* (x10,
+  on AC, the two builds back to back):
 
   | | without the cover pass | with it |
   |---|---:|---:|
@@ -5301,10 +5329,11 @@ a closed one. What is known to be left, in the order it is likely to show:
   | swap lag p50 | 3.5 s | 4.2 s |
 
   One run each, **of the version before 2026-12-08** (`5d55df9`: three
-  instances, direct draws, the main pass's vertices). Not run again on
-  this one, whose draws differ: it is the lead's quiet bench. What is left
-  is the far terrain's (above): on the probe's run of the first version,
-  every pixel left over was far terrain.
+  instances, direct draws, the main pass's vertices), kept for the cost
+  it showed while late. What was left there is the far terrain's (above):
+  on the probe's run of the first version, every pixel left over was far
+  terrain. On the Windows laptop (¹²⁴, the version of 2026-12-08): 293
+  FLICKER frames (13 px) on main, 68 (2 px) with the cover.
 - *The first version cost too much.* It drew all of a late node's top
   faces as five instances each -- 1.2 to 1.5 times the node's own
   triangles (`print_cover_geometry`; 32% to 62% of tops rise) -- with no

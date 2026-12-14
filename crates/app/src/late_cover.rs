@@ -72,8 +72,12 @@ mod tests {
     }
 
     fn bands(morph: bool, transition: cubara_render::Transition) -> LateBands {
-        let (drawn, schedule) =
-            lod_bands(DEFAULT_RING_SCHEDULE, VERTICAL_LOD_SQUASH, morph, transition);
+        let (drawn, schedule) = lod_bands(
+            DEFAULT_RING_SCHEDULE,
+            VERTICAL_LOD_SQUASH,
+            morph,
+            transition,
+        );
         LateBands { drawn, schedule }
     }
 
@@ -146,7 +150,10 @@ mod tests {
             (false, Transition::Dither, MorphParams::OFF),
         ] {
             let b = bands(morph, transition);
-            assert_eq!(b.drawn, drawn, "morph {morph}, {transition:?}: what is drawn");
+            assert_eq!(
+                b.drawn, drawn,
+                "morph {morph}, {transition:?}: what is drawn"
+            );
             assert_eq!(
                 b.schedule, schedule,
                 "morph {morph}, {transition:?}: what lateness goes by"

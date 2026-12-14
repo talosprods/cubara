@@ -220,9 +220,17 @@ mod tests {
         let (min, max) = node_at(0, 0.0);
         assert_eq!(late_rise(min, max, 0, eye, &LateBands::drawn(p)), 0.0);
         let (min, max) = node_at(1, 0.0);
-        assert_eq!(late_rise(min, max, 1, eye, &LateBands::drawn(p)), 0.0, "level 0 has no band");
+        assert_eq!(
+            late_rise(min, max, 1, eye, &LateBands::drawn(p)),
+            0.0,
+            "level 0 has no band"
+        );
         let (min, max) = node_at(3, 0.0);
-        assert_eq!(late_rise(min, max, 3, eye, &LateBands::drawn(p)), 0.0, "level 2 has no band");
+        assert_eq!(
+            late_rise(min, max, 3, eye, &LateBands::drawn(p)),
+            0.0,
+            "level 2 has no band"
+        );
         assert_eq!(late_rise(min, max, 3, eye, &LateBands::OFF), 0.0);
     }
 
@@ -267,8 +275,14 @@ mod tests {
         // The vertical part by the schedule's squash and shift: 100 blocks
         // over a level-1 node's rows is 2 * (100 - 48) = 104, inside 128.
         let (min, max) = (Vec3::new(-16.0, 0.0, -16.0), Vec3::new(16.0, 32.0, 16.0));
-        assert_eq!(late_rise(min, max, 1, Vec3::new(0.0, 132.0, 0.0), &bands), 1.0);
-        assert_eq!(late_rise(min, max, 1, Vec3::new(0.0, 150.0, 0.0), &bands), 0.0);
+        assert_eq!(
+            late_rise(min, max, 1, Vec3::new(0.0, 132.0, 0.0), &bands),
+            1.0
+        );
+        assert_eq!(
+            late_rise(min, max, 1, Vec3::new(0.0, 150.0, 0.0), &bands),
+            0.0
+        );
     }
 
     /// **Where the frame does morph, the drawn band decides, the schedule
@@ -362,7 +376,10 @@ mod tests {
                                 late_kept += (rise > 0.0) as u32;
                                 // Not passed by: within a block of the end,
                                 // or inside it.
-                                assert!(d <= end + 1.0, "{d} blocks off, past {end}, not passed by");
+                                assert!(
+                                    d <= end + 1.0,
+                                    "{d} blocks off, past {end}, not passed by"
+                                );
                             }
                         }
                     }
@@ -384,14 +401,27 @@ mod tests {
         let p = params();
         let eye = Vec3::new(0.0, 0.0, 8.0);
         let (min, max) = node_at(1, 90.0);
-        assert_eq!(late_rise(min, max, 1, eye, &LateBands::drawn(p)), 1.0, "its near side is in");
+        assert_eq!(
+            late_rise(min, max, 1, eye, &LateBands::drawn(p)),
+            1.0,
+            "its near side is in"
+        );
         // Straight over a node's rows, 38 blocks above them: counted once
         // (2 * (38 - 48) is less), inside level 0's band start.
         let (min, max) = (Vec3::new(-16.0, 0.0, -16.0), Vec3::new(16.0, 32.0, 16.0));
-        assert_eq!(late_rise(min, max, 1, Vec3::new(0.0, 70.0, 0.0), &LateBands::drawn(p)), 1.0);
+        assert_eq!(
+            late_rise(min, max, 1, Vec3::new(0.0, 70.0, 0.0), &LateBands::drawn(p)),
+            1.0
+        );
         // 100 blocks over them: squashed to 2 * (100 - 48) = 104, a quarter
         // of the way into the band.
-        let r = late_rise(min, max, 1, Vec3::new(0.0, 132.0, 0.0), &LateBands::drawn(p));
+        let r = late_rise(
+            min,
+            max,
+            1,
+            Vec3::new(0.0, 132.0, 0.0),
+            &LateBands::drawn(p),
+        );
         assert!((r - 0.75).abs() < 1e-6, "{r}");
     }
 }

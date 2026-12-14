@@ -1470,7 +1470,10 @@ mod tests {
             "{rising} of {tops} tops rise"
         );
         println!("{under} tops under their columns' own, {held} cells held");
-        assert!(held > 100, "{held} cells whose own top is held to its envelope");
+        assert!(
+            held > 100,
+            "{held} cells whose own top is held to its envelope"
+        );
     }
 
     /// **The cover is the whole quads', whatever the watertight pass split**

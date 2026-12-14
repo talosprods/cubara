@@ -2968,8 +2968,8 @@ pub fn build_tree_pipelines(
         bind_group_layouts: &[Some(camera_bgl), Some(origins_bgl), Some(textures_bgl)],
         immediate_size: 0,
     });
-    let [rest, late] = [false, true]
-        .map(|late| build_tree_pipeline(device, format, &shader, &layout, late));
+    let [rest, late] =
+        [false, true].map(|late| build_tree_pipeline(device, format, &shader, &layout, late));
     TreePipelines { rest, late }
 }
 
@@ -4046,7 +4046,11 @@ mod tests {
         assert_eq!(r.arena.late_at(flat_slot), 1.0, "the node beside it, whole");
         r.arena.set_cover(covered, crate::dissolve::FULL);
         frame(&mut r, MorphParams::OFF);
-        assert_eq!(r.arena.late_at(covered_slot), 1.0, "whole again, late again");
+        assert_eq!(
+            r.arena.late_at(covered_slot),
+            1.0,
+            "whole again, late again"
+        );
         // And handing the bands in turned no morph on.
         assert_eq!(r.morph(), MorphParams::OFF);
         r.set_late_bands(MorphParams::OFF);

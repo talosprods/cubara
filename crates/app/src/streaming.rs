@@ -50,12 +50,14 @@ use crate::ring_schedule::Rings;
 
 /// The distance morph's bands for the game's ring schedule and squash
 /// (issue #380's study; `cubara_world::morph`): what the renderer moves
-/// each level's vertices to their parent's height over.
+/// each level's vertices to their parent's height over. The tests' short
+/// hand: the game and the flights hand theirs over by [`set_lod_bands`].
+#[cfg(test)]
 pub(crate) fn morph_params() -> cubara_render::MorphParams {
     morph_params_for(node::DEFAULT_RING_SCHEDULE, VERTICAL_LOD_SQUASH)
 }
 
-/// [`morph_params`] for any ring schedule.
+/// The distance morph's bands for any ring schedule and squash.
 pub(crate) fn morph_params_for(
     schedule: &node::RingSchedule,
     squash: i32,

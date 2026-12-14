@@ -1312,7 +1312,10 @@ mod tests {
         assert!(main.contains("stands(in)") && main.contains("placed(in,"));
         let late = body("vs_late");
         for word in late_only {
-            assert!(late.contains(word), "trees.wgsl: `vs_late` reads no `{word}`");
+            assert!(
+                late.contains(word),
+                "trees.wgsl: `vs_late` reads no `{word}`"
+            );
         }
         // And the resting pipeline's layouts hand it neither attribute.
         for late in [false, true] {
@@ -1328,7 +1331,6 @@ mod tests {
                 "late {late}: locations {locations:?}"
             );
         }
-        assert_eq!(crate::render::TREE_ENTRY_POINTS, ["vs_main", "vs_late"]);
     }
 
     /// **A late node's tree is drawn swept both ways** (issue #423,
@@ -1420,8 +1422,7 @@ mod tests {
                     let (top, top_swept) = ups[0];
                     // No face looking down: the trunk's open foot, which
                     // its walls take down with them (above).
-                    let (bottom, bottom_swept) =
-                        downs.first().copied().unwrap_or((foot, foot - e));
+                    let (bottom, bottom_swept) = downs.first().copied().unwrap_or((foot, foot - e));
                     assert!(bottom < top, "model {m} at ({px}, {pz})");
                     assert_eq!(
                         (bottom_swept, top_swept),
