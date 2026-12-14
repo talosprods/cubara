@@ -17,7 +17,8 @@
 // `Lighting`; `SceneRenderer::set_lighting` rebuilds this pipeline in the
 // background whenever they actually change, not every frame.
 //
-// The vertex stage also reads `eye`, `haze` (the height haze, `haze.wgsl`)
+// The vertex stage also reads `eye`, `haze` (the height haze, `haze.wgsl`),
+// `fog` (only while the edge fog moves, issue #491: see `moving_fog` below)
 // and `anchor` (the render anchor, issue #379), per vertex; the haze reaches
 // the fragment stage packed with AO in `ao_haze`, so the fragment stage
 // still reads no uniform. The struct is the prefix of `FrameUniform`
@@ -191,8 +192,24 @@ fn vs_main(in: VsIn) -> VsOut {
     let axis = face / 2u;
     let ua = (axis + 1u) % 3u;
     let va = (axis + 2u) % 3u;
-    let su = select(-1.0, 1.0, (corner & 1u) != 0u);
-    let sv = select(-1.0, 1.0, (corner & 2u) != 0u);
+    // In a node at rest -- every vertex of it at factor exactly 0
+    // (`node_at_rest`), so every copy of a plane vertex is one position and
+    // every face lies where the watertight pass judged it -- all the copies
+    // of a point are sealed one way, the plane's (word 3's bits 30-31, XOR
+    // the corner: `Vertex::with_rest_corner`, issue #469); in a node any part
+    // of which the morph moves, each out of its own quad. Per node, not per
+    // vertex: where the band starts inside a quad, a corner short of it
+    // turned in toward its quad's middle while the quad's far corner had
+    // already sunk, and the face beside it no longer covered the strip it
+    // gave up -- a pixel of sky on the low flight, 232 blocks out. The
+    // node's level is the vertex's morph level: the pass gives every copy it
+    // turns its node's (a copy it does not turn is sealed alike either way).
+    // A step, not a blend: half-way between the two a T-junction keeps only
+    // part of its overlap, short of the snap in any view at small factors.
+    let rest_corner = corner ^ ((in.packed3 >> 30u) & 3u);
+    let sealed = select(corner, rest_corner, node_at_rest(node_origin.xyz, morph_level));
+    let su = select(-1.0, 1.0, (sealed & 1u) != 0u);
+    let sv = select(-1.0, 1.0, (sealed & 2u) != 0u);
     let outward = vec3<f32>(
         select(0.0, su, ua == 0u) + select(0.0, sv, va == 0u),
         select(0.0, su, ua == 1u) + select(0.0, sv, va == 1u),
@@ -218,7 +235,16 @@ fn vs_main(in: VsIn) -> VsOut {
     let ao_frac = f32(ao_raw) / 3.0;
     let ao_width = f32(1u << ao_width_log2);
     let ao_floor_scaled = mix(ao_floor, 1.0, 1.0 - 1.0 / ao_width);
-    let ao = mix(ao_floor_scaled, 1.0, ao_frac);
+    // A vertex the watertight pass put on a quad's edge (issue #469,
+    // `Vertex::with_own_openness`) carries the quad's shade there, in 255ths
+    // (word 3, bits 21-28, with bit 29 set): a point of a shade ramp is not
+    // a whole third. Every corner of a quad is lit by its AO bits as before.
+    let own_open = (in.packed3 & (1u << 29u)) != 0u;
+    let ao = select(
+        mix(ao_floor_scaled, 1.0, ao_frac),
+        mix(ao_floor, 1.0, f32((in.packed3 >> 21u) & 0xFFu) / 255.0),
+        own_open,
+    );
 
     // The colour morph (word 3, `Vertex::with_parent`): the texture layer
     // and the openness the parent level draws where this vertex goes at full
@@ -237,6 +263,20 @@ fn vs_main(in: VsIn) -> VsOut {
     // frame's pixels (`docs/PHASE3_ARCHITECTURE.md` §9.6). The light needs
     // no sample and blends over the whole band.
     let blend = select(0.0, clamp(2.0 * colour_morph - 1.0, 0.0, 1.0), parent_layer != tex_layer);
+
+    // The edge fog while it moves (issue #491, `render.rs`'s `FogReach`):
+    // the fragment stage has its range as pipeline constants, which cannot
+    // change every frame, so a frame whose fog is on its way from one range
+    // to another flags the uniform's (`fog.w`) and it is carried here, per
+    // vertex, with the haze -- the fragment stage takes the thicker of this
+    // and its own. Unflagged, on every frame the fog is at rest, this adds
+    // exactly 0.0 and the fragment stage's fog is all there is.
+    let moving_fog = select(
+        0.0,
+        smoothstep(frame.fog.x, frame.fog.y, distance(world_pos, frame.eye.xyz)),
+        frame.fog.w > 0.5 && frame.fog.y > frame.fog.x,
+    );
+    let haze = haze_amount(frame.eye.xyz, world_pos, frame.haze, frame.anchor.y);
 
     var out: VsOut;
     // A node drawn below its place loses every depth tie (issue #380
@@ -257,7 +297,7 @@ fn vs_main(in: VsIn) -> VsOut {
         clip.w,
     );
     out.normal = FACE_NORMALS[face];
-    out.ao_haze = vec3<f32>(lit_ao, haze_amount(frame.eye.xyz, world_pos, frame.haze, frame.anchor.y), blend);
+    out.ao_haze = vec3<f32>(lit_ao, max(haze, moving_fog), blend);
     out.uv = vec2<f32>(u, v);
     out.layers = tex_layer | (parent_layer << 16u);
     return out;

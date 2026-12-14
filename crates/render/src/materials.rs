@@ -177,6 +177,73 @@ fn mip_chain(base: Vec<u8>) -> Vec<Vec<u8>> {
     levels
 }
 
+/// **A diagnostic recolouring of the ground's textures** (issue #493: the
+/// owner chooses a soil colour from screenshots of candidates). The default
+/// changes nothing -- the game's colours are its texture files, as authored.
+///
+/// It is applied in [`load_tile`], the one place a texture's bytes are read:
+/// the texture array (the voxels at every level of detail, through its
+/// mips) and [`mean_color_in`] (the far terrain's colours) both get their
+/// texels from there, so a variant cannot colour one of them and not the
+/// others (#423).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Palette {
+    /// The colour bare soil averages to, as sRGB bytes; `None` leaves the
+    /// textures as they are. See [`recolour_soil`].
+    pub soil: Option<[u8; 3]>,
+}
+
+impl Palette {
+    /// `--dirt-color RRGGBB`: six hex digits, with or without a leading `#`.
+    pub fn parse_soil(text: &str) -> Option<[u8; 3]> {
+        let hex = text.strip_prefix('#').unwrap_or(text);
+        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+        Some([byte(0)?, byte(2)?, byte(4)?])
+    }
+}
+
+/// The texture that is bare soil, whose mean a [`Palette`] moves.
+const SOIL_TEXTURE: &str = "soil";
+/// The textures with soil in them: the soil itself, and the grass block's
+/// side, which is soil under a green edge.
+const SOIL_TEXTURES: [&str; 2] = [SOIL_TEXTURE, "grass_side"];
+
+/// The mean of an RGBA8 tile's colour, in linear light.
+fn linear_mean(tile: &[u8]) -> [f32; 3] {
+    let mut sum = [0f32; 3];
+    let texels = tile.len() / 4;
+    for texel in tile.as_chunks::<4>().0 {
+        for (c, acc) in sum.iter_mut().enumerate() {
+            *acc += srgb_to_linear(texel[c]);
+        }
+    }
+    sum.map(|c| c / texels as f32)
+}
+
+/// Recolour the soil texels of `tile` so that a tile whose mean is
+/// `soil_mean` (linear) comes to average `target` (sRGB): each channel is
+/// multiplied, in linear light, by what takes the one to the other, so the
+/// texture keeps its grain and only its colour moves.
+///
+/// A soil texel is one with more red than green. That is every texel of
+/// `soil.png`, and of `grass_side.png` the soil and the brownish texels
+/// where the green edge dips into it -- never the green ones, which a
+/// multiply fitted to brown would turn grey.
+fn recolour_soil(tile: &mut [u8], soil_mean: [f32; 3], target: [u8; 3]) {
+    let scale: [f32; 3] =
+        std::array::from_fn(|c| srgb_to_linear(target[c]) / soil_mean[c].max(1e-6));
+    for texel in tile.as_chunks_mut::<4>().0 {
+        if texel[0] > texel[1] {
+            for c in 0..3 {
+                texel[c] = linear_to_srgb(srgb_to_linear(texel[c]) * scale[c]);
+            }
+        }
+    }
+}
+
 /// `assets/textures/{name}.png` as a 16x16 RGBA tile, for the HUD's item icons,
 /// or `None` if there is no such file.
 ///
@@ -188,7 +255,7 @@ pub fn load_icon(name: &str) -> Option<Vec<u8>> {
     if !dir.join(format!("{name}.png")).exists() {
         return None;
     }
-    load_tile(&dir, name)
+    load_tile(&dir, name, &Palette::default())
 }
 
 /// The average colour of the texture `name`, in linear light -- what a patch
@@ -197,15 +264,17 @@ pub fn load_icon(name: &str) -> Option<Vec<u8>> {
 /// Averaged in linear light for the same reason [`downsample`] is. `None`
 /// when there is no such texture.
 pub fn mean_color(name: &str) -> Option<[f32; 3]> {
-    let tile = load_icon(name)?;
-    let mut sum = [0f32; 3];
-    let texels = tile.len() / 4;
-    for texel in tile.as_chunks::<4>().0 {
-        for (c, acc) in sum.iter_mut().enumerate() {
-            *acc += srgb_to_linear(texel[c]);
-        }
+    mean_color_in(name, &Palette::default())
+}
+
+/// [`mean_color`] under `palette`: the mean of the very texels the texture
+/// array is given under it ([`load_tile`]).
+pub fn mean_color_in(name: &str, palette: &Palette) -> Option<[f32; 3]> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/textures");
+    if !dir.join(format!("{name}.png")).exists() {
+        return None;
     }
-    Some(sum.map(|c| c / texels as f32))
+    Some(linear_mean(&load_tile(&dir, name, palette)?))
 }
 
 /// `{textures_dir}/{name}.png` as raw RGBA8 tile bytes, or `None` if the file
@@ -214,7 +283,22 @@ pub fn mean_color(name: &str) -> Option<[f32; 3]> {
 /// registry entry can outpace the art that names it (a data file adding a
 /// material is meant to need no code change, per #54; it just won't have
 /// real art until someone draws it).
-fn load_tile(textures_dir: &Path, name: &str) -> Option<Vec<u8>> {
+///
+/// Recoloured by `palette` where it asks ([`Palette`]); the default returns
+/// the file's own bytes.
+fn load_tile(textures_dir: &Path, name: &str, palette: &Palette) -> Option<Vec<u8>> {
+    let mut tile = read_tile(textures_dir, name)?;
+    if let Some(target) = palette.soil {
+        if SOIL_TEXTURES.contains(&name) {
+            let soil_mean = linear_mean(&read_tile(textures_dir, SOIL_TEXTURE)?);
+            recolour_soil(&mut tile, soil_mean, target);
+        }
+    }
+    Some(tile)
+}
+
+/// The file's own bytes, for [`load_tile`].
+fn read_tile(textures_dir: &Path, name: &str) -> Option<Vec<u8>> {
     let path = textures_dir.join(format!("{name}.png"));
     let img = match image::open(&path) {
         Ok(img) => img,
@@ -240,12 +324,14 @@ fn load_tile(textures_dir: &Path, name: &str) -> Option<Vec<u8>> {
 /// its own layer, in the same sorted order [`BlockRegistry::texture_names`]
 /// returns — deterministic, so the mapping doesn't depend on `HashMap`
 /// iteration order anywhere upstream. `textures_dir` is where each name's
-/// `.png` lives (`assets/textures/` for the real app; see [`load_tile`]).
+/// `.png` lives (`assets/textures/` for the real app; see [`load_tile`]),
+/// and `palette` what recolours them (the default: nothing).
 pub fn build(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     registry: &BlockRegistry,
     textures_dir: &Path,
+    palette: &Palette,
 ) -> (wgpu::TextureView, wgpu::Sampler, TextureLayers) {
     let names = registry.texture_names();
     // A texture array needs at least one layer even in the (never-happens-in-
@@ -309,8 +395,8 @@ pub fn build(
         write_layer(0, solid_tile([255, 255, 255]));
     }
     for (layer, &name) in names.iter().enumerate() {
-        let pixels =
-            load_tile(textures_dir, name).unwrap_or_else(|| solid_tile(placeholder_color(name)));
+        let pixels = load_tile(textures_dir, name, palette)
+            .unwrap_or_else(|| solid_tile(placeholder_color(name)));
         write_layer(layer as u32, pixels);
     }
 
@@ -490,6 +576,126 @@ mod tests {
             );
         }
         assert_eq!(mean_color("no_such_texture"), None);
+    }
+
+    fn textures_dir() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/textures")
+    }
+
+    /// A mean colour as the sRGB bytes it encodes to.
+    fn encoded(mean: [f32; 3]) -> [u8; 3] {
+        mean.map(linear_to_srgb)
+    }
+
+    /// `--dirt-color` is a diagnostic (issue #493): without it the game's
+    /// colours are the texture files, byte for byte, and the far terrain's
+    /// means are the ones written here. The numbers are the game's own
+    /// colours on the day the flag was added; a chosen palette changes them
+    /// on purpose, and only then.
+    #[test]
+    fn the_default_palette_is_the_texture_files_byte_for_byte() {
+        let dir = textures_dir();
+        let default = Palette::default();
+        assert_eq!(default.soil, None);
+        let mut seen = 0;
+        for entry in std::fs::read_dir(&dir).expect("assets/textures") {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "png") {
+                continue;
+            }
+            let name = path.file_stem().unwrap().to_str().unwrap();
+            let file = image::open(&path).unwrap().to_rgba8().into_raw();
+            assert_eq!(
+                load_tile(&dir, name, &default),
+                Some(file),
+                "{name}: the default palette changed a texture"
+            );
+            seen += 1;
+        }
+        assert!(seen >= SOIL_TEXTURES.len(), "no textures were compared");
+        for (name, srgb) in [
+            ("soil", [118, 76, 51]),
+            ("grass_side", [107, 103, 67]),
+            ("grass_top", [75, 145, 96]),
+            ("stone", [126, 130, 136]),
+        ] {
+            assert_eq!(encoded(mean_color(name).unwrap()), srgb, "{name}");
+            assert_eq!(mean_color(name), mean_color_in(name, &default), "{name}");
+        }
+    }
+
+    /// A soil colour moves the soil to that colour -- the texture's mean,
+    /// which is what a large face of it reads as and what the far terrain
+    /// draws -- and with it the soil under the grass block's green edge,
+    /// while everything that is not soil keeps its bytes.
+    #[test]
+    fn a_soil_colour_moves_the_soil_and_nothing_else() {
+        let dir = textures_dir();
+        let target = [0x59, 0x3c, 0x25];
+        let palette = Palette { soil: Some(target) };
+        let plain = Palette::default();
+
+        let got = encoded(mean_color_in("soil", &palette).unwrap());
+        for c in 0..3 {
+            assert!(
+                got[c].abs_diff(target[c]) <= 1,
+                "soil averages {got:?} under a palette asking for {target:?}"
+            );
+        }
+
+        for name in ["grass_top", "stone", "oak_log_side", "plank"] {
+            assert_eq!(
+                load_tile(&dir, name, &palette),
+                load_tile(&dir, name, &plain),
+                "{name} is not soil and was recoloured"
+            );
+        }
+
+        let before = load_tile(&dir, "grass_side", &plain).unwrap();
+        let after = load_tile(&dir, "grass_side", &palette).unwrap();
+        let (mut green, mut soil) = (0, 0);
+        for (b, a) in before
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(after.as_chunks::<4>().0)
+        {
+            if b[0] > b[1] {
+                soil += 1;
+                assert_ne!(b, a, "a soil texel of the grass side kept its colour");
+            } else {
+                green += 1;
+                assert_eq!(b, a, "a green texel of the grass side was recoloured");
+            }
+            assert_eq!(a[3], b[3], "alpha moved");
+        }
+        assert!(green >= 48 && soil >= 128, "{green} green, {soil} soil");
+        // The soil under the green edge is the soil of the block below it:
+        // the same colour, to within the two textures' own difference.
+        let soil_part: Vec<u8> = after
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(before.as_chunks::<4>().0)
+            .filter(|(_, b)| b[0] > b[1])
+            .flat_map(|(a, _)| *a)
+            .collect();
+        let part = encoded(linear_mean(&soil_part));
+        for c in 0..3 {
+            assert!(
+                part[c].abs_diff(target[c]) <= 4,
+                "the grass side's soil averages {part:?}, the soil {target:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dirt_colour_is_six_hex_digits() {
+        assert_eq!(Palette::parse_soil("6b5138"), Some([0x6b, 0x51, 0x38]));
+        assert_eq!(Palette::parse_soil("#6B5138"), Some([0x6b, 0x51, 0x38]));
+        for bad in ["", "6b513", "6b51388", "6b513g", "+b5138", "brown"] {
+            assert_eq!(Palette::parse_soil(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

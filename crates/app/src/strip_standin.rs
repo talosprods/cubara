@@ -83,7 +83,9 @@ fn low_flight() -> Flight {
         // measured, without the far terrain's trees (#433).
         far_trees: false,
         morph: true,
+        transition: cubara_render::Transition::Morph,
         swap_fade: cubara_render::FADE,
+        rings: crate::ring_schedule::Rings::GAME,
     }
 }
 
@@ -513,6 +515,8 @@ struct Flown {
 /// over two thousand of the far terrain's colour in front of drawn nodes.
 #[test]
 fn the_strip_stands_in_as_the_finished_frame_draws_it() {
+    // First, so it drops last -- after the device it protects (#475).
+    let _gpu = crate::gpu_lifecycle::lock();
     let Some(mut scene) = Scene::new(true) else {
         cubara_render::headless::skip_or_require_gpu(
             "the_strip_stands_in_as_the_finished_frame_draws_it",
@@ -606,6 +610,8 @@ fn the_strip_stands_in_as_the_finished_frame_draws_it() {
 /// node is drawn, so the whole frame is the far terrain's and its trees.
 #[test]
 fn the_games_far_streaming_draws_the_strip_by_the_rule() {
+    // First, so it drops last -- after the device it protects (#475).
+    let _gpu = crate::gpu_lifecycle::lock();
     use crate::far_streaming::{patch_trees, standin_trees, STANDIN_NODE_LEVEL};
     let flight = low_flight();
     let eye = eye_at(&flight, 5.50);
@@ -634,19 +640,35 @@ fn the_games_far_streaming_draws_the_strip_by_the_rule() {
     )
     .with_quad_scale(flight.far_quad_scale)
     .with_trees(blocks);
+    // The budget is two minutes *without progress*, not two minutes in all
+    // (#488). One far worker makes some 360 patches here: about 21 s alone,
+    // never more than 0.14 s without one of [`FarStreaming::progress`]'s
+    // counts moving. In a full `cargo test --all` that worker shares the CPU
+    // with every other test, and the first settle took over 120 s. Ten
+    // minutes in all still ends a selection that never stops moving.
     let settle = |far: &mut FarStreaming, view: &mut View, voxels: VoxelBox| {
-        let started = std::time::Instant::now();
+        use std::time::{Duration, Instant};
+        let started = Instant::now();
+        let (mut seen, mut moved) = (far.progress(), started);
         loop {
             far.update(&mut view.renderer, eye, voxels);
             view.frame(camera);
             if far.settled() {
                 break;
             }
+            if far.progress() != seen {
+                (seen, moved) = (far.progress(), Instant::now());
+            }
             assert!(
-                started.elapsed() < std::time::Duration::from_secs(120),
-                "the far terrain never settled"
+                moved.elapsed() < Duration::from_secs(120),
+                "the far terrain stopped moving and never settled: {seen:?} \
+                 (patches held, generating, drawn)"
             );
-            std::thread::sleep(std::time::Duration::from_millis(2));
+            assert!(
+                started.elapsed() < Duration::from_secs(600),
+                "the far terrain kept moving for ten minutes and never settled"
+            );
+            std::thread::sleep(Duration::from_millis(2));
         }
         // Once more, so what arrived last is drawn.
         far.update(&mut view.renderer, eye, voxels);
@@ -733,6 +755,8 @@ fn the_games_far_streaming_draws_the_strip_by_the_rule() {
 #[test]
 #[ignore = "meshes every node of the selection: minutes"]
 fn the_cut_draws_the_region_as_the_whole_scene_does() {
+    // First, so it drops last -- after the device it protects (#475).
+    let _gpu = crate::gpu_lifecycle::lock();
     let frames = |cut: bool| -> Option<Vec<(Frame, Frame)>> {
         let mut scene = Scene::new(cut)?;
         let (hole, standin) = far_stand(scene.voxels, |_| true);
@@ -895,6 +919,8 @@ fn standin_cost_report() {
 /// (530, 369) among others.
 #[test]
 fn the_stand_ins_trees_draw_the_pixels_the_nodes_trees_do() {
+    // First, so it drops last -- after the device it protects (#475).
+    let _gpu = crate::gpu_lifecycle::lock();
     use crate::far_streaming::{patch_trees, standin_trees, STANDIN_NODE_LEVEL};
     let flight = low_flight();
     let eye = eye_at(&flight, 11.14);

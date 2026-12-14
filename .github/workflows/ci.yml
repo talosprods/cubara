@@ -143,6 +143,21 @@ jobs:
       # becomes visible while there is still headroom to react to it.
       - name: Golden image deltas
         run: cargo test -p cubara-render --test golden -- --nocapture
+      # The top-rule switch's guard (#467, #475): `the_switch_reaches_every_cell_top`
+      # can fail only in a `top-rule-max` build -- in the default build the rule
+      # is the mean, so a coarse-top path that ignores the switch draws the mean
+      # and passes it anyway, and the next max-against-mean measurement would
+      # measure the mean twice. The switch is a `cfg!` constant, the same on
+      # every OS, so one runner is enough; `--lib`, because the guard is a unit
+      # test and the max build fails every test that pins the mean. The grep
+      # fails the step if the filter stops matching the test (a rename would
+      # otherwise run nothing, green).
+      - name: Top-rule switch reaches every coarse top (max build)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          cargo test -p cubara-world --lib --features top-rule-max the_switch_reaches 2>&1 | tee switch.log
+          grep -q 'test result: ok. 1 passed' switch.log
       # The phase-1 perf gate (--bench 64 >= 1000 FPS) does not run here -- these
       # runners have no representative GPU (ROADMAP.md phase 1 exit gate). This is
       # the CPU-only substitute (issue #89): the same radius-64 region streamed

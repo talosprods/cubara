@@ -14,6 +14,11 @@
 //! because it's the kind of thing that looks fine everywhere except the one
 //! backend that renders it differently.
 
+/// Serialises instance/device creation and teardown across this binary's
+/// test threads (issues #265 and #412; see the module's own doc comment).
+#[path = "common/gpu_lifecycle.rs"]
+mod gpu_lifecycle;
+
 use cubara_render::{
     gpu_driven_features, ChunkArena, GpuTimestamps, SceneFrame, SceneRenderer, TimestampRing,
 };
@@ -64,6 +69,8 @@ fn test_device() -> TestDevice {
 
 #[test]
 fn gpu_timestamps_through_encode_scene_produce_a_real_reading() {
+    // First, so it drops last -- after the device and queue it protects.
+    let _gpu = gpu_lifecycle::lock();
     const TEST_NAME: &str = "gpu_timestamps_through_encode_scene_produce_a_real_reading";
     let (device, queue) = match test_device() {
         TestDevice::Device(device, queue) => (device, queue),

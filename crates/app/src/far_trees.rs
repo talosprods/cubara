@@ -112,6 +112,8 @@ mod tests {
     /// world holds none.
     #[test]
     fn a_patchs_trees_come_and_go_with_it() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         use crate::far_streaming::{voxel_hole, FarStreaming, VoxelBox};
         let eye = [8.0, 300.0, 8.0];
         let camera = cubara_render::CameraPose {

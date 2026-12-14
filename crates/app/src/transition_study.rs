@@ -1177,7 +1177,7 @@ mod tests {
                 continue;
             };
             let o = g.origin;
-            for q in g.mesh.vertices.chunks(4) {
+            for q in g.mesh.quads() {
                 let w: Vec<[f32; 3]> = q
                     .iter()
                     .map(|v| {
@@ -1386,7 +1386,7 @@ mod tests {
                 let o = g.origin;
                 let band = bands[n.level as usize];
                 let mut lines = Vec::new();
-                for q in g.mesh.vertices.chunks(4) {
+                for q in g.mesh.quads() {
                     let w: Vec<glam::Vec3> = q
                         .iter()
                         .map(|v| {
@@ -1469,6 +1469,8 @@ mod tests {
     #[test]
     #[ignore = "GPU, minutes: cargo test -p cubara --bin cubara transition_study -- --ignored --nocapture"]
     fn transition_study_report() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
         // `CUBARA_STUDY_SCHEDULES=default` (or `half`) runs one of the two.
         let which = std::env::var("CUBARA_STUDY_SCHEDULES").unwrap_or_default();
         let mut report = String::new();
