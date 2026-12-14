@@ -2059,6 +2059,7 @@ mod tests {
         BlockRegistry::from_materials(vec![(
             std::path::PathBuf::from("test-fixture.ron"),
             Material {
+                pass: Default::default(),
                 name: "cubara:stone".to_string(),
                 solid: true,
                 faces: Faces::All("stone".to_string()),
@@ -2850,6 +2851,7 @@ mod tests {
             (
                 std::path::PathBuf::from("test-fixture.ron"),
                 Material {
+                    pass: Default::default(),
                     name: name.to_string(),
                     solid: true,
                     faces: Faces::All(tex.to_string()),
@@ -3493,6 +3495,7 @@ mod tests {
             (
                 std::path::PathBuf::from("a.ron"),
                 Material {
+                    pass: Default::default(),
                     name: "cubara:stone".to_string(),
                     solid: true,
                     faces: Faces::All("stone".to_string()),
@@ -3506,6 +3509,7 @@ mod tests {
             (
                 std::path::PathBuf::from("b.ron"),
                 Material {
+                    pass: Default::default(),
                     name: "cubara:soil".to_string(),
                     solid: true,
                     faces: Faces::All("soil".to_string()),
@@ -3550,6 +3554,7 @@ mod tests {
         let registry = BlockRegistry::from_materials(vec![(
             std::path::PathBuf::from("grass.ron"),
             Material {
+                pass: Default::default(),
                 name: "cubara:grass".to_string(),
                 solid: true,
                 faces: Faces::Sided {
