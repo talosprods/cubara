@@ -5434,8 +5434,9 @@ a closed one. What is known to be left, in the order it is likely to show:
   heavier p99.9 in flight toward the peak (about +6 ms; the mesh worker's
   extra pass and 9% to 19% more to upload per coarse node, not split out),
   and about 12% more arena.
-- *The 4 frames (2 px) the slow flight still shows under
-  `--transition dither`* (below) have no cause named: they were not
+- *The frames the slow flight still shows* (below: 4 of 1,200 with 2 px
+  under `--transition dither`; under the morph 0 before main's water was
+  merged in and 2 with 1 px after) have no cause named: they were not
   dumped and looked at.
 - *The slow flights of 2026-12-14 were not quiet* (below): other builds
   shared the machine. The counts with and without the cover are far
@@ -5516,6 +5517,14 @@ a closed one. What is known to be left, in the order it is likely to show:
   terrain's rows (above) or the frames between a cover going and its
   dissolve covering -- an open point with the others. `ARENA OVERFLOWS` 0
   in all four.
+
+  **Those four were flown before main's water (§9.23) was merged in.**
+  With it in -- other ground along the flight: the sea's level, the sealed
+  caves' tops -- the two flights with the cover, once each, the same
+  evening: the morph **2 FLICKER frames (1 px)**, `--transition dither`
+  **4 (2 px)**, swap lag p50 3.8 and 4.0 s, `ARENA OVERFLOWS` 0. Not flown
+  without the cover on that tree, and the 2 frames under the morph were
+  not looked into either.
 - *The slow machine's low flight on the version before 2026-12-08* (x10,
   on AC, the two builds back to back):
 
