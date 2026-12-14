@@ -407,8 +407,9 @@ impl<'a> NeighbourBlocks<'a> {
 /// issue #469, `docs/PHASE3_ARCHITECTURE.md` §9.18), as far as this build's
 /// [`WATERTIGHT`] goes: one seal direction for every copy of a vertex in a
 /// plane of faces the morph leaves still, and, where it splits, no
-/// T-junction between two of them either. Level 0 is drawn as the mesher
-/// makes it (§9.18 says why, and what it would cost).
+/// T-junction between two of them either; where the morph is at rest, the
+/// same over every face with area. Level 0 is drawn as the mesher makes it
+/// (§9.18 says why, and what it would cost).
 #[allow(clippy::too_many_arguments)]
 fn mesh_chunk_with(
     world: &WorldSnapshot,
@@ -431,7 +432,9 @@ fn mesh_chunk_with(
 ///
 /// Every one gives each copy of a vertex in a plane of still faces one seal
 /// direction -- what closes the shared vertices #469's level-3 eyes opened
-/// at. They differ in the T-junctions they split
+/// at -- and every copy in a plane of faces with area one more for where
+/// the morph is at rest (`Vertex::with_rest_corner`: #469's third eye).
+/// They differ in the T-junctions they split
 /// ([`cubara_voxel::watertight::Split`]), each one vertex and one triangle
 /// more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -776,7 +779,7 @@ fn border_samples(
                 .columns
                 .entry((q[0], q[2]))
                 .or_insert_with(|| world.surface_height(q[0], q[2]));
-            return world.certainly_solid_at(q[0], q[1], q[2], surface);
+            return world.certainly_solid_at(q[0], q[1], q[2], surface, blocks);
         }
         coarse_cell_solid(world, ground, q, at)
     };
@@ -1062,6 +1065,7 @@ mod tests {
             (
                 std::path::PathBuf::from("test-fixture.ron"),
                 Material {
+                    pass: Default::default(),
                     name: name.to_string(),
                     solid: true,
                     faces: Faces::All(name.to_string()),
@@ -1078,6 +1082,13 @@ mod tests {
                 material("cubara:grass"),
                 material("cubara:soil"),
                 material("cubara:stone"),
+                // Water: the one block that is not solid (issue #340).
+                {
+                    let mut water = material("cubara:water");
+                    water.1.solid = false;
+                    water.1.pass = cubara_voxel::RenderPass::Water;
+                    water
+                },
             ])
             .expect("fixture registry is valid"),
         )
@@ -1101,7 +1112,7 @@ mod tests {
             // cut at exact tops and drawn on block rows.
             let scale = c.mesh_scale();
             let i = |k: usize| ((p[k] - o[k]) / scale[k]) as usize;
-            c.drawn(i(0), i(1), i(2)) != cubara_voxel::BlockId::AIR
+            blocks.is_solid(c.drawn(i(0), i(1), i(2)))
         })
     }
 
@@ -1267,8 +1278,7 @@ mod tests {
             for level in 1..=3u32 {
                 let node = NodeKey::new(level, [0, 0, 0]);
                 let (w, v) = (node.extent_chunks(), node.cell_height_blocks());
-                let flat =
-                    NodeGround::over([0, 0], w, |_, _| crate::worldgen::GroundColumn::whole(t));
+                let flat = NodeGround::over([0, 0], w, |_, _| crate::worldgen::Column::whole(t));
                 // The node that holds the surface.
                 let oy = t.div_euclid(16 * w) * 16 * w;
                 let chunk = gen.generate_aniso_over([0, oy, 0], w, v, blocks, &flat);

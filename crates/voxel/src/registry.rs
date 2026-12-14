@@ -117,6 +117,27 @@ pub struct Material {
     /// What right-clicking this block does, if anything.
     #[serde(default)]
     pub interact: Interact,
+    /// Which pass draws this block (block 3.1, issue #340 decision 1).
+    /// Absent means [`RenderPass::Opaque`], so a block file written before
+    /// water existed says what it always did.
+    #[serde(default)]
+    pub pass: RenderPass,
+}
+
+/// Which render pass a block is drawn in (`docs/PHASE1_ARCHITECTURE.md` §11:
+/// "adding water later must be a new render pass and a new registry field").
+///
+/// A property of the block, read by the property and never by its name: the
+/// mesher's water output (#341) and "this block has no item" both ask this.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub enum RenderPass {
+    /// The one opaque pass every block before 3.1 is drawn in.
+    #[default]
+    Opaque,
+    /// The translucent water pass (#341). Until it lands a block of this
+    /// pass is not drawn at all: it is not solid, and the mesher draws a
+    /// face only for a solid cell.
+    Water,
 }
 
 /// What right-clicking a block does.
@@ -258,6 +279,7 @@ struct Entry {
     requires_tier: u8,
     hardness: Option<u32>,
     interact: Interact,
+    pass: RenderPass,
 }
 
 /// Runtime block identity: which blocks exist, and the [`BlockId`]s assigned
@@ -319,6 +341,7 @@ impl BlockRegistry {
             requires_tier: u8,
             hardness: Option<u32>,
             interact: Interact,
+            pass: RenderPass,
         }
 
         let mut expanded: Vec<Expanded> = Vec::new();
@@ -350,6 +373,7 @@ impl BlockRegistry {
                     requires_tier: material.requires_tier,
                     hardness: material.hardness,
                     interact: material.interact,
+                    pass: material.pass,
                 });
             }
         }
@@ -371,6 +395,7 @@ impl BlockRegistry {
             requires_tier: 0,
             hardness: None,
             interact: Interact::None,
+            pass: RenderPass::Opaque,
         }];
         let mut by_name = HashMap::new();
         by_name.insert("cubara:air".to_string(), BlockId::AIR);
@@ -387,6 +412,7 @@ impl BlockRegistry {
                 requires_tier: e.requires_tier,
                 hardness: e.hardness,
                 interact: e.interact,
+                pass: e.pass,
             });
         }
 
@@ -421,6 +447,21 @@ impl BlockRegistry {
             .get(id.0 as usize)
             .map(|e| e.interact)
             .unwrap_or(Interact::None)
+    }
+
+    /// The pass `id` is drawn in. Air and unknown ids report
+    /// [`RenderPass::Opaque`]: they are drawn in none, and the default is the
+    /// answer that cannot put a stray cell in the water pass.
+    pub fn render_pass(&self, id: BlockId) -> RenderPass {
+        self.entries
+            .get(id.0 as usize)
+            .map(|e| e.pass)
+            .unwrap_or_default()
+    }
+
+    /// Whether `id` is water: a block of the water pass (#340 decision 1).
+    pub fn is_water(&self, id: BlockId) -> bool {
+        self.render_pass(id) == RenderPass::Water
     }
 
     /// How much work breaking `id` takes, or `None` if it cannot be broken
@@ -539,6 +580,7 @@ mod tests {
         (
             PathBuf::from("stone.ron"),
             Material {
+                pass: Default::default(),
                 name: "cubara:stone".to_string(),
                 solid: true,
                 faces: Faces::All("stone".to_string()),
@@ -551,10 +593,43 @@ mod tests {
         )
     }
 
+    /// Issue #340 decision 1: the shipped water block is of the water pass
+    /// and not solid, a block file that says nothing of a pass is opaque (so
+    /// no file written before water changes), and the registry answers by
+    /// the property.
+    #[test]
+    fn water_is_a_block_of_the_water_pass_and_every_older_block_is_opaque() {
+        let parse = |text: &str| ron::from_str::<Material>(text).expect("a block file");
+        let water = parse(include_str!("../../../assets/blocks/water.ron"));
+        let stone = parse(include_str!("../../../assets/blocks/stone.ron"));
+        assert_eq!(water.pass, RenderPass::Water);
+        assert!(!water.solid, "water is walked and looked through");
+        assert_eq!(water.hardness, None, "and cannot be mined");
+        assert_eq!(water.drops, DropRule::Nothing);
+        assert_eq!(stone.pass, RenderPass::Opaque, "absent means opaque");
+
+        let registry = BlockRegistry::from_materials(vec![
+            (PathBuf::from("water.ron"), water),
+            (PathBuf::from("stone.ron"), stone),
+        ])
+        .expect("valid");
+        let id = |name: &str| registry.id_of(name).expect("registered");
+        assert!(registry.is_water(id("cubara:water")));
+        assert!(!registry.is_solid(id("cubara:water")));
+        assert_eq!(registry.render_pass(id("cubara:water")), RenderPass::Water);
+        assert!(!registry.is_water(id("cubara:stone")));
+        assert!(!registry.is_water(BlockId::AIR));
+        assert!(
+            !registry.is_water(BlockId(999)),
+            "an unknown id is not water"
+        );
+    }
+
     fn grass() -> (PathBuf, Material) {
         (
             PathBuf::from("grass.ron"),
             Material {
+                pass: Default::default(),
                 name: "cubara:grass".to_string(),
                 solid: true,
                 faces: Faces::Sided {
@@ -575,6 +650,7 @@ mod tests {
         (
             PathBuf::from("soil.ron"),
             Material {
+                pass: Default::default(),
                 name: "cubara:soil".to_string(),
                 solid: true,
                 faces: Faces::All("soil".to_string()),
@@ -699,6 +775,7 @@ mod tests {
         let a = (
             PathBuf::from("a.ron"),
             Material {
+                pass: Default::default(),
                 name: "cubara:stone".to_string(),
                 solid: true,
                 faces: Faces::All("stone".to_string()),
@@ -712,6 +789,7 @@ mod tests {
         let b = (
             PathBuf::from("b.ron"),
             Material {
+                pass: Default::default(),
                 name: "cubara:stone".to_string(),
                 solid: true,
                 faces: Faces::All("stone".to_string()),
@@ -738,6 +816,7 @@ mod tests {
         let r = BlockRegistry::from_materials(vec![(
             PathBuf::from("bedrock.ron"),
             Material {
+                pass: Default::default(),
                 name: "cubara:bedrock".into(),
                 solid: true,
                 faces: Faces::All("stone".into()),
@@ -759,6 +838,7 @@ mod tests {
         let material = (
             PathBuf::from("empty.ron"),
             Material {
+                pass: Default::default(),
                 name: "cubara:nothing".to_string(),
                 solid: true,
                 faces: Faces::All("stone".to_string()),

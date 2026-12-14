@@ -27,6 +27,7 @@ fn test_registry() -> BlockRegistry {
         (
             std::path::PathBuf::from("test-fixture.ron"),
             Material {
+                pass: Default::default(),
                 name: name.to_string(),
                 solid: true,
                 faces: Faces::All(name.to_string()),
@@ -42,6 +43,13 @@ fn test_registry() -> BlockRegistry {
         material("cubara:grass"),
         material("cubara:soil"),
         material("cubara:stone"),
+        // Water: the one block that is not solid (issue #340).
+        {
+            let mut water = material("cubara:water");
+            water.1.solid = false;
+            water.1.pass = cubara_voxel::RenderPass::Water;
+            water
+        },
     ])
     .expect("fixture registry is valid")
 }
