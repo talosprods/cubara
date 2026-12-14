@@ -5144,9 +5144,17 @@ full arena is not a hole from a mesh that is still loading.
 R2 ([#332](../../issues/332)) landed with a GPU budget and no CPU budget, and
 cost +0.039 ms of CPU a frame at the gate's ground eye (`BENCHMARKS.md` ⁸⁶).
 From #392 on **every render issue carries a CPU/frame budget beside its GPU
-one**; this one's is the ground eye within +0.010 ms of the frame without the
-instanced trees, and the hill eye by the same relative bound, as the median
-of three alternating runs.
+one**; this one's is the issue's decision 2, and only that: **CPU/frame at
+the gate's ground eye on the Linux machine at most 0.180 ms (the pre-R2
+0.170 ms of ⁸⁶ plus 0.010 ms), the hill eye held to the same relative
+bound, the median of three alternating runs, cold start, temperature
+recorded -- not the best run.** The `TREES:` line is a diagnostic, not a
+second budget: it times `prepare` alone, so it leaves out what the trees
+also cost the CPU in the frame (the pipeline and bind-group binds and the
+`draw_indexed` per model and trunk height in `scene.rs`), and a small sum
+there does not meet the budget. The budget is read from `--bench gate`'s
+CPU/frame of three binaries -- main, this PR's first commit (the old
+`prepare` with the split), and its head -- alternated.
 
 **Where the time goes is measured, not read** (decision 3):
 `TreeArena::prepare` times its three parts and counts its work

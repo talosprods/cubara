@@ -3677,14 +3677,14 @@ The re-run was on 2026-12-02, 22:21-23:22, on a quiet machine with no agents run
   | ground | 4.50 / 4.54 / 4.91 µs | 0.52 / 0.55 / 0.60 µs | 0.47 / 0.46 / 0.52 µs | 5.49 / 5.55 / 6.03 µs |
   | hill | 4.76 / 5.14 / 4.97 µs | 0.61 / 0.67 / 0.70 µs | 0.48 / 0.51 / 0.51 µs | 5.85 / 6.32 / 6.18 µs |
 
-- **The budget, as the lead read it.**
-  - #392's decision 2 bound CPU/frame at the ground eye on the Linux machine to 0.180 ms, which is ⁸⁶'s 0.170 ms plus 0.010 ms. That baseline is more than 80 commits old, and this is not that machine.
-  - The lead held the trees' own measured cost against the 0.010 ms allowance instead. The median is 5.55 µs at the ground eye and 6.18 µs at the hill, both under 10 µs.
-  - Medians of three are used, not ⁸⁶'s best run of each side, as decision 2 asks.
+- **The budget is #392's decision 2, and nothing narrower.**
+  - CPU/frame at the ground eye on the Linux machine at most 0.180 ms (⁸⁶'s 0.170 ms plus 0.010 ms), the hill eye held to the same relative bound, the median of three alternating runs with the temperature recorded, not the best run.
+  - **It is not met or missed by this footnote.** These Windows runs measure no thermal state and are not the Linux machine, and the `TREES:` sum above times `prepare` alone: it leaves out the tree draws' encode (the binds and `draw_indexed` calls in `scene.rs`), so 5.5-6.3 µs says what `prepare` costs now, not what the trees cost the frame.
+  - The measurement that settles it is the lead's quiet three-binary run in the PR (main, the first commit with the split, the head). B, the first commit, is what says how much of the old cost was in `prepare` at all.
 - **CPU/frame against main** (medians):
   - ground: 0.184 against 0.201 ms (−8%); hill: 0.183 against 0.168 ms (+9%).
-  - Each difference exceeds both sides' spreads, but they point opposite ways, and each is two to three times the trees' whole cost.
-  - So they are not this change. They are what two builds differ by at these times, under 0.2 ms.
+  - Each difference exceeds both sides' spreads, but they point opposite ways, and each is two to three times the new `prepare`'s whole cost.
+  - That does not say they are not this change: the bound that matters for the ground eye's -17 µs is the *old* `prepare`'s cost, which only the first commit's `TREES:` line prints, and it was not measured. Open until the three-binary run.
 - **GPU/frame is within 1% at every eye:** ground 0.277 against 0.276 ms, hill 0.278 against 0.278 ms, flight 0.126 at both.
 - **The low flight** (`--bench flight`, three runs of each):
   - HOLES 0 and FLICKER 0 in all six runs.

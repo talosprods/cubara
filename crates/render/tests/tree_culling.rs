@@ -449,56 +449,65 @@ fn a_contributing_node_replaced_under_its_id_is_listed_again() {
         );
         return;
     };
-    let mut arena = TreeArena::new(oak_shapes(), cubara_render::anchor::ORIGIN);
-    let node = NodeId {
-        level: 1,
-        pos: [0, 0, 0],
-    };
-    let aabb = Aabb::new(glam::vec3(90.0, -5.0, -5.0), glam::vec3(110.0, 5.0, 5.0));
-    arena.insert(
-        node,
-        0,
-        [0; 3],
-        TreeModel::Oak,
-        vec![tree([100, 0, 0])],
-        aabb,
-    );
-    arena.prepare(&device, &queue, &forward_frustum());
-    assert_eq!(drawn(arena.oak_instances()), Some(1));
+    // Both models: each has its own list and its own `touch`.
+    for model in [TreeModel::Oak, TreeModel::Silhouette] {
+        let mut arena = TreeArena::new(oak_shapes(), cubara_render::anchor::ORIGIN);
+        let of = |arena: &TreeArena| match model {
+            TreeModel::Oak => drawn(arena.oak_instances()),
+            TreeModel::Silhouette => drawn(arena.silhouette_instances()),
+        };
+        let node = NodeId {
+            level: 1,
+            pos: [0, 0, 0],
+        };
+        let aabb = Aabb::new(glam::vec3(90.0, -5.0, -5.0), glam::vec3(110.0, 5.0, 5.0));
+        arena.insert(node, 0, [0; 3], model, vec![tree([100, 0, 0])], aabb);
+        arena.prepare(&device, &queue, &forward_frustum());
+        assert_eq!(of(&arena), Some(1), "{model:?}");
 
-    // Replaced in place, with a second tree.
-    arena.insert(
-        node,
-        0,
-        [0; 3],
-        TreeModel::Oak,
-        vec![tree([100, 0, 0]), tree([104, 0, 0])],
-        aabb,
-    );
-    arena.prepare(&device, &queue, &forward_frustum());
-    assert_eq!(
-        drawn(arena.oak_instances()),
-        Some(2),
-        "the node was replaced under its id: its new trees are what is drawn"
-    );
+        // Replaced in place, with a second tree.
+        arena.insert(
+            node,
+            0,
+            [0; 3],
+            model,
+            vec![tree([100, 0, 0]), tree([104, 0, 0])],
+            aabb,
+        );
+        arena.prepare(&device, &queue, &forward_frustum());
+        assert_eq!(
+            of(&arena),
+            Some(2),
+            "{model:?}: the node was replaced under its id: its new trees are what is drawn"
+        );
+        // The write cleared the mark: nothing changed since, nothing written.
+        arena.prepare(&device, &queue, &forward_frustum());
+        assert_eq!(
+            counts(&arena),
+            (1, 1, 0, 0),
+            "{model:?}: a list written once is not written again while nothing changes"
+        );
 
-    // Removed and inserted again between two frames, in another slot: the
-    // same count, so it is the work that shows the list was written.
-    arena.remove(node);
-    arena.insert(
-        node,
-        5,
-        [0; 3],
-        TreeModel::Oak,
-        vec![tree([100, 0, 0]), tree([104, 0, 0])],
-        aabb,
-    );
-    arena.prepare(&device, &queue, &forward_frustum());
-    assert_eq!(
-        counts(&arena),
-        (1, 1, 1, 2),
-        "its instances carry another slot now: the list must be written again"
-    );
+        // Removed and inserted again between two frames, in another slot:
+        // the same count, so it is the work that shows the list was written.
+        arena.remove(node);
+        arena.insert(
+            node,
+            5,
+            [0; 3],
+            model,
+            vec![tree([100, 0, 0]), tree([104, 0, 0])],
+            aabb,
+        );
+        arena.prepare(&device, &queue, &forward_frustum());
+        assert_eq!(
+            counts(&arena),
+            (1, 1, 1, 2),
+            "{model:?}: its instances carry another slot now: the list must be written again"
+        );
+        arena.prepare(&device, &queue, &forward_frustum());
+        assert_eq!(counts(&arena), (1, 1, 0, 0), "{model:?}: and only once");
+    }
 }
 
 /// **A cleared arena draws nothing**, on the very next frame: the world was
@@ -523,6 +532,13 @@ fn a_cleared_arena_draws_no_trees() {
         drawn(arena.silhouette_instances()),
         None,
         "the old world's trees are still drawn after the arena was cleared"
+    );
+    // The stale mark went with that write: a further frame writes nothing.
+    arena.prepare(&device, &queue, &forward_frustum());
+    assert_eq!(
+        counts(&arena),
+        (0, 0, 0, 0),
+        "a cleared arena is written again on every frame"
     );
 }
 

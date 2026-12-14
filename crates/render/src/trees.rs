@@ -826,7 +826,8 @@ impl ModelList {
 /// `--bench` prints, so the part that costs is measured before a lever is
 /// chosen for it. The counts are the work itself, which a test can assert
 /// where a time cannot be: `rebuilt` and `instances` are 0 on every frame
-/// the contributing set did not change.
+/// the contributing set did not change and no contributing node was
+/// inserted again or the arena cleared since the list was written.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TreeWork {
     pub cull: Duration,
