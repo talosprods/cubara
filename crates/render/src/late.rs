@@ -1,5 +1,5 @@
 //! **A node drawn late stands on its envelope** (issue #423;
-//! `docs/PHASE3_ARCHITECTURE.md` §9.24).
+//! `docs/PHASE3_ARCHITECTURE.md` §9.25).
 //!
 //! The coarse levels' tops are the mean of the columns they cover (§9.3), so
 //! a finer level stands above a coarser one over part of every slope. At

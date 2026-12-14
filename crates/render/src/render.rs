@@ -2331,7 +2331,7 @@ pub const COVER_ENTRY_POINTS: [&str; 3] = ["vs_cover_top", "vs_cover_wall_x", "v
 /// winding is not kept, so the rasterizer culls nothing). Which face is the
 /// pipeline's, not an instance's: the shader reads no `instance_index`, so
 /// the arena draws the cover indirectly like the terrain
-/// (`ChunkArena::encode_late_covers`; §9.24 says what the instanced draw
+/// (`ChunkArena::encode_late_covers`; §9.25 says what the instanced draw
 /// did on macOS CI's adapter). Lit from the frame uniform like the trees
 /// (no `override` constants), so a lighting change rebuilds nothing here.
 /// How late each node stands is the origins group's second binding
@@ -3868,7 +3868,7 @@ mod tests {
     }
 
     /// **A node stands late only while it is late, and its slot goes back
-    /// to rest** (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.24): how late
+    /// to rest** (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.25): how late
     /// a node stands is kept by its origin slot (`node_late`, which the
     /// cover pass and the trees read), set on every frame it stands late and
     /// put back to 0 on the first frame it does not -- when the eye moves

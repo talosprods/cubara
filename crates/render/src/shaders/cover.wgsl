@@ -1,4 +1,4 @@
-// The cover pass (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.24). A coarse
+// The cover pass (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.25). A coarse
 // node drawn **late** -- nearer the camera than the distance at which it
 // should already have been replaced by finer nodes, whose meshes have not
 // landed -- draws each of its top faces that rise a second time, raised by
@@ -38,7 +38,7 @@
 // vertex belongs to is the pipeline's entry point, not an instance: the
 // first version drew three instances and read `@builtin(instance_index)`,
 // and on macOS CI's virtualized Metal adapter one whole node's instanced
-// draw came out as nothing (§9.24; the same adapter that failed #43's
+// draw came out as nothing (§9.25; the same adapter that failed #43's
 // instanced fallback, `docs/PHASE1_ARCHITECTURE.md` §5.3). So the cover is
 // drawn as the terrain is -- the arena's indirect draws, one instance each
 // (`ChunkArena::encode_late_covers`) -- and, drawn indirectly, must read

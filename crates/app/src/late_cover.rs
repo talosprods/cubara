@@ -1,5 +1,5 @@
 //! **The cover pass's guarantee, held without a GPU** (issue #423;
-//! `docs/PHASE3_ARCHITECTURE.md` §9.24).
+//! `docs/PHASE3_ARCHITECTURE.md` §9.25).
 //!
 //! A coarse node drawn late -- nearer than the distance at which it should
 //! already have split, its finer nodes not meshed yet -- draws its top faces
@@ -209,7 +209,7 @@ mod tests {
     ///
     /// A column whose cell's top lies under the node's rows while what
     /// replaces it reaches into them is counted, not asserted: the node has
-    /// no top face there to raise (§9.24, what is left). It is counted by
+    /// no top face there to raise (§9.25, what is left). It is counted by
     /// what draws the cell's top instead: the node below, standing late,
     /// whose own cover holds the finer ground; the same node not standing
     /// late enough (open); or a node of another level.
@@ -377,7 +377,7 @@ mod tests {
         );
     }
 
-    /// **What the cover pass draws while late** (§9.24's cost): the nodes
+    /// **What the cover pass draws while late** (§9.25's cost): the nodes
     /// standing late along the low flight -- selected 3 seconds back, not
     /// now, `late_rise` over 0 -- every eighth meshed as the game meshes it:
     /// its triangles, its top faces', those that rise, and of those the ones

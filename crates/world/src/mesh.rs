@@ -49,7 +49,7 @@ pub struct NodeGeometry {
     pub origin: [i32; 3],
     pub scale: f32,
     /// What the node draws over its tops when it is drawn late (issue #423;
-    /// `docs/PHASE3_ARCHITECTURE.md` §9.24): the cover pass's own copy of
+    /// `docs/PHASE3_ARCHITECTURE.md` §9.25): the cover pass's own copy of
     /// the corners of every top face that rises
     /// ([`cubara_voxel::LateCover`]), 88 bytes a top. Read off the mesher's
     /// whole quads, before `mesh` is made watertight. Empty at level 0 and
@@ -102,7 +102,7 @@ pub struct NodeTree {
     pub site: TreeSite,
     pub morph: i32,
     /// How far the tree sweeps up when its node is drawn late (issue #423;
-    /// `docs/PHASE3_ARCHITECTURE.md` §9.24): the envelope of the cell its
+    /// `docs/PHASE3_ARCHITECTURE.md` §9.25): the envelope of the cell its
     /// trunk stands on (`WorldSnapshot::cell_envelope`, what the node's top
     /// face there rises to) less the top it stands on, in blocks. No finer
     /// level stands the tree higher than that.
@@ -468,7 +468,7 @@ fn mesh_chunk_with(
     columns: Option<&MorphColumns>,
 ) -> Option<NodeGeometry> {
     let mut geometry = mesh_faces_with(world, registry, layer_of, node, blocks, chunk, columns)?;
-    // What its top faces rise to when it is drawn late (issue #423, §9.24):
+    // What its top faces rise to when it is drawn late (issue #423, §9.25):
     // the envelope its generation worked out (`AnisoChunk::with_envelope`),
     // and the cover's own copy of the corners of the tops that rise. Read
     // off the mesher's whole quads, here, before the watertight pass turns
@@ -1312,7 +1312,7 @@ mod tests {
     }
 
     /// **A coarse node carries the world's envelope, and its cover rises to
-    /// it** (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.24): the nodes of
+    /// it** (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.25): the nodes of
     /// levels 1 to 3 holding the surface of #432's steep mountain. Each
     /// column's envelope row is the face row over the highest column of its
     /// cell (`WorldSnapshot::cell_envelope`), and the cover the game's
@@ -1485,7 +1485,7 @@ mod tests {
     }
 
     /// **The cover is the whole quads', whatever the watertight pass split**
-    /// (collision 3 of #484's parking note; §9.24): over the same mountain,
+    /// (collision 3 of #484's parking note; §9.25): over the same mountain,
     /// with every T-junction split ([`Watertight::SplitAll`], the variant
     /// that splits most), tops that rise are among the quads the pass fans
     /// into more triangles and whose corner bits it turns into seal
@@ -1572,7 +1572,7 @@ mod tests {
     }
 
     /// **A coarse node's tree sweeps up to its trunk's cell's envelope**
-    /// (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.24): over the hills
+    /// (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.25): over the hills
     /// round spawn, every tree a node of levels 1 to 3 draws carries the
     /// face row over the highest column of the cell its trunk stands on,
     /// less its foot -- what the node's top face there rises to. Read off

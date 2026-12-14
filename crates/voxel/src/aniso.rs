@@ -174,7 +174,7 @@ impl AnisoChunk {
     }
 
     /// **Carry each column's envelope** (issue #423;
-    /// `docs/PHASE3_ARCHITECTURE.md` §9.24): per column (`z * nx + x`), the
+    /// `docs/PHASE3_ARCHITECTURE.md` §9.25): per column (`z * nx + x`), the
     /// node-local face rows ([`ColumnRows`]) of the cell's own top, of the
     /// highest level-0 column under it and of the lowest -- each the row
     /// above that top block. Worked out where the node's ground is
@@ -486,7 +486,7 @@ mod tests {
         0
     }
 
-    /// Issue #423 (§9.24): a top face's rise is the highest envelope row
+    /// Issue #423 (§9.25): a top face's rise is the highest envelope row
     /// over the lattice columns it covers less its own row; the cover holds
     /// a copy of the corners of every top that rises and of nothing else,
     /// each corner the quad's own with the face's extent beside it; and
