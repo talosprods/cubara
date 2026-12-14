@@ -4624,8 +4624,10 @@ fn middle_of(frame: &Frame) -> Frame {
 }
 
 /// [`FAR_EDGE`] drawn by level 3 -- its nodes with their silhouettes, or
-/// (`trees` false) with none.
-fn render_far_edge_level_3(trees: bool) -> Option<Frame> {
+/// (`trees` false) with none, and with its water or (`water` false) without:
+/// the far terrain draws no water until #342, so the trees are compared
+/// dry.
+fn render_far_edge_level_3(trees: bool, water: bool) -> Option<Frame> {
     use cubara_world::node::NodeKey;
     let world = World::new();
     let registry = real_registry();
@@ -4655,6 +4657,13 @@ fn render_far_edge_level_3(trees: bool) -> Option<Frame> {
         .map(|mut node| {
             if !trees {
                 node.trees.clear();
+            }
+            // The lake in this view (ground below the sea level) is drawn
+            // by the voxel levels only. Left in, it tints the trees seen
+            // across it on this side alone (measured on the M3: the mean
+            // blue 1.0 off against 0.4 dry, with the bound at 1.0).
+            if !water {
+                node.water = None;
             }
             node
         });
@@ -4725,11 +4734,14 @@ fn far_tree_placements(
 /// middle of the two frames.
 #[test]
 fn a_wood_swaps_nothing_where_the_voxels_end() {
-    let Some(l3_with) = render_far_edge_level_3(true) else {
+    let Some(l3_with) = render_far_edge_level_3(true, true) else {
         headless::skip_or_require_gpu("a_wood_swaps_nothing_where_the_voxels_end");
         return;
     };
-    let l3_without = render_far_edge_level_3(false).expect("a GPU");
+    // The comparison is dry on both sides (#342 gives the far terrain its
+    // water); `l3_with`, with its lake, is the image kept.
+    let l3_dry = render_far_edge_level_3(true, false).expect("a GPU");
+    let l3_without = render_far_edge_level_3(false, false).expect("a GPU");
     let world = World::new();
     let (x0, z0, side) = FAR_EDGE;
     let far = far_region(x0, z0, side, 3);
@@ -4749,11 +4761,11 @@ fn a_wood_swaps_nothing_where_the_voxels_end() {
     let far_without =
         render_far_with_trees(&far, headless::FarTreesShot::NONE, far_edge_shot(&world))
             .expect("a GPU");
-    let a = tree_pixels(&l3_with, &l3_without);
+    let a = tree_pixels(&l3_dry, &l3_without);
     let b = tree_pixels(&far_with, &far_without);
     let trees = a.iter().filter(|&&m| m).count();
     let moved = a.iter().zip(&b).filter(|(x, y)| x != y).count();
-    let (ca, cb) = (mean_over(&l3_with, &a), mean_over(&far_with, &b));
+    let (ca, cb) = (mean_over(&l3_dry, &a), mean_over(&far_with, &b));
     let colour = (0..3).map(|c| (ca[c] - cb[c]).abs()).fold(0.0, f64::max);
     let share = moved as f64 / trees.max(1) as f64;
     eprintln!(
