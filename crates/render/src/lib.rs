@@ -33,6 +33,7 @@ mod gpu_timer;
 pub mod haze;
 pub mod headless;
 pub mod instance;
+pub mod late;
 pub mod materials;
 pub mod panel;
 pub mod profiling;
@@ -42,6 +43,7 @@ mod text;
 mod trees;
 mod uploads;
 mod veil;
+pub mod water;
 
 pub use anchor::Anchor;
 pub use arena::{
@@ -74,12 +76,13 @@ pub use render::{
 pub use scene::HealthView;
 pub use scene::{
     Encoded, FurnaceGauges, GpuTimestamps, HotbarSlot, HotbarView, Hud, PanelView, SceneFrame,
-    SceneRenderer, TreeDraw,
+    SceneRenderer, TreeDraw, WaterFrame,
 };
 pub use text::TextRenderer;
 pub use trees::{
     build_oak_mesh, build_silhouette_mesh, oak_shades, tree_model_meshes, StandInDraw, TreeArena,
-    TreeInstance, TreeModel, TreeModelMesh, TreePlacement, TreeShapes, TreeVertex,
+    TreeInstance, TreeModel, TreeModelMesh, TreePlacement, TreeShapes, TreeVertex, TreeWork,
 };
 pub use uploads::Leaving;
 pub use veil::Veil;
+pub use water::{WaterArena, WaterMesh, WaterUsage, WaterView};

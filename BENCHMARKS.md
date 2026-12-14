@@ -120,6 +120,14 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-08 | Gate eye: hill at #500, the same runs (main: 3,018 / 3,016 FPS, GPU 0.280 / 0.281 ms)¹¹⁸ | 223 of 790 | 215,183 drawn | 3,045 / 3,025 (+0.6%) | 0.188 / 0.167 ms | 0.349 / 0.330 ms | *(this PR)* |
 | 2026-12-08 | Gate eye: flight at #500, the same runs; 0 draws (main: 6,690 / 6,634 FPS, GPU 0.124 / 0.124 ms)¹¹⁸ | 0 | far only | 6,604 / 6,553 (−1.2%) | 0.116 / 0.110 ms | 0.245 / 0.216 ms | *(this PR)* |
 | 2026-12-08 | **Cold start** at #500, `--bench walk --world <fresh>`, 2 fresh worlds: far terrain drawn to the horizon after 8.99 / 9.09 s, everything loaded and the fog at rest after 12.85 / 12.98 s¹¹⁸ | -- | -- | -- | -- | -- | *(this PR)* |
+| 2026-12-08 | **Gate eye: ground** at #506 (#392: a changed tree list written in one copy), `--bench gate`, 3 runs alternating with main `cef14d7` (main: 3,021 / 3,060 / 3,032 FPS, CPU 0.193 / 0.201 / 0.201 ms, GPU 0.276 / 0.274 / 0.276 ms); trees 5.49 / 5.55 / 6.03 µs a frame¹²³ | 452 of 1,509 | 295,165 drawn | 3,021 / 3,030 / 3,008 (−0.4%) | 0.184 / 0.182 / 0.196 ms | 0.410 / 0.283 / 0.346 ms | *(this PR)* |
+| 2026-12-08 | Gate eye: hill at #506, the same runs (main: 3,067 / 3,033 / 2,994 FPS, CPU 0.171 / 0.168 / 0.167 ms, GPU 0.273 / 0.278 / 0.284 ms); trees 5.85 / 6.32 / 6.18 µs a frame¹²³ | 223 of 790 | 215,183 drawn | 3,040 / 3,065 / 3,049 (+0.5%) | 0.181 / 0.183 / 0.187 ms | 0.347 / 0.348 / 0.361 ms | *(this PR)* |
+| 2026-12-08 | Gate eye: flight at #506, the same runs; 0 draws (main: 6,498 / 6,700 / 6,679 FPS, CPU 0.109 / 0.113 / 0.103 ms)¹²³ | 0 | far only | 6,638 / 6,500 / 6,661 (−0.6%) | 0.111 / 0.129 / 0.112 ms | 0.213 / 0.276 / 0.197 ms | *(this PR)* |
+| 2026-12-08 | **Gate eye: ground** at #484 (#423: late voxel nodes stand on their envelope, the cover pass), `--bench gate`, 3 runs alternating with main `cef14d7` (main: 3,021 / 3,060 / 3,032 FPS, GPU 0.276 / 0.274 / 0.276 ms; this PR's GPU 0.280 / 0.282 / 0.284 ms, +2.2%)¹²⁴ | 452 of 1,509 | 295,165 drawn | 2,974 / 2,962 / 2,965 (−2.2%) | 0.218 / 0.193 / 0.203 ms | 0.415 / 0.356 / 0.349 ms | *(this PR)* |
+| 2026-12-08 | Gate eye: hill at #484, the same runs (main: 3,067 / 3,033 / 2,994 FPS, GPU 0.273 / 0.278 / 0.284 ms; this PR's GPU 0.284 / 0.287 / 0.282 ms)¹²⁴ | 223 of 790 | 215,183 drawn | 2,976 / 2,925 / 3,000 (−1.9%) | 0.195 / 0.176 / 0.207 ms | 0.356 / 0.339 / 0.360 ms | *(this PR)* |
+| 2026-12-08 | Gate eye: flight at #484, the same runs; 0 draws (main: 6,498 / 6,700 / 6,679 FPS)¹²⁴ | 0 | far only | 6,611 / 6,594 / 6,644 (−1.0%) | 0.104 / 0.108 / 0.114 ms | 0.224 / 0.250 / 0.245 ms | *(this PR)* |
+| 2026-12-08 | `--bench 64` at #484, 2 runs alternating with main (main: 1,479 / 1,507 FPS, CPU 0.096 / 0.091 ms, GPU 0.615 / 0.615 ms; this PR's GPU 0.627 / 0.632 ms, +2.4%)¹²⁴ | 1,695 | 989,450 drawn | 1,447 / 1,445 (−3.1%) | 0.102 / 0.107 ms | 0.255 / 0.234 ms | *(this PR)* |
+| 2026-12-08 | **Slow machine** (×10) at #484, `a_slow_machine_shows_no_land_drawn_before_as_nothing`, 1 run each: FLICKER 68 frames, worst 2 px (main: 293 frames, worst 13 px)¹²⁴ | -- | -- | -- | -- | -- | *(this PR)* |
 | 2026-12-08 | **Gate eye: ground** at #507 (#340: water exists -- sea level 20, flooded and sealed caves, not solid; nothing draws it yet), `--bench gate`, 2 runs alternating with main `cef14d7` (main: 3,021 / 3,060 / 3,032 FPS, CPU 0.193 / 0.201 / 0.201 ms, GPU 0.276 / 0.274 / 0.276 ms)¹²⁵ | 449 of 1,497 | 296,219 drawn | 3,022 / 3,023 (−0.3%) | 0.189 / 0.184 ms | 0.355 / 0.327 ms | *(this PR)* |
 | 2026-12-08 | Gate eye: hill at #507, the same runs (main: 3,067 / 3,033 / 2,994 FPS, CPU 0.171 / 0.168 / 0.167 ms)¹²⁵ | 221 of 779 | 214,730 drawn | 3,019 / 3,117 (+1.2%) | 0.187 / 0.181 ms | 0.338 / 0.314 ms | *(this PR)* |
 | 2026-12-08 | Gate eye: flight at #507, the same runs; 0 draws (main: 6,498 / 6,700 / 6,679 FPS)¹²⁵ | 0 | far only | 6,754 / 6,810 (+1.5%) | 0.121 / 0.103 ms | 0.250 / 0.159 ms | *(this PR)* |
@@ -313,6 +321,9 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-09 | **Gate eye: ground** at #511 (#469: every copy of a coarse plane vertex sealed one way in a node at rest), 2 runs (`GATE: MET at Medium` each; High missed: 945 / 940, main 946 / 948), the delta against main `cef14d7` in the same window (1,056 / 1,059); AC power, no thermal or performance warning recorded, no agents running¹²⁶ | -- | -- | 1,055 / 1,051 (-0.4%) | 0.458 / 0.459 ms | 1.070 / 1.145 ms | `a1c4d41` |
 | 2026-12-09 | Gate eye: hill at #511, 2 runs, same window (main 1,026 / 1,025)¹²⁶ | -- | -- | 1,023 / 1,021 (-0.3%) | 0.477 / 0.478 ms | 1.075 / 1.089 ms | `a1c4d41` |
 | 2026-12-09 | Gate eye: flight at #511, 2 runs, same window (main 4,240 / 4,048); 0 draws¹²⁶ | 0 | far only | 4,136 / 4,255 (+1.2%) | 0.105 / 0.105 ms | 0.261 / 0.267 ms | `a1c4d41` |
+| 2026-12-09 | **Gate eye: ground** at #513 (#341: the water drawn -- its own mesh, one draw after everything opaque), 2 runs (`GATE: MET at Medium` each; High missed: 933 / 932, #507 944 / 947), the delta against #507 `825a65f` (water exists, not drawn) in the same window (1,053 / 1,056); AC power, no thermal or performance warning recorded, no agents running¹²⁷ | -- | -- | 1,036 / 1,036 (-1.8%) | 0.463 / 0.462 ms | 1.045 / 1.102 ms | `78930e5` |
+| 2026-12-09 | Gate eye: hill at #513, 2 runs, same window (#507 1,021 / 1,027)¹²⁷ | -- | -- | 1,008 / 1,011 (-1.4%) | 0.479 / 0.478 ms | 1.249 / 1.075 ms | `78930e5` |
+| 2026-12-09 | Gate eye: flight at #513, 2 runs, same window (#507 4,269 / 4,060); 0 draws¹²⁷ | 0 | far only | 4,339 / 4,364 (+4.5%) | 0.107 / 0.107 ms | 0.268 / 0.262 ms | `78930e5` |
 
 ### Linux — Intel i7-8750H / NVIDIA GTX 1060 Max-Q Design (Vulkan)
 
@@ -3656,6 +3667,81 @@ The re-run was on 2026-12-02, 22:21-23:22, on a quiet machine with no agents run
   - The `COLD START:` line read 8.99 and 9.09 s to the far terrain drawn to the horizon, and 12.85 and 12.98 s to everything loaded with the fog at rest.
   - So on main a fresh world shows the voxel box's hard edge against the sky for about 9 s on this machine. With this PR, that span is fogged instead.
 
+¹²³ **#392 (PR #506) on the Windows laptop, 2026-12-08, 16:43-17:27 and 20:02-20:14 UTC.**
+
+- **Conditions:**
+  - AC power the whole time, no agents running in any session on this machine, no game window.
+  - Nothing had compiled for 8 minutes before the first run.
+  - Windows reports no thermal state.
+- **Binaries:**
+  - main `cef14d7` (A) and #506 `29375e9` (C), measured in one session with #484 (¹²⁴) and #507 (¹²⁵).
+  - Gate order: A C D E E D C A, then A C D at 20:02. The low flight: A C E E C A, then C A.
+  - Each binary ran with the bench worktree checked out at its own commit, because the game reads its assets from the source tree.
+  - An earlier run of the same binaries, at 13:42-14:11, is not used: agents were running then.
+- **The trees' own CPU cost** (the `TREES:` line this PR adds; C only, main has no such line):
+
+  | eye | cull | flatten | upload | sum |
+  |---|---|---|---|---|
+  | ground | 4.50 / 4.54 / 4.91 µs | 0.52 / 0.55 / 0.60 µs | 0.47 / 0.46 / 0.52 µs | 5.49 / 5.55 / 6.03 µs |
+  | hill | 4.76 / 5.14 / 4.97 µs | 0.61 / 0.67 / 0.70 µs | 0.48 / 0.51 / 0.51 µs | 5.85 / 6.32 / 6.18 µs |
+
+- **The budget is #392's decision 2, and nothing narrower.**
+  - CPU/frame at the ground eye on the Linux machine at most 0.180 ms (⁸⁶'s 0.170 ms plus 0.010 ms), the hill eye held to the same relative bound, the median of three alternating runs with the temperature recorded, not the best run.
+  - **It is not met or missed by this footnote.** These Windows runs measure no thermal state and are not the Linux machine, and the `TREES:` sum above times `prepare` alone: it leaves out the tree draws' encode (the binds and `draw_indexed` calls in `scene.rs`), so 5.5-6.3 µs says what `prepare` costs now, not what the trees cost the frame.
+  - The measurement that settles it is the lead's quiet three-binary run in the PR (main, the first commit with the split, the head). B, the first commit, is what says how much of the old cost was in `prepare` at all.
+- **CPU/frame against main** (medians):
+  - ground: 0.184 against 0.201 ms (−8%); hill: 0.183 against 0.168 ms (+9%).
+  - Each difference exceeds both sides' spreads, but they point opposite ways, and each is two to three times the new `prepare`'s whole cost.
+  - That does not say they are not this change: the bound that matters for the ground eye's -17 µs is the *old* `prepare`'s cost, which only the first commit's `TREES:` line prints, and it was not measured. Open until the three-binary run.
+- **GPU/frame is within 1% at every eye:** ground 0.277 against 0.276 ms, hill 0.278 against 0.278 ms, flight 0.126 at both.
+- **The low flight** (`--bench flight`, three runs of each):
+  - HOLES 0 and FLICKER 0 in all six runs.
+  - Work p99.9: 6.8 / 9.5 / 5.9 ms (C) against 4.7 / 5.6 / 8.3 ms (main). The medians, 6.8 and 5.6 ms, differ by less than either side's spread of 3.6 ms, so the difference is not confirmed.
+¹²⁴ **#423 (PR #484, way out c) on the Windows laptop, 2026-12-08, 16:43-17:59 and 20:02-20:14 UTC.**
+
+- **Setup.** The same agent-free session on AC power as footnote ¹²³. The binaries are main `cef14d7` (A) and #484 `f0ff4f1` (D). Each ran with the bench worktree checked out at its own commit.
+- **What it buys, on the slow machine** (×10, one run each, release `--ignored` test):
+
+  | | main | #484 |
+  |---|---:|---:|
+  | FLICKER frames (worst) | 293 (13 px) | **68 (2 px)** |
+  | HOLES frames | 290 | 68 |
+  | STALE kept frames | 28 | 12 |
+  | loading mean | 8.60% | 13.89% |
+  | POPS max | 5,693 px | 18,473 px |
+  | SWAP LAG p50 / p99 | 6.5 / 13.0 s | 6.4 / 13.0 s |
+  | ARENA OVERFLOWS | 0 | 0 |
+
+  - The 68 frames left are the far terrain's rows, which are #478.
+  - The loading share and the one larger pop are measured, not explained.
+- **What it costs at rest.** #484 draws no cover at rest, but its trees read how late their node stands, through one more vertex attribute and the origins group's second binding.
+  - **GPU/frame:** +2.2% at the ground eye (0.282 against 0.276 ms, medians) and +2.4% in `--bench 64` (0.630 against 0.615 ms). Both exceed either side's spread. At the hill eye, +0.006 ms is inside main's own spread of 0.011 ms.
+  - **FPS:** −1% to −3%.
+  - **CPU/frame:** within the build-to-build spread of ¹²³.
+- **Memory.** The arena holds the covers beside the meshes:
+  - gate ground: 3,426,554 vertices against 3,044,042 (+12.6%);
+  - hill: +17.8%;
+  - `--bench 64`: 3,588,689 against 3,189,217 (+12.5%);
+  - the slow flight: 9,573,375 against 8,586,438 (+11.5%).
+- **Frame work in flight** (work p99.9, two runs each, A D D A):
+
+  | flight | main | #484 |
+  |---|---|---|
+  | low (`--eye 8,120,8`) | 6.9 / 6.7 ms | 8.9 / 8.5 ms |
+  | high (`--eye 8,400,8`) | 8.3 / 6.8 ms | 9.8 / 7.9 ms |
+  | down (`--eye 8,450,8`) | 4.5 / 10.0 ms | 10.0 / 8.2 ms |
+  | toward the peak | 8.2 / 8.7 ms | 16.9 / 12.8 ms |
+
+  - Confirmed by the spread rule: the low flight, about +2 ms, and toward the peak, about +6 ms. Run 1 toward the peak had 3 frames over 16.7 ms.
+  - HOLES and FLICKER are 0 in every flight on both sides.
+  - The likely cause is the mesh worker's extra pass and the 9-19% more it uploads for a coarse node. That is not split out.
+- **Walk** (A D D A): frame p99 7.5 / 7.5 ms against 7.7 / 12.4 ms. Cold start: 10.36 / 10.23 s against 10.31 / 10.37 s to the far terrain drawn. Both are unchanged.
+- **Verdict:**
+  - The slow machine's flicker falls by 77%, to the far terrain's rows.
+  - Price at rest: about 2% GPU at the gate eyes, and about 12% more arena.
+  - Price in flight: a heavier p99.9 tail toward the peak.
+  - The at-rest GPU cost is the lever left: the trees could read how late their node stands only while some node does.
+
 ¹²⁵ **#340 (PR #507) on the Windows laptop, 2026-12-08, 16:43-17:50 UTC.**
 
 - **Setup.** The same agent-free session on AC power as footnote ¹²³.
@@ -3683,3 +3769,4 @@ The re-run was on 2026-12-02, 22:21-23:22, on a quiet machine with no agents run
 - **The low flight:** HOLES 0 and FLICKER 0 on both sides.
 
 ¹²⁶ **#511 against main on the M3, 2026-12-09, 02:46-03:05 CET.** Release builds kept apart: main `cef14d7`, and the branch's working tree that became `a1c4d41` (`3dbd15f` plus docs and a test, so the binary's code is `3dbd15f`'s). `--bench gate` twice per binary, alternating, with footnote ¹²⁷'s two water binaries between them; every run is in the rows as it came out. Quiet: 5 minutes with no build before the first run, no agents running on this machine, AC power with the battery at 100% and charged, no thermal or performance warning recorded by `pmset -g therm` before or after, the built-in display only, Chrome open in the background at 1-5% CPU. GPU time is n/a: 1,019-1,022 of Metal's 1,024 warm-up timestamps were invalid, so the bench turned GPU timing off, and the per-node test's extra vertex work shows only in FPS. The cost: -0.3 to -0.4% FPS at the ground and hill eyes at Medium (-0.4 and -0.8% at High), and +0.001 to +0.003 ms CPU/frame. The hill eye stays at 1,021-1,023 FPS at Medium, 2% over the gate (main 1,025-1,026).
+¹²⁷ **#513 against #507 on the M3, 2026-12-09, 03:11-03:25 CET.** Release builds kept apart: #507 `825a65f` and #513 `78930e5`, which is stacked on it, so the difference is the water's drawing. `--bench gate` twice per binary, alternating; every run is in the rows as it came out. The conditions were footnote ¹²⁶'s, whose window came first: 5 minutes with no build before the first run, no agents running on this machine, AC power with the battery at 100% and charged, no thermal or performance warning recorded before or after, the built-in display only, Chrome open in the background at 1-5% CPU. In that first window #513 also ran twice beside main `cef14d7`, and agrees with this one: ground 1,035 / 1,035 and hill 1,013 / 1,009 at Medium. #507's binary failed there because of the measurement, not the PR. A release binary reads `assets/blocks` from its build worktree at run time, and that worktree had been moved back to main, which has no water block. The water's own draw is not in the draws column, which counts node draws. Metal's warm-up timestamps were invalid, so GPU timing was off, and the cost shows only in FPS and CPU/frame: -1.4 to -1.8% FPS at the ground and hill eyes (-0.9 to -1.4% at High), and +0.004 ms CPU/frame. The hill eye stays at 1,008-1,013 FPS at Medium, about 1% over the gate. The under-water check's per-frame cost (`World::block_at`) is not in these rows: `--bench gate`'s eyes do not ask it.

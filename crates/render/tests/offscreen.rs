@@ -69,10 +69,12 @@ fn an_offscreen_renderer_draws_what_it_is_handed_and_nothing_it_dropped() {
         origin: geometry.origin,
         scale: geometry.scale,
         mesh: geometry.mesh,
+        late_cover: geometry.late_cover,
         local_aabb: geometry.local_aabb,
         trees: Vec::new(),
         tree_model: cubara_render::TreeModel::Oak,
         rise: 0.0,
+        water: None,
     };
 
     let sky = draw(&mut renderer, camera);
@@ -130,6 +132,8 @@ fn veil_scene(test: &str) -> Option<(Renderer, CameraPose, NodeId, impl Fn(bool)
             origin: geometry.origin,
             scale: geometry.scale,
             mesh: geometry.mesh,
+            late_cover: geometry.late_cover,
+            water: None,
             local_aabb: geometry.local_aabb,
             // A tree right under the camera, on the ground it looks at.
             trees: if trees {
@@ -137,6 +141,8 @@ fn veil_scene(test: &str) -> Option<(Renderer, CameraPose, NodeId, impl Fn(bool)
                     base: [8, surface as i32 + 1, 8],
                     height: 5,
                     morph: 0,
+                    rise: 0,
+                    drop: 0,
                 }]
             } else {
                 Vec::new()
@@ -364,10 +370,12 @@ fn a_teleport_across_the_anchor_grid_leaves_the_frame_unchanged() {
             scale: geometry.scale,
             mesh: geometry.mesh,
             // Local to the node, so the shift does not touch it.
+            late_cover: geometry.late_cover,
             local_aabb: geometry.local_aabb,
             trees: Vec::new(),
             tree_model: cubara_render::TreeModel::Oak,
             rise: 0.0,
+            water: None,
         }
     };
 
@@ -468,6 +476,8 @@ fn rebase_cost_report() {
                 base: [origin[0] + 1, origin[1] + 1, origin[2] + 1],
                 height: 5,
                 morph: 0,
+                rise: 0,
+                drop: 0,
             }]
         } else {
             Vec::new()
@@ -477,10 +487,12 @@ fn rebase_cost_report() {
             origin,
             scale: geometry.scale,
             mesh: geometry.mesh,
+            late_cover: geometry.late_cover,
             local_aabb: geometry.local_aabb,
             trees,
             tree_model: cubara_render::TreeModel::Oak,
             rise: 0.0,
+            water: None,
         })
     })
     .collect();

@@ -566,13 +566,19 @@ pub fn draw_voxels(setup: &Setup, fp: Footprint, level: u32, source: NodeSource)
                 // blocks, from the one place that says them.
                 let neighbours =
                     NeighbourBlocks::new(&setup.world, &setup.registry, node, setup.blocks);
-                let mesh = chunk.build_mesh_morph(
-                    &ctx,
-                    |_, _, _| false,
-                    |_, _, _| false,
-                    |x, y, z| neighbours.solid(x, y, z),
-                    None,
-                );
+                // The ground only: the harness compares what stands, and
+                // water is not solid (issue #341 draws it from the other
+                // half of this pass).
+                let mesh = chunk
+                    .build_mesh_morph(
+                        &ctx,
+                        |_, _, _| false,
+                        |_, _, _| false,
+                        |x, y, z| neighbours.solid(x, y, z),
+                        |_, _, _| cubara_voxel::Beside::Open,
+                        None,
+                    )
+                    .opaque;
                 meshes.push((origin, mesh));
             }
         }

@@ -434,6 +434,18 @@ impl WorldSnapshot {
         self.worldgen.cell_surface_height(x, z, step)
     }
 
+    /// [`WorldGen::cell_envelope`]: the highest column top over a cell of
+    /// `step` blocks, what a coarse node drawn late rises to (issue #423).
+    pub fn cell_envelope(&self, x: i32, z: i32, step: i32) -> i32 {
+        self.worldgen.cell_envelope(x, z, step.max(1))
+    }
+
+    /// [`WorldGen::cell_floor`]: the lowest column top over a cell of
+    /// `step` blocks, what a late node's tree is swept down to (issue #423).
+    pub fn cell_floor(&self, x: i32, z: i32, step: i32) -> i32 {
+        self.worldgen.cell_floor(x, z, step.max(1))
+    }
+
     /// [`WorldGen::column`]: the generated column at `(x, z)` -- its surface,
     /// and the highest block of ground the sky sees in it. Before trees and
     /// edits.
@@ -528,6 +540,21 @@ impl WorldSnapshot {
         );
         let v = crate::node::NodeKey::new(level, [0, 0, 0]).cell_height_blocks();
         self.worldgen.cell_draws_solid(cell, y, v)
+    }
+
+    /// Whether a node of the coarse `level` holds water at block row `y` of
+    /// `cell`, where [`certainly_solid_at_v`](Self::certainly_solid_at_v)
+    /// says it does not draw the block solid
+    /// ([`WorldGen::cell_holds_water`]): what `cubara_world::mesh` asks of a
+    /// coarse neighbour to know where a node's water goes on past its
+    /// border (issue #341). The generator alone, like the node.
+    pub fn water_at_v(&self, y: i32, level: u32, cell: &crate::worldgen::CellGround) -> bool {
+        debug_assert!(
+            level >= 1 && cell.w == 1 << level,
+            "a cell of level {level}"
+        );
+        let v = crate::node::NodeKey::new(level, [0, 0, 0]).cell_height_blocks();
+        crate::worldgen::WorldGen::cell_holds_water(cell, y, v)
     }
 
     /// Cast a ray through the world (terrain + edits) and return the first solid

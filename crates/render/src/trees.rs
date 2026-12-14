@@ -28,6 +28,9 @@
 
 use std::collections::BTreeMap;
 use std::ops::{Range, RangeInclusive};
+use std::time::{Duration, Instant};
+
+use bytemuck::Zeroable;
 
 use cubara_voxel::{AnisoChunk, BlockId, BlockRegistry, MeshContext, StructureRegistry};
 
@@ -49,11 +52,18 @@ pub enum TreeModel {
 /// drawn with); and how far the distance morph moves it at the end of its
 /// node's band, in blocks -- the move of the ground under its trunk
 /// (`cubara_world::mesh::NodeTree`), so the two ride the band together.
+/// And how far it sweeps when its node is drawn late (issue #423,
+/// [`crate::late`]), in blocks: **up**, its cell's envelope less the top it
+/// stands on (`cubara_world::mesh::NodeTree::rise`), and **down**, that top
+/// less its cell's lowest column (`NodeTree::drop`) -- the heights between
+/// which the same tree stands at any finer level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TreePlacement {
     pub base: [i32; 3],
     pub height: i32,
     pub morph: i32,
+    pub rise: i32,
+    pub drop: i32,
 }
 
 /// The shapes every tree model is built for, from `assets/structures`: the
@@ -153,6 +163,14 @@ pub struct TreeVertex {
     pub layer: f32,
     pub color: [f32; 3],
     pub open: f32,
+    /// 1 for a corner on its quad's upper edge that does not look down -- a
+    /// top face's every corner, a wall's top two -- else 0 ([`mark_upper`]):
+    /// what `trees.wgsl`'s `vs_late` lifts when the tree's node is drawn
+    /// late (issue #423), while it lowers every other corner, so the tree
+    /// is drawn swept over every height it can stand at between its cell's
+    /// lowest column and its envelope. `vs_main`, which draws every resting
+    /// frame, does not read it.
+    pub upper: f32,
 }
 
 /// One instance: where the model's local origin (the trunk's base block)
@@ -180,6 +198,13 @@ pub struct TreeVertex {
 pub struct TreeInstance {
     pub position: [f32; 3],
     pub packed: u32,
+    /// How far the tree sweeps when its node is drawn late, in blocks: up
+    /// ([`TreePlacement::rise`]) and down ([`TreePlacement::drop`], issue
+    /// #423). `trees.wgsl`'s `vs_late` lifts the model's upper corners by
+    /// the first and lowers the others by the second, times how late the
+    /// node stands; `vs_main`, which draws every resting frame, reads
+    /// neither.
+    pub sweep: [f32; 2],
 }
 
 const NODE_INDEX_MASK: u32 = 0xFFFF;
@@ -205,6 +230,16 @@ impl TreeInstance {
             packed: (node_index & NODE_INDEX_MASK)
                 | ((morph_level & 0b11) << MORPH_LEVEL_SHIFT)
                 | ((steps as u32) << MORPH_DELTA_SHIFT),
+            sweep: [0.0; 2],
+        }
+    }
+
+    /// This instance sweeping `rise` blocks up and `drop` blocks down when
+    /// its node is drawn late (issue #423).
+    pub fn with_sweep(self, rise: i32, drop: i32) -> Self {
+        Self {
+            sweep: [rise.max(0) as f32, drop.max(0) as f32],
+            ..self
         }
     }
 
@@ -258,6 +293,7 @@ fn push_quad(
             layer: -1.0,
             color,
             open,
+            upper: 0.0,
         });
     }
     mesh.indices
@@ -347,13 +383,41 @@ pub fn build_oak_mesh(
             layer: v.tex_layer() as f32,
             color: [1.0, 1.0, 1.0],
             open: v.openness(),
+            upper: 0.0,
         }));
         // The quad as the mesher triangulated it (its diagonal follows its
         // AO), moved to where its corners now are.
         out.indices
             .extend(six.iter().map(|&i| first + (i - base as u32)));
     }
+    mark_upper(&mut out);
     Some(out)
+}
+
+/// Mark every corner of `model` that a late node's tree lifts (issue #423,
+/// [`TreeVertex::upper`]): per quad, the corners on its upper edge, unless
+/// the face looks down. Lifting those by `d` and lowering the rest by `e`
+/// draws the tree swept over every height from `e` under where it stands to
+/// `d` above -- each vertical line through the oak meets it in one run of
+/// blocks (trunk under canopy, layers narrowing upward), whose foot sinks
+/// and whose top rises -- so a late node's tree hides at least what its
+/// finer replacement's does, standing anywhere between its cell's lowest
+/// column and its envelope. (Lifted only, as first built, it left a finer
+/// tree that stands *lower* bare under the late tree's lowest leaves.)
+pub fn mark_upper(model: &mut TreeModelMesh) {
+    for six in model.indices.chunks(6) {
+        let mut corners: Vec<u32> = six.to_vec();
+        corners.sort_unstable();
+        corners.dedup();
+        let top = corners
+            .iter()
+            .map(|&i| model.vertices[i as usize].position[1])
+            .fold(f32::MIN, f32::max);
+        for i in corners {
+            let v = &mut model.vertices[i as usize];
+            v.upper = (v.normal[1] >= 0.0 && v.position[1] == top) as u32 as f32;
+        }
+    }
 }
 
 /// One quad of an oak model, as the silhouette and the far trees read it:
@@ -503,6 +567,7 @@ pub fn build_silhouette_mesh(
             );
         }
     }
+    mark_upper(&mut out);
     out
 }
 
@@ -626,6 +691,65 @@ struct InstanceBuffer {
     ranges: Vec<Range<u32>>,
 }
 
+/// One instance in the buffer, in bytes.
+const INSTANCE_BYTES: usize = std::mem::size_of::<TreeInstance>();
+
+/// What one [`InstanceBuffer::upload`] did: the instances it wrote, and how
+/// long laying them out and copying them took against handing them to the
+/// queue ([`TreeWork`]).
+#[derive(Clone, Copy, Default)]
+struct Uploaded {
+    instances: u32,
+    flatten: Duration,
+    upload: Duration,
+}
+
+/// Where each trunk height's instances go in one buffer: `ranges` becomes,
+/// per height, the consecutive range `slices(height, ..)` fills, one height
+/// after the other. Returns how many instances that is in all.
+///
+/// `slices(h, run)` calls `run` with each run of height `h`'s instances, in
+/// the order they are drawn in: the one description of a list that both
+/// this and [`fill`] read, so the ranges and the bytes cannot disagree.
+fn lay_out(
+    ranges: &mut Vec<Range<u32>>,
+    heights: usize,
+    slices: &impl Fn(usize, &mut dyn FnMut(&[TreeInstance])),
+) -> u32 {
+    ranges.clear();
+    let mut start = 0u32;
+    for h in 0..heights {
+        let mut n = 0u32;
+        slices(h, &mut |run| n += run.len() as u32);
+        ranges.push(start..start + n);
+        start += n;
+    }
+    start
+}
+
+/// Copy the list [`lay_out`] measured to where it goes: `put(at, run)` is
+/// called with each run and the index of its first instance in the buffer,
+/// every height's runs one after the other from its range's start. One copy
+/// of every instance and no allocation: the destination is whatever `put`
+/// writes to -- the queue's own staging memory in
+/// [`InstanceBuffer::upload`], a `Vec` in the tests
+/// ([`TreeArena::listed`]).
+fn fill(
+    ranges: &[Range<u32>],
+    slices: &impl Fn(usize, &mut dyn FnMut(&[TreeInstance])),
+    put: &mut impl FnMut(usize, &[TreeInstance]),
+) {
+    for (h, range) in ranges.iter().enumerate() {
+        let mut at = range.start as usize;
+        slices(h, &mut |run| {
+            if !run.is_empty() {
+                put(at, run);
+                at += run.len();
+            }
+        });
+    }
+}
+
 impl InstanceBuffer {
     const fn new() -> Self {
         Self {
@@ -635,53 +759,74 @@ impl InstanceBuffer {
         }
     }
 
-    /// Upload `by_height` -- per height, its instances -- one height after
-    /// the other.
+    /// Upload the list `slices` describes ([`lay_out`]) -- per height, its
+    /// instances, one height after the other.
+    ///
+    /// **Written once, into the queue's staging memory** (#392 decision 3,
+    /// "flatten into a reused buffer without reallocation"): the old path
+    /// pushed every instance into a `Vec` per height, concatenated those
+    /// into another, and had `write_buffer` copy that a third time -- three
+    /// copies and `heights + 1` allocations, growing as they filled, on
+    /// every frame the contributing set changed, which under a turning
+    /// camera is nearly every frame. `write_buffer_with` hands out the
+    /// staging memory itself, and each node's instances are filed per
+    /// height already ([`TreeNode::of_height`]), so a node's are one
+    /// `memcpy` per height straight to where the GPU copy reads them. The
+    /// same bytes in the same order as before
+    /// (`the_list_is_the_one_the_old_flatten_made_over_1000_frusta`).
     fn upload(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        by_height: &[Vec<TreeInstance>],
-    ) {
-        self.ranges.clear();
-        let mut start = 0u32;
-        for h in by_height {
-            self.ranges.push(start..start + h.len() as u32);
-            start += h.len() as u32;
-        }
-        let total = start as usize;
-        if total == 0 {
-            return;
-        }
-        let instances: Vec<TreeInstance> = by_height.concat();
-        // Reuse the existing GPU buffer (just `queue.write_buffer` into it)
-        // whenever it already has room, rather than allocating a new one on
-        // every call -- `check-tests-can-fail.sh` found this condition
-        // survive an "always reallocate" mutation, undocumented until now:
-        // the difference is GPU buffer *identity* across calls, which
-        // nothing in this module's test surface can observe without
-        // instrumenting wgpu itself. It is also no longer this type's main
-        // defence against per-frame cost -- `TreeArena::prepare` now skips
-        // calling `upload` at all when the contributing node set hasn't
-        // changed (see its own doc comment), which is the decision that
-        // actually has a test (`tests/tree_culling.rs`'s "turning away"
-        // case exercises both the changed and -- implicitly, by not
-        // panicking -- the unchanged path). This check only matters for the
-        // remaining case: contributors changed, but the count still fits.
+        heights: usize,
+        slices: impl Fn(usize, &mut dyn FnMut(&[TreeInstance])),
+    ) -> Uploaded {
+        let started = Instant::now();
+        let total = lay_out(&mut self.ranges, heights, &slices) as usize;
+        let Some(size) = wgpu::BufferSize::new((total * INSTANCE_BYTES) as u64) else {
+            // Nothing to draw: the ranges are empty, and say so.
+            return Uploaded::default();
+        };
+        // Reuse the existing GPU buffer whenever it already has room,
+        // rather than allocating a new one on every call --
+        // `check-tests-can-fail.sh` found this condition survive an "always
+        // reallocate" mutation: the difference is GPU buffer *identity*
+        // across calls, which nothing in this module's test surface can
+        // observe without instrumenting wgpu itself.
         if self.buffer.is_none() || total > self.capacity {
             self.capacity = total.next_power_of_two();
             self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("tree-instances"),
-                size: (self.capacity * std::mem::size_of::<TreeInstance>()) as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                size: (self.capacity * INSTANCE_BYTES) as u64,
+                // `COPY_SRC` for the test that reads the list back
+                // (`tests/tree_culling.rs`); nothing else copies from it.
+                usage: wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             }));
         }
-        queue.write_buffer(
-            self.buffer.as_ref().expect("just ensured"),
-            0,
-            bytemuck::cast_slice(&instances),
-        );
+        let buffer = self.buffer.as_ref().expect("just ensured");
+        let staging = Instant::now();
+        // `None` is a write the device refused, and has reported itself;
+        // then nothing is drawn rather than whatever the buffer held.
+        let Some(mut view) = queue.write_buffer_with(buffer, 0, size) else {
+            self.ranges.clear();
+            return Uploaded::default();
+        };
+        let copying = Instant::now();
+        fill(&self.ranges, &slices, &mut |at, run| {
+            view.slice(at * INSTANCE_BYTES..(at + run.len()) * INSTANCE_BYTES)
+                .copy_from_slice(bytemuck::cast_slice(run));
+        });
+        let copied = Instant::now();
+        // Dropping the view is what queues the copy to the buffer.
+        drop(view);
+        Uploaded {
+            instances: total as u32,
+            flatten: (staging - started) + (copied - copying),
+            upload: (copying - staging) + copied.elapsed(),
+        }
     }
 
     /// The buffer and each height's range of it, or `None` with nothing to
@@ -691,6 +836,85 @@ impl InstanceBuffer {
             .as_ref()
             .filter(|_| self.ranges.iter().any(|r| !r.is_empty()))
             .map(|b| (b, self.ranges.as_slice()))
+    }
+}
+
+/// One model's instances: the buffer, and the nodes it was last written
+/// from.
+struct ModelList {
+    buffer: InstanceBuffer,
+    /// The node ids [`TreeArena::prepare`] found contributing this model's
+    /// instances when it last wrote the buffer, in the same (fixed,
+    /// `NodeId`-ordered) order they were visited in -- so two calls' lists
+    /// compare equal exactly when the same nodes passed the frustum test
+    /// both times, with nothing having to hash or sort anything to find
+    /// out. When they do, `prepare` writes nothing for this model.
+    contributors: Vec<NodeId>,
+    /// This frame's, kept for its capacity: no allocation per frame.
+    next: Vec<NodeId>,
+    /// A node in `contributors` was inserted again since the buffer was
+    /// written -- replaced, or removed and put back -- or every node was
+    /// dropped ([`TreeArena::clear`]): the same ids no longer mean the same
+    /// instances, so the next `prepare` writes the buffer whether the ids
+    /// changed or not.
+    stale: bool,
+}
+
+impl ModelList {
+    const fn new() -> Self {
+        Self {
+            buffer: InstanceBuffer::new(),
+            contributors: Vec::new(),
+            next: Vec::new(),
+            stale: false,
+        }
+    }
+
+    /// `id`'s instances changed: if the buffer holds them, it is stale.
+    /// `contributors` is in `NodeId` order, so this is a binary search --
+    /// and a node the buffer does not hold (off screen, the common case
+    /// while streaming) costs no rewrite.
+    fn touch(&mut self, id: NodeId) {
+        if self.contributors.binary_search(&id).is_ok() {
+            self.stale = true;
+        }
+    }
+}
+
+/// **What the last [`TreeArena::prepare`] did, and what each part of it
+/// took** (#392 decision 3): the frustum test over the tree-bearing nodes
+/// (`cull`), laying out and copying the contributing nodes' instances
+/// (`flatten`), and handing them to the queue (`upload`) -- the three
+/// `--bench` prints, so the part that costs is measured before a lever is
+/// chosen for it. The counts are the work itself, which a test can assert
+/// where a time cannot be: `rebuilt` and `instances` are 0 on every frame
+/// the contributing set did not change and no contributing node was
+/// inserted again or the arena cleared since the list was written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TreeWork {
+    pub cull: Duration,
+    pub flatten: Duration,
+    pub upload: Duration,
+    /// Tree-bearing resident nodes tested against the frustum.
+    pub tested: u32,
+    /// Those of them in it: the nodes whose trees are drawn.
+    pub contributing: u32,
+    /// Models (of two) whose instance list was written again.
+    pub rebuilt: u32,
+    /// Instances written for them.
+    pub instances: u32,
+}
+
+impl std::ops::AddAssign for TreeWork {
+    /// Over several frames: every part and every count summed.
+    fn add_assign(&mut self, more: Self) {
+        self.cull += more.cull;
+        self.flatten += more.flatten;
+        self.upload += more.upload;
+        self.tested += more.tested;
+        self.contributing += more.contributing;
+        self.rebuilt += more.rebuilt;
+        self.instances += more.instances;
     }
 }
 
@@ -709,12 +933,11 @@ impl InstanceBuffer {
 /// (`Frustum::intersects_aabb`, called here rather than reimplemented,
 /// `ARCHITECTURE.md` Rule 5), every frame a camera is rendered from. That
 /// visibility test runs unconditionally every frame (it has to: the camera
-/// can move), but re-flattening the surviving positions into a fresh `Vec`
-/// and re-uploading them to the GPU does not -- `prepare` only does that
-/// when the actual *set* of contributing nodes changed since the last call,
-/// which on a still camera (most frames of most benches, and plenty of real
-/// play) is never. See [`last_oak_contributors`](Self::last_oak_contributors)'s
-/// doc comment.
+/// can move), but copying the surviving instances to the GPU does not --
+/// `prepare` only does that when the actual *set* of contributing nodes
+/// changed since the last call, which on a still camera (plenty of real
+/// play) is never, and then in one copy ([`InstanceBuffer::upload`], #392).
+/// See [`ModelList::contributors`].
 pub struct TreeArena {
     by_node: BTreeMap<NodeId, TreeNode>,
     /// The trunk heights there are models of, and how far the tallest tree
@@ -727,21 +950,10 @@ pub struct TreeArena {
     /// same one the `ChunkArena` whose `node_origins` the instances index
     /// has, since the two are rebased together (`crate::anchor`).
     anchor: Anchor,
-    oak: InstanceBuffer,
-    silhouette: InstanceBuffer,
-    /// The node ids [`prepare`](Self::prepare) found contributing oak
-    /// instances last time it ran, in the same (fixed, `NodeId`-ordered)
-    /// order they were visited in -- so two calls' lists compare equal
-    /// exactly when the same nodes passed the frustum test both times, with
-    /// nothing having to hash or sort anything to find out. When they do,
-    /// `prepare` skips rebuilding the flattened position `Vec` and skips
-    /// `queue.write_buffer` entirely for that model -- the actual per-frame
-    /// cost this type was found to carry even with an unchanged camera
-    /// (measured: comparing a few hundred `NodeId`s costs far less than
-    /// copying their positions and uploading them, which is what used to
-    /// happen unconditionally).
-    last_oak_contributors: Vec<NodeId>,
-    last_silhouette_contributors: Vec<NodeId>,
+    oak: ModelList,
+    silhouette: ModelList,
+    /// What the last [`prepare`](Self::prepare) did ([`TreeWork`]).
+    work: TreeWork,
     /// The trees of the far terrain's stand-in for a strip of the voxels'
     /// box still loading ([`StandInTrees`], #459).
     standin: StandInTrees,
@@ -771,8 +983,9 @@ struct StandInTrees {
     made_for: Option<Anchor>,
     instances: InstanceBuffer,
     /// One origin, zero: the node every stand-in instance is relative to is
-    /// the anchor itself. Made with the first stand-in.
-    origins: Option<(wgpu::Buffer, wgpu::BindGroup)>,
+    /// the anchor itself, and it never stands late (issue #423). Made with
+    /// the first stand-in; the buffers are kept for the bind group.
+    origins: Option<(wgpu::Buffer, wgpu::Buffer, wgpu::BindGroup)>,
 }
 
 /// What the scene pass needs to draw the stand-in's trees
@@ -792,10 +1005,9 @@ impl TreeArena {
             local_bounds: shapes.local_bounds(),
             shapes,
             anchor,
-            oak: InstanceBuffer::new(),
-            silhouette: InstanceBuffer::new(),
-            last_oak_contributors: Vec::new(),
-            last_silhouette_contributors: Vec::new(),
+            oak: ModelList::new(),
+            silhouette: ModelList::new(),
+            work: TreeWork::default(),
             standin: StandInTrees {
                 level: 0,
                 model: TreeModel::Silhouette,
@@ -835,7 +1047,7 @@ impl TreeArena {
     pub fn standin_draw(&self) -> Option<StandInDraw<'_>> {
         let s = &self.standin;
         let instances = s.instances.instances()?;
-        let (_, origins) = s.origins.as_ref()?;
+        let (_, _, origins) = s.origins.as_ref()?;
         Some(StandInDraw {
             model: s.model,
             instances,
@@ -910,7 +1122,7 @@ impl TreeArena {
         let (local_min, local_max) = self.local_bounds;
         let mut min = node_local_aabb.min;
         let mut max = node_local_aabb.max;
-        let instances = trees
+        let tagged: Vec<(usize, TreeInstance)> = trees
             .iter()
             .map(|t| {
                 // Where the tree stands relative to its node: integers, so
@@ -925,22 +1137,56 @@ impl TreeArena {
                 max = max.max(rel + local_max).max(lifted + local_max);
                 (
                     self.shapes.index(t.height),
-                    TreeInstance::new(rel.to_array(), node_index, id.level, t.morph),
+                    TreeInstance::new(rel.to_array(), node_index, id.level, t.morph)
+                        .with_sweep(t.rise, t.drop),
                 )
             })
             .collect();
+        // Filed per height, each height's in the order given: what a
+        // height's model draws of this node is then one run, copied whole.
+        let mut ends = vec![0u32; self.shapes.count()];
+        for &(h, _) in &tagged {
+            ends[h] += 1;
+        }
+        let mut next = Vec::with_capacity(ends.len());
+        let mut sum = 0u32;
+        for end in &mut ends {
+            next.push(sum as usize);
+            sum += *end;
+            *end = sum;
+        }
+        let mut instances = vec![TreeInstance::zeroed(); tagged.len()];
+        for (h, instance) in tagged {
+            instances[next[h]] = instance;
+            next[h] += 1;
+        }
         let place = NodeBox::new(origin, crate::culling::Aabb::new(min, max));
+        let most = |of: fn(&TreePlacement) -> i32| {
+            trees.iter().map(|t| of(t).max(0)).max().unwrap_or(0) as f32
+        };
+        let (max_rise, max_drop) = (most(|t| t.rise), most(|t| t.drop));
         self.by_node.insert(
             id,
             TreeNode {
                 model,
                 instances,
+                ends,
                 aabb: place.relative_to(self.anchor),
                 place,
+                node_index,
+                max_rise,
+                max_drop,
             },
         );
+        // Under an id a buffer may hold: what it holds is not this.
+        self.oak.touch(id);
+        self.silhouette.touch(id);
     }
 
+    /// Nothing is marked stale here: a list written from `id` holds an id
+    /// the next visibility pass cannot find, so it differs and is written
+    /// again -- unless `id` is inserted again first, and
+    /// [`insert`](Self::insert) marks it.
     pub fn remove(&mut self, id: NodeId) {
         self.by_node.remove(&id);
     }
@@ -967,31 +1213,45 @@ impl TreeArena {
     }
 
     /// Forget every node at once -- the streamed world was just replaced
-    /// ([`crate::Renderer::clear_nodes`]). Also forgets what contributed
-    /// last frame: the next [`prepare`](Self::prepare) must not compare the
-    /// new (empty) world against the old one's memory and conclude nothing
-    /// changed.
+    /// ([`crate::Renderer::clear_nodes`]). The buffers still hold the old
+    /// world's instances, so both are stale: the next
+    /// [`prepare`](Self::prepare) writes them from what is there then --
+    /// nothing, until the new world's nodes arrive -- rather than compare
+    /// an empty list with an emptied memory, conclude nothing changed, and
+    /// go on drawing the old world's trees.
     pub fn clear(&mut self) {
         self.by_node.clear();
-        self.last_oak_contributors.clear();
-        self.last_silhouette_contributors.clear();
+        for list in [&mut self.oak, &mut self.silhouette] {
+            list.contributors.clear();
+            list.stale = true;
+        }
     }
 
     /// Re-test every resident node's (tree-inclusive) AABB against
     /// `frustum` -- the same test, on the same per-node AABBs in spirit,
     /// [`crate::arena::ChunkArena::prepare`] culls the terrain with (issue
-    /// #332 decision 2) -- every frame. Only when the resulting *set* of
-    /// contributing nodes differs from last frame's does it rebuild the
-    /// flattened instance list and upload it; see
-    /// [`last_oak_contributors`](Self::last_oak_contributors). Call once per
-    /// frame, alongside `ChunkArena::prepare`.
+    /// #332 decision 2) -- every frame ([`cull`]). Only when the resulting
+    /// *set* of contributing nodes differs from the one a model's buffer
+    /// was written from, or a node of that set was replaced since
+    /// ([`ModelList::stale`]), is the model's instance list written again
+    /// ([`InstanceBuffer::upload`]). Call once per frame, alongside
+    /// `ChunkArena::prepare`; [`last_work`](Self::last_work) says what it
+    /// did.
+    ///
+    /// `late` is how late each arena slot stands (issue #423,
+    /// `crate::arena::ChunkArena::late`; **empty at rest**): a late node's
+    /// trees are drawn swept up by their rise and down by their drop, times
+    /// it (`trees.wgsl`'s `vs_late`), so its box grows by as much each way
+    /// before it is tested -- the cover pass's rule for the terrain. At
+    /// rest no box grows, and no slot is looked up.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         frustum: &crate::culling::Frustum,
+        late: &[f32],
     ) {
-        self.prepare_veiled(device, queue, frustum, &crate::veil::Veil::default());
+        self.prepare_veiled(device, queue, frustum, late, &crate::veil::Veil::default());
     }
 
     /// [`prepare`](Self::prepare), leaving out the trees of the nodes
@@ -1003,40 +1263,49 @@ impl TreeArena {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         frustum: &crate::culling::Frustum,
+        late: &[f32],
         veil: &crate::veil::Veil,
     ) {
         puffin::profile_function!();
-        // `BTreeMap` iteration order is `NodeId`'s `Ord` (level then pos) --
-        // fixed, so two calls that found the same nodes in view produce
-        // identically-ordered lists, which is what makes the `!=` checks
-        // below a correct "did anything actually change" test rather than a
-        // false negative from pure reordering.
-        let mut oak_contributors = Vec::new();
-        let mut silhouette_contributors = Vec::new();
-        for (&id, node) in &self.by_node {
-            if !frustum.intersects_aabb(&node.aabb) || veil.hides(id) {
+        let started = Instant::now();
+        let heights = self.shapes.count();
+        let picked = cull(
+            &self.by_node,
+            frustum,
+            late,
+            veil,
+            [&mut self.oak.next, &mut self.silhouette.next],
+        );
+        let mut work = TreeWork {
+            cull: started.elapsed(),
+            tested: self.by_node.len() as u32,
+            contributing: (picked[0].len() + picked[1].len()) as u32,
+            ..TreeWork::default()
+        };
+        for (list, picked) in [&mut self.oak, &mut self.silhouette]
+            .into_iter()
+            .zip(&picked)
+        {
+            if !list.stale && list.next == list.contributors {
                 continue;
             }
-            match node.model {
-                TreeModel::Oak => oak_contributors.push(id),
-                TreeModel::Silhouette => silhouette_contributors.push(id),
-            }
+            let done = list
+                .buffer
+                .upload(device, queue, heights, |h, run| slices_of(picked, h, run));
+            std::mem::swap(&mut list.contributors, &mut list.next);
+            list.stale = false;
+            work.rebuilt += 1;
+            work.instances += done.instances;
+            work.flatten += done.flatten;
+            work.upload += done.upload;
         }
-        let heights = self.shapes.count();
-        if oak_contributors != self.last_oak_contributors {
-            let by_height = flatten(&self.by_node, &oak_contributors, heights);
-            self.oak.upload(device, queue, &by_height);
-            self.last_oak_contributors = oak_contributors;
-        }
-        if silhouette_contributors != self.last_silhouette_contributors {
-            let by_height = flatten(&self.by_node, &silhouette_contributors, heights);
-            self.silhouette.upload(device, queue, &by_height);
-            self.last_silhouette_contributors = silhouette_contributors;
-        }
+        self.work = work;
         // The stand-in's, made again when they or the anchor changed.
         if self.standin.made_for != Some(self.anchor) {
             let by_height = self.standin_instances();
-            self.standin.instances.upload(device, queue, &by_height);
+            self.standin
+                .instances
+                .upload(device, queue, heights, |h, run| run(&by_height[h]));
             self.standin.made_for = Some(self.anchor);
             if self.standin.origins.is_none() && !self.standin.trees.is_empty() {
                 let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1048,16 +1317,31 @@ impl TreeArena {
                 // `.xyz` zero (the anchor), `.w` a scale `trees.wgsl` does
                 // not read.
                 queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&[0.0f32, 0.0, 0.0, 1.0]));
+                // And a stand-in never stands late (issue #423): it draws
+                // the finished frame's level, level 3, so its one slot's
+                // `node_late` is 0 (a buffer created zeroed).
+                let late = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("tree-standin-late"),
+                    size: 16,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                });
                 let layout = crate::render::origins_bind_group_layout(device);
                 let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("tree-standin-origins-bind-group"),
                     layout: &layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: buffer.as_entire_binding(),
-                    }],
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: late.as_entire_binding(),
+                        },
+                    ],
                 });
-                self.standin.origins = Some((buffer, group));
+                self.standin.origins = Some((buffer, late, group));
             }
         }
     }
@@ -1066,12 +1350,60 @@ impl TreeArena {
     /// [`TreeShapes::heights`] order) the range of it that height's model
     /// draws.
     pub fn oak_instances(&self) -> Option<(&wgpu::Buffer, &[Range<u32>])> {
-        self.oak.instances()
+        self.oak.buffer.instances()
     }
 
     /// [`oak_instances`](Self::oak_instances), for the silhouette.
     pub fn silhouette_instances(&self) -> Option<(&wgpu::Buffer, &[Range<u32>])> {
-        self.silhouette.instances()
+        self.silhouette.buffer.instances()
+    }
+
+    /// What the last [`prepare`](Self::prepare) did and what its parts took
+    /// ([`TreeWork`]); all zero before the first.
+    pub fn last_work(&self) -> TreeWork {
+        self.work
+    }
+
+    /// **What [`prepare`](Self::prepare) would write for `frustum`, without
+    /// a device**: per model (oak, then silhouette) the contributing nodes,
+    /// each height's range, and the instances in buffer order -- through
+    /// the same [`cull`], [`lay_out`] and [`fill`] `prepare` writes with,
+    /// into a `Vec` in place of the queue's staging memory. For the tests
+    /// that pin the list itself; what `prepare` adds -- when it writes, and
+    /// the buffer -- is `tests/tree_culling.rs`'s, which has a device.
+    #[cfg(test)]
+    fn listed(&self, frustum: &crate::culling::Frustum) -> [Listed; 2] {
+        let (mut oak, mut silhouette) = (Vec::new(), Vec::new());
+        let picked = cull(
+            &self.by_node,
+            frustum,
+            &[],
+            &crate::veil::Veil::default(),
+            [&mut oak, &mut silhouette],
+        );
+        let heights = self.shapes.count();
+        let list = |ids: Vec<NodeId>, picked: &[&TreeNode]| {
+            let slices = |h: usize, run: &mut dyn FnMut(&[TreeInstance])| slices_of(picked, h, run);
+            let mut ranges = Vec::new();
+            let total = lay_out(&mut ranges, heights, &slices) as usize;
+            // Not zeroed: an instance `fill` leaves unwritten must not pass
+            // for one that happens to be all zeros.
+            let unwritten = TreeInstance {
+                position: [f32::NAN; 3],
+                packed: u32::MAX,
+                sweep: [f32::NAN; 2],
+            };
+            let mut instances = vec![unwritten; total];
+            fill(&ranges, &slices, &mut |at, run| {
+                instances[at..at + run.len()].copy_from_slice(run);
+            });
+            Listed {
+                ids,
+                ranges,
+                instances,
+            }
+        };
+        [list(oak, &picked[0]), list(silhouette, &picked[1])]
     }
 
     /// How many nodes are currently recorded, resident or not -- a white-box
@@ -1098,38 +1430,115 @@ impl TreeArena {
     /// model index -- white-box, for the unit test that pins the
     /// subtraction [`insert`](Self::insert) does.
     #[cfg(test)]
-    fn instances_of(&self, id: NodeId) -> Option<&[(usize, TreeInstance)]> {
-        self.by_node.get(&id).map(|node| node.instances.as_slice())
+    fn instances_of(&self, id: NodeId) -> Option<Vec<(usize, TreeInstance)>> {
+        self.by_node.get(&id).map(|node| {
+            (0..node.ends.len())
+                .flat_map(|h| node.of_height(h).iter().map(move |&i| (h, i)))
+                .collect()
+        })
     }
+}
+
+/// One model's list as [`TreeArena::listed`] gives it.
+#[cfg(test)]
+#[derive(Debug, PartialEq)]
+struct Listed {
+    ids: Vec<NodeId>,
+    ranges: Vec<Range<u32>>,
+    instances: Vec<TreeInstance>,
 }
 
 /// What one resident node contributed: its model, its instances (already
-/// node-relative, [`TreeInstance`]), each with the index of its trunk
-/// height's model, and the culling box enclosing both the node's terrain
-/// and every one of its trees -- `place` in world terms, and `aabb`
-/// relative to the arena's anchor, which is what the frustum tests.
+/// node-relative, [`TreeInstance`]) filed per trunk height, and the culling
+/// box enclosing both the node's terrain and every one of its trees --
+/// `place` in world terms, and `aabb` relative to the arena's anchor, which
+/// is what the frustum tests.
 struct TreeNode {
     model: TreeModel,
-    instances: Vec<(usize, TreeInstance)>,
+    /// Every height's instances, one height after the other, each height's
+    /// in the order its trees were given.
+    instances: Vec<TreeInstance>,
+    /// Per height (in [`TreeShapes::heights`] order), where its instances
+    /// end in `instances`; they begin where the height before ends.
+    ends: Vec<u32>,
     place: NodeBox,
     aabb: crate::culling::Aabb,
+    /// The node's slot in the arena (`node_index`), where how late it
+    /// stands is read ([`TreeArena::prepare`]'s `late`), and the most any of
+    /// its trees sweeps up and down when it does ([`TreePlacement::rise`]
+    /// and [`drop`](TreePlacement::drop), issue #423): how far its culling
+    /// box grows each way while it is late.
+    node_index: u32,
+    max_rise: f32,
+    max_drop: f32,
 }
 
-/// The instances every node in `ids` contributed, per trunk height, each
-/// height's in node order -- what [`TreeArena::prepare`] uploads for one
-/// model once it has decided the set of contributors actually changed.
-fn flatten(
-    by_node: &BTreeMap<NodeId, TreeNode>,
-    ids: &[NodeId],
-    heights: usize,
-) -> Vec<Vec<TreeInstance>> {
-    let mut out = vec![Vec::new(); heights];
-    for id in ids {
-        for &(h, instance) in &by_node[id].instances {
-            out[h].push(instance);
+impl TreeNode {
+    /// The instances the model of height index `h` draws of this node.
+    fn of_height(&self, h: usize) -> &[TreeInstance] {
+        let start = if h == 0 { 0 } else { self.ends[h - 1] };
+        &self.instances[start as usize..self.ends[h] as usize]
+    }
+}
+
+/// **The one visibility pass over the tree-bearing nodes**: every node
+/// whose (tree-inclusive) box `frustum` intersects, per model (oak, then
+/// silhouette) -- its id into `ids` (cleared first, so the caller's `Vec`s
+/// are reused) and the node itself into the returned lists, so writing the
+/// instances looks nothing up again.
+///
+/// `late` grows a late node's box as [`TreeArena::prepare`] says.
+///
+/// `BTreeMap` iteration order is `NodeId`'s `Ord` (level then pos) -- fixed,
+/// so two calls that found the same nodes in view produce identically
+/// ordered lists, which is what makes comparing them a correct "did
+/// anything actually change" test rather than a false negative from pure
+/// reordering.
+fn cull<'a>(
+    by_node: &'a BTreeMap<NodeId, TreeNode>,
+    frustum: &crate::culling::Frustum,
+    late: &[f32],
+    veil: &crate::veil::Veil,
+    ids: [&mut Vec<NodeId>; 2],
+) -> [Vec<&'a TreeNode>; 2] {
+    let [oak_ids, silhouette_ids] = ids;
+    oak_ids.clear();
+    silhouette_ids.clear();
+    // About as many as last time: one allocation each, of pointers.
+    let mut oak = Vec::with_capacity(oak_ids.capacity());
+    let mut silhouette = Vec::with_capacity(silhouette_ids.capacity());
+    for (&id, node) in by_node {
+        let mut aabb = node.aabb;
+        if !late.is_empty() {
+            let r = late.get(node.node_index as usize).copied().unwrap_or(0.0);
+            if r > 0.0 {
+                aabb.max.y += r * node.max_rise;
+                aabb.min.y -= r * node.max_drop;
+            }
+        }
+        if !frustum.intersects_aabb(&aabb) || veil.hides(id) {
+            continue;
+        }
+        match node.model {
+            TreeModel::Oak => {
+                oak_ids.push(id);
+                oak.push(node);
+            }
+            TreeModel::Silhouette => {
+                silhouette_ids.push(id);
+                silhouette.push(node);
+            }
         }
     }
-    out
+    [oak, silhouette]
+}
+
+/// Height index `h`'s instances of every node in `picked`, in their order:
+/// what [`lay_out`] and [`fill`] read a model's list through.
+fn slices_of(picked: &[&TreeNode], h: usize, run: &mut dyn FnMut(&[TreeInstance])) {
+    for node in picked {
+        run(node.of_height(h));
+    }
 }
 
 #[cfg(test)]
@@ -1173,6 +1582,170 @@ mod tests {
                     p(0)
                 );
             }
+        }
+    }
+
+    /// **At rest a tree vertex reads nothing of lateness** (issue #423; the
+    /// review of 2026-12-09, point 4): `trees.wgsl`'s `vs_main`, which draws
+    /// every frame in which no node stands late, and the two functions it
+    /// calls mention neither `node_late` nor the two attributes only the
+    /// sweep reads -- so the resting frame costs a tree vertex what it did
+    /// before the cover pass. `vs_late` reads all three. Read off the
+    /// shader's text, since no pixel shows a read that is multiplied by 0:
+    /// that read was the cover pass's whole cost at rest (`BENCHMARKS.md`
+    /// ¹²⁴), and it was in the one entry point there was.
+    #[test]
+    fn at_rest_a_tree_vertex_reads_nothing_of_lateness() {
+        // A Windows checkout ends its lines with `\r\n`.
+        let wgsl = include_str!("shaders/trees.wgsl").replace("\r\n", "\n");
+        // The code of the function `name`: from its `fn` to the brace that
+        // closes it at the start of a line, comments dropped.
+        let body = |name: &str| -> String {
+            let start = wgsl
+                .find(&format!("fn {name}("))
+                .unwrap_or_else(|| panic!("trees.wgsl has no fn {name}"));
+            let rest = &wgsl[start..];
+            let end = rest.find("\n}\n").expect("the function ends") + 2;
+            rest[..end]
+                .lines()
+                .map(|l| l.split("//").next().unwrap_or(""))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let late_only = ["node_late", "sweep", "upper"];
+        for name in ["vs_main", "stands", "placed"] {
+            let code = body(name);
+            for word in late_only {
+                assert!(
+                    !code.contains(word),
+                    "trees.wgsl: `{name}`, which every resting frame runs, reads `{word}`"
+                );
+            }
+        }
+        let main = body("vs_main");
+        assert!(main.contains("stands(in)") && main.contains("placed(in,"));
+        let late = body("vs_late");
+        for word in late_only {
+            assert!(
+                late.contains(word),
+                "trees.wgsl: `vs_late` reads no `{word}`"
+            );
+        }
+        // And the resting pipeline's layouts hand it neither attribute.
+        for late in [false, true] {
+            let locations: Vec<u32> = crate::render::tree_vertex_layout(late)
+                .attributes
+                .iter()
+                .chain(crate::render::tree_instance_layout(late).attributes)
+                .map(|a| a.shader_location)
+                .collect();
+            assert_eq!(
+                (locations.contains(&8), locations.contains(&9)),
+                (late, late),
+                "late {late}: locations {locations:?}"
+            );
+        }
+    }
+
+    /// **A late node's tree is drawn swept both ways** (issue #423,
+    /// [`mark_upper`]; `trees.wgsl`'s `vs_late`): its marked corners lifted
+    /// by `d` and the others lowered by `e`, every model covers itself
+    /// standing anywhere from `e` under where it stands to `d` above. Every
+    /// vertical line through a block column of a model meets it in one run
+    /// -- its top a face looking up, its foot a face looking down or the
+    /// open trunk's foot -- and swept, in the same run with its top `d`
+    /// higher and its foot `e` lower; every wall lifts its top by `d` and
+    /// lowers its foot by `e`. Goes red with a face that looks down marked,
+    /// a wall's foot marked, or nothing marked.
+    #[test]
+    fn a_late_tree_is_drawn_swept_both_ways() {
+        let (registry, structures, layers) = real_assets();
+        let (oaks, silhouettes) =
+            tree_model_meshes(&registry, &structures, &|n| layers.layer_of(n));
+        let (d, e) = (5.0, 3.0);
+        for (m, mesh) in oaks.iter().chain(&silhouettes).enumerate() {
+            // As `vs_late` moves a corner of a node standing wholly late.
+            let swept = |v: &TreeVertex| v.position[1] + v.upper * d - (1.0 - v.upper) * e;
+            let quads: Vec<Vec<&TreeVertex>> = mesh
+                .indices
+                .chunks(6)
+                .map(|six| {
+                    let mut c = six.to_vec();
+                    c.sort_unstable();
+                    c.dedup();
+                    c.iter().map(|&i| &mesh.vertices[i as usize]).collect()
+                })
+                .collect();
+            let span = |q: &[&TreeVertex], f: &dyn Fn(&TreeVertex) -> f32| {
+                q.iter()
+                    .map(|v| f(v))
+                    .fold((f32::MAX, f32::MIN), |(a, b), y| (a.min(y), b.max(y)))
+            };
+            let mut walls_to_the_foot = 0;
+            let foot = mesh
+                .vertices
+                .iter()
+                .map(|v| v.position[1])
+                .fold(f32::MAX, f32::min);
+            for q in quads.iter().filter(|q| q[0].normal[1] == 0.0) {
+                let (lo, hi) = span(q, &|v| v.position[1]);
+                assert_eq!(
+                    span(q, &swept),
+                    (lo - e, hi + d),
+                    "model {m}: a wall from {lo} to {hi}"
+                );
+                walls_to_the_foot += (lo == foot) as usize;
+            }
+            // The open trunk's foot is closed by its walls: they reach it,
+            // and sink with it.
+            assert!(walls_to_the_foot >= 4, "model {m}: no wall at its foot");
+            let (x0, x1) = span(&mesh.vertices.iter().collect::<Vec<_>>(), &|v| {
+                v.position[0]
+            });
+            let (z0, z1) = span(&mesh.vertices.iter().collect::<Vec<_>>(), &|v| {
+                v.position[2]
+            });
+            let mut lines = 0;
+            for x in x0 as i32..x1 as i32 {
+                for z in z0 as i32..z1 as i32 {
+                    let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
+                    // The flat faces looking up (`1`) or down (`-1`) over
+                    // the line: where, and where swept.
+                    let meets = |ny: f32| -> Vec<(f32, f32)> {
+                        quads
+                            .iter()
+                            .filter(|q| q[0].normal[1] == ny)
+                            .filter(|q| {
+                                let (a, b) = span(q, &|v| v.position[0]);
+                                let (c, e) = span(q, &|v| v.position[2]);
+                                a < px && px < b && c < pz && pz < e
+                            })
+                            .map(|q| (q[0].position[1], swept(q[0])))
+                            .collect()
+                    };
+                    let (ups, downs) = (meets(1.0), meets(-1.0));
+                    if ups.is_empty() && downs.is_empty() {
+                        continue;
+                    }
+                    lines += 1;
+                    assert!(
+                        ups.len() == 1 && downs.len() <= 1,
+                        "model {m}: the line ({px}, {pz}) meets it in more than one run: \
+                         tops {ups:?}, feet {downs:?}"
+                    );
+                    let (top, top_swept) = ups[0];
+                    // No face looking down: the trunk's open foot, which
+                    // its walls take down with them (above).
+                    let (bottom, bottom_swept) = downs.first().copied().unwrap_or((foot, foot - e));
+                    assert!(bottom < top, "model {m} at ({px}, {pz})");
+                    assert_eq!(
+                        (bottom_swept, top_swept),
+                        (bottom - e, top + d),
+                        "model {m}: the line ({px}, {pz}), {bottom} to {top}"
+                    );
+                }
+            }
+            assert!(lines >= 9, "model {m}: {lines} lines through it");
         }
     }
 
@@ -1378,6 +1951,8 @@ mod tests {
             base,
             height: 5,
             morph: 0,
+            rise: 0,
+            drop: 0,
         }
     }
 
@@ -1508,11 +2083,15 @@ mod tests {
             base: [15, 4, 2],
             height: 6,
             morph: 3,
+            rise: 0,
+            drop: 0,
         };
         let sunk = TreePlacement {
             base: [1, 1, 1],
             height: 4,
             morph: -5,
+            rise: 0,
+            drop: 0,
         };
         arena.insert(id, 0, [0; 3], TreeModel::Oak, vec![tall, sunk], node_aabb);
         let stored = arena.aabb_of(id).expect("just inserted");
@@ -1582,23 +2161,26 @@ mod tests {
                     base: [200, 12, -60],
                     height: 6,
                     morph: -2,
+                    rise: 0,
+                    drop: 0,
                 },
                 TreePlacement {
                     base: [255, 9, -1],
                     height: 4,
                     morph: 0,
+                    rise: 0,
+                    drop: 0,
                 },
             ],
             node_local_aabb,
         );
+        // Filed per trunk height (#392), so the shorter tree comes first.
         assert_eq!(
             arena.instances_of(id),
-            Some(
-                &[
-                    (2, TreeInstance::new([8.0, 12.0, 4.0], 17, 2, -2)),
-                    (0, TreeInstance::new([63.0, 9.0, 63.0], 17, 2, 0)),
-                ][..]
-            )
+            Some(vec![
+                (0, TreeInstance::new([63.0, 9.0, 63.0], 17, 2, 0)),
+                (2, TreeInstance::new([8.0, 12.0, 4.0], 17, 2, -2)),
+            ])
         );
         let stored = arena.aabb_of(id).expect("just inserted");
         assert_eq!(
@@ -1631,11 +2213,15 @@ mod tests {
                 base: [origin[0] + 37, 81, origin[2] + 99],
                 height: 6,
                 morph: 0,
+                rise: 0,
+                drop: 0,
             },
             TreePlacement {
                 base: [origin[0] + 127, 140, origin[2]],
                 height: 4,
                 morph: 0,
+                rise: 0,
+                drop: 0,
             },
         ];
         let id = NodeId {
@@ -1695,5 +2281,177 @@ mod tests {
         arena.set_standin(3, TreeModel::Silhouette, Vec::new());
         assert_eq!(arena.standin_trees(), 0);
         assert!(arena.standin_instances().iter().all(Vec::is_empty));
+    }
+
+    /// A small deterministic generator (SplitMix64): the pinning test's
+    /// thousand frusta are the same thousand on every machine and run.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        /// In `lo..hi`.
+        fn range(&mut self, lo: i32, hi: i32) -> i32 {
+            lo + (self.next() % (hi - lo) as u64) as i32
+        }
+
+        /// In `-1.0..1.0`.
+        fn unit(&mut self) -> f32 {
+            (self.next() >> 40) as f32 / (1u64 << 23) as f32 - 1.0
+        }
+    }
+
+    /// One node of [`a_forest`], as the test gave it to the arena.
+    struct Given {
+        id: NodeId,
+        index: u32,
+        origin: [i32; 3],
+        model: TreeModel,
+        trees: Vec<TreePlacement>,
+    }
+
+    /// 400 nodes around the origin, 64 blocks a side, of both models and
+    /// all three trunk heights, some with no trees at all -- about what
+    /// stands around a player -- and what each was given.
+    fn a_forest(rng: &mut Rng) -> (TreeArena, Vec<Given>) {
+        let shapes = TreeShapes {
+            heights: 4..=6,
+            canopy_radius: 2,
+        };
+        let mut arena = TreeArena::new(shapes, crate::anchor::ORIGIN);
+        let mut given = Vec::new();
+        let places = (-10i32..10).flat_map(|x| (-10i32..10).map(move |z| (x, z)));
+        for (index, (x, z)) in places.enumerate() {
+            let level = if x.abs().max(z.abs()) > 6 { 3 } else { 1 };
+            let id = NodeId {
+                level,
+                pos: [x, 0, z],
+            };
+            let origin = [x * 64, rng.range(-8, 8), z * 64];
+            let trees: Vec<TreePlacement> = (0..rng.range(0, 12))
+                .map(|_| TreePlacement {
+                    base: [
+                        origin[0] + rng.range(0, 64),
+                        origin[1] + rng.range(0, 24),
+                        origin[2] + rng.range(0, 64),
+                    ],
+                    height: rng.range(4, 7),
+                    morph: rng.range(-3, 4),
+                    rise: 0,
+                    drop: 0,
+                })
+                .collect();
+            let model = if level == 3 {
+                TreeModel::Silhouette
+            } else {
+                TreeModel::Oak
+            };
+            arena.insert(
+                id,
+                index as u32,
+                origin,
+                model,
+                trees.clone(),
+                crate::culling::Aabb::new(glam::Vec3::ZERO, glam::vec3(64.0, 24.0, 64.0)),
+            );
+            given.push(Given {
+                id,
+                index: index as u32,
+                origin,
+                model,
+                trees,
+            });
+        }
+        (arena, given)
+    }
+
+    /// A camera somewhere in the forest looking somewhere.
+    fn a_frustum(rng: &mut Rng) -> crate::culling::Frustum {
+        let eye = glam::vec3(
+            rng.unit() * 300.0,
+            10.0 + rng.unit() * 40.0,
+            rng.unit() * 300.0,
+        );
+        let look = glam::vec3(rng.unit(), rng.unit() * 0.6, rng.unit());
+        let look = if look.length() < 0.1 {
+            glam::Vec3::X
+        } else {
+            look
+        };
+        crate::culling::Frustum::from_view_proj(crate::CameraUniform::look_view_proj(
+            16.0 / 9.0,
+            eye,
+            look,
+        ))
+    }
+
+    /// **The list is the one the old flatten made, over 1,000 frusta**
+    /// (#392's test (b), `ARCHITECTURE.md` Rule 6: written against the
+    /// two-step `prepare` -- a visibility pass collecting ids, then
+    /// `flatten` looking each id up again and pushing its instances per
+    /// height -- before that was rewritten, and unchanged by the rewrite).
+    /// What is drawn is worked out here from what the test itself gave the
+    /// arena, by the rule and with nothing of the arena's but each node's
+    /// box: per model, the nodes whose box the frustum intersects, in
+    /// `NodeId` order; per trunk height, those nodes' trees of that height
+    /// in the order given; each relative to its node, with its slot and
+    /// morph. The contributing ids, each height's range and every instance
+    /// in buffer order must be exactly that.
+    #[test]
+    fn the_list_is_the_one_the_old_flatten_made_over_1000_frusta() {
+        let mut rng = Rng(392);
+        let (arena, mut given) = a_forest(&mut rng);
+        given.sort_by_key(|g| g.id);
+        let (mut partial, mut compared) = (0, 0);
+        for round in 0..1000 {
+            let frustum = a_frustum(&mut rng);
+            let listed = arena.listed(&frustum);
+            for (model, listed) in [TreeModel::Oak, TreeModel::Silhouette].iter().zip(&listed) {
+                let seen: Vec<&Given> = given
+                    .iter()
+                    .filter(|g| g.model == *model && !g.trees.is_empty())
+                    .filter(|g| frustum.intersects_aabb(&arena.aabb_of(g.id).expect("resident")))
+                    .collect();
+                let ids: Vec<NodeId> = seen.iter().map(|g| g.id).collect();
+                let mut ranges = Vec::new();
+                let mut instances = Vec::new();
+                for height in 4..=6 {
+                    let start = instances.len() as u32;
+                    for g in &seen {
+                        for t in g.trees.iter().filter(|t| t.height == height) {
+                            let rel = [
+                                (t.base[0] - g.origin[0]) as f32,
+                                (t.base[1] - g.origin[1]) as f32,
+                                (t.base[2] - g.origin[2]) as f32,
+                            ];
+                            instances.push(TreeInstance::new(rel, g.index, g.id.level, t.morph));
+                        }
+                    }
+                    ranges.push(start..instances.len() as u32);
+                }
+                let of_model = given.iter().filter(|g| g.model == *model).count();
+                partial += usize::from(!ids.is_empty() && ids.len() < of_model / 2);
+                compared += instances.len();
+                assert_eq!(
+                    *listed,
+                    Listed {
+                        ids,
+                        ranges,
+                        instances
+                    },
+                    "frustum {round}, {model:?}"
+                );
+            }
+        }
+        // The frusta are worth the name: most see some of the nodes, and
+        // the lists compared are not empty ones.
+        assert!(partial > 1500, "only {partial} of 2,000 lists were partial");
+        assert!(compared > 100_000, "{compared} instances compared");
     }
 }
