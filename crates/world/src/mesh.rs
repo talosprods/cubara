@@ -22,8 +22,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use cubara_voxel::{
-    build_node_bounded, Aabb, Beside, BlockRegistry, ChunkCoord, Mesh, MeshContext, MorphColumns,
-    NodeChunk, ParentFaces, ParentView,
+    build_node_bounded, Aabb, Beside, BlockRegistry, ChunkCoord, Envelope, LateCover, Mesh,
+    MeshContext, MorphColumns, NodeChunk, ParentFaces, ParentView,
 };
 
 use crate::node::{desired_nodes, NodeKey, RingSchedule};
@@ -48,6 +48,13 @@ pub struct NodeGeometry {
     /// subtracted from it exactly.
     pub origin: [i32; 3],
     pub scale: f32,
+    /// What the node draws over its tops when it is drawn late (issue #423;
+    /// `docs/PHASE3_ARCHITECTURE.md` §9.25): the cover pass's own copy of
+    /// the corners of every top face that rises
+    /// ([`cubara_voxel::LateCover`]), 88 bytes a top. Read off the mesher's
+    /// whole quads, before `mesh` is made watertight. Empty at level 0 and
+    /// for a node none of whose tops rise.
+    pub late_cover: LateCover,
 }
 
 impl NodeGeometry {
@@ -100,16 +107,34 @@ pub struct BuiltNode {
 pub struct NodeTree {
     pub site: TreeSite,
     pub morph: i32,
+    /// How far the tree sweeps up when its node is drawn late (issue #423;
+    /// `docs/PHASE3_ARCHITECTURE.md` §9.25): the envelope of the cell its
+    /// trunk stands on (`WorldSnapshot::cell_envelope`, what the node's top
+    /// face there rises to) less the top it stands on, in blocks. No finer
+    /// level stands the tree higher than that.
+    pub rise: i32,
+    /// How far the tree sweeps **down** when its node is drawn late (the
+    /// review of 2026-12-09 on #484): the top it stands on less the lowest
+    /// column of its trunk's cell (`WorldSnapshot::cell_floor`), in blocks.
+    /// The same site at a finer level stands on that level's top for its
+    /// cell -- a mean of fewer columns, on a slope as often under this
+    /// node's as over it -- and no finer level stands it lower than the
+    /// cell's lowest column. Swept up alone, the late tree left a finer
+    /// tree's lowest leaves bare wherever that one stood lower.
+    pub drop: i32,
 }
 
 /// The trees `node` draws as instances ([`NodeTree`]), their morph read off
 /// `columns` -- the node's own [`MorphColumns`], the ones its mesh is built
-/// with -- or worked out here where `columns` is not given.
+/// with -- and their rise and drop off `envelope` -- the node's own
+/// ([`NodeChunk::envelope`], what its top faces rise to, and its cells'
+/// lowest columns) -- or each worked out here where it is not given.
 pub fn node_trees(
     world: &WorldSnapshot,
     node: NodeKey,
     blocks: TerrainBlocks,
     columns: Option<&MorphColumns>,
+    envelope: Option<&Envelope>,
 ) -> Vec<NodeTree> {
     let sites = world.node_trees(node, blocks);
     if sites.is_empty() {
@@ -142,7 +167,28 @@ pub fn node_trees(
                 );
                 target - top
             });
-            NodeTree { site, morph }
+            // The face row over the highest column of the trunk's cell, in
+            // the node's rows (its top + 1), as the node's top face there
+            // rises to it.
+            let (cx, cz) = ((site.x - ox).div_euclid(w), (site.z - oz).div_euclid(w));
+            let face = envelope.map_or_else(
+                || world.cell_envelope(ox + cx * w, oz + cz * w, w) + 1,
+                |e| e.row(cx, cz) + oy,
+            );
+            let rise = (face - site.base).max(0);
+            // And the face row over the cell's lowest column: where the
+            // same tree stands at most this far under this node's.
+            let floor = envelope.map_or_else(
+                || world.cell_floor(ox + cx * w, oz + cz * w, w) + 1,
+                |e| e.floor(cx, cz) + oy,
+            );
+            let drop = (site.base - floor).max(0);
+            NodeTree {
+                site,
+                morph,
+                rise,
+                drop,
+            }
         })
         .collect()
 }
@@ -208,7 +254,8 @@ fn build_node_with(
     // right along with a `None` geometry anyway, so computing it here for a
     // sky node would be silently thrown away, not wrong.
     let trees = if node.level >= 1 && geometry.is_some() {
-        node_trees(world, node, blocks, columns.as_ref())
+        let envelope = chunk.as_ref().and_then(|c| c.envelope());
+        node_trees(world, node, blocks, columns.as_ref(), envelope.as_ref())
     } else {
         Vec::new()
     };
@@ -461,6 +508,16 @@ fn mesh_chunk_with(
     let (geometry, water) =
         mesh_faces_with(world, registry, layer_of, node, blocks, chunk, columns);
     let geometry = geometry.map(|mut geometry| {
+        // What its top faces rise to when it is drawn late (issue #423, §9.25):
+        // the envelope its generation worked out (`AnisoChunk::with_envelope`),
+        // and the cover's own copy of the corners of the tops that rise. Read
+        // off the mesher's whole quads, here, before the watertight pass turns
+        // their corner bits into seal directions and fans the ones it splits;
+        // `LateCover::of` reads neither, so the order is not what keeps it
+        // right (`the_cover_is_the_whole_quads_whatever_the_watertight_pass_split`).
+        if let Some(envelope) = chunk.envelope() {
+            geometry.late_cover = LateCover::of(&geometry.mesh, &envelope);
+        }
         geometry.mesh = WATERTIGHT.drawn(node.level, geometry.mesh);
         geometry
     });
@@ -582,6 +639,7 @@ fn mesh_faces_with(
         local_aabb,
         origin,
         scale,
+        late_cover: LateCover::default(),
     });
     (geometry, built.water)
 }
@@ -1325,6 +1383,367 @@ mod tests {
         assert!(
             mismatched > 100,
             "only {mismatched} of {checked} cells differ: the test sees nothing"
+        );
+    }
+
+    /// **A coarse node carries the world's envelope, and its cover rises to
+    /// it** (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.25): the nodes of
+    /// levels 1 to 3 holding the surface of #432's steep mountain. Each
+    /// column's envelope row is the face row over the highest column of its
+    /// cell (`WorldSnapshot::cell_envelope`), and the cover the game's
+    /// mesher hands over holds every top face that rises -- to the highest
+    /// row it covers, with its extent at every corner and each corner on
+    /// the side of the quad it stands on -- and no other. Goes red if the
+    /// generation hands over another rule's top or the cover takes a merged
+    /// face's first cell instead of its highest.
+    ///
+    /// **Only a column's own top rises, and every one that must does** (the
+    /// review of 2026-12-09): a top face under its columns' own tops -- a
+    /// cave's floor -- has no cover (`under`, counted; the rule itself is
+    /// pinned on a made fixture, `only_a_columns_own_top_rises`), and over
+    /// every cell whose own top lies in the node and under its envelope a
+    /// cover stands from that top to the envelope -- in the node holding
+    /// the surface here and in the one under it, which holds the surface
+    /// down the slope. Goes red with the tops' rows read a block off (the
+    /// surface loses its cover).
+    #[test]
+    fn a_coarse_node_rises_to_the_worlds_envelope() {
+        let world = World::new();
+        let snapshot = world.snapshot();
+        let registry = test_registry();
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let (px, pz) = (336 * 16, 213 * 16);
+        let (mut tops, mut rising, mut under, mut held) = (0, 0, 0, 0);
+        for (level, below) in (1..=3u32).flat_map(|l| [(l, 0), (l, 1)]) {
+            let extent = 16 << level;
+            let y = snapshot.surface_height(px, pz);
+            // The node holding the surface here, and the one under it.
+            let node = NodeKey::new(
+                level,
+                [
+                    px.div_euclid(extent),
+                    y.div_euclid(extent) - below,
+                    pz.div_euclid(extent),
+                ],
+            );
+            if below == 1 && snapshot.node_at(node, blocks).is_none() {
+                continue;
+            }
+            let chunk = snapshot
+                .node_at(node, blocks)
+                .expect("the node holding the surface has ground");
+            let envelope = chunk
+                .envelope()
+                .expect("a coarse node carries its envelope");
+            let [ox, oy, oz] = node.world_origin();
+            let cell = node.extent_chunks();
+            assert_eq!((envelope.n, envelope.cell), (16, cell));
+            for z in 0..16 {
+                for x in 0..16 {
+                    let (cx, cz) = (ox + x * cell, oz + z * cell);
+                    let want = snapshot.cell_envelope(cx, cz, cell) + 1 - oy;
+                    assert_eq!(envelope.row(x, z), want, "level {level}, column ({x}, {z})");
+                    assert_eq!(
+                        envelope.top(x, z),
+                        snapshot.cell_surface_height(cx, cz, cell) + 1 - oy,
+                        "level {level}, column ({x}, {z}): its own top"
+                    );
+                    assert_eq!(
+                        envelope.floor(x, z),
+                        snapshot.cell_floor(cx, cz, cell) + 1 - oy,
+                        "level {level}, column ({x}, {z}): its lowest column"
+                    );
+                }
+            }
+            let Some(geometry) = mesh_node(&snapshot, &registry, &|_| 0, node, blocks) else {
+                assert_eq!(below, 1, "the node holding the surface is drawn");
+                continue;
+            };
+            // What rises, from the mesher's whole quads: per top its four
+            // corners as `(place, side)` in the cover's order, its extent
+            // and its rise.
+            let faces = mesh_node_faces(&snapshot, &registry, &|_| 0, node, blocks)
+                .expect("a drawn node has faces");
+            // Every cover as a box: its footprint, its row and its rise.
+            let mut boxes = Vec::new();
+            assert!(
+                faces.late_cover.is_empty(),
+                "the faces alone carry no cover"
+            );
+            let mut want = Vec::new();
+            for quad in faces.mesh.quads() {
+                if quad[0].face() != cubara_voxel::Face::PosY {
+                    continue;
+                }
+                tops += 1;
+                let span = |f: fn(&cubara_voxel::Vertex) -> u32| {
+                    (
+                        quad.iter().map(f).min().unwrap(),
+                        quad.iter().map(f).max().unwrap(),
+                    )
+                };
+                let ((x0, x1), (z0, z1)) = (span(|v| v.x()), span(|v| v.z()));
+                let row = quad[0].y() as i32;
+                let c = cell as u32;
+                // Over the cells it is the top of; none, and it is a cave's
+                // floor, which does not rise.
+                let Some(highest) = (z0 / c..z1 / c)
+                    .flat_map(|z| (x0 / c..x1 / c).map(move |x| (x, z)))
+                    .filter(|&(x, z)| row >= envelope.top(x as i32, z as i32))
+                    .map(|(x, z)| envelope.row(x as i32, z as i32))
+                    .max()
+                else {
+                    under += 1;
+                    continue;
+                };
+                let rise = (highest - row).max(0) as u32;
+                if rise == 0 {
+                    continue;
+                }
+                rising += 1;
+                boxes.push(((x0, x1), (z0, z1), row, rise as i32));
+                let y = quad[0].y();
+                for (high_z, high_x) in [(false, false), (true, false), (true, true), (false, true)]
+                {
+                    let place = (
+                        if high_x { x1 } else { x0 },
+                        y,
+                        if high_z { z1 } else { z0 },
+                    );
+                    want.push((place, (high_z, high_x), (z1 - z0, x1 - x0), rise));
+                }
+            }
+            let got: Vec<_> = geometry
+                .late_cover
+                .vertices
+                .iter()
+                .map(|v| (v.position(), v.high(), v.extent(), v.rise()))
+                .collect();
+            assert_eq!(
+                got, want,
+                "level {level}: every top that rises, by its own corners"
+            );
+            assert_eq!(geometry.late_cover.indices.len(), want.len() / 4 * 6);
+            // Every cell whose own top lies in this node and under its
+            // envelope has a cover standing from that top to the envelope:
+            // the ground the sky sees is raised, all of it.
+            for z in 0..16 {
+                for x in 0..16 {
+                    let (top, high) = (envelope.top(x, z), envelope.row(x, z));
+                    if !(1..=extent).contains(&top) || high <= top {
+                        continue;
+                    }
+                    let (bx, bz) = ((x * cell) as u32, (z * cell) as u32);
+                    assert!(
+                        boxes.iter().any(|&((x0, x1), (z0, z1), row, rise)| {
+                            (x0..x1).contains(&bx)
+                                && (z0..z1).contains(&bz)
+                                && row == top
+                                && row + rise >= high
+                        }),
+                        "level {level}, column ({x}, {z}): its top at row {top} has no cover \
+                         up to {high}"
+                    );
+                    held += 1;
+                }
+            }
+        }
+        assert!(
+            tops > 100 && rising * 4 > tops,
+            "{rising} of {tops} tops rise"
+        );
+        println!("{under} tops under their columns' own, {held} cells held");
+        assert!(
+            held > 100,
+            "{held} cells whose own top is held to its envelope"
+        );
+    }
+
+    /// **The cover is the whole quads', whatever the watertight pass split**
+    /// (collision 3 of #484's parking note; §9.25): over the same mountain,
+    /// with every T-junction split ([`Watertight::SplitAll`], the variant
+    /// that splits most), tops that rise are among the quads the pass fans
+    /// into more triangles and whose corner bits it turns into seal
+    /// directions -- and the cover read off that drawn mesh is the one the
+    /// game hands over, read off the whole quads. Goes red if the cover is
+    /// read six indices at a time or a corner's side off its corner bits.
+    #[test]
+    fn the_cover_is_the_whole_quads_whatever_the_watertight_pass_split() {
+        let world = World::new();
+        let snapshot = world.snapshot();
+        let registry = test_registry();
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let (px, pz) = (336 * 16, 213 * 16);
+        let (mut turned, mut split, mut covered) = (0, 0, 0);
+        for level in 1..=3u32 {
+            let extent = 16 << level;
+            let ground = snapshot.surface_height(px, pz).div_euclid(extent);
+            for (dx, dy, dz) in [(0, 0, 0), (1, 0, 0), (0, 0, 1), (-1, 0, 0), (0, -1, 0)] {
+                let node = NodeKey::new(
+                    level,
+                    [
+                        px.div_euclid(extent) + dx,
+                        ground + dy,
+                        pz.div_euclid(extent) + dz,
+                    ],
+                );
+                let Some(chunk) = snapshot.node_at(node, blocks) else {
+                    continue;
+                };
+                let (Some(envelope), Some(faces), Some(game)) = (
+                    chunk.envelope(),
+                    mesh_node_faces(&snapshot, &registry, &|_| 0, node, blocks),
+                    mesh_node(&snapshot, &registry, &|_| 0, node, blocks),
+                ) else {
+                    continue;
+                };
+                let whole = LateCover::of(&faces.mesh, &envelope);
+                assert_eq!(game.late_cover, whole, "{node:?}: the game's cover");
+                let drawn = Watertight::SplitAll.drawn(level, faces.mesh);
+                assert_eq!(
+                    LateCover::of(&drawn, &envelope),
+                    whole,
+                    "{node:?}: read off the drawn mesh"
+                );
+                assert_eq!(
+                    LateCover::of(&game.mesh, &envelope),
+                    whole,
+                    "{node:?}: read off the game's own drawn mesh"
+                );
+                covered += whole.tops();
+                // How much of the hazard this node shows: rising tops whose
+                // corner bits the pass turned, and whose edges it split.
+                let rises: std::collections::BTreeSet<(u32, u32, u32)> =
+                    whole.vertices.chunks(4).map(|q| q[0].position()).collect();
+                let before = mesh_node_faces(&snapshot, &registry, &|_| 0, node, blocks)
+                    .expect("meshed a moment ago")
+                    .mesh;
+                for (k, (a, b)) in before.quads().zip(drawn.quads()).enumerate() {
+                    let low = a
+                        .iter()
+                        .map(|v| (v.x(), v.y(), v.z()))
+                        .min_by_key(|&(x, _, z)| (z, x))
+                        .unwrap();
+                    if a[0].face() != cubara_voxel::Face::PosY || !rises.contains(&low) {
+                        continue;
+                    }
+                    turned += a.iter().zip(b).any(|(a, b)| a.corner() != b.corner()) as u32;
+                    let base = 4 * k as u32;
+                    let triangles = drawn
+                        .indices
+                        .chunks(3)
+                        .filter(|t| t.iter().any(|&i| (base..base + 4).contains(&i)))
+                        .count();
+                    split += (triangles > 2) as u32;
+                }
+            }
+        }
+        println!("{covered} rising tops, {turned} with a corner the pass turned, {split} split");
+        assert!(
+            covered > 100 && turned > 0 && split > 0,
+            "of {covered} tops that rise, the pass turned the corner bits of {turned} and split {split}: \
+             the fixture must show both"
+        );
+    }
+
+    /// **A coarse node's tree sweeps up to its trunk's cell's envelope**
+    /// (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.25): over the hills
+    /// round spawn, every tree a node of levels 1 to 3 draws carries the
+    /// face row over the highest column of the cell its trunk stands on,
+    /// less its foot -- what the node's top face there rises to. Read off
+    /// the node's own envelope as a mesh job does (`build_node`), and the
+    /// same worked out from the world where none is given. Goes red if a
+    /// tree reads another cell or another rule, or rises by nothing.
+    #[test]
+    fn a_coarse_nodes_trees_rise_to_their_cells_envelope() {
+        let world = World::new();
+        let snapshot = world.snapshot();
+        let registry = test_registry();
+        let ground = TerrainBlocks::from_registry(&registry);
+        let blocks = TerrainBlocks {
+            oak: Some(crate::worldgen::Oak {
+                log: ground.stone,
+                leaves: ground.stone,
+                grows_on: ground.grass,
+                height: (4, 6),
+                canopy_radius: 2,
+                density: 2,
+            }),
+            ..ground
+        };
+        let (mut trees, mut rising, mut dropping, mut lower) = (0, 0, 0, 0);
+        for (px, pz) in [(0i32, 0i32), (300, -200), (-250, 350), (640, 640)] {
+            for level in 1..=3u32 {
+                let extent = 16 << level;
+                let node = NodeKey::new(
+                    level,
+                    [
+                        px.div_euclid(extent),
+                        snapshot.surface_height(px, pz).div_euclid(extent),
+                        pz.div_euclid(extent),
+                    ],
+                );
+                let built = build_node(&snapshot, &registry, &|_| 0, node, blocks);
+                if built.geometry.is_none() {
+                    continue;
+                }
+                let worked_out = node_trees(&snapshot, node, blocks, None, None);
+                assert_eq!(
+                    built
+                        .trees
+                        .iter()
+                        .map(|t| (t.site, t.rise, t.drop))
+                        .collect::<Vec<_>>(),
+                    worked_out
+                        .iter()
+                        .map(|t| (t.site, t.rise, t.drop))
+                        .collect::<Vec<_>>(),
+                    "level {level} at ({px}, {pz}): its own envelope against the world's"
+                );
+                let w = node.extent_chunks();
+                for t in &built.trees {
+                    let (x0, z0) = (t.site.x.div_euclid(w) * w, t.site.z.div_euclid(w) * w);
+                    let want = (snapshot.cell_envelope(x0, z0, w) + 1 - t.site.base).max(0);
+                    assert_eq!(t.rise, want, "level {level}: {:?}", t.site);
+                    // And down to its cell's lowest column: the same site
+                    // at a finer level stands no lower.
+                    let want = (t.site.base - (snapshot.cell_floor(x0, z0, w) + 1)).max(0);
+                    assert_eq!(t.drop, want, "level {level}: {:?} sweeps down", t.site);
+                    // Where every finer level stands this tree, by its own
+                    // top for the trunk's cell: inside the sweep.
+                    let mut finer = w / 2;
+                    while finer >= 1 {
+                        let foot = snapshot.cell_surface_height(
+                            t.site.x.div_euclid(finer) * finer,
+                            t.site.z.div_euclid(finer) * finer,
+                            finer,
+                        ) + 1;
+                        assert!(
+                            (t.site.base - t.drop..=t.site.base + t.rise).contains(&foot),
+                            "level {level}: {:?} stands at {foot} in cells {finer} wide, \
+                             outside its sweep of -{} to +{}",
+                            t.site,
+                            t.drop,
+                            t.rise
+                        );
+                        lower += (foot < t.site.base) as u32;
+                        finer /= 2;
+                    }
+                    trees += 1;
+                    rising += (t.rise > 0) as u32;
+                    dropping += (t.drop > 0) as u32;
+                }
+            }
+        }
+        assert!(
+            trees > 20 && rising * 4 > trees,
+            "{rising} of {trees} trees rise"
+        );
+        // The case the drop exists for is not a corner: trees that sweep
+        // down, and finer levels standing a tree under the coarse one.
+        assert!(
+            dropping * 4 > trees && lower > 0,
+            "{dropping} of {trees} trees sweep down; {lower} finer feet stand lower"
         );
     }
 

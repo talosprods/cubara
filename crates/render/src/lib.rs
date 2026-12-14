@@ -33,6 +33,7 @@ mod gpu_timer;
 pub mod haze;
 pub mod headless;
 pub mod instance;
+pub mod late;
 pub mod materials;
 pub mod panel;
 pub mod profiling;
@@ -45,7 +46,8 @@ pub mod water;
 
 pub use anchor::Anchor;
 pub use arena::{
-    faces_facing, node_floor, ArenaCapacity, ArenaUsage, ChunkArena, LiftFlush, MeshedNode, NodeId,
+    faces_facing, node_floor, node_lifted, ArenaCapacity, ArenaUsage, ChunkArena, LiftFlush,
+    MeshedNode, NodeId,
 };
 pub use culling::{Aabb, Frustum};
 pub use dissolve::{Transition, DITHER_FADE};
@@ -78,7 +80,7 @@ pub use scene::{
 pub use text::TextRenderer;
 pub use trees::{
     build_oak_mesh, build_silhouette_mesh, oak_shades, tree_model_meshes, StandInDraw, TreeArena,
-    TreeInstance, TreeModel, TreeModelMesh, TreePlacement, TreeShapes, TreeVertex,
+    TreeInstance, TreeModel, TreeModelMesh, TreePlacement, TreeShapes, TreeVertex, TreeWork,
 };
 pub use uploads::Leaving;
 pub use water::{WaterArena, WaterMesh, WaterUsage, WaterView};

@@ -159,6 +159,7 @@ fn meshed(built: &BuiltNode) -> Option<MeshedNode> {
             indices: g.mesh.indices.clone(),
             face_indices: g.mesh.face_indices,
         },
+        late_cover: cubara_voxel::LateCover::default(),
         local_aabb: g.local_aabb,
         trees: tree_placements(&built.trees),
         tree_model: tree_model_for(built.node.level),

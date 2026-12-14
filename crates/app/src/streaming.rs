@@ -50,12 +50,14 @@ use crate::ring_schedule::Rings;
 
 /// The distance morph's bands for the game's ring schedule and squash
 /// (issue #380's study; `cubara_world::morph`): what the renderer moves
-/// each level's vertices to their parent's height over.
+/// each level's vertices to their parent's height over. The tests' short
+/// hand: the game and the flights hand theirs over by [`set_lod_bands`].
+#[cfg(test)]
 pub(crate) fn morph_params() -> cubara_render::MorphParams {
     morph_params_for(node::DEFAULT_RING_SCHEDULE, VERTICAL_LOD_SQUASH)
 }
 
-/// [`morph_params`] for any ring schedule.
+/// The distance morph's bands for any ring schedule and squash.
 pub(crate) fn morph_params_for(
     schedule: &node::RingSchedule,
     squash: i32,
@@ -66,6 +68,50 @@ pub(crate) fn morph_params_for(
         squash: squash as f32,
         shift: cubara_world::morph::vertical_shift_blocks(squash),
     }
+}
+
+/// **The bands a renderer draws and picks its late nodes by**, for a ring
+/// schedule, a squash and how detail swaps are shown: `(drawn, late)`.
+///
+/// - `drawn` ([`cubara_render::Renderer::set_morph`]): the distance morph's
+///   bands where the transition is the morph and it was not turned off
+///   (`--no-morph`); off otherwise -- dissolving, every level stands at its
+///   own heights.
+/// - `late` ([`cubara_render::Renderer::set_late_bands`]): the schedule's
+///   bands **always**. A coarse node still drawn where the selection has
+///   split it is late whatever the frame draws, and the cover pass stands it
+///   over what should have replaced it (issue #423). As first written the
+///   cover read the drawn bands alone, so under `--transition dither` and
+///   `--no-morph` nothing ever stood late and a slow machine showed sky
+///   through land again, with no test red.
+pub(crate) fn lod_bands(
+    schedule: &node::RingSchedule,
+    squash: i32,
+    morph: bool,
+    transition: cubara_render::Transition,
+) -> (cubara_render::MorphParams, cubara_render::MorphParams) {
+    let bands = morph_params_for(schedule, squash);
+    let drawn = if morph && transition == cubara_render::Transition::Morph {
+        bands
+    } else {
+        cubara_render::MorphParams::OFF
+    };
+    (drawn, bands)
+}
+
+/// Hand `renderer` [`lod_bands`]: the one place the game's window and the
+/// flight harness set what is morphed and what stands late, so neither can
+/// set one and forget the other.
+pub(crate) fn set_lod_bands(
+    renderer: &mut cubara_render::Renderer,
+    schedule: &node::RingSchedule,
+    squash: i32,
+    morph: bool,
+    transition: cubara_render::Transition,
+) {
+    let (drawn, late) = lod_bands(schedule, squash, morph, transition);
+    renderer.set_morph(drawn);
+    renderer.set_late_bands(late);
 }
 
 /// How far the voxel nodes reach, in chunks: the outer edge of
@@ -1124,6 +1170,8 @@ pub(crate) fn tree_placements(
             base: [t.site.x, t.site.base, t.site.z],
             height: t.site.height,
             morph: t.morph,
+            rise: t.rise,
+            drop: t.drop,
         })
         .collect()
 }
@@ -1164,6 +1212,7 @@ pub(crate) fn to_meshed_node(built: BuiltNode) -> Option<MeshedNode> {
             origin: built.node.world_origin(),
             scale: (1u32 << built.node.level) as f32,
             mesh: cubara_voxel::Mesh::default(),
+            late_cover: Default::default(),
             local_aabb: cubara_render::Aabb::new(glam::Vec3::ZERO, glam::Vec3::ZERO),
             trees: Vec::new(),
             tree_model,
@@ -1176,6 +1225,7 @@ pub(crate) fn to_meshed_node(built: BuiltNode) -> Option<MeshedNode> {
         origin: geometry.origin,
         scale: geometry.scale,
         mesh: geometry.mesh,
+        late_cover: geometry.late_cover,
         local_aabb: geometry.local_aabb,
         trees: tree_placements(&built.trees),
         tree_model,
@@ -2871,16 +2921,28 @@ mod tests {
                 canopy_radius: 2,
             },
             morph,
+            rise: morph.abs() + 1,
+            drop: 0,
         };
         let placed = tree_placements(&[tree(10, -20, 31, 4, -2), tree(-7, 3, 55, 6, 3)]);
         assert_eq!(placed.len(), 2);
         assert_eq!(
-            (placed[0].base, placed[0].height, placed[0].morph),
-            ([10, 31, -20], 4, -2)
+            (
+                placed[0].base,
+                placed[0].height,
+                placed[0].morph,
+                placed[0].rise
+            ),
+            ([10, 31, -20], 4, -2, 3)
         );
         assert_eq!(
-            (placed[1].base, placed[1].height, placed[1].morph),
-            ([-7, 55, 3], 6, 3)
+            (
+                placed[1].base,
+                placed[1].height,
+                placed[1].morph,
+                placed[1].rise
+            ),
+            ([-7, 55, 3], 6, 3, 4)
         );
     }
 
