@@ -345,6 +345,8 @@ fn at_level(node: MeshedNode, level: u32) -> MeshedNode {
 
 #[test]
 fn an_on_time_swap_shows_nothing_while_it_slides() {
+    // First, so it drops last -- after the device and queue it protects.
+    let _gpu = gpu_lifecycle::lock();
     // A slab standing a block above the ground in front of it, its wall
     // toward the camera about ten blocks off: a block of wall is some 30
     // pixel rows here, two to a texel, so a texture moved by any part of a

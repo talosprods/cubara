@@ -3761,8 +3761,8 @@ from its parent appears on one frame. So does whatever the morph does not
 move at all: ground beside caves and pits, across a node's floor, the
 trees (§9.6's floor). #380's R6 is for those: **a detail swap slides over
 250 ms instead of trading places on one frame**, on top of the morph.
-(Since amendment H's measurement, at the end of this section, the game
-does not slide by default; `--swap-fade-ms 250` turns it on.)
+(Amendment H's measurement, at the end of this section, kept the game's
+slide on; `--swap-fade-ms 0` turns it off, for an A/B.)
 
 **The rule** (#380 decisions 1 to 6 and amendments A to F; `crates/render/src/fade.rs`):
 
@@ -4087,16 +4087,30 @@ step of every arm (aligned step 1: 6,000 against 1,105): a slide changes
 a textured surface's pixels on every frame it moves it, which is what
 spreading a pop costs in that sum.
 
-**The game's default follows the aligned arm** (amendment H, decision 6):
-its fade-on maximum is not at most its fade-off one in every step, so
-**the game swaps at once again** -- `--swap-fade-ms` and the flights'
-`CUBARA_SWAP_FADE_MS` default to 0 (`cubara`'s `GAME_SWAP_FADE`), and
-`--swap-fade-ms 250` (`cubara_render::FADE`) turns the slide on. The rule
-stays: it acts only while something slides. What is left of the slide's
-on-time excess is at the rises' ends -- coplanar ground at its place in
-both levels, where a hold of the colour would act rather than a height
-slide; a dump of the aligned arm's step-6 worst pair is the next step,
-not taken here.
+**The game's default stays the slide** (amendment H, decision 6, as amended
+2026-12-14). The pre-registered rule was that the game slides only if no
+step of the aligned arm got worse, and step 6 did (847 against 757 px, in
+every run), so the first version of this amendment turned the slide off.
+The owner's direction of 2026-12-14 -- finish the engine, put in the
+improvements already known, accept it is not perfect -- and the numbers
+over the whole measurement decide it the other way: with the rule, the
+slide has 3.8x fewer jumping pixels at the worst frame in the base arm, 3.1x
+for late swaps (a slow machine, the case the owner's standing rule is for),
+and 1.2x for on-time swaps; turned off, the game would be worse than main
+today for the late ones. So **nothing about the default changes**:
+`--swap-fade-ms` and the flights' `CUBARA_SWAP_FADE_MS` default to
+`cubara_render::FADE` (250) as before, 0 swaps at once, and the rule is
+what this amendment adds. The decision-6 criterion is **not met in one
+step** and that is recorded as an open point, not hidden: the aligned arm's
+step 6 is 873 against 816 px in the run dumped for it (2026-12-14, run
+with `CUBARA_POP_ARM=aligned`), its worst frame is the one where 29 rises
+and 11 holds end together (nothing arrived), and 670 of the 873 pixels lie
+inside boxes of level-1 nodes short of their band -- the nodes' trees going
+in at the rise's end (amendment C) beside parents still holding. That is
+the design (trees hand over at full height), not a defect with a small
+fix; making it smaller means spreading the trees' arrival (a dither or a
+staggered end), which is new work and not taken here. The step-6 frames were
+not dumped as images.
 
 **Not measured here: the cost.** The gate, the flights' frame times and
 `fade_cost_report` are the lead's quiet bench (the PR's commands). The
@@ -4126,7 +4140,7 @@ where it is selected -- and decision 9's two interleavings by name
 (the lift lives in the slot, §7's S2);
 `render::tests::a_flush_writes_the_sliding_nodes_origins_and_only_the_gaps_it_may`,
 `arena::tests::a_flush_closes_only_the_gaps_it_may` and
-`the_lifted_slots_are_the_runs_of_the_slots_set` (#477); and two GPU tests
+`the_lifted_slots_are_the_runs_of_the_slots_set` (#477); and three GPU tests
 (`crates/render/tests/swap_slide.rs`): the issue's CI test of the
 mechanism (`a_one_block_step_slides_instead_of_popping`: one synthetic
 swap, a one-block step against the sky, 1/60 s a frame, 512 x 384: 9,592
