@@ -407,8 +407,9 @@ impl<'a> NeighbourBlocks<'a> {
 /// issue #469, `docs/PHASE3_ARCHITECTURE.md` §9.18), as far as this build's
 /// [`WATERTIGHT`] goes: one seal direction for every copy of a vertex in a
 /// plane of faces the morph leaves still, and, where it splits, no
-/// T-junction between two of them either. Level 0 is drawn as the mesher
-/// makes it (§9.18 says why, and what it would cost).
+/// T-junction between two of them either; where the morph is at rest, the
+/// same over every face with area. Level 0 is drawn as the mesher makes it
+/// (§9.18 says why, and what it would cost).
 #[allow(clippy::too_many_arguments)]
 fn mesh_chunk_with(
     world: &WorldSnapshot,
@@ -431,7 +432,9 @@ fn mesh_chunk_with(
 ///
 /// Every one gives each copy of a vertex in a plane of still faces one seal
 /// direction -- what closes the shared vertices #469's level-3 eyes opened
-/// at. They differ in the T-junctions they split
+/// at -- and every copy in a plane of faces with area one more for where
+/// the morph is at rest (`Vertex::with_rest_corner`: #469's third eye).
+/// They differ in the T-junctions they split
 /// ([`cubara_voxel::watertight::Split`]), each one vertex and one triangle
 /// more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

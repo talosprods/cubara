@@ -47,3 +47,22 @@ fn morph_factor(at: vec3<f32>, row: f32, level: u32) -> f32 {
 fn node_floor(y: f32) -> f32 {
     return round(y / 16.0) * 16.0;
 }
+
+// Whether every vertex of the level-`level` node whose min corner, relative
+// to the anchor, is `origin` is at factor 0: the node's farthest corner from
+// its level's eye, horizontally, short of that level's band. The metric's
+// vertical part is the node's slab's, one for the whole node, so that corner
+// has the node's largest metric. The level is the caller's: `node_origins.w`
+// is 1 at every level (`cubara_world::mesh::mesh_node`'s baked scale).
+// `mesh.wgsl` seals toward the rest corner only in such a node (issue #469):
+// there every copy of a plane vertex is one position and every face lies
+// where the watertight pass judged it at rest. A level whose band no metric
+// reaches is always at rest. `cubara_world::morph::node_at_rest` is its CPU
+// twin.
+fn node_at_rest(origin: vec3<f32>, level: u32) -> bool {
+    let eye = frame.morph_eye[level].xyz;
+    let lo = origin.xz;
+    let hi = lo + vec2<f32>(f32(16u << level));
+    let far = select(lo, hi, abs(hi - eye.xz) > abs(lo - eye.xz));
+    return morph_factor(vec3<f32>(far.x, origin.y, far.y), node_floor(origin.y), level) == 0.0;
+}
