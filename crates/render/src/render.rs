@@ -807,6 +807,14 @@ pub struct RenderWork {
     pub uploaded_nodes: u32,
     pub uploaded_bytes: u64,
     pub dropped_nodes: u32,
+    /// The detail swaps' slides this frame (issue #380, R6): nodes whose
+    /// rise ended (their trees went in) and nodes whose hold ended (their
+    /// trees went out, and they began to sink). With `uploaded_nodes` and
+    /// `dropped_nodes`, the frame's place in a swap's slide -- what #380's
+    /// pop measure prints for its largest frame (amendment H).
+    pub rises_ended: u32,
+    pub holds_ended: u32,
+
     /// What the slides' origins came to ([`ChunkArena::flush_lifts`], #477).
     pub lifts: crate::arena::LiftFlush,
     /// What the frame's main pass encoded ([`crate::scene::Encoded`]).
@@ -2058,6 +2066,8 @@ impl Renderer {
             return;
         }
         self.fades.advance(step, &mut self.fade_events);
+        spent.rises_ended = self.fade_events.trees_in.len() as u32;
+        spent.holds_ended = self.fade_events.trees_out.len() as u32;
         for &(id, lift) in &self.fade_events.lifts {
             self.arena.set_lift(id, lift);
         }
