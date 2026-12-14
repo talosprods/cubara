@@ -442,13 +442,29 @@ impl WaterArena {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        // The origins group's second binding is how late each node stands
+        // (issue #423, `crate::late`). The water does not sweep and its
+        // shader reads none, but the layout is the chunk arena's: this is
+        // that binding, zeroed and never written.
+        let late_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("water-arena-node-late"),
+            size: crate::arena::MAX_NODES as u64 * 4,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
         let origins_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("water-arena-node-origins-bind-group"),
             layout: &crate::render::origins_bind_group_layout(device),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: origins_buffer.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: origins_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: late_buffer.as_entire_binding(),
+                },
+            ],
         });
         Self {
             vertex_buffer,
