@@ -4855,7 +4855,7 @@ settle is #489's: two minutes *without progress*, not two minutes in all.
 **What is left.**
 
 - *The overlap beyond the frontier* (above): bounded here, not removed.
-  §9.25 removes the voxels' part of it and adds #465's probe for the far
+  §9.26 removes the voxels' part of it and adds #465's probe for the far
   terrain in front of drawn voxels (its done-when 4).
 - *The last step* hands the rest of the box over at once: the far
   terrain's own quads to level 3's cells, the change of detail §9.11
@@ -5104,7 +5104,7 @@ sea over a bed below it: it holds water and no ground, none stands at the
 gate's eyes (the lagoon at the origin is a block or two deep), and it is
 what block 3.1c draws the sea's surface from.
 
-### 9.25 The clip: while the box opens, the voxels are drawn only inside the far hole ([#465](../../issues/465))
+### 9.26 The clip: while the box opens, the voxels are drawn only inside the far hole ([#465](../../issues/465))
 
 **What §9.22 left.** The far hole opens behind the voxels' frontier, but a
 node meshed *beyond* the frontier was drawn the frame it was uploaded -- on
@@ -5260,8 +5260,9 @@ from the code, and the lead's next runs decide.
    `FarStreaming::coarse_quads`, asked for only while a box opens). On that
    row of quads the voxels are drawn as on main -- the overlap of §9.22,
    there only -- and a veiled node the row comes to lie under is unveiled
-   in the same call that moves the hole. This is the cause *argued*, not
-   seen: the bench was not rerun with it. (One functional run of an earlier
+   in the same call that moves the hole. This was the cause *argued*, not
+   seen, when it was written; it is tested now, and the runs are below.
+   (One functional run of an earlier
    form -- nothing veiled within the widest cut quad's width all round the
    hole -- had 0 of 283 frames outside-in at 20 km and overlap in 94 of
    them, up to 91,347 pixels of 1,371,653 of land; that form unveiled far
@@ -5327,6 +5328,16 @@ seconds a box opens -- and the far terrain's cut quads are worked out for
 the hole in every frame of an opening (`NodeStreaming::open_box`), veiled
 nodes or none, so the next mesh to arrive is judged by this frame's.
 
+**The cause of the 20 km frames, tested** (finding 1 of the lead's bench,
+above, was argued). `streaming::tests::the_cut_quads_are_the_far_quads_the_join_gives_up_outside_the_hole`
+puts a flat patch of 8-chunk quads through the join's own rule
+(`cubara_render::far::place`) for boxes with their sides on quad lines and
+off them: a quad with ground outside the box has a corner moved -- folded
+onto the box's side or sent out of sight, taking the quad's part outside
+the box with it -- exactly when `cut_quads` names it. A box thinner than a
+quad moves no corner; its quad is named all the same, which costs the
+overlap there and never a hole.
+
 **On the Mac (M3), so far.** Debug, 480 x 270, one run of `reload::tests`
 with the above in -- counts, not timings; the release `--bench reload`
 counts, main against this, are not taken yet:
@@ -5386,7 +5397,8 @@ review's first finding), and through the streamer's own hand-overs
 `while_the_box_opens_a_node_beyond_the_hole_waits_behind_the_veil`,
 `the_hole_reaching_a_veiled_node_draws_it_whatever_an_earlier_opening_stopped_at`,
 `no_node_is_veiled_over_a_far_quad_the_holes_side_runs_through`,
-`over_a_far_quad_the_holes_side_runs_through_the_voxels_are_drawn`, and
+`over_a_far_quad_the_holes_side_runs_through_the_voxels_are_drawn`,
+`the_cut_quads_are_the_far_quads_the_join_gives_up_outside_the_hole`, and
 `the_frontier_stops_at_the_nearest_node_seen_and_not_drawn` (the streamer's
 frontier, cut). The probe: `reload::tests::the_probe_counts_the_far_terrain_in_front_of_a_voxel_of_the_box`,
 `a_pixels_depth_is_placed_in_the_world`, `a_changed_pixel_is_one_off_by_more_than_the_tolerance`,

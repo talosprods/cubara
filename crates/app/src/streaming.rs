@@ -4433,6 +4433,119 @@ mod tests {
         assert!(!over_cut_quad(&[], NodeKey::new(0, [22, 2, 0])));
     }
 
+    /// **The far quads [`cut_quads`] names are the ones whose ground outside
+    /// the hole the far terrain's join gives up** (#465, §9.26) -- the cause
+    /// of the 20 km jump's outside-in frames with every node beyond the
+    /// hole veiled, through the join's own rule
+    /// (`cubara_render::far::place`, what `far.wgsl` does to a vertex)
+    /// rather than argued from it.
+    ///
+    /// The far terrain gives way a corner at a time: a top's corner inside
+    /// the voxels' box is folded onto the box's side or sent out of sight,
+    /// whichever face it belongs to. A quad the side runs through has
+    /// corners on both sides of it, so the part of it *outside* the box goes
+    /// with the corners inside: ground nobody draws once the voxels there
+    /// wait behind the veil. On a flat patch of 8-chunk quads, for boxes
+    /// with their sides on quad lines and off them: a quad with ground
+    /// outside the box has a corner moved exactly when [`cut_quads`] names
+    /// it. And a box thinner than a quad moves no corner at all: the quads
+    /// round it are named all the same, which costs the overlap there and
+    /// never a hole.
+    #[test]
+    fn the_cut_quads_are_the_far_quads_the_join_gives_up_outside_the_hole() {
+        use cubara_render::far::{hidden_height, place, FarDir, FarFace, FAR_QUADS};
+        use glam::Vec3;
+        const QUAD: i32 = 8;
+        const GROUND: i32 = 70;
+        const SKIRT: f32 = 40.0;
+        let patch = FarQuads {
+            min: [-128, -128],
+            size: FAR_QUADS as i32 * QUAD,
+            quad: QUAD,
+        };
+        // Each quad of the patch, as ground in chunks, with whether the
+        // join moves a corner of its top for the box `hole`.
+        let quads = |hole: ChunkBox| {
+            let blocks = |c: [i32; 3]| Vec3::from(c.map(|v| (v * 16) as f32));
+            let (min, max) = (blocks(hole.0), blocks(hole.1));
+            let hidden = hidden_height(min, max, (min + max) / 2.0, GROUND as f32 - SKIRT);
+            let placement = (
+                patch.min.map(|c| (c * 16) as f32),
+                (QUAD * 16) as f32,
+                SKIRT,
+            );
+            let mut out = Vec::new();
+            for i in 0..FAR_QUADS as u8 {
+                for j in 0..FAR_QUADS as u8 {
+                    let face = FarFace {
+                        dir: FarDir::Top,
+                        i0: i,
+                        j0: j,
+                        i1: i + 1,
+                        j1: j + 1,
+                        top: GROUND,
+                        rise: 0,
+                        border: false,
+                        mix: [0, 0],
+                        open: 255,
+                        trees: 0,
+                    };
+                    let moved = face.corners().iter().any(|v| {
+                        place(v, placement, Some((min, max)), hidden)
+                            != place(v, placement, None, hidden)
+                    });
+                    let lo = [
+                        patch.min[0] + i32::from(i) * QUAD,
+                        patch.min[1] + i32::from(j) * QUAD,
+                    ];
+                    out.push(((lo, [lo[0] + QUAD, lo[1] + QUAD]), moved));
+                }
+            }
+            out
+        };
+        let within = |(lo, hi): Ground, hole: ChunkBox| {
+            hole.0[0] <= lo[0] && hi[0] <= hole.1[0] && hole.0[2] <= lo[1] && hi[1] <= hole.1[2]
+        };
+        let named = |cut: &[Ground], (lo, hi): Ground| {
+            cut.iter()
+                .any(|&(a, b)| lo[0] < b[0] && a[0] < hi[0] && lo[1] < b[1] && a[1] < hi[1])
+        };
+        // The ground is at a height the boxes hold, so the join acts on it.
+        let boxes = [
+            // Every side off the quad lines.
+            ([-20, 0, -37], [45, 8, 26]),
+            // Every side on one: nothing is given up, nothing named.
+            ([-24, 0, -40], [40, 8, 24]),
+            // Two and two.
+            ([-24, 0, -37], [45, 8, 24]),
+            // The east side past the patch, the west side through it.
+            ([100, 0, -20], [200, 8, 30]),
+            // An opening box's first steps: two quads wide, off the lines.
+            ([-3, 0, -5], [14, 8, 12]),
+        ];
+        let mut given_up = 0;
+        for hole in boxes {
+            let cut = cut_quads(hole, &[patch]);
+            for (quad, moved) in quads(hole) {
+                let spoiled = moved && !within(quad, hole);
+                assert_eq!(
+                    spoiled,
+                    named(&cut, quad),
+                    "the quad {quad:?} for the box {hole:?}: the join {} a corner of it",
+                    if moved { "moves" } else { "moves no" }
+                );
+                given_up += usize::from(spoiled);
+            }
+        }
+        assert!(given_up > 50, "only {given_up} quads were given up");
+        // A box inside one quad: no corner lies in it and none moves. The
+        // quad is named all the same -- the far terrain draws all of it,
+        // the voxels beside the box are drawn on it too: overlap, no hole.
+        let thin = ([2, 0, 2], [5, 8, 5]);
+        assert!(quads(thin).iter().all(|&(_, moved)| !moved));
+        assert_eq!(cut_quads(thin, &[patch]), vec![([0, 0], [8, 8])]);
+    }
+
     /// **No node lies across a side of the frontier** (#465, the clip): cut
     /// back to a real selection's nodes ([`cut_to_nodes`]), the box holds
     /// every node it reaches whole, at every size the frontier takes on its
@@ -4668,7 +4781,7 @@ mod tests {
     }
 
     /// **Over a far quad the hole's side runs through the voxels are drawn,
-    /// from the frame the far terrain has such a quad** (#465, §9.25): what
+    /// from the frame the far terrain has such a quad** (#465, §9.26): what
     /// [`NodeStreaming::voxel_box`] makes of the patches it is told of,
     /// through [`NodeStreaming::open_box`]. The cut quads are worked out
     /// for the hole in every frame of an opening, veiled nodes or none, so

@@ -1625,7 +1625,7 @@ mod tests {
     }
 
     /// **The most pixels of a 480 x 270 frame the far terrain may stand in
-    /// front of drawn voxels in while the box opens** (#465, §9.25): what
+    /// front of drawn voxels in while the box opens** (#465, §9.26): what
     /// the clip leaves. The voxels are drawn inside the hole only, but the
     /// far terrain gives way a quad at a time, and a jump leaves it with
     /// the quads it drew for an eye kilometres away -- 128 and 512 blocks
