@@ -8,7 +8,8 @@
 //! it:
 //!
 //! - **level 0**: the tree's quads in the meshes the game makes of the
-//!   level-0 chunks around it (`cubara_world::mesh::mesh_node`), each its
+//!   level-0 chunks around it (`cubara_world::mesh::mesh_node`), less the
+//!   faces it buries in itself at a chunk's floor (`DrawnTree::shown`), each its
 //!   texture's mean colour, lit by [`face_light`] and shaded by its own
 //!   baked AO through [`ao_fraction`] -- a quad measured exactly as the
 //!   ground harness measures one (`harness.rs`);

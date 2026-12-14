@@ -642,6 +642,17 @@ fn the_tree_harness_sees_a_wrong_tree() {
             failures.first()
         );
         assert!(!failures.is_empty(), "the check did not see {what}");
+        // Each tree on its own: the one across a chunk's floor is held to
+        // the same flat bounds as the one in a single chunk, so it is the
+        // check that must name it, not the other tree's failure.
+        for &(_, s) in &sample {
+            let named = format!("({}, {})", s.x, s.z);
+            assert!(
+                failures.iter().any(|f| f.contains(&named)),
+                "the check did not see {what} on the tree at {s:?} (across a chunk floor: {})",
+                trees::crosses_a_chunk_floor(s)
+            );
+        }
     }
 }
 
