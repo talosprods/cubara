@@ -49,7 +49,7 @@ pub struct NodeGeometry {
     pub origin: [i32; 3],
     pub scale: f32,
     /// What the node draws over its tops when it is drawn late (issue #423;
-    /// `docs/PHASE3_ARCHITECTURE.md` §9.23): the cover pass's own copy of
+    /// `docs/PHASE3_ARCHITECTURE.md` §9.24): the cover pass's own copy of
     /// the corners of every top face that rises
     /// ([`cubara_voxel::LateCover`]), 88 bytes a top. Read off the mesher's
     /// whole quads, before `mesh` is made watertight. Empty at level 0 and
@@ -102,7 +102,7 @@ pub struct NodeTree {
     pub site: TreeSite,
     pub morph: i32,
     /// How far the tree sweeps up when its node is drawn late (issue #423;
-    /// `docs/PHASE3_ARCHITECTURE.md` §9.23): the envelope of the cell its
+    /// `docs/PHASE3_ARCHITECTURE.md` §9.24): the envelope of the cell its
     /// trunk stands on (`WorldSnapshot::cell_envelope`, what the node's top
     /// face there rises to) less the top it stands on, in blocks. No finer
     /// level stands the tree higher than that.
@@ -468,7 +468,7 @@ fn mesh_chunk_with(
     columns: Option<&MorphColumns>,
 ) -> Option<NodeGeometry> {
     let mut geometry = mesh_faces_with(world, registry, layer_of, node, blocks, chunk, columns)?;
-    // What its top faces rise to when it is drawn late (issue #423, §9.23):
+    // What its top faces rise to when it is drawn late (issue #423, §9.24):
     // the envelope its generation worked out (`AnisoChunk::with_envelope`),
     // and the cover's own copy of the corners of the tops that rise. Read
     // off the mesher's whole quads, here, before the watertight pass turns
@@ -837,7 +837,7 @@ fn border_samples(
                 .columns
                 .entry((q[0], q[2]))
                 .or_insert_with(|| world.surface_height(q[0], q[2]));
-            return world.certainly_solid_at(q[0], q[1], q[2], surface);
+            return world.certainly_solid_at(q[0], q[1], q[2], surface, blocks);
         }
         coarse_cell_solid(world, ground, q, at)
     };
@@ -1123,6 +1123,7 @@ mod tests {
             (
                 std::path::PathBuf::from("test-fixture.ron"),
                 Material {
+                    pass: Default::default(),
                     name: name.to_string(),
                     solid: true,
                     faces: Faces::All(name.to_string()),
@@ -1139,6 +1140,13 @@ mod tests {
                 material("cubara:grass"),
                 material("cubara:soil"),
                 material("cubara:stone"),
+                // Water: the one block that is not solid (issue #340).
+                {
+                    let mut water = material("cubara:water");
+                    water.1.solid = false;
+                    water.1.pass = cubara_voxel::RenderPass::Water;
+                    water
+                },
             ])
             .expect("fixture registry is valid"),
         )
@@ -1162,7 +1170,7 @@ mod tests {
             // cut at exact tops and drawn on block rows.
             let scale = c.mesh_scale();
             let i = |k: usize| ((p[k] - o[k]) / scale[k]) as usize;
-            c.drawn(i(0), i(1), i(2)) != cubara_voxel::BlockId::AIR
+            blocks.is_solid(c.drawn(i(0), i(1), i(2)))
         })
     }
 
@@ -1304,7 +1312,7 @@ mod tests {
     }
 
     /// **A coarse node carries the world's envelope, and its cover rises to
-    /// it** (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.23): the nodes of
+    /// it** (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.24): the nodes of
     /// levels 1 to 3 holding the surface of #432's steep mountain. Each
     /// column's envelope row is the face row over the highest column of its
     /// cell (`WorldSnapshot::cell_envelope`), and the cover the game's
@@ -1477,7 +1485,7 @@ mod tests {
     }
 
     /// **The cover is the whole quads', whatever the watertight pass split**
-    /// (collision 3 of #484's parking note; §9.23): over the same mountain,
+    /// (collision 3 of #484's parking note; §9.24): over the same mountain,
     /// with every T-junction split ([`Watertight::SplitAll`], the variant
     /// that splits most), tops that rise are among the quads the pass fans
     /// into more triangles and whose corner bits it turns into seal
@@ -1564,7 +1572,7 @@ mod tests {
     }
 
     /// **A coarse node's tree sweeps up to its trunk's cell's envelope**
-    /// (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.23): over the hills
+    /// (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.24): over the hills
     /// round spawn, every tree a node of levels 1 to 3 draws carries the
     /// face row over the highest column of the cell its trunk stands on,
     /// less its foot -- what the node's top face there rises to. Read off
@@ -1689,8 +1697,7 @@ mod tests {
             for level in 1..=3u32 {
                 let node = NodeKey::new(level, [0, 0, 0]);
                 let (w, v) = (node.extent_chunks(), node.cell_height_blocks());
-                let flat =
-                    NodeGround::over([0, 0], w, |_, _| crate::worldgen::GroundColumn::whole(t));
+                let flat = NodeGround::over([0, 0], w, |_, _| crate::worldgen::Column::whole(t));
                 // The node that holds the surface.
                 let oy = t.div_euclid(16 * w) * 16 * w;
                 let chunk = gen.generate_aniso_over([0, oy, 0], w, v, blocks, &flat);

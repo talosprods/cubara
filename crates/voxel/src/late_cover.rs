@@ -1,5 +1,5 @@
 //! What a coarse node draws over its tops when it is drawn **late** (issue
-//! #423; `docs/PHASE3_ARCHITECTURE.md` §9.23): the envelope its tops rise
+//! #423; `docs/PHASE3_ARCHITECTURE.md` §9.24): the envelope its tops rise
 //! to, and the cover pass's own copy of the corners of every top that rises.
 //!
 //! **Its own copy, and why.** The cover pass (`cover.wgsl`) needs three
@@ -25,7 +25,7 @@
 use crate::mesh::{Face, Mesh, Vertex};
 
 /// What a coarse node's top faces rise to when the node is drawn **late**
-/// (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.23): per lattice column,
+/// (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.24): per lattice column,
 /// the node-local face row (a block's top, in blocks from the node's floor)
 /// of the highest column under it -- the max rule's top for the cell, which
 /// no finer level draws ground above, at any morph factor. And beside it,

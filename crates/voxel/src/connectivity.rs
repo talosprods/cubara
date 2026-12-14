@@ -217,6 +217,7 @@ mod tests {
         BlockRegistry::from_materials(vec![(
             std::path::PathBuf::from("test-fixture.ron"),
             Material {
+                pass: Default::default(),
                 name: "cubara:stone".to_string(),
                 solid: true,
                 faces: Faces::All("stone".to_string()),

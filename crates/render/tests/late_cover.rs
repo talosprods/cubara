@@ -1,5 +1,5 @@
 //! **A node drawn late stands over what replaces it** (issue #423;
-//! `docs/PHASE3_ARCHITECTURE.md` §9.23), through the window's own renderer
+//! `docs/PHASE3_ARCHITECTURE.md` §9.24), through the window's own renderer
 //! with no window: the cover pass (`cover.wgsl`) and the swept trees
 //! (`trees.wgsl`) on the GPU.
 //!
