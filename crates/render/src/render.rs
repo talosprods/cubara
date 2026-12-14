@@ -1525,6 +1525,7 @@ impl Renderer {
     pub fn unveil_nodes(&mut self, ids: impl IntoIterator<Item = NodeId>) {
         for id in ids {
             self.veil.unveil(id);
+            self.water.set_veiled(&self.queue, id, false);
         }
     }
 
@@ -3455,6 +3456,7 @@ impl ArenaSink<'_> {
         match &node.water {
             Some(water) => {
                 if self.water.insert(self.queue, id, node.origin, water) {
+                    self.water.set_veiled(self.queue, id, self.veil.hides(id));
                     self.placed_bytes +=
                         mesh_bytes(&water.mesh, &cubara_voxel::LateCover::default());
                 }
