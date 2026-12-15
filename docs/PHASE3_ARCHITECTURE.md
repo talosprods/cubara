@@ -6466,14 +6466,30 @@ its quads there (`StandsIn::Strip`).
 - *On the GPU at rest: nothing.* No vertex byte, no shader line, no
   pipeline, no draw: `far.wgsl`, `FarFace` and the renderer are untouched.
   A resting patch's upload is the worker's, byte for byte.
-- *On the main thread at rest:* `stands_in` once per drawn patch per frame
-  -- a set lookup each, a few hundred -- finding nothing changed.
+- *On the main thread at rest: nothing.* `restand` compares what it
+  reads -- the selection's version (bumped when `wanted` changes), the
+  hole, the voxels' box, and a revision of arrivals, departures and
+  arrived envelopes -- with what it last found settled, and returns
+  without walking the slots when they are the same: `stands_in` is asked
+  0 times on a resting frame (counted, `the_games_far_streaming_stands_in_...`).
 - *On the far worker:* generation is what it was (the envelope is no
   part of `generate`). The envelope is worked out only for a patch a finer
   one is asked under: 262,144 column tops for a patch of quads of 16,
   65,536 for every other level, once, whether or not the patch then
   stands in (the prefetch asks for some that are never wanted).
   `envelope_cost_report` times `generate` and `envelope_of` per level.
+- *The most patches that start standing in on one frame*, from the slow
+  flight (x10) and an ordinary one (x1), the low flight on the M3, release,
+  indicative: **52** on both (the frame the voxels' box moves and the strip
+  stands in); 125 frames in all start any. One `faces_standing_in` takes
+  0.04 ms on average (0.11 ms at most, levels 3 and 4 alike), so the worst
+  frame costs **about 1.5 to 2 ms** on the main thread -- over the ~1 ms
+  asked. **Proposal, not built:** a budget of some 12 starts a frame, the
+  nearest the eye first (the rest keep resting a few frames, which is what
+  the envelope's wait already does), or better, the worker that works the
+  envelope out also meshes the whole-patch case (`Finer`, which does not
+  depend on the voxels' box) and hands over the faces; the main thread
+  then only uploads.
 - *While something stands in:* one `far::mesh` of the patch on the main
   thread and one upload when it begins, the same when it ends (the
   resting upload is kept, so only the write). A raised patch merges fewer

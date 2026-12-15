@@ -851,6 +851,17 @@ fn the_games_far_streaming_stands_in_on_the_envelope_and_rests_again() {
         &mut tally,
     );
     assert_eq!(tally.0, 0, "a resting frame uploads or frees far terrain");
+    let asked = far.stands_in_asked();
+    far.update(
+        &mut game.renderer,
+        eye,
+        VoxelBox::settled(hole_in_blocks(before)),
+    );
+    assert_eq!(
+        far.stands_in_asked(),
+        asked,
+        "a resting frame walks the slots and asks who stands in"
+    );
     assert_eq!(
         far.envelopes_held(),
         0,
@@ -874,6 +885,13 @@ fn the_games_far_streaming_stands_in_on_the_envelope_and_rests_again() {
     let mut tally = Uploaded::default();
     far.update_lapped(&mut game.renderer, eye, rest, &mut tally);
     assert_eq!(tally.0, 0, "a resting frame uploads or frees far terrain");
+    let asked = far.stands_in_asked();
+    far.update(&mut game.renderer, eye, rest);
+    assert_eq!(
+        far.stands_in_asked(),
+        asked,
+        "a resting frame walks the slots and asks who stands in"
+    );
     let shown = game.frame(camera);
 
     let mut never = new_far();

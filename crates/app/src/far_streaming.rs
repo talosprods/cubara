@@ -1059,6 +1059,9 @@ struct FarPlan {
     slack: f64,
     /// The last selection.
     wanted: HashSet<PatchKey>,
+    /// Counts every change of `wanted`: what [`FarStreaming::restand`]
+    /// compares to know the selection moved.
+    wanted_version: u64,
     /// Where the eye was when the prefetch was last worked out, and every
     /// patch it walked: the ones it keeps and the ones it splits
     /// ([`ahead_view`]).
@@ -1112,6 +1115,7 @@ impl FarPlan {
             selected_at: None,
             slack: 0.0,
             wanted: HashSet::new(),
+            wanted_version: 0,
             ahead_at: None,
             ahead: HashSet::new(),
             hole: None,
@@ -1137,6 +1141,7 @@ impl FarPlan {
         self.in_flight.clear();
         self.selected_at = None;
         self.wanted.clear();
+        self.wanted_version += 1;
         self.ahead_at = None;
         self.ahead.clear();
         self.ring.clear();
@@ -1385,6 +1390,7 @@ impl FarPlan {
             self.selected_at = Some(eye);
             self.ahead_at = Some(eye);
             self.wanted.clear();
+            self.wanted_version += 1;
             self.ahead.clear();
             self.drawn_to = 0.0;
             step.leave = drawn.into_iter().collect();
@@ -1495,7 +1501,11 @@ impl FarPlan {
                 .collect();
             cancel.sort();
             step.cancel = cancel;
-            self.wanted = wanted.into_iter().collect();
+            let wanted: HashSet<PatchKey> = wanted.into_iter().collect();
+            if wanted != self.wanted {
+                self.wanted = wanted;
+                self.wanted_version += 1;
+            }
         }
         step
     }
@@ -1609,6 +1619,18 @@ pub struct FarStreaming {
     /// and how: uploaded with the faces they stand in with instead of their
     /// resting ones. Empty at rest.
     standing_in: HashMap<PatchKey, StandsIn>,
+    /// What [`restand`](Self::restand) last looked at and found settled: the
+    /// selection's version, the hole, the voxels' box and `revision`. The
+    /// same again means the same answer, and the walk over the slots is not
+    /// made -- at rest it costs nothing.
+    restood: Option<(u64, Hole, VoxelBox, u64)>,
+    /// Counts what changes which patches are drawn or have their envelope:
+    /// arrivals, departures, an envelope that came.
+    revision: u64,
+    /// How often [`stands_in`] was asked, for the test that a resting
+    /// frame asks never.
+    #[cfg(test)]
+    stands_in_asked: u64,
     /// Patches whose envelope a worker is working out ([`restand`](Self::restand)):
     /// asked for once, when the patch is first to stand in.
     enveloping: HashSet<PatchKey>,
@@ -1682,6 +1704,10 @@ impl FarStreaming {
             standin_slots: HashMap::new(),
             standing_in: HashMap::new(),
             enveloping: HashSet::new(),
+            restood: None,
+            revision: 0,
+            #[cfg(test)]
+            stands_in_asked: 0,
             #[cfg(test)]
             withheld: HashSet::new(),
             uploads: Uploads::default(),
@@ -1754,6 +1780,7 @@ impl FarStreaming {
     pub fn reset(&mut self, seed: u64, renderer: &mut Renderer) {
         self.standing_in.clear();
         self.enveloping.clear();
+        self.restood = None;
         for (_, slot) in self.slots.drain().chain(self.standin_slots.drain()) {
             renderer.far_remove(slot);
         }
@@ -1862,6 +1889,12 @@ impl FarStreaming {
         self.withheld = keys.into_iter().collect();
     }
 
+    /// How many times [`stands_in`] was asked, in all.
+    #[cfg(test)]
+    pub fn stands_in_asked(&self) -> u64 {
+        self.stands_in_asked
+    }
+
     /// How many patches held have their envelope worked out: none at rest.
     #[cfg(test)]
     pub fn envelopes_held(&self) -> usize {
@@ -1915,6 +1948,7 @@ impl FarStreaming {
                 continue;
             }
             self.enveloping.remove(&key);
+            self.revision += 1;
             // A patch that left meanwhile has no use for it.
             if let Some(patch) = self.plan.patch_mut(key) {
                 patch.envelope = envelope;
@@ -2042,6 +2076,7 @@ impl FarStreaming {
             );
         }
         laps.lap(Phase::FarAsks);
+        self.revision += (step.leave.len() + step.arrive.len()) as u64;
         for key in step.leave {
             self.standing_in.remove(&key);
             if let Some(slot) = self.slots.remove(&key) {
@@ -2094,8 +2129,20 @@ impl FarStreaming {
         hole: Hole,
         laps: &mut impl Laps,
     ) {
+        // Nothing it reads has changed since it last found everything as it
+        // should be: not a patch asked about. (Compared, not flagged: the
+        // inputs are named here and nowhere else.)
+        let inputs = (self.plan.wanted_version, hole, voxels, self.revision);
+        if self.restood == Some(inputs) {
+            return;
+        }
+        let mut unresolved = false;
         let wanted = &self.plan.wanted;
         let standing_in = &self.standing_in;
+        #[cfg(test)]
+        {
+            self.stands_in_asked += self.slots.len() as u64;
+        }
         let changed: Vec<(PatchKey, Option<StandsIn>)> = self
             .slots
             .keys()
@@ -2113,6 +2160,7 @@ impl FarStreaming {
                 if self.enveloping.insert(key) {
                     self.pool.ask_envelope((self.generation, self.gen, key));
                 }
+                // Its arrival bumps the revision.
                 continue;
             }
             let slot = match now {
@@ -2126,6 +2174,7 @@ impl FarStreaming {
             };
             // Out of slots or vertices: it stays drawn as it was.
             let Some(slot) = slot else {
+                unresolved = true;
                 continue;
             };
             laps.count(Count::FarInserts, 1);
@@ -2141,6 +2190,8 @@ impl FarStreaming {
                 None => self.standing_in.remove(&key),
             };
         }
+        // A patch left as it was for want of room is looked at again.
+        self.restood = (!unresolved).then_some(inputs);
     }
 }
 
