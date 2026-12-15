@@ -746,6 +746,142 @@ fn the_water_is_drawn_lower_by_its_drop() {
     );
 }
 
+/// Issue #342, decision 3: **where the voxels end, their water and the far
+/// terrain's are one sheet in one colour.** On screen, from past the join
+/// (where the voxels' water is opaque, #341 decision 4): a node's sheet of
+/// water and, beside it at the same water top, a far quad of water. Each
+/// drawn alone covers its own half; their colours are the same to within
+/// [`JOIN_COLOUR`] of a level of the image; and drawn together they leave
+/// no pixel of the sky between them, which a surface drawn at another
+/// height would (the far water is drawn 14/16 over where it stands, the
+/// voxels' two sixteenths under the top of their block: one plane).
+#[test]
+fn the_far_water_is_the_voxels_water_where_they_meet() {
+    let _gpu = gpu_lifecycle::lock();
+    // Over the line the two meet on, looking down it a little from the
+    // side, so that a step between the two planes would open a gap.
+    let camera = cubara_render::CameraPose {
+        eye: glam::DVec3::new(16.0, 48.0, 8.0),
+        look_dir: glam::Vec3::new(0.3, -1.0, 0.03),
+    };
+    let Some((mut renderer, _assets)) =
+        cubara_render::Renderer::offscreen(64, 48, camera, cubara_render::ArenaCapacity::FLOOR)
+    else {
+        cubara_render::headless::skip_or_require_gpu(
+            "the_far_water_is_the_voxels_water_where_they_meet",
+        );
+        return;
+    };
+    let id = cubara_render::NodeId {
+        level: 0,
+        pos: [0, 0, 0],
+    };
+    // The voxels' sheet over x 0..16: the top of the block row 7, dropped.
+    let voxels = || sea_node(id, [0, 0, 0], sea_quad_at(8, Vec::new()));
+    // The far terrain's over x 16..32: one quad of water standing at 7.
+    let quad = [cubara_render::FarFace {
+        dir: cubara_render::FarDir::Top,
+        i0: 0,
+        j0: 0,
+        i1: 1,
+        j1: 1,
+        top: 7,
+        rise: 0,
+        border: false,
+        mix: [0, 0],
+        open: 255,
+        trees: 0,
+        water: true,
+    }];
+    let far = cubara_render::far::FarPatch {
+        origin: [16, 0],
+        quad: 16.0,
+        faces: &quad,
+        skirt: 0.0,
+    };
+    renderer.set_far_params(cubara_render::far::FarParams {
+        hole: None,
+        materials: cubara_render::far::ground_materials(cubara_world::SOIL_DEPTH as f32),
+    });
+    // Past the join: the eye is 40 blocks over the water.
+    renderer.set_water_view(cubara_render::WaterView {
+        under_water: false,
+        join: Some(8.0),
+    });
+
+    let sky = sea_frame(&mut renderer, camera);
+    renderer.apply_node_updates([], [voxels()]);
+    let near_alone = sea_frame(&mut renderer, camera);
+    renderer.clear_nodes();
+    let slot = renderer.far_insert(far).expect("a far slot");
+    let far_alone = sea_frame(&mut renderer, camera);
+    renderer.apply_node_updates([], [voxels()]);
+    let both = sea_frame(&mut renderer, camera);
+    renderer.far_remove(slot);
+
+    let pixels = |frame: &[u8]| -> Vec<[u8; 4]> { frame.as_chunks::<4>().0.to_vec() };
+    let (sky, near_alone, far_alone, both) =
+        (pixels(&sky), pixels(&near_alone), pixels(&far_alone), pixels(&both));
+    let wet = |frame: &[[u8; 4]]| -> Vec<bool> { frame.iter().zip(&sky).map(|(a, b)| a != b).collect() };
+    let (near, beyond) = (wet(&near_alone), wet(&far_alone));
+    let count = |m: &[bool]| m.iter().filter(|w| **w).count();
+    assert!(
+        count(&near) > 150 && count(&beyond) > 150,
+        "the voxels' water covers {} pixels, the far terrain's {}",
+        count(&near),
+        count(&beyond)
+    );
+    let mean = |frame: &[[u8; 4]], mask: &[bool]| -> [f64; 3] {
+        let mut sum = [0.0; 3];
+        for (p, _) in frame.iter().zip(mask).filter(|(_, m)| **m) {
+            for c in 0..3 {
+                sum[c] += p[c] as f64;
+            }
+        }
+        sum.map(|v| v / count(mask) as f64)
+    };
+    let (a, b) = (mean(&near_alone, &near), mean(&far_alone, &beyond));
+    let step = (0..3).map(|c| (a[c] - b[c]).abs()).fold(0.0, f64::max);
+    // The water is water-coloured, not the sky's and not the ground's.
+    assert!(b[2] > b[0] + 20.0, "the far water is not blue: {b:.1?}");
+    // One sheet: wherever either alone is water, the two together are, and
+    // no pixel between them is the sky's.
+    let open = (0..sky.len())
+        .filter(|&i| (near[i] || beyond[i]) && both[i] == sky[i])
+        .count();
+    let rows = 48;
+    let seam = (0..sky.len())
+        .filter(|&i| {
+            // A pixel of sky with water on either side of it in its row.
+            let (x, row) = (i % 64, i / 64);
+            both[i] == sky[i]
+                && row < rows
+                && (0..x).any(|k| both[row * 64 + k] != sky[row * 64 + k])
+                && (x + 1..64).any(|k| both[row * 64 + k] != sky[row * 64 + k])
+        })
+        .count();
+    eprintln!(
+        "the join on screen: the voxels' water {a:.2?} over {} pixels, the far terrain's \
+         {b:.2?} over {}; the largest step {step:.2}; {open} pixels of either open in both, \
+         {seam} of sky between the two",
+        count(&near),
+        count(&beyond)
+    );
+    assert!(
+        step <= JOIN_COLOUR,
+        "the water changes colour by {step:.2} where the voxels end: {a:.2?} against {b:.2?}"
+    );
+    assert_eq!(open, 0, "water drawn alone is not drawn beside the other");
+    assert_eq!(seam, 0, "the sky shows between the voxels' water and the far terrain's");
+}
+
+/// The most the water's mean colour may differ across the join, on the
+/// image's 0-255 scale, in [`the_far_water_is_the_voxels_water_where_they_meet`].
+/// **Chosen, not derived**: the voxels' water is its texture, sampled, and
+/// the far terrain's the mean of that texture, so the two differ by what a
+/// mip level's rounding leaves.
+const JOIN_COLOUR: f64 = 1.0;
+
 /// Issue #341, decision 4: the water is translucent up to half the distance
 /// the far terrain takes over at and opaque by that distance, so that the
 /// far terrain -- which draws no sea bed under a sea it does not draw

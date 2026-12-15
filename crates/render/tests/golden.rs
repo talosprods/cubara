@@ -2639,7 +2639,8 @@ fn stepped_faces(top: impl Fn(i32, i32) -> i32) -> Vec<cubara_render::FarFace> {
         }
     }
     let plain = [cubara_world::far::QuadGround::PLAIN; PATCH_QUADS * PATCH_QUADS];
-    far_faces(&mesh(PatchKey::new(4, 0, 0), &tops, &plain))
+    let dry = vec![cubara_world::far::DRY; tops.len()];
+    far_faces(&mesh(PatchKey::new(4, 0, 0), &tops, &dry, &plain))
 }
 
 /// Every patch of `far` in the renderer's form, borrowing `faces`
@@ -2748,6 +2749,89 @@ fn a_far_mountain_range_is_made_of_blocks() {
         "far_mountain_range",
         render_world_with_far(&world, shot, &far),
     );
+}
+
+/// **The far terrain draws water** (issue #342): the largest lake within
+/// eight kilometres of the origin -- some 350 by 400 blocks round
+/// (-2963, -5857); this world has no sea yet, only lakes like it -- from a
+/// hill a kilometre and a half off, far from the voxels, so every pixel is
+/// the far terrain's. Until this the far terrain drew the lake's bed.
+///
+/// What the golden holds: the lake and the ponds beyond it lie level in the
+/// water's colour, with the banks standing out of them as steps. Asserted
+/// without the image too: the far terrain has quads of water in the view,
+/// and against the same patches meshed dry the frame changes only where it
+/// turns bluer.
+#[test]
+fn the_sea_reaches_the_horizon() {
+    use cubara_world::far::{mesh, FaceDir, DRY};
+    let world = World::new();
+    let eye = glam::Vec3::new(-4152.0, 260.0, -6712.0);
+    let shot = Shot {
+        region_radius: 4,
+        camera: Some((eye.as_dvec3(), glam::Vec3::new(0.797, -0.161, 0.573))),
+        ..Shot::default()
+    };
+    let far = far_terrain(&world, eye, shot.region_radius, &shot, 12_000.0);
+    let tops = |far: &[cubara_world::far::PatchHeights], water: bool| -> usize {
+        far.iter()
+            .flat_map(|p| &p.faces)
+            .filter(|f| f.dir == FaceDir::Top && f.water == water)
+            .count()
+    };
+    let (wet, ground) = (tops(&far, true), tops(&far, false));
+    eprintln!(
+        "the lake from the hill: {} patches, {wet} tops of water, {ground} of ground",
+        far.len()
+    );
+    assert!(wet > 500, "only {wet} tops of water in {} patches", far.len());
+    let with = render_world_with_far(&world, shot.clone(), &far);
+    // The same patches with no water in them: every quad stands at its top.
+    let dry: Vec<_> = far
+        .iter()
+        .map(|p| {
+            let mut p = p.clone();
+            p.water.fill(DRY);
+            p.faces = mesh(p.key, &p.tops, &p.water, &p.ground);
+            p
+        })
+        .collect();
+    assert_eq!(tops(&dry, true), 0);
+    if let (Some(with), Some(without)) = (
+        with.as_ref(),
+        render_world_with_far(&world, shot.clone(), &dry),
+    ) {
+        let (a, b) = (
+            with.pixels.as_chunks::<4>().0,
+            without.pixels.as_chunks::<4>().0,
+        );
+        // Blue over red: what turns a pixel of ground into one of water.
+        let blue = |p: &[u8; 4]| p[2] as i32 - p[0] as i32;
+        let changed: Vec<_> = (0..a.len())
+            .filter(|&i| (0..3).any(|c| a[i][c].abs_diff(b[i][c]) > TOLERANCE))
+            .collect();
+        let bluer = changed
+            .iter()
+            .filter(|&&i| blue(&a[i]) > blue(&b[i]))
+            .count();
+        let share = changed.len() as f64 / a.len() as f64;
+        eprintln!(
+            "water changes {:.2}% of the frame ({} pixels), {bluer} of them bluer",
+            100.0 * share,
+            changed.len()
+        );
+        assert!(
+            share > 0.005,
+            "the far water changed only {:.3}% of the image",
+            100.0 * share
+        );
+        assert!(
+            bluer as f64 >= 0.98 * changed.len() as f64,
+            "{bluer} of the {} pixels the water changed are bluer for it",
+            changed.len()
+        );
+    }
+    assert_frame_golden("sea_to_the_horizon", with);
 }
 
 /// How many pixels of a frame with the far terrain alone -- no voxels at all
@@ -3403,6 +3487,7 @@ fn far_shading_is_the_face_reference() {
                 mix,
                 open,
                 trees: 0,
+                water: false,
             },
             FarDir::PosX | FarDir::NegX => FarFace {
                 dir,
@@ -3416,6 +3501,7 @@ fn far_shading_is_the_face_reference() {
                 mix,
                 open,
                 trees: 0,
+                water: false,
             },
             FarDir::PosZ | FarDir::NegZ => FarFace {
                 dir,
@@ -3429,6 +3515,7 @@ fn far_shading_is_the_face_reference() {
                 mix,
                 open,
                 trees: 0,
+                water: false,
             },
         };
         let patch = FarPatch {
@@ -3513,6 +3600,7 @@ fn a_far_runs_padding_draws_nothing() {
         mix: [255, 0],
         open: 255,
         trees: 0,
+        water: false,
     };
     // One face in a corner; and fifteen that cover the middle, a hundred
     // kilometres away.
@@ -3603,6 +3691,7 @@ fn far_faces_are_hazed_by_distance() {
         mix: [0, 0],
         open: 255,
         trees: 0,
+        water: false,
     };
     let patch = FarPatch {
         origin: [0, 0],
@@ -4630,10 +4719,9 @@ fn middle_of(frame: &Frame) -> Frame {
 }
 
 /// [`FAR_EDGE`] drawn by level 3 -- its nodes with their silhouettes, or
-/// (`trees` false) with none, and with its water or (`water` false) without:
-/// the far terrain draws no water until #342, so the trees are compared
-/// dry.
-fn render_far_edge_level_3(trees: bool, water: bool) -> Option<Frame> {
+/// (`trees` false) with none. Its lake is drawn on both sides of the
+/// comparison: by the voxels here, and by the far terrain (issue #342).
+fn render_far_edge_level_3(trees: bool) -> Option<Frame> {
     use cubara_world::node::NodeKey;
     let world = World::new();
     let registry = real_registry();
@@ -4663,13 +4751,6 @@ fn render_far_edge_level_3(trees: bool, water: bool) -> Option<Frame> {
         .map(|mut node| {
             if !trees {
                 node.trees.clear();
-            }
-            // The lake in this view (ground below the sea level) is drawn
-            // by the voxel levels only. Left in, it tints the trees seen
-            // across it on this side alone (measured on the M3: the mean
-            // blue 1.0 off against 0.4 dry, with the bound at 1.0).
-            if !water {
-                node.water = None;
             }
             node
         });
@@ -4740,14 +4821,11 @@ fn far_tree_placements(
 /// middle of the two frames.
 #[test]
 fn a_wood_swaps_nothing_where_the_voxels_end() {
-    let Some(l3_with) = render_far_edge_level_3(true, true) else {
+    let Some(l3_with) = render_far_edge_level_3(true) else {
         headless::skip_or_require_gpu("a_wood_swaps_nothing_where_the_voxels_end");
         return;
     };
-    // The comparison is dry on both sides (#342 gives the far terrain its
-    // water); `l3_with`, with its lake, is the image kept.
-    let l3_dry = render_far_edge_level_3(true, false).expect("a GPU");
-    let l3_without = render_far_edge_level_3(false, false).expect("a GPU");
+    let l3_without = render_far_edge_level_3(false).expect("a GPU");
     let world = World::new();
     let (x0, z0, side) = FAR_EDGE;
     let far = far_region(x0, z0, side, 3);
@@ -4767,11 +4845,11 @@ fn a_wood_swaps_nothing_where_the_voxels_end() {
     let far_without =
         render_far_with_trees(&far, headless::FarTreesShot::NONE, far_edge_shot(&world))
             .expect("a GPU");
-    let a = tree_pixels(&l3_dry, &l3_without);
+    let a = tree_pixels(&l3_with, &l3_without);
     let b = tree_pixels(&far_with, &far_without);
     let trees = a.iter().filter(|&&m| m).count();
     let moved = a.iter().zip(&b).filter(|(x, y)| x != y).count();
-    let (ca, cb) = (mean_over(&l3_dry, &a), mean_over(&far_with, &b));
+    let (ca, cb) = (mean_over(&l3_with, &a), mean_over(&far_with, &b));
     let colour = (0..3).map(|c| (ca[c] - cb[c]).abs()).fold(0.0, f64::max);
     let share = moved as f64 / trees.max(1) as f64;
     eprintln!(

@@ -294,6 +294,7 @@ pub fn to_far_faces(p: &PatchHeights) -> Vec<FarFace> {
             mix: f.mix,
             open: f.open,
             trees: f.trees,
+            water: f.water,
         })
         .collect()
 }
