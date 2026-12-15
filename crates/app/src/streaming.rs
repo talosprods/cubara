@@ -2336,6 +2336,7 @@ impl NodeStreaming {
             under_water: eye_under_water(eye, |[x, y, z]| {
                 world.block_at(x, y, z, blocks) == blocks.water
             }),
+            depth: 0.0,
             join: far.then(|| self.voxel_edge_blocks()),
         }
     }

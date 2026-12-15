@@ -55,6 +55,12 @@ override diffuse_weight: f32 = 0.75;
 override sun_dir_x: f32 = 0.37115407;
 override sun_dir_y: f32 = 0.92788516;
 override sun_dir_z: f32 = 0.27836555;
+// The haze of the eye in water per fragment (`haze.wgsl`): the density, or 0
+// for the vertex stage's haze as it always was; and whether its colour
+// deepens with the eye's depth. Constants of a second pipeline, drawn only
+// with the eye in water.
+override uw_haze: f32 = 0.0;
+override uw_deep: f32 = 0.0;
 override sun_color_r: f32 = 1.0;
 override sun_color_g: f32 = 1.0;
 override sun_color_b: f32 = 1.0;
@@ -260,6 +266,8 @@ fn vs_main(in: VsIn) -> VsOut {
         frame.fog.w > 0.5 && frame.fog.y > frame.fog.x,
     );
     let haze = haze_amount(frame.eye.xyz, world_pos, frame.haze, frame.anchor.y);
+    // Under water per fragment: the slot carries the eye's depth instead.
+    let haze_or_depth = select(max(haze, moving_fog), uw_depth_amount(frame.haze.z), uw_haze > 0.0);
 
     var out: VsOut;
     // A node drawn below its place loses every depth tie (issue #380
@@ -280,7 +288,7 @@ fn vs_main(in: VsIn) -> VsOut {
         clip.w,
     );
     out.normal = FACE_NORMALS[face];
-    out.ao_haze = vec3<f32>(lit_ao, max(haze, moving_fog), blend);
+    out.ao_haze = vec3<f32>(lit_ao, haze_or_depth, blend);
     out.uv = vertex_tile(in);
     out.layers = tex_layer | (parent_layer << 16u);
     return out;
@@ -356,8 +364,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let off_axis_y = ndc_y * TAN_HALF_FOV;
     let radial = view_depth * sqrt(1.0 + off_axis_x * off_axis_x + off_axis_y * off_axis_y);
     let edge = select(0.0, smoothstep(fog_start, fog_end, radial), fog_end > fog_start);
-    let fog_amount = max(edge, in.ao_haze.y);
+    let uw = 1.0 - exp(-uw_haze * radial);
+    let fog_amount = select(max(edge, in.ao_haze.y), max(edge, uw), uw_haze > 0.0);
     let fog_color = vec3<f32>(fog_color_r, fog_color_g, fog_color_b);
-    let color = mix(lit, fog_color, fog_amount);
+    let haze_color = select(fog_color, mix(fog_color, UW_DEEP_COLOUR, in.ao_haze.y * uw_deep), uw_haze > 0.0);
+    let color = mix(lit, haze_color, fog_amount);
     return vec4<f32>(color, 1.0);
 }

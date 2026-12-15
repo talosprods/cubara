@@ -808,6 +808,7 @@ fn the_water_is_opaque_by_the_join_on_screen() {
     };
     let view = |join: Option<f32>| cubara_render::WaterView {
         under_water: false,
+        depth: 0.0,
         join,
     };
     // Every corner of the sheet is under 26 blocks from the eye and over
@@ -913,6 +914,7 @@ fn the_view_is_the_airs_again_once_the_eye_is_out_of_the_water() {
     );
     let view = |under_water: bool| cubara_render::WaterView {
         under_water,
+        depth: 0.0,
         join: None,
     };
 

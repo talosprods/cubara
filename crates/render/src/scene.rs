@@ -27,7 +27,7 @@ use crate::render::{
 use crate::text::font;
 use crate::text::TextRenderer;
 use crate::trees::{TreeModel, TreeModels};
-use crate::water::{self, WaterArena};
+use crate::water::{self, UnderWaterLook, WaterArena};
 
 /// The sky colour a frame clears to.
 const CLEAR_COLOR: wgpu::Color = wgpu::Color {
@@ -335,12 +335,38 @@ impl DissolvePipelines {
     }
 }
 
+/// The mesh and water pipelines of the eye in water, per fragment, for
+/// `look` ([`UnderWaterLook`]): the same shaders with two more constants.
+fn build_look_pipelines(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    mesh: (&wgpu::ShaderModule, &wgpu::PipelineLayout),
+    water: (&wgpu::ShaderModule, &wgpu::PipelineLayout),
+    constants: &[(&'static str, f64)],
+    water_layer: u32,
+    look: UnderWaterLook,
+) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
+    (
+        build_mesh_pipeline_from_module(device, format, mesh.0, mesh.1, &look.constants(constants)),
+        water::build_water_pipeline_from_module(
+            device,
+            format,
+            water.0,
+            water.1,
+            &look.constants(&water::pipeline_constants(constants, water_layer)),
+        ),
+    )
+}
+
 /// A lighting rebuild, landed: the lighting, the mesh pipeline and the
 /// water's built with it, and the dissolve's two if there are any.
 struct Rebuilt {
     lighting: Lighting,
     mesh: wgpu::RenderPipeline,
     water: wgpu::RenderPipeline,
+    /// The pipelines of the eye in water, per fragment ([`UnderWaterLook`]).
+    mesh_uw: wgpu::RenderPipeline,
+    water_uw: wgpu::RenderPipeline,
     dissolve: Option<DissolvePipelines>,
 }
 
@@ -372,6 +398,13 @@ pub struct SceneRenderer {
     /// and layout: lit by the mesh pipeline's constants, so rebuilt wherever
     /// that one is, and swapped in with it.
     water_pipeline: wgpu::RenderPipeline,
+    /// The mesh and water pipelines of the eye in water, per fragment
+    /// (`mesh_uw`, `water_uw`; the owner's choice of look, `look`): built
+    /// always, drawn only while the eye is in water and `look` is not
+    /// [`UnderWaterLook::Built`].
+    mesh_uw: wgpu::RenderPipeline,
+    water_uw: wgpu::RenderPipeline,
+    look: UnderWaterLook,
     water_shader: wgpu::ShaderModule,
     water_layout: wgpu::PipelineLayout,
     /// The water block's layer of the block texture array: a constant of
@@ -564,8 +597,21 @@ impl SceneRenderer {
             &water::pipeline_constants(&constants, water_layer),
         );
         let tint_pipeline = water::build_tint_pipeline(device, format);
+        let look = UnderWaterLook::default();
+        let (mesh_uw, water_uw) = build_look_pipelines(
+            device,
+            format,
+            (&mesh_shader, &mesh_layout),
+            (&water_shader, &water_layout),
+            &constants,
+            water_layer,
+            look,
+        );
 
         Self {
+            mesh_uw,
+            water_uw,
+            look,
             pipeline,
             pipeline_lighting,
             mesh_shader,
@@ -719,8 +765,32 @@ impl SceneRenderer {
                 &self.water_layout,
                 &water::pipeline_constants(&constants, self.water_layer),
             );
+            self.rebuild_look_pipelines(device, &constants);
             self.lighting_rebuild = None;
         }
+    }
+
+    /// Choose how the view under water is drawn (`--under-water`): the
+    /// second pipelines are rebuilt for it, synchronously.
+    pub fn set_under_water_look(&mut self, device: &wgpu::Device, look: UnderWaterLook) {
+        self.wait_for_lighting_rebuild();
+        self.look = look;
+        let constants = mesh_pipeline_constants(&self.pipeline_lighting, self.width, self.height);
+        self.rebuild_look_pipelines(device, &constants);
+    }
+
+    fn rebuild_look_pipelines(&mut self, device: &wgpu::Device, constants: &[(&'static str, f64)]) {
+        let (mesh_uw, water_uw) = build_look_pipelines(
+            device,
+            self.format,
+            (&self.mesh_shader, &self.mesh_layout),
+            (&self.water_shader, &self.water_layout),
+            constants,
+            self.water_layer,
+            self.look,
+        );
+        self.mesh_uw = mesh_uw;
+        self.water_uw = water_uw;
     }
 
     pub fn aspect(&self) -> f32 {
@@ -776,6 +846,7 @@ impl SceneRenderer {
         let water_shader = self.water_shader.clone();
         let water_layout = self.water_layout.clone();
         let water_layer = self.water_layer;
+        let look = self.look;
         std::thread::spawn(move || {
             let constants = mesh_pipeline_constants(&lighting, width, height);
             let mesh =
@@ -786,6 +857,15 @@ impl SceneRenderer {
                 &water_shader,
                 &water_layout,
                 &water::pipeline_constants(&constants, water_layer),
+            );
+            let (mesh_uw, water_uw) = build_look_pipelines(
+                &device,
+                format,
+                (&shader, &layout),
+                (&water_shader, &water_layout),
+                &constants,
+                water_layer,
+                look,
             );
             let dissolve = dissolve.map(|d| {
                 DissolvePipelines::build(
@@ -800,6 +880,8 @@ impl SceneRenderer {
                 lighting,
                 mesh,
                 water,
+                mesh_uw,
+                water_uw,
                 dissolve,
             });
         });
@@ -856,6 +938,8 @@ impl SceneRenderer {
     fn land(&mut self, rebuilt: Rebuilt) {
         self.pipeline = rebuilt.mesh;
         self.water_pipeline = rebuilt.water;
+        self.mesh_uw = rebuilt.mesh_uw;
+        self.water_uw = rebuilt.water_uw;
         self.pipeline_lighting = rebuilt.lighting;
         if let (Some(d), Some(pipelines)) = (&mut self.dissolve, rebuilt.dissolve) {
             d.pipelines = pipelines;
@@ -1034,7 +1118,11 @@ impl SceneRenderer {
                 queue.write_buffer(
                     &self.camera_buffer,
                     FrameUniform::HAZE_OFFSET,
-                    bytemuck::bytes_of(&water::under_water_haze().uniform()),
+                    bytemuck::bytes_of(&if self.look.per_fragment() {
+                        self.look.uniform(w.view.depth)
+                    } else {
+                        water::under_water_haze().uniform()
+                    }),
                 );
             }
         }
@@ -1098,7 +1186,11 @@ impl SceneRenderer {
             // same.
             let dissolving = arena.dissolving_draws();
             if draw_count > 0 || dissolving > 0 {
-                pass.set_pipeline(&self.pipeline);
+                // With the eye in water and a look that hazes per fragment:
+                // the second pipeline (only a one-frame choice, no state).
+                let per_fragment = self.look.per_fragment()
+                    && water.is_some_and(|w| w.view.under_water);
+                pass.set_pipeline(if per_fragment { &self.mesh_uw } else { &self.pipeline });
                 pass.set_bind_group(0, &self.camera_bind_group, &[]);
                 pass.set_bind_group(1, arena.origins_bind_group(), &[]);
                 pass.set_bind_group(2, &self.texture_bind_group, &[]);
@@ -1287,7 +1379,8 @@ impl SceneRenderer {
             // depth itself and is not sorted (decision 3). Gated like the
             // blocks above it: a frame with no water binds nothing for it.
             if let Some(w) = water.filter(|w| w.arena.drawn_indices() > 0) {
-                pass.set_pipeline(&self.water_pipeline);
+                let per_fragment = self.look.per_fragment() && w.view.under_water;
+                pass.set_pipeline(if per_fragment { &self.water_uw } else { &self.water_pipeline });
                 pass.set_bind_group(0, &self.camera_bind_group, &[]);
                 pass.set_bind_group(1, w.arena.origins_bind_group(), &[]);
                 pass.set_bind_group(2, &self.texture_bind_group, &[]);

@@ -27,3 +27,15 @@ fn haze_amount(eye: vec3<f32>, p: vec3<f32>, haze: vec4<f32>, anchor_y: f32) -> 
     let tau = haze.x * d * exp(clamp(-(eye.y + anchor_y) * haze.y, -30.0, 30.0)) * g;
     return 1.0 - exp(-tau);
 }
+
+// The haze of the eye in water, evaluated per fragment (the owner's choice of
+// look, `water.rs`'s `UnderWaterLook`): the height haze is `1 - exp(-density *
+// distance)` there (`1 / scale_height` is 0), so the fragment stage needs only
+// the radial distance it has already. `uw_deep` makes the haze's colour go from
+// the fog's toward `UW_DEEP_COLOUR` with the depth of the eye under the
+// surface, which the vertex stage hands on (`uw_depth_amount`).
+const UW_DEEP_COLOUR: vec3<f32> = vec3<f32>(0.01, 0.07, 0.18);
+const UW_DEPTH_SCALE: f32 = 10.0;
+fn uw_depth_amount(depth: f32) -> f32 {
+    return 1.0 - exp(-depth / UW_DEPTH_SCALE);
+}

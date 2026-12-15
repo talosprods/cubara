@@ -63,6 +63,9 @@ override water_layer: u32 = 0u;
 // How much of what is behind it near water hides (`water.rs`'s
 // `WATER_ALPHA`).
 override water_alpha: f32 = 0.65;
+// The haze of the eye in water per fragment, as `mesh.wgsl`'s.
+override uw_haze: f32 = 0.0;
+override uw_deep: f32 = 0.0;
 // tan(30 deg), as in `mesh.wgsl`: half the fixed 60 deg vertical field of view.
 const TAN_HALF_FOV: f32 = 0.5773502691896257;
 
@@ -120,7 +123,8 @@ fn vs_main(in: VsIn) -> WaterOut {
     var out: WaterOut;
     out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
     out.normal = FACE_NORMALS[face];
-    out.haze_alpha = vec2<f32>(max(haze, moving_fog), mix(water_alpha, 1.0, toward_join));
+    let haze_or_depth = select(max(haze, moving_fog), uw_depth_amount(frame.haze.z), uw_haze > 0.0);
+    out.haze_alpha = vec2<f32>(haze_or_depth, mix(water_alpha, 1.0, toward_join));
     out.uv = vertex_tile(in);
     return out;
 }
@@ -144,6 +148,9 @@ fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
     let radial = view_depth * sqrt(1.0 + off_axis_x * off_axis_x + off_axis_y * off_axis_y);
     let edge = select(0.0, smoothstep(fog_start, fog_end, radial), fog_end > fog_start);
     let fog_color = vec3<f32>(fog_color_r, fog_color_g, fog_color_b);
-    let color = mix(lit, fog_color, max(edge, in.haze_alpha.x));
+    let uw = 1.0 - exp(-uw_haze * radial);
+    let fog_amount = select(max(edge, in.haze_alpha.x), max(edge, uw), uw_haze > 0.0);
+    let haze_color = select(fog_color, mix(fog_color, UW_DEEP_COLOUR, in.haze_alpha.x * uw_deep), uw_haze > 0.0);
+    let color = mix(lit, haze_color, fog_amount);
     return vec4<f32>(color, in.haze_alpha.y);
 }

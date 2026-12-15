@@ -5340,6 +5340,7 @@ fn lake_shot(eye: (f64, f64, f64), look: (f32, f32, f32), water: cubara_render::
 /// The view of an eye in the water: hazed as water hazes, and tinted.
 const UNDER_WATER: cubara_render::WaterView = cubara_render::WaterView {
     under_water: true,
+    depth: 0.0,
     join: None,
 };
 

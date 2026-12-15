@@ -74,6 +74,77 @@ pub fn under_water_haze() -> Haze {
     }
 }
 
+/// How the view under water is drawn: the candidates of the owner's choice
+/// (`--under-water`, issue #341 decision 7). `Built` is the game as it is.
+/// The others haze per fragment, with a second set of pipelines built always
+/// and drawn only while the eye is in water, so the eye in air pays nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UnderWaterLook {
+    /// The haze per vertex, [`UNDER_WATER_SIGHT`] blocks of sight.
+    #[default]
+    Built,
+    /// The same density, per fragment.
+    Fragment,
+    /// Per fragment, twice the sight.
+    FragmentThin,
+    /// Per fragment, twice the sight, and the haze bluer and darker with the
+    /// depth of the eye under the surface.
+    FragmentDeep,
+}
+
+impl UnderWaterLook {
+    /// `--under-water`'s value.
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "built" => Self::Built,
+            "fragment" => Self::Fragment,
+            "fragment-thin" => Self::FragmentThin,
+            "fragment-deep" => Self::FragmentDeep,
+            _ => return None,
+        })
+    }
+
+    /// Whether the haze is worked out per fragment (the second pipelines).
+    pub fn per_fragment(self) -> bool {
+        self != Self::Built
+    }
+
+    /// The sight distance, in blocks (chosen, not derived).
+    pub fn sight(self) -> f32 {
+        match self {
+            Self::Built | Self::Fragment => UNDER_WATER_SIGHT,
+            Self::FragmentThin | Self::FragmentDeep => 2.0 * UNDER_WATER_SIGHT,
+        }
+    }
+
+    /// The extinction under water for this look.
+    pub fn density(self) -> f32 {
+        -UNDER_WATER_REMAINDER.ln() / self.sight()
+    }
+
+    /// The haze of the frame's uniform for this look and an eye `depth`
+    /// blocks under the surface: `[density, 0, depth, 0]`.
+    pub fn uniform(self, depth: f32) -> [f32; 4] {
+        [self.density(), 0.0, depth, 0.0]
+    }
+
+    /// `constants` with the per-fragment haze's two set for this look.
+    pub fn constants(self, constants: &[(&'static str, f64)]) -> Vec<(&'static str, f64)> {
+        constants
+            .iter()
+            .copied()
+            .filter(|(name, _)| !matches!(*name, "uw_haze" | "uw_deep"))
+            .chain([
+                ("uw_haze", self.density() as f64),
+                (
+                    "uw_deep",
+                    if self == Self::FragmentDeep { 1.0 } else { 0.0 },
+                ),
+            ])
+            .collect()
+    }
+}
+
 /// The colour laid over the whole frame while the eye is in water, linear
 /// RGB and how much of it (issue #341, decision 5). Chosen, not derived:
 /// the first value tried, and the owner's to change from images
@@ -118,6 +189,8 @@ pub fn pipeline_constants(
         .chain([
             ("water_layer", water_layer as f64),
             ("water_alpha", WATER_ALPHA as f64),
+            ("uw_haze", 0.0),
+            ("uw_deep", 0.0),
         ])
         .collect()
 }
@@ -130,6 +203,9 @@ pub struct WaterView {
     /// frame is then hazed as water hazes ([`under_water_haze`]) and tinted
     /// ([`UNDER_WATER_TINT`]).
     pub under_water: bool,
+    /// How many blocks under the water's surface the eye is (0 in air): what
+    /// [`UnderWaterLook::FragmentDeep`] deepens the haze by.
+    pub depth: f32,
     /// How far from the eye the far terrain takes over from the voxels, in
     /// blocks, or `None` for a frame with no far terrain to meet: the water
     /// is opaque from there on, as the far terrain's is ([`join_uniform`]).

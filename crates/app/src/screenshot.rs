@@ -44,6 +44,9 @@ pub struct View {
     /// `--dirt-color RRGGBB` (issue #493): the ground recoloured, at every
     /// level of detail alike, to compare candidates. The default is the game.
     pub palette: cubara_render::materials::Palette,
+    /// `--under-water <look>` (issue #341, decision 7): a candidate for the
+    /// view under water, for the owner to choose from. The default is the game.
+    pub under_water: cubara_render::UnderWaterLook,
 }
 
 /// The eye of a player standing on block column `(x, z)` (`--stand X,Z`):
@@ -189,11 +192,18 @@ pub fn run(path: &str, view: Option<View>, menu: Option<String>, paths: &crate::
                 // The view of the water, as the game's frame asks for it
                 // (#341): under it by the world's own blocks, and opaque by
                 // the voxels' edge when the far terrain is drawn beyond it.
+                under_water_look: v.under_water,
                 water: cubara_render::WaterView {
                     under_water: crate::streaming::eye_under_water(
                         glam::DVec3::from(eye),
                         |[x, y, z]| world.block_at(x, y, z, blocks) == blocks.water,
                     ),
+                    // How far under the surface the eye is, as it is drawn:
+                    // the top of the sea, less the drop of its surface.
+                    depth: (cubara_world::SEA_LEVEL as f64 + 1.0
+                        - cubara_voxel::WATER_SURFACE_DROP_16THS as f64 / 16.0
+                        - eye[1])
+                        .max(0.0) as f32,
                     join: (!far.is_empty()).then_some((v.radius * 16) as f32),
                 },
                 ..shot
