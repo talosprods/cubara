@@ -61,7 +61,7 @@ const LEVELS: usize = 4;
 /// be: measure again (`print_what_a_node_costs`) before drawing that one.
 ///
 /// **Levels 1 to 3 measured again on 2026-12-08, with the late covers**
-/// (issue #423, `docs/PHASE3_ARCHITECTURE.md` §9.23): a coarse node's
+/// (issue #423, `docs/PHASE3_ARCHITECTURE.md` §9.25): a coarse node's
 /// allocation now holds the cover pass's own copy of the corners of every
 /// top that rises, four vertices and six indices each, behind its mesh.
 /// `print_what_a_node_costs` over the same six settings and two mountains,

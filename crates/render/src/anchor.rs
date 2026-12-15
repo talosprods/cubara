@@ -204,12 +204,14 @@ pub fn rebase_if_needed(
     eye: DVec3,
     queue: &wgpu::Queue,
     arena: &mut ChunkArena,
+    water: &mut crate::water::WaterArena,
     trees: &mut TreeArena,
     far: Option<&mut FarTerrain>,
 ) -> Option<Anchor> {
     let next = next_anchor(*anchor, eye)?;
     *anchor = next;
     arena.rebase(queue, next);
+    water.rebase(queue, next);
     trees.rebase(next);
     if let Some(far) = far {
         far.rebase(queue, next);

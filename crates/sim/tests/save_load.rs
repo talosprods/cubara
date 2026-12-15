@@ -50,9 +50,26 @@ fn test_items() -> cubara_voxel::ItemRegistry {
 
 fn test_registry() -> BlockRegistry {
     BlockRegistry::from_materials(vec![
+        // Water: a required core block, and the one that is not solid
+        // (issue #340).
+        (
+            PathBuf::from("water.ron"),
+            Material {
+                pass: cubara_voxel::RenderPass::Water,
+                name: "cubara:water".to_string(),
+                solid: false,
+                faces: Faces::All("water".to_string()),
+                shapes: vec![Shape::Full],
+                drops: DropRule::Nothing,
+                requires_tier: 0,
+                hardness: None,
+                interact: Interact::None,
+            },
+        ),
         (
             PathBuf::from("grass.ron"),
             Material {
+                pass: Default::default(),
                 name: "cubara:grass".to_string(),
                 solid: true,
                 faces: Faces::All("grass".to_string()),
@@ -66,6 +83,7 @@ fn test_registry() -> BlockRegistry {
         (
             PathBuf::from("soil.ron"),
             Material {
+                pass: Default::default(),
                 name: "cubara:soil".to_string(),
                 solid: true,
                 faces: Faces::All("soil".to_string()),
@@ -79,6 +97,7 @@ fn test_registry() -> BlockRegistry {
         (
             PathBuf::from("stone.ron"),
             Material {
+                pass: Default::default(),
                 name: "cubara:stone".to_string(),
                 solid: true,
                 faces: Faces::All("stone".to_string()),
@@ -382,7 +401,16 @@ fn saving_the_same_world_twice_produces_byte_identical_files() {
 // fixture file itself is untouched (still `format_version: 4`; deliberately
 // not fast-forwarded to the current save format by this change, which is a
 // separate concern), only the hash this loads it to moves.
-const FIXTURE_HASH: u64 = 0x10b9_a9d8_d9a7_3463;
+//
+// Updated for block 3.1b (#340), `WORLDGEN_VERSION` 4 (`0x10b9_a9d8_d9a7_3463`
+// before it): the generator changed, so the chunks this hash folds that the
+// fixture does not hold -- regenerated on load, as every unedited chunk is --
+// now hold the sea. The fixture's own files are as they were but for one
+// line, `worldgen_version: 3 -> 4` in `level.ron`, edited by hand as #259
+// did for mountain ranges: without it the save is refused before anything
+// about the version-4 format is tested. It is still `format_version: 4`,
+// and was not re-blessed.
+const FIXTURE_HASH: u64 = 0xc654_91ec_1899_9da8;
 
 fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/save_fixture")
@@ -473,9 +501,26 @@ fn loading_with_a_registry_missing_a_saved_block_name_is_a_named_error() {
 
     // A registry missing "cubara:soil" -- as if that mod were uninstalled.
     let partial_registry = BlockRegistry::from_materials(vec![
+        // Water: a required core block, and the one that is not solid
+        // (issue #340).
+        (
+            PathBuf::from("water.ron"),
+            Material {
+                pass: cubara_voxel::RenderPass::Water,
+                name: "cubara:water".to_string(),
+                solid: false,
+                faces: Faces::All("water".to_string()),
+                shapes: vec![Shape::Full],
+                drops: DropRule::Nothing,
+                requires_tier: 0,
+                hardness: None,
+                interact: Interact::None,
+            },
+        ),
         (
             PathBuf::from("grass.ron"),
             Material {
+                pass: Default::default(),
                 name: "cubara:grass".to_string(),
                 solid: true,
                 faces: Faces::All("grass".to_string()),
@@ -489,6 +534,7 @@ fn loading_with_a_registry_missing_a_saved_block_name_is_a_named_error() {
         (
             PathBuf::from("stone.ron"),
             Material {
+                pass: Default::default(),
                 name: "cubara:stone".to_string(),
                 solid: true,
                 faces: Faces::All("stone".to_string()),

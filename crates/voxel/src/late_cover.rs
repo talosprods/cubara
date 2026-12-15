@@ -1,5 +1,5 @@
 //! What a coarse node draws over its tops when it is drawn **late** (issue
-//! #423; `docs/PHASE3_ARCHITECTURE.md` §9.23): the envelope its tops rise
+//! #423; `docs/PHASE3_ARCHITECTURE.md` §9.25): the envelope its tops rise
 //! to, and the cover pass's own copy of the corners of every top that rises.
 //!
 //! **Its own copy, and why.** The cover pass (`cover.wgsl`) needs three
@@ -25,18 +25,31 @@
 use crate::mesh::{Face, Mesh, Vertex};
 
 /// What a coarse node's top faces rise to when the node is drawn **late**
-/// (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.23): per lattice column,
+/// (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.25): per lattice column,
 /// the node-local face row (a block's top, in blocks from the node's floor)
 /// of the highest column under it -- the max rule's top for the cell, which
-/// no finer level draws ground above, at any morph factor.
+/// no finer level draws ground above, at any morph factor. And beside it,
+/// in the same rows, the two other things a late node needs of the column:
+/// where the cell's own top stands, and the lowest column under it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Envelope {
     /// Lattice columns along x and z (16 for a node).
     pub n: i32,
     /// Blocks per lattice column, along x and z: the node's cell width.
     pub cell: i32,
-    /// The envelope's face row per column, at `z * n + x`.
+    /// The envelope's face row per column, at `z * n + x`: over the cell's
+    /// highest column.
     pub rows: Vec<i32>,
+    /// The face row of the cell's **own top** per column -- the ground the
+    /// sky sees there, as this level draws it. Only a face standing there
+    /// rises ([`LateCover::of`]): a face under it is a cave's floor, which
+    /// nothing finer stands above the *ground* of, and a node wholly under
+    /// its columns' tops has none.
+    pub tops: Vec<i32>,
+    /// The face row over the cell's **lowest** column, per column: no finer
+    /// level stands ground, or a tree, under it. How far down a late node's
+    /// tree is swept (`cubara_world::mesh::NodeTree::drop`).
+    pub floors: Vec<i32>,
 }
 
 impl Envelope {
@@ -44,6 +57,30 @@ impl Envelope {
     pub fn row(&self, x: i32, z: i32) -> i32 {
         self.rows[(z * self.n + x) as usize]
     }
+
+    /// The face row of the lattice column `(x, z)`'s own top.
+    pub fn top(&self, x: i32, z: i32) -> i32 {
+        self.tops[(z * self.n + x) as usize]
+    }
+
+    /// The face row over the lowest column under the lattice column `(x, z)`.
+    pub fn floor(&self, x: i32, z: i32) -> i32 {
+        self.floors[(z * self.n + x) as usize]
+    }
+}
+
+/// One lattice column's rows of an [`Envelope`], as a coarse lattice keeps
+/// them (`AnisoChunk::with_envelope`): node-local face rows -- the row above
+/// a top block, in blocks from the node's floor -- narrow enough to keep
+/// three per column of every coarse node resident.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ColumnRows {
+    /// The cell's own top ([`Envelope::tops`]).
+    pub top: i16,
+    /// Its highest column ([`Envelope::rows`]).
+    pub high: i16,
+    /// Its lowest column ([`Envelope::floors`]).
+    pub low: i16,
 }
 
 /// The largest rise a face is asked to carry, in blocks: more than the
@@ -170,9 +207,20 @@ pub struct LateCover {
 impl LateCover {
     /// The cover of `mesh` under `envelope`: for every top face
     /// ([`Face::PosY`]) of the mesher's quads, how far it rises -- to the
-    /// highest envelope row over the lattice columns it covers, less its
-    /// own row; the max over the cells a merged face spans, so no cell under
-    /// it is left short -- and, where that is over 0, a copy of its corners.
+    /// highest envelope row over the lattice columns **whose top it is**,
+    /// less its own row; the max over those cells of a merged face, so none
+    /// under it is left short -- and, where that is over 0, a copy of its
+    /// corners.
+    ///
+    /// **Only a column's own top rises** ([`Envelope::tops`]; the review of
+    /// 2026-12-09 on #484). The envelope is the highest *ground* of the
+    /// cell, and what stands finer ground above a coarse cell is its top.
+    /// A face under its column's top is a cave's floor: raised toward the
+    /// surface's envelope it never showed sky, but it cost its 88 bytes and
+    /// its share of the pass, and at full rise it stood in the surface --
+    /// over the raised top beside it where the two cells' highest columns
+    /// differ. A face at or over its column's top rises; over a merged
+    /// face's cells, the ones it is the top of decide how far.
     ///
     /// **Splits do not matter.** The quads are read as [`Mesh::quads`] gives
     /// them -- the mesher's four corners each, which a watertight mesh
@@ -200,6 +248,7 @@ impl LateCover {
             let row = quad[0].y() as i32;
             let high = span(z0, z1)
                 .flat_map(|z| span(x0, x1).map(move |x| (x, z)))
+                .filter(|&(x, z)| row >= envelope.top(x, z))
                 .map(|(x, z)| envelope.row(x, z))
                 .max()
                 .unwrap_or(row);
@@ -358,6 +407,9 @@ mod tests {
                 n: 4,
                 cell: 4,
                 rows,
+                // The plane is every column's own top.
+                tops: vec![5; 16],
+                floors: vec![5; 16],
             },
         )
     }
@@ -421,6 +473,51 @@ mod tests {
                     ]
                 ),
             ]
+        );
+    }
+
+    /// **Only a column's own top rises** (the review of 2026-12-09): the
+    /// same three tops, with the ground's top two rows over the plane under
+    /// `A`'s high column and under all of `C` -- so `C` is a cave's floor,
+    /// and `A` is the top of three of its four cells. `C` has no cover,
+    /// however high its columns' envelope; `A` rises to the highest envelope
+    /// row among the cells it is the top of, which is no longer its highest
+    /// one. Goes red with every top face raised as before (`C` back, `A` at
+    /// 3), and with a face raised only where it is the top of all its cells
+    /// (`A` gone).
+    #[test]
+    fn only_a_columns_own_top_rises() {
+        let (m, mut envelope) = a_t_of_tops();
+        // Columns (2, 1) and (3, 1) are C's; (1, 1) is A's high one, and
+        // (0, 0) another of A's, its envelope one row over the plane.
+        for at in [4 + 1, 4 + 2, 4 + 3] {
+            envelope.tops[at] = 7;
+        }
+        envelope.rows[4 + 1] = 9;
+        envelope.rows[4 + 2] = 9;
+        envelope.rows[4 + 3] = 9;
+        envelope.rows[0] = 6;
+        let cover = LateCover::of(&m, &envelope);
+        assert_eq!(
+            tops_of(&cover)
+                .iter()
+                .map(|t| (t.0, t.1, t.2))
+                .collect::<Vec<_>>(),
+            vec![((0, 5, 0), (8, 8), 1)],
+            "A alone, by the one cell it is the top of that stands higher"
+        );
+        // A face over its column's top rises as one standing on it does: it
+        // is the ground the sky sees there, wherever the rule put the top.
+        for at in 0..16 {
+            envelope.tops[at] = 3;
+        }
+        assert_eq!(
+            tops_of(&LateCover::of(&m, &envelope))
+                .iter()
+                .map(|t| (t.0, t.2))
+                .collect::<Vec<_>>(),
+            vec![((0, 5, 0), 4), ((8, 5, 4), 4)],
+            "A and C, each to its highest cell (B's columns stand no higher)"
         );
     }
 

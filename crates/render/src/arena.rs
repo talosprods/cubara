@@ -137,20 +137,26 @@ pub(crate) const MAX_NODES: u32 = 16_384;
 /// for why neither instance-indexing mechanism survived every real backend.
 /// Simpler than [`SlabAllocator`]: every unit is exactly one index, so
 /// there's no coalescing to do.
-struct NodeIndexAllocator {
+pub(crate) struct NodeIndexAllocator {
     next: u32,
     free: Vec<u32>,
 }
 
 impl NodeIndexAllocator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             next: 0,
             free: Vec::new(),
         }
     }
 
-    fn alloc(&mut self) -> Option<u32> {
+    /// How many indices have ever been handed out: every index in use is
+    /// below it, so it is the prefix of an origins buffer a rebase rewrites.
+    pub(crate) fn used(&self) -> u32 {
+        self.next
+    }
+
+    pub(crate) fn alloc(&mut self) -> Option<u32> {
         if let Some(i) = self.free.pop() {
             return Some(i);
         }
@@ -163,7 +169,7 @@ impl NodeIndexAllocator {
         }
     }
 
-    fn free(&mut self, index: u32) {
+    pub(crate) fn free(&mut self, index: u32) {
         self.free.push(index);
     }
 }
@@ -333,6 +339,18 @@ pub fn node_floor(lifted_y: f32) -> f32 {
     (lifted_y / 16.0).round_ties_even() * 16.0
 }
 
+/// Whether the node whose origin is `y` (anchor-relative, blocks) is drawn
+/// below its place -- sliding in a detail swap: `mesh.wgsl`'s `node_lifted`
+/// (`morph.wgsl`), on the CPU. A node at rest stands on its floor, a
+/// multiple of 16 blocks and an exact `f32`, so this is true exactly while a
+/// lift moves its origin (issue #380 amendment H: such a node loses every
+/// depth tie, `LIFTED_DEPTH_SCALE`). A lift too small to change the
+/// origin's `f32` reads as none -- and draws nothing but the node at its
+/// place.
+pub fn node_lifted(y: f32) -> bool {
+    y != node_floor(y)
+}
+
 /// How far behind a face's plane the camera may be and still have the face
 /// drawn. The planes are exact; the eye is recovered from the view-projection
 /// matrix (`Frustum::eye`), good to about a thousandth of a block.
@@ -472,6 +490,17 @@ impl SlabAllocator {
         self.capacity
     }
 
+    /// One past the last unit in use: 0 for an empty arena, and never more
+    /// than the capacity. What a single draw of everything in use has to
+    /// cover (the water's, `water.rs`) -- unlike `high_water`, it comes back
+    /// down when the last allocation is freed.
+    pub(crate) fn used_end(&self) -> u32 {
+        match self.free.last() {
+            Some(&(off, len)) if off + len == self.capacity => off,
+            _ => self.capacity,
+        }
+    }
+
     /// Reserve `n` contiguous units, returning the start offset, or `None` if no
     /// free range is large enough.
     pub(crate) fn alloc(&mut self, n: u32) -> Option<u32> {
@@ -605,9 +634,12 @@ pub struct ChunkArena {
     dissolving: Vec<DrawIndexedIndirect>,
     /// How many of `visible`'s draws, the last ones, are dissolving nodes'.
     dissolving_draws: u32,
-    /// The distance morph's parameters as [`set_morph`](Self::set_morph)
-    /// last had them: what [`crate::late::late_rise`] reads.
-    morph_params: crate::render::MorphParams,
+    /// What a node's lateness is measured by ([`crate::late::LateBands`]):
+    /// the morph the frame draws, as [`set_morph`](Self::set_morph) last
+    /// had it, and the ring schedule's bands
+    /// ([`set_late_bands`](Self::set_late_bands)), which say where a node
+    /// should have split whatever the frame draws.
+    late_bands: crate::late::LateBands,
     /// The cover pass (issue #423, [`crate::late`]): how many of `visible`'s
     /// draws, after the `visible_draws` of the main pass, are late nodes'
     /// covers -- listed by [`prepare`](Self::prepare) in the same indirect
@@ -866,7 +898,7 @@ impl ChunkArena {
             covered: None,
             dissolving: Vec::new(),
             dissolving_draws: 0,
-            morph_params: crate::render::MorphParams::OFF,
+            late_bands: crate::late::LateBands::OFF,
             late_cover_draws: 0,
             late: vec![0.0; MAX_NODES as usize],
             late_slots: Vec::new(),
@@ -882,7 +914,22 @@ impl ChunkArena {
         for (level, slot) in self.morph.iter_mut().enumerate() {
             *slot = (params.bands[level], eyes[level]);
         }
-        self.morph_params = *params;
+        self.late_bands.drawn = *params;
+    }
+
+    /// **The ring schedule's bands, for lateness** (issue #423, the review
+    /// of 2026-12-09): where each level's band ends is where the selection
+    /// splits the next coarser node, and that is so whatever the frame
+    /// draws. Under `--transition dither` and `--no-morph` the frame draws
+    /// no morph ([`set_morph`](Self::set_morph) is left off), and a node
+    /// inside its finer level's band is late all the same -- wholly, since
+    /// the finer level stands at its own heights there
+    /// ([`crate::late::late_rise`]). It moves no vertex and turns no morph
+    /// on: only [`prepare`](Self::prepare)'s pick of the late nodes reads
+    /// it. Off until handed in, and then lateness goes by the drawn morph
+    /// alone.
+    pub fn set_late_bands(&mut self, schedule: &crate::render::MorphParams) {
+        self.late_bands.schedule = *schedule;
     }
 
     /// Make the arena over with `capacity`, empty: new buffers, nothing
@@ -1366,6 +1413,19 @@ impl ChunkArena {
     /// 5): the boxes it is tested against are relative to this arena's
     /// anchor, and so is the eye it recovers.
     pub fn prepare(&mut self, queue: &wgpu::Queue, frustum: &Frustum) -> u32 {
+        self.prepare_veiled(queue, frustum, &crate::veil::Veil::default())
+    }
+
+    /// [`prepare`](Self::prepare), leaving out the nodes `veil` hides
+    /// (issue #465, [`crate::veil`]): uploaded, resident, and in no draw
+    /// list until the caller lifts the veil. The live renderer's frame; a
+    /// one-shot scene has no veil and calls [`prepare`](Self::prepare).
+    pub fn prepare_veiled(
+        &mut self,
+        queue: &wgpu::Queue,
+        frustum: &Frustum,
+        veil: &crate::veil::Veil,
+    ) -> u32 {
         puffin::profile_function!();
         self.visible.clear();
         self.dissolving.clear();
@@ -1388,7 +1448,7 @@ impl ChunkArena {
         // `node_ids_sort_by_level_first_so_truncation_drops_the_coarsest` rather
         // than by this comment.
         'nodes: for (id, slot) in &self.slots {
-            if !frustum.intersects_aabb(&slot.aabb) {
+            if !frustum.intersects_aabb(&slot.aabb) || veil.hides(*id) {
                 continue;
             }
             // A node is drawn whole or not at all: never half its faces
@@ -1460,6 +1520,26 @@ impl ChunkArena {
     /// listed in `visible` after the main pass's (the caller writes the
     /// indirect buffer once, after this). At rest none: no node is drawn
     /// that near, and nothing is written.
+    ///
+    /// **What the scan costs at rest** (every frame: the eye moves): the
+    /// coarse nodes only -- `slots` is ordered by level first, so level 0,
+    /// most of what is resident, is passed by whole -- each passed by on
+    /// its horizontal distance alone where that is already past its finer
+    /// band's end ([`LateBands::reach`](crate::late::LateBands::reach): the
+    /// metric is never under it), which at rest is nearly all of them. Only
+    /// what is left is asked its rise.
+    ///
+    /// **A node with no top that rises stands late too**: it has no cover
+    /// to draw, but its trees are swept down as well as up
+    /// (`crate::trees::TreePlacement::drop`), and a cell whose mean rounds
+    /// up to its highest column has a drop and no rise.
+    ///
+    /// **A node a swap is dissolving does not stand late** (`--transition
+    /// dither`, issue #492): what replaces it has landed and the dissolve
+    /// shows the change, with its own backstop against the sky
+    /// (`crate::dissolve`). A cover -- drawn whole, not dithered -- would
+    /// stand over the dissolve and go on one frame at its end. Under the
+    /// morph no node dissolves, and this changes nothing.
     fn prepare_late_covers(&mut self, queue: &wgpu::Queue, frustum: &Frustum) {
         debug_assert_eq!(self.visible.len() as u32, self.visible_draws);
         // The slots the last frame set, back to 0, and the range written.
@@ -1471,44 +1551,62 @@ impl ChunkArena {
             self.late[slot as usize] = 0.0;
             touch(slot, &mut changed);
         }
-        for (id, slot) in &self.slots {
-            if id.level == 0 || slot.max_rise == 0 {
-                continue;
+        // Per level, how far off a node can stand late at all, squared: a
+        // level with no finer band (level 0, or every level with nothing
+        // handed in) is never looked at.
+        let reach: [Option<f32>; 4] = std::array::from_fn(|level| {
+            self.late_bands
+                .reach(level as u32)
+                .map(crate::late::reach_squared)
+        });
+        if reach.iter().any(Option::is_some) {
+            let coarse = NodeId {
+                level: 1,
+                pos: [i32::MIN; 3],
+            };
+            for (id, slot) in self.slots.range(coarse..) {
+                if slot.cover != crate::dissolve::FULL {
+                    continue;
+                }
+                let Some(reach) = reach.get(id.level as usize).copied().flatten() else {
+                    continue;
+                };
+                let side = (16u32 << id.level) as f32;
+                let min = anchor::offset(slot.place.origin(), self.anchor);
+                let max = min + glam::Vec3::splat(side);
+                let eye = self.morph[(id.level - 1) as usize].1;
+                // Past the band's end on the ground plane: at rest,
+                // whatever its rows, and no square root spent on it.
+                if crate::late::past_reach(min, max, eye, reach) {
+                    continue;
+                }
+                let rise = crate::late::late_rise(min, max, id.level, eye, &self.late_bands);
+                if rise <= 0.0 {
+                    continue;
+                }
+                // Late wherever it is: its trees rise with it in view or not.
+                self.late[slot.node_index as usize] = rise;
+                self.late_slots.push(slot.node_index);
+                touch(slot.node_index, &mut changed);
+                let mut shown = slot.aabb;
+                shown.max.y += rise * slot.max_rise as f32;
+                if !frustum.intersects_aabb(&shown) {
+                    continue;
+                }
+                // A cover past the draw list's end is not drawn, as a node
+                // past it is not (`MAX_DRAWS`): the node's own draws came
+                // first.
+                if slot.late_indices == 0 || self.visible.len() as u32 >= MAX_DRAWS {
+                    continue;
+                }
+                self.visible.push(DrawIndexedIndirect {
+                    index_count: slot.late_indices,
+                    instance_count: 1,
+                    first_index: slot.first_index + slot.index_count,
+                    base_vertex: (slot.base_vertex + slot.vertex_len) as i32,
+                    first_instance: 0,
+                });
             }
-            let side = (16u32 << id.level) as f32;
-            let min = anchor::offset(slot.place.origin(), self.anchor);
-            let eye = self.morph[(id.level - 1) as usize].1;
-            let rise = crate::late::late_rise(
-                min,
-                min + glam::Vec3::splat(side),
-                id.level,
-                eye,
-                &self.morph_params,
-            );
-            if rise <= 0.0 {
-                continue;
-            }
-            // Late wherever it is: its trees rise with it in view or not.
-            self.late[slot.node_index as usize] = rise;
-            self.late_slots.push(slot.node_index);
-            touch(slot.node_index, &mut changed);
-            let mut shown = slot.aabb;
-            shown.max.y += rise * slot.max_rise as f32;
-            if !frustum.intersects_aabb(&shown) {
-                continue;
-            }
-            // A cover past the draw list's end is not drawn, as a node past
-            // it is not (`MAX_DRAWS`): the node's own draws came first.
-            if slot.late_indices == 0 || self.visible.len() as u32 >= MAX_DRAWS {
-                continue;
-            }
-            self.visible.push(DrawIndexedIndirect {
-                index_count: slot.late_indices,
-                instance_count: 1,
-                first_index: slot.first_index + slot.index_count,
-                base_vertex: (slot.base_vertex + slot.vertex_len) as i32,
-                first_instance: 0,
-            });
         }
         self.late_cover_draws = self.visible.len() as u32 - self.visible_draws;
         if let Some((a, b)) = changed {
@@ -1528,10 +1626,37 @@ impl ChunkArena {
 
     /// How late each slot stood at the last [`prepare`](Self::prepare), by
     /// `node_index` (issue #423, [`crate::late`]): what `node_late` holds on
-    /// the GPU. All 0 at rest. The tree arena grows a late node's culling
-    /// box by it (`crate::trees::TreeArena::prepare`).
+    /// the GPU. **Empty at rest** -- no node stood late -- so what reads it
+    /// then reads nothing: the tree arena grows a late node's culling box
+    /// by it (`crate::trees::TreeArena::prepare`), and the scene draws the
+    /// trees swept only while it is not empty
+    /// ([`any_late`](Self::any_late)).
     pub fn late(&self) -> &[f32] {
-        &self.late
+        if self.late_slots.is_empty() {
+            &[]
+        } else {
+            &self.late
+        }
+    }
+
+    /// Whether any resident node stood late at the last
+    /// [`prepare`](Self::prepare), in view or not: while none does -- at
+    /// rest -- the trees are drawn by the pipeline that reads nothing of
+    /// this (`trees.wgsl`'s `vs_main`).
+    pub fn any_late(&self) -> bool {
+        !self.late_slots.is_empty()
+    }
+
+    /// How late the slot `node_index` stood at the last
+    /// [`prepare`](Self::prepare): 0 at rest, and for a slot no node has.
+    pub fn late_at(&self, node_index: u32) -> f32 {
+        self.late.get(node_index as usize).copied().unwrap_or(0.0)
+    }
+
+    /// The slots standing late at the last [`prepare`](Self::prepare), as
+    /// `node_index`es: none at rest.
+    pub fn late_slots(&self) -> &[u32] {
+        &self.late_slots
     }
 
     /// What the late covers resident now take of the two buffers, as
@@ -1642,6 +1767,11 @@ impl ChunkArena {
         );
         let mut total_tris = 0u32;
         for node in meshed {
+            // A node of nothing but water (issue #341) has no blocks to
+            // place here: its water is the water arena's.
+            if node.mesh.indices.is_empty() {
+                continue;
+            }
             if arena.insert_covered(
                 queue,
                 node.id,
@@ -1727,6 +1857,11 @@ pub struct MeshedNode {
     /// when it replaces nothing drawn. Ignored while no fade is set, and for
     /// a node already drawn and not sliding (an edit stands at once).
     pub rise: f32,
+    /// The node's water (issue #341), or `None` for a node with none. It
+    /// goes to its own arena ([`crate::WaterArena`]), not this one -- and a
+    /// node may be nothing but water: `mesh` is then empty and nothing of
+    /// the node is placed here.
+    pub water: Option<crate::water::WaterMesh>,
 }
 
 #[cfg(test)]
@@ -1834,6 +1969,43 @@ mod tests {
             .contains("morph_factor(on_lattice, node_floor(node_origin.y), morph_level)"));
         assert!(include_str!("shaders/trees.wgsl")
             .contains("let under = node_floor(origin.y) + in.instance_pos.y - 1.0;"));
+    }
+
+    /// `node_lifted`, the CPU twin of `morph.wgsl`'s (#380 amendment H): a
+    /// node is lifted exactly while its origin is below its floor -- at
+    /// every level's floors, negative ones included, for every lift a slide
+    /// makes -- and never at rest, which is what keeps every settled frame
+    /// bit for bit what it was. The swap slide's GPU test
+    /// (`an_on_time_swap_shows_nothing_while_it_slides`) is what sees the
+    /// rule drawn.
+    #[test]
+    fn a_node_is_lifted_exactly_while_it_stands_below_its_place() {
+        for level in 0..4u32 {
+            let height = 16i32 << level;
+            for k in -40..40 {
+                let floor = (k * height) as f32;
+                assert!(!node_lifted(floor), "level {level}: at rest on {floor}");
+                for lift in [-0.001, -0.01, -0.5, -1.0, -3.99, -4.0, -7.99] {
+                    assert!(
+                        node_lifted(floor + lift),
+                        "level {level}, floor {floor}, lift {lift}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// `mesh.wgsl` moves a lifted node's depth back by `morph.wgsl`'s
+    /// `LIFTED_DEPTH_SCALE` through `node_lifted`, the function
+    /// [`a_node_is_lifted_exactly_while_it_stands_below_its_place`] holds to
+    /// its CPU twin; nothing else of the clip position changes.
+    #[test]
+    fn the_terrain_shader_moves_only_a_lifted_nodes_depth_back() {
+        let morph = include_str!("shaders/morph.wgsl");
+        assert!(morph.contains("return y != node_floor(y);"));
+        assert!(morph.contains("const LIFTED_DEPTH_SCALE: f32 = 1.0 - 1.0 / 262144.0;"));
+        assert!(include_str!("shaders/mesh.wgsl")
+            .contains("select(clip.z, clip.z * LIFTED_DEPTH_SCALE, node_lifted(node_origin.y)),"));
     }
 
     /// A usage snapshot with headroom everywhere, so each test below only
@@ -1956,6 +2128,24 @@ mod tests {
         assert_eq!(a.alloc(20), Some(10));
         assert_eq!(a.alloc(5), Some(30));
         assert_eq!(a.high_water, 35);
+    }
+
+    #[test]
+    fn used_end_is_one_past_the_last_unit_in_use() {
+        let mut a = SlabAllocator::new(100);
+        assert_eq!(a.used_end(), 0);
+        let first = a.alloc(10).unwrap();
+        let second = a.alloc(20).unwrap();
+        assert_eq!(a.used_end(), 30);
+        // A hole below the last allocation does not shorten what is in use.
+        a.free(first, 10);
+        assert_eq!(a.used_end(), 30);
+        // Freeing the last one does: back to nothing, the hole joined.
+        a.free(second, 20);
+        assert_eq!(a.used_end(), 0);
+        // Full to the last unit: there is no free range at the end.
+        assert_eq!(a.alloc(100), Some(0));
+        assert_eq!(a.used_end(), 100);
     }
 
     #[test]

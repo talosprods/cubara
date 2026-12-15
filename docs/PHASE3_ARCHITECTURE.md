@@ -112,36 +112,47 @@ for grass, say — would cost a fourth vertex word rather than fitting in what
 seasons leave over ([#337](../../issues/337) risk 7: "the vertex bit budget is
 used up by seasons").
 
-**The bit budget**, every spare bit assigned, from [#371](../../issues/371)
-(seasons), [#341](../../issues/341) and [#347](../../issues/347) (water,
-block 3.1–3.2) as they stand today. Opaque and water vertices are two
-disjoint meshes (`NodeMesh { opaque, water }`, #341 decision 1), never the
-same vertex, so the same bit range carries a different, non-conflicting
-meaning in each:
+**The bit budget.** Opaque and water vertices are two disjoint meshes
+(`NodeMesh { opaque, water }`, #341 decision 1), never the same vertex, so
+the same bit range carries a different, non-conflicting meaning in each. As
+built on the head block 3.1c ([#341](../../issues/341)) lands on:
 
-| bit           | opaque-vertex owner                     | water-vertex owner           | issue              |
-|---------------|------------------------------------------|-------------------------------|--------------------|
-| word 1 bit 31 | season kind (0 = ground, 1 = foliage)    | unused                         | #371 decision 1    |
-| word 2 bit 20 | window `on` bit 0 (of `on:6`, bits 20–25)| `drop_16ths` bit 0 (of bits 20–23) | #371 d1 / #341 d2 |
-| word 2 bit 21 | window `on` bit 1                        | `drop_16ths` bit 1             | #371 d1 / #341 d2  |
-| word 2 bit 22 | window `on` bit 2                        | `drop_16ths` bit 2             | #371 d1 / #341 d2  |
-| word 2 bit 23 | window `on` bit 3                        | `drop_16ths` bit 3             | #371 d1 / #341 d2  |
-| word 2 bit 24 | window `on` bit 4                        | `flow_dir` bit 0 (of bits 24–27)| #371 d1 / #347 d2  |
-| word 2 bit 25 | window `on` bit 5                        | `flow_dir` bit 1               | #371 d1 / #347 d2  |
-| word 2 bit 26 | window `len` bit 0 (of `len:6`, bits 26–31)| `flow_dir` bit 2             | #371 d1 / #347 d2  |
-| word 2 bit 27 | window `len` bit 1                       | `flow_dir` bit 3               | #371 d1 / #347 d2  |
-| word 2 bit 28 | window `len` bit 2                       | unused                         | #371 decision 1    |
-| word 2 bit 29 | window `len` bit 3                       | unused                         | #371 decision 1    |
-| word 2 bit 30 | window `len` bit 4                       | unused                         | #371 decision 1    |
-| word 2 bit 31 | window `len` bit 5                       | unused                         | #371 decision 1    |
+| bits              | opaque-vertex owner                                                        | water-vertex owner                  | issue             |
+|-------------------|-----------------------------------------------------------------------------|--------------------------------------|-------------------|
+| word 1 bit 31     | `latent`: a riser with no height until the morph opens it                    | unused                               | #380              |
+| word 2 bits 20–21 | `morph_level`: the level whose band moves this vertex                        | `drop_16ths` bits 0–1 (of bits 20–23)| #380 / #341 d2    |
+| word 2 bits 22–23 | `morph_delta` bits 0–1 (of bits 22–31, signed, quarter blocks)              | `drop_16ths` bits 2–3                | #380 / #341 d2    |
+| word 2 bits 24–27 | `morph_delta` bits 2–5                                                       | `flow_dir` (reserved, bits 24–27)    | #380 / #347 d2    |
+| word 2 bits 28–31 | `morph_delta` bits 6–9                                                       | unused                               | #380              |
 
-That accounts for the 13 bits named above (1 + 12), all of them, with no two
-owners claiming the same bit for the same vertex kind. The ice window is a
-separate case, not one of these spare bits: the top water face's `tex_layer`
-field (word 1, 12 bits — unused for water because water has one texture, a
-pipeline constant) carries it as `on:6`/`len:6` instead (#371 decision 2).
-Opaque vertices keep using `tex_layer` for its original purpose, the texture
-array layer.
+**Amended in block 3.1c ([#341](../../issues/341)).** This table was written
+on 2026-11-10 for the season window of [#371](../../issues/371): its kind in
+word 1 bit 31, `on:6` in word 2 bits 20–25 and `len:6` in bits 26–31 of an
+opaque vertex, "the 13 spare bits" named above. Before any of that was
+built, the distance morph ([#380](../../issues/380); §9.6, §9.17) took all
+thirteen, as the table now says (`Vertex::with_morph`, `Vertex::with_latent`;
+`mesh.wgsl` reads them). Two things follow.
+
+- **For #341: nothing breaks, but its decision 2 is out of date.** It says
+  "opaque vertices keep these bits 0" of word 2 bits 20–23. They do not:
+  those are an opaque vertex's `morph_level` and the low bits of its
+  `morph_delta`. The drop is safe there all the same, for the reason the two
+  columns exist: only a water vertex is ever given a drop
+  (`Vertex::with_drop`, called by the water half of the mesher alone), a
+  water vertex takes no part in the distance morph, and the two meshes go to
+  two arenas and two shaders, each reading its own meaning.
+  `the_drop_is_in_the_bits_an_opaque_vertex_morphs_with` pins that the two
+  share the range on purpose, so a change to either field is seen.
+- **For #371: the season window has no home in word 2 any more.** The
+  vertex has grown a fourth word since (the colour morph, §9.6), of which
+  `mesh.wgsl` reads bits 0–29. Where the window goes is #371's to decide
+  again; it is not decided here.
+
+The ice window is a separate case, unchanged: the top water face's
+`tex_layer` field (word 1, 12 bits — unused for water because water has one
+texture, a pipeline constant: `water.wgsl`'s `water_layer`) carries it as
+`on:6`/`len:6` instead (#371 decision 2). Opaque vertices keep using
+`tex_layer` for its original purpose, the texture array layer.
 
 Decided in [#370](../../issues/370)/[#371](../../issues/371) (blocks 3.8a,
 3.8b).
@@ -1848,7 +1859,8 @@ mip is its mean). `forest_level_0..3.png` are the four images.
   a chunk's floor (15 of 48) is up to 4.2/255 more open there at level 0
   than the corner rule says; the instance, meshed whole, follows the rule.
   Reported and not held, as the ground harness reports its caves; fixing
-  it is the level-0 mesher's.
+  it is the level-0 mesher's. **Closed since** -- #430 fixed the mesher,
+  and §9.24 holds these trees to what every other is held to.
 - **A slope's own blocks.** On a slope level 0 leaves out the faces of a
   tree that touch the ground beside it, and shades its trunk's foot by the
   uphill column: up to 3.4/255 per direction, and outlines of 1 to 11
@@ -3431,7 +3443,7 @@ rest: only a node drawn *late* has to stand over what replaces it, and at
 rest no node is drawn that near. So the mean stays the resting rule for
 every level, and a node drawn late rises toward its cells' envelope, the
 max rule's value, by how far its finer nodes would have moved by now
-(§9.23). `top-rule-max` stays a measurement build. #423's decision 1 is
+(§9.25). `top-rule-max` stays a measurement build. #423's decision 1 is
 amended to say so (the comment of 2026-12-01).
 
 ### 9.15 The owner's mountain in pixels (#423's done-when 3)
@@ -3777,6 +3789,8 @@ from its parent appears on one frame. So does whatever the morph does not
 move at all: ground beside caves and pits, across a node's floor, the
 trees (§9.6's floor). #380's R6 is for those: **a detail swap slides over
 250 ms instead of trading places on one frame**, on top of the morph.
+(Amendment H's measurement, at the end of this section, kept the game's
+slide on; `--swap-fade-ms 0` turns it off, for an A/B.)
 
 **The rule** (#380 decisions 1 to 6 and amendments A to F; `crates/render/src/fade.rs`):
 
@@ -3846,7 +3860,7 @@ trees (§9.6's floor). #380's R6 is for those: **a detail swap slides over
   too (`Fades::stand_all`; the issue said only the first half: a hole on a
   full arena would be a see-through pixel that depends on loading).
 
-**Two changes from the issue, and why.**
+**Three changes from the issue, and why.**
 
 1. **No node holds below full height** (the lead's amendment of
    2026-12-01 to decision 2 and amendment B, posted on #380 as amendment
@@ -3891,6 +3905,12 @@ trees (§9.6's floor). #380's R6 is for those: **a detail swap slides over
    Its CPU twin is `cubara_render::node_floor`
    (`a_lifted_nodes_slab_is_its_floors`, seen to fail with the unrounded
    origin).
+3. **A node below its place loses every depth tie** (#380 amendment H;
+   `mesh.wgsl`): a lifted node's clip `z` is moved back by
+   `LIFTED_DEPTH_SCALE`, so a slide's lifted copy never wins a pixel
+   against the copy at its place. Another shader change decision 2 did
+   not foresee, and why it is needed: below, after the measurements that
+   found it.
 
 **Measured: the pop measure** (#380 decision 7, amendment D;
 `flight::tests::print_swap_pop`). The camera stands at the low flight's
@@ -3901,9 +3921,15 @@ over the goldens' tolerance that change between two frames, inside the
 union of the screen boxes of every node that left the arena during the
 step -- in either arm, the same union for both -- over every frame of the
 eight steps. Three runs of each arm, the slide on and off, alternating,
-from one binary. With the camera still and only the selection moving, a
-swap here is a late swap by construction: the morph is measured from the
-camera, so the nodes that swap are wherever its factor puts them.
+from one binary. The morph is measured from the camera while the
+selection moves ahead of it, so the measure's swaps are **on time at
+steps 1 to 4 and early at steps 5 to 8** -- there a level-1 node 224 to
+288 blocks from the camera, in or past its own band (drawn partway to
+fully as level 2), splits into children drawn as level 1 is built, and
+up to a whole level-1-to-level-2 morph is undone on one frame. (This
+section said "a late swap by construction" until amendment H: a late
+swap is the mirror, children arriving short of factor 1, which the game
+makes and only the late arm below does.)
 
 | run | fade on: changed px max | fade off: changed px max | land/nothing flips max, on / off | land-to-land share at the max frame, on / off |
 |---|---|---|---|---|
@@ -3915,23 +3941,30 @@ camera, so the nodes that swap are wherever its factor puts them.
 **2.2 times fewer, not 4: decision 7's done-when is not met.** The worst
 frame of either arm is all land to land: no silhouette moves (its shift is
 0 in every run) and almost no pixel goes between land and nothing (31
-against 57). What changes on it is the texture and the shade over ground
-that stands at one height in both levels -- the coarse cell tiles its
-texture once per cell and darkens per cell, the finer per block (amendment
-D's known limit) -- and a height slide has nothing to spread there: a
-replacement coplanar with what it replaces is below it or not, so each
-switches on one frame. What the slide most likely changes is when: one
-swap's ground no longer switches all on the frame its old node leaves
-(not measured apart). (Not the hold's
+against 57). What changes on it is not the texture's tiling: since #432
+every level lays one texture tile per block on the block grid, and at an
+on-time swap the colour morph (§9.6) has made both levels draw the same
+texels in the same light. (This paragraph blamed "the coarse cell tiles
+its texture once per cell" -- amendment D's known limit, which predates
+#432 -- until amendment H.) Amendment H's per-step runs (below) say what
+it is instead. Fade off, the maximum is the early splits of steps 5 to 7,
+which undo a level-1-to-level-2 morph's layer and openness on one frame
+over ground at one height in both levels. Fade on, it is the slide's
+own: the walls of a lifted node z-fight the cover's, a different texel
+every frame, in every swap, on time or not.
+(Not the hold's
 bias: at the issue's 0.01, `CUBARA_HOLD_BIAS=0.01`, one run measures 3,236
-against 7,230 -- the same.) A texture cross-fade would spread the rest, and
-is a shader change outside decision 2: the owner's eye decides whether it
-is worth an issue (amendment D). Nothing got worse: every frame of the
-slide is at most what it is without it, in the coexistence window too
-(the frames in which a held node is drawn beside its replacements: the
-worst of them is the worst of all, 3,116 to 3,288 with the slide against
-7,230 without -- the lead's condition 2), and all eight steps of all three
-runs end on the same frame, byte for byte, in both arms.
+against 7,230 -- the same.) A texture cross-fade would spread what the
+early splits switch, and is a shader change outside decision 2: the
+owner's eye decides whether it is worth an issue (amendment D). "Nothing
+got worse" held for the maxima as they were compared -- every frame of
+the slide at most the worst frame without it, in the coexistence window
+too (the frames in which a held node is drawn beside its replacements:
+the worst of them is the worst of all, 3,116 to 3,288 with the slide
+against 7,230 without -- the lead's condition 2), and all eight steps of
+all three runs end on the same frame, byte for byte, in both arms -- but
+not step by step: the slide's worst frame was an on-time step's, and it
+made every on-time step worse than the swap at once (amendment H, below).
 
 **Measured: the flights** (`flight::tests::the_gate_flights_show_no_land_drawn_before_as_nothing`
 and `a_slow_machine_shows_no_land_drawn_before_as_nothing`, this branch's
@@ -3954,6 +3987,159 @@ frames with the slide, 3 and 3 without -- not more. The slow machine's worst fra
 detail's skyline while a swap is late (§9.13: 14 and 16 pixels measured on
 main; it may show 32).
 
+**A node below its place loses every depth tie** (#380 amendment H).
+The pop measure with two more arms beside it, which never decide
+(`flight::PopArm`): **aligned**, the morph measured from the streaming
+eye, so every swap happens where its bands put it -- the game's on-time
+swap; and **late**, the streaming eye starting the whole walk behind the
+camera, so step k's rings stand 128 - 16k blocks nearer than designed --
+the game's late swap. One binary (main `5fef8e8` with the arms), M3,
+three runs each, medians of the worst frame's changed pixels:
+
+| arm | what its swaps are | fade on | fade off | |
+|---|---|---|---|---|
+| base | on time at steps 1-4, early at 5-8 | 3,022 | 4,208 | 1.4x better |
+| aligned | on time | 2,990 | 1,051 | **2.8x worse** |
+| late | 112 to 0 blocks late | 6,697 | 11,480 | 1.7x better |
+
+Per step, the slide made every on-time step worse -- the base arm's steps
+1 to 4 and every aligned step -- and the late arm's steps 48 blocks late
+or less as well; it made the early steps and the very late ones (64 to
+112 blocks) better. With the slide on, base and aligned agreed step for
+step within 13% although their fade-off maxima differ up to 9x. So the slide's worst frame was not what is left of the switch it
+spreads but something it does in every swap. **What it is:** at an
+on-time hand-over the finer node (factor 1) and the coarser (factor 0)
+draw the same surface -- tops, walls row on row (`cubara_voxel`
+`Morph::target`), colours (§9.6). The slide draws the two together for a
+quarter second with one of them up to `delta` below its place. That
+parts their tops -- the lower is under the cover -- but not their walls:
+a riser of the lifted node lies in the plane of the cover's riser, its
+texture `l` rows lower. The mesh pipeline tests depth `Greater` on
+`Depth32Float`, and two meshes' triangles in one plane interpolate its
+depth only up to rounding, so which wall wins a pixel is arbitrary and
+changes every frame as `l` does: the walls flicker. In a split the
+lifted children even win every exact tie, since the arena draws finer
+levels first (`NodeId` order, #81) and `Greater` keeps the first of two
+equal depths. The streaming slides every swap (`rises_of`, `sink_of`), on
+time or not.
+
+**The rule.** `mesh.wgsl`'s `vs_main`: a node whose origin is not its
+floor (`node_lifted`, beside `node_floor` in `morph.wgsl`) has its clip
+`z` multiplied by `LIFTED_DEPTH_SCALE` = 1 - 2^-18 (**chosen, not
+derived**: 32 to 64 ulps of a depth value against the few by which two
+interpolations of one plane differ; 0.0008 blocks at 200, 0.004 at
+1,000). Reverse-z, so the node moves that far back; `x`, `y` and `w` are
+untouched, so is what it covers: no crack, no slit. Decision 5 keeps a
+node at its place over every column at every instant, and with
+`HOLD_BIAS` 0 the cover is always at its place, so the cover wins every
+face it shares with a lifted node, and a lifted node shows only where it
+stands above it -- what the slide is for. An on-time swap then shows
+nothing the swap at once would not, but for a level-0 tree's canopy edge
+moving up a block as it rises (amendment C's known limit).
+
+- **Exact.** A node at rest stands on a multiple of 16 blocks from the
+  anchor, an exact `f32`, and `node_floor` returns it unchanged; a lifted
+  one rounds back to its floor (under `MAX_LIFT`). So the predicate is
+  true exactly while a lift moves the origin's `f32`; a lift too small to
+  move it draws the node at its place anyway. CPU twin
+  `cubara_render::node_lifted` (`a_node_is_lifted_exactly_while_it_stands_below_its_place`).
+- **At rest nothing changes**, bit for bit: no node is lifted and
+  `select` hands `clip.z` back untouched. No data, no buffer, no CPU, no
+  time (Rules 1 and 2: the lift is already in the origin); no discard and
+  no fragment depth (decision 2's concern, the M3's hidden-surface
+  removal).
+- **One rule, one shader** (Rule 5): only `mesh.wgsl` draws lifted
+  geometry. A node's tree instances are not drawn while it rises or sinks
+  (amendment C), and the far terrain never slides.
+- **Cost**: a compare, a select and a multiply per vertex of `mesh.wgsl`
+  (`node_floor` is the morph's already); nothing else. The gate before
+  and after is the lead's quiet bench.
+- **Pinned by** `swap_slide::an_on_time_swap_shows_nothing_while_it_slides`
+  (CI, 512 x 384, 1/60 s): a slab a block above the ground in front of
+  it, its wall toward the camera, replaced by the same slab (`rise` 1,
+  `sink` 1) -- the arrival a level finer, so drawn first, as a split's
+  children are, and the test asserts it sorts first: a cover drawn first
+  would win the exact ties by itself and hide the flicker. Every frame of
+  the slide is byte-equal to the settled one.
+
+- **Seen to fail** (by hand, the CI test above): with `LIFTED_DEPTH_SCALE`
+  = 1.0, and again with `node_lifted` always false, frames 2, 8 and 18 of
+  the slide differ from the settled one by 2,046, 4,926 and 2,046 pixels;
+  with `node_lifted` always true -- every voxel moved back, the cover with
+  it -- frames 2, 8, 12 and 18 differ (2,046, 7,358, 3,902, 2,046
+  pixels), while the golden images see it only in their printed deltas:
+  26 of their 49 comparisons change by a few pixels (terrain from 0 to
+  0.0001% of its pixels, max delta 64), and all pass within tolerance.
+  Built as it is, the rule leaves `terrain`, `cave_mouth`, the four
+  `forest_level` images and most others byte-equal to their committed
+  images (max delta 0): at rest nothing changes.
+
+**Measured with it.** The three arms again, one binary (this branch's
+release test binary), M3, 1920 x 1080, 1/60 s, three runs each, 22:01 to
+23:43 under `gpu-serial` -- counts, not timings. Medians of the worst
+frame's changed pixels (each run's in brackets):
+
+| arm | fade on | fade off | | before the rule |
+|---|---|---|---|---|
+| base | 1,579 (1,629, 1,573, 1,579) | 6,003 (6,003, 8,229, 5,022) | 3.8x better | 3,022 / 4,208, 1.4x better |
+| aligned | 873 (876, 873, 843) | 1,066 (1,092, 1,051, 1,066) | 1.2x better | 2,990 / 1,051, 2.8x worse |
+| late | 4,744 (4,744, 5,018, 3,707) | 14,503 (11,480, 15,633, 14,503) | 3.1x better | 6,697 / 11,480, 1.7x better |
+
+Per step, medians on / off (before the rule in brackets):
+
+| step | base | aligned | late (rings nearer by) |
+|---|---|---|---|
+| 1 | 473 / 660 (2,041 / 639) | 522 / 710 (2,039 / 639) | 1,630 / 2,202 (1,660 / 3,336) (112) |
+| 2 | 625 / 1,051 (1,309 / 1,051) | 602 / 1,051 (1,286 / 1,051) | 1,531 / 2,952 (1,600 / 1,826) (96) |
+| 3 | 669 / 845 (3,022 / 859) | 671 / 859 (2,990 / 824) | 4,744 / 14,503 (6,697 / 11,480) (80) |
+| 4 | 736 / 920 (1,497 / 981) | 514 / 528 (1,587 / 519) | 536 / 1,711 (772 / 1,711) (64) |
+| 5 | 1,509 / 2,801 (2,672 / 3,986) | 454 / 954 (2,770 / 954) | 414 / 1,050 (875 / 575) (48) |
+| 6 | 1,579 / 6,003 (2,014 / 3,871) | **847 / 757** (1,997 / 767) | 730 / 782 (2,574 / 1,410) (32) |
+| 7 | 1,409 / 5,172 (1,800 / 4,076) | 541 / 604 (1,976 / 458) | 925 / 1,183 (3,542 / 1,133) (16) |
+| 8 | 914 / 2,543 (1,427 / 3,116) | 766 / 781 (1,266 / 725) | 528 / 701 (3,814 / 640) (0) |
+
+Amendment H's predictions: base, steps 1 to 4 fade-on at most fade-off
+and steps 5 to 8 under 1,427 to 2,672 -- met; late, steps 5 to 8 no longer
+worse and step 3 under 6,697 -- met; aligned, every step fade-on at most
+fade-off -- **met in 7 of 8**: step 6 is 847 against 757, and it is so in
+every run (847 / 767, 873 / 757, 843 / 757). Its worst frame is in the
+same place in all three: 15 to 23 rises ended on it, 3 to 5 holds, nothing
+arrived and nothing left -- children reaching their place beside parents
+still holding, the coexistence at their places that the rule leaves by
+design, and their trees going in (amendment C); every fade-off maximum is
+an arrival or a removal. The deciding base number is 3.8x (1,579 x 4 =
+6,316 over 6,003): #380's 4x is not met, and its denominator moved
+again, 5,022 to 8,229 within one binary. The **total** over a step
+(decision 7's second half) is 2 to 8 times the swap at once's in every
+step of every arm (aligned step 1: 6,000 against 1,105): a slide changes
+a textured surface's pixels on every frame it moves it, which is what
+spreading a pop costs in that sum.
+
+**The game's default stays the slide** (amendment H, decision 6, as amended
+2026-12-14). The pre-registered rule was that the game slides only if no
+step of the aligned arm got worse, and step 6 did (847 against 757 px, in
+every run), so the first version of this amendment turned the slide off.
+The owner's direction of 2026-12-14 -- finish the engine, put in the
+improvements already known, accept it is not perfect -- and the numbers
+over the whole measurement decide it the other way: with the rule, the
+slide has 3.8x fewer jumping pixels at the worst frame in the base arm, 3.1x
+for late swaps (a slow machine, the case the owner's standing rule is for),
+and 1.2x for on-time swaps; turned off, the game would be worse than main
+today for the late ones. So **nothing about the default changes**:
+`--swap-fade-ms` and the flights' `CUBARA_SWAP_FADE_MS` default to
+`cubara_render::FADE` (250) as before, 0 swaps at once, and the rule is
+what this amendment adds. The decision-6 criterion is **not met in one
+step** and that is recorded as an open point, not hidden: the aligned arm's
+step 6 is 873 against 816 px in the run dumped for it (2026-12-14, run
+with `CUBARA_POP_ARM=aligned`), its worst frame is the one where 29 rises
+and 11 holds end together (nothing arrived), and 670 of the 873 pixels lie
+inside boxes of level-1 nodes short of their band -- the nodes' trees going
+in at the rise's end (amendment C) beside parents still holding. That is
+the design (trees hand over at full height), not a defect with a small
+fix; making it smaller means spreading the trees' arrival (a dither or a
+staggered end), which is new work and not taken here. The step-6 frames were
+not dumped as images.
+
 **Not measured here: the cost.** The gate, the flights' frame times and
 `fade_cost_report` are the lead's quiet bench (the PR's commands). The
 flush's own, by gap, is `lift_flush_cost_report` (#477, above).
@@ -3974,21 +4160,26 @@ where it is selected -- and decision 9's two interleavings by name
 `a_swapped_node_sinks_by_the_coarser_levels_cell_and_a_dropped_one_not_at_all`,
 `a_mesh_replacing_a_held_node_is_handed_over_to_rise` and
 `no_swap_slides_a_node_further_than_the_renderer_can_follow`;
-`arena::tests::a_lifted_nodes_slab_is_its_floors` and
-`the_shaders_find_a_sliding_nodes_slab_from_its_floor`;
+`arena::tests::a_lifted_nodes_slab_is_its_floors`,
+`the_shaders_find_a_sliding_nodes_slab_from_its_floor`,
+`a_node_is_lifted_exactly_while_it_stands_below_its_place` and
+`the_terrain_shader_moves_only_a_lifted_nodes_depth_back`;
 `render::tests::a_lift_lowers_the_origin_and_the_culling_box_and_survives_a_rebase`
 (the lift lives in the slot, §7's S2);
 `render::tests::a_flush_writes_the_sliding_nodes_origins_and_only_the_gaps_it_may`,
 `arena::tests::a_flush_closes_only_the_gaps_it_may` and
-`the_lifted_slots_are_the_runs_of_the_slots_set` (#477); and two GPU tests
+`the_lifted_slots_are_the_runs_of_the_slots_set` (#477); and three GPU tests
 (`crates/render/tests/swap_slide.rs`): the issue's CI test of the
 mechanism (`a_one_block_step_slides_instead_of_popping`: one synthetic
 swap, a one-block step against the sky, 1/60 s a frame, 512 x 384: 9,592
 pixels flip between land and nothing on one frame at once, at most 1,336
 in a frame of the slide's 18 -- 7.2 times fewer, and the test asks for 4 --
 and no frame shows nothing where the frames before and after the swap both
-show land) and the slit. The measurement is `flight::tests::print_swap_pop`
-(ignored, minutes).
+show land), the slit, and amendment H's on-time swap
+(`an_on_time_swap_shows_nothing_while_it_slides`: below). The measurement
+is `flight::tests::print_swap_pop` (ignored, minutes), its arms named by
+`CUBARA_POP_MORPH_EYE=stream` or `CUBARA_POP_ARM=aligned|late`
+(`flight::PopArm`).
 
 ### 9.18 No crack between two faces of one plane (#469)
 
@@ -4089,7 +4280,10 @@ set at build time like `TOP_RULE` (features `watertight-seal`,
 | `SplitAll`: every T-junction | +5.15% | +6.10% | 0 | 0 | 0 | nothing in a still plane |
 
 The triangles are the whole selection at the gate's ground and hill eyes
-(squash 2, the default rings; vertices rise by about half as much); the
+(squash 2, the default rings; vertices rise by about half as much), as
+#482 weighed them -- the rest corner (below) adds 0.33 and 0.55 points to
+`SplitWeakened`'s, to +1.48% and +2.43%, and 0.51 and 0.75 to
+`SplitAll`'s, to +5.66% and +6.85%; the
 CPU eyes are the raster above at #469's windows; the grazing sweep aims
 89,280 eyes at T-junctions and shared vertices of 36 seeded nodes of
 levels 1-3, from 0.1 to 30 degrees off their plane, at 250 and 700 blocks,
@@ -4111,18 +4305,60 @@ still plane by construction for +5.15% and +6.10% at the gate's ground and
 hill eyes, against +1.15% and +1.88% -- and the hill eye stood 3% over the
 gate (`BENCHMARKS.md` ¹¹³).
 
-**Only where the copies stay one position.** The distance morph moves a
-riser with its column's top and a top with its parent's; two faces of one
-plane that move apart -- the risers of two neighbouring columns, each with
-its own top -- cannot share a vertex that is still. So the pass takes the
-faces the morph does not move (every face of level 3, which does not
-morph; the static faces of levels 1 and 2) and leaves the rest as the
-mesher made them: where a moving face touches a vertex, no edge is split
-there and its copies keep their own quads' pushes -- the overlap the morph
-needs when they part, since a shared push would part them with nothing
-between. The parent faces the colour morph reads (`ParentFaces`) are the
-mesher's quads; the watertight mesh drawn of them is the same surface,
-shaded the same.
+**In the morph's band, each quad's own push; at rest, the plane's.** The
+distance morph moves a riser with its column's top and a top with its
+parent's; two faces of one plane that move apart -- the risers of two
+neighbouring columns, each with its own top -- cannot share a vertex inside
+the morph's band. There the pass leaves them as the mesher made them: where
+a moving face touches a vertex, its copies keep their own quads' pushes
+(`Vertex::corner`) -- the overlap the morph needs when they part, since a
+shared push would part them with nothing between. But a band is only 32
+to 64 blocks of its ring in the morph's metric, and short of it the factor
+is 0: the copies are one position, and pushed apart along a plane
+seen edge-on they let a pixel centre through as the level-3 copies did.
+That is #469's third eye -- (748, 981) on the high flight, the vertex
+(680, 24, 136) of a level-2 -z riser plane seen 0.65 degrees from edge-on,
+at factor 0 (the node's vertices are 218-289 blocks out in the metric;
+level 2's band starts at 416), so the morph, `--no-morph` and
+`--transition dither` all draw it alike. So every copy also carries a
+**rest corner** (`Vertex::with_rest_corner`: word 3's bits 30-31, as its
+XOR with the corner, so a vertex given none is sealed by its corner at
+every factor), and `mesh.wgsl` seals toward it in a node at rest -- every
+vertex of it at factor exactly 0:
+
+- **The plane's one push at rest**, found as above over every face with
+  area at rest -- all but the latent risers, which have none -- with the
+  T-junctions judged at rest too. A short one on a still quad is split. On
+  a quad the morph moves, a split point has to stay on the edge at every
+  factor: it does on an edge along a column (one column, one factor) where
+  the delta it takes there, between its ends', is a whole number of the
+  morph's quarter-block steps, and is split there; anywhere else the
+  points that leave it short keep their own push at rest as well -- the
+  residual below.
+- **Per node, not per vertex.** `node_at_rest` (`morph.wgsl`; its CPU
+  twin `cubara_world::morph::node_at_rest`) holds where the node's farthest
+  corner from its level's eye, horizontally, is short of the band -- the
+  metric's vertical part is the node's slab's, one for the whole node. A
+  node the band starts inside is sealed by its own pushes everywhere, as
+  main seals it. Switched per vertex, a corner short of the band turned in
+  toward its face's middle while the face's far corners, past it, had
+  sunk; the top beside it, still at the old height, no longer covered the
+  strip the turn gave up, and on the gate's low flight a pixel showed sky
+  for one frame -- #469's **low eye**: (176, 731) at t 10.64 s, a level-1
+  top face at (454, 23, -12) 232 blocks out, level 1's band starting at
+  224 (FLICKER 1, one pixel for one frame, in two of five low flights
+  flown with the switch per vertex; none in the two flown on main).
+- **A step, not a blend.** Part-way between the two directions a
+  T-junction keeps only part of its overlap -- at small factors less than
+  the snap, short in any view, not only edge-on.
+- **A copy turned at rest carries its node's level**: the pass gives it
+  the node's morph level, which the copies the morph moves carry, and
+  `mesh.wgsl` reads the node's level off it -- `node_origins.w`, which once
+  held a node's scale, is 1 at every level.
+
+The parent faces the colour morph reads (`ParentFaces`) are the mesher's
+quads; the watertight mesh drawn of them is the same surface, shaded the
+same.
 
 **What it does not close.**
 
@@ -4131,17 +4367,30 @@ shaded the same.
   left so, and the grazing sweep shows them (above); no flight or GPU
   sweep has. `SplitAll` closes them by construction, for four points more
   of the triangles -- one feature away for the bench.
-- **Levels 1 and 2 where two faces move apart.** #469's third eye is one:
-  (748, 981) at level 2, where the -z riser plane z = 136 is made of riser
-  segments moving by 0, +1, +2 and -1 blocks (the GPU sweep: main 2 eyes,
-  `SplitWeakened` 3, of 525). At rest their
-  copies are one position, during the morph they are not, and a fixed seal
-  direction can give either the identity at rest or the overlap in the
-  band, not both. What would: a seal that grows with the morph at such a
-  vertex -- none at rest, where the copies are one; out of each quad once
-  they part -- which is the seal's change, #394's, not the mesher's (a
-  follow-up issue). The count of such edges is printed by the test
-  below.
+- **Levels 1 and 2 in every node the morph's band reaches**: a node any
+  part of which is past its band's start keeps each quad's own push, as
+  main draws it -- in the band, past its end (factor 1: the ring reaches
+  beyond the band, most of all in its corners), and at factor 0 too, in
+  the part short of the band -- and a plane seen edge-on there can show
+  what the third eye showed at rest. That is most of the copies the pass
+  turns. At the gate's eyes (squash 2, the default rings):
+
+  | eye, level | copies turned | in a node at rest: sealed at rest | at factor 0 (what a per-vertex switch reached) | between 0 and 1 | at factor 1 |
+  |---|---|---|---|---|---|
+  | ground, 1 | 81,665 | 13,018 (15.9%; 240 of the 1,641 nodes drawn) | 22,031 (27.0%) | 17,564 (21.5%) | 42,070 (51.5%) |
+  | ground, 2 | 155,145 | 27,937 (18.0%; 56 of the 322 drawn) | 47,361 (30.5%) | 42,527 (27.4%) | 65,257 (42.1%) |
+  | hill, 2 | 206,983 | 78,640 (38.0%; 117 of the 467 drawn) | 97,957 (47.3%) | 41,821 (20.2%) | 67,205 (32.5%) |
+
+  The transition #492 weighs decides how much of that there is:
+  `--transition dither` draws no morph, so every coarse node is at rest
+  and every copy turned is sealed at rest.
+- **At rest, the points no one direction keeps whole** -- a T-junction on
+  the edge of a face the morph moves that its rest direction would leave
+  short and no split can stay on: 12 and 23 at levels 1 and 2 at the
+  gate's ground eye and 34 at level 2 at the hill eye, against 81,665,
+  155,145 and 206,983 copies turned. Drawn as main draws them; the test
+  below holds them under one in a hundred turned copies and prints the
+  count.
 - **The seam between two nodes**: two meshes, made apart, meet there with
   the seal's per-node push as before.
 - **Level 0**, drawn as the mesher makes it. Making it watertight is the
@@ -4149,17 +4398,22 @@ shaded the same.
   at the ground eye.
 
 **What it costs**, triangles of the whole selection at the gate's ground
-eye, per level (vertices rise by half as much: +0.57% in all for
-`SplitWeakened`, +2.58% for `SplitAll`; at the hill eye +1.88% / +0.94%
-and +6.10% / +3.05%):
+eye, per level, with the rest corner (vertices rise by half as much:
++0.74% in all for `SplitWeakened`, +2.83% for `SplitAll`; at the hill eye
++2.43% / +1.22% and +6.85% / +3.42%):
 
 | level | main | `SplitWeakened` | `SplitAll` |
 |---|---|---|---|
 | 0 | 591,928 | the same | the same |
-| 1 | 385,136 | 387,014 (+0.49%) | 419,197 (+8.84%) |
-| 2 | 407,902 | 409,012 (+0.27%) | 413,460 (+1.36%) |
+| 1 | 385,136 | 388,308 (+0.82%) | 422,358 (+9.66%) |
+| 2 | 407,902 | 413,882 (+1.47%) | 419,826 (+2.92%) |
 | 3 | 497,242 | 515,860 (+3.74%) | 554,619 (+11.54%) |
-| all | 1,882,208 | 1,903,814 (+1.15%) | 1,979,204 (+5.15%) |
+| all | 1,882,208 | 1,909,978 (+1.48%) | 1,988,731 (+5.66%) |
+
+The rest view's splits are 6,164 of `SplitWeakened`'s at the ground eye
+(1,294 at level 1, 4,870 at level 2: before it, 387,014 and 409,012) and
+5,961 at the hill eye (1,096,403 before it); `SplitAll`'s 9,527 at the
+ground eye. Level 3, which does not morph, is drawn as before.
 
 Every point put on an edge is one vertex and one triangle more -- the
 least a triangulation of that polygon can have -- and level 3's risers,
@@ -4173,30 +4427,49 @@ rest main's overlap back.
 1 to 3, meshed as the game meshes them, the morph baked in, and the game's
 mesh checked to be its faces drawn by `WATERTIGHT`: no shared edge whose
 copies differ -- position, seal corner and morph -- and no T-junction short
-of main's overlap, wherever nothing the morph moves touches it; drawn by
-`SplitAll`, no T-junction at all; the residual is counted and printed),
+of main's overlap, wherever nothing the morph moves touches it, and at rest
+in every face with area by its rest corners; a copy turned at rest
+carrying its node's level; drawn by `SplitAll`, no T-junction at all where
+nothing moves; both residuals counted and printed, the one at rest held
+under one in a hundred turned copies),
 `the_check_sees_a_t_junction_short_ones_and_split_copies`, and the CPU
-raster at #469's level-3 eyes, `the_high_eyes_riser_shows_no_sky_through_it`
-(2 pixel centres on the mesher's mesh, none drawn as the game draws it) and
+raster at #469's eyes: `the_high_eyes_riser_shows_no_sky_through_it`
+(2 pixel centres on the mesher's mesh, none drawn as the game draws it),
 `the_down_eyes_riser_shows_no_sky_through_it` (15 on the mesher's mesh, 6
-with `Seal`, none drawn as the game draws it). In `cubara-voxel`,
-`watertight::tests` hold the split, the push rule and its free axis, which
-T-junctions `Weakened` leaves and which it splits, the shade on a ramp, the
-pieces' cover and winding, the moving faces left alone and the quads still
-read off; `mesh::tests::a_vertex_keeps_its_own_openness_beside_its_parent`
-the bits; in `cubara-render`,
-`mesh_wgsl_reads_a_vertexs_own_openness_where_the_cpu_packs_it` the
-shader's shifts against the packing. On the GPU, the sweep of #469's three
-eyes (the selection settled before each crossing, drawn from the flight's
+with `Seal`, none drawn as the game draws it) and
+`the_third_eyes_riser_shows_no_sky_through_it_at_rest` (level 2 at factor
+0: 1 pixel centre with each copy sealed by its own corner, none by its rest
+corner) and `the_low_eyes_top_shows_no_sky_through_it_where_the_band_starts`
+(a level-1 node the band starts inside: 35 eyes put a pixel centre through
+with the rest corner switched per vertex, none per node);
+`morph::tests::a_node_is_at_rest_exactly_where_every_vertex_of_it_is`
+holds the node's answer to its vertices'. In `cubara-voxel`, `watertight::tests` hold the split, the push
+rule and its free axis, which T-junctions `Weakened` leaves and which it
+splits, the shade on a ramp, the pieces' cover and winding, the moving
+faces' own pushes and their one direction at rest, which T-junctions on a
+moving face's edge are split at rest and which keep their own pushes, and
+the quads still read off;
+`mesh::tests::a_vertex_keeps_its_own_openness_beside_its_parent` and
+`a_vertex_keeps_its_rest_corner_beside_the_rest_of_word_3` the bits; in
+`cubara-render`, `mesh_wgsl_reads_a_vertexs_own_openness_where_the_cpu_packs_it`
+and `mesh_wgsl_seals_toward_the_rest_corner_only_in_a_node_at_rest` the
+shader's shifts against the packing, and `tests/morph_parity.rs` the
+shader's `node_at_rest` against its twin, on the GPU. On the GPU too, the
+sweep of #469's four eyes (the selection settled before each crossing, drawn from the flight's
 eyes every 0.02 ms; a hole is a pixel the frame of the selection before the
 crossing shows as nothing where the finished frame shows land on it and on
 its four sides, counted over the whole frame):
 
-| eye | eyes | main | `Seal` | `SplitWeakened` | `SplitAll` |
-|---|---|---|---|---|---|
-| high, t 5.5530-5.5560 s | 150 | 4 eyes, 4 px, all (704, 716) | -- | 0 | 0 |
-| down, t 0.893-0.907 s | 700 | 11 eyes, 11 px, all within 60 px of (1134, 967) | **354 eyes, 491 px across the frame** | 0 | 0 |
-| high, t 18.975-18.985 s | 525 | 2 eyes, 2 px, near (748, 981) | -- | 3 eyes, 3 px, near (748, 981): the residual below | -- |
+| eye | eyes | main | `Seal` | `SplitWeakened`, no rest corner (#482) | `SplitAll` | `SplitWeakened` with the rest corner (the game's) |
+|---|---|---|---|---|---|---|
+| high, t 5.5530-5.5560 s | 150 | 4 eyes, 4 px, all (704, 716) | -- | 0 | 0 | 0 |
+| down, t 0.893-0.907 s | 700 | 11 eyes, 11 px, all within 60 px of (1134, 967) | **354 eyes, 491 px across the frame** | 0 | 0 | 0 |
+| high, t 18.975-18.985 s | 525 | 2 eyes, 2 px, near (748, 981) | -- | 3 eyes, 3 px: (748, 981) twice, (725, 1014) | -- | **0**; 0 with `--no-morph`, 0 with `--transition dither` |
+| low, t 10.630-10.650 s, the selection of 10.40 s | 41 | -- | -- | 0 | -- | **0**; switched per vertex, 1 eye, 1 px: (176, 731) at 10.6400 |
+
+The third eye's row is the rest corner's: the same build with `mesh.wgsl`'s
+select taken out (each copy sealed by its own corner at factor 0, the
+pass's splits kept) shows its three pixels again, at the same eyes.
 
 `Seal` at the down eye is the by-construction weakness made visible: the
 T-junctions whose long edges have both ends pushed back open all over the
@@ -4788,9 +5061,9 @@ settle is #489's: two minutes *without progress*, not two minutes in all.
 
 **What is left.**
 
-- *The overlap beyond the frontier* (above): bounded, not removed; the
-  follow-up issue, with #465's probe for the far terrain in front of drawn
-  voxels (its done-when 4) as its first step.
+- *The overlap beyond the frontier* (above): bounded here, not removed.
+  §9.26 removes the voxels' part of it and adds #465's probe for the far
+  terrain in front of drawn voxels (its done-when 4).
 - *The last step* hands the rest of the box over at once: the far
   terrain's own quads to level 3's cells, the change of detail §9.11
   measured for a strip, here over what the frontier had not reached.
@@ -4839,7 +5112,286 @@ minutes). `the_runs_of_nothing_count_the_holes_band_shares_counts` holds the
 tests' measure to the bench's. The report: `far_streaming::tests::far_jump_report`
 (ignored).
 
-### 9.23 A late node stands on its envelope: the cover pass (#423)
+### 9.23 Water exists: a sea level, flooded and sealed caves, not solid (block 3.1b, [#340](../../issues/340))
+
+**What is built.** `cubara:water` (`assets/blocks/water.ron`): not solid,
+of the render pass `Water` (`Material.pass`, absent = `Opaque`), no item, no
+hardness. `SEA_LEVEL = 20` (§1). Every column whose surface is below it
+holds water from its ground up to it; a cave under such a column is
+flooded; a cave cell in a dry column beside a cell of water is not carved
+(the seal). Water is walked and aimed through, a block placed into it replaces
+it, and nobody spawns in a column of it. **Nothing draws it yet**: the
+mesher draws a face only for a solid cell, so until #341 a sea is a dry
+basin on screen. `WORLDGEN_VERSION` is 4; `FORMAT_VERSION` is unchanged
+(nothing new is saved: water is generated, and an edit that replaces it is
+an edit like any other).
+
+The issue was written on 2026-11-10, before block 3.0b rebuilt the coarse
+levels (§9.3 to §9.12). Its decisions stand; where its words name code
+that has since changed shape, this is how they were carried over.
+
+**The column record is the one that was there** (§2). #423 had already
+given every level one record of a level-0 column, `GroundColumn { surface,
+top }` from `WorldGen::column`. #340's `Column { surface, water_top }` is
+that record with a field added, renamed `Column`: `surface`, `top` (the
+highest ground the sky sees, §9.9) and `water_top`. Two records of one
+column would have been two answers to one question (Rule 5).
+`WorldGen::water_top(surface)` is the one place the world decides where
+water stands: `Some(SEA_LEVEL)` iff `surface < SEA_LEVEL`, an integer
+compare (no float added). `Column::whole`, the hand-made column of the
+ground's own tests, is dry at any height.
+
+**The cell rule is `WorldGen::level0`**, one function returning `Ground`,
+`Sealed`, `Water` or `Air`, and *every* question about a level-0 cell reads
+it: the block paths the issue lists (`generate`, `block_at`,
+`terrain_block_at`) and the solidity paths it does not (`is_solid`,
+`solid_on`, `pit_floor`, and through that `Column::top`). The seal turns a
+cave cell into ground, so a cell rule read by the blocks alone would have
+drawn a block the player walks through, and stood a column's top under a
+block that is there. `density` stays the field before water and says so.
+
+**The seal asks four neighbours, and only where it can matter.** A cave
+cell in a dry column at or under `HIGHEST_WATER` is sealed where one of its
+four neighbour columns holds water at that `y` in a cell that is not solid.
+`generate` works out an apron of 18 x 18 surface heights for that, as the
+issue says, but only for a chunk whose lowest row is at or under the
+water: one above it works out its own 256 as before. The single-block paths
+work out the four neighbours' surfaces once, when the first is asked for,
+which is only for such a cave cell. **The game's level-0 chunks come
+through the single-block path** (`World::chunk_with` asks
+`terrain_block_at` block by block; `generate` at step 1 is called by tests
+alone), so that is the cost the game pays: nothing above the sea or in a
+wet column, up to four more surface heights for a cave cell under sea
+level beside none. Building level-0 chunks through `generate` would pay
+324 surface heights a chunk instead of one a block; it is a lever, and
+not pulled here, where it would be measured as water.
+
+**A sealed cell is made of what its column is made of at that depth,
+not always stone: the one place this departs from the issue's words.**
+Decision 5 says the cell "becomes `stone` instead of air". Under the soil,
+where nearly every cave is, it is stone. But a cave that reaches a shore
+carves soil and the surface block too, and stone there needs every reader
+of a column to know the seal: what a coarse top shows from above
+(`from_above`), the far terrain's layer of the same top (`top_cover`), and
+whether a tree may grow on it (`tree_may_grow`) all read "the surface
+block is there, so it is the surface block". The first version did write
+stone, and the first thing it broke was that: a coarse top wore grass over
+a column whose level-0 surface block was the seal's stone. So the seal is
+"the cave is not carved here", and the cell is `material_at` like the
+ground around it: grass at a surface, soil under it, stone below. No
+reader needs to know. If stone is wanted at the surface after all, it is
+one line in `WorldGen::block_of` and those three readers.
+
+**A coarse cell holds water from its top up to its columns' water.** The
+issue's rule for a coarse cell ("their middle row, `y + (v-1)/2`, the same
+rule density uses") was written when a coarse cell was a cube sampled at a
+point. A coarse cell is now the level-0 columns it covers (§9.3), so:
+
+- its water top is the **highest among its columns'** (`NodeGround.waters`,
+  `CellGround::water_top`). Its top is the mean of their tops, so a cell
+  stands under its water exactly where it holds water: a shore cell whose
+  mean is at sea level is land, one whose mean is under it is sea, and
+  there is no gap between a cell's ground and its water;
+- a stored row that `coarse_block` leaves open is water where its middle
+  block is at or under that (the issue's rule, as written: levels 1 and 2
+  store rows one block tall, so there it is the row itself);
+- **a node cut at exact tops carries exact water** (`AnisoChunk::with_water`,
+  level 3). Above a column's top nothing stored is drawn (§9.3), so the
+  water over a seabed would be cut away with the rest of the row, and the
+  middle-row rule on rows of four would stand the sea at 19. The node
+  carries, per column, the block row of its water's top, as it carries its
+  ground's: `drawn` is water above the ground's top and at or under it;
+- **the seal is level 0's**: a carved row stays ground where level 0 seals
+  any block of it, asked before water (a cell can cover a dry column beside a
+  wet one). A coarse row left open therefore holds no block level 0
+  sealed, in that cell or a finer one inside it, and caves still nest
+  (`coarse_caves_nest`, `a_coarse_cell_is_cave_only_where_all_its_ground_is`).
+  A first version sealed any carved row beside a cell that holds water at
+  that height, whether or not that cell is open there; it closed dry caves
+  21 blocks under the seabed next door, and that test caught it.
+  `cell_draws_solid` reads the same rule, so a neighbour judges a node by
+  what it draws. What it costs in caves: over the two squares
+  `no_level_opens_a_cave_through_level_0s_ground` sweeps, level 3 draws
+  2,344 cave rows where it would draw 2,724 without the coarse seal (a
+  level-3 cell is 8 x 8 columns and four rows, and one sealed block among
+  them keeps the row whole); they open on approach, as a cave narrower
+  than a cell does.
+
+**Solidity without a registry.** `TerrainBlocks.water`, resolved by name
+(`cubara:water` is a required core block), and `TerrainBlocks::is_solid`:
+anything but air and water. `World::is_solid_at` and `certainly_solid_at`
+ask it of an edit (the latter gained the `blocks` argument for it). Every
+test that took "not air" for "solid" asks it too.
+
+**What is not decided here**, and is left as it was: a tree still grows
+on a seabed column (the placement rule is untouched), and a player in
+water falls as through air (#343). Both are the owner's.
+
+**Pinned by** `water_fills_every_column_below_sea_level` (10,092 columns,
+3 seeds), `no_generated_water_faces_air_below_its_top` (300 coast chunks:
+36,908 water cells, 21,743 of them in flooded caves, 1,489 cave cells
+sealed), `generate_agrees_with_block_at_on_water`,
+`a_coarse_cell_holds_water_from_its_top_to_its_columns_water` (steps 2, 4
+and 8, worked out from the columns and not by the rule's body: the water
+over a cell's top, and under it the cave rows a coarse level leaves open,
+flooded where their middle block is at or under the cell's water -- 469,
+61 and 15 such rows at levels 1, 2 and 3; solidity alone cannot tell a
+flooded cave from a dry one),
+`a_level_3_node_above_the_sea_is_empty` (a cut node keeps a column's water
+top only where that water draws one of its rows, so a node over the sea
+that is all air is `None` as it is without a sea),
+`water_is_the_same_in_any_chunk_order` (nodes of every level, two orders,
+block for block and by hash; nothing is kept between two calls today, so
+it guards the cache rule of §3 against a memo a later block adds),
+`a_columns_top_is_its_highest_solid_block_the_seals_included`,
+`an_edit_of_water_is_not_solid`, `cross_platform_water_is_bit_identical`
+(§8.5's pin on coast chunks; the older pin's chunk holds no water and its
+constant did not move), `water_stands_over_a_cut_column_to_the_block`,
+`water_is_a_block_of_the_water_pass_and_every_older_block_is_opaque`, and
+in `crates/server/tests/water.rs` `spawn_is_never_under_water` (200
+seeds), `rays_pass_through_water` and `a_block_placed_into_water_replaces_it`.
+On seed 0, 9.9% of a 4 km square around the origin is under the sea
+(`the_flooded_fraction_of_a_4_km_square`; the issue estimated a tenth).
+
+**The default seed's origin is under the sea**, by a block or two: its
+columns stand at 18 and 19. So the spawn moved from the origin column to
+the nearest dry one, (-6, 0), and the survival replay's script runs from
+there (its pinned hash moved, with the determinism fixture's and the save
+fixture's; each constant says why). One golden moved,
+`ring_edge_288m`: 460 pixels that were sky inside two of its pits are
+ground, where a dry cave ran into what is now a flooded one and the seal
+closes it.
+
+**That sky was the golden's scene, not a hole in what the game draws.**
+The scene is a slab, chunk layers 0 to 2 (`render_frustum_nodes`: y 0 to
+47), and both pits go down through its floor, in the level-1 ring 11 to
+13 chunks from the eye. Level 0's own ray through each of the 460 pixels
+(`World::raycast` from the eye at (8, 300, 8), on main): 419 hit ground
+under y = 0, at y -1 to -19, where the slab has no node to draw it; 39
+hit a block of a pit's rim at y 17 to 19, which a level-1 cell stands
+under (its top is the mean of its columns', §9.9, and some of those are
+the pit's floor), and go on into the same shaft; 2 are on the far
+silhouette, beyond the region. The game selects its nodes in three
+dimensions and has the nodes under y = 0. The same reading holds for the
+143 pixels of sky still inside two pits of the new image. A golden over a
+slab shows sky in any pit deeper than the slab; that is the scene's, and
+it is why a pit's floor moving can move such a golden.
+
+**Cost budget** (§6; issue #340): generation at most 30% slower, frame
+time within noise. **Both met** (`BENCHMARKS.md` ¹²⁵, the Windows laptop):
+the radius-64 scan +17%, a cold start +9%, the swap lag of the low flight
++19% at p90, and the gate eyes' frame time inside main's spread. The cost
+is the seal's: up to four more surface heights for a cave cell at or
+under sea level in a dry column.
+
+**No node is kept that main does not keep.** Counted on the CPU over the
+gate's three scenes (the game's selection at 64 chunks; ground, hill and
+flight eye), main `ea71df6` against this block with main merged:
+
+| | main | water exists |
+|---|---|---|
+| nodes selected | 17,156 / 17,156 / 16,722 | the same |
+| nodes that hold anything (`node_at` is `Some`) | 8,732 / 2,762 / 0 | the same, at every level |
+| nodes with a mesh | 3,834 / 902 / 0 | the same, at every level |
+| triangles meshed | 1,909,978 / 1,102,364 / 0 | 1,924,947 / 1,098,987 / 0 (+0.8% / -0.3%) |
+| nodes with a mesh in sight of the eye's node | 1,509 / 790 / 0 | 1,497 / 779 / 0 |
+| their triangles | 1,536,787 / 1,100,121 / 0 | 1,540,349 / 1,096,589 / 0 (+0.2% / -0.3%) |
+
+Water only adds cells and the seal only adds ground, so equal counts are
+the same nodes. The triangles that moved are in ground the seal changed
+(sealed cave cells, and the pit floors that moved with them; not broken
+down further), and fewer nodes are in sight because a sealed cave ends a
+sight line (`crate::visibility` follows open cells, and water is open).
+A first version did keep more:
+a level-3 node above a sea came back non-empty because it carried the
+water tops of the columns under it, and was meshed to nothing
+(`AnisoChunk::with_water` now keeps a water top only where it draws a row
+of the node). What is left that main has not is a level-0 chunk of open
+sea over a bed below it: it holds water and no ground, none stands at the
+gate's eyes (the lagoon at the origin is a block or two deep), and it is
+what block 3.1c draws the sea's surface from.
+
+### 9.24 A tree across a chunk's floor is held as any other (#433)
+
+§9.7 left three things open at the 160 m edge. This closes one, by
+measurement and a test, with no change to what is drawn: **no image
+moves, and no golden.**
+
+**What §9.7 said**: the level-0 mesher baked a chunk's AO without looking
+into the next chunk, so a tree whose blocks cross a chunk's floor (15 of
+the 48) came out up to 4.2/255 more open there than its instance; "reported
+and not held". The tree check (`trees.rs`'s `check`) left every such tree
+out of its colour bounds -- 15 of 48, and 6 of the 16 on level ground.
+
+**What is true now** (main at `cef14d7`). #430 made the level-0 mesher
+shade a face by the blocks across its chunk's border (§9.3), after §9.7 was
+written. The trees' report still showed those trees apart -- 4.4/255 on the
+faces pointing up for most, 6.7 for one -- while every view of them saw
+**0.0**. So it was not shade. Level 0 draws, where a tree crosses a chunk's
+floor, **the faces on both sides of the floor between the tree's own
+blocks**: a border face is left out only against what every neighbour its
+chunk could have draws solid there (`border_samples`), and for that
+question a tree's blocks do not count ("for covering it can only keep a
+face"). Those faces lie back to back, each behind the block it belongs to
+from every side, and a tree has no see-through block (no discard, no
+alpha), so no eye reaches them. The per-direction colour (T3) is an area
+mean over every face drawn, and counted them: leaves' undersides and
+tops shaded as deep inside a canopy, that the model, meshed whole, does
+not have.
+
+**The rule: a tree is compared by the faces an eye can reach.**
+`DrawnTree::shown` takes out of a drawing every face lying back to back
+with one facing the other way, block by block, and `draw` compares level 0
+without them. With that, and nothing else changed:
+
+| 160 m: level 1 against level 0 (mean / worst tree) | seen colour, /255 | T3, worst direction |
+|---|--:|--:|
+| all 48, before | 0.4 / 4.2 | 1.3 / 6.7 |
+| all 48, now | 0.4 / 4.2 | **0.4 / 3.4** |
+| the 16 on level ground, before | 0.0 / 0.0 | 1.6 / 6.7 |
+| the 16 on level ground, now | 0.0 / 0.0 | **0.0 / 0.0** |
+| the 15 across a chunk floor, now | 0.3 / 1.1 | 0.3 / 1.1 |
+
+So the trees across a chunk's floor are shaded as their instances are,
+exactly on level ground, and **the check now holds all 48 to the bounds it
+held 33 to** (`FLAT_COLOUR`, `MEAN_COLOUR`, `WORST_COLOUR`, none loosened):
+`crosses_a_chunk_floor` is no longer an exemption, only a label in the
+report. What that buys is seen by breaking #430 for the trees' sake: with
+level 0 made blind across its borders again, a tree across a floor is
+4.0/255 off its instance **in what a view sees**, and
+`a_tree_is_the_same_tree_at_every_distance` fails with 8 failures -- where
+main's check, which left those trees out, stays green.
+
+**What level 0 draws for nothing.** Of the 48 trees 15 cross a chunk's
+floor and 14 of them bury faces: 16.9 square blocks a tree on average, 11.4%
+of the face area level 0 draws of such a tree. Never seen, so not a look;
+a cost in triangles only, and small (three trees in ten, a tenth of each).
+Leaving them out is the level-0 mesher's: it would have to know that the
+chunk across the floor draws the tree's blocks too whenever this one does,
+which `border_samples` does not assume of any neighbour. Not done here, and
+not measured in frames.
+
+**Tests.** `a_tree_is_the_same_tree_at_every_distance` (all 48 now);
+`a_tree_across_a_chunk_floor_differs_only_in_faces_no_eye_can_reach` (level
+0 buries faces only in a tree across a chunk's floor; what is taken out is
+that area, half facing each way; no model buries any; and with the buried
+faces counted the check fails on the colour per direction, so they are what
+set those trees apart); `the_tree_harness_sees_a_wrong_tree` now takes one
+tree in one chunk and one across a floor.
+
+**What is left of §9.7's list, and whose it is.**
+
+- *The ground under a tree at 160 m* (12 of 48 trees move one block with
+  their ground at the swap). This is the morph's rule at level 0, and the
+  owner has that edge open in #492 (a hard cut, or a farther level 0): the
+  tree follows whatever is decided there.
+- *A slope's own blocks* (up to 3.4/255 per direction, 4.2 seen, on the
+  steepest trees; outlines the ground itself hides). An instance is one
+  model per height; matching level 0 here means a model per tree's
+  surroundings, or level 0's trees shaded without their ground. Not
+  settled by #433's decisions.
+
+### 9.25 A late node stands on its envelope: the cover pass (#423)
 
 **The decision** (the owner, asked "the mean or the max" with §9.14's
 table, 2026-12-01: *"maakt me weinig uit"*; the lead's call). **The resting
@@ -4895,6 +5447,30 @@ vertex's slab (§9.6.3). 0 for level 0 and for a finer level with no band.
   vertex: two interpolations of a per-vertex factor over cells of different
   widths differ to second order, and the bound would hold only to a
   fraction of a pixel.
+- **Whatever the transition** (2026-12-14, from the review of 2026-12-09).
+  As first written the rise was read off the bands the frame *draws* its
+  morph with, and the game sets those only for the morph: under
+  `--transition dither` (§9.20) and `--no-morph` no node ever stood late,
+  the cover pass drew nothing, and -- every level standing at its own
+  heights there -- a late split was the wholly-late case at every distance.
+  The slow machine's flicker was back in full with no test red, and #492's
+  A/B on a slow machine would have charged it to the dither. Now the game
+  hands the renderer **the schedule's bands for lateness beside the morph
+  it draws** (`Renderer::set_late_bands`, `LateBands`; one helper,
+  `streaming::set_lod_bands`, for the window and the flight harness, so
+  neither sets one and forgets the other). It turns no morph on and moves
+  no vertex. Where the frame morphs the finer level the rise is what it
+  was, to the bit; where it does not, the rise is **a step: 1 inside the
+  finer band's end, 0 from there out** -- the finer nodes stand wholly at
+  their own tops the moment they are due, so anything less would leave them
+  over the cover. At rest it is still 0, by the same margin
+  (`no_node_drawn_at_rest_stands_late` asks under all three: the morph,
+  dither, `--no-morph`).
+- **A node a swap is dissolving does not stand late** (dither only: under
+  the morph no node dissolves). What replaces it has landed, and the
+  dissolve shows the change with its own backstop against the sky
+  (§9.20). A cover is drawn whole, not dithered: left standing it would
+  hide the dissolve under it and go on one frame at its end.
 
 **What it rises to: the envelope** (`WorldGen::cell_envelope`): per cell,
 the highest column top under it -- `TopRule::Max` through `top_over_by`, the
@@ -4933,6 +5509,17 @@ across x and across z on the eye's side, each only where it does.
   `a_coarse_node_rises_to_the_worlds_envelope` holds both to the world's
   rule on #432's steep mountain at levels 1 to 3. Why a copy, and not bits
   of the vertices the main pass draws: below.
+- *Only a column's own top rises* (2026-12-14, the review's point 3). The
+  envelope is the cell's highest *ground*, so what it stands over is the
+  cell's top. As first built every top face under the envelope rose -- a
+  cave's floor, every top of a node wholly under the ground -- which never
+  showed sky but cost its 88 bytes and its share of the pass, and at full
+  rise stood in the surface: over the raised top beside it wherever the two
+  cells' highest columns differ. The envelope now carries each cell's own
+  top beside its highest column (`Envelope::tops`), and a face rises only
+  over the cells it stands on the top of (`only_a_columns_own_top_rises`;
+  on the mountain, every cell whose own top lies in the node and under its
+  envelope still has its cover, `a_coarse_node_rises_to_the_worlds_envelope`).
 - *Its walls from its own corners.* The extent and the side at every corner
   are enough to find the whole face from any one of them, so a wall needs
   no vertex of its own.
@@ -5025,20 +5612,45 @@ three multi-draw calls a frame while anything is late for one direct draw
 per late node; the vertex work is the same (each rising top's four corners,
 three times).
 
-**Trees ride it, swept.** A late node's tree stands on the node's mean, a
-finer node's anywhere up to the envelope. Raised whole, the tree would
-leave the finer one's lower canopy uncovered; so it is drawn swept over
-every height: the corners on each quad's upper edge, unless the face looks
-down, are lifted by `late * rise` (`TreeVertex::upper`, `mark_upper`), its
-foot stays. Every vertical line through the oak meets it in one run of
+**Trees ride it, swept both ways.** A tree stands on its cell's top at
+every level, so a late node's tree stands on the node's mean and the same
+tree in what replaces it anywhere between the cell's lowest column and its
+highest. Raised whole, the tree would leave the finer one's lower canopy
+uncovered; so it is drawn swept over every height: the corners on each
+quad's upper edge, unless the face looks down, are lifted by `late * rise`
+(`TreeVertex::upper`, `mark_upper`), **and every other corner is lowered by
+`late * drop`**. Every vertical line through the oak meets it in one run of
 blocks, so the swept tree covers it at every height in between
-(`a_late_tree_is_drawn_swept_from_its_foot`, on every model). Its rise
+(`a_late_tree_is_drawn_swept_both_ways`, on every model). Its rise
 (`NodeTree::rise`) is the trunk's cell's envelope less its foot, read off
 the node's own envelope -- the number its top face there rises by, no
-column worked out twice (`a_coarse_nodes_trees_rise_to_their_cells_envelope`)
--- and while the node stands late its trees' culling box grows up by as
-much, as the cover's does. The level-3 silhouette is the oak's own outline
-(§9.7), so it hides what the finer levels' oak does.
+column worked out twice -- and its drop (`NodeTree::drop`) its foot less the
+cell's lowest column (`WorldGen::cell_floor`, `Envelope::floors`), which
+nothing finer stands under at any factor
+(`a_cells_envelope_stands_over_every_finer_level_at_every_factor`,
+`a_coarse_nodes_trees_rise_to_their_cells_envelope`: every finer level's
+foot for the same site lies inside the sweep). While the node stands late
+its trees' culling box grows by as much each way, as the cover's does. The
+level-3 silhouette is the oak's own outline (§9.7), so it hides what the
+finer levels' oak does.
+
+*The drop is of 2026-12-14* (the review's point 2). Swept up only, as first
+built, the late tree covered a finer tree that stood higher and not one
+that stood lower -- on a slope about half of them: from the top of the
+raised ground up to the late tree's lowest leaves the finished frame had
+the finer tree's lowest leaves and the late frame its trunk alone. Against
+the sky that is the pixel this section exists to rule out. The GPU test
+looked down from 24 blocks over the ground and could not see a canopy's
+underside; nothing was red.
+
+**The trees are drawn by one of two pipelines** (`TreePipelines`,
+2026-12-14, the review's point 4): `vs_main` on every frame in which no node
+stands late, `vs_late` while one does (`ChunkArena::any_late`). `vs_main`
+reads what a tree vertex read before this section existed: not
+`node_late`, not `upper`, not the sweep. As first built the one tree shader
+read `node_late` at every vertex of every tree on every frame to multiply
+the sweep by a 0, and that was the cover pass's GPU cost at rest (¹²⁴:
++2.2% at the gate's ground eye, +2.4% in `--bench 64`).
 
 **Why not a second morph target in the mesh** (the first design looked
 at). The morph's riser machinery (§9.6) with the envelope as a second
@@ -5048,7 +5660,13 @@ case only a slow machine meets -- and a column whose envelope crosses its
 node's ceiling would have needed geometry in the node above, which may be
 empty and not drawn at all. The boxes need none of that.
 
-**What it does not do.**
+**What it does not do: the open points.** The owner landed this on
+2026-12-14 as it stands, with the rest written down here: *"We ronden dit nu
+zo goed mogelijk af en mergen de branch. we houden het in de documentatie
+als open puntje. afhankelijk van hoe erg het terugkomt later tijdens het
+testen, kan er nog aan gewerkt worden."* So: **late nodes on a slow machine
+are an open point, to be taken up again if they show in a play-test** -- not
+a closed one. What is known to be left, in the order it is likely to show:
 
 - *A cell whose top is under the late node's floor* while the finer ground
   reaches into its rows: the node has no top face there to raise. The node
@@ -5072,16 +5690,62 @@ empty and not drawn at all. The boxes need none of that.
   in 39 frames, a far patch 800 to 1,300 blocks out 55 in 24, the worst
   frame 97 -- over the slow test's `SLOW_SKYLINE_PX`. The same rule there
   needs a quad's highest column -- every column of it, or a max pyramid on
-  the far worker -- while it stands in: [#478](../../issues/478), §9.26.
+  the far worker -- while it stands in: [#478](../../issues/478). On the
+  Windows laptop's slow run of this version (¹²⁴) the 68 FLICKER frames left
+  of main's 293 are these rows.
+- *A late cover is a pop, and under dither a step.* The guarantee is land
+  where the finished frame has sky, never the reverse: a box appears when
+  its node is late and goes when it is replaced. Under the morph it grows
+  with the finer band; with no morph drawn it stands at full rise from the
+  first late frame, and goes on the frame its node starts to dissolve.
+  Whether that reads worse than the flicker it replaces under
+  `--transition dither` is for a play-test on a slow machine; #492's A/B
+  now at least compares the two transitions with the same cover.
+- *What a late frame costs a slow machine* (¹²⁴, the Windows laptop): a
+  heavier p99.9 in flight toward the peak (about +6 ms; the mesh worker's
+  extra pass and 9% to 19% more to upload per coarse node, not split out),
+  and about 12% more arena.
+- *The frames the slow flight still shows* (below: 4 of 1,200 with 2 px
+  under `--transition dither`; under the morph 0 before main's water was
+  merged in and 2 with 1 px after) have no cause named: they were not
+  dumped and looked at.
+- *The slow flights of 2026-12-14 were not quiet* (below): other builds
+  shared the machine. The counts with and without the cover are far
+  enough apart to stand; the work per frame and the swap lag are not
+  timings to quote.
+- *`SLOW_SKYLINE_PX`* (32, the slow test's bound on one frame's flicker)
+  is left where it was: the far terrain's rows (#478) still count against
+  it.
 
 **Measured** (the M3; counts and correctness runs, not timings):
 
-- *At rest nothing changes.* The gate's four flights at normal speed show
-  FLICKER 0 and HOLES 0 in every one (low 0 of 1,197 frames, high 0 of
-  1,194, down 0 of 886, peak 0 of 1,779; flown on the first version, not
-  again on this one). The goldens all pass, and none was made again. At rest this version draws what main
-  draws: the mesh, `mesh.wgsl` and the watertight pass are main's, and
-  the cover list is empty.
+- *At rest nothing changes on screen.* The gate's four flights at normal
+  speed show FLICKER 0 and HOLES 0 in every one (low 0 of 1,197 frames,
+  high 0 of 1,194, down 0 of 886, peak 0 of 1,779; flown on the first
+  version, and on the Windows laptop on this one, ¹²⁴). The goldens all
+  pass, and none was made again. At rest this version draws what main
+  draws: the mesh, `mesh.wgsl` and the watertight pass are main's, the
+  cover list is empty, and the trees are drawn by `vs_main`.
+- *At rest it was not free, and the first text here said it was* (the
+  review of 2026-12-09, point 4). ¹²⁴ measured the version of 2026-12-08
+  against main on the Windows laptop, quiet, on AC: GPU time +2.2% at the
+  gate's ground eye and +2.4% in `--bench 64`, beyond either side's spread,
+  FPS -2.2% and -3.1%; in `--bench 64` CPU 0.102 / 0.107 ms a frame against
+  0.096 / 0.091, which ¹²⁴ put inside the build-to-build spread. It did
+  not separate the causes. **What the resting frame did that main's does
+  not was two things, and both are gone as of 2026-12-14 -- not measured
+  again since: that is the lead's quiet bench.** On the GPU, the read of
+  `node_late` and two more attributes at every tree vertex (now
+  `vs_late`'s alone, above); nothing else a shader runs at rest differed
+  from main. On the CPU, the scan for late nodes, which walked every
+  resident node and asked each coarse one with a rising top its rise, a
+  `hypot` each (now: level 0 passed by whole, and a coarse node passed by
+  on two products and a compare where it is past its finer band's end on
+  the ground plane, `late::past_reach` -- nearly all of them at rest).
+  What cannot go: that scan over the coarse nodes, every frame, because
+  the eye moves; 4 and 8 bytes of stride in the trees' two vertex
+  buffers; and the arena's 12% (below). If the bench still shows the 2%,
+  the cause is one of those three and not a shader.
 - *Late, on the CPU*: `a_late_node_stands_over_all_that_replaces_it` holds
   542,342 columns under 19,160 nodes 1, 3 and 6 seconds late along the
   gate flights; the least headroom is 0.00 blocks (a column that is its
@@ -5090,14 +5754,50 @@ empty and not drawn at all. The boxes need none of that.
   nodes of #432's steep mountain and of the hills round spawn, drawn late
   against their level-1 nodes, trees and all, looked at from above in four
   directions: 0 pixels of nothing where the finished frame has land; with
-  the morph off, 7,118 (4,404 and 2,714). Back at rest after standing
+  the morph off, 7,118 (4,404 and 2,714). **With no morph drawn and the
+  schedule's bands handed in** -- the frame of `--transition dither` and
+  `--no-morph` -- 0 as well. One oak seen side-on reaches higher by its
+  rise and lower by its drop while its node stands late, and stands as it
+  was at rest (`a_late_nodes_tree_is_swept_up_and_down_and_a_resting_ones_stands_still`).
+  Back at rest after standing
   late, the frame is the one drawn before anything stood late, to the
   pixel (the level-3 nodes are brought in with the morph off for that:
   brought in late, both resting frames came after a late one and a slot
   never put back to 0 looked the same in both). The arena's side of it,
   without pixels: `a_node_stands_late_only_while_it_is_late_and_its_slot_goes_back_to_rest`.
-- *The slow machine's low flight* (x10, on AC, the two builds back to
-  back):
+- *The slow machine's low flight on this version* (x10, the M3 on AC,
+  2026-12-14, release, one run each; "without" is the same build with
+  `late_rise` giving 0, which is what main draws). **Other agents' builds
+  were running on the machine during all four, so these are indicative
+  counts and not a measurement** -- the quiet runs are the lead's:
+
+  | | without the cover | with it |
+  |---|---:|---:|
+  | the morph: FLICKER frames of 1,200 (worst px) | 226 (14) | 0 (0) |
+  | the morph: frames with a hole | 221 | 0 |
+  | the morph: work per frame, mean / p99 | 0.80 / 3.3 ms | 0.79 / 3.3 ms |
+  | the morph: swap lag p50 | 3.5 s | 3.5 s |
+  | `--transition dither`: FLICKER frames (worst px) | 268 (15) | 4 (2) |
+  | `--transition dither`: frames with a hole | 267 | 4 |
+  | `--transition dither`: work per frame, mean / p99 | 0.77 / 3.1 ms | 0.82 / 3.6 ms |
+  | `--transition dither`: swap lag p50 | 3.6 s | 3.5 s |
+
+  The dither row is what the review's point 1 was about: before
+  2026-12-14 the cover did nothing there, and "with it" read as "without".
+  The 4 frames (2 px) left under dither were not looked into: the far
+  terrain's rows (above) or the frames between a cover going and its
+  dissolve covering -- an open point with the others. `ARENA OVERFLOWS` 0
+  in all four.
+
+  **Those four were flown before main's water (§9.23) was merged in.**
+  With it in -- other ground along the flight: the sea's level, the sealed
+  caves' tops -- the two flights with the cover, once each, the same
+  evening: the morph **2 FLICKER frames (1 px)**, `--transition dither`
+  **4 (2 px)**, swap lag p50 3.8 and 4.0 s, `ARENA OVERFLOWS` 0. Not flown
+  without the cover on that tree, and the 2 frames under the morph were
+  not looked into either.
+- *The slow machine's low flight on the version before 2026-12-08* (x10,
+  on AC, the two builds back to back):
 
   | | without the cover pass | with it |
   |---|---:|---:|
@@ -5108,10 +5808,11 @@ empty and not drawn at all. The boxes need none of that.
   | swap lag p50 | 3.5 s | 4.2 s |
 
   One run each, **of the version before 2026-12-08** (`5d55df9`: three
-  instances, direct draws, the main pass's vertices). Not run again on
-  this one, whose draws differ: it is the lead's quiet bench. What is left
-  is the far terrain's (above): on the probe's run of the first version,
-  every pixel left over was far terrain.
+  instances, direct draws, the main pass's vertices), kept for the cost
+  it showed while late. What was left there is the far terrain's (above):
+  on the probe's run of the first version, every pixel left over was far
+  terrain. On the Windows laptop (¹²⁴, the version of 2026-12-08): 293
+  FLICKER frames (13 px) on main, 68 (2 px) with the cover.
 - *The first version cost too much.* It drew all of a late node's top
   faces as five instances each -- 1.2 to 1.5 times the node's own
   triangles (`print_cover_geometry`; 32% to 62% of tops rise) -- with no
@@ -5126,25 +5827,553 @@ empty and not drawn at all. The boxes need none of that.
   this. **88 bytes per top face that rises** -- four 16-byte corners and
   six indices, the cover's own copy -- in the arena beside the node's
   mesh: 12.6 MB at 64 chunks over the steep mountain, 9.5% on its
-  meshes, and 21.9 MB more arena for the game (above). A tree vertex 52
-  to 56 bytes (`upper`), a tree instance 16 to 20 (`rise`). `node_late`: 16,384 slots of 4 bytes, 64 KiB on the
-  GPU and its copy on the CPU; 16 bytes for the stand-in trees' slot.
-  Three more pipelines, built at startup.
-- *At rest*: no draw, no pipeline switch, no buffer write. On the CPU, one
-  `late_rise` per resident coarse node with a rise, every frame (the scan
-  that finds none late).
+  meshes, and 21.9 MB more arena for the game (above; counted before only
+  a column's own top rose, so both are now upper bounds, and `COLUMN_COST`
+  is left at them). A tree vertex 52 to 56 bytes (`upper`), a tree instance
+  16 to 24 (`sweep`: rise and drop). `node_late`: 16,384 slots of 4 bytes,
+  64 KiB on the GPU and its copy on the CPU; 16 bytes for the stand-in
+  trees' slot. Four more pipelines, built at startup: the cover's three and
+  the trees' late one. Three `i16` a column of every resident coarse
+  lattice (the cell's top, its highest and its lowest column) where there
+  was one.
+- *At rest*: no draw, no pipeline switch, no buffer write, and no read of
+  `node_late` by any shader. On the CPU, the scan above: per resident
+  coarse node two products and a compare, every frame.
 - *On the mesh worker*: one maximum per cell over the columns the node's
   generation reads anyway, and one pass over the mesher's quads to copy the
   corners of the tops that rise; the trees read theirs off the same
   numbers.
 - *While late*: per late node in view, one entry in the indirect buffer --
-  its cover -- and its trees' upper corners lifted; per frame, three
+  its cover -- and every tree drawn by `vs_late`, a late node's swept; per
+  frame, three
   pipeline switches and three multi-draw calls over those entries. On the
   slow flight above, as first built: 31 frames fewer in 20 seconds and 0.4
   ms more work per frame on the mean, while hundreds of nodes stand late
   at once.
 
-### 9.26 A far patch standing in stands on its envelope (#478)
+### 9.26 The clip: while the box opens, the voxels are drawn only inside the far hole ([#465](../../issues/465))
+
+**What §9.22 left.** The far hole opens behind the voxels' frontier, but a
+node meshed *beyond* the frontier was drawn the frame it was uploaded -- on
+ground the far terrain still drew. Two drawers of one piece of ground: a far
+quad's top, sampled over 16 to 512 blocks, in front of the finer voxels
+behind it. §9.22 bounded it (the frontier follows the voxels closely) and
+did not remove it. `--bench reload --overlap` now counts it (below): on the
+5 km jump back without this section, the far terrain stood in front of drawn
+voxels of their box in **258 of 339 frames, up to 29,503 pixels of a
+480 x 270 frame** (22%).
+
+**The rule.** While the box opens after a jump and the far terrain is
+drawn, *a node is drawn only if it reaches into the far hole*. Three parts,
+all in `streaming.rs` but the first:
+
+1. *The veil* (`cubara_render::Veil`, `Renderer::apply_node_updates_veiled`
+   / `unveil_nodes`). A node that arrives beyond the hole
+   (`streaming::veiled_on_arrival`) is uploaded as always -- at the uploads'
+   own pace, nothing held back in a queue -- and left out of the draw list:
+   one more condition on the one cull the node arena and the tree arena
+   each have (`prepare_veiled`). The renderer keeps the set and knows no box
+   (Rule 3); a node that leaves the arena leaves the set, and every mesh
+   handed over says whether its node is veiled (below, "the two veils").
+2. *The veil is lifted in the call that moves the hole*
+   (`NodeStreaming::voxel_box` -> `unveil`): the nodes the new hole reaches
+   are drawn from the same frame the far terrain is holed there. The two
+   change places in one frame; nothing is drawn twice, and nothing is drawn
+   by neither.
+3. *The frontier is cut back to the selection's nodes* (`cut_to_nodes`). A
+   voxel mesh cannot be cut through -- its faces are merged across chunk
+   lines inside a node -- so the hole's sides have to lie on node edges: the
+   frontier box is moved in, side by side, until no selected node lies
+   across it. The side the node sticks out through is cut first (the nodes
+   beside it stick out through it too), then the cheapest, a chunk up or
+   down counted as `VERTICAL_LOD_SQUASH` across. It never cuts into the hole
+   as it is, so the hole still only grows. Measured against the plain
+   frontier on a flat selection: under 16 chunks lost on a side, which is
+   under two coarsest nodes (a level-3 node is 8 chunks wide).
+
+*Drawn stays drawn* (§9.13): only a node of which nothing has been drawn is
+veiled. A mesh replacing a drawn node's own (an edit) is not, and a node
+that was drawn before the jump is not. And *nothing is veiled where no far
+terrain draws* -- quality off, or none of it in sight of an eye shut in
+underground (`FarStreaming::draws`, `far_in_sight`): there is nothing to
+draw the ground twice, and veiling would be a hole.
+
+**Why a veil and not a clip in the shader** (the lead's "a clip, or an
+equivalent that removes the overlap at no more cost per frame"):
+
+- *A `discard` in the voxels' fragment shader* is the literal clip. It
+  takes the mesh pipeline out of early depth rejection on tile GPUs for
+  every frame of the game, for the sake of seconds after a jump; the far
+  terrain's join declined `discard` for the same reason
+  (`cubara_render::far::join`).
+- *Clip distances* need an optional wgpu feature the game does not ask for.
+- *Moving vertices*, as the far terrain does, cannot cut a greedy-merged
+  voxel face that crosses the line.
+- The veil is a set lookup in the cull: nothing per fragment, nothing per
+  vertex, and a veiled node's draws are not issued -- a frame of an opening
+  box draws *less* than before. With nothing veiled (every other frame) it
+  is one test of an empty set per node in the frustum.
+
+**What it costs in looks.** Ground beyond the frontier is the far
+terrain's until the frontier passes it, where §9.22 showed voxels as they
+arrived. On the 5 km jump at most ~1,300 nodes waited behind the veil at
+once; the box settled as before (about 5.6 s on the Windows laptop, test
+output, not a benchmark).
+
+**The probe** (#465's done-when 4; `reload::probe_overlap`,
+`far_in_front`). `--bench reload --overlap` draws each frame twice more,
+with the renderer's uploads and slides held and the trees off: once as it
+is and once without the far terrain. A pixel counts when the voxels' depth
+is finite, the point it shows lies inside the box the voxels want, and the
+far terrain is nearer by more than a thousandth of the distance and a
+twentieth of a block (`IN_FRONT`: flat ground drawn by both in one plane is
+not one in front of the other). The box is convex and the eye is in it, so
+whatever the far terrain draws in front of such a point it draws inside the
+box. The flag is off by default: the two extra draws and read-backs are not
+in the timings of a plain `--bench reload`, which stay comparable with
+main's. The `OVERLAP:` line gives the frames, the most pixels, when the
+last was, and the most nodes veiled.
+
+It also sizes **the opening's last step** (`ReloadReport::last_step`,
+`changed_pixels`): the frame that hands the rest of the box over at once.
+On the 5 km jump it changed 1,660 pixels, 1.94% of the 85,483 of land,
+where an earlier frame of the same opening changed 15 to 20 thousand: the
+last step is not the large one.
+
+**Measured, and what is left.** 480 x 270, the Windows laptop (RTX 4060),
+release, from `reload::tests` -- counts of pixels, not timings:
+
+| 5 km jump back | frames with the far terrain in front | most pixels in one |
+|---|---|---|
+| without the veil (`veiled_on_arrival` off) | 258 of 339 | 29,503 |
+| this section, about half the runs | 0 of ~340 | 0 |
+| this section, the other half | 7 to 35 of ~340, the last at 3.7 to 3.9 s | 23 or 143 |
+| after the box has opened, every run | 0 | 0 |
+| control: the settled frame with the far hole taken away | -- | 676 |
+
+- *What is left is the far terrain's, not the voxels'.* The far terrain
+  gives way a quad at a time (`cubara_render::far::place`), and a wall is
+  the hole's when the middle of it is (`wall_in_hole`). The settled box has
+  its sides on the lines of every quad drawn beside it. A box that opens
+  has them where the voxels have got to -- and after a jump the far terrain
+  near the eye is still partly what it drew for an eye 5 km away: in the
+  runs with overlap, patches of level 7 and 9 (quads of 128 and 512
+  blocks) were still drawn over the hole at 3.8 s, waiting for all of
+  their finer replacements. A wall of such a quad that the hole's side runs
+  through stands whole, inside the hole, in front of the voxels there
+  (seen: a wall in the plane z = 0 at x 290 to 300, the side at x = 320;
+  one in z = 192 with the side at x = 224). Whether a run has it depends
+  on how soon the far workers get to those patches.
+- *Tried, not kept: the frontier cut back to the far terrain's quad
+  lines* (a `cut_to_far` beside `cut_to_nodes`, the drawn patches of quads
+  wider than a chunk passed in). It removes those walls and makes the
+  voxels wait for the far terrain where it is coarse, and it left overlap
+  in four runs of five: 14 pixels at a side that *was* on the lines of a
+  level-7 patch, and 995 in one run. What draws there was not found. So the
+  remainder needs the far join looked at with coarse quads beside a small
+  hole -- or the far terrain near the eye replaced sooner after a jump --
+  and neither is this section.
+- *The test held a bound, not zero* (`reload::tests::OVERLAP_LEFT`, 1,000
+  pixels in a frame, between the 143 seen and the 29,503 without; and zero
+  once the box has opened). A test asserting zero would have failed every
+  second run for a reason this section does not remove. The bound is gone
+  since the rows of cut quads are drawn (below, with the runs that took
+  it); "zero once the box has opened" is still asserted.
+- *A node across the hole that reaches into it is drawn whole*
+  (`reaches`): the selection changed under an opening hole, the eye having
+  crossed a chunk. Its part beyond the hole overlaps the far terrain as
+  before. Not seen in the standing-eye runs; not measured in flight.
+- *The frontier lags by up to two coarsest nodes* (under 16 chunks) where
+  the cut moved it in, so the hole reaches a given piece of ground a little
+  later than in §9.22.
+- *Per-frame cost is not measured here*: the lead's quiet runs, main
+  against this, with and without `--overlap`.
+
+**After the lead's bench of `03f457a`** (2026-12-08, the PR's comment;
+1080p, A F F A against main `cef14d7`). Four findings, and what was done
+about each. None of what follows was benched again here: the reasons are
+from the code, and the lead's next runs decide.
+
+1. *20 km: 9 of 558 frames outside-in in one run of two; main 0 in both.*
+   A nearer band holed while a farther one is drawn means ground neither
+   drew. With the veil the voxels beyond the hole are not drawn, so there
+   the far terrain alone has to be the ground -- and where the hole's side
+   runs through one of its quads it is not: the quad's corners inside the
+   hole are moved as for a quad in the hole (`far::place`), which takes
+   the part of it outside the hole with them. Main drew the voxels there
+   and never showed it. The longer the jump the coarser the patches the
+   far terrain still has near the eye, which is why 20 km shows it and
+   5 km did not. **The rule added:** *a node over a far quad that the
+   hole's side runs through is not veiled* (`streaming::cut_quads`,
+   `over_cut_quad`; the drawn patches of quads wider than a chunk come from
+   `FarStreaming::coarse_quads`, asked for only while a box opens). On that
+   row of quads the voxels are drawn as on main -- the overlap of §9.22,
+   there only -- and a veiled node the row comes to lie under is unveiled
+   in the same call that moves the hole. This was the cause *argued*, not
+   seen, when it was written; it is tested now, and the runs are below.
+   (One functional run of an earlier
+   form -- nothing veiled within the widest cut quad's width all round the
+   hole -- had 0 of 283 frames outside-in at 20 km and overlap in 94 of
+   them, up to 91,347 pixels of 1,371,653 of land; that form unveiled far
+   more than the cut rows and was narrowed to this one.)
+2. *2 km: overlap in 302 of 304 frames, up to 488,654 pixels (36% of the
+   land), and no node ever veiled.* A 2 km jump is not an opening: the
+   voxels' box is 2,176 blocks wide, so the old box and the new overlap,
+   `far_hole_starts_over` is false and the hand-over is a strip's
+   (`next_far_hole`, §9.11) -- the far hole stays the 176-block sliver the
+   two boxes share until all of the new box is drawn. The veil is only for
+   an opening (`far_opening`), so it never engaged, and this branch draws
+   those frames as main does. But it is not §9.11's strip either: that
+   stand-in is level 3's cells over a strip one node deep, generated ahead
+   and drawn *behind* the voxels (`STANDIN_BEHIND`). Here the "strip" is
+   nearly the whole box with the camera in the middle of it; its patches
+   are not generated, so the far terrain draws it at its own quads, not
+   behind anything, while the voxels load in from the camera. **Not fixed
+   here.** The rule that would cover it: a jump whose kept part does not
+   hold the camera opens from the camera like a jump that keeps nothing
+   (frontier and veil), the kept sliver's drawn nodes staying drawn. That
+   changes what #466's rules and the 1.5 km tests measure and needs its own
+   runs; it is the first thing left of #465.
+3. *20 km: 3 frames of overlap after the box had opened.* Once it has
+   opened nothing is veiled and the hole is the settled box, so this is
+   the far terrain's alone and main's as well: the box's sides are on
+   128-block lines, and the patches a 20 km jump leaves near the eye have
+   quads of 512 and more for the first seconds. A wall of one that a side
+   runs through stands in the box until its finer replacements arrive.
+   The 5 km GPU test still holds zero there; at 20 km it is not zero and
+   this section does not make it so.
+4. *2 km: the longest frame 25.4 / 30.3 ms against 16.9 / 16.4 ms.* Not
+   explained. At 2 km no box opens, so of this section only a lookup in an
+   empty set per node in the cull and one `far_in_sight` more per frame
+   run; neither is milliseconds. A maximum of one frame in two runs; the
+   `STALL:` line's phases of the worst frames would say where it went.
+
+**The two veils are kept one** (the review of #510, its first finding).
+The streamer forgets a node it lets go, and the renderer's veil forgets one
+only when it is gone from the arena. A node can be back before it has gone:
+a newer upload takes the place of its queued drop (`uploads`, newest wins),
+or it is handed over again while it slides out (`Fades::arrive` undoes the
+leave) -- and the drop never comes. Veiled before, it stayed veiled in the
+renderer while the streamer drew it: uploaded, never drawn, a hole once the
+far terrain had given way there. So **the veil of a node is what its latest
+mesh said**: a mesh is handed over with `Renderer::apply_node_updates_veiled`,
+which veils its node or takes it out from behind the veil as the caller
+says, every time (`Veil::arrive`). There is no handing a mesh over without
+saying which -- `apply_node_updates` is the same call with nothing veiled --
+and no call that only veils. (`11b2cae` said it from the streamer, in a
+`veil_orders` of its own; the rule is the renderer's hand-over now, where
+the two paths it guards are, and where a test can reach them.)
+
+**Nothing is remembered between frames but the veiled nodes** (the
+review's second finding). `unveil` kept the hole it had last looked through
+its veiled nodes for, to skip the frames the hole had not moved -- and
+recorded nothing in a frame with no node veiled. A hole stepping onto the
+very box an earlier opening had stopped at was then taken for one already
+looked through. The game's frame could not get there (a mesh that arrives
+is in the upload queue that frame, and nothing opens while one is), which
+was one rule holding up another; the skip is gone. Every veiled node is
+looked at in every frame there is one -- a ring's nodes at most, for the
+seconds a box opens -- and the far terrain's cut quads are worked out for
+the hole in every frame of an opening (`NodeStreaming::open_box`), veiled
+nodes or none, so the next mesh to arrive is judged by this frame's.
+
+**The cause of the 20 km frames, tested** (finding 1 of the lead's bench,
+above, was argued). `streaming::tests::the_cut_quads_are_the_far_quads_the_join_gives_up_outside_the_hole`
+puts a flat patch of 8-chunk quads through the join's own rule
+(`cubara_render::far::place`) for boxes with their sides on quad lines and
+off them: a quad with ground outside the box has a corner moved -- folded
+onto the box's side or sent out of sight, taking the quad's part outside
+the box with it -- exactly when `cut_quads` names it. A box thinner than a
+quad moves no corner; its quad is named all the same, which costs the
+overlap there and never a hole.
+
+**Measured on the Mac (M3), 2026-12-14.** Release, 1080p, `--bench
+reload`, one run each on a machine doing other work: counts, not timings.
+Main is `e35394b`. "No cut rows" and "no veil" are this branch with one
+line broken on purpose (`cut_quads` naming nothing; `veiled_on_arrival`
+false), to have the probe on this section as it was before the rows, and
+on what main draws. The last two columns are from the runs with
+`--overlap`, whose frames are fewer:
+
+| jump back | binary | frames outside-in | settled | the far terrain in front of drawn voxels: frames, most pixels (of the 1,371,653 of land) | most nodes veiled |
+|---|---|---|---|---|---|
+| 20 km | main | 0 of 355 | 5.94 s | no probe | -- |
+| | this | 0 of 349 | 5.83 s | 153 of 235, 280,779 (20.5%) | 488 |
+| | no cut rows | 0 of 356 | 5.96 s | 27 of 254, 37 | 1,424 |
+| | no veil | -- | -- | 158 of 226, 574,040 (41.9%) | 0 |
+| 5 km | main | 0 of 340 | 5.78 s | no probe | -- |
+| | this | 0 of 342 | 5.78 s | 126 of 239, 21,538 (1.6%) | 1,071 |
+| | no cut rows | -- | -- | 0 of 251, 0 | 1,382 |
+| | no veil | -- | -- | 155 of 222, 585,241 (42.7%) | 0 |
+| 2 km | main | 0 of 446 | 7.53 s | no probe | -- |
+| | this | 0 of 446 | 7.54 s | 384 of 386, 254,345 (18.5%) | 0 |
+| 1.5 km | main | 0 of 426 | 7.19 s | no probe | -- |
+| | this | 0 of 436 | 7.36 s | not probed | -- |
+
+No run had a frame of overlap after the box had opened, and none of the
+probed runs a frame outside-in. The four gate flights on this branch (low,
+high, down, toward a mountain): HOLES 0 of 1,200, 1,200, 900 and 1,799
+frames, FLICKER 0 in each.
+
+- *The rows of cut quads cost most of what the veil gains at 20 km, and
+  some of it at 5 km.* Against what main draws the worst frame of these
+  runs has 96% less of the far terrain in front of the voxels at 5 km and
+  51% less at 20 km; without the rows it had none at 5 km and 37 pixels
+  at 20 km.
+  After a 20 km jump the far terrain near the eye is quads of 512 blocks
+  and more for the first seconds, a row of them is most of the box, and
+  every node over it is drawn as on main.
+- *What the rows buy was not seen here.* The 9 frames outside-in of the
+  lead's bench (one run of two, 20 km, `03f457a`) did not come back in the
+  three runs without the rows above. What is shown is the mechanism
+  (`the_cut_quads_are_the_far_quads_the_join_gives_up_outside_the_hole`):
+  without the rows that ground is drawn by nobody for as long as the side
+  stays in the quad, and whether a frame shows it is a matter of timing.
+  The rows are kept for that reason: a hole that depends on loading speed
+  is the one thing #465 is about, and the overlap is never more than
+  main's.
+- *The test's bound went with them* (`reload::tests`, the 5 km jump at
+  480 x 270; the far quads beside the box are sized by the screen's
+  rows). With the rows the most pixels in a frame were 331 in a debug
+  run, 1,705, 1,705, 7,893, 14,650 and 14,650 in five release runs, and
+  1,705 on the slow machine (release; 0 of 6,638 frames outside-in). With
+  nothing veiled: 17,656 (debug, here) and 29,503 (release, the Windows
+  laptop).
+  The bound of 1,000 -- chosen when the most seen was 143 -- failed every
+  release run, and no bound under what nothing veiled gives holds: a row
+  can be all of the box. The test prints the count now and asserts what
+  holds by construction: no frame of it once the box has opened, and
+  nodes did wait behind the veil. That the veil hides and shows what it
+  should is the unit tests' and the renderer's GPU tests'.
+
+**What stays open** (for #465, after this section):
+
+1. *A jump of 1.1 to 2.2 km is not an opening* (finding 2 of the lead's
+   bench). The far hole is one box; the sliver the old box and the new one
+   share does not hold the camera, the hole stays that sliver until all of
+   the new box is drawn, nothing is veiled, and the far terrain stands in
+   front of the voxels over nearly the whole box while they load -- as on
+   main. Three ways, and it is a decision: (a) open from the camera with
+   frontier and veil and give the sliver back to the far terrain, whose
+   nodes stay drawn over ground the far terrain then has to generate and
+   draws under them -- overlap in the sliver, 900 blocks and more from the
+   eye, until the frontier gets there; it changes what #466's rules and the
+   1.5 km tests measure. (b) Two holes, the sliver and the frontier box:
+   the far join, its shader and `far::place` for a list of boxes. (c) Leave
+   it. Recommended: (a), as a change of its own with the 1.5 km and 2 km
+   runs before and after.
+2. *The overlap left while the box opens* is on the rows of far quads a
+   side of the hole runs through: there the voxels are drawn beyond the
+   hole, as on main, because the far terrain does not draw that ground --
+   up to a fifth of the land in a frame at 20 km (the table). Removing it
+   means no quad is cut: the far terrain giving way only on quads that lie
+   in the hole whole (its join, `far::place` and `far.wgsl`, or the hole
+   it is handed cut back to its quad lines -- the `cut_to_far` tried above,
+   which left 14 to 995 pixels of a 480 x 270 frame that were not
+   explained and makes the hole wait where the far terrain is coarse), or
+   its coarse patches near the eye replaced sooner after a jump. A change
+   of the far join, with its own tests; not this section. Taking the rows
+   out instead gives the clip back whole and the hole with it, which is
+   the owner's to weigh, not an engineering default.
+3. *Overlap after the box has opened, at 20 km* (finding 3): the far
+   terrain's alone, and main's as well.
+4. *Ground that crosses the hole's floor or ceiling.* The cut quads are
+   worked out for the hole's four sides across the ground. A far quad inside
+   the hole's footprint whose ground crosses its floor or ceiling has
+   corners in the hole and corners out of it in the same way, and the nodes
+   over or under the hole there are veiled. Not measured.
+5. *A node across the hole that reaches into it is drawn whole* (above).
+6. *Timings*: the lead's quiet runs.
+
+**Tests.** `cubara_render::veil::tests::a_veiled_node_is_hidden_until_it_is_unveiled_or_gone`
+and `a_mesh_handed_over_says_whether_its_node_is_veiled`; on the GPU
+`offscreen::a_veiled_node_is_uploaded_and_not_drawn_until_it_is_unveiled`,
+`a_veiled_node_back_before_its_drop_applied_is_drawn` and
+`a_veiled_node_back_while_it_slides_out_is_drawn` (the two paths of the
+review's first finding), and through the streamer's own hand-overs
+`streaming::tests::a_node_let_go_while_veiled_and_back_before_it_was_dropped_is_drawn`.
+`streaming::tests::the_frontier_is_cut_back_until_no_node_lies_across_it`,
+`while_the_box_opens_a_node_beyond_the_hole_waits_behind_the_veil`,
+`the_hole_reaching_a_veiled_node_draws_it_whatever_an_earlier_opening_stopped_at`,
+`no_node_is_veiled_over_a_far_quad_the_holes_side_runs_through`,
+`over_a_far_quad_the_holes_side_runs_through_the_voxels_are_drawn`,
+`the_cut_quads_are_the_far_quads_the_join_gives_up_outside_the_hole`, and
+`the_frontier_stops_at_the_nearest_node_seen_and_not_drawn` (the streamer's
+frontier, cut). The probe: `reload::tests::the_probe_counts_the_far_terrain_in_front_of_a_voxel_of_the_box`,
+`a_pixels_depth_is_placed_in_the_world`, `a_changed_pixel_is_one_off_by_more_than_the_tolerance`,
+`the_report_counts_the_overlap_and_sizes_the_last_step`, and
+`a_runs_bands_are_read_from_the_rings_it_streams_with` (the bands and the
+probe's box by the rings a run streams with, `--ring-schedule`; the box is
+the same for every schedule the flag accepts, the bands were not). On the
+GPU, the 5 km jump of §9.22
+(`a_jump_back_never_shows_a_farther_band_behind_a_hole`) now probes every
+frame and holds: no overlap once the box has opened, nodes did wait
+behind the veil (how much overlaps while it opens is printed), the last
+step is sized, and the probe's control sees at least 100 pixels with the
+far hole taken away.
+
+### 9.27 Water is drawn: one translucent draw, and the view under water (block 3.1c, [#341](../../issues/341))
+
+**What is built.** The mesher gives every node a second mesh, its water
+(`NodeMesh { opaque, water }`); the renderer keeps all of it in one
+`WaterArena` and draws it with one direct `draw_indexed` after everything
+opaque; `water.wgsl` blends it over what is behind it; and a frame whose eye
+is in water is hazed as water hazes and tinted. Until this block a sea was a
+dry basin on screen (§9.23).
+
+**The mesher** (decisions 1 and 2; `crates/voxel/src/voxel.rs`). One pass,
+two outputs: the slice masks of `greedy_mesh_morph` are built once and each
+pair of cells gives the opaque mask a face, the water mask a face, or
+neither. A water face stands between a water cell and a cell that is neither
+water nor solid; between water and stone the face is the stone's, as before;
+between water and water there is none. The opaque mesh is byte for byte what
+it was (`r1a_refactor_is_byte_identical_to_pre_refactor_main`).
+
+- *The surface.* Where the cell above a water cell is not water, its top
+  face and the upper edge of its side faces are drawn
+  `WATER_SURFACE_DROP_16THS = 2` sixteenths of a block lower. The drop is in
+  the vertex (word 2 bits 20–23, §5's table) and in the merge key, so two
+  faces with different drops never merge; it is in blocks whatever the
+  node's cell is, so a coarse node's sea is where the fine one's is.
+- *At a node's border* the mesher asks what the cell outside is to the water
+  inside: `Beside { Open, Water, Solid }`, answered by the same
+  `NeighbourBlocks` that answers "is it solid" for the opaque faces. A face
+  belongs to the node that holds the water cell, so a sea is drawn once
+  across its nodes and never twice along a seam
+  (`a_sea_is_drawn_once_across_its_nodes`, an oracle over generated nodes of
+  levels 0–3). The neighbour is taken to be of the node's own level: where
+  two levels meet at a shore a thin strip of a side face may be missing or
+  extra. Not measured; listed under what is open.
+- *A coarse node's water is on that node's own cells*, as wide as its
+  blocks' are and on block rows, with its vertices in blocks: the column
+  record carries the water's top to the block (§2, §9.23), so a coarse
+  node's surface is at the height a fine node's is and does not move when a
+  level swaps. Its shore moves by a cell, as the ground's does.
+
+**One draw, not sorted** (decision 3; `crates/render/src/water.rs`).
+Every node's water is in one vertex and one index buffer. A vertex finds its
+node's origin by the `node_index` it carries, as a block's does, so the
+indices are written already offset by where their node's vertices are and
+the frame draws the used range of them directly: no draw per node, no
+indirect draw (the D3D12 rule in `check-architecture.sh` stays without an
+exception). What is not drawn is not left out of the range but written as
+zeros -- three times vertex 0, a triangle with no area. `PHASE1_ARCHITECTURE.md`
+§11 said "sorted back-to-front"; it is amended there, with the reason. No
+frustum cull: the GPU clips.
+
+The arena has its own origins buffer, not the chunk arena's: a node of
+nothing but water (the sea's surface over a bed that is another node's) has
+no slot there, and a node sliding into place (§9.17) lowers its blocks'
+origin, which the sea must not follow.
+
+**Which water is drawn while a swap is on its way.** Not in the issue, and
+forced by §9.13: what is drawn stays drawn until what replaces it is drawn,
+so a node and its replacement are resident together for some frames. For
+blocks that is two nearly identical opaque surfaces. For water it is the sea
+drawn twice, a patch 88% opaque where it should be 65%, appearing and
+clearing with every swap. So the arena keeps one rule (`Cover`): **a node's
+water is drawn unless a coarser node over it is resident with water of its
+own.** While a coarse node is held and its finer replacements arrive, the
+coarse water is the one drawn; the frame the coarse node leaves, all the
+finer water shows at once. The other way round, the coarse node's water
+shows the frame it arrives and the finer nodes' is hidden from then on.
+Hidden is zeros in the index buffer, as freed is. The renderer does not know
+what a level is (Rule 3): the caller names a node's ancestors with its water
+(`WaterMesh::coarser`). Water does not slide and does not dissolve; the
+sink frees it the moment the node is asked to leave.
+
+**The pipeline and the shader** (decision 4). `vertex_decode.wgsl` holds
+what every shader reads alike of a packed vertex and is prepended to
+`mesh.wgsl` and `water.wgsl` both (`haze.rs`). The water pipeline is built in
+`scene.rs` from the mesh pipeline's own constants (`water::pipeline_constants`:
+the same light, fog and viewport, less the AO floor, plus the water's texture
+layer and `WATER_ALPHA`), rebuilt wherever that one is and landed with it.
+Alpha blend, depth test on, depth write off, no cull. Encoded after
+everything that writes depth -- the voxels, the trees, the far terrain, the
+figures, the outline -- so water never hides what is in front of it and a
+figure behind it is seen through it. The fragment stage reads no uniform.
+
+- *Alpha.* `WATER_ALPHA = 0.65` up to half the far terrain's join distance,
+  rising linearly to 1 at the join (the voxels' edge, 1,024 blocks at radius
+  64), per vertex: `FrameUniform.water`, which the frame's caller fills
+  (`WaterView::join`; the ring schedule is the app's). With no far terrain
+  there is no join and the water is 0.65 at any distance.
+- *No crack seal.* `mesh.wgsl` pushes every corner out of its quad by 0.06
+  px to close a greedy mesh's T-junctions. `water.wgsl` does not: sealed
+  quads overlap, and where two translucent quads overlap the water is drawn
+  twice, a darker dotted line along every seam. What a T-junction can lose
+  here is one pixel of water over the bed, not a pixel of sky.
+
+**Under water** (decision 5). The app asks the world whether the eye is
+under water (`eye_under_water`: the eye's cell is water, and the eye is
+below the lowered surface or has water above it -- without the second half
+the view from within would begin an eighth of a block before the eye went
+through the surface it sees). `encode_scene` then writes the under-water
+haze over the uniform's haze -- read in the vertex stages, so no pipeline is
+rebuilt when the eye crosses the surface -- and draws one tint triangle over
+the whole frame, last (`tint.wgsl`). The haze is uniform with height and
+leaves `UNDER_WATER_REMAINDER = 1/256` of a thing at `UNDER_WATER_SIGHT =
+24` blocks: "fully hazed at 24 blocks" read as one step of an 8-bit colour,
+which is chosen, not derived, as is `UNDER_WATER_TINT`.
+
+**Pinned by.** Each of these was seen red with the defect it is for put in
+(the PR's table).
+
+- *The mesher* (`crates/voxel`, no GPU): which faces water has and has not,
+  the drop on the surface and the sides' upper edge, the merge key, the
+  node's border in both directions, a coarse lattice;
+  `a_sea_is_drawn_once_across_its_nodes` over generated nodes of four levels.
+- *The arena's bookkeeping* (`water.rs`, no GPU): indices offset by their
+  node's vertices, a freed allocation zeros, the three cases of the
+  coarser-node rule, a full arena's refusal; the alpha by distance and the
+  haze's density as the functions the shader mirrors; that the shader
+  declares exactly the constants its pipeline is given.
+- *On a GPU* (`tests/mesh_arena_integration.rs`, the window's own renderer):
+  `a_freed_water_allocation_draws_no_pixels`,
+  `the_sea_is_drawn_once_while_a_node_and_a_coarser_one_are_both_resident`,
+  `a_nodes_water_comes_and_goes_with_its_blocks`,
+  `the_ground_hides_the_water_behind_it`,
+  `the_water_is_drawn_lower_by_its_drop`,
+  `the_water_is_opaque_by_the_join_on_screen`.
+- *Goldens* (`tests/golden.rs`): `the_seabed_shows_through_shallow_water`,
+  `the_water_surface_seen_from_below`, `the_screen_is_tinted_under_water`,
+  `the_lakes_from_the_hill_eye`. The first three also assert what they are
+  named for without the reference image.
+- *The app*: `the_eye_is_under_water_below_the_surface_it_sees`,
+  `a_nodes_water_names_every_coarser_node_over_it`.
+
+**What is open.**
+
+- **The view under water hides what is near.** Haze is resolved per vertex,
+  for blocks and water alike, and a merged quad's corners are far from an
+  eye that stands on it: the whole quad takes its corners' haze. In the air
+  that is invisible, the haze being thin over the length of any quad. Under
+  water, at a density that leaves 1/256 at 24 blocks, a bed quad sixteen
+  blocks wide is nine tenths haze under the eye's own feet, and the surface
+  overhead is the colour of the sky. Decision 5 as written (the haze's
+  parameters switch; nothing else) gives this, so it is built that way and
+  left for the owner with two levers, neither pulled: a thinner haze
+  (`UNDER_WATER_REMAINDER`, chosen, not derived: 1/16 halves the density and
+  is still nothing to see at 24 blocks), which eases it and does not cure
+  it; or the haze per fragment while the eye is in water, through a second
+  set of pipelines built beside the first (a constant, so no cost above
+  water and still no pipeline built when the eye crosses the surface),
+  which cures it and is more than decision 5 says.
+- The far terrain draws no water: beyond the join the sea is its bed
+  ([#342](../../issues/342)).
+- Water takes no part in the distance morph (§9.6): where the ground under a
+  shore moves with the morph, the water's edge does not move with it.
+- `WaterArena::VERTICES` and `INDICES` are chosen, not derived from the
+  selection as the chunk arena's are (§10); an insert past them is refused,
+  counted (`WaterUsage::refused`) and warned about. Not yet measured
+  against a sea-wide view.
+- The neighbour across a node's border is taken at the node's own level
+  (above).
+- The mesher's faces between water and a solid block are the block's, with
+  the block's own ambient occlusion and no account of the water over them:
+  a bed is lit as dry ground is.
+
+### 9.28 A far patch standing in stands on its envelope (#478)
 
 **What was left of the slow machine's flicker** (§9.23, #478's table of
 2026-12-02): the far terrain drawn in place of something finer that is
@@ -5288,7 +6517,7 @@ changes how many empty nodes stand above and below the ground. The ground is
 a surface and crosses a column of nodes about once, so a column's cost is the
 quantity that stays put. The table is conservative for the coarse squashes
 (level 0 at squash 4 costs half its entry). A coarse node's cost is its mesh
-and its late cover together (§9.23: four vertices and six indices for every
+and its late cover together (§9.25: four vertices and six indices for every
 top that rises, in the node's own allocation); the rows for levels 1 to 3
 were measured again with the covers in, 12% to 19% over the meshes alone.
 
@@ -5300,3 +6529,105 @@ the vertices, indices and node slots found. An overflow that still happens is
 counted (`ArenaUsage::refused_inserts`, `refused_nodes`) and reported by
 `--bench flight` as `ARENA OVERFLOWS:`, apart from `HOLES:` -- a hole from a
 full arena is not a hole from a mesh that is still loading.
+
+## §11 The voxel trees' CPU cost: a changed list is copied once (block 3.0b, [#392](../../issues/392))
+
+R2 ([#332](../../issues/332)) landed with a GPU budget and no CPU budget, and
+cost +0.039 ms of CPU a frame at the gate's ground eye (`BENCHMARKS.md` ⁸⁶).
+From #392 on **every render issue carries a CPU/frame budget beside its GPU
+one**; this one's is the issue's decision 2, and only that: **CPU/frame at
+the gate's ground eye on the Linux machine at most 0.180 ms (the pre-R2
+0.170 ms of ⁸⁶ plus 0.010 ms), the hill eye held to the same relative
+bound, the median of three alternating runs, cold start, temperature
+recorded -- not the best run.** The `TREES:` line is a diagnostic, not a
+second budget: it times `prepare` alone, so it leaves out what the trees
+also cost the CPU in the frame (the pipeline and bind-group binds and the
+`draw_indexed` per model and trunk height in `scene.rs`), and a small sum
+there does not meet the budget. The budget is read from `--bench gate`'s
+CPU/frame of three binaries -- main, this PR's first commit (the old
+`prepare` with the split), and its head -- alternated.
+
+**Where the time goes is measured, not read** (decision 3):
+`TreeArena::prepare` times its three parts and counts its work
+(`TreeWork`: the frustum test over the tree-bearing nodes, laying out and
+copying the contributing nodes' instances, handing them to the queue; nodes
+tested and contributing, lists and instances written), and `--bench` prints
+them as its `TREES:` line. A time cannot be asserted in a test; the counts
+can, and are: a frame whose contributing nodes did not change writes no list
+and no instance (`a_frame_with_the_same_contributing_nodes_writes_no_instances`).
+
+**The lever taken is the one decision 3 names as the default: flatten into a
+reused buffer without reallocation.** A changed list used to be made in
+three copies and `heights + 1` growing allocations -- every contributing node
+looked up again in the `BTreeMap`, each instance pushed into a `Vec` per
+trunk height, those concatenated, and `write_buffer` copying the result --
+on every frame the set changed, which under a turning camera is nearly every
+frame. Now a node files its instances per trunk height when it is inserted,
+the visibility pass keeps the nodes it found, and the list is written once
+into the staging memory `Queue::write_buffer_with` hands out: one `memcpy`
+per node and height, no lookup, and no allocation of instances. The bytes
+and their order are the old ones, pinned before the rewrite over 1,000
+seeded frusta (`the_list_is_the_one_the_old_flatten_made_over_1000_frusta`,
+Rule 6), so no golden moves.
+
+**Not taken, and why:**
+
+- *The persistent per-node instance arena with a range list* needs one draw
+  per contributing node and height where the backend has no
+  `multi_draw_indirect`, and draws are the M3's constraint
+  (`docs/PHASE1_ARCHITECTURE.md` §2). Decision 3 allows it only if measured
+  cheaper on all three backends. It was not measured, so it was not built.
+- *Folding the tree test into `ChunkArena::prepare`'s pass* is decision 3's
+  lever for a dominant cull. The `TREES:` line is what says whether the cull
+  dominates; until it does, the trees keep their own pass over their own
+  (grown) boxes, through the one `Frustum::intersects_aabb` (Rule 5). A
+  node's tree box is not its slot's box -- it is grown to the trees, and a
+  sliding node's slot box moves -- so one pass would still test two boxes
+  for every tree-bearing node in view; what it saves is the walk over the
+  second map.
+
+**Two defects of "the same ids, so nothing changed"**, found while pinning
+it, each with a test that was red before the fix:
+
+- a contributing node replaced under its id, or removed and inserted again
+  in another slot of the origins buffer, kept its old instances on screen
+  until the contributing set happened to change
+  (`a_contributing_node_replaced_under_its_id_is_listed_again`);
+- a cleared arena (`Renderer::clear_nodes`: the world was replaced) went on
+  drawing the old world's trees, relative to slots that were other nodes' by
+  then, until a new tree-bearing node came into view
+  (`a_cleared_arena_draws_no_trees`).
+
+A model's list is now written again when a node it was written from is
+inserted again under its id (`ModelList::stale`; a binary search of the
+sorted ids, so a node off screen costs no rewrite), and after a clear. What
+the buffer holds is read back from the GPU and compared instance for
+instance (`the_buffer_holds_every_instance_of_the_list_in_order`), which is
+why the instance buffers carry `COPY_SRC`.
+
+**The low flight's doubled hole frames were not the cull** (decision 1).
+⁸⁶ guessed "trees appearing at the frustum's edge". Flown at R2's own commit
+(`5fc5a4c`, low flight, 1920×1080, two runs each, with every closed hole's
+pixel, frames and colour logged): 1,052 and 1,046 hole frames as it was;
+1,030 and 1,036 with the frustum test switched off, so that every resident
+node's trees are drawn on every frame and none can appear at an edge; 727
+and 713 with the instanced trees not drawn at all; and 731 and 708 at the
+commit before R2 (`4955e97`). On the Windows laptop, so the counts are not
+⁸⁶'s Linux ones; the ratio is. The extra frames need the trees and do not
+need the cull. Their pixels are not at the screen's edge either (32% within
+5% of an edge with trees, 43% without: the class at the right-hand edge is
+there in all of them, 450 to 500 holes a flight), and of seven holes
+away from that edge whose frames were kept -- the frame before the hole, the
+frame it opened in and the frame it closed in -- five are a pocket of sky
+between a tree on a skyline and the ground it stands on: sky that is really
+there, enclosed by canopy, trunk and ridge, which that metric's "land on all
+four sides" read as inside land, opening and closing as the tree moves a
+pixel. The other two are a notch in a skyline where two levels of detail
+meet, the class the flight has without trees. No instance was missing in
+any of the seven, and the count of kept frames with nothing where the
+finished frame has land is the same with and without the trees (12 to 15).
+The box the cull tests has been the node's grown to its trees since #334
+(`TreeArena::insert`), pinned at the frustum's top and, from this PR, its
+side. The metric has since been told the class apart, by drawing the same
+frame without the trees' instances (`flight::holes_in_the_ground`, #461:
+"a tree's outline, not counted").

@@ -436,6 +436,7 @@ impl Game {
                 grass: cubara_voxel::BlockId::AIR,
                 soil: cubara_voxel::BlockId::AIR,
                 stone: cubara_voxel::BlockId::AIR,
+                water: cubara_voxel::BlockId::AIR,
             })
     }
 
@@ -2517,6 +2518,9 @@ mod tests {
         let missing: Vec<&str> = registry
             .ids()
             .filter(|&id| id != BlockId::AIR)
+            // Water has no item: it cannot be obtained or placed (no bucket;
+            // issue #340 decision 1). Exempt by what it is, not by its name.
+            .filter(|&id| !registry.is_water(id))
             .filter_map(|id| registry.name_of(id))
             .filter(|name| items.id_of(name).is_none())
             .collect();

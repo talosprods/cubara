@@ -25,10 +25,10 @@
 //! [`AnisoChunk`] (level > 0), not a rewrite of either.
 
 use crate::block::BlockId;
-use crate::late_cover::Envelope;
-use crate::mesh::Mesh;
+use crate::late_cover::{ColumnRows, Envelope};
+use crate::mesh::{Mesh, NodeMesh};
 use crate::storage::ChunkStorage;
-use crate::voxel::{greedy_mesh_morph, Chunk, MeshContext, MorphColumns};
+use crate::voxel::{greedy_mesh_morph, Beside, Chunk, MeshContext, MorphColumns};
 
 /// A rectangular node lattice with independent per-axis cell counts and a
 /// fixed per-axis vertex-position scale (R1b). Never used for level 0, which
@@ -50,12 +50,21 @@ pub struct AnisoChunk {
     /// of its ground ([`with_tops`](Self::with_tops)); `None` for a lattice
     /// drawn as it is stored.
     tops: Option<Box<[i16]>>,
-    /// Per column (`z * nx + x`), the node-local face row of the highest
-    /// level-0 column under it ([`with_envelope`](Self::with_envelope)):
-    /// what its top faces rise to when the node is drawn late (issue #423).
+    /// Per column (`z * nx + x`), three node-local face rows
+    /// ([`with_envelope`](Self::with_envelope), [`ColumnRows`]): the cell's
+    /// own top, the highest level-0 column under it -- what its top faces
+    /// rise to when the node is drawn late (issue #423) -- and the lowest.
     /// `None` for a lattice made without one.
-    envelope: Option<Box<[i16]>>,
+    envelope: Option<Box<[ColumnRows]>>,
+    /// The water standing over the cut columns
+    /// ([`with_water`](Self::with_water)): the block it is, and per column
+    /// the node-local block row of its highest block ([`NO_WATER`] for a dry
+    /// column). `None` for a lattice with no water over its tops.
+    water: Option<(BlockId, Box<[i16]>)>,
 }
+
+/// A column with no water over its top, in [`AnisoChunk::with_water`]'s rows.
+pub const NO_WATER: i16 = i16::MIN;
 
 impl AnisoChunk {
     #[inline]
@@ -93,7 +102,49 @@ impl AnisoChunk {
             storage: ChunkStorage::from_ids(&ids),
             tops: None,
             envelope: None,
+            water: None,
         }
+    }
+
+    /// **Water over the cut columns, to the block** (issue #340). Above a
+    /// column's top ([`with_tops`](Self::with_tops)) nothing stored is
+    /// drawn, so the water a level-0 column holds over its ground would be
+    /// cut away with the rest of the row. `tops` holds, per column
+    /// (`z * nx + x`), the node-local block row of the highest block of
+    /// `water` standing over it, or [`NO_WATER`]: every block row above the
+    /// ground's top and at or under that one is `water`. Exact for the
+    /// reason the ground's top is: rows of four alone would put the sea's
+    /// surface up to three blocks from where level 0 has it.
+    ///
+    /// Only for a lattice that is cut at its tops; a lattice drawn as it is
+    /// stored holds its water in its cells.
+    ///
+    /// A column whose water draws no row of this lattice -- it ends under
+    /// the lattice, or its ground's top is at or over the lattice's last
+    /// row -- is kept as [`NO_WATER`], so a node over the sea that draws
+    /// nothing but air stays [`is_empty`](Self::is_empty): water is kept
+    /// only where [`drawn`](Self::drawn) can return it.
+    pub fn with_water(mut self, water: BlockId, mut tops: Vec<i16>) -> Self {
+        let ground = self.tops.as_ref().expect("water tops over a cut lattice");
+        assert_eq!(
+            tops.len(),
+            self.dims[0] * self.dims[2],
+            "one water top per column"
+        );
+        let rows = (self.dims[1] as i32) * self.scale[1];
+        for (over, &top) in tops.iter_mut().zip(ground.iter()) {
+            // `drawn` gives water at the rows `top + 1 ..= over` inside
+            // `0..rows`.
+            let first = (top as i32 + 1).max(0);
+            let last = (*over as i32).min(rows - 1);
+            if *over == NO_WATER || first > last {
+                *over = NO_WATER;
+            }
+        }
+        if tops.iter().any(|&t| t != NO_WATER) {
+            self.water = Some((water, tops.into_boxed_slice()));
+        }
+        self
     }
 
     /// **Cut every column off at its exact top** (issue #423). `tops` holds,
@@ -123,14 +174,15 @@ impl AnisoChunk {
     }
 
     /// **Carry each column's envelope** (issue #423;
-    /// `docs/PHASE3_ARCHITECTURE.md` §9.23): per column (`z * nx + x`), the
-    /// node-local face row of the highest level-0 column under it -- the
-    /// one above that column's top block. Worked out where the node's
-    /// ground is ([`cubara_world::WorldGen::cell_envelope`]'s rule, over
-    /// the columns its generation has read already), and read by the
-    /// cover's [`LateCover::of`](crate::LateCover::of) through
+    /// `docs/PHASE3_ARCHITECTURE.md` §9.25): per column (`z * nx + x`), the
+    /// node-local face rows ([`ColumnRows`]) of the cell's own top, of the
+    /// highest level-0 column under it and of the lowest -- each the row
+    /// above that top block. Worked out where the node's ground is
+    /// ([`cubara_world::WorldGen::cell_envelope`]'s rule, over the columns
+    /// its generation has read already), and read by the cover's
+    /// [`LateCover::of`](crate::LateCover::of) through
     /// [`envelope`](Self::envelope).
-    pub fn with_envelope(mut self, rows: Vec<i16>) -> Self {
+    pub fn with_envelope(mut self, rows: Vec<ColumnRows>) -> Self {
         assert_eq!(
             rows.len(),
             self.dims[0] * self.dims[2],
@@ -146,7 +198,9 @@ impl AnisoChunk {
         self.envelope.as_ref().map(|rows| Envelope {
             n: self.dims[0] as i32,
             cell: self.scale[0],
-            rows: rows.iter().map(|&r| r as i32).collect(),
+            rows: rows.iter().map(|r| r.high as i32).collect(),
+            tops: rows.iter().map(|r| r.top as i32).collect(),
+            floors: rows.iter().map(|r| r.low as i32).collect(),
         })
     }
 
@@ -182,8 +236,12 @@ impl AnisoChunk {
         match &self.tops {
             None => self.get(x, y, z),
             Some(tops) => {
-                if y as i32 > tops[z * self.dims[0] + x] as i32 {
-                    BlockId::AIR
+                let column = z * self.dims[0] + x;
+                if y as i32 > tops[column] as i32 {
+                    match &self.water {
+                        Some((water, over)) if y as i32 <= over[column] as i32 => *water,
+                        _ => BlockId::AIR,
+                    }
                 } else {
                     self.get(x, y / self.scale[1] as usize, z)
                 }
@@ -204,9 +262,12 @@ impl AnisoChunk {
         self.storage.get(self.index(x, y, z))
     }
 
-    /// Whether the lattice has no solid cells, same contract as
+    /// Whether the lattice holds nothing but air, same contract as
     /// [`Chunk::is_empty`].
     pub fn is_empty(&self) -> bool {
+        if self.water.is_some() {
+            return false;
+        }
         match &self.storage {
             ChunkStorage::Uniform(id) => *id == BlockId::AIR,
             ChunkStorage::Palette { .. } => {
@@ -240,21 +301,34 @@ impl AnisoChunk {
         occluded: impl Fn(i32, i32, i32) -> bool,
         may_be_solid: impl Fn(i32, i32, i32) -> bool,
     ) -> Mesh {
-        self.build_mesh_morph(ctx, occluded, may_be_solid, |_, _, _| false, None)
+        self.build_mesh_morph(
+            ctx,
+            occluded,
+            may_be_solid,
+            |_, _, _| false,
+            |_, _, _| Beside::Open,
+            None,
+        )
+        .opaque
     }
 
     /// [`build_mesh_with_neighbours`](Self::build_mesh_with_neighbours),
     /// with the distance morph baked in where `morph` is given (issue #380's
     /// study, [`MorphColumns`]). Only a lattice drawn on block rows can
     /// morph: `None` is used for any other.
+    ///
+    /// Both meshes ([`NodeMesh`], issue #341), like
+    /// [`Chunk::build_mesh_morph`]: `beside` is asked in the mesh lattice's
+    /// coordinates, as `occluded` is.
     pub fn build_mesh_morph(
         &self,
         ctx: &MeshContext,
         occluded: impl Fn(i32, i32, i32) -> bool,
         may_be_solid: impl Fn(i32, i32, i32) -> bool,
         outside_solid: impl Fn(i32, i32, i32) -> bool,
+        beside: impl Fn(i32, i32, i32) -> Beside,
         morph: Option<&MorphColumns>,
-    ) -> Mesh {
+    ) -> NodeMesh {
         let dims = self.mesh_dims().map(|n| n as i32);
         let scale = self.mesh_scale();
         greedy_mesh_morph(
@@ -264,6 +338,7 @@ impl AnisoChunk {
             occluded,
             may_be_solid,
             outside_solid,
+            beside,
             ctx,
             morph.filter(|_| scale[1] == 1),
         )
@@ -364,26 +439,37 @@ impl NodeChunk {
         occluded: impl Fn(i32, i32, i32) -> bool,
         may_be_solid: impl Fn(i32, i32, i32) -> bool,
     ) -> Mesh {
-        self.build_mesh_morph(ctx, occluded, may_be_solid, |_, _, _| false, None)
+        self.build_mesh_morph(
+            ctx,
+            occluded,
+            may_be_solid,
+            |_, _, _| false,
+            |_, _, _| Beside::Open,
+            None,
+        )
+        .opaque
     }
 
     /// [`build_mesh_with_neighbours`](Self::build_mesh_with_neighbours),
     /// with the distance morph baked in where `morph` is given (issue #380's
-    /// study, [`MorphColumns`]).
+    /// study, [`MorphColumns`]) -- the whole pass, the node's opaque mesh
+    /// and its water ([`NodeMesh`], issue #341), with `beside` the
+    /// neighbours' word on the cells just outside it ([`Beside`]).
     pub fn build_mesh_morph(
         &self,
         ctx: &MeshContext,
         occluded: impl Fn(i32, i32, i32) -> bool,
         may_be_solid: impl Fn(i32, i32, i32) -> bool,
         outside_solid: impl Fn(i32, i32, i32) -> bool,
+        beside: impl Fn(i32, i32, i32) -> Beside,
         morph: Option<&MorphColumns>,
-    ) -> Mesh {
+    ) -> NodeMesh {
         match self {
             NodeChunk::Uniform(c) => {
-                c.build_mesh_morph(ctx, occluded, may_be_solid, outside_solid, morph)
+                c.build_mesh_morph(ctx, occluded, may_be_solid, outside_solid, beside, morph)
             }
             NodeChunk::Aniso(a) => {
-                a.build_mesh_morph(ctx, occluded, may_be_solid, outside_solid, morph)
+                a.build_mesh_morph(ctx, occluded, may_be_solid, outside_solid, beside, morph)
             }
         }
     }
@@ -407,6 +493,7 @@ mod tests {
         crate::registry::BlockRegistry::from_materials(vec![(
             std::path::PathBuf::from("test-fixture.ron"),
             Material {
+                pass: Default::default(),
                 name: "cubara:stone".to_string(),
                 solid: true,
                 faces: Faces::All("stone".to_string()),
@@ -424,7 +511,7 @@ mod tests {
         0
     }
 
-    /// Issue #423 (§9.23): a top face's rise is the highest envelope row
+    /// Issue #423 (§9.25): a top face's rise is the highest envelope row
     /// over the lattice columns it covers less its own row; the cover holds
     /// a copy of the corners of every top that rises and of nothing else,
     /// each corner the quad's own with the face's extent beside it; and
@@ -450,11 +537,26 @@ mod tests {
                 BlockId::AIR
             }
         });
-        // Every column's envelope row, all different, some under the top.
+        // Every column's envelope row, all different, some under the top;
+        // its own top the face row over its ground.
         let rows: Vec<i16> = (0..n * n).map(|i| [2i16, 3, 4, 9, 5, 7][i % 6]).collect();
-        let chunk = chunk.with_envelope(rows.clone());
+        let chunk = chunk.with_envelope(
+            rows.iter()
+                .enumerate()
+                .map(|(i, &high)| ColumnRows {
+                    top: ground(i % n, i / n) as i16 + 1,
+                    high,
+                    low: 1,
+                })
+                .collect(),
+        );
         let envelope = chunk.envelope().expect("an envelope");
         assert_eq!((envelope.n, envelope.cell), (n as i32, cell));
+        assert_eq!(
+            (envelope.top(2, 1), envelope.top(0, 0), envelope.floor(3, 3)),
+            (4, 3, 1),
+            "the three rows, each where it was put"
+        );
         let node = NodeChunk::Aniso(chunk);
         let built = node.build_mesh(&ctx);
         let cover = LateCover::of(&built, &envelope);
@@ -631,6 +733,70 @@ mod tests {
             .all(|v| v.y() == 8));
     }
 
+    /// Issue #340: the water over a cut lattice's columns, to the block. Two
+    /// columns of two rows of four blocks; ground up to block row 2 in both.
+    /// The first holds water up to row 5, the second none. Above the
+    /// ground's top the first is water through row 5 and air from 6 -- in
+    /// the stored row that holds the top and in the one above it alike --
+    /// and the second is air. Water is not solid, so the opaque mesh is the
+    /// ground's (and this registry does not know the id, so there is no
+    /// water mesh either: `the_water_over_a_cut_lattice_is_meshed_to_the_block`).
+    #[test]
+    fn water_stands_over_a_cut_column_to_the_block() {
+        let water = BlockId(7);
+        let stored = AnisoChunk::from_fn([2, 2, 1], [8, 4, 8], |_, _, _| BlockId::STONE);
+        let dry = stored.clone().with_tops(vec![2, 2]);
+        let wet = dry.clone().with_water(water, vec![5, NO_WATER]);
+        for y in 0..8 {
+            let ground = if y <= 2 { BlockId::STONE } else { BlockId::AIR };
+            let over = if (3..=5).contains(&y) { water } else { ground };
+            assert_eq!(wet.drawn(0, y, 0), over, "the wet column, block row {y}");
+            assert_eq!(wet.drawn(1, y, 0), ground, "the dry column, block row {y}");
+            assert_eq!(dry.drawn(0, y, 0), ground, "no water given, block row {y}");
+        }
+        let r = registry();
+        let ctx = MeshContext {
+            registry: &r,
+            layer_of: &zero_layer,
+        };
+        assert_eq!(
+            wet.build_mesh(&ctx).vertices,
+            dry.build_mesh(&ctx).vertices,
+            "water is not solid: the opaque mesh is the ground's"
+        );
+        // A lattice of nothing but water over tops under it is not empty.
+        let sea = AnisoChunk::from_fn([1, 2, 1], [8, 4, 8], |_, _, _| BlockId::AIR)
+            .with_tops(vec![-1])
+            .with_water(water, vec![5]);
+        assert!(!sea.is_empty());
+        assert_eq!(sea.drawn(0, 5, 0), water);
+        // And water tops that are all dry change nothing.
+        assert_eq!(dry.clone().with_water(water, vec![NO_WATER; 2]), dry);
+        // Water that draws no row of the lattice is no water (the review
+        // of #507): it ends under the lattice (a node over the sea), or its
+        // ground stands at or over the lattice's last row. Both draw nothing
+        // but air and ground, so neither may make a node non-empty.
+        let air = AnisoChunk::from_fn([1, 2, 1], [8, 4, 8], |_, _, _| BlockId::AIR);
+        let under = air.clone().with_tops(vec![-9]).with_water(water, vec![-5]);
+        assert!(under.is_empty(), "water ending under the node");
+        assert_eq!(under, air.clone().with_tops(vec![-9]));
+        let covered = dry.clone().with_water(water, vec![9, NO_WATER]);
+        assert_eq!(
+            covered.drawn(0, 7, 0),
+            water,
+            "water over the top, inside the lattice"
+        );
+        let over_top = stored
+            .clone()
+            .with_tops(vec![7, 7])
+            .with_water(water, vec![12, NO_WATER]);
+        assert_eq!(
+            over_top,
+            stored.clone().with_tops(vec![7, 7]),
+            "ground to the last row: its water draws nothing here"
+        );
+    }
+
     #[test]
     fn an_aniso_chunk_round_trips_get_at_every_corner() {
         let dims = [16usize, 32, 16];
@@ -720,5 +886,87 @@ mod tests {
                 .triangle_count(),
             12
         );
+    }
+
+    /// Issue #341: the water over a cut lattice's columns is meshed where
+    /// [`AnisoChunk::drawn`] says it stands, in blocks. Two columns of cells
+    /// eight blocks wide, ground up to block row 2; the first holds water
+    /// through row 5. Its surface is one face over the whole cell, one above
+    /// the water's top block and lowered; toward the dry column it shows a
+    /// side, the row that holds the surface apart from the rows under it;
+    /// and the rest of the sea is beside it, so no face on the border.
+    #[test]
+    fn the_water_over_a_cut_lattice_is_meshed_to_the_block() {
+        let material = |name: &str, solid: bool, pass| {
+            (
+                std::path::PathBuf::from(format!("{name}.ron")),
+                Material {
+                    pass,
+                    name: name.to_string(),
+                    solid,
+                    faces: Faces::All("any".to_string()),
+                    shapes: vec![Shape::Full],
+                    drops: DropRule::SameName,
+                    requires_tier: 0,
+                    hardness: Some(1),
+                    interact: Interact::None,
+                },
+            )
+        };
+        let registry = crate::registry::BlockRegistry::from_materials(vec![
+            material("cubara:stone", true, crate::RenderPass::Opaque),
+            material("cubara:water", false, crate::RenderPass::Water),
+        ])
+        .expect("fixture registry is valid");
+        let water = registry.id_of("cubara:water").expect("water");
+        let ctx = MeshContext {
+            registry: &registry,
+            layer_of: &zero_layer,
+        };
+        let wet = AnisoChunk::from_fn([2, 2, 1], [8, 4, 8], |_, _, _| BlockId::STONE)
+            .with_tops(vec![2, 2])
+            .with_water(water, vec![5, NO_WATER]);
+        let mesh = wet.build_mesh_morph(
+            &ctx,
+            |_, _, _| false,
+            |_, _, _| true,
+            |_, _, _| false,
+            |_, _, _| Beside::Water,
+            None,
+        );
+        let span = |q: &[crate::Vertex], k: fn(&crate::Vertex) -> u32| {
+            [
+                q.iter().map(k).min().unwrap(),
+                q.iter().map(k).max().unwrap(),
+            ]
+        };
+        let mut quads: Vec<_> = mesh
+            .water
+            .vertices
+            .chunks(4)
+            .map(|q| {
+                (
+                    q[0].face(),
+                    span(q, |v| v.x()),
+                    span(q, |v| v.y()),
+                    span(q, |v| v.z()),
+                    q.iter().map(|v| v.drop_16ths()).max().unwrap(),
+                )
+            })
+            .collect();
+        quads.sort_by_key(|&(f, x, y, z, _)| (f as u32, x, y, z));
+        let drop = crate::WATER_SURFACE_DROP_16THS;
+        assert_eq!(
+            quads,
+            vec![
+                (crate::Face::PosX, [8, 8], [3, 5], [0, 8], 0),
+                (crate::Face::PosX, [8, 8], [5, 6], [0, 8], drop),
+                (crate::Face::PosY, [0, 8], [6, 6], [0, 8], drop),
+            ]
+        );
+        // The ground under it is drawn as it is with no water over it.
+        let dry = AnisoChunk::from_fn([2, 2, 1], [8, 4, 8], |_, _, _| BlockId::STONE)
+            .with_tops(vec![2, 2]);
+        assert_eq!(mesh.opaque.vertices, dry.build_mesh(&ctx).vertices);
     }
 }

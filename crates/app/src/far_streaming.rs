@@ -635,6 +635,7 @@ pub fn standin_trees<'a>(
             site,
             morph: 0,
             rise: 0,
+            drop: 0,
         })
         .collect();
     crate::streaming::tree_placements(&trees)
@@ -1734,6 +1735,34 @@ impl FarStreaming {
         )
     }
 
+    /// Whether there is a far terrain to draw at all: its quality is not
+    /// off. What the voxels' veil asks (`NodeStreaming::voxel_box`, #465):
+    /// ground no far terrain draws is not drawn twice.
+    pub fn draws(&self) -> bool {
+        self.plan.quality.detail().is_some()
+    }
+
+    /// **The patches drawn with quads wider than a chunk**, in key order:
+    /// what the voxels' veil asks while their box opens
+    /// (`streaming::cut_quads`, #465). A quad of a chunk or less has
+    /// its lines on every chunk edge, where the box's sides are anyway.
+    pub fn coarse_quads(&self) -> Vec<crate::streaming::FarQuads> {
+        let mut keys: Vec<PatchKey> = self
+            .slots
+            .keys()
+            .copied()
+            .filter(|k| k.quad() > 16)
+            .collect();
+        keys.sort();
+        keys.into_iter()
+            .map(|k| crate::streaming::FarQuads {
+                min: k.origin().map(|o| (o / 16) as i32),
+                size: (k.size() / 16) as i32,
+                quad: (k.quad() / 16) as i32,
+            })
+            .collect()
+    }
+
     /// How far from the eye the far terrain is drawn without a gap, in
     /// blocks ([`drawn_to`], issue #491): [`FAR_VIEW_RADIUS`] once all the
     /// selection wants is drawn or stood in for, no farther than the
@@ -2723,10 +2752,12 @@ mod tests {
             standin.sort_by_key(key);
             nodes.sort_by_key(key);
             // A stand-in never stands late (issue #423: its one slot's
-            // `node_late` is 0), so the rise a node's tree sweeps up by when
-            // the node is late is never read for it: compared without it.
+            // `node_late` is 0), so the rise and the drop a node's tree
+            // sweeps by when the node is late are never read for it:
+            // compared without them.
             for t in &mut nodes {
                 t.rise = 0;
+                t.drop = 0;
             }
             assert_eq!(
                 standin, nodes,

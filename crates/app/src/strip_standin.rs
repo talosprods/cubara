@@ -164,6 +164,7 @@ fn meshed(built: &BuiltNode) -> Option<MeshedNode> {
         trees: tree_placements(&built.trees),
         tree_model: tree_model_for(built.node.level),
         rise: 0.0,
+        water: None,
     })
 }
 
