@@ -549,6 +549,153 @@ the same day:
   engine"*). It was deferred from phase 2 "to phase 3" on 2026-09-05. It is not
   in this phase.
 
+#### Block 3.0 closeout (2026-12-15)
+
+**The owner's decision of 2026-12-14.** Finish the engine as well as it can be finished with what is known today and the
+issues that are open now, with the known improvements implemented and the imperfection accepted ("ik accepteer dat ie niet
+perfect is, maar als je nog verbeteringen weet verwacht ik dat dat geimplementeerd is"). After that he moves to game
+design and world generation. The slow-machine case of the cover pass (a late coarse node standing on its envelope, #423 /
+#484) is **kept in the documentation as an open point**, to be taken up again only if play-tests show it. Nothing new was
+opened as research on that day: what landed was what was already nearly done.
+
+**What landed, 2026-12-14 to 2026-12-15**
+
+| PR | What | Part of |
+|---|---|---|
+| #509 (`9fac88f`) | `rustfmt` runs on `ubuntu-latest` instead of a scarce macOS runner (same required check name) | CI |
+| #507 (`e35394b`) | Water exists: `SEA_LEVEL = 20`, flooded and sealed caves, water is not solid, nobody spawns in it; `WORLDGEN_VERSION` 3 to 4; `PHASE3` §9.23 | #340 (3.1b), #338 |
+| #508 (`d4fdc97`) | A tree across a chunk's floor is held to the same colour and outline bounds as any other (the check compares by the faces an eye can reach); tests and docs only, no golden touched; §9.24 | #433 |
+| #486 (`5f3ec24`) | A node drawn below its place loses every depth tie (`LIFTED_DEPTH_SCALE`), so the 250 ms slide of a detail swap no longer shimmers at an on-time hand-over; the slide stays on; the pop measure reports its arms, totals and slide phase; §9.17 corrected | #380 (amendment H) |
+| #506 (`a2f2a7e`) | A changed tree list is written in one copy; `prepare`'s three parts are timed (`TREES:` line); the low flight's doubled hole frames are classified as a tree's own outline, not the cull; two "nothing changed" defects fixed | #392 |
+| #484 (`3c8435b`) | The cover pass: a late coarse node stands on its envelope (slow machine x10: 226 FLICKER frames to 0 under the morph, 268 to 4 under `--transition dither`); the resting rule stays the mean; at rest nothing is paid; §9.25 | #423 |
+| #513 (`02d39a6`) | Water is drawn: one translucent draw over its own arena, the view and haze under water, 14 goldens re-recorded with the owner's approval (listed in the PR) and 4 added; §9.27 | #341 (3.1c), #338 |
+| #510 (`fc7d3bc`) | While the voxel box opens after a jump the voxels are drawn only inside the far hole (the veil); `--bench reload --overlap` probes it; §9.26 | #465 |
+
+#506, #484, #513 and #510 conflicted pairwise in code, so each was merged into the next before it landed and the last
+head carries the tree main became (`73f2ace`; main's `fc7d3bc` has that exact tree); one real bug was found and fixed doing it: a veiled node's water was still
+drawn, so the water ledger consults the veil. `cargo test --all` on that head: 1,648 passed, 0 failed.
+
+**The gate on the M3, on the final tree** (`BENCHMARKS.md` ¹³⁰; quiet, AC power at 100%, no thermal warning, no agents).
+`--bench gate`, three runs alternating with main `5f3ec24`: **`GATE: MET at Medium` in all three**, ground 1,032 /
+1,030 / 1,034 and hill 1,008 / 1,011 / 1,011 FPS (medians 1,032 and 1,011 against main's 1,051 and 1,023: -1.8% and -1.2%;
+the hill eye's margin over the 1,000 gate is 1.1%), flight 4,078 / 3,971 / 4,331. CPU/frame 0.466 and 0.479 ms against
+0.458 and 0.477. High misses the gate as it always has on this machine (924-930 and 883-887). `--bench 64`: 492 FPS
+against 509, CPU/frame 0.961 against 0.950 ms (one run each, not repeated). The cost is nearly all #513's water (alone:
+-2.1% and -1.7%, ¹²⁸); #486, #506, #484 and #510 each measured within noise (¹²⁸, ¹²⁹). #510 reload: 0 frames outside-in at
+5 and 20 km on main and on the branch, settled in the same time. Only the M3 was measured; the Windows laptop was off
+(below).
+
+**Open points, all of them**
+
+*From the owner's decision*
+
+- **The cover pass on a slow machine (#423, #484, §9.25).** The late node stands on its envelope; what is left is the
+  owner's open point plus these, none of which has a test red for it: the 2 FLICKER frames (1 px) under the morph and 4
+  (2 px) under dither on the merged tree were not dumped and have no cause named; a late cover is a pop, and under dither
+  a step (a node being dissolved is not late: the conservative engineering option, not the issue's); a late node over
+  ground that comes up into its rows from below (82 open columns in the CPU proof, 0 px on any slow flight); 64 bytes a
+  top instead of 88; `COLUMN_COST` and the "88 bytes per rising top" counts are upper bounds, not measured again; a late
+  node's grown box at the frustum's edge has no test.
+- **#512 (#478), the far terrain standing in late, is not started on main.** A draft exists (rule and wiring, no
+  slow-machine flight, `restand` untested, a quad of 32 over the strip two levels short of exact); it is not landed.
+
+*#486, depth tie and the slide (§9.17)*
+
+- The aligned arm's step 6 reads 847 / 757 (873 / 816 in the dumped run): it is worse with the slide than at once. Its
+  worst frame is where 29 rises and 11 holds end together; 670 of the 873 pixels are inside level-1 nodes, consistent with
+  their trees going in at the rise's end, not confirmed by an image dump. No small fix; spreading the trees' arrival is
+  new work.
+- #380's own 4x is not met by this amendment (3.8x in the base arm). #380 stays open.
+- A slide changes a textured surface's pixels on every frame it moves: the total over a step is 2-8x a swap at once's in every
+  arm.
+- The base arm's denominator is not stable (5,022 to 8,229 inside one binary).
+- The one mutant that survives `check-tests-can-fail.sh` (`.max()` to `.min()` in the step count) is equivalent: every run
+  has eight steps.
+
+*#510, the veil (§9.26)*
+
+1. A jump of 1.1 to 2.2 km is not an opening: the old and new box overlap, the veil never engages, the far terrain stands in
+   front of the voxels as on main. Recommended: open the box from the camera and give the kept sliver back to the far
+   terrain, as its own PR.
+2. The cut rows (voxels drawn over far quads the hole's side runs through) leave overlap, never more than main's (20 km worst
+   frame 280,779 px against main's 574,040; 5 km 21,538 against 585,241). The way to have both is a far join that gives way
+   only on quads wholly inside the hole.
+3. Overlap after the box has opened at 20 km: 3 frames in one earlier run, not seen again.
+4. Ground that crosses the hole's floor or ceiling is not measured.
+5. A node across the hole that reaches into it is drawn whole; not measured in flight.
+6. Settled-time and per-frame cost are measured at the quiet runs (¹²⁹) only for jumps of 5 and 20 km; 1.5 and 2 km were not
+   benched.
+7. A veiled coarse node over a finer node's water might leave a gap in the sea while the box opens; not measured.
+8. The GPU 5 km jump test no longer bounds the overlap while the box opens (no bound below what nothing veiled gives holds
+   with the cut rows in); it asserts no overlap after the box opened and that nodes waited behind the veil. Mutation 13 (no quad
+   is ever cut) survives: nothing shows the hole the cut rows are for.
+
+*#513 and #507, water (§9.23, §9.27)*
+
+- **Under water the view is as decision 5 builds it, and it does not look right:** a pale fog in which the bed under the eye
+  is nearly gone, because haze is per vertex and a merged quad is wider than the sight distance. Two levers exist and neither
+  was pulled: a thinner haze (`UNDER_WATER_REMAINDER`, chosen, not derived) and haze per fragment while the eye is in water
+  (a second set of pipelines). The goldens pin the view as built. The owner's call.
+- The far terrain draws no water (#342): beyond the join the sea is its bed. The test that compares the trees' mean colour where
+  the voxels end draws the level-3 frames dry for this reason; **drop that dry compare when #342 lands**.
+- Water takes no part in the distance morph: where the ground under a shore morphs, the water's edge does not.
+- `WaterArena`'s capacity (262,144 vertices) is chosen, not derived; a view that is all sea is not measured.
+- Across a node's border the neighbour is read at the node's own level: where two levels meet at a shore a thin strip of a side
+  face may be missing or extra. Not measured.
+- What the per-frame "is the eye under water" lookup costs is not measured; the lever (keep the answer while the eye stays in
+  its cell, forget it on an edit) is not built.
+- Decision 2 of #341 ("opaque vertices keep word 2 bits 20-23 at 0") was out of date: those are the morph's. Amended in the
+  design doc; the season window of #371 has no home in word 2 any more, and where it goes is #371's to decide again.
+- **#513 is over its CPU budget on the M3:** the ground eye's CPU/frame is +0.007 ms against the +0.005 ms the issue allows. The owner approved the water knowing the hill eye stays about 1% over the gate (1.1% on the final tree).
+- **#392 waits for its Linux figure**: the budget's own machine was not run; the M3's relative form is met.
+- #341's own done-when asks for the water's GPU time at every eye and rows on the Linux and Windows machines. On the M3 GPU
+  time is n/a and only the ground eye's CPU/frame is +0.007 ms against a budget of +0.005. **#341 is not closed by this block.**
+- #507: the level-0 chunks of the game come through the single-block path (one surface height per block, up to four more for
+  a cave cell under sea level in a dry column); building them through `generate` is a known, unpulled generation lever. The
+  default world's origin is under the sea, so the spawn moved to the nearest dry column and a new default world starts on the
+  shore of a lagoon. 9.9% of a 4 km square around the origin floods on seed 0. A golden slab floor in `ring_edge_288m`
+  has pits below y 0 that read as sky; extending the goldens' slab downward is an option, not done.
+
+*#506, trees (§11)*
+
+- B (`e44b0a6`, the old `prepare`) was never measured, so ¹²³'s CPU/frame deltas are not shown to be unrelated to the
+  tree work. The M3 relative bound is met (0.459 against 0.458 ms, ¹²⁸); the budget's own machine, the Linux laptop, was
+  not run.
+- The `TreeWork` sum is unasserted, and there is no same-commit switch for the A/B.
+- The hole doubling is classified (a pocket of sky enclosed by a tree's own outline, plus a notch where two levels meet), not
+  removed: it is real sky.
+
+*#508, trees at a chunk floor (§9.24)*
+
+- Level 0 draws faces back to back across a chunk's floor, hidden from every side; the check now compares by the faces an
+  eye can reach. Nothing drawn changed and the faces are still drawn.
+
+*Parked or not proven*
+
+- **#502-#505, the Windows-only stutter measurements, are parked** (they need the Windows laptop, which was off).
+- **#469 is not proven closed beyond the sweeps**: #511 sealed the third eye of it, and no test shows a fourth does not exist.
+- **#512 (#478): see above, not started.**
+
+*The owner's, not changed by anyone*
+
+- **#492**, the default transition: main keeps the morph; `--transition dither` stays behind its flag for the A/B.
+- **#468**, every screen equal.
+- **#493**, the soil colour (`--dirt-color` renders candidates; nothing chosen).
+- **#486's choice**: the slide stays on at 250 ms by the direction of 2026-12-14 (with the depth rule it is 3.8x better in the
+  base arm, 3.1x for late swaps, 1.2x on time); `--swap-fade-ms 0` swaps at once for an A/B. His to confirm or reverse.
+- **#422's images** are still waiting for him to look at them.
+- The look under water, and the goldens the water changed (approved to re-record on 2026-12-14; the 14 are listed in #513).
+
+**What the engine work did not catch, and what it learned**
+
+- A stacked set of squash merges has to be synced with `git merge -s ours origin/main` so that each head's tree stays the one CI
+  passed; deleting a merged base branch closes the PRs stacked on it (#513 was closed that way and reopened); retarget first.
+- Mutations found tests that could not fail: the water's depth test and drop survived until two tests were written for them
+  (#513), and a late slot left late survived until the test settled its nodes with the morph off (#484). Two survivors remain on
+  purpose and are said in their PRs: N17 in #484 (a scene built whole sizes its arena without the covers) and mutation 13 in
+  #510.
+- CI ran into GitHub's macOS capacity from 2026-12-08: jobs were cancelled after 15 minutes without a runner, some PRs needed up to three reruns, and
+  #509 moved `rustfmt` to Linux.
 
 ### Recorded, 2026-09-18 — the owner's starting shape for the pause menu
 
