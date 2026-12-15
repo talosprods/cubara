@@ -1554,13 +1554,11 @@ mod tests {
     /// The jump back the owner made: 5 km away and back, the game's own eye
     /// and look, at a small frame so it takes seconds.
     ///
-    /// The jump from 5 km is probed for the far terrain in front of drawn
-    /// voxels ([`far_in_front`], #465): its box opens from nothing. The
-    /// shorter one's does not -- a strip's hand-over, which the probe is
-    /// not about -- and is spared the two draws a frame.
+    /// Every frame is probed for the far terrain in front of drawn voxels
+    /// ([`far_in_front`], #465).
     fn jump_back(away: f32) -> Reload {
         Reload {
-            overlap: away >= 5000.0,
+            overlap: true,
             flight: Flight {
                 start: [8.0, 120.0, 8.0],
                 look: [1.0, -0.15, 0.3],
@@ -1724,6 +1722,26 @@ mod tests {
             return;
         };
         assert_no_hole_in_the_far_band(&report);
+        assert_opened_from_the_camera(&report);
+    }
+
+    /// **A jump the length of a respawn opens like any other** (#465): at
+    /// 2 km the old box and the new still share a sliver 900 blocks off, and
+    /// the far hole stayed that sliver until all of the new box was drawn --
+    /// the far terrain in front of drawn voxels in 384 of 386 frames on the
+    /// M3, up to a fifth of the land. Needs a GPU.
+    #[test]
+    fn a_jump_back_that_keeps_a_sliver_of_the_box_opens_from_the_camera() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
+        let name = "a_jump_back_that_keeps_a_sliver_of_the_box_opens_from_the_camera";
+        let threads = crate::threads::ThreadBudget::of_this_machine();
+        let Some((report, _)) = jump_from_afar(2000.0, threads) else {
+            cubara_render::headless::skip_or_require_gpu(name);
+            return;
+        };
+        assert_no_hole_in_the_far_band(&report);
+        assert_opened_from_the_camera(&report);
     }
 
     /// [`a_short_jump_back_leaves_no_hole_in_the_far_band`] **on a slow
@@ -1745,6 +1763,35 @@ mod tests {
             return;
         };
         assert_no_hole_in_the_far_band(&report);
+        assert_opened_from_the_camera(&report);
+    }
+
+    /// **The box opened from the camera after a short jump** (#465): nodes
+    /// waited behind the veil for the hole to reach them -- none did while
+    /// the jump was a strip's hand-over -- and once it was open the far
+    /// terrain stood in front of no drawn voxel. How much of it did before
+    /// is printed, as for the 5 km jump.
+    fn assert_opened_from_the_camera(report: &ReloadReport) {
+        println!("{}", report.overlap_line().expect("every jump is probed"));
+        let (frames, after, most, at) = report.overlap_frames().expect("probed");
+        assert!(
+            report.most_veiled() >= 10,
+            "only {} nodes waited for the hole: the box did not open from the camera",
+            report.most_veiled()
+        );
+        assert_eq!(
+            after, 0,
+            "the far terrain in front of drawn voxels after the box had opened ({frames} \
+             frames in all, at most {most} pixels, the last at {at:?} s)"
+        );
+        let nothing = |r: &Row| r.shares.iter().map(|s| s.hole).sum::<u32>();
+        let holed = report.rows.iter().filter(|r| nothing(r) > 0);
+        let (count, last) = (holed.clone().count(), holed.last().map(|r| r.t));
+        let most = report.rows.iter().map(nothing).max().unwrap_or(0);
+        println!(
+            "pixels of land showing nothing: at most {most} in a frame, in {count} frames, the \
+             last at {last:?} s"
+        );
     }
 
     /// The share of the ground a short jump leaves behind that may show
