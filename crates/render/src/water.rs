@@ -244,6 +244,9 @@ struct Ledger {
     nodes: NodeIndexAllocator,
     slots: BTreeMap<NodeId, Slot>,
     cover: Cover,
+    /// Nodes whose water is uploaded and not drawn: the veil's (issue #465,
+    /// [`crate::veil`]), which hides a node's blocks, trees and water alike.
+    veiled: std::collections::HashSet<NodeId>,
 }
 
 impl Ledger {
@@ -254,6 +257,7 @@ impl Ledger {
             nodes: NodeIndexAllocator::new(),
             slots: BTreeMap::new(),
             cover: Cover::default(),
+            veiled: std::collections::HashSet::new(),
         }
     }
 
@@ -316,6 +320,7 @@ impl Ledger {
     /// Free `id`'s water. `None` if it holds none.
     fn remove(&mut self, id: NodeId) -> Option<Vec<IndexWrite>> {
         let slot = self.slots.remove(&id)?;
+        self.veiled.remove(&id);
         let mut writes = Vec::new();
         if slot.drawn {
             writes.push(IndexWrite {
@@ -337,7 +342,7 @@ impl Ledger {
     /// if no coarser node is resident, zeros if one is. The write that does
     /// it, or `None` when the buffer already does.
     fn show(&mut self, id: NodeId) -> Option<IndexWrite> {
-        let drawn = !self.cover.covered(id);
+        let drawn = !self.cover.covered(id) && !self.veiled.contains(&id);
         let slot = self.slots.get_mut(&id)?;
         if slot.drawn == drawn {
             return None;
@@ -572,6 +577,24 @@ impl WaterArena {
         );
         self.write(queue, &placed.writes);
         true
+    }
+
+    /// Hide `id`'s water behind the veil (`veiled`), or show it again
+    /// (issue #465, [`crate::veil`]): held either way, the index buffer's
+    /// zeros or its indices, in the frame this is called before. A node
+    /// with no water here is not remembered.
+    pub fn set_veiled(&mut self, queue: &wgpu::Queue, id: NodeId, veiled: bool) {
+        if veiled {
+            if !self.ledger.slots.contains_key(&id) {
+                return;
+            }
+            self.ledger.veiled.insert(id);
+        } else if !self.ledger.veiled.remove(&id) {
+            return;
+        }
+        if let Some(write) = self.ledger.show(id) {
+            self.write(queue, &[write]);
+        }
     }
 
     /// Stop holding `id`'s water. Returns whether it held any.
@@ -1102,5 +1125,24 @@ mod tests {
         let words: [u32; 4] = bytemuck::cast(v);
         assert_eq!((words[2] >> 20) & 0xF, 5);
         assert!(include_str!("shaders/water.wgsl").contains("(in.packed2 >> 20u) & 0xFu"));
+    }
+
+    /// Issue #465 (the merge with the veil): a veiled node's water is
+    /// uploaded and not drawn, and drawn again the frame the veil lifts.
+    #[test]
+    fn a_veiled_nodes_water_is_held_and_not_drawn_until_the_veil_lifts() {
+        let mut ledger = Ledger::new(64, 64);
+        let mut buffer = Buffer::new(64);
+        assert!(place(&mut ledger, &mut buffer, id(0, 0), &[]));
+        assert_eq!(buffer.triangles(&ledger), 2);
+
+        ledger.veiled.insert(id(0, 0));
+        buffer.apply(&ledger.show(id(0, 0)).into_iter().collect::<Vec<_>>());
+        assert_eq!(buffer.triangles(&ledger), 0, "veiled water is drawn");
+        assert_eq!(ledger.slots.len(), 1, "veiled water is not held");
+
+        ledger.veiled.remove(&id(0, 0));
+        buffer.apply(&ledger.show(id(0, 0)).into_iter().collect::<Vec<_>>());
+        assert_eq!(buffer.triangles(&ledger), 2, "unveiled water is not drawn");
     }
 }

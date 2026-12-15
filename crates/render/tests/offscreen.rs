@@ -7,7 +7,7 @@
 #[path = "common/gpu_lifecycle.rs"]
 mod gpu_lifecycle;
 
-use cubara_render::{ArenaCapacity, CameraPose, Hud, MeshedNode, NodeId, Renderer};
+use cubara_render::{ArenaCapacity, CameraPose, Hud, Leaving, MeshedNode, NodeId, Renderer};
 use cubara_voxel::ChunkCoord;
 use cubara_world::mesh::{mesh_node, mesh_region};
 use cubara_world::node::{schedule_for_radius, NodeKey};
@@ -104,6 +104,226 @@ fn an_offscreen_renderer_draws_what_it_is_handed_and_nothing_it_dropped() {
         sky,
         "a dropped node is still drawn"
     );
+}
+
+/// What the veil's tests draw (issue #465): the window's renderer with no
+/// window, looking down on the ground node under spawn; that node's id; and
+/// its mesh, with a tree on the ground the camera looks at or without one.
+/// `None` without a GPU, said loudly under `test`'s name.
+fn veil_scene(test: &str) -> Option<(Renderer, CameraPose, NodeId, impl Fn(bool) -> MeshedNode)> {
+    let world = World::new();
+    let surface = world.surface_height(8, 8) as f32;
+    let camera = CameraPose {
+        eye: glam::DVec3::new(8.0, surface as f64 + 24.0, 8.0),
+        look_dir: glam::Vec3::new(0.05, -1.0, 0.03),
+    };
+    let Some((renderer, assets)) = Renderer::offscreen(64, 48, camera, ArenaCapacity::FLOOR) else {
+        cubara_render::headless::skip_or_require_gpu(test);
+        return None;
+    };
+    let node = NodeKey::containing(ChunkCoord::from_world_pos([8.0, surface, 8.0]), 1);
+    let meshed = move |trees: bool| {
+        let layer_of = |name: &str| assets.layers.layer_of(name);
+        let blocks = TerrainBlocks::from_registry(&assets.registry);
+        let geometry = mesh_node(&world, &assets.registry, &layer_of, node, blocks)
+            .expect("the ground under spawn has something to draw");
+        MeshedNode {
+            id: id(node),
+            origin: geometry.origin,
+            scale: geometry.scale,
+            mesh: geometry.mesh,
+            late_cover: geometry.late_cover,
+            water: None,
+            local_aabb: geometry.local_aabb,
+            // A tree right under the camera, on the ground it looks at.
+            trees: if trees {
+                vec![cubara_render::TreePlacement {
+                    base: [8, surface as i32 + 1, 8],
+                    height: 5,
+                    morph: 0,
+                    rise: 0,
+                    drop: 0,
+                }]
+            } else {
+                Vec::new()
+            },
+            tree_model: cubara_render::TreeModel::Oak,
+            rise: 0.0,
+        }
+    };
+    Some((renderer, camera, id(node), meshed))
+}
+
+/// **A veiled node is uploaded and not drawn, its trees neither, until it
+/// is unveiled -- and then in one frame** (issue #465, `cubara_render::Veil`):
+/// what keeps a node meshed beyond the voxels' frontier after a jump from
+/// being drawn on ground the far terrain still draws. And the veil goes with
+/// the node: one dropped while veiled leaves nothing veiled behind.
+#[test]
+fn a_veiled_node_is_uploaded_and_not_drawn_until_it_is_unveiled() {
+    // First, so it drops last -- after the device and queue it protects.
+    let _gpu = gpu_lifecycle::lock();
+    let Some((mut renderer, camera, node, meshed)) =
+        veil_scene("a_veiled_node_is_uploaded_and_not_drawn_until_it_is_unveiled")
+    else {
+        return;
+    };
+
+    let sky = draw(&mut renderer, camera);
+    // The ground alone, to tell the tree by.
+    renderer.apply_node_updates([], [meshed(false)]);
+    let ground = draw(&mut renderer, camera);
+    assert_ne!(ground, sky, "the node draws nothing to veil");
+    renderer.apply_node_updates([node.into()], []);
+    assert_eq!(draw(&mut renderer, camera), sky);
+
+    // Handed over veiled: uploaded, and no pixel of it drawn.
+    renderer.apply_node_updates_veiled([], [meshed(true)], |_| true);
+    assert_eq!(
+        draw(&mut renderer, camera),
+        sky,
+        "a veiled node, or its tree, is drawn"
+    );
+    assert_eq!(
+        renderer.uploads_pending(),
+        0,
+        "the veiled node was not uploaded"
+    );
+    assert_eq!(renderer.veiled_nodes(), 1);
+    assert_eq!(
+        draw(&mut renderer, camera),
+        sky,
+        "a veiled node is drawn a frame later"
+    );
+
+    // Unveiled: all of it in the next frame, the tree as well.
+    renderer.unveil_nodes([node]);
+    let shown = draw(&mut renderer, camera);
+    assert_ne!(shown, sky, "an unveiled node is not drawn");
+    assert_ne!(shown, ground, "an unveiled node's tree is not drawn");
+
+    // A new mesh of it handed over veiled hides it from that moment, the
+    // copy in the arena too. Dropped while veiled, the veil goes with it.
+    renderer.apply_node_updates_veiled([], [meshed(true)], |_| true);
+    assert_eq!(draw(&mut renderer, camera), sky, "veiled again");
+    renderer.apply_node_updates([node.into()], []);
+    assert_eq!(draw(&mut renderer, camera), sky);
+    assert_eq!(renderer.veiled_nodes(), 0, "a dropped node stayed veiled");
+    renderer.apply_node_updates([], [meshed(true)]);
+    assert_eq!(
+        draw(&mut renderer, camera),
+        shown,
+        "the next node of a dropped veiled node's id is hidden"
+    );
+}
+
+/// **A veiled node handed over again before its drop has applied is drawn,
+/// when its new mesh says so** (issue #465, the review of #510). The veil
+/// forgets a node when it is gone from the arena, and this one never goes:
+/// the newer upload takes the queued drop's place (`uploads`, newest wins)
+/// and replaces the geometry where it is. Hidden by the mesh it had before,
+/// it stayed hidden for good -- uploaded, never drawn, and a hole once the
+/// far terrain has given way there. The veil is what the latest mesh said.
+#[test]
+fn a_veiled_node_back_before_its_drop_applied_is_drawn() {
+    // First, so it drops last -- after the device and queue it protects.
+    let _gpu = gpu_lifecycle::lock();
+    let Some((mut renderer, camera, node, meshed)) =
+        veil_scene("a_veiled_node_back_before_its_drop_applied_is_drawn")
+    else {
+        return;
+    };
+    let sky = draw(&mut renderer, camera);
+    renderer.apply_node_updates([], [meshed(true)]);
+    let shown = draw(&mut renderer, camera);
+    assert_ne!(shown, sky, "the node draws nothing to veil");
+    renderer.apply_node_updates([node.into()], []);
+    assert_eq!(draw(&mut renderer, camera), sky);
+
+    renderer.apply_node_updates_veiled([], [meshed(true)], |_| true);
+    assert_eq!(draw(&mut renderer, camera), sky, "a veiled node is drawn");
+    assert_eq!(
+        (renderer.uploads_pending(), renderer.veiled_nodes()),
+        (0, 1)
+    );
+    // Let go and wanted back between two frames: the drop is still queued
+    // when the new mesh is handed over, to be drawn this time.
+    renderer.apply_node_updates([node.into()], []);
+    renderer.apply_node_updates([], [meshed(true)]);
+    assert_eq!(
+        draw(&mut renderer, camera),
+        shown,
+        "back before its drop applied, a node that was veiled is not drawn"
+    );
+    assert_eq!(renderer.veiled_nodes(), 0);
+    assert_eq!(draw(&mut renderer, camera), shown, "nor a frame later");
+
+    // The other way round: let go drawn, and back veiled. Hidden from the
+    // moment it is handed over, the copy still in the arena too.
+    renderer.apply_node_updates([node.into()], []);
+    renderer.apply_node_updates_veiled([], [meshed(true)], |_| true);
+    assert_eq!(
+        draw(&mut renderer, camera),
+        sky,
+        "back veiled, a node is drawn"
+    );
+    assert_eq!(renderer.veiled_nodes(), 1);
+}
+
+/// **And so is one handed over again while it slides out** (issue #465, the
+/// review of #510; #380's slide): a swap's drop holds the node and sinks it
+/// before it goes, still in the arena and still behind its veil; handed
+/// over again meanwhile the leave is undone (`Fades::arrive`), it is never
+/// gone, and nothing forgot the veil.
+#[test]
+fn a_veiled_node_back_while_it_slides_out_is_drawn() {
+    // First, so it drops last -- after the device and queue it protects.
+    let _gpu = gpu_lifecycle::lock();
+    let Some((mut renderer, camera, node, meshed)) =
+        veil_scene("a_veiled_node_back_while_it_slides_out_is_drawn")
+    else {
+        return;
+    };
+    let sky = draw(&mut renderer, camera);
+    renderer.apply_node_updates([], [meshed(true)]);
+    let shown = draw(&mut renderer, camera);
+    assert_ne!(shown, sky, "the node draws nothing to veil");
+    renderer.apply_node_updates([node.into()], []);
+    assert_eq!(draw(&mut renderer, camera), sky);
+
+    renderer.set_swap_fade(cubara_render::FADE);
+    renderer.apply_node_updates_veiled([], [meshed(true)], |_| true);
+    assert_eq!(draw(&mut renderer, camera), sky, "a veiled node is drawn");
+    // A swap's drop, four blocks to sink: it slides, and is not gone.
+    renderer.apply_node_updates(
+        [Leaving {
+            id: node,
+            sink: 4.0,
+        }],
+        [],
+    );
+    assert_eq!(draw(&mut renderer, camera), sky);
+    assert_eq!(
+        (renderer.fades_pending(), renderer.veiled_nodes()),
+        (1, 1),
+        "the drop did not slide: nothing is tested"
+    );
+    // Back while it slides, to be drawn; then the slide run out.
+    renderer.apply_node_updates([], [meshed(true)]);
+    for _ in 0..64 {
+        renderer.advance_fades(cubara_render::FADE / 8);
+        draw(&mut renderer, camera);
+        if renderer.fades_pending() == 0 {
+            break;
+        }
+    }
+    assert_eq!(renderer.fades_pending(), 0, "the slide never ended");
+    assert_eq!(
+        draw(&mut renderer, camera),
+        shown,
+        "back while it slid out, a node that was veiled is not drawn"
+    );
+    assert_eq!(renderer.veiled_nodes(), 0);
 }
 
 /// Issue #379 through the window's own renderer: the camera jumps 2^20

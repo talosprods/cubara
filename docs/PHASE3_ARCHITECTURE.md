@@ -5061,9 +5061,9 @@ settle is #489's: two minutes *without progress*, not two minutes in all.
 
 **What is left.**
 
-- *The overlap beyond the frontier* (above): bounded, not removed; the
-  follow-up issue, with #465's probe for the far terrain in front of drawn
-  voxels (its done-when 4) as its first step.
+- *The overlap beyond the frontier* (above): bounded here, not removed.
+  §9.26 removes the voxels' part of it and adds #465's probe for the far
+  terrain in front of drawn voxels (its done-when 4).
 - *The last step* hands the rest of the box over at once: the far
   terrain's own quads to level 3's cells, the change of detail §9.11
   measured for a strip, here over what the frontier had not reached.
@@ -5850,6 +5850,367 @@ a closed one. What is known to be left, in the order it is likely to show:
   slow flight above, as first built: 31 frames fewer in 20 seconds and 0.4
   ms more work per frame on the mean, while hundreds of nodes stand late
   at once.
+
+### 9.26 The clip: while the box opens, the voxels are drawn only inside the far hole ([#465](../../issues/465))
+
+**What §9.22 left.** The far hole opens behind the voxels' frontier, but a
+node meshed *beyond* the frontier was drawn the frame it was uploaded -- on
+ground the far terrain still drew. Two drawers of one piece of ground: a far
+quad's top, sampled over 16 to 512 blocks, in front of the finer voxels
+behind it. §9.22 bounded it (the frontier follows the voxels closely) and
+did not remove it. `--bench reload --overlap` now counts it (below): on the
+5 km jump back without this section, the far terrain stood in front of drawn
+voxels of their box in **258 of 339 frames, up to 29,503 pixels of a
+480 x 270 frame** (22%).
+
+**The rule.** While the box opens after a jump and the far terrain is
+drawn, *a node is drawn only if it reaches into the far hole*. Three parts,
+all in `streaming.rs` but the first:
+
+1. *The veil* (`cubara_render::Veil`, `Renderer::apply_node_updates_veiled`
+   / `unveil_nodes`). A node that arrives beyond the hole
+   (`streaming::veiled_on_arrival`) is uploaded as always -- at the uploads'
+   own pace, nothing held back in a queue -- and left out of the draw list:
+   one more condition on the one cull the node arena and the tree arena
+   each have (`prepare_veiled`). The renderer keeps the set and knows no box
+   (Rule 3); a node that leaves the arena leaves the set, and every mesh
+   handed over says whether its node is veiled (below, "the two veils").
+2. *The veil is lifted in the call that moves the hole*
+   (`NodeStreaming::voxel_box` -> `unveil`): the nodes the new hole reaches
+   are drawn from the same frame the far terrain is holed there. The two
+   change places in one frame; nothing is drawn twice, and nothing is drawn
+   by neither.
+3. *The frontier is cut back to the selection's nodes* (`cut_to_nodes`). A
+   voxel mesh cannot be cut through -- its faces are merged across chunk
+   lines inside a node -- so the hole's sides have to lie on node edges: the
+   frontier box is moved in, side by side, until no selected node lies
+   across it. The side the node sticks out through is cut first (the nodes
+   beside it stick out through it too), then the cheapest, a chunk up or
+   down counted as `VERTICAL_LOD_SQUASH` across. It never cuts into the hole
+   as it is, so the hole still only grows. Measured against the plain
+   frontier on a flat selection: under 16 chunks lost on a side, which is
+   under two coarsest nodes (a level-3 node is 8 chunks wide).
+
+*Drawn stays drawn* (§9.13): only a node of which nothing has been drawn is
+veiled. A mesh replacing a drawn node's own (an edit) is not, and a node
+that was drawn before the jump is not. And *nothing is veiled where no far
+terrain draws* -- quality off, or none of it in sight of an eye shut in
+underground (`FarStreaming::draws`, `far_in_sight`): there is nothing to
+draw the ground twice, and veiling would be a hole.
+
+**Why a veil and not a clip in the shader** (the lead's "a clip, or an
+equivalent that removes the overlap at no more cost per frame"):
+
+- *A `discard` in the voxels' fragment shader* is the literal clip. It
+  takes the mesh pipeline out of early depth rejection on tile GPUs for
+  every frame of the game, for the sake of seconds after a jump; the far
+  terrain's join declined `discard` for the same reason
+  (`cubara_render::far::join`).
+- *Clip distances* need an optional wgpu feature the game does not ask for.
+- *Moving vertices*, as the far terrain does, cannot cut a greedy-merged
+  voxel face that crosses the line.
+- The veil is a set lookup in the cull: nothing per fragment, nothing per
+  vertex, and a veiled node's draws are not issued -- a frame of an opening
+  box draws *less* than before. With nothing veiled (every other frame) it
+  is one test of an empty set per node in the frustum.
+
+**What it costs in looks.** Ground beyond the frontier is the far
+terrain's until the frontier passes it, where §9.22 showed voxels as they
+arrived. On the 5 km jump at most ~1,300 nodes waited behind the veil at
+once; the box settled as before (about 5.6 s on the Windows laptop, test
+output, not a benchmark).
+
+**The probe** (#465's done-when 4; `reload::probe_overlap`,
+`far_in_front`). `--bench reload --overlap` draws each frame twice more,
+with the renderer's uploads and slides held and the trees off: once as it
+is and once without the far terrain. A pixel counts when the voxels' depth
+is finite, the point it shows lies inside the box the voxels want, and the
+far terrain is nearer by more than a thousandth of the distance and a
+twentieth of a block (`IN_FRONT`: flat ground drawn by both in one plane is
+not one in front of the other). The box is convex and the eye is in it, so
+whatever the far terrain draws in front of such a point it draws inside the
+box. The flag is off by default: the two extra draws and read-backs are not
+in the timings of a plain `--bench reload`, which stay comparable with
+main's. The `OVERLAP:` line gives the frames, the most pixels, when the
+last was, and the most nodes veiled.
+
+It also sizes **the opening's last step** (`ReloadReport::last_step`,
+`changed_pixels`): the frame that hands the rest of the box over at once.
+On the 5 km jump it changed 1,660 pixels, 1.94% of the 85,483 of land,
+where an earlier frame of the same opening changed 15 to 20 thousand: the
+last step is not the large one.
+
+**Measured, and what is left.** 480 x 270, the Windows laptop (RTX 4060),
+release, from `reload::tests` -- counts of pixels, not timings:
+
+| 5 km jump back | frames with the far terrain in front | most pixels in one |
+|---|---|---|
+| without the veil (`veiled_on_arrival` off) | 258 of 339 | 29,503 |
+| this section, about half the runs | 0 of ~340 | 0 |
+| this section, the other half | 7 to 35 of ~340, the last at 3.7 to 3.9 s | 23 or 143 |
+| after the box has opened, every run | 0 | 0 |
+| control: the settled frame with the far hole taken away | -- | 676 |
+
+- *What is left is the far terrain's, not the voxels'.* The far terrain
+  gives way a quad at a time (`cubara_render::far::place`), and a wall is
+  the hole's when the middle of it is (`wall_in_hole`). The settled box has
+  its sides on the lines of every quad drawn beside it. A box that opens
+  has them where the voxels have got to -- and after a jump the far terrain
+  near the eye is still partly what it drew for an eye 5 km away: in the
+  runs with overlap, patches of level 7 and 9 (quads of 128 and 512
+  blocks) were still drawn over the hole at 3.8 s, waiting for all of
+  their finer replacements. A wall of such a quad that the hole's side runs
+  through stands whole, inside the hole, in front of the voxels there
+  (seen: a wall in the plane z = 0 at x 290 to 300, the side at x = 320;
+  one in z = 192 with the side at x = 224). Whether a run has it depends
+  on how soon the far workers get to those patches.
+- *Tried, not kept: the frontier cut back to the far terrain's quad
+  lines* (a `cut_to_far` beside `cut_to_nodes`, the drawn patches of quads
+  wider than a chunk passed in). It removes those walls and makes the
+  voxels wait for the far terrain where it is coarse, and it left overlap
+  in four runs of five: 14 pixels at a side that *was* on the lines of a
+  level-7 patch, and 995 in one run. What draws there was not found. So the
+  remainder needs the far join looked at with coarse quads beside a small
+  hole -- or the far terrain near the eye replaced sooner after a jump --
+  and neither is this section.
+- *The test held a bound, not zero* (`reload::tests::OVERLAP_LEFT`, 1,000
+  pixels in a frame, between the 143 seen and the 29,503 without; and zero
+  once the box has opened). A test asserting zero would have failed every
+  second run for a reason this section does not remove. The bound is gone
+  since the rows of cut quads are drawn (below, with the runs that took
+  it); "zero once the box has opened" is still asserted.
+- *A node across the hole that reaches into it is drawn whole*
+  (`reaches`): the selection changed under an opening hole, the eye having
+  crossed a chunk. Its part beyond the hole overlaps the far terrain as
+  before. Not seen in the standing-eye runs; not measured in flight.
+- *The frontier lags by up to two coarsest nodes* (under 16 chunks) where
+  the cut moved it in, so the hole reaches a given piece of ground a little
+  later than in §9.22.
+- *Per-frame cost is not measured here*: the lead's quiet runs, main
+  against this, with and without `--overlap`.
+
+**After the lead's bench of `03f457a`** (2026-12-08, the PR's comment;
+1080p, A F F A against main `cef14d7`). Four findings, and what was done
+about each. None of what follows was benched again here: the reasons are
+from the code, and the lead's next runs decide.
+
+1. *20 km: 9 of 558 frames outside-in in one run of two; main 0 in both.*
+   A nearer band holed while a farther one is drawn means ground neither
+   drew. With the veil the voxels beyond the hole are not drawn, so there
+   the far terrain alone has to be the ground -- and where the hole's side
+   runs through one of its quads it is not: the quad's corners inside the
+   hole are moved as for a quad in the hole (`far::place`), which takes
+   the part of it outside the hole with them. Main drew the voxels there
+   and never showed it. The longer the jump the coarser the patches the
+   far terrain still has near the eye, which is why 20 km shows it and
+   5 km did not. **The rule added:** *a node over a far quad that the
+   hole's side runs through is not veiled* (`streaming::cut_quads`,
+   `over_cut_quad`; the drawn patches of quads wider than a chunk come from
+   `FarStreaming::coarse_quads`, asked for only while a box opens). On that
+   row of quads the voxels are drawn as on main -- the overlap of §9.22,
+   there only -- and a veiled node the row comes to lie under is unveiled
+   in the same call that moves the hole. This was the cause *argued*, not
+   seen, when it was written; it is tested now, and the runs are below.
+   (One functional run of an earlier
+   form -- nothing veiled within the widest cut quad's width all round the
+   hole -- had 0 of 283 frames outside-in at 20 km and overlap in 94 of
+   them, up to 91,347 pixels of 1,371,653 of land; that form unveiled far
+   more than the cut rows and was narrowed to this one.)
+2. *2 km: overlap in 302 of 304 frames, up to 488,654 pixels (36% of the
+   land), and no node ever veiled.* A 2 km jump is not an opening: the
+   voxels' box is 2,176 blocks wide, so the old box and the new overlap,
+   `far_hole_starts_over` is false and the hand-over is a strip's
+   (`next_far_hole`, §9.11) -- the far hole stays the 176-block sliver the
+   two boxes share until all of the new box is drawn. The veil is only for
+   an opening (`far_opening`), so it never engaged, and this branch draws
+   those frames as main does. But it is not §9.11's strip either: that
+   stand-in is level 3's cells over a strip one node deep, generated ahead
+   and drawn *behind* the voxels (`STANDIN_BEHIND`). Here the "strip" is
+   nearly the whole box with the camera in the middle of it; its patches
+   are not generated, so the far terrain draws it at its own quads, not
+   behind anything, while the voxels load in from the camera. **Not fixed
+   here.** The rule that would cover it: a jump whose kept part does not
+   hold the camera opens from the camera like a jump that keeps nothing
+   (frontier and veil), the kept sliver's drawn nodes staying drawn. That
+   changes what #466's rules and the 1.5 km tests measure and needs its own
+   runs; it is the first thing left of #465.
+3. *20 km: 3 frames of overlap after the box had opened.* Once it has
+   opened nothing is veiled and the hole is the settled box, so this is
+   the far terrain's alone and main's as well: the box's sides are on
+   128-block lines, and the patches a 20 km jump leaves near the eye have
+   quads of 512 and more for the first seconds. A wall of one that a side
+   runs through stands in the box until its finer replacements arrive.
+   The 5 km GPU test still holds zero there; at 20 km it is not zero and
+   this section does not make it so.
+4. *2 km: the longest frame 25.4 / 30.3 ms against 16.9 / 16.4 ms.* Not
+   explained. At 2 km no box opens, so of this section only a lookup in an
+   empty set per node in the cull and one `far_in_sight` more per frame
+   run; neither is milliseconds. A maximum of one frame in two runs; the
+   `STALL:` line's phases of the worst frames would say where it went.
+
+**The two veils are kept one** (the review of #510, its first finding).
+The streamer forgets a node it lets go, and the renderer's veil forgets one
+only when it is gone from the arena. A node can be back before it has gone:
+a newer upload takes the place of its queued drop (`uploads`, newest wins),
+or it is handed over again while it slides out (`Fades::arrive` undoes the
+leave) -- and the drop never comes. Veiled before, it stayed veiled in the
+renderer while the streamer drew it: uploaded, never drawn, a hole once the
+far terrain had given way there. So **the veil of a node is what its latest
+mesh said**: a mesh is handed over with `Renderer::apply_node_updates_veiled`,
+which veils its node or takes it out from behind the veil as the caller
+says, every time (`Veil::arrive`). There is no handing a mesh over without
+saying which -- `apply_node_updates` is the same call with nothing veiled --
+and no call that only veils. (`11b2cae` said it from the streamer, in a
+`veil_orders` of its own; the rule is the renderer's hand-over now, where
+the two paths it guards are, and where a test can reach them.)
+
+**Nothing is remembered between frames but the veiled nodes** (the
+review's second finding). `unveil` kept the hole it had last looked through
+its veiled nodes for, to skip the frames the hole had not moved -- and
+recorded nothing in a frame with no node veiled. A hole stepping onto the
+very box an earlier opening had stopped at was then taken for one already
+looked through. The game's frame could not get there (a mesh that arrives
+is in the upload queue that frame, and nothing opens while one is), which
+was one rule holding up another; the skip is gone. Every veiled node is
+looked at in every frame there is one -- a ring's nodes at most, for the
+seconds a box opens -- and the far terrain's cut quads are worked out for
+the hole in every frame of an opening (`NodeStreaming::open_box`), veiled
+nodes or none, so the next mesh to arrive is judged by this frame's.
+
+**The cause of the 20 km frames, tested** (finding 1 of the lead's bench,
+above, was argued). `streaming::tests::the_cut_quads_are_the_far_quads_the_join_gives_up_outside_the_hole`
+puts a flat patch of 8-chunk quads through the join's own rule
+(`cubara_render::far::place`) for boxes with their sides on quad lines and
+off them: a quad with ground outside the box has a corner moved -- folded
+onto the box's side or sent out of sight, taking the quad's part outside
+the box with it -- exactly when `cut_quads` names it. A box thinner than a
+quad moves no corner; its quad is named all the same, which costs the
+overlap there and never a hole.
+
+**Measured on the Mac (M3), 2026-12-14.** Release, 1080p, `--bench
+reload`, one run each on a machine doing other work: counts, not timings.
+Main is `e35394b`. "No cut rows" and "no veil" are this branch with one
+line broken on purpose (`cut_quads` naming nothing; `veiled_on_arrival`
+false), to have the probe on this section as it was before the rows, and
+on what main draws. The last two columns are from the runs with
+`--overlap`, whose frames are fewer:
+
+| jump back | binary | frames outside-in | settled | the far terrain in front of drawn voxels: frames, most pixels (of the 1,371,653 of land) | most nodes veiled |
+|---|---|---|---|---|---|
+| 20 km | main | 0 of 355 | 5.94 s | no probe | -- |
+| | this | 0 of 349 | 5.83 s | 153 of 235, 280,779 (20.5%) | 488 |
+| | no cut rows | 0 of 356 | 5.96 s | 27 of 254, 37 | 1,424 |
+| | no veil | -- | -- | 158 of 226, 574,040 (41.9%) | 0 |
+| 5 km | main | 0 of 340 | 5.78 s | no probe | -- |
+| | this | 0 of 342 | 5.78 s | 126 of 239, 21,538 (1.6%) | 1,071 |
+| | no cut rows | -- | -- | 0 of 251, 0 | 1,382 |
+| | no veil | -- | -- | 155 of 222, 585,241 (42.7%) | 0 |
+| 2 km | main | 0 of 446 | 7.53 s | no probe | -- |
+| | this | 0 of 446 | 7.54 s | 384 of 386, 254,345 (18.5%) | 0 |
+| 1.5 km | main | 0 of 426 | 7.19 s | no probe | -- |
+| | this | 0 of 436 | 7.36 s | not probed | -- |
+
+No run had a frame of overlap after the box had opened, and none of the
+probed runs a frame outside-in. The four gate flights on this branch (low,
+high, down, toward a mountain): HOLES 0 of 1,200, 1,200, 900 and 1,799
+frames, FLICKER 0 in each.
+
+- *The rows of cut quads cost most of what the veil gains at 20 km, and
+  some of it at 5 km.* Against what main draws the worst frame of these
+  runs has 96% less of the far terrain in front of the voxels at 5 km and
+  51% less at 20 km; without the rows it had none at 5 km and 37 pixels
+  at 20 km.
+  After a 20 km jump the far terrain near the eye is quads of 512 blocks
+  and more for the first seconds, a row of them is most of the box, and
+  every node over it is drawn as on main.
+- *What the rows buy was not seen here.* The 9 frames outside-in of the
+  lead's bench (one run of two, 20 km, `03f457a`) did not come back in the
+  three runs without the rows above. What is shown is the mechanism
+  (`the_cut_quads_are_the_far_quads_the_join_gives_up_outside_the_hole`):
+  without the rows that ground is drawn by nobody for as long as the side
+  stays in the quad, and whether a frame shows it is a matter of timing.
+  The rows are kept for that reason: a hole that depends on loading speed
+  is the one thing #465 is about, and the overlap is never more than
+  main's.
+- *The test's bound went with them* (`reload::tests`, the 5 km jump at
+  480 x 270; the far quads beside the box are sized by the screen's
+  rows). With the rows the most pixels in a frame were 331 in a debug
+  run, 1,705, 1,705, 7,893, 14,650 and 14,650 in five release runs, and
+  1,705 on the slow machine (release; 0 of 6,638 frames outside-in). With
+  nothing veiled: 17,656 (debug, here) and 29,503 (release, the Windows
+  laptop).
+  The bound of 1,000 -- chosen when the most seen was 143 -- failed every
+  release run, and no bound under what nothing veiled gives holds: a row
+  can be all of the box. The test prints the count now and asserts what
+  holds by construction: no frame of it once the box has opened, and
+  nodes did wait behind the veil. That the veil hides and shows what it
+  should is the unit tests' and the renderer's GPU tests'.
+
+**What stays open** (for #465, after this section):
+
+1. *A jump of 1.1 to 2.2 km is not an opening* (finding 2 of the lead's
+   bench). The far hole is one box; the sliver the old box and the new one
+   share does not hold the camera, the hole stays that sliver until all of
+   the new box is drawn, nothing is veiled, and the far terrain stands in
+   front of the voxels over nearly the whole box while they load -- as on
+   main. Three ways, and it is a decision: (a) open from the camera with
+   frontier and veil and give the sliver back to the far terrain, whose
+   nodes stay drawn over ground the far terrain then has to generate and
+   draws under them -- overlap in the sliver, 900 blocks and more from the
+   eye, until the frontier gets there; it changes what #466's rules and the
+   1.5 km tests measure. (b) Two holes, the sliver and the frontier box:
+   the far join, its shader and `far::place` for a list of boxes. (c) Leave
+   it. Recommended: (a), as a change of its own with the 1.5 km and 2 km
+   runs before and after.
+2. *The overlap left while the box opens* is on the rows of far quads a
+   side of the hole runs through: there the voxels are drawn beyond the
+   hole, as on main, because the far terrain does not draw that ground --
+   up to a fifth of the land in a frame at 20 km (the table). Removing it
+   means no quad is cut: the far terrain giving way only on quads that lie
+   in the hole whole (its join, `far::place` and `far.wgsl`, or the hole
+   it is handed cut back to its quad lines -- the `cut_to_far` tried above,
+   which left 14 to 995 pixels of a 480 x 270 frame that were not
+   explained and makes the hole wait where the far terrain is coarse), or
+   its coarse patches near the eye replaced sooner after a jump. A change
+   of the far join, with its own tests; not this section. Taking the rows
+   out instead gives the clip back whole and the hole with it, which is
+   the owner's to weigh, not an engineering default.
+3. *Overlap after the box has opened, at 20 km* (finding 3): the far
+   terrain's alone, and main's as well.
+4. *Ground that crosses the hole's floor or ceiling.* The cut quads are
+   worked out for the hole's four sides across the ground. A far quad inside
+   the hole's footprint whose ground crosses its floor or ceiling has
+   corners in the hole and corners out of it in the same way, and the nodes
+   over or under the hole there are veiled. Not measured.
+5. *A node across the hole that reaches into it is drawn whole* (above).
+6. *Timings*: the lead's quiet runs.
+
+**Tests.** `cubara_render::veil::tests::a_veiled_node_is_hidden_until_it_is_unveiled_or_gone`
+and `a_mesh_handed_over_says_whether_its_node_is_veiled`; on the GPU
+`offscreen::a_veiled_node_is_uploaded_and_not_drawn_until_it_is_unveiled`,
+`a_veiled_node_back_before_its_drop_applied_is_drawn` and
+`a_veiled_node_back_while_it_slides_out_is_drawn` (the two paths of the
+review's first finding), and through the streamer's own hand-overs
+`streaming::tests::a_node_let_go_while_veiled_and_back_before_it_was_dropped_is_drawn`.
+`streaming::tests::the_frontier_is_cut_back_until_no_node_lies_across_it`,
+`while_the_box_opens_a_node_beyond_the_hole_waits_behind_the_veil`,
+`the_hole_reaching_a_veiled_node_draws_it_whatever_an_earlier_opening_stopped_at`,
+`no_node_is_veiled_over_a_far_quad_the_holes_side_runs_through`,
+`over_a_far_quad_the_holes_side_runs_through_the_voxels_are_drawn`,
+`the_cut_quads_are_the_far_quads_the_join_gives_up_outside_the_hole`, and
+`the_frontier_stops_at_the_nearest_node_seen_and_not_drawn` (the streamer's
+frontier, cut). The probe: `reload::tests::the_probe_counts_the_far_terrain_in_front_of_a_voxel_of_the_box`,
+`a_pixels_depth_is_placed_in_the_world`, `a_changed_pixel_is_one_off_by_more_than_the_tolerance`,
+`the_report_counts_the_overlap_and_sizes_the_last_step`, and
+`a_runs_bands_are_read_from_the_rings_it_streams_with` (the bands and the
+probe's box by the rings a run streams with, `--ring-schedule`; the box is
+the same for every schedule the flag accepts, the bands were not). On the
+GPU, the 5 km jump of §9.22
+(`a_jump_back_never_shows_a_farther_band_behind_a_hole`) now probes every
+frame and holds: no overlap once the box has opened, nodes did wait
+behind the veil (how much overlaps while it opens is printed), the last
+step is sized, and the probe's control sees at least 100 pixels with the
+far hole taken away.
 
 ### 9.27 Water is drawn: one translucent draw, and the view under water (block 3.1c, [#341](../../issues/341))
 

@@ -42,6 +42,7 @@ mod scene;
 mod text;
 mod trees;
 mod uploads;
+mod veil;
 pub mod water;
 
 pub use anchor::Anchor;
@@ -83,4 +84,5 @@ pub use trees::{
     TreeInstance, TreeModel, TreeModelMesh, TreePlacement, TreeShapes, TreeVertex, TreeWork,
 };
 pub use uploads::Leaving;
+pub use veil::Veil;
 pub use water::{WaterArena, WaterMesh, WaterUsage, WaterView};

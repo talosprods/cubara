@@ -1251,6 +1251,21 @@ impl TreeArena {
         frustum: &crate::culling::Frustum,
         late: &[f32],
     ) {
+        self.prepare_veiled(device, queue, frustum, late, &crate::veil::Veil::default());
+    }
+
+    /// [`prepare`](Self::prepare), leaving out the trees of the nodes
+    /// `veil` hides (issue #465, [`crate::veil`]): a veiled node draws
+    /// nothing, its trees included -- the far terrain still draws that
+    /// ground, with its own.
+    pub fn prepare_veiled(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frustum: &crate::culling::Frustum,
+        late: &[f32],
+        veil: &crate::veil::Veil,
+    ) {
         puffin::profile_function!();
         let started = Instant::now();
         let heights = self.shapes.count();
@@ -1258,6 +1273,7 @@ impl TreeArena {
             &self.by_node,
             frustum,
             late,
+            veil,
             [&mut self.oak.next, &mut self.silhouette.next],
         );
         let mut work = TreeWork {
@@ -1358,7 +1374,13 @@ impl TreeArena {
     #[cfg(test)]
     fn listed(&self, frustum: &crate::culling::Frustum) -> [Listed; 2] {
         let (mut oak, mut silhouette) = (Vec::new(), Vec::new());
-        let picked = cull(&self.by_node, frustum, &[], [&mut oak, &mut silhouette]);
+        let picked = cull(
+            &self.by_node,
+            frustum,
+            &[],
+            &crate::veil::Veil::default(),
+            [&mut oak, &mut silhouette],
+        );
         let heights = self.shapes.count();
         let list = |ids: Vec<NodeId>, picked: &[&TreeNode]| {
             let slices = |h: usize, run: &mut dyn FnMut(&[TreeInstance])| slices_of(picked, h, run);
@@ -1476,6 +1498,7 @@ fn cull<'a>(
     by_node: &'a BTreeMap<NodeId, TreeNode>,
     frustum: &crate::culling::Frustum,
     late: &[f32],
+    veil: &crate::veil::Veil,
     ids: [&mut Vec<NodeId>; 2],
 ) -> [Vec<&'a TreeNode>; 2] {
     let [oak_ids, silhouette_ids] = ids;
@@ -1493,7 +1516,7 @@ fn cull<'a>(
                 aabb.min.y -= r * node.max_drop;
             }
         }
-        if !frustum.intersects_aabb(&aabb) {
+        if !frustum.intersects_aabb(&aabb) || veil.hides(id) {
             continue;
         }
         match node.model {
