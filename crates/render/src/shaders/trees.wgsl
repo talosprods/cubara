@@ -50,6 +50,13 @@ struct Frame {
 // is where the node stands. Only xyz: a tree position is in blocks already,
 // not in the node's lattice units, so `.w` (the lattice scale) is not applied.
 @group(1) @binding(0) var<storage, read> node_origins: array<vec4<f32>>;
+// How late each node stands, by slot (issue #423, `crates/render/src/late.rs`):
+// 0 at rest. A late node's tree is drawn swept up by its rise times this.
+// **Read by `vs_late` alone**: the pipeline the trees are drawn with while
+// some node stands late. At rest they are drawn by `vs_main`, which reads
+// neither this nor the two attributes the sweep needs -- what a tree vertex
+// cost before the cover pass existed, and not an instruction more.
+@group(1) @binding(1) var<storage, read> node_late: array<f32>;
 
 @group(2) @binding(0) var tree_textures: texture_2d_array<f32>;
 @group(2) @binding(1) var tree_sampler: sampler;
@@ -87,8 +94,15 @@ struct VsOut {
     @location(5) shade: f32,
 };
 
-@vertex
-fn vs_main(in: VsIn) -> VsOut {
+// Where the tree's node stands it: the trunk's foot, and how far the
+// distance morph lifts the whole tree with the ground under it.
+struct Stands {
+    foot: vec3<f32>,
+    lift: f32,
+    node_index: u32,
+};
+
+fn stands(in: VsIn) -> Stands {
     let node_index = in.packed & 0xFFFFu;
     let morph_level = (in.packed >> 20u) & 3u;
     let morph_delta = f32(bitcast<i32>(in.packed) >> 22u) * 0.25;
@@ -102,7 +116,11 @@ fn vs_main(in: VsIn) -> VsOut {
     let under = node_floor(origin.y) + in.instance_pos.y - 1.0;
     let lift = morph_delta
         * morph_factor(foot + vec3<f32>(0.5, 0.0, 0.5), under, morph_level);
-    let world_pos = foot + vec3<f32>(0.0, lift, 0.0) + in.position;
+    return Stands(foot, lift, node_index);
+}
+
+// The vertex at `world_pos`, lit as every tree vertex is.
+fn placed(in: VsIn, world_pos: vec3<f32>) -> VsOut {
     var out: VsOut;
     out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
     out.normal = in.normal;
@@ -112,6 +130,35 @@ fn vs_main(in: VsIn) -> VsOut {
     out.world_pos = world_pos;
     out.shade = mix(frame.ambient.z, 1.0, in.open);
     return out;
+}
+
+// **At rest**: every frame in which no node stands late.
+@vertex
+fn vs_main(in: VsIn) -> VsOut {
+    let s = stands(in);
+    return placed(in, s.foot + vec3<f32>(0.0, s.lift, 0.0) + in.position);
+}
+
+// **While some node stands late** (issue #423; `ChunkArena::any_late`): the
+// same tree, and a late node's swept over every height it can stand at in
+// what replaces the node -- up to its cell's envelope (`rise`) and down to
+// its cell's lowest column (`drop`), by how late the node stands. The
+// corners on each quad's upper edge, unless the face looks down, go up
+// (`upper`, `trees.rs`'s `mark_upper`); every other corner goes down. So it
+// never hides less than the finer node's tree, wherever that stands. Two
+// attributes more than `vs_main` reads, and one read of `node_late`: a tree
+// of a node at rest reads 0 there and is placed as `vs_main` places it.
+@vertex
+fn vs_late(
+    in: VsIn,
+    // `trees.rs::TreeInstance::sweep`: how far up, how far down, in blocks.
+    @location(8) sweep: vec2<f32>,
+    // `trees.rs::TreeVertex::upper`: 1 on a corner that goes up, else 0.
+    @location(9) upper: f32,
+) -> VsOut {
+    let s = stands(in);
+    let late = node_late[s.node_index] * (upper * sweep.x - (1.0 - upper) * sweep.y);
+    return placed(in, s.foot + vec3<f32>(0.0, s.lift + late, 0.0) + in.position);
 }
 
 @fragment

@@ -39,6 +39,8 @@ mod game;
 #[cfg(test)]
 #[path = "../../render/tests/common/gpu_lifecycle.rs"]
 mod gpu_lifecycle;
+#[cfg(test)]
+mod late_cover;
 mod lod_motion;
 #[cfg(test)]
 mod lod_probe;
@@ -627,13 +629,15 @@ impl ApplicationHandler for App {
         if let Some(m) = wanted.filter(|m| Some(*m) != renderer.present_mode()) {
             log::warn!("--present {m:?} is not offered here");
         }
-        // Dissolving, every level stands at its own heights: no morph.
-        if !self.no_morph && self.transition == cubara_render::Transition::Morph {
-            renderer.set_morph(streaming::morph_params_for(
-                self.rings.schedule(),
-                streaming::VERTICAL_LOD_SQUASH,
-            ));
-        }
+        // Dissolving, every level stands at its own heights: no morph. The
+        // late nodes are picked by the schedule's bands either way (#423).
+        streaming::set_lod_bands(
+            &mut renderer,
+            self.rings.schedule(),
+            streaming::VERTICAL_LOD_SQUASH,
+            !self.no_morph,
+            self.transition,
+        );
         if self.rings != ring_schedule::Rings::GAME {
             log::info!("--ring-schedule {}: not the game's rings", self.rings);
         }

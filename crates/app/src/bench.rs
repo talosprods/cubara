@@ -641,7 +641,7 @@ pub fn run(
 
         // CPU cull + indirect-list upload — the per-frame work we're measuring.
         let draw_count = arena.prepare(&queue, &frustum);
-        trees.prepare(&device, &queue, &frustum);
+        trees.prepare(&device, &queue, &frustum, arena.late());
         if let Some(f) = far.as_mut() {
             f.prepare(&queue, &frustum, eye);
         }

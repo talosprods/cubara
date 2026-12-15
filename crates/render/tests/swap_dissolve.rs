@@ -86,6 +86,7 @@ fn hill(
         origin,
         scale: 1.0,
         mesh,
+        late_cover: cubara_voxel::LateCover::default(),
         local_aabb,
         trees: Vec::new(),
         tree_model: TreeModel::Oak,

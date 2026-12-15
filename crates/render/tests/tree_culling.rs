@@ -64,6 +64,8 @@ fn tree(base: [i32; 3]) -> TreePlacement {
         base,
         height: 5,
         morph: 0,
+        rise: 0,
+        drop: 0,
     }
 }
 
@@ -112,7 +114,7 @@ fn only_nodes_in_the_frustum_contribute_instances() {
         Aabb::new(glam::vec3(-110.0, -5.0, -5.0), glam::vec3(-90.0, 5.0, 5.0)),
     );
 
-    arena.prepare(&device, &queue, &frustum);
+    arena.prepare(&device, &queue, &frustum, &[]);
     let count = drawn(arena.oak_instances())
         .expect("the node ahead of the camera must contribute an instance");
     assert_eq!(
@@ -150,7 +152,7 @@ fn a_node_leaving_the_frustum_stops_contributing_without_being_removed() {
         Aabb::new(glam::vec3(90.0, -5.0, -5.0), glam::vec3(110.0, 5.0, 5.0)),
     );
 
-    arena.prepare(&device, &queue, &forward_frustum());
+    arena.prepare(&device, &queue, &forward_frustum(), &[]);
     assert_eq!(drawn(arena.silhouette_instances()), Some(1));
 
     // Look the other way: the same node, same AABB, same `by_node` entry --
@@ -160,7 +162,7 @@ fn a_node_leaving_the_frustum_stops_contributing_without_being_removed() {
         glam::Vec3::ZERO,
         -glam::Vec3::X,
     ));
-    arena.prepare(&device, &queue, &away);
+    arena.prepare(&device, &queue, &away, &[]);
     assert_eq!(
         drawn(arena.silhouette_instances()),
         None,
@@ -212,6 +214,8 @@ fn a_canopy_above_the_frustum_line_still_contributes_even_though_the_ground_does
         base: [100, -100, 0],
         height: 199,
         morph: 0,
+        rise: 0,
+        drop: 0,
     };
 
     let mut arena = TreeArena::new(shapes, cubara_render::anchor::ORIGIN);
@@ -228,7 +232,7 @@ fn a_canopy_above_the_frustum_line_still_contributes_even_though_the_ground_does
         node_aabb,
     );
 
-    arena.prepare(&device, &queue, &frustum);
+    arena.prepare(&device, &queue, &frustum, &[]);
     assert_eq!(
         drawn(arena.oak_instances()),
         Some(1),
@@ -281,7 +285,7 @@ fn a_canopy_across_the_frustums_side_contributes_though_its_ground_is_outside() 
         vec![tree([100, 0, 130])],
         node_aabb,
     );
-    arena.prepare(&device, &queue, &frustum);
+    arena.prepare(&device, &queue, &frustum, &[]);
     assert_eq!(
         drawn(arena.oak_instances()),
         Some(1),
@@ -311,6 +315,8 @@ fn a_row(arena: &mut TreeArena, nodes: i32, model: TreeModel) -> u32 {
                     base: [x + t, 0, 0],
                     height: 4 + t % 3,
                     morph: 0,
+                    rise: 0,
+                    drop: 0,
                 })
                 .collect(),
             Aabb::new(glam::vec3(0.0, -5.0, -5.0), glam::vec3(10.0, 5.0, 5.0)),
@@ -345,7 +351,7 @@ fn every_contributing_nodes_instances_are_listed_per_height() {
     let mut arena = TreeArena::new(oak_shapes(), cubara_render::anchor::ORIGIN);
     let trees = a_row(&mut arena, 7, TreeModel::Oak);
     assert_eq!(trees, 28);
-    arena.prepare(&device, &queue, &forward_frustum());
+    arena.prepare(&device, &queue, &forward_frustum(), &[]);
     let (_, ranges) = arena.oak_instances().expect("seven nodes ahead");
     // Node i has trees t = 0..=i of height 4 + t % 3: 12 of the first
     // height, 9 of the second and 7 of the third.
@@ -376,13 +382,13 @@ fn a_frame_with_the_same_contributing_nodes_writes_no_instances() {
     let mut arena = TreeArena::new(oak_shapes(), cubara_render::anchor::ORIGIN);
     a_row(&mut arena, 7, TreeModel::Oak);
     assert_eq!(counts(&arena), (0, 0, 0, 0), "before the first prepare");
-    arena.prepare(&device, &queue, &forward_frustum());
+    arena.prepare(&device, &queue, &forward_frustum(), &[]);
     assert_eq!(
         counts(&arena),
         (7, 7, 1, 28),
         "the first frame writes the list"
     );
-    arena.prepare(&device, &queue, &forward_frustum());
+    arena.prepare(&device, &queue, &forward_frustum(), &[]);
     assert_eq!(
         counts(&arena),
         (7, 7, 0, 0),
@@ -394,7 +400,7 @@ fn a_frame_with_the_same_contributing_nodes_writes_no_instances() {
         glam::Vec3::ZERO,
         glam::vec3(1.0, 0.0, 0.05),
     ));
-    arena.prepare(&device, &queue, &turned);
+    arena.prepare(&device, &queue, &turned, &[]);
     assert_eq!(
         counts(&arena),
         (7, 7, 0, 0),
@@ -413,7 +419,7 @@ fn a_frame_with_the_same_contributing_nodes_writes_no_instances() {
         vec![tree([-500, 0, 0])],
         Aabb::new(glam::vec3(0.0, -5.0, -5.0), glam::vec3(10.0, 5.0, 5.0)),
     );
-    arena.prepare(&device, &queue, &forward_frustum());
+    arena.prepare(&device, &queue, &forward_frustum(), &[]);
     assert_eq!(
         counts(&arena),
         (8, 7, 0, 0),
@@ -424,7 +430,7 @@ fn a_frame_with_the_same_contributing_nodes_writes_no_instances() {
         level: 1,
         pos: [6, 0, 0],
     });
-    arena.prepare(&device, &queue, &forward_frustum());
+    arena.prepare(&device, &queue, &forward_frustum(), &[]);
     assert_eq!(
         counts(&arena),
         (7, 6, 1, 21),
@@ -462,7 +468,7 @@ fn a_contributing_node_replaced_under_its_id_is_listed_again() {
         };
         let aabb = Aabb::new(glam::vec3(90.0, -5.0, -5.0), glam::vec3(110.0, 5.0, 5.0));
         arena.insert(node, 0, [0; 3], model, vec![tree([100, 0, 0])], aabb);
-        arena.prepare(&device, &queue, &forward_frustum());
+        arena.prepare(&device, &queue, &forward_frustum(), &[]);
         assert_eq!(of(&arena), Some(1), "{model:?}");
 
         // Replaced in place, with a second tree.
@@ -474,14 +480,14 @@ fn a_contributing_node_replaced_under_its_id_is_listed_again() {
             vec![tree([100, 0, 0]), tree([104, 0, 0])],
             aabb,
         );
-        arena.prepare(&device, &queue, &forward_frustum());
+        arena.prepare(&device, &queue, &forward_frustum(), &[]);
         assert_eq!(
             of(&arena),
             Some(2),
             "{model:?}: the node was replaced under its id: its new trees are what is drawn"
         );
         // The write cleared the mark: nothing changed since, nothing written.
-        arena.prepare(&device, &queue, &forward_frustum());
+        arena.prepare(&device, &queue, &forward_frustum(), &[]);
         assert_eq!(
             counts(&arena),
             (1, 1, 0, 0),
@@ -499,13 +505,13 @@ fn a_contributing_node_replaced_under_its_id_is_listed_again() {
             vec![tree([100, 0, 0]), tree([104, 0, 0])],
             aabb,
         );
-        arena.prepare(&device, &queue, &forward_frustum());
+        arena.prepare(&device, &queue, &forward_frustum(), &[]);
         assert_eq!(
             counts(&arena),
             (1, 1, 1, 2),
             "{model:?}: its instances carry another slot now: the list must be written again"
         );
-        arena.prepare(&device, &queue, &forward_frustum());
+        arena.prepare(&device, &queue, &forward_frustum(), &[]);
         assert_eq!(counts(&arena), (1, 1, 0, 0), "{model:?}: and only once");
     }
 }
@@ -524,17 +530,17 @@ fn a_cleared_arena_draws_no_trees() {
     };
     let mut arena = TreeArena::new(oak_shapes(), cubara_render::anchor::ORIGIN);
     a_row(&mut arena, 3, TreeModel::Silhouette);
-    arena.prepare(&device, &queue, &forward_frustum());
+    arena.prepare(&device, &queue, &forward_frustum(), &[]);
     assert_eq!(drawn(arena.silhouette_instances()), Some(6));
     arena.clear();
-    arena.prepare(&device, &queue, &forward_frustum());
+    arena.prepare(&device, &queue, &forward_frustum(), &[]);
     assert_eq!(
         drawn(arena.silhouette_instances()),
         None,
         "the old world's trees are still drawn after the arena was cleared"
     );
     // The stale mark went with that write: a further frame writes nothing.
-    arena.prepare(&device, &queue, &forward_frustum());
+    arena.prepare(&device, &queue, &forward_frustum(), &[]);
     assert_eq!(
         counts(&arena),
         (0, 0, 0, 0),
@@ -604,7 +610,7 @@ fn the_buffer_holds_every_instance_of_the_list_in_order() {
         }
         out
     };
-    arena.prepare(&device, &queue, &forward_frustum());
+    arena.prepare(&device, &queue, &forward_frustum(), &[]);
     let (buffer, _) = arena.oak_instances().expect("seven nodes ahead");
     assert_eq!(
         read_back(&device, &queue, buffer, 28),
@@ -616,7 +622,7 @@ fn the_buffer_holds_every_instance_of_the_list_in_order() {
         level: 1,
         pos: [3, 0, 0],
     });
-    arena.prepare(&device, &queue, &forward_frustum());
+    arena.prepare(&device, &queue, &forward_frustum(), &[]);
     let (buffer, ranges) = arena.oak_instances().expect("six nodes ahead");
     assert_eq!(ranges, [0..10, 10..18, 18..24]);
     assert_eq!(
