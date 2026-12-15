@@ -3567,6 +3567,69 @@ fn a_far_runs_padding_draws_nothing() {
     );
 }
 
+/// Issue #341, decision 7: under water the far terrain fades into the water's
+/// haze, the colour the sky is cleared to -- so ground hundreds of blocks
+/// away, past the water's sight, is the sky's own pixel, and no ridge stands
+/// against a lighter sky. A far pass that kept fading into the air's fog
+/// colour (the frame uniform's `fog_color`, which the frame's water replaces)
+/// fails here.
+#[test]
+fn the_far_ground_under_water_ends_in_the_haze_colour() {
+    use cubara_render::far::{FarParams, FarPatch};
+    use cubara_render::{FarDir, FarFace};
+
+    let face = FarFace {
+        dir: FarDir::Top,
+        i0: 0,
+        j0: 0,
+        i1: 30,
+        j1: 30,
+        top: 40,
+        rise: 0,
+        border: false,
+        mix: [255, 0],
+        open: 255,
+        trees: 0,
+    };
+    let faces = [face];
+    let patches = [FarPatch {
+        origin: [-300, -300],
+        quad: 20.0,
+        faces: &faces,
+        skirt: 0.0,
+    }];
+    let params = FarParams {
+        hole: None,
+        materials: far_materials(),
+    };
+    let shot = Shot {
+        width: 65,
+        height: 65,
+        camera: Some((glam::DVec3::new(0.0, 400.0, 0.0), glam::Vec3::new(0.0, -1.0, 0.01))),
+        water: cubara_render::WaterView {
+            depth: 3.0,
+            ..UNDER_WATER
+        },
+        ..Shot::default()
+    };
+    let centre = |patches: &[FarPatch<'_>]| {
+        let _gpu = gpu_lifecycle::lock();
+        let frame = headless::render_with_far(Vec::new(), patches, Some(params), shot.clone())?;
+        let i = ((32 * frame.width + 32) * 4) as usize;
+        Some([frame.pixels[i], frame.pixels[i + 1], frame.pixels[i + 2]])
+    };
+    let (Some(ground), Some(sky)) = (centre(&patches), centre(&[])) else {
+        headless::skip_or_require_gpu("the_far_ground_under_water_ends_in_the_haze_colour");
+        return;
+    };
+    for c in 0..3 {
+        assert!(
+            (ground[c] as i32 - sky[c] as i32).abs() <= 1,
+            "the far ground under water is {ground:?}, the sky there {sky:?}"
+        );
+    }
+}
+
 /// **The far terrain is behind the same haze as everything else** (F5): a
 /// cliff twelve kilometres away comes out its lit colour mixed with the
 /// haze's by `Haze::amount`, the CPU's form of `haze.wgsl` -- and visibly
