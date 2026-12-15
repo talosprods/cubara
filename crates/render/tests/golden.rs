@@ -2784,7 +2784,11 @@ fn the_sea_reaches_the_horizon() {
         "the lake from the hill: {} patches, {wet} tops of water, {ground} of ground",
         far.len()
     );
-    assert!(wet > 500, "only {wet} tops of water in {} patches", far.len());
+    assert!(
+        wet > 500,
+        "only {wet} tops of water in {} patches",
+        far.len()
+    );
     let with = render_world_with_far(&world, shot.clone(), &far);
     // The same patches with no water in them: every quad stands at its top.
     let dry: Vec<_> = far

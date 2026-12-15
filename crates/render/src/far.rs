@@ -2447,7 +2447,15 @@ mod tests {
         };
         let ground = unit_top(3, 4, 20);
         // The one bit, and nothing else of the three words.
-        assert_eq!(top.pack()[0] ^ FarFace { water: false, ..top }.pack()[0], 1 << 28);
+        assert_eq!(
+            top.pack()[0]
+                ^ FarFace {
+                    water: false,
+                    ..top
+                }
+                .pack()[0],
+            1 << 28
+        );
         assert_eq!(FarFace::unpack(top.pack()), top);
         for (v, g) in top.corners().iter().zip(ground.corners()) {
             assert!(v.water && !g.water);
@@ -2498,7 +2506,16 @@ mod tests {
             soil_depth: 3.0,
         };
         assert_eq!(face_colour(&m, &top), m.water);
-        assert_eq!(face_colour(&m, &FarFace { mix: [255, 0], ..top }), m.water);
+        assert_eq!(
+            face_colour(
+                &m,
+                &FarFace {
+                    mix: [255, 0],
+                    ..top
+                }
+            ),
+            m.water
+        );
         let side = FarFace {
             dir: FarDir::NegZ,
             j1: 4,

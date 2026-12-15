@@ -820,9 +820,14 @@ fn the_far_water_is_the_voxels_water_where_they_meet() {
     renderer.far_remove(slot);
 
     let pixels = |frame: &[u8]| -> Vec<[u8; 4]> { frame.as_chunks::<4>().0.to_vec() };
-    let (sky, near_alone, far_alone, both) =
-        (pixels(&sky), pixels(&near_alone), pixels(&far_alone), pixels(&both));
-    let wet = |frame: &[[u8; 4]]| -> Vec<bool> { frame.iter().zip(&sky).map(|(a, b)| a != b).collect() };
+    let (sky, near_alone, far_alone, both) = (
+        pixels(&sky),
+        pixels(&near_alone),
+        pixels(&far_alone),
+        pixels(&both),
+    );
+    let wet =
+        |frame: &[[u8; 4]]| -> Vec<bool> { frame.iter().zip(&sky).map(|(a, b)| a != b).collect() };
     let (near, beyond) = (wet(&near_alone), wet(&far_alone));
     let count = |m: &[bool]| m.iter().filter(|w| **w).count();
     assert!(
@@ -872,7 +877,10 @@ fn the_far_water_is_the_voxels_water_where_they_meet() {
         "the water changes colour by {step:.2} where the voxels end: {a:.2?} against {b:.2?}"
     );
     assert_eq!(open, 0, "water drawn alone is not drawn beside the other");
-    assert_eq!(seam, 0, "the sky shows between the voxels' water and the far terrain's");
+    assert_eq!(
+        seam, 0,
+        "the sky shows between the voxels' water and the far terrain's"
+    );
 }
 
 /// The most the water's mean colour may differ across the join, on the

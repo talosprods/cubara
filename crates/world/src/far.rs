@@ -3449,14 +3449,22 @@ mod water_tests {
                     continue;
                 }
                 assert!(top.water && top.top == 20, "({i}, {j}): {top:?}");
-                assert_eq!((top.mix, top.open), ([0, 0], 255), "({i}, {j}) shows its bed");
+                assert_eq!(
+                    (top.mix, top.open),
+                    ([0, 0], 255),
+                    "({i}, {j}) shows its bed"
+                );
                 assert_eq!(top.trees, if i < 16 { 77 } else { 0 }, "({i}, {j})");
                 tinted += (top.trees > 0) as u32;
             }
         }
         assert_eq!(tinted, 16 * 32);
         for wall in faces.iter().filter(|f| f.dir != FaceDir::Top && f.water) {
-            assert_eq!((wall.mix, wall.open, wall.trees), ([0, 0], 255, 0), "{wall:?}");
+            assert_eq!(
+                (wall.mix, wall.open, wall.trees),
+                ([0, 0], 255, 0),
+                "{wall:?}"
+            );
         }
     }
 
