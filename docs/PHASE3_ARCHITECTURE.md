@@ -6461,6 +6461,34 @@ terrain is holed at the box the voxels draw and they want another
 (`far_stand`'s second arm), a patch with ground in the strip stands in with
 its quads there (`StandsIn::Strip`).
 
+**Only the far terrain's own ground, and a strip's, is raised** (2026-12-16;
+`StandsIn::raises`, `a_strip`). The first version took the box opening after
+a jump (§9.22) for a strip, and raised every quad of a patch drawn for its
+finer ones, the voxels' ground included. The second was a hole. Inside the
+hole's sides the shader leaves a quad to the voxels by the height of its top
+(`far::join`: between the box's floor and its ceiling), and the box opens
+half as high as wide: a quad whose ground lies under the floor is the far
+terrain's to draw, and raised over the floor it was left to voxels that were
+not there. One saw through the ground near the camera: 3 to 6% of level 0's
+band for one to two seconds after a jump of 5 km and back, in 11 of 17 runs
+of `--bench reload --away 5000` (main: 0 of 4). The bench found it, no test
+did. Now:
+
+- *An opening is no strip.* After a jump nothing has been drawn from this
+  eye that a lower quad could take away, so over the voxels' box the far
+  terrain rests while it opens, as on main.
+- *A patch drawn for its finer ones raises its quads outside the voxels' box*,
+  and in it only a strip's. Which quad is whose is asked of the quad's
+  middle, as the shader asks it.
+- *The budget below is for patches that start.* One that stands in already
+  and is to with other quads -- the box moved -- is meshed again in that
+  frame: what it raises may not wait to leave the hole.
+
+Measured on the M3 with it: 8 runs of the 5 km jump, 0 frames outside-in
+and no hole in level 0's band in each; a jump of 1.5 km and one of 20 km, 0.
+The slow-machine flight (x10, below) still reads 0 FLICKER frames, 0 frames
+with a hole and 0 stale ones.
+
 **What it costs.**
 
 - *On the GPU at rest: nothing.* No vertex byte, no shader line, no
@@ -6528,7 +6556,10 @@ nothing), `a_quad_of_16_stands_in_at_its_highest_column` (against
 (the mesh: raised quads on the envelope, the others where they stood, one
 top a quad, and the resting mesh when nothing is raised);
 `far_streaming::…::a_drawn_patch_stands_in_only_for_something_finer_that_is_late`
-(`stands_in` and the strip's quads), and
+(`stands_in`, the strip's quads, and an opening that is no strip),
+`no_quad_that_stands_in_lies_inside_the_hole` (every box an opening passes
+and every strip, patches of levels 4 to 9, wanted and late: red on the first
+version), and
 `strip_standin::the_games_far_streaming_stands_in_on_the_envelope_and_rests_again`
 (GPU: `FarStreaming::restand` -- the strip's patches stand in with the
 level-3 stand-in withheld, and are put back, pixel for pixel the frame of a
