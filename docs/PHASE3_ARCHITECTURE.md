@@ -6450,8 +6450,8 @@ world generation and needs nothing here.
   the top is judged on); the finest quad is the voxels' cell; a dry quad
   beside water keeps its step down to where the water stands; no ground is
   drawn under water; water over something lower has its own wall;
-  neighbouring patches agree on water along their shared edge; water under
-  every top changes nothing.
+  neighbouring patches agree on water along their shared edge; a wet quad
+  keeps the trees that stand in it; water under every top changes nothing.
 - `far::join_tests` (world, the CPU join test): 1,000 columns along the
   side of the voxels' box that cuts the largest lake -- the voxels' coarsest
   node has water at the top of the column exactly where the far terrain
@@ -6468,6 +6468,19 @@ world generation and needs nothing here.
 - Golden `sea_to_the_horizon`: a hill eye with every pixel the far
   terrain's, 25,204 tops of water in view; against the same patches meshed
   dry, 1.29% of the frame changes and every changed pixel is bluer.
+- `lod_consistency` (§9.3's harness) measures the far terrain's *ground*
+  only -- `measure_far` meshes each patch with no quad wet -- as it has
+  measured the voxels' ground only since §9.27: with the far water in, a
+  flat footprint with a pond stood 3.04/255 off level 0's ground against
+  the 3.0 allowed, water compared with the bed under it. The bounds are
+  untouched.
+- Seen red (three injected defects): no quad ever wet -- every water test,
+  the CPU join test and the golden; a wet quad standing at its bed -- eight
+  of the ten world tests, the CPU join test among them, while the golden
+  survives (water a few blocks lower moves under its 0.5% of pixels: the
+  world tests hold the level, not the picture); the water bit dropped on
+  the way to the GPU, and the far water in another colour -- the render
+  unit tests, the GPU join test and the golden.
 
 **What it costs.** At rest nothing is added: no pass, no draw, no buffer;
 per far vertex one bit test and two selects. The far terrain has no more

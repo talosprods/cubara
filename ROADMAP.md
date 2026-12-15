@@ -636,8 +636,8 @@ against 509, CPU/frame 0.961 against 0.950 ms (one run each, not repeated). The 
   is nearly gone, because haze is per vertex and a merged quad is wider than the sight distance. Two levers exist and neither
   was pulled: a thinner haze (`UNDER_WATER_REMAINDER`, chosen, not derived) and haze per fragment while the eye is in water
   (a second set of pipelines). The goldens pin the view as built. The owner's call.
-- The far terrain draws no water (#342): beyond the join the sea is its bed. The test that compares the trees' mean colour where
-  the voxels end draws the level-3 frames dry for this reason; **drop that dry compare when #342 lands**.
+- The far terrain drew no water when this landed; it does since #342 (`docs/PHASE3_ARCHITECTURE.md` §9.29), and the test that
+  compares the trees' mean colour where the voxels end has its water back on both sides.
 - Water takes no part in the distance morph: where the ground under a shore morphs, the water's edge does not.
 - `WaterArena`'s capacity (262,144 vertices) is chosen, not derived; a view that is all sea is not measured.
 - Across a node's border the neighbour is read at the node's own level: where two levels meet at a shore a thin strip of a side

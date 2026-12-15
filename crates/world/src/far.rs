@@ -1090,7 +1090,7 @@ pub fn mesh(key: PatchKey, tops: &[i32], water: &[i32], ground: &[QuadGround]) -
                 // two that stand level the water, whose surface is drawn a
                 // part of a block above where it stands.
                 let higher =
-                    |a: (i32, bool), b: (i32, bool)| a.0 > b.0 || (a.0 == b.0 && a.1 > b.1);
+                    |a: (i32, bool), b: (i32, bool)| a.0 > b.0 || (a.0 == b.0 && a.1 && !b.1);
                 if line == 0 {
                     // This patch's quad is the one above the line.
                     let rise = (above.0 - below.0).max(0) as u32;
