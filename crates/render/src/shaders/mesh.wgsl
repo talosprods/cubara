@@ -56,11 +56,9 @@ override sun_dir_x: f32 = 0.37115407;
 override sun_dir_y: f32 = 0.92788516;
 override sun_dir_z: f32 = 0.27836555;
 // The haze of the eye in water per fragment (`haze.wgsl`): the density, or 0
-// for the vertex stage's haze as it always was; and whether its colour
-// deepens with the eye's depth. Constants of a second pipeline, drawn only
-// with the eye in water.
+// for the vertex stage's haze as it always was. A constant of a second
+// pipeline, drawn only with the eye in water.
 override uw_haze: f32 = 0.0;
-override uw_deep: f32 = 0.0;
 override sun_color_r: f32 = 1.0;
 override sun_color_g: f32 = 1.0;
 override sun_color_b: f32 = 1.0;
@@ -367,7 +365,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let uw = 1.0 - exp(-uw_haze * radial);
     let fog_amount = select(max(edge, in.ao_haze.y), max(edge, uw), uw_haze > 0.0);
     let fog_color = vec3<f32>(fog_color_r, fog_color_g, fog_color_b);
-    let haze_color = select(fog_color, mix(fog_color, UW_DEEP_COLOUR, in.ao_haze.y * uw_deep), uw_haze > 0.0);
+    let haze_color = select(fog_color, mix(UW_SURFACE_COLOUR, UW_DEEP_COLOUR, in.ao_haze.y), uw_haze > 0.0);
     let color = mix(lit, haze_color, fog_amount);
     return vec4<f32>(color, 1.0);
 }

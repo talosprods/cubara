@@ -85,4 +85,4 @@ pub use trees::{
 };
 pub use uploads::Leaving;
 pub use veil::Veil;
-pub use water::{UnderWaterLook, WaterArena, WaterMesh, WaterUsage, WaterView};
+pub use water::{WaterArena, WaterMesh, WaterUsage, WaterView};

@@ -924,10 +924,20 @@ fn the_view_is_the_airs_again_once_the_eye_is_out_of_the_water() {
         !work.tint && !work.water,
         "the air's frame drew the water's"
     );
+    // The eye in air pays nothing for the view under water: the pipelines
+    // it draws with are the ones it always had.
+    assert!(
+        !work.under_water_pipelines,
+        "the air's frame drew with the under-water pipelines"
+    );
 
     renderer.set_water_view(view(true));
     let under = sea_frame(&mut renderer, camera);
     assert!(renderer.last_work().encoded.tint, "under water, no tint");
+    assert!(
+        renderer.last_work().encoded.under_water_pipelines,
+        "under water, the per-fragment haze pipelines were not used"
+    );
     assert_eq!(
         differing(&under, &air),
         air.len() / 4,
@@ -939,6 +949,10 @@ fn the_view_is_the_airs_again_once_the_eye_is_out_of_the_water() {
     assert!(
         !renderer.last_work().encoded.tint,
         "out of the water, a tint"
+    );
+    assert!(
+        !renderer.last_work().encoded.under_water_pipelines,
+        "out of the water, the under-water pipelines"
     );
     assert_eq!(
         differing(&again, &air),

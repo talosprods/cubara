@@ -153,9 +153,6 @@ pub struct Shot {
     /// else a shot shows: a headless shot has no world to ask whether its
     /// eye's cell is water. The default is an eye in the air and no join.
     pub water: crate::water::WaterView,
-    /// How the view under water is drawn (`--under-water`, issue #341
-    /// decision 7): the game's own unless a screenshot asks for a candidate.
-    pub under_water_look: crate::water::UnderWaterLook,
 }
 
 impl Default for Shot {
@@ -181,7 +178,6 @@ impl Default for Shot {
             lighting: crate::render::Lighting::default(),
             morph: None,
             water: crate::water::WaterView::default(),
-            under_water_look: crate::water::UnderWaterLook::default(),
         }
     }
 }
@@ -602,7 +598,6 @@ fn render_arena(
         lighting,
         morph,
         water: water_view,
-        under_water_look,
     } = shot;
     // Slot 0 held: a fixed choice, so a golden reference has a stable
     // selection highlight to compare against.
@@ -714,7 +709,6 @@ fn render_arena(
         tree_models,
         mesh_assets.water_layer(),
     );
-    scene.set_under_water_look(&device, under_water_look);
     // Fog off: a golden test wants the same pixels every run, and this
     // crate's headless callers have no render-radius concept of their own
     // to derive a fog range from anyway (`ARCHITECTURE.md` Rule 3 -- that's

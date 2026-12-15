@@ -1780,24 +1780,6 @@ fn main() {
             eprintln!("--dirt-color needs an eye: give --eye X,Y,Z or --stand X,Z");
             std::process::exit(2);
         }
-        // `--under-water built|fragment|fragment-thin|fragment-deep`: a
-        // candidate view under water for the owner to choose from (#341).
-        // Refused rather than defaulted, as `--dirt-color` is.
-        let under_water = match value("--under-water") {
-            None if args.iter().any(|a| a == "--under-water") => {
-                eprintln!("--under-water needs built, fragment, fragment-thin or fragment-deep");
-                std::process::exit(2);
-            }
-            None => cubara_render::UnderWaterLook::default(),
-            Some(text) => cubara_render::UnderWaterLook::parse(&text).unwrap_or_else(|| {
-                eprintln!("--under-water needs built, fragment, fragment-thin or fragment-deep");
-                std::process::exit(2);
-            }),
-        };
-        if under_water != cubara_render::UnderWaterLook::default() && eye.is_none() {
-            eprintln!("--under-water needs an eye: give --eye X,Y,Z or --stand X,Z");
-            std::process::exit(2);
-        }
         let view = eye.map(|eye| screenshot::View {
             eye,
             look: value("--look")
@@ -1812,7 +1794,6 @@ fn main() {
             far_quad_scale,
             far_trees,
             palette,
-            under_water,
         });
         // Static overlay text -- the pause menu or console, for a review
         // screenshot of `Hud::menu` with no window (`--screenshot menu.png

@@ -1432,6 +1432,34 @@ pub(crate) fn eye_under_water(eye: glam::DVec3, is_water: impl Fn([i32; 3]) -> b
     eye.y - cell.y < surface || is_water([x, y + 1, z])
 }
 
+/// How many blocks under the water's surface an eye at `eye` is, as it is
+/// drawn, or 0 with the eye not under water (issue #341, decision 7: the
+/// haze deepens with it): the surface over the eye's cell is the top of the
+/// water in its column -- the first cell above that is not water -- less the
+/// drop it is drawn at ([`eye_under_water`]). Continuous as the eye moves:
+/// within a column it is the surface's height less the eye's, so it falls
+/// to 0 as the eye rises to the surface, where [`eye_under_water`] turns
+/// false; and it reads the world's blocks only, so a chunk's edge is
+/// nothing to it. A column of more than [`MAX_WATER_DEPTH_SCAN`] cells of
+/// water is read as that deep: past it the haze has long since saturated.
+pub(crate) fn eye_water_depth(eye: glam::DVec3, is_water: impl Fn([i32; 3]) -> bool) -> f32 {
+    if !eye_under_water(eye, &is_water) {
+        return 0.0;
+    }
+    let cell = eye.floor();
+    let [x, y, z] = [cell.x as i32, cell.y as i32, cell.z as i32];
+    let mut top = y;
+    while top - y < MAX_WATER_DEPTH_SCAN && is_water([x, top + 1, z]) {
+        top += 1;
+    }
+    let surface = top as f64 + 1.0 - cubara_voxel::WATER_SURFACE_DROP_16THS as f64 / 16.0;
+    (surface - eye.y).max(0.0) as f32
+}
+
+/// How many cells above the eye [`eye_water_depth`] looks for the surface
+/// (chosen, not derived: the haze's depth scale is 6 blocks).
+const MAX_WATER_DEPTH_SCAN: i32 = 64;
+
 /// Where a node is in the **rendering** lifecycle
 /// (`docs/PHASE2_ARCHITECTURE.md` §11.1).
 ///
@@ -2336,7 +2364,7 @@ impl NodeStreaming {
             under_water: eye_under_water(eye, |[x, y, z]| {
                 world.block_at(x, y, z, blocks) == blocks.water
             }),
-            depth: 0.0,
+            depth: eye_water_depth(eye, |[x, y, z]| world.block_at(x, y, z, blocks) == blocks.water),
             join: far.then(|| self.voxel_edge_blocks()),
         }
     }
@@ -2753,6 +2781,41 @@ mod tests {
     /// block under the top of a water cell with none over it. Standing in
     /// the top cell with the eye above the lowered surface is not under
     /// water; one cell down, under more water, it is at any height.
+    /// Issue #341, decision 7: the depth the haze deepens with is how far
+    /// under the water's drawn surface the eye is, and it is continuous: it
+    /// falls to 0 as the eye rises to the surface (where the eye turns out
+    /// of the water), does not step at a cell border, and is the same
+    /// either side of a chunk's edge.
+    #[test]
+    fn the_eye_depth_is_the_distance_to_the_surface_over_it() {
+        // Water in cells y 3..=9 of every column: its surface is drawn an
+        // eighth under the top of cell 9.
+        let sea = |[_, y, _]: [i32; 3]| (3..=9).contains(&y);
+        let surface = 10.0 - cubara_voxel::WATER_SURFACE_DROP_16THS as f64 / 16.0;
+        let at = |x: f64, y: f64| eye_water_depth(glam::DVec3::new(x, y, 0.5), sea);
+        for y in [3.0, 3.5, 4.0, 5.99, 6.0, 8.5, 9.5, 9.8] {
+            let want = (surface - y) as f32;
+            assert!((at(0.5, y) - want).abs() < 1e-5, "y {y}: {} vs {want}", at(0.5, y));
+        }
+        // Across a cell border and a chunk's edge (x = 16, x = -0.0) the
+        // value is the same function of the eye's height.
+        for x in [15.999, 16.001, -0.001, 0.001] {
+            assert_eq!(at(x, 5.0), at(0.5, 5.0));
+        }
+        let eps = 1.0e-3;
+        assert!((at(0.5, 5.999) - at(0.5, 6.0 + eps)).abs() < 3.0 * eps as f32);
+        // Rising to the surface, it goes to 0 where the eye comes out.
+        assert!(at(0.5, surface - 1.0e-6) < 1.0e-5);
+        assert_eq!(at(0.5, surface + 0.01), 0.0);
+        // Out of the water altogether.
+        assert_eq!(at(0.5, 2.5), 0.0);
+        assert_eq!(at(0.5, 12.0), 0.0);
+        // A column deeper than the scan reads as the scan's depth, not more.
+        let deep = |[_, y, _]: [i32; 3]| (-1000..=0).contains(&y);
+        let d = eye_water_depth(glam::DVec3::new(0.5, -500.0, 0.5), deep);
+        assert!(d <= MAX_WATER_DEPTH_SCAN as f32 + 1.0 && d >= MAX_WATER_DEPTH_SCAN as f32 - 1.0, "{d}");
+    }
+
     #[test]
     fn the_eye_is_under_water_below_the_surface_it_sees() {
         // Water in the column x = z = 0 from y = 10 up to and with y = 19.
