@@ -6373,6 +6373,168 @@ which is chosen, not derived, as is `UNDER_WATER_TINT`.
   the block's own ambient occlusion and no account of the water over them:
   a bed is lit as dry ground is.
 
+### 9.28 A far patch standing in stands on its envelope (#478)
+
+**What was left of the slow machine's flicker** (§9.23, #478's table of
+2026-12-02): the far terrain drawn in place of something finer that is
+late. Two cases, one shape:
+
+- *The strip before its stand-in exists.* The voxels' box has moved and the
+  level-3 patches of §9.11 are not all generated: the far terrain draws
+  the strip with its own quads of 16 to 32, sampled means, where the
+  finished frame has level 3's cells.
+- *A far patch drawn for its finer ones.* The selection wants a patch
+  split, the finer patches are not generated, and #262's rule keeps the
+  coarser one drawn (`draw_set`).
+
+Holding the box (option 2) was measured and refuted in the issue: the same
+quads draw the same strip on the same frames. What is drawn has to change.
+
+**The rule** is §9.23's, for far quads: **a far quad standing in is drawn
+at its envelope, never lower than what replaces it.** At rest a quad stands
+at `quad_top` as before -- the mean stays the resting rule.
+
+**The envelope** (`far::quad_envelope`, the one place): the highest column
+top among the columns the *next finer level's* quads over the quad are
+judged on, and never under the quad's own top. A finer quad's top is a mean
+of its sample columns or of a half of them (`top_over_by`), so it is at
+most its highest sample; the four finer quads' sample grids together are
+one grid of twice the count over the coarser quad (`WorldGen::sampling`:
+the same spacing from the same lead), and that grid is what the envelope
+reads (`envelope_samples`).
+
+| quad | reads | holds against |
+|---|---|---|
+| 16 (level 4) | every column, 256: it is `WorldGen::cell_envelope` | everything finer: level 3's cells, those cells standing late (§9.23), level 0 |
+| 32 and wider | 8 x 8 columns, 64 | the next finer far level, which is what replaces it |
+
+**Weighed and not taken.**
+
+- *Every column of every quad* (q^2 heights): the only number that holds
+  against every finer level. 1,024 a quad at 32 and four times that per
+  level: 1.05 M column tops for a level-5 patch, 4.2 M at level 6, where a
+  patch reads some 10^5 heights today (counted from the sample counts, not
+  timed). Not affordable on the far workers above quads of 16.
+- *A max pyramid carried up from the finest patches' cells.* The same
+  columns read once, but only where the finest patches under a quad are
+  already generated -- and a patch stands in exactly when the finer ground
+  under it is *not* generated. A pyramid that is there when it is needed
+  costs what every column does; one that is cheap is missing when the
+  stand-in is drawn.
+- *A bound from the generator's slope* over the sample spacing: cheap, but
+  not tight -- towers of many blocks on gentle ground for as long as the
+  patch stands in.
+- *A second height per vertex and a lift in `far.wgsl`* (the cover pass's
+  shape): bytes on every far vertex and a branch in the shader at rest.
+  Not needed: see below.
+
+**How it is drawn: the patch meshed again, by the one mesher.** The
+envelope is **not** worked out with the tops: measured, it is 30% of a
+patch's generation at quads of 32 and wider and 50% at quads of 16 -- as
+much as all the rest (the `envelope_cost_report`: 5 to 22 ms on the M3
+against 11 to 36 ms for the rest), for something a resting patch never reads. A far worker works it out
+(`far::envelope_of`, a job of its own, taken before any patch) for a drawn
+patch that is to stand in, and hands it over beside the tops
+(`PatchHeights::envelope`, 1,024 numbers a patch, empty until then). It is
+asked for **when finer patches are asked for under a drawn patch** (the
+selection's request or the prefetch's, `FarStreaming::update_lapped`), so
+that it is there when the selection stops wanting the patch and
+`stands_in` says so; a patch that finds itself standing in without it asks
+then (the strip), and rests until it arrives. The first version asked only
+then: the slow flight read 2 FLICKER frames (1 px), the envelope's job
+being the wait. When a drawn patch begins to stand in, the main
+thread meshes it with the standing-in quads on their envelope
+(`PatchHeights::faces_standing_in` -- `far::mesh` over other tops) and
+uploads that in place of the resting upload, old slot freed in the same
+frame; when it stops, the resting upload goes back
+(`FarStreaming::restand`). A wall wherever two tops differ, as tall as the
+step, so the raised patch is closed exactly as a resting one is. The apron
+stays the neighbours' *resting* tops: a wall on the patch's edge goes down
+to the neighbour's resting quad, which closes the step whether or not the
+neighbour stands in too.
+
+Which patch stands in, and which of its quads, is `far_streaming::stands_in`
+(the one place): a drawn patch the selection does not want, with a wanted
+patch under it, stands in whole (`StandsIn::Finer`; any other unwanted
+patch rests -- the finer side of a late merge, or one leaving); while the far
+terrain is holed at the box the voxels draw and they want another
+(`far_stand`'s second arm), a patch with ground in the strip stands in with
+its quads there (`StandsIn::Strip`).
+
+**What it costs.**
+
+- *On the GPU at rest: nothing.* No vertex byte, no shader line, no
+  pipeline, no draw: `far.wgsl`, `FarFace` and the renderer are untouched.
+  A resting patch's upload is the worker's, byte for byte.
+- *On the main thread at rest: nothing.* `restand` compares what it
+  reads -- the selection's version (bumped when `wanted` changes), the
+  hole, the voxels' box, and a revision of arrivals, departures and
+  arrived envelopes -- with what it last found settled, and returns
+  without walking the slots when they are the same: `stands_in` is asked
+  0 times on a resting frame (counted, `the_games_far_streaming_stands_in_...`).
+- *On the far worker:* generation is what it was (the envelope is no
+  part of `generate`). The envelope is worked out only for a patch a finer
+  one is asked under: 262,144 column tops for a patch of quads of 16,
+  65,536 for every other level, once, whether or not the patch then
+  stands in (the prefetch asks for some that are never wanted).
+  `envelope_cost_report` times `generate` and `envelope_of` per level.
+- *The most patches that start standing in on one frame*, from the slow
+  flight (x10) and an ordinary one (x1), the low flight on the M3, release,
+  indicative: **52** on both (the frame the voxels' box moves and the strip
+  stands in); 125 frames in all start any. One `faces_standing_in` takes
+  0.04 ms on average (0.11 ms at most, levels 3 and 4 alike), so the worst
+  frame costs **about 1.5 to 2 ms** on the main thread -- over the ~1 ms
+  asked. **Built: a budget** (`STARTS_PER_FRAME`, `schedule_starts`): at most
+  that many patches start standing in on a frame, the nearest the eye first,
+  the rest on the frames after (the skip does not count the walk settled
+  while starts are left); going back to rest only uploads and is not
+  budgeted. The first try, 12 (about 0.5 ms, five frames), and 24 each read
+  **one FLICKER frame (1 px) on the x10 slow flight** (one run each; 36 and
+  no budget read none, x1 reads none), so the budget is **36**, the smallest
+  measured that reads 0: the box-move frame comes down from about 2 ms to
+  about 1.4 ms, not to 0.5. **The alternative, not built:** the worker that
+  works the envelope out also meshes the whole-patch case (`Finer`, which
+  does not depend on the voxels' box) and hands over the faces, so the main
+  thread only uploads; that, not a smaller budget, is what takes the move
+  frame under 1 ms without costing a frame of flicker.
+- *While something stands in:* one `far::mesh` of the patch on the main
+  thread and one upload when it begins, the same when it ends (the
+  resting upload is kept, so only the write). A raised patch merges fewer
+  tops, so it has more faces than at rest.
+- *Memory:* 4 KB a patch held by the plan.
+
+**What it does not do** (left in #478):
+
+- *A quad of 32 over the strip* stands in for level 3 directly, two levels
+  finer: its 64 columns hold it over level 4's quads, not over every
+  level-3 cell. The strip's quads of 16 are held exactly. Closing it is
+  every column for level 5 too (1.05 M column tops a patch), or level 5's
+  patches by the box generated with a finer envelope; not measured.
+- *A patch standing in for a level two or more finer* (the finished frame
+  wants grandchildren): bounded one swap at a time, not against the
+  finished frame.
+- *Far trees* on a patch standing in stay on its resting tops.
+- *The slow-machine flight* (`a_slow_machine_shows_no_land_drawn_before_as_nothing`,
+  x10, the low flight, the morph, the M3, 2026-12-15, one run each, other
+  agents' work on the machine): without the rule 15 FLICKER frames (worst
+  2 px), 14 frames with a hole, 5 stale; with it 0, 0, 0. So there is no
+  frame left to name; the strip's quads of 32 (above) stay an open point.
+
+**Tests.** `far::…::a_quad_standing_in_is_never_below_the_finer_level_it_stands_in_for`
+(levels 4 to 7 over plain, hills and the range; it also asserts the resting
+tops do *not* hold the rule there, so it cannot pass where the rule asks
+nothing), `a_quad_of_16_stands_in_at_its_highest_column` (against
+`cell_envelope`), `a_patch_standing_in_draws_the_raised_quads_on_their_envelope`
+(the mesh: raised quads on the envelope, the others where they stood, one
+top a quad, and the resting mesh when nothing is raised);
+`far_streaming::…::a_drawn_patch_stands_in_only_for_something_finer_that_is_late`
+(`stands_in` and the strip's quads), and
+`strip_standin::the_games_far_streaming_stands_in_on_the_envelope_and_rests_again`
+(GPU: `FarStreaming::restand` -- the strip's patches stand in with the
+level-3 stand-in withheld, and are put back, pixel for pixel the frame of a
+far streaming that never stood in; no envelope is worked out and nothing is
+uploaded at rest).
+
 ### 9.29 The sea to the horizon: a wet quad is water (block 3.1d, [#342](../../issues/342))
 
 **What is built.** The far terrain draws water. A quad of a far patch whose
