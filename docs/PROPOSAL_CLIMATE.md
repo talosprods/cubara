@@ -117,6 +117,11 @@ catch-up for chunks nobody visited.
 
 ### 2.2a Rivers: the backbone of the geography
 
+> **Replaced in part, 2026-12-15.** The requirements below stand. How the height
+> and the rivers are made does not: the height now follows from the rivers
+> instead of from noise. `PHASE3_ARCHITECTURE.md` §12 is the design; points 1 to
+> 3 of "the rule" below are what it replaces.
+
 The owner, 2026-11-09: *"rivieren lijken me wel heel mooi … de basis van
 aardrijkskunde en beschaving. dan kan je villagers en routes (die later komen)
 langs de rivieren hebben. ook kunnen die routes door bergen … en je kan ze dus
