@@ -3682,6 +3682,7 @@ fn the_far_ground_under_water_ends_in_the_haze_colour() {
         mix: [255, 0],
         open: 255,
         trees: 0,
+        water: false,
     };
     let faces = [face];
     let patches = [FarPatch {

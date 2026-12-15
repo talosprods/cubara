@@ -806,6 +806,7 @@ fn the_far_water_is_the_voxels_water_where_they_meet() {
     // Past the join: the eye is 40 blocks over the water.
     renderer.set_water_view(cubara_render::WaterView {
         under_water: false,
+        depth: 0.0,
         join: Some(8.0),
     });
 
