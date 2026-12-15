@@ -7,9 +7,14 @@
 //! says a border cell is covered ([`Chunk::build_mesh_occluded`]) -- a chunk on
 //! its own cannot see its neighbour, so only the caller can. Merging also requires the same block id, not just the same
 //! solidity, so a stone/soil boundary never gets one quad wearing one texture.
+//!
+//! The same pass makes the node's **water** mesh (issue #341, [`NodeMesh`]):
+//! water is not solid, so the ground under it gets its faces as it would
+//! under air, and a water cell gets a face of its own only toward a cell that
+//! is neither water nor solid.
 
 use crate::block::BlockId;
-use crate::mesh::{Face, Mesh, Vertex};
+use crate::mesh::{Face, Mesh, NodeMesh, Vertex};
 use crate::parent::{ParentLook, ParentView};
 use crate::registry::BlockRegistry;
 use crate::storage::{ChunkPayloadError, ChunkStorage};
@@ -65,6 +70,46 @@ const NO_CELL: MaskCell = MaskCell {
     morph: Morph::Static,
     parent: None,
 };
+
+/// How far below the top of its cell the water surface is drawn, in
+/// sixteenths of a block (issue #341, decision 2): the classic look, a thin
+/// rim of bank above the water. Applied where the cell above a water cell is
+/// not water -- to its top face, and to the upper edge of its side faces.
+pub const WATER_SURFACE_DROP_16THS: u32 = 2;
+const _: () = assert!(WATER_SURFACE_DROP_16THS <= crate::mesh::MAX_DROP_16THS);
+
+/// What a cell **one step outside a node's lattice** is to the water inside
+/// it -- the answer a node meshed on its own cannot give itself.
+///
+/// Water shows a face toward [`Open`](Self::Open) only. Across a node's
+/// border that matters more than it does for solid blocks: a wall of water
+/// left standing between two nodes of one sea is not hidden by anything, it
+/// is a translucent sheet through the water every sixteen blocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Beside {
+    /// Neither water nor solid: air, or anything else water shows through.
+    Open,
+    /// More water: no face between the two, and no surface between them
+    /// either where it is the cell above.
+    Water,
+    /// A solid block: it draws its own face toward the water.
+    Solid,
+}
+
+/// One cell of a slice's **water** mask: which way the water's face looks,
+/// and how far its upper edge is lowered. Two cells merge only when they are
+/// equal, so faces with different drops never share a quad.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct WaterCell {
+    /// 0 = no water face here, +1 = faces toward +axis, -1 = toward -axis.
+    sign: i8,
+    /// [`WATER_SURFACE_DROP_16THS`] where the cell above the water cell is
+    /// not water, else 0. On a top face every corner is lowered by it, on a
+    /// side face the two upper corners; a bottom face has none.
+    drop: u8,
+}
+
+const NO_WATER_FACE: WaterCell = WaterCell { sign: 0, drop: 0 };
 
 /// What a node's mesh needs to morph toward the next coarser level of detail
 /// (issue #380's study, 2026-11-20: CDLOD geomorphing on the height field):
@@ -408,8 +453,28 @@ impl Chunk {
     /// Greedy-mesh the chunk at full resolution (LOD 0). Vertices are node-local
     /// (0..SIZE); placing the chunk in the world is a GPU-side per-node origin,
     /// not something done here.
+    ///
+    /// **The opaque mesh only**, as are the other `build_mesh*` that return a
+    /// [`Mesh`]: what a caller wants that draws solid blocks and nothing
+    /// else. A chunk's water is the other half of
+    /// [`build_node_mesh`](Self::build_node_mesh) and
+    /// [`build_mesh_morph`](Self::build_mesh_morph).
     pub fn build_mesh(&self, ctx: &MeshContext) -> Mesh {
         self.build_mesh_occluded(ctx, |_, _, _| false)
+    }
+
+    /// Both meshes of the chunk on its own ([`NodeMesh`]): everything
+    /// outside it taken as open air, so its solid blocks and its water alike
+    /// get a face on every border.
+    pub fn build_node_mesh(&self, ctx: &MeshContext) -> NodeMesh {
+        self.build_mesh_morph(
+            ctx,
+            |_, _, _| false,
+            |_, _, _| true,
+            |_, _, _| false,
+            |_, _, _| Beside::Open,
+            None,
+        )
     }
 
     /// [`build_mesh`](Self::build_mesh), leaving out faces nobody can see
@@ -449,7 +514,15 @@ impl Chunk {
         occluded: impl Fn(i32, i32, i32) -> bool,
         may_be_solid: impl Fn(i32, i32, i32) -> bool,
     ) -> Mesh {
-        self.build_mesh_morph(ctx, occluded, may_be_solid, |_, _, _| false, None)
+        self.build_mesh_morph(
+            ctx,
+            occluded,
+            may_be_solid,
+            |_, _, _| false,
+            |_, _, _| Beside::Open,
+            None,
+        )
+        .opaque
     }
 
     /// [`build_mesh_with_neighbours`](Self::build_mesh_with_neighbours),
@@ -458,14 +531,19 @@ impl Chunk {
     /// chunk's border by `outside_solid(x, y, z)`: whether the neighbour holds
     /// a solid block at that cell, one step outside the chunk on one axis or
     /// several (issue #430).
+    ///
+    /// **The whole pass, both meshes** ([`NodeMesh`], issue #341): `beside(x,
+    /// y, z)` says what the cell one step outside the chunk on one axis is to
+    /// the water inside it ([`Beside`]).
     pub fn build_mesh_morph(
         &self,
         ctx: &MeshContext,
         occluded: impl Fn(i32, i32, i32) -> bool,
         may_be_solid: impl Fn(i32, i32, i32) -> bool,
         outside_solid: impl Fn(i32, i32, i32) -> bool,
+        beside: impl Fn(i32, i32, i32) -> Beside,
         morph: Option<&MorphColumns>,
-    ) -> Mesh {
+    ) -> NodeMesh {
         greedy_mesh_morph(
             [Self::SIZE as i32; 3],
             [1, 1, 1],
@@ -473,6 +551,7 @@ impl Chunk {
             occluded,
             may_be_solid,
             outside_solid,
+            beside,
             ctx,
             morph,
         )
@@ -569,6 +648,8 @@ impl Chunk {
 ///
 /// `occluded` is [`Chunk::build_mesh_occluded`]'s: whether a border face of an
 /// inside solid cell may be dropped because the outside cell covers it.
+///
+/// The opaque mesh only ([`Chunk::build_mesh`]).
 pub(crate) fn greedy_mesh(
     dims: [i32; 3],
     scale: [i32; 3],
@@ -584,9 +665,11 @@ pub(crate) fn greedy_mesh(
         occluded,
         may_be_solid,
         |_, _, _| false,
+        |_, _, _| Beside::Open,
         ctx,
         None,
     )
+    .opaque
 }
 
 /// [`greedy_mesh`], baking the distance morph into every vertex when
@@ -600,6 +683,19 @@ pub(crate) fn greedy_mesh(
 /// The morph data is in the lattice's own columns, and its rows are the
 /// lattice's rows: one block tall (`scale[1] == 1`), which every node mesh
 /// is drawn on (level 0's chunks, and the coarse levels since issue #423).
+///
+/// **One pass, two meshes** ([`NodeMesh`], issue #341 decision 1). Every
+/// pair of cells across a slice boundary is read once: where exactly one of
+/// the two is solid it is a face of the opaque mesh, as it always was --
+/// water is not solid, so nothing about that mesh changes where water stands
+/// -- and where one is water and the other neither water nor solid it is a
+/// face of the water mesh. Water against water and water against solid give
+/// no water face. Across the lattice's border `beside` answers for the
+/// outside cell ([`Beside`]); `block_at` is not asked, and need not know.
+///
+/// Water faces carry no shade, no skirt and no morph: the water mesh is the
+/// lattice's water, where it is, with its surface lowered
+/// ([`WATER_SURFACE_DROP_16THS`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn greedy_mesh_morph(
     dims: [i32; 3],
@@ -608,15 +704,28 @@ pub(crate) fn greedy_mesh_morph(
     occluded: impl Fn(i32, i32, i32) -> bool,
     may_be_solid: impl Fn(i32, i32, i32) -> bool,
     outside_solid: impl Fn(i32, i32, i32) -> bool,
+    beside: impl Fn(i32, i32, i32) -> Beside,
     ctx: &MeshContext,
     morph: Option<&MorphColumns>,
-) -> Mesh {
+) -> NodeMesh {
     debug_assert!(
         morph.is_none() || scale[1] == 1,
         "a morph is baked on block rows"
     );
     let morph_level = morph.map_or(0, |m| m.level);
     let mut mesh = Mesh::default();
+    let mut water = Mesh::default();
+
+    // Whether the cell above a water cell of the lattice is water too --
+    // where it is not, the water cell holds the surface, and is drawn
+    // lowered. Above the lattice's top row the neighbour answers.
+    let water_above = |x: i32, y: i32, z: i32| -> bool {
+        if y + 1 >= dims[1] {
+            beside(x, y + 1, z) == Beside::Water
+        } else {
+            ctx.registry.is_water(block_at(x, y + 1, z))
+        }
+    };
 
     // Whether a cell solidly shades its neighbours' faces: the lattice's own
     // blocks inside it, and across its edge -- on one axis or several, for a
@@ -651,6 +760,10 @@ pub(crate) fn greedy_mesh_morph(
         let mut has_own_face = vec![false; (nu * nv) as usize];
         // Which cells of the current slice had a face dropped as covered.
         let mut covered_cell = vec![false; (nu * nv) as usize];
+        // The slice's water faces, and whether it has any: most slices of
+        // most nodes have none, and are not looked through for them.
+        let mut water_mask = vec![NO_WATER_FACE; (nu * nv) as usize];
+        let mut any_water;
 
         // Sweep the slice boundaries from -1 to nd-1; the face plane is at pos[d]+1.
         // One past nd would still compile and loop (`<=` instead of `<`) but is a
@@ -663,6 +776,7 @@ pub(crate) fn greedy_mesh_morph(
         while pos[d] < nd {
             // Build the mask for this slice boundary.
             let mut idx = 0usize;
+            any_water = false;
             for vv in 0..nv {
                 pos[v] = vv;
                 for uu in 0..nu {
@@ -671,6 +785,29 @@ pub(crate) fn greedy_mesh_morph(
                     let b_id = block_at(pos[0] + step[0], pos[1] + step[1], pos[2] + step[2]);
                     let a = ctx.registry.is_solid(a_id);
                     let b = ctx.registry.is_solid(b_id);
+                    // The water face of this pair, if it has one: neither
+                    // cell solid, and the two different (the common pairs --
+                    // air on air, stone on stone -- stop here).
+                    if !a && !b && a_id != b_id {
+                        let (a_pos, b_pos) =
+                            (pos, [pos[0] + step[0], pos[1] + step[1], pos[2] + step[2]]);
+                        let cell = water_face(
+                            ctx.registry.is_water(a_id),
+                            ctx.registry.is_water(b_id),
+                            // `a` is outside the lattice at the -1 boundary,
+                            // `b` at `nd`: there the neighbour says what the
+                            // water faces, not the air `block_at` reads.
+                            (pos[d] == -1).then(|| beside(a_pos[0], a_pos[1], a_pos[2])),
+                            (pos[d] + 1 == nd).then(|| beside(b_pos[0], b_pos[1], b_pos[2])),
+                            d,
+                            |own_is_a: bool| {
+                                let w = if own_is_a { a_pos } else { b_pos };
+                                water_above(w[0], w[1], w[2])
+                            },
+                        );
+                        any_water |= cell.sign != 0;
+                        water_mask[idx] = cell;
+                    }
                     let mut sign = if a == b {
                         0
                     } else if a {
@@ -742,32 +879,12 @@ pub(crate) fn greedy_mesh_morph(
             }
 
             // Greedily merge the mask into quads.
-            let mut j = 0i32;
-            while j < nv {
-                let mut i = 0i32;
-                while i < nu {
-                    let m = mask[(j * nu + i) as usize];
-                    if m.sign == 0 {
-                        i += 1;
-                        continue;
-                    }
-
-                    // Grow the quad width along u, then height along v — only over
-                    // cells with an identical face (same orientation, AO *and* block).
-                    let mut w = 1i32;
-                    while i + w < nu && mask[(j * nu + i + w) as usize] == m {
-                        w += 1;
-                    }
-                    let mut h = 1i32;
-                    'height: while j + h < nv {
-                        for k in 0..w {
-                            if mask[((j + h) * nu + i + k) as usize] != m {
-                                break 'height;
-                            }
-                        }
-                        h += 1;
-                    }
-
+            merge_mask(
+                &mut mask,
+                (nu, nv),
+                NO_CELL,
+                |m| m.sign == 0,
+                |i, j, w, h, m| {
                     push_quad(
                         &mut mesh,
                         d,
@@ -806,16 +923,20 @@ pub(crate) fn greedy_mesh_morph(
                         &may_be_solid,
                         morph_level,
                     );
-
-                    // Consume the merged cells.
-                    for l in 0..h {
-                        for k in 0..w {
-                            mask[((j + l) * nu + i + k) as usize] = NO_CELL;
-                        }
-                    }
-                    i += w;
-                }
-                j += 1;
+                },
+            );
+            // And the water's, the same way; the merge leaves the mask
+            // empty for the next slice.
+            if any_water {
+                merge_mask(
+                    &mut water_mask,
+                    (nu, nv),
+                    NO_WATER_FACE,
+                    |m| m.sign == 0,
+                    |i, j, w, h, m| {
+                        push_water_quad(&mut water, (d, u, v), pos[d], (i, j, w, h), m, scale);
+                    },
+                );
             }
             for l in latent {
                 push_latent_riser(
@@ -832,7 +953,153 @@ pub(crate) fn greedy_mesh_morph(
         }
     }
     mesh.group_by_face();
-    mesh
+    water.group_by_face();
+    NodeMesh {
+        opaque: mesh,
+        water,
+    }
+}
+
+/// Greedily merge a slice's `mask` (`mask[j * nu + i]`) into the largest
+/// rectangles of **equal** cells, widest first along `u` and then as tall as
+/// that width allows along `v`, and hand each to `emit(i, j, w, h, cell)`.
+/// Cells `is_none` says hold no face are skipped; merged cells are set to
+/// `none`, so the mask comes back empty. The one merge, for the opaque mask
+/// and the water mask alike.
+fn merge_mask<C: Copy + PartialEq>(
+    mask: &mut [C],
+    (nu, nv): (i32, i32),
+    none: C,
+    is_none: impl Fn(&C) -> bool,
+    mut emit: impl FnMut(i32, i32, i32, i32, C),
+) {
+    let mut j = 0i32;
+    while j < nv {
+        let mut i = 0i32;
+        while i < nu {
+            let m = mask[(j * nu + i) as usize];
+            if is_none(&m) {
+                i += 1;
+                continue;
+            }
+
+            // Grow the quad width along u, then height along v — only over
+            // cells with an identical face (same orientation, AO *and* block).
+            let mut w = 1i32;
+            while i + w < nu && mask[(j * nu + i + w) as usize] == m {
+                w += 1;
+            }
+            let mut h = 1i32;
+            'height: while j + h < nv {
+                for k in 0..w {
+                    if mask[((j + h) * nu + i + k) as usize] != m {
+                        break 'height;
+                    }
+                }
+                h += 1;
+            }
+
+            emit(i, j, w, h, m);
+
+            // Consume the merged cells.
+            for l in 0..h {
+                for k in 0..w {
+                    mask[((j + l) * nu + i + k) as usize] = none;
+                }
+            }
+            i += w;
+        }
+        j += 1;
+    }
+}
+
+/// The water face between two cells `a` and `b` that are both not solid, `b`
+/// one step along axis `d` from `a` (issue #341, decision 1): a face of the
+/// one that is water, toward the other, when the other is neither water nor
+/// solid. `a_outside`/`b_outside` is the neighbour's word for a cell outside
+/// the lattice ([`Beside`]), which overrides what was read there.
+///
+/// `water_above(own_is_a)` says whether the cell above the water cell is
+/// water as well; where it is not the face is lowered
+/// ([`WATER_SURFACE_DROP_16THS`]) -- except a bottom face, whose corners are
+/// all at the foot of the cell.
+fn water_face(
+    a_is_water: bool,
+    b_is_water: bool,
+    a_outside: Option<Beside>,
+    b_outside: Option<Beside>,
+    d: usize,
+    water_above: impl Fn(bool) -> bool,
+) -> WaterCell {
+    let kind = |is_water: bool, outside: Option<Beside>| match outside {
+        Some(beside) => beside,
+        None if is_water => Beside::Water,
+        None => Beside::Open,
+    };
+    // The face is the water cell's, and only a cell of this lattice has
+    // faces here: water outside it, beside air inside, is the neighbour's to
+    // draw -- drawn here as well it would be blended twice.
+    let sign = match (kind(a_is_water, a_outside), kind(b_is_water, b_outside)) {
+        (Beside::Water, Beside::Open) if a_outside.is_none() => 1i8,
+        (Beside::Open, Beside::Water) if b_outside.is_none() => -1,
+        _ => return NO_WATER_FACE,
+    };
+    // A top face is at the top of its cell, a bottom face at the foot.
+    let lowered = match (d, sign) {
+        (1, 1) => true,
+        (1, _) => false,
+        _ => !water_above(sign == 1),
+    };
+    WaterCell {
+        sign,
+        drop: if lowered {
+            WATER_SURFACE_DROP_16THS as u8
+        } else {
+            0
+        },
+    }
+}
+
+/// Emit one merged quad of the water mesh: [`push_quad`]'s corners and tile
+/// coordinates, as water vertices ([`Vertex::with_drop`]). A top face is
+/// lowered whole, a side face along its upper edge.
+fn push_water_quad(
+    mesh: &mut Mesh,
+    (d, u, v): (usize, usize, usize),
+    plane: i32,
+    (i, j, w, h): (i32, i32, i32, i32),
+    cell: WaterCell,
+    scale: [i32; 3],
+) {
+    let face = Face::from_axis_sign(d, cell.sign);
+    let (verts, uvs, _) = quad_corners(d, u, v, plane, (i, j, w, h), cell.sign, scale);
+    let top = verts.iter().map(|c| c[1]).max().unwrap_or(0);
+    let start = mesh.vertices.len() as u32;
+    for (c, (cu, cv)) in verts.iter().zip(uvs) {
+        let drop = if d == 1 || c[1] == top {
+            cell.drop as u32
+        } else {
+            0
+        };
+        mesh.vertices.push(
+            Vertex::new(
+                (c[0] * scale[0]) as u32,
+                (c[1] * scale[1]) as u32,
+                (c[2] * scale[2]) as u32,
+                // No shade: water is not shaded by its neighbours, and
+                // `water.wgsl` does not read this.
+                3,
+                face,
+                // Water has one texture, which its pipeline knows.
+                0,
+                cu as u32,
+                cv as u32,
+            )
+            .with_drop(drop),
+        );
+    }
+    mesh.indices
+        .extend_from_slice(&[start, start + 1, start + 2, start, start + 2, start + 3]);
 }
 
 /// A riser the morph opens where the mesh as built has none: column `a`
@@ -1294,32 +1561,21 @@ fn wall_ao(
     own
 }
 
-/// Emit one merged quad on the plane `plane` along axis `d`, spanning `w`×`h` cells
-/// in the (`u`,`v`) axes starting at (`i`,`j`), with orientation `sign` (±1), per-corner
-/// AO `ao` (levels 0..=3, corner order c0..c3), and the `block` the quad belongs to
-/// (resolved to a texture layer via `ctx`). `scale[axis]` multiplies that axis's grid
-/// coordinate into local space (>1 for downsampled LOD meshes) -- always an integer, so
-/// the result is always an exact lattice coordinate for the packed [`Vertex`] format.
-#[allow(clippy::too_many_arguments)]
-fn push_quad(
-    mesh: &mut Mesh,
+/// The four corners of a merged quad on the plane `plane` along axis `d`,
+/// spanning `w`×`h` cells in the (`u`,`v`) axes from (`i`,`j`) and facing
+/// `sign`: each corner's lattice position, its tile coordinate, and which
+/// side of the quad it is on along `u` and `v` -- in the order the quad is
+/// wound. What an opaque quad and a water quad have in common.
+#[allow(clippy::type_complexity)]
+fn quad_corners(
     d: usize,
     u: usize,
     v: usize,
     plane: i32,
-    i: i32,
-    j: i32,
-    w: i32,
-    h: i32,
+    (i, j, w, h): (i32, i32, i32, i32),
     sign: i8,
-    ao: [u8; 4],
-    ao_width: [u8; 4],
-    block: BlockId,
-    ctx: &MeshContext,
     scale: [i32; 3],
-    (morph, morph_level): (Morph, u32),
-    parent: Option<(ParentLook, &ParentView)>,
-) {
+) -> ([[i32; 3]; 4], [(i32, i32); 4], [(bool, bool); 4]) {
     let mut base = [0i32; 3];
     base[d] = plane;
     base[u] = i;
@@ -1328,13 +1584,6 @@ fn push_quad(
     du[u] = w;
     let mut dv = [0i32; 3];
     dv[v] = h;
-
-    let face = Face::from_axis_sign(d, sign);
-    let tex_layer = ctx
-        .registry
-        .texture_for_face(block, face)
-        .map(|name| (ctx.layer_of)(name))
-        .unwrap_or(0);
 
     let c0 = base;
     let c1 = [base[0] + du[0], base[1] + du[1], base[2] + du[2]];
@@ -1377,24 +1626,57 @@ fn push_quad(
     let uv3 = tile(0, h);
 
     // (du × dv) points toward +d, so keep that order for +d faces and reverse for -d
-    // faces to stay outward/CCW for back-face culling. AO and UV follow the same reorder.
+    // faces to stay outward/CCW for back-face culling. UV follows the same reorder.
     // Which side of the quad each corner is on, along the sweep axes u and v.
     let (k0, k1, k2, k3) = ((false, false), (true, false), (true, true), (false, true));
-    let (verts, uvs, vao, widths, sides) = if sign == 1 {
-        (
-            [c0, c1, c2, c3],
-            [uv0, uv1, uv2, uv3],
-            [ao[0], ao[1], ao[2], ao[3]],
-            ao_width,
-            [k0, k1, k2, k3],
-        )
+    if sign == 1 {
+        ([c0, c1, c2, c3], [uv0, uv1, uv2, uv3], [k0, k1, k2, k3])
+    } else {
+        ([c0, c3, c2, c1], [uv0, uv3, uv2, uv1], [k0, k3, k2, k1])
+    }
+}
+
+/// Emit one merged quad on the plane `plane` along axis `d`, spanning `w`×`h` cells
+/// in the (`u`,`v`) axes starting at (`i`,`j`), with orientation `sign` (±1), per-corner
+/// AO `ao` (levels 0..=3, corner order c0..c3), and the `block` the quad belongs to
+/// (resolved to a texture layer via `ctx`). `scale[axis]` multiplies that axis's grid
+/// coordinate into local space (>1 for downsampled LOD meshes) -- always an integer, so
+/// the result is always an exact lattice coordinate for the packed [`Vertex`] format.
+#[allow(clippy::too_many_arguments)]
+fn push_quad(
+    mesh: &mut Mesh,
+    d: usize,
+    u: usize,
+    v: usize,
+    plane: i32,
+    i: i32,
+    j: i32,
+    w: i32,
+    h: i32,
+    sign: i8,
+    ao: [u8; 4],
+    ao_width: [u8; 4],
+    block: BlockId,
+    ctx: &MeshContext,
+    scale: [i32; 3],
+    (morph, morph_level): (Morph, u32),
+    parent: Option<(ParentLook, &ParentView)>,
+) {
+    let face = Face::from_axis_sign(d, sign);
+    let tex_layer = ctx
+        .registry
+        .texture_for_face(block, face)
+        .map(|name| (ctx.layer_of)(name))
+        .unwrap_or(0);
+
+    let (verts, uvs, sides) = quad_corners(d, u, v, plane, (i, j, w, h), sign, scale);
+    // AO follows the corners' reorder for a -d face.
+    let (vao, widths) = if sign == 1 {
+        ([ao[0], ao[1], ao[2], ao[3]], ao_width)
     } else {
         (
-            [c0, c3, c2, c1],
-            [uv0, uv3, uv2, uv1],
             [ao[0], ao[3], ao[2], ao[1]],
             [ao_width[0], ao_width[3], ao_width[2], ao_width[1]],
-            [k0, k3, k2, k1],
         )
     };
 
@@ -2240,13 +2522,16 @@ mod tests {
             }
         }
         let mesh_with = |outside: &dyn Fn(i32, i32, i32) -> bool| {
-            chunk.build_mesh_morph(
-                &ctx(&registry),
-                |_, _, _| false,
-                |_, _, _| true,
-                outside,
-                None,
-            )
+            chunk
+                .build_mesh_morph(
+                    &ctx(&registry),
+                    |_, _, _| false,
+                    |_, _, _| true,
+                    outside,
+                    |_, _, _| Beside::Open,
+                    None,
+                )
+                .opaque
         };
         let tops = |m: &Mesh| -> Vec<(i32, i32, u32)> {
             m.vertices
@@ -2516,9 +2801,11 @@ mod tests {
             |_, _, _| false,
             |_, _, _| true,
             |_, _, _| false,
+            |_, _, _| Beside::Open,
             &ctx(&registry),
             Some(&morph),
-        );
+        )
+        .opaque;
         (mesh, morph)
     }
 
@@ -3700,5 +3987,478 @@ mod tests {
             chunk.is_empty(),
             "every cell is air again, just not Uniform"
         );
+    }
+
+    /// Issue #341: the water half of the pass ([`NodeMesh`]).
+    mod water {
+        use super::*;
+        use crate::registry::RenderPass;
+
+        const WATER_NAME: &str = "cubara:water";
+
+        fn material(name: &str, solid: bool, pass: RenderPass) -> (std::path::PathBuf, Material) {
+            (
+                std::path::PathBuf::from(format!("{name}.ron")),
+                Material {
+                    pass,
+                    name: name.to_string(),
+                    solid,
+                    faces: Faces::All("any".to_string()),
+                    shapes: vec![Shape::Full],
+                    drops: DropRule::SameName,
+                    requires_tier: 0,
+                    hardness: Some(1),
+                    interact: Interact::None,
+                },
+            )
+        }
+
+        /// Stone (solid, `BlockId::STONE`), water, and a reed (the block
+        /// `tuft`, named to sort after stone): neither solid nor water,
+        /// which water shows a face toward as it does toward air.
+        fn wet_registry() -> (BlockRegistry, BlockId, BlockId) {
+            let registry = BlockRegistry::from_materials(vec![
+                material("cubara:stone", true, RenderPass::Opaque),
+                material(WATER_NAME, false, RenderPass::Water),
+                material("cubara:tuft", false, RenderPass::Opaque),
+            ])
+            .expect("fixture registry is valid");
+            assert_eq!(registry.id_of("cubara:stone"), Some(BlockId::STONE));
+            let water = registry.id_of(WATER_NAME).expect("water");
+            let reed = registry.id_of("cubara:tuft").expect("reed");
+            assert!(registry.is_water(water) && !registry.is_solid(water));
+            assert!(!registry.is_water(reed) && !registry.is_solid(reed));
+            (registry, water, reed)
+        }
+
+        /// A mesh's quads as `(face, [x0, x1], [y0, y1], [z0, z1])`, sorted.
+        type Quad = (Face, [u32; 2], [u32; 2], [u32; 2]);
+        fn quads(mesh: &Mesh) -> Vec<Quad> {
+            let span = |q: &[Vertex], k: fn(Vertex) -> u32| {
+                let all = q.iter().map(|&v| k(v));
+                [all.clone().min().unwrap(), all.max().unwrap()]
+            };
+            let mut out: Vec<Quad> = mesh
+                .vertices
+                .chunks(4)
+                .map(|q| {
+                    assert!(q.iter().all(|v| v.face() == q[0].face()));
+                    (
+                        q[0].face(),
+                        span(q, Vertex::x),
+                        span(q, Vertex::y),
+                        span(q, Vertex::z),
+                    )
+                })
+                .collect();
+            out.sort_by_key(|&(f, x, y, z)| (f as u32, x, y, z));
+            out
+        }
+
+        fn facing(mesh: &Mesh, face: Face) -> Vec<Quad> {
+            quads(mesh).into_iter().filter(|q| q.0 == face).collect()
+        }
+
+        /// A pool: a stone floor four blocks thick, stone all round, and in
+        /// the middle eight by eight columns of water four deep with air
+        /// over them. The water's only neighbour that is neither water nor
+        /// stone is the air above, so its mesh is the surface and nothing
+        /// else -- one quad, not a face toward the floor or a wall. The
+        /// floor and the walls draw their own faces toward the water, as
+        /// they would toward air.
+        #[test]
+        fn water_shows_a_face_toward_air_and_no_other_way() {
+            let (registry, water, _) = wet_registry();
+            let pool = |x: usize, z: usize| (4..12).contains(&x) && (4..12).contains(&z);
+            let wet = Chunk::from_fn(|x, y, z| match y {
+                0..=3 => BlockId::STONE,
+                4..=7 if pool(x, z) => water,
+                4..=7 => BlockId::STONE,
+                _ => BlockId::AIR,
+            });
+            let mesh = wet.build_node_mesh(&ctx(&registry));
+            assert_eq!(
+                quads(&mesh.water),
+                vec![(Face::PosY, [4, 12], [8, 8], [4, 12])],
+                "the surface, merged, and nothing under it"
+            );
+            assert_eq!(mesh.water.indices.len(), 6);
+            assert!(mesh.water.is_grouped_by_face());
+
+            // The same pool drained: the stone draws what it drew.
+            let dry = Chunk::from_fn(|x, y, z| match y {
+                0..=3 => BlockId::STONE,
+                4..=7 if pool(x, z) => BlockId::AIR,
+                4..=7 => BlockId::STONE,
+                _ => BlockId::AIR,
+            });
+            let drained = dry.build_node_mesh(&ctx(&registry));
+            assert!(drained.water.vertices.is_empty() && drained.water.indices.is_empty());
+            assert_eq!(mesh.opaque.vertices, drained.opaque.vertices);
+            assert_eq!(mesh.opaque.indices, drained.opaque.indices);
+            // Which includes the floor under the water and the four walls
+            // round it.
+            let area = |face: Face, on: fn(&Quad) -> bool| -> u32 {
+                facing(&mesh.opaque, face)
+                    .iter()
+                    .filter(|q| on(q))
+                    .map(|q| {
+                        (q.1[1] - q.1[0]).max(1)
+                            * (q.2[1] - q.2[0]).max(1)
+                            * (q.3[1] - q.3[0]).max(1)
+                    })
+                    .sum()
+            };
+            assert_eq!(
+                area(Face::PosY, |q| q.2 == [4, 4]),
+                8 * 8,
+                "the pool's floor"
+            );
+            assert_eq!(area(Face::PosX, |q| q.1 == [4, 4]), 4 * 8, "its -x wall");
+            // And `build_mesh` is that opaque mesh.
+            assert_eq!(
+                wet.build_mesh(&ctx(&registry)).vertices,
+                mesh.opaque.vertices
+            );
+        }
+
+        /// The done-when's own case: one cell of water with one of stone
+        /// beside it. Between the two the stone has its face, toward the
+        /// water, and the water has none; the water's other five sides are
+        /// open and drawn.
+        #[test]
+        fn between_water_and_stone_the_face_is_the_stones() {
+            let (registry, water, _) = wet_registry();
+            let mut chunk = empty();
+            chunk.set(5, 5, 5, water);
+            chunk.set(6, 5, 5, BlockId::STONE);
+            let mesh = chunk.build_node_mesh(&ctx(&registry));
+
+            let stone = quads(&mesh.opaque);
+            assert_eq!(stone.len(), 6, "every face of the stone");
+            assert!(stone.contains(&(Face::NegX, [6, 6], [5, 6], [5, 6])));
+
+            let wet = quads(&mesh.water);
+            assert_eq!(wet.len(), 5);
+            assert!(
+                facing(&mesh.water, Face::PosX).is_empty(),
+                "no water face against the stone"
+            );
+            for face in [Face::NegX, Face::PosY, Face::NegY, Face::PosZ, Face::NegZ] {
+                assert_eq!(facing(&mesh.water, face).len(), 1, "{face:?}");
+            }
+        }
+
+        /// Water shows through a reed as it does through air: a block that
+        /// is neither water nor solid.
+        #[test]
+        fn water_shows_a_face_toward_a_block_that_is_neither_water_nor_solid() {
+            let (registry, water, reed) = wet_registry();
+            let mut chunk = empty();
+            chunk.set(5, 5, 5, water);
+            chunk.set(6, 5, 5, reed);
+            chunk.set(4, 5, 5, water);
+            let mesh = chunk.build_node_mesh(&ctx(&registry));
+            assert_eq!(
+                facing(&mesh.water, Face::PosX),
+                vec![(Face::PosX, [6, 6], [5, 6], [5, 6])],
+                "toward the reed, and not between the two cells of water"
+            );
+            assert!(facing(&mesh.water, Face::NegX)
+                .iter()
+                .all(|q| q.1 == [4, 4]));
+            assert!(mesh.opaque.vertices.is_empty(), "a reed is not solid");
+        }
+
+        /// Decision 2. A column of water three cells tall standing in air.
+        /// Its top face is lowered whole; of its sides, the top cell's upper
+        /// edge is and nothing else; its bottom face is not.
+        #[test]
+        fn the_surface_is_lowered_and_the_upper_edge_of_the_sides_under_it() {
+            let (registry, water, _) = wet_registry();
+            let mut chunk = empty();
+            for y in 4..7 {
+                chunk.set(5, y, 5, water);
+            }
+            let mesh = chunk.build_node_mesh(&ctx(&registry)).water;
+            let drop = WATER_SURFACE_DROP_16THS;
+            assert_eq!(drop, 2, "issue #341 decision 2");
+            for v in &mesh.vertices {
+                let want = match v.face() {
+                    Face::PosY => drop,
+                    Face::NegY => 0,
+                    // A side: only the corners on the column's top.
+                    _ if v.y() == 7 => drop,
+                    _ => 0,
+                };
+                assert_eq!(v.drop_16ths(), want, "{:?} at y {}", v.face(), v.y());
+            }
+            // Every vertex is where its cell's corner is: the drop is beside
+            // the position, not in it.
+            assert_eq!(
+                facing(&mesh, Face::PosY),
+                vec![(Face::PosY, [5, 6], [7, 7], [5, 6])]
+            );
+            assert_eq!(
+                facing(&mesh, Face::NegY),
+                vec![(Face::NegY, [5, 6], [4, 4], [5, 6])]
+            );
+            // No face between two cells of the column.
+            assert_eq!(
+                facing(&mesh, Face::PosY).len() + facing(&mesh, Face::NegY).len(),
+                2
+            );
+            // Nothing but the drop, where an opaque vertex has its extras.
+            for v in &mesh.vertices {
+                assert_eq!(v.corner(), (false, false));
+                assert_eq!(v.ao_width_log2(), 0);
+                assert_eq!(v.parent(), None);
+                assert!(!v.is_latent());
+                assert_eq!(v.tex_layer(), 0);
+            }
+        }
+
+        /// Water under a ceiling has no top face -- the stone above draws
+        /// its underside -- but its surface is still where the cell above is
+        /// not water, so its sides stop short of the ceiling.
+        #[test]
+        fn under_a_ceiling_the_sides_are_lowered_and_there_is_no_top_face() {
+            let (registry, water, _) = wet_registry();
+            let mut chunk = empty();
+            chunk.set(5, 5, 5, water);
+            chunk.set(5, 6, 5, BlockId::STONE);
+            let mesh = chunk.build_node_mesh(&ctx(&registry));
+            assert!(facing(&mesh.water, Face::PosY).is_empty());
+            for v in &mesh.water.vertices {
+                let side = !matches!(v.face(), Face::PosY | Face::NegY);
+                let want = if side && v.y() == 6 {
+                    WATER_SURFACE_DROP_16THS
+                } else {
+                    0
+                };
+                assert_eq!(v.drop_16ths(), want);
+            }
+            assert!(facing(&mesh.opaque, Face::NegY).contains(&(
+                Face::NegY,
+                [5, 6],
+                [6, 6],
+                [5, 6]
+            )));
+        }
+
+        /// Decision 2's merge key. Up a column the top cell's side is
+        /// lowered and the ones under it are not, so it is its own quad;
+        /// along a row a cell with water over it is not lowered and its
+        /// neighbour with air over it is, so they are two.
+        #[test]
+        fn faces_with_different_drops_never_merge() {
+            let (registry, water, _) = wet_registry();
+            // Two columns side by side along x: the first one cell tall, the
+            // second two.
+            let mut chunk = empty();
+            chunk.set(5, 5, 5, water);
+            chunk.set(6, 5, 5, water);
+            chunk.set(6, 6, 5, water);
+            let mesh = chunk.build_node_mesh(&ctx(&registry)).water;
+            assert_eq!(
+                facing(&mesh, Face::NegZ),
+                vec![
+                    (Face::NegZ, [5, 6], [5, 6], [5, 5]),
+                    (Face::NegZ, [6, 7], [5, 6], [5, 5]),
+                    (Face::NegZ, [6, 7], [6, 7], [5, 5]),
+                ],
+                "the lower row in two, and the upper cell apart from the one under it"
+            );
+            // Where the drops are equal the faces do merge: a slab of water
+            // one cell deep has one quad a side.
+            let slab = Chunk::from_fn(|_, y, _| if y == 3 { water } else { BlockId::AIR });
+            let mesh = slab.build_node_mesh(&ctx(&registry)).water;
+            assert_eq!(quads(&mesh).len(), 6);
+            // And a deep one two: the row that holds the surface, and all
+            // the rows under it together.
+            let deep = Chunk::from_fn(|_, y, _| if y <= 9 { water } else { BlockId::AIR });
+            let mesh = deep.build_node_mesh(&ctx(&registry)).water;
+            assert_eq!(
+                facing(&mesh, Face::PosX),
+                vec![
+                    (Face::PosX, [16, 16], [0, 9], [0, 16]),
+                    (Face::PosX, [16, 16], [9, 10], [0, 16]),
+                ]
+            );
+        }
+
+        /// A node full of water. On its own it is a block of water in air:
+        /// six sides. In a sea it has water on every side and below, and air
+        /// above: the surface only -- no sheet of water between it and the
+        /// node beside it. Under more water it draws nothing at all, and a
+        /// bank beside it takes that side away too.
+        #[test]
+        fn at_a_nodes_border_the_neighbour_says_what_the_water_faces() {
+            let (registry, water, _) = wet_registry();
+            let chunk = uniform(water);
+            let n = Chunk::SIZE as i32;
+            let mesh_with = |beside: &dyn Fn(i32, i32, i32) -> Beside| {
+                chunk
+                    .build_mesh_morph(
+                        &ctx(&registry),
+                        |_, _, _| false,
+                        |_, _, _| true,
+                        |_, _, _| false,
+                        beside,
+                        None,
+                    )
+                    .water
+            };
+
+            let alone = mesh_with(&|_, _, _| Beside::Open);
+            for face in Face::DRAW_ORDER {
+                let want = if matches!(face, Face::PosY | Face::NegY) {
+                    1
+                } else {
+                    2
+                };
+                assert_eq!(facing(&alone, face).len(), want, "{face:?}");
+            }
+            assert_eq!(
+                chunk.build_node_mesh(&ctx(&registry)).water.vertices,
+                alone.vertices
+            );
+
+            let in_a_sea = mesh_with(&|_, y, _| if y == n { Beside::Open } else { Beside::Water });
+            assert_eq!(
+                quads(&in_a_sea),
+                vec![(Face::PosY, [0, 16], [16, 16], [0, 16])],
+                "the surface and no wall of water"
+            );
+            assert!(in_a_sea
+                .vertices
+                .iter()
+                .all(|v| v.drop_16ths() == WATER_SURFACE_DROP_16THS));
+
+            let deep = mesh_with(&|_, _, _| Beside::Water);
+            assert!(deep.vertices.is_empty() && deep.indices.is_empty());
+
+            // Air on the +x side, under more water: that side is one quad,
+            // and its upper edge is not a surface.
+            let beside_air =
+                mesh_with(&|x, _, _| if x == n { Beside::Open } else { Beside::Water });
+            assert_eq!(
+                quads(&beside_air),
+                vec![(Face::PosX, [16, 16], [0, 16], [0, 16])]
+            );
+            assert!(beside_air.vertices.iter().all(|v| v.drop_16ths() == 0));
+
+            // A bank on the -x side of the sea: nothing more than the sea's.
+            let banked = mesh_with(&|x, y, _| {
+                if y == n {
+                    Beside::Open
+                } else if x == -1 {
+                    Beside::Solid
+                } else {
+                    Beside::Water
+                }
+            });
+            assert_eq!(quads(&banked), quads(&in_a_sea));
+
+            // Every cell asked about is one step outside on one axis.
+            mesh_with(&|x, y, z| {
+                let out = [x, y, z].iter().filter(|&&c| c == -1 || c == n).count();
+                let within = [x, y, z].iter().filter(|&&c| (0..n).contains(&c)).count();
+                assert_eq!((out, within), (1, 2), "asked about ({x}, {y}, {z})");
+                Beside::Open
+            });
+        }
+
+        /// The face between water and air is the water cell's, so the node
+        /// that holds the water draws it. A node with air at its border and
+        /// its neighbour's water beyond draws nothing there -- drawn by
+        /// both, the face would be blended twice.
+        #[test]
+        fn a_node_does_not_draw_its_neighbours_water() {
+            let none = |_: bool| false;
+            // `a` outside and water, `b` inside and open, and the mirror.
+            assert!(water_face(false, false, Some(Beside::Water), None, 0, none) == NO_WATER_FACE);
+            assert!(water_face(false, false, None, Some(Beside::Water), 2, none) == NO_WATER_FACE);
+            // The same pairs with the water inside are faces.
+            assert_eq!(
+                water_face(true, false, None, Some(Beside::Open), 0, none).sign,
+                1
+            );
+            assert_eq!(
+                water_face(false, true, Some(Beside::Open), None, 2, none).sign,
+                -1
+            );
+            // And what the neighbour says overrides the air read there.
+            assert!(water_face(true, false, None, Some(Beside::Water), 0, none) == NO_WATER_FACE);
+            assert!(water_face(true, false, None, Some(Beside::Solid), 0, none) == NO_WATER_FACE);
+
+            // Through the mesher: a reed at the border, so the pair is not
+            // air on air, and water said to be beyond it.
+            let (registry, _, reed) = wet_registry();
+            let mut chunk = empty();
+            chunk.set(0, 5, 5, reed);
+            chunk.set(15, 5, 5, reed);
+            let mesh = chunk.build_mesh_morph(
+                &ctx(&registry),
+                |_, _, _| false,
+                |_, _, _| true,
+                |_, _, _| false,
+                |_, _, _| Beside::Water,
+                None,
+            );
+            assert!(mesh.water.vertices.is_empty() && mesh.is_empty());
+        }
+
+        /// A coarse lattice: cells two blocks wide on block rows. The water
+        /// mesh is in blocks like the opaque one, a cell's face two tiles
+        /// wide, and the surface is lowered by the same two sixteenths of a
+        /// block whatever the cell's width.
+        #[test]
+        fn a_coarse_lattice_has_its_water_in_blocks() {
+            let (registry, water, _) = wet_registry();
+            let mesh = greedy_mesh_morph(
+                [4, 8, 4],
+                [2, 1, 2],
+                |x, y, z| {
+                    let inside = (0..4).contains(&x) && (0..8).contains(&y) && (0..4).contains(&z);
+                    match y {
+                        _ if !inside => BlockId::AIR,
+                        0..=1 => BlockId::STONE,
+                        2..=4 if x < 2 => water,
+                        _ => BlockId::AIR,
+                    }
+                },
+                |_, _, _| false,
+                |_, _, _| true,
+                |_, _, _| false,
+                |_, _, _| Beside::Water,
+                &ctx(&registry),
+                None,
+            )
+            .water;
+            assert_eq!(
+                quads(&mesh),
+                vec![
+                    // Toward the dry half: the rows under the surface, and
+                    // the row that holds it.
+                    (Face::PosX, [4, 4], [2, 4], [0, 8]),
+                    (Face::PosX, [4, 4], [4, 5], [0, 8]),
+                    (Face::PosY, [0, 4], [5, 5], [0, 8]),
+                ]
+            );
+            let top: Vec<&Vertex> = mesh
+                .vertices
+                .iter()
+                .filter(|v| v.face() == Face::PosY)
+                .collect();
+            assert!(top
+                .iter()
+                .all(|v| v.drop_16ths() == WATER_SURFACE_DROP_16THS));
+            assert_eq!(
+                top.iter().map(|v| (v.u(), v.v())).max(),
+                Some((8, 4)),
+                "one tile per block: 8 along z, 4 along x"
+            );
+        }
     }
 }

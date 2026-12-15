@@ -98,6 +98,7 @@ fn slab(
         trees: Vec::new(),
         tree_model: TreeModel::Oak,
         rise,
+        water: None,
     }
 }
 

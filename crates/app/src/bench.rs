@@ -393,6 +393,16 @@ pub fn run(
     // moves it exactly as the window does if the camera strays far enough
     // (an orbit around a region near a grid line can).
     let mut anchor = cubara_render::anchor::anchor_for(glam::Vec3::from(eyes[0]).as_dvec3());
+    // The water of the same nodes (issue #341), in its own arena, before the
+    // chunk arena takes them.
+    let mut water = cubara_render::WaterArena::from_meshed(
+        &device,
+        &queue,
+        anchor,
+        visible_meshed
+            .iter()
+            .filter_map(|n| n.water.as_ref().map(|w| (n.id, n.origin, w))),
+    );
     let mut arena = ChunkArena::from_meshed(&device, &queue, multi_draw, anchor, visible_meshed);
     let mut trees = TreeArena::new(cubara_render::TreeShapes::of(&load_structures()), anchor);
     for node in tree_data {
@@ -419,6 +429,14 @@ pub fn run(
             (Some(hole), far_view)
         }
         _ => (None, None),
+    };
+    // The frame's view of the water (issue #341): opaque by the voxels' edge
+    // where a far terrain takes over there, as in the game. The eye is taken
+    // to be in the air: the bench does not ask the world, and none of its
+    // eyes is in the sea.
+    let water_view = cubara_render::WaterView {
+        under_water: false,
+        join: hole.is_some().then(|| (radius * 16) as f32),
     };
     // The trees on it (issue #433 item 1), as the game draws them -- or none,
     // for `--far-trees off`.
@@ -530,6 +548,7 @@ pub fn run(
         &tex_view,
         &tex_sampler,
         tree_models,
+        mesh_assets.water_layer(),
     );
 
     // Offscreen colour target (the window's equivalent is the surface texture).
@@ -600,6 +619,7 @@ pub fn run(
             pose.eye,
             &queue,
             arena,
+            &mut water,
             trees,
             far.as_mut(),
         );
@@ -693,6 +713,10 @@ pub fn run(
                 health: None,
                 hotbar: None,
                 panel: None,
+                water: Some(cubara_render::WaterFrame {
+                    arena: &water,
+                    view: water_view,
+                }),
                 crosshair: false,
                 gpu_timestamps: gpu_slot.map(|slot| gpu_timer.unwrap().timestamps(slot)),
             },

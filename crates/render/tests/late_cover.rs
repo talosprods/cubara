@@ -70,6 +70,7 @@ fn meshed(built: BuiltNode) -> Option<MeshedNode> {
         scale: geometry.scale,
         mesh: geometry.mesh,
         late_cover: geometry.late_cover,
+        water: None,
         local_aabb: geometry.local_aabb,
         trees: built
             .trees

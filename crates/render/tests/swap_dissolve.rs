@@ -91,6 +91,7 @@ fn hill(
         trees: Vec::new(),
         tree_model: TreeModel::Oak,
         rise,
+        water: None,
     }
 }
 
