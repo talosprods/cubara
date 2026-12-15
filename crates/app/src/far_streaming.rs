@@ -804,7 +804,7 @@ type EnvelopeJob = (u64, WorldGen, PatchKey);
 
 /// What a worker does next.
 enum Work {
-    Patch(Job),
+    Patch(Box<Job>),
     Envelope(EnvelopeJob),
 }
 
@@ -890,7 +890,7 @@ impl Pool {
                     .spawn(move || {
                         while let Some(work) = next_job(&queues) {
                             let (generation, gen, key, blocks, far_trees) = match work {
-                                Work::Patch(job) => job,
+                                Work::Patch(job) => *job,
                                 Work::Envelope((generation, gen, key)) => {
                                     // As slow as the patch it belongs to.
                                     let mut envelope = far::envelope_of(&gen, key);
@@ -994,7 +994,7 @@ fn next_job(queues: &(Mutex<Queues>, Condvar)) -> Option<Work> {
             return Some(Work::Envelope(job));
         }
         if let Some(job) = q.take() {
-            return Some(Work::Patch(job));
+            return Some(Work::Patch(Box::new(job)));
         }
         q = wake.wait(q).expect("far queues");
     }
@@ -5433,5 +5433,49 @@ mod tests {
         // A late merge: the finer patch drawn while its parent is wanted.
         let merged: HashSet<PatchKey> = [parent].into_iter().collect();
         assert_eq!(at(beside, &merged, rest.drawn, rest), None);
+    }
+
+    /// Measurement, not a check (#478): what a patch costs the far worker
+    /// to generate (`generate`: no envelope), and what its envelope costs
+    /// when the patch is to stand in (`envelope_of`: run once, by a worker,
+    /// only for a patch that stands in), in milliseconds, the median of
+    /// five over four patches. Before this issue's change `generate` was
+    /// the sum of the two. Release only; quiet machine:
+    ///
+    /// ```text
+    /// cargo test --release -p cubara --bin cubara envelope_cost_report -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "a measurement: prints the milliseconds a patch costs"]
+    fn envelope_cost_report() {
+        use std::time::Instant;
+        let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
+        let median = |mut v: Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        for level in far::FINEST_LEVEL..far::FINEST_LEVEL + 5 {
+            let (mut whole, mut env) = (Vec::new(), Vec::new());
+            for (x, z) in [(8, 8), (-848, 4832), (5000, -3000), (-20_000, 9000)] {
+                let key = PatchKey::containing(level, x, z);
+                for _ in 0..5 {
+                    let t = Instant::now();
+                    let patch = far::generate(&gen, key);
+                    whole.push(t.elapsed().as_secs_f64() * 1e3);
+                    std::hint::black_box(&patch);
+                    let t = Instant::now();
+                    let envelope = far::envelope_of(&gen, key);
+                    env.push(t.elapsed().as_secs_f64() * 1e3);
+                    std::hint::black_box(envelope);
+                }
+            }
+            let (w, e) = (median(whole), median(env));
+            println!(
+                "ENVELOPE_COST level {level} (quads of {}): generate {w:.2} ms, the envelope \
+                 of a patch that stands in {e:.2} ms ({:.0}% of what generate cost before)",
+                far::PatchKey::new(level, 0, 0).quad(),
+                100.0 * e / (w + e),
+            );
+        }
     }
 }

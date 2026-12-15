@@ -2188,54 +2188,6 @@ mod measure {
         assert!(raised > 0, "no quad of the strip rises");
     }
 
-    /// Measurement, not a check (#478): what a patch costs the far worker
-    /// to generate (`generate`: no envelope), and what its envelope costs
-    /// when the patch is to stand in (`envelope_of`: run once, by a worker,
-    /// only for a patch that stands in), in milliseconds, the median of
-    /// five over four patches. Before this issue's change `generate` was
-    /// the sum of the two. Release only; quiet machine:
-    ///
-    /// ```text
-    /// cargo test --release -p cubara-world --lib envelope_cost_report -- --ignored --nocapture
-    /// ```
-    #[test]
-    #[ignore = "a measurement: prints the milliseconds a patch costs"]
-    fn envelope_cost_report() {
-        use std::time::Instant;
-        let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
-        let median = |mut v: Vec<f64>| {
-            v.sort_by(f64::total_cmp);
-            v[v.len() / 2]
-        };
-        for level in FINEST_LEVEL..FINEST_LEVEL + 5 {
-            let (mut whole, mut env) = (Vec::new(), Vec::new());
-            for (x, z) in [(8, 8), (-848, 4832), (5000, -3000), (-20_000, 9000)] {
-                let key = PatchKey::containing(level, x, z);
-                for _ in 0..5 {
-                    let t = Instant::now();
-                    let patch = generate(&gen, key);
-                    whole.push(t.elapsed().as_secs_f64() * 1e3);
-                    std::hint::black_box(&patch);
-                    let t = Instant::now();
-                    let envelope = envelope_of(&gen, key);
-                    env.push(t.elapsed().as_secs_f64() * 1e3);
-                    std::hint::black_box(envelope);
-                }
-            }
-            let (w, e) = (median(whole), median(env));
-            println!(
-                "ENVELOPE_COST level {level} (quads of {}): generate {w:.2} ms, the envelope \
-                 of a patch that stands in {e:.2} ms ({:.0}% of what generate cost before)",
-                key_quad(level),
-                100.0 * e / (w + e),
-            );
-        }
-    }
-
-    fn key_quad(level: u32) -> i64 {
-        PatchKey::new(level, 0, 0).quad()
-    }
-
     /// Measurement, not a check: triangles per level, the smooth surface
     /// (2,312 a patch, skirt included) against the blocks, over everything
     /// the three eyes select at High.

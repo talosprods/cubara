@@ -844,7 +844,12 @@ fn the_games_far_streaming_stands_in_on_the_envelope_and_rests_again() {
     );
     assert_eq!(far.standing_in(), 0, "nothing waits yet: nothing stands in");
     let mut tally = Uploaded::default();
-    far.update_lapped(&mut game.renderer, eye, VoxelBox::settled(hole_in_blocks(before)), &mut tally);
+    far.update_lapped(
+        &mut game.renderer,
+        eye,
+        VoxelBox::settled(hole_in_blocks(before)),
+        &mut tally,
+    );
     assert_eq!(tally.0, 0, "a resting frame uploads or frees far terrain");
     assert_eq!(
         far.envelopes_held(),
