@@ -1558,6 +1558,10 @@ pub struct FarStreaming {
     /// and how: uploaded with the faces they stand in with instead of their
     /// resting ones. Empty at rest.
     standing_in: HashMap<PatchKey, StandsIn>,
+    /// Patches no worker is asked for, so a test can hold a stand-in back
+    /// (`strip_standin`): asked for and cancelled again on every frame.
+    #[cfg(test)]
+    withheld: HashSet<PatchKey>,
     /// The blocks the stand-in's trees grow from ([`with_trees`](Self::with_trees)):
     /// `None`, no trees.
     blocks: Option<TerrainBlocks>,
@@ -1623,6 +1627,8 @@ impl FarStreaming {
             slots: HashMap::new(),
             standin_slots: HashMap::new(),
             standing_in: HashMap::new(),
+            #[cfg(test)]
+            withheld: HashSet::new(),
             uploads: Uploads::default(),
             blocks: None,
             trees: HashMap::new(),
@@ -1793,6 +1799,20 @@ impl FarStreaming {
         self.plan.reselect();
     }
 
+    /// Never generate `keys` (or generate them again once this is called
+    /// with fewer): what holds a stand-in back in a test.
+    #[cfg(test)]
+    pub fn withhold(&mut self, keys: impl IntoIterator<Item = PatchKey>) {
+        self.withheld = keys.into_iter().collect();
+    }
+
+    /// How many drawn patches stand in on their envelope now
+    /// ([`stands_in`]).
+    #[cfg(test)]
+    pub fn standing_in(&self) -> usize {
+        self.standing_in.len()
+    }
+
     /// Bring the far terrain in line with the camera at `eye` and the
     /// voxels' box: take in what has been generated, work the selection out
     /// again if the eye has moved or new patches arrived, ask for what is
@@ -1837,7 +1857,8 @@ impl FarStreaming {
         });
         let eye64 = eye.map(|v| v as f64);
         let slots = &self.slots;
-        let step = self.plan.step(eye64, renderer.size().1, voxels, || {
+        #[cfg_attr(not(test), allow(unused_mut))]
+        let mut step = self.plan.step(eye64, renderer.size().1, voxels, || {
             slots.keys().copied().collect()
         });
         self.uploads.follow(&self.plan);
@@ -1900,6 +1921,17 @@ impl FarStreaming {
             Count::FarAsks,
             (step.promote.len() + step.request.len() + step.prefetch.len()) as u64,
         );
+        #[cfg(test)]
+        {
+            let mut kept = Vec::new();
+            for list in [&mut step.promote, &mut step.request, &mut step.prefetch] {
+                let (held, rest): (Vec<_>, Vec<_>) =
+                    list.drain(..).partition(|k| self.withheld.contains(k));
+                *list = rest;
+                kept.extend(held);
+            }
+            self.plan.cancelled(&kept);
+        }
         // What no worker has taken of what is of no use any more is not
         // generated (#465).
         let cancelled = self.pool.cancel(&step.cancel);
