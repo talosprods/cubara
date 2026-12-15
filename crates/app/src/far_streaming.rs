@@ -641,6 +641,29 @@ pub fn standin_trees<'a>(
     crate::streaming::tree_placements(&trees)
 }
 
+/// The most patches that begin to stand in on one frame
+/// ([`FarStreaming::restand`]). **Chosen, not derived**: the frame the
+/// voxels' box moves starts 52 at once, some 2 ms of meshing on the M3
+/// (§9.28). Measured on the x10 slow flight, one run each: 12 and 24 read
+/// one FLICKER frame (1 px), 36 and unbudgeted read none -- 36 is the
+/// smallest that does, and it takes that frame down to some 1.4 ms.
+const STARTS_PER_FRAME: usize = 36;
+
+/// **Which of the patches that are to start standing in start this frame**:
+/// the `budget` nearest the eye (the patch's centre; the key breaks a tie),
+/// nearest first. The rest are asked again next frame.
+fn schedule_starts(keys: &[PatchKey], eye: [f64; 3], budget: usize) -> Vec<PatchKey> {
+    let distance = |k: &PatchKey| {
+        let [ox, oz] = k.origin().map(|o| o as f64);
+        let half = k.size() as f64 / 2.0;
+        (ox + half - eye[0]).powi(2) + (oz + half - eye[2]).powi(2)
+    };
+    let mut order: Vec<PatchKey> = keys.to_vec();
+    order.sort_by(|a, b| distance(a).total_cmp(&distance(b)).then(a.cmp(b)));
+    order.truncate(budget);
+    order
+}
+
 /// How many levels above a patch asked for a drawn patch is looked for, to
 /// work its envelope out ahead of the standing in. **Chosen, not derived**:
 /// the patch's parent, and the levels a late merge skips.
@@ -2111,7 +2134,7 @@ impl FarStreaming {
                 None => {}
             }
         }
-        self.restand(renderer, voxels, hole, laps);
+        self.restand(renderer, eye64, voxels, hole, laps);
         laps.lap(Phase::FarInserts);
     }
 
@@ -2125,6 +2148,7 @@ impl FarStreaming {
     fn restand(
         &mut self,
         renderer: &mut Renderer,
+        eye: [f64; 3],
         voxels: VoxelBox,
         hole: Hole,
         laps: &mut impl Laps,
@@ -2149,10 +2173,33 @@ impl FarStreaming {
             .map(|&key| (key, stands_in(key, wanted, hole, voxels)))
             .filter(|(key, now)| standing_in.get(key).copied() != *now)
             .collect();
+        // At most [`STARTS_PER_FRAME`] patches begin to stand in on a frame,
+        // the nearest the eye first: each is a mesh and an upload on the
+        // main thread. Until something finer arrives nothing replaces a
+        // patch, so the rest start on the frames after.
+        let starting: Vec<PatchKey> = changed
+            .iter()
+            .filter(|(key, now)| {
+                now.is_some()
+                    && self
+                        .plan
+                        .patch(*key)
+                        .is_some_and(PatchHeights::has_envelope)
+            })
+            .map(|(key, _)| *key)
+            .collect();
+        let allowed: HashSet<PatchKey> = schedule_starts(&starting, eye, STARTS_PER_FRAME)
+            .into_iter()
+            .collect();
         for (key, now) in changed {
             let Some(patch) = self.plan.patch(key) else {
                 continue;
             };
+            if now.is_some() && patch.has_envelope() && !allowed.contains(&key) {
+                // Next frame's, and until then not settled.
+                unresolved = true;
+                continue;
+            }
             // A patch is first to stand in: its envelope is worked out by a
             // worker, ahead of everything else, and it stands in on the
             // frame after it arrives. Not at rest: nothing asks.
@@ -2210,6 +2257,46 @@ fn face_bytes(faces: &[FarFace]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **No more than [`STARTS_PER_FRAME`] patches start standing in on a
+    /// frame**, nearest the eye first, all within `ceil(n / budget)` frames.
+    #[test]
+    fn at_most_a_budget_of_patches_start_standing_in_on_a_frame_nearest_the_eye_first() {
+        let eye = [100.0, 50.0, -40.0];
+        let mut left: Vec<PatchKey> = (0..52)
+            .map(|n| PatchKey::new(4, (n * 7) % 13 - 6, (n * 5) % 11 - 5))
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        left.sort();
+        let n = left.len();
+        let dist = |k: &PatchKey| {
+            let [ox, oz] = k.origin().map(|o| o as f64);
+            let h = k.size() as f64 / 2.0;
+            (ox + h - eye[0]).powi(2) + (oz + h - eye[2]).powi(2)
+        };
+        let (mut frames, mut started, mut last) = (0, Vec::new(), 0.0f64);
+        while !left.is_empty() {
+            let now = schedule_starts(&left, eye, STARTS_PER_FRAME);
+            assert!(now.len() <= STARTS_PER_FRAME, "{} on one frame", now.len());
+            assert!(!now.is_empty(), "nothing starts and some are left");
+            // Nearest first within a frame, and no later one nearer than an
+            // earlier frame's farthest.
+            for k in &now {
+                assert!(dist(k) >= last, "{k:?} started after a farther one");
+                last = dist(k);
+            }
+            left.retain(|k| !now.contains(k));
+            started.extend(now);
+            frames += 1;
+        }
+        assert_eq!(started.len(), n, "all of them start");
+        assert_eq!(
+            frames,
+            n.div_ceil(STARTS_PER_FRAME),
+            "within ceil(n / budget) frames"
+        );
+    }
 
     /// **A patch comes from the far pool with its upload made ready**
     /// (#454): the main thread only writes it. What the worker hands over

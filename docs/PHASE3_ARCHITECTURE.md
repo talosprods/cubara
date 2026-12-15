@@ -6484,12 +6484,19 @@ its quads there (`StandsIn::Strip`).
   stands in); 125 frames in all start any. One `faces_standing_in` takes
   0.04 ms on average (0.11 ms at most, levels 3 and 4 alike), so the worst
   frame costs **about 1.5 to 2 ms** on the main thread -- over the ~1 ms
-  asked. **Proposal, not built:** a budget of some 12 starts a frame, the
-  nearest the eye first (the rest keep resting a few frames, which is what
-  the envelope's wait already does), or better, the worker that works the
-  envelope out also meshes the whole-patch case (`Finer`, which does not
-  depend on the voxels' box) and hands over the faces; the main thread
-  then only uploads.
+  asked. **Built: a budget** (`STARTS_PER_FRAME`, `schedule_starts`): at most
+  that many patches start standing in on a frame, the nearest the eye first,
+  the rest on the frames after (the skip does not count the walk settled
+  while starts are left); going back to rest only uploads and is not
+  budgeted. The first try, 12 (about 0.5 ms, five frames), and 24 each read
+  **one FLICKER frame (1 px) on the x10 slow flight** (one run each; 36 and
+  no budget read none, x1 reads none), so the budget is **36**, the smallest
+  measured that reads 0: the box-move frame comes down from about 2 ms to
+  about 1.4 ms, not to 0.5. **The alternative, not built:** the worker that
+  works the envelope out also meshes the whole-patch case (`Finer`, which
+  does not depend on the voxels' box) and hands over the faces, so the main
+  thread only uploads; that, not a smaller budget, is what takes the move
+  frame under 1 ms without costing a frame of flicker.
 - *While something stands in:* one `far::mesh` of the patch on the main
   thread and one upload when it begins, the same when it ends (the
   resting upload is kept, so only the write). A raised patch merges fewer
