@@ -2825,6 +2825,34 @@ mod tests {
         );
     }
 
+    /// **The game's frame is told that depth** (issue #341, decision 7):
+    /// [`NodeStreaming::water_view`] is where the game and a flight take
+    /// their view of the water from. Five cells of water high in the air and
+    /// the eye in the lowest: without the depth the haze would stay the
+    /// surface's however deep the eye went, and no other test would say so.
+    #[test]
+    fn the_games_view_of_the_water_carries_the_eyes_depth() {
+        let s = real_streaming();
+        let blocks = s.blocks();
+        let mut world = World::new();
+        for y in 300..=304 {
+            world.set_block(4, y, 4, blocks.water);
+        }
+        let surface = 305.0 - cubara_voxel::WATER_SURFACE_DROP_16THS as f64 / 16.0;
+        let eye = glam::DVec3::new(4.5, 300.5, 4.5);
+        let under = s.water_view(&world, blocks, eye, false);
+        assert!(under.under_water);
+        let want = (surface - eye.y) as f32;
+        assert!(
+            (under.depth - want).abs() < 1.0e-5,
+            "{} vs {want}",
+            under.depth
+        );
+        let above = s.water_view(&world, blocks, eye + glam::DVec3::Y * 6.0, false);
+        assert!(!above.under_water);
+        assert_eq!(above.depth, 0.0);
+    }
+
     #[test]
     fn the_eye_is_under_water_below_the_surface_it_sees() {
         // Water in the column x = z = 0 from y = 10 up to and with y = 19.
