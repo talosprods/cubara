@@ -2070,6 +2070,40 @@ impl WorldGen {
         Self::top_over(&|x, z| self.column_top(x, z), x0, z0, w, n)
     }
 
+    /// [`cell_top_sampled`](Self::cell_top_sampled), and **the cell's water
+    /// top**: the highest [`Column::water_top`] among the same sample
+    /// columns, `None` where every one of them is dry -- a coarse cell's
+    /// own rule ([`CellGround::water_top`], which this is for `n >= w`).
+    /// Read off the column records the top is made from, in the one pass
+    /// over them ([`top_over`](Self::top_over)): the water costs no column
+    /// more. What a far quad is water or ground by (issue #342).
+    pub fn cell_top_and_water_sampled(
+        &self,
+        x0: i32,
+        z0: i32,
+        w: i32,
+        n: i32,
+    ) -> (i32, Option<i32>) {
+        let side = w.max(1);
+        let water = std::cell::Cell::new(None);
+        let top = Self::top_over(
+            &|x, z| {
+                let column = self.column(x, z);
+                // The cells around are asked too, where this one may hold a
+                // summit: their water is theirs.
+                if (x0..x0 + side).contains(&x) && (z0..z0 + side).contains(&z) {
+                    water.set(water.get().max(column.water_top));
+                }
+                column.top
+            },
+            x0,
+            z0,
+            w,
+            n,
+        );
+        (top, water.get())
+    }
+
     /// **The rule for a cell's top**, over any height field: `height(x, z)`
     /// a column's top. [`cell_top`](Self::cell_top) and
     /// [`cell_top_sampled`](Self::cell_top_sampled) are this over the
@@ -2187,7 +2221,12 @@ impl WorldGen {
     /// `n >= w`. Shared by [`cell_top_sampled`](Self::cell_top_sampled) and
     /// [`ground_faces`](Self::ground_faces), so the top and the faces of one
     /// cell are judged on the same columns.
-    fn sample_columns(x0: i32, z0: i32, w: i32, n: i32) -> impl Iterator<Item = (i32, i32)> {
+    pub(crate) fn sample_columns(
+        x0: i32,
+        z0: i32,
+        w: i32,
+        n: i32,
+    ) -> impl Iterator<Item = (i32, i32)> {
         let (count, step, lead) = Self::sampling(w, n);
         (0..count).flat_map(move |b| {
             (0..count).map(move |a| (x0 + lead + a * step, z0 + lead + b * step))

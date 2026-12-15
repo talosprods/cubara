@@ -365,7 +365,13 @@ pub struct PatchHeights {
     /// neighbours' around them (the *apron*), so a step on the patch's edge
     /// is as exact as one inside it.
     pub tops: Vec<i32>,
-    /// The patch as blocks: what [`mesh`] makes of `tops`.
+    /// The water top of every quad ([`quad_water`]), laid out as `tops` is,
+    /// apron and all: the `y` of the highest block of water among the
+    /// columns the quad's top is judged on, or [`DRY`] where none of them
+    /// holds water. Not yet whether the quad is water: that is
+    /// [`standing`], of this and its top.
+    pub water: Vec<i32>,
+    /// The patch as blocks: what [`mesh`] makes of `tops` and `water`.
     pub faces: Vec<Face>,
     /// The trees whose trunks stand in the patch, each on its quad's top
     /// ([`crate::far_trees::patch_trees`]): what the far terrain draws one
@@ -443,6 +449,59 @@ pub fn quad_top(gen: &WorldGen, key: PatchKey, i: i32, j: i32) -> i32 {
     gen.cell_top_sampled(x0 as i32, z0 as i32, q as i32, top_samples(key)) + 1
 }
 
+/// A quad no column of which holds water, in [`PatchHeights::water`]. The
+/// lowest number there is, so that no top is under it ([`standing`]).
+pub const DRY: i32 = i32::MIN;
+
+/// How far above its water top a quad of water is drawn, in sixteenths of
+/// a block: the top face of its highest block of water, less the drop the
+/// voxels draw a water surface with (`cubara_voxel::WATER_SURFACE_DROP_16THS`,
+/// issue #341 decision 2) -- so the far water lies where the voxels' does.
+pub const WATER_SURFACE_16THS: u32 = 16 - cubara_voxel::WATER_SURFACE_DROP_16THS;
+
+/// **The one place a quad's water is decided** (issue #342 decision 4): the
+/// top of the quad `(i, j)` of the patch `key` ([`quad_top`], the same
+/// number) and its water top -- the `y` of the highest block of water among
+/// the columns that top is judged on, [`DRY`] where none of them holds any.
+///
+/// From the column record and nothing else (`Column::water_top`,
+/// `WorldGen::cell_top_and_water_sampled`): the sea today, and whatever
+/// sets a column's water top later -- lakes and rivers -- with no change
+/// here. It is a voxel cell's rule (`CellGround::water_top`, the highest
+/// among its columns), so the finest far quad and the voxels' coarsest cell
+/// over the same 64 columns hold the same water.
+pub fn quad_water(gen: &WorldGen, key: PatchKey, i: i32, j: i32) -> (i32, i32) {
+    let q = key.quad();
+    let [ox, oz] = key.origin();
+    let (x0, z0) = (ox + i as i64 * q, oz + j as i64 * q);
+    let (top, water) =
+        gen.cell_top_and_water_sampled(x0 as i32, z0 as i32, q as i32, top_samples(key));
+    (top + 1, water.unwrap_or(DRY))
+}
+
+/// **Where a quad stands, and whether as water** (issue #342): a quad whose
+/// top block is under its water top is *wet* -- it is drawn as water, at
+/// its water top, and nothing of its ground is drawn at all (far water is
+/// opaque: no eye above it sees the bed). Any other quad stands at its top.
+///
+/// `top` is the quad's top face ([`quad_top`]: one above its top block) and
+/// `water` its water top ([`quad_water`]). That is the voxels' rule for a
+/// coarse cell (`WorldGen::coarse_open`: a cell holds water exactly where
+/// it is drawn under its water).
+///
+/// A wet quad stands at the `y` of its highest water block and its surface
+/// is drawn [`WATER_SURFACE_16THS`] above that -- so a bank beside it,
+/// whose wall hangs down to where the water *stands*, reaches under the
+/// surface as a bank block's side does in the voxels, and no pixel falls
+/// between the two.
+pub fn standing(top: i32, water: i32) -> (i32, bool) {
+    if top - 1 < water {
+        (water, true)
+    } else {
+        (top, false)
+    }
+}
+
 /// What a quad's faces show besides their height, from what level 0 shows
 /// over the same ground ([`WorldGen::ground_faces`]), in 255ths.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -475,6 +534,17 @@ impl QuadGround {
         top: [255, 0],
         top_open: 255,
         sides: [[255, 0]; 4],
+        side_open: [255; 4],
+        trees: 0,
+    };
+
+    /// What a wet quad carries ([`standing`]): none of its ground is drawn,
+    /// so none of it is worked out. Its faces are water's ([`Face::water`]),
+    /// open to the sky, with no tree to tint them by.
+    pub const WATER: QuadGround = QuadGround {
+        top: [0, 0],
+        top_open: 255,
+        sides: [[0, 0]; 4],
         side_open: [255; 4],
         trees: 0,
     };
@@ -593,16 +663,25 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
         }
     }
     let mut tops = Vec::with_capacity(TOPS_SIDE * TOPS_SIDE);
+    let mut water = Vec::with_capacity(TOPS_SIDE * TOPS_SIDE);
     for j in -1..=PATCH_QUADS as i32 {
         for i in -1..=PATCH_QUADS as i32 {
-            tops.push(quad_top(gen, key, i, j));
+            let (top, wet) = quad_water(gen, key, i, j);
+            tops.push(top);
+            water.push(wet);
         }
     }
     let mut ground = Vec::with_capacity(PATCH_QUADS * PATCH_QUADS);
     for j in 0..PATCH_QUADS as i32 {
         for i in 0..PATCH_QUADS as i32 {
-            let top = tops[(j + 1) as usize * TOPS_SIDE + (i + 1) as usize];
-            ground.push(QuadGround::of(gen, key, i, j, top, trees.map(|t| t.blocks)));
+            let at = (j + 1) as usize * TOPS_SIDE + (i + 1) as usize;
+            // A wet quad's ground is not seen, and not asked for: nine
+            // surface heights a sample column, saved over every water.
+            ground.push(if standing(tops[at], water[at]).1 {
+                QuadGround::WATER
+            } else {
+                QuadGround::of(gen, key, i, j, tops[at], trees.map(|t| t.blocks))
+            });
         }
     }
     let min = heights.iter().copied().fold(f32::INFINITY, f32::min);
@@ -621,10 +700,11 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
         error_max,
         ground,
         tops,
+        water,
         faces: Vec::new(),
         trees: Vec::new(),
     };
-    patch.faces = mesh(key, &patch.tops, &patch.ground);
+    patch.faces = mesh(key, &patch.tops, &patch.water, &patch.ground);
     if let Some(t) = trees.filter(|t| key.level <= t.up_to_level) {
         patch.trees = crate::far_trees::patch_trees(gen, key, &patch.tops, t.blocks);
     }
@@ -777,6 +857,14 @@ pub struct Face {
     /// A top: how wooded its quads are ([`QuadGround::trees`]). Zero for a
     /// wall: a tree stands on a top.
     pub trees: u8,
+    /// **The face is water** (issue #342): the top of a wet quad
+    /// ([`standing`]), or a wall of one -- the side of its water, where the
+    /// quad beside it stands lower, and along the patch's edge. `top` is
+    /// then the quad's water top and the face's upper edge is drawn
+    /// [`WATER_SURFACE_16THS`] above it; a wall's lower edge is where
+    /// [`bottom`](Self::bottom) says, as any wall's. It shows water, open
+    /// to the sky: `mix`, `open` and `trees` are [`QuadGround::WATER`]'s.
+    pub water: bool,
 }
 
 impl Face {
@@ -854,16 +942,27 @@ fn same_cell(key: PatchKey, patch: i32, k: usize) -> bool {
 
 /// **A patch as blocks** (issue #422): from the tops of its quads and of the
 /// ring of neighbours around them (`tops`, [`TOPS_SIDE`] a side, as
-/// [`PatchHeights::tops`]), the faces a voxel mesher would make of the same
+/// [`PatchHeights::tops`]) and their water tops (`water`, laid out the same,
+/// [`PatchHeights::water`]), the faces a voxel mesher would make of the same
 /// columns.
 ///
-/// - **Tops.** Every quad is flat at its top. Neighbours of the same height
-///   that wear the same and are as open to the sky merge into one rectangle,
-///   greedily, row by row -- within the limits of [`JOIN_GRID`].
-/// - **Walls.** Wherever two neighbouring tops differ by `k` blocks there is
-///   a wall exactly `k` blocks tall, standing on the line between them,
-///   belonging to the higher and facing the lower. Walls in a row with the
-///   same top and the same height merge.
+/// - **Where a quad stands** is [`standing`]'s to say: at its top, or --
+///   a wet quad, issue #342 -- at its water top, as water. Everything below
+///   is by where the quads stand, so water is meshed by the rules ground is.
+/// - **Tops.** Every quad is flat where it stands. Neighbours of the same
+///   height that wear the same and are as open to the sky merge into one
+///   rectangle, greedily, row by row -- within the limits of [`JOIN_GRID`].
+///   Water merges with water of the same level, and never with ground.
+/// - **Walls.** Wherever two neighbouring quads are drawn at different
+///   heights there is a wall standing on the line between them, belonging
+///   to the higher and facing the lower, exactly as tall as the step between
+///   where the two stand. Between two quads of ground that is the `k`
+///   blocks their tops differ by. A bank over water hangs down to where the
+///   water stands, [`WATER_SURFACE_16THS`] under its surface; water over
+///   lower water, or over ground no higher than it stands, has a wall of
+///   its own, water's ([`Face::water`]). Between two quads of one water
+///   there is none. Walls in a row with the same top and the same height
+///   merge.
 /// - **The edge.** Along the patch's own edge every quad has a wall facing
 ///   out, whether or not the neighbour is lower: what the skirt was. It
 ///   shows the step down to the neighbour's quad as this level knows it,
@@ -874,12 +973,25 @@ fn same_cell(key: PatchKey, patch: i32, k: usize) -> bool {
 /// one patch meet exactly, and so do those of two patches of one level.
 /// Deterministic: the faces come out tops first, then the walls facing along
 /// x line by line, then those along z.
-pub fn mesh(key: PatchKey, tops: &[i32], ground: &[QuadGround]) -> Vec<Face> {
+pub fn mesh(key: PatchKey, tops: &[i32], water: &[i32], ground: &[QuadGround]) -> Vec<Face> {
     assert_eq!(tops.len(), TOPS_SIDE * TOPS_SIDE, "a patch's tops");
+    assert_eq!(water.len(), TOPS_SIDE * TOPS_SIDE, "a patch's water tops");
     assert_eq!(ground.len(), PATCH_QUADS * PATCH_QUADS, "a patch's ground");
     const N: usize = PATCH_QUADS;
-    // By quad, -1 and N being the apron.
-    let top = |i: i32, j: i32| tops[(j + 1) as usize * TOPS_SIDE + (i + 1) as usize];
+    // By quad, -1 and N being the apron: where it stands, and whether as
+    // water.
+    let stand = |i: i32, j: i32| {
+        let at = (j + 1) as usize * TOPS_SIDE + (i + 1) as usize;
+        standing(tops[at], water[at])
+    };
+    // What a quad of the patch shows: its ground's, or water's.
+    let shows = |i: usize, j: usize| {
+        if stand(i as i32, j as i32).1 {
+            QuadGround::WATER
+        } else {
+            ground[j * N + i]
+        }
+    };
     let groups = merge_groups(key);
     let mut faces = Vec::new();
 
@@ -887,12 +999,13 @@ pub fn mesh(key: PatchKey, tops: &[i32], ground: &[QuadGround]) -> Vec<Face> {
     // of it along z as there are.
     let mut done = [false; N * N];
     let same = |a: usize, b: usize, done: &[bool]| {
+        let (ga, gb) = (shows(a % N, a / N), shows(b % N, b / N));
         !done[b]
             && groups[a] == groups[b]
-            && ground[a].top == ground[b].top
-            && ground[a].top_open == ground[b].top_open
-            && ground[a].trees == ground[b].trees
-            && top((a % N) as i32, (a / N) as i32) == top((b % N) as i32, (b / N) as i32)
+            && ga.top == gb.top
+            && ga.top_open == gb.top_open
+            && ga.trees == gb.trees
+            && stand((a % N) as i32, (a / N) as i32) == stand((b % N) as i32, (b / N) as i32)
     };
     for j in 0..N {
         for i in 0..N {
@@ -913,18 +1026,21 @@ pub fn mesh(key: PatchKey, tops: &[i32], ground: &[QuadGround]) -> Vec<Face> {
                     done[(j + dj) * N + i + di] = true;
                 }
             }
+            let (top, water) = stand(i as i32, j as i32);
+            let shown = shows(i, j);
             faces.push(Face {
                 dir: FaceDir::Top,
                 i0: i as u8,
                 j0: j as u8,
                 i1: (i + w) as u8,
                 j1: (j + d) as u8,
-                top: top(i as i32, j as i32),
+                top,
                 rise: 0,
                 border: false,
-                mix: ground[first].top,
-                open: ground[first].top_open,
-                trees: ground[first].trees,
+                mix: shown.top,
+                open: shown.top_open,
+                trees: shown.trees,
+                water,
             });
         }
     }
@@ -943,35 +1059,44 @@ pub fn mesh(key: PatchKey, tops: &[i32], ground: &[QuadGround]) -> Vec<Face> {
         let shown = |line: i32, k: usize, high: bool, dir: FaceDir| {
             let across = if high { line } else { line - 1 } as usize;
             let g = if along_x {
-                ground[k * N + across]
+                shows(across, k)
             } else {
-                ground[across * N + k]
+                shows(k, across)
             };
             let d = dir as usize - 1;
             (g.sides[d], g.side_open[d])
         };
         for line in 0..=N as i32 {
             // The wall on this line beside quad `k` of the run, if any:
-            // (direction, top, rise, border, what it shows).
+            // (direction, top, rise, border, water, what it shows).
             let wall = |k: usize| {
                 let (below, above) = if along_x {
-                    (top(line - 1, k as i32), top(line, k as i32))
+                    (stand(line - 1, k as i32), stand(line, k as i32))
                 } else {
-                    (top(k as i32, line - 1), top(k as i32, line))
+                    (stand(k as i32, line - 1), stand(k as i32, line))
                 };
+                // Which of the two is drawn higher: where it stands, and of
+                // two that stand level the water, whose surface is drawn a
+                // part of a block above where it stands.
+                let higher =
+                    |a: (i32, bool), b: (i32, bool)| a.0 > b.0 || (a.0 == b.0 && a.1 > b.1);
                 if line == 0 {
                     // This patch's quad is the one above the line.
-                    let rise = (above - below).max(0) as u32;
-                    Some((neg, above, rise, true, shown(line, k, true, neg)))
+                    let rise = (above.0 - below.0).max(0) as u32;
+                    let shown = shown(line, k, true, neg);
+                    Some((neg, above.0, rise, true, above.1, shown))
                 } else if line == N as i32 {
-                    let rise = (below - above).max(0) as u32;
-                    Some((pos, below, rise, true, shown(line, k, false, pos)))
-                } else if below > above {
-                    let rise = (below - above) as u32;
-                    Some((pos, below, rise, false, shown(line, k, false, pos)))
-                } else if above > below {
-                    let rise = (above - below) as u32;
-                    Some((neg, above, rise, false, shown(line, k, true, neg)))
+                    let rise = (below.0 - above.0).max(0) as u32;
+                    let shown = shown(line, k, false, pos);
+                    Some((pos, below.0, rise, true, below.1, shown))
+                } else if higher(below, above) {
+                    let rise = (below.0 - above.0) as u32;
+                    let shown = shown(line, k, false, pos);
+                    Some((pos, below.0, rise, false, below.1, shown))
+                } else if higher(above, below) {
+                    let rise = (above.0 - below.0) as u32;
+                    let shown = shown(line, k, true, neg);
+                    Some((neg, above.0, rise, false, above.1, shown))
                 } else {
                     None
                 }
@@ -986,7 +1111,7 @@ pub fn mesh(key: PatchKey, tops: &[i32], ground: &[QuadGround]) -> Vec<Face> {
                 while end < N && same_cell(key, patch_run, end - 1) && wall(end) == Some(this) {
                     end += 1;
                 }
-                let (dir, top, rise, border, (mix, open)) = this;
+                let (dir, top, rise, border, water, (mix, open)) = this;
                 let (line, k0, k1) = (line as u8, k as u8, end as u8);
                 let (i0, j0, i1, j1) = if along_x {
                     (line, k0, line, k1)
@@ -1005,6 +1130,7 @@ pub fn mesh(key: PatchKey, tops: &[i32], ground: &[QuadGround]) -> Vec<Face> {
                     mix,
                     open,
                     trees: 0,
+                    water,
                 });
                 k = end;
             }
@@ -1018,6 +1144,22 @@ impl PatchHeights {
     /// [`PATCH_QUADS`] are the neighbouring patches' nearest quads.
     pub fn top(&self, i: i32, j: i32) -> i32 {
         self.tops[(j + 1) as usize * TOPS_SIDE + (i + 1) as usize]
+    }
+
+    /// The water top the quad `(i, j)` is drawn at, where it is drawn as
+    /// water ([`standing`]): `None` for a quad of ground. `-1` and
+    /// [`PATCH_QUADS`] are the neighbouring patches' nearest quads.
+    pub fn water_at(&self, i: i32, j: i32) -> Option<i32> {
+        let (stands, wet) = self.stands(i, j);
+        wet.then_some(stands)
+    }
+
+    /// Where the quad `(i, j)` stands, in whole blocks, and whether as
+    /// water ([`standing`]): its top, or its water top. `-1` and
+    /// [`PATCH_QUADS`] are the neighbouring patches' nearest quads.
+    pub fn stands(&self, i: i32, j: i32) -> (i32, bool) {
+        let at = (j + 1) as usize * TOPS_SIDE + (i + 1) as usize;
+        standing(self.tops[at], self.water[at])
     }
 
     /// [`skirt`](Self::skirt) in whole blocks, rounded up: how far a wall on
@@ -1701,7 +1843,7 @@ pub(crate) mod tests {
     /// bound of 2 and a floor of 4, three times as wide: the app's
     /// `FAR_QUAD_SCALE`), which this crate cannot read (Rule 3). Coarser
     /// than [`view`]'s: fewer patches, and thresholds further apart.
-    fn game_view(eye: [f64; 3], radius: f64) -> FarView {
+    pub(crate) fn game_view(eye: [f64; 3], radius: f64) -> FarView {
         FarView {
             split_ratio: split_ratio_for(48.0, 1080.0, std::f64::consts::FRAC_PI_3),
             max_error: 6.0 * PIXEL,
@@ -2080,8 +2222,14 @@ mod block_tests {
 
     /// [`mesh`] of ground about which nothing but its tops is known.
     fn mesh_plain(key: PatchKey, tops: &[i32]) -> Vec<Face> {
-        mesh(key, tops, &[QuadGround::PLAIN; PATCH_QUADS * PATCH_QUADS])
+        mesh(key, tops, &NO_WATER, &PLAIN)
     }
+
+    /// A patch none of whose quads, nor its neighbours', holds water.
+    const NO_WATER: [i32; TOPS_SIDE * TOPS_SIDE] = [DRY; TOPS_SIDE * TOPS_SIDE];
+    /// A patch about whose ground nothing is known.
+    const PLAIN: [QuadGround; PATCH_QUADS * PATCH_QUADS] =
+        [QuadGround::PLAIN; PATCH_QUADS * PATCH_QUADS];
 
     /// A patch's tops, apron and all, from a function of the quad.
     fn tops_from(f: impl Fn(i32, i32) -> i32) -> Vec<i32> {
@@ -2627,6 +2775,7 @@ mod block_tests {
                 mix: [255, 0],
                 open: 255,
                 trees: 0,
+                water: false,
             }),
             "{flat:?}"
         );
@@ -2656,6 +2805,7 @@ mod block_tests {
             mix: [255, 0],
             open: 255,
             trees: 0,
+            water: false,
         };
         assert_eq!(inner, vec![wall(0, 16), wall(16, 32)]);
         // Each of the two cells it crosses: the inside in two, and its two
@@ -2666,7 +2816,7 @@ mod block_tests {
         // rest: that quad is a top of its own, with its own openness.
         let mut ground = [QuadGround::PLAIN; PATCH_QUADS * PATCH_QUADS];
         ground[5 * PATCH_QUADS + 7].top_open = 200;
-        let shaded = mesh(key, &tops_from(|_, _| 30), &ground);
+        let shaded = mesh(key, &tops_from(|_, _| 30), &NO_WATER, &ground);
         let own: Vec<_> = shaded.iter().filter(|f| f.open == 200).collect();
         assert_eq!(own.len(), 1, "{own:?}");
         assert_eq!((own[0].i0, own[0].j0, own[0].i1, own[0].j1), (7, 5, 8, 6));
@@ -2676,7 +2826,7 @@ mod block_tests {
         // own again, wearing the floor, and no other top wears it.
         let mut ground = [QuadGround::PLAIN; PATCH_QUADS * PATCH_QUADS];
         ground[9 * PATCH_QUADS + 3].top = [0, 0];
-        let pitted = mesh(key, &tops_from(|_, _| 30), &ground);
+        let pitted = mesh(key, &tops_from(|_, _| 30), &NO_WATER, &ground);
         let own: Vec<_> = pitted
             .iter()
             .filter(|f| f.dir == FaceDir::Top && f.mix != [255, 0])
@@ -2787,11 +2937,12 @@ mod block_tests {
         })
     }
 
-    /// The drawn top of the column `(x, z)` of `p`.
+    /// Where the column `(x, z)` of `p` stands: its quad's top, or the
+    /// water top of a quad of water (`PatchHeights::stands`).
     fn top_at(p: &PatchHeights, x: i64, z: i64) -> i32 {
         let [ox, oz] = p.key.origin();
         let q = p.key.quad();
-        p.top(((x - ox) / q) as i32, ((z - oz) / q) as i32)
+        p.stands(((x - ox) / q) as i32, ((z - oz) / q) as i32).0
     }
 
     /// How far short of closing the worst edge falls, over everything a view
@@ -2836,12 +2987,12 @@ mod block_tests {
                             }
                         })
                         .unwrap_or_else(|| panic!("{:?}: no wall on edge {dir:?} at {k}", p.key));
-                    let mine = if along_x {
-                        p.top(inside as i32, k as i32)
+                    let (mine, wet) = if along_x {
+                        p.stands(inside as i32, k as i32)
                     } else {
-                        p.top(k as i32, inside as i32)
+                        p.stands(k as i32, inside as i32)
                     };
-                    assert_eq!(wall.top, mine, "{:?}: {wall:?}", p.key);
+                    assert_eq!((wall.top, wall.water), (mine, wet), "{:?}: {wall:?}", p.key);
                     let foot = wall.bottom(skirt_of(p));
                     // Along this quad's edge, every neighbour beyond it.
                     let mut s = 0;
@@ -2986,5 +3137,608 @@ mod block_tests {
             }
         }
         assert!(levels.len() >= 5, "only levels {levels:?}");
+    }
+}
+
+/// **The far terrain draws water** (issue #342, as amended for the block
+/// steps of #422): a wet quad is water and nothing else, by the mesher that
+/// makes the ground.
+#[cfg(test)]
+mod water_tests {
+    use super::*;
+
+    const SEED: u64 = 0x005E_ED00_00C0_FFEE;
+
+    /// The largest body of water within eight kilometres of the origin on
+    /// this seed: some 350 by 400 blocks round this column, six blocks deep
+    /// at most. (The world has no sea yet, only ponds like it.)
+    const LAKE: (i64, i64) = (-2963, -5857);
+
+    const PLAIN: [QuadGround; PATCH_QUADS * PATCH_QUADS] =
+        [QuadGround::PLAIN; PATCH_QUADS * PATCH_QUADS];
+
+    /// A patch's tops or water tops, apron and all, from a function of the
+    /// quad.
+    fn grid(f: impl Fn(i32, i32) -> i32) -> Vec<i32> {
+        let mut out = Vec::with_capacity(TOPS_SIDE * TOPS_SIDE);
+        for j in -1..=PATCH_QUADS as i32 {
+            for i in -1..=PATCH_QUADS as i32 {
+                out.push(f(i, j));
+            }
+        }
+        out
+    }
+
+    /// The top over every quad of a patch's faces, row by row: exactly one
+    /// each, or the test fails.
+    fn tops_by_quad(faces: &[Face]) -> Vec<Face> {
+        let mut seen: Vec<Option<Face>> = vec![None; PATCH_QUADS * PATCH_QUADS];
+        for f in faces.iter().filter(|f| f.dir == FaceDir::Top) {
+            for j in f.j0..f.j1 {
+                for i in f.i0..f.i1 {
+                    let at = &mut seen[j as usize * PATCH_QUADS + i as usize];
+                    assert!(at.is_none(), "quad ({i}, {j}) is under two tops");
+                    *at = Some(*f);
+                }
+            }
+        }
+        seen.into_iter()
+            .enumerate()
+            .map(|(k, f)| f.unwrap_or_else(|| panic!("quad {k} is under no top")))
+            .collect()
+    }
+
+    /// The patches of `level` over the lake and round it.
+    fn lake_patches(gen: &WorldGen, level: u32) -> Vec<PatchHeights> {
+        let key = PatchKey::containing(level, LAKE.0, LAKE.1);
+        let mut out = Vec::new();
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                out.push(generate(gen, PatchKey::new(level, key.x + dx, key.z + dz)));
+            }
+        }
+        out
+    }
+
+    /// The rule, in numbers: a quad is water where its top *block* is under
+    /// its water top, and stands at the water top then; and the surface is
+    /// drawn where the voxels draw theirs, 14/16 over the water top.
+    #[test]
+    fn a_quad_is_wet_where_its_top_block_is_under_its_water() {
+        // The top face at 20 is the top block at 19: one block of water.
+        assert_eq!(standing(20, 20), (20, true));
+        assert_eq!(standing(14, 20), (20, true));
+        // The top block at the water top itself: no water over it.
+        assert_eq!(standing(21, 20), (21, false));
+        assert_eq!(standing(40, 20), (40, false));
+        // Dry columns only, however low the quad.
+        assert_eq!(standing(-300, DRY), (-300, false));
+        assert_eq!(standing(i32::MIN + 1, DRY), (i32::MIN + 1, false));
+        assert_eq!(
+            WATER_SURFACE_16THS + cubara_voxel::WATER_SURFACE_DROP_16THS,
+            16
+        );
+        assert_eq!(WATER_SURFACE_16THS, 14);
+    }
+
+    /// **A wet quad carries the column record's level** (decision 4): over
+    /// the lake, at the far terrain's finest level and the two above it,
+    /// every quad's water top is the highest `Column::water_top` among the
+    /// columns its top is judged on -- worked out here column by column --
+    /// the quad is water exactly where its top block is under that, and the
+    /// one face over it then stands at that level, flagged water. Both
+    /// kinds turn up at every level.
+    #[test]
+    fn a_wet_quad_carries_the_column_records_level() {
+        let gen = WorldGen::new(SEED);
+        for level in FINEST_LEVEL..FINEST_LEVEL + 3 {
+            let (mut wet, mut dry, mut shore) = (0, 0, 0);
+            for patch in lake_patches(&gen, level) {
+                let (key, q) = (patch.key, patch.key.quad());
+                let [ox, oz] = key.origin();
+                let tops = tops_by_quad(&patch.faces);
+                for j in 0..PATCH_QUADS as i32 {
+                    for i in 0..PATCH_QUADS as i32 {
+                        let (x0, z0) = ((ox + i as i64 * q) as i32, (oz + j as i64 * q) as i32);
+                        let columns: Vec<_> =
+                            WorldGen::sample_columns(x0, z0, q as i32, top_samples(key))
+                                .map(|(x, z)| gen.column(x, z))
+                                .collect();
+                        let record = columns.iter().filter_map(|c| c.water_top).max();
+                        let top = quad_top(&gen, key, i, j);
+                        let want = record.filter(|&w| top - 1 < w);
+                        let at = format!("level {level} quad ({i}, {j}) of {key:?}");
+                        assert_eq!(quad_water(&gen, key, i, j), (top, record.unwrap_or(DRY)));
+                        assert_eq!(patch.water_at(i, j), want, "{at}");
+                        let face = tops[j as usize * PATCH_QUADS + i as usize];
+                        assert_eq!(face.water, want.is_some(), "{at}: {face:?}");
+                        assert_eq!(face.top, want.unwrap_or(top), "{at}: {face:?}");
+                        match want {
+                            Some(_) => wet += 1,
+                            None => dry += 1,
+                        }
+                        // A quad with water in its record that stands out
+                        // of it: a shore, drawn as ground.
+                        shore += (record.is_some() && want.is_none()) as u32;
+                    }
+                }
+            }
+            println!("level {level}: {wet} quads of water, {dry} of ground, {shore} of them shore");
+            assert!(
+                wet >= 8 && dry > 100 && shore > 0,
+                "level {level}: {wet} wet, {dry} dry, {shore} shore"
+            );
+        }
+    }
+
+    /// At quads no wider than [`EXACT_TOP_QUAD`] a quad holds the water the
+    /// voxel cell over the same columns holds (`CellGround::water_top`) and
+    /// is water where that cell is (`WorldGen::cell_holds_water`, in the row
+    /// over its top): one rule, at the level the two meet in a stand-in.
+    #[test]
+    fn the_finest_quad_is_water_where_the_voxel_cell_is() {
+        let gen = WorldGen::new(SEED);
+        let (mut wet, mut dry) = (0, 0);
+        for patch in lake_patches(&gen, FINEST_LEVEL) {
+            let q = patch.key.quad();
+            assert_eq!(q, EXACT_TOP_QUAD);
+            let [ox, oz] = patch.key.origin();
+            for j in 0..PATCH_QUADS as i32 {
+                for i in 0..PATCH_QUADS as i32 {
+                    let cell = gen.cell_ground(
+                        (ox + i as i64 * q) as i32,
+                        (oz + j as i64 * q) as i32,
+                        q as i32,
+                    );
+                    let voxels = WorldGen::cell_holds_water(&cell, cell.top + 1, 4);
+                    assert_eq!(
+                        patch.water_at(i, j),
+                        voxels.then(|| cell.water_top.expect("water in a cell that holds some")),
+                        "quad ({i}, {j}) of {:?}: the cell's top {}, its water {:?}",
+                        patch.key,
+                        cell.top,
+                        cell.water_top
+                    );
+                    if voxels {
+                        wet += 1
+                    } else {
+                        dry += 1
+                    }
+                }
+            }
+        }
+        assert!(wet > 100 && dry > 100, "{wet} wet, {dry} dry");
+    }
+
+    /// **A dry quad beside water keeps its step, and its wall hangs down to
+    /// where the water stands**: 14/16 under the surface the water is drawn
+    /// at, as a bank block's side is in the voxels -- not to the bed, and
+    /// not short of the surface. A pond of 4 by 3 quads at 20 over a bed at
+    /// 14, in ground at 26.
+    #[test]
+    fn a_dry_quad_beside_water_keeps_its_step_down_to_the_surface() {
+        let key = PatchKey::new(4, 0, 0);
+        let pond = |i: i32, j: i32| (10..14).contains(&i) && (5..8).contains(&j);
+        let tops = grid(|i, j| if pond(i, j) { 15 } else { 26 });
+        let water = grid(|i, j| if pond(i, j) { 20 } else { DRY });
+        let faces = mesh(key, &tops, &water, &PLAIN);
+        let inner: Vec<_> = faces
+            .iter()
+            .filter(|f| f.dir != FaceDir::Top && !f.border)
+            .collect();
+        // The banks: one quad of wall for every quad edge of the pond's
+        // outline, 2 * (4 + 3) of them, each the ground's, from 26 down to
+        // 20.
+        assert_eq!(inner.len(), 14, "{inner:?}");
+        for f in &inner {
+            assert!(!f.water, "a bank is ground: {f:?}");
+            assert_eq!((f.top, f.rise, f.bottom(0)), (26, 6, 20), "{f:?}");
+            assert_eq!(f.mix, QuadGround::PLAIN.sides[0]);
+        }
+        // And they face the water: the pond's west bank looks east.
+        let west: Vec<_> = inner
+            .iter()
+            .filter(|f| (f.i0, f.i1) == (10, 10))
+            .map(|f| (f.dir, f.j0, f.j1))
+            .collect();
+        assert_eq!(
+            west,
+            (5..8)
+                .map(|j| (FaceDir::PosX, j, j + 1))
+                .collect::<Vec<_>>()
+        );
+        // The ground with no water in it has the same walls with the bed in
+        // the pond's place, only taller: the step is kept, not the depth.
+        let dry = mesh(key, &tops, &grid(|_, _| DRY), &PLAIN);
+        let dry_inner: Vec<_> = dry
+            .iter()
+            .filter(|f| f.dir != FaceDir::Top && !f.border)
+            .collect();
+        assert_eq!(dry_inner.len(), 14);
+        assert!(dry_inner.iter().all(|f| (f.top, f.rise) == (26, 11)));
+    }
+
+    /// **No ground is drawn under water**: over a wet quad there is one top,
+    /// the water's, at the water top -- whatever the bed under it does --
+    /// and between two quads of one water there is no wall. A lake of one
+    /// level over a rough bed has the faces of a level plain; the same bed
+    /// dry has a wall at nearly every quad edge.
+    #[test]
+    fn no_ground_is_drawn_under_water() {
+        let rough = |i: i32, j: i32| 8 + (i * 7 + j * 13).rem_euclid(11);
+        for key in [
+            PatchKey::new(1, 0, 0),
+            PatchKey::new(4, 0, 0),
+            PatchKey::new(6, -2, 3),
+        ] {
+            let tops = grid(rough);
+            let lake = mesh(key, &tops, &grid(|_, _| 20), &PLAIN);
+            for f in &lake {
+                assert!(f.water, "{key:?}: a face of ground in a lake: {f:?}");
+                assert_eq!(f.top, 20, "{f:?}");
+                assert_eq!((f.mix, f.open, f.trees), ([0, 0], 255, 0), "{f:?}");
+                assert!(
+                    f.dir == FaceDir::Top || f.border,
+                    "a wall inside one water: {f:?}"
+                );
+            }
+            assert!(tops_by_quad(&lake).iter().all(|f| f.water));
+            // The level plain's faces, face for face but for what they show.
+            let plain = mesh(key, &grid(|_, _| 20), &grid(|_, _| DRY), &PLAIN);
+            let shape = |f: &Face| (f.dir, f.i0, f.j0, f.i1, f.j1, f.top, f.rise, f.border);
+            assert_eq!(
+                lake.iter().map(shape).collect::<Vec<_>>(),
+                plain.iter().map(shape).collect::<Vec<_>>()
+            );
+            let bed = mesh(key, &tops, &grid(|_, _| DRY), &PLAIN);
+            assert!(
+                bed.len() > 2 * lake.len(),
+                "{key:?}: the bed {} faces, the lake over it {}",
+                bed.len(),
+                lake.len()
+            );
+        }
+    }
+
+    /// Water of two levels side by side (a lake over the sea, #354), and
+    /// water beside ground no higher than it stands (a pit on the shore):
+    /// the higher water has a wall of water down to where the lower thing
+    /// stands, so its raised surface never hangs open over the step.
+    #[test]
+    fn water_over_something_lower_has_a_wall_of_its_own() {
+        let key = PatchKey::new(4, 0, 0);
+        let walls_at = |faces: &[Face], line: u8| -> Vec<Face> {
+            faces
+                .iter()
+                .filter(|f| f.dir != FaceDir::Top && !f.border && (f.i0, f.i1) == (line, line))
+                .copied()
+                .collect()
+        };
+        // A lake at 30 west of quad line 16, the sea at 20 east of it.
+        let two = mesh(
+            key,
+            &grid(|_, _| 10),
+            &grid(|i, _| if i < 16 { 30 } else { 20 }),
+            &PLAIN,
+        );
+        let step = walls_at(&two, 16);
+        assert_eq!(step.len(), PATCH_QUADS, "{step:?}");
+        for f in &step {
+            assert!(f.water, "{f:?}");
+            assert_eq!(
+                (f.dir, f.top, f.rise, f.bottom(0)),
+                (FaceDir::PosX, 30, 10, 20)
+            );
+        }
+        // Water at 20 west of the line; east of it dry ground whose top
+        // face is at 20 too (a pit's floor: no column of it holds water).
+        // The water's surface is drawn 14/16 over 20, so the water has a
+        // wall there, no step tall: all of it is that 14/16.
+        let level = mesh(
+            key,
+            &grid(|i, _| if i < 16 { 12 } else { 20 }),
+            &grid(|i, _| if i < 16 { 20 } else { DRY }),
+            &PLAIN,
+        );
+        let step = walls_at(&level, 16);
+        assert_eq!(step.len(), PATCH_QUADS, "{step:?}");
+        for f in &step {
+            assert!(f.water, "{f:?}");
+            assert_eq!((f.dir, f.top, f.rise), (FaceDir::PosX, 20, 0));
+        }
+        // And lower still: the wall is the water's, down to the floor.
+        let over = mesh(
+            key,
+            &grid(|i, _| if i < 16 { 12 } else { 17 }),
+            &grid(|i, _| if i < 16 { 20 } else { DRY }),
+            &PLAIN,
+        );
+        for f in walls_at(&over, 16) {
+            assert!(f.water, "{f:?}");
+            assert_eq!(
+                (f.dir, f.top, f.rise, f.bottom(0)),
+                (FaceDir::PosX, 20, 3, 17)
+            );
+        }
+        // On the patch's own edge a quad of water has its wall and skirt
+        // like any quad, water's: what closes the seam between two levels.
+        let edge: Vec<_> = two.iter().filter(|f| f.border).collect();
+        assert_eq!(edge.len(), 4 * PATCH_QUADS);
+        assert!(edge.iter().all(|f| f.water));
+        assert!(edge.iter().all(|f| f.bottom(64) <= f.top - 64));
+    }
+
+    /// **Neighbouring patches agree on water along their shared edge**: each
+    /// knows its neighbour's nearest quads as the neighbour knows them --
+    /// top and water top -- so the walls the two draw back to back on the
+    /// edge are of one step, and water that crosses the edge is one sheet.
+    /// Over the lake, at three levels; the edges looked at cross water.
+    #[test]
+    fn neighbouring_patches_agree_on_water_along_their_shared_edge() {
+        let gen = WorldGen::new(SEED);
+        const N: i32 = PATCH_QUADS as i32;
+        for level in FINEST_LEVEL..FINEST_LEVEL + 3 {
+            let patches = lake_patches(&gen, level);
+            let find = |x: i32, z: i32| patches.iter().find(|p| (p.key.x, p.key.z) == (x, z));
+            let (mut pairs, mut wet, mut sheets) = (0, 0, 0);
+            for a in &patches {
+                for (b, along_x) in [
+                    (find(a.key.x + 1, a.key.z), true),
+                    (find(a.key.x, a.key.z + 1), false),
+                ] {
+                    let Some(b) = b else { continue };
+                    pairs += 1;
+                    for k in 0..N {
+                        // `a`'s last quad and `b`'s first, each as itself
+                        // and as the other's apron.
+                        let (own_a, apron_b, own_b, apron_a) = if along_x {
+                            ((N - 1, k), (-1, k), (0, k), (N, k))
+                        } else {
+                            ((k, N - 1), (k, -1), (k, 0), (k, N))
+                        };
+                        let at = format!("level {level}, {:?} | {:?}, quad {k}", a.key, b.key);
+                        assert_eq!(
+                            a.water_at(own_a.0, own_a.1),
+                            b.water_at(apron_b.0, apron_b.1),
+                            "{at}"
+                        );
+                        assert_eq!(
+                            b.water_at(own_b.0, own_b.1),
+                            a.water_at(apron_a.0, apron_a.1),
+                            "{at}"
+                        );
+                        assert_eq!(a.top(own_a.0, own_a.1), b.top(apron_b.0, apron_b.1), "{at}");
+                        let (wa, wb) = (a.water_at(own_a.0, own_a.1), b.water_at(own_b.0, own_b.1));
+                        wet += (wa.is_some() || wb.is_some()) as u32;
+                        if wa.is_some() && wa == wb {
+                            // One sheet across the edge: both draw a wall of
+                            // water there, each no step and a skirt deep.
+                            sheets += 1;
+                            for (p, own) in [(a, own_a), (b, own_b)] {
+                                let wall = p
+                                    .faces
+                                    .iter()
+                                    .find(|f| {
+                                        f.border
+                                            && if along_x {
+                                                f.i0 == f.i1
+                                                    && f.i0 as i32 == if own.0 == 0 { 0 } else { N }
+                                                    && (f.j0 as i32..f.j1 as i32).contains(&k)
+                                            } else {
+                                                f.j0 == f.j1
+                                                    && f.j0 as i32 == if own.1 == 0 { 0 } else { N }
+                                                    && (f.i0 as i32..f.i1 as i32).contains(&k)
+                                            }
+                                    })
+                                    .unwrap_or_else(|| panic!("{at}: no wall on the edge"));
+                                assert!(wall.water && wall.rise == 0, "{at}: {wall:?}");
+                                assert_eq!(Some(wall.top), wa, "{at}: {wall:?}");
+                            }
+                        }
+                    }
+                }
+            }
+            println!(
+                "level {level}: {pairs} edges, {wet} quad pairs with water, {sheets} of one sheet"
+            );
+            assert_eq!(pairs, 12);
+            assert!(wet > 0, "level {level}: no edge crosses the water");
+            if level == FINEST_LEVEL {
+                assert!(sheets > 0, "no water crosses an edge");
+            }
+        }
+    }
+
+    /// **Water a quad stands clear of changes nothing** (issue #342's cost:
+    /// nothing where there is no water): generated hills meshed with a
+    /// water top under every one of their top blocks have the faces they
+    /// have with no water at all, face for face, and none of them is
+    /// water's. The faces themselves are pinned as they were by the tests
+    /// of the ground (`block_tests`), which ask the mesher with every quad
+    /// dry.
+    #[test]
+    fn water_under_every_top_changes_nothing() {
+        let gen = WorldGen::new(SEED);
+        let patch = generate(&gen, PatchKey::containing(FINEST_LEVEL + 1, -848, 4832));
+        let dry = mesh(patch.key, &patch.tops, &grid(|_, _| DRY), &patch.ground);
+        // The lowest top block of the patch and the ring round it is at
+        // `lowest - 1`: water up to there is over no quad.
+        let lowest = *patch.tops.iter().min().expect("a patch has tops");
+        let under = mesh(
+            patch.key,
+            &patch.tops,
+            &grid(|_, _| lowest - 1),
+            &patch.ground,
+        );
+        assert_eq!(under, dry);
+        assert!(dry.iter().all(|f| !f.water));
+        // Up to the top face of the patch's own lowest quad, that quad is
+        // water.
+        const N: i32 = PATCH_QUADS as i32;
+        let own = (0..N * N)
+            .map(|k| patch.top(k % N, k / N))
+            .min()
+            .expect("a patch has quads");
+        let over = mesh(patch.key, &patch.tops, &grid(|_, _| own), &patch.ground);
+        assert!(over.iter().any(|f| f.water));
+    }
+}
+
+/// **The join** (issue #342 decision 3, on the CPU): where the voxels end,
+/// the far terrain draws water where they do.
+#[cfg(test)]
+mod join_tests {
+    use super::*;
+    use crate::worldgen::{OreSet, TerrainBlocks};
+    use cubara_voxel::{BlockId, Chunk};
+
+    /// Along a side of the voxels' box that crosses the largest lake near
+    /// the origin, column by column for 1,000 columns: **the voxels'
+    /// coarsest level has water at the top of the column exactly where the
+    /// far terrain's selected patch draws water over it** -- the level-3
+    /// node as it is generated and drawn, against the face of the far
+    /// patch the game's own selection puts there -- but for one far quad of
+    /// shoreline: where the two differ, the voxels' own shore is within a
+    /// quad's width along the side.
+    ///
+    /// The far terrain is coarser than the voxels there (quads of 16 or 32
+    /// against cells of 8), and both decide by the mean of their columns'
+    /// tops against the highest water among them, so their shores differ by
+    /// part of a quad and by no more.
+    #[test]
+    fn the_far_water_meets_the_voxels_water_along_the_join() {
+        let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
+        let blocks = TerrainBlocks {
+            oak: None,
+            ores: OreSet::EMPTY,
+            grass: BlockId(1),
+            soil: BlockId(2),
+            stone: BlockId(3),
+            water: BlockId(u16::MAX),
+        };
+        // An eye on the hill east of the lake, and the box the voxels
+        // draw round it (`node::covered_box_3d` of the game's schedule):
+        // its low x side, at -2944, runs through the lake.
+        let eye = [-1919.5, 131.0, -5675.5];
+        let (min, max) = crate::node::covered_box_3d(
+            cubara_voxel::ChunkCoord::from_world_pos(eye.map(|v| v as f32)),
+            crate::node::DEFAULT_RING_SCHEDULE,
+        );
+        let hole = Hole {
+            min: min.map(|c| (c * 16) as f64),
+            max: max.map(|c| (c * 16) as f64),
+        };
+        assert_eq!(hole.min[0], -2944.0);
+        let view = FarView {
+            hole: Some(hole),
+            ..tests::game_view(eye, 16_384.0)
+        };
+        // The far terrain's side of the line: the column just outside.
+        let x = hole.min[0] as i64 - 1;
+        let (z0, columns) = (-6400i64, 1000i64);
+        let beside = |key: PatchKey| {
+            let ([ox, oz], size) = (key.origin(), key.size());
+            ox <= x && x < ox + size && oz < z0 + columns && z0 < oz + size
+        };
+        let mut have = std::collections::HashMap::new();
+        let keys = build_where(&gen, &view, None, &mut have, beside);
+        assert!(!keys.is_empty());
+
+        // The voxels' coarsest level: cells of 8, rows of 4, nodes of 128.
+        let (step, v) = (8i32, 4i32);
+        let size = Chunk::SIZE as i32 * step;
+        let mut nodes = std::collections::HashMap::new();
+        let mut voxel_wet = |x: i64, z: i64| {
+            let (ox, oz) = (
+                (x as i32).div_euclid(size) * size,
+                (z as i32).div_euclid(size) * size,
+            );
+            let (lx, lz) = (
+                ((x as i32 - ox) / step) as usize,
+                ((z as i32 - oz) / step) as usize,
+            );
+            let top = gen.cell_top(ox + lx as i32 * step, oz + lz as i32 * step, step);
+            let oy = (top + 1).div_euclid(size) * size;
+            let node = nodes
+                .entry((ox, oy, oz))
+                .or_insert_with(|| gen.generate_aniso([ox, oy, oz], step, v, blocks));
+            assert_eq!(node.mesh_scale()[1], 1, "drawn on block rows");
+            // The block over the cell's top block: water, or air.
+            node.drawn(lx, (top + 1 - oy) as usize, lz) == blocks.water
+        };
+
+        let (mut voxel, mut far, mut quad) = (Vec::new(), Vec::new(), Vec::new());
+        for z in z0..z0 + columns {
+            let key = *keys
+                .iter()
+                .find(|k| {
+                    let ([ox, oz], size) = (k.origin(), k.size());
+                    ox <= x && x < ox + size && oz <= z && z < oz + size
+                })
+                .unwrap_or_else(|| panic!("no far patch over ({x}, {z})"));
+            let patch = &have[&key];
+            let [ox, oz] = key.origin();
+            let (i, j) = ((x - ox) / key.quad(), (z - oz) / key.quad());
+            // What is drawn over the column: the one top over its quad.
+            let over: Vec<_> = patch
+                .faces
+                .iter()
+                .filter(|f| {
+                    f.dir == FaceDir::Top
+                        && (f.i0 as i64..f.i1 as i64).contains(&i)
+                        && (f.j0 as i64..f.j1 as i64).contains(&j)
+                })
+                .collect();
+            assert_eq!(over.len(), 1, "({x}, {z}): {over:?}");
+            if over[0].water {
+                let record = gen.column(x as i32, z as i32).water_top;
+                // A far quad of water over a dry column is shore; over a
+                // wet one it stands at that column's own level.
+                assert!(
+                    record.is_none_or(|w| w == over[0].top),
+                    "({x}, {z}): {:?}",
+                    over[0]
+                );
+            }
+            far.push(over[0].water);
+            voxel.push(voxel_wet(x, z));
+            quad.push(key.quad());
+        }
+        let (mut both, mut neither, mut shore) = (0, 0, 0);
+        for k in 0..columns as usize {
+            match (voxel[k], far[k]) {
+                (true, true) => both += 1,
+                (false, false) => neither += 1,
+                (_, far_wet) => {
+                    shore += 1;
+                    // One quad of shoreline: within a quad's width of the
+                    // column, either way along either axis, the voxels are
+                    // what the far terrain draws here -- their own shore
+                    // runs through the quad or the one beside it.
+                    let (reach, z) = (quad[k], z0 + k as i64);
+                    let near = (-reach..=reach)
+                        .step_by(4)
+                        .flat_map(|dz| (-reach..=reach).step_by(4).map(move |dx| (dx, dz)))
+                        .any(|(dx, dz)| voxel_wet(x + dx, z + dz) == far_wet);
+                    assert!(
+                        near,
+                        "column ({x}, {z}): the far terrain draws {}, the voxels {} for a quad \
+                         ({reach} blocks) round it",
+                        if far_wet { "water" } else { "ground" },
+                        if far_wet { "ground" } else { "water" },
+                    );
+                }
+            }
+        }
+        println!(
+            "the join at x = {x}, {columns} columns: water on both sides at {both}, ground on \
+             both at {neither}, shore (within a quad) at {shore}; far quads of {:?}",
+            quad.iter().collect::<std::collections::BTreeSet<_>>()
+        );
+        assert!(
+            both >= 30,
+            "the side crosses {both} columns of water: too few to tell"
+        );
+        assert!(neither >= 300);
     }
 }
