@@ -1530,10 +1530,14 @@ pub struct NodeStreaming {
     veiled: NodeSet,
     /// Nodes beyond the far hole that are drawn while the box opens, until
     /// the far terrain draws their ground ([`give_back`](Self::give_back),
-    /// #465): what a short jump keeps of the old box, and what arrives where
-    /// the far terrain has nothing yet. A subset of `resident`, apart from
-    /// `veiled`; empty but after a jump.
+    /// #465): what a short jump keeps of the old box, and what arrives there
+    /// before the far terrain's patches. A subset of `resident`, apart from
+    /// `veiled`; empty but after a short jump.
     given: NodeSet,
+    /// What the last jump left of the old hole in the new box, in chunks:
+    /// the ground the far terrain has nothing of until it has generated it
+    /// ([`give_back`](Self::give_back)). [`EMPTY`] after a longer jump.
+    far_sliver: ChunkBox,
     /// The box opens, but not after a jump: a flight has outrun the voxels
     /// so far that nothing is left of the hole. Nothing is hidden or given
     /// back then ([`veils`](Self::veils), #465).
@@ -1815,6 +1819,7 @@ impl NodeStreaming {
             far_want: ([0; 3], [0; 3]),
             far_opening: false,
             given: NodeSet::default(),
+            far_sliver: EMPTY,
             far_outrun: false,
             veiled: NodeSet::default(),
             far_draws: false,
@@ -1973,6 +1978,7 @@ impl NodeStreaming {
         // The renderer forgets its veil with its nodes (`clear_nodes`).
         self.veiled.clear();
         self.given.clear();
+        self.far_sliver = EMPTY;
         self.far_cut.clear();
         self.frontier_cut.set(None);
         // And the fog is the first frame's: at the voxels' edge, at once.
@@ -2277,6 +2283,7 @@ impl NodeStreaming {
         if jumped(self.far_want, center) {
             // What is drawn of the old box in the new one is the far
             // terrain's again, once it draws there.
+            self.far_sliver = intersect(self.far_hole, want);
             self.far_hole = EMPTY;
             (self.far_opening, self.far_outrun) = (true, false);
             let veiled = &self.veiled;
@@ -2349,17 +2356,17 @@ impl NodeStreaming {
     ///   far terrain draws all of its ground. It stays resident: the hole
     ///   reaching it draws it again ([`unveil`](Self::unveil)), and no mesh
     ///   of it is made twice.
-    /// - A hidden node whose ground the far terrain does *not* draw is
-    ///   drawn. Over what a jump keeps of the old box it has nothing at
-    ///   first -- that was its hole -- and a node arriving there before its
-    ///   patches, or in place of a drawn one that then leaves, would be
-    ///   ground nobody draws.
+    /// - A hidden node in the sliver the jump kept ([`far_sliver`]
+    ///   (Self::far_sliver)) is drawn while the far terrain does *not* draw
+    ///   its ground. That was its hole, and it has nothing there at first:
+    ///   a node arriving before its patches, in place of a drawn one that
+    ///   then leaves, would be ground nobody draws.
     ///
-    /// So a node beyond the hole is hidden only where the far terrain is
-    /// drawn, whatever the speed of either. Where that does not draw its
-    /// ground whole -- over a quad a side of the hole runs through
-    /// ([`cut_quads`]), and over or under the hole itself -- a drawn node
-    /// stays drawn.
+    /// So of the ground that was drawn before the jump a node is hidden only
+    /// where the far terrain is drawn, whatever the speed of either. Where
+    /// that does not draw a node's ground whole -- over a quad a side of the
+    /// hole runs through ([`cut_quads`]), and over or under the hole itself
+    /// -- a drawn node stays drawn.
     fn give_back(&mut self, takes_over: impl Fn(NodeKey) -> bool) -> (Vec<NodeId>, Vec<NodeId>) {
         if !self.veils() {
             self.given.clear();
@@ -2382,7 +2389,7 @@ impl NodeStreaming {
             .veiled
             .iter()
             .copied()
-            .filter(|&n| !takes_over(n))
+            .filter(|&n| reaches(self.far_sliver, n) && !takes_over(n))
             .collect();
         hide.sort();
         show.sort();
@@ -5132,11 +5139,11 @@ mod tests {
         assert_eq!(s.give_back(|_| false), (vec![], vec![]));
         assert!(s.resident.contains(&kept) && s.veiled.is_empty());
 
-        // Arriving at the camera, where the far terrain draws: hidden. In
-        // the sliver, where it does not: drawn, from its first frame.
+        // Arriving in the sliver before the far terrain: drawn, from its
+        // first frame. At the camera: hidden, as after any jump.
         mesh_now(&mut s, &snapshot, &[near, late]);
         assert_eq!(
-            s.give_back(|n| n == near),
+            s.give_back(|_| false),
             (vec![], vec![to_node_id(late)]),
             "hidden where nothing else is drawn"
         );
