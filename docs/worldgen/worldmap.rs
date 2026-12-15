@@ -1366,7 +1366,57 @@ fn main() {
             for b in best.iter().take(7) { println!("  {}", b.1); }
             println!("largest river {} km2, longest {} km", g.nodes.iter().filter(|n| n.key != i64::MAX).map(|n| n.area).max().unwrap() / 977, g.nodes.iter().filter(|n| n.key != i64::MAX).map(|n| n.key & SM).max().unwrap() * 8 / 1000);
         }
+        "rise" => rise(&w),
         _ => {}
     }
     println!("{:.1} s", t.elapsed().as_secs_f64());
+}
+
+/// How far the mean of a finer level lies above the coarser one, per cell of the coarser grid, and how well
+/// `c * steepness of the finer level * spacing of the coarser one` says so beforehand.
+fn rise(w: &World) {
+    let bad = SEA | LAKE | END | INLAND | BAD | SINK;
+    let pick = |v: &mut Vec<f64>, p: f64| { if v.is_empty() { return 0.0; } v.sort_by(|a, b| a.partial_cmp(b).unwrap()); v[((v.len() - 1) as f64 * p) as usize] };
+    for lv in 0..3usize {
+        let ch = lv + 1;
+        let acc = par([150, 900, 1800][lv], Vec::new, |o: &mut Vec<[f64; 5]>, i| {
+            let h = hash(4242 + lv as u64, i as i64, 3);
+            let (x, y) = ((lo01(h) - 0.5) * 1_600_000.0, (hi01(h) - 0.5) * 1_600_000.0);
+            if w.land(x, y).0 < 0.04 { return; }
+            let (px, py) = ((x / SP[lv]).floor() as i64, (y / SP[lv]).floor() as i64);
+            let (p, c) = (w.patch(lv, px, py, 4, 4), w.patch(ch, px * 8, py * 8, 32, 32));
+            for j in 0..4usize { for k in 0..4usize {
+                let n = &p.nodes[j * 4 + k];
+                if n.fl & bad != 0 || n.key == i64::MAX { continue; }
+                let (mut m, mut top, mut ok) = (0.0, f64::MIN, true);
+                for b in 0..8 { for a in 0..8 {
+                    let q = &c.nodes[(j * 8 + b) * 32 + k * 8 + a];
+                    if q.fl & (SEA | LAKE | BAD | SINK) != 0 || q.key == i64::MAX { ok = false; continue; }
+                    let e = (q.key >> SB) as f64 / 256.0;
+                    m += e; top = top.max(e);
+                } }
+                if !ok { continue; }
+                let hp = (n.key >> SB) as f64 / 256.0;
+                let (rw, age, band, _, _) = w.relief(n.x, n.y);
+                let cls = if band > 0.4 { 3.0 } else if rw < 0.15 { 0.0 } else if rw > 0.5 && age < 0.4 { 1.0 } else if rw > 0.5 && age > 0.6 { 2.0 } else { 4.0 };
+                o.push([w.steep(ch, n.x, n.y, w.land(n.x, n.y).0) * SP[lv], m / 64.0 - hp, top - hp, hp, cls]);
+            } }
+        });
+        let rows: Vec<[f64; 5]> = acc.into_iter().flatten().collect();
+        let c = pick(&mut rows.iter().map(|r| r[1] / r[0]).collect(), 0.5);
+        println!("level {lv} ({} blocks) against level {ch} ({} blocks): {} cells, one factor for all {c:.3}", SP[lv], SP[ch], rows.len());
+        for (k, name) in ["plain", "old range", "young range", "plateau edge", "between"].iter().enumerate() {
+            let r: Vec<&[f64; 5]> = rows.iter().filter(|r| r[4] == k as f64).collect();
+            if r.len() < 30 { continue; }
+            let mut d: Vec<f64> = r.iter().map(|r| r[1]).collect();
+            let mut q: Vec<f64> = r.iter().map(|r| r[1] / r[0]).collect();
+            let cc = pick(&mut q, 0.5);
+            let mut e: Vec<f64> = r.iter().map(|r| (r[1] - c * r[0]).abs()).collect();
+            let mut f: Vec<f64> = r.iter().map(|r| (r[1] - cc * r[0]).abs()).collect();
+            let mut t: Vec<f64> = r.iter().map(|r| r[2]).collect();
+            println!("  {name:12} {:5} cells | rise p10/50/90 {:.1} {:.1} {:.1} | factor {:.3} ({:.3}-{:.3}) | left after one factor p50/90/99 {:.1} {:.1} {:.1} | after its own {:.1} {:.1} {:.1} | highest p50/90 {:.1} {:.1}",
+                r.len(), pick(&mut d, 0.1), pick(&mut d, 0.5), pick(&mut d, 0.9), cc, pick(&mut q, 0.1), pick(&mut q, 0.9),
+                pick(&mut e, 0.5), pick(&mut e, 0.9), pick(&mut e, 0.99), pick(&mut f, 0.5), pick(&mut f, 0.9), pick(&mut f, 0.99), pick(&mut t, 0.5), pick(&mut t, 0.9));
+        }
+    }
 }

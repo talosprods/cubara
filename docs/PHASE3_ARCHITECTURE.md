@@ -6889,10 +6889,10 @@ down, how much land drains through it. Three things follow:
    the path length, then a hash. Positions and steepness are floats with
    `+ − × /`, `sqrt` and `floor` only.
 6. **Regions are made on background workers**, ahead of the way the player
-   moves; a frame never waits for one. The cache is an accelerator only (§3).
-   Estimate, not measured: if level 2 is needed out to 64 km and level 3 to
-   8 km, a cold start over the whole view is about 160 regions, 1.6 s of one
-   thread and 13 MB (82 kB a region once packed).
+   moves and nearest first; a frame never waits for one. The cache is an
+   accelerator only (§3). Estimate, from the costs above and the distances of
+   §12.7: a cold start over the whole 262 km of view is about 800 regions, 5.4 s
+   of one thread and 66 MB (82 kB a region once packed).
 
 ### 12.4 Steepness: plains, ranges, plateaus, volcanoes
 
@@ -6970,12 +6970,25 @@ and spacing everywhere, and no cliffs.
   are needed. One bank in 10,195 was not, which is a defect to fix.
 - Detail under 32 blocks comes from the rock (ledges, scree) and fades to
   nothing at the water's edge. Caves and overhangs stay separate 3D work.
-- **To be measured first: how well a coarse map stands for the finer ones.** The
-  far terrain can only afford the coarse levels far away, and §9 asks for one
-  ground at every distance. If the surface of one level differs from the mean of
-  the next, the land jumps as you come closer. The prototype did not measure
-  this. If the difference is too large, a node has to carry the mean rise of the
-  level below it as well.
+- **How far each level reaches.** The far terrain can only afford the coarse
+  levels far away, and §9 asks for one ground at every distance. The mean of the
+  finer level lies above the coarse node, by as much as its streams climb inside
+  the cell, and **one factor per level says by how much**, in plains and in young
+  mountains alike: `rise = f × steepness of the finer level × spacing of the
+  coarser one`, with `f` = 0.138, 0.165 and 0.185 for levels 0, 1 and 2
+  (`worldmap rise 1`; 23,500 cells). A coarse level is drawn with that rise added.
+  What is left is how far one cell is off its own mean:
+
+  | In young ranges, blocks | Rise (median) | Left over: median / 90% / 99% | The 90% is under a pixel beyond |
+  |---|---|---|---|
+  | level 2 instead of 3 | 31 | 11 / 32 / 57 | 30 km |
+  | level 1 instead of 2 | 109 | 36 / 93 / 166 | 87 km |
+  | level 0 instead of 1 | 178 | 162 / 306 / 388 | 286 km: never, the view ends at 262 |
+
+  (A pixel at 1080 rows and 60 degrees is 0.00107 of the distance.) So level 3 is
+  used out to 30 km, level 2 to 90 km and level 1 beyond; level 0 only feeds level
+  1. *Not measured:* this compares single nodes; a surface drawn between them may
+  do better. It needs the same slow-flight check as every other change of level.
 
 ### 12.8 What the prototype showed
 
@@ -6991,6 +7004,8 @@ and spacing everywhere, and no cliffs.
 | Basins | 156 with a floor below the sea (deepest −246): 0 connected to it below sea level; 2 have a way in 3 and 5 blocks under their rim |
 | Longest river | 361 km; height every 40 km: 1161, 87, 71, 55, 42, 31, 25, 19, 7, 0 |
 | Highest peak | 2,299, 3,270 and 2,075 blocks on the three seeds |
+
+![16 km of mountains: every ridge about the same size](images/world/16km.jpg)
 
 **Its known faults:** ridges of one size (§12.5); soft slopes up close, since
 nothing is finer than 32 blocks; ranges are single curved ribbons; the green
