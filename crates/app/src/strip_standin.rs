@@ -829,11 +829,20 @@ fn the_games_far_streaming_stands_in_on_the_envelope_and_rests_again() {
         VoxelBox::settled(hole_in_blocks(before)),
     );
     assert_eq!(far.standing_in(), 0, "nothing waits yet: nothing stands in");
+    assert_eq!(
+        far.envelopes_held(),
+        0,
+        "at rest no patch has its envelope worked out: the far worker does not pay for it"
+    );
     // The box has moved, its strip's stand-in is not generated.
     settle_far(&mut far, &mut game, at, moved);
     assert!(
         far.standing_in() > 0,
         "the strip waits for its stand-in and no far patch stands in for it"
+    );
+    assert!(
+        far.envelopes_held() > 0,
+        "a patch stands in with no envelope"
     );
     // Generated, and the voxels draw the strip: nothing stands in any more.
     far.withhold([]);

@@ -371,9 +371,10 @@ pub struct PatchHeights {
     /// finer** ([`quad_envelope`]), in whole blocks like `tops`, row by row,
     /// [`PATCH_QUADS`] on a side -- the patch's own quads only: a
     /// neighbour's is its own to raise. Never under the quad's own top.
-    /// Read only while the patch stands in
-    /// ([`faces_standing_in`](Self::faces_standing_in)); at rest nothing
-    /// draws by it.
+    /// **Empty from [`generate`]**: a resting patch needs none, and worked
+    /// out for every patch it would cost the far worker 30% to 100% more
+    /// ([`envelope_of`]). Filled in, by whoever asks for it, when the patch
+    /// is to stand in ([`faces_standing_in`](Self::faces_standing_in)).
     pub envelope: Vec<i32>,
     /// The trees whose trunks stand in the patch, each on its quad's top
     /// ([`crate::far_trees::patch_trees`]): what the far terrain draws one
@@ -483,6 +484,20 @@ fn envelope_samples(key: PatchKey) -> i32 {
 /// a level two or more finer, which reads columns this does not.
 pub fn quad_envelope(gen: &WorldGen, key: PatchKey, i: i32, j: i32) -> i32 {
     highest_sample(gen, key, i, j).max(quad_top(gen, key, i, j))
+}
+
+/// **The envelope of every quad of the patch `key`** ([`quad_envelope`]),
+/// row by row: what [`PatchHeights::envelope`] holds once asked for. The
+/// expensive part of standing in -- 256 column tops a quad at quads of 16 --
+/// kept out of [`generate`] and run by whoever finds a patch is to stand in.
+pub fn envelope_of(gen: &WorldGen, key: PatchKey) -> Vec<i32> {
+    let mut envelope = Vec::with_capacity(PATCH_QUADS * PATCH_QUADS);
+    for j in 0..PATCH_QUADS as i32 {
+        for i in 0..PATCH_QUADS as i32 {
+            envelope.push(quad_envelope(gen, key, i, j));
+        }
+    }
+    envelope
 }
 
 /// The highest column top among the quad's envelope samples
@@ -664,14 +679,6 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
             ground.push(QuadGround::of(gen, key, i, j, top, trees.map(|t| t.blocks)));
         }
     }
-    let mut envelope = Vec::with_capacity(PATCH_QUADS * PATCH_QUADS);
-    for j in 0..PATCH_QUADS as i32 {
-        for i in 0..PATCH_QUADS as i32 {
-            // `quad_envelope`, the quad's own top read off `tops`.
-            let top = tops[(j + 1) as usize * TOPS_SIDE + (i + 1) as usize];
-            envelope.push(highest_sample(gen, key, i, j).max(top));
-        }
-    }
     let min = heights.iter().copied().fold(f32::INFINITY, f32::min);
     let max = heights.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let (error_max, error) = if q < 2 {
@@ -689,7 +696,7 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
         ground,
         tops,
         faces: Vec::new(),
-        envelope,
+        envelope: Vec::new(),
         trees: Vec::new(),
     };
     patch.faces = mesh(key, &patch.tops, &patch.ground);
@@ -1088,9 +1095,16 @@ impl PatchHeights {
         self.tops[(j + 1) as usize * TOPS_SIDE + (i + 1) as usize]
     }
 
+    /// Whether [`envelope`](Self::envelope) is filled in
+    /// ([`envelope_of`]): a patch cannot stand in without.
+    pub fn has_envelope(&self) -> bool {
+        self.envelope.len() == PATCH_QUADS * PATCH_QUADS
+    }
+
     /// The quad `(i, j)`'s top while the patch stands in
     /// ([`envelope`](Self::envelope)); the patch's own quads only.
     pub fn envelope_top(&self, i: i32, j: i32) -> i32 {
+        debug_assert!(self.has_envelope(), "the envelope was not asked for");
         self.envelope[j as usize * PATCH_QUADS + i as usize]
     }
 
@@ -2086,7 +2100,9 @@ mod measure {
         for level in FINEST_LEVEL + 1..FINEST_LEVEL + 5 {
             for (x, z) in [(8, 8), (-848, 4832), (5000, -3000), (-20_000, 9000)] {
                 let key = PatchKey::containing(level, x, z);
-                let patch = generate(&gen, key);
+                let mut patch = generate(&gen, key);
+                assert!(!patch.has_envelope(), "generate works the envelope out");
+                patch.envelope = envelope_of(&gen, key);
                 // A corner of the patch: 8 x 8 quads over 16 x 16 finer ones.
                 let child = key.children()[0];
                 for j in 0..8 {
@@ -2141,7 +2157,9 @@ mod measure {
     #[test]
     fn a_patch_standing_in_draws_the_raised_quads_on_their_envelope() {
         let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
-        let patch = generate(&gen, PatchKey::containing(FINEST_LEVEL + 1, -848, 4832));
+        let key = PatchKey::containing(FINEST_LEVEL + 1, -848, 4832);
+        let mut patch = generate(&gen, key);
+        patch.envelope = envelope_of(&gen, key);
         assert_eq!(patch.faces_standing_in(|_, _| false), patch.faces);
         let strip = |i: i32, _j: i32| i >= 16;
         let faces = patch.faces_standing_in(strip);
@@ -2168,6 +2186,54 @@ mod measure {
             }
         }
         assert!(raised > 0, "no quad of the strip rises");
+    }
+
+    /// Measurement, not a check (#478): what a patch costs the far worker
+    /// to generate (`generate`: no envelope), and what its envelope costs
+    /// when the patch is to stand in (`envelope_of`: run once, by a worker,
+    /// only for a patch that stands in), in milliseconds, the median of
+    /// five over four patches. Before this issue's change `generate` was
+    /// the sum of the two. Release only; quiet machine:
+    ///
+    /// ```text
+    /// cargo test --release -p cubara-world --lib envelope_cost_report -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "a measurement: prints the milliseconds a patch costs"]
+    fn envelope_cost_report() {
+        use std::time::Instant;
+        let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
+        let median = |mut v: Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        for level in FINEST_LEVEL..FINEST_LEVEL + 5 {
+            let (mut whole, mut env) = (Vec::new(), Vec::new());
+            for (x, z) in [(8, 8), (-848, 4832), (5000, -3000), (-20_000, 9000)] {
+                let key = PatchKey::containing(level, x, z);
+                for _ in 0..5 {
+                    let t = Instant::now();
+                    let patch = generate(&gen, key);
+                    whole.push(t.elapsed().as_secs_f64() * 1e3);
+                    std::hint::black_box(&patch);
+                    let t = Instant::now();
+                    let envelope = envelope_of(&gen, key);
+                    env.push(t.elapsed().as_secs_f64() * 1e3);
+                    std::hint::black_box(envelope);
+                }
+            }
+            let (w, e) = (median(whole), median(env));
+            println!(
+                "ENVELOPE_COST level {level} (quads of {}): generate {w:.2} ms, the envelope \
+                 of a patch that stands in {e:.2} ms ({:.0}% of what generate cost before)",
+                key_quad(level),
+                100.0 * e / (w + e),
+            );
+        }
+    }
+
+    fn key_quad(level: u32) -> i64 {
+        PatchKey::new(level, 0, 0).quad()
     }
 
     /// Measurement, not a check: triangles per level, the smooth surface
