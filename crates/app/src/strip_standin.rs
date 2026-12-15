@@ -775,6 +775,20 @@ fn settle_far(
     far.update(&mut view.renderer, eye, voxels);
 }
 
+/// What a frame uploads and frees of the far terrain: nothing at rest.
+#[derive(Default)]
+struct Uploaded(u64);
+
+impl crate::frame_work::Laps for Uploaded {
+    fn lap(&mut self, _: crate::frame_work::Phase) {}
+    fn count(&mut self, what: crate::frame_work::Count, n: u64) {
+        use crate::frame_work::Count;
+        if matches!(what, Count::FarInserts | Count::FarBytes | Count::FarFreed) {
+            self.0 += n;
+        }
+    }
+}
+
 /// **The game's far streaming draws the patches that stand in on their
 /// envelope, and puts them back** (#478, `FarStreaming::restand`): with the
 /// level-3 stand-in for the strip withheld, the strip's far patches stand in
@@ -829,6 +843,9 @@ fn the_games_far_streaming_stands_in_on_the_envelope_and_rests_again() {
         VoxelBox::settled(hole_in_blocks(before)),
     );
     assert_eq!(far.standing_in(), 0, "nothing waits yet: nothing stands in");
+    let mut tally = Uploaded::default();
+    far.update_lapped(&mut game.renderer, eye, VoxelBox::settled(hole_in_blocks(before)), &mut tally);
+    assert_eq!(tally.0, 0, "a resting frame uploads or frees far terrain");
     assert_eq!(
         far.envelopes_held(),
         0,
@@ -849,6 +866,9 @@ fn the_games_far_streaming_stands_in_on_the_envelope_and_rests_again() {
     settle_far(&mut far, &mut game, at, moved);
     settle_far(&mut far, &mut game, at, rest);
     assert_eq!(far.standing_in(), 0, "a patch still stands in at rest");
+    let mut tally = Uploaded::default();
+    far.update_lapped(&mut game.renderer, eye, rest, &mut tally);
+    assert_eq!(tally.0, 0, "a resting frame uploads or frees far terrain");
     let shown = game.frame(camera);
 
     let mut never = new_far();

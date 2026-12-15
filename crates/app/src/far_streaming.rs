@@ -641,6 +641,11 @@ pub fn standin_trees<'a>(
     crate::streaming::tree_placements(&trees)
 }
 
+/// How many levels above a patch asked for a drawn patch is looked for, to
+/// work its envelope out ahead of the standing in. **Chosen, not derived**:
+/// the patch's parent, and the levels a late merge skips.
+const ENVELOPE_AHEAD_LEVELS: u32 = 3;
+
 /// Every coarser patch holding `key`, up to `top_level`.
 fn ancestors(key: PatchKey, top_level: u32) -> impl Iterator<Item = PatchKey> {
     (key.level + 1..=top_level).map(move |level| {
@@ -2007,6 +2012,20 @@ impl FarStreaming {
         // generated (#465).
         let cancelled = self.pool.cancel(&step.cancel);
         self.plan.cancelled(&cancelled);
+        // **A drawn patch finer ones are asked for under is about to stand
+        // in** (#478): its envelope is worked out now, ahead of them, so
+        // that it is there when the selection stops wanting the patch.
+        // Only what is asked for this frame is looked at: nothing at rest.
+        for key in step.request.iter().chain(&step.prefetch) {
+            for above in ancestors(*key, key.level + ENVELOPE_AHEAD_LEVELS) {
+                if self.plan.patch(above).is_some_and(|p| !p.has_envelope())
+                    && self.slots.contains_key(&above)
+                    && self.enveloping.insert(above)
+                {
+                    self.pool.ask_envelope((self.generation, self.gen, above));
+                }
+            }
+        }
         for key in step.promote {
             self.pool.promote(key);
         }
