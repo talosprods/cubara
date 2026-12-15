@@ -6407,7 +6407,8 @@ footprint, from the column record) stand.
 
 **The mesher** (`far::mesh`) is asked where each quad *stands* and makes of
 that what it made of tops. Over a wet quad there is one top, the water's
-(`Face::water`), and no face of its bed. A wall is wherever two neighbours
+(`Face::water`, tinted by the trees that stand in it as the ground's top
+is), and no face of its bed. A wall is wherever two neighbours
 are drawn at different heights, belongs to the higher, and is as tall as
 the step between where the two stand: so a bank beside water keeps its step
 and hangs to where the water stands, 14/16 under the surface -- as a bank
@@ -6482,9 +6483,12 @@ and without water at the gate's eyes and has been compiled, never run.
   (`far::JOIN_GRID`, §9.8), so a calm sea saves its walls and not its tops.
   Water faces that span the grid away from the hole are a lever for a world
   that has a sea.
-- Trees grow on a pond's bed (`tree_may_grow` asks for the block only); the
-  far terrain's tree tint is not drawn over far water. Whether trees stand
-  in water is a content decision.
+- Trees grow on a pond's bed (`tree_may_grow` asks for the block only) and
+  the voxels draw them standing in the pond. So a wet quad's top keeps the
+  quad's `trees` and the far tint lies over far water as it lay over the
+  bed (`a_fading_wood_keeps_its_colour_out_to_20_km` fell from 94% to 66%
+  of the trees' colour at 2.2 km without it). Whether trees stand in water
+  at all is a content decision.
 - A stand-in (§9.28) over water is the quad's water, opaque, under the
   voxels' translucent water while both are drawn; not looked at on screen.
 

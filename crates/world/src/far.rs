@@ -539,8 +539,8 @@ impl QuadGround {
     };
 
     /// What a wet quad shows ([`standing`]): none of its ground is drawn.
-    /// Its faces are water's ([`Face::water`]), open to the sky, with no
-    /// tree to tint them by.
+    /// Its faces are water's ([`Face::water`]), open to the sky; `mesh`
+    /// puts the quad's own trees on its top.
     pub const WATER: QuadGround = QuadGround {
         top: [0, 0],
         top_open: 255,
@@ -867,7 +867,10 @@ pub struct Face {
     /// then the quad's water top and the face's upper edge is drawn
     /// [`WATER_SURFACE_16THS`] above it; a wall's lower edge is where
     /// [`bottom`](Self::bottom) says, as any wall's. It shows water, open
-    /// to the sky: `mix`, `open` and `trees` are [`QuadGround::WATER`]'s.
+    /// to the sky: `mix` and `open` are [`QuadGround::WATER`]'s. A top's
+    /// `trees` are still the quad's: a tree that stands in the water is
+    /// drawn standing in it by the voxels, and tints the far water as it
+    /// would the ground (`a_fading_wood_keeps_its_colour_out_to_20_km`).
     pub water: bool,
 }
 
@@ -988,10 +991,14 @@ pub fn mesh(key: PatchKey, tops: &[i32], water: &[i32], ground: &[QuadGround]) -
         let at = (j + 1) as usize * TOPS_SIDE + (i + 1) as usize;
         standing(tops[at], water[at])
     };
-    // What a quad of the patch shows: its ground's, or water's.
+    // What a quad of the patch shows: its ground's, or water's -- with the
+    // trees that stand in it, which the voxels draw standing in theirs.
     let shows = |i: usize, j: usize| {
         if stand(i as i32, j as i32).1 {
-            QuadGround::WATER
+            QuadGround {
+                trees: ground[j * N + i].trees,
+                ..QuadGround::WATER
+            }
         } else {
             ground[j * N + i]
         }
@@ -3401,6 +3408,55 @@ mod water_tests {
                 bed.len(),
                 lake.len()
             );
+        }
+    }
+
+    /// **The trees that stand in a water still tint it**: a wet quad's top is
+    /// water's in everything but its `trees`, which are the quad's -- the
+    /// voxels draw a tree on a pond's bed standing in the pond, and the far
+    /// terrain's tint is what is left of it at a distance. Its walls carry
+    /// none, as no wall does, and nothing else of the ground shows.
+    #[test]
+    fn a_wet_quad_keeps_the_trees_that_stand_in_it() {
+        let key = PatchKey::new(4, 0, 0);
+        let wooded = QuadGround {
+            top: [200, 100],
+            top_open: 90,
+            sides: [[150, 40]; 4],
+            side_open: [120; 4],
+            trees: 77,
+        };
+        // Wooded ground west of quad line 16, bare ground east of it; a lake
+        // at 20 over both, with one island at (20, 20).
+        let ground: Vec<QuadGround> = (0..PATCH_QUADS * PATCH_QUADS)
+            .map(|at| {
+                if at % PATCH_QUADS < 16 {
+                    wooded
+                } else {
+                    QuadGround::PLAIN
+                }
+            })
+            .collect();
+        let tops = grid(|i, j| if (i, j) == (20, 20) { 30 } else { 12 });
+        let faces = mesh(key, &tops, &grid(|_, _| 20), &ground);
+        let by_quad = tops_by_quad(&faces);
+        let mut tinted = 0;
+        for j in 0..PATCH_QUADS {
+            for i in 0..PATCH_QUADS {
+                let top = by_quad[j * PATCH_QUADS + i];
+                if (i, j) == (20, 20) {
+                    assert!(!top.water, "the island is water");
+                    continue;
+                }
+                assert!(top.water && top.top == 20, "({i}, {j}): {top:?}");
+                assert_eq!((top.mix, top.open), ([0, 0], 255), "({i}, {j}) shows its bed");
+                assert_eq!(top.trees, if i < 16 { 77 } else { 0 }, "({i}, {j})");
+                tinted += (top.trees > 0) as u32;
+            }
+        }
+        assert_eq!(tinted, 16 * 32);
+        for wall in faces.iter().filter(|f| f.dir != FaceDir::Top && f.water) {
+            assert_eq!((wall.mix, wall.open, wall.trees), ([0, 0], 255, 0), "{wall:?}");
         }
     }
 
