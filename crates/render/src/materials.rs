@@ -625,7 +625,7 @@ mod tests {
     /// `--dirt-color` is a diagnostic (issue #493): without it the game's
     /// colours are the texture files, byte for byte, and the far terrain's
     /// means are the ones written here. The numbers are the game's own
-    /// colours on the day the flag was added; a chosen palette changes them
+    /// colours since the owner chose the soil (#493, `#68442c`); a chosen palette changes them
     /// on purpose, and only then.
     #[test]
     fn the_default_palette_is_the_texture_files_byte_for_byte() {
@@ -649,8 +649,8 @@ mod tests {
         }
         assert!(seen >= SOIL_TEXTURES.len(), "no textures were compared");
         for (name, srgb) in [
-            ("soil", [118, 76, 51]),
-            ("grass_side", [107, 103, 67]),
+            ("soil", [104, 68, 44]),
+            ("grass_side", [96, 99, 64]),
             ("grass_top", [75, 145, 96]),
             ("stone", [126, 130, 136]),
         ] {
