@@ -6428,9 +6428,21 @@ reads (`envelope_samples`).
   shape): bytes on every far vertex and a branch in the shader at rest.
   Not needed: see below.
 
-**How it is drawn: the patch meshed again, by the one mesher.** The far
-worker hands over the envelope beside the tops (`PatchHeights::envelope`,
-1,024 numbers a patch). When a drawn patch begins to stand in, the main
+**How it is drawn: the patch meshed again, by the one mesher.** The
+envelope is **not** worked out with the tops: measured, it is 30% of a
+patch's generation at quads of 32 and wider and 50% at quads of 16 -- as
+much as all the rest (the `envelope_cost_report`: 5 to 22 ms on the M3
+against 11 to 36 ms for the rest), for something a resting patch never reads. A far worker works it out
+(`far::envelope_of`, a job of its own, taken before any patch) for a drawn
+patch that is to stand in, and hands it over beside the tops
+(`PatchHeights::envelope`, 1,024 numbers a patch, empty until then). It is
+asked for **when finer patches are asked for under a drawn patch** (the
+selection's request or the prefetch's, `FarStreaming::update_lapped`), so
+that it is there when the selection stops wanting the patch and
+`stands_in` says so; a patch that finds itself standing in without it asks
+then (the strip), and rests until it arrives. The first version asked only
+then: the slow flight read 2 FLICKER frames (1 px), the envelope's job
+being the wait. When a drawn patch begins to stand in, the main
 thread meshes it with the standing-in quads on their envelope
 (`PatchHeights::faces_standing_in` -- `far::mesh` over other tops) and
 uploads that in place of the resting upload, old slot freed in the same
@@ -6456,12 +6468,12 @@ its quads there (`StandsIn::Strip`).
   A resting patch's upload is the worker's, byte for byte.
 - *On the main thread at rest:* `stands_in` once per drawn patch per frame
   -- a set lookup each, a few hundred -- finding nothing changed.
-- *On the far worker, always:* the envelope's columns with every patch,
-  counted, not timed: 262,144 column tops for a patch of quads of 16;
-  65,536 for every other level (at quads of 8 it is the columns the top
-  reads already, read again). **This is the cost to measure**: patch
-  generation is where it lands (`walk`, the flights' far arrivals, swap
-  lag), not the frame.
+- *On the far worker:* generation is what it was (the envelope is no
+  part of `generate`). The envelope is worked out only for a patch a finer
+  one is asked under: 262,144 column tops for a patch of quads of 16,
+  65,536 for every other level, once, whether or not the patch then
+  stands in (the prefetch asks for some that are never wanted).
+  `envelope_cost_report` times `generate` and `envelope_of` per level.
 - *While something stands in:* one `far::mesh` of the patch on the main
   thread and one upload when it begins, the same when it ends (the
   resting upload is kept, so only the write). A raised patch merges fewer
@@ -6479,8 +6491,11 @@ its quads there (`StandsIn::Strip`).
   wants grandchildren): bounded one swap at a time, not against the
   finished frame.
 - *Far trees* on a patch standing in stay on its resting tops.
-- *The slow-machine flight* (`a_slow_machine_shows_no_land_drawn_before_as_nothing`)
-  was not run on this version: it is the lead's, agent-free.
+- *The slow-machine flight* (`a_slow_machine_shows_no_land_drawn_before_as_nothing`,
+  x10, the low flight, the morph, the M3, 2026-12-15, one run each, other
+  agents' work on the machine): without the rule 15 FLICKER frames (worst
+  2 px), 14 frames with a hole, 5 stale; with it 0, 0, 0. So there is no
+  frame left to name; the strip's quads of 32 (above) stay an open point.
 
 **Tests.** `far::…::a_quad_standing_in_is_never_below_the_finer_level_it_stands_in_for`
 (levels 4 to 7 over plain, hills and the range; it also asserts the resting
@@ -6490,7 +6505,12 @@ nothing), `a_quad_of_16_stands_in_at_its_highest_column` (against
 (the mesh: raised quads on the envelope, the others where they stood, one
 top a quad, and the resting mesh when nothing is raised);
 `far_streaming::…::a_drawn_patch_stands_in_only_for_something_finer_that_is_late`
-(`stands_in` and the strip's quads).
+(`stands_in` and the strip's quads), and
+`strip_standin::the_games_far_streaming_stands_in_on_the_envelope_and_rests_again`
+(GPU: `FarStreaming::restand` -- the strip's patches stand in with the
+level-3 stand-in withheld, and are put back, pixel for pixel the frame of a
+far streaming that never stood in; no envelope is worked out and nothing is
+uploaded at rest).
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
