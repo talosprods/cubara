@@ -514,6 +514,7 @@ fn rebase_cost_report() {
             mix: [255, 0],
             open: 255,
             trees: 0,
+            water: false,
         })
         .collect();
     let mut far_patches = 0usize;

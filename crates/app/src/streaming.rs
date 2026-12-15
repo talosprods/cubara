@@ -4773,6 +4773,7 @@ mod tests {
                         mix: [0, 0],
                         open: 255,
                         trees: 0,
+                        water: false,
                     };
                     let moved = face.corners().iter().any(|v| {
                         place(v, placement, Some((min, max)), hidden)
