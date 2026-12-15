@@ -363,7 +363,13 @@ fn build_uw_pipelines(
     water_layer: u32,
 ) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
     (
-        build_mesh_pipeline_from_module(device, format, mesh.0, mesh.1, &water::with_haze(constants)),
+        build_mesh_pipeline_from_module(
+            device,
+            format,
+            mesh.0,
+            mesh.1,
+            &water::with_haze(constants),
+        ),
         water::build_water_pipeline_from_module(
             device,
             format,
@@ -1210,7 +1216,11 @@ impl SceneRenderer {
             // same.
             let dissolving = arena.dissolving_draws();
             if draw_count > 0 || dissolving > 0 {
-                pass.set_pipeline(if in_water { &self.mesh_uw } else { &self.pipeline });
+                pass.set_pipeline(if in_water {
+                    &self.mesh_uw
+                } else {
+                    &self.pipeline
+                });
                 pass.set_bind_group(0, &self.camera_bind_group, &[]);
                 pass.set_bind_group(1, arena.origins_bind_group(), &[]);
                 pass.set_bind_group(2, &self.texture_bind_group, &[]);
@@ -1407,7 +1417,11 @@ impl SceneRenderer {
             // depth itself and is not sorted (decision 3). Gated like the
             // blocks above it: a frame with no water binds nothing for it.
             if let Some(w) = water.filter(|w| w.arena.drawn_indices() > 0) {
-                pass.set_pipeline(if in_water { &self.water_uw } else { &self.water_pipeline });
+                pass.set_pipeline(if in_water {
+                    &self.water_uw
+                } else {
+                    &self.water_pipeline
+                });
                 pass.set_bind_group(0, &self.camera_bind_group, &[]);
                 pass.set_bind_group(1, w.arena.origins_bind_group(), &[]);
                 pass.set_bind_group(2, &self.texture_bind_group, &[]);

@@ -96,8 +96,10 @@ pub fn depth_amount(depth: f32) -> f32 {
 /// rest through the frame uniform's fog colour, and the sky through the
 /// clear colour -- so the three cannot disagree.
 pub fn haze_colour(depth: f32) -> glam::Vec3 {
-    glam::Vec3::from(UNDER_WATER_SURFACE_COLOUR)
-        .lerp(glam::Vec3::from(UNDER_WATER_DEEP_COLOUR), depth_amount(depth))
+    glam::Vec3::from(UNDER_WATER_SURFACE_COLOUR).lerp(
+        glam::Vec3::from(UNDER_WATER_DEEP_COLOUR),
+        depth_amount(depth),
+    )
 }
 
 /// `FrameUniform::haze` under water for an eye `depth` blocks deep:
@@ -1167,14 +1169,33 @@ mod tests {
                 .lines()
                 .find(|l| l.starts_with(&format!("const {name}:")))
                 .unwrap_or_else(|| panic!("no {name}"));
-            let inner = line.split("vec3<f32>(").nth(1).unwrap().split(')').next().unwrap();
-            let v: Vec<f32> = inner.split(',').map(|n| n.trim().parse().unwrap()).collect();
+            let inner = line
+                .split("vec3<f32>(")
+                .nth(1)
+                .unwrap()
+                .split(')')
+                .next()
+                .unwrap();
+            let v: Vec<f32> = inner
+                .split(',')
+                .map(|n| n.trim().parse().unwrap())
+                .collect();
             [v[0], v[1], v[2]]
         };
         assert_eq!(vec3("UW_SURFACE_COLOUR"), UNDER_WATER_SURFACE_COLOUR);
         assert_eq!(vec3("UW_DEEP_COLOUR"), UNDER_WATER_DEEP_COLOUR);
-        let line = wgsl.lines().find(|l| l.starts_with("const UW_DEPTH_SCALE")).unwrap();
-        let scale: f32 = line.split('=').nth(1).unwrap().trim().trim_end_matches(';').parse().unwrap();
+        let line = wgsl
+            .lines()
+            .find(|l| l.starts_with("const UW_DEPTH_SCALE"))
+            .unwrap();
+        let scale: f32 = line
+            .split('=')
+            .nth(1)
+            .unwrap()
+            .trim()
+            .trim_end_matches(';')
+            .parse()
+            .unwrap();
         assert_eq!(scale, UNDER_WATER_DEPTH_SCALE);
         // The colour starts at the surface's, ends at the deep one, and goes
         // monotonically between.
@@ -1183,12 +1204,18 @@ mod tests {
         for c in 0..3 {
             assert!((deep[c] - UNDER_WATER_DEEP_COLOUR[c]).abs() < 1e-4);
         }
-        assert!(haze_colour(3.0).z < haze_colour(1.0).z || UNDER_WATER_DEEP_COLOUR[2] > UNDER_WATER_SURFACE_COLOUR[2]);
+        assert!(
+            haze_colour(3.0).z < haze_colour(1.0).z
+                || UNDER_WATER_DEEP_COLOUR[2] > UNDER_WATER_SURFACE_COLOUR[2]
+        );
         // The per-fragment pipelines are given the density the uniform's
         // passes use, and the frame's own haze is as thick at any height.
         let density = under_water_haze().density as f64;
         assert!(with_haze(&[("a", 1.0)]).contains(&("uw_haze", density)));
-        assert_eq!(under_water_uniform(2.5), [under_water_haze().density, 0.0, 2.5, 0.0]);
+        assert_eq!(
+            under_water_uniform(2.5),
+            [under_water_haze().density, 0.0, 2.5, 0.0]
+        );
     }
 
     /// The packed vertex is decoded by one text, in both shaders that draw

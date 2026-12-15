@@ -6309,12 +6309,34 @@ under water (`eye_under_water`: the eye's cell is water, and the eye is
 below the lowered surface or has water above it -- without the second half
 the view from within would begin an eighth of a block before the eye went
 through the surface it sees). `encode_scene` then writes the under-water
-haze over the uniform's haze -- read in the vertex stages, so no pipeline is
-rebuilt when the eye crosses the surface -- and draws one tint triangle over
-the whole frame, last (`tint.wgsl`). The haze is uniform with height and
-leaves `UNDER_WATER_REMAINDER = 1/256` of a thing at `UNDER_WATER_SIGHT =
-24` blocks: "fully hazed at 24 blocks" read as one step of an 8-bit colour,
-which is chosen, not derived, as is `UNDER_WATER_TINT`.
+haze over the uniform's haze and draws one tint triangle over the whole
+frame, last (`tint.wgsl`). *Amended 2026-12-15 (the owner chose the look
+from images; decision 7):* the haze is **per fragment** while the eye is in
+water, because per vertex a merged quad wider than the sight distance took
+its far corners' haze and the bed under the eye was gone. A second set of
+pipelines (`mesh_uw`, `water_uw`, and the dissolve's two) is built beside
+the first and chosen **once a frame** by whether the eye is in water; an
+eye in air draws with the pipelines it always did and pays nothing
+(`under_water_pipelines` in `Encoded`, asserted by
+`the_view_is_the_airs_again_once_the_eye_is_out_of_the_water`). The haze is
+uniform with height (`1 - exp(-density * radial distance)`, the radial
+distance the fragment stage already has) and leaves
+`UNDER_WATER_REMAINDER = 1/256` of a thing at `UNDER_WATER_SIGHT = 48`
+blocks (24 in the first build). Its **colour** goes from
+`UNDER_WATER_SURFACE_COLOUR` to `UNDER_WATER_DEEP_COLOUR` with the depth of
+the eye under the surface (`UNDER_WATER_DEPTH_SCALE` = 6 blocks;
+`eye_water_depth` reads it from the world's blocks, continuous in the eye's
+position), and **everything fades into that colour**: the two per-fragment
+pipelines by `haze.wgsl`'s constants, the far terrain, trees, cover and
+figures through the frame uniform's `fog_color` (replaced by the water's
+haze colour for the frame), and the sky through the clear colour -- so no
+ridge stands against a lighter sky at distance
+(`the_far_ground_under_water_ends_in_the_haze_colour`,
+`the_sky_under_water_is_the_haze_colour`). The colours, the scales and the
+sight are chosen, not derived (as is `UNDER_WATER_TINT`); the cover pass
+hazes per fragment already and needed no variant. A frame whose fog moves
+(#491) drops that term under water: the slot that carries it carries the
+depth instead.
 
 **Pinned by.** Each of these was seen red with the defect it is for put in
 (the PR's table).
@@ -6344,21 +6366,6 @@ which is chosen, not derived, as is `UNDER_WATER_TINT`.
 
 **What is open.**
 
-- **The view under water hides what is near.** Haze is resolved per vertex,
-  for blocks and water alike, and a merged quad's corners are far from an
-  eye that stands on it: the whole quad takes its corners' haze. In the air
-  that is invisible, the haze being thin over the length of any quad. Under
-  water, at a density that leaves 1/256 at 24 blocks, a bed quad sixteen
-  blocks wide is nine tenths haze under the eye's own feet, and the surface
-  overhead is the colour of the sky. Decision 5 as written (the haze's
-  parameters switch; nothing else) gives this, so it is built that way and
-  left for the owner with two levers, neither pulled: a thinner haze
-  (`UNDER_WATER_REMAINDER`, chosen, not derived: 1/16 halves the density and
-  is still nothing to see at 24 blocks), which eases it and does not cure
-  it; or the haze per fragment while the eye is in water, through a second
-  set of pipelines built beside the first (a constant, so no cost above
-  water and still no pipeline built when the eye crosses the surface),
-  which cures it and is more than decision 5 says.
 - The far terrain draws no water: beyond the join the sea is its bed
   ([#342](../../issues/342)).
 - Water takes no part in the distance morph (§9.6): where the ground under a

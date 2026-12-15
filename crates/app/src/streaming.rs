@@ -2364,7 +2364,9 @@ impl NodeStreaming {
             under_water: eye_under_water(eye, |[x, y, z]| {
                 world.block_at(x, y, z, blocks) == blocks.water
             }),
-            depth: eye_water_depth(eye, |[x, y, z]| world.block_at(x, y, z, blocks) == blocks.water),
+            depth: eye_water_depth(eye, |[x, y, z]| {
+                world.block_at(x, y, z, blocks) == blocks.water
+            }),
             join: far.then(|| self.voxel_edge_blocks()),
         }
     }
@@ -2795,7 +2797,11 @@ mod tests {
         let at = |x: f64, y: f64| eye_water_depth(glam::DVec3::new(x, y, 0.5), sea);
         for y in [3.0, 3.5, 4.0, 5.99, 6.0, 8.5, 9.5, 9.8] {
             let want = (surface - y) as f32;
-            assert!((at(0.5, y) - want).abs() < 1e-5, "y {y}: {} vs {want}", at(0.5, y));
+            assert!(
+                (at(0.5, y) - want).abs() < 1e-5,
+                "y {y}: {} vs {want}",
+                at(0.5, y)
+            );
         }
         // Across a cell border and a chunk's edge (x = 16, x = -0.0) the
         // value is the same function of the eye's height.
@@ -2813,7 +2819,10 @@ mod tests {
         // A column deeper than the scan reads as the scan's depth, not more.
         let deep = |[_, y, _]: [i32; 3]| (-1000..=0).contains(&y);
         let d = eye_water_depth(glam::DVec3::new(0.5, -500.0, 0.5), deep);
-        assert!(d <= MAX_WATER_DEPTH_SCAN as f32 + 1.0 && d >= MAX_WATER_DEPTH_SCAN as f32 - 1.0, "{d}");
+        assert!(
+            d <= MAX_WATER_DEPTH_SCAN as f32 + 1.0 && d >= MAX_WATER_DEPTH_SCAN as f32 - 1.0,
+            "{d}"
+        );
     }
 
     #[test]

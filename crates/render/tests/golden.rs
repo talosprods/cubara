@@ -3605,7 +3605,10 @@ fn the_far_ground_under_water_ends_in_the_haze_colour() {
     let shot = Shot {
         width: 65,
         height: 65,
-        camera: Some((glam::DVec3::new(0.0, 400.0, 0.0), glam::Vec3::new(0.0, -1.0, 0.01))),
+        camera: Some((
+            glam::DVec3::new(0.0, 400.0, 0.0),
+            glam::Vec3::new(0.0, -1.0, 0.01),
+        )),
         water: cubara_render::WaterView {
             depth: 3.0,
             ..UNDER_WATER
