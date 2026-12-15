@@ -6309,12 +6309,34 @@ under water (`eye_under_water`: the eye's cell is water, and the eye is
 below the lowered surface or has water above it -- without the second half
 the view from within would begin an eighth of a block before the eye went
 through the surface it sees). `encode_scene` then writes the under-water
-haze over the uniform's haze -- read in the vertex stages, so no pipeline is
-rebuilt when the eye crosses the surface -- and draws one tint triangle over
-the whole frame, last (`tint.wgsl`). The haze is uniform with height and
-leaves `UNDER_WATER_REMAINDER = 1/256` of a thing at `UNDER_WATER_SIGHT =
-24` blocks: "fully hazed at 24 blocks" read as one step of an 8-bit colour,
-which is chosen, not derived, as is `UNDER_WATER_TINT`.
+haze over the uniform's haze and draws one tint triangle over the whole
+frame, last (`tint.wgsl`). *Amended 2026-12-15 (the owner chose the look
+from images; decision 7):* the haze is **per fragment** while the eye is in
+water, because per vertex a merged quad wider than the sight distance took
+its far corners' haze and the bed under the eye was gone. A second set of
+pipelines (`mesh_uw`, `water_uw`, and the dissolve's two) is built beside
+the first and chosen **once a frame** by whether the eye is in water; an
+eye in air draws with the pipelines it always did and pays nothing
+(`under_water_pipelines` in `Encoded`, asserted by
+`the_view_is_the_airs_again_once_the_eye_is_out_of_the_water`). The haze is
+uniform with height (`1 - exp(-density * radial distance)`, the radial
+distance the fragment stage already has) and leaves
+`UNDER_WATER_REMAINDER = 1/256` of a thing at `UNDER_WATER_SIGHT = 48`
+blocks (24 in the first build). Its **colour** goes from
+`UNDER_WATER_SURFACE_COLOUR` to `UNDER_WATER_DEEP_COLOUR` with the depth of
+the eye under the surface (`UNDER_WATER_DEPTH_SCALE` = 6 blocks;
+`eye_water_depth` reads it from the world's blocks, continuous in the eye's
+position), and **everything fades into that colour**: the two per-fragment
+pipelines by `haze.wgsl`'s constants, the far terrain, trees, cover and
+figures through the frame uniform's `fog_color` (replaced by the water's
+haze colour for the frame), and the sky through the clear colour -- so no
+ridge stands against a lighter sky at distance
+(`the_far_ground_under_water_ends_in_the_haze_colour`,
+`the_sky_under_water_is_the_haze_colour`). The colours, the scales and the
+sight are chosen, not derived (as is `UNDER_WATER_TINT`); the cover pass
+hazes per fragment already and needed no variant. A frame whose fog moves
+(#491) drops that term under water: the slot that carries it carries the
+depth instead.
 
 **Pinned by.** Each of these was seen red with the defect it is for put in
 (the PR's table).
@@ -6344,23 +6366,8 @@ which is chosen, not derived, as is `UNDER_WATER_TINT`.
 
 **What is open.**
 
-- **The view under water hides what is near.** Haze is resolved per vertex,
-  for blocks and water alike, and a merged quad's corners are far from an
-  eye that stands on it: the whole quad takes its corners' haze. In the air
-  that is invisible, the haze being thin over the length of any quad. Under
-  water, at a density that leaves 1/256 at 24 blocks, a bed quad sixteen
-  blocks wide is nine tenths haze under the eye's own feet, and the surface
-  overhead is the colour of the sky. Decision 5 as written (the haze's
-  parameters switch; nothing else) gives this, so it is built that way and
-  left for the owner with two levers, neither pulled: a thinner haze
-  (`UNDER_WATER_REMAINDER`, chosen, not derived: 1/16 halves the density and
-  is still nothing to see at 24 blocks), which eases it and does not cure
-  it; or the haze per fragment while the eye is in water, through a second
-  set of pipelines built beside the first (a constant, so no cost above
-  water and still no pipeline built when the eye crosses the surface),
-  which cures it and is more than decision 5 says.
-- The far terrain draws no water: beyond the join the sea is its bed
-  ([#342](../../issues/342)).
+- The far terrain drew no water when this landed: beyond the join a lake
+  was its bed. It does since [#342](../../issues/342), §9.29.
 - Water takes no part in the distance morph (§9.6): where the ground under a
   shore moves with the morph, the water's edge does not move with it.
 - `WaterArena::VERTICES` and `INDICES` are chosen, not derived from the
@@ -6534,6 +6541,138 @@ top a quad, and the resting mesh when nothing is raised);
 level-3 stand-in withheld, and are put back, pixel for pixel the frame of a
 far streaming that never stood in; no envelope is worked out and nothing is
 uploaded at rest).
+
+### 9.29 The sea to the horizon: a wet quad is water (block 3.1d, [#342](../../issues/342))
+
+**What is built.** The far terrain draws water. A quad of a far patch whose
+top block is under its water top is drawn as water and as nothing else: one
+flat face at the height the voxels draw theirs, in the colour the voxels'
+water has where the two meet. Until this block the far terrain drew the bed,
+so a lake ended where the voxels did (§9.27's open point).
+
+The issue's decisions 1 and 2 were written for a far terrain that was a
+smooth height field (a water level per vertex with a neighbour rule, a
+second buffer and a second pipeline) and are replaced by the issue's
+amendment of 2026-12-15: since §9.8 the far terrain is block steps, and
+water is one more thing a step can be. Decisions 3 (the join) and 4 (per
+footprint, from the column record) stand.
+
+**The rule** (`crates/world/src/far.rs`).
+
+- *A quad's water top* (`quad_water`) is the highest `Column::water_top`
+  among the columns its top is judged on, or `DRY`. It is read off the
+  column records the top is made from, in the one pass over them
+  (`WorldGen::cell_top_and_water_sampled`, through the rule's own
+  `top_over`): water costs no column more. It is a voxel cell's rule
+  (`CellGround::water_top`), so the finest far quad and the voxels' coarsest
+  cell hold the same water. Nothing here knows a sea level: a lake or a
+  river that sets a column's water top (3.4b) is drawn with no change here.
+- *A quad is wet* (`standing`) where its top block is under its water top,
+  the voxels' rule for a coarse cell.
+- *A wet quad stands at its water top* -- the `y` of its highest block of
+  water -- and its faces are drawn `WATER_SURFACE_16THS` = 14 sixteenths
+  above that: that block's top less the two sixteenths the voxels drop a
+  water surface by (§9.27), derived from the voxels' own constant.
+
+**The mesher** (`far::mesh`) is asked where each quad *stands* and makes of
+that what it made of tops. Over a wet quad there is one top, the water's
+(`Face::water`, tinted by the trees that stand in it as the ground's top
+is), and no face of its bed. A wall is wherever two neighbours
+are drawn at different heights, belongs to the higher, and is as tall as
+the step between where the two stand: so a bank beside water keeps its step
+and hangs to where the water stands, 14/16 under the surface -- as a bank
+block's side does in the voxels -- and no pixel falls between wall and
+sheet. Inside one water there is no wall. Water over lower water (a lake
+over the sea, #354) or over ground no higher than it stands has a wall of
+its own, water's. On the patch's edge a wet quad has the edge's wall and
+skirt like every quad, so two levels meet over water as they do over land.
+A wet quad's ground (`QuadGround::of`) is still worked out and kept, though
+at rest none of it is drawn: a quad standing in on its envelope (§9.28) may
+stand out of its water, and then wears it.
+
+**What is drawn** (`crates/render/src/far.rs`, `shaders/far.wgsl`). No
+buffer, no pipeline and no draw more: a face of water is a far face with
+one bit set (bit 28 of its first word). The vertex stage raises its upper
+edge by `WATER_SURFACE` (0.875, asserted against the voxels' drop and the
+shader's text) and gives it `params.water_color` -- the mean of the water
+texture, the base the water pass shades the voxels' water from -- lit by
+its normal and hazed by the one `shade` every far face goes through. There
+is no fresnel term because the voxels' water has none. The far water is
+opaque; the voxels' is opaque by the join (§9.27, alpha 1 at the last
+ring's radius, and the box's sides are never nearer than that), so where
+the two meet they are one opaque colour. The cull box and tiles are built
+from the vertices as drawn, so they hold the raised surface.
+
+**The default world has no sea.** `SEA_LEVEL` is 20 and the default seed's
+ground lies between 14 and 211 within 8 km of the origin: what it has is
+ponds -- some 15,500 of them there, 7.2% of the ground, at most six blocks
+deep, the largest about 350 x 400 blocks. So the rule is written for water
+wherever a column record has it, the tests and the golden use the ponds
+and the largest lake there is, and "the sea reaches the horizon" is shown
+as "a pond beyond the voxels is water". A coast comes with the owner's
+world generation and needs nothing here.
+
+**What holds it.**
+
+- `far::water_tests` (world): a wet quad carries the column record's level
+  (every quad of patches over the lake, levels 3 to 5, against the columns
+  the top is judged on); the finest quad is the voxels' cell; a dry quad
+  beside water keeps its step down to where the water stands; no ground is
+  drawn under water; water over something lower has its own wall;
+  neighbouring patches agree on water along their shared edge; a wet quad
+  keeps the trees that stand in it; water under every top changes nothing.
+- `far::join_tests` (world, the CPU join test): 1,000 columns along the
+  side of the voxels' box that cuts the largest lake -- the voxels' coarsest
+  node has water at the top of the column exactly where the far terrain
+  draws water, one quad of shoreline allowed: 240 water in both, 672 ground
+  in both, 88 within a quad of the shore, none further out.
+- `far::block_tests::no_gap_between_patches_of_any_level` reads where quads
+  stand, water included.
+- `far::tests` (render): the bit, the height in the vertex, the cull box,
+  the colour, and the shader's constant and select.
+- `mesh_arena_integration::the_far_water_is_the_voxels_water_where_they_meet`
+  (GPU): a node's water and a far quad of water side by side past the join
+  are the same colour to a level of the image (measured 1 of 255 a channel;
+  `JOIN_COLOUR` = 2, chosen, not derived) with no pixel of sky between.
+- Golden `sea_to_the_horizon`: a hill eye with every pixel the far
+  terrain's, 25,204 tops of water in view; against the same patches meshed
+  dry, 1.29% of the frame changes and every changed pixel is bluer.
+- `lod_consistency` (§9.3's harness) measures the far terrain's *ground*
+  only -- `measure_far` meshes each patch with no quad wet -- as it has
+  measured the voxels' ground only since §9.27: with the far water in, a
+  flat footprint with a pond stood 3.04/255 off level 0's ground against
+  the 3.0 allowed, water compared with the bed under it. The bounds are
+  untouched.
+- Seen red (three injected defects): no quad ever wet -- every water test,
+  the CPU join test and the golden; a wet quad standing at its bed -- eight
+  of the ten world tests, the CPU join test among them, while the golden
+  survives (water a few blocks lower moves under its 0.5% of pixels: the
+  world tests hold the level, not the picture); the water bit dropped on
+  the way to the GPU, and the far water in another colour -- the render
+  unit tests, the GPU join test and the golden.
+
+**What it costs.** At rest nothing is added: no pass, no draw, no buffer;
+per far vertex one bit test and two selects. The far terrain has no more
+faces than it had -- a wet quad is one top where its bed was one top, and
+the walls between the quads of one water are gone. Not measured here: no
+`--bench` and no face census were run for this block (the lead benches);
+`far_census_water` in `crates/app/src/far_census.rs` counts the faces with
+and without water at the gate's eyes and has been compiled, never run.
+
+**What is open.**
+
+- At the levels the far terrain rests at, no face crosses a chunk line
+  (`far::JOIN_GRID`, §9.8), so a calm sea saves its walls and not its tops.
+  Water faces that span the grid away from the hole are a lever for a world
+  that has a sea.
+- Trees grow on a pond's bed (`tree_may_grow` asks for the block only) and
+  the voxels draw them standing in the pond. So a wet quad's top keeps the
+  quad's `trees` and the far tint lies over far water as it lay over the
+  bed (`a_fading_wood_keeps_its_colour_out_to_20_km` fell from 94% to 66%
+  of the trees' colour at 2.2 km without it). Whether trees stand in water
+  at all is a content decision.
+- A stand-in (§9.28) over water is the quad's water, opaque, under the
+  voxels' translucent water while both are drawn; not looked at on screen.
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
