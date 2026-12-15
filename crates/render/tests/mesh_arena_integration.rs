@@ -879,8 +879,9 @@ fn the_far_water_is_the_voxels_water_where_they_meet() {
 /// image's 0-255 scale, in [`the_far_water_is_the_voxels_water_where_they_meet`].
 /// **Chosen, not derived**: the voxels' water is its texture, sampled, and
 /// the far terrain's the mean of that texture, so the two differ by what a
-/// mip level's rounding leaves.
-const JOIN_COLOUR: f64 = 1.0;
+/// mip level's rounding leaves. Measured on an Apple M3: 1.00, one level on
+/// each channel; the second level is another rasteriser's rounding.
+const JOIN_COLOUR: f64 = 2.0;
 
 /// Issue #341, decision 4: the water is translucent up to half the distance
 /// the far terrain takes over at and opaque by that distance, so that the

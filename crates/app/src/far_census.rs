@@ -665,6 +665,67 @@ fn far_census() {
     }
 }
 
+/// **What the far water costs** (issue #342): at every gate eye, at Medium
+/// and High and at the game's own quad scale, the faces of the selection
+/// with its water and of the same patches meshed dry -- every quad at its
+/// top, as the far terrain was before it drew water -- and the triangles a
+/// frame draws of each, the cull and the bench's camera path included. A
+/// quad a chunk wide or wider merges with nothing (`far::JOIN_GRID`), so
+/// the dry faces are counted exactly whatever a wet quad's ground would
+/// have shown.
+///
+/// ```bash
+/// cargo test -p cubara --bin cubara far_census_water -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore]
+fn far_census_water() {
+    let gen = WorldGen::new(World::new().seed());
+    println!(
+        "| eye | quality | patches | quads of water | faces, dry | faces, with water | \
+         triangles a frame, dry | with water | change |"
+    );
+    println!("|---|---|--:|--:|--:|--:|--:|--:|--:|");
+    for gate_eye in &GATE_EYES {
+        for quality in [FarQuality::Medium, FarQuality::High] {
+            let scale = crate::far_streaming::FAR_QUAD_SCALE;
+            let (hole, patches) = select_at(&gen, gate_eye, quality, scale);
+            let dry: Vec<PatchHeights> = patches
+                .iter()
+                .map(|p| {
+                    let mut p = p.clone();
+                    p.water.fill(far::DRY);
+                    p.faces = far::mesh(p.key, &p.tops, &p.water, &p.ground);
+                    p
+                })
+                .collect();
+            let faces = |ps: &[PatchHeights]| ps.iter().map(|p| p.faces.len()).sum::<usize>();
+            let wet: usize = patches
+                .iter()
+                .flat_map(|p| &p.faces)
+                .filter(|f| f.water && f.dir == far::FaceDir::Top)
+                .map(|f| (f.i1 - f.i0) as usize * (f.j1 - f.j0) as usize)
+                .sum();
+            let (before, after) = (
+                census_of(gate_eye, hole, &dry, false),
+                census_of(gate_eye, hole, &patches, false),
+            );
+            println!(
+                "| {} | {} | {} | {wet} | {} | {} | {} | {} | {:+.2}% |",
+                gate_eye.name,
+                quality.name(),
+                patches.len(),
+                faces(&dry),
+                faces(&patches),
+                per_frame(before.all.total, before.frames),
+                per_frame(after.all.total, after.frames),
+                100.0 * (after.all.total / before.all.total - 1.0),
+            );
+            assert!(faces(&patches) <= faces(&dry), "water added faces");
+        }
+    }
+}
+
 /// The owner's question as numbers (issue #422, decision 3's budget): how
 /// much wider must the quads of each quality be drawn for the blocks to cost
 /// what the smooth surface costs at that quality today? Every pixel size of

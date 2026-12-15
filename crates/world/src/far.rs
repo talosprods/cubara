@@ -538,9 +538,9 @@ impl QuadGround {
         trees: 0,
     };
 
-    /// What a wet quad carries ([`standing`]): none of its ground is drawn,
-    /// so none of it is worked out. Its faces are water's ([`Face::water`]),
-    /// open to the sky, with no tree to tint them by.
+    /// What a wet quad shows ([`standing`]): none of its ground is drawn.
+    /// Its faces are water's ([`Face::water`]), open to the sky, with no
+    /// tree to tint them by.
     pub const WATER: QuadGround = QuadGround {
         top: [0, 0],
         top_open: 255,
@@ -675,13 +675,17 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
     for j in 0..PATCH_QUADS as i32 {
         for i in 0..PATCH_QUADS as i32 {
             let at = (j + 1) as usize * TOPS_SIDE + (i + 1) as usize;
-            // A wet quad's ground is not seen, and not asked for: nine
-            // surface heights a sample column, saved over every water.
-            ground.push(if standing(tops[at], water[at]).1 {
-                QuadGround::WATER
-            } else {
-                QuadGround::of(gen, key, i, j, tops[at], trees.map(|t| t.blocks))
-            });
+            // A wet quad's too: at rest none of it is drawn (`mesh` shows
+            // water's, `QuadGround::WATER`), but a quad standing in on its
+            // envelope may stand out of its water, and then wears it.
+            ground.push(QuadGround::of(
+                gen,
+                key,
+                i,
+                j,
+                tops[at],
+                trees.map(|t| t.blocks),
+            ));
         }
     }
     let min = heights.iter().copied().fold(f32::INFINITY, f32::min);
