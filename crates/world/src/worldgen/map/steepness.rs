@@ -130,7 +130,7 @@ const RING_DIRECTIONS: [(f64, f64); RING_TRIES] = [
     (0.980785280403, 0.195090322016),
     (0.923879532511, 0.382683432365),
     (0.831469612303, 0.55557023302),
-    (0.707106781187, 0.707106781187),
+    (std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2),
     (0.55557023302, 0.831469612303),
     (0.382683432365, 0.923879532511),
     (0.195090322016, 0.980785280403),
@@ -138,7 +138,7 @@ const RING_DIRECTIONS: [(f64, f64); RING_TRIES] = [
     (-0.195090322016, 0.980785280403),
     (-0.382683432365, 0.923879532511),
     (-0.55557023302, 0.831469612303),
-    (-0.707106781187, 0.707106781187),
+    (-std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2),
     (-0.831469612303, 0.55557023302),
     (-0.923879532511, 0.382683432365),
     (-0.980785280403, 0.195090322016),
@@ -146,7 +146,7 @@ const RING_DIRECTIONS: [(f64, f64); RING_TRIES] = [
     (-0.980785280403, -0.195090322016),
     (-0.923879532511, -0.382683432365),
     (-0.831469612303, -0.55557023302),
-    (-0.707106781187, -0.707106781187),
+    (-std::f64::consts::FRAC_1_SQRT_2, -std::f64::consts::FRAC_1_SQRT_2),
     (-0.55557023302, -0.831469612303),
     (-0.382683432365, -0.923879532511),
     (-0.195090322016, -0.980785280403),
@@ -154,7 +154,7 @@ const RING_DIRECTIONS: [(f64, f64); RING_TRIES] = [
     (0.195090322016, -0.980785280403),
     (0.382683432365, -0.923879532511),
     (0.55557023302, -0.831469612303),
-    (0.707106781187, -0.707106781187),
+    (std::f64::consts::FRAC_1_SQRT_2, -std::f64::consts::FRAC_1_SQRT_2),
     (0.831469612303, -0.55557023302),
     (0.923879532511, -0.382683432365),
     (0.980785280403, -0.195090322016),
@@ -196,6 +196,8 @@ pub struct RangeSteepness {
     seed: u64,
     land: LandField,
     plateaus: bool,
+    /// [`RING_HALF_WIDTH_KM`], except where a test asks for another.
+    half_width_km: f64,
     cells: RefCell<Neighbourhood>,
     /// Every cell decided so far: deciding one costs a few thousand samples of the
     /// land field, and a map region asks about five cells at its widest.
@@ -220,12 +222,21 @@ impl RangeSteepness {
             seed,
             land: LandField::new(seed),
             plateaus,
+            half_width_km: RING_HALF_WIDTH_KM,
             cells: RefCell::new(Neighbourhood {
                 cell: (i64::MIN, i64::MIN),
                 plateaus: [None; 9],
             }),
             known: RefCell::new(BTreeMap::new()),
         }
+    }
+
+    /// The same with a ring of another half-width (km): a test of what the climb
+    /// does at a steeper, narrower wall.
+    #[cfg(test)]
+    pub fn with_ring_half_width(mut self, km: f64) -> Self {
+        self.half_width_km = km;
+        self
     }
 
     /// The plateau of cell `(i, j)`, if the rule puts one there: a centre
@@ -248,7 +259,7 @@ impl RangeSteepness {
                 while d < 1.6 * radius {
                     let (qx, qz) = (cx + d * gx, cz + d * gz);
                     let off = (d - self.ring_edge(&p, qx, qz)).abs();
-                    if off < RING_HALF_WIDTH_KM + RING_FOOT_KM
+                    if off < self.half_width_km + RING_FOOT_KM
                         && self.land.sample(qx * 1000.0, qz * 1000.0).0 <= RING_LAND_MARGIN
                     {
                         return false;
@@ -312,8 +323,8 @@ impl RangeSteepness {
                 continue;
             }
             let e = self.ring_edge(p, qx, qz);
-            band = band.max(smooth(1.0 - (d - e).abs() / RING_HALF_WIDTH_KM));
-            inside = inside.max(smooth((e - d) / RING_HALF_WIDTH_KM));
+            band = band.max(smooth(1.0 - (d - e).abs() / self.half_width_km));
+            inside = inside.max(smooth((e - d) / self.half_width_km));
         }
         (band, inside)
     }

@@ -118,7 +118,10 @@ fn a_ring_needs_a_margin_of_more_than_16_nodes_on_map_level_3() {
         );
         short += (b.build(3, rx, rz, 16).to_bytes() != used) as usize;
     }
-    assert!(short >= 2, "a margin of 16 was enough in all but {short} of the regions");
+    assert!(
+        short >= 2,
+        "a margin of 16 was enough in all but {short} of the regions"
+    );
 }
 
 /// What a ring's steepness is: the table's `BAND` times the local variation
@@ -541,4 +544,27 @@ fn the_plateaus_are_the_same_on_every_system() {
             assert_eq!(bits, pin.2, "seed {seed} cell {cell:?}: {p:?}");
         }
     }
+}
+
+/// A river runs down to a node that is *higher* than the one it left: found at
+/// map level 3, seed 2000, region -146 53, beside a ring with the half-width
+/// 3 km (a narrower, so steeper wall than the 6.5 km the rule has now; the first
+/// plateau rule had this region too, before rings were kept off the sea).
+///
+/// The node is a seed (flags SEED) at the mouth of a trunk river of 4.6 million
+/// cells, 0.008 blocks above the sea; the node it runs to, one cell west and also
+/// a seed, stands 0.24 blocks above the sea, with a larger area. Both heights come
+/// from the parent map's river line, not from the climb, so the fault is a quarter
+/// of a block at a river mouth in how a line's points become the heights of
+/// cells (`seeds.rs`), not in the ring. *The cause is above the climb*: the two nodes are
+/// in different regions, and two windows disagree about the whole stretch of the
+/// river by 0.23 block at every margin from 16 to 48 (the notes are in
+/// `lead/scratch/ranges/uphill-issue.md`). `#[ignore]` until it is.
+#[test]
+#[ignore = "a seed at a river mouth runs a quarter of a block uphill (seeds.rs)"]
+fn a_trunk_river_mouth_never_runs_uphill_beside_a_narrow_ring() {
+    let mut b = RegionBuilder::new(2000, RangeSteepness::new(2000).with_ring_half_width(3.0));
+    let r = REGION_NODES as i64;
+    let report = downhill(&mut b, 3, (-146 * r, 53 * r, -146 * r + r, 53 * r + r));
+    assert_eq!(report.uphill, 0, "{report:?}");
 }
