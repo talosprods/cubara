@@ -40,8 +40,8 @@ pub const LATTICE: i32 = 256;
 /// How far upwind the rain shadow looks, in blocks, and how far apart its eight
 /// samples are: a multiple of [`LATTICE`], so the samples of one lattice point
 /// are lattice points themselves and every height is read once.
-const SHADOW_STEP: i32 = 4096;
-const SHADOW_STEPS: i32 = 8;
+pub(crate) const SHADOW_STEP: i32 = 4096;
+pub(crate) const SHADOW_STEPS: i32 = 8;
 /// How many quarters of a per-mille one block of shadow takes (3: three per-mille
 /// for every four blocks). Measured on real ranges (602 crests along +x, 8 seeds;
 /// a crest counts as drier behind when the humidity 20 km behind is 150 under the

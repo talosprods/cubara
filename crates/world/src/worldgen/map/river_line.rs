@@ -13,8 +13,9 @@
 
 use super::gradient::gradient_noise;
 use super::land::LandSampler;
-use super::node::{MapNode, KEY_MASK, KEY_SHIFT};
+use super::node::{wet_state, MapNode, NodeWater, KEY_MASK, KEY_SHIFT};
 use super::steepness::Steepness;
+use super::water::{QEND, QSTART};
 use super::SPACING;
 
 /// A point of a river line.
@@ -28,6 +29,72 @@ pub struct LinePoint {
     pub s: i64,
     /// Area drained at this point.
     pub a: i64,
+    /// The water at this point (zero unless the river is wet here) and its state
+    /// ([`wet_state`]); all zero when the line was drawn without water.
+    pub q: i64,
+    pub w: u8,
+}
+
+/// What a line needs to know of the water, when the map has it (#353): the water
+/// of the node the line comes from (if any), of the node it runs through, and
+/// how the line takes it.
+#[derive(Clone, Copy, Debug)]
+pub struct LineWater {
+    pub from: Option<NodeWater>,
+    pub node: NodeWater,
+    /// 2: the line starts a river here or is the main arm of one with no wet arm
+    /// (the water grows along it); 1: the wettest arm into the node; 0: any other
+    /// arm (a wet one keeps its own water to the confluence).
+    pub mode: u8,
+}
+
+impl LineWater {
+    /// The water and its state at fraction `t` along the line.
+    fn at(&self, t: f64) -> (i64, u8) {
+        let us = self.from.map_or(0, |u| u.state);
+        let sq = |w: &NodeWater| {
+            if w.state == wet_state::WET {
+                (w.q as f64).sqrt()
+            } else {
+                0.0
+            }
+        };
+        let (qa, qb) = (self.from.as_ref().map_or(0.0, sq), sq(&self.node));
+        let (q, w) = if us == wet_state::WET && self.mode == 0 {
+            (self.from.map_or(0, |u| u.q), wet_state::WET)
+        } else if us == wet_state::WET || self.mode == 2 {
+            let r = qa + (qb - qa) * t;
+            let q = (r * r) as i64;
+            let w = if us == wet_state::WET {
+                if q >= QEND {
+                    wet_state::WET
+                } else {
+                    wet_state::DRY
+                }
+            } else if q >= QSTART && us == wet_state::NEVER {
+                wet_state::WET
+            } else {
+                us
+            };
+            (q, w)
+        } else {
+            (0, us)
+        };
+        (if w == wet_state::WET { q } else { 0 }, w)
+    }
+}
+
+/// How the water of the arm `from` runs along its line into a node: the one rule
+/// the maps' lines ([`LineWater::mode`]) and the query's follow. `source`: nothing
+/// runs into the node; `is_main`: this arm drains the most area; `any_wet`: some
+/// arm into the node is wet; `is_wettest`: this arm carries the most water of the
+/// wet ones.
+pub fn line_mode(source: bool, is_main: bool, any_wet: bool, is_wettest: bool) -> u8 {
+    if source || (!any_wet && is_main) {
+        2
+    } else {
+        is_wettest as u8
+    }
 }
 
 /// What a line needs to know about the land.
@@ -37,7 +104,60 @@ pub struct LineEnv<'a, S: Steepness> {
     pub steep: &'a S,
     /// What this computation remembers for the steepness.
     pub near: &'a S::Near,
+    /// Where the water's climate comes from; `None` makes the map without water.
+    pub water: Option<&'a super::water::WaterEnv<'a>>,
 }
+
+/// The ends of a line: start, tangent at the start, tangent at the end, end.
+pub type LineEnds = ([f64; 2], (f64, f64), (f64, f64), [f64; 2]);
+
+/// Where a line starts and ends and which way it leans there: `(start, tangent
+/// at the start, tangent at the end, end)` (the Hermite ends, before the warp).
+/// A node nothing runs into starts a line at itself.
+pub fn line_ends(from: Option<&MapNode>, n: &MapNode) -> LineEnds {
+    let end = [n.x + n.mx as f64, n.z + n.mz as f64];
+    match from {
+        Some(u) => (
+            [u.x + u.mx as f64, u.z + u.mz as f64],
+            (u.tx as f64, u.tz as f64),
+            (n.tx as f64, n.tz as f64),
+            end,
+        ),
+        None => (
+            [n.x, n.z],
+            (n.mx as f64, n.mz as f64),
+            (n.tx as f64 * 0.5, n.tz as f64 * 0.5),
+            end,
+        ),
+    }
+}
+
+/// The rectangle a line lies in, `[min x, min z, max x, max z]`, before the warp
+/// of map levels 0 to 2 (at most [`WARP`] of a spacing): the box of the four
+/// control points of the Bezier the Hermite ends make.
+pub fn line_box(from: Option<&MapNode>, n: &MapNode) -> [f64; 4] {
+    let (a, t0, t1, e) = line_ends(from, n);
+    let pts = [
+        a,
+        [a[0] + t0.0 / 3.0, a[1] + t0.1 / 3.0],
+        [e[0] - t1.0 / 3.0, e[1] - t1.1 / 3.0],
+        e,
+    ];
+    let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    for p in pts {
+        b = [
+            b[0].min(p[0]),
+            b[1].min(p[1]),
+            b[2].max(p[0]),
+            b[3].max(p[1]),
+        ];
+    }
+    b
+}
+
+/// The most the warp of a level's lines moves a point, in spacings (`amp` is at
+/// most 2.2 and the two noises add to 0.125).
+pub const WARP: f64 = 0.28;
 
 /// The line of the river from `from` through `node` towards the node it runs to,
 /// on map level `level`, as `steps + 1` points in `out`.
@@ -45,6 +165,7 @@ pub struct LineEnv<'a, S: Steepness> {
 /// `from` is `None` for a node nothing runs into: the line then starts at the
 /// node itself. `main` says whether `from` is the largest of the nodes running
 /// in; the others keep their own area to the confluence.
+#[allow(clippy::too_many_arguments)]
 pub fn river_line<S: Steepness>(
     env: &LineEnv<S>,
     level: usize,
@@ -52,30 +173,15 @@ pub fn river_line<S: Steepness>(
     node: &MapNode,
     main: bool,
     steps: usize,
+    water: Option<LineWater>,
     out: &mut Vec<LinePoint>,
 ) {
     out.clear();
     let n = node;
-    let (ex, ez) = (n.x + n.mx as f64, n.z + n.mz as f64);
-    let (ax, az, t0, t1, ka, aa, half) = match from {
-        Some(u) => (
-            u.x + u.mx as f64,
-            u.z + u.mz as f64,
-            (u.tx as f64, u.tz as f64),
-            (n.tx as f64, n.tz as f64),
-            u.mid,
-            u.area,
-            steps / 2,
-        ),
-        None => (
-            n.x,
-            n.z,
-            (n.mx as f64, n.mz as f64),
-            (n.tx as f64 * 0.5, n.tz as f64 * 0.5),
-            n.key,
-            n.area * 3 / 20,
-            0,
-        ),
+    let ([ax, az], t0, t1, [ex, ez]) = line_ends(from, node);
+    let (ka, aa, half) = match from {
+        Some(u) => (u.mid, u.area, steps / 2),
+        None => (n.key, n.area * 3 / 20, 0),
     };
     for i in 0..=steps {
         let t = i as f64 / steps as f64;
@@ -116,12 +222,15 @@ pub fn river_line<S: Steepness>(
             x += k * l * wx;
             z += k * l * wz;
         }
+        let (q, w) = water.map_or((0, 0), |lw| lw.at(t));
         out.push(LinePoint {
             x,
             z,
             h: 0,
             s: 0,
             a: area,
+            q,
+            w,
         });
     }
 

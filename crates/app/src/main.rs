@@ -74,7 +74,8 @@ use crate::streaming::NodeStreaming;
 
 use winit::application::ApplicationHandler;
 use winit::event::{
-    DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent,
+    DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, MouseScrollDelta, StartCause,
+    WindowEvent,
 };
 
 /// Touchpad scroll distance, in pixels, that counts as one wheel notch.
@@ -198,10 +199,9 @@ struct App {
     /// `--pace`: the loop waits for the display's next refresh on the CPU
     /// after each present, where the present mode does not (#501's lever).
     pace: Option<Pace>,
-    /// Whether the window is covered, and whether it is minimised: either
-    /// way its frames are not judged (`FrameWatch::set_visible`).
-    occluded: bool,
-    minimised: bool,
+    /// Whether anybody can see the window: while not, its frames are not
+    /// judged (`FrameWatch::set_visible`) and come less often.
+    seen: present::Seen,
 }
 
 /// `--pace`'s clock (issue #501). The schedule is `present::next_deadline`;
@@ -519,9 +519,8 @@ impl App {
 
     /// Tell the frame watch whether the window can be seen.
     fn follow_visibility(&mut self) {
-        let visible = !(self.occluded || self.minimised);
         if let Some(w) = self.frame_watch.as_mut() {
-            w.set_visible(visible);
+            w.set_visible(self.seen.visible());
         }
     }
 
@@ -791,6 +790,13 @@ impl ApplicationHandler for App {
         }
     }
 
+    /// The wait after a skipped frame is over: ask for the next one.
+    fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
+        if let (StartCause::ResumeTimeReached { .. }, Some(renderer)) = (cause, &self.renderer) {
+            renderer.window().request_redraw();
+        }
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         let Some(renderer) = self.renderer.as_mut() else {
             return;
@@ -820,7 +826,7 @@ impl ApplicationHandler for App {
                 }
                 // Maximising or going fullscreen may land on another monitor,
                 // and a minimised window is 0 x 0.
-                self.minimised = size.width == 0 || size.height == 0;
+                self.seen.minimised = size.width == 0 || size.height == 0;
                 self.follow_visibility();
                 self.follow_monitor();
             }
@@ -839,7 +845,7 @@ impl ApplicationHandler for App {
                 if let Some(b) = self.bench.as_mut().filter(|_| occluded) {
                     b.focus_lost += 1;
                 }
-                self.occluded = occluded;
+                self.seen.occluded = occluded;
                 self.follow_visibility();
             }
             WindowEvent::Focused(false) => {
@@ -1264,8 +1270,19 @@ impl ApplicationHandler for App {
                         return;
                     }
                 }
-                // Immediately queue the next frame — we render continuously.
-                renderer.window().request_redraw();
+                // Immediately queue the next frame — we render continuously,
+                // unless nobody can see the window.
+                self.seen.frame(presented.is_some());
+                if let Some(w) = self.frame_watch.as_mut() {
+                    w.set_visible(self.seen.visible());
+                }
+                let pause = self.seen.pause();
+                if pause.is_zero() {
+                    event_loop.set_control_flow(ControlFlow::Poll);
+                    renderer.window().request_redraw();
+                } else {
+                    event_loop.set_control_flow(ControlFlow::wait_duration(pause));
+                }
             }
             _ => {}
         }

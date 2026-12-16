@@ -17,6 +17,7 @@ use crate::noise::fbm3;
 mod caves;
 pub mod climate;
 pub mod eyes;
+pub mod hydro;
 pub mod map;
 mod ores;
 #[cfg(test)]
