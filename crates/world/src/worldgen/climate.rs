@@ -45,9 +45,8 @@ const SHADOW_STEPS: i32 = 8;
 /// How many quarters of a per-mille one block of shadow takes (3: three per-mille
 /// for every four blocks). Measured on real ranges (602 crests along +x, 8 seeds;
 /// a crest counts as drier behind when the humidity 20 km behind is 150 under the
-/// one 20 km in front): 26% with no shadow at all, 43% at 1 quarter, 66% at 2,
-/// **67% at 3**, 93% at 4 (the 2 and the 4 estimated from the 1 and the 3; see
-/// section 12.16). The issue asks for 80%: not met. Chosen, not derived;
+/// one 20 km in front): 26% with no shadow at all, 43% at 1 quarter, 67% at 3.
+/// The issue asked for 80%: not met (section 12.16). Chosen, not derived;
 /// PROVISIONAL: how strong the rain shadow is, the owner's.
 const SHADOW_QUARTERS: i32 = 3;
 const SHADOW_STEP_LATTICE: i64 = (SHADOW_STEP / LATTICE) as i64;
@@ -87,8 +86,8 @@ const T_TABLE: [(f64, f64); 8] = [
 ];
 /// Humidity, per-mille, as a function of the humidity field: through the
 /// quantiles, with the dry knot (250) at the 19th, which gives about 15% of the
-/// land dry (`wet < 250`) once the coasts are wetter (no ranges yet, so no
-/// shadow). Chosen, not derived.
+/// land dry (`wet < 250`) once the coasts are wetter, before the rain shadow;
+/// with the ranges and their shadow it is 21%. Chosen, not derived.
 const W_TABLE: [(f64, f64); 7] = [
     (-0.70, 0.0),
     (-0.327, 110.0),
