@@ -333,10 +333,20 @@ fn columns_for(
             tops[at(cx, cz)] = top_of(x, z, w);
         }
     }
+    // The parent cells under the node and its ring, each worked out once: the
+    // node stands on eight by eight whole ones, and the ring reaches into one
+    // more on every side.
+    let parent_cells = n / 2 + 2;
+    let parent_tops: Vec<i32> = (0..parent_cells * parent_cells)
+        .map(|k| {
+            let (px, pz) = (k % parent_cells - 1, k / parent_cells - 1);
+            let (x, z) = corner(2 * px, 2 * pz);
+            top_of(x, z, 2 * w)
+        })
+        .collect();
     let parent_top = |cx: i32, cz: i32| {
-        let (x, z) = corner(cx, cz);
-        let pw = 2 * w;
-        top_of(x.div_euclid(pw) * pw, z.div_euclid(pw) * pw, pw)
+        let (px, pz) = (cx.div_euclid(2) + 1, cz.div_euclid(2) + 1);
+        parent_tops[(pz * parent_cells + px) as usize]
     };
     // The lowest top a column may show the node as built: inside the node
     // its own; a neighbour outside the node may be drawn a level coarser

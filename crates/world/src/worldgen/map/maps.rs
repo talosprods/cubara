@@ -1198,6 +1198,16 @@ impl Tile {
         i >= 0 && j >= 0 && (i as usize) + 1 < self.w && (j as usize) + 1 < self.h
     }
 
+    /// The columns the tile answers for, `(min, max)` in blocks, inclusive.
+    pub fn area(&self) -> ([i32; 2], [i32; 2]) {
+        let first = [self.i0, self.j0];
+        let cells = [self.w as i32 - 1, self.h as i32 - 1];
+        (
+            first.map(|i| i * LATTICE),
+            [0, 1].map(|k| (first[k] + cells[k]) * LATTICE - 1),
+        )
+    }
+
     /// Whether every column of `[min, max]` (inclusive) is inside the tile.
     pub fn covers(&self, min: [i32; 2], max: [i32; 2]) -> bool {
         self.inside(min[0], min[1]) && self.inside(max[0], max[1])
