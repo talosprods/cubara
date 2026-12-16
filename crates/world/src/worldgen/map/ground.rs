@@ -244,12 +244,15 @@ impl Ground {
 pub struct Made {
     pub ground: Ground,
     pub rivers: Option<Arc<Region>>,
+    /// The nodes that carry water, on every map level (§12.17).
+    pub water: Arc<super::rivers::RiverList>,
 }
 
 impl Made {
     /// Bytes of the region as kept: the ground, and the rivers if kept.
     pub fn bytes(&self) -> usize {
         self.ground.bytes()
+            + self.water.bytes()
             + self.rivers.as_ref().map_or(0, |r| {
                 r.grid.nodes.len() * std::mem::size_of::<super::node::MapNode>()
                     + r.grid.basins.len() * std::mem::size_of::<super::basin::Basin>()

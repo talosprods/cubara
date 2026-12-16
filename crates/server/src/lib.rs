@@ -95,8 +95,40 @@ const SPAWN_SEARCH_RADIUS: i32 = 64;
 const SPAWN_LAND_STEP: i32 = 256;
 const SPAWN_LAND_REACH: i32 = 65_536;
 
+/// How spawn picks the gentlest of the nearby land (#350 decision 9): of the
+/// first `SPAWN_CANDIDATES` land points of the rings (no pit opening within
+/// `SPAWN_NO_PIT_REACH` of them), the one with the lowest relief -- highest
+/// minus lowest ground over a 9 x 9 grid of columns `SPAWN_GENTLE_GRID` apart
+/// out to `SPAWN_GENTLE_REACH` each way --, the first in ring order on a tie,
+/// and the walk stops early at `SPAWN_GENTLE_ENOUGH`. **Chosen, not derived**:
+/// the world has no flat land (the relief over 500 random dry places within
+/// 16 km is 41 at the 5th percentile and 71 at the median on the default
+/// seed; 23 / 47 on another map), so this takes the gentlest there is in
+/// reach instead of asking for a fixed bar a seed may miss. 24 is the 5th
+/// percentile of two of the four maps measured. The candidates are
+/// `SPAWN_LAND_STEP` apart: 1,024 apart (8 km instead of 2) came out no lower
+/// over 20 mixes (503 summed best relief against 447).
+const SPAWN_CANDIDATES: u32 = 64;
+const SPAWN_GENTLE_ENOUGH: i32 = 24;
+const SPAWN_GENTLE_REACH: i32 = 128;
+const SPAWN_GENTLE_GRID: i32 = 32;
+const SPAWN_NO_PIT_REACH: i32 = 32;
+
 /// How far above the sea a column must stand for spawn to count it land.
 const SPAWN_LAND_ABOVE_SEA: i32 = 2;
+
+/// **The search goes over the coarse ground first** (#350): asking a column's
+/// ground makes its level-3 region (2,048 blocks), and with the origin at sea
+/// the rings go out to the coast -- 140 regions at the median distance, 1,040
+/// at 33 km, 3,900 at 84 km. A column whose ground on map level 1 (a quad of
+/// `SPAWN_COARSE_QUAD` blocks, one region of it 131 km) is more than
+/// `SPAWN_COARSE_MARGIN` blocks under the land bar is not asked about on the
+/// fine ground. **Measured, not derived**: over 12 seeds and 25,921 columns of
+/// 256 apart each (311,000 in all, out to 20 km), no column with fine ground at the bar or
+/// above had coarse ground under the bar at all (the largest shortfall was 0);
+/// 16 blocks is room to spare on that.
+const SPAWN_COARSE_QUAD: i32 = 2048;
+const SPAWN_COARSE_MARGIN: i32 = 16;
 
 /// Blocks above the surface that must be free of solids for spawn to count it
 /// open: the tallest tree and then some.
@@ -591,10 +623,18 @@ impl Server {
         let Some(terrain) = self.terrain else {
             return Some(FixedVec3::from_blocks(0, 48, 0));
         };
-        // The nearest land to the origin, walked in square rings of
-        // `SPAWN_LAND_STEP` blocks (a fixed order: z, then x, inside a ring):
-        // the first column at least `SPAWN_LAND_ABOVE_SEA` above the sea,
-        // then today's search for open surface around it (#350 decision 8).
+        // The gentlest of the nearest land (see `SPAWN_CANDIDATES`), then
+        // today's search for open surface around it; failing that, the nearest
+        // land of all, in order (today's rule, the fallback).
+        if let Some((cx, cz)) = self.gentlest_land() {
+            if let Some(at) = self.open_surface_near(cx, cz, terrain) {
+                return Some(at);
+            }
+        }
+        // The fallback: the nearest land to the origin, walked in square rings
+        // of `SPAWN_LAND_STEP` blocks (a fixed order: z, then x, inside a
+        // ring): the first column at least `SPAWN_LAND_ABOVE_SEA` above the
+        // sea, then the search for open surface around it (#350 decision 8).
         for land_ring in 0..=SPAWN_LAND_REACH / SPAWN_LAND_STEP {
             for lz in -land_ring..=land_ring {
                 for lx in -land_ring..=land_ring {
@@ -602,29 +642,11 @@ impl Server {
                         continue;
                     }
                     let (cx, cz) = (lx * SPAWN_LAND_STEP, lz * SPAWN_LAND_STEP);
-                    if self.world.surface_height(cx, cz) < SEA_LEVEL + SPAWN_LAND_ABOVE_SEA {
+                    if !self.is_land(cx, cz) {
                         continue;
                     }
-                    // The nearest column to the land column that is real
-                    // surface under open sky, searched in square rings
-                    // outward and, inside a ring, in a fixed z-then-x order:
-                    // the same answer on every machine (Rule 1).
-                    for ring in 0..=SPAWN_SEARCH_RADIUS {
-                        for dz in -ring..=ring {
-                            for dx in -ring..=ring {
-                                if dx.abs().max(dz.abs()) != ring {
-                                    continue;
-                                }
-                                let (x, z) = (cx + dx, cz + dz);
-                                if let Some(surface) = self.open_surface_at(x, z, terrain) {
-                                    return Some(FixedVec3::new(
-                                        cubara_voxel::Fixed::from_f32(x as f32 + 0.5),
-                                        cubara_voxel::Fixed::from_blocks(surface + 2),
-                                        cubara_voxel::Fixed::from_f32(z as f32 + 0.5),
-                                    ));
-                                }
-                            }
-                        }
+                    if let Some(at) = self.open_surface_near(cx, cz, terrain) {
+                        return Some(at);
                     }
                 }
             }
@@ -640,6 +662,106 @@ impl Server {
             cubara_voxel::Fixed::from_blocks(hit.block[1] + 2),
             cubara_voxel::Fixed::from_f32(0.5),
         ))
+    }
+
+    /// Whether the column `(cx, cz)` stands at least `SPAWN_LAND_ABOVE_SEA`
+    /// above the sea: the coarse ground first (`SPAWN_COARSE_QUAD`), the fine
+    /// only where the coarse one is not clearly under it.
+    fn is_land(&self, cx: i32, cz: i32) -> bool {
+        let coarse = SEA_LEVEL
+            + self
+                .world
+                .maps()
+                .ground_lod(cx, cz, SPAWN_COARSE_QUAD)
+                .div_euclid(256);
+        coarse >= SEA_LEVEL + SPAWN_LAND_ABOVE_SEA - SPAWN_COARSE_MARGIN
+            && self.world.surface_height(cx, cz) >= SEA_LEVEL + SPAWN_LAND_ABOVE_SEA
+    }
+
+    /// The pits test: whether a pit opens within `SPAWN_NO_PIT_REACH`.
+    fn pit_near(&self, cx: i32, cz: i32) -> bool {
+        !(-SPAWN_NO_PIT_REACH..=SPAWN_NO_PIT_REACH)
+            .step_by(8)
+            .all(|dz| {
+                (-SPAWN_NO_PIT_REACH..=SPAWN_NO_PIT_REACH)
+                    .step_by(8)
+                    .all(|dx| {
+                        let c = self.world.column(cx + dx, cz + dz);
+                        c.top == c.surface
+                    })
+            })
+    }
+
+    /// The relief round `(cx, cz)`: highest minus lowest ground over the grid.
+    fn relief_round(&self, cx: i32, cz: i32) -> i32 {
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        let reach = SPAWN_GENTLE_REACH;
+        for dz in (-reach..=reach).step_by(SPAWN_GENTLE_GRID as usize) {
+            for dx in (-reach..=reach).step_by(SPAWN_GENTLE_GRID as usize) {
+                let h = self.world.surface_height(cx + dx, cz + dz);
+                lo = lo.min(h);
+                hi = hi.max(h);
+            }
+        }
+        hi - lo
+    }
+
+    /// The land point of the rings (`SPAWN_LAND_STEP`) with the lowest
+    /// relief among the first `SPAWN_CANDIDATES` land points; the first in
+    /// ring order on a tie; early at `SPAWN_GENTLE_ENOUGH`. A point that does
+    /// not beat the best so far is not asked about pits (it could not win),
+    /// and one that does must have none within `SPAWN_NO_PIT_REACH`.
+    fn gentlest_land(&self) -> Option<(i32, i32)> {
+        let mut best: Option<(i32, (i32, i32))> = None;
+        let mut seen = 0;
+        for land_ring in 0..=SPAWN_LAND_REACH / SPAWN_LAND_STEP {
+            for lz in -land_ring..=land_ring {
+                for lx in -land_ring..=land_ring {
+                    if lx.abs().max(lz.abs()) != land_ring {
+                        continue;
+                    }
+                    let (cx, cz) = (lx * SPAWN_LAND_STEP, lz * SPAWN_LAND_STEP);
+                    if !self.is_land(cx, cz) {
+                        continue;
+                    }
+                    seen += 1;
+                    let relief = self.relief_round(cx, cz);
+                    if best.is_none_or(|(b, _)| relief < b) && !self.pit_near(cx, cz) {
+                        best = Some((relief, (cx, cz)));
+                    }
+                    if best.is_some_and(|(b, _)| b <= SPAWN_GENTLE_ENOUGH)
+                        || seen >= SPAWN_CANDIDATES
+                    {
+                        return best.map(|(_, at)| at);
+                    }
+                }
+            }
+        }
+        best.map(|(_, at)| at)
+    }
+
+    /// The nearest column to `(cx, cz)` that is real surface under open sky,
+    /// searched in square rings outward and, inside a ring, in a fixed
+    /// z-then-x order: the same answer on every machine (Rule 1).
+    fn open_surface_near(&self, cx: i32, cz: i32, terrain: TerrainBlocks) -> Option<FixedVec3> {
+        for ring in 0..=SPAWN_SEARCH_RADIUS {
+            for dz in -ring..=ring {
+                for dx in -ring..=ring {
+                    if dx.abs().max(dz.abs()) != ring {
+                        continue;
+                    }
+                    let (x, z) = (cx + dx, cz + dz);
+                    if let Some(surface) = self.open_surface_at(x, z, terrain) {
+                        return Some(FixedVec3::new(
+                            cubara_voxel::Fixed::from_f32(x as f32 + 0.5),
+                            cubara_voxel::Fixed::from_blocks(surface + 2),
+                            cubara_voxel::Fixed::from_f32(z as f32 + 0.5),
+                        ));
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// The y of the generated surface at column `(x, z)` if it is somewhere to
@@ -2438,6 +2560,7 @@ fn grant_creative_loadout(player: &mut Player, blocks: &BlockRegistry, items: &I
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     /// [`Server::hash`] states its own vertical band because `cubara-world`'s

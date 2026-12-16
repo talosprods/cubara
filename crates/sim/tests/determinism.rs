@@ -43,8 +43,13 @@ fn fixture_blocks() -> TerrainBlocks {
 /// padding, not tuned to the exact path, since the hash only needs to cover
 /// *somewhere* the script provably touches, not the whole world.
 fn fixture_region() -> Vec<ChunkCoord> {
+    // Three chunk rows with the ground at the origin in the middle one (#350:
+    // rows 0 to 2 were the ground's own once, and are rock under 523 now).
+    let row = fixture_ground(FIXTURE_SEED).div_euclid(16);
     (-3..=3)
-        .flat_map(|x| (0..=2).flat_map(move |y| (-3..=3).map(move |z| ChunkCoord::new(x, y, z))))
+        .flat_map(|x| {
+            (row - 1..=row + 1).flat_map(move |y| (-3..=3).map(move |z| ChunkCoord::new(x, y, z)))
+        })
         .collect()
 }
 
@@ -59,7 +64,7 @@ fn replay(seed: u64, script: &[InputFrame]) -> (Sim, World) {
     let mut sim = Sim::new(
         seed,
         Player::new(
-            cubara_voxel::FixedVec3::from_f32([0.5, 40.0, 0.5]),
+            cubara_voxel::FixedVec3::from_f32([0.5, fixture_ground(seed) as f32 + 10.0, 0.5]),
             Angle::ZERO,
             Angle::ZERO,
         ),
@@ -68,6 +73,12 @@ fn replay(seed: u64, script: &[InputFrame]) -> (Sim, World) {
         sim.tick(&mut world, &PlayerInputs::one(P, *input), fixture_blocks());
     }
     (sim, world)
+}
+
+/// The ground at the origin of `seed`'s world: the fixture's player starts
+/// 10 blocks over it (the old 40 over a ground of about 30).
+fn fixture_ground(seed: u64) -> i32 {
+    World::with_seed(seed).surface_height(0, 0)
 }
 
 /// Like [`replay`], but also applies `edits` (tick index, block coord,
@@ -83,7 +94,7 @@ fn replay_with_edits(
     let mut sim = Sim::new(
         seed,
         Player::new(
-            cubara_voxel::FixedVec3::from_f32([0.5, 40.0, 0.5]),
+            cubara_voxel::FixedVec3::from_f32([0.5, fixture_ground(seed) as f32 + 10.0, 0.5]),
             Angle::ZERO,
             Angle::ZERO,
         ),
@@ -143,13 +154,18 @@ fn fixture_script() -> Vec<InputFrame> {
 /// ends up (this is a hash regression test, not a physics test; the edits
 /// only need to be deterministic and inside [`fixture_region`]).
 fn fixture_edits() -> Vec<(usize, [i32; 3], BlockId)> {
+    // Relative to the ground at the origin: the fixture's world once had it
+    // at about 30, and these were 15 and 10 under it (#350: it is 523 now, and
+    // a player started at a fixed 40 stood in rock, walked nowhere, and the
+    // hash pinned a stuck player).
+    let g = fixture_ground(FIXTURE_SEED);
     vec![
-        (50, [2, 15, 2], BlockId::AIR),
+        (50, [2, g - 15, 2], BlockId::AIR),
         // `fixture_blocks().stone`, not `BlockId::STONE` -- this fixture's
         // stone is id 3, and the constant is 1, which is its *grass*. Ids come
         // from sorted names, so a hardcoded one silently means a different
         // material (`World::chunk_at`'s doc comment).
-        (300, [5, 20, 5], fixture_blocks().stone),
+        (300, [5, g - 10, 5], fixture_blocks().stone),
     ]
 }
 
@@ -232,7 +248,17 @@ fn fixture_edits() -> Vec<(usize, [i32; 3], BlockId)> {
 // now that a hollow may hold water the player falls through) was not
 // separated; a new generator moves this number either way, as mountain
 // ranges would have had the fixture's region held one.
-const KNOWN_FIXTURE_HASH: u64 = 0x175b_413b_f137_4c4b;
+//
+// Updated for #350 (`WORLDGEN_VERSION` 5): the land is the maps', and the
+// fixture's origin stands at 523, not about 30. The script and its region
+// were made for the old ground, so they are placed by it now: the player
+// starts 10 over the ground (it was 40 over about 30; at 40 it would stand
+// in rock and walk nowhere, which the first new value pinned), the two
+// edits lie 15 and 10 under it, the region is the three chunk rows round
+// the origin's ground. The player ends 524.5 up, 5 blocks along x and 19
+// along z from where it started; the script changes 2 blocks. Old value
+// 0x175b_413b_f137_4c4b.
+const KNOWN_FIXTURE_HASH: u64 = 0x6b0e_9a3f_ee8b_64a0;
 
 #[test]
 fn replay_of_the_same_seed_and_script_is_deterministic() {
@@ -262,6 +288,12 @@ fn the_fixture_reaches_a_known_hash_regardless_of_worker_count() {
     let region = fixture_region();
     let blocks = fixture_blocks();
 
+    println!(
+        "FIXTURE ground at the origin {}, the player starts at y {} and ends at {:?}",
+        world.surface_height(0, 0),
+        world.surface_height(0, 0) + 10,
+        sim.player(P).pos
+    );
     let single_threaded = WorldHash::compute(&sim, &world, &region, blocks, 1);
     // Not `std::thread::available_parallelism()` -- a fixed worker count
     // keeps this test meaningful even on a CI runner that happens to
@@ -414,10 +446,13 @@ fn a_left_players_id_never_comes_back() {
 #[test]
 fn a_player_who_sent_no_input_is_still_simulated() {
     let mut world = World::with_seed(FIXTURE_SEED);
-    let high = FixedVec3::from_f32([0.5, 60.0, 0.5]);
+    // 60 blocks over the ground of the world, wherever it stands (#350: the
+    // ground is no longer about 30 at the origin).
+    let sky = world.surface_height(0, 0).max(world.surface_height(2, 2)) as f32 + 60.0;
+    let high = FixedVec3::from_f32([0.5, sky, 0.5]);
     let mut sim = Sim::new(FIXTURE_SEED, Player::new(high, Angle::ZERO, Angle::ZERO));
     let quiet = sim.join(Player::new(
-        FixedVec3::from_f32([2.5, 60.0, 2.5]),
+        FixedVec3::from_f32([2.5, sky, 2.5]),
         Angle::ZERO,
         Angle::ZERO,
     ));

@@ -240,6 +240,53 @@ pub fn check_window_args(args: &[String], paths: &SavePaths) -> Result<bool, Str
     }
 }
 
+/// **Whether anybody can see the window**, from all that says so: the window
+/// system (covered, minimised) and the surface, which has no texture to give
+/// for a window nobody sees. The surface is asked as well because the window
+/// system need not say: a display that had gone to sleep told the window
+/// nothing (macOS, 2026-12-16), and the frames waited out behind it were taken
+/// for a machine too slow for its far terrain, which was turned off.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Seen {
+    pub occluded: bool,
+    pub minimised: bool,
+    /// Frames in a row that had no texture to draw into.
+    skipped: u32,
+}
+
+impl Seen {
+    /// A frame was `presented`, or had no texture to draw into.
+    pub fn frame(&mut self, presented: bool) {
+        self.skipped = match presented {
+            true => 0,
+            false => self.skipped.saturating_add(1),
+        };
+    }
+
+    pub fn visible(self) -> bool {
+        !(self.occluded || self.minimised || self.skipped > 0)
+    }
+
+    /// How long the loop waits before its next frame ([`pause_after`]).
+    pub fn pause(self) -> std::time::Duration {
+        pause_after(self.skipped)
+    }
+}
+
+/// How long the loop waits before it tries again after `skipped` frames in a
+/// row found no texture to draw into. One or two are a resize: at once. A window
+/// that stays covered waits longer and longer, up to 50 ms: nothing blocks such a
+/// frame, so without a wait the loop turns thousands of times a second for nobody
+/// (2026-12-16). 50 ms is three ticks, under the five a frame may catch up on
+/// (`MAX_TICKS_PER_FRAME`), so the world behind the window keeps its time.
+fn pause_after(skipped: u32) -> std::time::Duration {
+    let ms = match skipped {
+        0..=2 => 0,
+        n => (1u64 << (n - 2).min(6)).min(50),
+    };
+    std::time::Duration::from_millis(ms)
+}
+
 /// How long past `seconds` a windowed run may last before the watchdog gives
 /// up: an occluded window can stop redrawing, and under Fifo `nextDrawable`
 /// blocks inside `render`, so no loop hook could end the run.
@@ -433,6 +480,51 @@ pub fn trace_csv(presents: &[f64], acquires: &[f32], presenting: &[f32], paced: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The frames waited out behind a window nobody sees are not a slow
+    /// machine's, also when the window system has not said that it is hidden:
+    /// they turned the far terrain off, and saved that (2026-12-16).
+    #[test]
+    fn frames_with_no_texture_do_not_turn_the_far_terrain_down() {
+        let mut seen = Seen::default();
+        let mut watch = crate::options::FrameWatch::new(60);
+        // One turn of the loop: the last frame judged, then this one drawn.
+        let mut turn = |presented: bool, dt: f32| {
+            let down = watch.frame(dt);
+            seen.frame(presented);
+            watch.set_visible(seen.visible());
+            (down, seen.pause().as_secs_f32())
+        };
+        let refresh = 1.0 / 60.0;
+        assert!(!(0..60 * 12).any(|_| turn(true, refresh).0), "settled");
+        let mut wait = refresh;
+        for _ in 0..60 * 20 {
+            let (down, pause) = turn(false, wait);
+            assert!(!down, "a window nobody sees stepped down");
+            wait = pause.max(0.001);
+        }
+        assert!(wait > refresh, "{wait} s: the wait is no missed refresh");
+        assert!(!(0..60 * 30).any(|_| turn(true, refresh).0), "seen again");
+        // And seen again, it still judges.
+        assert!((0..300).any(|_| turn(true, 2.0 * refresh).0));
+    }
+
+    /// A covered window must not keep the loop turning, a resize must not be
+    /// felt, and the world behind the window must keep its time.
+    #[test]
+    fn a_covered_window_is_asked_for_less_and_less_often() {
+        assert!((0..=2).all(|n| pause_after(n).is_zero()), "a resize waits");
+        let waits: Vec<_> = (2..40).map(pause_after).collect();
+        assert!(waits.windows(2).all(|w| w[0] <= w[1]), "{waits:?}");
+        let longest = pause_after(u32::MAX);
+        assert_eq!(longest, waits[waits.len() - 1]);
+        assert!(longest.as_millis() >= 50, "{longest:?}: still a busy loop");
+        let caught_up = crate::game::MAX_TICKS_PER_FRAME as f32 * cubara_sim::TICK_DT;
+        assert!(
+            longest.as_secs_f32() < caught_up,
+            "{longest:?}: ticks are lost"
+        );
+    }
 
     fn report(presents: Vec<f64>) -> PresentReport {
         let n = presents.len();

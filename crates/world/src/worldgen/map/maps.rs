@@ -33,6 +33,7 @@ use super::region::{assemble_patch, cut_region, Region};
 use super::river_line::LineEnv;
 use super::rock::Stack;
 use super::steepness::{RangeSteepness, Steepness, REACH, ROCK_FROM, TOP};
+use super::water::{ground0_area, ClimateSource, WaterEnv};
 use super::{Window, LEVELS, MARGIN, REGION_NODES, SPACING};
 
 /// The steepness of the land the maps are made with. #351 changes this one line
@@ -43,7 +44,7 @@ pub type Steep = RangeSteepness;
 const KM: f64 = 1000.0;
 /// The sea floor under a land field value `k < 0`: `k * 130 km * 0.04` (the
 /// prototype's rule for the coast and the sea: the floor follows the field).
-const SEA_FLOOR_PER_FIELD: f64 = 130.0 * KM * 0.04;
+pub(super) const SEA_FLOOR_PER_FIELD: f64 = 130.0 * KM * 0.04;
 /// The rise `f` of §12.7 for drawing map level 0, 1 or 2 instead of the finer one
 /// (`worldmap rise 1`): the mean of the finer level lies above the coarse node by
 /// `f x steepness of the finer level x spacing of the coarser one`.
@@ -245,11 +246,29 @@ impl Maps {
                 (window.z0 + window.n as i64 + 2) as f64 * spacing,
             ],
         );
+        // The ground of map level 0 round the window, for the rain shadow of the
+        // water's climate (map level 0 reads its own window).
+        let view0 = (level > 0).then(|| {
+            let (lo, hi) = ground0_area(level, window.blocks());
+            self.view(0, lo, hi)
+        });
+        let ground0 = view0
+            .as_ref()
+            .map(|v| move |x: i32, z: i32| v.ground_lod(x, z));
+        let wenv = WaterEnv {
+            ground0: ground0
+                .as_ref()
+                .map(|f| f as &(dyn Fn(i32, i32) -> i32 + Sync)),
+            source: ClimateSource::Lattice,
+            lattice_nodes: None,
+            wet_shift: 0,
+        };
         let env = LineEnv {
             seed: self.seed,
             land: &sampler,
             steep: &self.steep,
             near: &steep_near,
+            water: Some(&wenv),
         };
         let g = compute_window(&env, &window, parent.as_ref());
         let region = cut_region(level, key.rx, key.rz, margin, &g);
@@ -272,8 +291,10 @@ impl Maps {
             Vec::new()
         };
         let ground = Ground::from_region(&region, up, self.rock_of(level));
+        let water = region.water.clone();
         Made {
             ground,
+            water,
             // Map level 3 keeps the ground only: nothing reads its rivers before
             // #353, and keeping them is the difference between 34 and 230 MB.
             rivers: (level < 3).then(|| Arc::new(region)),
