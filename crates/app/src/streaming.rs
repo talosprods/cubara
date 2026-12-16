@@ -4007,6 +4007,39 @@ mod tests {
         assert!(answered.load.is_empty(), "{:?}", answered.load);
     }
 
+    /// **Empty air is drawn as it stands** (2026-12-16): what the search saw
+    /// and knew for sky is resident at once, open from then on, and nobody is
+    /// asked to mesh it; the ground it saw is asked for. Where a mesh has
+    /// said what is there since the search started -- a block placed in the
+    /// sky -- that is newer, and stays.
+    #[test]
+    fn known_sky_is_drawn_without_asking_for_a_mesh() {
+        let mut s = real_streaming();
+        let center = ChunkCoord::new(3, 4, -2);
+        let selected = selection_round(center);
+        let here = NodeKey::containing(center, 0);
+        let over = NodeKey::containing(ChunkCoord::new(3, 5, -2), 0);
+        let built_in = NodeKey::containing(ChunkCoord::new(4, 5, -2), 0);
+        let under = NodeKey::containing(ChunkCoord::new(3, 3, -2), 0);
+        let seen = [here, over, built_in, under];
+        assert!(seen.iter().all(|n| selected.contains(n)));
+        let closed = [cubara_voxel::FaceLinks::NONE; 8];
+        Arc::make_mut(&mut s.links).insert(built_in, closed);
+
+        let done = SearchDone {
+            sky: vec![here, over, built_in],
+            unknown: vec![under],
+            ..answer_of(&s, center, selected.iter().copied(), seen)
+        };
+        let answered = s.take_answer(done);
+        assert_eq!(answered.load, [(under, None)], "only ground is meshed");
+        assert!(answered.unload.is_empty());
+        assert!(s.resident.contains(&here) && s.resident.contains(&over));
+        assert_eq!(s.links.get(&over), Some(&visibility::OPEN));
+        assert_eq!(s.links.get(&built_in), Some(&closed), "what a mesh found");
+        assert!(!s.links.contains_key(&under));
+    }
+
     /// **A drawn node leaves only once all that draws its space at the
     /// selection's levels is drawn -- however many levels away, seen or
     /// not.** A level-2 node round the camera whose space the selection now

@@ -869,7 +869,8 @@ mod tests {
         // Two unknown nodes, either side: it is sure only out to the nearer.
         let both: HashSet<NodeKey> = (-8..8).map(|x| NodeKey::new(0, [x, 0, 0])).collect();
         let links = |n: NodeKey| (n.level == 0 && (-6..3).contains(&n.pos[0])).then_some(OPEN);
-        assert_eq!(search(camera, &both, links).sure_within, Some(2));
+        let between = search(camera, &both, links, |_| false);
+        assert_eq!(between.sure_within, Some(2));
         let outside = search(ChunkCoord::new(0, 50, 0), &row, |_| Some(OPEN), |_| false);
         assert_eq!((outside.camera_node, outside.sure_within), (None, Some(0)));
         // The measures: a node two chunks out reaches 2, the wall 3 chunks out
@@ -880,6 +881,56 @@ mod tests {
         assert_eq!(reach_chunks(c, NodeKey::new(1, [1, 0, 0])), 3);
         assert_eq!(gap_chunks(c, NodeKey::new(0, [-1, 0, 0])), 0);
         assert_eq!(reach_chunks(c, c), 0);
+    }
+
+    /// **The search goes through known sky at once**, to the ground it lies
+    /// on, with no link of anything known: every node of air is told as sky
+    /// and every one of ground as unknown -- those are what is left to mesh,
+    /// and walls still. Not told that it is sky, it stops at the first node.
+    #[test]
+    fn a_search_goes_through_known_sky_to_the_ground_under_it() {
+        // Six columns of four nodes; the ground is in the lowest of each,
+        // and in the one over it in the fourth column: a hill.
+        let ground = |n: NodeKey| n.pos[1] == 0 || (n.pos[0] == 3 && n.pos[1] == 1);
+        let nodes: HashSet<NodeKey> = (0..6)
+            .flat_map(|x| (0..4).map(move |y| NodeKey::new(0, [x, y, 0])))
+            .collect();
+        let camera = ChunkCoord::new(0, 2, 0);
+        let nothing = |_: NodeKey| None;
+        let sight = search(camera, &nodes, nothing, |n| !ground(n));
+        let told = |v: &[NodeKey]| v.iter().copied().collect::<HashSet<_>>();
+        let seen = |n: &NodeKey| *n != NodeKey::new(0, [3, 0, 0]);
+        assert_eq!(
+            sight.nodes,
+            nodes.iter().copied().filter(seen).collect(),
+            "all but the node inside the hill"
+        );
+        let (sky, unknown) = (told(&sight.sky), told(&sight.unknown));
+        assert_eq!(
+            (sky.len(), unknown.len()),
+            (sight.sky.len(), sight.unknown.len())
+        );
+        assert!(sky.iter().all(|&n| !ground(n)) && unknown.iter().all(|&n| ground(n)));
+        assert_eq!(
+            sky.union(&unknown).copied().collect::<HashSet<_>>(),
+            sight.nodes
+        );
+        // The camera's node looks down on ground it knows nothing of.
+        assert_eq!(sight.sure_within, Some(1));
+
+        let blind = search(camera, &nodes, nothing, |_| false);
+        assert_eq!(
+            blind.nodes.len(),
+            4,
+            "the camera's node and the three beside it"
+        );
+        assert!(blind.sky.is_empty());
+        // What is known by its links is neither.
+        let known = search(camera, &nodes, |n| (!ground(n)).then_some(OPEN), |_| true);
+        assert!(
+            known.sky.iter().all(|&n| ground(n)),
+            "asked of a node with links"
+        );
     }
 
     /// A split node is open whatever its ancestor drew in its place: the

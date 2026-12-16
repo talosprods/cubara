@@ -950,6 +950,49 @@ mod tests {
         );
     }
 
+    /// **Sky is known where the regions are made, and only there**: asked
+    /// before any is, the answer is no, and asking makes none -- the search
+    /// asks it of thousands of nodes and may not wait. Once they are, it is
+    /// [`WorldSnapshot::is_certainly_sky`], level for level, from the ground
+    /// up; and a block placed in a node ends it.
+    #[test]
+    fn sky_is_known_where_the_regions_are_made_and_only_there() {
+        let blocks = stone_blocks();
+        let mut world = World::new();
+        let (x, z) = (5, -3);
+        let high = {
+            // Another world of the same seed: this one has no region made.
+            let asked = World::new();
+            sky_over(&asked, x, z)
+        };
+        let at = |y: i32, level: u32| NodeKey::containing(ChunkCoord::from_block(x, y, z), level);
+        for level in 0..4 {
+            assert!(
+                !world.is_known_sky(at(high, level), blocks),
+                "level {level}"
+            );
+        }
+        assert_eq!(world.maps().made_by_others(), 0, "asking made a region");
+        let (mut sky, mut ground) = (0, 0);
+        for level in 0..4 {
+            for y in (-160..high + 400).step_by(16) {
+                let certain = world.is_certainly_sky(at(y, level), blocks);
+                assert_eq!(
+                    world.is_known_sky(at(y, level), blocks),
+                    certain,
+                    "level {level}, y {y}"
+                );
+                (sky, ground) = (sky + u32::from(certain), ground + u32::from(!certain));
+            }
+        }
+        assert!(sky > 20 && ground > 20, "{sky} of sky, {ground} of ground");
+        world.set_block(x, high, z, blocks.stone);
+        assert!(
+            !world.is_known_sky(at(high, 0), blocks),
+            "a block was placed"
+        );
+    }
+
     fn test_registry() -> BlockRegistry {
         BlockRegistry::from_materials(vec![(
             std::path::PathBuf::from("test-fixture.ron"),
