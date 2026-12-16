@@ -7730,3 +7730,91 @@ the rest of its course down with it, without limit. Two windows of a trunk river
 near the sea agree only from a margin of about 74 nodes (70 gives 61/256 block
 of difference). Proposed answer: river water less than one block above the sea
 is drawn at sea level.
+### 12.16 The climate as data (#361)
+
+Called by nothing in the game yet: no `WORLDGEN_VERSION` change, no cost in a frame.
+`worldgen/climate.rs`, as the issue's decisions 1 to 4 say, with these changes and
+findings.
+
+1. **The type and the lattice** as decided: `Climate { t_sl, amp, wet, wet_amp }`, four
+   `i32`, a lattice point every 256 blocks, bilinear in integers (weights out of
+   256 x 256, rounded half up by `div_euclid`), so a column is four reads. The noise is
+   the maps' own `gradient_noise` (Rule 5), in `f64`, quantised once at the lattice
+   point; only `+ - * /`, `floor` and exact min and max.
+2. **No cache in this version** (a change to decision 2, decided by the lead). A
+   `ClimateView::over(maps, min, max)` makes the lattice points of an area once and
+   `view.at(x, z)` is four reads; a chunk needs 2 x 2 points, a map region of 16 km
+   65 x 65. What a point costs (`climate_map -- time`, release,
+   M3 with other lanes running, so indicative): **0.95 us a lattice point** (measured before the switch to `ground_lod` and not measured again since; the rise reads the steepness, so the chunk's figure most of all may be higher) in a
+   region-sized area (4.0 ms for the 4,225 points of a 16 km region), 8.9 us for a
+   chunk (4 points and the 36 heights the shadow reads), 8 ns for `at(x, z)` on a view;
+   the first call also makes the regions of map level 0 (268 ms for the first one of a
+   seed, 1,049 km wide, shared by every other reader of the maps). That is a few
+   microseconds per chunk and nothing a frame sees; **a cache is added when a bench row
+   says it is needed, not before.** (The brief's `--bench worldgen` row is the lead's to
+   take: the example's numbers are the cost of the function, not a measured frame.)
+3. **The rain shadow reads map level 0 only**, as the fitted plane between its nodes
+   (`View::ground` of map level 0, not the nearest node, which would show steps of 16
+   km), and so does the ground height `amp` reads (the issue says `column_lod(x, z,
+   256)`, map level 3; level 0 keeps the rule that the climate reads one map level and
+   the water of every level can be made from it with no loop; the error is a few
+   centi-degrees: 0.15 per block of height, the ground of a lattice point being known to
+   some tens of blocks). The eight samples of the shadow, 4,096 blocks apart, are the
+   heights of the lattice points 16, 32, ... 128 columns west, so every height of an
+   area is read once (`every_height_is_read_once`); the sea floor counts as zero, so a
+   coast is not a cliff. A shadow of `s` blocks takes `3 s / 4` per-mille, at most 600 (it was `s / 4`; see below).
+   **The ground it reads is `View::ground_lod` of map level 0, not `ground`**: the
+   plane alone gives ranges a p99 of 640 blocks (max 1,380; seeds 1000 and 3000, 2,000
+   km squares), with the rise that stands in for the finer levels 1,100 to 1,200 (max
+   2,000); still map level 0 and the steepness, both pure, so no loop. Reverting is one
+   word in `ClimateView::over`. The shadow is tried on a ridge of its own
+   (`the_lee_side_is_drier_behind_a_ridge`) and on real ranges
+   (`the_lee_side_is_drier`, see below).
+   **Measured, not met:** a crossing is a crest of that ground at least 600 blocks high
+   and 400 higher than the ground 12 km to either side, with land 20 km to either side;
+   602 crossings along +x over 8 seeds. The humidity 20 km behind is at least 150 under
+   the humidity 20 km in front in **26%** with no shadow at all (so most of what the test
+   sees is the noise of the humidity field over 40 km), **43%** at the issue's factor
+   1/4 (one per-mille for four blocks), and **67% (406)** at the factor 3/4 that is now
+   in (`SHADOW_QUARTERS = 3`, decided by the lead: the factor gives way to the 80%).
+   The issue's 80% is still not met: the cap 600 is not the knob (900 changed nothing),
+   a bigger factor would be. The guard that runs in CI is a smaller set (153 crossings,
+   72%, threshold 55%, about ten seconds); the big one,
+   `the_lee_side_is_drier_on_500_crossings`, is `#[ignore]` with its numbers. A look of
+   the world: the owner's.
+4. **The tables are read from quantiles.** The temperature field (domain-warped fbm of
+   three octaves, wavelength 196,608, warp 98,304 x 40,000) and the humidity field (163,840,
+   warped by a field of its own) are mapped to centi-degrees and per-mille by a
+   piecewise-linear table whose knots are the quantiles of the field
+   (`climate_map -- quantiles`, 8 seeds), so the shares do not depend on how the octaves add
+   up. PROVISIONAL: owner question in #361 (option (a), 15% polar, 20% tropical).
+5. **What it gives** (`climate_map -- shares`: eight seeds, a 6,000 km
+   square each, the land points of a 25 km grid, 54.6% of the points; no ranges yet, so no
+   shadow): **14.9% of the land is polar** (`t_sl < 0`), **19.6% tropical** (`t_sl > 2,200`),
+   **14.7% dry** (`wet < 250`) before the ranges; **with the ranges and the shadow in, 20.8%
+   dry** (polar and tropical do not move), a number for the owner's question, each within 1.5 points between seeds. Zones: the median
+   distance between two crossings of freezing is **74 km** (1,000 lines of 1,000 km over 8
+   seeds, `zones_are_large` asks for 50), between two crossings of 14.5 degrees 100 km.
+   `climate_map -- map <seed> <x km> <z km> <km> <dir>` draws the pictures (temperature,
+   humidity, the swing, land and sea, and a rough preview of the two together:
+   cold under 2 degrees at the ground, desert under 250 per-mille, steppe under 400,
+   tropics over 22 degrees and from 400; a preview, no biome decision). Where cold runs
+   straight into tropical (`climate_map -- strip`, along lines in x and z, 5,178 places
+   over 8 seeds) the strip between under 2 and over 22 degrees is 22.5 km wide at the
+   narrowest 1% (13 km the narrowest, 30 km at 5%, 83 km the median); a number for the
+   owner's question, no change.
+6. **The two sets of wavelengths** (decision 3's open
+   comparison, same seeds, same land points): the issue's field against the prototype's
+   (`temperature 15 + 16 x noise(780 km) + 2 x noise(140 km)`, humidity from noises of 560,
+   120 and 22 km). The prototype's temperature never goes below freezing anywhere (0% of the
+   land polar, 8.6% tropical; the median zone at 14.5 degrees 360 km wide against 100 km;
+   its humidity 17.4% dry), so it has no cold region at all: the river maps of §12.8
+   were made without one. **The issue's wavelengths are kept**: they give the shares of
+   option (a) by construction (the tables are read from quantiles, so *any* wavelength
+   would; the shares do not tell the two apart) and zones of 74 to 100 km, where the
+   prototype's are 3.6 times wider. If the pictures show the zones too small, the
+   wavelengths are two constants (`T_WAVELENGTH`, `W_WAVELENGTH`) and the tables do not
+   change; how large a zone is is a look of the world, the owner's.
+7. **Not here:** `every_spawn_is_temperate` needs the game's spawn and is left to #356;
+   `Climate::is_temperate(y)` is the rule it will call (decision 5, tested on its edges).
+   Moisture (decision 8) is #362's.
