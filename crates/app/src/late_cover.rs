@@ -180,7 +180,7 @@ mod tests {
 
         fn top(&mut self, x: i32, z: i32, w: i32) -> i32 {
             let key = Self::cell(x, z, w);
-            let gen = self.gen;
+            let gen = self.gen.clone();
             *self
                 .tops
                 .entry(key)
@@ -189,7 +189,7 @@ mod tests {
 
         fn envelope(&mut self, x: i32, z: i32, w: i32) -> i32 {
             let key = Self::cell(x, z, w);
-            let gen = self.gen;
+            let gen = self.gen.clone();
             *self
                 .envelopes
                 .entry(key)
@@ -222,7 +222,7 @@ mod tests {
         let gen = WorldGen::new(world.seed());
         let bands = morph_bands(DEFAULT_RING_SCHEDULE, VERTICAL_LOD_SQUASH);
         let mut ground = Ground {
-            gen,
+            gen: gen.clone(),
             tops: HashMap::new(),
             envelopes: HashMap::new(),
         };

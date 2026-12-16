@@ -13,8 +13,8 @@
 //! is decided once per [`LandField`] and remembered, because the decision costs
 //! a few hundred samples of the field.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::{Mutex, OnceLock};
 
 use super::gradient::gradient_noise;
 use super::hashing::{hash, hi01, lo01};
@@ -29,15 +29,15 @@ const GAIN: f64 = 0.48;
 
 /// The land field of one seed, with the inland-sea cells it has decided so far.
 ///
-/// Not `Sync`: the remembered cells are a private accelerator of one
-/// computation (§3 -- it could be empty at any time and the answers would be the
-/// same). Each worker makes its own.
+/// The remembered cells are a private accelerator behind a mutex (§3): it could
+/// be empty at any time and every answer would be the same, so any number of
+/// threads may share one field.
 pub struct LandField {
     seed: u64,
     /// The rule's disc: how many 16.4 km steps (a circle of this many) must lie
     /// on land around an inland sea's centre.
     disc_steps: i64,
-    inland: RefCell<BTreeMap<(i64, i64), Option<InlandSea>>>,
+    inland: Mutex<BTreeMap<(i64, i64), Option<InlandSea>>>,
 }
 
 /// An inland sea: centre and radius in km.
@@ -60,7 +60,7 @@ impl LandField {
         Self {
             seed,
             disc_steps: steps,
-            inland: RefCell::new(BTreeMap::new()),
+            inland: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -95,9 +95,9 @@ impl LandField {
     /// The inland sea of cell `(i, j)`, if the rule puts one there.
     ///
     /// The rule: a centre jittered inside the cell, a radius of 22 to 38 km, and
-    /// the whole disc of about 180 km around the centre on land.
+    /// the whole disc of about 100 km (`INLAND_DISC_STEPS`) around the centre on land.
     pub fn inland_sea(&self, i: i64, j: i64) -> Option<InlandSea> {
-        if let Some(found) = self.inland.borrow().get(&(i, j)) {
+        if let Some(found) = self.inland.lock().unwrap().get(&(i, j)) {
             return *found;
         }
         let h = hash(self.seed + 98, i, j);
@@ -122,7 +122,7 @@ impl LandField {
             cz,
             radius: 22.0 + 16.0 * lo01(h >> 7),
         });
-        self.inland.borrow_mut().insert((i, j), found);
+        self.inland.lock().unwrap().insert((i, j), found);
         found
     }
 
@@ -148,6 +148,40 @@ impl LandField {
     /// The field at a place in blocks: land above zero, sea below, and whether
     /// the sea there is an inland one.
     pub fn sample(&self, x: f64, z: f64) -> (f64, bool) {
+        self.sample_with(x, z, |i, j| NearList::Nine(self.nine(i, j)))
+    }
+
+    /// [`sample`](Self::sample) with the inland seas round the place taken from
+    /// `near` when the place lies in the area it was made for: the same answer bit
+    /// for bit, without the field's lock. A place outside the area takes the
+    /// shared path, so the area is a speed and never a result.
+    pub fn sample_near(&self, near: &NearSeas, x: f64, z: f64) -> (f64, bool) {
+        self.sample_with(x, z, |i, j| match near.get(self, i, j) {
+            Some(list) => NearList::Kept(list),
+            None => NearList::Nine(self.nine(i, j)),
+        })
+    }
+
+    /// The inland seas of the nine cells round `(i, j)`, in the order the field
+    /// looks at them: rows outer, columns inner.
+    fn nine(&self, i: i64, j: i64) -> Vec<InlandSea> {
+        let mut out = Vec::new();
+        for b in j - 1..=j + 1 {
+            for a in i - 1..=i + 1 {
+                if let Some(sea) = self.inland_sea(a, b) {
+                    out.push(sea);
+                }
+            }
+        }
+        out
+    }
+
+    fn sample_with<'s>(
+        &'s self,
+        x: f64,
+        z: f64,
+        near: impl FnOnce(i64, i64) -> NearList<'s>,
+    ) -> (f64, bool) {
         let (qx, qz) = (x / KM, z / KM);
         let c = self.base(qx, qz, 11, true);
         // Far enough inland that no inland sea can reach: skip the cells.
@@ -155,28 +189,94 @@ impl LandField {
             return (c, false);
         }
         let (i, j) = ((qx / CELL_KM).floor() as i64, (qz / CELL_KM).floor() as i64);
-        for b in j - 1..=j + 1 {
-            for a in i - 1..=i + 1 {
-                if let Some(sea) = self.inland_sea(a, b) {
-                    let d = ((qx - sea.cx) * (qx - sea.cx) + (qz - sea.cz) * (qz - sea.cz)).sqrt();
-                    if d < 3.0 * sea.radius {
-                        let mut f = 0.0;
-                        let (mut g, mut u, mut v) = (0.30, qx / 44.0, qz / 44.0);
-                        for o in 0..8 {
-                            f += g * gradient_noise(self.seed + 60 + o, u, v);
-                            g *= 0.5;
-                            let t = (0.8 * u - 0.6 * v) * 2.0;
-                            v = (0.6 * u + 0.8 * v) * 2.0;
-                            u = t;
-                        }
-                        let k = (d / sea.radius - 1.0 + f) * 0.25;
-                        if k < c {
-                            return (k, true);
-                        }
-                    }
+        for sea in near(i, j).as_slice() {
+            let d = ((qx - sea.cx) * (qx - sea.cx) + (qz - sea.cz) * (qz - sea.cz)).sqrt();
+            if d < 3.0 * sea.radius {
+                let mut f = 0.0;
+                let (mut g, mut u, mut v) = (0.30, qx / 44.0, qz / 44.0);
+                for o in 0..8 {
+                    f += g * gradient_noise(self.seed + 60 + o, u, v);
+                    g *= 0.5;
+                    let t = (0.8 * u - 0.6 * v) * 2.0;
+                    v = (0.6 * u + 0.8 * v) * 2.0;
+                    u = t;
+                }
+                let k = (d / sea.radius - 1.0 + f) * 0.25;
+                if k < c {
+                    return (k, true);
                 }
             }
         }
         (c, false)
+    }
+}
+
+/// The seas a sample reads: kept in a [`NearSeas`], or looked up for this one.
+enum NearList<'a> {
+    Kept(&'a [InlandSea]),
+    Nine(Vec<InlandSea>),
+}
+
+impl NearList<'_> {
+    fn as_slice(&self) -> &[InlandSea] {
+        match self {
+            NearList::Kept(s) => s,
+            NearList::Nine(v) => v,
+        }
+    }
+}
+
+/// What a computation remembers of the land field's inland seas, without a
+/// reference to the field: for every 196 km cell an area touches, the seas of the
+/// nine cells round it, filled when first asked. `Send + Sync`, so a view that
+/// owns one can be kept and sent to workers; any number of threads may ask.
+#[derive(Debug)]
+pub struct NearSeas {
+    i0: i64,
+    j0: i64,
+    nx: i64,
+    nz: i64,
+    cells: Vec<OnceLock<Vec<InlandSea>>>,
+}
+
+impl NearSeas {
+    /// For the cells that the rectangle `[min, max]` (blocks) touches.
+    pub fn over(min: [i32; 2], max: [i32; 2]) -> Self {
+        let cell = |v: i32| (v as f64 / KM / CELL_KM).floor() as i64;
+        let (i0, j0) = (cell(min[0]), cell(min[1]));
+        let (nx, nz) = (cell(max[0]) - i0 + 1, cell(max[1]) - j0 + 1);
+        Self {
+            i0,
+            j0,
+            nx,
+            nz,
+            cells: (0..nx * nz).map(|_| OnceLock::new()).collect(),
+        }
+    }
+
+    fn get(&self, field: &LandField, i: i64, j: i64) -> Option<&[InlandSea]> {
+        let (di, dj) = (i - self.i0, j - self.j0);
+        if di < 0 || dj < 0 || di >= self.nx || dj >= self.nz {
+            return None;
+        }
+        Some(self.cells[(dj * self.nx + di) as usize].get_or_init(|| field.nine(i, j)))
+    }
+}
+
+/// A field and the seas kept for one computation: what the river lines ask the
+/// land of.
+pub struct LandSampler<'a> {
+    field: &'a LandField,
+    near: &'a NearSeas,
+}
+
+impl<'a> LandSampler<'a> {
+    pub fn new(field: &'a LandField, near: &'a NearSeas) -> Self {
+        Self { field, near }
+    }
+
+    /// As [`LandField::sample`], bit for bit.
+    pub fn sample(&self, x: f64, z: f64) -> (f64, bool) {
+        self.field.sample_near(self.near, x, z)
     }
 }

@@ -2125,7 +2125,8 @@ impl FarStreaming {
                     && self.slots.contains_key(&above)
                     && self.enveloping.insert(above)
                 {
-                    self.pool.ask_envelope((self.generation, self.gen, above));
+                    self.pool
+                        .ask_envelope((self.generation, self.gen.clone(), above));
                 }
             }
         }
@@ -2134,13 +2135,13 @@ impl FarStreaming {
         }
         for key in step.request {
             self.pool.ask(
-                (self.generation, self.gen, key, self.blocks, trees),
+                (self.generation, self.gen.clone(), key, self.blocks, trees),
                 Urgency::Now,
             );
         }
         for key in step.prefetch {
             self.pool.ask(
-                (self.generation, self.gen, key, self.blocks, trees),
+                (self.generation, self.gen.clone(), key, self.blocks, trees),
                 Urgency::Ahead,
             );
         }
@@ -2252,7 +2253,8 @@ impl FarStreaming {
             // frame after it arrives. Not at rest: nothing asks.
             if now.is_some() && !patch.has_envelope() {
                 if self.enveloping.insert(key) {
-                    self.pool.ask_envelope((self.generation, self.gen, key));
+                    self.pool
+                        .ask_envelope((self.generation, self.gen.clone(), key));
                 }
                 // Its arrival bumps the revision.
                 continue;
@@ -2363,14 +2365,14 @@ mod tests {
             up_to_level: far::FINEST_LEVEL,
         });
         let jobs = [
-            (gen, PatchKey::new(3, 0, 0), None),
-            (gen, PatchKey::new(5, -2, 1), None),
+            (gen.clone(), PatchKey::new(3, 0, 0), None),
+            (gen.clone(), PatchKey::new(5, -2, 1), None),
             (world, PatchKey::new(3, 4, -2), far_trees),
         ];
-        for (gen, key, far_trees) in jobs {
+        for (gen, key, far_trees) in jobs.clone() {
             pool.ask((1, gen, key, None, far_trees), Urgency::Now);
         }
-        for _ in jobs {
+        for _ in 0..jobs.len() {
             let (generation, patch, prepared, _) = pool
                 .done
                 .recv_timeout(std::time::Duration::from_secs(60))
@@ -2379,8 +2381,9 @@ mod tests {
             assert!(prepared.faces() > 0, "{:?} has no faces", patch.key);
             assert_eq!(prepared, prepare_patch(&patch), "{:?}", patch.key);
             let (gen, key, far_trees) = jobs
-                .into_iter()
+                .iter()
                 .find(|(_, key, _)| *key == patch.key)
+                .cloned()
                 .expect("a patch asked for");
             assert_eq!(patch, far::generate_with(&gen, key, far_trees), "{key:?}");
             assert_eq!(
@@ -2392,7 +2395,7 @@ mod tests {
         // With the blocks to grow them from, a finest patch comes with its
         // trees (#459): the ones `patch_trees` grows, worked out there too.
         let key = PatchKey::new(far::FINEST_LEVEL, 4, -1);
-        pool.ask((1, gen, key, Some(blocks), None), Urgency::Now);
+        pool.ask((1, gen.clone(), key, Some(blocks), None), Urgency::Now);
         let (_, patch, _, trees) = pool
             .done
             .recv_timeout(std::time::Duration::from_secs(60))
@@ -3582,7 +3585,7 @@ mod tests {
     #[test]
     fn the_pool_forgets_only_the_cancelled_jobs_no_worker_has_taken() {
         let gen = WorldGen::new(7);
-        let job = |k: PatchKey| (0u64, gen, k, None, None);
+        let job = |k: PatchKey| (0u64, gen.clone(), k, None, None);
         let (a, b, c, d) = (
             PatchKey::new(3, 0, 0),
             PatchKey::new(3, 1, 0),
@@ -4494,7 +4497,7 @@ mod tests {
     #[test]
     fn the_pool_takes_the_urgent_queue_first() {
         let gen = WorldGen::new(1);
-        let job = |x: i32| (0u64, gen, PatchKey::new(4, x, 0), None, None);
+        let job = |x: i32| (0u64, gen.clone(), PatchKey::new(4, x, 0), None, None);
         let mut q = Queues::default();
         q.push(job(1), Urgency::Ahead);
         q.push(job(2), Urgency::Ahead);

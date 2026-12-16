@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::basin::Basin;
-use super::land::LandField;
+use super::land::{LandField, LandSampler, NearSeas};
 use super::level::compute_window;
 use super::node::{MapNode, NodeGrid};
 use super::river_line::LineEnv;
@@ -137,31 +137,7 @@ impl<S: Steepness> RegionBuilder<S> {
     pub fn build(&mut self, level: usize, rx: i64, rz: i64, margin: usize) -> Region {
         let window = Window::of_region(level, rx, rz, margin);
         let g = self.window(&window);
-        let r = REGION_NODES;
-        let mut nodes = Vec::with_capacity(r * r);
-        for j in 0..r {
-            let a = (j + margin) * g.w + margin;
-            nodes.extend_from_slice(&g.nodes[a..a + r]);
-        }
-        let mut basins: Vec<Basin> = Vec::new();
-        for q in nodes.iter_mut() {
-            if q.basin > 0 {
-                q.basin = join_basin(&mut basins, &g.basins[q.basin as usize - 1]);
-            }
-        }
-        Region {
-            level,
-            rx,
-            rz,
-            grid: NodeGrid {
-                x0: rx * r as i64,
-                z0: rz * r as i64,
-                w: r,
-                h: r,
-                nodes,
-                basins,
-            },
-        }
+        cut_region(level, rx, rz, margin, &g)
     }
 
     /// The nodes of one window, margin and all.
@@ -172,9 +148,12 @@ impl<S: Steepness> RegionBuilder<S> {
             let (qx, qz, qw, qh) = window.parent_rect();
             Some(self.patch(window.level - 1, qx, qz, qw, qh))
         };
+        let (lo, hi) = window.blocks();
+        let near = NearSeas::over(lo, hi);
+        let sampler = LandSampler::new(&self.land, &near);
         let env = LineEnv {
             seed: self.seed,
-            land: &self.land,
+            land: &sampler,
             steep: &self.steep,
         };
         compute_window(&env, window, parent.as_ref())
@@ -182,37 +161,80 @@ impl<S: Steepness> RegionBuilder<S> {
 
     /// A rectangle of nodes of `level`, assembled from the regions it touches.
     pub fn patch(&mut self, level: usize, x0: i64, z0: i64, w: usize, h: usize) -> NodeGrid {
-        let mut g = NodeGrid {
-            x0,
-            z0,
-            w,
-            h,
-            nodes: vec![MapNode::default(); w * h],
-            basins: Vec::new(),
-        };
-        let r = REGION_NODES as i64;
-        for rz in z0.div_euclid(r)..=(z0 + h as i64 - 1).div_euclid(r) {
-            for rx in x0.div_euclid(r)..=(x0 + w as i64 - 1).div_euclid(r) {
-                let q = self.region(level, rx, rz);
-                let (xa, xb) = (x0.max(rx * r), (x0 + w as i64).min(rx * r + r));
-                for z in z0.max(rz * r)..(z0 + h as i64).min(rz * r + r) {
-                    let a = ((z - rz * r) * r + xa - rx * r) as usize;
-                    let b = ((z - z0) * w as i64 + xa - x0) as usize;
-                    let k = (xb - xa) as usize;
-                    g.nodes[b..b + k].copy_from_slice(&q.grid.nodes[a..a + k]);
-                    if !q.grid.basins.is_empty() {
-                        for node in &mut g.nodes[b..b + k] {
-                            if node.basin > 0 {
-                                node.basin = join_basin(
-                                    &mut g.basins,
-                                    &q.grid.basins[node.basin as usize - 1],
-                                );
-                            }
+        assemble_patch(level, x0, z0, w, h, &mut |rx, rz| {
+            self.region(level, rx, rz)
+        })
+    }
+}
+
+/// The region in the middle of a window of `margin` nodes around it.
+pub fn cut_region(level: usize, rx: i64, rz: i64, margin: usize, g: &NodeGrid) -> Region {
+    let r = REGION_NODES;
+    let mut nodes = Vec::with_capacity(r * r);
+    for j in 0..r {
+        let a = (j + margin) * g.w + margin;
+        nodes.extend_from_slice(&g.nodes[a..a + r]);
+    }
+    let mut basins: Vec<Basin> = Vec::new();
+    for q in nodes.iter_mut() {
+        if q.basin > 0 {
+            q.basin = join_basin(&mut basins, &g.basins[q.basin as usize - 1]);
+        }
+    }
+    Region {
+        level,
+        rx,
+        rz,
+        grid: NodeGrid {
+            x0: rx * r as i64,
+            z0: rz * r as i64,
+            w: r,
+            h: r,
+            nodes,
+            basins,
+        },
+    }
+}
+
+/// A rectangle of nodes of `level`, assembled from the regions it touches, each
+/// asked of `region`.
+pub fn assemble_patch(
+    level: usize,
+    x0: i64,
+    z0: i64,
+    w: usize,
+    h: usize,
+    region: &mut dyn FnMut(i64, i64) -> Arc<Region>,
+) -> NodeGrid {
+    let _ = level;
+    let mut g = NodeGrid {
+        x0,
+        z0,
+        w,
+        h,
+        nodes: vec![MapNode::default(); w * h],
+        basins: Vec::new(),
+    };
+    let r = REGION_NODES as i64;
+    for rz in z0.div_euclid(r)..=(z0 + h as i64 - 1).div_euclid(r) {
+        for rx in x0.div_euclid(r)..=(x0 + w as i64 - 1).div_euclid(r) {
+            let q = region(rx, rz);
+            let (xa, xb) = (x0.max(rx * r), (x0 + w as i64).min(rx * r + r));
+            for z in z0.max(rz * r)..(z0 + h as i64).min(rz * r + r) {
+                let a = ((z - rz * r) * r + xa - rx * r) as usize;
+                let b = ((z - z0) * w as i64 + xa - x0) as usize;
+                let k = (xb - xa) as usize;
+                g.nodes[b..b + k].copy_from_slice(&q.grid.nodes[a..a + k]);
+                if !q.grid.basins.is_empty() {
+                    for node in &mut g.nodes[b..b + k] {
+                        if node.basin > 0 {
+                            node.basin =
+                                join_basin(&mut g.basins, &q.grid.basins[node.basin as usize - 1]);
                         }
                     }
                 }
             }
         }
-        g
     }
+    g
 }

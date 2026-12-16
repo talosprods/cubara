@@ -62,7 +62,7 @@ impl Ground {
     /// The top of the cell `w` blocks wide that holds the column `(x, z)`.
     fn top(&mut self, x: i32, z: i32, w: i32) -> i32 {
         let (x0, z0) = (x.div_euclid(w) * w, z.div_euclid(w) * w);
-        let gen = self.gen;
+        let gen = &self.gen;
         *self
             .tops
             .entry((x0, z0, w))
@@ -74,7 +74,7 @@ impl Ground {
     /// and no row at or under it.
     fn peak(&mut self, x: i32, z: i32, w: i32) -> i32 {
         let (x0, z0) = (x.div_euclid(w) * w, z.div_euclid(w) * w);
-        let gen = self.gen;
+        let gen = &self.gen;
         *self.peaks.entry((x0, z0, w)).or_insert_with(|| {
             (0..w * w)
                 .map(|k| gen.column_top(x0 + k % w, z0 + k / w))
@@ -222,7 +222,7 @@ fn the_owners_floating_block_is_rock_where_level_0_hides_it() {
     let world = World::new();
     let gen = WorldGen::new(world.seed());
     let blocks = test_blocks();
-    let mut g = Ground::new(gen);
+    let mut g = Ground::new(gen.clone());
     let block = [5461.0, 138.0, 3072.0];
     let mut caves_seen = 0;
     let mut failures = Vec::new();
@@ -319,7 +319,7 @@ fn the_owners_floating_block_is_rock_where_level_0_hides_it() {
 #[test]
 fn no_level_opens_a_cave_through_level_0s_ground() {
     let gen = WorldGen::new(World::new().seed());
-    let mut g = Ground::new(gen);
+    let mut g = Ground::new(gen.clone());
     // Two squares of 1,536 blocks: the owner's slopes and the spawn's hills
     // and the mountain north of them. Chosen, not derived: a few square
     // kilometres, and seconds to sweep.

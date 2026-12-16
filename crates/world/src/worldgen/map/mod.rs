@@ -25,6 +25,7 @@
 //! - [`steepness`]: the one function the climb asks, here the plain land;
 //! - [`climb`]: the shortest-path search, an integer key, twice per level;
 //! - [`basin`]: closed basins and the order-keeping deepening;
+//! - [`maps`]: the value the game holds (part 2);
 //! - [`region`]: a region of 64 x 64 nodes and the builder that makes it from its
 //!   parent regions.
 //!
@@ -42,14 +43,17 @@
 //! frame.
 
 pub mod basin;
+pub mod cache;
 pub mod check;
 pub mod climb;
 pub mod edges;
 pub mod gradient;
+pub mod ground;
 pub mod hashing;
 pub mod land;
 pub mod lattice;
 pub mod level;
+pub mod maps;
 pub mod node;
 pub mod provisional;
 pub mod region;
@@ -57,6 +61,8 @@ pub mod river_line;
 pub mod seeds;
 pub mod steepness;
 
+#[cfg(test)]
+mod maps_tests;
 #[cfg(test)]
 mod tests;
 
@@ -110,6 +116,15 @@ impl Window {
             z0: rz * r - margin as i64,
             n: REGION_NODES + 2 * margin,
         }
+    }
+
+    /// The rectangle of blocks the window's nodes lie in, a spacing of slack on
+    /// every side for their jitter.
+    pub fn blocks(&self) -> ([i32; 2], [i32; 2]) {
+        let sp = SPACING[self.level];
+        let lo = |v: i64| ((v as f64 - 1.0) * sp) as i32;
+        let hi = |v: i64| ((v as f64 + self.n as f64 + 1.0) * sp) as i32;
+        ([lo(self.x0), lo(self.z0)], [hi(self.x0), hi(self.z0)])
     }
 
     /// The nodes of the level above this window needs: a rectangle `(x0, z0, w,

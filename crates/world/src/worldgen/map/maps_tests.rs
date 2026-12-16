@@ -1,0 +1,778 @@
+//! The properties of the machinery around the maps (`docs/PHASE3_ARCHITECTURE.md`
+//! §12.11, issue #350 part 2): the cache, the ground at a point, the far levels,
+//! the bound over an area, who makes regions, and the shape of the world.
+//!
+//! Each has been seen to fail with the code it guards broken on purpose; the pull
+//! request lists what was injected and what caught it.
+
+use std::sync::Arc;
+
+use super::cache::RegionKey;
+use super::check::world_shape;
+use super::hashing::{hash, hi01, lo01};
+use super::maps::{lod_level, wanted, Maps, Tile, View, LOD_SWITCH};
+use super::*;
+
+/// Places of a seed to look at: at a coast, inland, and further inland, found
+/// from the land field (blocks).
+fn places(maps: &Maps) -> Vec<(f64, f64)> {
+    let mut out = vec![];
+    for (lo, hi, step) in [
+        (0.03, 0.08, 4096.0),
+        (0.25, 0.40, 8192.0),
+        (0.5, 0.9, 16384.0),
+    ] {
+        if let Some(p) = maps.land().find_place(lo, hi, step) {
+            out.push(p);
+        }
+    }
+    assert!(out.len() >= 2, "the seed has land to look at");
+    out
+}
+
+/// Columns on and around region borders of map levels 3 and 2 near a place.
+fn border_columns(p: (f64, f64)) -> Vec<(i32, i32)> {
+    let mut out = vec![];
+    for size in [2048i32, 16_384] {
+        let (bx, bz) = (
+            (p.0 as i32).div_euclid(size) * size,
+            (p.1 as i32).div_euclid(size) * size,
+        );
+        for (dx, dz) in [(-1, -1), (0, 0), (1, 5)] {
+            out.push((bx + dx, bz + dz));
+            out.push((bx + size + dx, bz + 40 + dz));
+        }
+    }
+    out
+}
+
+#[test]
+fn a_cold_cache_and_one_warmed_from_far_away_agree() {
+    for seed in [1000u64, 2000, 3000] {
+        let cold = Maps::new(seed);
+        // A cache that keeps a handful of regions of each map level, warmed from the other side of the
+        // world, in another order, so it has evicted and re-made what it gave.
+        let warm = Maps::with_keep(seed, [5, 5, 6, 6]);
+        for k in 0..6i64 {
+            let (x, z) = (
+                (hash(seed, k, 1) % 4_000_000) as i32 - 2_000_000,
+                (hash(seed, k, 2) % 4_000_000) as i32 - 2_000_000,
+            );
+            warm.ground(x, z);
+            warm.ground_lod(x, z, 600);
+        }
+        for p in places(&cold) {
+            // Warm it at the place too, from a corner no query below starts at.
+            warm.ground(p.0 as i32 + 3000, p.1 as i32 - 5000);
+            for (x, z) in border_columns(p) {
+                assert_eq!(
+                    cold.ground(x, z),
+                    warm.ground(x, z),
+                    "seed {seed}: ground {x} {z}"
+                );
+                for q in [8, 511, 512, 2048] {
+                    assert_eq!(
+                        cold.ground_lod(x, z, q),
+                        warm.ground_lod(x, z, q),
+                        "seed {seed}: ground_lod {x} {z} q {q}"
+                    );
+                }
+            }
+            // The rivers of the parent regions too, bit for bit.
+            for (level, spacing) in SPACING.iter().enumerate().take(3) {
+                let size = (REGION_NODES as f64 * spacing) as i64;
+                let (rx, rz) = ((p.0 as i64).div_euclid(size), (p.1 as i64).div_euclid(size));
+                assert_eq!(
+                    cold.region(level, rx, rz).fingerprint(),
+                    warm.region(level, rx, rz).fingerprint(),
+                    "seed {seed}: map level {level} region {rx} {rz}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_view_answers_what_single_calls_answer() {
+    let maps = Maps::new(1000);
+    let p = places(&maps)[0];
+    let (x0, z0) = (p.0 as i32 - 700, p.1 as i32 - 300);
+    for q in [8, 512, 2048] {
+        let v = maps.view_lod(q, [x0, z0], [x0 + 1500, z0 + 900]);
+        for k in 0..40i64 {
+            let (x, z) = (
+                x0 + (lo01(hash(1, k, 7)) * 1500.0) as i32,
+                z0 + (hi01(hash(1, k, 7)) * 900.0) as i32,
+            );
+            assert_eq!(
+                v.ground_lod(x, z),
+                maps.ground_lod(x, z, q),
+                "q {q} at {x} {z}"
+            );
+        }
+    }
+}
+
+#[test]
+fn threads_that_need_one_region_make_it_once() {
+    let maps = Maps::new(4000);
+    let key = RegionKey::new(3, 12, -7);
+    let made: Vec<_> = std::thread::scope(|s| {
+        let hs: Vec<_> = (0..6).map(|_| s.spawn(|| maps.made(key))).collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for m in &made {
+        assert!(Arc::ptr_eq(m, &made[0]), "two threads made it twice");
+    }
+    // One of each region and of each parent, not six: as many as one thread
+    // makes.
+    let alone = Maps::new(4000);
+    alone.made(key);
+    let (c, one) = (maps.census(), alone.census());
+    for l in 0..4 {
+        assert_eq!(c[l].0, one[l].0, "map level {l}: {c:?} against {one:?}");
+    }
+}
+
+#[test]
+fn eviction_keeps_what_somebody_holds_and_drops_the_oldest_of_the_rest() {
+    let maps = Maps::with_keep(5000, [16, 64, 512, 2]);
+    let held = maps.made(RegionKey::new(3, 0, 0));
+    let a = maps.made(RegionKey::new(3, 1, 0));
+    drop(a);
+    let b = maps.made(RegionKey::new(3, 2, 0));
+    drop(b);
+    // Over the limit of 2: the held one stays, the least recently used of the
+    // others (1, 0) goes.
+    maps.made(RegionKey::new(3, 3, 0));
+    let c = maps.census()[3].0;
+    assert!(c <= 3, "{c} regions kept of map level 3");
+    assert!(
+        Arc::ptr_eq(&held, &maps.made(RegionKey::new(3, 0, 0))),
+        "the region somebody holds was taken from its holder"
+    );
+    // The other levels are not counted against level 3.
+    assert!(maps.census()[2].0 >= 1);
+}
+
+#[test]
+fn what_is_made_for_a_place_is_ready_for_it_and_nothing_else_is() {
+    let maps = Maps::new(1000);
+    let p = places(&maps)[0];
+    let (x, z) = (p.0 as i32, p.1 as i32);
+    for q in [8, 600, 3000] {
+        assert!(!maps.ready([x, z], [x + 100, z + 100], q), "q {q}");
+    }
+    maps.ground_lod(x + 50, z + 50, 600);
+    assert!(maps.ready([x, z], [x + 100, z + 100], 600));
+    assert!(
+        !maps.ready([x, z], [x + 100, z + 100], 8),
+        "map level 3 was not made"
+    );
+    assert!(!maps.ready([x + 500_000, z], [x + 500_100, z + 100], 600));
+}
+
+#[test]
+fn wanted_is_pure_and_coarse_before_fine_then_near_then_ahead() {
+    let w = wanted([9_216.0, -3_072.0], [1.0, 0.0], 120_000.0);
+    assert_eq!(
+        w.keys(),
+        wanted([9_216.0, -3_072.0], [1.0, 0.0], 120_000.0).keys()
+    );
+    let levels: Vec<u8> = w.keys().iter().map(|k| k.level).collect();
+    assert!(levels.windows(2).all(|p| p[0] <= p[1]), "coarse first");
+    assert!(levels.contains(&0) && levels.contains(&3));
+    // Map level 3 only to 30 km: about 700 regions of 2 km.
+    let n3 = w.keys().iter().filter(|k| k.level == 3).count();
+    assert!((500..900).contains(&n3), "{n3} regions of map level 3");
+    // Nearest first: the region under the eye comes first on its level.
+    let first3 = w.keys().iter().find(|k| k.level == 3).unwrap();
+    assert_eq!((first3.rx, first3.rz), (4, -2));
+    // Ahead breaks the ties of equal rings: going east, the one to the east of the
+    // eye's region comes before the one to the west.
+    let at = |rx: i64, rz: i64| {
+        w.keys()
+            .iter()
+            .position(|k| *k == RegionKey::new(3, rx, rz))
+            .unwrap()
+    };
+    assert!(at(5, -2) < at(3, -2));
+    let back = wanted([9_216.0, -3_072.0], [-1.0, 0.0], 120_000.0);
+    let at_back = |rx: i64, rz: i64| {
+        back.keys()
+            .iter()
+            .position(|k| *k == RegionKey::new(3, rx, rz))
+            .unwrap()
+    };
+    assert!(at_back(3, -2) < at_back(5, -2));
+}
+
+#[test]
+fn make_next_makes_parents_first_and_ends_when_everything_wanted_is() {
+    let maps = Maps::new(1000);
+    let p = places(&maps)[0];
+    let w = wanted([p.0, p.1], [0.0, 0.0], 2_500.0);
+    let mut steps = 0;
+    let mut order = vec![];
+    while maps.make_next(&w) {
+        steps += 1;
+        assert!(steps < 200, "make_next does not end");
+        let c = maps.census();
+        order.push((c[0].0, c[1].0, c[2].0, c[3].0));
+    }
+    // The first region it makes is a map level 0 one: nothing is made from a
+    // parent that is not there.
+    assert_eq!(order[0], (1, 0, 0, 0));
+    for k in w.keys() {
+        assert!(maps.is_made(*k), "{k:?} is wanted and was not made");
+    }
+    assert!(!maps.make_next(&w), "nothing is left to make");
+    // The cursor stepped over exactly what is made and no further.
+    assert_eq!(w.done(), w.keys().len());
+}
+
+#[test]
+fn a_call_makes_one_region_and_the_parent_of_a_wanted_one_comes_first() {
+    // A list that names a region of map level 2 only: one call makes one region,
+    // and it is the one of map level 0 that the wanted one grows from.
+    let maps = Maps::new(1000);
+    let key = RegionKey::new(2, 3, -2);
+    let w = super::maps::Wanted::new(vec![key]);
+    assert!(maps.make_next(&w));
+    assert_eq!(maps.census().map(|c| c.0), [1, 0, 0, 0]);
+    assert!(!maps.is_made(key));
+    assert_eq!(
+        w.done(),
+        0,
+        "the cursor does not pass a region that is not made"
+    );
+    // More calls and the wanted region is there, then the cursor has passed it.
+    let mut calls = 1;
+    while !maps.is_made(key) {
+        assert_eq!(w.done(), 0);
+        assert!(maps.make_next(&w));
+        calls += 1;
+        assert!(calls < 200);
+    }
+    assert!(!maps.make_next(&w));
+    assert_eq!(w.done(), 1);
+}
+
+#[test]
+fn ground_lod_at_8_and_below_is_ground_and_the_switches_are_pinned() {
+    let maps = Maps::new(1000);
+    let p = places(&maps)[1];
+    for k in 0..30i64 {
+        let (x, z) = (
+            p.0 as i32 + (lo01(hash(3, k, 0)) * 3000.0) as i32,
+            p.1 as i32 + (hi01(hash(3, k, 0)) * 3000.0) as i32,
+        );
+        for q in [1, 2, 8] {
+            assert_eq!(maps.ground_lod(x, z, q), maps.ground(x, z));
+        }
+    }
+    assert_eq!(LOD_SWITCH, [512, 2048]);
+    assert_eq!(
+        [8, 16, 511, 512, 2047, 2048, 100_000].map(lod_level),
+        [3, 3, 3, 2, 2, 1, 1]
+    );
+}
+
+/// Left-over of map level `coarse` against the mean of map level 3, over cells.
+fn leftovers(maps: &Maps, p: (f64, f64), q: i32, cells: usize) -> Vec<f64> {
+    let mut out = vec![];
+    for k in 0..cells as i64 {
+        // A cell of `q` blocks on the grid of `q`, somewhere near `p`.
+        let ci = (p.0 as i64).div_euclid(q as i64) + (hash(11, k, q as i64) % 9) as i64 - 4;
+        let cj = (p.1 as i64).div_euclid(q as i64) + (hash(12, k, q as i64) % 9) as i64 - 4;
+        let (x0, z0) = (ci * q as i64, cj * q as i64);
+        // The mean of map level 3 over the cell's columns, on a grid of 8 x 8.
+        let v3 = maps.view(
+            3,
+            [x0 as i32, z0 as i32],
+            [(x0 + q as i64) as i32, (z0 + q as i64) as i32],
+        );
+        let mut sum = 0.0;
+        for b in 0..8 {
+            for a in 0..8 {
+                let (x, z) = (
+                    x0 + (a * q as i64) / 8 + q as i64 / 16,
+                    z0 + (b * q as i64) / 8 + q as i64 / 16,
+                );
+                sum += v3.ground(x as i32, z as i32) as f64 / 256.0;
+            }
+        }
+        let mean = sum / 64.0;
+        let (cx, cz) = ((x0 + q as i64 / 2) as i32, (z0 + q as i64 / 2) as i32);
+        out.push(maps.ground_lod(cx, cz, q) as f64 / 256.0 - mean);
+    }
+    out
+}
+
+#[test]
+fn ground_lod_matches_the_finer_mean_within_the_leftover_of_plains() {
+    // The rise reproduces the mean of the finer level where the land is plain:
+    // measured against map level 3 directly, for map level 2 (q = 512) and map
+    // level 1 (q = 2048, which carries both rises).
+    let maps = Maps::new(2000);
+    let p = places(&maps)[1];
+    for (q, median_max, p90_max) in [(512, 6.0, 20.0), (2048, 14.0, 45.0)] {
+        let mut d: Vec<f64> = leftovers(&maps, p, q, 60)
+            .into_iter()
+            .map(f64::abs)
+            .collect();
+        d.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let (median, p90) = (d[d.len() / 2], d[d.len() * 9 / 10]);
+        assert!(median < median_max, "q {q}: median left-over {median}");
+        assert!(p90 < p90_max, "q {q}: 90% left-over {p90}");
+    }
+}
+
+#[test]
+fn coasts_descend_gently() {
+    // 80% of the land within 2 km of the sea is below altitude 40.
+    for seed in [1000u64, 2000, 3000] {
+        let maps = Maps::new(seed);
+        let (mut land, mut low) = (0, 0);
+        for k in 0..300i64 {
+            // The first land east of a sea place: a coast.
+            let mut x = (hash(seed + 5, k, 0) % 800_000) as f64 - 400_000.0;
+            let z = (hash(seed + 5, k, 1) % 800_000) as f64 - 400_000.0;
+            if maps.land_field(x, z).0 >= 0.0 {
+                continue;
+            }
+            let mut steps = 0;
+            while maps.land_field(x, z).0 < 0.0 && steps < 400 {
+                x += 1000.0;
+                steps += 1;
+            }
+            if steps == 400 {
+                continue;
+            }
+            land += 1;
+            if maps.ground(x as i32, z as i32) < 40 * 256 {
+                low += 1;
+            }
+        }
+        assert!(land >= 20, "seed {seed}: only {land} places near a coast");
+        assert!(
+            low * 10 >= land * 8,
+            "seed {seed}: {low} of {land} near the coast are under 40"
+        );
+    }
+}
+
+/// The shape of 512 x 512 km of each of 8 seeds, sampled every 1,024 blocks.
+fn shapes() -> Vec<super::check::WorldShape> {
+    (1..=8u64)
+        .map(|seed| {
+            let maps = Maps::new(seed * 1000);
+            world_shape(
+                &mut |x, z| maps.land_field(x, z).0 < 0.0,
+                -256_000.0,
+                -256_000.0,
+                512,
+                1024.0,
+            )
+        })
+        .collect()
+}
+
+/// The land share of the 8 seeds together, as measured (#350 part 2). A field
+/// that changes moves it.
+const MEAN_LAND: f64 = 0.507;
+
+#[test]
+fn a_world_of_continents_and_seas() {
+    // Bounds measured on 8 seeds of 512 x 512 km (the issue's own thresholds were
+    // never measured and were replaced by these): they hold with room and notice
+    // a changed field (`SEA_BIAS` moved by 0.1 breaks the land share).
+    let shapes = shapes();
+    let mut sum = 0.0;
+    for (i, s) in shapes.iter().enumerate() {
+        let seed = (i + 1) * 1000;
+        eprintln!("shape seed {seed}: {s:?}");
+        sum += s.land;
+        assert!(
+            (0.40..=0.66).contains(&s.land),
+            "seed {seed}: land share {}",
+            s.land
+        );
+        assert!(
+            (15.0..=45.0).contains(&s.shore_median_km),
+            "seed {seed}: median distance to the sea {} km",
+            s.shore_median_km
+        );
+        assert!(
+            s.shore_p95_km <= 130.0,
+            "seed {seed}: p95 {} km",
+            s.shore_p95_km
+        );
+        assert!(
+            s.sea_median_km >= 150.0,
+            "seed {seed}: median sea {} km across",
+            s.sea_median_km
+        );
+    }
+    let mean = sum / shapes.len() as f64;
+    eprintln!("mean land share {mean}");
+    assert!((mean - MEAN_LAND).abs() <= 0.04, "mean land share {mean}");
+}
+
+#[test]
+fn the_land_sampler_is_the_field() {
+    // On both sides of the borders of cells near an inland sea and over it, with
+    // seas kept for an area that covers some of the places and not others: the
+    // area is a speed, never a result.
+    let maps = Maps::new(3000);
+    let sea = (-12..12)
+        .flat_map(|j| (-12..12).map(move |i| (i, j)))
+        .find_map(|(i, j)| maps.land().inland_sea(i, j))
+        .expect("an inland sea");
+    let cell = 196_000.0;
+    let (bx, bz) = (
+        (sea.cx * 1000.0 / cell).floor() * cell,
+        (sea.cz * 1000.0 / cell).floor() * cell,
+    );
+    let (min, max) = (
+        [bx as i32 - 3000, bz as i32 - 3000],
+        [bx as i32 + 300_000, bz as i32 + 100_000],
+    );
+    let near = super::land::NearSeas::over(min, max);
+    let mut seen_sea = false;
+    for k in 0..4000i64 {
+        let x = bx - 400_000.0 + (k % 200) as f64 * 4000.0;
+        let z = bz - 100_000.0 + (k / 200) as f64 * 17_000.0;
+        let want = maps.land().sample(x, z);
+        assert_eq!(maps.land().sample_near(&near, x, z), want, "at {x}, {z}");
+        seen_sea |= want.1;
+    }
+    assert!(seen_sea, "the walk crosses an inland sea");
+}
+
+#[test]
+fn views_and_tiles_can_be_kept_and_sent() {
+    fn shared<T: Send + Sync>() {}
+    shared::<View<'static>>();
+    shared::<Tile>();
+    shared::<super::land::NearSeas>();
+    // A view that owns a share of the maps outlives the borrow, and answers the same.
+    let maps = Arc::new(Maps::new(1000));
+    let view = maps.view_shared(3, [0, 0], [63, 63]);
+    let want = maps.ground(17, 33);
+    drop(maps);
+    assert_eq!(view.ground(17, 33), want);
+    assert_eq!(view.tile([0, 0], [63, 63]).ground(17, 33), want);
+}
+
+#[test]
+fn a_tile_answers_only_inside_its_rectangle() {
+    let maps = Maps::new(1000);
+    let tile = maps.view(3, [0, 0], [15, 15]).tile([0, 0], [15, 15]);
+    assert_eq!(tile.get(15, 15), Some(maps.ground(15, 15)));
+    assert!(tile.get(0, 0).is_some());
+    assert!(tile.get(16, 0).is_none() && tile.get(-1, 0).is_none() && tile.get(0, 100).is_none());
+}
+
+#[test]
+fn an_inland_sea_lies_where_the_rule_puts_one_in_the_maps_too() {
+    // The cell of the first inland sea: its floor is below sea level and its rim is land.
+    let maps = Maps::new(3000);
+    let found = (-12..12)
+        .flat_map(|j| (-12..12).map(move |i| (i, j)))
+        .find_map(|(i, j)| maps.land().inland_sea(i, j));
+    let sea = found.expect("a cell with the rule's conditions");
+    let (c, inland) = maps.land_field(sea.cx * 1000.0, sea.cz * 1000.0);
+    assert!(c < 0.0 && inland);
+    assert!(
+        maps.land_field((sea.cx + 2.0 * sea.radius) * 1000.0, sea.cz * 1000.0)
+            .0
+            > 0.0
+    );
+    // And the ground over it is below sea level.
+    assert!(maps.ground((sea.cx * 1000.0) as i32, (sea.cz * 1000.0) as i32) < 0);
+}
+
+#[test]
+fn surface_bound_holds() {
+    // 10,000 random areas of 16 to 262,144 blocks: every sampled surface within
+    // the bound, the rise of the coarse levels included; over lowland the bound's
+    // top is at most 128 above the sampled top.
+    let maps = Maps::new(1000);
+    let p = places(&maps)[0];
+    let (mut checked, mut lowland, mut worst_over) = (0, 0, i32::MIN);
+    let mut slack = [(i32::MAX, i32::MAX, i32::MIN); 4];
+    for k in 0..10_000i64 {
+        let h = hash(77, k, 0);
+        // (a power of two from 16 to 262,144, times a fraction between 1 and 2).
+        let size = (((16i64 << (h % 15)) as f64 * (1.0 + hi01(h))) as i32).min(262_144);
+        // Within 8 km of the place whatever the size, so the regions that are made
+        // stay few; a wide area reaches further from it.
+        let x0 = (p.0 + (lo01(hash(78, k, 0)) - 0.5) * 8_000.0) as i32;
+        let z0 = (p.1 + (lo01(hash(79, k, 0)) - 0.5) * 8_000.0) as i32;
+        let (min, max) = ([x0, z0], [x0 + size, z0 + size]);
+        let (lo, hi) = maps.surface_bound(min, max);
+        let (nlo, nhi, _) = maps.node_range(min, max);
+        let all_low = nlo > -100 * 256 && nhi < 100 * 256;
+        let mut top = i32::MIN;
+        for s in 0..6i64 {
+            let sx = x0 + (lo01(hash(80, k, s)) * size as f64) as i32;
+            let sz = z0 + (lo01(hash(81, k, s)) * size as f64) as i32;
+            // The width of a far quad that would draw this area: small areas from
+            // map level 3, wide ones only from the coarse levels (a column of a
+            // 262 km area at q = 8 would make a region of its own).
+            let q = if size <= 4096 {
+                [8, 64][(hash(82, k, s) % 2) as usize]
+            } else if size <= 32_768 {
+                512
+            } else {
+                [2048, 4096][(hash(82, k, s) % 2) as usize]
+            };
+            let g = maps.ground_lod(sx, sz, q);
+            assert!(
+                lo <= g && g <= hi,
+                "area {min:?}..{max:?}: ground {g} at {sx} {sz} (q {q}) outside {lo}..{hi}"
+            );
+            let sl = &mut slack[super::maps::bound_level(min, max)];
+            sl.0 = sl.0.min(hi - g);
+            sl.1 = sl.1.min(g - lo);
+            sl.2 = sl.2.max(hi - g);
+            top = top.max(g);
+            checked += 1;
+        }
+        if top > i32::MIN && all_low {
+            lowland += 1;
+            worst_over = worst_over.max(hi - top);
+        }
+    }
+    assert!(checked > 20_000, "{checked} samples");
+    eprintln!("slack per bound level (min above, min below, max above), 1/256 block: {slack:?}");
+    eprintln!("lowland areas {lowland}, worst bound over sampled top {worst_over} (1/256 block)");
+    assert!(lowland > 1000, "{lowland} lowland areas");
+    assert!(
+        worst_over <= 128 * 256,
+        "the bound reaches {} blocks over the sampled top of a lowland area",
+        worst_over / 256
+    );
+}
+
+#[test]
+fn a_bound_reads_the_finest_level_whose_region_covers_the_area() {
+    // Pure and instant: the level the bound of an area reads. A region of map
+    // level 3 is 2,048 blocks wide, of level 2 16,384, of level 1 131,072.
+    use super::maps::bound_level;
+    for (extent, level) in [
+        (1, 3),
+        (2_048, 3),
+        (2_049, 2),
+        (16_384, 2),
+        (16_385, 1),
+        (131_072, 1),
+        (131_073, 0),
+        (262_144, 0),
+    ] {
+        assert_eq!(
+            bound_level([0, 0], [extent - 1, extent - 1]),
+            level,
+            "extent {extent}"
+        );
+    }
+}
+
+#[test]
+fn a_bound_never_makes_a_region_of_map_level_3_for_an_area_wider_than_one() {
+    let maps = Maps::new(6000);
+    maps.surface_bound([100_000, 100_000], [100_000 + 5_000, 100_000 + 5_000]);
+    assert_eq!(maps.census()[3].0, 0);
+    maps.surface_bound([100_000, 100_000], [100_000 + 1_500, 100_000 + 1_500]);
+    assert!(maps.census()[3].0 >= 1);
+}
+
+#[test]
+fn a_map_level_3_region_keeps_its_ground_only_and_exactly() {
+    let maps = Maps::new(1000);
+    let p = places(&maps)[0];
+    let (rx, rz) = ((p.0 as i64).div_euclid(2048), (p.1 as i64).div_euclid(2048));
+    let made = maps.made(RegionKey::new(3, rx, rz));
+    assert!(made.rivers.is_none(), "map level 3 keeps no rivers");
+    // 12 bytes a node, and the squares of the bound beside them.
+    assert!(
+        made.ground.bytes() < 4096 * 12 * 3 / 2,
+        "{} bytes",
+        made.ground.bytes()
+    );
+    // The nodes are exactly the ones of the full region made again: the same
+    // positions and heights, to the last bit.
+    let mut b = RegionBuilder::new(1000, PlainSteepness::new(1000));
+    let full = b.region(3, rx, rz);
+    for j in 0..REGION_NODES {
+        for i in 0..REGION_NODES {
+            let (g, n) = (
+                made.ground.node(i, j),
+                full.grid.nodes[j * REGION_NODES + i],
+            );
+            assert_eq!((g.x, g.z), (n.x, n.z), "node {i} {j}");
+            if !n.is_sea() {
+                assert_eq!(
+                    g.h,
+                    full.grid.height_256(j * REGION_NODES + i) as f64 / 256.0
+                );
+            }
+        }
+    }
+    // Map levels 0 to 2 keep both.
+    assert!(maps.made(RegionKey::new(2, 0, 0)).rivers.is_some());
+}
+
+/// Ground columns pinned, in 1/256 block: coast, inland and over a basin of seed
+/// 1000, as `ground` and as `ground_lod` at q = 512 and 2,048. A change is a
+/// change of every world.
+const PINNED_GROUND: [(i32, i32, i32, i32); 9] = [
+    (0, 7436, 6918, 6563),
+    (1, 7432, 6918, 6563),
+    (2047, 5848, 6515, 5469),
+    (-24576, 5998, 5955, 4738),
+    (-24575, 5992, 5953, 4737),
+    (-22529, 3628, 3516, 4533),
+    (-32768, 9563, 8810, 8159),
+    (-32767, 9553, 8809, 8158),
+    (-30721, 4914, 5139, 6240),
+];
+
+#[test]
+fn the_ground_is_the_same_on_every_system() {
+    let maps = Maps::new(1000);
+    let ps = places(&maps);
+    let mut got = vec![];
+    for p in &ps {
+        for (dx, dz) in [(0, 0), (1, 0), (2047, 33)] {
+            let (x, z) = (p.0 as i32 + dx, p.1 as i32 + dz);
+            got.push((
+                x,
+                maps.ground(x, z),
+                maps.ground_lod(x, z, 512),
+                maps.ground_lod(x, z, 2048),
+            ));
+        }
+    }
+    assert_eq!(got, PINNED_GROUND.to_vec());
+}
+
+#[test]
+fn a_bay_is_sea_from_afar() {
+    // Over stretches of coast, sea (below zero) or land is the same at q = 8, 512
+    // and 2,048 for the columns sampled: a bay or lagoon narrower than the nodes
+    // of a coarse level has no node at sea in the window and must still be sea.
+    let (mut total, mut sea8, mut differ) = (0u64, 0u64, 0u64);
+    for seed in [1000u64, 2000, 3000] {
+        let maps = Maps::new(seed);
+        let mut stretches = 0;
+        for k in 0..400i64 {
+            let x0 = (hash(seed + 9, k, 0) % 800_000) as f64 - 400_000.0;
+            let z0 = (hash(seed + 9, k, 1) % 800_000) as f64 - 400_000.0;
+            let (mut x, mut steps) = (x0, 0);
+            let start_sea = maps.land_field(x, z0).0 < 0.0;
+            while (maps.land_field(x, z0).0 < 0.0) == start_sea && steps < 300 {
+                x += 1000.0;
+                steps += 1;
+            }
+            if steps == 300 {
+                continue;
+            }
+            stretches += 1;
+            // 12 columns across the coast, 80 blocks apart in a ring around it.
+            for s in 0..96i64 {
+                let cx = (x as i64 + (s - 48) * 23) as i32;
+                let cz = (z0 as i64 + (s % 5 - 2) * 61) as i32;
+                let (g8, g512, g2048) = (
+                    maps.ground_lod(cx, cz, 8) < 0,
+                    maps.ground_lod(cx, cz, 512) < 0,
+                    maps.ground_lod(cx, cz, 2048) < 0,
+                );
+                // Wherever the field says sea, every level says sea.
+                if maps.land_field(cx as f64, cz as f64).0 < 0.0 {
+                    assert!(
+                        g512 && g2048,
+                        "seed {seed}: sea of the field is land at {cx}, {cz}"
+                    );
+                }
+                total += 1;
+                sea8 += g8 as u64;
+                differ += (g8 != g512 || g8 != g2048) as u64;
+                // The two coarse levels both follow the field: they agree always.
+                assert_eq!(g512, g2048, "seed {seed} at {cx}, {cz}");
+            }
+            if stretches >= 60 {
+                break;
+            }
+        }
+    }
+    eprintln!("coast columns {total}, sea {sea8}, level 3 differs from a coarser one in {differ}");
+    assert!(total > 2000 && sea8 > 300);
+    // Level 3 sees no pond smaller than its own spacing.
+    assert!(differ * 100 <= total, "{differ} of {total} columns differ");
+}
+
+#[test]
+fn a_tile_is_what_single_columns_are() {
+    // Tiles across region borders of map level 3 (every 2,048 blocks), at negative
+    // coordinates and at the origin: every column equals the single call, the
+    // lattice columns equal the fit.
+    let maps = Maps::new(1000);
+    for (x0, z0) in [(-2060, -2050), (2030, 4090), (-30, -10), (30_000, -61_000)] {
+        let (min, max) = ([x0, z0], [x0 + 70, z0 + 53]);
+        let view = maps.view(3, min, max);
+        let tile = view.tile(min, max);
+        for z in min[1]..=max[1] {
+            for x in min[0]..=max[0] {
+                let g = tile.ground(x, z);
+                assert_eq!(g, maps.ground(x, z), "at {x}, {z}");
+                assert_eq!(g, view.ground(x, z));
+                if x.rem_euclid(4) == 0 && z.rem_euclid(4) == 0 {
+                    assert_eq!(
+                        g,
+                        view.ground_fit(x, z),
+                        "the lattice is the fit at {x}, {z}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_lattice_differs_little_from_the_fit_everywhere() {
+    // 100,000 columns on land, mountains and at the coast: the difference of the
+    // lattice mix and the direct fit, in 1/256 block.
+    let maps = Maps::new(1000);
+    let mut diffs = vec![];
+    for p in places(&maps) {
+        let (min, max) = (
+            [p.0 as i32 - 1000, p.1 as i32 - 1000],
+            [p.0 as i32 + 1000, p.1 as i32 + 1000],
+        );
+        let view = maps.view(3, min, max);
+        for k in 0..33_000i64 {
+            let x = min[0] + (hash(90, k, 0) % 2000) as i32;
+            let z = min[1] + (hash(91, k, 0) % 2000) as i32;
+            diffs.push((view.ground(x, z) - view.ground_fit(x, z)).abs());
+        }
+    }
+    diffs.sort();
+    let (med, p99, max) = (
+        diffs[diffs.len() / 2],
+        diffs[diffs.len() * 99 / 100],
+        *diffs.last().unwrap(),
+    );
+    eprintln!(
+        "lattice vs fit over {} columns: median {} p99 {} max {} (1/256 block)",
+        diffs.len(),
+        med,
+        p99,
+        max
+    );
+    assert!(
+        p99 <= 256 / 4 && max <= 256,
+        "median {med} p99 {p99} max {max}"
+    );
+}

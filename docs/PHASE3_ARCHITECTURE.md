@@ -7543,3 +7543,112 @@ How often they should come is the owner's (`provisional.rs`). (b) The basin chan
 the aridity; the height may not read the climate. (c) The constant sea share
 `SEA_BIAS` = 0.045 gives 44.8 to 45.6% sea on six seeds (the prototype found 0.039 to
 0.047 by sampling).
+
+### 12.13 The machinery around the maps (#350, part 2)
+
+Still called by nothing in the game (part 3 switches `column` and the far terrain).
+
+1. **One type, `Maps`** (`worldgen/map/maps.rs`): seed, steepness, land field and
+   the cache; every new function is a method of it. `WorldGen` is `Clone` (no
+   longer `Copy`), holds an `Arc<Maps>`, compares by seed and hands it out
+   (`gen.maps()`). `WorldGen::column` and the rest are unchanged, so no second
+   function with the same job exists in `WorldGen` meanwhile.
+2. **The cache** (`cache.rs`): `Mutex<BTreeMap<RegionKey, entry>>`; an entry is
+   being made or made; computing is outside the lock and a second thread that
+   needs a region being made waits for it. Eviction is per map level (kept:
+   16, 64, 512 and 1,536 regions, chosen), the least recently used by a counter
+   in the cache, never one somebody holds an `Arc` of. Nothing observable depends
+   on what is in it (`a_cold_cache_and_one_warmed_from_far_away_agree`).
+3. **What is kept.** A region is the *ground* (position from the region's corner
+   and the deepened height, three `i32` of 1/256 block, 12 bytes a node, with two
+   bits and the lowest and highest of each square of 2 to 64 nodes: about 62 kB a
+   region) and the *rivers* (the rest of a node, about 325 kB). Map levels 0 to 2
+   keep both, being parents; map level 3 keeps the ground only, because nothing
+   reads its rivers before #353. A 30 km view is about 700 regions of map level
+   3: 44 MB, against about 230 MB with the rivers. Node positions are rounded
+   down to 1/256 block where they are made, so this is exact, not nearly.
+4. **The ground at a point** is the prototype's fitted plane (weight `(1 - d^2 /
+   2.7)^3` over the 5 x 5 nodes round the point, `0.04` on the diagonal of the
+   spread), on the nodes of one map level, in units of that level's spacing; no
+   noise. At the coast and at sea the sea floor follows the land field (`k x 130
+   km x 0.04` for `k < 0`; land is at least 0.3); the field is asked on every
+   column of the coarse levels (a bay narrower than 1.6 spacings has no node at
+   sea and would be land from afar) and on level 3 where a node of the window is
+   at sea. The height out is the floor of 1/256 block, taken once.
+   **On map level 3 the fit is made at every 4th block (`LATTICE`) and the
+   columns between are the integer bilinear mix of the four corners, `((4-u)(4-v)
+   G00 + u(4-v) G10 + (4-u)v G01 + uv G11) >> 4`:** a definition, not an
+   approximation; on the lattice it is the fit itself, so a far quad of 8 blocks
+   or wider equals the voxel ground at its corners exactly. `View::tile(min,
+   max)` makes the lattice once; a column is then four reads, no lock, no fit.
+   The difference with the direct fit over 99,000 columns (land, mountain,
+   coast): median 0, 99% 2, largest 9 of 256 of a block (0.035 block). Levels 1
+   and 2 are one fit a column. A `View` owns what it keeps (the regions as
+   `Arc`s, a `NearSeas`, the maps by borrow or by `Arc` with `view_shared`) and
+   is `Send + Sync`, so it can be kept in a value and sent to workers.
+5. **`ground_lod(x, z, q)`:** `q <= 8` is `ground`; below 512 map level 3, from
+   512 below 2,048 map level 2, from 2,048 map level 1, each with the rise of
+   §12.7 added; the rises add up (map level 1 stands in for 2 and for 3). Only
+   where it is land.
+6. **`surface_bound(min, max)`:** the area reads the finest map level whose region
+   is at least as wide (never a level-3 region for an area wider than one); the
+   lowest and highest node of the pyramid squares that cover it and the nodes
+   the fit reads, widened by `OVERSHOOT` (0.6) of their spread for the plane, and
+   upward by `CLIMB` (the finer levels' streams over half a spacing, 110 blocks at
+   map level 0, 36 at 1, 9 at 2); a square with sea reaches down to -6,500.
+   `OVERSHOOT` and `CLIMB` are chosen, not derived to the worst case, and the
+   test is the judge; ranges (#351) must supply the maximum steepness `CLIMB` is
+   built from (open).
+7. **Who makes regions.** No new thread pool (`threads.rs` shares the machine's
+   threads): `wanted(eye, heading, reach)` lists the regions a view needs (coarse
+   before fine, then nearest, then ahead), `make_next(&wanted)` makes the first one
+   nobody has, parents first, `ready(area, q)` says whether `ground_lod` has what
+   it needs. Which workers call `make_next` is part 3.
+8. **The world's shape** (`a_world_of_continents_and_seas`): measured on 8 seeds
+   of 512 x 512 km, every 1,024 blocks. The thresholds of the issue were never
+   measured and do not hold on the field (23 to 37 km median distance to the sea
+   against 8 to 18, 59 to 112 km at the 95th percentile against 40; land share
+   0.45 to 0.63, mean 0.507). They are replaced by bounds that hold with room and
+   notice a changed field: per seed land share 0.40 to 0.66, median distance
+   45 km at most and 15 at least, 95th percentile at most 130 km, median sea at
+   least 150 km across; over the 8 seeds the mean land share within 4 points of
+   0.507. The field is not tuned; how far the coast should be is the owner's.
+9. **Who remembers the inland seas.** `NearSeas::over(area)` keeps, for every
+   196 km cell the area touches, the seas of the nine cells round it, once, behind
+   a `OnceLock`; `LandField::sample_near` answers as `sample` bit for bit and a
+   place outside the area takes the shared path, so the area is a speed and never
+   a result. A region being made and a view each own one: no lock per sample.
+10. **`make_next` has a cursor** (`Wanted`) that steps over what is made and
+   never goes back: with everything made a call is one atomic load.
+   `surface_bound_known` answers from what is made and never makes a region.
+
+Seen red once, each (the run of `mutate3.py`, one defect at a time, restored after):
+
+| defect injected, one at a time | caught by |
+|---|---|
+| a cache-dependent shortcut (smaller margin once the cache holds 3 regions) | `a_cold_cache_and_one_warmed_from_far_away_agree` |
+| eviction may take a region somebody holds | `eviction_keeps_what_somebody_holds_and_drops_the_oldest_of_the_rest` |
+| a thread that finds a region being made makes it again | `threads_that_need_one_region_make_it_once` |
+| weight of a node squared instead of cubed | `the_ground_is_the_same_on_every_system` |
+| the sea floor does not follow the land field | `a_bay_is_sea_from_afar`, `an_inland_sea_lies_where_the_rule_puts_one_in_the_maps_too` |
+| no rise at the coarse levels | `the_ground_is_the_same_on_every_system` |
+| the rises do not add up | `the_ground_is_the_same_on_every_system` |
+| the bound's overshoot 0 | **nothing**: `OVERSHOOT` is protection that no test asserts; the bound has slack, and #351 measures it again on mountains |
+| the bound always reads map level 3 | `a_bound_reads_the_finest_level_whose_region_covers_the_area` (instantly); also `a_bound_never_makes_a_region_...` by time only (the run does not end) |
+| wanted lists fine before coarse | `wanted_is_pure_and_coarse_before_fine_then_near_then_ahead` |
+| make_next makes the wanted region, not its parents first | first run: nothing; then `a_call_makes_one_region_and_the_parent_of_a_wanted_one_comes_first` |
+| map level 3 keeps its rivers | `a_map_level_3_region_keeps_its_ground_only_and_exactly` |
+| positions not rounded to 1/256 block | `a_map_level_3_region_keeps_its_ground_only_and_exactly`, `a_region_of_each_map_level_is_the_same_on_every_system` |
+| switch to map level 2 at 256 instead of 512 | `ground_lod_at_8_and_below_is_ground_and_the_switches_are_pinned` |
+| a view reads one node less on the low side | `a_bay_is_sea_from_afar`, `a_cold_cache_...`, `a_tile_is_what_single_columns_are` and others |
+| a bay is land from afar (the field asked only at a coast) | `the_ground_is_the_same_on_every_system` only: **`a_bay_is_sea_from_afar` does not see it** (no bay narrower than the nodes among the columns sampled) |
+| the lattice mix shifts by 3 instead of 4 | `a_tile_is_what_single_columns_are`, `surface_bound_holds`, `the_lattice_differs_little_from_the_fit_everywhere`, pins |
+| a tile reads two corners swapped | `a_tile_answers_only_inside_its_rectangle`, `a_tile_is_what_single_columns_are`, `views_and_tiles_can_be_kept_and_sent` |
+| the kept inland seas are those of the next cell | `the_land_sampler_is_the_field` |
+| the cursor steps over one region too many | first run: nothing; then `a_call_makes_one_region_and_the_parent_of_a_wanted_one_comes_first` |
+| `SEA_BIAS` moved by 0.1 | `a_world_of_continents_and_seas` and the pins |
+
+Cost and size, `cargo run --release -- --bench worldgen` prints the `MAPS:` line
+(a region per level, bytes, a tile column on land, coast and sea next to the
+direct fit, `ground_lod`, a cold start with 1, 4 and 6 threads):
+the numbers go into `BENCHMARKS.md` with the lead's next quiet run.

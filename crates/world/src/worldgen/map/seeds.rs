@@ -5,7 +5,7 @@
 //! line leaves it, at that line's height: so a finer map can never find a way
 //! that undercuts its parent's river (§12.3, items 2 and 3).
 
-use super::lattice::{direction_of, node_position};
+use super::lattice::{direction_of, node_position, round_256};
 use super::node::{flag, NodeGrid, DX, DZ, KEY_SHIFT, NO_DIR, NO_KEY};
 use super::river_line::{river_line, LineEnv, LinePoint};
 use super::steepness::Steepness;
@@ -131,8 +131,8 @@ impl Seeds {
                             {
                                 s.key[c] = k;
                                 owner_area[c] = q.a;
-                                s.x[c] = q.x;
-                                s.z[c] = q.z;
+                                s.x[c] = round_256(q.x);
+                                s.z[c] = round_256(q.z);
                                 own[c] = id;
                                 s.dir[c] = NO_DIR;
                                 s.ended[c] = 0;

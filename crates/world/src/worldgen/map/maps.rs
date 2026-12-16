@@ -1,0 +1,785 @@
+//! [`Maps`]: the one value that makes the maps of a seed and answers questions
+//! about the land from them (§12, #350 part 2). The game reaches it through
+//! `WorldGen::maps`; nothing in the game calls it yet (part 3).
+//!
+//! It holds the seed's steepness, its land field and the cache of regions
+//! ([`cache`](super::cache)), and is shared by every clone of the `WorldGen` and
+//! by every thread. All new functions are methods of it:
+//!
+//! - [`land_field`](Maps::land_field): land or sea at a place;
+//! - [`ground`](Maps::ground) and [`ground_lod`](Maps::ground_lod): the height of
+//!   the ground at a place on map level 3, or on the coarser level a far quad's
+//!   width asks for, with the rise that stands in for the streams it leaves out;
+//! - [`surface_bound`](Maps::surface_bound): the lowest and highest the ground can
+//!   be over an area, from the regions alone;
+//! - [`view`](Maps::view): the regions of an area taken once, so many columns can
+//!   be answered without meeting a lock;
+//! - [`wanted`], [`make_next`](Maps::make_next) and [`ready`](Maps::ready): who
+//!   makes regions, and when a place has what it needs. No thread of its own:
+//!   the mesh workers call `make_next` (part 3).
+//!
+//! **Heights out** are integers: the floor of 1/256 block above sea level, taken
+//! once, at the end.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use super::cache::{Cache, Lookup, MakerGuard, RegionKey, KEEP};
+use super::ground::{fit_plane, Ground, GroundNode, Made, BOUND_LEVELS};
+use super::land::{LandField, LandSampler, NearSeas};
+use super::level::compute_window;
+use super::region::{assemble_patch, cut_region, Region};
+use super::river_line::LineEnv;
+use super::steepness::{PlainSteepness, Steepness};
+use super::{Window, LEVELS, MARGIN, REGION_NODES, SPACING};
+
+/// The steepness of the land the maps are made with. #351 changes this one line
+/// (and `steepness.rs`) when ranges land.
+pub type Steep = PlainSteepness;
+
+/// Blocks per kilometre.
+const KM: f64 = 1000.0;
+/// The sea floor under a land field value `k < 0`: `k * 130 km * 0.04` (the
+/// prototype's rule for the coast and the sea: the floor follows the field).
+const SEA_FLOOR_PER_FIELD: f64 = 130.0 * KM * 0.04;
+/// The rise `f` of §12.7 for drawing map level 0, 1 or 2 instead of the finer one
+/// (`worldmap rise 1`): the mean of the finer level lies above the coarse node by
+/// `f x steepness of the finer level x spacing of the coarser one`.
+pub const RISE: [f64; 3] = [0.138, 0.165, 0.185];
+
+/// The far quad width from which each map level is used (§12.7, decision 3):
+/// below 512 map level 3, from 512 map level 2, from 2,048 map level 1.
+pub const LOD_SWITCH: [i32; 2] = [512, 2048];
+
+/// The map level a far quad of width `q` blocks reads.
+pub fn lod_level(q: i32) -> usize {
+    if q < LOD_SWITCH[0] {
+        3
+    } else if q < LOD_SWITCH[1] {
+        2
+    } else {
+        1
+    }
+}
+
+/// The maps of one seed: its steepness, its land field and the cache of regions.
+pub struct Maps {
+    seed: u64,
+    steep: Steep,
+    land: LandField,
+    cache: Cache,
+}
+
+impl Maps {
+    pub fn new(seed: u64) -> Arc<Self> {
+        Self::with_keep(seed, KEEP)
+    }
+
+    /// With the cache keeping `keep` regions of each map level before it evicts
+    /// (a test uses small numbers so that eviction happens).
+    pub fn with_keep(seed: u64, keep: [usize; LEVELS]) -> Arc<Self> {
+        Arc::new(Self {
+            seed,
+            steep: Steep::new(seed),
+            land: LandField::new(seed),
+            cache: Cache::new(keep),
+        })
+    }
+
+    pub fn seed(&self) -> u64 {
+        self.seed
+    }
+
+    pub fn steepness(&self) -> &Steep {
+        &self.steep
+    }
+
+    pub fn land(&self) -> &LandField {
+        &self.land
+    }
+
+    /// The land field at a place in blocks: land above zero, sea below, and
+    /// whether the sea there is an inland one.
+    pub fn land_field(&self, x: f64, z: f64) -> (f64, bool) {
+        self.land.sample(x, z)
+    }
+
+    // ---------------------------------------------------------------- regions
+
+    /// Region `key`, made (and kept) if it is not there yet. Waits if another
+    /// thread is making it.
+    pub fn made(&self, key: RegionKey) -> Arc<Made> {
+        loop {
+            match self.cache.lookup(key) {
+                Lookup::Made(m) => return m,
+                Lookup::Making(p) => p.wait(),
+                Lookup::Absent(pending) => {
+                    let mut guard = MakerGuard {
+                        cache: &self.cache,
+                        key,
+                        pending,
+                        finished: false,
+                    };
+                    let made = Arc::new(self.compute(key));
+                    self.cache.finish(key, &guard.pending, made.clone());
+                    guard.finished = true;
+                    return made;
+                }
+            }
+        }
+    }
+
+    /// The rivers of region `(rx, rz)` of map level 0, 1 or 2. Map level 3 keeps
+    /// none (nothing reads them before #353).
+    pub fn region(&self, level: usize, rx: i64, rz: i64) -> Arc<Region> {
+        self.made(RegionKey::new(level, rx, rz))
+            .rivers
+            .clone()
+            .expect("map level 3 keeps the ground only")
+    }
+
+    /// Make a region from its parents, no cache involved in the result.
+    fn compute(&self, key: RegionKey) -> Made {
+        let level = key.level as usize;
+        let margin = MARGIN[level];
+        let window = Window::of_region(level, key.rx, key.rz, margin);
+        let parent = if level == 0 {
+            None
+        } else {
+            let (qx, qz, qw, qh) = window.parent_rect();
+            Some(assemble_patch(level - 1, qx, qz, qw, qh, &mut |rx, rz| {
+                self.region(level - 1, rx, rz)
+            }))
+        };
+        let (lo, hi) = window.blocks();
+        let near = NearSeas::over(lo, hi);
+        let sampler = LandSampler::new(&self.land, &near);
+        let env = LineEnv {
+            seed: self.seed,
+            land: &sampler,
+            steep: &self.steep,
+        };
+        let g = compute_window(&env, &window, parent.as_ref());
+        let region = cut_region(level, key.rx, key.rz, margin, &g);
+        let ground = Ground::from_region(&region);
+        Made {
+            ground,
+            // Map level 3 keeps the ground only: nothing reads its rivers before
+            // #353, and keeping them is the difference between 34 and 230 MB.
+            rivers: (level < 3).then(|| Arc::new(region)),
+        }
+    }
+
+    /// The regions of map level `level - 1` that region `key` is made from.
+    pub fn parents_of(key: RegionKey) -> Vec<RegionKey> {
+        let level = key.level as usize;
+        if level == 0 {
+            return vec![];
+        }
+        let (qx, qz, qw, qh) =
+            Window::of_region(level, key.rx, key.rz, MARGIN[level]).parent_rect();
+        regions_of(level - 1, qx, qz, qw as i64, qh as i64)
+    }
+
+    /// Whether region `key` is made (not merely being made).
+    pub fn is_made(&self, key: RegionKey) -> bool {
+        self.cache.state(key) == Some(true)
+    }
+
+    /// Bytes of the regions kept, and how many, per map level.
+    pub fn census(&self) -> [(usize, usize); LEVELS] {
+        self.cache.census()
+    }
+
+    /// Forget the regions nobody holds.
+    pub fn clear_cache(&self) {
+        self.cache.clear();
+    }
+
+    // ------------------------------------------------------------------ views
+
+    /// The regions of map level `level` that the ground of every column in
+    /// `[min, max]` (blocks, inclusive) reads, taken once.
+    pub fn view(&self, level: usize, min: [i32; 2], max: [i32; 2]) -> View<'_> {
+        self.view_as(MapsRef::Borrowed(self), level, min, max)
+    }
+
+    /// [`view`](Self::view) that owns a share of the maps, so it can be kept in
+    /// a value that outlives the borrow (a `WorldGen` made for one far patch).
+    pub fn view_shared(
+        self: &Arc<Self>,
+        level: usize,
+        min: [i32; 2],
+        max: [i32; 2],
+    ) -> View<'static> {
+        self.view_as(MapsRef::Shared(Arc::clone(self)), level, min, max)
+    }
+
+    fn view_as<'a>(
+        &self,
+        maps: MapsRef<'a>,
+        level: usize,
+        min: [i32; 2],
+        max: [i32; 2],
+    ) -> View<'a> {
+        let sp = SPACING[level];
+        // The lattice a tile is made of reaches `LATTICE` blocks past the area.
+        let node = |v: i32, d: i64| (v as f64 / sp).floor() as i64 + d;
+        let (i0, i1) = (node(min[0] - LATTICE, -2), node(max[0] + LATTICE, 2));
+        let (j0, j1) = (node(min[1] - LATTICE, -2), node(max[1] + LATTICE, 2));
+        let r = REGION_NODES as i64;
+        let (rx0, rz0) = (i0.div_euclid(r), j0.div_euclid(r));
+        let (nx, nz) = (
+            (i1.div_euclid(r) - rx0 + 1) as usize,
+            (j1.div_euclid(r) - rz0 + 1) as usize,
+        );
+        let mut cells = Vec::with_capacity(nx * nz);
+        for rz in rz0..rz0 + nz as i64 {
+            for rx in rx0..rx0 + nx as i64 {
+                cells.push(self.made(RegionKey::new(level, rx, rz)));
+            }
+        }
+        View {
+            maps,
+            level,
+            rx0,
+            rz0,
+            nx,
+            nz,
+            cells,
+            near: NearSeas::over(
+                [min[0] - LATTICE, min[1] - LATTICE],
+                [max[0] + LATTICE, max[1] + LATTICE],
+            ),
+        }
+    }
+
+    /// The ground at one column on map level 3, in 1/256 block above sea level.
+    /// For many columns take a [`view`](Self::view) once.
+    pub fn ground(&self, x: i32, z: i32) -> i32 {
+        self.view(3, [x, z], [x, z]).ground(x, z)
+    }
+
+    /// The ground a far quad of width `q` blocks is drawn from at one column:
+    /// `q <= 8` is [`ground`](Self::ground); below 512 map level 3, from 512 to
+    /// below 2,048 map level 2, from 2,048 map level 1, each with the rise that
+    /// stands in for the levels it leaves out (§12.7).
+    pub fn ground_lod(&self, x: i32, z: i32, q: i32) -> i32 {
+        self.view_lod(q, [x, z], [x, z]).ground_lod(x, z)
+    }
+
+    /// A [`View`] for [`ground_lod`](Self::ground_lod) at `q` over an area.
+    pub fn view_lod(&self, q: i32, min: [i32; 2], max: [i32; 2]) -> View<'_> {
+        self.view(lod_level(q), min, max)
+    }
+
+    // ---------------------------------------------------------- who makes what
+
+    /// Make the first of `wanted` that nobody has made or is making, its parents
+    /// first. Any thread may call it. True if it made a region, false if there
+    /// was nothing for it to do (everything is made, or being made by others).
+    ///
+    /// The list has a cursor that steps over what is made and never goes back, so
+    /// with everything made this is one atomic load (a new list is made when the
+    /// eye moves on).
+    pub fn make_next(&self, wanted: &Wanted) -> bool {
+        let start = wanted.next.load(Ordering::Relaxed);
+        if start >= wanted.keys.len() {
+            return false;
+        }
+        let mut in_front = true;
+        for (i, &key) in wanted.keys.iter().enumerate().skip(start) {
+            match self.cache.state(key) {
+                Some(true) => {
+                    if in_front {
+                        wanted.next.fetch_max(i + 1, Ordering::Relaxed);
+                    }
+                    continue;
+                }
+                Some(false) => {
+                    in_front = false;
+                    continue;
+                }
+                None => in_front = false,
+            }
+            if let Some(k) = self.first_makeable(key) {
+                self.made(k);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `key`, or the lowest of its parents that nobody has, whose own parents
+    /// are all made; `None` if what it needs is all being made by other threads.
+    fn first_makeable(&self, key: RegionKey) -> Option<RegionKey> {
+        for p in Self::parents_of(key) {
+            if self.cache.state(p).is_none() {
+                if let Some(k) = self.first_makeable(p) {
+                    return Some(k);
+                }
+            }
+        }
+        let all_made = Self::parents_of(key)
+            .into_iter()
+            .all(|p| self.cache.state(p) == Some(true));
+        all_made.then_some(key)
+    }
+
+    /// Whether `ground_lod` at width `q` over the area needs nothing that is not
+    /// made yet.
+    pub fn ready(&self, min: [i32; 2], max: [i32; 2], q: i32) -> bool {
+        let level = lod_level(q);
+        regions_for_area(level, min, max)
+            .into_iter()
+            .all(|k| self.cache.state(k) == Some(true))
+    }
+}
+
+impl std::fmt::Debug for Maps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Maps(seed {})", self.seed)
+    }
+}
+
+/// The regions of `level` that hold nodes `[x0, x0 + w) x [z0, z0 + h)`.
+fn regions_of(level: usize, x0: i64, z0: i64, w: i64, h: i64) -> Vec<RegionKey> {
+    let r = REGION_NODES as i64;
+    let mut out = vec![];
+    for rz in z0.div_euclid(r)..=(z0 + h - 1).div_euclid(r) {
+        for rx in x0.div_euclid(r)..=(x0 + w - 1).div_euclid(r) {
+            out.push(RegionKey::new(level, rx, rz));
+        }
+    }
+    out
+}
+
+/// The regions of `level` a view over `[min, max]` blocks reads.
+fn regions_for_area(level: usize, min: [i32; 2], max: [i32; 2]) -> Vec<RegionKey> {
+    let sp = SPACING[level];
+    let node = |v: i32, d: i64| (v as f64 / sp).floor() as i64 + d;
+    let (i0, i1) = (node(min[0] - LATTICE, -2), node(max[0] + LATTICE, 2));
+    let (j0, j1) = (node(min[1] - LATTICE, -2), node(max[1] + LATTICE, 2));
+    regions_of(level, i0, j0, i1 - i0 + 1, j1 - j0 + 1)
+}
+
+/// The regions a view from `eye` needs, in the order they should be made: coarse
+/// map levels before fine, then nearest first, then those ahead of the movement
+/// (a pure function: the same arguments give the same list).
+///
+/// `heading` is the direction of movement (any length, zero for none), `reach`
+/// the view distance in blocks. Map level 3 is needed to 30 km, map level 2 to
+/// 90 km, levels 1 and 0 to `reach` (§12.7); the parents these need are made by
+/// [`Maps::make_next`] as it goes, so they need not be listed.
+pub fn wanted(eye: [f64; 2], heading: [f64; 2], reach: f64) -> Wanted {
+    const REACH: [f64; LEVELS] = [f64::INFINITY, f64::INFINITY, 90_000.0, 30_000.0];
+    let hl = (heading[0] * heading[0] + heading[1] * heading[1]).sqrt();
+    let mut out: Vec<(usize, i64, i64, RegionKey)> = vec![];
+    for level in 0..LEVELS {
+        let size = REGION_NODES as f64 * SPACING[level];
+        let reach = reach.min(REACH[level]);
+        let (a0, a1) = (
+            ((eye[0] - reach) / size).floor() as i64,
+            ((eye[0] + reach) / size).floor() as i64,
+        );
+        let (b0, b1) = (
+            ((eye[1] - reach) / size).floor() as i64,
+            ((eye[1] + reach) / size).floor() as i64,
+        );
+        for rz in b0..=b1 {
+            for rx in a0..=a1 {
+                // Distance from the eye to the nearest point of the region.
+                let (lx, lz) = (rx as f64 * size, rz as f64 * size);
+                let dx = (lx - eye[0]).max(eye[0] - (lx + size)).max(0.0);
+                let dz = (lz - eye[1]).max(eye[1] - (lz + size)).max(0.0);
+                let d = (dx * dx + dz * dz).sqrt();
+                if d > reach {
+                    continue;
+                }
+                // How far ahead the region's middle lies: higher is more ahead.
+                let (mx, mz) = (lx + size / 2.0 - eye[0], lz + size / 2.0 - eye[1]);
+                let ml = (mx * mx + mz * mz).sqrt().max(1e-9);
+                let ahead = if hl > 0.0 {
+                    (mx * heading[0] + mz * heading[1]) / (ml * hl)
+                } else {
+                    0.0
+                };
+                // Nearest first by rings of a 64th of a region; ahead breaks the ties.
+                out.push((
+                    level,
+                    (d / (size / 64.0)).floor() as i64,
+                    -((ahead * 1000.0).round() as i64),
+                    RegionKey::new(level, rx, rz),
+                ));
+            }
+        }
+    }
+    out.sort();
+    Wanted::new(out.into_iter().map(|t| t.3).collect())
+}
+
+/// The regions a view needs, in the order they should be made, with a cursor
+/// that [`Maps::make_next`] moves over what is made. One list per position of the
+/// eye: when it moves on, make a new one.
+#[derive(Debug)]
+pub struct Wanted {
+    keys: Vec<RegionKey>,
+    next: AtomicUsize,
+}
+
+impl Wanted {
+    pub fn new(keys: Vec<RegionKey>) -> Self {
+        Self {
+            keys,
+            next: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn keys(&self) -> &[RegionKey] {
+        &self.keys
+    }
+
+    /// How many of the first keys are known to be made.
+    pub fn done(&self) -> usize {
+        self.next.load(Ordering::Relaxed)
+    }
+}
+
+/// The maps a [`View`] reads its land field and steepness from: borrowed, or a
+/// share of them.
+enum MapsRef<'a> {
+    Borrowed(&'a Maps),
+    Shared(Arc<Maps>),
+}
+
+impl std::ops::Deref for MapsRef<'_> {
+    type Target = Maps;
+    fn deref(&self) -> &Maps {
+        match self {
+            MapsRef::Borrowed(m) => m,
+            MapsRef::Shared(m) => m,
+        }
+    }
+}
+
+/// A rectangle of regions of one map level, held so that columns can be answered
+/// without a lock.
+pub struct View<'a> {
+    maps: MapsRef<'a>,
+    level: usize,
+    rx0: i64,
+    rz0: i64,
+    nx: usize,
+    nz: usize,
+    cells: Vec<Arc<Made>>,
+    near: NearSeas,
+}
+
+impl View<'_> {
+    pub fn level(&self) -> usize {
+        self.level
+    }
+
+    fn node(&self, i: i64, j: i64) -> GroundNode {
+        let r = REGION_NODES as i64;
+        let (rx, rz) = (i.div_euclid(r) - self.rx0, j.div_euclid(r) - self.rz0);
+        assert!(
+            (0..self.nx as i64).contains(&rx) && (0..self.nz as i64).contains(&rz),
+            "a column outside the area the view was taken for"
+        );
+        self.cells[rz as usize * self.nx + rx as usize]
+            .ground
+            .node(i.rem_euclid(r) as usize, j.rem_euclid(r) as usize)
+    }
+
+    /// The ground at a column of this view's map level, in blocks, with no rise,
+    /// and the land field there if it was asked for.
+    ///
+    /// Map level 3 asks the field only at a coast (a node at sea in the window).
+    /// The coarse levels always: a bay or a lagoon narrower than about 1.6
+    /// spacings has no node at sea in the window and would be drawn as land,
+    /// turning to water at the switch to map level 3. Where the field says sea
+    /// the sea floor is the answer, whatever the nodes say.
+    fn ground_parts(&self, x: f64, z: f64) -> (f64, Option<f64>) {
+        let (t, coast) = fit_plane(SPACING[self.level], x, z, &mut |i, j| self.node(i, j));
+        if !coast && self.level == 3 {
+            return (t, None);
+        }
+        let k = self.maps.land.sample_near(&self.near, x, z).0;
+        if k < 0.0 {
+            (k * SEA_FLOOR_PER_FIELD, Some(k))
+        } else if coast {
+            (t.max(0.3), Some(k))
+        } else {
+            (t, Some(k))
+        }
+    }
+
+    fn ground_blocks(&self, x: f64, z: f64) -> f64 {
+        self.ground_parts(x, z).0
+    }
+
+    /// The ground of this view's map level at a column, in 1/256 block above sea
+    /// level, no rise. On map level 3 this is the lattice definition (§12.13): the
+    /// fit is made at every `LATTICE`th block and the columns between are the
+    /// bilinear mix of the four corners, in integers; on the lattice it is the fit
+    /// itself. The other levels are one fit a column.
+    pub fn ground(&self, x: i32, z: i32) -> i32 {
+        if self.level != 3 {
+            return self.ground_fit(x, z);
+        }
+        let (i, j) = (x.div_euclid(LATTICE), z.div_euclid(LATTICE));
+        let (u, v) = (x.rem_euclid(LATTICE), z.rem_euclid(LATTICE));
+        let at = |di: i32, dj: i32| self.ground_fit((i + di) * LATTICE, (j + dj) * LATTICE);
+        if u == 0 && v == 0 {
+            return at(0, 0);
+        }
+        mix([at(0, 0), at(1, 0), at(0, 1), at(1, 1)], u, v)
+    }
+
+    /// The fit itself at a column of this view's map level, in 1/256 block: the
+    /// lattice of [`ground`](Self::ground) is made of it.
+    pub fn ground_fit(&self, x: i32, z: i32) -> i32 {
+        (self.ground_blocks(x as f64, z as f64) * 256.0).floor() as i32
+    }
+
+    /// The ground of every column of `[min, max]` on map level 3: the lattice
+    /// made once, after that a column is four reads, no lock and no fit. Equal to
+    /// [`ground`](Self::ground) at every column.
+    pub fn tile(&self, min: [i32; 2], max: [i32; 2]) -> Tile {
+        assert_eq!(self.level, 3, "a tile is of map level 3");
+        let (i0, j0) = (min[0].div_euclid(LATTICE), min[1].div_euclid(LATTICE));
+        let (i1, j1) = (
+            max[0].div_euclid(LATTICE) + 1,
+            max[1].div_euclid(LATTICE) + 1,
+        );
+        let (w, h) = ((i1 - i0 + 1) as usize, (j1 - j0 + 1) as usize);
+        let mut g = Vec::with_capacity(w * h);
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                g.push(self.ground_fit(i * LATTICE, j * LATTICE));
+            }
+        }
+        Tile { i0, j0, w, h, g }
+    }
+
+    /// As [`Maps::ground_lod`]: the ground with the rise that stands in for the
+    /// finer levels this view's map level leaves out. The rises add up: map level
+    /// 1 stands in for 2 and for 3.
+    pub fn ground_lod(&self, x: i32, z: i32) -> i32 {
+        if self.level == 3 {
+            return self.ground(x, z);
+        }
+        let (fx, fz) = (x as f64, z as f64);
+        let (mut g, k) = self.ground_parts(fx, fz);
+        // The rise only where it is land: a sea floor is the field's.
+        if let Some(k) = k.filter(|&k| k >= 0.0 && self.level < 3) {
+            for l in self.level..3 {
+                g += RISE[l] * self.maps.steep.steep(l + 1, fx, fz, k) * SPACING[l];
+            }
+        }
+        (g * 256.0).floor() as i32
+    }
+}
+
+/// Blocks between the points the ground is fitted at on map level 3.
+pub const LATTICE: i32 = 4;
+
+/// The bilinear mix of the four corners `[00, 10, 01, 11]` at `(u, v)` of a
+/// lattice cell, in integers: exact on the corners.
+#[inline]
+fn mix(c: [i32; 4], u: i32, v: i32) -> i32 {
+    let (u, v) = (u as i64, v as i64);
+    let l = LATTICE as i64;
+    (((l - u) * (l - v) * c[0] as i64
+        + u * (l - v) * c[1] as i64
+        + (l - u) * v * c[2] as i64
+        + u * v * c[3] as i64)
+        >> 4) as i32
+}
+
+/// The ground of an area of map level 3: the lattice, made once.
+#[derive(Debug)]
+pub struct Tile {
+    i0: i32,
+    j0: i32,
+    w: usize,
+    h: usize,
+    g: Vec<i32>,
+}
+
+impl Tile {
+    /// The ground at a column, or `None` outside the rectangle the tile was made for.
+    pub fn get(&self, x: i32, z: i32) -> Option<i32> {
+        let (i, j) = (
+            x.div_euclid(LATTICE) - self.i0,
+            z.div_euclid(LATTICE) - self.j0,
+        );
+        let inside = i >= 0 && j >= 0 && (i as usize) + 1 < self.w && (j as usize) + 1 < self.h;
+        inside.then(|| self.ground(x, z))
+    }
+
+    /// The ground at a column, in 1/256 block: four reads.
+    #[inline]
+    pub fn ground(&self, x: i32, z: i32) -> i32 {
+        let (i, j) = (
+            x.div_euclid(LATTICE) - self.i0,
+            z.div_euclid(LATTICE) - self.j0,
+        );
+        assert!(
+            i >= 0 && j >= 0 && (i as usize) + 1 < self.w && (j as usize) + 1 < self.h,
+            "a column outside the tile"
+        );
+        let k = j as usize * self.w + i as usize;
+        mix(
+            [
+                self.g[k],
+                self.g[k + 1],
+                self.g[k + self.w],
+                self.g[k + self.w + 1],
+            ],
+            x.rem_euclid(LATTICE),
+            z.rem_euclid(LATTICE),
+        )
+    }
+}
+
+/// The widest an area `surface_bound` reads from each map level: one region of
+/// that level.
+pub(super) fn bound_level(min: [i32; 2], max: [i32; 2]) -> usize {
+    let extent = ((max[0] as i64 - min[0] as i64).max(max[1] as i64 - min[1] as i64) + 1) as f64;
+    // The finest level whose region is at least as wide as the area, so no
+    // region of a finer level is made for an area wider than it.
+    (0..LEVELS)
+        .rev()
+        .find(|&l| extent <= REGION_NODES as f64 * SPACING[l])
+        .unwrap_or(0)
+}
+
+impl Maps {
+    /// The lowest and highest the ground can be over `[min, max]` (blocks,
+    /// inclusive), in 1/256 block above sea level, from the regions alone.
+    ///
+    /// Derivation: the area reads map level `L` (the finest whose region is as wide
+    /// as the area: never a level-3 region for an area wider than one), and the
+    /// lowest and highest node of the squares of the pyramid that cover it and the
+    /// nodes the plane fit reads around it; the fitted plane may lie outside the
+    /// nodes by `OVERSHOOT` of their spread, and the finer levels climb above
+    /// their parent's river by at most `CLIMB[L]` inside a cell (never under it,
+    /// so only upward); a square with sea in it reaches down to `SEA_FLOOR_MIN`.
+    /// `surface_bound_holds` is the judge.
+    pub fn surface_bound(&self, min: [i32; 2], max: [i32; 2]) -> (i32, i32) {
+        let (lo, hi, wet) = self.node_range(min, max);
+        widen(bound_level(min, max), lo, hi, wet)
+    }
+
+    /// The lowest and highest node (1/256 block) of the squares of the bound's map
+    /// level that cover the area and the nodes a fit reads around it, and whether
+    /// any is at sea: what [`surface_bound`](Self::surface_bound) widens.
+    pub fn node_range(&self, min: [i32; 2], max: [i32; 2]) -> (i32, i32, bool) {
+        self.node_range_in(min, max, &|k| Some(self.made(k)))
+            .expect("made on demand")
+    }
+
+    /// [`surface_bound`](Self::surface_bound) from the regions that are made and
+    /// nothing else: `None` if one it needs is not. Never makes a region and never
+    /// waits, so the render thread may call it.
+    pub fn surface_bound_known(&self, min: [i32; 2], max: [i32; 2]) -> Option<(i32, i32)> {
+        let (lo, hi, wet) = self.node_range_in(min, max, &|k| self.cache.peek(k))?;
+        Some(widen(bound_level(min, max), lo, hi, wet))
+    }
+
+    fn node_range_in(
+        &self,
+        min: [i32; 2],
+        max: [i32; 2],
+        get: &dyn Fn(RegionKey) -> Option<Arc<Made>>,
+    ) -> Option<(i32, i32, bool)> {
+        let level = bound_level(min, max);
+        let sp = SPACING[level];
+        let r = REGION_NODES as i64;
+        let node = |v: i32, d: i64| (v as f64 / sp).floor() as i64 + d;
+        let (i0, i1) = (node(min[0] - LATTICE, -2), node(max[0] + LATTICE, 2));
+        let (j0, j1) = (node(min[1] - LATTICE, -2), node(max[1] + LATTICE, 2));
+        let (mut lo, mut hi, mut wet) = (i32::MAX, i32::MIN, false);
+        // The largest squares of the pyramid that keep the number of them small.
+        let mut k = BOUND_LEVELS; // `k == BOUND_LEVELS`: one whole region
+        while k > 0 {
+            let side = 2i64 << (k - 1); // square of side `2^k` nodes
+            if (i1.div_euclid(side) - i0.div_euclid(side) + 1)
+                * (j1.div_euclid(side) - j0.div_euclid(side) + 1)
+                >= 4
+            {
+                break;
+            }
+            k -= 1;
+        }
+        // `k` is now the exponent of the square side used (0: single nodes).
+        let side = 1i64 << k;
+        for sj in j0.div_euclid(side)..=j1.div_euclid(side) {
+            for si in i0.div_euclid(side)..=i1.div_euclid(side) {
+                let (ni, nj) = (si * side, sj * side);
+                let made = get(RegionKey::new(level, ni.div_euclid(r), nj.div_euclid(r)))?;
+                let (li, lj) = (ni.rem_euclid(r) as usize, nj.rem_euclid(r) as usize);
+                let (a, b, w) = if k == 0 {
+                    let n = made.ground.nodes[lj * REGION_NODES + li][2];
+                    (n, n, false)
+                } else {
+                    made.ground.square(k - 1, li, lj)
+                };
+                lo = lo.min(a);
+                hi = hi.max(b);
+                wet |= w;
+            }
+        }
+        Some((lo, hi, wet))
+    }
+}
+
+/// The bound from the nodes: widened for the plane and for the finer levels.
+fn widen(level: usize, lo: i32, hi: i32, wet: bool) -> (i32, i32) {
+    let spread = (hi - lo) as f64;
+    let (low, high) = (
+        lo as f64 - OVERSHOOT * spread,
+        hi as f64 + OVERSHOOT * spread + CLIMB[level] * 256.0,
+    );
+    let low = if wet {
+        low.min(SEA_FLOOR_MIN * 256.0)
+    } else {
+        low
+    };
+    (low.floor() as i32, high.ceil() as i32)
+}
+
+/// How far the fitted plane may lie outside the nodes it is fitted through, as a
+/// fraction of their spread. Chosen, not derived: `surface_bound_holds` measures
+/// the real worst case and this keeps clear of it.
+const OVERSHOOT: f64 = 0.6;
+/// The most the finer levels climb above a map level's nodes inside one cell, in
+/// blocks, per map level: for each finer level `m`, its stream's steepness (the
+/// plain table, with the random part of the cost on top) over half a spacing of
+/// the level above, the distance a cell's ground lies from the parent's river.
+/// Chosen, not derived to the worst case: the hilliest land (1.95 times the
+/// table) and the whole spacing would give 3 times this, and put the bound of a
+/// lowland area over 128 blocks above its ground, which the issue forbids;
+/// `surface_bound_holds` measures that nothing reaches this high on plain land.
+/// Ranges (#351) change `steepness.rs` and must supply the maximum steepness
+/// this is built from (open: nothing supplies it yet).
+const CLIMB: [f64; LEVELS] = climb_table();
+
+const fn climb_table() -> [f64; LEVELS] {
+    let mut out = [0.0; LEVELS];
+    let mut level = 0;
+    while level < LEVELS {
+        let mut m = level + 1;
+        while m < LEVELS {
+            out[level] +=
+                super::steepness::PLAIN[m] * (1.0 + super::RANDOM_COST[m]) * 0.5 * SPACING[m - 1];
+            m += 1;
+        }
+        level += 1;
+    }
+    out
+}
+/// The deepest the sea floor goes, in blocks: the field reaches about -1.2.
+const SEA_FLOOR_MIN: f64 = -6500.0;
