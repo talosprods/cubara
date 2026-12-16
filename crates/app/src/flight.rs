@@ -2361,6 +2361,7 @@ pub fn fly_with(
     let mut next_look = 0.0;
     let mut classed = [[0u64; 3]; 8];
     let mut tally = [0u64; 7];
+    let mut whys = [0u64; 6];
     let mut growth = [0u64; 7];
     // The real-time pass's clock: the detail swaps slide by the time each
     // frame really took, as in the game (#380 decision 4).
@@ -2491,6 +2492,20 @@ pub fn fly_with(
                  behind walls {unknown}, asked for the hole {walls}",
                 per[..4].join(" "),
                 per[4..].join(" ")
+            );
+            let why: [u64; 6] = std::array::from_fn(|i| live.nodes.why[i] - whys[i]);
+            whys = live.nodes.why;
+            let (land_out, land_in, land) = live.nodes.land_left();
+            log::info!(
+                "FRT t {t:.1}: frames short: no search from here {}, uploads {}, missing {} \
+                 (mean {:.1} nodes, {:.1} of them being meshed), free {} | land not seen {land}, \
+                 not drawn outside {land_out:?} inside {land_in:?}",
+                why[0],
+                why[1],
+                why[2],
+                why[4] as f64 / why[2].max(1) as f64,
+                why[5] as f64 / why[2].max(1) as f64,
+                why[3],
             );
         }
         if t >= next_keep {

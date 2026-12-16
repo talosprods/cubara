@@ -1748,6 +1748,12 @@ pub struct NodeStreaming {
     /// The ground that search left out and a wall may hide
     /// ([`SearchDone::behind`]).
     behind: Vec<NodeKey>,
+    /// Tour only.
+    land: Vec<NodeKey>,
+    /// Tour only: frames with the hole short: no search from here, meshes on
+    /// their way to the GPU, held by a missing node, free to grow; and the
+    /// missing nodes that held it, those of them already being meshed.
+    pub why: [u64; 6],
     /// Whether that search found a way out to the sky
     /// ([`visibility::Sight::open_to_sky`]): what the far terrain is drawn
     /// for ([`far_in_sight`](Self::far_in_sight)).
@@ -1849,7 +1855,19 @@ struct SearchDone {
     /// drawn (2026-12-16). What they hid of the row of nodes the hole needed
     /// was a dozen nodes.
     behind: Vec<NodeKey>,
+    /// Tour only: the nodes it did not see that may hold land.
+    land: Vec<NodeKey>,
     open_to_sky: bool,
+}
+
+/// Tour only: `CUBARA_LAND`: 1 asks for the land the search does not see too,
+/// 2 lets it hold the hole as well.
+fn land_rule() -> u32 {
+    static RULE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *RULE.get_or_init(|| {
+        let set = std::env::var("CUBARA_LAND").ok();
+        set.and_then(|v| v.parse().ok()).unwrap_or(0)
+    })
 }
 
 /// The answer to the search `(generation, frame, center)`: the render
@@ -1900,10 +1918,28 @@ fn search_done(
         }
         _ => Vec::new(),
     };
+    let unseen: Vec<NodeKey> = {
+        let mut lands: HashMap<(u32, i32, i32), (i32, i32), FastHash> = HashMap::default();
+        let mut unseen: Vec<NodeKey> = desired
+            .iter()
+            .copied()
+            .filter(|&n| {
+                let column = (n.level, n.pos[0], n.pos[2]);
+                let (min, max) = node_box(n);
+                !sight.nodes.contains(&n) && {
+                    let (lo, hi) = *lands.entry(column).or_insert_with(|| land(n));
+                    min[1] * 16 <= hi && lo < max[1] * 16
+                }
+            })
+            .collect();
+        unseen.sort_unstable();
+        unseen
+    };
     SearchDone {
         generation,
         frame,
         center,
+        land: unseen,
         forget,
         // Into the streamer's own hasher here, off the frame.
         selection: Selection::of(desired),
@@ -2063,6 +2099,8 @@ impl NodeStreaming {
             selection: Selection::default(),
             sure: Sure::NOTHING,
             behind: Vec::new(),
+            land: Vec::new(),
+            why: [0; 6],
             open_to_sky: true,
             visibility_stale: false,
             frames_since_visibility: 0,
@@ -2320,6 +2358,7 @@ impl NodeStreaming {
         self.frontier_cut.set(None);
         self.sure = done.sure;
         self.behind = done.behind;
+        self.land = done.land;
         self.open_to_sky = done.open_to_sky;
 
         // **What is drawn stays drawn while it is selected -- unless the
@@ -2613,6 +2652,23 @@ impl NodeStreaming {
             .collect();
         self.growth[5] = outside.len() as u64;
         self.growth[6] = outside.iter().filter(|n| !self.visible.contains(n)).count() as u64;
+        if hole != want {
+            let cause = if self.searched != Some(center) {
+                0
+            } else if uploads != 0 {
+                1
+            } else if !outside.is_empty() {
+                2
+            } else {
+                3
+            };
+            self.why[cause] += 1;
+            if cause == 2 {
+                self.why[4] += outside.len() as u64;
+                let pool = &self.mesh_pool;
+                self.why[5] += outside.iter().filter(|n| pool.is_in_flight(**n)).count() as u64;
+            }
+        }
         self.far_hole = hole;
         self.far_want = want;
         VoxelBox {
@@ -2851,7 +2907,12 @@ impl NodeStreaming {
     /// The nodes that may show and whose ground nothing is drawing: what the
     /// search sees, and what a wall may hide from it ([`SearchDone::behind`]).
     fn missing(&self) -> Vec<NodeKey> {
-        let may_show = self.visible.iter().chain(&self.behind).copied();
+        let held = if land_rule() > 1 {
+            &self.land
+        } else {
+            &self.behind
+        };
+        let may_show = self.visible.iter().chain(held).copied();
         may_show.filter(|&n| self.undrawn(n)).collect()
     }
 
@@ -2865,6 +2926,10 @@ impl NodeStreaming {
             (EMPTY, Some(camera)) => node_box(camera),
             (hole, _) => hole,
         };
+        if land_rule() > 0 {
+            let unseen = self.land.iter().copied();
+            return unseen.filter(|&n| self.undrawn(n)).collect();
+        }
         let step = 1 << ROOT_LEVEL;
         let next = intersect((from.0.map(|v| v - step), from.1.map(|v| v + step)), want);
         self.behind
@@ -3264,6 +3329,24 @@ impl NodeStreaming {
         }
         let ahead = self.ahead(self.far_want).len();
         (out, inside, self.behind.len(), ahead)
+    }
+
+    /// Tour only: the land not seen and not drawn per level, outside the hole
+    /// and in it, and all of it not seen.
+    pub fn land_left(&self) -> ([usize; 4], [usize; 4], usize) {
+        let (mut out, mut inside) = ([0; 4], [0; 4]);
+        for &n in &self.land {
+            if !self.undrawn(n) {
+                continue;
+            }
+            let at = if reaches(self.far_hole, n) {
+                &mut inside
+            } else {
+                &mut out
+            };
+            at[n.level as usize] += 1;
+        }
+        (out, inside, self.land.len())
     }
 
     /// The far hole and the box the voxels want, in chunks (tour only: a log).
