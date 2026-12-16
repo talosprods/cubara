@@ -273,7 +273,7 @@ impl World {
             for i in i0..=i1 {
                 let t = (i - i0) as f64 / (i1 - i0) as f64;
                 let f = if tot > 0.0 { cum[i - i0] / tot } else { t };
-                out[i].h = if !rl { h0 - ((h0 - h1) as f64 * f) as i64 } else if i == i0 { h0 } else if i == i1 { h1 } else { (((tm + self.rock.rinv(r0 - (r0 - r1) * f)) * 256.0).floor() as i64).min(h0).max(h1) }; // the drop is spread in R: steeper where the rock is hard
+                out[i].h = if !rl { h0 - ((h0 - h1) as f64 * f) as i64 } else if i == i0 { h0 } else if i == i1 { h1 } else { (h0 - ((h0 as f64 / 256.0 - (tm + self.rock.rinv(r0 - (r0 - r1) * f))) * 256.0) as i64).min(h0).max(h1) }; // the drop is spread in R: steeper where the rock is hard
                 out[i].s = s0 - ((s0 - s1) as f64 * t) as i64;
             }
         };
@@ -443,6 +443,12 @@ impl World {
         let rl = rk.mode & 1 != 0 && lv >= 2; // levels 2 and 3 climb through the rock
         let tl: Vec<f64> = if rl { (0..nn).map(|v| if fl[v] & SEA != 0 { 0.0 } else { self.tilt(px[v], py[v]) }).collect() } else { vec![] };
         let climb = |t: f64, z: i64, cost: f64| -> i64 { ((rk.up(t, z as f64 / 256.0, cost) * 256.0).floor() as i64).max(z) }; // rounded down: monotone in z
+        // both halves of an edge, rounded once at the end (as the sum is today): with every layer at hardness 1 this is today's step. tot is the whole cost
+        let climb2 = |tv: f64, tu: f64, z: i64, cv: f64, cu: f64, tot: f64| -> i64 {
+            let f = if cv + cu > 0.0 { cv / (cv + cu) } else { 0.5 };
+            let h1 = rk.up(tv, z as f64 / 256.0, tot * f);
+            ((rk.up(tu, h1, tot - tot * f) * 256.0).floor() as i64).max(z)
+        };
         let run = |e: &[Vec<[f32; 3]>; 3], fac: &[f64], fl: &[u8], sk: &[i64]| {
             let (mut key, mut dn, mut done, mut ord) = (vec![i64::MAX; nn], vec![NONE; nn], vec![false; nn], Vec::with_capacity(nn));
             let mut heap = BinaryHeap::with_capacity(nn);
@@ -477,11 +483,11 @@ impl World {
                     let (cv, cu) = if va { (w[0], w[1]) } else { (w[1], w[0]) };
                     let (ff, tv, tu) = (fac[v].max(fac[u]), if rl { 0.75 * tl[v] + 0.25 * tl[u] } else { 0.0 }, if rl { 0.25 * tl[v] + 0.75 * tl[u] } else { 0.0 });
                     if fl[u] & SEED != 0 { // a river is never above the land beside it
-                        let z = if !seed { k >> SB } else if rl { climb(tu, climb(tv, k >> SB, cv as f64 * ff), cu as f64 * ff) } else { (k >> SB) + ((w[0] + w[1]) as f64 * fac[v].max(fac[u]) * 256.0) as i64 };
+                        let z = if !seed { k >> SB } else if rl { climb2(tv, tu, k >> SB, cv as f64, cu as f64, (w[0] + w[1]) as f64 * ff) } else { (k >> SB) + ((w[0] + w[1]) as f64 * fac[v].max(fac[u]) * 256.0) as i64 };
                         if key[u] >> SB > z { key[u] = (z << SB) | (sk[u] & SM); heap.push(Reverse((key[u], u as u32))); }
                         continue;
                     }
-                    let k2 = if rl { (climb(tu, climb(tv, k >> SB, cv as f64 * ff), cu as f64 * ff) << SB) + (k & SM) + 1 + (w[2] as i64 >> 3) } else { k + ((((w[0] + w[1]) as f64 * fac[v].max(fac[u]) * 256.0) as i64) << SB) + 1 + (w[2] as i64 >> 3) };
+                    let k2 = if rl { (climb2(tv, tu, k >> SB, cv as f64, cu as f64, (w[0] + w[1]) as f64 * ff) << SB) + (k & SM) + 1 + (w[2] as i64 >> 3) } else { k + ((((w[0] + w[1]) as f64 * fac[v].max(fac[u]) * 256.0) as i64) << SB) + 1 + (w[2] as i64 >> 3) };
                     let g = |z: usize| hash(s + 900, x0 + (z % n) as i64, y0 + (z / n) as i64);
                     if k2 < key[u] || (k2 == key[u] && dn[u] < 8 && g(v) < g((u as i64 + DY[dn[u] as usize] * n as i64 + DX[dn[u] as usize]) as usize)) {
                         key[u] = k2;
@@ -1261,7 +1267,7 @@ fn fill_level(w: &World, cx: f64, cy: f64, res: f64, n: usize) -> Lvl {
             if c[j * n + i][1] > 0.5 { continue; }
             let mut best: Option<f32> = None;
             for (a, b) in [(0i64, 1i64), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)] { let z = c[((j as i64 + b) as usize) * n + (i as i64 + a) as usize]; if z[1] > 0.5 && (best.is_none() || z[0] > best.unwrap()) { best = Some(z[0]); } }
-            if let Some(wl) = best { if c[j * n + i][0] < wl + 1.5 { v[j * n + i][0] = wl; v[j * n + i][1] = 1.0; } }
+            if let Some(wl) = best { if c[j * n + i][0] < wl + 0.7 { v[j * n + i][0] = wl; v[j * n + i][1] = 1.0; } }
         } }
     }
     Lvl { res, n, x0, y0, v }
@@ -1344,7 +1350,10 @@ fn view(w: &World, lv: &[Lvl], fine: Option<&Lvl>, eye: [f64; 3], yaw: f64, pitc
                         let wet = a[1] > 0.5;
                         let (nx, ny, nz) = match fc { 1 => (-(sxn as f64), 0.0, 0.0), 2 => (0.0, -(syn as f64), 0.0), _ => (0.0, 0.0, 1.0) };
                         let slope = if fc == 0 { (gx * gx + gy * gy).sqrt() } else { (gx * gx + gy * gy).sqrt().max(0.9) };
-                        let alb = albedo(x, y, &a, if wet { 0.0 } else { slope });
+                        let _ = slope;
+                        // the same blocks in every world: grass (by climate) on top, soil on the side of the top 4 blocks, stone below
+                        let zhit = eye[2] + dz * t;
+                        let alb = if wet { albedo(x, y, &a, 0.0) } else if fc == 0 { albedo(x, y, &[a[0], a[1], a[2], 0.0], 0.0) } else if top - zhit < 4.0 { [104.0, 68.0, 44.0] } else { [128.0, 128.0, 134.0] };
                         let hz = hash(7, cx * 3 + fc as i64, cy * 7 + (eye[2] + dz * t).floor() as i64 * 13);
                         let tex = 1.0 + 0.07 * (lo01(hz) - 0.5);
                         let diff = (nx * sun[0] + ny * sun[1] + nz * sun[2]).max(0.0);
@@ -1455,22 +1464,77 @@ fn stats(w: &World) {
         w.seed / 1000, best.1 / KM, best.2 / KM, 100.0 * s45 as f64 / cnt as f64, 100.0 * s60 as f64 / cnt as f64, pick(&mut vd, 0.1), pick(&mut vd, 0.5), pick(&mut vd, 0.9), vd.len(), pick(&mut rd, 0.1), pick(&mut rd, 0.5), pick(&mut rd, 0.9), rd.len());
 }
 
-/// where a plain has a low step in it (a layer that comes up): candidates every 8 km, a 1.6 km square each at 4 blocks
+/// where a plain has a low step in it (a layer that comes up): candidates every 20 km, a 1 km square each at 4 blocks
 fn plains(w: &World) {
     let mut v: Vec<(f64, f64, f64, f64, f64)> = vec![];
-    for j in -30..30i64 { for i in -30..30i64 {
-        let (x, y) = (i as f64 * 8.0 * KM, j as f64 * 8.0 * KM);
+    for j in -12..12i64 { for i in -12..12i64 {
+        let (x, y) = (i as f64 * 20.0 * KM, j as f64 * 20.0 * KM);
         if w.land(x, y).0 < 0.25 { continue; }
         let r = w.relief(x, y);
-        if r.0 > 0.0 || r.2 > 0.0 { continue; }
-        let l = fill_level(w, x, y, 4.0, 400);
-        let n = 400;
+        if r.0 > 0.0 || r.2 > 0.0 || w.clim(x, y).1 < 0.5 { continue; }
+        let l = fill_level(w, x, y, 4.0, 250);
+        let n = 250;
         let (mut cnt, mut step, mut wet, mut hmin, mut hmax) = (0, 0.0f64, 0, f64::MAX, f64::MIN);
-        for jj in 1..n - 1 { for ii in 1..n - 1 { let c = l.v[jj * n + ii]; if c[1] > 0.5 { wet += 1; } let h = c[0] as f64; hmin = hmin.min(h); hmax = hmax.max(h); let d = (l.v[jj * n + ii + 1][0] as f64 - h).abs().max((l.v[(jj + 1) * n + ii][0] as f64 - h).abs()); if d > 3.0 { cnt += 1; step = step.max(d); } } }
-        if wet == 0 && cnt > 100 && cnt < 4000 { v.push((cnt as f64, x / KM, y / KM, step, hmax - hmin)); }
+        for jj in 1..n - 1 { for ii in 1..n - 1 { let c = l.v[jj * n + ii]; if c[1] > 0.5 { wet += 1; } let h = c[0] as f64; hmin = hmin.min(h); hmax = hmax.max(h); let d = (l.v[jj * n + ii + 1][0] as f64 - h).abs().max((l.v[(jj + 1) * n + ii][0] as f64 - h).abs()); if d > 1.5 { cnt += 1; step = step.max(d); } } }
+        if wet < 3000 && cnt > 6 && cnt < 3000 { v.push((cnt as f64, x / KM, y / KM, step, hmax - hmin)); }
     } }
     v.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().reverse());
-    for z in v.iter().take(8) { println!("plain candidate at ({:.1}, {:.1}) km: {} columns with a step over 3 blocks, biggest {:.0}, range {:.0}", z.1, z.2, z.0, z.3, z.4); }
+    for z in v.iter().take(8) { println!("plain candidate at ({:.1}, {:.1}) km: {} columns with a step over 1.5 blocks per 4, biggest {:.0}, range {:.0}", z.1, z.2, z.0, z.3, z.4); }
+}
+
+/// a section through the land along a line, the rock in its layers (hard grey-blue, soft red-brown), 1 block to a pixel across
+fn section(w: &World, a: (f64, f64), b: (f64, f64), out: &str) {
+    let (pw, ph) = (1600usize, 800usize);
+    let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+    let mut cols: Vec<(f64, f64, f64, f64)> = vec![]; // ground, water, tilt, x
+    let (mut cc, mut ctx) = ((i64::MIN, i64::MIN), None);
+    for i in 0..pw {
+        let t = (i as f64 + 0.5) / pw as f64;
+        let (x, y) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+        let c = ((x / 32.0).floor() as i64, (y / 32.0).floor() as i64);
+        if c != cc { ctx = Some(w.ctx(c.0, c.1)); cc = c; }
+        let q = w.column(ctx.as_ref().unwrap(), x, y);
+        cols.push((q.g, if matches!(q.kind, 1..=4) { q.water } else { -1e9 }, w.tilt(x, y), i as f64 * len / pw as f64));
+    }
+    let (lo, hi) = (cols.iter().map(|c| c.0).fold(f64::MAX, f64::min), cols.iter().map(|c| c.0).fold(f64::MIN, f64::max));
+    let zmin = lo - 40.0;
+    let sc = ((hi - lo + 120.0) / ph as f64).max(len / pw as f64); // blocks per pixel, vertical; never finer than across
+    println!("section {:.0} blocks long, ground {lo:.0} to {hi:.0}, {:.2} blocks a pixel across, {sc:.2} down", len, len / pw as f64);
+    bmp(out, pw, ph, |i| {
+        let (px, py) = (i % pw, i / pw);
+        let z = zmin + (ph - 1 - py) as f64 * sc;
+        let (g, wt, t, _) = cols[px];
+        if z > g.max(wt) { return mix([214.0, 226.0, 240.0], [170.0, 196.0, 225.0], py as f64 / ph as f64); }
+        if z > g { return [58.0, 110.0, 160.0]; }
+        if w.rock.mode & 1 == 0 { return [128.0, 118.0, 108.0]; }
+        let k = w.rock.layer(z - t);
+        let k1 = w.rock.layer(z - 0.5 * sc - t);
+        let hd = w.rock.hd[k];
+        let kk = c01((hd.ln() + 1.1) / 2.4);
+        let mut c = mix([176.0, 120.0, 92.0], [96.0, 104.0, 120.0], kk);
+        c = mix(c, [c[0] * 0.8, c[1] * 0.8, c[2] * 0.8], (k % 2) as f64 * 0.5);
+        if k != k1 { c = [c[0] * 0.55, c[1] * 0.55, c[2] * 0.55]; }
+        if z > g - 1.0 * sc { c = mix(c, [60.0, 90.0, 52.0], 0.7); }
+        c
+    });
+}
+
+/// specks: columns that stand out of their neighbours by 2 blocks or more (1 block columns, a 1 km square): real ledges or fit noise?
+fn specks(w: &World, x: f64, y: f64) {
+    let n = 1024;
+    let l = fill_level(w, x * KM, y * KM, 1.0, n);
+    let h = |i: usize, j: usize| l.v[j * n + i][0].floor() as f64;
+    let (mut c, mut sp, mut spg, mut ledge) = (0usize, 0usize, 0usize, 0usize);
+    for j in 2..n - 2 { for i in 2..n - 2 {
+        if l.v[j * n + i][1] > 0.5 { continue; }
+        c += 1;
+        let (a, b) = (h(i - 1, j) + h(i + 1, j) - 2.0 * h(i, j), h(i, j - 1) + h(i, j + 1) - 2.0 * h(i, j));
+        let gr = ((h(i + 2, j) - h(i - 2, j)).abs() + (h(i, j + 2) - h(i, j - 2)).abs()) / 4.0;
+        if a.abs() >= 2.0 || b.abs() >= 2.0 { sp += 1; if gr < 0.35 { spg += 1; } }
+        // a ledge: the same height two columns in a row on one side and 2 or more lower on the other
+        if (h(i + 1, j) - h(i, j)).abs() >= 2.0 && (h(i, j) - h(i - 1, j)).abs() < 1.0 && (h(i + 2, j) - h(i + 1, j)).abs() < 1.0 { ledge += 1; }
+    } }
+    println!("specks at ({x}, {y}) km, {c} dry columns: {sp} stand out by 2 blocks or more ({:.2}%), {spg} of them on a gentle slope; {ledge} one-column-wide ledges of 2 blocks or more", 100.0 * sp as f64 / c as f64);
 }
 // ---------------------------------------------------------------- tests
 extern "C" { fn clock_gettime(id: i32, t: *mut [i64; 2]) -> i32; }
@@ -1505,6 +1569,26 @@ fn tests(w: &World, f: &Frame, f2: &Frame, f3: &Frame, fb: &Frame, nile: &Frame)
             line += &format!(" | {}: {} {} {} {} any {}", m, t[1], t[2], t[3], t[4], t[5]);
         }
         println!("1 locality L{lv}, {cnt} land nodes; margin: wrong height/down/area/water{line}");
+    }
+    // 8 hardness one everywhere (every layer 1, the whole rock code on, tilt and faults off) against no rock: the node heights agree
+    if w.rock.mode == 0 {
+        let mut w1 = World::new(w.seed);
+        w1.rock = Rock::new(w.seed, 1, true);
+        for lv in 2..4usize {
+            let (mut n, mut same, mut worst, mut down) = (0usize, 0usize, 0i64, 0usize);
+            for k in 0..6i64 {
+                let h = hash(4343 + lv as u64, k, 0);
+                let (x, y) = (ix(f2.x + f2.km * lo01(h), lv), ix(f2.y + f2.hkm() * hi01(h), lv));
+                let (a, b) = (w.compute(lv, x - 16, y - 16, 96), w1.compute(lv, x - 16, y - 16, 96));
+                for (p, q) in a.nodes.iter().zip(b.nodes.iter()) {
+                    if p.fl & SEA != 0 || p.key == i64::MAX { continue; }
+                    n += 1;
+                    let d = ((p.key >> SB) - (q.key >> SB)).abs();
+                    same += (d == 0) as usize; worst = worst.max(d); down += (p.down != q.down) as usize;
+                }
+            }
+            println!("8 hardness one L{lv}: {n} land nodes, {same} with the same height, at most {worst} (1/256 block) apart, {down} with another way down");
+        }
     }
     // 2 downhill, ends; 6 one line of water
     for (name, src, g) in [("L1 1000 km", 1usize, f), ("L2 128 km", 4, f2), ("L3 16 km", 5, f3), ("L2 nile", 4, nile)] {
@@ -1746,6 +1830,8 @@ fn main() {
             println!("ground at the camera {g:.1}");
         }
         "s" => stats(&w),
+        "sp" => specks(&w, num(3, 0.0), num(4, 0.0)),
+        "sec" => section(&w, (num(3, 0.0) * KM, num(4, 0.0) * KM), (num(5, 0.0) * KM, num(6, 0.0) * KM), &a[7]),
         "pl" => plains(&w),
         "rise" => rise(&w),
         _ => {}
