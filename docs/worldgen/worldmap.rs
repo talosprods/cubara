@@ -531,12 +531,12 @@ impl World {
         };
         let fac1 = vec![1.0; nn];
         let (key1, dn1, ar1, _) = run(&e, &fac1, &fl, &sk);
-        if self.volc.on && lv == 1 { // the crater: the node at the centre becomes a sink with a floor of its own, 2 x 0.16 Hv under the height the climb gave it; the rim is where the climb out of the crater meets the climb up the flank
+        if self.volc.on && lv == 1 { // the crater: the node at the centre becomes a sink with a floor of its own, 2 x 0.09 Hv under the height the climb gave it; the rim is where the climb out of the crater meets the climb up the flank
             let (gx, gy) = ((self.volc.x / sp).floor() as i64, (self.volc.y / sp).floor() as i64);
             if gx >= x0 && gy >= y0 && gx < x0 + n as i64 && gy < y0 + n as i64 {
                 let v = (gy - y0) as usize * n + (gx - x0) as usize;
                 if fl[v] & SEA == 0 && key1[v] != i64::MAX {
-                    let f = ((key1[v] >> SB) - (2.0 * 0.16 * self.volc.hv() * 256.0) as i64).max(256);
+                    let f = ((key1[v] >> SB) - (2.0 * 0.09 * self.volc.hv() * 256.0) as i64).max(256);
                     sk[v] = (f << SB) | 1;
                     fl[v] |= SINK;
                 }
@@ -1471,6 +1471,64 @@ fn view(w: &World, lv: &[Lvl], fine: Option<&Lvl>, eye: [f64; 3], yaw: f64, pitc
     for r in rows { for (j, row) in r { for i in 0..pw { pix[j * pw + i] = row[i]; } } }
     bmp(out, pw, ph, |i| pix[i]);
 }
+/// the numbers of the brief: profile against Hv (1 - rho)^2, height at R/2 against Hv/4, the rim against the floor, water out of the crater
+fn vmeas(w: &World) {
+    if !w.volc.on { println!("vmeas: VOLC is not set"); return; }
+    let (res, n) = (4.0, 2800usize);
+    let l = fill_level(w, w.volc.x, w.volc.y, res, n);
+    let h = |x: f64, y: f64| l.at(x, y)[0];
+    let hv = w.volc.hv();
+    // foot: the median ground between rho 1.02 and 1.12 on land
+    let mut f: Vec<f64> = vec![];
+    for k in 0..720 { let a = k as f64 * std::f64::consts::TAU / 720.0; for rr in [1.03, 1.06, 1.09] {
+        let (x, y) = (w.volc.x + a.cos() * w.volc.r * rr, w.volc.y + a.sin() * w.volc.r * rr);
+        if w.volc.rho(x, y).0 > 1.0 && l.has(x, y, 20.0) && l.at(x, y)[1] < 0.5 && w.landv(1, x, y).0 > 0.0 { f.push(h(x, y)); }
+    } }
+    f.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let foot = if f.is_empty() { 0.0 } else { f[f.len() / 2] };
+    println!("volcano: R {:.0} Hv {:.0} blocks, foot {:.1} (median of {} samples)", w.volc.r, hv, foot, f.len());
+    for rho in [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9] {
+        let (mut sum, mut mn, mut mx, mut c) = (0.0, 1e9f64, -1e9f64, 0);
+        for k in 0..360 {
+            let a = k as f64 * std::f64::consts::TAU / 360.0;
+            // along the ray find the point where rho (with the edge's shape) is the wanted one
+            let (mut lo, mut hi) = (0.0, 2.0 * w.volc.r);
+            for _ in 0..30 { let m = 0.5 * (lo + hi); if w.volc.rho(w.volc.x + a.cos() * m, w.volc.y + a.sin() * m).0 < rho { lo = m } else { hi = m } }
+            let z = h(w.volc.x + a.cos() * lo, w.volc.y + a.sin() * lo) - foot;
+            sum += z; mn = mn.min(z); mx = mx.max(z); c += 1;
+        }
+        let want = hv * (1.0 - rho) * (1.0 - rho);
+        println!("  rho {rho:.1}: mean {:.0} (min {:.0}, max {:.0}) blocks above the foot, Hv (1-rho)^2 = {:.0}, ratio {:.2}", sum / c as f64, mn, mx, want, sum / c as f64 / want);
+    }
+    // crater: floor, rim along 72 rays
+    let mut floor = 1e9f64;
+    let mut fx = (0.0, 0.0);
+    for j in 0..n { for i in 0..n { let x = l.x0 + (i as f64 + 0.5) * res; let y = l.y0 + (j as f64 + 0.5) * res; if w.volc.rho(x, y).0 < 0.15 { let z = l.v[j * n + i][0] as f64; if z < floor { floor = z; fx = (x, y); } } } }
+    let (mut rims, mut rr) = (vec![], vec![]);
+    for k in 0..72 {
+        let a = k as f64 * std::f64::consts::TAU / 72.0;
+        let (mut best, mut at) = (-1e9, 0.0);
+        let mut d = 0.0; while d < 0.3 * w.volc.r { let z = h(w.volc.x + a.cos() * d, w.volc.y + a.sin() * d); if z > best { best = z; at = d; } d += 4.0; }
+        rims.push(best); rr.push(at);
+    }
+    let rmin = rims.iter().cloned().fold(1e9, f64::min); let rmax = rims.iter().cloned().fold(-1e9, f64::max);
+    let rmean = rims.iter().sum::<f64>() / 72.0; let rad = rr.iter().sum::<f64>() / 72.0;
+    let apex = h(w.volc.x, w.volc.y);
+    println!("crater: floor {:.0} at {:.0},{:.0} from the centre, rim lowest {:.0} highest {:.0} mean {:.0}, mean rim radius {:.0} blocks = {:.3} R; depth (lowest rim - floor) {:.0}, (mean rim - floor) {:.0}; ground at the centre {:.0}; rim above the foot {:.0} = {:.2} Hv", floor, fx.0 - w.volc.x, fx.1 - w.volc.y, rmin, rmax, rmean, rad, rad / w.volc.r, rmin - floor, rmean - floor, apex, rmean - foot, (rmean - foot) / hv);
+    // water: nodes of level 3 inside the crater whose way down does not end in the sink
+    let g = w.patch(3, ((w.volc.x - 0.3 * w.volc.r) / 32.0).floor() as i64, ((w.volc.y - 0.3 * w.volc.r) / 32.0).floor() as i64, (0.6 * w.volc.r / 32.0) as usize, (0.6 * w.volc.r / 32.0) as usize);
+    let (mut inn, mut sink_n, mut out_n, mut wet_in, mut wet_out, mut wet_rim) = (0, 0, 0, 0, 0, 0);
+    for j in 0..g.h { for i in 0..g.w {
+        let nd = &g.nodes[j * g.w + i];
+        if nd.fl & SEA != 0 || nd.key == i64::MAX || w.volc.rho(nd.x, nd.y).0 > 0.9 * rad / w.volc.r { continue; }
+        inn += 1;
+        let (mut a, mut b, mut k) = (i as i64, j as i64, 0);
+        let end = loop { let q = &g.nodes[b as usize * g.w + a as usize]; if q.fl & SINK != 0 { break 1; } if q.down >= 8 || q.fl & END != 0 || k > 4000 { break 2; } a += DX[q.down as usize]; b += DY[q.down as usize]; k += 1; if a < 0 || b < 0 || a >= g.w as i64 || b >= g.h as i64 { break 3; } };
+        if end == 1 { sink_n += 1; if nd.qs == 1 { wet_in += 1; } } else { out_n += 1; if nd.qs == 1 { wet_out += 1; } }
+        if nd.qs == 1 && w.volc.rho(nd.x, nd.y).0 < 0.5 * rad / w.volc.r { wet_rim += 1; }
+    } }
+    println!("crater water: {inn} nodes of level 3 inside the rim radius: {sink_n} drain to the sink, {out_n} do not; wet nodes: {wet_in} drain to the sink, {wet_out} run out of the crater ({wet_rim} wet in the inner half)");
+}
 /// does the grid of 32 block cells show? In rings of rho around the centre, at 1 block: the step of the ground across a cell border against the steps inside the cells
 fn vgrid(w: &World) {
     if !w.volc.on { println!("vgrid: VOLC is not set"); return; }
@@ -2024,6 +2082,7 @@ fn main() {
         }
         "vloc" => vloc(&w),
         "vgrid" => vgrid(&w),
+        "vmeas" => vmeas(&w),
         "vprof" => { // debug: node heights of each level against the cone, along rays from the centre
             for lv in [1usize, 2, 3] {
                 let sp = SP[lv];
