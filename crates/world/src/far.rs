@@ -3112,7 +3112,10 @@ mod block_tests {
         let pit: Vec<bool> = (0..SPAN * SPAN)
             .map(|k| {
                 let (x, z) = (x_lo + k % SPAN, z_lo + k / SPAN);
-                tile.pit_floor(x, z, tile.surface_height(x, z)).is_some()
+                // What a top wears other than the surface block: a crack's
+                // floor, and the soil of a bed under water.
+                let c = tile.column(x, z);
+                c.top < c.surface || c.water_top.is_some()
             })
             .collect();
         let expected_share = pit.iter().filter(|p| **p).count() as f64 / pit.len() as f64;
