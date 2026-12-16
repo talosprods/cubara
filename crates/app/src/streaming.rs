@@ -5328,10 +5328,13 @@ mod tests {
         assert_eq!(voxels.drawn, voxels.wanted);
         assert!(!s.far_opening && !s.veils());
         // 600 blocks on, in both boxes: drawn. 600 back, in the old only.
-        let (kept, late, gone) = (ground(608), ground(656), ground(-592));
+        // `late` lies between two nodes that were drawn: inside the ground
+        // that is given back.
+        let (kept, late, kept2) = (ground(608), ground(640), ground(672));
+        let gone = ground(-592);
         let near = ground(1_508);
-        s.selection = Selection::of([kept, late, gone, near]);
-        mesh_now(&mut s, &snapshot, &[kept, gone]);
+        s.selection = Selection::of([kept, late, kept2, gone, near]);
+        mesh_now(&mut s, &snapshot, &[kept, kept2, gone]);
 
         // 1,500 blocks on: the boxes share the ground of `kept`, and the
         // hole keeps none of it. Nothing drawn is hidden yet: that ground
@@ -5339,7 +5342,11 @@ mod tests {
         let (voxels, shown) = s.open_box(0, eye(1_508), true, fine);
         assert_eq!(voxels.drawn, hole_in_blocks(EMPTY), "a hole off the camera");
         assert!(s.veils() && shown.is_empty() && s.veiled.is_empty());
-        assert_eq!(s.given.iter().copied().collect::<Vec<_>>(), [kept]);
+        let mut given: Vec<_> = s.given.iter().copied().collect();
+        given.sort();
+        let mut both = [kept, kept2];
+        both.sort();
+        assert_eq!(given, both);
         assert_eq!(s.give_back(|_| false), (vec![], vec![]));
         assert!(s.resident.contains(&kept) && s.veiled.is_empty());
 
@@ -5349,7 +5356,7 @@ mod tests {
         assert_eq!(
             s.give_back(|_| false),
             (vec![], vec![to_node_id(late)]),
-            "hidden where nothing else is drawn"
+            "a node arriving on ground nothing else draws is drawn"
         );
         assert_eq!(s.veiled.iter().copied().collect::<Vec<_>>(), [near]);
 
@@ -5358,18 +5365,18 @@ mod tests {
         // far quad there, which gives that ground up.
         let chunk = kept.chunk_origin();
         s.far_cut = vec![([chunk.x, chunk.z], [chunk.x + 1, chunk.z + 1])];
-        assert_eq!(s.give_back(|n| n != late), (vec![], vec![]));
+        assert_eq!(s.give_back(|n| n == kept), (vec![], vec![]));
         s.far_cut.clear();
         assert_eq!(
-            s.give_back(|n| n != late),
+            s.give_back(|n| n == kept),
             (vec![to_node_id(kept)], vec![]),
             "the far terrain and the voxels both draw the old box's ground"
         );
         assert!(s.resident.contains(&kept));
-        assert_eq!(s.give_back(|n| n != late), (vec![], vec![]));
+        assert_eq!(s.give_back(|n| n == kept), (vec![], vec![]));
         // It stops drawing there: the node is drawn again.
         assert_eq!(s.give_back(|n| n == near), (vec![], vec![to_node_id(kept)]));
-        s.give_back(|n| n != late);
+        s.give_back(|n| n == kept);
 
         // The hole grows to the sliver: what was hidden in it is drawn, and
         // what is drawn in it is the voxels', not given back any more.
