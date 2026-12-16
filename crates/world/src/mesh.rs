@@ -1125,6 +1125,23 @@ impl HelpOffers {
         self.wake();
     }
 
+    /// Take `hook` back: no worker is offered it again, and a worker drops it
+    /// at its next look. For whoever offered it and is gone, so that the hook
+    /// does not keep what it holds alive.
+    pub fn withdraw(&self, hook: &HelpHook) {
+        let mut hooks = self.bulletin.hooks.lock().expect("bulletin");
+        hooks.1.retain(|h| !Arc::ptr_eq(h, hook));
+        if hooks.0.as_ref().is_some_and(|h| Arc::ptr_eq(h, hook)) {
+            hooks.0 = None;
+        }
+    }
+
+    /// How many hooks are on the bulletin (what a test counts).
+    pub fn hooks_on_bulletin(&self) -> usize {
+        let hooks = self.bulletin.hooks.lock().expect("bulletin");
+        usize::from(hooks.0.is_some()) + hooks.1.len()
+    }
+
     fn wake(&self) {
         self.bulletin.version.fetch_add(1, Ordering::AcqRel);
         for _ in 0..self.workers {
@@ -1228,7 +1245,11 @@ impl MeshPool {
                                 }
                             } else {
                                 // Help is left over and a mesh job waits: take it, or
-                                // let an idle worker, which is waiting for it, have it.
+                                // let an idle worker have it. The yield cannot go on for
+                                // long: a worker with no help left waits for jobs in
+                                // `recv`, and the lock is held by it, so it gets the job
+                                // the moment it is sent; and when every worker has help
+                                // left, each one's `try_recv` finds it.
                                 match jobs.try_lock().ok().and_then(|rx| rx.try_recv().ok()) {
                                     Some(job) => job,
                                     None => {
@@ -1320,7 +1341,7 @@ impl MeshPool {
     pub fn pump_regions(&self, maps: &Arc<crate::worldgen::map::maps::Maps>) {
         let maps = Arc::clone(maps);
         self.help_offers()
-            .offer(&(Arc::new(move || maps.pump()) as HelpHook));
+            .offer_first(&(Arc::new(move || maps.pump()) as HelpHook));
     }
 
     /// A handle to offer [`HelpHook`]s with, for whoever has background work.
@@ -2662,6 +2683,97 @@ mod tests {
             "{} help calls started after the request",
             after - before
         );
+    }
+
+    /// **The regions of the eye's list come before the far patches**, whenever
+    /// each was offered, and a list after a list leaves one hook on the
+    /// bulletin, not one more each time.
+    #[test]
+    fn the_regions_are_worked_before_other_help_and_leave_one_hook() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let log = Arc::new(Mutex::new(String::new()));
+        let stop = Arc::new(AtomicUsize::new(0));
+        let far: HelpHook = {
+            let (log, stop) = (Arc::clone(&log), Arc::clone(&stop));
+            Arc::new(move || {
+                log.lock().unwrap().push('F');
+                std::thread::sleep(std::time::Duration::from_millis(3));
+                stop.load(Ordering::SeqCst) == 0
+            })
+        };
+        let pool = MeshPool::new(1, 1);
+        let offers = pool.help_offers();
+        offers.offer(&far);
+        let start = std::time::Instant::now();
+        while log.lock().unwrap().len() < 3 {
+            assert!(start.elapsed().as_secs() < 10, "no far help");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let left = Arc::new(AtomicUsize::new(3));
+        let regions: HelpHook = {
+            let (log, left) = (Arc::clone(&log), Arc::clone(&left));
+            Arc::new(move || {
+                let more = left
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                    .is_ok();
+                if more {
+                    log.lock().unwrap().push('R');
+                }
+                more
+            })
+        };
+        offers.offer_first(&regions);
+        while left.load(Ordering::SeqCst) > 0 {
+            assert!(start.elapsed().as_secs() < 10, "the regions were not made");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        stop.store(1, Ordering::SeqCst);
+        let log = log.lock().unwrap().clone();
+        let at = log.find('R').expect("regions were made");
+        assert!(
+            log[at..].starts_with("RRR"),
+            "far help came between the regions: {log}"
+        );
+        // A list after a list: one hook, not a new one each time.
+        let maps = World::new().maps().clone();
+        for _ in 0..1000 {
+            pool.pump_regions(&maps);
+        }
+        assert_eq!(
+            offers.hooks_on_bulletin(),
+            2,
+            "the far hook and one for the regions"
+        );
+    }
+
+    /// A worker goes on helping after other offers and jobs interrupted it.
+    #[test]
+    fn a_helper_goes_on_after_other_work_comes_in() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let hook: HelpHook = {
+            let (calls, stop) = (Arc::clone(&calls), Arc::clone(&stop));
+            Arc::new(move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                !stop.load(Ordering::SeqCst)
+            })
+        };
+        let pool = MeshPool::new(3, 1);
+        let offers = pool.help_offers();
+        offers.offer(&hook);
+        for _ in 0..20 {
+            offers.offer(&(Arc::new(|| false) as HelpHook));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let before = calls.load(Ordering::SeqCst);
+        let start = std::time::Instant::now();
+        while calls.load(Ordering::SeqCst) < before + 10 {
+            assert!(start.elapsed().as_secs() < 10, "the helpers stopped");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        stop.store(true, Ordering::SeqCst);
     }
 
     /// The pool runs as many workers as its caller asked for, not a number

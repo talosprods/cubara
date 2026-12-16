@@ -963,6 +963,11 @@ impl Pool {
             offered: std::sync::atomic::AtomicBool::new(false),
             helped: std::sync::atomic::AtomicUsize::new(0),
             peak: std::sync::atomic::AtomicUsize::new(0),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            hold_until: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            released: std::sync::atomic::AtomicBool::new(false),
         });
         let _workers = (0..workers)
             .map(|_| {
@@ -1010,12 +1015,19 @@ impl Pool {
         let (queues, help, slow) = (Arc::clone(&self.queues), Arc::clone(&self.help), self.slow);
         let (done, enveloped) = (self.done_tx.clone(), self.enveloped_tx.clone());
         let hook: cubara_world::mesh::HelpHook = Arc::new(move || {
+            help.calls.fetch_add(1, Ordering::Relaxed);
+            // A closed pool has nothing more to give, whatever is queued.
+            if queues.0.lock().expect("far queues").closed {
+                return false;
+            }
             let now = help.active.fetch_add(1, Ordering::AcqRel) + 1;
             if now > help.max.load(Ordering::Relaxed) {
                 help.active.fetch_sub(1, Ordering::AcqRel);
                 return false;
             }
             help.peak.fetch_max(now, Ordering::Relaxed);
+            #[cfg(test)]
+            help.hold_until_all_are_in();
             let did = match try_job(&queues) {
                 Some(work) => {
                     run_work(work, slow, &done, &enveloped);
@@ -1093,6 +1105,10 @@ impl Pool {
 
 impl Drop for Pool {
     fn drop(&mut self) {
+        // The helpers let go of it: its hook holds the queues and the senders.
+        if let Some((offers, hook)) = &self.helpers {
+            offers.withdraw(hook);
+        }
         self.with_queues(|q| q.closed = true);
     }
 }
@@ -1156,6 +1172,30 @@ struct HelpState {
     /// Jobs done by helpers, and the most helpers at once (what a test reads).
     helped: std::sync::atomic::AtomicUsize,
     peak: std::sync::atomic::AtomicUsize,
+    /// Times a helper was asked to help (a closed pool must stop them).
+    calls: std::sync::atomic::AtomicUsize,
+    /// A test holds each helper at its first patch until this many are in.
+    #[cfg(test)]
+    hold_until: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    released: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(test)]
+impl HelpState {
+    /// What a test makes the overlap of helpers certain with: waits (at most
+    /// 30 s) until `hold_until` helpers are in, once.
+    fn hold_until_all_are_in(&self) {
+        let want = self.hold_until.load(Ordering::Relaxed);
+        if want == 0 || self.released.load(Ordering::Acquire) {
+            return;
+        }
+        let start = std::time::Instant::now();
+        while self.active.load(Ordering::Acquire) < want && start.elapsed().as_secs() < 30 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        self.released.store(true, Ordering::Release);
+    }
 }
 
 /// A worker's next job: an envelope to work out, else the oldest urgent
@@ -2566,6 +2606,11 @@ mod tests {
             let mesh = cubara_world::mesh::MeshPool::new(mesh_workers, 1);
             let mut pool = Pool::new(1, 1);
             pool.with_helpers(mesh.help_offers());
+            // The overlap is made certain, not hoped for: each helper waits at
+            // its first patch until all that may help (all but one) are in.
+            pool.help
+                .hold_until
+                .store(mesh_workers - 1, Ordering::Relaxed);
             let gen = WorldGen::new(7);
             let keys: Vec<PatchKey> = (0..40).map(|i| PatchKey::new(3, i, 0)).collect();
             for key in &keys {
@@ -2590,15 +2635,71 @@ mod tests {
             assert!(pool.done.try_recv().is_err(), "a patch came twice");
             let helped = pool.help.helped.load(Ordering::Relaxed);
             let peak = pool.help.peak.load(Ordering::Relaxed);
-            assert!(
-                helped >= 8,
-                "{mesh_workers} mesh workers made {helped} of {} patches",
-                keys.len()
+            assert!(helped > 0, "{mesh_workers} mesh workers made no patch");
+            assert_eq!(
+                peak,
+                mesh_workers - 1,
+                "all but one of {mesh_workers} mesh workers help at once, not more"
             );
-            assert!(
-                ((mesh_workers / 2).max(1)..mesh_workers).contains(&peak),
-                "{peak} helpers at once of {mesh_workers} mesh workers (more than one, fewer than all)"
+        }
+    }
+
+    /// **A pool that is dropped with jobs left stops the helpers** and leaves
+    /// the bulletin: they do not go on asking a closed queue for work, and the
+    /// mesh pool still meshes.
+    #[test]
+    fn a_dropped_pool_stops_its_helpers_and_the_mesh_pool_goes_on() {
+        let mut mesh = cubara_world::mesh::MeshPool::new(3, 1);
+        let offers = mesh.help_offers();
+        let mut pool = Pool::new(1, 1);
+        pool.with_helpers(offers.clone());
+        let gen = WorldGen::new(7);
+        for i in 0..60 {
+            pool.ask(
+                (1, gen.clone(), PatchKey::new(3, i, 0), None, None),
+                Urgency::Now,
             );
+        }
+        assert_eq!(offers.hooks_on_bulletin(), 1, "the far hook is offered");
+        let help = Arc::clone(&pool.help);
+        drop(pool);
+        assert_eq!(
+            offers.hooks_on_bulletin(),
+            0,
+            "the dropped pool's hook left"
+        );
+        // The patches the helpers had begun (a debug build takes a while).
+        let start = std::time::Instant::now();
+        while help.active.load(Ordering::Relaxed) > 0 {
+            assert!(start.elapsed().as_secs() < 120, "a helper never finished");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let calls = help.calls.load(Ordering::Relaxed);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(
+            calls,
+            help.calls.load(Ordering::Relaxed),
+            "the helpers still ask a closed pool"
+        );
+        let registry = cubara_render::load_registry();
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let layer_of: Arc<dyn Fn(&str) -> u32 + Send + Sync> = Arc::new(|_| 0);
+        let world = Arc::new(cubara_world::World::new().snapshot());
+        mesh.request(
+            &world,
+            &Arc::new(registry),
+            &layer_of,
+            cubara_world::node::NodeKey::new(0, [0, 0, 0]),
+            blocks,
+        );
+        let start = std::time::Instant::now();
+        while mesh.poll().is_empty() {
+            assert!(
+                start.elapsed().as_secs() < 30,
+                "the mesh pool does not mesh"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
     }
 
