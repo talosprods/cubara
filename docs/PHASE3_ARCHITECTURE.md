@@ -8125,3 +8125,72 @@ The pictures (`river_map`, from the query): a 64 km and an 8 km view of seed 100
 runs on (the Nile case). Rivers are drawn at their width, at least a pixel; the network
 branches down the valleys and joins as it should; the trunk is only a little wider than
 its streams (the widths are the prototype's, PROVISIONAL).
+
+### 12.18 Caves under the ground, and cracks in the rock (block 3.3e, #535)
+
+**What the owner decided (2026-12-16).** The random round holes in the ground do
+not need to be there: cracks rather than random hollows. Nothing else about the
+underground changes.
+
+**Why there were holes.** A cave is a blob of 3D noise (`cave_at`), carved
+wherever it lies. Where a blob met the surface it opened a round pit, about one
+column in fifteen on the mountains (6.1% of the columns on the pitted ground the
+tests used to stand on).
+
+**Rule 1: the roof.** A block is cave only where it lies at least `CAVE_ROOF`
+(8) blocks under **its own column's surface** (`y <= surface - 8`), measured on
+the surface after a river has cut it, not on the top. One place decides it,
+`WorldGen::cave_in`, and every reader asks it: level 0 (`density_at`, `level0`,
+the seal's question about a neighbouring column) and the coarse cells
+(`row_is_cave`, which now gets each column's surface as well as its top). A cliff
+may still show a cave in its side. The roof is compared first, so **no noise is
+asked for a surface block or the rows under it**. The rivers' `RIVER_SEAL` (4
+blocks) said nothing the roof does not say and is gone; the water-beside-air seal
+at depth stays.
+
+**Rule 2: cracks** (`worldgen/cracks.rs`; pure, no state, `+ - * / sqrt` and
+comparisons on `f64` only).
+
+- The land is cut in cells of 640 blocks; 45% hold a *set* of one to three cracks
+  beside each other, 24 to 70 blocks apart. Their direction is the land's *joint
+  direction*, a slow noise that turns over some 5 km; one set in four runs across
+  it; the second and third lean up to 0.36 (tangent) off the first, so a set is
+  not a ruler and its cracks may touch.
+- A crack is **straight runs** of 6 to 26 blocks, meeting at corners. Each run
+  leans off the joint by a tangent of 0.15 to 0.9, the side changing at 4 corners
+  in 5; no smoothing. A crack is 70 to 290 blocks long.
+- Half width 0.9 to 3.5 blocks in the middle (the square of a hash: most are
+  narrow), 0.45 to 1.0 of that at each corner (it pinches and opens), narrowing
+  to one path (never under 1.0) over the last 40 blocks. Depth 9 + 9.5 x half
+  width + 0 to 6 blocks in the middle; over the outer half of each arm it rises
+  evenly to the ground.
+- A crack wider than 1.3 has one or two **side cracks** (35 to 60 degrees off, 25
+  to 80 blocks, half as wide, 0.6 of the depth where they leave); one end in three
+  **forks** in two thin ones. Each is a crack of its own with its own box, so a
+  column far from it pays nothing.
+- Across: depth x (1 - q^4) with q the distance over the half width (a floor in
+  the middle, steep walls); in the outer quarter a column reaches only 45 to 85%
+  of the depth there, by a hash that holds over 3 to 6 blocks of length and
+  differs by side: **ledges**, not noise. A little roughness of the walls per
+  column, none of the floor (`q < 0.5`).
+- **Dry**: only where the surface is at least 12 blocks over the sea; the floor is
+  never under the sea's level plus 4; none within 16 blocks of a wet river's edge
+  (`river_ground::Rivers::near`), full depth from 48 on, less between.
+- All numbers are *chosen, not derived*: one block of constants at the top of
+  `cracks.rs`, each with its reason.
+
+**How it fits.** `Ground` gets `floor`, the highest block no crack has taken
+(= `surface` where none runs). `level0`: above `floor` is air (a crack's column
+holds no water); at or under it the roof rule and `cave_at`. `Column.surface`
+stays the land before the crack, `Column.top` is what the sky sees: the floor, or
+lower where a cave lies right under it, and what a column is made of goes by depth
+under `surface`, so the walls show the layers and the floor is rock. A tile asks
+the cracks near it once, as it asks its river lines (`WorldGen::tiled`), and most
+tiles have none; a single column asks for its own box. The far quads wider than 16
+leave cracks out, as they leave out rivers. No tree on a crack's column or within
+3 blocks of one (`tree_may_grow`, which the far terrain asks as well); nobody
+spawns within 4 blocks of one (`open_surface_at`). `places::pits`, `pit_floor`
+and `cracked` find a crack by rule from the cracks themselves, never by scanning.
+
+**What it moves.** `WORLDGEN_VERSION` is 7. Every world's underground: no round
+pits, cracks in their place, caves no nearer the surface than 8 blocks.

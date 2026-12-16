@@ -156,10 +156,51 @@ pub(crate) fn pits(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
     lines
         .into_iter()
         .flat_map(|c| c.points.iter().map(|p| (p.x.floor() as i32, p.z.floor() as i32)))
-        .filter(|&(x, z)| is_inland(gen, x, z, 6))
+        // (Cracks are dry land by rule: no inland test.)
         .filter(|&(x, z)| (-1..=1).all(|dz| (-1..=1).all(|dx| pit(x + dx, z + dz))))
         .take(n)
         .collect()
+}
+
+/// Where the land is cut by the most cracks: the middle of the window of 1,024
+/// blocks (centred on the middle of one of the 12 widest dry cracks within 6 km of
+/// the origin) that holds the most columns in a crack, found by rule from the
+/// cracks' own lines. What the tests that used to stand on pitted mountains
+/// stand on.
+pub(crate) fn cracked(gen: &WorldGen) -> (i32, i32) {
+    const SPAN: i32 = 1024;
+    let all = super::cracks::Cracks::around(gen.seed(), 0, 0, 6000);
+    let mut lines: Vec<_> = all.cracks().iter().collect();
+    lines.sort_by(|a, b| b.widest().0.total_cmp(&a.widest().0));
+    let dry = |c: &&super::cracks::Crack| {
+        let p = c.points[c.points.len() / 2];
+        is_inland(gen, p.x as i32, p.z as i32, 20)
+    };
+    lines
+        .into_iter()
+        .filter(dry)
+        .take(12)
+        .map(|c| {
+            let p = c.points[c.points.len() / 2];
+            let (cx, cz) = (p.x as i32, p.z as i32);
+            let (lo, hi) = ([cx - SPAN / 2, cz - SPAN / 2], [cx + SPAN / 2 - 1, cz + SPAN / 2 - 1]);
+            let here = super::cracks::Cracks::over(gen.seed(), lo, hi);
+            let mut columns = std::collections::BTreeSet::new();
+            for c in here.cracks() {
+                let (blo, bhi) = c.bounds();
+                for z in blo[1].max(lo[1])..=bhi[1].min(hi[1]) {
+                    for x in blo[0].max(lo[0])..=bhi[0].min(hi[0]) {
+                        if here.floor(x, z, 100, &|| f64::MAX) < 100 {
+                            columns.insert((x, z));
+                        }
+                    }
+                }
+            }
+            (columns.len(), cx, cz)
+        })
+        .max()
+        .map(|(_, x, z)| (x, z))
+        .expect("a crack on dry land within 6 km")
 }
 
 /// The ground the tests of coarse risers stand on: a cliff where the world
@@ -214,17 +255,23 @@ pub(crate) fn tour_eyes(gen: &WorldGen) -> [[f32; 3]; 2] {
     [eye((px, pz)), eye(foot)]
 }
 
-/// A pit floor at the top row of a level-0 node whose chunk row is even (so
+/// A crack's floor at the top row of a level-0 node whose chunk row is even (so
 /// that its level-1 parent has it in its lower half, as the low flight's
 /// does): five columns in a row along x at one `z`, whose floor is `y`
-/// with `y % 32 == 15` and whose sky sees that floor (a pit under an open
-/// sky). The nearest to the origin by `pits`' lattice. Returns
-/// `(x0, y, z)` for the columns `x0..x0 + 5`.
+/// with `y % 32 == 15` and whose sky sees that floor (a crack under an open
+/// sky). Found by rule: along the widest cracks near the origin
+/// ([`pits`]'s), the first that has one. Returns `(x0, y, z)` for the columns
+/// `x0..x0 + 5`.
 pub(crate) fn pit_floor(gen: &WorldGen) -> Option<(i32, i32, i32)> {
-    for (px, pz) in pits(gen, 400) {
-        for z in pz - 24..=pz + 24 {
-            for x0 in px - 24..=px + 24 {
-                let first = gen.column(x0, z);
+    let cracks = super::cracks::Cracks::around(gen.seed(), 0, 0, 6000);
+    let mut lines: Vec<_> = cracks.cracks().iter().collect();
+    lines.sort_by(|a, b| b.widest().0.total_cmp(&a.widest().0));
+    for c in lines.into_iter().filter(|c| c.widest().0 >= 1.5) {
+        let (lo, hi) = c.bounds();
+        let tile = gen.tiled(lo, hi);
+        for z in lo[1]..=hi[1] {
+            for x0 in lo[0]..=hi[0] - 4 {
+                let first = tile.column(x0, z);
                 let y = first.top;
                 // In one chunk, an even one along x and an odd one along z:
                 // the low flight's floor was in chunk (22, 0, 5).
@@ -238,7 +285,7 @@ pub(crate) fn pit_floor(gen: &WorldGen) -> Option<(i32, i32, i32)> {
                     continue;
                 }
                 if (1..5).all(|k| {
-                    let c = gen.column(x0 + k, z);
+                    let c = tile.column(x0 + k, z);
                     c.top == y && c.top < c.surface
                 }) {
                     return Some((x0, y, z));
