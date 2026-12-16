@@ -691,7 +691,14 @@ pub struct WorldGen {
     rivers: Option<std::sync::Arc<river_ground::Rivers>>,
     /// The scratch the single-column path asks the river lines with: kept, so
     /// that a walk along a river costs a scan (a speed, never a result).
-    scratch: std::sync::Arc<std::sync::Mutex<Vec<hydro::Near>>>,
+    scratch: std::sync::Arc<Scratch>,
+}
+
+/// What the river queries keep between calls, and how many were made.
+#[derive(Debug, Default)]
+struct Scratch {
+    pool: std::sync::Mutex<Vec<hydro::Near>>,
+    queries: std::sync::atomic::AtomicU64,
 }
 
 /// The widest far quad whose patch is read from a tile of the lattice
@@ -882,18 +889,32 @@ impl WorldGen {
     /// `f` over a scratch [`hydro::Near`] of the single-column path, taken from
     /// the generator's kept ones and put back.
     fn with_near<R>(&self, f: impl FnOnce(&mut hydro::Near) -> R) -> R {
+        self.scratch
+            .queries
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut near = self
             .scratch
+            .pool
             .lock()
             .expect("the scratch is never held across a panic")
             .pop()
             .unwrap_or_default();
         let out = f(&mut near);
         self.scratch
+            .pool
             .lock()
             .expect("the scratch is never held across a panic")
             .push(near);
         out
+    }
+
+    /// How many river queries this generator (and its clones) has made: what a
+    /// test counts a chunk's by (one per tile, never one per column).
+    #[cfg(test)]
+    pub(crate) fn river_queries(&self) -> u64 {
+        self.scratch
+            .queries
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The highest block any generated water can stand at in the columns this
@@ -3262,6 +3283,22 @@ pub(crate) mod tests {
                 (world, gen)
             })
             .collect()
+    }
+
+    /// A chunk asks the river lines once, however many columns and blocks it
+    /// has, on the world's own path (`World::chunk`) as on `generate`: a query
+    /// per column made one screenshot take minutes.
+    #[test]
+    fn a_chunk_asks_the_river_lines_once() {
+        let (world, gen) = world_pairs().remove(0);
+        let (x, z) = places::dry_land(&gen);
+        let before = world.worldgen.river_queries();
+        let _ = world.chunk_at(
+            crate::ChunkCoord::new(x.div_euclid(16), 1, z.div_euclid(16)),
+            test_blocks(),
+        );
+        let used = world.worldgen.river_queries() - before;
+        assert!(used <= 1, "{used} river queries for one chunk");
     }
 
     #[test]
