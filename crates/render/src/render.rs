@@ -1444,6 +1444,13 @@ impl Renderer {
         self.uploads.len()
     }
 
+    /// The nodes whose mesh is among [`uploads_pending`]
+    /// (Self::uploads_pending): drawn by nothing of their own yet -- what they
+    /// replace is drawn until they are in. In the order they go up.
+    pub fn uploading(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.uploads.inserting()
+    }
+
     /// The world-space bounds of every node the last frame stopped drawing:
     /// the swaps it applied, the point where the outgoing nodes leave
     /// ([`crate::uploads`]). What `--bench flight` measures a pop against
