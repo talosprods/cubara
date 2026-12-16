@@ -506,7 +506,7 @@ pub fn make_water<S: Steepness>(
                 // nodes, and its river starts with the least water that counts):
                 // then more rain never takes water off a node, and the water of a
                 // stretch carried on does not drop where the line's own begins.
-                if st[v] == wet_state::WET && qi[v] > 0 {
+                if st[v] == wet_state::WET && qi[v] + chain[v] > 0 {
                     let node = &g.nodes[v];
                     let h = (node.key >> super::node::KEY_SHIFT) as f64 / 256.0 + inp.steep[v] * sp;
                     let (hum, t0) = climate_at(node.x, node.z);
