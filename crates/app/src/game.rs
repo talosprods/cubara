@@ -38,7 +38,7 @@ use winit::keyboard::KeyCode;
 /// backlog next frame: a spiral of death. Past the cap the leftover backlog is
 /// dropped, not accumulated -- the sim falls behind wall-clock time rather than
 /// locking up trying to chase it.
-const MAX_TICKS_PER_FRAME: u32 = 5;
+pub(crate) const MAX_TICKS_PER_FRAME: u32 = 5;
 
 /// How long a command's answer stays on screen: five seconds of ticks.
 const REPLY_TICKS: u32 = (5.0 / TICK_DT) as u32;
