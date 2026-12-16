@@ -2096,6 +2096,17 @@ fn the_hud_fits_the_smallest_screen_and_is_drawn_where_it_is_laid_out() {
         );
     }
     assert_ne!(well, at(1.0, 1.0), "no hotbar is drawn");
+    // ... each as wide as the layout says: its far corner is a well, the
+    // pixel after it (the frame between two slots) is not.
+    for i in 1..8 {
+        let (right, bottom) = (hud.slot_x(i) + hud.slot, hud.hotbar_y + hud.slot);
+        assert_eq!(at(right - 1.0, bottom - 1.0), well, "slot {i}'s far corner");
+        assert_ne!(
+            at(right, hud.hotbar_y + 1.0),
+            well,
+            "slot {i} is wider than laid out"
+        );
+    }
     // The selected slot's frame is white, the others' is not.
     assert_eq!(
         at(hud.slot_x(0) - 1.0, hud.hotbar_y + 1.0)[..3],
