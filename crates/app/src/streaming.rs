@@ -1994,12 +1994,6 @@ impl NodeStreaming {
     /// moved), and apply whatever's finished meshing since the last call.
     /// Cheap when nothing changed: `stream_around` only runs on a
     /// chunk-boundary crossing.
-    /// Tell the idle mesh workers to make the regions of the eye's list
-    /// ([`cubara_world::MeshPool::pump_regions`]), when a new one was made.
-    pub fn pump_regions(&self, maps: &std::sync::Arc<cubara_world::map::maps::Maps>) {
-        self.mesh_pool.pump_regions(maps);
-    }
-
     pub fn update(&mut self, renderer: &mut Renderer, world: &World, eye: [f32; 3]) {
         self.update_lapped(renderer, world, eye, &mut ());
     }
@@ -2019,6 +2013,17 @@ impl NodeStreaming {
         // The frame index `swap_lags` is measured in (decision 2, #378): no
         // clock in here, just this call's own count.
         self.frame += 1;
+        // The regions the workers make, for where the eye is: one read lock a
+        // frame, a new list (and the idle mesh workers told) only when the eye
+        // crosses a level-3 region. The frame makes none itself.
+        let maps = world.maps();
+        if maps.follow(
+            [f64::from(eye[0]), f64::from(eye[2])],
+            [0.0, 0.0],
+            crate::far_streaming::FAR_VIEW_RADIUS,
+        ) {
+            self.mesh_pool.pump_regions(maps);
+        }
         let center = ChunkCoord::from_world_pos(eye);
         self.frames_since_visibility += 1;
         if self.center != Some(center) {
