@@ -14,6 +14,8 @@ use cubara_voxel::{
 
 use crate::noise::{fbm2, fbm3, ridged2};
 
+pub mod map;
+
 /// The three block ids unedited terrain is layered with by depth below the
 /// surface -- resolved by the caller from its own loaded registry by name
 /// (e.g. `registry.id_of("cubara:grass")`) rather than assumed as fixed

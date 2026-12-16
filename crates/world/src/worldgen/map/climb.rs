@@ -1,0 +1,165 @@
+//! The climb: one shortest-path search from every coast at once.
+//!
+//! Each node's height is the cheapest way up to it from the sea, from the lines
+//! of the map above and from the floors of closed basins (§12.1). Three things
+//! come out of it: the height, the neighbour the climb came from (where the water
+//! runs to), and, summed back down, the area that drains through the node.
+//!
+//! **The key is an integer**: the height in 1/256 block, then the path length,
+//! then a hash for ties. So no two platforms can order two nodes differently, and
+//! no node can be reached "equally well" two ways without the hash saying which.
+//! The costs are floats made only of `+ - * /` and `sqrt`, rounded once into the
+//! key.
+
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
+use super::edges::{Costs, EdgeCosts};
+use super::hashing::hash;
+use super::lattice::edge;
+use super::node::{flag, DX, DZ, KEY_MASK, KEY_SHIFT, NO_DIR, NO_KEY};
+
+/// What a climb reads, fixed for both of the two climbs of a level.
+pub struct ClimbGraph<'a> {
+    pub seed: u64,
+    pub n: usize,
+    /// Node spacing of the level, blocks.
+    pub spacing: f64,
+    /// Area of one node of the level, in 32 x 32 cells.
+    pub cell_area: i64,
+    pub x0: i64,
+    pub z0: i64,
+    pub diagonal: &'a [u8],
+    pub costs: &'a Costs,
+    /// What the parent's lines gave (see `Seeds`).
+    pub seed_dir: &'a [u8],
+    pub seed_area: &'a [i64],
+}
+
+/// The result of one climb.
+pub struct Climb {
+    pub key: Vec<i64>,
+    /// The direction each node runs down in; bit 7 marks a node next to the sea
+    /// whose way down is the shore; `NO_DIR` where unreached.
+    pub down: Vec<u8>,
+    /// Area drained through each node.
+    pub area: Vec<i64>,
+    /// Nodes in the order they were settled: low to high.
+    pub order: Vec<u32>,
+}
+
+/// Climb. `factor` is the steepness factor of each node's upstream area
+/// (`area^-0.406`, with a floor), 1 on the first climb, when the area is not yet
+/// known. `flags` and `seed_key` are as the nodes stand when the climb starts.
+pub fn climb(g: &ClimbGraph, factor: &[f64], flags: &[u8], seed_key: &[i64]) -> Climb {
+    let n = g.n;
+    let nn = n * n;
+    let sc = &g.costs.shore_cost;
+    let (mut key, mut dn, mut done, mut ord) = (
+        vec![NO_KEY; nn],
+        vec![NO_DIR; nn],
+        vec![false; nn],
+        Vec::with_capacity(nn),
+    );
+    let mut heap = BinaryHeap::with_capacity(nn);
+    for v in 0..nn {
+        if flags[v] & flag::SEA != 0 {
+            key[v] = 0;
+            done[v] = true;
+            continue;
+        }
+        if flags[v] & (flag::SEED | flag::SINK) != 0 {
+            key[v] = seed_key[v];
+            if flags[v] & flag::SINK == 0 && sc[v].is_finite() {
+                key[v] = key[v]
+                    .min((((sc[v] * 256.0) as i64) << KEY_SHIFT) | (seed_key[v] & KEY_MASK));
+            }
+        } else if sc[v].is_finite() {
+            key[v] = (((sc[v] * factor[v] * 256.0) as i64) << KEY_SHIFT)
+                + 1
+                + (g.costs.shore_frac[v] as f64 * g.spacing / 8.0) as i64;
+            dn[v] = g.costs.shore_dir[v] | 128;
+        } else {
+            continue;
+        }
+        heap.push(Reverse((key[v], v as u32)));
+    }
+    let tie = |z: usize| hash(g.seed + 900, g.x0 + (z % n) as i64, g.z0 + (z / n) as i64);
+    let step = |v: usize, d: u8| (v as i64 + DZ[d as usize] * n as i64 + DX[d as usize]) as usize;
+    let e: &EdgeCosts = &g.costs.edges;
+    while let Some(Reverse((k, v))) = heap.pop() {
+        let v = v as usize;
+        if done[v] || k != key[v] {
+            continue;
+        }
+        done[v] = true;
+        ord.push(v as u32);
+        let seed = flags[v] & flag::SEED != 0;
+        if seed && g.seed_dir[v] < 8 {
+            // A river that was cut down takes the rest of its course down with it.
+            let t = step(v, g.seed_dir[v]);
+            if !done[t] && flags[t] & flag::SINK == 0 && key[t] >> KEY_SHIFT > k >> KEY_SHIFT {
+                key[t] = ((k >> KEY_SHIFT) << KEY_SHIFT) | (seed_key[t] & KEY_MASK);
+                heap.push(Reverse((key[t], t as u32)));
+            }
+        }
+        for d in 0..8u8 {
+            let (u, kind, q) = match edge(v, d, n, g.diagonal) {
+                Some(t) => t,
+                None => continue,
+            };
+            if done[u] || flags[u] & flag::SINK != 0 {
+                continue;
+            }
+            let w = e[kind][q];
+            if !w[0].is_finite() {
+                continue;
+            }
+            let cost = ((w[0] + w[1]) as f64 * factor[v].max(factor[u]) * 256.0) as i64;
+            if flags[u] & flag::SEED != 0 {
+                // A river is never above the land beside it.
+                let z = (k >> KEY_SHIFT) + if seed { cost } else { 0 };
+                if key[u] >> KEY_SHIFT > z {
+                    key[u] = (z << KEY_SHIFT) | (seed_key[u] & KEY_MASK);
+                    heap.push(Reverse((key[u], u as u32)));
+                }
+                continue;
+            }
+            let k2 = k + (cost << KEY_SHIFT) + 1 + (w[2] as i64 >> 3);
+            if k2 < key[u]
+                || (k2 == key[u] && dn[u] < 8 && tie(v) < tie(step(u, dn[u])))
+            {
+                key[u] = k2;
+                dn[u] = (d + 4) & 7;
+                heap.push(Reverse((k2, u as u32)));
+            }
+        }
+    }
+    // The area drained through each node: summed back down the tree, from the
+    // highest settled node to the lowest.
+    let mut ar: Vec<i64> = (0..nn)
+        .map(|v| {
+            if flags[v] & flag::SEED != 0 {
+                g.seed_area[v]
+            } else {
+                g.cell_area
+            }
+        })
+        .collect();
+    for &v in ord.iter().rev() {
+        let v = v as usize;
+        if flags[v] & flag::SEED != 0 || dn[v] >= 8 {
+            continue;
+        }
+        let u = step(v, dn[v]);
+        if flags[u] & (flag::SEED | flag::SEA) == 0 {
+            ar[u] += ar[v];
+        }
+    }
+    Climb {
+        key,
+        down: dn,
+        area: ar,
+        order: ord,
+    }
+}
