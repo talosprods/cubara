@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::basin::Basin;
-use super::land::LandField;
+use super::land::{LandField, LandSampler};
 use super::level::compute_window;
 use super::node::{MapNode, NodeGrid};
 use super::river_line::LineEnv;
@@ -148,9 +148,10 @@ impl<S: Steepness> RegionBuilder<S> {
             let (qx, qz, qw, qh) = window.parent_rect();
             Some(self.patch(window.level - 1, qx, qz, qw, qh))
         };
+        let sampler = LandSampler::new(&self.land);
         let env = LineEnv {
             seed: self.seed,
-            land: &self.land,
+            land: &sampler,
             steep: &self.steep,
         };
         compute_window(&env, window, parent.as_ref())

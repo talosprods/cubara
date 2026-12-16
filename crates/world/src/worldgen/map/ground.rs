@@ -209,7 +209,7 @@ pub fn fit_plane(
     sp: f64,
     x: f64,
     z: f64,
-    at: &mut dyn FnMut(i64, i64) -> GroundNode,
+    at: &mut impl FnMut(i64, i64) -> GroundNode,
 ) -> (f64, bool) {
     let (cx, cz) = ((x / sp).floor() as i64, (z / sp).floor() as i64);
     let (mut w, mut sx, mut sz, mut sh) = (1e-12, 0.0, 0.0, 0.0);

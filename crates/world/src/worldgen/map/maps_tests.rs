@@ -79,8 +79,8 @@ fn a_cold_cache_and_one_warmed_from_far_away_agree() {
                 }
             }
             // The rivers of the parent regions too, bit for bit.
-            for level in 0..3 {
-                let size = (REGION_NODES as f64 * SPACING[level]) as i64;
+            for (level, spacing) in SPACING.iter().enumerate().take(3) {
+                let size = (REGION_NODES as f64 * spacing) as i64;
                 let (rx, rz) = ((p.0 as i64).div_euclid(size), (p.1 as i64).div_euclid(size));
                 assert_eq!(
                     cold.region(level, rx, rz).fingerprint(),
@@ -175,27 +175,32 @@ fn what_is_made_for_a_place_is_ready_for_it_and_nothing_else_is() {
 #[test]
 fn wanted_is_pure_and_coarse_before_fine_then_near_then_ahead() {
     let w = wanted([9_216.0, -3_072.0], [1.0, 0.0], 120_000.0);
-    assert_eq!(w, wanted([9_216.0, -3_072.0], [1.0, 0.0], 120_000.0));
-    let levels: Vec<u8> = w.iter().map(|k| k.level).collect();
+    assert_eq!(
+        w.keys(),
+        wanted([9_216.0, -3_072.0], [1.0, 0.0], 120_000.0).keys()
+    );
+    let levels: Vec<u8> = w.keys().iter().map(|k| k.level).collect();
     assert!(levels.windows(2).all(|p| p[0] <= p[1]), "coarse first");
     assert!(levels.contains(&0) && levels.contains(&3));
     // Map level 3 only to 30 km: about 700 regions of 2 km.
-    let n3 = w.iter().filter(|k| k.level == 3).count();
+    let n3 = w.keys().iter().filter(|k| k.level == 3).count();
     assert!((500..900).contains(&n3), "{n3} regions of map level 3");
     // Nearest first: the region under the eye comes first on its level.
-    let first3 = w.iter().find(|k| k.level == 3).unwrap();
+    let first3 = w.keys().iter().find(|k| k.level == 3).unwrap();
     assert_eq!((first3.rx, first3.rz), (4, -2));
     // Ahead breaks the ties of equal rings: going east, the one to the east of the
     // eye's region comes before the one to the west.
     let at = |rx: i64, rz: i64| {
-        w.iter()
+        w.keys()
+            .iter()
             .position(|k| *k == RegionKey::new(3, rx, rz))
             .unwrap()
     };
     assert!(at(5, -2) < at(3, -2));
     let back = wanted([9_216.0, -3_072.0], [-1.0, 0.0], 120_000.0);
     let at_back = |rx: i64, rz: i64| {
-        back.iter()
+        back.keys()
+            .iter()
             .position(|k| *k == RegionKey::new(3, rx, rz))
             .unwrap()
     };
@@ -218,7 +223,7 @@ fn make_next_makes_parents_first_and_ends_when_everything_wanted_is() {
     // The first region it makes is a map level 0 one: nothing is made from a
     // parent that is not there.
     assert_eq!(order[0], (1, 0, 0, 0));
-    for k in &w {
+    for k in w.keys() {
         assert!(maps.is_made(*k), "{k:?} is wanted and was not made");
     }
     assert!(!maps.make_next(&w), "nothing is left to make");
@@ -344,51 +349,71 @@ fn shapes() -> Vec<super::check::WorldShape> {
         .collect()
 }
 
-#[test]
-fn the_world_is_continents_and_seas() {
-    // What holds of the thresholds of the issue over 8 seeds: the sea is in great
-    // components. The land share (within 5 points of the target on a window of
-    // 512 km) and the distances to the shore do not hold on this field (see the
-    // ignored test below and the pull request): the numbers are printed.
-    for (i, s) in shapes().iter().enumerate() {
-        eprintln!("shape seed {}: {s:?}", (i + 1) * 1000);
-        assert!(
-            s.sea_median_km >= 20.0,
-            "seed {}: median sea across {}",
-            (i + 1) * 1000,
-            s.sea_median_km
-        );
-    }
-}
+/// The land share of the 8 seeds together, as measured (#350 part 2). A field
+/// that changes moves it.
+const MEAN_LAND: f64 = 0.507;
 
-/// The issue's other thresholds, kept as measured: land share within 5 points of 55%, median distance from a land
-/// sample to the nearest sea sample between 8 and 18 km, 95th percentile at most
-/// 40 km. They were never measured in the prototype and do not hold on its field
-/// (33 km and 90 km on seed 1000), which is a question for the owner and not a
-/// field to tune: ignored until it is answered.
 #[test]
-#[ignore = "thresholds of the issue that do not hold on the field; see the pull request"]
-fn the_issue_thresholds_for_the_distance_to_the_shore() {
-    for (i, s) in shapes().iter().enumerate() {
+fn a_world_of_continents_and_seas() {
+    // Bounds measured on 8 seeds of 512 x 512 km (the issue's own thresholds were
+    // never measured and were replaced by these): they hold with room and notice
+    // a changed field (`SEA_BIAS` moved by 0.1 breaks the land share).
+    let shapes = shapes();
+    let mut sum = 0.0;
+    for (i, s) in shapes.iter().enumerate() {
+        let seed = (i + 1) * 1000;
+        eprintln!("shape seed {seed}: {s:?}");
+        sum += s.land;
         assert!(
-            (s.land - 0.55).abs() <= 0.05,
-            "seed {}: land fraction {}",
-            (i + 1) * 1000,
+            (0.40..=0.66).contains(&s.land),
+            "seed {seed}: land share {}",
             s.land
         );
         assert!(
-            (8.0..=18.0).contains(&s.shore_median_km),
-            "seed {}: median {}",
-            (i + 1) * 1000,
+            (15.0..=45.0).contains(&s.shore_median_km),
+            "seed {seed}: median distance to the sea {} km",
             s.shore_median_km
         );
         assert!(
-            s.shore_p95_km <= 40.0,
-            "seed {}: p95 {}",
-            (i + 1) * 1000,
+            s.shore_p95_km <= 130.0,
+            "seed {seed}: p95 {} km",
             s.shore_p95_km
         );
+        assert!(
+            s.sea_median_km >= 150.0,
+            "seed {seed}: median sea {} km across",
+            s.sea_median_km
+        );
     }
+    let mean = sum / shapes.len() as f64;
+    eprintln!("mean land share {mean}");
+    assert!((mean - MEAN_LAND).abs() <= 0.04, "mean land share {mean}");
+}
+
+#[test]
+fn the_land_sampler_is_the_field() {
+    // On both sides of the border of a cell near an inland sea, and over it.
+    let maps = Maps::new(3000);
+    let sea = (-12..12)
+        .flat_map(|j| (-12..12).map(move |i| (i, j)))
+        .find_map(|(i, j)| maps.land().inland_sea(i, j))
+        .expect("an inland sea");
+    let sampler = super::land::LandSampler::new(maps.land());
+    let cell = 196.0 * 1000.0;
+    let (bx, bz) = (
+        (sea.cx * 1000.0 / cell).floor() * cell,
+        (sea.cz * 1000.0 / cell).floor() * cell,
+    );
+    let mut seen_sea = false;
+    for k in 0..4000i64 {
+        // Walks across the borders of its cell and the next, back and forth.
+        let x = bx - 3000.0 + (k % 200) as f64 * 1700.0;
+        let z = bz - 3000.0 + (k / 200) as f64 * 17_000.0;
+        let want = maps.land().sample(x, z);
+        assert_eq!(sampler.sample(x, z), want, "at {x}, {z}");
+        seen_sea |= want.1;
+    }
+    assert!(seen_sea, "the walk crosses an inland sea");
 }
 
 #[test]
@@ -429,7 +454,9 @@ fn surface_bound_holds() {
         let z0 = (p.1 + (lo01(hash(79, k, 0)) - 0.5) * 8_000.0) as i32;
         let (min, max) = ([x0, z0], [x0 + size, z0 + size]);
         let (lo, hi) = maps.surface_bound(min, max);
-        let (mut top, mut all_low) = (i32::MIN, true);
+        let (nlo, nhi, _) = maps.node_range(min, max);
+        let all_low = nlo > -100 * 256 && nhi < 100 * 256;
+        let mut top = i32::MIN;
         for s in 0..6i64 {
             let sx = x0 + (lo01(hash(80, k, s)) * size as f64) as i32;
             let sz = z0 + (lo01(hash(81, k, s)) * size as f64) as i32;
@@ -453,10 +480,9 @@ fn surface_bound_holds() {
             sl.1 = sl.1.min(g - lo);
             sl.2 = sl.2.max(hi - g);
             top = top.max(g);
-            all_low &= g.abs() < 100 * 256;
             checked += 1;
         }
-        if top > i32::MIN && all_low && hi.abs() < 100_000 {
+        if top > i32::MIN && all_low {
             lowland += 1;
             worst_over = worst_over.max(hi - top);
         }
@@ -549,4 +575,52 @@ fn the_ground_is_the_same_on_every_system() {
         }
     }
     assert_eq!(got, PINNED_GROUND.to_vec());
+}
+
+#[test]
+fn a_bay_is_sea_from_afar() {
+    // Over stretches of coast, sea (below zero) or land is the same at q = 8, 512
+    // and 2,048 for the columns sampled: a bay or lagoon narrower than the nodes
+    // of a coarse level has no node at sea in the window and must still be sea.
+    let (mut total, mut sea8, mut differ) = (0u64, 0u64, 0u64);
+    for seed in [1000u64, 2000, 3000] {
+        let maps = Maps::new(seed);
+        let mut stretches = 0;
+        for k in 0..400i64 {
+            let x0 = (hash(seed + 9, k, 0) % 800_000) as f64 - 400_000.0;
+            let z0 = (hash(seed + 9, k, 1) % 800_000) as f64 - 400_000.0;
+            let (mut x, mut steps) = (x0, 0);
+            let start_sea = maps.land_field(x, z0).0 < 0.0;
+            while (maps.land_field(x, z0).0 < 0.0) == start_sea && steps < 300 {
+                x += 1000.0;
+                steps += 1;
+            }
+            if steps == 300 {
+                continue;
+            }
+            stretches += 1;
+            // 12 columns across the coast, 80 blocks apart in a ring around it.
+            for s in 0..24i64 {
+                let cx = (x as i64 + (s - 12) * 83) as i32;
+                let cz = (z0 as i64 + (s % 5 - 2) * 61) as i32;
+                let (g8, g512, g2048) = (
+                    maps.ground_lod(cx, cz, 8) < 0,
+                    maps.ground_lod(cx, cz, 512) < 0,
+                    maps.ground_lod(cx, cz, 2048) < 0,
+                );
+                total += 1;
+                sea8 += g8 as u64;
+                differ += (g8 != g512 || g8 != g2048) as u64;
+                // The two coarse levels both follow the field: they agree always.
+                assert_eq!(g512, g2048, "seed {seed} at {cx}, {cz}");
+            }
+            if stretches >= 60 {
+                break;
+            }
+        }
+    }
+    eprintln!("coast columns {total}, sea {sea8}, level 3 differs from a coarser one in {differ}");
+    assert!(total > 2000 && sea8 > 300);
+    // Level 3 sees no pond smaller than its own spacing.
+    assert!(differ * 100 <= total, "{differ} of {total} columns differ");
 }

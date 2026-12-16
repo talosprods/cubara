@@ -261,7 +261,7 @@ pub fn sites<S: Steepness>(b: &mut RegionBuilder<S>) -> Vec<(usize, i64, i64)> {
 }
 
 /// What a square of the world looks like from above, measured on a grid of
-/// samples of the land field (#350 part 2, `the_world_is_continents_and_seas`).
+/// samples of the land field (#350 part 2, `a_world_of_continents_and_seas`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WorldShape {
     /// Land samples as a fraction of all.

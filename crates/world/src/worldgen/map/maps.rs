@@ -21,11 +21,12 @@
 //! **Heights out** are integers: the floor of 1/256 block above sea level, taken
 //! once, at the end.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use super::cache::{Cache, Lookup, MakerGuard, RegionKey, KEEP};
 use super::ground::{fit_plane, Ground, GroundNode, Made, BOUND_LEVELS};
-use super::land::LandField;
+use super::land::{LandField, LandSampler};
 use super::level::compute_window;
 use super::region::{assemble_patch, cut_region, Region};
 use super::river_line::LineEnv;
@@ -150,9 +151,10 @@ impl Maps {
                 self.region(level - 1, rx, rz)
             }))
         };
+        let sampler = LandSampler::new(&self.land);
         let env = LineEnv {
             seed: self.seed,
-            land: &self.land,
+            land: &sampler,
             steep: &self.steep,
         };
         let g = compute_window(&env, &window, parent.as_ref());
@@ -242,6 +244,7 @@ impl Maps {
             nx,
             nz,
             cells,
+            land: LandSampler::new(&self.land),
         }
     }
 
@@ -269,10 +272,29 @@ impl Maps {
     /// Make the first of `wanted` that nobody has made or is making, its parents
     /// first. Any thread may call it. True if it made a region, false if there
     /// was nothing for it to do (everything is made, or being made by others).
-    pub fn make_next(&self, wanted: &[RegionKey]) -> bool {
-        for &key in wanted {
-            if self.cache.state(key).is_some() {
-                continue;
+    ///
+    /// The list has a cursor that steps over what is made and never goes back, so
+    /// with everything made this is one atomic load (a new list is made when the
+    /// eye moves on).
+    pub fn make_next(&self, wanted: &Wanted) -> bool {
+        let start = wanted.next.load(Ordering::Relaxed);
+        if start >= wanted.keys.len() {
+            return false;
+        }
+        let mut in_front = true;
+        for (i, &key) in wanted.keys.iter().enumerate().skip(start) {
+            match self.cache.state(key) {
+                Some(true) => {
+                    if in_front {
+                        wanted.next.fetch_max(i + 1, Ordering::Relaxed);
+                    }
+                    continue;
+                }
+                Some(false) => {
+                    in_front = false;
+                    continue;
+                }
+                None => in_front = false,
             }
             if let Some(k) = self.first_makeable(key) {
                 self.made(k);
@@ -343,7 +365,7 @@ fn regions_for_area(level: usize, min: [i32; 2], max: [i32; 2]) -> Vec<RegionKey
 /// the view distance in blocks. Map level 3 is needed to 30 km, map level 2 to
 /// 90 km, levels 1 and 0 to `reach` (§12.7); the parents these need are made by
 /// [`Maps::make_next`] as it goes, so they need not be listed.
-pub fn wanted(eye: [f64; 2], heading: [f64; 2], reach: f64) -> Vec<RegionKey> {
+pub fn wanted(eye: [f64; 2], heading: [f64; 2], reach: f64) -> Wanted {
     const REACH: [f64; LEVELS] = [f64::INFINITY, f64::INFINITY, 90_000.0, 30_000.0];
     let hl = (heading[0] * heading[0] + heading[1] * heading[1]).sqrt();
     let mut out: Vec<(usize, i64, i64, RegionKey)> = vec![];
@@ -387,7 +409,34 @@ pub fn wanted(eye: [f64; 2], heading: [f64; 2], reach: f64) -> Vec<RegionKey> {
         }
     }
     out.sort();
-    out.into_iter().map(|t| t.3).collect()
+    Wanted::new(out.into_iter().map(|t| t.3).collect())
+}
+
+/// The regions a view needs, in the order they should be made, with a cursor
+/// that [`Maps::make_next`] moves over what is made. One list per position of the
+/// eye: when it moves on, make a new one.
+#[derive(Debug)]
+pub struct Wanted {
+    keys: Vec<RegionKey>,
+    next: AtomicUsize,
+}
+
+impl Wanted {
+    pub fn new(keys: Vec<RegionKey>) -> Self {
+        Self {
+            keys,
+            next: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn keys(&self) -> &[RegionKey] {
+        &self.keys
+    }
+
+    /// How many of the first keys are known to be made.
+    pub fn done(&self) -> usize {
+        self.next.load(Ordering::Relaxed)
+    }
 }
 
 /// The maps a [`View`] reads its land field and steepness from: borrowed, or a
@@ -417,6 +466,7 @@ pub struct View<'a> {
     nx: usize,
     nz: usize,
     cells: Vec<Arc<Made>>,
+    land: LandSampler<'a>,
 }
 
 impl View<'_> {
@@ -436,19 +486,31 @@ impl View<'_> {
             .node(i.rem_euclid(r) as usize, j.rem_euclid(r) as usize)
     }
 
-    /// The ground at a column of this view's map level, in blocks, with no rise.
-    fn ground_blocks(&self, x: f64, z: f64) -> f64 {
+    /// The ground at a column of this view's map level, in blocks, with no rise,
+    /// and the land field there if it was asked for.
+    ///
+    /// Map level 3 asks the field only at a coast (a node at sea in the window).
+    /// The coarse levels always: a bay or a lagoon narrower than about 1.6
+    /// spacings has no node at sea in the window and would be drawn as land,
+    /// turning to water at the switch to map level 3. Where the field says sea
+    /// the sea floor is the answer, whatever the nodes say.
+    fn ground_parts(&self, x: f64, z: f64) -> (f64, Option<f64>) {
         let (t, coast) = fit_plane(SPACING[self.level], x, z, &mut |i, j| self.node(i, j));
-        if !coast {
-            return t;
+        if !coast && self.level == 3 {
+            return (t, None);
         }
-        // At the coast and at sea the sea floor follows the land field.
-        let k = self.maps.land.sample(x, z).0;
+        let k = self.land.sample(x, z).0;
         if k < 0.0 {
-            k * SEA_FLOOR_PER_FIELD
+            (k * SEA_FLOOR_PER_FIELD, Some(k))
+        } else if coast {
+            (t.max(0.3), Some(k))
         } else {
-            t.max(0.3)
+            (t, Some(k))
         }
+    }
+
+    fn ground_blocks(&self, x: f64, z: f64) -> f64 {
+        self.ground_parts(x, z).0
     }
 
     /// The ground of this view's map level at a column, in 1/256 block above sea
@@ -462,14 +524,11 @@ impl View<'_> {
     /// 1 stands in for 2 and for 3.
     pub fn ground_lod(&self, x: i32, z: i32) -> i32 {
         let (fx, fz) = (x as f64, z as f64);
-        let mut g = self.ground_blocks(fx, fz);
-        if self.level < 3 {
-            let k = self.maps.land.sample(fx, fz).0;
-            // Only where it is land: a sea floor is the field's.
-            if k >= 0.0 {
-                for l in self.level..3 {
-                    g += RISE[l] * self.maps.steep.steep(l + 1, fx, fz, k) * SPACING[l];
-                }
+        let (mut g, k) = self.ground_parts(fx, fz);
+        // The rise only where it is land: a sea floor is the field's.
+        if let Some(k) = k.filter(|&k| k >= 0.0 && self.level < 3) {
+            for l in self.level..3 {
+                g += RISE[l] * self.maps.steep.steep(l + 1, fx, fz, k) * SPACING[l];
             }
         }
         (g * 256.0).floor() as i32
@@ -501,6 +560,32 @@ impl Maps {
     /// so only upward); a square with sea in it reaches down to `SEA_FLOOR_MIN`.
     /// `surface_bound_holds` is the judge.
     pub fn surface_bound(&self, min: [i32; 2], max: [i32; 2]) -> (i32, i32) {
+        let (lo, hi, wet) = self.node_range(min, max);
+        widen(bound_level(min, max), lo, hi, wet)
+    }
+
+    /// The lowest and highest node (1/256 block) of the squares of the bound's map
+    /// level that cover the area and the nodes a fit reads around it, and whether
+    /// any is at sea: what [`surface_bound`](Self::surface_bound) widens.
+    pub fn node_range(&self, min: [i32; 2], max: [i32; 2]) -> (i32, i32, bool) {
+        self.node_range_in(min, max, &|k| Some(self.made(k)))
+            .expect("made on demand")
+    }
+
+    /// [`surface_bound`](Self::surface_bound) from the regions that are made and
+    /// nothing else: `None` if one it needs is not. Never makes a region and never
+    /// waits, so the render thread may call it.
+    pub fn surface_bound_known(&self, min: [i32; 2], max: [i32; 2]) -> Option<(i32, i32)> {
+        let (lo, hi, wet) = self.node_range_in(min, max, &|k| self.cache.peek(k))?;
+        Some(widen(bound_level(min, max), lo, hi, wet))
+    }
+
+    fn node_range_in(
+        &self,
+        min: [i32; 2],
+        max: [i32; 2],
+        get: &dyn Fn(RegionKey) -> Option<Arc<Made>>,
+    ) -> Option<(i32, i32, bool)> {
         let level = bound_level(min, max);
         let sp = SPACING[level];
         let r = REGION_NODES as i64;
@@ -525,7 +610,7 @@ impl Maps {
         for sj in j0.div_euclid(side)..=j1.div_euclid(side) {
             for si in i0.div_euclid(side)..=i1.div_euclid(side) {
                 let (ni, nj) = (si * side, sj * side);
-                let made = self.made(RegionKey::new(level, ni.div_euclid(r), nj.div_euclid(r)));
+                let made = get(RegionKey::new(level, ni.div_euclid(r), nj.div_euclid(r)))?;
                 let (li, lj) = (ni.rem_euclid(r) as usize, nj.rem_euclid(r) as usize);
                 let (a, b, w) = if k == 0 {
                     let n = made.ground.nodes[lj * REGION_NODES + li][2];
@@ -538,18 +623,23 @@ impl Maps {
                 wet |= w;
             }
         }
-        let spread = (hi - lo) as f64;
-        let (low, high) = (
-            lo as f64 - OVERSHOOT * spread,
-            hi as f64 + OVERSHOOT * spread + CLIMB[level] * 256.0,
-        );
-        let low = if wet {
-            low.min(SEA_FLOOR_MIN * 256.0)
-        } else {
-            low
-        };
-        (low.floor() as i32, high.ceil() as i32)
+        Some((lo, hi, wet))
     }
+}
+
+/// The bound from the nodes: widened for the plane and for the finer levels.
+fn widen(level: usize, lo: i32, hi: i32, wet: bool) -> (i32, i32) {
+    let spread = (hi - lo) as f64;
+    let (low, high) = (
+        lo as f64 - OVERSHOOT * spread,
+        hi as f64 + OVERSHOOT * spread + CLIMB[level] * 256.0,
+    );
+    let low = if wet {
+        low.min(SEA_FLOOR_MIN * 256.0)
+    } else {
+        low
+    };
+    (low.floor() as i32, high.ceil() as i32)
 }
 
 /// How far the fitted plane may lie outside the nodes it is fitted through, as a
@@ -557,12 +647,15 @@ impl Maps {
 /// the real worst case and this keeps clear of it.
 const OVERSHOOT: f64 = 0.6;
 /// The most the finer levels climb above a map level's nodes inside one cell, in
-/// blocks, per map level: for each finer level `m`, its dearest stream (the plain
-/// steepness at its hilliest, 1.95 times the table, with the random part of the
-/// cost on top) over the distance to the parent's river, which is at most one
-/// spacing of the level above. Derived from the *plain* land: ranges (#351)
-/// change `steepness.rs` and must give the maximum steepness this is built from
-/// (open: nothing supplies it yet).
+/// blocks, per map level: for each finer level `m`, its stream's steepness (the
+/// plain table, with the random part of the cost on top) over half a spacing of
+/// the level above, the distance a cell's ground lies from the parent's river.
+/// Chosen, not derived to the worst case: the hilliest land (1.95 times the
+/// table) and the whole spacing would give 3 times this, and put the bound of a
+/// lowland area over 128 blocks above its ground, which the issue forbids;
+/// `surface_bound_holds` measures that nothing reaches this high on plain land.
+/// Ranges (#351) change `steepness.rs` and must supply the maximum steepness
+/// this is built from (open: nothing supplies it yet).
 const CLIMB: [f64; LEVELS] = climb_table();
 
 const fn climb_table() -> [f64; LEVELS] {
@@ -572,7 +665,7 @@ const fn climb_table() -> [f64; LEVELS] {
         let mut m = level + 1;
         while m < LEVELS {
             out[level] +=
-                super::steepness::PLAIN[m] * 1.95 * (1.0 + super::RANDOM_COST[m]) * SPACING[m - 1];
+                super::steepness::PLAIN[m] * (1.0 + super::RANDOM_COST[m]) * 0.5 * SPACING[m - 1];
             m += 1;
         }
         level += 1;
