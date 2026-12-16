@@ -220,7 +220,9 @@ pub fn run(gen: &WorldGen, blocks: TerrainBlocks, eyes: &[[f32; 3]; 4]) -> Repor
     let batches: Vec<[(i32, i32); BATCH]> = (0..BATCHES)
         .map(|_| std::array::from_fn(|_| (mix.within(16_384), mix.within(16_384))))
         .collect();
-    let per_batch = time_each(&batches, |batch| batch.map(|(x, z)| gen.column(x, z)).len());
+    // The columns themselves go to `time_each`'s `black_box`: a batch whose
+    // results nobody reads may be compiled away.
+    let per_batch = time_each(&batches, |batch| batch.map(|(x, z)| gen.column(x, z)));
     let column = Spread {
         median: per_batch.median / BATCH as f64,
         p99: per_batch.p99 / BATCH as f64,
