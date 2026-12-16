@@ -1,0 +1,61 @@
+# Hand-over: the "game" lane (issue #350 part 3, #351 ranges)
+
+Repo worktree: `.claude/worktrees/w380`, branch `feat/350-game-uses-maps`, always `export CARGO_TARGET_DIR=$PWD/target.noindex`.
+Binding briefs: `lead/scratch/briefs-1216/{common,maps3}.md`, `lead/agent-rules.md`. Rules in short: cargo only via `lead/cargo-serial`, GPU runs via `lead/gpu-serial`, one command per call; no `--bench` for timings (lead measures; my ignored tests and `--bench walk` are sanctioned); no window unless HID idle >= 10 min (`ioreg -c IOHIDSystem`), use `--world <fresh dir>`; never touch saves/ or settings.ron; no absolute paths/real names/the classic voxel game's name in repo; commit messages end `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`; PR body via `--body-file`, ending `🤖 Generated with [Claude Code](https://claude.com/claude-code)`; never merge/close issues; `sed -i ''` on the Mac. Bless no golden/pin silently; list every moved pin in the PR with its reason. Status line at top of `lead/scratch/status/game.md` every 5 min (`HH:MM | doing | why it helps | next`).
+
+## What stands (commits, newest first)
+- 2fae798 WIP: mesh workers help the far queue (part A). Compiles (`cargo-serial check -p cubara --bin cubara`). Done: `mesh.rs` Job = Mesh | Help(hook), `HelpHook`, `HelpOffers` (`MeshPool::help_offers()`), `pump_regions` is a hook; `far_streaming.rs` `run_work`/`try_job` split from the worker loop, `HelpState`, `Pool::with_helpers(offers, slow)`, `offer_help()` called from `ask`/`ask_envelope` (at most workers-1 helpers, same queue so nearest first). NOT done: `with_helpers` is never called (FarStreaming needs the MeshPool's `help_offers()` from NodeStreaming and wire it in main.rs/flight.rs), no tests, nothing run.
+- 215fa00 world.rs tests: fixed heights replaced by `sky_over(world,x,z)` / `surface_height`, `find_a_log` searches round the ground. NOT RUN after the edit.
+- a219fbd `NodeStreaming::update_lapped` calls `maps.follow` (every caller), pumps idle mesh workers when a new list is made.
+- 91d8afa idle mesh workers make the eye's region list (no timer); test `idle_mesh_workers_make_the_regions_of_the_list` (seen red: send removed -> 60 s timeout).
+- b5d3cc6 `footprint_samples(q)` rule in `far.rs` (one definition in `footprint_mean`), fit nodes read by index in `View::ground_parts` (bit-identical).
+- 7b9f2e2 ignored measurements in `crates/app/src/worldgen_cost.rs` (run: `target.noindex/release/deps/cubara-<hash> <name> --ignored --nocapture`; names `what_a_node_job_reads_one_column_at_a_time`, `what_a_far_patch_reads`, `what_one_far_sample_costs`, `l6_patches_for_a_profiler`).
+- 7b7179b, 3254b88, a9767a6, e3c3560: `Maps::follow/prepare/prepare_ground`, per-world shared `Maps` (server world, client replica, far generators), one tile per node job (`WorldSnapshot::tiled_for`, `Tile::covers`), tile for dense level-3 far patches (`TILED_LOD_QUAD=16`), `maps_bound` lower bound `max(lo+pit, SEA_LEVEL-1)` (fixed far double draw of water under the voxel hole; test `far_water_inside_the_hole_is_not_drawn`).
+- Earlier in the branch: spawn rings in `crates/server/src/lib.rs`, nothing-grows-under-water in `layer_at`, merge of main/#526/#529/#528/#530.
+Tests added (all passed when written; seen red by mutation): `a_worker_prepares_what_its_job_reads`, `the_list_follows_the_eye_by_level_3_regions`, `a_prepared_node_is_read_without_making_a_region`, `a_node_job_reads_no_single_column_and_builds_the_same_node`, `a_column_over_made_regions_makes_none`, `a_far_patch_reads_its_ground_in_bulk`, `far_water_inside_the_hole_is_not_drawn`, `idle_mesh_workers_make_the_regions_of_the_list`. Ignored report: `footprint_samples_report` in far.rs.
+Mutations seen red: `prepare_node` no-op + frozen `follow`; tile removed in `tiled_for` (10,491 single reads); `lod()` tile disabled; `maps_bound` max neutralised; region pump send removed. Not yet mutated: `made_by_others`.
+
+## What is left, in order
+A. Far patches on idle mesh workers (lead's rule: only when no near job and no region job waits; at most workers-1 at once; helpers take from the far queue nearest first so no patch twice; `FAR_SHARE` thread budget unchanged; flights unchanged). Wire `with_helpers`; test seen red with helping removed; test that a near job arriving during far work waits at most one patch. Then build `cubara-speel5`, run `--bench walk --seconds 5` via gpu-serial, send the COLD START line to lead (lead expects about main's 6.9 s).
+B. Land field on a lattice for map levels 1 and 2: values at corners of world-aligned cells (one node cell: 256 blocks level 2, 2048 level 1, so a patch needs <= 129x129 points), one bilinear `mix` used by single sample and patch, corner table once per patch; `relief` in the rise may read the same table if smooth (measure). Prove with counts (coast shift and height p99/max in px at the draw distance) under 0.25 px. Do not merge the rock branch (feat/519-rock `maps.rs`: `fold_at`, `fold_mix`, corner table in `tile()`), copy the idea.
+C. Red tests and pins once, with A and B in. FIRST `the_drawn_height_is_within_a_pixel_of_the_ground` (far.rs, slow): decides whether the sample rule stays. Fix by rule, bless nothing.
+D. Then: slow tests (> 60 s debug) get smaller cases; mutation table for the PR (including `made_by_others`); `--bench reload --overlap` at the end (lead measures); slow-machine flight; remove `crates/server/examples/probe_spawn.rs`, `crates/world/examples/probe_{game,nodes,places}.rs` before the PR (copies in `lead/scratch/handover/game-probes/`); take the water in when #532 has landed (branch fix/water-depth owns water.rs / water.wgsl, do not touch); PR text with bench commands and the note that `CONTINENT_SEED_MIX` is provisional (owner decides where a world starts; leave origin as is).
+
+## Decisions from the lead (with reasons)
+1. Decision 5: workers make regions, not the frame. Cold start comes before red tests (owner sees a slow start).
+2. One tile per node job and per dense far patch (a single column costs 0.78 us vs 0.09 us in a tile).
+3. Samples rule lives in `footprint_mean` itself: `clamp(q/SPACING[lod_level(q)],1,4)` then one fit per two cells (at least 2 up to q 64, old grid for q <= 8); keep the cheapest under 0.25 px; bits may move, this PR raises the world version.
+4. More far workers: only after measuring; then idle mesh workers (part A).
+5. Idle mesh workers make cold regions without a timer.
+6. Do not move the exit gate; gameplay/look decisions (e.g. whether a start must be flat) are the owner's.
+7. Water lane separate. Mac window rule: HID idle >= 10 min.
+
+## The 45 red tests (game-world3.log, 779 s) and cause
+Origin ground is now 771 (mountain flank), so hard-coded y fail:
+- world.rs (edited in 215fa00, unverified): a_block_placed_high_in_the_sky_is_still_in_its_node, a_snapshot_does_not_see_edits_made_after_it_was_taken, chunk_at_reflects_a_placed_block, edited_chunk_at_materializes_even_when_fully_empty, placing_and_breaking_override_terrain, raycast_down_hits_the_terrain_surface, worlds_are_independent, a_broken_log_stays_broken_after_a_reload, an_untouched_tree_in_a_dirty_chunk_is_not_an_edit (log search). Still open there: certainly_solid_is_what_a_coarse_node_draws, coarse_tops_are_the_surface (columns need the sky/pit rule), region_mesh_output_is_stable (pin).
+- worldgen/mod.rs, origin height assumptions: surface_is_solid_and_the_block_above_is_air, terrain_layers_by_depth, trees_grow_and_are_solid, nothing_generates_above_the_highest_y (slow), the_surface_stays_inside_its_range, a_tree_stands_on_the_top_of_the_cell_that_draws_its_ground, a_tree_at_the_160m_edge_is_a_tree_on_both_sides_of_the_swap, a_new_world_starts_in_the_hills_with_mountains_in_view (mountain at (-320,0) is 839).
+- Mountain/cliff/pit places needed by rule (find via ranges, not numbers): mountains_have_cliffs, mountains_rise_in_ranges_with_hills_between, ground_faces_are_level_0s_risers, a_coarse_riser_is_made_of_level_0s_faces, a_cells_top_is_its_columns_mean_and_its_summit, a_coarse_cell_is_cave_only_where_all_its_ground_is, morph::{a_morphed_pit_is_closed_and_stands_on_its_parent, a_node_the_ground_does_not_reach_into_has_nothing_to_morph, level_0_stands_exactly_on_the_grid_within_the_near_field_in_true_distance, the_down_flights_pit_floor_turns_no_wall_over}, visibility::{the_links_of_a_node_are_those_of_what_it_draws, the_node_under_a_pits_floor_is_asked_for_when_its_parent_splits}, far::block_tests::a_wall_shows_what_level_0_shows_that_way, far::tests::the_height_bound_is_what_keeps_the_error_down (slow).
+- Water/coast needs a shore place (`shore_chunk` helper exists): far::water_tests::{a_wet_quad_carries_the_column_records_level, neighbouring_patches_agree_on_water_along_their_shared_edge, the_finest_quad_is_water_where_the_voxel_cell_is}, far::join_tests::the_far_water_meets_the_voxels_water_along_the_join, mesh::tests::{a_node_reads_the_water_its_neighbour_holds, a_sea_is_drawn_once_across_its_nodes}, worldgen::tests::the_flooded_fraction_of_a_4_km_square.
+- far::tests::building_a_part_of_the_view_selects_what_building_it_all_does: nothing splits for roughness now.
+- Pins that move legitimately (list in PR with reason, never bless silently): cross_platform_block_array_is_bit_identical, cross_platform_water_is_bit_identical, far::tests::select_output_is_pinned, world::tests::region_mesh_output_is_stable (new world/maps, and for far pins also the footprint sample rule).
+- Slow (> 60 s debug): a_finer_patchs_quads_divide_its_neighbours, no_gap_between_patches_of_any_level, the_drawn_height_is_within_a_pixel_of_the_ground, the_height_bound_is_what_keeps_the_error_down, level_0_stands_exactly_on_the_grid_near_the_eye, nothing_generates_above_the_highest_y.
+A second full run (game-world4.log) was ended midway for this hand-over; no new data.
+
+## Numbers
+COLD START (`--bench walk --seconds 5`, offscreen, far drawn / all loaded): main 6.89 / 9.90 s; before my work (cubara-nieuw) 20.88 / 33.31; speel3 (samples rule) 14.33 / 18.54; speel4 (+idle workers, follow for all) 15.56 / 19.78 (logs `lead/scratch/game-cold-*.log`). Remaining bound: one far thread, ~365 patches x 30 ms (main ~14.5).
+Window start in a fresh `--world` folder, two starts alike: near ground drawn ~5 s (was 28 s), 1411 nodes resident at 7 s (calibration child "benchmarking this PC" does not slow it).
+Far patch ms (L3/L6/L9/L12): before tile 158/49/1038/78; with tile 12/48/48/50; with index reads 12.4/44/50/52; with samples rule 12.0/33.9/30.6/25.2; main 34/11.8/12.5/14.8. L9 profile: ~43% plane fit, ~55% land-field gradient noise (part B).
+Node job ms L0/L1/L2/L3: before 3.3/6.9/12.9/5.1, after 0.4/1.7/1.9/2.6; single-column reads per job 6388/12156/24865/2115 -> 0.
+Sample rule error vs old 4x4 (max px at far end): q32 0.078, 64 0.078, 128 0.074, 256 0.099, 512 0.146, 1024 0.041, 2048 0.047, 4096 0.063.
+Sea vs land node count 0.45-0.85x, never > 1.5x.
+Findings reported earlier: spawn column feet 773 / surface 771 on a mountain flank (owner decides start flatness); darker rectangle in sea belongs to the water lane.
+
+## Commands
+- compile: `lead/cargo-serial check -p cubara --bin cubara`; tests: `lead/cargo-serial test -p cubara-world --lib -- <names>`; whole crate `... test -p cubara-world --lib --no-fail-fast > log` (~13 min).
+- release: `lead/cargo-serial build --release`, copy `target.noindex/release/cubara` to `lead/scratch/bench-1216/cubara-speelN`.
+- cold start: `cd lead; ./gpu-serial $PWD/scratch/bench-1216/cubara-speelN --bench walk --seconds 5 > scratch/game-cold-speelN.log; grep "COLD START" ...`
+- window start: `./gpu-serial <bin> --bench walk --window --world <fresh dir>/world --seconds 14`
+- measurements: `cargo-serial test --release -p cubara --bin cubara --no-run`, then `target.noindex/release/deps/cubara-<hash> what_a_far_patch_reads --ignored --nocapture`; sample report: `cargo-serial test --release -p cubara-world --lib footprint_samples_report -- --ignored --nocapture`.
+- profile: run `l6_patches_for_a_profiler` ignored, `sample <pid> 5 -file out.txt`.
+- architecture checks before pushing: `./scripts/check-architecture.sh && ./scripts/check-single-render-path.sh && ./scripts/check-benchmark-history.sh`.
+Scripts copied here: `game-walkshots.sh`, `game-probes/`.
