@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use cubara_render::{Leaving, MeshedNode, NodeId, Renderer};
 use cubara_voxel::{BlockRegistry, ChunkCoord};
-use cubara_world::mesh::{sort_batch, BuiltNode, MeshPool};
+use cubara_world::mesh::{job_order, sort_batch, BuiltNode, MeshPool};
 use cubara_world::node::{self, NodeKey};
 use cubara_world::visibility;
 use cubara_world::TerrainBlocks;
@@ -509,8 +509,9 @@ struct Unloads {
 struct Answered {
     /// Drawn nodes to drop now.
     unload: Vec<NodeId>,
-    /// Nodes to ask the pool for, in the order to ask.
-    load: Vec<NodeKey>,
+    /// Nodes to ask the pool for, each with the drawn node that waits for it,
+    /// in the order the pool works them ([`request_order`]).
+    load: Vec<(NodeKey, Option<NodeKey>)>,
 }
 
 /// [`NodeStreaming::leave_or_hold`]'s answer.
@@ -726,12 +727,15 @@ fn bare<S: BuildHasher>(node: NodeKey, resident: &HashSet<NodeKey, S>) -> bool {
 /// moment the old detail stays on screen, and where a hole of a pixel or two
 /// can flicker (#451's bench: the swap lag's p99 rose by half with the near
 /// field's added nodes).
+///
+/// Each with the swap it finishes, which the pool keeps the order by as the
+/// eye moves on ([`job_order`]).
 fn request_order<S: BuildHasher>(
     to_load: Vec<NodeKey>,
     resident: &HashSet<NodeKey, S>,
     held: &HashSet<NodeKey, S>,
     center: ChunkCoord,
-) -> Vec<NodeKey> {
+) -> Vec<(NodeKey, Option<NodeKey>)> {
     let waited_for = HeldBeside::new(held, center);
     // The drawn node a swap replaces: the parent its children replace, the
     // children's parent itself, or the held node a bare one is beside.
@@ -744,23 +748,10 @@ fn request_order<S: BuildHasher>(
             waited_for.nearest(n)
         }
     };
-    let (mut urgent, mut rest) = (Vec::new(), Vec::new());
-    for n in to_load {
-        match swap_of(n) {
-            Some(swap) => urgent.push((n, swap)),
-            None => rest.push(n),
-        }
-    }
-    urgent.sort_by_key(|&(n, swap)| {
-        (
-            node::node_dist_sq(swap, center),
-            swap,
-            node::node_dist_sq(n, center),
-            n,
-        )
-    });
-    node::sort_nearest_first(&mut rest, center);
-    urgent.into_iter().map(|(n, _)| n).chain(rest).collect()
+    let mut order: Vec<(NodeKey, Option<NodeKey>)> =
+        to_load.into_iter().map(|n| (n, swap_of(n))).collect();
+    order.sort_by_cached_key(|&(n, waits)| job_order(n, waits, center));
+    order
 }
 
 /// The `held` nodes as [`request_order`] asks about them: which held node a
@@ -2034,6 +2025,7 @@ impl NodeStreaming {
         self.frames_since_visibility += 1;
         if self.center != Some(center) {
             self.center = Some(center);
+            self.mesh_pool.set_eye(center);
             self.start_search(center);
         } else if self.visibility_stale
             && !self.searching
@@ -2067,10 +2059,17 @@ impl NodeStreaming {
     /// in it, and the tick that follows does not copy the world for it.
     pub fn invalidate(&mut self, world: &World, cc: ChunkCoord) {
         let node = NodeKey::containing(cc, 0);
-        self.mesh_pool.cancel(node);
+        self.mesh_pool.cancel([node]);
         let snapshot = Arc::new(world.snapshot());
-        self.mesh_pool
-            .request(&snapshot, &self.registry, &self.layer_of, node, self.blocks);
+        // Its own earlier mesh waits for it: what was just broken or placed
+        // is what the player looks at.
+        self.mesh_pool.request_waited(
+            &snapshot,
+            &self.registry,
+            &self.layer_of,
+            (node, Some(node)),
+            self.blocks,
+        );
     }
 
     /// Drop everything streamed from the world that was just replaced -- the
@@ -2102,9 +2101,7 @@ impl NodeStreaming {
         // them landed, so none is counted.
         self.swap_pending.clear();
         let in_flight: Vec<NodeKey> = self.mesh_pool.in_flight().collect();
-        for node in in_flight {
-            self.mesh_pool.cancel(node);
-        }
+        self.mesh_pool.cancel(in_flight);
         // What the old world's air joined says nothing about the new one's.
         self.links = Arc::new(HashMap::new());
         self.visible.clear();
@@ -2178,8 +2175,13 @@ impl NodeStreaming {
         // this search starts meshes the same world, and shares the one copy.
         let snapshot = Arc::new(world.snapshot());
         for node in load {
-            self.mesh_pool
-                .request(&snapshot, &self.registry, &self.layer_of, node, self.blocks);
+            self.mesh_pool.request_waited(
+                &snapshot,
+                &self.registry,
+                &self.layer_of,
+                node,
+                self.blocks,
+            );
         }
     }
 
@@ -2264,9 +2266,7 @@ impl NodeStreaming {
             .in_flight()
             .filter(|n| !self.visible.contains(n) && !replacing.contains(n))
             .collect();
-        for node in unwanted {
-            self.mesh_pool.cancel(node);
-        }
+        self.mesh_pool.cancel(unwanted);
         for &node in &unload_now {
             self.resident.remove(&node);
             self.veiled.remove(&node);
@@ -3557,7 +3557,10 @@ mod tests {
                     .into_iter()
                     .filter(|n| !resident.contains(n))
                     .collect();
-                let asked = request_order(to_load.clone(), &resident, &held, center);
+                let asked: Vec<NodeKey> = request_order(to_load.clone(), &resident, &held, center)
+                    .into_iter()
+                    .map(|(n, _)| n)
+                    .collect();
                 // What each held node waits for: what replaces it, and the
                 // bare nodes beside it (`can_unload`).
                 let swaps: Vec<Vec<NodeKey>> = held
@@ -3906,7 +3909,7 @@ mod tests {
         // the parent goes. Read from the pool and not from what is seen and
         // not drawn: a node nobody is meshing would never land, and waiting
         // for it would hold the parent for ever.
-        s.mesh_pool.cancel(below);
+        s.mesh_pool.cancel([below]);
         assert_eq!(s.release_held(&mut ()), vec![to_node_id(parent)]);
         assert!(!s.held.contains(&parent) && !s.resident.contains(&parent));
     }
@@ -4025,7 +4028,8 @@ mod tests {
         );
         assert!(s.held.contains(&coarse));
         for t in &tiles {
-            assert!(answered.load.contains(t), "{t:?} not asked for");
+            let asked = answered.load.iter().any(|(n, _)| n == t);
+            assert!(asked, "{t:?} not asked for");
         }
         for &t in &tiles[..63] {
             s.resident.insert(t);
@@ -4054,11 +4058,11 @@ mod tests {
         let world = Arc::new(World::new().snapshot());
         for &n in &answered.load {
             s.mesh_pool
-                .request(&world, &s.registry, &s.layer_of, n, s.blocks);
+                .request_waited(&world, &s.registry, &s.layer_of, n, s.blocks);
         }
         assert!(answered.load.len() > 1);
         s.take_answer(answer_of(&s, center, selected.iter().copied(), [seen]));
-        for n in &answered.load {
+        for (n, _) in &answered.load {
             assert!(
                 s.mesh_pool.is_in_flight(*n),
                 "{n:?} given up while held for"
@@ -4188,7 +4192,7 @@ mod tests {
             s.held.contains(&coarse),
             "let go before what may be seen was drawn"
         );
-        let mut load = answered.load.clone();
+        let mut load: Vec<NodeKey> = answered.load.iter().map(|(n, _)| *n).collect();
         load.sort();
         let mut want = seen.to_vec();
         want.sort();
@@ -6322,7 +6326,10 @@ mod tests {
         let mut to_load: Vec<NodeKey> = children_a.iter().chain(&children_b).copied().collect();
         to_load.extend([merged, beside_held]);
         to_load.extend(frontier);
-        let order = request_order(to_load.clone(), &resident, &held, center);
+        let order: Vec<NodeKey> = request_order(to_load.clone(), &resident, &held, center)
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
         assert_eq!(order.len(), to_load.len());
         let set: HashSet<NodeKey> = order.iter().copied().collect();
         assert_eq!(set.len(), order.len(), "a node asked for twice");
@@ -7007,7 +7014,7 @@ mod tests {
                     }
                     asked = to_load.len();
                     let snapshot = Arc::new(world.snapshot());
-                    for n in to_load {
+                    for (n, _) in to_load {
                         let job = *jobs.entry(n).or_insert_with(|| {
                             let began = Instant::now();
                             let built = build_node_shared(

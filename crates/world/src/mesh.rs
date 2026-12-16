@@ -17,9 +17,9 @@
 
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
 use cubara_voxel::{
@@ -27,7 +27,7 @@ use cubara_voxel::{
     MeshContext, MorphColumns, NodeChunk, ParentFaces, ParentView,
 };
 
-use crate::node::{desired_nodes, NodeKey, RingSchedule};
+use crate::node::{desired_nodes, node_dist_sq, NodeKey, RingSchedule};
 use crate::worldgen::TreeSite;
 use crate::{TerrainBlocks, WorldSnapshot};
 
@@ -1043,48 +1043,93 @@ pub fn mesh_nodes(
 /// `MeshContext`'s own convention) so this crate never has to name whatever
 /// GPU-side type actually owns the texture array — that stays the caller's
 /// business.
-type MeshJob = (
-    Arc<WorldSnapshot>,
-    Arc<BlockRegistry>,
-    Arc<dyn Fn(&str) -> u32 + Send + Sync>,
-    NodeKey,
-    // Resolved once by the caller and carried with the job, rather than each
-    // worker re-deriving it from the registry per node -- which is what this
-    // used to do, and which also had no way to know about structures.
-    TerrainBlocks,
-    // Which request this is -- see `MeshPool::in_flight`.
-    u64,
-);
-
-/// What a worker is asked: a node to mesh, or -- at a lower priority than any
-/// mesh job waiting -- to make the regions of the eye's list
-/// ([`MeshPool::pump_regions`]).
-enum Job {
-    Mesh(MeshJob),
-    /// Look at the [`Bulletin`]: new background work was offered.
-    Wake,
+struct MeshJob {
+    world: Arc<WorldSnapshot>,
+    registry: Arc<BlockRegistry>,
+    layer_of: Arc<dyn Fn(&str) -> u32 + Send + Sync>,
+    node: NodeKey,
+    /// Resolved once by the caller and carried with the job, rather than each
+    /// worker re-deriving it from the registry per node -- which is what this
+    /// used to do, and which also had no way to know about structures.
+    blocks: TerrainBlocks,
+    /// The drawn node that stays until this one is meshed, if there is one:
+    /// such a job comes before ground nothing waits for.
+    waits: Option<NodeKey>,
+    /// Which request this is -- see `MeshPool::in_flight`.
+    ticket: u64,
 }
 
-/// The background work offered to the workers, kept in one place that all of
-/// them read -- and not sent to each through the job channel, where a worker
-/// that was helping already took the copies meant for the others (seen in the
-/// game: one helper at a time, however many workers were idle).
+/// **The order mesh jobs are worked in**, for an eye in chunk `eye`: what a
+/// drawn node `waits` for before it can go, one such swap after another, the
+/// nearest first; then the rest, nearest first. The one place it is decided
+/// (Rule 5): the pool takes its jobs by it ([`MeshPool`]), and a measurement
+/// asks it what the game would do.
+pub fn job_order(node: NodeKey, waits: Option<NodeKey>, eye: ChunkCoord) -> impl Ord {
+    let swap = waits.unwrap_or(node);
+    (
+        waits.is_none(),
+        node_dist_sq(swap, eye),
+        swap,
+        node_dist_sq(node, eye),
+        node,
+    )
+}
+
+/// **The mesh jobs no worker has taken yet, and the help offered for when
+/// there are none**, under one lock: a waiting worker is woken by either.
 #[derive(Default)]
-struct Bulletin {
-    /// Counts the offers: a worker looks again when it has changed.
-    version: AtomicU64,
-    /// The hook worked before all others, and the others.
-    hooks: Mutex<(Option<HelpHook>, Vec<HelpHook>)>,
-    /// Mesh jobs sent and not yet taken: a helping worker leaves its help for
-    /// the channel while this is not 0.
-    pending: AtomicUsize,
+struct Waiting {
+    state: Mutex<WaitingState>,
+    wake: Condvar,
 }
 
-impl Bulletin {
+#[derive(Default)]
+struct WaitingState {
+    /// In no order: which one is next is [`take`](Self::take)'s.
+    jobs: Vec<MeshJob>,
+    /// The chunk the eye is in, as [`MeshPool::set_eye`] last said.
+    eye: Option<ChunkCoord>,
+    /// The background work offered, kept in one place that all workers read:
+    /// the hook worked before all others, and the others.
+    hooks: (Option<HelpHook>, Vec<HelpHook>),
+    /// Counts the offers: a worker looks again when it has changed.
+    offers: u64,
+    /// The pool is gone: the workers stop.
+    closed: bool,
+}
+
+impl WaitingState {
+    /// **The next job in [`job_order`], from where the eye is now** -- not
+    /// from where it was when the job was asked for. The queue used to be
+    /// worked in the order asked: a flight faster than the workers had a tail
+    /// of nodes behind the eye in front of every node round it, and what was
+    /// near came once the eye had passed it (2026-12-16).
+    ///
+    /// Looked for at every job taken, on the worker that takes it: a thousand
+    /// waiting jobs are a few microseconds of a worker, and the frame only
+    /// says where the eye is.
+    fn take(&mut self) -> Option<MeshJob> {
+        let eye = self.eye.unwrap_or(ChunkCoord::new(0, 0, 0));
+        let at = (0..self.jobs.len())
+            .min_by_key(|&i| job_order(self.jobs[i].node, self.jobs[i].waits, eye))?;
+        Some(self.jobs.swap_remove(at))
+    }
+
     /// The hooks in the order they are worked.
     fn list(&self) -> Vec<HelpHook> {
-        let hooks = self.hooks.lock().expect("bulletin");
-        hooks.0.iter().chain(&hooks.1).cloned().collect()
+        self.hooks.0.iter().chain(&self.hooks.1).cloned().collect()
+    }
+}
+
+impl Waiting {
+    fn lock(&self) -> std::sync::MutexGuard<'_, WaitingState> {
+        self.state.lock().expect("mesher jobs")
+    }
+
+    /// Change what waits, and wake the workers that wait for work.
+    fn change(&self, change: impl FnOnce(&mut WaitingState)) {
+        change(&mut self.lock());
+        self.wake.notify_all();
     }
 }
 
@@ -1098,8 +1143,7 @@ pub type HelpHook = Arc<dyn Fn() -> bool + Send + Sync>;
 /// elsewhere (the far terrain's pool).
 #[derive(Clone)]
 pub struct HelpOffers {
-    job_tx: Sender<Job>,
-    bulletin: Arc<Bulletin>,
+    waiting: Arc<Waiting>,
     workers: usize,
 }
 
@@ -1108,45 +1152,38 @@ impl HelpOffers {
     /// mesh, until it says it has nothing to do. Offering the same hook again
     /// (the same `Arc`) makes the workers that stopped try it again.
     pub fn offer(&self, hook: &HelpHook) {
-        {
-            let mut hooks = self.bulletin.hooks.lock().expect("bulletin");
-            if !hooks.1.iter().any(|h| Arc::ptr_eq(h, hook)) {
-                hooks.1.push(Arc::clone(hook));
+        self.waiting.change(|w| {
+            if !w.hooks.1.iter().any(|h| Arc::ptr_eq(h, hook)) {
+                w.hooks.1.push(Arc::clone(hook));
             }
-        }
-        self.wake();
+            w.offers += 1;
+        });
     }
 
     /// [`offer`](Self::offer), and a worker works this one before all the
     /// others: what must not wait for more background work (the regions of
     /// the eye's list). There is one such hook; a new one replaces the last.
     pub fn offer_first(&self, hook: &HelpHook) {
-        self.bulletin.hooks.lock().expect("bulletin").0 = Some(Arc::clone(hook));
-        self.wake();
+        self.waiting.change(|w| {
+            w.hooks.0 = Some(Arc::clone(hook));
+            w.offers += 1;
+        });
     }
 
     /// Take `hook` back: no worker is offered it again, and a worker drops it
     /// at its next look. For whoever offered it and is gone, so that the hook
     /// does not keep what it holds alive.
     pub fn withdraw(&self, hook: &HelpHook) {
-        let mut hooks = self.bulletin.hooks.lock().expect("bulletin");
+        let hooks = &mut self.waiting.lock().hooks;
         hooks.1.retain(|h| !Arc::ptr_eq(h, hook));
         if hooks.0.as_ref().is_some_and(|h| Arc::ptr_eq(h, hook)) {
             hooks.0 = None;
         }
     }
 
-    /// How many hooks are on the bulletin (what a test counts).
+    /// How many hooks are offered (what a test counts).
     pub fn hooks_on_bulletin(&self) -> usize {
-        let hooks = self.bulletin.hooks.lock().expect("bulletin");
-        usize::from(hooks.0.is_some()) + hooks.1.len()
-    }
-
-    fn wake(&self) {
-        self.bulletin.version.fetch_add(1, Ordering::AcqRel);
-        for _ in 0..self.workers {
-            let _ = self.job_tx.send(Job::Wake);
-        }
+        self.waiting.lock().list().len()
     }
 
     /// How many workers there are to help.
@@ -1164,20 +1201,27 @@ impl HelpOffers {
 /// node's position *and* its detail level, so a change in desired detail is a
 /// different key entirely, not a re-request of the same one.
 pub struct MeshPool {
-    job_tx: Sender<Job>,
+    waiting: Arc<Waiting>,
     result_rx: Receiver<(u64, BuiltNode)>,
     /// Each wanted node, and the ticket of the one request whose result is
     /// wanted for it. **The ticket, not the node, is what a result is checked
-    /// against:** a cancelled job still runs to the end and sends a result
-    /// that names the same node, so after cancel-and-request-again the node
-    /// alone cannot tell the stale mesh from its replacement.
+    /// against:** a job cancelled after a worker took it still runs to the end
+    /// and sends a result that names the same node, so after
+    /// cancel-and-request-again the node alone cannot tell the stale mesh from
+    /// its replacement.
     in_flight: HashMap<NodeKey, u64>,
     next_ticket: u64,
     workers: Vec<JoinHandle<()>>,
-    bulletin: Arc<Bulletin>,
     /// Tour only, never merged: jobs worked, microseconds spent on them, and
     /// results nobody wanted any more.
     pub tally: Arc<[AtomicU64; 3]>,
+}
+
+impl Drop for MeshPool {
+    fn drop(&mut self) {
+        // The workers stop after the node they are on; nobody waits for them.
+        self.waiting.change(|w| w.closed = true);
+    }
 }
 
 impl MeshPool {
@@ -1197,43 +1241,49 @@ impl MeshPool {
     /// clock this crate may not read (`ARCHITECTURE.md` Rule 1).
     pub fn new(workers: usize, slow: u32) -> Self {
         assert!(workers >= 1, "a mesh pool with no workers never meshes");
-        let (job_tx, job_rx) = std::sync::mpsc::channel::<Job>();
         let (result_tx, result_rx) = std::sync::mpsc::channel::<(u64, BuiltNode)>();
-        // One receiver shared by all workers: each grabs the next job under the lock,
-        // then releases it and meshes in parallel with the others.
-        let job_rx = Arc::new(Mutex::new(job_rx));
-        let bulletin = Arc::new(Bulletin::default());
+        let waiting = Arc::new(Waiting::default());
 
         let cache = Arc::new(ParentCache::default());
         let tally: Arc<[AtomicU64; 3]> = Arc::default();
         let tallied = Arc::clone(&tally);
         let workers = (0..workers)
             .map(|_| {
-                let jobs = Arc::clone(&job_rx);
-                let bulletin = Arc::clone(&bulletin);
+                let waiting = Arc::clone(&waiting);
                 let cache = Arc::clone(&cache);
                 let results = result_tx.clone();
                 let tally = Arc::clone(&tallied);
                 std::thread::Builder::new()
                     .name("cubara-mesher".into())
                     .spawn(move || {
-                        // The background work this worker was offered
-                        // (the bulletin as of `seen`); each hook is kept until it
-                        // says it has nothing to do.
+                        // The background work this worker was offered (as of
+                        // the `seen`th offer); each hook is kept until it says
+                        // it has nothing to do.
                         let mut seen = 0;
                         let mut helping: Vec<HelpHook> = Vec::new();
                         loop {
-                            let version = bulletin.version.load(Ordering::Acquire);
-                            if version != seen {
-                                seen = version;
-                                helping = bulletin.list();
-                            }
-                            // A mesh job waiting comes before the next piece of help:
-                            // it waits for one call.
-                            if !helping.is_empty() && bulletin.pending.load(Ordering::Acquire) == 0
-                            {
-                                // The first with work does one call; those before it
-                                // had none and are done.
+                            let job = {
+                                let mut w = waiting.lock();
+                                loop {
+                                    if w.closed {
+                                        return;
+                                    }
+                                    if w.offers != seen {
+                                        seen = w.offers;
+                                        helping = w.list();
+                                    }
+                                    // A mesh job comes before the next piece
+                                    // of help: it waits for one call.
+                                    let job = w.take();
+                                    if job.is_some() || !helping.is_empty() {
+                                        break job;
+                                    }
+                                    w = waiting.wake.wait(w).expect("mesher jobs");
+                                }
+                            };
+                            let Some(job) = job else {
+                                // The first with work does one call; those
+                                // before it had none and are done.
                                 match (0..helping.len()).find(|&i| helping[i]()) {
                                     Some(at) => {
                                         helping.drain(..at);
@@ -1241,36 +1291,16 @@ impl MeshPool {
                                     None => helping.clear(),
                                 }
                                 continue;
-                            }
-                            let job = if helping.is_empty() {
-                                let rx = jobs.lock().expect("mesher job lock");
-                                match rx.recv() {
-                                    Ok(job) => job,
-                                    // All senders dropped (pool dropped) -- exit.
-                                    Err(_) => return,
-                                }
-                            } else {
-                                // Help is left over and a mesh job waits: take it, or
-                                // let an idle worker have it. The yield cannot go on for
-                                // long: a worker with no help left waits for jobs in
-                                // `recv`, and the lock is held by it, so it gets the job
-                                // the moment it is sent; and when every worker has help
-                                // left, each one's `try_recv` finds it.
-                                match jobs.try_lock().ok().and_then(|rx| rx.try_recv().ok()) {
-                                    Some(job) => job,
-                                    None => {
-                                        std::thread::yield_now();
-                                        continue;
-                                    }
-                                }
                             };
-                            let (world, registry, layer_of, node, blocks, ticket) = match job {
-                                Job::Mesh(job) => {
-                                    bulletin.pending.fetch_sub(1, Ordering::AcqRel);
-                                    job
-                                }
-                                Job::Wake => continue,
-                            };
+                            let MeshJob {
+                                world,
+                                registry,
+                                layer_of,
+                                node,
+                                blocks,
+                                ticket,
+                                waits: _,
+                            } = job;
                             // The regions this reads are made here, on a worker, from
                             // the node's own area (the eye's list goes on after).
                             let began = std::time::Instant::now();
@@ -1296,12 +1326,11 @@ impl MeshPool {
             .collect();
 
         Self {
-            job_tx,
+            waiting,
             result_rx,
             in_flight: HashMap::new(),
             next_ticket: 0,
             workers,
-            bulletin,
             tally,
         }
     }
@@ -1314,8 +1343,14 @@ impl MeshPool {
     /// Tour only: workers, jobs waiting, then [`tally`](Self::tally).
     pub fn tally(&self) -> [u64; 5] {
         let t = |i: usize| self.tally[i].load(Ordering::Relaxed);
-        let waiting = self.bulletin.pending.load(Ordering::Relaxed) as u64;
+        let waiting = self.waiting.lock().jobs.len() as u64;
         [self.workers.len() as u64, waiting, t(0), t(1), t(2)]
+    }
+
+    /// The chunk the eye is in: the waiting jobs are worked from there
+    /// ([`job_order`]). It wakes nobody.
+    pub fn set_eye(&self, eye: ChunkCoord) {
+        self.waiting.lock().eye = Some(eye);
     }
 
     /// Queue `node` for meshing against the `world` snapshot, `registry` and
@@ -1334,20 +1369,34 @@ impl MeshPool {
         node: NodeKey,
         blocks: TerrainBlocks,
     ) {
+        self.request_waited(world, registry, layer_of, (node, None), blocks);
+    }
+
+    /// [`request`](Self::request) a node that a drawn one `waits` for -- that
+    /// stays until this one is meshed, if there is one: it goes before ground
+    /// nothing waits for ([`job_order`]).
+    pub fn request_waited(
+        &mut self,
+        world: &Arc<WorldSnapshot>,
+        registry: &Arc<BlockRegistry>,
+        layer_of: &Arc<dyn Fn(&str) -> u32 + Send + Sync>,
+        (node, waits): (NodeKey, Option<NodeKey>),
+        blocks: TerrainBlocks,
+    ) {
         if let std::collections::hash_map::Entry::Vacant(slot) = self.in_flight.entry(node) {
             let ticket = self.next_ticket;
             self.next_ticket += 1;
             slot.insert(ticket);
-            self.bulletin.pending.fetch_add(1, Ordering::AcqRel);
-            // Send can only fail if all workers died; nothing useful to do if so.
-            let _ = self.job_tx.send(Job::Mesh((
-                Arc::clone(world),
-                Arc::clone(registry),
-                Arc::clone(layer_of),
+            let job = MeshJob {
+                world: Arc::clone(world),
+                registry: Arc::clone(registry),
+                layer_of: Arc::clone(layer_of),
                 node,
                 blocks,
+                waits,
                 ticket,
-            )));
+            };
+            self.waiting.change(|w| w.jobs.push(job));
         }
     }
 
@@ -1365,16 +1414,26 @@ impl MeshPool {
     /// A handle to offer [`HelpHook`]s with, for whoever has background work.
     pub fn help_offers(&self) -> HelpOffers {
         HelpOffers {
-            job_tx: self.job_tx.clone(),
-            bulletin: Arc::clone(&self.bulletin),
+            waiting: Arc::clone(&self.waiting),
             workers: self.workers.len(),
         }
     }
 
-    /// Forget an in-flight node: the worker still finishes it, but its result
-    /// will be dropped by [`poll`](Self::poll) instead of surfaced.
-    pub fn cancel(&mut self, node: NodeKey) {
-        self.in_flight.remove(&node);
+    /// Forget in-flight nodes. A job no worker has taken yet is never worked
+    /// (it used to be, and a fast flight's workers spent their time on ground
+    /// the eye had left); one that is being worked is finished, and its result
+    /// dropped by [`poll`](Self::poll) instead of surfaced.
+    pub fn cancel(&mut self, nodes: impl IntoIterator<Item = NodeKey>) {
+        let gone: std::collections::HashSet<u64> = nodes
+            .into_iter()
+            .filter_map(|n| self.in_flight.remove(&n))
+            .collect();
+        if !gone.is_empty() {
+            self.waiting
+                .lock()
+                .jobs
+                .retain(|j| !gone.contains(&j.ticket));
+        }
     }
 
     /// Whether `node` is currently being meshed.
@@ -2835,7 +2894,7 @@ mod tests {
             n,
             TerrainBlocks::from_registry(&registry),
         );
-        pool.cancel(n);
+        pool.cancel([n]);
         // Give the worker time to finish and enqueue its (now unwanted) result.
         while pool.in_flight().next().is_some() {
             std::thread::yield_now();
@@ -2879,7 +2938,7 @@ mod tests {
         // one always finishes first, which is the case that goes wrong.
         let mut pool = MeshPool::new(1, 1);
         pool.request(&old, &registry, &layer_of, node, blocks);
-        pool.cancel(node);
+        pool.cancel([node]);
         pool.request(&new, &registry, &layer_of, node, blocks);
         let mut got = Vec::new();
         // A bounded wait, so a pool that never answers fails here rather than
