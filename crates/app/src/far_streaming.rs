@@ -2973,6 +2973,13 @@ mod tests {
     #[test]
     fn keeping_the_ancestors_keeps_the_selection_still() {
         let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
+        // As the plan selects: by the maps' bound over each patch, not by
+        // the world's whole range of heights, which at this height is
+        // kilometres and puts the eye inside every patch's box.
+        let bound = made_bound(&gen);
+        let select_at = |view: &FarView, h: &HashMap<PatchKey, PatchHeights>| {
+            far::select_walk_bounded(view, |k| h.get(&k).map(|p| p.error), &bound)
+        };
         let view_at = |eye: [f64; 3]| FarView {
             radius: 20_000.0,
             ..far_view_scaled(
@@ -2984,9 +2991,9 @@ mod tests {
             )
             .unwrap()
         };
-        let mut heights: HashMap<PatchKey, PatchHeights> = HashMap::new();
+        let ground = |at: [f64; 2]| f64::from(gen.surface_height(at[0] as i32, at[1] as i32));
         let converge = |view: &FarView, heights: &mut HashMap<PatchKey, PatchHeights>| loop {
-            let wanted = far::select(view, |k| heights.get(&k).map(|p| p.error));
+            let wanted = select_at(view, heights).patches;
             let new: Vec<_> = wanted
                 .iter()
                 .filter(|k| !heights.contains_key(k))
@@ -2999,37 +3006,64 @@ mod tests {
                 heights.insert(k, far::generate(&gen, k));
             }
         };
-        converge(&view_at([60_000.0, 300.0, 60_000.0]), &mut heights);
-        let here = view_at([8.0, 300.0, 8.0]);
-        let wanted = converge(&here, &mut heights);
-        let select = |h: &HashMap<PatchKey, PatchHeights>| {
-            far::select(&here, |k| h.get(&k).map(|p| p.error))
-        };
+        // The cache also holds everything generated round a second eye far
+        // away, once for all the places.
+        let mut far_away: HashMap<PatchKey, PatchHeights> = HashMap::new();
+        converge(&view_at([60_000.0, 300.0, 60_000.0]), &mut far_away);
+        // The first place (`flight_places`, nine at most) where keeping less
+        // does move the selection: where no ancestor's split reaches it,
+        // keeping less moves nothing and the test would tell nothing.
+        let mut skipped = Vec::new();
+        for (n, at) in flight_places().into_iter().take(9).enumerate() {
+            let y = ground(at) + 270.0;
+            let here = view_at([at[0], y, at[1]]);
+            let mut heights = far_away.clone();
+            let wanted = converge(&here, &mut heights);
+            let selection = select_at(&here, &heights);
+            // Splits that only the error decided: the patch would have been
+            // kept whole at its distance, with every error nought.
+            let by_distance = far::select_walk_bounded(&here, |_| Some(0.0), &bound).split;
+            let by_error = selection
+                .split
+                .iter()
+                .filter(|k| !by_distance.contains(k))
+                .count();
+            if n == 0 {
+                println!(
+                    "{at:?}: {} patches wanted, {} split, {by_error} of them by the error alone",
+                    wanted.len(),
+                    selection.split.len()
+                );
+            }
 
-        let keep = to_keep(
-            &wanted,
-            wanted.iter().copied().collect(),
-            far::root_level_for(here.radius),
-        );
-        let mut kept = heights.clone();
-        kept.retain(|k, _| keep.contains(k));
-        assert!(
-            kept.len() < heights.len(),
-            "nothing was dropped, so nothing was tested"
-        );
-        assert_eq!(
-            select(&kept),
-            wanted,
-            "the selection moved with only the kept patches"
-        );
+            let keep = to_keep(
+                &wanted,
+                wanted.iter().copied().collect(),
+                far::root_level_for(here.radius),
+            );
+            let mut kept = heights.clone();
+            kept.retain(|k, _| keep.contains(k));
+            if kept.len() >= heights.len() {
+                skipped.push(format!("{at:?}: nothing was dropped"));
+                continue;
+            }
+            assert_eq!(
+                select_at(&here, &kept).patches,
+                wanted,
+                "the selection moved with only the kept patches"
+            );
 
-        let mut bare = heights;
-        bare.retain(|k, _| wanted.contains(k));
-        assert_ne!(
-            select(&bare),
-            wanted,
-            "without the ancestors it should have moved"
-        );
+            let mut bare = heights;
+            bare.retain(|k, _| wanted.contains(k));
+            if select_at(&here, &bare).patches != wanted {
+                println!("moved at place {n} {at:?}: {by_error} splits by the error alone");
+                return;
+            }
+            skipped.push(format!(
+                "{at:?}: {by_error} splits by the error alone, and none moved"
+            ));
+        }
+        panic!("without the ancestors the selection moved nowhere: {skipped:#?}");
     }
 
     /// **A root split for its roughness alone keeps its heights.** Its
@@ -4309,15 +4343,40 @@ mod tests {
     /// split by its own distance and error, whatever the radius.
     const TEST_RADIUS: f64 = 4096.0;
 
+    /// The places the flights start from, **found by rule** (#350): (8, 8)
+    /// first, where they were made for, then the lattice squares of 2,048
+    /// round it, ring by ring. A test whose land has to be of a kind
+    /// (rough enough that a root is split, a ridge the plan has to follow)
+    /// takes the first of them that is, and says so when none is.
+    fn flight_places() -> Vec<[f64; 2]> {
+        let mut places = vec![[8.0, 8.0]];
+        for ring in 1i32..=3 {
+            for gz in -ring..=ring {
+                for gx in -ring..=ring {
+                    if gx.abs().max(gz.abs()) == ring {
+                        places.push([8.0 + 2048.0 * f64::from(gx), 8.0 + 2048.0 * f64::from(gz)]);
+                    }
+                }
+            }
+        }
+        places
+    }
+
     /// The gate's low flight: from (8, 120, 8) along (1, -0.15, 0.3) at the
     /// speed `flight::FLY_SPEED`, one eye per frame at 60 Hz.
     fn low_flight(frames: usize) -> Vec<[f64; 3]> {
+        low_flight_from([8.0, 8.0], frames)
+    }
+
+    fn low_flight_from(at: [f64; 2], frames: usize) -> Vec<[f64; 3]> {
         let (dx, dy, dz) = (1.0f64, -0.15f64, 0.3f64);
         let n = (dx * dx + dy * dy + dz * dz).sqrt();
+        let y0 =
+            f64::from(cubara_world::World::new().surface_height(at[0] as i32, at[1] as i32)) + 90.0;
         (0..frames)
             .map(|f| {
                 let s = crate::flight::FLY_SPEED as f64 * f as f64 / 60.0 / n;
-                [8.0 + dx * s, 120.0 + dy * s, 8.0 + dz * s]
+                [at[0] + dx * s, y0 + dy * s, at[1] + dz * s]
             })
             .collect()
     }
@@ -4696,13 +4755,14 @@ mod tests {
     /// the 6 to 9 ms a patch #398 step 1 measured), the voxels' box handed
     /// over 12 frames after each move. Also how often what was drawn
     /// changed, and how many patches were asked for, to show it was tried.
-    fn frames_behind(scale: f64, frames: usize) -> Behind {
-        let eyes = low_flight(frames);
+    fn frames_behind_from(at: [f64; 2], scale: f64, frames: usize) -> Behind {
+        let eyes = low_flight_from(at, frames);
         let mut holes = HoleLag::new(eyes[0], 12);
         let mut sim =
             Sim::at_scale(TEST_RADIUS, holes.wanted, PoolModel::new(4, 2), scale).with_maps_bound();
         sim.settle(eyes[0]);
         let mut out = Behind::default();
+        let mut waited = false;
         for (f, &eye) in eyes.iter().enumerate() {
             sim.voxels = holes.at(eye);
             let before = sim.shown.clone();
@@ -4727,6 +4787,8 @@ mod tests {
                 .expect("the low flight's boxes differ across the ground only")
                 .into_iter()
                 .collect();
+            out.strips += usize::from(!strip.is_empty() && !waited);
+            waited = !strip.is_empty();
             out.waiting += usize::from(!strip.is_empty());
             let cut_for = if strip.is_empty() {
                 None
@@ -4757,6 +4819,8 @@ mod tests {
         waiting: usize,
         /// Moves of the voxels' box.
         moves: usize,
+        /// The waits a strip began: a box that moves in height only has none.
+        strips: usize,
     }
 
     /// **What is drawn is the far terrain the eye itself selects, on every
@@ -4780,44 +4844,51 @@ mod tests {
     /// voxels draw, and stood in for the strip at its own quads.
     #[test]
     fn the_live_selection_is_the_exact_one_on_every_frame() {
-        for scale in [FAR_QUAD_SCALE, 3.0] {
-            let found = frames_behind(scale, 1200);
-            println!(
-                "x{scale}: {} of 1200 frames behind; drawn set changed in {}; {} patches \
-                 asked for; the voxels' box moved {} times, a strip waited in {} frames",
-                found.behind.len(),
-                found.changes,
-                found.asked,
-                found.moves,
-                found.waiting,
-            );
-            assert!(
-                found.behind.is_empty(),
-                "x{scale}: {} frames draw other far terrain than the finished frame:\n{}",
-                found.behind.len(),
-                found.behind.join("\n")
-            );
-            // Not vacuous: the far terrain changed under the eye, patches
-            // had to be generated on the way (most were generated ahead,
-            // while the plan settled at the start), the voxels' box moved,
-            // and its strips waited (12 frames a move).
-            assert!(
-                found.changes >= 8,
-                "x{scale}: the drawn set changed {} times",
-                found.changes
-            );
-            assert!(found.asked > 0, "x{scale}: nothing was asked for in flight");
-            assert!(
-                found.moves >= 3,
-                "x{scale}: the box moved {} times",
-                found.moves
-            );
-            assert!(
-                found.waiting >= 12 * found.moves,
-                "x{scale}: a strip waited in {} frames",
-                found.waiting
-            );
+        // The first place (`flight_places`) whose flight has something to
+        // follow at both scales; the rest of the rule is asserted at it.
+        let mut skipped = Vec::new();
+        for at in flight_places() {
+            let mut vacuous = None;
+            for scale in [FAR_QUAD_SCALE, 3.0] {
+                let found = frames_behind_from(at, scale, 1800);
+                println!(
+                    "{at:?} x{scale}: {} of 1800 frames behind; drawn set changed in {}; {} patches \
+                     asked for; the voxels' box moved {} times, a strip waited in {} frames",
+                    found.behind.len(),
+                    found.changes,
+                    found.asked,
+                    found.moves,
+                    found.waiting,
+                );
+                assert!(
+                    found.behind.is_empty(),
+                    "{at:?} x{scale}: {} frames draw other far terrain than the finished frame:\n{}",
+                    found.behind.len(),
+                    found.behind.join("\n")
+                );
+                // Not vacuous: the far terrain changed under the eye,
+                // patches had to be generated on the way (most were
+                // generated ahead, while the plan settled at the start),
+                // the voxels' box moved, and its strips waited (12 frames a
+                // move).
+                if found.changes < 8
+                    || found.asked == 0
+                    || found.moves < 3
+                    || found.waiting < 12 * found.strips
+                {
+                    vacuous = Some(format!(
+                        "{at:?} x{scale}: changed {}, asked {}, moved {}, waited {}",
+                        found.changes, found.asked, found.moves, found.waiting
+                    ));
+                    break;
+                }
+            }
+            match vacuous {
+                None => return,
+                Some(why) => skipped.push(why),
+            }
         }
+        panic!("no place has a flight that tells something: {skipped:#?}");
     }
 
     /// With everything arrived and the eye where it was, what is shown is the
@@ -4854,16 +4925,24 @@ mod tests {
     /// was red with. Not vacuous: some root here is split, all of it.
     #[test]
     fn a_plan_at_the_games_quad_scale_settles_on_the_exact_selection() {
-        let start = low_flight(1)[0];
-        let hole = voxel_hole(start.map(|v| v as f32));
-        let mut sim = Sim::at_scale(TEST_RADIUS, hole, PoolModel::new(4, 2), FAR_QUAD_SCALE);
-        sim.settle(start);
-        assert_eq!(sim.shown, sim.exact(start));
+        // The first place (`flight_places`) where a root is split for its
+        // roughness alone: with all of them drawn whole, none of their
+        // heights were needed, and the test would tell nothing.
         let root_level = far::root_level_for(TEST_RADIUS);
-        assert!(
-            sim.shown.iter().all(|k| k.level < root_level),
-            "a root is drawn whole, so no root's heights were needed"
-        );
+        let mut found = None;
+        for at in flight_places() {
+            let start = low_flight_from(at, 1)[0];
+            let hole = voxel_hole(start.map(|v| v as f32));
+            let mut sim = Sim::at_scale(TEST_RADIUS, hole, PoolModel::new(4, 2), FAR_QUAD_SCALE);
+            sim.settle(start);
+            assert_eq!(sim.shown, sim.exact(start));
+            if sim.shown.iter().all(|k| k.level < root_level) {
+                found = Some((sim, start));
+                break;
+            }
+        }
+        let (mut sim, start) =
+            found.expect("a root is drawn whole everywhere, so no root's heights were needed");
         // And it stays settled: nothing more is selected, asked for or moved.
         let (selects, prefetches) = (sim.plan.selects, sim.plan.prefetches);
         for _ in 0..20 {
@@ -5131,7 +5210,21 @@ mod tests {
     fn a_wanted_patch_the_prefetch_asked_for_is_promoted() {
         let (mut sim, start) = sim_at_start(PoolModel::instant());
         sim.settle(start);
-        let k = *sim.plan.wanted.iter().min().expect("something is wanted");
+        // One the voxels do not draw (they are asked for in the prefetch's
+        // queue, and left there): the finest of the rest.
+        let k = *sim
+            .plan
+            .wanted
+            .iter()
+            .filter(|k| {
+                !within(
+                    sim.voxels.wanted,
+                    k.origin().map(|o| o as f64),
+                    k.size() as f64,
+                )
+            })
+            .min()
+            .expect("something outside the voxels' box is wanted");
         sim.plan.heights.remove(&k);
         sim.plan.in_flight.insert(k, Urgency::Ahead);
         sim.plan.reselect();
