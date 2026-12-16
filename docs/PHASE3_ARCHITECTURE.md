@@ -8125,3 +8125,70 @@ The pictures (`river_map`, from the query): a 64 km and an 8 km view of seed 100
 runs on (the Nile case). Rivers are drawn at their width, at least a pixel; the network
 branches down the valleys and joins as it should; the trunk is only a little wider than
 its streams (the widths are the prototype's, PROVISIONAL).
+
+### 12.18 Lakes in the climb (#353, part 2, first stretch)
+
+Behind a switch (`Maps::with_lakes`, `RegionBuilder::with_lakes`, `LineEnv::lakes`), off
+everywhere else: switched off the maps are not one bit different (the region pins,
+`PROTOTYPE_PINS` and the rest of `worldgen::map` run unchanged with it off: 46 tests with
+the lake tests). Not in this stretch: the query's lakes, basin levels (`blevel`), the
+water of a lake. PROVISIONAL (the prototype's, owner question in #353): `LAKE_CHANCE`
+0.10 / 0.05 / 0.03 / 0, `LAKE_RADIUS` 0.09 to 0.22 of a spacing, the outline's wobble.
+
+1. **Where a lake is.** A node of map levels 0 to 2 has one by a hash, the area its first
+   climb found (at least 4 cells), the steepness and the distance to the coast
+   (`lakes::lake_radii`). The climb across it is cheaper (`1 - 2.6 r / length`).
+2. **The record.** `Lake { x, z, r, ux, uz, h, id, level }`: the water level `h` is the
+   height the climb gave its node, `id` a hash of where it was chosen, `sdf` the signed
+   distance to a wobbled ellipse. Every region lists the lakes of its own level by their
+   centre and those of the levels above by their reach (2.2 r), each once by id, and a
+   window takes the lakes of the patch of parent regions that touch it: found from either
+   side of a border, the same record on every level (`a_lake_is_one_lake`).
+3. **Handed down.** On a finer level the node inside a parent's lake is flagged (`LAKE`),
+   the stretch of an edge inside costs nothing, and no lake of its own starts there.
+   Two rules make it the same from every window (a window of level 3 is 120 nodes, a
+   level-0 lake up to 112 wide, so a window can lie inside one):
+   - a parent's line that crosses the lake is clamped to the water level inside it (the
+     climb takes the rest of its course down with it), so every node inside stands at the
+     water level or lower whatever lines cross the window;
+   - no area is passed on between two lake nodes: the way down on a flat plane is a tie
+     that depends on what the window holds far away, and only the areas differed (25 nodes,
+     by 49 cells); the lake's inflow comes by the parent's line.
+   Where the record decides instead of the climb (every node a seed at the lake's height,
+   the way down from the record) was not needed: the two windows agree at every site tried.
+4. **Evidence** (`tests_lakes.rs`, seeds 1000 and 2000, the usual sites and five on and
+   round the largest level-0 lake, radius about 2,100 blocks, where a level-3 window lies
+   inside it):
+   - the order stays strict: 121,841 receivers with lakes, none higher than its node
+     (heights; equal heights 17,090 against 650 without: the flat lakes), no cycle of
+     non-seeds;
+   - the same nodes from two windows (margin and margin + 8) on all four levels: `MARGIN`
+     needs no change;
+   - a lake is one lake: 13 records equal; on levels 2 and 3 every node inside stands at
+     the water level or lower (362 and 15,859 nodes, none over); on level 1 five isolated
+     nodes close to the shore stand up to 4.2 blocks over it (a lake covers two or three
+     nodes of 2,048 blocks; counted, not asserted);
+   - `lakes_take_the_height_of_their_outlet`: every river that leaves the lake on level 2
+     (5) and level 3 (7) leaves it at the water level; on level 1, one of two 1.2 blocks over.
+5. **What a lake moves** (nodes that change against the same world without lakes):
+
+   | Map level | Lakes met | Nodes that change | Up | Largest drop |
+   |---|---|---|---|---|
+   | 0 | 802 | 5.2% | 0 | 81 blocks |
+   | 1 | 487 | 14.1% | 886 | 190 blocks (largest rise 153) |
+   | 2 | 349 | 31.1% | 4,321 | 37 blocks |
+   | 3 | 11 | 56.5% | 6,125 | 30 blocks (largest rise 19) |
+
+   The largest changes lie 8 to 40 lake radii from the nearest lake: a cheaper climb through
+   a lake moves the land that drains through it, and a course that changes route changes the
+   parent's line the finer levels climb from. Level 3 has none of its own and rises where a
+   parent's line moved.
+6. **Cost** (`map_water time`, CPU time, load 2 to 3): water with lakes against water alone
+   312 ms against 312 at level 0, 37 / 37 at level 1, 15 / 16 at level 2, 19 / 20 at level 3
+   (the lakes add nothing measurable: the second climb runs anyway); against no water at
+   all level 0 is at the edge of its 40% (+33% idle, 41% under load), levels 1 to 3 well under 25%.
+
+Seen red (injected defect, the tests that caught it): costs dearer across a lake
+(`a_lake_only_lowers...`); the lake hash without the window's offset, no area rule (the
+two windows); negative costs (strict order, two windows); no clamp (`a_lake_is_one_lake`,
+the outlet test, two windows); no free stretch (`a_lake_is_one_lake`, the outlet test).
