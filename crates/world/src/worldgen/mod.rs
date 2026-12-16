@@ -3781,7 +3781,7 @@ pub(crate) mod tests {
                         let (px, pz) = (p0.x + t * dx - f64::from(x), p0.z + t * dz - f64::from(z));
                         let q = (px * px + pz * pz).sqrt() - f64::from(p1.half_width);
                         let level = (f64::from(p0.bed) + t * f64::from(p1.bed - p0.bed)) / 256.0;
-                        if best.map_or(true, |(bq, _)| q < bq) {
+                        if best.is_none_or(|(bq, _)| q < bq) {
                             best = Some((q, level));
                         }
                     }

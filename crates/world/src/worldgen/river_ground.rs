@@ -141,17 +141,6 @@ impl Reach {
         self.segs.is_empty()
     }
 
-    /// The highest water any wet segment can hold, blocks above the sea (rounded
-    /// up): what a cell above it need not ask about water.
-    pub fn highest_water(&self) -> i32 {
-        self.segs
-            .iter()
-            .filter(|s| s.wet)
-            .map(|s| s.h.ceil() as i32)
-            .max()
-            .unwrap_or(0)
-    }
-
     pub fn len(&self) -> usize {
         self.segs.len()
     }
@@ -491,7 +480,7 @@ impl Rivers {
         }
     }
 
-    /// [`Reach::highest_water`] of the lines within reach.
+    /// The highest water of the lines within reach, blocks above the sea.
     pub fn highest_water(&self) -> i32 {
         self.highest
     }
@@ -528,8 +517,7 @@ impl Rivers {
             let a = (px * s.dx + pz * s.dz).clamp(0.0, s.len);
             let (ex, ez) = (px - a * s.dx, pz - a * s.dz);
             let d = (ex * ex + ez * ez).sqrt();
-            if d <= s.hw.max(half * std::f64::consts::SQRT_2) && best.map_or(true, |(bd, _)| d < bd)
-            {
+            if d <= s.hw.max(half * std::f64::consts::SQRT_2) && best.is_none_or(|(bd, _)| d < bd) {
                 best = Some((d, s.h - s.g * a));
             }
         }
@@ -538,6 +526,7 @@ impl Rivers {
 
     /// How many columns the rule has been worked out for ([`Rivers::column`] asks
     /// each column of the area at most once).
+    #[cfg(test)]
     pub fn worked(&self) -> u64 {
         self.worked.load(std::sync::atomic::Ordering::Relaxed)
     }
