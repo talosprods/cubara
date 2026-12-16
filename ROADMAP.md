@@ -731,6 +731,44 @@ standing in was raised over ground that belongs to the voxels. It was repaired, 
   pipelines are built at start-up.
 - #465, a jump of 1 to 2 km: a first version exists on `fix/465-short-jump`, never built or run.
 
+### Recorded, 2026-12-16 — the night after: the maps the new land grows from
+
+Everything here landed on 2026-12-16. **The game still makes the old land**: the maps, the ranges and the climate are modules
+nothing in the game calls yet.
+
+| PR | What | Part of |
+|---|---|---|
+| #518, #520, #527 | The design of the world from its rivers (`PHASE3` §12), the issues it touches written out, and the prototype with rock layers and a volcano. Documents and an example | #350, #351, #519 |
+| #523 | The gate's eyes as rules on the landscape, `--bench worldgen`, and the complete ban on floats that differ between machines; `BENCHMARKS.md` ¹³³ | #349 |
+| #524 | The maps: the height as the cheapest climb from the sea, on four nested grids, compared with the prototype; §12.12 | #350, part 1 |
+| #526 | The machinery round them: regions made on their own, a cache, the ground at a column, a tile and a far patch, and a bound on the surface; §12.13 | #350, part 2 |
+| #529 | Mountain ranges and the steep rings of plateaus, and the bound that knows them; §12.14 | #351, part 1 |
+| #528 | The climate as integers: temperature and humidity on a lattice of 256 blocks; §12.16 | #361 |
+| #525 | A jump of 1.1 to 2.2 km opens from the camera outwards; §9.30 | #465 |
+| #521, #522 | The inventory, the furnace and the HUD fit any screen from 320 x 180 up | #394 |
+| #502 to #505 | Switches that measure how frames reach the screen, and what they showed on the Windows laptop; no default changed | #501, #388 |
+
+**The gate at the new eyes on the M3: not met** (`BENCHMARKS.md` ¹³⁵, the first quiet runs there). At Medium the valley reads
+1,213 / 1,210 FPS, the pass 1,292 / 1,291, the flight 4,338 / 4,033 and **the peak 757 / 760**. With the far terrain off the
+peak reads 1,013 / 1,010, so most of its frame is the voxels. It is not a regression: nobody had measured there. No lever
+has been tried, because the land at the eyes changes as soon as the game uses the maps; it is measured again then. The Linux
+and Windows rows are not taken.
+
+**What he decided**
+
+- A small river may dry up in a desert. Its dry bed goes on to the sea or to a basin.
+
+**Left open**
+
+- *The game on the maps* (#350, part 3): the voxels, the far terrain, the workers and one `WORLDGEN_VERSION` step. It runs on
+  a branch.
+- *Rock layers* (#519): the first half is written on a branch.
+- *Deep water lets too much through.* The water's opacity is one number (`WATER_ALPHA`, 0.65) however much water the eye looks
+  through. Over a deep sea the side wall of the far water shows through the near water as a dark rectangle, and the sky shows
+  where the sea floor lies under the voxels' box. The opacity has to grow with the way through the water (#341).
+- *The rain shadow* dries the land behind 67% of the ranges; #361 asks for 80%.
+- What is his to choose about the world is in `PHASE3` §12.10.
+
 ### Recorded, 2026-09-18 — the owner's starting shape for the pause menu
 
 Not yet built, not yet an admitted feature per the rule above — recorded here

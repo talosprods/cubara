@@ -349,6 +349,10 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-16 | **Gate eye: ground** with #512, #515, #516 and #517 together (a patch standing in, water to the horizon, the view under water, the soil's colour), 3 runs alternating with main `928d216`'s, the delta against main in the same window (1,020 / 1,023 / 1,028; `GATE: MET at Medium` each; High 927 / 928 / 928, main 926 / 925 / 927)¹³¹ | -- | -- | 1,030 / 1,031 / 1,030 (+0.7%) | 0.466 / 0.465 / 0.464 ms | 1.057 / 1.069 / 1.027 ms | `1408b7e` |
 | 2026-12-16 | Gate eye: hill, the same build, 3 runs, same window (main `928d216` 1,007 / 1,005 / 1,005; High 882 / 881 / 882, main 883 / 879 / 886)¹³¹ | -- | -- | 1,007 / 1,005 / 1,009 (+0.2%) | 0.480 / 0.481 / 0.481 ms | 1.131 / 1.168 / 1.094 ms | `1408b7e` |
 | 2026-12-16 | Gate eye: flight, the same build, 3 runs, same window (main `928d216` 4,130 / 4,150 / 4,243); 0 draws (High 3,270 / 3,303 / 3,283, main 3,332 / 3,254 / 3,291)¹³¹ | 0 | far only | 4,272 / 4,139 / 4,220 (+1.7%) | 0.106 / 0.106 / 0.108 ms | 0.250 / 0.292 / 0.262 ms | `1408b7e` |
+| 2026-12-16 | **Gate eye: valley**, the first quiet runs at the eyes of ¹³³, 2 runs (**`GATE: NOT MET`** each, because of the peak; High 1,134 / 1,129, Low 1,303 / 1,301); AC power, battery 100% and charged, no thermal warning recorded, no agents running¹³⁵ | -- | -- | 1,213 / 1,210 | 0.390 / 0.391 ms | 0.888 / 0.847 ms | `09e1f41` |
+| 2026-12-16 | Gate eye: pass, the same 2 runs (High 1,211 / 1,204, Low 1,476 / 1,470)¹³⁵ | -- | -- | 1,292 / 1,291 | 0.291 / 0.293 ms | 0.740 / 0.734 ms | `09e1f41` |
+| 2026-12-16 | **Gate eye: peak, under the gate at every quality with the far terrain on**, the same 2 runs (High 735 / 731, Low 854 / 847; far terrain off 1,013 / 1,010)¹³⁵ | -- | -- | **757 / 760** | 0.677 / 0.678 ms | 1.533 / 1.507 ms | `09e1f41` |
+| 2026-12-16 | Gate eye: flight, the same 2 runs; 0 draws (High 3,227 / 3,207, Low 4,175 / 4,140)¹³⁵ | 0 | far only | 4,338 / 4,033 | 0.112 / 0.108 ms | 0.195 / 0.165 ms | `09e1f41` |
 
 ### Linux — Intel i7-8750H / NVIDIA GTX 1060 Max-Q Design (Vulkan)
 
@@ -4002,10 +4006,25 @@ The re-run was on 2026-12-02, 22:21-23:22, on a quiet machine with no agents run
 - **Today's terrain:** valley `[-14015.5, 22.62, 11136.5]` (a dry shore at sea level 20), pass `[-11775.5, 111.62, -4095.5]`, peak `[-9980.5, 242.62, 12480.5]`, flight `[0.5, 3000, 0.5]`.
 - **The old eyes** (ground `[8, 40, 8]`, hill `[8, 300, 8]`, flight `[8, 3000, 8]`) stay runnable: `--bench gate --old-eyes`. Every row before this footnote measured them; rows are comparable across the change only when taken with `--old-eyes`.
 - **Provisional:** whether the gate wants rules (this), coordinates fixed now, or rules until the Alpine forms land is the owner's open question on #349. Rules are used until he answers.
-- **Rows at the new eyes are the M3's, the Linux and the Windows laptop's, and are not yet taken.**
+- **Rows at the new eyes:** the M3's are in ¹³⁵ (the peak is under the gate); the Linux and the Windows laptop's are not yet taken.
 
 ¹³⁴ **`--bench worldgen` on the M3, 2026-12-16, one run at the release build of #349 (second version of the bench).** Not a quiet machine: the Mac was building and running tests for other sessions, so the numbers are a baseline to be taken again on a quiet one, not a reference.
 
 - **Column:** 1,000 batches of 100, each divided by 100. One call is about 3 ticks of the M3's 24 MHz clock (41.7 ns a tick), so a single call cannot show a 20% change; the p99 is of batch means.
 - **Chunks and nodes** are the ones that hold ground: in each of the 250 nearest chunk columns round an eye (25 level-2 node columns), the chunk (node) that holds the surface of the column's middle. The first version timed the eye's own layers, which are air at the flight eye, and read the median of an empty chunk.
 - **Patches:** 50 distinct at every level. The first version timed 24 at levels 9 and 12, where the squares round the four eyes fall on each other.
+
+¹³⁵ **The gate at the new eyes on the M3, 2026-12-16, 06:49-07:14 CET: not met, because of the peak.** The first quiet runs at the eyes of footnote ¹³³, on main `09e1f41` (#525; #527 after it changes documents and an example only). `--bench gate` twice: a run is four eyes at four far qualities and takes twelve minutes. Quiet: 5 minutes with no build and no process over 30% of a core before the first run, no agents or other sessions running on this machine, AC power with the battery at 100% and charged, no thermal or performance warning recorded, no input for about nine hours.
+
+| Eye | High | Medium | Low | Far terrain off | Draws | Nodes drawn |
+|---|---|---|---|---|---|---|
+| valley | 1,134 / 1,129 | 1,213 / 1,210 | 1,303 / 1,301 | 1,645 / 1,655 | 712 | 414 of 1,502 |
+| pass | 1,211 / 1,204 | 1,292 / 1,291 | 1,476 / 1,470 | 1,975 / 1,985 | 566 | 335 of 1,501 |
+| **peak** | 735 / 731 | **757 / 760** | 854 / 847 | 1,013 / 1,010 | 1,052 | 546 of 2,206 |
+| flight | 3,227 / 3,207 | 4,338 / 4,033 | 4,175 / 4,140 | nothing in view | 0 | 0 |
+
+- **The peak is 24% under the 1,000 the gate asks, and no quality with the far terrain on holds it.** With the far terrain off it reads 1,013 / 1,010, so the voxels alone use up the whole frame there, and the far terrain at Medium adds 0.33 ms to it (1.32 against 0.99 ms a frame).
+- **It is the heaviest of the four:** 1,052 draws, half as many again as the valley, and 0.677 / 0.678 ms of CPU a frame against 0.39 and 0.29.
+- **Not a regression.** Nothing was ever measured there: the old eyes, ground and hill, read 1,030 and 1,007 on almost the same build six hours earlier (¹³¹).
+- **No lever has been tried yet.** This is the old land. It changes when the game takes its height from the maps (`PHASE3_ARCHITECTURE.md` §12), and the eyes move with it. The gate's term in `ROADMAP.md` stays what it was.
+- GPU time is n/a: 1,006-1,022 of Metal's 1,024 warm-up timestamps were invalid.
