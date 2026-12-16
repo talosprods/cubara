@@ -271,6 +271,60 @@ fn the_lee_side_is_drier_behind_a_ridge() {
     );
 }
 
+/// Crests of the ground of map level 0 along +x on real ranges, and the humidity
+/// 20 km upwind and downwind of each.
+#[test]
+fn the_lee_side_is_drier() {
+    // Across 500 range crossings along +x, the humidity 20 km downwind is at least
+    // 150 per-mille under the humidity 20 km upwind in at least 80%. A crossing
+    // is a crest of map level 0's ground with its rise (what the climate reads):
+    // at least 600 blocks high and 400 higher than the ground 12 km to either
+    // side, with land 20 km to either side of it.
+    let (mut total, mut drier, mut worst) = (0, 0, i32::MAX);
+    for seed in SEEDS {
+        let mut found = 0;
+        let maps = Maps::new(seed);
+        for row in 0..120 {
+            let z = -1_000_000 + row * 17_000;
+            let heights = maps.view(0, [-1_100_000, z], [1_100_000, z]);
+            let h = |x: i32| heights.ground_lod(x, z) / 256;
+            let mut x = -1_000_000;
+            while x < 1_000_000 {
+                let c = h(x);
+                if found < 63
+                    && c >= 600
+                    && c - h(x - 12_000) >= 400
+                    && c - h(x + 12_000) >= 400
+                    && c >= h(x - 4096)
+                    && c >= h(x + 4096)
+                {
+                    let (up, down) = (x - 20_000, x + 20_000);
+                    let wet = |x: i32| climate(&maps, x, z).wet;
+                    let land = |x: i32| maps.land_field(x as f64, z as f64).0 >= 0.05;
+                    if land(up) && land(down) {
+                        let d = wet(up) - wet(down);
+                        total += 1;
+                        found += 1;
+                        drier += (d >= 150) as i32;
+                        worst = worst.min(d);
+                    }
+                    x += 40_000; // one crossing per range
+                }
+                x += 4096;
+            }
+            if found >= 63 {
+                break;
+            }
+        }
+    }
+    eprintln!("lee side: {drier} of {total} drier by 150 (worst {worst})");
+    assert!(total >= 500, "only {total} crossings");
+    assert!(
+        drier * 100 >= total * 80,
+        "{drier} of {total} (worst {worst})"
+    );
+}
+
 #[test]
 fn a_range_dries_only_downwind() {
     // The wind blows toward +x: the land upwind of a range is as wet as with no

@@ -285,7 +285,7 @@ impl ClimateView {
         Self::over_with(
             maps.seed(),
             &|x, z| sampler.sample(x, z).0,
-            &|x, z| heights.ground(x, z),
+            &|x, z| heights.ground_lod(x, z),
             min,
             max,
         )
