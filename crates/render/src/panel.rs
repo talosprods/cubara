@@ -651,6 +651,15 @@ mod tests {
                 InventoryPanel::layout_furnace(w, h),
             ] {
                 assert!(p.fits(w, h), "seed {seed:#x}, screen {i} {v:?}: {p:?}");
+                // Said again from the fields, not through `fits`: a `fits` that
+                // forgot an edge would otherwise vouch for itself.
+                assert!(
+                    p.x >= 0.0
+                        && p.y >= 0.0
+                        && p.x + p.width <= w as f32
+                        && p.y + p.height <= h as f32,
+                    "seed {seed:#x}, screen {i} {v:?}: {p:?} is off the screen"
+                );
                 for slot in p.slots() {
                     assert!(
                         slot.x >= p.x
