@@ -2318,6 +2318,17 @@ impl NodeStreaming {
         self.veiled.len()
     }
 
+    /// How many of the veiled nodes reach into the box `chunks` round the
+    /// chunk `eye` is in -- for a measurement's log (`crate::reload`).
+    pub fn veiled_near(&self, eye: [f32; 3], chunks: i32) -> usize {
+        let c = ChunkCoord::from_world_pos(eye);
+        let near = (
+            [c.x - chunks, c.y - chunks, c.z - chunks],
+            [c.x + chunks + 1, c.y + chunks + 1, c.z + chunks + 1],
+        );
+        self.veiled.iter().filter(|&&n| reaches(near, n)).count()
+    }
+
     /// [`voxel_box`](Self::voxel_box), with `uploads` meshes still on their
     /// way to the renderer.
     fn voxel_box_after(&mut self, uploads: usize, eye: [f32; 3]) -> VoxelBox {
