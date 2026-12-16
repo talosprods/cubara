@@ -605,18 +605,38 @@ pub const TOP_RULE: TopRule = if cfg!(feature = "top-rule-max") {
 
 /// Seeded terrain + cave generator. See the module docs and
 /// `docs/PHASE1_ARCHITECTURE.md` §8 for the contract this must hold to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// Cloning is cheap: the maps of the seed are shared (`Arc`) by every clone and
+/// every thread. Two are equal when their seeds are.
+#[derive(Clone, Debug)]
 pub struct WorldGen {
     seed: u64,
+    maps: std::sync::Arc<map::maps::Maps>,
 }
 
+impl PartialEq for WorldGen {
+    fn eq(&self, other: &Self) -> bool {
+        self.seed == other.seed
+    }
+}
+
+impl Eq for WorldGen {}
+
 impl WorldGen {
-    pub const fn new(seed: u64) -> Self {
-        Self { seed }
+    pub fn new(seed: u64) -> Self {
+        Self {
+            seed,
+            maps: map::maps::Maps::new(seed),
+        }
     }
 
     pub fn seed(&self) -> u64 {
         self.seed
+    }
+
+    /// The maps of this seed, shared with every clone (§12, #350 part 2).
+    pub fn maps(&self) -> &std::sync::Arc<map::maps::Maps> {
+        &self.maps
     }
 
     /// The surface a cell of `step` blocks at corner `(x, z)` is judged
@@ -730,7 +750,7 @@ impl WorldGen {
         let side = (Chunk::SIZE as i32 + 2) * step;
         let unasked = Column::whole(i32::MIN);
         let grid = vec![std::cell::Cell::new(unasked); (side * side) as usize];
-        let gen = *self;
+        let gen = self.clone();
         NodeGround::over([x0, z0], step, move |i, j| {
             let (a, b) = (i + step, j + step);
             if !(0..side).contains(&a) || !(0..side).contains(&b) {
@@ -2317,6 +2337,7 @@ mod tests {
 
     /// Surface heights over an 8,192-block square, every 32 blocks.
     fn surface_sample(gen: WorldGen) -> Vec<i32> {
+        let gen = &gen;
         (-4096..4096)
             .step_by(32)
             .flat_map(|x| {
