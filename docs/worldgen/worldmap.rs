@@ -1255,6 +1255,15 @@ fn fill_level(w: &World, cx: f64, cy: f64, res: f64, n: usize) -> Lvl {
     });
     let mut v = vec![[0f32; 4]; n * n];
     for p in parts { for (i, a) in p { v[i] = a; } }
+    if res > 1.0 { // a river is thinner than a sample: a dry sample next to water that lies hardly below it is water too
+        let c = v.clone();
+        for j in 1..n - 1 { for i in 1..n - 1 {
+            if c[j * n + i][1] > 0.5 { continue; }
+            let mut best: Option<f32> = None;
+            for (a, b) in [(0i64, 1i64), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)] { let z = c[((j as i64 + b) as usize) * n + (i as i64 + a) as usize]; if z[1] > 0.5 && (best.is_none() || z[0] > best.unwrap()) { best = Some(z[0]); } }
+            if let Some(wl) = best { if c[j * n + i][0] < wl + 1.5 { v[j * n + i][0] = wl; v[j * n + i][1] = 1.0; } }
+        } }
+    }
     Lvl { res, n, x0, y0, v }
 }
 impl Lvl {
@@ -1271,7 +1280,7 @@ impl Lvl {
     }
 }
 fn k_is_flag(a: &[f32; 4], b: &[f32; 4], c: &[f32; 4], d: &[f32; 4]) -> bool { a[1] + b[1] + c[1] + d[1] >= 2.0 }
-fn view(w: &World, lv: &[Lvl], eye: [f64; 3], yaw: f64, pitch: f64, fov: f64, pw: usize, ph: usize, out: &str) {
+fn view(w: &World, lv: &[Lvl], fine: Option<&Lvl>, eye: [f64; 3], yaw: f64, pitch: f64, fov: f64, pw: usize, ph: usize, out: &str) {
     let (cy, sy, cp, sp_) = (yaw.to_radians().cos(), yaw.to_radians().sin(), pitch.to_radians().cos(), pitch.to_radians().sin());
     let (fx, fy, fz) = (cy * cp, sy * cp, sp_);
     let (rx, ry) = (-sy, cy); // right
@@ -1287,6 +1296,22 @@ fn view(w: &World, lv: &[Lvl], eye: [f64; 3], yaw: f64, pitch: f64, fov: f64, pw
         c = mix(c, [255.0, 244.0, 220.0], s.powi(24) * 0.6);
         c
     };
+    // the colour of the ground at a place: cover by climate and slope, and on a steep face the layer of rock
+    let albedo = |x: f64, y: f64, a: &[f64; 4], slope: f64| -> C3 {
+        let tm = w.clim(x, y).0 - 0.0065 * a[0];
+        let air = w.water(x, y, a[0].max(0.0)).3;
+        let patchy = 0.07 * gn(5, x / 75.0, y / 75.0) + 0.06 * gn(6, x / 19.0, y / 19.0);
+        let mut alb = cover(tm, air.max(a[2]) + patchy * c01(air.max(a[2]) * 4.0 - 0.6), slope * 0.9);
+        if a[3] > 0.0 && slope > 0.55 { // hard layers grey-blue, soft ones red-brown
+            let k = c01((a[3].ln() + 1.1) / 2.4);
+            alb = mix(alb, mix([158.0, 112.0, 88.0], [96.0, 100.0, 112.0], k), c01((slope - 0.55) / 0.5));
+        }
+        if a[1] > 0.5 { alb = mix([40.0, 86.0, 128.0], [150.0, 180.0, 205.0], 0.25); }
+        alb
+    };
+    let fogc = mix(horizon, [170.0, 190.0, 214.0], 0.3);
+    // whole blocks near the eye: the ground rounded down to a block, the sides of the blocks drawn
+    let bl = |ix: i64, iy: i64| -> Option<[f64; 4]> { let f = fine?; if ix < 0 || iy < 0 || ix >= f.n as i64 || iy >= f.n as i64 { return None; } let mut a = f.v[iy as usize * f.n + ix as usize].map(|z| z as f64); a[0] = a[0].floor(); Some(a) };
     let mut pix = vec![[0f64; 3]; pw * ph];
     let rows = par(ph, Vec::new, |o: &mut Vec<(usize, Vec<C3>)>, j| {
         let mut row = vec![[0.0; 3]; pw];
@@ -1295,8 +1320,49 @@ fn view(w: &World, lv: &[Lvl], eye: [f64; 3], yaw: f64, pitch: f64, fov: f64, pw
             let (mut dx, mut dy, mut dz) = (fx + rx * sx + ux * sy2, fy + ry * sx + uy * sy2, fz + uz * sy2);
             let l = (dx * dx + dy * dy + dz * dz).sqrt();
             dx /= l; dy /= l; dz /= l;
-            let (mut t, mut hit) = (1.0, false);
-            let mut tp = 0.5;
+            let mut start = 1.0;
+            // blocks: 2D digital differential analyser over the columns of the fine grid
+            if let Some(f) = fine {
+                let (px, py) = (eye[0] - f.x0, eye[1] - f.y0);
+                let (mut cx, mut cy) = (px.floor() as i64, py.floor() as i64);
+                let (sxn, syn) = (if dx > 0.0 { 1 } else { -1 }, if dy > 0.0 { 1 } else { -1 });
+                let (tdx, tdy) = (if dx != 0.0 { (1.0 / dx).abs() } else { 1e30 }, if dy != 0.0 { (1.0 / dy).abs() } else { 1e30 });
+                let mut tmx = if dx > 0.0 { (cx as f64 + 1.0 - px) * tdx } else if dx < 0.0 { (px - cx as f64) * tdx } else { 1e30 };
+                let mut tmy = if dy > 0.0 { (cy as f64 + 1.0 - py) * tdy } else if dy < 0.0 { (py - cy as f64) * tdy } else { 1e30 };
+                let (mut tin, mut face) = (0.0, 0u8);
+                let mut got: Option<C3> = None;
+                loop {
+                    let a = match bl(cx, cy) { Some(a) => a, None => break };
+                    let tout = tmx.min(tmy);
+                    let top = a[0];
+                    let (zin, zout) = (eye[2] + dz * tin, eye[2] + dz * tout);
+                    let hit = if tin > 0.0 && zin < top { Some((tin, face)) } else if zout < top { Some((((top - eye[2]) / dz).max(tin), 0u8)) } else { None };
+                    if let Some((t, fc)) = hit {
+                        let (x, y) = (f.x0 + cx as f64 + 0.5, f.y0 + cy as f64 + 0.5);
+                        let gh = |ox: i64, oy: i64| bl(cx + ox, cy + oy).map_or(top, |z| z[0]);
+                        let (gx, gy) = ((gh(2, 0) - gh(-2, 0)) / 4.0, (gh(0, 2) - gh(0, -2)) / 4.0);
+                        let wet = a[1] > 0.5;
+                        let (nx, ny, nz) = match fc { 1 => (-(sxn as f64), 0.0, 0.0), 2 => (0.0, -(syn as f64), 0.0), _ => (0.0, 0.0, 1.0) };
+                        let slope = if fc == 0 { (gx * gx + gy * gy).sqrt() } else { (gx * gx + gy * gy).sqrt().max(0.9) };
+                        let alb = albedo(x, y, &a, if wet { 0.0 } else { slope });
+                        let hz = hash(7, cx * 3 + fc as i64, cy * 7 + (eye[2] + dz * t).floor() as i64 * 13);
+                        let tex = 1.0 + 0.07 * (lo01(hz) - 0.5);
+                        let diff = (nx * sun[0] + ny * sun[1] + nz * sun[2]).max(0.0);
+                        let sh = (0.30 + 0.85 * diff + 0.15 * (0.5 + 0.5 * nz)) * tex;
+                        let mut c = [alb[0] * sh, alb[1] * sh, alb[2] * sh];
+                        if wet { let fr = c01(0.1 + 0.8 * (1.0 - dz.abs()).powi(3)); c = mix(c, sky(-dz, dx, dy), fr); }
+                        let fog = 1.0 - (-t / 9000.0).exp();
+                        got = Some(mix(c, fogc, fog * 0.9));
+                        break;
+                    }
+                    tin = tout;
+                    if tmx < tmy { cx += sxn; tmx += tdx; face = 1; } else { cy += syn; tmy += tdy; face = 2; }
+                }
+                if let Some(c) = got { row[i] = c; continue; }
+                start = tin.max(1.0);
+            }
+            let (mut t, mut hit) = (start, false);
+            let mut tp = start;
             let maxd = 14000.0;
             while t < maxd {
                 let (x, y, z) = (eye[0] + dx * t, eye[1] + dy * t, eye[2] + dz * t);
@@ -1307,7 +1373,7 @@ fn view(w: &World, lv: &[Lvl], eye: [f64; 3], yaw: f64, pitch: f64, fov: f64, pw
                 tp = t;
                 t += (0.45 * d).max(0.6 * res).min(300.0);
             }
-            let col = if !hit { sky(dz, dx, dy) } else {
+            row[i] = if !hit { sky(dz, dx, dy) } else {
                 let (mut a0, mut b0) = (tp, t);
                 for _ in 0..8 { let m = 0.5 * (a0 + b0); let (x, y, z) = (eye[0] + dx * m, eye[1] + dy * m, eye[2] + dz * m); if z < sample(x, y).0[0] { b0 = m } else { a0 = m } }
                 let t = b0;
@@ -1318,30 +1384,93 @@ fn view(w: &World, lv: &[Lvl], eye: [f64; 3], yaw: f64, pitch: f64, fov: f64, pw
                 let wet = a[1] > 0.5;
                 let (gx, gy) = (hx / (2.0 * e), hy / (2.0 * e));
                 let (nx, ny, nz) = if wet { (0.0, 0.0, 1.0) } else { let l = (gx * gx + gy * gy + 1.0).sqrt(); (-gx / l, -gy / l, 1.0 / l) };
-                let slope = (gx * gx + gy * gy).sqrt();
-                let tm = w.clim(x, y).0 - 0.0065 * a[0];
-                let air = w.water(x, y, a[0].max(0.0)).3;
-                let patchy = 0.07 * gn(5, x / 75.0, y / 75.0) + 0.06 * gn(6, x / 19.0, y / 19.0);
-                let mut alb = cover(tm, air.max(a[2]) + patchy * c01(air.max(a[2]) * 4.0 - 0.6), slope * 0.9);
-                if a[3] > 0.0 && slope > 0.55 { // the rock shows its layer on a steep face: hard layers grey-blue, soft ones red-brown
-                    let k = c01((a[3].ln() + 1.1) / 2.4);
-                    let rock = mix([158.0, 112.0, 88.0], [96.0, 100.0, 112.0], k);
-                    alb = mix(alb, rock, c01((slope - 0.55) / 0.5));
-                }
-                if wet { alb = mix([40.0, 86.0, 128.0], [150.0, 180.0, 205.0], 0.25); }
+                let alb = albedo(x, y, &a, if wet { 0.0 } else { (gx * gx + gy * gy).sqrt() });
                 let diff = (nx * sun[0] + ny * sun[1] + nz * sun[2]).max(0.0);
                 let sh = 0.30 + 0.85 * diff + 0.15 * (0.5 + 0.5 * nz);
                 let mut c = [alb[0] * sh, alb[1] * sh, alb[2] * sh];
                 if wet { let fr = c01(0.1 + 0.8 * (1.0 - dz.abs()).powi(3)); c = mix(c, sky(-dz, dx, dy), fr); }
                 let fog = 1.0 - (-t / 9000.0).exp();
-                mix(c, mix(horizon, [170.0, 190.0, 214.0], 0.3), fog * 0.9)
+                mix(c, fogc, fog * 0.9)
             };
-            row[i] = col;
         }
         o.push((j, row));
     });
     for r in rows { for (j, row) in r { for i in 0..pw { pix[j * pw + i] = row[i]; } } }
     bmp(out, pw, ph, |i| pix[i]);
+}
+/// numbers for the rock: in the best young range within 1,500 km of the origin, a 6 km square at 4 blocks:
+/// the share of mountain columns steeper than 45 and 60 degrees over 4 blocks, the spread of valley depth and of ridge distance
+fn stats(w: &World) {
+    let mut best = (0.0, 0.0, 0.0);
+    for j in -60..60i64 { for i in -60..60i64 {
+        let (x, y) = (i as f64 * 25.0 * KM, j as f64 * 25.0 * KM);
+        if w.land(x, y).0 < 0.15 { continue; }
+        let (m, age, _, _, _) = w.relief(x, y);
+        let sc = m * (0.3 + age) - 1e-6 * (i * i + j * j) as f64;
+        if sc > best.0 { best = (sc, x, y); }
+    } }
+    let (n, res) = (1500usize, 4.0);
+    let t = Instant::now();
+    let l = fill_level(w, best.1, best.2, res, n);
+    let secs = t.elapsed().as_secs_f64();
+    let h = |i: usize, j: usize| l.v[j * n + i][0] as f64;
+    let (mut cnt, mut s45, mut s60) = (0usize, 0usize, 0usize);
+    let mut mask = vec![false; n * n];
+    let mut mk = vec![false; (n / 4 + 1) * (n / 4 + 1)]; // mountain, decided once per 4 x 4 samples
+    for j in 0..n / 4 { for i in 0..n / 4 { mk[j * (n / 4 + 1) + i] = w.relief(l.x0 + (i * 4 + 2) as f64 * res, l.y0 + (j * 4 + 2) as f64 * res).0 > 0.5; } }
+    for j in 1..n - 1 { for i in 1..n - 1 {
+        let (x, y) = (l.x0 + (i as f64 + 0.5) * res, l.y0 + (j as f64 + 0.5) * res);
+        if l.v[j * n + i][1] > 0.5 { continue; }
+        if !mk[(j / 4) * (n / 4 + 1) + i / 4] { continue; }
+        mask[j * n + i] = true;
+        let c = h(i, j);
+        let d = [h(i + 1, j), h(i - 1, j), h(i, j + 1), h(i, j - 1)].iter().map(|a| (a - c).abs() / res).fold(0.0, f64::max);
+        cnt += 1; s45 += (d > 1.0) as usize; s60 += (d > 1.7320508) as usize;
+    } }
+    let (mut vd, mut rd): (Vec<f64>, Vec<f64>) = (vec![], vec![]);
+    let mut series = |get: &dyn Fn(usize) -> (f64, bool)| {
+        let v: Vec<(f64, bool)> = (0..n).map(|k| get(k)).collect();
+        let sm: Vec<f64> = (0..n).map(|k| { let (a, b) = (k.max(16) - 16, (k + 16).min(n - 1)); v[a..=b].iter().map(|z| z.0).sum::<f64>() / (b - a + 1) as f64 }).collect();
+        // zigzag with a hysteresis of 30 blocks: alternating ridges and valleys
+        let (mut dir, mut hi, mut lo) = (0i32, (sm[0], 0usize), (sm[0], 0usize));
+        let mut ext: Vec<(f64, usize, bool)> = vec![];
+        for k in 1..n {
+            let z = sm[k];
+            if dir == 0 {
+                if z > hi.0 { hi = (z, k); } if z < lo.0 { lo = (z, k); }
+                if z > lo.0 + 30.0 { ext.push((lo.0, lo.1, false)); dir = 1; hi = (z, k); } else if z < hi.0 - 30.0 { ext.push((hi.0, hi.1, true)); dir = -1; lo = (z, k); }
+            } else if dir > 0 {
+                if z > hi.0 { hi = (z, k); } else if hi.0 - z > 30.0 { ext.push((hi.0, hi.1, true)); dir = -1; lo = (z, k); }
+            } else if z < lo.0 { lo = (z, k); } else if z - lo.0 > 30.0 { ext.push((lo.0, lo.1, false)); dir = 1; hi = (z, k); }
+        }
+        for z in ext.windows(2) { if v[z[0].1].1 && v[z[1].1].1 { vd.push((z[0].0 - z[1].0).abs()); } }
+        let r: Vec<&(f64, usize, bool)> = ext.iter().filter(|z| z.2 && v[z.1].1).collect();
+        for z in r.windows(2) { rd.push((z[1].1 as f64 - z[0].1 as f64).abs() * res); }
+    };
+    for j in (8..n - 8).step_by(12) { series(&|k| (h(k, j), mask[j * n + k] || mask[j * n + k.min(n - 2).max(1)])); }
+    for i in (8..n - 8).step_by(12) { series(&|k| (h(i, k), mask[k * n + i])); }
+    let pick = |v: &mut Vec<f64>, p: f64| { if v.is_empty() { return 0.0; } v.sort_by(|a, b| a.partial_cmp(b).unwrap()); v[((v.len() - 1) as f64 * p) as usize] };
+    let top = l.v.iter().map(|z| z[0] as f64).fold(f64::MIN, f64::max);
+    println!("stats seed {} range at ({:.0}, {:.0}) km, {cnt} mountain columns: over 45 deg {:.1}%, over 60 deg {:.1}%; valley depth p10/50/90 {:.0} {:.0} {:.0} ({} pairs); ridge distance {:.0} {:.0} {:.0} blocks ({}); highest column {top:.0}; filled in {secs:.0} s",
+        w.seed / 1000, best.1 / KM, best.2 / KM, 100.0 * s45 as f64 / cnt as f64, 100.0 * s60 as f64 / cnt as f64, pick(&mut vd, 0.1), pick(&mut vd, 0.5), pick(&mut vd, 0.9), vd.len(), pick(&mut rd, 0.1), pick(&mut rd, 0.5), pick(&mut rd, 0.9), rd.len());
+}
+
+/// where a plain has a low step in it (a layer that comes up): candidates every 8 km, a 1.6 km square each at 4 blocks
+fn plains(w: &World) {
+    let mut v: Vec<(f64, f64, f64, f64, f64)> = vec![];
+    for j in -30..30i64 { for i in -30..30i64 {
+        let (x, y) = (i as f64 * 8.0 * KM, j as f64 * 8.0 * KM);
+        if w.land(x, y).0 < 0.25 { continue; }
+        let r = w.relief(x, y);
+        if r.0 > 0.0 || r.2 > 0.0 { continue; }
+        let l = fill_level(w, x, y, 4.0, 400);
+        let n = 400;
+        let (mut cnt, mut step, mut wet, mut hmin, mut hmax) = (0, 0.0f64, 0, f64::MAX, f64::MIN);
+        for jj in 1..n - 1 { for ii in 1..n - 1 { let c = l.v[jj * n + ii]; if c[1] > 0.5 { wet += 1; } let h = c[0] as f64; hmin = hmin.min(h); hmax = hmax.max(h); let d = (l.v[jj * n + ii + 1][0] as f64 - h).abs().max((l.v[(jj + 1) * n + ii][0] as f64 - h).abs()); if d > 3.0 { cnt += 1; step = step.max(d); } } }
+        if wet == 0 && cnt > 100 && cnt < 4000 { v.push((cnt as f64, x / KM, y / KM, step, hmax - hmin)); }
+    } }
+    v.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().reverse());
+    for z in v.iter().take(8) { println!("plain candidate at ({:.1}, {:.1}) km: {} columns with a step over 3 blocks, biggest {:.0}, range {:.0}", z.1, z.2, z.0, z.3, z.4); }
 }
 // ---------------------------------------------------------------- tests
 extern "C" { fn clock_gettime(id: i32, t: *mut [i64; 2]) -> i32; }
@@ -1612,9 +1741,12 @@ fn main() {
             let g = lv[0].at(ex, ey)[0];
             let fov = std::env::var("FOV").ok().and_then(|v| v.parse().ok()).unwrap_or(75.0);
             let ez: f64 = std::env::var("EZ").ok().and_then(|v| v.parse().ok()).unwrap_or(g + num(5, 2.0)); // EZ: the eye's height in blocks, the same in both worlds
-            view(&w, &lv, [ex, ey, ez], num(6, 0.0), num(7, 0.0), fov, 1600, 900, &a[8]);
+            let fine = if std::env::var("BLOCKS").is_ok() { Some(fill_level(&w, ex, ey, 1.0, 800)) } else { None };
+            view(&w, &lv, fine.as_ref(), [ex, ey, ez], num(6, 0.0), num(7, 0.0), fov, 1600, 900, &a[8]);
             println!("ground at the camera {g:.1}");
         }
+        "s" => stats(&w),
+        "pl" => plains(&w),
         "rise" => rise(&w),
         _ => {}
     }
