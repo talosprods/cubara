@@ -87,7 +87,7 @@ pub struct PiecePoint {
     /// dry bed's from the area it drains.
     pub half_width: f32,
     /// The area the point drains, in cells of 32 x 32 blocks (the ground's bank
-    /// reads it, #354).
+    /// reach reads it).
     pub area: i64,
 }
 

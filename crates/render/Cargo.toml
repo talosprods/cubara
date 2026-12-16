@@ -29,3 +29,6 @@ puffin_http = { workspace = true, optional = true }
 # (`ARCHITECTURE.md` §1; `scripts/check-architecture.sh` enforces it against
 # `[dependencies]` specifically, not this section).
 cubara-world = { path = "../world" }
+# Counts the GPU buffers that are alive: what `a_frame_with_no_texture_sends_what_it_queued`
+# reads. In the tests only; the game is built without it.
+wgpu = { workspace = true, features = ["counters"] }

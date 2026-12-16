@@ -2960,13 +2960,27 @@ that moves twice before its first strip is drawn can outrun the ring: what
 is missing is asked for at once and stood in for when it comes
 (`a_strip_the_ring_does_not_hold_is_asked_for_at_once`).
 
-**Where it does not stand in.** Both boxes must hold every height of
-ground any level draws (`far::ground_range`: a column's top plus one, pit
-floors included, `WorldGen::column_top_range`). An eye some 900 blocks
-above the ground or 770 under it has the box's floor or ceiling through the
-hills, and a move up or down hands over a slab of ground under all of the
-box; there the far terrain stands in as it did
-(`a_box_whose_floor_cuts_the_ground_has_no_stand_in`).
+**Where it does not stand in.** By the ground of the strip itself, not by
+the range the generator can make anywhere (`far::ground_range` is the whole
+world's: a world with peaks over a kilometre and a deep sea floor never
+fits it in a box). The rule takes the maps' own bound of a patch
+(`far::maps_bound`, the one the far selection uses; it makes no region) and
+asks that, for every level-3 patch of the ground the stand-in speaks for, the
+bound is known and lies inside both boxes. That ground is the strip's own
+patches when the two boxes share a floor and a ceiling; when they do not, the
+box also moved up or down and a slab of ground anywhere under it is handed
+over, so it is every level-3 patch under the wanted box. A bound not known yet
+(a region not made) is a no: the far terrain stands in at its own quads until
+it is. An eye with the box's floor or ceiling through the strip's hills
+stands in no more than before
+(`a_box_whose_floor_cuts_the_ground_has_no_stand_in`,
+`a_strip_whose_ground_sticks_out_of_the_box_has_no_stand_in`), a mountain
+elsewhere under the box does not stop a strip over low ground
+(`a_strip_over_low_ground_stands_in_with_a_mountain_elsewhere_under_the_box`),
+boxes that differ in height judge the ground away from the strip
+(`boxes_that_differ_in_height_judge_the_ground_away_from_the_strip`), and
+asking makes no region
+(`a_strip_over_regions_not_made_has_no_stand_in_and_makes_none`).
 
 **Its trees (#459).** The stand-in draws the trees the strip's nodes will
 draw, as well as their ground. Until #459 it drew ground only, and the

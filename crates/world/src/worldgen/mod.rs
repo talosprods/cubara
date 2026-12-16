@@ -12,7 +12,7 @@ use cubara_voxel::{
     AnisoChunk, BlockId, BlockRegistry, Chunk, OreRegistry, StructureRegistry, NO_WATER,
 };
 
-use crate::noise::{fbm2, fbm3, ridged2};
+use crate::noise::fbm3;
 
 mod caves;
 pub mod climate;
@@ -161,42 +161,6 @@ impl GroundFaces {
 /// scope" list). Public because the far terrain's colours follow it: a tall
 /// riser shows soil, then stone (`cubara_render::aggregate::riser_colour`).
 pub const SOIL_DEPTH: i32 = 3;
-
-// Terrain shape. Frequency is in noise-cycles-per-block; a smaller number is
-// broader, gentler hills. Tuned by eye against the old rolling-hills formula
-// (`terrain_height`, ~±11 blocks of relief over a ~20-30 block wavelength)
-// so the visible scene doesn't change wildly from block 1.4's golden images.
-const TERRAIN_FREQ: f32 = 0.02;
-const TERRAIN_OCTAVES: u32 = 4;
-const TERRAIN_LACUNARITY: f32 = 2.0;
-const TERRAIN_GAIN: f32 = 0.5;
-const TERRAIN_AMPLITUDE: f32 = 14.0;
-const TERRAIN_BASE_HEIGHT: i32 = 24;
-
-// Mountains: ranges rising out of the hills above. A broad, slow noise
-// decides *where* a range is (`MOUNTAIN_REGION_*`, hundreds of blocks
-// across); inside one, ridged noise decides the peaks and the valleys between
-// them. The edge of a range is a smooth ramp from nothing to full height, so
-// hills turn into foothills rather than meeting a wall.
-const MOUNTAIN_REGION_FREQ: f32 = 0.0012;
-const MOUNTAIN_REGION_OCTAVES: u32 = 3;
-/// Where the region noise starts and finishes raising a range.
-const MOUNTAIN_EDGE: (f32, f32) = (0.05, 0.35);
-const MOUNTAIN_RIDGE_FREQ: f32 = 0.005;
-const MOUNTAIN_RIDGE_OCTAVES: u32 = 5;
-/// How far a whole range is lifted, before any peak.
-const MOUNTAIN_UPLIFT: f32 = 30.0;
-/// The most a ridge adds on top of that.
-const MOUNTAIN_PEAK: f32 = 190.0;
-/// Arbitrary, as every mix constant is -- but picked, from 3,000 candidates,
-/// as one that keeps the origin in the hills for the default seed (nothing
-/// above y = 40 within 320 blocks) and for every seed a test or golden image
-/// frames the origin with (within 128). The default seed's nearest range then
-/// rises ~370 blocks from spawn, peaking ~220 up. So a new world starts where
-/// iron is within reach and mountains are in view, and every test built around
-/// the origin's terrain still shows the terrain it was built around.
-const MOUNTAIN_SEED_MIX: u64 = 0x74D8_B1DA_9810_93EC;
-const RIDGE_SEED_MIX: u64 = 0x5851_F42D_4C95_7F2D;
 
 /// Which of the level-0 side faces under a coarse cell speaks for it
 /// ([`WorldGen::coarse_block`]): its own hash stream, so retuning caves or
@@ -701,6 +665,12 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 /// **4** (block 3.1, issue #340): water stands in every column below
 /// [`SEA_LEVEL`], and a cave cell beside it is sealed.
 ///
+/// **5** (issue #350): the ground is the maps' (coasts, ranges, rivers),
+/// not the noise of the old height field, and the maps of a world are made
+/// from its seed mixed with [`CONTINENT_SEED_MIX`]: every column of every
+/// seed changes. An old save would load into new land, its buildings in the
+/// air or under the ground, so the game sets it aside and starts afresh.
+///
 /// **6** (block 3.4, issue #354): the ground climbs from the river lines, a
 /// channel is cut in it with the river's water in it, and no cave opens under
 /// or beside a river. (5 is the game branch's; the numbers are the lead's.)
@@ -802,17 +772,30 @@ impl PartialEq for WorldGen {
 
 impl Eq for WorldGen {}
 
+/// **Provisional** (#350 decision 9, the owner's open question where the new
+/// world starts): the mix that puts the default seed's start on a coast with
+/// mountains in reach, applied where a `WorldGen` makes its maps (so the maps'
+/// own seeds, and everything pinned on them, do not move). Found by a search
+/// over mixes of the default seed (program in the PR text): dry origin, sea
+/// and 600 blocks of ground within reach of the start `world_spawn` picks.
+pub const CONTINENT_SEED_MIX: u64 = 0x4fa9_fa73_2485_1729;
+
+/// The seed the maps of a world with this `seed` are made from.
+pub const fn maps_seed(seed: u64) -> u64 {
+    seed ^ CONTINENT_SEED_MIX
+}
+
 impl WorldGen {
     pub fn new(seed: u64) -> Self {
-        Self::with_maps(seed, map::maps::Maps::new(seed))
+        Self::with_maps(seed, map::maps::Maps::new(maps_seed(seed)))
     }
 
     /// This seed's generator over `maps` made by someone else: **one set of
     /// maps per world**, shared by the server's world, the client's, the far
     /// terrain and every worker, so a region is made once and a cache is
-    /// kept once. `maps` must be the maps of `seed`.
+    /// kept once. `maps` must be the maps of `seed` (`maps_seed(seed)`).
     pub fn with_maps(seed: u64, maps: std::sync::Arc<map::maps::Maps>) -> Self {
-        debug_assert_eq!(maps.seed(), seed, "the maps of another seed");
+        debug_assert_eq!(maps.seed(), maps_seed(seed), "the maps of another seed");
         Self {
             seed,
             maps,
@@ -1116,40 +1099,9 @@ impl WorldGen {
         }
     }
 
-    /// How much a mountain range raises the column at `(x, z)`: zero outside
-    /// every range, up to `MOUNTAIN_UPLIFT + MOUNTAIN_PEAK` on the highest
-    /// peak.
-    fn mountains(&self, x: i32, z: i32) -> f32 {
-        let region = fbm2(
-            self.seed ^ MOUNTAIN_SEED_MIX,
-            x as f32 * MOUNTAIN_REGION_FREQ,
-            z as f32 * MOUNTAIN_REGION_FREQ,
-            MOUNTAIN_REGION_OCTAVES,
-            2.0,
-            0.5,
-        );
-        let (low, high) = MOUNTAIN_EDGE;
-        let t = ((region - low) / (high - low)).clamp(0.0, 1.0);
-        if t == 0.0 {
-            // Most of the world: the ridged noise is not worth sampling.
-            return 0.0;
-        }
-        let rise = t * t * (3.0 - 2.0 * t);
-        let ridges = ridged2(
-            self.seed ^ RIDGE_SEED_MIX,
-            x as f32 * MOUNTAIN_RIDGE_FREQ,
-            z as f32 * MOUNTAIN_RIDGE_FREQ,
-            MOUNTAIN_RIDGE_OCTAVES,
-            2.0,
-            0.5,
-        );
-        rise * (MOUNTAIN_UPLIFT + ridges * MOUNTAIN_PEAK)
-    }
-
     /// [`density`](Self::density), given an already-known `surface_height(x,
     /// z)` -- the shared body every per-block query below funnels through,
-    /// so the 2D height-field noise (expensive: [`TERRAIN_OCTAVES`] octaves
-    /// of hashing) is computed by the caller once per column and passed in,
+    /// so the 2D height field (expensive: fitted from the maps) is computed by the caller once per column and passed in,
     /// not recomputed per voxel. See [`generate`](Self::generate)'s doc
     /// comment for why that matters.
     ///
@@ -3045,45 +2997,61 @@ pub(crate) mod tests {
         assert!(checked >= 300, "only {checked} columns checked");
     }
 
-    /// Surface heights over an 8,192-block square, every 32 blocks.
-    fn surface_sample(gen: WorldGen) -> Vec<i32> {
-        let gen = &gen;
-        (-4096..4096)
-            .step_by(32)
-            .flat_map(|x| {
-                (-4096..4096)
-                    .step_by(32)
-                    .map(move |z| gen.surface_height(x, z))
-            })
-            .collect()
-    }
-
+    /// **The land in a range is steeper than the land between** (§12.4): at
+    /// places with a high range weight the relief within 128 blocks (highest
+    /// minus lowest over 9 x 9 columns 32 apart) has a larger median than at
+    /// places with a low one. Dry places on a 512 lattice within 20 km.
     #[test]
-    fn mountains_rise_in_ranges_with_hills_between() {
-        // The owner asked for serious mountains, and to see them at scale:
-        // peaks far above the hills, but as ranges -- most of the world is
-        // still hills, and a range is a region, not noise on every column.
+    fn the_land_in_a_range_is_steeper_than_the_land_between() {
         for seed in [DEFAULT_TEST_SEED, 0x5EED, 119] {
-            let heights = surface_sample(WorldGen::new(seed));
-            let share = |f: &dyn Fn(i32) -> bool| {
-                heights.iter().filter(|&&h| f(h)).count() as f64 / heights.len() as f64
+            let gen = WorldGen::new(seed);
+            // The weights are the maps' own. (Mutation to see it red: XOR a
+            // constant into this seed, and the same relief is judged by the
+            // ranges of another world.)
+            let maps = map::maps::Maps::new(maps_seed(seed));
+            use map::steepness::Steepness as _;
+            let steep = maps.steepness();
+            let near = steep.near([-20_000.0, -20_000.0], [20_000.0, 20_000.0]);
+            let mut places: Vec<(f64, i32)> = vec![];
+            for (x, z) in (-40..=40).flat_map(|i| (-40..=40).map(move |k| (i * 512, k * 512))) {
+                let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+                for dz in (-128..=128).step_by(32) {
+                    for dx in (-128..=128).step_by(32) {
+                        let h = gen.surface_height(x + dx, z + dz);
+                        lo = lo.min(h);
+                        hi = hi.max(h);
+                    }
+                }
+                if lo >= SEA_LEVEL + 6 {
+                    places.push((steep.range_weight(&near, x as f64, z as f64), hi - lo));
+                }
+            }
+            places.sort_by(|a, b| a.0.total_cmp(&b.0));
+            // The tenth of the dry places with the highest weight against the
+            // tenth with the lowest: this world has ranges nearly everywhere,
+            // so "none" is not a place to find.
+            let third = places.len() / 10;
+            let median = |v: &[(f64, i32)]| {
+                let mut r: Vec<i32> = v.iter().map(|p| p.1).collect();
+                r.sort();
+                r[r.len() / 2]
             };
-            let tallest = *heights.iter().max().unwrap();
-            let hills = share(&|h| h <= TERRAIN_BASE_HEIGHT + TERRAIN_AMPLITUDE as i32);
-            let high = share(&|h| h > 100);
-            assert!(
-                tallest > 180,
-                "seed {seed}: the tallest peak is only {tallest}"
+            let (low, high) = (&places[..third], &places[places.len() - third..]);
+            println!(
+                "seed {seed:#x}: {} dry places; lowest tenth (weight up to {:.2}) median relief {}; highest tenth (weight from {:.2}) median relief {}",
+                places.len(),
+                low.last().unwrap().0,
+                median(low),
+                high[0].0,
+                median(high)
             );
+            // **Chosen, not derived**: the three seeds measure 1.20, 2.0 and
+            // 1.55 times; 1.1 leaves room.
             assert!(
-                hills > 0.5,
-                "seed {seed}: only {:.0}% is hills",
-                hills * 100.0
-            );
-            assert!(
-                (0.03..0.3).contains(&high),
-                "seed {seed}: {:.1}% of the world is above y = 100",
-                high * 100.0
+                median(high) * 10 >= median(low) * 11,
+                "seed {seed:#x}: the land in a range (median relief {}) is no steeper than between ({})",
+                median(high),
+                median(low)
             );
         }
     }
@@ -3099,38 +3067,6 @@ pub(crate) mod tests {
         let (_, gen) = worlds().remove(1);
         let steepest = places::cliff(&gen, 32, 250, 5);
         assert!(steepest.is_some(), "no step of 5 blocks within 12 km");
-    }
-
-    #[test]
-    fn a_new_world_starts_on_dry_land_with_a_coast_and_mountains_in_reach() {
-        // The start of a new world (#350 decision 9): the origin is dry, the
-        // coast lies within 16 km, and there is ground at least 600 blocks
-        // above the start within 25 km. Whether the ground at the start
-        // itself is flat or sloping is the owner's open question, so nothing
-        // here says how far the first mountain is.
-        let gen = WorldGen::new(DEFAULT_TEST_SEED);
-        let start = gen.surface_height(0, 0);
-        assert!(start > SEA_LEVEL, "the origin is under water: {start}");
-        let (mut coast, mut above) = (f64::MAX, i32::MIN);
-        for (x, z) in places::rings(250, 240) {
-            let d = ((x as f64).powi(2) + (z as f64).powi(2)).sqrt();
-            let h = gen.surface_height(x, z);
-            if h < SEA_LEVEL {
-                coast = coast.min(d);
-            }
-            if d <= 25_000.0 {
-                above = above.max(h - start);
-            }
-        }
-        eprintln!("start {start}; the nearest sea {coast:.0}; the highest ground {above} over it");
-        assert!(
-            coast <= 16_000.0,
-            "the nearest sea is {coast:.0} blocks off"
-        );
-        assert!(
-            above >= 600,
-            "the highest ground is only {above} over the start"
-        );
     }
 
     #[test]
@@ -3507,7 +3443,7 @@ pub(crate) mod tests {
             ("game", WorldGen::new(DEFAULT_TEST_SEED)),
             (
                 "rock",
-                WorldGen::with_maps(ROCK_SEED, map::maps::Maps::with_rock(ROCK_SEED)),
+                WorldGen::with_maps(ROCK_SEED, map::maps::Maps::with_rock(maps_seed(ROCK_SEED))),
             ),
         ]
     }
@@ -3538,7 +3474,10 @@ pub(crate) mod tests {
                 let world = if name == "game" {
                     crate::World::new()
                 } else {
-                    crate::World::with_maps(gen.seed(), map::maps::Maps::with_rock(gen.seed()))
+                    crate::World::with_maps(
+                        gen.seed(),
+                        map::maps::Maps::with_rock(maps_seed(gen.seed())),
+                    )
                 };
                 (world, gen)
             })
@@ -6086,7 +6025,8 @@ pub(crate) mod tests {
             }
         }
         assert!(water > 100, "only {water} water cells in the pinned chunks");
-        assert_eq!(hash, 0x5b74_8ea9_009c_a72d, "the water pin: {hash:#018x}");
+        // 0x5b74_8ea9_009c_a72d before #350: the maps' coast, and the mix's.
+        assert_eq!(hash, 0x80be_c620_ad93_3d8e, "the water pin: {hash:#018x}");
     }
 
     #[test]

@@ -58,7 +58,6 @@ pub(crate) fn dry_land(gen: &WorldGen) -> (i32, i32) {
 
 /// The first place, nearest the origin on a lattice of `step`, whose ground
 /// varies by at least `relief` within 64 blocks and which lies inland.
-#[allow(dead_code)]
 pub(crate) fn steep_place(gen: &WorldGen, step: i32, min_relief: i32) -> Option<(i32, i32)> {
     rings(step, 20_000 / step.max(1))
         .find(|&(x, z)| is_inland(gen, x, z, 6) && relief(gen, x, z) >= min_relief)

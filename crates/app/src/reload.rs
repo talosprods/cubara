@@ -1598,7 +1598,13 @@ mod tests {
         Reload {
             overlap: true,
             flight: Flight {
-                start: [8.0, 120.0, 8.0],
+                // 90 over the ground there, as it was over the land the
+                // flight was made for (#350: a fixed 120 is in rock now).
+                start: [
+                    8.0,
+                    cubara_world::World::new().surface_height(8, 8) as f32 + 90.0,
+                    8.0,
+                ],
                 look: [1.0, -0.15, 0.3],
                 speed: crate::flight::FLY_SPEED,
                 seconds: 0.0,
@@ -1807,9 +1813,17 @@ mod tests {
         let (home, look) = (reload.flight.start, reload.flight.look);
         let along = glam::vec3(look[0], 0.0, look[2]).normalize();
         let pace = crate::flight::FLY_SPEED * 2.0;
+        // 170 over the ground it walks over, as it was over the land the
+        // test was made for (200 over about 30): a fixed height is in the
+        // rock where the new land rises (#350).
+        let world = cubara_world::World::new();
         let eye_at = |t: f32| {
             let p = glam::Vec3::from(home) + along * (pace * t.min(WALK));
-            [p.x, home[1] + 80.0, p.z]
+            [
+                p.x,
+                world.surface_height(p.x as i32, p.z as i32) as f32 + 170.0,
+                p.z,
+            ]
         };
         let Some((report, _)) = reload_walking_on(&reload, threads, &eye_at) else {
             cubara_render::headless::skip_or_require_gpu(name);
