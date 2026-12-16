@@ -98,7 +98,12 @@ fn node_box(g: &NodeGrid, v: usize, level: usize, (ox, oz): (f64, f64)) -> [f32;
         if m.down == (d + 4) & 7 && m.flags & (flag::END | flag::SEA | flag::BAD) == 0 {
             any = true;
             let l = line_box(Some(m), n);
-            b = [b[0].min(l[0]), b[1].min(l[1]), b[2].max(l[2]), b[3].max(l[3])];
+            b = [
+                b[0].min(l[0]),
+                b[1].min(l[1]),
+                b[2].max(l[2]),
+                b[3].max(l[3]),
+            ];
             reach = reach
                 .max(0.5 * wet_width(q(v).max(q(u))))
                 .max(dry_half_width(n.area.max(m.area)));
@@ -106,11 +111,15 @@ fn node_box(g: &NodeGrid, v: usize, level: usize, (ox, oz): (f64, f64)) -> [f32;
     }
     if !any {
         b = line_box(None, n);
-        reach = reach
-            .max(0.5 * wet_width(q(v)))
-            .max(dry_half_width(n.area));
+        reach = reach.max(0.5 * wet_width(q(v))).max(dry_half_width(n.area));
     }
-    let pad = reach + if level < 3 { WARP * super::SPACING[level] } else { 0.0 } + 1.0;
+    let pad = reach
+        + if level < 3 {
+            WARP * super::SPACING[level]
+        } else {
+            0.0
+        }
+        + 1.0;
     [
         (b[0] - pad - ox) as f32,
         (b[1] - pad - oz) as f32,

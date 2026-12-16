@@ -31,13 +31,11 @@ use crate::worldgen::map::ground::Made;
 use crate::worldgen::map::land::{LandSampler, NearSeas};
 use crate::worldgen::map::maps::Maps;
 use crate::worldgen::map::node::{flag, wet_state, MapNode, NodeWater, DX, DZ};
-use crate::worldgen::map::river_line::{
-    line_mode, river_line, LineEnv, LinePoint, LineWater,
-};
+use crate::worldgen::map::river_line::{line_mode, river_line, LineEnv, LinePoint, LineWater};
 use crate::worldgen::map::rivers::{RiverList, RiverNode};
 use crate::worldgen::map::seeds::LINE_STEPS;
 use crate::worldgen::map::steepness::Steepness;
-use crate::worldgen::map::{LEVELS, REGION_NODES, SPACING};
+use crate::worldgen::map::{REGION_NODES, SPACING};
 
 pub use crate::worldgen::map::rivers::{dry_half_width, river_width, wet_width};
 
@@ -149,9 +147,12 @@ impl Near {
 
     /// The pieces with their points, in the fixed order.
     pub fn pieces(&self) -> impl Iterator<Item = (&Piece, &[PiecePoint])> + '_ {
-        self.pieces
-            .iter()
-            .map(|p| (p, &self.points[p.first as usize..(p.first + p.len) as usize]))
+        self.pieces.iter().map(|p| {
+            (
+                p,
+                &self.points[p.first as usize..(p.first + p.len) as usize],
+            )
+        })
     }
 }
 
@@ -275,8 +276,7 @@ impl Hydro {
         let r = REGION_NODES as i64;
         // 1. The nodes whose boxes reach the area, in the fixed order. A node the
         //    scratch has not drawn gets its lines made as jobs.
-        for level in 0..LEVELS {
-            let sp = SPACING[level];
+        for (level, &sp) in SPACING.iter().enumerate() {
             let rsz = r as f64 * sp;
             // The nodes whose boxes can reach the area lie within three spacings.
             let pad = 3.0 * sp;
@@ -308,11 +308,7 @@ impl Hydro {
                         {
                             continue;
                         }
-                        let key = (
-                            level as u8,
-                            rx * r + n.ix as i64,
-                            rz * r + n.iz as i64,
-                        );
+                        let key = (level as u8, rx * r + n.ix as i64, rz * r + n.iz as i64);
                         let entry = match out.memo.iter().position(|m| m.key == key) {
                             Some(e) => e,
                             None => {
@@ -336,16 +332,19 @@ impl Hydro {
             let jobs = std::mem::take(&mut out.jobs);
             let widest = jobs.iter().map(|j| SPACING[j.level]).fold(0.0, f64::max);
             let (lo, hi) = (
-                [(min[0] - 2.0 * widest) as i32, (min[1] - 2.0 * widest) as i32],
-                [(max[0] + 2.0 * widest) as i32, (max[1] + 2.0 * widest) as i32],
+                [
+                    (min[0] - 2.0 * widest) as i32,
+                    (min[1] - 2.0 * widest) as i32,
+                ],
+                [
+                    (max[0] + 2.0 * widest) as i32,
+                    (max[1] + 2.0 * widest) as i32,
+                ],
             );
             let seas = NearSeas::over(lo, hi);
             let sampler = LandSampler::new(self.maps.land(), &seas);
             let steep = self.maps.steepness();
-            let steep_near = steep.near(
-                [lo[0] as f64, lo[1] as f64],
-                [hi[0] as f64, hi[1] as f64],
-            );
+            let steep_near = steep.near([lo[0] as f64, lo[1] as f64], [hi[0] as f64, hi[1] as f64]);
             let env = LineEnv {
                 seed: self.maps.seed(),
                 land: &sampler,

@@ -26,7 +26,13 @@ fn maps(seed: u64, rock: bool) -> Arc<Maps> {
 
 fn ring(b: &mut RegionBuilder<RangeSteepness>, level: usize, rx: i64, rz: i64) -> NodeGrid {
     let r = REGION_NODES as i64;
-    b.patch(level, rx * r - 1, rz * r - 1, REGION_NODES + 2, REGION_NODES + 2)
+    b.patch(
+        level,
+        rx * r - 1,
+        rz * r - 1,
+        REGION_NODES + 2,
+        REGION_NODES + 2,
+    )
 }
 
 /// The line the maps draw for arm `z` into node `v` of a grid with water, as
@@ -87,8 +93,8 @@ fn trimmed(pts: &[LinePoint]) -> &[LinePoint] {
 /// spread: `(index, arm)` pairs whose line is not empty.
 fn some_rivers(g: &NodeGrid, count: usize) -> Vec<(usize, u8)> {
     let mut all = Vec::new();
-    for j in 2..g.h - 2 {
-        for i in 2..g.w - 2 {
+    for j in 1..g.h - 1 {
+        for i in 1..g.w - 1 {
             let v = j * g.w + i;
             let n = &g.nodes[v];
             if g.water[v].state == wet_state::NEVER
@@ -110,8 +116,20 @@ fn some_rivers(g: &NodeGrid, count: usize) -> Vec<(usize, u8)> {
             }
         }
     }
-    let step = (all.len() / count.max(1)).max(1);
-    all.into_iter().step_by(step).take(count).collect()
+    // Some from the whole middle, and some from the edge, whose arms lie in the
+    // next region.
+    let edge = |v: usize| {
+        let (i, j) = (v % g.w, v / g.w);
+        i == 1 || j == 1 || i == g.w - 2 || j == g.h - 2
+    };
+    let (edges, middle): (Vec<_>, Vec<_>) = all.into_iter().partition(|&(v, _)| edge(v));
+    let pick = |v: Vec<(usize, u8)>, n: usize| {
+        let step = (v.len() / n.max(1)).max(1);
+        v.into_iter().step_by(step).take(n).collect::<Vec<_>>()
+    };
+    let mut out = pick(middle, count);
+    out.extend(pick(edges, count / 2 + 1));
+    out
 }
 
 #[test]
@@ -187,7 +205,12 @@ fn one_land(seed: u64, rock: bool, compared: &std::sync::atomic::AtomicUsize) {
                         continue;
                     }
                     let at = want[want.len() / 2];
-                    h.near_area([at.x - 1.0, at.z - 1.0], [at.x + 1.0, at.z + 1.0], 0, &mut out);
+                    h.near_area(
+                        [at.x - 1.0, at.z - 1.0],
+                        [at.x + 1.0, at.z + 1.0],
+                        0,
+                        &mut out,
+                    );
                     let (gx, gz) = (g.x0 + (v % g.w) as i64, g.z0 + (v / g.w) as i64);
                     let got = out
                         .pieces()
@@ -225,9 +248,14 @@ fn mouth_near_border(a: &Region, (dx, dz): (i64, i64)) -> bool {
     let r = REGION_NODES;
     (0..r).any(|j| {
         (0..r).any(|i| {
-            let near = (dx > 0 && i >= r - 3) || (dx < 0 && i < 3) || (dz > 0 && j >= r - 3) || (dz < 0 && j < 3);
+            let near = (dx > 0 && i >= r - 3)
+                || (dx < 0 && i < 3)
+                || (dz > 0 && j >= r - 3)
+                || (dz < 0 && j < 3);
             near && a.grid.nodes[j * r + i].flags & flag::END != 0
-                && a.water.get(i as i16, j as i16).is_some_and(|w| w.state == wet_state::WET)
+                && a.water
+                    .get(i as i16, j as i16)
+                    .is_some_and(|w| w.state == wet_state::WET)
         })
     })
 }
@@ -275,24 +303,44 @@ fn two_regions_give_the_same_water_at_a_river_mouth() {
                             continue;
                         }
                         let (wi, wj) = ((gx - g.x0) as usize, (gz - g.z0) as usize);
-                        let (na, nb) = (&a.grid.nodes[j * REGION_NODES + i], &g.nodes[wj * g.w + wi]);
+                        let (na, nb) =
+                            (&a.grid.nodes[j * REGION_NODES + i], &g.nodes[wj * g.w + wi]);
                         let (wa, wb) = (
-                            a.water.get(i as i16, j as i16).map_or((0, 0), |w| (w.state, w.q)),
-                            (g.water[wj * g.w + wi].state, if g.water[wj * g.w + wi].state == wet_state::WET { g.water[wj * g.w + wi].q } else { 0 }),
+                            a.water
+                                .get(i as i16, j as i16)
+                                .map_or((0, 0), |w| (w.state, w.q)),
+                            (
+                                g.water[wj * g.w + wi].state,
+                                if g.water[wj * g.w + wi].state == wet_state::WET {
+                                    g.water[wj * g.w + wi].q
+                                } else {
+                                    0
+                                },
+                            ),
                         );
                         nodes += 1;
                         mouths += (na.flags & flag::END != 0 && wa.0 == wet_state::WET) as usize;
                         let (ha, hb) = (na.key >> 20, nb.key >> 20);
                         raw += (ha != hb) as usize;
-                        assert_eq!(snap(ha), snap(hb), "seed {seed}, nodes {gx} {gz}: {ha} against {hb}");
-                        assert_eq!(snap(na.mid >> 20), snap(nb.mid >> 20), "seed {seed}, nodes {gx} {gz}: mid");
+                        assert_eq!(
+                            snap(ha),
+                            snap(hb),
+                            "seed {seed}, nodes {gx} {gz}: {ha} against {hb}"
+                        );
+                        assert_eq!(
+                            snap(na.mid >> 20),
+                            snap(nb.mid >> 20),
+                            "seed {seed}, nodes {gx} {gz}: mid"
+                        );
                         assert_eq!(wa, wb, "seed {seed}, nodes {gx} {gz}: the water");
                     }
                 }
             }
         }
     }
-    eprintln!("{nodes} border nodes, {mouths} river mouths among them, {raw} with another raw height");
+    eprintln!(
+        "{nodes} border nodes, {mouths} river mouths among them, {raw} with another raw height"
+    );
     assert!(nodes > 500 && mouths > 0, "{nodes} nodes, {mouths} mouths");
 }
 
@@ -316,12 +364,19 @@ fn water_under_a_block_above_the_sea_is_at_the_sea() {
                 for p in pts {
                     points += 1;
                     at_sea += (p.bed == 0) as usize;
-                    assert!(p.bed == 0 || p.bed >= 256, "a bed of {}/256 above the sea", p.bed);
+                    assert!(
+                        p.bed == 0 || p.bed >= 256,
+                        "a bed of {}/256 above the sea",
+                        p.bed
+                    );
                 }
             }
         }
     }
-    assert!(points > 1_000 && at_sea > 0, "{points} points, {at_sea} at the sea");
+    assert!(
+        points > 1_000 && at_sea > 0,
+        "{points} points, {at_sea} at the sea"
+    );
 }
 
 #[test]
@@ -345,7 +400,7 @@ fn the_network_is_the_same_from_any_vantage_point() {
                     k += 1;
                     let t = (k * 7919 % 1000) as f64 / 1000.0 * 4.0 * 2048.0;
                     let line = (k % 5) as f64 * 2048.0;
-                    let (x, z) = if k % 2 == 0 {
+                    let (x, z) = if k.is_multiple_of(2) {
                         (rx0 as f64 * 2048.0 + line, rz0 as f64 * 2048.0 + t)
                     } else {
                         (rx0 as f64 * 2048.0 + t, rz0 as f64 * 2048.0 + line)
@@ -370,7 +425,13 @@ fn the_network_is_the_same_from_any_vantage_point() {
                 // 2: warmed 50 km away first, then in reverse.
                 let warm = Hydro::new(maps(seed, rock));
                 let mut far = Near::default();
-                warm.near_into(rx0 as f64 * 2048.0 + 50_000.0, rz0 as f64 * 2048.0, 200.0, 0, &mut far);
+                warm.near_into(
+                    rx0 as f64 * 2048.0 + 50_000.0,
+                    rz0 as f64 * 2048.0,
+                    200.0,
+                    0,
+                    &mut far,
+                );
                 let two = ask(&warm, &mut (0..points.len()).rev());
                 // 3: regions made by 8 threads in shuffled orders.
                 let shuffled = maps(seed, rock);
@@ -405,8 +466,16 @@ fn the_network_is_the_same_from_any_vantage_point() {
                 let three = ask(&Hydro::new(shuffled), &mut (0..points.len()));
                 let mut pieces = 0;
                 for i in 0..points.len() {
-                    assert!(one[i] == two[i], "seed {seed}: the cold and the warmed disagree at {:?}", points[i]);
-                    assert!(one[i] == three[i], "seed {seed}: the shuffled disagree at {:?}", points[i]);
+                    assert!(
+                        one[i] == two[i],
+                        "seed {seed}: the cold and the warmed disagree at {:?}",
+                        points[i]
+                    );
+                    assert!(
+                        one[i] == three[i],
+                        "seed {seed}: the shuffled disagree at {:?}",
+                        points[i]
+                    );
                     pieces += one[i].len();
                 }
                 total.fetch_add(pieces, std::sync::atomic::Ordering::Relaxed);
@@ -417,11 +486,15 @@ fn the_network_is_the_same_from_any_vantage_point() {
 }
 
 fn ids(n: &Near) -> Vec<(u8, i64, i64, u8)> {
-    n.pieces().map(|(p, _)| (p.level, p.gx, p.gz, p.arm)).collect()
+    n.pieces()
+        .map(|(p, _)| (p.level, p.gx, p.gz, p.arm))
+        .collect()
 }
 
 fn widest(pts: &[PiecePoint]) -> f64 {
-    pts.iter().map(|p| 2.0 * p.half_width as f64).fold(0.0, f64::max)
+    pts.iter()
+        .map(|p| 2.0 * p.half_width as f64)
+        .fold(0.0, f64::max)
 }
 
 #[test]
@@ -442,23 +515,38 @@ fn a_far_view_leaves_out_the_channels_it_cannot_see() {
         let mut area = Near::default();
         h.near_area([x - 600.0, z - 600.0], [x + 600.0, z + 600.0], 0, &mut area);
         let in_area = ids(&area);
-        assert!(ids(&full).iter().all(|i| in_area.contains(i)), "near is inside the area form");
+        assert!(
+            ids(&full).iter().all(|i| in_area.contains(i)),
+            "near is inside the area form"
+        );
         assert_eq!(full, h.near_lod(x, z, 600.0, 0), "q 0 leaves nothing out");
         all_pieces += full.len();
         for q in [64, 256, 1024, 4096] {
             let lod = h.near_lod(x, z, 600.0, q);
             let want = q as f64 / 32.0;
             for (p, pts) in lod.pieces() {
-                assert!(widest(pts) >= want, "{p:?} is {} across at q {q}", widest(pts));
+                assert!(
+                    widest(pts) >= want,
+                    "{p:?} is {} across at q {q}",
+                    widest(pts)
+                );
             }
             for (p, pts) in full.pieces() {
                 let kept = ids(&lod).contains(&(p.level, p.gx, p.gz, p.arm));
-                assert_eq!(kept, widest(pts) >= want, "{p:?}: {} across at q {q}", widest(pts));
+                assert_eq!(
+                    kept,
+                    widest(pts) >= want,
+                    "{p:?}: {} across at q {q}",
+                    widest(pts)
+                );
             }
             dropped += full.len() - lod.len();
         }
     }
-    assert!(all_pieces > 20 && dropped > 10, "{all_pieces} pieces, {dropped} left out");
+    assert!(
+        all_pieces > 20 && dropped > 10,
+        "{all_pieces} pieces, {dropped} left out"
+    );
 }
 
 #[test]
@@ -494,7 +582,10 @@ fn a_nodes_box_holds_every_line_through_it() {
                 for i in 1..g.w - 1 {
                     let v = j * g.w + i;
                     let (ix, iz) = (i as i16 - 1, j as i16 - 1);
-                    let Some(node) = region.water.get(ix, iz).filter(|n| n.state != wet_state::NEVER)
+                    let Some(node) = region
+                        .water
+                        .get(ix, iz)
+                        .filter(|n| n.state != wet_state::NEVER)
                     else {
                         continue;
                     };
@@ -530,7 +621,7 @@ fn a_nodes_box_holds_every_line_through_it() {
 fn a_kept_scratch_gives_the_answers_of_a_fresh_one() {
     // The lines a `Near` remembers between calls change no answer: a walk with one
     // kept `Near` (and a second `Hydro` of other maps in between, which must not
-    // leak into it) returns what a fresh `Near` returns at every step.
+    // leak into it, nor it into the other's answer) returns what a fresh `Near` returns at every step.
     let mut b = builder(1000, false);
     let (_, rx0, rz0) = sites(&mut b).into_iter().find(|s| s.0 == 3).unwrap();
     let (h, other) = (Hydro::new(maps(1000, false)), Hydro::new(maps(2000, false)));
@@ -543,6 +634,10 @@ fn a_kept_scratch_gives_the_answers_of_a_fresh_one() {
         );
         if k % 50 == 49 {
             other.near_into(x, z, 300.0, 0, &mut kept);
+            assert!(
+                kept == other.near(x, z, 300.0),
+                "step {k}: the other maps' answer"
+            );
         }
         h.near_into(x, z, 300.0, 0, &mut kept);
         assert!(kept == h.near(x, z, 300.0), "step {k}");

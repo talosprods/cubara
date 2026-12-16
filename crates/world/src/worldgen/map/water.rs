@@ -237,7 +237,11 @@ pub fn ground0_area(level: usize, (lo, hi): ([i32; 2], [i32; 2])) -> ([i32; 2], 
     // steps of `SHADOW_STEP`, and where the lattice is finer than that step
     // (`coarse` in `corners`) every read is mixed from the two shadow-step
     // points round it: one more step on every side.
-    let mix = if is_coarse(step as f64) { SHADOW_STEP } else { 0 };
+    let mix = if is_coarse(step as f64) {
+        SHADOW_STEP
+    } else {
+        0
+    };
     let west = step + SHADOW_STEPS * SHADOW_STEP + mix;
     let other = step + mix;
     (

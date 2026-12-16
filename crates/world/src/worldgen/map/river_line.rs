@@ -108,10 +108,13 @@ pub struct LineEnv<'a, S: Steepness> {
     pub water: Option<&'a super::water::WaterEnv<'a>>,
 }
 
+/// The ends of a line: start, tangent at the start, tangent at the end, end.
+pub type LineEnds = ([f64; 2], (f64, f64), (f64, f64), [f64; 2]);
+
 /// Where a line starts and ends and which way it leans there: `(start, tangent
 /// at the start, tangent at the end, end)` (the Hermite ends, before the warp).
 /// A node nothing runs into starts a line at itself.
-pub fn line_ends(from: Option<&MapNode>, n: &MapNode) -> ([f64; 2], (f64, f64), (f64, f64), [f64; 2]) {
+pub fn line_ends(from: Option<&MapNode>, n: &MapNode) -> LineEnds {
     let end = [n.x + n.mx as f64, n.z + n.mz as f64];
     match from {
         Some(u) => (
@@ -142,7 +145,12 @@ pub fn line_box(from: Option<&MapNode>, n: &MapNode) -> [f64; 4] {
     ];
     let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
     for p in pts {
-        b = [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])];
+        b = [
+            b[0].min(p[0]),
+            b[1].min(p[1]),
+            b[2].max(p[0]),
+            b[3].max(p[1]),
+        ];
     }
     b
 }
