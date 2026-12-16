@@ -655,7 +655,11 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 ///
 /// **4** (block 3.1, issue #340): water stands in every column below
 /// [`SEA_LEVEL`], and a cave cell beside it is sealed.
-pub const WORLDGEN_VERSION: u32 = 4;
+///
+/// **6** (block 3.4, issue #354): the ground climbs from the river lines, a
+/// channel is cut in it with the river's water in it, and no cave opens under
+/// or beside a river. (5 is the game branch's; the numbers are the lead's.)
+pub const WORLDGEN_VERSION: u32 = 6;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
 /// ([`WorldGen::cell_top`]; issue #423). **A measurement switch, not a
@@ -3544,6 +3548,81 @@ pub(crate) mod tests {
                 }
                 assert!(dry.is_empty(), "{name}: w {w}: {} cells of the line show no water, e.g. {:?}", dry.len(), &dry[..dry.len().min(3)]);
             }
+        }
+    }
+
+    /// The columns round the line of a river (a wide one where the world has it,
+    /// else the nearest): every column within 8 blocks of a point of its line, over
+    /// a tile of the generator that covers them.
+    fn columns_by_a_river(gen: &WorldGen) -> (WorldGen, Vec<(i32, i32)>) {
+        let line = places::wide_river(gen, 1.0, 12)
+            .or_else(|| places::wide_river(gen, 0.0, 12))
+            .expect("a river by rule");
+        let (cx, cz) = (line[0][0] as i32, line[0][1] as i32);
+        let tile = gen.tiled([cx - 250, cz - 250], [cx + 250, cz + 250]);
+        let mut cols = std::collections::BTreeSet::new();
+        for p in &line {
+            let (px, pz) = (p[0] as i32, p[1] as i32);
+            if (px - cx).abs() > 230 || (pz - cz).abs() > 230 {
+                continue;
+            }
+            for dz in -8..=8 {
+                for dx in -8..=8 {
+                    cols.insert((px + dx, pz + dz));
+                }
+            }
+        }
+        (tile, cols.into_iter().collect())
+    }
+
+    /// No trunk stands on a column under water or in a river's dry bed
+    /// (issue #354): over every tree the hash places in the chunks by a river.
+    #[test]
+    fn no_trunk_stands_in_a_river_or_its_bed() {
+        let blocks = tree_blocks();
+        for (name, gen) in worlds() {
+            let (tile, cols) = columns_by_a_river(&gen);
+            let chunks: std::collections::BTreeSet<_> =
+                cols.iter().map(|&(x, z)| (x.div_euclid(16), z.div_euclid(16))).collect();
+            let (mut trees, mut wet_columns) = (0, 0);
+            for (cx, cz) in chunks {
+                for t in tile.trees_near(cx, cz, blocks).iter() {
+                    trees += 1;
+                    let g = tile.ground_at(t.x, t.z);
+                    assert!(g.water.is_none() && !g.dry_bed, "{name}: a trunk at ({}, {}) in a river", t.x, t.z);
+                }
+            }
+            for &(x, z) in &cols {
+                wet_columns += tile.ground_at(x, z).water.is_some() as u32;
+            }
+            eprintln!("{name}: {trees} trees, {wet_columns} wet columns checked");
+            assert!(wet_columns > 0, "{name}: no wet column by the river");
+        }
+    }
+
+    /// **No cave opens into a river, its bed or the column beside it** (issue
+    /// #354 decision 8): from the bed down `RIVER_SEAL` blocks every block of a
+    /// river column, and of a column with a river column beside it, is ground.
+    #[test]
+    fn no_cave_opens_into_a_river_or_beside_it() {
+        for (name, gen) in worlds() {
+            let (tile, cols) = columns_by_a_river(&gen);
+            let mut checked = 0;
+            for &(x, z) in &cols {
+                let g = tile.ground_at(x, z);
+                let near_river = g.flow != 0
+                    || GROUND_DIRECTIONS
+                        .iter()
+                        .any(|d| tile.ground_at(x + d[0], z + d[1]).flow != 0);
+                if !near_river {
+                    continue;
+                }
+                for y in g.surface - RIVER_SEAL + 1..=g.surface {
+                    checked += 1;
+                    assert!(tile.is_solid(x, y, z), "{name}: a cave at ({x}, {y}, {z}) by a river");
+                }
+            }
+            assert!(checked > 100, "{name}: only {checked} blocks checked");
         }
     }
 
