@@ -806,6 +806,7 @@ fn the_far_water_is_the_voxels_water_where_they_meet() {
     // Past the join: the eye is 40 blocks over the water.
     renderer.set_water_view(cubara_render::WaterView {
         under_water: false,
+        depth: 0.0,
         join: Some(8.0),
     });
 
@@ -953,6 +954,7 @@ fn the_water_is_opaque_by_the_join_on_screen() {
     };
     let view = |join: Option<f32>| cubara_render::WaterView {
         under_water: false,
+        depth: 0.0,
         join,
     };
     // Every corner of the sheet is under 26 blocks from the eye and over
@@ -1058,6 +1060,7 @@ fn the_view_is_the_airs_again_once_the_eye_is_out_of_the_water() {
     );
     let view = |under_water: bool| cubara_render::WaterView {
         under_water,
+        depth: 0.0,
         join: None,
     };
 
@@ -1067,10 +1070,20 @@ fn the_view_is_the_airs_again_once_the_eye_is_out_of_the_water() {
         !work.tint && !work.water,
         "the air's frame drew the water's"
     );
+    // The eye in air pays nothing for the view under water: the pipelines
+    // it draws with are the ones it always had.
+    assert!(
+        !work.under_water_pipelines,
+        "the air's frame drew with the under-water pipelines"
+    );
 
     renderer.set_water_view(view(true));
     let under = sea_frame(&mut renderer, camera);
     assert!(renderer.last_work().encoded.tint, "under water, no tint");
+    assert!(
+        renderer.last_work().encoded.under_water_pipelines,
+        "under water, the per-fragment haze pipelines were not used"
+    );
     assert_eq!(
         differing(&under, &air),
         air.len() / 4,
@@ -1082,6 +1095,10 @@ fn the_view_is_the_airs_again_once_the_eye_is_out_of_the_water() {
     assert!(
         !renderer.last_work().encoded.tint,
         "out of the water, a tint"
+    );
+    assert!(
+        !renderer.last_work().encoded.under_water_pipelines,
+        "out of the water, the under-water pipelines"
     );
     assert_eq!(
         differing(&again, &air),

@@ -3659,6 +3659,73 @@ fn a_far_runs_padding_draws_nothing() {
     );
 }
 
+/// Issue #341, decision 7: under water the far terrain fades into the water's
+/// haze, the colour the sky is cleared to -- so ground hundreds of blocks
+/// away, past the water's sight, is the sky's own pixel, and no ridge stands
+/// against a lighter sky. A far pass that kept fading into the air's fog
+/// colour (the frame uniform's `fog_color`, which the frame's water replaces)
+/// fails here.
+#[test]
+fn the_far_ground_under_water_ends_in_the_haze_colour() {
+    use cubara_render::far::{FarParams, FarPatch};
+    use cubara_render::{FarDir, FarFace};
+
+    let face = FarFace {
+        dir: FarDir::Top,
+        i0: 0,
+        j0: 0,
+        i1: 30,
+        j1: 30,
+        top: 40,
+        rise: 0,
+        border: false,
+        mix: [255, 0],
+        open: 255,
+        trees: 0,
+        water: false,
+    };
+    let faces = [face];
+    let patches = [FarPatch {
+        origin: [-300, -300],
+        quad: 20.0,
+        faces: &faces,
+        skirt: 0.0,
+    }];
+    let params = FarParams {
+        hole: None,
+        materials: far_materials(),
+    };
+    let shot = Shot {
+        width: 65,
+        height: 65,
+        camera: Some((
+            glam::DVec3::new(0.0, 400.0, 0.0),
+            glam::Vec3::new(0.0, -1.0, 0.01),
+        )),
+        water: cubara_render::WaterView {
+            depth: 3.0,
+            ..UNDER_WATER
+        },
+        ..Shot::default()
+    };
+    let centre = |patches: &[FarPatch<'_>]| {
+        let _gpu = gpu_lifecycle::lock();
+        let frame = headless::render_with_far(Vec::new(), patches, Some(params), shot.clone())?;
+        let i = ((32 * frame.width + 32) * 4) as usize;
+        Some([frame.pixels[i], frame.pixels[i + 1], frame.pixels[i + 2]])
+    };
+    let (Some(ground), Some(sky)) = (centre(&patches), centre(&[])) else {
+        headless::skip_or_require_gpu("the_far_ground_under_water_ends_in_the_haze_colour");
+        return;
+    };
+    for c in 0..3 {
+        assert!(
+            (ground[c] as i32 - sky[c] as i32).abs() <= 1,
+            "the far ground under water is {ground:?}, the sky there {sky:?}"
+        );
+    }
+}
+
 /// **The far terrain is behind the same haze as everything else** (F5): a
 /// cliff twelve kilometres away comes out its lit colour mixed with the
 /// haze's by `Haze::amount`, the CPU's form of `haze.wgsl` -- and visibly
@@ -5422,6 +5489,7 @@ fn lake_shot(eye: (f64, f64, f64), look: (f32, f32, f32), water: cubara_render::
 /// The view of an eye in the water: hazed as water hazes, and tinted.
 const UNDER_WATER: cubara_render::WaterView = cubara_render::WaterView {
     under_water: true,
+    depth: 0.6,
     join: None,
 };
 
@@ -5576,6 +5644,53 @@ fn the_screen_is_tinted_under_water() {
         "{blue:.4} of the frame under water is bluer than red"
     );
     assert_frame_golden("tinted_under_water", Some(under));
+}
+
+/// Issue #341, decision 7: nothing is seen past the water's sight, so the
+/// sky -- what no pass draws -- is the colour everything fades into: the
+/// frame clears to the water's haze at the eye's depth, and the tint goes
+/// over it as it does over the rest. A frame told it is under water, from
+/// an eye high in the air looking at the sky (told, not by the world's
+/// blocks: nothing but the clear colour is in it), has every pixel that
+/// colour -- within one step of 8 bits.
+#[test]
+fn the_sky_under_water_is_the_haze_colour() {
+    let world = World::new();
+    for depth in [0.0f32, 3.0, 12.0] {
+        let view = cubara_render::WaterView {
+            depth,
+            ..UNDER_WATER
+        };
+        let shot = lake_shot((0.5, 200.0, 0.5), (0.0, 1.0, 0.1), view);
+        let Some(frame) = render_world(&world, shot) else {
+            headless::skip_or_require_gpu("the_sky_under_water_is_the_haze_colour");
+            return;
+        };
+        let haze = cubara_render::water::haze_colour(depth);
+        let [tr, tg, tb, ta] = cubara_render::water::UNDER_WATER_TINT;
+        let tint = glam::Vec3::new(tr, tg, tb);
+        let linear = tint * ta + haze * (1.0 - ta);
+        let srgb = |c: f32| {
+            let c = c.clamp(0.0, 1.0);
+            let v = if c <= 0.0031308 {
+                c * 12.92
+            } else {
+                1.055 * c.powf(1.0 / 2.4) - 0.055
+            };
+            (v * 255.0).round()
+        };
+        let want = [srgb(linear.x), srgb(linear.y), srgb(linear.z)];
+        let (w, h) = (frame.width as usize, frame.height as usize);
+        for (x, y) in [(5, 5), (w / 2, h / 2), (w - 5, h - 5)] {
+            let p = &frame.pixels[(y * w + x) * 4..][..3];
+            for c in 0..3 {
+                assert!(
+                    (p[c] as f32 - want[c]).abs() <= 1.0,
+                    "depth {depth}: pixel ({x}, {y}) is {p:?}, the haze under the tint is {want:?}"
+                );
+            }
+        }
+    }
 }
 
 /// Issue #341, decision 7: the water as it is from the gate's hill eye

@@ -194,6 +194,9 @@ pub fn run(path: &str, view: Option<View>, menu: Option<String>, paths: &crate::
                         glam::DVec3::from(eye),
                         |[x, y, z]| world.block_at(x, y, z, blocks) == blocks.water,
                     ),
+                    depth: crate::streaming::eye_water_depth(glam::DVec3::from(eye), |[x, y, z]| {
+                        world.block_at(x, y, z, blocks) == blocks.water
+                    }),
                     join: (!far.is_empty()).then_some((v.radius * 16) as f32),
                 },
                 ..shot

@@ -436,6 +436,7 @@ pub fn run(
     // eyes is in the sea.
     let water_view = cubara_render::WaterView {
         under_water: false,
+        depth: 0.0,
         join: hole.is_some().then(|| (radius * 16) as f32),
     };
     // The trees on it (issue #433 item 1), as the game draws them -- or none,
