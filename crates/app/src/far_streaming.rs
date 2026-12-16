@@ -1113,6 +1113,15 @@ impl Drop for Pool {
     }
 }
 
+/// Tour only, never merged: patches by level, envelopes (12) and the regions made for either (13): how many, microseconds.
+pub static FAR_TALLY: [[std::sync::atomic::AtomicU64; 2]; 14] =
+    [const { [const { std::sync::atomic::AtomicU64::new(0) }; 2] }; 14];
+
+fn far_tally(at: usize, start: std::time::Instant) {
+    FAR_TALLY[at][0].fetch_add(1, Ordering::Relaxed);
+    FAR_TALLY[at][1].fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
+}
+
 /// What a patch or envelope job is: generated `slow` times, the result sent.
 /// False when the receiver is gone.
 fn run_work(
@@ -1124,9 +1133,13 @@ fn run_work(
     let (generation, gen, key, blocks, far_trees) = match work {
         Work::Patch(job) => *job,
         Work::Envelope((generation, gen, key)) => {
+            let start = std::time::Instant::now();
             far::prepare(&gen, key);
+            far_tally(13, start);
+            let start = std::time::Instant::now();
             // As slow as the patch it belongs to.
             let mut envelope = far::envelope_of(&gen, key);
+            far_tally(12, start);
             for _ in 1..slow {
                 envelope = far::envelope_of(&gen, key);
             }
@@ -1136,7 +1149,10 @@ fn run_work(
     // The upload made ready here too: sorting and walking a patch's faces is a
     // worker's job, not the frame's (#454) -- and so are the trees the
     // stand-in draws on it (#459).
+    let start = std::time::Instant::now();
     far::prepare(&gen, key);
+    far_tally(13, start);
+    let start = std::time::Instant::now();
     let generate = || {
         let trees = blocks.map_or_else(Vec::new, |b| patch_trees(&gen, key, b));
         (far::generate_with(&gen, key, far_trees), trees)
@@ -1146,6 +1162,7 @@ fn run_work(
         (patch, trees) = generate();
     }
     let prepared = prepare_patch(&patch);
+    far_tally(key.level.min(11) as usize, start);
     done.send((generation, patch, prepared, trees)).is_ok()
 }
 
@@ -2106,6 +2123,102 @@ impl FarStreaming {
                 quad: (k.quad() / 16) as i32,
             })
             .collect()
+    }
+
+    /// Tour only, never merged: what is drawn, what is missing, and which level covers the ground of the voxels' box that the
+    /// hole `hole` (chunks) leaves to the far terrain, and the ground round it.
+    pub fn report(
+        &self,
+        eye: [f32; 3],
+        hole: ([i32; 3], [i32; 3]),
+        want: ([i32; 3], [i32; 3]),
+    ) -> String {
+        let drawn: HashSet<PatchKey> = self.slots.keys().copied().collect();
+        let mut per = [0usize; 12];
+        for k in &drawn {
+            per[k.level.min(11) as usize] += 1;
+        }
+        let (hole, want) = (hole_in_blocks(hole), hole_in_blocks(want));
+        let top = far::root_level_for(self.plan.radius);
+        let order = ask_order(&drawn, want, top);
+        let mut missing = [0usize; 3];
+        let mut lacks = [0usize; 12];
+        for k in &self.plan.wanted {
+            if !self.plan.heights.contains_key(k) {
+                missing[order(*k) as usize] += 1;
+                lacks[k.level.min(11) as usize] += 1;
+            }
+        }
+        let levels = |x: i64, z: i64, of: &HashSet<PatchKey>| {
+            (far::FINEST_LEVEL..=top)
+                .filter(|&l| of.contains(&PatchKey::containing(l, x, z)))
+                .collect::<Vec<u32>>()
+        };
+        // The box: what share of its ground the hole leaves to the voxels, and by level the coarsest far patch over the rest.
+        let (mut inside, mut all, mut over, mut bare) = (0usize, 0usize, [0usize; 12], 0usize);
+        let mut x = want.min[0] as i64 + 32;
+        while (x as f64) < want.max[0] {
+            let mut z = want.min[2] as i64 + 32;
+            while (z as f64) < want.max[2] {
+                all += 1;
+                let y = self.gen.surface_height(x as i32, z as i32) as f64 + 1.0;
+                let p = [x as f64, y, z as f64];
+                if (0..3).all(|a| hole.min[a] < p[a] && p[a] < hole.max[a]) {
+                    inside += 1;
+                } else {
+                    match levels(x, z, &drawn).last() {
+                        Some(&l) => over[l.min(11) as usize] += 1,
+                        None => bare += 1,
+                    }
+                }
+                z += 64;
+            }
+            x += 64;
+        }
+        // Round it, to 4,096 blocks: how many levels coarser than wanted the coarsest patch is.
+        let (mut round, mut off, mut open) = (0usize, [0usize; 8], 0usize);
+        for j in -16i64..16 {
+            for i in -16i64..16 {
+                let (x, z) = (eye[0] as i64 + i * 256 + 128, eye[2] as i64 + j * 256 + 128);
+                if within(want, [x as f64, z as f64], 0.0) {
+                    continue;
+                }
+                round += 1;
+                let wanted = levels(x, z, &self.plan.wanted);
+                match (levels(x, z, &drawn).last(), wanted.last()) {
+                    (Some(&d), Some(&w)) => off[(d.saturating_sub(w)).min(7) as usize] += 1,
+                    _ => open += 1,
+                }
+            }
+        }
+        let share = |n: usize, of: usize| 100 * n / of.max(1);
+        let urgent = self
+            .plan
+            .in_flight
+            .values()
+            .filter(|u| **u == Urgency::Now)
+            .count();
+        format!(
+            "drawn {} {:?} wanted {} held {} | missing: bare {} far's {} box's {} by level {:?} | asked {} urgent {} ahead, \
+             envelopes {} | the box: {}% the voxels', coarsest far patch over the rest by level {:?} none {} (of {all}) | round it \
+             levels too coarse {:?} none {} (of {round})",
+            drawn.len(),
+            &per[3..10],
+            self.plan.wanted.len(),
+            self.plan.heights.len(),
+            missing[0],
+            missing[1],
+            missing[2],
+            &lacks[3..10],
+            urgent,
+            self.plan.in_flight.len() - urgent,
+            self.enveloping.len(),
+            share(inside, all),
+            &over[3..10],
+            bare,
+            off,
+            open,
+        )
     }
 
     /// How far from the eye the far terrain is drawn without a gap, in

@@ -2362,6 +2362,7 @@ pub fn fly_with(
     let mut classed = [[0u64; 3]; 8];
     let mut tally = [0u64; 7];
     let mut whys = [0u64; 6];
+    let mut far_then = vec![[0u64; 2]; 14];
     let mut asked = [0u64; 6];
     let mut growth = [0u64; 7];
     // The real-time pass's clock: the detail swaps slide by the time each
@@ -2496,6 +2497,32 @@ pub fn fly_with(
             );
             let why: [u64; 6] = std::array::from_fn(|i| live.nodes.why[i] - whys[i]);
             whys = live.nodes.why;
+            let far_now: Vec<[u64; 2]> = crate::far_streaming::FAR_TALLY
+                .iter()
+                .map(|t| [0, 1].map(|i| t[i].load(std::sync::atomic::Ordering::Relaxed)))
+                .collect();
+            let made: Vec<String> = far_now
+                .iter()
+                .zip(&far_then)
+                .enumerate()
+                .filter(|(_, (n, b))| n[0] > b[0])
+                .map(|(i, (n, b))| {
+                    let (jobs, us) = (n[0] - b[0], n[1] - b[1]);
+                    let what = match i {
+                        12 => "envelopes".to_string(),
+                        13 => "regions".to_string(),
+                        l => format!("L{l}"),
+                    };
+                    format!("{what} {jobs} at {:.1} ms", us as f64 / 1e3 / jobs as f64)
+                })
+                .collect();
+            far_then = far_now;
+            let at = live.nodes.far_boxes();
+            log::info!(
+                "FAR t {t:.1}: made {} | {}",
+                made.join(", "),
+                live.far.report(eye, at.0, at.1)
+            );
             let asks: [u64; 6] = std::array::from_fn(|i| live.nodes.asks[i] - asked[i]);
             asked = live.nodes.asks;
             let per = |i: usize| asks[i] as f64 / (asks[1] + asks[2]).max(1) as f64;
