@@ -3417,6 +3417,11 @@ fn pop_passes(on: &[u32], off: &[u32]) -> bool {
 mod tests {
     use super::*;
 
+    /// `eye` with its height `y`.
+    fn stream_at(eye: [f32; 3], y: f32) -> [f32; 3] {
+        [eye[0], y, eye[2]]
+    }
+
     /// The `TRANSITION` line's numbers (#492): the frames with a fade under
     /// way are told from those without, the dissolving draws are taken over
     /// the frames that drew one, and the work of each kind is its own mean.
@@ -3787,6 +3792,117 @@ mod tests {
             }
         }
         Some(found)
+    }
+
+    /// **Whether the seam over a seabed (#350) can be seen**: the stand,
+    /// settled, drawn into [`NOTHING`] from three eyes toward each side of
+    /// the voxels' box -- 60 over the sea, level; 400 over it, 100 blocks
+    /// inside the side, looking down at it; 5 under the surface, level --
+    /// and the pixels of nothing counted: below the horizon (a) and (c), and
+    /// everywhere in (b), whose view has no sky; and the enclosed ones
+    /// ([`see_through_pixels`]). `CUBARA_SEAM_AT=x,z` picks the stand,
+    /// `CUBARA_SEAM_FRAMES=DIR` writes the frames. At most two pixels of nothing below the horizon in (a), none in (b) and (c).
+    #[test]
+    #[ignore = "GPU, settles one stand from nothing: cargo test --release -p cubara the_seam_over_a_seabed -- --ignored --nocapture"]
+    fn the_seam_over_a_seabed_can_be_seen_or_not() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
+        let (sx, sz) = std::env::var("CUBARA_SEAM_AT")
+            .ok()
+            .and_then(|v| {
+                let (x, z) = v.split_once(',')?;
+                Some((x.parse::<i32>().ok()?, z.parse::<i32>().ok()?))
+            })
+            .unwrap_or((5376, 3408));
+        let dumps = std::env::var("CUBARA_SEAM_FRAMES")
+            .ok()
+            .map(std::path::PathBuf::from);
+        let sea = cubara_world::SEA_LEVEL as f32;
+        let stream = [sx as f32 + 0.5, sea - 5.0, sz as f32 + 0.5];
+        let flight = Flight {
+            start: stream,
+            look: [1.0, 0.0, 0.0],
+            size: (1600, 900),
+            ..gate_flight("down")
+        };
+        let Some(mut s) = Streamed::new(&flight, false) else {
+            cubara_render::headless::skip_or_require_gpu(
+                "the_seam_over_a_seabed_can_be_seen_or_not",
+            );
+            return;
+        };
+        s.far.reselect();
+        s.settle(&flight, stream);
+        let hole = crate::far_streaming::voxel_hole(stream);
+        let step = Duration::from_secs_f64(1.0 / 60.0);
+        // Per side: its name, the eye's inward step, the side's coordinate.
+        let sides = [
+            ("x min", [-1.0f32, 0.0], hole.min[0] as f32),
+            ("x max", [1.0, 0.0], hole.max[0] as f32),
+            ("z min", [0.0, -1.0], hole.min[2] as f32),
+            ("z max", [0.0, 1.0], hole.max[2] as f32),
+        ];
+        for (name, out, at) in sides {
+            let along_x = out[0] != 0.0;
+            let on = |inside: f32, y: f32| {
+                if along_x {
+                    [at - out[0] * inside, y, stream[2]]
+                } else {
+                    [stream[0], y, at - out[1] * inside]
+                }
+            };
+            let views = [
+                (
+                    "a, 60 over the sea, level",
+                    stream_at(stream, sea + 60.0),
+                    [out[0], 0.0, out[1]],
+                ),
+                (
+                    "b, 400 over the sea, 100 inside, down",
+                    on(100.0, sea + 400.0),
+                    [out[0] * 100.0, -450.0, out[1] * 100.0],
+                ),
+                (
+                    "c, 5 under the surface, level",
+                    stream,
+                    [out[0], 0.0, out[1]],
+                ),
+            ];
+            for (view, eye, look) in views {
+                let f = Flight {
+                    look,
+                    ..flight.clone()
+                };
+                s.frame_at(&f, stream, eye, step);
+                s.frame_at(&f, stream, eye, step);
+                s.finish_frame();
+                let Some(frame) = s.renderer.read_frame() else {
+                    return;
+                };
+                let (w, h) = (frame.width as usize, frame.height as usize);
+                let land = land_of(&frame);
+                let below = land[w * (h / 2)..].iter().filter(|l| !**l).count();
+                let all = land.iter().filter(|l| !**l).count();
+                let enclosed = see_through_pixels(&frame).len();
+                println!(
+                    "SEAM stand ({sx}, {sz}) side {name}, view {view}: nothing below the horizon {below}, everywhere {all}, enclosed {enclosed}"
+                );
+                // Nothing but sky is nothing: a level view's lower half (a
+                // pixel or two at the horizon's antialiasing), a view down
+                // or from under the water, all of it.
+                let allowed = if view.starts_with('a') { 2 } else { 0 };
+                let counted = if view.starts_with('a') { below } else { all };
+                assert!(
+                    counted <= allowed,
+                    "stand ({sx}, {sz}) side {name}, view {view}: {counted} pixels of nothing"
+                );
+                if let Some(dir) = &dumps {
+                    let _ = std::fs::create_dir_all(dir);
+                    let slug = format!("{sx}_{sz}-{}-{}", name.replace(' ', ""), &view[..1]);
+                    save(&dir.join(format!("seam-{slug}.png")), &frame);
+                }
+            }
+        }
     }
 
     /// **The down flight's pit floor shows nothing through it, settled**
