@@ -531,6 +531,17 @@ impl World {
         };
         let fac1 = vec![1.0; nn];
         let (key1, dn1, ar1, _) = run(&e, &fac1, &fl, &sk);
+        if self.volc.on && lv == 1 { // the crater: the node at the centre becomes a sink with a floor of its own, 2 x 0.16 Hv under the height the climb gave it; the rim is where the climb out of the crater meets the climb up the flank
+            let (gx, gy) = ((self.volc.x / sp).floor() as i64, (self.volc.y / sp).floor() as i64);
+            if gx >= x0 && gy >= y0 && gx < x0 + n as i64 && gy < y0 + n as i64 {
+                let v = (gy - y0) as usize * n + (gx - x0) as usize;
+                if fl[v] & SEA == 0 && key1[v] != i64::MAX {
+                    let f = ((key1[v] >> SB) - (2.0 * 0.16 * self.volc.hv() * 256.0) as i64).max(256);
+                    sk[v] = (f << SB) | 1;
+                    fl[v] |= SINK;
+                }
+            }
+        }
         if lv == 0 { // closed basins: inland nodes of the plains start at a height of their own
             for v in 0..nn {
                 if fl[v] & SEA != 0 || key1[v] == i64::MAX || dn1[v] >= 8 || c[v] < 0.20 || (key1[v] >> SB) < 30 * 256 { continue; }
@@ -608,7 +619,7 @@ impl World {
                 let w = if r > 0.0 { (r * r) as i64 } else { 0 };
                 if si[v] & 1 != 0 { if w >= QEND { q[v] = w; qs[v] = 1; } else { qs[v] = 2; } } else { q[v] = w; qs[v] = (w >= QSTART) as u8; }
             }
-            if sink { let b = &mut basins[bas[v] as usize - 1]; b.q = qi[v]; b.e = ev; continue; }
+            if sink { if bas[v] > 0 { let b = &mut basins[bas[v] as usize - 1]; b.q = qi[v]; b.e = ev; } continue; }
             if dn[v] < 8 { let u = nb(v, d); if fl[u] & (SEED | SEA) == 0 { qi[u] += q[v]; si[u] |= qs[v]; } else if qs[v] == 1 { si[u] |= 1; } else if qs[v] == 2 { si[u] |= 8; } }
         }
         let mut nodes = Vec::with_capacity(nn);
@@ -1144,7 +1155,8 @@ impl Volc {
         let d = (dx * dx + dy * dy).sqrt();
         if d > 3.0 * self.r { return (99.0, self.r); }
         let (ux, uy) = if d > 1e-9 { (dx / d, dy / d) } else { (0.0, 0.0) };
-        let rl = self.r * (1.0 + 0.10 * gn(self.s + 780, 1.7 * ux + 0.31, 1.7 * uy + 0.57) + 0.04 * gn(self.s + 781, 4.9 * ux + 0.13, 4.9 * uy + 0.77));
+        let k = smooth(d / (0.3 * self.r)); // the direction means nothing at the centre: the edge's shape fades in from there, or the steepness jumps from cell to cell at the summit
+        let rl = self.r * (1.0 + k * (0.10 * gn(self.s + 780, 1.7 * ux + 0.31, 1.7 * uy + 0.57) + 0.04 * gn(self.s + 781, 4.9 * ux + 0.13, 4.9 * uy + 0.77)));
         (d / rl, rl)
     }
     fn inside(&self, x: f64, y: f64) -> bool { self.on && self.rho(x, y).0 < 1.0 }
@@ -1166,10 +1178,11 @@ struct Col { g: f64, water: f64, kind: u8, m: f64, salt: f64 } // ground, water 
 fn river_w(km2: f64) -> f64 { 1.0 + 0.55 * km2.sqrt() }
 impl World {
     fn ctx(&self, cx: i64, cy: i64) -> Ctx {
-        let r = 7;
+        let (mx, my) = ((cx as f64 + 0.5) * 32.0, (cy as f64 + 0.5) * 32.0);
+        let vd = self.volc.on && self.volc.rho(mx, my).0 < 1.2; // on a cone the gullies are deep: a line has to be taken from further away
+        let (r, dl) = if vd { let d: i64 = std::env::var("VDL").ok().and_then(|v| v.parse().ok()).unwrap_or(13); (d + 1, d) } else { (7, 5) };
         let g = self.patch(5, cx - r - 1, cy - r - 1, (2 * r + 3) as usize, (2 * r + 3) as usize);
         let mut c = Ctx { ns: vec![], segs: vec![], lakes: vec![], sv: 0.0, coast: false };
-        let (mx, my) = ((cx as f64 + 0.5) * 32.0, (cy as f64 + 0.5) * 32.0);
         c.sv = self.steep(3, mx, my, 1.0);
         c.lakes = g.lakes.iter().filter(|l| (l.x - mx).abs() < 2.2 * l.r + 60.0 && (l.y - my).abs() < 2.2 * l.r + 60.0).cloned().collect();
         let lev: Vec<f64> = g.basins.iter().map(|b| self.blevel(b) as f64 / 256.0).collect();
@@ -1182,7 +1195,7 @@ impl World {
             if d <= 3 { let hh = (n.key >> SB) as f64 / 256.0;
                 let (tt, rho) = if self.rock.mode & 1 != 0 { let tt = self.tilt(n.x, n.y); (tt, self.rock.r(hh - tt)) } else { (0.0, hh) };
                 c.ns.push((n.x, n.y, hh, n.m as f64, if n.bas > 0 { lev[n.bas as usize - 1] } else { -1e9 }, (n.wat == 3) as u8 as f64, tt, rho)); c.coast |= n.fl & SEA != 0; }
-            if n.fl & SEA != 0 || n.area < 3 || (d > 5 && river_w(n.area as f64 / KM2) * 0.5 + 40.0 < (d as f64 - 1.5) * 32.0) { continue; }
+            if n.fl & SEA != 0 || n.area < 3 || (d > dl && river_w(n.area as f64 / KM2) * 0.5 + 40.0 < (d as f64 - 1.5) * 32.0) { continue; }
             let up = g.ups(v);
             for z in 0..up.k.max(1) {
                 let mode = g.mode(&up, z);
@@ -1457,6 +1470,28 @@ fn view(w: &World, lv: &[Lvl], fine: Option<&Lvl>, eye: [f64; 3], yaw: f64, pitc
     });
     for r in rows { for (j, row) in r { for i in 0..pw { pix[j * pw + i] = row[i]; } } }
     bmp(out, pw, ph, |i| pix[i]);
+}
+/// does the grid of 32 block cells show? In rings of rho around the centre, at 1 block: the step of the ground across a cell border against the steps inside the cells
+fn vgrid(w: &World) {
+    if !w.volc.on { println!("vgrid: VOLC is not set"); return; }
+    let n = 2400usize; // 2.4 km square around the centre (in the sea case the ground of the island)
+    let l = fill_level(w, w.volc.x, w.volc.y, 1.0, n);
+    let at = |i: usize, j: usize| l.v[j * n + i][0] as f64;
+    for (lo, hi) in [(0.0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.4)] {
+        let (mut sb, mut nb, mut si, mut ni, mut big) = (0.0, 0usize, 0.0, 0usize, 0usize);
+        for j in 2..n - 2 { for i in 2..n - 2 {
+            let (x, y) = (l.x0 + i as f64 + 0.5, l.y0 + j as f64 + 0.5);
+            let rho = w.volc.rho(x, y).0;
+            if rho < lo || rho >= hi || l.v[j * n + i][1] > 0.5 { continue; }
+            for (di, dj) in [(1usize, 0usize), (0, 1)] {
+                let d = (at(i + di, j + dj) - at(i, j)).abs();
+                let (gx, gy) = (((l.x0 + i as f64 + 1.0) / 32.0).floor() as i64 - ((l.x0 + i as f64) / 32.0).floor() as i64, ((l.y0 + j as f64 + 1.0) / 32.0).floor() as i64 - ((l.y0 + j as f64) / 32.0).floor() as i64);
+                let border = if di == 1 { gx != 0 } else { gy != 0 };
+                if border { sb += d; nb += 1; big += (d > 3.0) as usize; } else { si += d; ni += 1; }
+            }
+        } }
+        println!("grid rho {lo:.1} to {hi:.1}: step across a cell border {:.3} blocks, inside a cell {:.3} ({} borders), borders with a step over 3 blocks: {:.2}%", sb / nb.max(1) as f64, si / ni.max(1) as f64, nb, 100.0 * big as f64 / nb.max(1) as f64);
+    }
 }
 /// locality with the volcano on: the same nodes from two windows 17 nodes apart, with the centre of the disc somewhere in them (the check of `test` looks at random places)
 fn vloc(w: &World) {
@@ -1988,6 +2023,7 @@ fn main() {
             });
         }
         "vloc" => vloc(&w),
+        "vgrid" => vgrid(&w),
         "vprof" => { // debug: node heights of each level against the cone, along rays from the centre
             for lv in [1usize, 2, 3] {
                 let sp = SP[lv];
