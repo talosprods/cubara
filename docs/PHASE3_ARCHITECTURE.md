@@ -6948,6 +6948,12 @@ down, how much land drains through it. Three things follow:
 
 ### 12.4 Steepness: plains, ranges, plateaus, volcanoes
 
+*Status. Plain, range and plateau steepness: tried in the prototype, built in the
+engine (#351 part 1). **Volcano: tried in the prototype, second variant (below);
+taken for the engine by the lead (2026-12-16), which settles decision 4 of
+[#351](../../issues/351); how large and how many volcanoes there are is the
+owner's (§12.10).** The first variant of the volcano does not work.*
+
 - One smooth field decides land or sea. Others decide how steep the land may
   be: plain, old range, young range, or the edge of a plateau (a steep ring with
   flat land inside). The prototype's values are its `PLAIN`, `OLD`, `YOUNG` and
@@ -6957,16 +6963,112 @@ down, how much land drains through it. Three things follow:
 - **The height never reads the climate.** It uses the plain upstream area, not
   the water. So the climate may read the height (colder with height, drier
   behind a range) without a circle.
-- *Not tried:* a volcano is a disc in which the steepness grows toward the
-  middle. The climb then makes the cone and its radial streams by itself, and
-  the crater is a small closed basin (§12.6) on top.
 
-### 12.5 The rock is read during the climb (not tried)
+#### The volcano: the cone is a known function, the climb works on what is left
+
+*Status: tried in the prototype (`VOLC=x,y,R,k[,s]` with `VA=1`, seed 1: one
+on a plain, one in the sea); proposed for the engine.*
+
+![A volcano on a plain and one in the sea: from above, from the ground, and across the crater](images/world/volcano.jpg)
+
+The cone is not found by the climb; it is written down, and the climb only
+finds what is left on top of it.
+
+- **The cone.** A disc around a centre, mean radius `R`, height `Hv = k R`
+  (`k = 0.32` in the pictures). `rho` is the distance over the radius in that
+  direction; the radius varies about 14% with the direction (gradient noise on
+  the unit vector, faded in over the first 0.3 R so the summit does not jump from
+  cell to cell). `A(x, y) = Hv (1 - rho)^2` inside the disc and 0 outside, the
+  same on every map level, minus a bowl of `0.36 Hv (1 - (rho / 0.09)^2)^2` inside
+  `rho < 0.09`: the crater.
+- **The climb.** The cost of a step from `u` to `v` is the ordinary cost
+  (length x steepness x random) **plus** `max(0, A(v) - A(u))`. Not instead of
+  it: a step sideways must still cost something (see "Tried first" below).
+- **Lines** (`curve`): a river line is interpolated between its ends in
+  `h - A`, and `A` is put back at every point. The height at the middle of an
+  edge likewise. Both lowering rules of the climb stay on and compare `h - A`,
+  so "a river is never above the land beside it" means above the land beside it
+  *in the rest*, not above the cone.
+- **Kept from the plain climb:** the area factor, eased to 1 inside the disc (to
+  0 at 1.25 R) or it would flatten the cone along its streams; a node exactly at
+  the centre on map levels 1 to 3 (else the lines of the level above pass under
+  the summit); the sink of a closed basin, here the centre node of map level 1 at the
+  height the climb gave it (`A` already holds the bowl). It passes down as a
+  sink cell like any basin.
+- **Steepness inside the disc** is 0.3 of the plain land's (the cone is carried
+  by `A`, so this only makes the gullies); the valley model of the column
+  uses 2.5 times, and takes the line off the cone as well, or the sides of a
+  valley are cut as if the slope were flat.
+- **In the sea:** the land field is lifted inside the disc, so the shore is the
+  foot of the cone and the volcano is an island (`0.004 (1 - rho)` inside, falling
+  away outside).
+- **Margins:** map level 3 needs 24 nodes (not 16) with a volcano in the
+  window; the others as in §12.3.
+- **No lakes inside 1.15 R.** A lake caps the ground around it at its own level;
+  on a flank that made a flat plateau with a cliff at the edge of its box.
+
+| Seed 1, R 5 km, Hv 1,600 | plain | sea |
+|---|---|---|
+| Height above the foot against `Hv (1 - rho)^2`, rho 0.1 to 0.5 | 0.99 | 1.01 to 1.02 |
+| Height at R/2 (target 400) | 396 | 406 |
+| Crater: depth from lowest rim to floor, rim radius | 313 blocks, 0.083 R | 325 blocks, 0.085 R |
+| Locality (24 places): map levels 1, 2 and 3 | clean from 16, 16 and 24 | clean from 16 |
+| Flank columns (rho 0.15 to 0.9) with a step of more than 4 blocks to a neighbour | 0.023% | 0.022% |
+| Most the ground rises above any place within 1,152 blocks (a square) | 815 | 819 |
+| A map level 3 region, inside the disc against 3 R away | 9 ms against 8 ms | |
+
+A cone of `Hv` alone allows at most `2 Hv / R x 1,152 = 737` blocks over 1,152
+blocks; the crater's rim adds the rest.
+
+**Tried first, and does not work: the cone as the steepness of the climb.** The
+steepness `2 Hv (1 - rho) / R` makes the climb from the foot `Hv (1 - rho)^2`
+with no `A` at all, and it did give a cone of the right height (0.94 of it) with
+a crater of 245 and 252 blocks. It must not come back, because on a long steady
+slope the maps stop being local:
+
+- Each finer level climbs the cone again with its own random costs, so each comes
+  out a little lower than the level above; a line of the coarser level then lies
+  above the land beside it, the rule above lowers it, and the lowering runs down
+  the whole flank to the edge of the window.
+- A line is interpolated between two nodes of the coarser level, but the cone is
+  hollow: at 2,048 blocks the chord lies about 67 blocks above the cone. That is
+  the size of the cracks seen along the lines (up to 74 blocks).
+- Result: map level 3 needed a margin of 96 (9,295 of 53,016 nodes wrong at 16;
+  2,248 at 32; 461 at 64), a level 3 region cost 72 ms, and the flank showed cliffs.
+- Tried against it, all failed: switching both lowering rules off inside the disc
+  (the cascade goes, the margin of 96 stays); the exact cost, the height difference
+  of the cone, instead of the ordinary cost (a step sideways then costs nothing,
+  and the lowering rule flattens every line: terraces and a lake); a random cost
+  of 0 inside the disc with 4% per level on the steepness (worse: 38,855 wrong at
+  16, 8,575 at 96). **A cone whose cost is 0 in a disc must not come back either:**
+  that is the same idea.
+
+**Settled and open.**
+- **No river line is drawn from a node inside the rim** (the bowl is a closed
+  basin). In the prototype a river still runs out of the crater (1 wet node on the
+  plain, 3 in the sea, because the nodes near the rim are climbed from outside);
+  forbidding the climb into the bowl from outside changed nothing measurable, so
+  the engine states the rule where lines are drawn. Whether a crater holds a lake
+  comes with the lakes ([#353](../../issues/353)).
+- **Smooth flanks: open, the owner's.** The ordinary steepness had to drop to 0.3
+  to keep the height within 3% of the cone (2.5 gave 12% too high), so there are
+  almost no gullies, only a few streams. Gullies are a question of look; the rock
+  (§12.5) will break the flank up later. Nothing to build.
+- **The faint plates in the crater wall** (where the climb from the sink and the
+  climb from the rim meet) **and the small pit at the sink:** left; the rock and the
+  blocks hide them.
+- *Not tried:* the volcano's own rock (hardness 1 and no layers inside the disc,
+  fading out over the last fifth of `R`); it and `ROCK=13` have not been run
+  together. The cone starts at map level 1 (level 0 does not see it).
+
+### 12.5 The rock is read during the climb
+
+*Status: tried in the prototype (`ROCK=13`, [#519](../../issues/519), seeds 1000,
+2000 and 3000); proposed for the engine, if the owner says yes. The far tilt is
+out.*
 
 This is the answer to the prototype's clearest fault: ridges of the same size
-and spacing everywhere, and no cliffs. It has an issue of its own,
-[#519](../../issues/519): a prototype with pictures first, and engine code only
-if the pictures are better.
+and spacing everywhere, and no cliffs.
 
 - Rock is a stack of layers, each with a thickness and a hardness. The stack
   lies flat under plains and is tilted or folded where ranges rose. The rock at
@@ -6984,6 +7086,71 @@ if the pictures are better.
   breaks up the even spacing.
 - **Ores belong to layers.** A valley cuts through the stack, so a gorge shows
   which layer lies where. Which ores, in which rock, is the owner's (§12.10).
+
+**What was tried.** One function, used in three places. `w = h - tilt(x, y)` is
+the height within the stack, `H(w)` the hardness there, `R(w)` the sum of
+`dw / H` (a table, strictly rising, searched both ways in `O(log n)`). A climb of
+cost `c` from height `h` is `up(tilt, h, c) = max(h, tilt + Rinv(R(h - tilt) + c))`:
+in layer space it is the plain climb, in blocks steep where the rock is hard and
+flat where it is soft. It rises with `h`, so two climbs never cross.
+
+1. **The climb**, map levels 2 and 3 only (levels 0 and 1 span the whole stack in
+   one edge and are unchanged). Each half of an edge gets the tilt at its middle;
+   both halves are rounded once, as the sum is today. The shore start, the rule
+   that a river is never above the land beside it, and the heights at the middle
+   of an edge use the same `up`.
+2. **The river's own profile** (levels 2 and 3): the drop between the two ends is
+   spread in `R`, not by cost, so a river drops more where it crosses hard rock.
+   The ends are exact.
+3. **The column:** the plane through the nodes is fitted to their `R` values and
+   turned back with the tilt of the column; the valley side is `up` from the river
+   line. Ledges and cliffs come out sharp at the layer's own edge.
+
+**The stack** (chosen, not derived): layers of 12 to 150 blocks, log-spread by hash
+of their index; a third soft (hardness 0.45 to 0.65), a third middling (0.8 to
+1.2), a third hard (1.6 to 2.8); then scaled so the mean of `1/H` over every
+600 blocks or so is 1 (peaks keep their height). **Tilt:** folds where ranges
+rose, `m (0.3 + 0.7 age) (1300 noise(7 km) + 450 noise(2.8 km))` along an axis
+warped by noise; the median dip in the ranges is 13 to 16 degrees, 90% under 21 to
+25, 99% under 31. **Faults:** lines of 12 to 45 km, a pure function of the 30 km cell
+they start in, bent by noise; the steepness is 0.3 to 0.5 within 220 blocks, and
+the tilt steps by 50 to 300 blocks across the line, fading to 0 at both ends.
+
+**Why the far tilt is out (so that nobody puts it back).** A slow tilt of 1,200
+blocks over 150 km breaks the locality proof. Seed 3, map level 2, stack plus far
+tilt: wrong node heights at margin 12 / 16 / 20 / 24: 36 / 157 / 1 / 56 (of 51,230),
+not converging; with the tilt scaled to 5% the proof is clean, at 30% clean from 16
+except 8 flow areas, at 100% erratic. With every hardness at 1 the same tilt
+changes nothing, so it is the layers together with the tilt. What probably happens
+(inferred from the dependence on the amplitude, not traced node by node): a tilt
+with one gradient over 100 km lets a soft layer run parallel to a long climb. A path
+whose gain keeps pace with the rise of the layer stays inside the soft rock for tens
+of kilometres at under half the cost, so which route is cheapest depends on where
+it entered that layer, far outside any margin. Folds change dip direction every 3 to
+7 km, so no conduit lasts. **Whatever the tilt, a gradient that stays the same over
+more than the margin (24 nodes = 6 km at level 2) is to be avoided.**
+
+**What did not work, and what surprised.**
+- The flat stack alone changes little (a monotone remap of the heights); the look
+  comes from the folds.
+- Soft layers make a valley wall reach further than a cell's context holds: the
+  first version had steps in the ground along cell borders. The context takes river
+  lines from 5 nodes away, not 3 (the prototype does this only with rock on).
+- Ledges: columns that stand 2 blocks or more out of their neighbours are 0.17 to
+  0.85% (without rock 0.01 to 0.18%); on slopes under 0.35 there are 3 to 5 times as
+  many, and one-column ledges appear. They are the layer edge, sharp by design, but
+  in blocks they read as loose blocks on a slope.
+- A layer's tilt shifts heights at low levels too: the valley floor in a plain lies
+  19 blocks higher than before, and a gorge floor 16 lower; the mean of `1/H` keeps
+  the peaks, not every path.
+- Hard layers make near-vertical faces: 6.6% of a range over 60 degrees on seed 1.
+  That share is a look decision for the owner.
+
+**For the engine, if the owner says yes:** `ROCK=13` only; the constants above; map
+levels 2 and 3 need a margin of 20 (not 16; 24 holds on all seeds); river lines in
+the column context from 5 nodes; the tilt cached per node; the layer table `R` built
+in integers or from fixed-point constants (the prototype uses floats and `powf`). Pin:
+the hardness-one test (below), the locality test at the new margins, each seen red.
 
 ### 12.6 Water
 
@@ -7054,6 +7221,8 @@ if the pictures are better.
 
 ### 12.8 What the prototype showed
 
+*Status: the checks and the pictures of the first prototype (2026-12-15): tried. The rock and the volcano were tried on 2026-12-16 (§12.5, §12.4), and the prototype now holds the engine's fixes behind two switches: tried, with the proof below.*
+
 ![1,000 km](images/world/1000km.jpg)
 ![128 km: a range on the coast and the river behind it](images/world/128km.jpg)
 
@@ -7069,13 +7238,82 @@ if the pictures are better.
 
 ![16 km of mountains: every ridge about the same size](images/world/16km.jpg)
 
-**Its known faults:** ridges of one size (§12.5); soft slopes up close, since
+**Its known faults:** ridges of one size (the rock of §12.5 is the answer, tried but not decided); soft slopes up close, since
 nothing is finer than 32 blocks; ranges are single curved ribbons; the green
 strip has holes; a basin looks like a crater; half-full lakes are too small at
 level 2, because their level is set at level 1; inland seas never came up, so
 that rule is untested. Two shortcuts cannot stay in an endless world: the tables
 of inland seas and plateaus cover ±4,700 km only (make them a function of their
 cell), and the sea share is found by sampling (make it a constant).
+
+
+**The rock (§12.5), three seeds.** The range is the strongest young range within
+1,500 km of the origin, a 6 km square at 4 blocks, mountain columns only (range
+weight over 0.5), slope over 4 blocks. Without rock, then with `ROCK=13`:
+
+| | seed 1000 | seed 2000 | seed 3000 |
+|---|---|---|---|
+| over 45 degrees | 6.2% to 18.9% | 0.1% to 13.8% | 0.0% to 11.9% |
+| over 60 degrees | 0.0% to 6.6% | 0.0% to 2.6% | 0.0% to 1.4% |
+| valley depth p10 / p50 / p90, blocks | 39/97/355 to 44/124/349 | 38/103/292 to 38/107/324 | 39/84/306 to 38/102/334 |
+| ridge distance p10 / p50 / p90, blocks | 344/720/1752 to 396/980/2220 | 412/848/2004 to 400/860/2256 | 372/776/2360 to 376/1008/2356 |
+| highest peak of the large map, blocks | 2299 to 2310 | 3270 to 3268 | 2075 to 1994 |
+
+Honest reading: there are far more cliffs. The *spread* of ridge distance did not
+widen (p90/p10 5.1 to 5.6, 4.9 to 5.6, 6.3 to 6.3); the median ridge is 0 to 36%
+wider and the valleys are 0 to 28% deeper at the median. What changed is the
+character (benches, cliffs, broad dip slopes beside narrow ribs), not the spread.
+Peaks stay within -4% to +0.5%. Plains hardly differ. Cost, one thread (ratios
+only, the machine was not quiet): a map level 2 region 9.8 to 14.0 ms, level 3 8.6
+to 15.0 ms (+40 to +75%, since the tilt reads the relief at every node, twice; the
+engine would hold it per node); levels 0 and 1 unchanged by construction.
+
+Proofs (`worldmap test`): the hardness-one test, every layer at 1 with the rock code
+on and tilt and faults off, against no rock: map level 2, 38,917 of 38,930 land
+nodes have the same height, the rest 1/256 block apart; level 3, 55,291 of 55,296;
+none differ in the way down (not bit for bit: the float step `tilt + (h - tilt + c)`
+is off by 1e-13 on a few nodes; in integers it is exact). With `ROCK=13` on all
+seeds: 0 uphill, 0 stuck, 0 loops at levels 1 to 3; undercut unchanged at level 1
+and 0 at levels 2 and 3; blocks, 0 of 10,051 banks lower than the water (1 without
+rock), 12,800 border columns, 0 differ. Locality needs more margin with rock:
+levels 2 and 3 need 20, not 16 (24 holds on all three seeds).
+
+**The volcano (§12.4):** its table is there. In short, the second variant is clean
+from margin 16 (24 on level 3), its flanks have 0.02% of columns with a step of
+more than 4 blocks, and a level 3 region costs 9 ms.
+
+**The prototype and the engine.** `docs/worldgen/worldmap.rs` is what the engine's
+maps are compared with, so it has to hold what the engine fixed. Two switches, both
+off unless set:
+
+- `FIXES=1`, the engine's fixes of faults the prototype had: a river line's last
+  cell stays with the line that goes on (else a seeded cell was left without a way
+  down); rings of seeds give up being seeds and a dead end runs on into the lowest
+  seed that does not lead back; a cell a seed's course runs into, with no way down,
+  takes the lowest settled neighbour (`break_cycles`, `repair_dead_ends`, and a line
+  in the climb); the rim of a closed basin is lowered by half its span, at most
+  32 blocks, so no way in lies under it; node positions are rounded down to 1/256 block
+  where they are made.
+- `ENGINE=plain` or `ENGINE=ranges`, the engine's own constants where the prototype
+  differs: no lakes, no plateaus, a constant sea share (0.045), an inland sea disc of
+  6 steps, the basin chance without the climate, and plain or ranges steepness.
+- `worldmap dump <seed> <level> <rx> <ry> <file>` writes one region as bytes: every
+  node (position, key, middle height, area, line tangents, basin, way down, flags) and
+  every basin.
+
+**Proof:** 36 regions (one of each map level at three places: near a coast, inland, at
+the first closed basin, on seeds 1000, 2000 and 3000), the prototype with
+`ENGINE=ranges FIXES=1` against the engine's map code (ranges, no plateau rings, with the
+rounding of #350 part 2): **36 of 36 byte for byte equal.** Before `FIXES` were ported
+it was 34 of 36 (the two that differed were map level 3, seed 1000 region 473, 77 and
+seed 3000 region 61, 3: a ring and a dead end). Without `FIXES` none of the 36 is equal,
+since the rounding alone changes every region.
+
+**With no variable set, the prototype gives main's output line for line:** `worldmap test 1`
+and `test 2` are identical to the output of main's prototype except for two added lines,
+the hardness-one check of the rock; three block maps (1,200 x 900 pixels) are identical
+byte for byte.
+
 
 ### 12.9 What this changes in the issues
 
@@ -7098,7 +7336,7 @@ game uses them), #385, #351, #519, #361, #353, #354, then #355 and #356.
 
 How much of the world is sea (proposed: 45%); how dense the rivers are; how far
 the coast is from the start; which ores there are and in which rock; what a
-volcano is (#351); and whether water that flows when somebody digs (block 3.2)
+volcano is (#351: how large, how many, and whether its flanks are cut by gullies, §12.4); and whether water that flows when somebody digs (block 3.2)
 comes before or after this (proposed: after).
 
 ### 12.11 Pinned by tests when it is built

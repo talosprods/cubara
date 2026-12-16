@@ -1,9 +1,15 @@
 // worldmap.rs -- throwaway test: height = the cheapest climb from the sea. No crates.
 // nice rustc -O -C target-cpu=native worldmap.rs && ./worldmap scout|maps|test
-// rock (#519, a trial): ROCK=<mask> ./worldmap ...  1 layers, 2 far tilt (breaks locality, do not use), 4 folds, 8 faults; ROCK=13 is the proposal.
-//   b: block map (FW=pixels wide), v: view from the ground (BLOCKS=1 in blocks, GC= GCACHE= EZ= FOV=), sec: section, s: numbers, test: proofs.
-//   see ROCK_DRAFT.md
-// volcano (#351, a trial): VOLC=x,y,R,k[,s] a cone (km, km, R in km, Hv = k R; s = in the sea) -- see VOLCANO_DRAFT.md. Without it every output is unchanged.
+//   b: block map (FW=pixels wide), v: view from the ground (BLOCKS=1 in blocks, GC= GCACHE= EZ= FOV=), sec: section, s: numbers, test: proofs,
+//   dump <seed> <level> <rx> <ry> <file>: one raw region as bytes (the comparison with the engine's regions, seed as 1000, 2000, ...).
+// Every switch below is off unless set: with none set the output is the plain prototype's, line for line (docs/PHASE3_ARCHITECTURE.md 12.8).
+// rock (#519, a trial, 12.5): ROCK=<mask> 1 layers, 2 far tilt (breaks locality, do not use), 4 folds, 8 faults; ROCK=13 is the proposal.
+// volcano (#351, a trial, 12.4): VOLC=x,y,R,k[,s] a cone (km, km, R in km, Hv = k R; s = in the sea). VA=1 is the second variant (the cone as a
+//   known function, the climb on the rest: the one to use); without VA it is the first variant (the cone as the steepness), which does not work.
+//   VSM, VSV: the steepness inside the disc for the climb and for the valleys (defaults -0.7 and 1.5 = x0.3 and x2.5). Commands vmeas vloc vgrid vstep vrise vcost.
+// the engine (#350, 12.8): FIXES=1 takes the engine's fixes (rings and dead ends of the seeds, the cell a course runs into, the rim of a basin, positions
+//   rounded down to 1/256 block); ENGINE=plain|ranges takes the engine's constants (no lakes, no plateaus, sea share 0.045, inland disc of 6 steps).
+//   ENGINE=ranges FIXES=1 ./worldmap dump ... is byte for byte the engine's region on 36 of 36 compared regions.
 use std::cmp::Reverse;
 use std::convert::TryInto;
 use std::collections::{BinaryHeap, HashMap};
@@ -304,7 +310,7 @@ impl World {
         part(0, half, ka, n.key, (ax, ay), (n.x, n.y));
         part(half, steps, n.key, n.mid, (n.x, n.y), (ex, ey));
     }
-    /// the window margin of a level in nodes: with a volcano on, the long steady slope of the cone makes heights depend on lines far away, see `vloc` and VOLCANO_DRAFT.md
+    /// the window margin of a level in nodes: with a volcano on, the long steady slope of the cone makes heights depend on lines far away, see `vloc` and docs/PHASE3_ARCHITECTURE.md 12.4
     fn margin(&self, lv: usize) -> usize { if self.volc.on && !self.volc.a { [32, 24, 24, 96][lv] } else if self.volc.on && lv == 3 { 24 } else { MARGIN[lv] } }
     /// where the node of a cell lies: a hash of the cell; the cell of the volcano's centre holds a node at the centre itself (on every level from 1), or the lines of the level above would pass under the summit
     /// a position rounded down to 1/256 block, once where a node gets it (the engine keeps nodes as counts of 1/256 block); FIXES only
@@ -553,7 +559,7 @@ impl World {
                     }
                     if let Some((_, _, d)) = best { dn[v] = d; }
                 }
-                if seed && sd[v] < 8 && !vin[v] { // a river that was cut down takes the rest of its course down with it (not inside the disc: on a steady slope it drains the whole flank, see VOLCANO_DRAFT.md)
+                if seed && sd[v] < 8 && !vin[v] { // a river that was cut down takes the rest of its course down with it (not inside the disc: on a steady slope it drains the whole flank, see 12.4)
                     let t = (v as i64 + DY[sd[v] as usize] * n as i64 + DX[sd[v] as usize]) as usize;
                     let zt = (k >> SB) + av[t] - av[v];
                     if !done[t] && fl[t] & SINK == 0 && key[t] >> SB > zt { key[t] = (zt << SB) | (sk[t] & SM); heap.push(Reverse((key[t], t as u32))); }
