@@ -1637,7 +1637,23 @@ impl WorldGen {
     /// above its highest. [`cell_top_sampled`](Self::cell_top_sampled) is
     /// the cheaper form for a cell too wide to visit every column of.
     pub fn cell_top(&self, x0: i32, z0: i32, w: i32) -> i32 {
-        self.cell_top_sampled(x0, z0, w, w)
+        // (A summit is judged against the eight cells round it.)
+        self.for_cell(x0, z0, w, w).cell_top_sampled(x0, z0, w, w)
+    }
+
+    /// This generator for the columns of one cell and `around` blocks round it
+    /// ([`tiled`](Self::tiled)): a cell asked for on its own -- by a probe, a
+    /// test, the late cover of one node -- has its ground fitted once, not
+    /// once a column under a lock all threads share. This one itself where it
+    /// has a tile of the cell, or draws the ground of a far patch.
+    fn for_cell(&self, x0: i32, z0: i32, w: i32, around: i32) -> std::borrow::Cow<'_, Self> {
+        let (first, last) = ([x0, z0], [x0 + w - 1, z0 + w - 1]);
+        let has = |t: &std::sync::Arc<map::maps::Tile>| t.covers(first, last);
+        if w <= 1 || self.lod.is_some() || self.tile.as_ref().is_some_and(has) {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let area = (first.map(|v| v - around), last.map(|v| v + around));
+        std::borrow::Cow::Owned(self.tiled(area.0, area.1))
     }
 
     /// **A cell's envelope**: the y of the highest column top over the
@@ -1650,7 +1666,8 @@ impl WorldGen {
     /// coarse node drawn late rises to (issue #423;
     /// `docs/PHASE3_ARCHITECTURE.md` §9.25). Costs `w * w` column tops.
     pub fn cell_envelope(&self, x0: i32, z0: i32, w: i32) -> i32 {
-        Self::top_over_by(TopRule::Max, &|x, z| self.column_top(x, z), x0, z0, w, w)
+        let of = self.for_cell(x0, z0, w, 1);
+        Self::top_over_by(TopRule::Max, &|x, z| of.column_top(x, z), x0, z0, w, w)
     }
 
     /// **A cell's floor**: the y of the lowest column top over the columns
@@ -1665,9 +1682,10 @@ impl WorldGen {
     /// `w * w` column tops.
     pub fn cell_floor(&self, x0: i32, z0: i32, w: i32) -> i32 {
         let w = w.max(1);
+        let of = self.for_cell(x0, z0, w, 1);
         (0..w)
             .flat_map(|dz| (0..w).map(move |dx| (dx, dz)))
-            .map(|(dx, dz)| self.column_top(x0 + dx, z0 + dz))
+            .map(|(dx, dz)| of.column_top(x0 + dx, z0 + dz))
             .min()
             .expect("a cell covers a column")
     }
@@ -2376,6 +2394,44 @@ mod climate_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
+    /// **A cell asked for on its own fits its ground once**, a summit and the
+    /// cells it is judged against too, and has the top, the envelope and the
+    /// floor its columns give one by one.
+    #[test]
+    fn a_cell_asked_for_alone_looks_at_the_maps_once() {
+        let gen = WorldGen::new(DEFAULT_TEST_SEED);
+        let maps = gen.maps();
+        let (mut pits, mut summits) = (0, 0);
+        for k in 0..600 {
+            let w = [2, 4, 8][k as usize % 3];
+            let (x0, z0) = ((k * 37 % 900 - 450) * 8, (k * 101 % 900 - 450) * 8);
+            let of = |x: i32, z: i32| gen.column_top(x, z);
+            let columns = (0..w * w).map(|i| (x0 + i % w, z0 + i / w));
+            let tops: Vec<i32> = columns.clone().map(|(x, z)| of(x, z)).collect();
+            let pit = |&(x, z): &(i32, i32)| of(x, z) < gen.surface_height(x, z);
+            pits += columns.filter(pit).count();
+            let top = WorldGen::top_over(&of, x0, z0, w, w);
+            let mean = tops.iter().map(|&t| t as i64).sum::<i64>();
+            // (Under the mean rule `top` is the mean itself: a summit is a cell whose
+            // highest column stands above it, whichever rule the build draws by.)
+            let high = tops.iter().copied().max().unwrap();
+            summits += i32::from(top.max(high) as i64 > div_round_half_even(mean, (w * w) as i64));
+
+            let before = (maps.views_opened(), maps.single_reads());
+            let ours = [
+                gen.cell_top(x0, z0, w),
+                gen.cell_envelope(x0, z0, w),
+                gen.cell_floor(x0, z0, w),
+            ];
+            let after = (maps.views_opened(), maps.single_reads());
+            let [high, low] = [tops.iter().max(), tops.iter().min()].map(|v| *v.unwrap());
+            assert_eq!(ours, [top, high, low], "{w} wide at {x0}, {z0}");
+            assert_eq!(after, (before.0 + 3, before.1), "{w} wide at {x0}, {z0}");
+        }
+        assert!(pits > 20, "only {pits} columns with a pit");
+        assert!(summits > 20, "only {summits} summits");
+    }
+
     /// The area a generator is tiled for is a speed, never a result: the same
     /// column has the same surface inside it, outside it and on no tile at all.
     #[test]
