@@ -286,10 +286,8 @@ fn biggest_lake(h: &Hydro) -> Lake {
 fn a_wet_line_never_ends_on_dry_land_round_the_biggest_lake() {
     // Following a wet line down it reaches the sea, a lake's shore, a dried-up
     // stretch or another line; it never stops in between (the water of a level
-    // swallowed by a node of the line above that had none, §12.19). Level 3 (the
-    // voxels' footprint) is exact. On level 2 one end is open: the line of the next
-    // node, from the one the river comes from, is missing from the answer, 124
-    // blocks before the next piece starts; cause not found (see §12.19).
+    // was swallowed by a node of the line above that had none, §12.19). Level 3
+    // (the voxels' footprint) and level 2.
     let h = lake_maps(1000);
     let l = biggest_lake(&h);
     let (n, ends) = dangling(&h, [l.x, l.z], 4000.0, 0);
