@@ -5183,7 +5183,8 @@ pub(crate) mod tests {
                                     // A cell with a river's column in it may wear the bed
                                     // under its water (soil), picked by the hash of the
                                     // cell as any column's top is, whatever its banks show.
-                                    let river = gen.touches_a_river(x0, z0, step) || gen.river_cell(x0, z0, step).is_some();
+                                    let river = gen.touches_a_river(x0, z0, step)
+                                        || gen.river_cell(x0, z0, step).is_some();
                                     if !river && !gen.a_pit_under_shows(x0, z0, step, block, blocks)
                                     {
                                         // Grass, or soil where the top is under the
