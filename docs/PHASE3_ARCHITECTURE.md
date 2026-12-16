@@ -6865,7 +6865,7 @@ blocks within half a minute: first the far terrain stood in front of drawn
 voxels, then there was no far hole at all, and the land round the eye was the
 far terrain's. The eight-core machine is no exception: how fast a camera may
 fly is a share of what the workers make, so a slower machine meets the same
-at the game's own flying speed. Four things did it, each found by a line a
+at the game's own flying speed. Six things did it, each found by a line a
 second of what the streamer had, asked and drew.
 
 1. *The queue was worked in the order asked.* Behind a moving eye it was a
@@ -6887,6 +6887,25 @@ second of what the streamer had, asked and drew.
    once every node seen anywhere was drawn and no search was due. The hole
    takes it a side at a time, a coarsest node at a time (`into_strip`,
    `grow_frontier` on that grid), as far as the voxels draw it.
+5. *An answer was out of date when it came.* A search held for the one chunk
+   it was started from, and at 125 blocks a second the camera is in a chunk
+   for eight frames, with a new search started, and the running one's answer
+   thrown away, at every crossing. From the twentieth second on, 37 to 50
+   frames of every 60 had no answer from where the camera was, and in those
+   the hole could not move. Now a search starts from every chunk the camera
+   will be in until the search after it has answered (`Course::chunks`,
+   `visibility::search`): what it sees is what is seen from any of them, and
+   it holds in each (`Sight::holds_for`). One that is running and will hold
+   in the next chunk is waited for (`search_due`). It sees 1 to 2% more nodes
+   than a search from one chunk, and the camera is about to see those anyway.
+6. *One mesh on its way to the GPU anywhere held every side.* At speed there
+   nearly always is one. A mesh that has not been uploaded yet counts as not
+   drawn, at the place where it is, and holds only the sides it lies beyond.
+
+A search also takes a third of the time it took. Two thirds of it was looking
+up what lies across a face, in tables with the standard library's hasher, for
+every step: that is looked up once for a face of a node now (`Index::across`),
+in tables whose hasher is two multiplications (`node::FastHash`).
 
 **When ground counts as drawn.** The hole may take ground only where
 everything that may show there is drawn: after it, nothing else draws it.

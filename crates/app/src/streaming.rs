@@ -1985,6 +1985,22 @@ impl Course {
         };
     }
 
+    /// How many frames an eye at `eye` stays in its chunk if it goes on as it
+    /// does: for good when it stands still, a thousand at most.
+    fn stays(&self, eye: [f32; 3]) -> u64 {
+        let leaves = [0, 1, 2].map(|a| {
+            let into = eye[a].rem_euclid(16.0);
+            let left = if self.step[a] > 0.0 {
+                16.0 - into
+            } else {
+                into
+            };
+            left / self.step[a].abs()
+        });
+        // Not moving on an axis: a division by zero, infinitely long.
+        leaves.into_iter().fold(1_000.0, f32::min) as u64
+    }
+
     /// The chunks an eye at `eye` is in over the next `frames` frames if it
     /// goes on as it does, its own first: those within [`ASIDE`](Self::ASIDE)
     /// of its course, at most [`AHEAD`](Self::AHEAD) blocks on. Its own alone
@@ -2316,9 +2332,10 @@ impl NodeStreaming {
         self.searching = true;
         self.visibility_stale = false;
         self.frames_since_visibility = 0;
-        // It is to hold until the one after it has answered: for as long as
-        // the two of them take.
-        self.asked_from = self.course.chunks(eye, 2 * self.search_takes + 2);
+        // It is to hold until the one after it has answered: that one starts
+        // when the eye leaves its chunk, or once this one has answered.
+        let frames = self.course.stays(eye) + 2 * self.search_takes + 2;
+        self.asked_from = self.course.chunks(eye, frames);
         (self.generation, self.frame, self.asked_from.clone())
     }
 
@@ -5617,6 +5634,34 @@ mod tests {
         assert!(!s.far_opening);
     }
 
+    /// **An answer says what is drawn in every chunk its search was started
+    /// for, and nothing of what lies past the box it was asked about.** The
+    /// eye goes on into the next box with an answer that holds there and was
+    /// asked in the old one: the hole keeps what both have and takes no strip.
+    /// Asked in the new one, it takes them, from any chunk the answer holds
+    /// in, and from no other.
+    #[test]
+    fn the_hole_grows_where_an_answer_holds_over_the_box_it_was_asked_about() {
+        let mut s = real_streaming();
+        let [a, b, c, d] = [(7, 7), (8, 8), (9, 8), (8, 9)].map(|(x, z)| ChunkCoord::new(x, 6, z));
+        let of = |at| node::covered_box_3d(at, node::DEFAULT_RING_SCHEDULE);
+        let (old, new) = (of(a), of(b));
+        assert!(old != new && new == of(c) && new == of(d));
+        let eye = |at: ChunkCoord| [at.x, at.y, at.z].map(|v| v as f32 * 16.0 + 8.0);
+        (s.far_hole, s.far_want) = (old, old);
+        answered_from(&mut s, a);
+        s.searched = vec![a, b];
+        s.voxel_box_after(&all_up(), eye(b));
+        let kept = intersect(old, new);
+        assert_eq!(s.far_hole, kept, "asked about the old box");
+        answered_from(&mut s, b);
+        s.searched = vec![b, c];
+        s.voxel_box_after(&all_up(), eye(d));
+        assert_eq!(s.far_hole, kept, "it does not hold there");
+        s.voxel_box_after(&all_up(), eye(c));
+        assert_eq!(s.far_hole, new);
+    }
+
     /// **A camera that leaves a box still opening gets the voxels round it
     /// back, and a hole of its own** (2026-12-16: a flight from a cold start
     /// at 60 blocks a second drew no voxel at all -- the hole had stopped
@@ -5775,7 +5820,7 @@ mod tests {
         }
         assert!(gained >= 3, "the hole moved on {gained} times");
         assert!(least >= 40, "as near as {least} chunks ahead of the camera");
-        assert!(held_here > 200, "an answer from here in {held_here} of 240");
+        assert!(held_here > 230, "an answer from here in {held_here} of 240");
     }
 
     /// **A search is started for where the eye will be** ([`Course`]): the
@@ -5831,6 +5876,35 @@ mod tests {
         let there = [5_000.0, 200.0, 5_000.0];
         c.follow(there);
         assert_eq!(c.chunks(there, 60), [ChunkCoord::from_world_pos(there)]);
+    }
+
+    /// How long an eye stays in its chunk if it goes on as it does, which is
+    /// how long a search has to hold at least ([`Course::stays`]): to the first
+    /// side it comes to, and for good when it stands still.
+    #[test]
+    fn an_eye_stays_in_its_chunk_until_the_first_side_it_comes_to() {
+        // 4 blocks into its chunk along x and y, 12 along z.
+        let eye = [20.0, 100.0, -4.0];
+        for (step, frames) in [
+            ([0.0; 3], 1_000),
+            ([0.001, 0.0, 0.0], 1_000),
+            ([2.0, 0.0, 0.0], 6),
+            ([-2.0, 0.0, 0.0], 2),
+            ([0.5, -1.0, 0.0], 4),
+            ([0.1, 0.1, 1.0], 4),
+            ([0.0, 0.0, -0.5], 24),
+        ] {
+            let course = Course { last: None, step };
+            assert_eq!(course.stays(eye), frames, "{step:?}");
+        }
+        // On a side of its chunk: there it has left already, or just come in.
+        let on = [32.0, 100.0, -4.0];
+        let leaving = Course {
+            last: None,
+            step: [-1.0, 0.0, 0.0],
+        };
+        assert_eq!(leaving.stays(on), 0);
+        assert_eq!(Course::default().stays(on), 1_000);
     }
 
     /// **A search running is not given up for one that would say the same**
