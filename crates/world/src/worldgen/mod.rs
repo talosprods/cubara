@@ -5153,7 +5153,8 @@ pub(crate) mod tests {
                         for (c, around) in &columns {
                             for n in around {
                                 for row in n.surface + 1..=c.top {
-                                    all[WorldGen::layer_at(c.surface, false, row) as usize] += 1;
+                                    all[WorldGen::layer_at(c.surface, c.water_top.is_some(), row)
+                                        as usize] += 1;
                                 }
                             }
                         }
@@ -5206,7 +5207,11 @@ pub(crate) mod tests {
                                 for row in y..y + v {
                                     for (c, around) in &columns {
                                         if row <= c.top {
-                                            let layer = WorldGen::layer_at(c.surface, false, row);
+                                            let layer = WorldGen::layer_at(
+                                                c.surface,
+                                                c.water_top.is_some(),
+                                                row,
+                                            );
                                             for n in around {
                                                 here[layer as usize] += (n.surface < row) as u64;
                                                 pit[layer as usize] +=
@@ -5285,7 +5290,11 @@ pub(crate) mod tests {
                                         .map(|(_, c)| c.surface);
                                     assert_eq!(
                                         wears,
-                                        WorldGen::layer_at(reaches.unwrap_or(top), false, row),
+                                        WorldGen::layer_at(
+                                            reaches.unwrap_or(top),
+                                            reaches.unwrap_or(top) < SEA_LEVEL,
+                                            row
+                                        ),
                                         "{at}: no level-0 face at these rows"
                                     );
                                     bare += 1;
