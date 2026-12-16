@@ -265,7 +265,8 @@ fn main() {
             // `census x <seed> <level> <rx> <rz>`.
             let (seed, level) = (arg(&a, 2, 1000u64), arg(&a, 3, 3usize));
             let (rx, rz) = (arg(&a, 4, 0i64), arg(&a, 5, 0i64));
-            let size = (cubara_world::map::REGION_NODES as f64 * cubara_world::map::SPACING[level]) as i32;
+            let size =
+                (cubara_world::map::REGION_NODES as f64 * cubara_world::map::SPACING[level]) as i32;
             let (x0, z0) = (rx as i32 * size + 10, rz as i32 * size + 10);
             for (name, maps) in [
                 ("plain", cubara_world::map::maps::Maps::new(seed)),
@@ -274,7 +275,11 @@ fn main() {
                 let view = maps.view(level, [x0, z0], [x0 + size - 20, z0 + size - 20]);
                 let _ = view.ground_fit(x0, z0);
                 let c = maps.census();
-                println!("{name} level {level}: {} regions, {} bytes a region", c[level].0, c[level].1 / c[level].0.max(1));
+                println!(
+                    "{name} level {level}: {} regions, {} bytes a region",
+                    c[level].0,
+                    c[level].1 / c[level].0.max(1)
+                );
             }
         }
         Some("rangeplace") => {
@@ -323,8 +328,15 @@ fn main() {
             let mut out = Vec::with_capacity(n * n * 4);
             for j in 0..n {
                 for i in 0..n {
-                    let (x, z) = (x0 + (i as f64 * side / n as f64) as i32, z0 + (j as f64 * side / n as f64) as i32);
-                    out.extend_from_slice(&view.ground_fit(x - x.rem_euclid(4), z - z.rem_euclid(4)).to_le_bytes());
+                    let (x, z) = (
+                        x0 + (i as f64 * side / n as f64) as i32,
+                        z0 + (j as f64 * side / n as f64) as i32,
+                    );
+                    out.extend_from_slice(
+                        &view
+                            .ground_fit(x - x.rem_euclid(4), z - z.rem_euclid(4))
+                            .to_le_bytes(),
+                    );
                 }
             }
             std::fs::write(&a[8], out).expect("write");
