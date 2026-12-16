@@ -7059,7 +7059,8 @@ down, how much land drains through it. Three things follow:
    started: its coarser parent stays drawn, and that one is there because it
    needs coarser maps only, which are made first (#350 decision 11). Estimate, from the costs above and the distances of
    §12.7: a cold start over the whole 262 km of view is about 800 regions, 5.4 s
-   of one thread and 66 MB (82 kB a region once packed).
+   of one thread and 66 MB (82 kB a region once packed). Measured with the ranges
+   in: 5.6 s of one thread, 1.5 s with four, 91 MB (`BENCHMARKS.md` ¹³⁶).
 
 ### 12.4 Steepness: plains, ranges, plateaus, volcanoes
 
@@ -7657,8 +7658,10 @@ Seen red once, each (the run of `mutate3.py`, one defect at a time, restored aft
 
 Cost and size, `cargo run --release -- --bench worldgen` prints the `MAPS:` line
 (a region per level, bytes, a tile column on land, coast and sea next to the
-direct fit, `ground_lod`, a cold start with 1, 4 and 6 threads):
-the numbers go into `BENCHMARKS.md` with the lead's next quiet run.
+direct fit, `ground_lod`, a cold start with 1, 4 and 6 threads). On a quiet M3
+(`BENCHMARKS.md` ¹³⁶): 53 / 8.8 / 4.4 / 3.8 ms a region for map levels 0 to 3, a
+tile column 0.01 to 0.02 us against 0.10 to 0.16 for the direct fit, and a cold
+start over the whole view 3.6 s with one thread and 1.0 s with four, 90 MB.
 
 ### 12.14 Ranges and plateau rings as built (#351, part 1)
 
@@ -7702,7 +7705,9 @@ difference from 12 nodes beyond what was already proved.
 115 / 11.5 / 5.6 / 7.4 for map levels 0 to 3; ranges 131-145 / 16-18 / 6.6-6.9 /
 8.1-8.8; ranges and rings 203 / 20 / 9.1 / 9.0. The rings' part is mostly the
 one-off decision of each cell (a few thousand samples of the land field); the
-cells are remembered.
+cells are remembered. On a quiet M3, in turn with plain land (`BENCHMARKS.md` ¹³⁶):
+83 / 14.5 / 5.8 / 6.0 ms against 53 / 8.8 / 4.4 / 3.8, and a cold start over the
+whole view 1.5 s with four threads against 1.0.
 
 `RangeSteepness` is `Sync`. A region makes one `Near` over its window (an
 `OnceLock` per plateau cell, each holding the nine cells' candidates); only the
@@ -7753,15 +7758,14 @@ findings.
 2. **No cache in this version** (a change to decision 2, decided by the lead). A
    `ClimateView::over(maps, min, max)` makes the lattice points of an area once and
    `view.at(x, z)` is four reads; a chunk needs 2 x 2 points, a map region of 16 km
-   65 x 65. What a point costs (`climate_map -- time`, release,
-   M3 with other lanes running, so indicative): **0.95 us a lattice point** (measured before the switch to `ground_lod` and not measured again since; the rise reads the steepness, so the chunk's figure most of all may be higher) in a
-   region-sized area (4.0 ms for the 4,225 points of a 16 km region), 8.9 us for a
-   chunk (4 points and the 36 heights the shadow reads), 8 ns for `at(x, z)` on a view;
-   the first call also makes the regions of map level 0 (268 ms for the first one of a
-   seed, 1,049 km wide, shared by every other reader of the maps). That is a few
-   microseconds per chunk and nothing a frame sees; **a cache is added when a bench row
-   says it is needed, not before.** (The brief's `--bench worldgen` row is the lead's to
-   take: the example's numbers are the cost of the function, not a measured frame.)
+   65 x 65. What a point costs (`climate_map -- time`, on a quiet M3, `BENCHMARKS.md`
+   ¹³⁶): **1.5 us a lattice point** in a region-sized area (6.4 ms for the 4,225 points of
+   a 16 km region), 17 us for a chunk (4 points and the 36 heights the shadow reads), 6 ns
+   for `at(x, z)` on a view. The first call also makes the regions of map level 0 (0.35 s
+   for the first one of a seed, 1,049 km wide, shared by every other reader of the maps).
+   That is nothing a frame sees; **a cache is added when a bench row says it is needed, not
+   before.** The climate has no `--bench worldgen` row of its own yet: that comes with the
+   issue that calls it.
 3. **The rain shadow reads map level 0 only**, as the fitted plane between its nodes
    (`View::ground` of map level 0, not the nearest node, which would show steps of 16
    km), and so does the ground height `amp` reads (the issue says `column_lod(x, z,

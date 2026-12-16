@@ -754,6 +754,9 @@ peak reads 1,013 / 1,010, so most of its frame is the voxels. It is not a regres
 has been tried, because the land at the eyes changes as soon as the game uses the maps; it is measured again then. The Linux
 and Windows rows are not taken.
 
+**What the maps cost on the M3** (`BENCHMARKS.md` ¹³⁶): making everything the whole view needs takes 1.5 s on four threads,
+the ranges in, and the first chunk can start after a third of a second.
+
 **What he decided**
 
 - A small river may dry up in a desert. Its dry bed goes on to the sea or to a basin.
