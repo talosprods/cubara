@@ -1060,7 +1060,36 @@ type MeshJob = (
 /// ([`MeshPool::pump_regions`]).
 enum Job {
     Mesh(MeshJob),
-    Regions(Arc<crate::worldgen::map::maps::Maps>),
+    Help(HelpHook),
+}
+
+/// A piece of background work an idle mesh worker may do: it does one unit
+/// (one region, one far patch) and says whether it did any. A worker loops on
+/// it until it says no or a mesh job waits. Must be quick per call -- a mesh
+/// job waits for at most one call.
+pub type HelpHook = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// A cloneable way to offer [`HelpHook`]s to a [`MeshPool`]'s workers from
+/// elsewhere (the far terrain's pool).
+#[derive(Clone)]
+pub struct HelpOffers {
+    job_tx: Sender<Job>,
+    workers: usize,
+}
+
+impl HelpOffers {
+    /// Tell every worker about `hook`, once: each runs it while it has
+    /// nothing to mesh.
+    pub fn offer(&self, hook: &HelpHook) {
+        for _ in 0..self.workers {
+            let _ = self.job_tx.send(Job::Help(Arc::clone(hook)));
+        }
+    }
+
+    /// How many workers there are to help.
+    pub fn workers(&self) -> usize {
+        self.workers
+    }
 }
 
 /// A pool of worker threads that mesh nodes off the main thread.
@@ -1132,11 +1161,11 @@ impl MeshPool {
                             };
                             let (world, registry, layer_of, node, blocks, ticket) = match job {
                                 Job::Mesh(job) => job,
-                                Job::Regions(maps) => {
-                                    // The regions of the eye's list, nearest first, until
-                                    // it is done or a mesh job is waiting: no timer, a new
-                                    // list wakes the workers again.
-                                    while maps.pump() {
+                                Job::Help(hook) => {
+                                    // Background work (the regions of the eye's list, far
+                                    // patches), nearest first, until it is done or a mesh
+                                    // job is waiting: no timer, an offer wakes the workers.
+                                    while hook() {
                                         let next = jobs.try_lock().ok().and_then(|rx| rx.try_recv().ok());
                                         if next.is_some() {
                                             waiting = next;
@@ -1218,8 +1247,15 @@ impl MeshPool {
     /// waits, and goes back to waiting when the list is done. A mesh job is
     /// never behind it for longer than one region.
     pub fn pump_regions(&self, maps: &Arc<crate::worldgen::map::maps::Maps>) {
-        for _ in 0..self.workers.len() {
-            let _ = self.job_tx.send(Job::Regions(Arc::clone(maps)));
+        let maps = Arc::clone(maps);
+        self.help_offers().offer(&(Arc::new(move || maps.pump()) as HelpHook));
+    }
+
+    /// A handle to offer [`HelpHook`]s with, for whoever has background work.
+    pub fn help_offers(&self) -> HelpOffers {
+        HelpOffers {
+            job_tx: self.job_tx.clone(),
+            workers: self.workers.len(),
         }
     }
 

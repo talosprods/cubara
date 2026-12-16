@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::Receiver;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
 
 use cubara_render::aggregate::Materials;
@@ -933,7 +934,12 @@ struct Pool {
     /// The envelopes worked out ([`Work::Envelope`]): generation, patch,
     /// [`far::envelope_of`].
     enveloped: Receiver<(u64, PatchKey, Vec<i32>)>,
+    done_tx: std::sync::mpsc::Sender<(u64, PatchHeights, PreparedPatch, Vec<TreeSite>)>,
+    enveloped_tx: std::sync::mpsc::Sender<(u64, PatchKey, Vec<i32>)>,
     _workers: Vec<std::thread::JoinHandle<()>>,
+    /// What the mesh workers help with ([`Pool::with_helpers`]).
+    help: Arc<HelpState>,
+    helpers: Option<(cubara_world::mesh::HelpOffers, cubara_world::mesh::HelpHook)>,
 }
 
 impl Pool {
@@ -949,6 +955,11 @@ impl Pool {
         let queues = Arc::new((Mutex::new(Queues::default()), Condvar::new()));
         let (done_tx, done) = std::sync::mpsc::channel();
         let (enveloped_tx, enveloped) = std::sync::mpsc::channel();
+        let help = Arc::new(HelpState {
+            active: std::sync::atomic::AtomicUsize::new(0),
+            max: std::sync::atomic::AtomicUsize::new(0),
+            offered: std::sync::atomic::AtomicBool::new(false),
+        });
         let _workers = (0..workers)
             .map(|_| {
                 let queues = Arc::clone(&queues);
@@ -958,37 +969,7 @@ impl Pool {
                     .name("cubara-far".into())
                     .spawn(move || {
                         while let Some(work) = next_job(&queues) {
-                            let (generation, gen, key, blocks, far_trees) = match work {
-                                Work::Patch(job) => *job,
-                                Work::Envelope((generation, gen, key)) => {
-                                    far::prepare(&gen, key);
-                                    // As slow as the patch it belongs to.
-                                    let mut envelope = far::envelope_of(&gen, key);
-                                    for _ in 1..slow {
-                                        envelope = far::envelope_of(&gen, key);
-                                    }
-                                    if enveloped.send((generation, key, envelope)).is_err() {
-                                        break;
-                                    }
-                                    continue;
-                                }
-                            };
-                            // The upload made ready here too: sorting and
-                            // walking a patch's faces is a worker's job,
-                            // not the frame's (#454) -- and so are the
-                            // trees the stand-in draws on it (#459).
-                            far::prepare(&gen, key);
-                            let generate = || {
-                                let trees =
-                                    blocks.map_or_else(Vec::new, |b| patch_trees(&gen, key, b));
-                                (far::generate_with(&gen, key, far_trees), trees)
-                            };
-                            let (mut patch, mut trees) = generate();
-                            for _ in 1..slow {
-                                (patch, trees) = generate();
-                            }
-                            let prepared = prepare_patch(&patch);
-                            if done.send((generation, patch, prepared, trees)).is_err() {
+                            if !run_work(work, slow, &done, &enveloped) {
                                 break;
                             }
                         }
@@ -1000,7 +981,55 @@ impl Pool {
             queues,
             done,
             enveloped,
+            done_tx,
+            enveloped_tx,
             _workers,
+            help,
+            helpers: None,
+        }
+    }
+
+    /// **Let idle mesh workers take jobs from this pool's queue**, nearest
+    /// first like its own worker, and never more than all but one of them at
+    /// once: after the near ring stands, five mesh workers would otherwise do
+    /// nothing while one far worker has hundreds of patches. In a flight,
+    /// where near jobs always wait, they never get to.
+    fn with_helpers(mut self, offers: cubara_world::mesh::HelpOffers, slow: u32) -> Self {
+        let max = offers.workers().saturating_sub(1);
+        if max == 0 {
+            return self;
+        }
+        self.help.max.store(max, Ordering::Relaxed);
+        let (queues, help) = (Arc::clone(&self.queues), Arc::clone(&self.help));
+        let (done, enveloped) = (self.done_tx.clone(), self.enveloped_tx.clone());
+        let hook: cubara_world::mesh::HelpHook = Arc::new(move || {
+            if help.active.fetch_add(1, Ordering::AcqRel) >= help.max.load(Ordering::Relaxed) {
+                help.active.fetch_sub(1, Ordering::AcqRel);
+                return false;
+            }
+            let did = match try_job(&queues) {
+                Some(work) => {
+                    run_work(work, slow, &done, &enveloped);
+                    true
+                }
+                None => {
+                    help.offered.store(false, Ordering::Release);
+                    false
+                }
+            };
+            help.active.fetch_sub(1, Ordering::AcqRel);
+            did
+        });
+        self.helpers = Some((offers, hook));
+        self
+    }
+
+    /// Wake the helpers, unless a hook is out already.
+    fn offer_help(&self) {
+        if let Some((offers, hook)) = &self.helpers {
+            if !self.help.offered.swap(true, Ordering::AcqRel) {
+                offers.offer(hook);
+            }
         }
     }
 
@@ -1018,6 +1047,7 @@ impl Pool {
 
     fn ask(&self, job: Job, urgency: Urgency) {
         self.with_queues(|q| q.push(job, urgency));
+        self.offer_help();
     }
 
     fn promote(&self, key: PatchKey) {
@@ -1027,6 +1057,7 @@ impl Pool {
     /// Work out `job`'s patch's envelope, before anything else queued.
     fn ask_envelope(&self, job: EnvelopeJob) {
         self.with_queues(|q| q.envelopes.push_back(job));
+        self.offer_help();
     }
 
     /// [`Queues::cancel`]: the jobs for `keys` not taken yet, forgotten.
@@ -1049,6 +1080,64 @@ impl Drop for Pool {
     fn drop(&mut self) {
         self.with_queues(|q| q.closed = true);
     }
+}
+
+/// What a patch or envelope job is: generated `slow` times, the result sent.
+/// False when the receiver is gone.
+fn run_work(
+    work: Work,
+    slow: u32,
+    done: &std::sync::mpsc::Sender<(u64, PatchHeights, PreparedPatch, Vec<TreeSite>)>,
+    enveloped: &std::sync::mpsc::Sender<(u64, PatchKey, Vec<i32>)>,
+) -> bool {
+    let (generation, gen, key, blocks, far_trees) = match work {
+        Work::Patch(job) => *job,
+        Work::Envelope((generation, gen, key)) => {
+            far::prepare(&gen, key);
+            // As slow as the patch it belongs to.
+            let mut envelope = far::envelope_of(&gen, key);
+            for _ in 1..slow {
+                envelope = far::envelope_of(&gen, key);
+            }
+            return enveloped.send((generation, key, envelope)).is_ok();
+        }
+    };
+    // The upload made ready here too: sorting and walking a patch's faces is a
+    // worker's job, not the frame's (#454) -- and so are the trees the
+    // stand-in draws on it (#459).
+    far::prepare(&gen, key);
+    let generate = || {
+        let trees = blocks.map_or_else(Vec::new, |b| patch_trees(&gen, key, b));
+        (far::generate_with(&gen, key, far_trees), trees)
+    };
+    let (mut patch, mut trees) = generate();
+    for _ in 1..slow {
+        (patch, trees) = generate();
+    }
+    let prepared = prepare_patch(&patch);
+    done.send((generation, patch, prepared, trees)).is_ok()
+}
+
+/// The next job if there is one now: [`next_job`] that does not wait.
+fn try_job(queues: &(Mutex<Queues>, Condvar)) -> Option<Work> {
+    let mut q = queues.0.lock().expect("far queues");
+    if q.closed {
+        return None;
+    }
+    if let Some(job) = q.envelopes.pop_front() {
+        return Some(Work::Envelope(job));
+    }
+    q.take().map(|job| Work::Patch(Box::new(job)))
+}
+
+/// How the mesh workers help the far terrain ([`Pool::helper`]).
+struct HelpState {
+    /// Helpers working a far job now.
+    active: std::sync::atomic::AtomicUsize,
+    /// The most at once: one mesh worker is always left for a near node.
+    max: std::sync::atomic::AtomicUsize,
+    /// A hook is out and has not yet found the queue empty: not offered again.
+    offered: std::sync::atomic::AtomicBool,
 }
 
 /// A worker's next job: an envelope to work out, else the oldest urgent
