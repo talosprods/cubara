@@ -2185,47 +2185,115 @@ pub(crate) mod tests {
     /// the test above could pass with the error never consulted.
     #[test]
     fn the_height_bound_is_what_keeps_the_error_down() {
-        // The eye 270 over the ground of each world's mountain (found by
-        // rule), 25 km out. The bound must win where the ground is rough;
-        // the game's smooth ground may not show it (reported, not asserted).
-        let mut wins = 0;
-        for (name, gen) in crate::worldgen::tests::worlds() {
-            let (mx, mz) = crate::worldgen::places::mountain(&gen);
-            let base = FarView {
-                split_ratio: split_ratio_for(16.0, 1080.0, std::f64::consts::FRAC_PI_3),
-                ..view(
-                    [
-                        mx as f64,
-                        gen.surface_height(mx, mz) as f64 + 270.0,
-                        mz as f64,
-                    ],
-                    8_000.0,
-                )
-            };
-            let bounded = height_error_px(
-                &gen,
-                &FarView {
-                    max_error: 2.0 * PIXEL,
-                    min_quad: 4.0 * PIXEL,
-                    ..base
-                },
-            );
-            let unbounded = height_error_px(
-                &gen,
-                &FarView {
-                    max_error: f64::INFINITY,
-                    ..base
-                },
-            );
-            let p90 = |e: &[f64]| e[e.len() * 9 / 10];
-            println!(
-                "{name}: bounded p90 {:.2} px, unbounded {:.2} px",
-                p90(&bounded),
-                p90(&unbounded)
-            );
-            wins += (p90(&unbounded) > p90(&bounded) * 1.4) as u32;
+        // On one spot: the rock world's mountain. A patch over it that
+        // distance alone keeps whole, at a distance where its recorded
+        // error is more than `max_error` allows: with the bound it is split
+        // and its children are drawn; without, it stays. Each is measured
+        // against the ground over a 16 x 16 grid of columns inside it.
+        let (_, gen) = crate::worldgen::tests::worlds().remove(1);
+        let (mx, mz) = crate::worldgen::places::mountain(&gen);
+        let (max_error, min_quad) = (2.0 * PIXEL, 4.0 * PIXEL);
+        let split_ratio = split_ratio_for(16.0, 1080.0, std::f64::consts::FRAC_PI_3);
+        // The first level whose patch over the mountain can be judged by its
+        // error alone: far enough not to be split for being near, near enough
+        // to be split for its error, its children wide enough.
+        let (patch, coarse, d) = (6..=8)
+            .find_map(|level| {
+                let key = PatchKey::containing(level, mx as i64, mz as i64);
+                let p = generate(&gen, key);
+                let d = 0.8 * p.error as f64 / max_error;
+                let far_enough = d >= 1.2 * split_ratio * key.size() as f64;
+                let wide = key.quad() as f64 / 2.0 >= min_quad * d;
+                (far_enough && wide).then_some((key, p, d))
+            })
+            .expect("a level of patch whose error splits it");
+        let [ox, oz] = patch.origin();
+        let eye = [
+            ox as f64 - d,
+            gen.surface_height(mx, mz) as f64 + 50.0,
+            oz as f64 + patch.size() as f64 / 2.0,
+        ];
+        let view = |max_error: f64| FarView {
+            split_ratio,
+            max_error,
+            min_quad,
+            ..view(eye, d + 2.0 * patch.size() as f64)
+        };
+        let kids = patch.children();
+        let mut have = HashMap::new();
+        have.insert(patch, coarse);
+        for k in kids {
+            have.insert(k, generate(&gen, k));
         }
-        assert!(wins > 0, "the bound kept the error down in no world");
+        let inside = |k: &PatchKey| {
+            let [x, z] = k.origin();
+            x >= ox
+                && z >= oz
+                && x + k.size() <= ox + patch.size()
+                && z + k.size() <= oz + patch.size()
+        };
+        let known = |k: PatchKey| (k == patch).then(|| have[&patch].error);
+        let unbounded: Vec<PatchKey> = select(&view(f64::INFINITY), known)
+            .into_iter()
+            .filter(inside)
+            .collect();
+        let bounded: Vec<PatchKey> = select(&view(max_error), known)
+            .into_iter()
+            .filter(inside)
+            .collect();
+        assert_eq!(
+            unbounded,
+            vec![patch],
+            "without the bound the patch is kept"
+        );
+        assert_eq!(
+            bounded,
+            kids.to_vec(),
+            "with the bound it is split into its children"
+        );
+        let error_px = |keys: &[PatchKey]| {
+            let mut e = vec![];
+            for i in 0..16 {
+                for j in 0..16 {
+                    let x = ox as f64 + (i as f64 + 0.5) * patch.size() as f64 / 16.0;
+                    let z = oz as f64 + (j as f64 + 0.5) * patch.size() as f64 / 16.0;
+                    let k = keys
+                        .iter()
+                        .find(|k| {
+                            let [kx, kz] = k.origin();
+                            (kx as f64..(kx + k.size()) as f64).contains(&x)
+                                && (kz as f64..(kz + k.size()) as f64).contains(&z)
+                        })
+                        .unwrap();
+                    let dist = ((x - eye[0]).powi(2) + (z - eye[2]).powi(2)).sqrt();
+                    let foot = (dist * PIXEL).max(1.0) as i64;
+                    let n = foot.min(8);
+                    let step = (foot / n).max(1);
+                    let mut sum = 0.0;
+                    for a in 0..n {
+                        for b in 0..n {
+                            sum += gen.surface_height(
+                                (x as i64 + a * step) as i32,
+                                (z as i64 + b * step) as i32,
+                            ) as f64
+                                + 1.0;
+                        }
+                    }
+                    e.push((have[k].height_at(x, z) - sum / (n * n) as f64).abs() / (dist * PIXEL));
+                }
+            }
+            e.sort_by(f64::total_cmp);
+            e[e.len() * 9 / 10]
+        };
+        let (whole, split) = (error_px(&[patch]), error_px(&kids));
+        println!(
+            "level {} patch at distance {d:.0}: p90 {whole:.2} px whole, {split:.2} px split",
+            patch.level
+        );
+        assert!(
+            whole > split * 1.4,
+            "whole p90 {whole:.2} px, split {split:.2} px"
+        );
     }
 
     /// A fixed, cheap stand-in for a patch's error: 0 to 8 blocks from a
