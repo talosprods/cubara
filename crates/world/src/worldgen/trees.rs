@@ -155,15 +155,23 @@ impl WorldGen {
         let w = node.extent_chunks();
         let origin = node.chunk_origin();
         let extent = node.extent_chunks();
+        // One tile for the node's columns, and a cell's width around them for
+        // the cells that hold a summit: the ground is fitted once every few
+        // blocks, not once a column (`WorldGen::tiled`).
+        let size = Chunk::SIZE as i32;
+        let this = &self.tiled(
+            [origin.x * size - w * size, origin.z * size - w * size],
+            [(origin.x + extent) * size + w * size, (origin.z + extent) * size + w * size],
+        );
         let mut out = Vec::new();
         for cz in origin.z..origin.z + extent {
             for cx in origin.x..origin.x + extent {
-                let Some(site) = self.tree_site(cx, cz, blocks) else {
+                let Some(site) = this.tree_site(cx, cz, blocks) else {
                     continue;
                 };
                 // The cell of this node that draws the ground under the trunk.
                 let (cx, cz) = (site.x.div_euclid(w) * w, site.z.div_euclid(w) * w);
-                let top = self.cell_top(cx, cz, w);
+                let top = this.cell_top(cx, cz, w);
                 out.push(TreeSite {
                     base: top + 1,
                     ..site

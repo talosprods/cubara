@@ -58,6 +58,15 @@ impl GroundTile {
         }
     }
 
+    /// The number of fits the tile holds.
+    pub fn len(&self) -> usize {
+        self.fits.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.fits.is_empty()
+    }
+
     /// The ground at a column, or `None` outside the rectangle.
     pub fn ground(&self, x: i32, z: i32) -> Option<i32> {
         let (gx, gz) = (x.div_euclid(STRIDE) - self.gx0, z.div_euclid(STRIDE) - self.gz0);
@@ -118,6 +127,20 @@ mod tests {
             for x in (70..210).step_by(5) {
                 assert_eq!(tiled.surface_height(x, z), gen.surface_height(x, z), "{x},{z}");
             }
+        }
+    }
+
+    /// A chunk's 18 x 18 apron, from a chunk origin (a multiple of 16), is 7 x 7
+    /// fits: 49 fits instead of 324.
+    #[test]
+    fn a_chunk_makes_at_most_49_fits_for_its_apron() {
+        let gen = crate::WorldGen::new(5);
+        for origin in [(0, 0), (16, -32), (-48, 160), (1600, 3200)] {
+            let t = gen.tiled(
+                [origin.0 - 1, origin.1 - 1],
+                [origin.0 + 16, origin.1 + 16],
+            );
+            assert_eq!(t.tile_fits(), Some(49), "{origin:?}");
         }
     }
 }

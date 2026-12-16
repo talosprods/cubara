@@ -668,6 +668,12 @@ impl WorldGen {
         }
     }
 
+    /// How many fits this generator's tile holds, `None` without a tile: what
+    /// the tests count a chunk's or a node's ground by.
+    pub fn tile_fits(&self) -> Option<usize> {
+        self.tile.as_ref().map(|t| t.len())
+    }
+
     /// This generator for the columns of `[min, max]` (blocks, inclusive):
     /// the ground is fitted once every [`ground_tile::STRIDE`] blocks for the
     /// whole area instead of once a column. A column outside the area is
@@ -1416,8 +1422,16 @@ impl WorldGen {
     /// for a cell that might hold a summit a look at the cells around it.
     pub fn cell_ground(&self, x0: i32, z0: i32, w: i32) -> CellGround {
         let w = w.max(1);
+        // A cell of a few columns is fitted as ever; a wider one from a tile.
+        let tiled;
+        let this = if w >= ground_tile::STRIDE {
+            tiled = self.tiled([x0 - 1, z0 - 1], [x0 + w, z0 + w]);
+            &tiled
+        } else {
+            self
+        };
         let columns: Vec<Column> = (0..w * w)
-            .map(|k| self.column(x0 + k % w, z0 + k / w))
+            .map(|k| this.column(x0 + k % w, z0 + k / w))
             .collect();
         let tops: Vec<i32> = columns.iter().map(|c| c.top).collect();
         let top = Self::top_over(
@@ -1425,7 +1439,7 @@ impl WorldGen {
                 if (x0..x0 + w).contains(&x) && (z0..z0 + w).contains(&z) {
                     tops[((z - z0) * w + x - x0) as usize]
                 } else {
-                    self.column_top(x, z)
+                    this.column_top(x, z)
                 }
             },
             x0,
