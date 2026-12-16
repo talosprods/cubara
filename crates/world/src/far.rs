@@ -1728,7 +1728,7 @@ pub(crate) mod tests {
     /// its own width (two at a switch, the finer level's for the error).
     #[test]
     fn a_far_patch_reads_its_ground_in_bulk() {
-        let gen = WorldGen::new(0x5EED_0000_C0FF_EE);
+        let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
         let maps = gen.maps().clone();
         for level in [3u32, 4, 6, 9] {
             let key = PatchKey::containing(level, 0, 0);
@@ -1756,7 +1756,7 @@ pub(crate) mod tests {
     fn footprint_samples_report() {
         use crate::worldgen::map::maps::lod_level;
         use crate::worldgen::map::SPACING;
-        let gen = WorldGen::new(0x5EED_0000_C0FF_EE);
+        let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
         let places = [
             ("mountains", -13_000i64, -11_250i64),
             ("shore", 22_672, -22_672),
@@ -1843,7 +1843,7 @@ pub(crate) mod tests {
     /// square lies inside the hole's ground may be selected.
     #[test]
     fn far_water_inside_the_hole_is_not_drawn() {
-        let gen = WorldGen::new(0x5EED_0000_C0FF_EE);
+        let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
         let (cx, cz) = gen.shore_chunk();
         let shore = [cx * 16, cz * 16];
         let sea = |x: i32, z: i32| gen.maps().land_field(x as f64, z as f64).0 < 0.0;

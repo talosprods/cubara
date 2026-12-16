@@ -32,7 +32,7 @@ use crate::worldgen::{TerrainBlocks, TreeSite, WorldGen};
 /// do -- a future new-game flow, save/load (§7.2's `seed` header field), and
 /// tests that want a specific, named seed.
 #[allow(clippy::unusual_byte_groupings)] // grouped to spell "seed" / "coffee", not by nibble
-pub const DEFAULT_SEED: u64 = 0x5EED_0000_C0FF_EE;
+pub const DEFAULT_SEED: u64 = 0x005E_ED00_00C0_FFEE;
 
 /// How many chunk-layers above and below the player the simulation follows
 /// (`PHASE2_ARCHITECTURE.md` §11.4).

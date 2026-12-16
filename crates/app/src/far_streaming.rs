@@ -3243,7 +3243,7 @@ mod tests {
         assert_eq!(keys, finest_patches_between(voxels.wanted, voxels.drawn));
         assert_eq!(keys.len(), 8);
         let high = finest_patches(voxels.wanted, None)
-            .filter_map(|k| bound(k))
+            .filter_map(&bound)
             .any(|(_, hi)| hi > voxels.wanted.max[1]);
         assert!(high, "ground under the box does not fit it: not vacuous");
     }

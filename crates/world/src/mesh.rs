@@ -1060,7 +1060,7 @@ type MeshJob = (
 /// mesh job waiting -- to make the regions of the eye's list
 /// ([`MeshPool::pump_regions`]).
 enum Job {
-    Mesh(MeshJob),
+    Mesh(Box<MeshJob>),
     /// Look at the [`Bulletin`]: new background work was offered.
     Wake,
 }
@@ -1261,7 +1261,7 @@ impl MeshPool {
                             let (world, registry, layer_of, node, blocks, ticket) = match job {
                                 Job::Mesh(job) => {
                                     bulletin.pending.fetch_sub(1, Ordering::AcqRel);
-                                    job
+                                    *job
                                 }
                                 Job::Wake => continue,
                             };
@@ -1322,14 +1322,14 @@ impl MeshPool {
             slot.insert(ticket);
             self.bulletin.pending.fetch_add(1, Ordering::AcqRel);
             // Send can only fail if all workers died; nothing useful to do if so.
-            let _ = self.job_tx.send(Job::Mesh((
+            let _ = self.job_tx.send(Job::Mesh(Box::new((
                 Arc::clone(world),
                 Arc::clone(registry),
                 Arc::clone(layer_of),
                 node,
                 blocks,
                 ticket,
-            )));
+            ))));
         }
     }
 
