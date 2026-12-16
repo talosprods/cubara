@@ -113,6 +113,8 @@ pub struct RegionBuilder<S: Steepness> {
     made: BTreeMap<(usize, i64, i64), Arc<Region>>,
     /// Whether the windows make the water too (§12.17); on by default.
     water: bool,
+    /// Whether the windows make lakes (§12.18); off by default.
+    lakes: bool,
     /// Where the water's humidity comes from.
     source: ClimateKind,
     lattice_nodes: Option<i64>,
@@ -136,6 +138,7 @@ impl<S: Steepness> RegionBuilder<S> {
             steep,
             made: BTreeMap::new(),
             water: true,
+            lakes: false,
             source: ClimateKind::Lattice,
             lattice_nodes: None,
             wet_shift: 0,
@@ -153,6 +156,12 @@ impl<S: Steepness> RegionBuilder<S> {
     /// [`LATTICE_NODES`](super::water::LATTICE_NODES).
     pub fn with_lattice_nodes(mut self, nodes: i64) -> Self {
         self.lattice_nodes = Some(nodes);
+        self
+    }
+
+    /// Windows that make lakes too (#353 part 2): the climb is cheaper across them.
+    pub fn with_lakes(mut self) -> Self {
+        self.lakes = true;
         self
     }
 
@@ -257,6 +266,7 @@ impl<S: Steepness> RegionBuilder<S> {
             steep: &self.steep,
             near: &near,
             water: None,
+            lakes: self.lakes,
         };
         if !self.water {
             return compute_window(&env, window, parent.as_ref());
@@ -285,6 +295,7 @@ impl<S: Steepness> RegionBuilder<S> {
             steep: &self.steep,
             near: &near,
             water: Some(&wenv),
+            lakes: self.lakes,
         };
         compute_window(&wenv_env, window, parent.as_ref())
     }
@@ -323,6 +334,17 @@ pub fn cut_region(level: usize, rx: i64, rz: i64, margin: usize, g: &NodeGrid) -
             nodes,
             basins,
             water: Vec::new(),
+            lakes: {
+                // The lakes of the window that this region lists: those of its own
+                // level by their centre, those of the levels above by their reach.
+                let size = r as f64 * SPACING[level];
+                let (bx, bz) = (rx as f64 * size, rz as f64 * size);
+                g.lakes
+                    .iter()
+                    .filter(|l| l.reaches(bx, bz, size, l.level as usize != level))
+                    .copied()
+                    .collect()
+            },
         },
         water: Arc::new(RiverList::from_window(level, rx, rz, margin, g)),
     }
@@ -347,6 +369,7 @@ pub fn assemble_patch(
         nodes: vec![MapNode::default(); w * h],
         basins: Vec::new(),
         water: Vec::new(),
+        lakes: Vec::new(),
     };
     let r = REGION_NODES as i64;
     for rz in z0.div_euclid(r)..=(z0 + h as i64 - 1).div_euclid(r) {
@@ -367,6 +390,11 @@ pub fn assemble_patch(
                     }
                 }
             }
+            for l in &q.grid.lakes {
+                if !g.lakes.iter().any(|m| m.id == l.id) {
+                    g.lakes.push(*l);
+                }
+            }
             // The water of the nodes the region lists; the rest has none.
             if !q.water.nodes.is_empty() {
                 if g.water.is_empty() {
@@ -381,11 +409,13 @@ pub fn assemble_patch(
                         g.water[((z - z0) * w as i64 + x - x0) as usize] = NodeWater {
                             q: n.q,
                             state: n.state,
+                            evap: 0,
                         };
                     }
                 }
             }
         }
     }
+    g.lakes.sort_by_key(|l| l.id);
     g
 }

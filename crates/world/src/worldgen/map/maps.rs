@@ -84,6 +84,8 @@ pub struct Maps {
     current: RwLock<Option<(RegionKey, Arc<Wanted>)>>,
     /// [`REACH`](super::steepness::REACH), unless a test measures it.
     reach: f64,
+    /// Whether lakes are made (§12.18); off by default.
+    lakes: bool,
 }
 
 impl Maps {
@@ -116,6 +118,15 @@ impl Maps {
         Self::build(seed, Steep::new(seed).with_uniform_rock(), KEEP, REACH)
     }
 
+    /// The maps of a land with lakes (#353 part 2): the same seed, with the climb
+    /// cheaper across them. Without them (every other constructor) not one bit
+    /// differs.
+    pub fn with_lakes(seed: u64) -> Arc<Self> {
+        let mut maps = Self::build(seed, Steep::new(seed), KEEP, REACH);
+        Arc::get_mut(&mut maps).expect("new maps are not shared").lakes = true;
+        maps
+    }
+
     /// The maps of a land with rock layers.
     pub fn with_rock(seed: u64) -> Arc<Self> {
         Self::with_rock_reach(seed, REACH)
@@ -133,6 +144,7 @@ impl Maps {
             views_opened: AtomicU64::new(0),
             current: RwLock::new(None),
             reach,
+            lakes: false,
         })
     }
 
@@ -142,6 +154,11 @@ impl Maps {
 
     pub fn steepness(&self) -> &Steep {
         &self.steep
+    }
+
+    /// Whether the windows make lakes (§12.18).
+    pub fn has_lakes(&self) -> bool {
+        self.lakes
     }
 
     pub fn land(&self) -> &LandField {
@@ -264,6 +281,7 @@ impl Maps {
             steep: &self.steep,
             near: &steep_near,
             water: Some(&wenv),
+            lakes: self.lakes,
         };
         let g = compute_window(&env, &window, parent.as_ref());
         let region = cut_region(level, key.rx, key.rz, margin, &g);
@@ -287,9 +305,11 @@ impl Maps {
         };
         let ground = Ground::from_region(&region, up);
         let water = region.water.clone();
+        let lakes = Arc::new(region.grid.lakes.clone());
         Made {
             ground,
             water,
+            lakes,
             // Map level 3 keeps the ground only: nothing reads its rivers before
             // #353, and keeping them is the difference between 34 and 230 MB.
             rivers: (level < 3).then(|| Arc::new(region)),
