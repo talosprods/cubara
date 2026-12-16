@@ -14,6 +14,7 @@
 //! so the table is the same on every system. All numbers are chosen, not derived
 //! (the draft of the prototype is the source of the constants).
 
+use super::gradient::gradient_noise;
 use super::hashing::hash;
 
 /// Where the table of layers starts and ends, in 1/256 block; beyond it the
@@ -274,4 +275,23 @@ mod tests {
             [261, -1_290_260, 2_323_777, 0, 1_079_388_213, 73_469]
         );
     }
+}
+
+/// The tilt of the stack at a place in blocks, in blocks: the folds where ranges
+/// rose (weight `m`, youth `1 - age`), along an axis warped by noise. The far tilt
+/// of the draft (bit 2) is out and must stay out (§12.15): a gradient that keeps
+/// its direction over more than the margin breaks the locality proof.
+pub fn fold_tilt(seed: u64, x: f64, z: f64, m: f64, age: f64) -> f64 {
+    if m <= 0.0 {
+        return 0.0;
+    }
+    let s = seed;
+    let (wx, wz) = (
+        x + 900.0 * gradient_noise(s + 603, x / 9000.0, z / 9000.0),
+        z + 900.0 * gradient_noise(s + 604, x / 9000.0, z / 9000.0),
+    );
+    let (rx, rz) = (0.8 * wx - 0.6 * wz, 0.6 * wx + 0.8 * wz);
+    m * (0.3 + 0.7 * age)
+        * (1300.0 * gradient_noise(s + 605, rx / 7000.0, rz / 7000.0)
+            + 450.0 * gradient_noise(s + 606, wx / 2800.0, wz / 2800.0))
 }

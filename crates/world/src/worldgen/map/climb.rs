@@ -46,6 +46,31 @@ impl Rise for PlainRise {
     }
 }
 
+/// The rock: each edge half rises through the layers at the tilt in the middle
+/// of that half, `(3a + b) / 4` from the near node (§12.15). The edge's cost is
+/// rounded once, as in the plain world, and split in two whole parts, so with
+/// every hardness 1 the heights are the plain ones to the last bit.
+pub struct RockRise<'a> {
+    pub stack: &'a super::rock::Stack,
+    /// The tilt of every node, 1/256 block.
+    pub tilt: &'a [i32],
+}
+
+impl Rise for RockRise<'_> {
+    fn up(&self, from: usize, to: usize, h: i64, w: [f32; 2], fac: f64) -> i64 {
+        let scale = fac * 256.0;
+        let total = ((w[0] + w[1]) as f64 * scale) as i64;
+        let a = ((w[0] as f64 * scale) as i64).clamp(0, total.max(0));
+        let (tf, tt) = (self.tilt[from] as i64, self.tilt[to] as i64);
+        let h1 = self.stack.up((3 * tf + tt).div_euclid(4), h, a);
+        self.stack.up((tf + 3 * tt).div_euclid(4), h1, total - a)
+    }
+
+    fn from_sea(&self, node: usize, cost: i64) -> i64 {
+        self.stack.up(self.tilt[node] as i64, 0, cost)
+    }
+}
+
 /// What a climb reads, fixed for both of the two climbs of a level.
 pub struct ClimbGraph<'a> {
     pub seed: u64,

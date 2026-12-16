@@ -17,7 +17,7 @@
 //! parent level around it; what a region is, is cut from one in `region`.
 
 use super::basin::{pass_height, Basin};
-use super::climb::{climb, ClimbGraph, PlainRise};
+use super::climb::{climb, ClimbGraph, PlainRise, RockRise};
 use super::edges::{edge_costs, NodeFacts};
 use super::gradient::{clamp01, pow_m04};
 use super::hashing::{hash, hi01, lo01};
@@ -33,6 +33,25 @@ use super::{Window, CELL_AREA, LOWEST_FACTOR, SPACING};
 const BASIN_MIN_COAST: f64 = 0.20;
 /// ...and at least this high above the sea, in 1/256 block.
 const BASIN_MIN_HEIGHT: i64 = 30 * 256;
+
+/// The climb through the rock on map levels 2 and 3 when the land has rock, the
+/// plain climb otherwise.
+fn climb_with_rock<S: Steepness>(
+    env: &LineEnv<S>,
+    level: usize,
+    tilt: &[i32],
+    graph: &ClimbGraph,
+    factor: &[f64],
+    flags: &[u8],
+    seed_key: &[i64],
+) -> super::climb::Climb {
+    match env.steep.rock() {
+        Some(stack) if level >= 2 => {
+            climb(graph, &RockRise { stack, tilt }, factor, flags, seed_key)
+        }
+        _ => climb(graph, &PlainRise, factor, flags, seed_key),
+    }
+}
 
 /// Make the nodes of `window`. `parent` holds the nodes of the level above,
 /// covering the window's cells with three nodes to spare (see
@@ -61,6 +80,7 @@ pub fn compute_window<S: Steepness>(
 
     // 3: land and steepness.
     let (mut flags, mut coast, mut steep) = (vec![0u8; nn], vec![0f64; nn], vec![0f64; nn]);
+    let mut tilt = vec![0i32; nn];
     for v in 0..nn {
         let (cc, inland) = env.land.sample(seeds.x[v], seeds.z[v]);
         coast[v] = cc;
@@ -72,7 +92,7 @@ pub fn compute_window<S: Steepness>(
         if seeds.key[v] != NO_KEY {
             flags[v] = flag::SEED | if seeds.ended[v] == 2 { flag::SINK } else { 0 };
         }
-        steep[v] = env.steep.steep(env.near, lv, seeds.x[v], seeds.z[v], cc);
+        (steep[v], tilt[v]) = env.steep.node(env.near, lv, seeds.x[v], seeds.z[v], cc);
         // (A lake the parent drew over this node would set its flag here: #353.)
     }
 
@@ -103,7 +123,7 @@ pub fn compute_window<S: Steepness>(
         seed_area: &seeds.area,
     };
     let unit = vec![1.0; nn];
-    let first = climb(&graph, &PlainRise, &unit, &flags, &seeds.key);
+    let first = climb_with_rock(env, lv, &tilt, &graph, &unit, &flags, &seeds.key);
 
     // 7: closed basins start inland on the coarsest level, at a height of their own.
     let mut seed_key = seeds.key.clone();
@@ -156,7 +176,7 @@ pub fn compute_window<S: Steepness>(
         seed_dir: &seeds.dir,
         seed_area: &seeds.area,
     };
-    let done = climb(&graph, &PlainRise, &factor, &flags, &seed_key);
+    let done = climb_with_rock(env, lv, &tilt, &graph, &factor, &flags, &seed_key);
     let (key, dn, ar, ord) = (&done.key, &done.down, &done.area, &done.order);
 
     // 9: which basin each node drains to, and its rim and floor.

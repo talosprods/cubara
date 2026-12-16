@@ -12,6 +12,7 @@ use std::sync::{Mutex, OnceLock};
 use super::gradient::{clamp01, gradient_noise};
 use super::hashing::{hash, hi01, lo01};
 use super::land::LandField;
+use super::rock::{fold_tilt, Stack};
 
 /// What the climb asks of the land. A pure function of the seed it was made
 /// for and the place; shared between workers.
@@ -31,6 +32,20 @@ pub trait Steepness: Send + Sync {
     /// A stream that drains one node of that level; the climb multiplies it by
     /// the upstream area itself.
     fn steep(&self, near: &Self::Near, level: usize, x: f64, z: f64, coast: f64) -> f64;
+
+    /// The steepness and the tilt of the rock layers at a node (1/256 block, the
+    /// stack's own height shift there), from one reading of the land. Plain land
+    /// has no tilt. The tilt is made in the call that makes the steepness: the
+    /// relief of the place is not read twice.
+    fn node(&self, near: &Self::Near, level: usize, x: f64, z: f64, coast: f64) -> (f64, i32) {
+        (self.steep(near, level, x, z, coast), 0)
+    }
+
+    /// The layers of the rock, if the land has rock (§12.15): `None` is the plain
+    /// world, bit for bit.
+    fn rock(&self) -> Option<&Stack> {
+        None
+    }
 
     /// Whether a closed basin may start at `(x, z)`. Basins start on plains: a
     /// range answers `false` where it rises.
@@ -235,10 +250,21 @@ struct Shared {
 pub struct RangeSteepness {
     seed: u64,
     plateaus: bool,
+    /// The rock layers; `None` is the world without them.
+    rock: Option<Stack>,
     shared: Mutex<Shared>,
 }
 
 impl RangeSteepness {
+    /// The steepness from a place's relief `(m, age, band, hill, v)`.
+    fn steep_of(level: usize, coast: f64, r: (f64, f64, f64, f64, f64)) -> f64 {
+        let (m, age, band, hill, v) = r;
+        let plain = PLAIN[level] * hill;
+        let range = (OLD[level] + age * (YOUNG[level] - OLD[level])) * v;
+        let s = (plain + m * (range - plain).max(0.0)).max(band * BAND[level] * v);
+        s * (0.25 + 0.75 * clamp01(coast * 130.0 / COAST_RAMP_KM[level]))
+    }
+
     /// Ranges and plateaus, for `seed`.
     pub fn new(seed: u64) -> Self {
         Self::build(seed, true)
@@ -251,10 +277,25 @@ impl RangeSteepness {
         Self::build(seed, false)
     }
 
+    /// The same land with rock layers (§12.15). Nothing in the game asks for
+    /// this yet.
+    pub fn with_rock(mut self) -> Self {
+        self.rock = Some(Stack::new(self.seed, false));
+        self
+    }
+
+    /// The same land with rock layers all of hardness 1: the proof that the rock's
+    /// machinery adds nothing of its own (the maps equal the plain ones).
+    pub fn with_uniform_rock(mut self) -> Self {
+        self.rock = Some(Stack::new(self.seed, true));
+        self
+    }
+
     fn build(seed: u64, plateaus: bool) -> Self {
         Self {
             seed,
             plateaus,
+            rock: None,
             shared: Mutex::new(Shared {
                 land: LandField::new(seed),
                 known: BTreeMap::new(),
@@ -412,11 +453,21 @@ impl Steepness for RangeSteepness {
     }
 
     fn steep(&self, near: &RangeNear, level: usize, x: f64, z: f64, coast: f64) -> f64 {
-        let (m, age, band, hill, v) = self.relief(near, x, z);
-        let plain = PLAIN[level] * hill;
-        let range = (OLD[level] + age * (YOUNG[level] - OLD[level])) * v;
-        let s = (plain + m * (range - plain).max(0.0)).max(band * BAND[level] * v);
-        s * (0.25 + 0.75 * clamp01(coast * 130.0 / COAST_RAMP_KM[level]))
+        let r = self.relief(near, x, z);
+        Self::steep_of(level, coast, r)
+    }
+
+    fn node(&self, near: &RangeNear, level: usize, x: f64, z: f64, coast: f64) -> (f64, i32) {
+        let r = self.relief(near, x, z);
+        let tilt = match self.rock {
+            Some(_) if level >= 2 => (fold_tilt(self.seed, x, z, r.0, r.1) * 256.0).floor() as i32,
+            _ => 0,
+        };
+        (Self::steep_of(level, coast, r), tilt)
+    }
+
+    fn rock(&self) -> Option<&Stack> {
+        self.rock.as_ref()
     }
 
     fn allows_basin(&self, near: &RangeNear, x: f64, z: f64) -> bool {

@@ -68,6 +68,8 @@ mod maps_tests;
 mod tests;
 #[cfg(test)]
 mod tests_ranges;
+#[cfg(test)]
+mod tests_rock;
 
 pub use basin::Basin;
 pub use land::LandField;
