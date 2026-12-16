@@ -24,7 +24,37 @@ fn main() {
     } else {
         Maps::new(seed)
     };
-    let (cx, cz) = if a[1] == "lake" {
+    let (cx, cz) = if a[1] == "outlet" {
+        // Where the largest river that leaves the largest lake of map level 0
+        // starts on its shore.
+        let mut best: Option<cubara_world::map::lakes::Lake> = None;
+        for rz in -1..=1 {
+            for rx in -1..=1 {
+                for l in m.made(RegionKey::new(0, rx, rz)).lakes.iter() {
+                    if l.level == 0 && best.is_none_or(|b| l.r > b.r) {
+                        best = Some(*l);
+                    }
+                }
+            }
+        }
+        let l = best.expect("a lake of map level 0 (LAKES=1)");
+        let wn = wanted([l.x, l.z], [0.0, 0.0], 6.0 * l.r);
+        while m.make_next(&wn) {}
+        let mut near = Near::default();
+        let e = 4.0 * l.r;
+        Hydro::new(m.clone()).near_area([l.x - e, l.z - e], [l.x + e, l.z + e], 0, &mut near);
+        let mut at = (l.x, l.z, 0i64);
+        for (_, pts) in near.pieces() {
+            if l.sdf(pts[0].x, pts[0].z).abs() < 0.01 && pts[0].q > at.2 {
+                at = (pts[0].x, pts[0].z, pts[0].q);
+            }
+        }
+        println!(
+            "outlet of the lake: water {} at {:.0} {:.0}",
+            at.2, at.0, at.1
+        );
+        (at.0, at.1)
+    } else if a[1] == "lake" {
         // The largest lake of map level 0 in the nine regions round the origin.
         let mut best: Option<cubara_world::map::lakes::Lake> = None;
         for rz in -1..=1 {
@@ -175,6 +205,28 @@ fn main() {
                     dry += 1
                 }
             }
+        }
+    }
+    // The outlets: where a river starts on the shore of a lake, a red ring.
+    let mut ring = |x: f64, z: f64| {
+        let (px, pz) = ((x - x0) / mpp, (z - z0) / mpp);
+        let r = (w as f64 / 100.0).max(5.0);
+        for j in (pz - r - 1.0).floor() as i64..=(pz + r + 1.0).ceil() as i64 {
+            for i in (px - r - 1.0).floor() as i64..=(px + r + 1.0).ceil() as i64 {
+                let d = ((i as f64 + 0.5 - px).powi(2) + (j as f64 + 0.5 - pz).powi(2)).sqrt();
+                if i >= 0 && j >= 0 && (i as usize) < w && (j as usize) < h && (d - r).abs() < 1.5 {
+                    img[(j as usize * w + i as usize) * 3..][..3].copy_from_slice(&[230, 20, 20]);
+                }
+            }
+        }
+    };
+    for (_, pts) in near.pieces() {
+        if near
+            .lakes()
+            .iter()
+            .any(|l| l.sdf(pts[0].x, pts[0].z).abs() < 0.01)
+        {
+            ring(pts[0].x, pts[0].z);
         }
     }
     let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();

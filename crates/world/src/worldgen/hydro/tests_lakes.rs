@@ -245,13 +245,10 @@ fn a_piece_cut_at_a_lake_is_the_same_from_any_place() {
 }
 
 /// The wet river ends inside the square of half side `half` round `c` that are not
-/// on a shore of the lakes, not at sea level and not the start of another piece.
-fn dangling(
-    h: &Hydro,
-    c: [f64; 2],
-    half: f64,
-    q: i32,
-) -> (usize, Vec<(u8, i64, i64, u8, f64, f64, i64)>) {
+/// where a wet line may end: at sea level, on the shore of a lake (a block or less
+/// from the outline), where the next line starts, or dried up. What is left stops on
+/// dry land with water in it. Returns the pieces seen and those ends.
+fn dangling(h: &Hydro, c: [f64; 2], half: f64, q: i32) -> (usize, Vec<(u8, i64, i64, u8)>) {
     let mut out = Near::default();
     let e = half + 1000.0;
     h.near_area([c[0] - e, c[1] - e], [c[0] + e, c[1] + e], q, &mut out);
@@ -264,163 +261,99 @@ fn dangling(
             || p.bed == 0
             || (p.x - c[0]).abs() > half
             || (p.z - c[1]).abs() > half
+            || lakes.iter().any(|m| m.sdf(p.x, p.z).abs() < 1.0)
+            || starts
+                .iter()
+                .any(|s| (s.0 - p.x).abs() < 1e-6 && (s.1 - p.z).abs() < 1e-6)
         {
             continue;
         }
-        if lakes.iter().any(|m| m.sdf(p.x, p.z).abs() < 1.0) {
-            continue;
-        }
-        if starts
-            .iter()
-            .any(|s| (s.0 - p.x).abs() < 1e-6 && (s.1 - p.z).abs() < 1e-6)
-        {
-            continue;
-        }
-        let near = out
-            .pieces()
-            .map(|(o, q)| {
-                (
-                    (q[0].x - p.x).hypot(q[0].z - p.z),
-                    o.gx,
-                    o.gz,
-                    o.arm,
-                    q[0].state,
-                    q[0].bed - p.bed,
-                )
-            })
-            .fold(
-                (f64::MAX, 0, 0, 0, 0, 0),
-                |a, b| if b.0 < a.0 { b } else { a },
-            );
-        println!(
-            "      nearest start {near:?} end bed {} state {}",
-            p.bed, p.state
-        );
-        let mut tiny = Near::default();
-        h.near_area(
-            [p.x - 300.0, p.z - 300.0],
-            [p.x + 300.0, p.z + 300.0],
-            q,
-            &mut tiny,
-        );
-        for m in tiny.lakes() {
-            println!(
-                "      lake here lv{} r {:.0} sdf {:.3} dry {} id {}",
-                m.level,
-                m.r,
-                m.sdf(p.x, p.z),
-                m.dry,
-                m.id
-            );
-        }
-        println!("      lakes in the big answer: {}", lakes.len());
-        all.push((pc.level, pc.gx, pc.gz, pc.arm, p.x, p.z, p.q));
+        all.push((pc.level, pc.gx, pc.gz, pc.arm));
     }
     (out.len(), all)
 }
 
+/// The largest lake of map level 0 round the origin of a seed.
+fn biggest_lake(h: &Hydro) -> Lake {
+    lakes_of(h.maps(), 0)
+        .into_iter()
+        .filter(|l| l.level == 0)
+        .max_by(|a, b| a.r.partial_cmp(&b.r).unwrap())
+        .unwrap()
+}
+
 #[test]
-fn explore_ends() {
-    for (seed, lakes) in [
-        (1000u64, false),
-        (1000, true),
-        (2000, false),
-        (2000, true),
-        (3000, false),
-        (3000, true),
-    ] {
+fn a_wet_line_never_ends_on_dry_land_round_the_biggest_lake() {
+    // Following a wet line down it reaches the sea, a lake's shore, a dried-up
+    // stretch or another line; it never stops in between (the water of a level
+    // swallowed by a node of the line above that had none, §12.19). Level 3 (the
+    // voxels' footprint) is exact. On level 2 one end is open: the line of the next
+    // node, from the one the river comes from, is missing from the answer, 124
+    // blocks before the next piece starts; cause not found (see §12.19).
+    let h = lake_maps(1000);
+    let l = biggest_lake(&h);
+    let (n, ends) = dangling(&h, [l.x, l.z], 4000.0, 0);
+    assert!(n > 5000, "{n} pieces");
+    assert!(
+        ends.is_empty(),
+        "{} ends on dry land: {:?}",
+        ends.len(),
+        &ends[..ends.len().min(5)]
+    );
+    let (n, ends) = dangling(&h, [l.x, l.z], 4000.0, 600);
+    assert!(n >= 40, "{n} pieces");
+    assert_eq!(
+        ends,
+        vec![(2, 3932, -809, 2)],
+        "the one open end on level 2"
+    );
+}
+
+#[test]
+fn a_wet_line_never_ends_on_dry_land_elsewhere() {
+    // Two other seeds, with the lakes off and on.
+    for (seed, lakes) in [(2000u64, true), (3000, false)] {
         let h = if lakes {
             lake_maps(seed)
         } else {
             Hydro::new(Maps::new(seed))
         };
-        let c = [1010602.0, -205295.0];
-        let c = if seed == 1000 { c } else { [30000.0, 30000.0] };
-        for q in [0, 600] {
-            let (n, d) = dangling(&h, c, 4000.0, q);
-            println!(
-                "seed {seed} lakes {lakes} q {q}: {n} pieces, {} dangling ends",
-                d.len()
-            );
-            for e in d.iter().take(4) {
-                println!("    {e:?}");
-            }
-        }
-    }
-}
-
-#[test]
-fn explore_one_end() {
-    use crate::worldgen::map::steepness::RangeSteepness;
-    use crate::worldgen::map::{RegionBuilder, Window, MARGIN};
-    let mut b = RegionBuilder::new(1000, RangeSteepness::new(1000)).with_lakes();
-    let r = REGION_NODES as i64;
-    for (level, gx, gz) in [(2usize, 3932i64, -809i64), (3, 31519, -6453)] {
-        let (rx, rz) = (gx.div_euclid(r), gz.div_euclid(r));
-        let w = Window::of_region(level, rx, rz, MARGIN[level]);
-        let g = b.window(&w);
-        println!("level {level}");
-        let mut node = (gx, gz);
-        for k in 0..5 {
-            let v = ((node.1 - w.z0) as usize) * w.n + (node.0 - w.x0) as usize;
-            let (n, wt) = (&g.nodes[v], &g.water[v]);
-            println!(
-                "  step {k}: node {:?} flags {:#04x} down {} area {} q {} st {}",
-                node, n.flags, n.down, n.area, wt.q, wt.state
-            );
-            if n.down >= 8 {
-                break;
-            }
-            node = (node.0 + DX[n.down as usize], node.1 + DZ[n.down as usize]);
-        }
-    }
-}
-
-#[test]
-fn explore_balance() {
-    let h = lake_maps(1000);
-    let l = lakes_of(h.maps(), 0)
-        .into_iter()
-        .filter(|l| l.level == 0)
-        .max_by(|a, b| a.r.partial_cmp(&b.r).unwrap())
-        .unwrap();
-    let size = REGION_NODES as f64 * SPACING[0];
-    let (rx, rz) = ((l.x / size).floor() as i64, (l.z / size).floor() as i64);
-    let reg = h.maps().region(0, rx, rz);
-    let g = &reg.grid;
-    let v = (0..g.nodes.len())
-        .min_by(|&a, &b| {
-            let d = |i: usize| (g.nodes[i].x - l.x).powi(2) + (g.nodes[i].z - l.z).powi(2);
-            d(a).partial_cmp(&d(b)).unwrap()
-        })
-        .unwrap();
-    let w = g.water.get(v).copied().unwrap_or_default();
-    let open = 3.0 * l.r * l.r / 1024.0 * (w.evap as f64 / 1000.0 - 0.3);
-    println!(
-        "lake r {:.0} dry {} level-0 node q {} state {} evap {} -> open water loses {:.0}",
-        l.r, l.dry, w.q, w.state, w.evap, open
-    );
-    for q in [0, 600, 2048] {
-        let mut out = Near::default();
-        let e = 4.0 * l.r;
-        h.near_area([l.x - e, l.z - e], [l.x + e, l.z + e], q, &mut out);
-        let (mut ins, mut outs) = (Vec::new(), Vec::new());
-        for (pc, pts) in out.pieces() {
-            let (a, b) = (&pts[0], &pts[pts.len() - 1]);
-            if l.sdf(b.x, b.z).abs() < 0.01 {
-                ins.push(b.q);
-            }
-            if l.sdf(a.x, a.z).abs() < 0.01 {
-                outs.push((pc.level, a.q, a.bed));
-            }
-        }
-        ins.sort();
-        println!(
-            "q {q}: {} rivers enter: sum {} (largest {:?}); outlets {:?}",
-            ins.len(),
-            ins.iter().sum::<i64>(),
-            ins.iter().rev().take(4).collect::<Vec<_>>(),
-            outs
+        let (n, ends) = dangling(&h, [30000.0, 30000.0], 4000.0, 0);
+        assert!(n > 4000, "seed {seed}: {n} pieces");
+        assert!(
+            ends.is_empty(),
+            "seed {seed}: {} ends on dry land: {:?}",
+            ends.len(),
+            &ends[..ends.len().min(5)]
         );
     }
+}
+
+#[test]
+fn the_water_of_a_lake_goes_out_by_its_outlets() {
+    // The prototype's rule takes nothing off a lake in a wet climate (the sea-level
+    // evaporation is under 0.3 there); the rivers that leave carry at least what
+    // the rivers that enter bring, on the voxels' map level. The river of the level
+    // above runs past this lake, not through it (§12.19): its water is not in the
+    // lake's own balance.
+    let h = lake_maps(1000);
+    let l = biggest_lake(&h);
+    let mut out = Near::default();
+    let e = 4.0 * l.r;
+    h.near_area([l.x - e, l.z - e], [l.x + e, l.z + e], 0, &mut out);
+    let (mut inflow, mut outflow, mut ins, mut outs) = (0i64, 0i64, 0, 0);
+    for (_, pts) in out.pieces() {
+        let (a, b) = (&pts[0], &pts[pts.len() - 1]);
+        if l.sdf(b.x, b.z).abs() < 0.01 {
+            inflow += b.q;
+            ins += 1;
+        }
+        if l.sdf(a.x, a.z).abs() < 0.01 {
+            outflow += a.q;
+            outs += 1;
+        }
+    }
+    assert!(ins >= 20 && outs >= 1, "{ins} in, {outs} out");
+    assert!(outflow >= inflow, "{outflow} out, {inflow} in");
+    assert!(outflow < 2 * inflow, "{outflow} out, {inflow} in");
 }

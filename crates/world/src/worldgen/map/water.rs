@@ -411,6 +411,9 @@ pub fn make_water<S: Steepness>(
     // arm, 2 a dried-up arm, 4 a dried-up arm of the parent's river, 8 a dried-up
     // local arm, 16 a parent's arm without water.
     let (mut qi, mut si) = (vec![0i64; nn], vec![0u8; nn]);
+    // The water that runs into a node of a line along the line (`qi` is what the
+    // nodes off the line bring): a stretch that is carried on needs it (see `carried`).
+    let mut chain = vec![0i64; nn];
     let seeds = inp.seeds;
     // The climb's order, highest first, but never a node before the nodes that run
     // into it: two nodes of one height on a line can be in either order in the
@@ -498,6 +501,26 @@ pub fn make_water<S: Steepness>(
             } else {
                 q[v] = seeds.q[v];
                 st[v] = seeds.wet[v];
+                // A node of the line carries at least what the nodes of this level
+                // bring into it (a coarse line counts a tributary only at its own
+                // nodes, and its river starts with the least water that counts):
+                // then more rain never takes water off a node, and the water of a
+                // stretch carried on does not drop where the line's own begins.
+                if st[v] == wet_state::WET && qi[v] > 0 {
+                    let node = &g.nodes[v];
+                    let h = (node.key >> super::node::KEY_SHIFT) as f64 / 256.0 + inp.steep[v] * sp;
+                    let (hum, t0) = climate_at(node.x, node.z);
+                    let (f, arid) = runoff(hum, t0, h);
+                    let d = down_v & 127;
+                    let len = if d >= 8 || inp.flags[v] & flag::SINK != 0 {
+                        0.0
+                    } else {
+                        let u = &g.nodes[step(v, d)];
+                        ((u.x - node.x).powi(2) + (u.z - node.z).powi(2)).sqrt()
+                    };
+                    let local = downstream(qi[v] + chain[v] + (cell as f64 * f) as i64, arid, len);
+                    q[v] = q[v].max(local);
+                }
             }
             if seeds.dir[v] < 8 {
                 let u = step(v, seeds.dir[v]);
@@ -507,7 +530,7 @@ pub fn make_water<S: Steepness>(
                     _ => 16,
                 };
                 if st[v] == wet_state::WET {
-                    qi[u] += q[v];
+                    chain[u] += q[v];
                 }
             }
             // Where the node's own way down is another one than the line's (the line
@@ -515,7 +538,7 @@ pub fn make_water<S: Steepness>(
             if st[v] == wet_state::WET && down_v < 8 && down_v != seeds.dir[v] {
                 let u = step(v, down_v);
                 si[u] |= 1;
-                qi[u] += q[v];
+                chain[u] += q[v];
             }
             continue;
         }
@@ -538,7 +561,7 @@ pub fn make_water<S: Steepness>(
         if si[v] & 3 == 2 {
             st[v] = wet_state::DRY;
         } else {
-            let wq = downstream(qi[v] + (cell as f64 * f) as i64, arid, len);
+            let wq = downstream(qi[v] + chain[v] + (cell as f64 * f) as i64, arid, len);
             if si[v] & 1 != 0 {
                 if wq >= QEND {
                     q[v] = wq;
@@ -566,7 +589,9 @@ pub fn make_water<S: Steepness>(
             } else if st[v] == wet_state::WET {
                 // (A node of the line takes the water along only where the parent's
                 // line has none; see `carried`.)
-                if inp.flags[u] & flag::SEA == 0 {
+                if on_line {
+                    chain[u] += q[v];
+                } else {
                     qi[u] += q[v];
                 }
                 si[u] |= 1;
