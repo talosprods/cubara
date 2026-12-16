@@ -14,12 +14,24 @@ pub const JITTER: f64 = 0.36;
 
 /// The position of the node with index `(gx, gz)` on a map level of spacing
 /// `spacing`, in blocks: the middle of its square moved by two hashed jitters.
+///
+/// Rounded down to 1/256 block (see [`round_256`]).
 pub fn node_position(seed: u64, level: usize, gx: i64, gz: i64, spacing: f64) -> (f64, f64) {
     let h = hash(seed + 500 + level as u64, gx, gz);
     (
-        (gx as f64 + 0.5 + JITTER * (2.0 * lo01(h) - 1.0)) * spacing,
-        (gz as f64 + 0.5 + JITTER * (2.0 * hi01(h) - 1.0)) * spacing,
+        round_256((gx as f64 + 0.5 + JITTER * (2.0 * lo01(h) - 1.0)) * spacing),
+        round_256((gz as f64 + 0.5 + JITTER * (2.0 * hi01(h) - 1.0)) * spacing),
     )
+}
+
+/// A position rounded down to a multiple of 1/256 block, made once where a node
+/// gets its position. Every later use of the position (the climb's edge lengths,
+/// the fitted plane of the ground) then sees a value that a 32-bit count of
+/// 1/256 blocks holds exactly, which is how a map level 3 region keeps its nodes
+/// (#350 part 2, decision 3).
+#[inline]
+pub fn round_256(v: f64) -> f64 {
+    (v * 256.0).floor() / 256.0
 }
 
 /// The square, and which of its two diagonals, that the edge from `v` in the
