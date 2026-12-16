@@ -259,3 +259,129 @@ pub fn sites<S: Steepness>(b: &mut RegionBuilder<S>) -> Vec<(usize, i64, i64)> {
     }
     out
 }
+
+/// What a square of the world looks like from above, measured on a grid of
+/// samples of the land field (#350 part 2, `a_world_of_continents_and_seas`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorldShape {
+    /// Land samples as a fraction of all.
+    pub land: f64,
+    /// Median and 95th percentile of the distance from a land sample to the
+    /// nearest sea sample, in km.
+    pub shore_median_km: f64,
+    pub shore_p95_km: f64,
+    /// Across of the sea component (4-connected sea samples) that holds the
+    /// median sea sample: the side of a square of its area, in km.
+    pub sea_median_km: f64,
+    /// The same, unweighted: the median over components, tiny ones included.
+    pub sea_median_by_count_km: f64,
+}
+
+/// Sample `sea(x, z)` (true at sea) at `n x n` places `step` blocks apart from
+/// `(x0, z0)` and measure the shape.
+pub fn world_shape(
+    sea: &mut dyn FnMut(f64, f64) -> bool,
+    x0: f64,
+    z0: f64,
+    n: usize,
+    step: f64,
+) -> WorldShape {
+    let mut s = vec![false; n * n];
+    for j in 0..n {
+        for i in 0..n {
+            s[j * n + i] = sea(x0 + i as f64 * step, z0 + j as f64 * step);
+        }
+    }
+    let km = step / 1000.0;
+    let land = s.iter().filter(|&&b| !b).count();
+    // Distance to the nearest sea sample by a two-pass chamfer (5 for a side,
+    // 7 for a diagonal): within a few percent of the Euclidean one.
+    let mut d = vec![i32::MAX / 2; n * n];
+    for (q, &b) in s.iter().enumerate() {
+        if b {
+            d[q] = 0;
+        }
+    }
+    let at = |d: &[i32], i: i64, j: i64| {
+        if i < 0 || j < 0 || i >= n as i64 || j >= n as i64 {
+            i32::MAX / 2
+        } else {
+            d[j as usize * n + i as usize]
+        }
+    };
+    for j in 0..n as i64 {
+        for i in 0..n as i64 {
+            let m = d[j as usize * n + i as usize]
+                .min(at(&d, i - 1, j) + 5)
+                .min(at(&d, i, j - 1) + 5)
+                .min(at(&d, i - 1, j - 1) + 7)
+                .min(at(&d, i + 1, j - 1) + 7);
+            d[j as usize * n + i as usize] = m;
+        }
+    }
+    for j in (0..n as i64).rev() {
+        for i in (0..n as i64).rev() {
+            let m = d[j as usize * n + i as usize]
+                .min(at(&d, i + 1, j) + 5)
+                .min(at(&d, i, j + 1) + 5)
+                .min(at(&d, i + 1, j + 1) + 7)
+                .min(at(&d, i - 1, j + 1) + 7);
+            d[j as usize * n + i as usize] = m;
+        }
+    }
+    let mut dist: Vec<i32> = (0..n * n).filter(|&q| !s[q]).map(|q| d[q]).collect();
+    dist.sort_unstable();
+    let pick = |p: f64| -> f64 {
+        if dist.is_empty() {
+            return 0.0;
+        }
+        dist[((dist.len() - 1) as f64 * p) as usize] as f64 / 5.0 * km
+    };
+    // 4-connected sea components.
+    let mut comp = vec![u32::MAX; n * n];
+    let mut sizes: Vec<usize> = vec![];
+    for q in 0..n * n {
+        if !s[q] || comp[q] != u32::MAX {
+            continue;
+        }
+        let id = sizes.len() as u32;
+        let mut stack = vec![q];
+        comp[q] = id;
+        let mut size = 0;
+        while let Some(v) = stack.pop() {
+            size += 1;
+            let (i, j) = (v % n, v / n);
+            for (di, dj) in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
+                let (a, b) = (i as i64 + di, j as i64 + dj);
+                if a < 0 || b < 0 || a >= n as i64 || b >= n as i64 {
+                    continue;
+                }
+                let w = b as usize * n + a as usize;
+                if s[w] && comp[w] == u32::MAX {
+                    comp[w] = id;
+                    stack.push(w);
+                }
+            }
+        }
+        sizes.push(size);
+    }
+    let across = |size: usize| (size as f64).sqrt() * km;
+    let mut by_size = sizes.clone();
+    by_size.sort_unstable();
+    let total: usize = by_size.iter().sum();
+    let (mut run, mut weighted) = (0usize, 0.0);
+    for &z in &by_size {
+        run += z;
+        if run * 2 >= total {
+            weighted = across(z);
+            break;
+        }
+    }
+    WorldShape {
+        land: land as f64 / (n * n) as f64,
+        shore_median_km: pick(0.5),
+        shore_p95_km: pick(0.95),
+        sea_median_km: weighted,
+        sea_median_by_count_km: by_size.get(by_size.len() / 2).map_or(0.0, |&z| across(z)),
+    }
+}

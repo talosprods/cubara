@@ -12,7 +12,7 @@
 //! where such a stretch would be skipped; nothing of it is built here (#353).
 
 use super::gradient::gradient_noise;
-use super::land::LandField;
+use super::land::LandSampler;
 use super::node::{MapNode, KEY_MASK, KEY_SHIFT};
 use super::steepness::Steepness;
 use super::SPACING;
@@ -33,7 +33,7 @@ pub struct LinePoint {
 /// What a line needs to know about the land.
 pub struct LineEnv<'a, S: Steepness> {
     pub seed: u64,
-    pub land: &'a LandField,
+    pub land: &'a LandSampler<'a>,
     pub steep: &'a S,
     /// What this computation remembers for the steepness.
     pub near: &'a S::Near,

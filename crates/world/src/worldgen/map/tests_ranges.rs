@@ -203,18 +203,18 @@ fn every_node_is_lower_than_the_one_above_it_with_ranges_and_rings() {
 /// compared with the prototype's dump byte for byte when they were pinned (the
 /// pull request says how); a change is a change of every world.
 const PINNED_RANGES: [(usize, i64, i64, u64); 12] = [
-    (0, 0, 0, 0x1e08b43eb0acb683),
-    (1, 0, 0, 0x1eed7d84d038b54a),
-    (2, 0, 0, 0x5eb68c0bd9867585),
-    (3, 0, 0, 0x6a4d02426b0a2043),
-    (0, -1, 0, 0x82a18e60d62f5c6e),
-    (1, -1, 0, 0x284727b2426d9fac),
-    (2, -1, 1, 0x50a0b5dcb1517f59),
-    (3, -8, 15, 0x8d22ce9662ae554d),
-    (0, 0, 0, 0x1e08b43eb0acb683),
-    (1, 7, 1, 0x555317eb7f134568),
-    (2, 59, 9, 0x41b2984e48f21e19),
-    (3, 473, 77, 0xb32ec407d7b2d026),
+    (0, 0, 0, 0x21e8301d3d9b6875),
+    (1, 0, 0, 0x0ec7f6a622de9449),
+    (2, 0, 0, 0x9ee180021bc8ae8d),
+    (3, 0, 0, 0x90b8b683ee06d830),
+    (0, -1, 0, 0x5d93c02a30af1fbc),
+    (1, -1, 0, 0x0e4b5c9ed81ebb16),
+    (2, -1, 1, 0x9151a9643429b7e1),
+    (3, -8, 15, 0x3aec0c443a3a84ed),
+    (0, 0, 0, 0x21e8301d3d9b6875),
+    (1, 7, 1, 0xc4e5fbde158feb15),
+    (2, 59, 9, 0x3afb3a35af53e455),
+    (3, 473, 77, 0x3714a6363d8e91a9),
 ];
 
 #[test]

@@ -1594,6 +1594,7 @@ fn main() {
                 let gen = cubara_world::WorldGen::new(bench::GATE_SEED);
                 let points = eyes.map(|e| e.eye);
                 log::info!("{}", worldgen_cost::run(&gen, blocks, &points).line());
+                log::info!("{}", worldgen_cost::maps_run(&gen).line());
                 return;
             }
             // `--bench edits [--ticks N]`: the tick's CPU cost with 0 and

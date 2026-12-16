@@ -7191,7 +7191,61 @@ the aridity; the height may not read the climate. (c) The constant sea share
 `SEA_BIAS` = 0.045 gives 44.8 to 45.6% sea on six seeds (the prototype found 0.039 to
 0.047 by sampling).
 
-### 12.13 Ranges and plateau rings as built (#351, part 1)
+### 12.13 The machinery around the maps (#350, part 2)
+
+Still called by nothing in the game (part 3 switches `column` and the far terrain).
+
+1. **One type, `Maps`** (`worldgen/map/maps.rs`): seed, steepness, land field and
+   the cache; every new function is a method of it. `WorldGen` is `Clone` (no
+   longer `Copy`), holds an `Arc<Maps>`, compares by seed and hands it out
+   (`gen.maps()`). `WorldGen::column` and the rest are unchanged, so no second
+   function with the same job exists in `WorldGen` meanwhile.
+2. **The cache** (`cache.rs`): `Mutex<BTreeMap<RegionKey, entry>>`; an entry is
+   being made or made; computing is outside the lock and a second thread that
+   needs a region being made waits for it. Eviction is per map level (kept:
+   16, 64, 512 and 1,536 regions, chosen), the least recently used by a counter
+   in the cache, never one somebody holds an `Arc` of. Nothing observable depends
+   on what is in it (`a_cold_cache_and_one_warmed_from_far_away_agree`).
+3. **What is kept.** A region is the *ground* (position from the region's corner
+   and the deepened height, three `i32` of 1/256 block, 12 bytes a node, with two
+   bits and the lowest and highest of each square of 2 to 64 nodes: about 62 kB a
+   region) and the *rivers* (the rest of a node, about 325 kB). Map levels 0 to 2
+   keep both, being parents; map level 3 keeps the ground only, because nothing
+   reads its rivers before #353. A 30 km view is about 700 regions of map level
+   3: 44 MB, against about 230 MB with the rivers. Node positions are rounded
+   down to 1/256 block where they are made, so this is exact, not nearly.
+4. **The ground at a point** is the prototype's fitted plane (weight `(1 - d^2 /
+   2.7)^3` over the 5 x 5 nodes round the point, `0.04` on the diagonal of the
+   spread), on the nodes of one map level, in units of that level's spacing; no
+   noise. At the coast and at sea the sea floor follows the land field (`k x 130
+   km x 0.04` for `k < 0`; land is at least 0.3). The height out is the floor of
+   1/256 block, taken once at the end. A caller with many columns takes a `View`
+   (the `Arc`s of the regions of an area) once and asks it without a lock.
+5. **`ground_lod(x, z, q)`:** `q <= 8` is `ground`; below 512 map level 3, from
+   512 below 2,048 map level 2, from 2,048 map level 1, each with the rise of
+   §12.7 added; the rises add up (map level 1 stands in for 2 and for 3). Only
+   where it is land.
+6. **`surface_bound(min, max)`:** the area reads the finest map level whose region
+   is at least as wide (never a level-3 region for an area wider than one); the
+   lowest and highest node of the pyramid squares that cover it and the nodes
+   the fit reads, widened by `OVERSHOOT` (0.6) of their spread for the plane, and
+   upward by `CLIMB` (the finer levels' streams over half a spacing, 110 blocks at
+   map level 0, 36 at 1, 9 at 2); a square with sea reaches down to -6,500.
+   `OVERSHOOT` and `CLIMB` are chosen, not derived to the worst case, and the
+   test is the judge; ranges (#351) must supply the maximum steepness `CLIMB` is
+   built from (open).
+7. **Who makes regions.** No new thread pool (`threads.rs` shares the machine's
+   threads): `wanted(eye, heading, reach)` lists the regions a view needs (coarse
+   before fine, then nearest, then ahead), `make_next(&wanted)` makes the first one
+   nobody has, parents first, `ready(area, q)` says whether `ground_lod` has what
+   it needs. Which workers call `make_next` is part 3.
+8. **The world's shape** (`the_world_is_continents_and_seas`): measured on 8 seeds
+   of 512 x 512 km; the thresholds of the issue for the distance to the shore and
+   the land share of a window do not hold (23 to 37 km at the median against 8 to
+   18, 59 to 112 km at the 95th percentile against 40, 46 to 56% land against 55
+   +- 5) and are kept in an ignored test with the numbers. Not tuned: the owner's.
+
+### 12.14 Ranges and plateau rings as built (#351, part 1)
 
 `RangeSteepness` in `map/steepness.rs` is the prototype's `relief` and `steep`
 (ribbons, age, `OLD`, `YOUNG`, the local variation) value for value, plus

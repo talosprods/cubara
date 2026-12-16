@@ -269,20 +269,20 @@ fn an_inland_sea_exists_where_the_rule_puts_one() {
 /// Region fingerprints are FNV-1a of `Region::to_bytes`.
 const PINNED: [(usize, i64, i64, u64); 12] = [
     // Near a coast.
-    (0, 0, 0, 0xa2fa_2265_c813_0bad),
-    (1, 0, 0, 0xcdd7_190e_be61_f770),
-    (2, 0, 0, 0xc4a5_45ad_3b13_3dee),
-    (3, 0, 0, 0x8644_b12f_5a9b_6379),
+    (0, 0, 0, 0x319e_41c6_816f_6d40),
+    (1, 0, 0, 0x3b44_3888_a672_fe8f),
+    (2, 0, 0, 0x549e_d412_9995_c573),
+    (3, 0, 0, 0x4d76_ba09_4f4e_cb07),
     // Well inland.
-    (0, -1, 0, 0xb06c_8da8_0c49_802a),
-    (1, -1, 0, 0x95b7_b4fd_68b5_3608),
-    (2, -1, 1, 0xe97d_1183_55a9_3a4e),
-    (3, -8, 15, 0x16d6_896e_e543_892b),
+    (0, -1, 0, 0x3cc2_c64a_03e8_5f4d),
+    (1, -1, 0, 0xcb53_6f97_e7ce_5fb2),
+    (2, -1, 1, 0x1dad_e29e_efea_d002),
+    (3, -8, 15, 0x9f2f_5975_56e2_6138),
     // At the first closed basin.
-    (0, 0, 0, 0xa2fa_2265_c813_0bad),
-    (1, 0, 0, 0xcdd7_190e_be61_f770),
-    (2, 5, 5, 0x352f_f495_117e_9f01),
-    (3, 42, 41, 0x59e7_6fc9_cfe8_0a0d),
+    (0, 0, 0, 0x319e_41c6_816f_6d40),
+    (1, 0, 0, 0x3b44_3888_a672_fe8f),
+    (2, 5, 5, 0x0b38_a1d9_310c_322d),
+    (3, 42, 41, 0x805d_df99_0b38_065b),
 ];
 
 #[test]
