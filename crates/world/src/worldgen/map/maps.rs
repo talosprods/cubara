@@ -93,7 +93,7 @@ impl Maps {
     /// With the cache keeping `keep` regions of each map level before it evicts
     /// (a test uses small numbers so that eviction happens).
     pub fn with_keep(seed: u64, keep: [usize; LEVELS]) -> Arc<Self> {
-        Self::build(seed, Steep::new(seed), keep, REACH)
+        Self::build(seed, Steep::new(seed).with_rock(), keep, REACH)
     }
 
     /// With the share of a cell's spacing the finer levels may climb above a
