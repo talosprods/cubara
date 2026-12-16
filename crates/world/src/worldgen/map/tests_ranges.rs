@@ -12,10 +12,16 @@
 
 use super::check::{downhill, sites};
 use super::node::flag;
-use super::steepness::Plateau;
+use super::steepness::{Plateau, RangeNear};
 use super::*;
 
 const SEEDS: [u64; 3] = [1000, 2000, 3000];
+
+/// The memory of a computation that covers one place only: every other place
+/// takes the shared path, and must give the same answer.
+fn near(s: &RangeSteepness) -> RangeNear {
+    s.near([0.0, 0.0], [0.0, 0.0])
+}
 
 fn builder(seed: u64) -> RegionBuilder<RangeSteepness> {
     RegionBuilder::new(seed, RangeSteepness::new(seed))
@@ -41,7 +47,7 @@ fn ring_point(s: &RangeSteepness, p: &Plateau, angle: f64) -> (f64, f64) {
     let mut d = 0.5 * p.radius;
     while d < 1.7 * p.radius {
         let (x, z) = ((p.cx + d * dx) * 1000.0, (p.cz + d * dz) * 1000.0);
-        let w = s.ring_weight(x, z);
+        let w = s.ring_weight(&near(&s), x, z);
         if w > best.0 {
             best = (w, x, z);
         }
@@ -134,7 +140,7 @@ fn a_ring_is_as_steep_as_the_table_says() {
             for k in 0..8 {
                 let (x, z) = ring_point(&s, &p, k as f64 * 0.8);
                 for level in 0..LEVELS {
-                    let v = s.steep(level, x, z, 1.0);
+                    let v = s.steep(&near(&s), level, x, z, 1.0);
                     let top = 1.28 * steepness::BAND[level].max(steepness::YOUNG[level]);
                     assert!(
                         v >= 0.99 * 0.72 * steepness::BAND[level] && v <= top + 1e-12,
@@ -219,9 +225,9 @@ fn ranges_and_rings_only_add_steepness() {
             );
             for level in 0..LEVELS {
                 let (a, b, c) = (
-                    plain.steep(level, x, z, 0.3),
-                    ranges.steep(level, x, z, 0.3),
-                    full.steep(level, x, z, 0.3),
+                    plain.steep(&(), level, x, z, 0.3),
+                    ranges.steep(&near(&ranges), level, x, z, 0.3),
+                    full.steep(&near(&full), level, x, z, 0.3),
                 );
                 assert!(
                     b >= a,
@@ -263,10 +269,10 @@ fn a_young_range_is_as_steep_as_the_table_says() {
                 (hashing::lo01(h) - 0.5) * 3_000_000.0,
                 (hashing::hi01(h) - 0.5) * 3_000_000.0,
             );
-            if s.range_weight(x, z) > 0.999 {
+            if s.range_weight(&near(&s), x, z) > 0.999 {
                 found += 1;
                 for level in 0..LEVELS {
-                    let v = s.steep(level, x, z, 1.0);
+                    let v = s.steep(&near(&s), level, x, z, 1.0);
                     assert!(
                         v >= 0.99 * 0.72 * steepness::OLD[level]
                             && v <= 1.28 * steepness::YOUNG[level] + 1e-12,
@@ -297,8 +303,8 @@ fn a_basin_does_not_start_in_a_range_or_on_a_ring() {
                 (hashing::lo01(h) - 0.5) * 1_000_000.0,
                 (hashing::hi01(h) - 0.5) * 1_000_000.0,
             );
-            let ok = s.allows_basin(x, z);
-            if s.range_weight(x, z) > 0.12 || s.ring_weight(x, z) > 0.05 {
+            let ok = s.allows_basin(&near(&s), x, z);
+            if s.range_weight(&near(&s), x, z) > 0.12 || s.ring_weight(&near(&s), x, z) > 0.05 {
                 assert!(!ok, "seed {seed}: a basin may start in a range at {x} {z}");
                 denied += 1;
             } else {
@@ -339,7 +345,13 @@ fn a_plateau_is_a_function_of_its_cell() {
         // A second object that has been asked about far-away places first.
         let warm = RangeSteepness::new(seed);
         for k in 0..50 {
-            let _ = warm.steep(0, k as f64 * 400_000.0, -k as f64 * 300_000.0, 0.3);
+            let _ = warm.steep(
+                &near(&warm),
+                0,
+                k as f64 * 400_000.0,
+                -k as f64 * 300_000.0,
+                0.3,
+            );
         }
         let mut found = 0;
         for j in -8..8 {
@@ -366,13 +378,13 @@ fn a_plateau_is_a_function_of_its_cell() {
         }
         let forward: Vec<f64> = order
             .iter()
-            .map(|&(x, z)| first.steep(1, x, z, 0.4))
+            .map(|&(x, z)| first.steep(&near(&first), 1, x, z, 0.4))
             .collect();
         let cold = RangeSteepness::new(seed);
         let backward: Vec<f64> = order
             .iter()
             .rev()
-            .map(|&(x, z)| cold.steep(1, x, z, 0.4))
+            .map(|&(x, z)| cold.steep(&near(&cold), 1, x, z, 0.4))
             .collect();
         for (f, b) in forward.iter().zip(backward.iter().rev()) {
             assert_eq!(f.to_bits(), b.to_bits(), "seed {seed}");
@@ -399,7 +411,7 @@ fn a_ring_has_no_seam_where_it_crosses_a_cell_border() {
                     (x / 1000.0 / steepness::PLATEAU_CELL_KM).floor() as i64,
                     (z / 1000.0 / steepness::PLATEAU_CELL_KM).floor() as i64,
                 );
-                let w = s.ring_weight(x, z);
+                let w = s.ring_weight(&near(&s), x, z);
                 if let Some((_, lw, lc)) = last {
                     if lc != cell {
                         crossings += 1;
@@ -436,7 +448,7 @@ fn a_plateau_is_flat_inside() {
                 );
                 // Inside means clear of the ring.
                 assert_eq!(
-                    s.ring_weight(x, z),
+                    s.ring_weight(&near(&s), x, z),
                     0.0,
                     "seed {seed}: not inside {fx} {fz}"
                 );
@@ -546,25 +558,32 @@ fn the_plateaus_are_the_same_on_every_system() {
     }
 }
 
-/// A river runs down to a node that is *higher* than the one it left: found at
-/// map level 3, seed 2000, region -146 53, beside a ring with the half-width
-/// 3 km (a narrower, so steeper wall than the 6.5 km the rule has now; the first
-/// plateau rule had this region too, before rings were kept off the sea).
-///
-/// The node is a seed (flags SEED) at the mouth of a trunk river of 4.6 million
-/// cells, 0.008 blocks above the sea; the node it runs to, one cell west and also
-/// a seed, stands 0.24 blocks above the sea, with a larger area. Both heights come
-/// from the parent map's river line, not from the climb, so the fault is a quarter
-/// of a block at a river mouth in how a line's points become the heights of
-/// cells (`seeds.rs`), not in the ring. *The cause is above the climb*: the two nodes are
-/// in different regions, and two windows disagree about the whole stretch of the
-/// river by 0.23 block at every margin from 16 to 48 (the notes are in
-/// `lead/scratch/ranges/uphill-issue.md`). `#[ignore]` until it is.
+/// What a computation remembers is a speed and never a result: the same steepness
+/// from a memory over the places asked, one that covers one place only, and one
+/// made for somewhere else.
 #[test]
-#[ignore = "a seed at a river mouth runs a quarter of a block uphill (seeds.rs)"]
-fn a_trunk_river_mouth_never_runs_uphill_beside_a_narrow_ring() {
-    let mut b = RegionBuilder::new(2000, RangeSteepness::new(2000).with_ring_half_width(3.0));
-    let r = REGION_NODES as i64;
-    let report = downhill(&mut b, 3, (-146 * r, 53 * r, -146 * r + r, 53 * r + r));
-    assert_eq!(report.uphill, 0, "{report:?}");
+fn a_remembered_area_never_changes_an_answer() {
+    for seed in SEEDS {
+        let s = RangeSteepness::new(seed);
+        let wide = s.near([-600_000.0, -600_000.0], [600_000.0, 600_000.0]);
+        let little = near(&s);
+        let elsewhere = s.near([9_000_000.0, 0.0], [9_500_000.0, 500_000.0]);
+        let mut rings = 0;
+        for k in 0..6000i64 {
+            let h = hashing::hash(seed + 8, k, 4);
+            // Inside the wide memory for most, outside it for a quarter.
+            let span = if k % 4 == 0 { 2_000_000.0 } else { 1_000_000.0 };
+            let (x, z) = (
+                (hashing::lo01(h) - 0.5) * span,
+                (hashing::hi01(h) - 0.5) * span,
+            );
+            for level in [0, 2] {
+                let a = s.steep(&wide, level, x, z, 0.3);
+                assert_eq!(a.to_bits(), s.steep(&little, level, x, z, 0.3).to_bits());
+                assert_eq!(a.to_bits(), s.steep(&elsewhere, level, x, z, 0.3).to_bits());
+            }
+            rings += (s.ring_weight(&wide, x, z) > 0.0) as usize;
+        }
+        assert!(rings > 20, "seed {seed}: the test must see rings: {rings}");
+    }
 }

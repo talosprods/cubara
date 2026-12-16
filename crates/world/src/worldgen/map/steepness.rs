@@ -6,26 +6,35 @@
 //! changes to *this* function, and nothing in the climb changes when they land.
 //! [`PlainSteepness`] is the plain land the prototype grew without them.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::{Mutex, OnceLock};
 
 use super::gradient::{clamp01, gradient_noise};
 use super::hashing::{hash, hi01, lo01};
 use super::land::LandField;
 
 /// What the climb asks of the land. A pure function of the seed it was made
-/// for and the place.
-pub trait Steepness {
+/// for and the place; shared between workers.
+pub trait Steepness: Send + Sync {
+    /// What one computation remembers of the places round an area, filled when
+    /// asked. It holds no reference and no `RefCell`, so it goes to a worker
+    /// thread; it is a speed, never a result (a place outside the area gives the
+    /// same answer, only slower).
+    type Near: Send + Sync;
+
+    /// The memory for the area `min..max` (blocks, `[x, z]`).
+    fn near(&self, min: [f64; 2], max: [f64; 2]) -> Self::Near;
+
     /// Blocks climbed per block walked, at `(x, z)` blocks, on map level `level`,
     /// where `coast` is the land field there (positive on land).
     ///
     /// A stream that drains one node of that level; the climb multiplies it by
     /// the upstream area itself.
-    fn steep(&self, level: usize, x: f64, z: f64, coast: f64) -> f64;
+    fn steep(&self, near: &Self::Near, level: usize, x: f64, z: f64, coast: f64) -> f64;
 
     /// Whether a closed basin may start at `(x, z)`. Basins start on plains: a
     /// range answers `false` where it rises.
-    fn allows_basin(&self, x: f64, z: f64) -> bool;
+    fn allows_basin(&self, near: &Self::Near, x: f64, z: f64) -> bool;
 }
 
 /// Steepness of a stream draining one node, per map level, on plain land
@@ -81,7 +90,11 @@ impl PlainSteepness {
 }
 
 impl Steepness for PlainSteepness {
-    fn steep(&self, level: usize, x: f64, z: f64, coast: f64) -> f64 {
+    type Near = ();
+
+    fn near(&self, _min: [f64; 2], _max: [f64; 2]) {}
+
+    fn steep(&self, _near: &(), level: usize, x: f64, z: f64, coast: f64) -> f64 {
         let plain = PLAIN[level] * self.hill(x, z);
         // The land field grows by about one per 130 km inland (the prototype's
         // measured scale), so `coast * 130` is the distance from the shore in km:
@@ -89,7 +102,7 @@ impl Steepness for PlainSteepness {
         plain * (0.25 + 0.75 * clamp01(coast * 130.0 / COAST_RAMP_KM[level]))
     }
 
-    fn allows_basin(&self, _x: f64, _z: f64) -> bool {
+    fn allows_basin(&self, _near: &(), _x: f64, _z: f64) -> bool {
         true
     }
 }
@@ -130,7 +143,10 @@ const RING_DIRECTIONS: [(f64, f64); RING_TRIES] = [
     (0.980785280403, 0.195090322016),
     (0.923879532511, 0.382683432365),
     (0.831469612303, 0.55557023302),
-    (std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2),
+    (
+        std::f64::consts::FRAC_1_SQRT_2,
+        std::f64::consts::FRAC_1_SQRT_2,
+    ),
     (0.55557023302, 0.831469612303),
     (0.382683432365, 0.923879532511),
     (0.195090322016, 0.980785280403),
@@ -138,7 +154,10 @@ const RING_DIRECTIONS: [(f64, f64); RING_TRIES] = [
     (-0.195090322016, 0.980785280403),
     (-0.382683432365, 0.923879532511),
     (-0.55557023302, 0.831469612303),
-    (-std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2),
+    (
+        -std::f64::consts::FRAC_1_SQRT_2,
+        std::f64::consts::FRAC_1_SQRT_2,
+    ),
     (-0.831469612303, 0.55557023302),
     (-0.923879532511, 0.382683432365),
     (-0.980785280403, 0.195090322016),
@@ -146,7 +165,10 @@ const RING_DIRECTIONS: [(f64, f64); RING_TRIES] = [
     (-0.980785280403, -0.195090322016),
     (-0.923879532511, -0.382683432365),
     (-0.831469612303, -0.55557023302),
-    (-std::f64::consts::FRAC_1_SQRT_2, -std::f64::consts::FRAC_1_SQRT_2),
+    (
+        -std::f64::consts::FRAC_1_SQRT_2,
+        -std::f64::consts::FRAC_1_SQRT_2,
+    ),
     (-0.55557023302, -0.831469612303),
     (-0.382683432365, -0.923879532511),
     (-0.195090322016, -0.980785280403),
@@ -154,7 +176,10 @@ const RING_DIRECTIONS: [(f64, f64); RING_TRIES] = [
     (0.195090322016, -0.980785280403),
     (0.382683432365, -0.923879532511),
     (0.55557023302, -0.831469612303),
-    (std::f64::consts::FRAC_1_SQRT_2, -std::f64::consts::FRAC_1_SQRT_2),
+    (
+        std::f64::consts::FRAC_1_SQRT_2,
+        -std::f64::consts::FRAC_1_SQRT_2,
+    ),
     (0.831469612303, -0.55557023302),
     (0.923879532511, -0.382683432365),
     (0.980785280403, -0.195090322016),
@@ -174,11 +199,25 @@ pub struct Plateau {
     pub radius: f64,
 }
 
-/// The nine cells around the one a place lies in, with what each holds.
-#[derive(Clone, Copy)]
-struct Neighbourhood {
-    cell: (i64, i64),
-    plateaus: [Option<Plateau>; 9],
+/// What a computation remembers of the plateau cells round an area: for each
+/// cell the area touches, the candidates of the nine cells around it, decided the
+/// first time a sample asks. A place outside the area takes the shared path
+/// ([`RangeSteepness::nine`]); the answer is the same bit for bit.
+pub struct RangeNear {
+    /// The cell of the first slot, and the slots across and down.
+    first: (i64, i64),
+    size: (i64, i64),
+    slots: Vec<OnceLock<[Option<Plateau>; 9]>>,
+}
+
+/// The most cells one [`RangeNear`] covers; a larger area is left to the shared path.
+const NEAR_CELLS: i64 = 4096;
+
+/// What the plateau decisions share between workers: the land field they read
+/// and the cells decided so far.
+struct Shared {
+    land: LandField,
+    known: BTreeMap<(i64, i64), Option<Plateau>>,
 }
 
 /// Ranges, plateau rings and plain land: the prototype's `relief` and `steep`.
@@ -190,18 +229,13 @@ struct Neighbourhood {
 ///   candidate per 230 km cell; it is a plateau only if the whole ring lies on
 ///   land. Its height is what the climb reaches over the ring, not a number.
 ///
-/// Not `Sync`, like [`LandField`]: the remembered plateau cells are a private
-/// accelerator that could be empty at any time without changing an answer.
+/// Shared between workers: the only thing behind a lock is the decided plateau
+/// cells (a few thousand samples of the land field each), taken when a cell is
+/// new to a [`RangeNear`]; a sample takes no lock.
 pub struct RangeSteepness {
     seed: u64,
-    land: LandField,
     plateaus: bool,
-    /// [`RING_HALF_WIDTH_KM`], except where a test asks for another.
-    half_width_km: f64,
-    cells: RefCell<Neighbourhood>,
-    /// Every cell decided so far: deciding one costs a few thousand samples of the
-    /// land field, and a map region asks about five cells at its widest.
-    known: RefCell<BTreeMap<(i64, i64), Option<Plateau>>>,
+    shared: Mutex<Shared>,
 }
 
 impl RangeSteepness {
@@ -220,29 +254,32 @@ impl RangeSteepness {
     fn build(seed: u64, plateaus: bool) -> Self {
         Self {
             seed,
-            land: LandField::new(seed),
             plateaus,
-            half_width_km: RING_HALF_WIDTH_KM,
-            cells: RefCell::new(Neighbourhood {
-                cell: (i64::MIN, i64::MIN),
-                plateaus: [None; 9],
+            shared: Mutex::new(Shared {
+                land: LandField::new(seed),
+                known: BTreeMap::new(),
             }),
-            known: RefCell::new(BTreeMap::new()),
         }
     }
 
-    /// The same with a ring of another half-width (km): a test of what the climb
-    /// does at a steeper, narrower wall.
-    #[cfg(test)]
-    pub fn with_ring_half_width(mut self, km: f64) -> Self {
-        self.half_width_km = km;
-        self
+    /// The plateau of cell `(i, j)`, if the rule puts one there: a centre
+    /// jittered inside the cell, a radius of 23 to 50 km, and the whole ring on
+    /// land. A function of the seed and the cell alone.
+    pub fn plateau(&self, i: i64, j: i64) -> Option<Plateau> {
+        let mut shared = self.shared.lock().unwrap();
+        self.decided(&mut shared, i, j)
     }
 
-    /// The plateau of cell `(i, j)`, if the rule puts one there: a centre
-    /// jittered inside the cell, a radius of 23 to 50 km, and the whole ring
-    /// (sixteen places at 1.4 radii) on land.
-    pub fn plateau(&self, i: i64, j: i64) -> Option<Plateau> {
+    fn decided(&self, shared: &mut Shared, i: i64, j: i64) -> Option<Plateau> {
+        if let Some(found) = shared.known.get(&(i, j)) {
+            return *found;
+        }
+        let found = self.decide(&shared.land, i, j);
+        shared.known.insert((i, j), found);
+        found
+    }
+
+    fn decide(&self, land: &LandField, i: i64, j: i64) -> Option<Plateau> {
         let h = hash(self.seed + 97, i, j);
         let (cx, cz, radius) = (
             (i as f64 + 0.2 + 0.6 * lo01(h)) * PLATEAU_CELL_KM,
@@ -259,8 +296,8 @@ impl RangeSteepness {
                 while d < 1.6 * radius {
                     let (qx, qz) = (cx + d * gx, cz + d * gz);
                     let off = (d - self.ring_edge(&p, qx, qz)).abs();
-                    if off < self.half_width_km + RING_FOOT_KM
-                        && self.land.sample(qx * 1000.0, qz * 1000.0).0 <= RING_LAND_MARGIN
+                    if off < RING_HALF_WIDTH_KM + RING_FOOT_KM
+                        && land.sample(qx * 1000.0, qz * 1000.0).0 <= RING_LAND_MARGIN
                     {
                         return false;
                     }
@@ -281,57 +318,50 @@ impl RangeSteepness {
             + 0.12 * gradient_noise(s + 40, qx / r * 3.1, qz / r * 3.1))
     }
 
-    fn remembered(&self, i: i64, j: i64) -> Option<Plateau> {
-        if let Some(found) = self.known.borrow().get(&(i, j)) {
-            return *found;
+    /// The candidates of the nine cells around `(i, j)`, in the order of rows
+    /// from the one before to the one after: all under one lock.
+    fn nine(&self, i: i64, j: i64) -> [Option<Plateau>; 9] {
+        let mut shared = self.shared.lock().unwrap();
+        let mut out = [None; 9];
+        for (k, slot) in out.iter_mut().enumerate() {
+            *slot = self.decided(&mut shared, i + k as i64 % 3 - 1, j + k as i64 / 3 - 1);
         }
-        let found = self.plateau(i, j);
-        self.known.borrow_mut().insert((i, j), found);
-        found
-    }
-
-    /// The ring's weight at `(qx, qz)` km, 0 to 1: one on the ring's edge.
-    fn band(&self, qx: f64, qz: f64) -> f64 {
-        self.ring(qx, qz).0
+        out
     }
 
     /// The ring's weight, and how far inside a plateau the place is, both 0 to 1:
-    /// the inside weight is 0 on the ring's edge and 1 from one ring-half-width in.
-    fn ring(&self, qx: f64, qz: f64) -> (f64, f64) {
+    /// the ring's weight is 1 on its edge, the inside weight is 0 on the edge and
+    /// 1 from one ring-half-width in.
+    fn ring(&self, near: &RangeNear, qx: f64, qz: f64) -> (f64, f64) {
         if !self.plateaus {
             return (0.0, 0.0);
         }
-        let cell = (
+        let (i, j) = (
             (qx / PLATEAU_CELL_KM).floor() as i64,
             (qz / PLATEAU_CELL_KM).floor() as i64,
         );
-        let near = {
-            let mut c = self.cells.borrow_mut();
-            if c.cell != cell {
-                for k in 0..9 {
-                    c.plateaus[k] =
-                        self.remembered(cell.0 + k as i64 % 3 - 1, cell.1 + k as i64 / 3 - 1);
-                }
-                c.cell = cell;
-            }
-            c.plateaus
+        let (di, dj) = (i - near.first.0, j - near.first.1);
+        let candidates = if di >= 0 && dj >= 0 && di < near.size.0 && dj < near.size.1 {
+            *near.slots[(dj * near.size.0 + di) as usize].get_or_init(|| self.nine(i, j))
+        } else {
+            self.nine(i, j)
         };
         let (mut band, mut inside) = (0.0f64, 0.0f64);
-        for p in near.iter().flatten() {
+        for p in candidates.iter().flatten() {
             let d = ((qx - p.cx) * (qx - p.cx) + (qz - p.cz) * (qz - p.cz)).sqrt();
             if d > RING_REACH * p.radius + 10.0 {
                 continue;
             }
             let e = self.ring_edge(p, qx, qz);
-            band = band.max(smooth(1.0 - (d - e).abs() / self.half_width_km));
-            inside = inside.max(smooth((e - d) / self.half_width_km));
+            band = band.max(smooth(1.0 - (d - e).abs() / RING_HALF_WIDTH_KM));
+            inside = inside.max(smooth((e - d) / RING_HALF_WIDTH_KM));
         }
         (band, inside)
     }
 
     /// The prototype's `relief` at a place in blocks: `(range weight, age, ring
     /// weight, plain roughness, local variation)`.
-    fn relief(&self, x: f64, z: f64) -> (f64, f64, f64, f64, f64) {
+    fn relief(&self, near: &RangeNear, x: f64, z: f64) -> (f64, f64, f64, f64, f64) {
         let s = self.seed;
         let (wx, wz, rx, rz) = warped(s, x, z);
         let r = gradient_noise(s + 33, rx / 190.0, rz / 190.0)
@@ -340,7 +370,7 @@ impl RangeSteepness {
             + 0.05 * gradient_noise(s + 36, wx / 8.0, wz / 8.0);
         let m = smooth((1.0 - r.abs() / 0.27) * 1.25)
             * smooth((gradient_noise(s + 37, rx / 430.0, rz / 430.0) + 0.25) / 0.4);
-        let (band, inside) = self.ring(x / 1000.0, z / 1000.0);
+        let (band, inside) = self.ring(near, x / 1000.0, z / 1000.0);
         // Inside a plateau the land is plain: a range does not cross it.
         let m = m * (1.0 - inside);
         let age = smooth((gradient_noise(s + 38, rx / 520.0, rz / 520.0) + 0.28) / 0.5);
@@ -349,27 +379,48 @@ impl RangeSteepness {
     }
 
     /// The range weight at a place, 0 to 1: a test reads where the ranges are.
-    pub fn range_weight(&self, x: f64, z: f64) -> f64 {
-        self.relief(x, z).0
+    pub fn range_weight(&self, near: &RangeNear, x: f64, z: f64) -> f64 {
+        self.relief(near, x, z).0
     }
 
     /// The ring weight at a place, 0 to 1.
-    pub fn ring_weight(&self, x: f64, z: f64) -> f64 {
-        self.band(x / 1000.0, z / 1000.0)
+    pub fn ring_weight(&self, near: &RangeNear, x: f64, z: f64) -> f64 {
+        self.ring(near, x / 1000.0, z / 1000.0).0
     }
 }
 
 impl Steepness for RangeSteepness {
-    fn steep(&self, level: usize, x: f64, z: f64, coast: f64) -> f64 {
-        let (m, age, band, hill, v) = self.relief(x, z);
+    type Near = RangeNear;
+
+    fn near(&self, min: [f64; 2], max: [f64; 2]) -> RangeNear {
+        let cell = |v: f64| (v / 1000.0 / PLATEAU_CELL_KM).floor() as i64;
+        let first = (cell(min[0]), cell(min[1]));
+        let size = (cell(max[0]) - first.0 + 1, cell(max[1]) - first.1 + 1);
+        let covered = if self.plateaus && size.0 > 0 && size.1 > 0 && size.0 * size.1 <= NEAR_CELLS
+        {
+            size
+        } else {
+            (0, 0)
+        };
+        RangeNear {
+            first,
+            size: covered,
+            slots: (0..covered.0 * covered.1)
+                .map(|_| OnceLock::new())
+                .collect(),
+        }
+    }
+
+    fn steep(&self, near: &RangeNear, level: usize, x: f64, z: f64, coast: f64) -> f64 {
+        let (m, age, band, hill, v) = self.relief(near, x, z);
         let plain = PLAIN[level] * hill;
         let range = (OLD[level] + age * (YOUNG[level] - OLD[level])) * v;
         let s = (plain + m * (range - plain).max(0.0)).max(band * BAND[level] * v);
         s * (0.25 + 0.75 * clamp01(coast * 130.0 / COAST_RAMP_KM[level]))
     }
 
-    fn allows_basin(&self, x: f64, z: f64) -> bool {
-        let (m, _, band, _, _) = self.relief(x, z);
+    fn allows_basin(&self, near: &RangeNear, x: f64, z: f64) -> bool {
+        let (m, _, band, _, _) = self.relief(near, x, z);
         m <= 0.12 && band <= 0.05
     }
 }

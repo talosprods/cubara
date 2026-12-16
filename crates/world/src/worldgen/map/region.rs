@@ -18,7 +18,7 @@ use super::level::compute_window;
 use super::node::{MapNode, NodeGrid};
 use super::river_line::LineEnv;
 use super::steepness::Steepness;
-use super::{Window, MARGIN, REGION_NODES};
+use super::{Window, MARGIN, REGION_NODES, SPACING};
 
 /// A region of one map level.
 #[derive(Clone, Debug)]
@@ -172,10 +172,25 @@ impl<S: Steepness> RegionBuilder<S> {
             let (qx, qz, qw, qh) = window.parent_rect();
             Some(self.patch(window.level - 1, qx, qz, qw, qh))
         };
+        // What the steepness remembers of the area this window and the lines of
+        // its parents can reach: the window with two nodes to spare.
+        let spacing = SPACING[window.level];
+        let (lo, hi) = (
+            [
+                (window.x0 - 2) as f64 * spacing,
+                (window.z0 - 2) as f64 * spacing,
+            ],
+            [
+                (window.x0 + window.n as i64 + 2) as f64 * spacing,
+                (window.z0 + window.n as i64 + 2) as f64 * spacing,
+            ],
+        );
+        let near = self.steep.near(lo, hi);
         let env = LineEnv {
             seed: self.seed,
             land: &self.land,
             steep: &self.steep,
+            near: &near,
         };
         compute_window(&env, window, parent.as_ref())
     }
