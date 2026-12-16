@@ -12,6 +12,7 @@ use std::sync::{Mutex, OnceLock};
 use super::gradient::{clamp01, gradient_noise};
 use super::hashing::{hash, hi01, lo01};
 use super::land::LandField;
+use super::{LEVELS, SPACING};
 
 /// What the climb asks of the land. A pure function of the seed it was made
 /// for and the place; shared between workers.
@@ -32,9 +33,51 @@ pub trait Steepness: Send + Sync {
     /// the upstream area itself.
     fn steep(&self, near: &Self::Near, level: usize, x: f64, z: f64, coast: f64) -> f64;
 
+    /// The most the finer levels can climb above a node of map level `level`
+    /// at `(x, z)`, in blocks: for each finer level `m` the stream's steepness
+    /// there times the spacing of the level above it, as much of it as a cell
+    /// reaches, [`REACH`]. What a bound adds to the height of a node of the
+    /// coarse levels (§12.14).
+    fn climb_above(&self, near: &Self::Near, level: usize, x: f64, z: f64, coast: f64) -> f64 {
+        let mut sum = 0.0;
+        for m in level + 1..LEVELS {
+            sum += self.steep(near, m, x, z, coast) * SPACING[m - 1];
+        }
+        REACH * sum
+    }
+
     /// Whether a closed basin may start at `(x, z)`. Basins start on plains: a
     /// range answers `false` where it rises.
     fn allows_basin(&self, near: &Self::Near, x: f64, z: f64) -> bool;
+}
+
+/// How much of the spacing of the level above a finer level's river climbs above
+/// the coarser line it starts from, at most (a finer climb starts at a line of
+/// the coarser level, at most about 0.7 spacing away). Chosen, not derived:
+/// `reach_covers_the_climb_of_the_finer_levels` measures what the steepest cells
+/// of map levels 1 and 2 need over three seeds (worst 0.68) and this is 1.25
+/// times that.
+pub const REACH: f64 = 0.85;
+
+/// The steepest a stream can be on any land per map level: the young range or
+/// the ring at its roughest (the local variation reaches 1.28), or plain land
+/// at its hilliest (1.95 times the table).
+pub const TOP: [f64; 4] = top_table();
+
+const fn top_table() -> [f64; 4] {
+    let mut out = [0.0; 4];
+    let mut l = 0;
+    while l < 4 {
+        let r = if YOUNG[l] > BAND[l] {
+            YOUNG[l]
+        } else {
+            BAND[l]
+        } * 1.28;
+        let p = PLAIN[l] * 1.95;
+        out[l] = if r > p { r } else { p };
+        l += 1;
+    }
+    out
 }
 
 /// Steepness of a stream draining one node, per map level, on plain land
