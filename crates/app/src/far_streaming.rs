@@ -2574,7 +2574,8 @@ mod tests {
                 // do, all the time): a helper that other work interrupts goes
                 // on with the patches afterwards (seen in the game: helping
                 // stopped after eight patches).
-                mesh.help_offers().offer(&(Arc::new(|| false) as cubara_world::mesh::HelpHook));
+                mesh.help_offers()
+                    .offer(&(Arc::new(|| false) as cubara_world::mesh::HelpHook));
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
             let mut got = HashSet::new();
@@ -2595,8 +2596,8 @@ mod tests {
                 keys.len()
             );
             assert!(
-                (1..mesh_workers).contains(&peak),
-                "{peak} helpers at once of {mesh_workers} mesh workers"
+                ((mesh_workers / 2).max(1)..mesh_workers).contains(&peak),
+                "{peak} helpers at once of {mesh_workers} mesh workers (more than one, fewer than all)"
             );
         }
     }
