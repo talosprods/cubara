@@ -638,4 +638,59 @@ mod tests {
             );
         }
     }
+
+    /// What one `ground_lod` sample costs at each map level, on the regular grid
+    /// a far patch samples (`--ignored --nocapture`).
+    #[test]
+    #[ignore = "a measurement; prints its table"]
+    fn what_one_far_sample_costs() {
+        use cubara_world::map::maps::{lod_level, Maps};
+        let maps = Maps::new(0x5EED_0000_C0FF_EE);
+        for q in [8i32, 64, 512, 4096] {
+            let side = 256;
+            let step = (q / 4).max(1);
+            let (min, max) = ([-60_000, -60_000], [-60_000 + side * step, -60_000 + side * step]);
+            maps.prepare(min, max, q);
+            let view = maps.view_lod(q, min, max);
+            let t = Instant::now();
+            let mut sum = 0i64;
+            for j in 0..side {
+                for i in 0..side {
+                    sum += i64::from(view.ground_lod(min[0] + i * step, min[1] + j * step));
+                }
+            }
+            let ns = t.elapsed().as_secs_f64() * 1e9 / f64::from(side * side);
+            let t = Instant::now();
+            for j in 0..side {
+                for i in 0..side {
+                    sum += i64::from(view.ground_fit(min[0] + i * step, min[1] + j * step));
+                }
+            }
+            let fit = t.elapsed().as_secs_f64() * 1e9 / f64::from(side * side);
+            let t = Instant::now();
+            for j in 0..side {
+                for i in 0..side {
+                    sum += maps.land_field(f64::from(min[0] + i * step), f64::from(min[1] + j * step)).0 as i64;
+                }
+            }
+            let land = t.elapsed().as_secs_f64() * 1e9 / f64::from(side * side);
+            eprintln!(
+                "SAMPLE q {q} (map level {}): {ns:.0} ns a sample with the rise, {fit:.0} ns the fit alone, {land:.0} ns the land field alone ({sum})",
+                lod_level(q)
+            );
+        }
+    }
+
+    /// A loop of L6 patches for a profiler to watch (`--ignored`).
+    #[test]
+    #[ignore = "a profiler target"]
+    fn l6_patches_for_a_profiler() {
+        let gen = WorldGen::new(0x5EED_0000_C0FF_EE);
+        let key = patches_at(6, &[[0.0, 773.0, 0.0]])[0];
+        far::prepare(&gen, key);
+        let t = Instant::now();
+        while t.elapsed().as_secs() < 12 {
+            far::generate_with(&gen, key, None);
+        }
+    }
 }
