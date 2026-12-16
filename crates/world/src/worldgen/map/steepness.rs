@@ -7,6 +7,7 @@
 //! [`PlainSteepness`] is the plain land the prototype grew without them.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 
 use super::gradient::{clamp01, gradient_noise};
 use super::hashing::{hash, hi01, lo01};
@@ -196,6 +197,9 @@ pub struct RangeSteepness {
     land: LandField,
     plateaus: bool,
     cells: RefCell<Neighbourhood>,
+    /// Every cell decided so far: deciding one costs a few thousand samples of the
+    /// land field, and a map region asks about five cells at its widest.
+    known: RefCell<BTreeMap<(i64, i64), Option<Plateau>>>,
 }
 
 impl RangeSteepness {
@@ -220,6 +224,7 @@ impl RangeSteepness {
                 cell: (i64::MIN, i64::MIN),
                 plateaus: [None; 9],
             }),
+            known: RefCell::new(BTreeMap::new()),
         }
     }
 
@@ -265,6 +270,15 @@ impl RangeSteepness {
             + 0.12 * gradient_noise(s + 40, qx / r * 3.1, qz / r * 3.1))
     }
 
+    fn remembered(&self, i: i64, j: i64) -> Option<Plateau> {
+        if let Some(found) = self.known.borrow().get(&(i, j)) {
+            return *found;
+        }
+        let found = self.plateau(i, j);
+        self.known.borrow_mut().insert((i, j), found);
+        found
+    }
+
     /// The ring's weight at `(qx, qz)` km, 0 to 1: one on the ring's edge.
     fn band(&self, qx: f64, qz: f64) -> f64 {
         self.ring(qx, qz).0
@@ -284,7 +298,8 @@ impl RangeSteepness {
             let mut c = self.cells.borrow_mut();
             if c.cell != cell {
                 for k in 0..9 {
-                    c.plateaus[k] = self.plateau(cell.0 + k as i64 % 3 - 1, cell.1 + k as i64 / 3 - 1);
+                    c.plateaus[k] =
+                        self.remembered(cell.0 + k as i64 % 3 - 1, cell.1 + k as i64 / 3 - 1);
                 }
                 c.cell = cell;
             }

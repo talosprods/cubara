@@ -24,9 +24,7 @@ fn builder(seed: u64) -> RegionBuilder<RangeSteepness> {
 /// The first `count` plateaus of `seed` in the cells around the origin, nearest
 /// cell first, with the cell they came from.
 fn plateaus(s: &RangeSteepness, count: usize) -> Vec<((i64, i64), Plateau)> {
-    let mut cells: Vec<(i64, i64)> = (-6..6)
-        .flat_map(|j| (-6..6).map(move |i| (i, j)))
-        .collect();
+    let mut cells: Vec<(i64, i64)> = (-6..6).flat_map(|j| (-6..6).map(move |i| (i, j))).collect();
     cells.sort_by_key(|&(i, j)| (i * i + j * j, j, i));
     cells
         .into_iter()
@@ -49,7 +47,10 @@ fn ring_point(s: &RangeSteepness, p: &Plateau, angle: f64) -> (f64, f64) {
         }
         d += 0.05;
     }
-    assert!(best.0 > 0.99, "no ring found in direction {angle}: {best:?}");
+    assert!(
+        best.0 > 0.99,
+        "no ring found in direction {angle}: {best:?}"
+    );
     (best.1, best.2)
 }
 
@@ -67,7 +68,10 @@ fn regions_at(x: f64, z: f64) -> Vec<(usize, i64, i64)> {
 
 /// The sites of the maps (a coast, inland, a basin) and, on every seed, the
 /// regions the rings of the first two plateaus run through, in two directions each.
-fn ranges_and_ring_sites(seed: u64, b: &mut RegionBuilder<RangeSteepness>) -> Vec<(usize, i64, i64)> {
+fn ranges_and_ring_sites(
+    seed: u64,
+    b: &mut RegionBuilder<RangeSteepness>,
+) -> Vec<(usize, i64, i64)> {
     let mut out = sites(b);
     let s = RangeSteepness::new(seed);
     for (_, p) in plateaus(&s, 2) {
@@ -170,8 +174,14 @@ fn ranges_and_rings_only_add_steepness() {
                     ranges.steep(level, x, z, 0.3),
                     full.steep(level, x, z, 0.3),
                 );
-                assert!(b >= a, "seed {seed} {x} {z}: a range is gentler than plain land");
-                assert!(c >= a, "seed {seed} {x} {z}: a plateau is gentler than plain land");
+                assert!(
+                    b >= a,
+                    "seed {seed} {x} {z}: a range is gentler than plain land"
+                );
+                assert!(
+                    c >= a,
+                    "seed {seed} {x} {z}: a plateau is gentler than plain land"
+                );
                 if level == 0 {
                     steeper += (b > a) as usize;
                     rings += (c > b) as usize;
@@ -179,8 +189,14 @@ fn ranges_and_rings_only_add_steepness() {
                 }
             }
         }
-        assert!(steeper > 400, "seed {seed}: ranges cover too little: {steeper}");
-        assert!(equal > 400, "seed {seed}: plain land covers too little: {equal}");
+        assert!(
+            steeper > 400,
+            "seed {seed}: ranges cover too little: {steeper}"
+        );
+        assert!(
+            equal > 400,
+            "seed {seed}: plain land covers too little: {equal}"
+        );
         assert!(rings > 0, "seed {seed}: no ring in 4,000 places");
     }
 }
@@ -203,7 +219,8 @@ fn a_young_range_is_as_steep_as_the_table_says() {
                 for level in 0..LEVELS {
                     let v = s.steep(level, x, z, 1.0);
                     assert!(
-                        v >= 0.99 * 0.72 * steepness::OLD[level] && v <= 1.28 * steepness::YOUNG[level] + 1e-12,
+                        v >= 0.99 * 0.72 * steepness::OLD[level]
+                            && v <= 1.28 * steepness::YOUNG[level] + 1e-12,
                         "seed {seed}: {v} outside the table of level {level}"
                     );
                     if level == 0 {
@@ -213,7 +230,10 @@ fn a_young_range_is_as_steep_as_the_table_says() {
             }
         }
         assert!(found > 100, "seed {seed}: {found} range places");
-        assert!(hi > 1.0, "seed {seed}: no young range reaches its table: {hi}");
+        assert!(
+            hi > 1.0,
+            "seed {seed}: no young range reaches its table: {hi}"
+        );
     }
 }
 
@@ -252,7 +272,10 @@ fn a_plateau_ring_lies_on_land() {
                 let angle = k as f64 * std::f64::consts::TAU / 24.0;
                 let (x, z) = ring_point(&s, &p, angle);
                 let c = field.sample(x, z).0;
-                assert!(c > 0.0, "seed {seed}: the ring is in the sea at {x} {z}: {c}");
+                assert!(
+                    c > 0.0,
+                    "seed {seed}: the ring is in the sea at {x} {z}: {c}"
+                );
                 seen += 1;
             }
         }
@@ -279,7 +302,9 @@ fn a_plateau_is_a_function_of_its_cell() {
         }
         // Not a table: the cells far outside the prototype's table of 4,700 km
         // have them too.
-        let far = (200..216).filter(|&i| first.plateau(i, -300).is_some()).count();
+        let far = (200..216)
+            .filter(|&i| first.plateau(i, -300).is_some())
+            .count();
         assert!(found > 8, "seed {seed}: {found} plateaus in 256 cells");
         assert!(far > 0, "seed {seed}: no plateau 46,000 km out");
         // The same ring from any side: the steepness at one place does not depend
@@ -290,9 +315,16 @@ fn a_plateau_is_a_function_of_its_cell() {
                 order.push(ring_point(&first, &p, k as f64 * 0.8));
             }
         }
-        let forward: Vec<f64> = order.iter().map(|&(x, z)| first.steep(1, x, z, 0.4)).collect();
+        let forward: Vec<f64> = order
+            .iter()
+            .map(|&(x, z)| first.steep(1, x, z, 0.4))
+            .collect();
         let cold = RangeSteepness::new(seed);
-        let backward: Vec<f64> = order.iter().rev().map(|&(x, z)| cold.steep(1, x, z, 0.4)).collect();
+        let backward: Vec<f64> = order
+            .iter()
+            .rev()
+            .map(|&(x, z)| cold.steep(1, x, z, 0.4))
+            .collect();
         for (f, b) in forward.iter().zip(backward.iter().rev()) {
             assert_eq!(f.to_bits(), b.to_bits(), "seed {seed}");
         }
@@ -354,11 +386,18 @@ fn a_plateau_is_flat_inside() {
                     (p.cz + fz * p.radius) * 1000.0,
                 );
                 // Inside means clear of the ring.
-                assert_eq!(s.ring_weight(x, z), 0.0, "seed {seed}: not inside {fx} {fz}");
+                assert_eq!(
+                    s.ring_weight(x, z),
+                    0.0,
+                    "seed {seed}: not inside {fx} {fz}"
+                );
                 let r = REGION_NODES as f64 * SPACING[3];
                 let region = b.region(3, (x / r).floor() as i64, (z / r).floor() as i64);
                 let g = &region.grid;
-                if g.nodes.iter().any(|n| n.flags & (flag::SEA | flag::BAD) != 0) {
+                if g.nodes
+                    .iter()
+                    .any(|n| n.flags & (flag::SEA | flag::BAD) != 0)
+                {
                     continue; // an inland sea: not land to measure
                 }
                 let n = REGION_NODES;
@@ -378,7 +417,10 @@ fn a_plateau_is_flat_inside() {
                         squares += 1;
                     }
                 }
-                assert!(worst <= 120.0, "seed {seed}: relief {worst} in 512 blocks inside a plateau");
+                assert!(
+                    worst <= 120.0,
+                    "seed {seed}: relief {worst} in 512 blocks inside a plateau"
+                );
                 heights.push(at(n / 2, n / 2));
             }
             eprintln!(
@@ -390,13 +432,67 @@ fn a_plateau_is_flat_inside() {
     assert!(squares > 1000, "the test must see plateaus: {squares}");
 }
 
+/// The first three plateaus of each seed (nearest cell first), as the bits of centre
+/// and radius in km: a change here moves every plateau of every world.
+const PINNED_PLATEAUS: [(u64, (i64, i64), [u64; 3]); 9] = [
+    (
+        1000,
+        (0, -2),
+        [0x4061865ccc7dc000, 0xc075708429606000, 0x403b8eadc4340000],
+    ),
+    (
+        1000,
+        (1, -2),
+        [0x40750572aa39e000, 0xc0786faaa2cca000, 0x40384219c8a10000],
+    ),
+    (
+        1000,
+        (0, 3),
+        [0x4060ed4ae780c000, 0x40873987c64c2001, 0x404050f7e8ae8000],
+    ),
+    (
+        2000,
+        (1, -1),
+        [0x4078193780235fff, 0xc0655b436dc44000, 0x403c88ce0a900000],
+    ),
+    (
+        2000,
+        (2, 1),
+        [0x40827ae6e6ab7000, 0x4073a9bf4923e000, 0x4042611b38ee0000],
+    ),
+    (
+        2000,
+        (-2, 2),
+        [0xc0766c0f07b14000, 0x4081a3755b6a8001, 0x403f8c59e3c40000],
+    ),
+    (
+        3000,
+        (2, 0),
+        [0x4082de1b2e324001, 0x4055d39077448001, 0x404156a20a9e0000],
+    ),
+    (
+        3000,
+        (-2, -1),
+        [0xc0797b887463e000, 0xc066e0a049cd8001, 0x4040ff73a8128000],
+    ),
+    (
+        3000,
+        (2, -1),
+        [0x4080a786ebfc1000, 0xc05ea1cd68800002, 0x4040905456238000],
+    ),
+];
 
 #[test]
-fn print_plateaus() {
+fn the_plateaus_are_the_same_on_every_system() {
     for seed in SEEDS {
         let s = RangeSteepness::new(seed);
-        for (c, p) in plateaus(&s, 3) {
-            eprintln!("PLATEAU {seed} {c:?} {:#018x} {:#018x} {:#018x}", p.cx.to_bits(), p.cz.to_bits(), p.radius.to_bits());
+        let found = plateaus(&s, 3);
+        let pinned: Vec<_> = PINNED_PLATEAUS.iter().filter(|p| p.0 == seed).collect();
+        assert_eq!(found.len(), pinned.len());
+        for ((cell, p), pin) in found.iter().zip(pinned) {
+            assert_eq!(*cell, pin.1, "seed {seed}");
+            let bits = [p.cx.to_bits(), p.cz.to_bits(), p.radius.to_bits()];
+            assert_eq!(bits, pin.2, "seed {seed} cell {cell:?}: {p:?}");
         }
     }
 }

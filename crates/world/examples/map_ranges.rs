@@ -71,9 +71,13 @@ fn main() {
         }
         Some("sites") => {
             let seed = arg(&a, 2, 1000u64);
-            with_builder!(kind, seed, |b| for (level, rx, rz) in check::sites(&mut b) {
-                println!("{level} {rx} {rz}");
-            });
+            with_builder!(
+                kind,
+                seed,
+                |b| for (level, rx, rz) in check::sites(&mut b) {
+                    println!("{level} {rx} {rz}");
+                }
+            );
         }
         Some("dump") => {
             let (seed, level, rx, rz) = (
