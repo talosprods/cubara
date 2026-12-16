@@ -199,3 +199,26 @@ fn cliffs_exist() {
         assert!(b >= 2.0 * a && b > 0.005, "seed {seed}: {a} -> {b}");
     }
 }
+
+/// Fingerprints of regions with rock, pinned: integer climb, integer layers, only
+/// `+ - * /`, `sqrt` and `floor` in the floats, so every system gets the same
+/// bytes. (Rock regions carry the tilts; plain ones do not.)
+#[test]
+fn rock_regions_are_the_same_on_every_system() {
+    let mut got = vec![];
+    for seed in SEEDS {
+        for level in [2usize, 3] {
+            let (rx, rz) = mountain_regions(seed, level, 1)[0];
+            got.push(rocky(seed).region(level, rx, rz).fingerprint());
+        }
+    }
+    let want: [u64; 6] = [
+        0xce1939bdcf5077bb,
+        0x948f683ef35ef03c,
+        0x8b5f6d9eeef1adeb,
+        0x026a8b9ae045b4c6,
+        0xd07a4615753c513e,
+        0x6ba54dfe1272394f,
+    ];
+    assert_eq!(got, want);
+}
