@@ -1080,8 +1080,7 @@ fn the_land_lattice_stays_under_a_quarter_pixel() {
                 let step = (q / 8).max(8);
                 for j in 0..(n * q / step) {
                     let z = min[1] + j * step;
-                    let (mut last, mut cross_e, mut cross_l) =
-                        (None::<(f64, f64, f64)>, vec![], vec![]);
+                    let mut last = None::<(f64, f64, f64)>;
                     for i in 0..(n * q / step) {
                         let x = min[0] + i * step;
                         let seen = |g: i32| f64::from(g.max(0)) / 256.0;
@@ -1092,26 +1091,35 @@ fn the_land_lattice_stays_under_a_quarter_pixel() {
                             exact.land_at(f64::from(x), f64::from(z)),
                         );
                         if let Some((pa, pb, x0)) = last {
-                            // Where each field crosses zero between two samples,
-                            // by linear interpolation.
-                            let at = |p: f64, k: f64| x0 + f64::from(step) * p / (p - k);
+                            // A coast the exact field crosses between two samples:
+                            // found to half a block by bisection in each field.
                             if (pb < 0.0) != (kb < 0.0) {
-                                cross_e.push(at(pb, kb));
-                            }
-                            if (pa < 0.0) != (ka < 0.0) {
-                                cross_l.push(at(pa, ka));
+                                let zf = f64::from(z);
+                                let bisect = |view: &View<'_>, p0: f64| {
+                                    let (mut lo, mut hi) = (x0, x0 + f64::from(step));
+                                    let side = p0 < 0.0;
+                                    for _ in 0..16 {
+                                        let mid = (lo + hi) / 2.0;
+                                        if (view.land_at(mid, zf) < 0.0) == side {
+                                            lo = mid;
+                                        } else {
+                                            hi = mid;
+                                        }
+                                    }
+                                    (lo + hi) / 2.0
+                                };
+                                let e = bisect(&exact, pb);
+                                // The lattice's field must cross there too, else the
+                                // coast has moved by at least the step.
+                                let d = if (pa < 0.0) != (ka < 0.0) {
+                                    (bisect(&lattice, pa) - e).abs()
+                                } else {
+                                    f64::from(step)
+                                };
+                                shift.push(d / pixel);
                             }
                         }
                         last = Some((ka, kb, f64::from(x)));
-                    }
-                    // Each coast of the exact field against the nearest one of
-                    // the lattice's in the row (none: the whole row's width).
-                    for e in cross_e {
-                        let d = cross_l
-                            .iter()
-                            .map(|l| (l - e).abs())
-                            .fold(f64::from(n * q), f64::min);
-                        shift.push(d / pixel);
                     }
                 }
             }
