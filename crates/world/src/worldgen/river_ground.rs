@@ -78,6 +78,19 @@ struct Seg {
     dir: u8,
 }
 
+impl Seg {
+    /// A lower bound of the distance from this segment to the rectangle
+    /// `[lo, hi]`: the distance of its bounding box (so never over the true one).
+    fn distance_at_least(&self, lo: [f64; 2], hi: [f64; 2]) -> f64 {
+        let (ex, ez) = (self.x + self.dx * self.len, self.z + self.dz * self.len);
+        let (bx0, bx1) = (self.x.min(ex), self.x.max(ex));
+        let (bz0, bz1) = (self.z.min(ez), self.z.max(ez));
+        let gx = (lo[0] - bx1).max(bx0 - hi[0]).max(0.0);
+        let gz = (lo[1] - bz1).max(bz0 - hi[1]).max(0.0);
+        (gx * gx + gz * gz).sqrt()
+    }
+}
+
 /// The segments of the river lines near an area, in the fixed order of the query.
 #[derive(Clone, Debug, Default)]
 pub struct Reach {
@@ -142,18 +155,33 @@ impl Reach {
     /// This reach read at a steepness `sv` (blocks climbed per block walked at the
     /// column's 32-block cell, map level 3): the prototype's per segment `r2` and
     /// `ci`, the two numbers the cheapest point of the climb needs.
-    pub fn climb(&self, sv: f64) -> Climb {
-        let slope = self
-            .segs
-            .iter()
-            .map(|s| {
-                // How steep the line is against its sides.
-                let k = (s.g / (BANK_RISE * sv)).clamp(0.0, 0.95);
-                let r = s.hw + s.e0 * (1.0 / (1.0 - k).sqrt() - 1.0);
-                (r * r, 1.0 / (1.0 - k * k))
-            })
-            .collect();
-        Climb { sv, slope }
+    ///
+    /// Only the segments that can matter to a column of the rectangle `[lo, hi]`
+    /// are kept, **exactly**: those within [`PAD`] of it that can offer a height
+    /// under `plane_max` (the plane's highest there; none is dropped that could
+    /// pull a column under it), or that a channel, its bank's lift or a dry bed
+    /// is read from. `plane_max` is `None` in the rock world, whose climb the
+    /// bound does not cover.
+    pub fn climb(&self, sv: f64, lo: [f64; 2], hi: [f64; 2], plane_max: Option<f64>) -> Climb {
+        let (mut idx, mut slope) = (Vec::new(), Vec::new());
+        for (i, s) in self.segs.iter().enumerate() {
+            let d = s.distance_at_least(lo, hi);
+            if d > PAD {
+                continue;
+            }
+            let e = (d - s.hw).max(0.0);
+            let reads = (s.wet && e < LIFT_REACH) || (s.bed && e <= 0.0);
+            let low = s.h - s.g * s.len + BANK_LIFT + BANK_RISE * sv * e * e / (e + s.e0);
+            if !reads && plane_max.is_some_and(|t| low >= t) {
+                continue;
+            }
+            // How steep the line is against its sides.
+            let k = (s.g / (BANK_RISE * sv)).clamp(0.0, 0.95);
+            let r = s.hw + s.e0 * (1.0 / (1.0 - k).sqrt() - 1.0);
+            idx.push(i as u32);
+            slope.push((r * r, 1.0 / (1.0 - k * k)));
+        }
+        Climb { sv, idx, slope }
     }
 }
 
@@ -162,6 +190,8 @@ impl Reach {
 #[derive(Clone, Debug)]
 pub struct Climb {
     sv: f64,
+    /// The segments of the reach this climb reads.
+    idx: Vec<u32>,
     slope: Vec<(f64, f64)>,
 }
 
@@ -212,12 +242,13 @@ impl Reach {
             near: f64::MAX,
             nearest_level: 0.0,
         };
-        if t < 0.0 || self.segs.is_empty() {
+        if t < 0.0 || climb.idx.is_empty() {
             return none;
         }
         let (mut up, mut near, mut rl, mut hw, mut dir, mut dry) =
             (f64::MAX, f64::MAX, 0.0, 0.0, 0u8, false);
-        for (s, &(r2, ci)) in self.segs.iter().zip(&climb.slope) {
+        for (&i, &(r2, ci)) in climb.idx.iter().zip(&climb.slope) {
+            let s = &self.segs[i as usize];
             let (px, pz) = (x - s.x, z - s.z);
             let a = px * s.dx + pz * s.dz;
             let q2 = (px * px + pz * pz - a * a).max(0.0);
@@ -369,7 +400,13 @@ const CELL: i32 = 32;
 impl Rivers {
     /// The rivers over the columns `[min, max]` (blocks, inclusive), asked of
     /// `near`, which the caller keeps from tile to tile.
-    pub fn over(maps: &Arc<Maps>, near: &mut Near, min: [i32; 2], max: [i32; 2]) -> Self {
+    pub fn over(
+        maps: &Arc<Maps>,
+        near: &mut Near,
+        min: [i32; 2],
+        max: [i32; 2],
+        plane_max: f64,
+    ) -> Self {
         let hydro = Hydro::new(maps.clone());
         hydro.near_area(
             [f64::from(min[0]) - PAD, f64::from(min[1]) - PAD],
@@ -398,7 +435,10 @@ impl Rivers {
                         f64::from((c0[0] + cx) * CELL) + f64::from(CELL) / 2.0,
                         f64::from((c0[1] + cz) * CELL) + f64::from(CELL) / 2.0,
                     );
-                    climbs.push(reach.climb(steep_s.steep(&steep, 3, mx, mz, 1.0)));
+                    let lo = [f64::from((c0[0] + cx) * CELL), f64::from((c0[1] + cz) * CELL)];
+                    let hi = [lo[0] + f64::from(CELL), lo[1] + f64::from(CELL)];
+                    let bound = steep_s.rock().is_none().then_some(plane_max);
+                    climbs.push(reach.climb(steep_s.steep(&steep, 3, mx, mz, 1.0), lo, hi, bound));
                 }
             }
         }
@@ -485,7 +525,7 @@ mod tests {
     #[test]
     fn a_reach_without_lines_gives_the_plane_back_to_the_bit() {
         let reach = Reach::default();
-        let climb = reach.climb(0.3);
+        let climb = reach.climb(0.3, [-1e4; 2], [1e4; 2], None);
         for t in [-3.5, 0.0, 0.3, 17.123_456, 400.0] {
             let r = reach.column(&climb, 5.0, 9.0, t, None);
             assert_eq!(r.ground.to_bits(), t.to_bits());
@@ -496,7 +536,7 @@ mod tests {
     #[test]
     fn a_column_on_the_channel_is_water_over_a_bed() {
         let reach = river(30.0, 0.002, 4.0, 10, 0.0);
-        let climb = reach.climb(0.3);
+        let climb = reach.climb(0.3, [-1e4; 2], [1e4; 2], None);
         let r = reach.column(&climb, 100.0, 1.0, 60.0, None);
         let level = 30.0 - 0.002 * 100.0;
         assert_eq!(r.water, Some(level));
@@ -567,7 +607,7 @@ mod tests {
     fn a_straight_river_has_banks_above_its_water() {
         for (g, sv, hw) in [(0.0005, 0.05, 1.0), (0.01, 0.3, 4.0), (0.05, 0.3, 6.0), (0.2, 1.0, 2.0)] {
             let reach = river(40.0, g, hw, 20, 0.0);
-            let climb = reach.climb(sv);
+            let climb = reach.climb(sv, [-1e4; 2], [1e4; 2], None);
             for xi in 0..600 {
                 for zi in -30..=30 {
                     let (x, z) = (50.0 + xi as f64 * 0.7, zi as f64);

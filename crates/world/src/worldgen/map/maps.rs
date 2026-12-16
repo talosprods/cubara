@@ -1118,6 +1118,11 @@ impl Tile {
         self.g.len()
     }
 
+    /// The highest lattice point of the tile (1/256 block): no column of it is higher.
+    pub fn max_ground(&self) -> i32 {
+        self.g.iter().copied().max().unwrap_or(0)
+    }
+
     /// The ground at a column, or `None` outside the rectangle the tile was made for.
     pub fn get(&self, x: i32, z: i32) -> Option<i32> {
         self.inside(x, z).then(|| self.ground(x, z))

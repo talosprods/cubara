@@ -805,7 +805,7 @@ impl WorldGen {
         );
         let tile = view.tile(min, max);
         let rivers = self.with_near(|near| {
-            river_ground::Rivers::over(&self.maps, near, min, max)
+            river_ground::Rivers::over(&self.maps, near, min, max, f64::from(tile.max_ground()) / 256.0)
         });
         WorldGen {
             seed: self.seed,
@@ -869,7 +869,7 @@ impl WorldGen {
         } else if plane < 0 {
             None
         } else {
-            let rivers = self.with_near(|near| river_ground::Rivers::over(&self.maps, near, [x, z], [x, z]));
+            let rivers = self.with_near(|near| river_ground::Rivers::over(&self.maps, near, [x, z], [x, z], f64::from(plane) / 256.0));
             rivers.column(x, z, plane)
         };
         if let Some((_, b)) = river {
