@@ -72,10 +72,14 @@ const AFTER: [i32; 3] = [8, 6, 2];
 /// **Where the flight is, moved by this many chunks** (#350): the flight, its
 /// two chunks and the strip's nodes are the old ones shifted by it -- whole
 /// 16 chunks in x and z (two coarsest nodes), whole rows in y -- so that the
-/// eye is over the ground and not in it and the region shows a skyline.
-/// Chosen by trying a few and taking the best (`STRIP_OFFSET` in the doc of
-/// `the_strip_stands_in_as_the_finished_frame_draws_it`).
-const OFFSET: [i32; 3] = [0, 0, 0];
+/// eye is over the ground and not in it. The ground under the eye at the
+/// start is 117 here; the old eye stood at 102, 15 under it, over ground of
+/// about 30. **Chosen by trying**, not derived: the rows tried (x and z
+/// kept) showed over the flight's 32 frames 302 pixels of skyline in the
+/// region at row 0, 2,032 at row 2 (the eye 17 over the ground), none at
+/// rows 3 to 6 and 8, so row 2. One GPU scene each, 16 s: a search in the
+/// test itself would cost that for every try.
+const OFFSET: [i32; 3] = [0, 2, 0];
 
 fn at_offset(c: [i32; 3]) -> ChunkCoord {
     ChunkCoord::new(c[0] + OFFSET[0], c[1] + OFFSET[1], c[2] + OFFSET[2])
@@ -1198,9 +1202,7 @@ fn the_stand_ins_trees_draw_the_pixels_the_nodes_trees_do() {
     let sites = patch_trees(&gen, patch, blocks);
     let standin: Vec<cubara_render::TreePlacement> = standin_trees(voxels, &sites)
         .into_iter()
-        .filter(|t| {
-            t.base[0].div_euclid(footprint) == nx && t.base[2].div_euclid(footprint) == nz
-        })
+        .filter(|t| t.base[0].div_euclid(footprint) == nx && t.base[2].div_euclid(footprint) == nz)
         .collect();
     let own: usize = nodes(true).iter().map(|n| n.trees.len()).max().unwrap_or(0);
     assert!(own > 0, "no trees on the column: the test tells nothing");
