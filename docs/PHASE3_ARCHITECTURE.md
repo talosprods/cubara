@@ -8305,4 +8305,19 @@ byte (the 11 old tests of `hydro::`, run unchanged). Basin levels
    maps move, by up to tens of blocks at 20 to 40 lake radii from a lake (§12.18, item 5),
    so the switch needs a new `WORLDGEN_VERSION` and new pins. The water already moved
    with the lakes off (item 5).
-
+11. **Open: the water pinches after some joins** (found on the zoomed picture of the big lake's
+   outlet: the river is 8 pixels wide, joins a thin line, and is 3 pixels wide for about
+   60 pixels before it widens again). The cause, by the node data: the node after the
+   join is a node on the line of the level above; it takes that line's water
+   (6,652) and not what runs into it (52,975 from the outlet), for two nodes, until the
+   next node that is off the line. The hand-over of item 5 counts only what the nodes
+   off the line bring; counting what the line's previous node hands on as well removes
+   some of them (round the lake 15 to 10, on seed 2000 13 to 5 of about 9,000) but not
+   all: what is left are falls of 10 to 50% at joins of two lines. Not solved, and the
+   change is not in the branch (not tried against `rain_makes_rivers` or the pins).
+   `the_water_does_not_fall_at_a_join_*` (the water that leaves a node is at least
+   what enters it less what dry land takes, `KAPPA` x the edge of level 1 on levels 2 and
+   3) are red today and ignored with that reason: 15 of 9,245 on level 3 round the big
+   lake, 13 of 9,055 on seed 2000 with the lakes off. Remedy to try: a node on a line
+   gets the largest of the line's water, what the line's previous node hands on, and what
+   its own nodes bring, in the climb's flow order.
