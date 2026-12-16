@@ -872,7 +872,7 @@ pub(crate) fn next_far_hole(
 /// draw:
 ///
 /// - `frontier`, the box round the camera inside which the voxels draw all
-///   they will ([`frontier_box`]), cut to `want`, is the hole -- once it
+///   they will (`frontier_box`), cut to `want`, is the hole -- once it
 ///   holds what the hole already was. It never shrinks but with `want`.
 /// - `drawn(kept)` -- the search final, all it sees drawn ([`strip_drawn`])
 ///   -- hands over all of `want`, as for a strip.
@@ -927,7 +927,7 @@ pub(crate) fn jumped(last: ChunkBox, camera: ChunkCoord) -> bool {
 }
 
 /// The step, in chunks, the frontier opens the far hole by
-/// ([`frontier_box`]): a level-1 node. Every move of the hole is a new
+/// (`frontier_box`): a level-1 node. Every move of the hole is a new
 /// selection of the far terrain and a new prefetch round it, so it does
 /// not move for every chunk -- and the rings are round, so the box inside
 /// a finished ring is about 0.7 of its radius (7, 12 and 22 chunks for
@@ -935,7 +935,8 @@ pub(crate) fn jumped(last: ChunkBox, camera: ChunkCoord) -> bool {
 /// not derived; what a move costs the far worker is not measured apart.
 const FRONTIER_STEP: i32 = 2;
 
-/// **The voxels' completed frontier**: the box, in chunks, of the camera's
+/// **The cube the frontier was** (replaced by [`grow_frontier`], which the
+/// tests hold to it): the box, in chunks, of the camera's
 /// node `camera` grown `within` chunks across the ground on every side and
 /// `within / VERTICAL_LOD_SQUASH` up and down -- the shape of the rings the
 /// voxels load in -- with `within` cut down to a whole [`FRONTIER_STEP`].
@@ -943,6 +944,7 @@ const FRONTIER_STEP: i32 = 2;
 /// missing ([`frontier_gap`]): the nearest of the nodes the search could
 /// not see through and of the nodes it sees that are not drawn yet.
 /// [`EMPTY`] under one step.
+#[cfg(test)]
 fn frontier_box(camera: NodeKey, within: i32) -> ([i32; 3], [i32; 3]) {
     let within = within / FRONTIER_STEP * FRONTIER_STEP;
     if within <= 0 {
@@ -957,7 +959,7 @@ fn frontier_box(camera: NodeKey, within: i32) -> ([i32; 3], [i32; 3]) {
 }
 
 /// How far `node` lies from the camera's node `camera`, in the frontier's
-/// measure ([`frontier_box`], #465): its gap in chunks across the ground,
+/// measure (`frontier_box`, #465): its gap in chunks across the ground,
 /// or [`VERTICAL_LOD_SQUASH`] times its gap up or down, whichever is more
 /// (0 where the boxes touch or overlap) -- so a box of that size does not
 /// reach it. `None` if it holds no height ground can have
@@ -992,7 +994,7 @@ fn frontier_gap(camera: NodeKey, node: NodeKey) -> Option<i32> {
 /// **The voxels' completed frontier, a side at a time** (#465): the box in
 /// `want` that holds `core` and no node of `missing` outside `kept` -- the
 /// undrawn nodes the search sees and the ones it could not see through --
-/// each side grown for itself. [`frontier_box`] is a cube as wide as the
+/// each side grown for itself. `frontier_box` is a cube as wide as the
 /// nearest missing node in *any* direction: one node missing six chunks off
 /// held the other five sides at six, and a search that found a nearer one
 /// no longer held the hole as it was, which stalled it on every side.
@@ -1003,7 +1005,7 @@ fn frontier_gap(camera: NodeKey, node: NodeKey) -> Option<i32> {
 /// the camera's node (a chunk up or down counted as [`VERTICAL_LOD_SQUASH`]
 /// across), the side going in to its near edge, rounded down to
 /// [`FRONTIER_STEP`] chunks from the camera's node (one on the vertical
-/// axis, where the cube of [`frontier_box`] is `within / VERTICAL_LOD_SQUASH`)
+/// axis, where the cube of `frontier_box` is `within / VERTICAL_LOD_SQUASH`)
 /// and never into the core.
 ///
 /// The core is `kept`, or the camera's node where there is none (a first
@@ -1012,7 +1014,7 @@ fn frontier_gap(camera: NodeKey, node: NodeKey) -> Option<i32> {
 /// turns back on an axis" says nothing of it -- and if a missing node lies
 /// in the hull outside `kept`, the hole stays `kept` this frame.
 ///
-/// **It always holds the cube of [`frontier_box`]** (cut to `want`): a node
+/// **It always holds the cube of `frontier_box`** (cut to `want`): a node
 /// is cut on its largest gap, which is its [`frontier_gap`], never less than
 /// the cube's `within`. And it is [`EMPTY`] where the cube is: under one
 /// step.
@@ -2648,7 +2650,7 @@ impl NodeStreaming {
         uploads == 0 && strip_drawn(self.search_state(), center, &self.visible, &self.resident)
     }
 
-    /// The voxels' completed frontier round the camera ([`frontier_box`]),
+    /// The voxels' completed frontier round the camera (`frontier_box`),
     /// as the last search -- made from `center` -- and what is drawn since
     /// say: nothing while a mesh is still on its way to the renderer
     /// (`uploads`), or before a search from here has answered. Cut back to
@@ -4950,7 +4952,7 @@ mod tests {
     /// **The frontier grows a side at a time, and never less than the cube**
     /// (#465): over seeded sets of missing nodes, the box holds its core, no
     /// missing node outside `kept` reaches into it, and it holds the cube of
-    /// [`frontier_box`] (cut to `want`) -- so the hole is never smaller than
+    /// `frontier_box` (cut to `want`) -- so the hole is never smaller than
     /// it was with the cube.
     #[test]
     fn the_frontier_holds_the_core_and_the_cube_and_no_missing_node() {
