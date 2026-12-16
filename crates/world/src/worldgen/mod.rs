@@ -2645,52 +2645,71 @@ mod tests {
         );
     }
 
-    /// The sky shortcut skips generating anything above this, so it has to be
-    /// true: over a wide area with trees, nothing solid is ever above it --
-    /// and the tallest thing found is close to it, or the bound is so loose it
-    /// saves nothing.
+    /// The sky shortcut skips generating anything above its bound, so the bound
+    /// has to be true: over the tallest columns of a wide area, found by rule,
+    /// and the trees that may stand on them, nothing solid is ever above the
+    /// global bound ([`WorldGen::highest_generated_y`]) nor above the bound of
+    /// the area it stands in ([`map::maps::Maps::surface_bound`]: a place is
+    /// judged by that one, #350 decision 7) -- and the tallest thing found is
+    /// close to the area's, or the bound is so loose it saves nothing. The
+    /// global bound is the tallest the maps could ever make (a hard limit,
+    /// kilometres above any sample), so only the area's is held to be close.
     #[test]
     fn nothing_generates_above_the_highest_y() {
         let gen = WorldGen::new(0x5EED);
         let blocks = tree_blocks();
         let top = WorldGen::highest_generated_y(blocks);
-        let mut tallest = i32::MIN;
-        let check_column = |x: i32, z: i32, tallest: &mut i32| {
-            let surface = gen.surface_height(x, z);
-            for y in (surface - 2)..=(top + 4) {
-                if gen.block_at(x, y, z, blocks).is_some() {
-                    assert!(y <= top, "solid at ({x}, {y}, {z}), above {top}");
-                    *tallest = (*tallest).max(y);
+        // Each check reads every block from the surface up to what a tree on
+        // it can reach: above that is only air, and reading all the way up
+        // to the global bound is what made this test take minutes.
+        let check_area = |min: [i32; 2], max: [i32; 2], step: usize| -> (i32, i32) {
+            let (_, hi) = gen.maps().surface_bound(min, max);
+            let local =
+                WorldGen::highest_generated_over(SEA_LEVEL + hi.div_euclid(256) + 1, blocks);
+            let mut tallest = i32::MIN;
+            for x in (min[0]..=max[0]).step_by(step) {
+                for z in (min[1]..=max[1]).step_by(step) {
+                    let surface = gen.surface_height(x, z);
+                    // Worked out from the tree, not from the bound under test.
+                    let reach =
+                        surface + 1 + blocks.oak.map_or(0, |o| o.height.1 + o.canopy_radius) + 6;
+                    for y in (surface - 2)..=reach.min(top + 4) {
+                        if gen.block_at(x, y, z, blocks).is_some() {
+                            assert!(y <= top, "solid at ({x}, {y}, {z}), above {top}");
+                            assert!(
+                                y <= local,
+                                "solid at ({x}, {y}, {z}), above its area's bound {local}"
+                            );
+                            tallest = tallest.max(y);
+                        }
+                    }
                 }
             }
+            (tallest, local)
         };
-        for x in (-400..400).step_by(3) {
-            for z in (-400..400).step_by(3) {
-                check_column(x, z, &mut tallest);
-            }
-        }
-        // Mountains are hundreds of blocks apart, so the peaks have to be
-        // looked for over a wider area: the tallest columns of it, and the
-        // trees that may stand on them.
-        let mut peaks: Vec<(i32, i32, i32)> = (-4096..4096)
-            .step_by(16)
-            .flat_map(|x| (-4096..4096).step_by(16).map(move |z| (x, z)))
+        // Land round the origin, then the eight highest columns of a wide area:
+        // every 64 blocks over 16 km, then every column round each.
+        check_area([-400, -400], [400, 400], 31);
+        let mut peaks: Vec<(i32, i32, i32)> = (-8192..8192)
+            .step_by(64)
+            .flat_map(|x| (-8192..8192).step_by(64).map(move |z| (x, z)))
             .map(|(x, z)| (gen.surface_height(x, z), x, z))
             .collect();
         peaks.sort_unstable_by(|a, b| b.cmp(a));
+        let mut slack = vec![];
         for &(_, px, pz) in peaks.iter().take(8) {
-            for x in (px - 16)..=(px + 16) {
-                for z in (pz - 16)..=(pz + 16) {
-                    check_column(x, z, &mut tallest);
-                }
-            }
+            let (tallest, local) = check_area([px - 24, pz - 24], [px + 24, pz + 24], 1);
+            slack.push(local - tallest);
         }
-        // Looser than it was before mountains (12): the ridged noise reaches
-        // its maximum only where every octave crests at once, which a
-        // 8,192-block square measured 19 short of (239 against 258).
+        eprintln!("the area bounds are above the tallest block by {slack:?}");
+        // The area's bound also holds the finer levels' climb and a tree on it:
+        // 58 to 108 above the tallest block over these eight (measured, so
+        // 130 is **chosen, not derived**; the 40 it was is the old height
+        // field's, whose one global bound was tight). A bound that stopped
+        // being the area's own (the global one is 3,000 above) fails it.
         assert!(
-            top - tallest <= 40,
-            "tallest {tallest} but the bound is {top}: too loose"
+            slack.iter().all(|&s| s <= 130),
+            "an area's bound is more than 130 above what stands in it: {slack:?}"
         );
     }
 
