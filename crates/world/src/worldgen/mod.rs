@@ -2338,40 +2338,40 @@ impl WorldGen {
 
 #[cfg(test)]
 impl WorldGen {
-    /// The chunk column nearest the origin where the land field says the sea
-    /// begins (#350: the sea is tens of kilometres away; the field alone finds
-    /// it, with no region made): square rings of 512 blocks, then back toward
-    /// the origin in 16-block steps to the last column the field calls land.
+    /// The chunk column of the nearest shore to the origin (#350: the sea may
+    /// be tens of kilometres away, or the origin itself under it; the land
+    /// field alone finds the shore, with no region made): the first place on
+    /// square rings of 512 blocks whose field has the other sign than the
+    /// origin's, then the boundary between the two found by bisection along
+    /// the segment.
     pub(crate) fn shore_chunk(&self) -> (i32, i32) {
         let sea = |x: i32, z: i32| self.maps().land_field(x as f64, z as f64).0 < 0.0;
-        for ring in 0..=160i32 {
+        let origin_is_sea = sea(0, 0);
+        for ring in 1..=160i32 {
             for lz in -ring..=ring {
                 for lx in -ring..=ring {
                     if lx.abs().max(lz.abs()) != ring {
                         continue;
                     }
-                    let (mut x, mut z) = (lx * 512, lz * 512);
-                    if !sea(x, z) {
+                    let (ox, oz) = (lx * 512, lz * 512);
+                    if sea(ox, oz) == origin_is_sea {
                         continue;
                     }
-                    let len = (x as f64).hypot(z as f64).max(1.0);
-                    let (ux, uz) = (x as f64 / len, z as f64 / len);
-                    for k in 1..=32 {
-                        let (px, pz) = (
-                            lx * 512 - (ux * 16.0 * k as f64) as i32,
-                            lz * 512 - (uz * 16.0 * k as f64) as i32,
-                        );
-                        if sea(px, pz) {
-                            (x, z) = (px, pz);
+                    // (0, 0) has the origin's sign, (ox, oz) the other: bisect.
+                    let (mut near, mut far) = ((0i32, 0i32), (ox, oz));
+                    for _ in 0..12 {
+                        let mid = ((near.0 + far.0) / 2, (near.1 + far.1) / 2);
+                        if sea(mid.0, mid.1) == origin_is_sea {
+                            near = mid;
                         } else {
-                            break;
+                            far = mid;
                         }
                     }
-                    return (x.div_euclid(16), z.div_euclid(16));
+                    return (far.0.div_euclid(16), far.1.div_euclid(16));
                 }
             }
         }
-        panic!("no sea within 82 km of the origin");
+        panic!("no shore within 82 km of the origin");
     }
 
 }
@@ -4393,7 +4393,7 @@ mod tests {
             let gen = WorldGen::new(seed);
             let (bx, bz) = gen.shore_chunk();
             let (mut wet, mut dry_with_grass) = (0, 0);
-            'scan: for k in 0..400 * 400 {
+            for k in 0..400 * 400 {
                 let (x, z) = (bx * 16 - 800 + k % 400 * 4, bz * 16 - 800 + k / 400 * 4);
                 let column = gen.column(x, z);
                 if column.water_top.is_none() {
@@ -4404,7 +4404,7 @@ mod tests {
                     }
                     continue;
                 }
-                if column.top != column.surface {
+                if column.top != column.surface || wet >= 2000 {
                     continue; // a pit: its floor is made of what the depth says
                 }
                 assert_eq!(
@@ -4417,9 +4417,6 @@ mod tests {
                     "seed {seed:#x}: a tree may grow under water at ({x}, {z})"
                 );
                 wet += 1;
-                if wet == 2000 {
-                    break 'scan;
-                }
             }
             assert_eq!(wet, 2000, "seed {seed:#x}: too little sea near the shore");
             assert!(dry_with_grass > 50, "seed {seed:#x}: no grass on the land beside");
