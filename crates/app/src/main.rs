@@ -748,6 +748,7 @@ impl ApplicationHandler for App {
         .with_rings(self.rings);
         let far =
             far_streaming::FarStreaming::new(self.game.world().seed(), self.settings.far, threads)
+                .with_maps(Arc::clone(self.game.world().maps()))
                 .with_quad_scale(self.far_quad_scale)
                 .with_trees(streaming.blocks());
         // The far terrain's own trees (issue #433 item 1), unless `--far-trees
@@ -1081,6 +1082,14 @@ impl ApplicationHandler for App {
                 // Streaming is chunk-granular, so the `f32` eye is enough for
                 // it (issue #379 decision 3); only the renderer needs `f64`.
                 let eye = camera.eye.as_vec3().to_array();
+                // The list of regions the workers make, for where the eye is
+                // (one read lock a frame; a new list when it crosses a
+                // level-3 region). The frame itself makes none.
+                self.game.world().maps().follow(
+                    [f64::from(eye[0]), f64::from(eye[2])],
+                    [0.0, 0.0],
+                    far_streaming::FAR_VIEW_RADIUS,
+                );
                 streaming.update(renderer, self.game.world(), eye);
                 if let Some(far) = self.far.as_mut() {
                     // Whatever changed the world -- New World, a load, a join --
@@ -1088,6 +1097,7 @@ impl ApplicationHandler for App {
                     let seed = self.game.world().seed();
                     if far.seed() != seed {
                         far.reset(seed, renderer);
+                        far.set_maps(Arc::clone(self.game.world().maps()));
                         if let Some(w) = self.frame_watch.as_mut() {
                             w.settle();
                         }

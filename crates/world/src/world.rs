@@ -232,9 +232,19 @@ impl World {
 
     /// An unedited world with a specific seed.
     pub fn with_seed(seed: u64) -> Self {
+        Self::with_worldgen(WorldGen::new(seed))
+    }
+
+    /// An unedited world over `maps` of its seed, made elsewhere: the client's
+    /// world shares the server's maps instead of making its own.
+    pub fn with_maps(seed: u64, maps: Arc<crate::worldgen::map::maps::Maps>) -> Self {
+        Self::with_worldgen(WorldGen::with_maps(seed, maps))
+    }
+
+    fn with_worldgen(worldgen: WorldGen) -> Self {
         Self {
             terrain: WorldSnapshot {
-                worldgen: WorldGen::new(seed),
+                worldgen,
                 edits: Arc::new(EditMap::default()),
             },
             block_entities: BlockEntities::new(),
@@ -451,6 +461,22 @@ impl WorldSnapshot {
     /// edits.
     pub fn column(&self, x: i32, z: i32) -> crate::worldgen::Column {
         self.worldgen.column(x, z)
+    }
+
+    /// The maps of this world's seed, shared with every clone.
+    pub fn maps(&self) -> &Arc<crate::worldgen::map::maps::Maps> {
+        self.worldgen.maps()
+    }
+
+    /// Make the regions the generation of `node` reads (its square and the
+    /// trees' reach round it), so that a worker starting it never makes one
+    /// in the middle of its job: [`crate::worldgen::map::maps::Maps::prepare`].
+    pub fn prepare_node(&self, node: crate::node::NodeKey) {
+        const AROUND: i32 = 64;
+        let [x, _, z] = node.world_origin();
+        let w = 16 * node.extent_chunks();
+        self.worldgen
+            .prepare([x - AROUND, z - AROUND], [x + w + AROUND, z + w + AROUND], 8);
     }
 
     /// The seed this world's terrain is generated from.
@@ -815,6 +841,35 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// #350 decisions 5 and 6: a node whose regions its worker prepared is
+    /// read by whoever draws or ticks (columns, the surface, the sky test)
+    /// without making a region in place.
+    #[test]
+    fn a_prepared_node_is_read_without_making_a_region() {
+        let world = World::with_seed(21);
+        let maps = world.maps();
+        let node = crate::node::NodeKey::new(2, [40, 0, -30]);
+        maps.follow([640.0, -480.0], [1.0, 0.0], 8_000.0);
+        world.prepare_node(node);
+        assert_eq!(maps.made_by_others(), 0, "the worker made them by the list");
+        let [x0, _, z0] = node.world_origin();
+        for k in 0..64 {
+            let (x, z) = (x0 + k, z0 + (k * 5) % 64);
+            world.surface_height(x, z);
+            world.column(x, z);
+            world.cell_surface_height(x, z, 4);
+        }
+        assert_eq!(
+            maps.made_by_others(),
+            0,
+            "a read after the worker made a region"
+        );
+        // Not prepared, the same reads do make them: the check can fail.
+        let cold = World::with_seed(21);
+        cold.surface_height(x0, z0);
+        assert!(cold.maps().made_by_others() > 0);
+    }
+
     use crate::streaming;
     use crate::worldgen::OreSet;
     use cubara_voxel::{BlockRegistry, DropRule, Faces, Interact, Material, MeshContext, Shape};

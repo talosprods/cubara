@@ -805,6 +805,20 @@ pub fn generate(gen: &WorldGen, key: PatchKey) -> PatchHeights {
     generate_with(gen, key, None)
 }
 
+/// Make the regions the patch `key` reads before a worker starts it
+/// ([`WorldGen::prepare`]): its square, the margin its generator is made
+/// with, at its own quad width.
+pub fn prepare(gen: &WorldGen, key: PatchKey) {
+    let [ox, oz] = key.origin();
+    let last = key.size() - 1;
+    let m = PATCH_READ_MARGIN;
+    gen.prepare(
+        [(ox - m) as i32, (oz - m) as i32],
+        [(ox + last + m) as i32, (oz + last + m) as i32],
+        key.quad() as i32,
+    );
+}
+
 /// The heights of `key`, from the generator, with the world's trees when
 /// `trees` says so ([`WithTrees`]).
 ///

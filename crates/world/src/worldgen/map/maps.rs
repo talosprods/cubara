@@ -22,7 +22,7 @@
 //! once, at the end.
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use super::cache::{Cache, Lookup, MakerGuard, RegionKey, KEEP};
 use super::ground::{fit_plane, Ground, GroundNode, Made, BOUND_LEVELS};
@@ -72,6 +72,9 @@ pub struct Maps {
     /// (a tick, a mesh worker asking for a column): after the cold start none
     /// in flight (#350 decision 6).
     made_by_others: AtomicU64,
+    /// The list the workers make regions from, and the level-3 region of the
+    /// eye it was made for ([`follow`](Maps::follow)).
+    current: RwLock<Option<(RegionKey, Arc<Wanted>)>>,
     /// [`REACH`](super::steepness::REACH), unless a test measures it.
     reach: f64,
 }
@@ -90,6 +93,7 @@ impl Maps {
             land: LandField::new(seed),
             cache: Cache::new(keep),
             made_by_others: AtomicU64::new(0),
+            current: RwLock::new(None),
             reach: REACH,
         })
     }
@@ -104,6 +108,7 @@ impl Maps {
             land: LandField::new(seed),
             cache: Cache::new(KEEP),
             made_by_others: AtomicU64::new(0),
+            current: RwLock::new(None),
             reach,
         })
     }
@@ -395,6 +400,62 @@ impl Maps {
             .into_iter()
             .all(|p| self.cache.state(p) == Some(true));
         all_made.then_some(key)
+    }
+
+    /// Keep the list the workers make regions from for the eye: a new
+    /// [`wanted`] list only when the eye has crossed into another level-3
+    /// region (or the first time); otherwise one read lock and a comparison.
+    /// Cheap enough for every frame. `heading` is the direction of movement,
+    /// `reach` the view distance in blocks.
+    pub fn follow(&self, eye: [f64; 2], heading: [f64; 2], reach: f64) {
+        let size = REGION_NODES as f64 * SPACING[LEVELS - 1];
+        let here = RegionKey::new(
+            LEVELS - 1,
+            (eye[0] / size).floor() as i64,
+            (eye[1] / size).floor() as i64,
+        );
+        if self
+            .current
+            .read()
+            .expect("wanted lock")
+            .as_ref()
+            .is_some_and(|(k, _)| *k == here)
+        {
+            return;
+        }
+        let list = Arc::new(wanted(eye, heading, reach));
+        *self.current.write().expect("wanted lock") = Some((here, list));
+    }
+
+    /// The list [`follow`](Self::follow) keeps (a test reads it).
+    #[cfg(test)]
+    pub(crate) fn current_list(&self) -> Option<Arc<Wanted>> {
+        self.current.read().unwrap().as_ref().map(|(_, w)| Arc::clone(w))
+    }
+
+    /// **What a worker calls before it starts a node or a patch**: until
+    /// [`ready`](Self::ready) holds for the area at width `q`, make the next
+    /// region of the list ([`follow`](Self::follow)) -- nearest first, so
+    /// the regions of what is about to start come first -- and when the list
+    /// has nothing left for it, the area's own. Nothing on the thread that
+    /// draws or ticks makes a region (#350 decision 5, 6): after this, the
+    /// column reads of the job find every region made.
+    pub fn prepare(&self, min: [i32; 2], max: [i32; 2], q: i32) {
+        while !self.ready(min, max, q) {
+            let list = self
+                .current
+                .read()
+                .expect("wanted lock")
+                .as_ref()
+                .map(|(_, w)| Arc::clone(w));
+            if list.is_some_and(|w| self.make_next(&w)) {
+                continue;
+            }
+            for k in regions_for_area(lod_level(q), min, max) {
+                self.made_for(k, true);
+            }
+            return;
+        }
     }
 
     /// Whether `ground_lod` at width `q` over the area needs nothing that is not

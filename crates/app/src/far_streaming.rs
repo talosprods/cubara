@@ -961,6 +961,7 @@ impl Pool {
                             let (generation, gen, key, blocks, far_trees) = match work {
                                 Work::Patch(job) => *job,
                                 Work::Envelope((generation, gen, key)) => {
+                                    far::prepare(&gen, key);
                                     // As slow as the patch it belongs to.
                                     let mut envelope = far::envelope_of(&gen, key);
                                     for _ in 1..slow {
@@ -976,6 +977,7 @@ impl Pool {
                             // walking a patch's faces is a worker's job,
                             // not the frame's (#454) -- and so are the
                             // trees the stand-in draws on it (#459).
+                            far::prepare(&gen, key);
                             let generate = || {
                                 let trees =
                                     blocks.map_or_else(Vec::new, |b| patch_trees(&gen, key, b));
@@ -1877,6 +1879,20 @@ impl FarStreaming {
         self.generation += 1;
         self.gen = WorldGen::new(seed);
         self.seed = seed;
+    }
+
+    /// The far terrain over the maps of the world it draws, made once and
+    /// shared with the world's other readers: not a cache of its own.
+    pub fn with_maps(mut self, maps: std::sync::Arc<cubara_world::map::maps::Maps>) -> Self {
+        self.set_maps(maps);
+        self
+    }
+
+    /// [`with_maps`](Self::with_maps) after a [`reset`](Self::reset), which
+    /// makes its own: the world's maps again.
+    pub fn set_maps(&mut self, maps: std::sync::Arc<cubara_world::map::maps::Maps>) {
+        self.gen = WorldGen::with_maps(self.seed, std::sync::Arc::clone(&maps));
+        self.plan.gen = Some(WorldGen::with_maps(self.seed, maps));
     }
 
     /// Nothing generating, and the selection up to date with what has

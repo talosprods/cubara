@@ -1086,6 +1086,9 @@ impl MeshPool {
                                 Err(_) => break,
                             }
                         };
+                        // The regions this reads are made here, on a worker, in
+                        // the order of the eye's list; never by whoever draws.
+                        world.prepare_node(node);
                         let mut built =
                             build_node_shared(&world, &registry, &*layer_of, node, blocks, &cache);
                         for _ in 1..slow {

@@ -650,12 +650,27 @@ impl Eq for WorldGen {}
 
 impl WorldGen {
     pub fn new(seed: u64) -> Self {
+        Self::with_maps(seed, map::maps::Maps::new(seed))
+    }
+
+    /// This seed's generator over `maps` made by someone else: **one set of
+    /// maps per world**, shared by the server's world, the client's, the far
+    /// terrain and every worker, so a region is made once and a cache is
+    /// kept once. `maps` must be the maps of `seed`.
+    pub fn with_maps(seed: u64, maps: std::sync::Arc<map::maps::Maps>) -> Self {
+        debug_assert_eq!(maps.seed(), seed, "the maps of another seed");
         Self {
             seed,
-            maps: map::maps::Maps::new(seed),
+            maps,
             lod: None,
             tile: None,
         }
+    }
+
+    /// Make what a job over `[min, max]` (blocks, inclusive) at cell width `q`
+    /// reads, before it starts: [`map::maps::Maps::prepare`].
+    pub fn prepare(&self, min: [i32; 2], max: [i32; 2], q: i32) {
+        self.maps.prepare(min, max, q);
     }
 
     /// This generator for the far quads of width `q` over `[min, max]` (blocks,
