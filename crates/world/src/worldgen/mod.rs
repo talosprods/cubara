@@ -5192,7 +5192,7 @@ pub(crate) mod tests {
                                         // a seabed).
                                         assert_eq!(
                                             wears,
-                                            WorldGen::layer_at(top, false, top),
+                                            WorldGen::layer_at(top, top < SEA_LEVEL, top),
                                             "{at}: the top cell"
                                         );
                                     }
