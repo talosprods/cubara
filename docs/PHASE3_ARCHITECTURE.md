@@ -7972,3 +7972,118 @@ findings.
 7. **Not here:** `every_spawn_is_temperate` needs the game's spawn and is left to #356;
    `Climate::is_temperate(y)` is the rule it will call (decision 5, tested on its edges).
    Moisture (decision 8) is #362's.
+
+### 12.17 The water of the rivers as data and a query (#353, part 1)
+
+`worldgen/map/water.rs`, `rivers.rs`, `river_line.rs` (the water on the four map levels)
+and `worldgen/hydro/` (the query). Lakes and basin levels are the second part. Nothing
+in the game calls the query yet; the maps make the water with their regions (a switch
+on the builder, on by default). No `WORLDGEN_VERSION` change: the heights are the
+maps' own, bit for bit (the existing region pins pass unchanged).
+
+1. **The water is a column of each map region.** Every node gets area, runoff and the
+   water that reaches it (the area times the runoff, less what dry land takes on the way:
+   `(sqrt(q) - KAPPA * arid * length / km)^2`; `QSTART` 75, `QEND` 40, `KAPPA` 2,
+   PROVISIONAL, the prototype's). A node is never wet, wet or dried up, with the
+   hysteresis of the issue; a dried-up river does not start again. What the region keeps
+   is the sparse `RiverList` (wet and dry nodes, and the "guests": the main upstream
+   node of a river that starts), 80 bytes a node.
+2. **The climate lattice.** The humidity and the sea-level temperature of a node are
+   mixed from the corners of a lattice, `LATTICE_NODES = [1, 4, 8, 16]` nodes apart per
+   map level. **Level 0 is one corner per node, mixed: not the node's own climate**
+   (decided by the lead; exact at the corners, bilinear between). Cost with the water in
+   against without (CPU time, `map_water time ranges 1000`, load about 6), and the
+   error against the exact climate (`lattice_against_exact`):
+
+   | Map level | With water | Without | Cost | Budget | Land nodes in another state | q error median / p90 |
+   |---|---|---|---|---|---|---|
+   | 0 | 299 ms | 222 ms | +34% | 40% | 1.87% | 0.054 / 0.37 |
+   | 1 | 35 ms | 32 ms | +9% | 25% | 4.09% | 0.062 / 0.47 |
+   | 2 | 15 ms | 13 ms | +15% | 25% | 0.94% | 0.026 / 0.11 |
+   | 3 | 19 ms | 18 ms | +5.6% | 25% | 0.02% | 0.004 / 0.033 |
+
+   The 40% at level 0 is the lead's (a region there is dominated by the climb); the
+   water reads the ground of map level 0 (`ground0_area`, derived from what the mix
+   reads), which was the cause of nine reds met on the way.
+3. **The query.** `Hydro::{near, near_lod, near_into, near_area}` give a `Near`: pieces
+   `{level, gx, gz, arm, first, len}` over `PiecePoint {x, z, bed, q, state,
+   half_width}`. A piece is a line the maps drew: the query draws it again from the
+   lists with `river_line` (the climb's own function; one rule, `line_mode`, shared with
+   the seeds), from the middle of the edge into a node to the middle of the edge out of
+   it (the open question of decision 5: middle to middle). Order fixed (level, region,
+   node, arm); pure. `q` leaves out channels under `q / 32` across.
+   Machinery: every node keeps a box (`bbox`) of its lines; a scan of the lists finds the
+   nodes whose box reaches the area (`REACH = 3` spacings of the node's level: the
+   nodes of a line lie within 2.43 spacings, plus bend and warp, under 2; the test
+   `a_nodes_box_holds_every_line_through_it` checks every box, and is red at 1.5); the
+   lines of nodes not yet drawn are drawn on one `NearSeas` over the area; a `Near` kept
+   by the caller remembers regions and nodes (`Weak` to its maps, so another world's
+   scratch is never taken for this one).
+4. **Decision 12** (water under one block above the sea is drawn at sea level):
+   `bed_height`. Found in this world: no raw disagreement between neighbouring regions
+   at mouths (0 over 6 x 6 regions x 3 seeds), so only the injected one tests it.
+5. **Widths** (PROVISIONAL, the prototype's): `river_width(km2) = 1 + 0.55 sqrt(km2)`; a
+   wet channel is `river_width(q / 976.5625 * 2)` across; a dry bed's half width
+   `min(0.3 * river_width(area / 976.5625), 14)`.
+6. **Cost.** Tile walk (`near_area` 16 x 16, warm) 2 to 3 us median; random points with
+   a kept `Near` at radius 8 / 64 / 512: 6.4 / 14.7 / 120 us (450 us before the boxes).
+   Bytes a region at level 0 / 1 / 2 / 3: 161 / 120 / 72 / 8.9 KB. A whole view (4 + 13 +
+   94 + 674 regions): 15.4 MB. No extra level-0 region at the start (30 km reach), 10.4
+   s against 10.5 s.
+7. **`water_is_never_far`** (rivers only, a land column to the nearest wet line of any
+   map level; 8 seeds, a 20 km square round the first inland place, a column every 128
+   blocks, 194,688 columns; `water_far`): **83.5% within 1,500 blocks, median 334, p90
+   2,648, p95 4,310, p99 7,500, worst 9,015**. By seed the median goes from 155 to 2,712
+   (a dry place, seed 2000, 33.6% within 1,500). Reported, not tuned: the owner's question.
+
+**Differences from the issue's wording**
+
+- `every_river_runs_down`: the issue asks for the climb's order to decrease strictly. It
+  does, for the climb's own nodes. On the lines of a parent (the seed nodes) the line is
+  level and its path length is interpolated: 498 of 95,175 steps have the same key and 2
+  a key that goes up, all on a parent's line. The test asserts the strict order for the
+  climb's nodes and non-increasing height plus the walk to the sea for line nodes.
+- `rain_makes_rivers`: 22 of 9,755 wet nodes on a parent's line carry less water in rain
+  (the main arm flips with the smoothing rule). The prototype's rule is kept; no river
+  state is lost.
+- Level 0 of the lattice is one corner per node (item 2), not the node's own climate.
+- Middle to middle (item 3), a bed under a block at the sea (item 4).
+- **Found, not decided: the query returns the lines of every map level, and they do not
+  lie on one another.** A coarse line is smooth on its own scale and crosses ridges
+  where the finer river follows the valley (the picture of 8 km, level 0 red and level 1
+  orange against the streams, shows it). A consumer that carves every piece would carve
+  two channels. Which level wins where, or whether the query drops a coarse stretch
+  where a finer level has water, is for the caller of #354 / #355 (the decision of the
+  lead).
+
+**Tests seen red** (an injected defect, the tests that caught it; `inject.sh` runs the
+tests with the change and reverts it):
+
+| Injected defect | Caught by |
+|---|---|
+| Dried-up state not remembered | `a_dried_up_river_does_not_start_again`, prototype pin |
+| Rain ignored in runoff | `rain_makes_rivers`, `a_dried_up...`, prototype pin |
+| Lattice mix flat in x | `the_lattice_is_close_to_the_exact_climate` |
+| Receiver of 1 in 211 nodes reversed | `every_river_runs_down`, `every_river_ends_in_the_sea_or_a_basin`, `the_same_water_from_two_windows`, prototype pin |
+| END flag dropped at the sea | `ends_in_the_sea`, `runs_down`, `a_dried_up`, `undercut`, prototype pin |
+| Seed heights +4 blocks on every third cell | `a_finer_level_never_undercuts_its_parent`, `ends_in_the_sea`, `runs_down`, `two_windows`, prototype pin |
+| Loss per km halved | the formula test, the Nile test, prototype pin |
+| Window-dependent loss in the first 40 rows | `the_same_water_from_two_windows`, the lattice test, prototype pin |
+| Down node of END nodes changed | `two_windows` only |
+| Hysteresis QEND to QSTART | **the prototype pin only** (accepted) |
+| Window-dependent loss in the first 16 rows | nothing, rightly: it stays inside the margin |
+| Query without the snap | `the_query_returns_the_lines_the_maps_draw`, `water_under_a_block...` |
+| Another rule for the wettest arm | `the_query_returns_the_lines_the_maps_draw` |
+| Arm looked up in the home list only | `the_query_returns_the_lines_the_maps_draw` |
+| Seed depends on the area | `the_query_returns_the_lines_the_maps_draw` |
+| Query skips regions not yet made | `the_network_is_the_same_from_any_vantage_point` |
+| Ground of the builder +156 blocks | `the_maps_and_the_builder_make_the_same_water` |
+| Threshold `q / 16` | `a_far_view_leaves_out_the_channels_it_cannot_see` |
+| Warp left out of the box | `a_nodes_box_holds_every_line_through_it` |
+| `REACH` 1.5 | `a_nodes_box_holds_every_line_through_it` |
+| Owner check removed | `a_kept_scratch_gives_the_answers_of_a_fresh_one` |
+| Address as owner | `a_kept_scratch_is_never_taken_for_the_maps_of_another_world` (red in the first round: the allocator gave the new maps the old address at once) |
+| Heights at mouths +100 blocks for odd windows, the snap off | `two_regions_give_the_same_water_at_a_river_mouth` (with the snap on it passes: that is the rule) |
+
+The pictures (`river_map`): a 64 km and an 8 km view of seed 1000 and a dry place of
+seed 2000, where small rivers end in dry beds and a large one runs on (the Nile case).
