@@ -4,7 +4,7 @@
 //! pull request lists what was injected and what caught it.
 
 use super::*;
-use crate::worldgen::map::water::KAPPA;
+use crate::worldgen::map::water::{FADE, KAPPA};
 
 /// The lakes of map levels 0 to 2 in the nine regions of level 0 round the origin
 /// (those listed by the regions of level `level`), by id.
@@ -396,7 +396,8 @@ fn falls(h: &Hydro, c: [f64; 2], half: f64, q: i32) -> (usize, Vec<Fall>) {
         let loss =
             KAPPA * 2.43 * SPACING[if pc.level >= 2 { 1 } else { pc.level as usize }] / 1000.0;
         let least = ((f.q as f64).sqrt() - loss).max(0.0);
-        if p.q < (least * least) as i64 {
+        // (and a share of 1/FADE: the excess of a joined river fades)
+        if p.q < (least * least) as i64 * (FADE as i64 - 1) / FADE as i64 {
             bad.push((pc.level, pc.gx, pc.gz, f.q, p.q));
         }
     }
@@ -414,16 +415,18 @@ fn falls(h: &Hydro, c: [f64; 2], half: f64, q: i32) -> (usize, Vec<Fall>) {
         let least = (least * least) as i64;
         for &n in next {
             checked += 1;
-            if n < least {
+            if n < least * (FADE as i64 - 1) / FADE as i64 {
                 bad.push((pc.level, pc.gx, pc.gz, p.q, n));
             }
         }
     }
+    // The worst first.
+    bad.sort_by(|a, b| (a.4 * b.3).cmp(&(b.4 * a.3)));
     (checked, bad)
 }
 
 #[test]
-#[ignore = "known red: the water still drops at some joins of lines (pinch after a junction), see 12.19 item 11"]
+#[ignore = "known red: some nodes of a line take a dipped water of the level above, 12.19 item 11"]
 fn the_water_does_not_fall_at_a_join_round_the_biggest_lake() {
     // Going down a wet line the water never falls by more than dry land takes
     // (a pinch after a junction was the line's own, smaller, water taking over
@@ -443,7 +446,7 @@ fn the_water_does_not_fall_at_a_join_round_the_biggest_lake() {
 }
 
 #[test]
-#[ignore = "known red: the water still drops at some joins of lines (pinch after a junction), see 12.19 item 11"]
+#[ignore = "known red: some nodes of a line take a dipped water of the level above, 12.19 item 11"]
 fn the_water_does_not_fall_at_a_join_elsewhere() {
     let h = Hydro::new(Maps::new(2000));
     let (n, bad) = falls(&h, [30000.0, 30000.0], 4000.0, 0);

@@ -56,6 +56,24 @@ pub const KAPPA: f64 = 2.0;
 /// Blocks per kilometre.
 const KM: f64 = 1000.0;
 
+/// How many nodes along a line the excess of a river that joined it lasts (§12.19,
+/// PROVISIONAL): it fades by a step's share each node, so that the water of a node
+/// does not depend on how far back the window began.
+pub const FADE: u32 = 8;
+
+/// The excess `x` of a node with `k` steps left goes on to the next nodes of the
+/// line, less its share of one step (integers, the same from every window).
+fn hand_on(ex_in: &mut [i64], k_in: &mut [u32], x: i64, k: u32, to: [Option<usize>; 2]) {
+    if x <= 0 || k <= 1 {
+        return;
+    }
+    let out = x * (k as i64 - 1) / k as i64;
+    for u in to.into_iter().flatten() {
+        ex_in[u] += out;
+        k_in[u] = k_in[u].max(k - 1);
+    }
+}
+
 /// How many nodes apart the corners of the climate lattice are, per map level.
 ///
 /// Map level 0: 1, that is one corner per node, mixed: a node's climate is the
@@ -373,6 +391,14 @@ pub fn make_water<S: Steepness>(
     let (sp, cell) = (SPACING[lv], CELL_AREA[lv]);
     let g = inp.grid;
     let step = |v: usize, d: u8| (v as i64 + DZ[d as usize] * n as i64 + DX[d as usize]) as usize;
+    // The nodes a line goes on to from `v`: the line's way, and the node's own where
+    // it is another.
+    let targets = |v: usize, line: u8, own: u8| -> [Option<usize>; 2] {
+        [
+            (line < 8).then(|| step(v, line)),
+            (own < 8 && own != line).then(|| step(v, own)),
+        ]
+    };
 
     let lattice =
         matches!(env.source, ClimateSource::Lattice).then(|| corners(lenv, lv, g, inp.land, env));
@@ -414,6 +440,10 @@ pub fn make_water<S: Steepness>(
     // The water that runs into a node of a line along the line (`qi` is what the
     // nodes off the line bring): a stretch that is carried on needs it (see `carried`).
     let mut chain = vec![0i64; nn];
+    // The excess a node of a line hands on to the next ones: what a river that
+    // joins the line brings above the line's own water, faded over `FADE` nodes
+    // (sum of what arrives, and the most steps any of it has left).
+    let (mut ex_in, mut k_in) = (vec![0i64; nn], vec![0u32; nn]);
     let seeds = inp.seeds;
     // The climb's order, highest first, but never a node before the nodes that run
     // into it: two nodes of one height on a line can be in either order in the
@@ -503,23 +533,45 @@ pub fn make_water<S: Steepness>(
                 st[v] = seeds.wet[v];
                 // A node of the line carries at least what the nodes of this level
                 // bring into it (a coarse line counts a tributary only at its own
-                // nodes, and its river starts with the least water that counts):
-                // then more rain never takes water off a node, and the water of a
-                // stretch carried on does not drop where the line's own begins.
-                if st[v] == wet_state::WET && qi[v] > 0 {
-                    let node = &g.nodes[v];
-                    let h = (node.key >> super::node::KEY_SHIFT) as f64 / 256.0 + inp.steep[v] * sp;
-                    let (hum, t0) = climate_at(node.x, node.z);
-                    let (f, arid) = runoff(hum, t0, h);
-                    let d = down_v & 127;
-                    let len = if d >= 8 || inp.flags[v] & flag::SINK != 0 {
-                        0.0
-                    } else {
-                        let u = &g.nodes[step(v, d)];
-                        ((u.x - node.x).powi(2) + (u.z - node.z).powi(2)).sqrt()
-                    };
-                    let local = downstream(qi[v] + chain[v] + (cell as f64 * f) as i64, arid, len);
-                    q[v] = q[v].max(local);
+                // nodes, and its river starts with the least water that counts), and
+                // the excess of the nodes before it, faded (`FADE`): the line's own
+                // water is smaller there than the river that joined it, and the river
+                // does not shrink to it for a stretch (§12.19).
+                if st[v] == wet_state::WET {
+                    let base = q[v];
+                    let mut made = false;
+                    if qi[v] > 0 {
+                        let node = &g.nodes[v];
+                        let h =
+                            (node.key >> super::node::KEY_SHIFT) as f64 / 256.0 + inp.steep[v] * sp;
+                        let (hum, t0) = climate_at(node.x, node.z);
+                        let (f, arid) = runoff(hum, t0, h);
+                        let d = down_v & 127;
+                        let len = if d >= 8 || inp.flags[v] & flag::SINK != 0 {
+                            0.0
+                        } else {
+                            let u = &g.nodes[step(v, d)];
+                            ((u.x - node.x).powi(2) + (u.z - node.z).powi(2)).sqrt()
+                        };
+                        let local = downstream(qi[v] + (cell as f64 * f) as i64, arid, len);
+                        if local > q[v] {
+                            q[v] = local;
+                            made = true;
+                        }
+                    }
+                    let lift = base + ex_in[v];
+                    if lift > q[v] {
+                        q[v] = lift;
+                        made = false;
+                    }
+                    let k = if made { FADE } else { k_in[v] };
+                    hand_on(
+                        &mut ex_in,
+                        &mut k_in,
+                        q[v] - base,
+                        k,
+                        targets(v, seeds.dir[v], down_v),
+                    );
                 }
             }
             if seeds.dir[v] < 8 {
@@ -539,6 +591,8 @@ pub fn make_water<S: Steepness>(
                 let u = step(v, down_v);
                 si[u] |= 1;
                 chain[u] += q[v];
+                // To the node it runs into, the river is a tributary.
+                qi[u] += q[v];
             }
             continue;
         }
@@ -577,6 +631,16 @@ pub fn make_water<S: Steepness>(
                     wet_state::NEVER
                 };
             }
+        }
+        if on_line && st[v] == wet_state::WET {
+            // A stretch carried on is all excess.
+            hand_on(
+                &mut ex_in,
+                &mut k_in,
+                q[v],
+                FADE,
+                targets(v, seeds.dir[v], down_v),
+            );
         }
         if sink {
             continue;
