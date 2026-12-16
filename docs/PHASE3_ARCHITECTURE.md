@@ -7109,3 +7109,84 @@ beside a river lower than its water; a dried-up river does not restart; no basin
 floor connected to the sea below its rim; a cold cache and one warmed from far
 away agree bit for bit, on every platform; and the cost of a region and of a
 chunk as rows of `--bench worldgen`.
+
+### 12.12 The maps as built (#350, part 1)
+
+`crates/world/src/worldgen/map/` makes the four map levels as pure values of
+`(seed, map level, region x, region z)` and the regions above them. Nothing in
+the game calls it: no `WORLDGEN_VERSION` change, no golden, no cost in a frame.
+Later parts add the cache and the column function (part 2) and make the game
+use it (part 3).
+
+| File | Holds |
+|---|---|
+| `hashing.rs`, `gradient.rs` | the integer hash; gradient noise from a table of sixteen gradients; `pow_m04` from `sqrt` alone |
+| `land.rs` | the land field, and the inland-sea cells (a function of their own 196 km cell) |
+| `steepness.rs` | the `Steepness` trait the climb asks, and `PlainSteepness` (the prototype's `PLAIN` x its roughness, eased in from the shore) |
+| `lattice.rs`, `node.rs` | the jittered grid, one diagonal per square, `MapNode`, `NodeGrid` |
+| `river_line.rs`, `seeds.rs` | a parent river as a line with heights; the cells it seeds in the level below |
+| `edges.rs`, `climb.rs`, `level.rs` | what an edge costs; the search with an integer key; the nine steps of one level |
+| `basin.rs` | closed basins, `deepen`, the rim and the floor |
+| `region.rs` | a region of 64 x 64 nodes, `RegionBuilder` (parents first), `to_bytes`, `fingerprint` |
+| `check.rs` | the walk down and the way in to a basin, for the tests and the example |
+| `provisional.rs` | the owner's values, each marked `// PROVISIONAL: owner question in #350` |
+
+**Where lakes and ranges go.** A lake is a stretch that costs nothing to climb:
+`edges.rs` and `river_line.rs` have the one place each where a cost is summed and
+say so. A range, a plateau ring or a volcano changes `Steepness::steep` and
+nothing else; the test double of `tests.rs` (`RangesForTest`, the prototype's
+ranges) is what proves the climb already copes with steep land.
+
+**What was compared with the prototype.** With lakes, ranges and plateaus off,
+and the prototype's sea share and basin chance set to the constants of
+`provisional.rs`, a dump of one region per map level at three places (near a
+coast, inland, at the first closed basin) on seeds 1000, 2000 and 3000, 36
+regions, is byte for byte equal to the prototype's (`Region::to_bytes`: every
+position, key, receiver, area, line tangent and basin). The inland-sea cells are
+compared inside the prototype's own table (+-4,700 km), where the rule is the
+same one; outside it the prototype has none and this has them.
+
+**Three defects the prototype did not show, and the fix of each.** They are in
+the maps of the prototype too; its four frames did not contain them.
+
+1. *A node with no way down, beside a basin.* A river line's second-to-last
+   point took the cell from the line that goes on whenever the two had equal
+   keys and the line that goes on had been drawn first, leaving a seeded cell
+   with no direction. Now the whole of a line's last cell stays with the line
+   that goes on (`seeds.rs`). 0 stuck nodes on the sites (the prototype's rule
+   left 81 at seed 1000's first basin, map level 3).
+2. *Rings and dead ends on a flat course.* With steep land (the test double of
+   ranges), a course cut down to one height beside a basin's floor can lie along
+   the border of two cells; the cells then point at each other, or a seed has no
+   way on. Rings of seeds give up being seeds; a dead end runs on into the lowest
+   neighbouring seed that does not lead back, else gives up as well
+   (`break_cycles`, `repair_dead_ends`). They fire on no plain site (the maps there
+   are equal to the prototype's).
+3. *A way in below a basin's rim.* The rim is the lowest pass the coarsest map
+   found; the finer maps find lower ones. On map level 1, of about 700 basins per
+   seed, 3 to 5 had a way in under the rim, by up to 9 blocks (the prototype: 2
+   of 156, by 3 and 5). The deepening now works under `rim - min(span / 2, 32
+   blocks)` (`RIM_ALLOWANCE`, chosen, not derived): over 2,160 basins on three
+   seeds, none, by at least 1.6 blocks; on map level 2, 36 basins, none, by at
+   least 23.
+
+A fourth (`climb.rs`): when a seed's course is cut down into a cell that is no
+seed (a repair gave it up) and no node has reached that cell, the cell takes the
+lowest settled neighbour that does not run into it as its way down, instead of
+ending with a height and none. Giving such a seed up as well was tried and
+rejected: the release runs up the whole course, and where a course is flat that
+reaches past the margin, so two windows then disagree. The case occurs in the
+ranges tests (one seed), where a neighbour had reached the cell anyway; the unit
+test of `climb.rs` builds the case by hand on a 6 x 6 grid and goes red without
+the line.
+
+**Open, found while building.** (a) The inland-sea rule as the prototype wrote it
+(the whole disc of about 180 km around the centre on land) never fires: 0 cells
+of 2,304 on each of six seeds. `INLAND_DISC_STEPS` is 6 (about 100 km; the sea
+reaches about 60 km at most, so some 40 km of land stays between it and the
+coast): 57 to 79 inland seas in 2,304 cells, about one per 1,100 km of world.
+How often they should come is the owner's (`provisional.rs`). (b) The basin chance is one constant
+(`BASIN_CHANCE`, 3.9% of the eligible nodes) where the prototype made it depend on
+the aridity; the height may not read the climate. (c) The constant sea share
+`SEA_BIAS` = 0.045 gives 44.8 to 45.6% sea on six seeds (the prototype found 0.039 to
+0.047 by sampling).

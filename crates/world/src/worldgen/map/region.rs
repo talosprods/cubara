@@ -1,0 +1,218 @@
+//! A region: 64 x 64 nodes of one map level, a pure value of `(seed, map level,
+//! region x, region z)` and the regions of the level above around it.
+//!
+//! A region is the middle of a window: the window carries a margin of nodes on
+//! every side so that the climb inside sees the land it needs to see to decide
+//! the same heights, receivers and areas as any other window would (§12.3,
+//! item 4). [`RegionBuilder`] makes regions from regions: it asks for the parent
+//! regions it needs, and keeps them for the length of the builder only. It is a
+//! working value of one caller, not a cache shared between callers (that is the
+//! next part).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use super::basin::Basin;
+use super::land::LandField;
+use super::level::compute_window;
+use super::node::{MapNode, NodeGrid};
+use super::river_line::LineEnv;
+use super::steepness::Steepness;
+use super::{Window, MARGIN, REGION_NODES};
+
+/// A region of one map level.
+#[derive(Clone, Debug)]
+pub struct Region {
+    pub level: usize,
+    pub rx: i64,
+    pub rz: i64,
+    /// The 64 x 64 nodes, row by row from the lowest `z`, and the basins they
+    /// refer to.
+    pub grid: NodeGrid,
+}
+
+impl Region {
+    /// The node at node index `(x, z)` of its level, if the region holds it.
+    pub fn node(&self, x: i64, z: i64) -> Option<&MapNode> {
+        self.grid.get(x, z)
+    }
+
+    /// The region as bytes, in a fixed order and byte order: what is compared
+    /// with the prototype and what is hashed for the pinned fingerprints.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut o = Vec::with_capacity(self.grid.nodes.len() * 64 + 4);
+        for n in &self.grid.nodes {
+            o.extend_from_slice(&n.x.to_le_bytes());
+            o.extend_from_slice(&n.z.to_le_bytes());
+            o.extend_from_slice(&n.key.to_le_bytes());
+            o.extend_from_slice(&n.mid.to_le_bytes());
+            o.extend_from_slice(&n.area.to_le_bytes());
+            for f in [n.mx, n.mz, n.tx, n.tz, n.amp] {
+                o.extend_from_slice(&f.to_le_bytes());
+            }
+            o.extend_from_slice(&n.basin.to_le_bytes());
+            o.push(n.down);
+            o.push(n.flags);
+        }
+        o.extend_from_slice(&(self.grid.basins.len() as u32).to_le_bytes());
+        for b in &self.grid.basins {
+            for v in [b.id as i64, b.base, b.rim, b.floor] {
+                o.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        o
+    }
+
+    /// FNV-1a over [`to_bytes`](Self::to_bytes): the same on every platform, so a
+    /// constant in a test proves three systems agree bit for bit.
+    pub fn fingerprint(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in self.to_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        h
+    }
+}
+
+/// Join `basin` into `list` if it is not there yet; the index plus one.
+fn join_basin(list: &mut Vec<Basin>, basin: &Basin) -> u16 {
+    if let Some(k) = list.iter().position(|q| q.id == basin.id) {
+        return k as u16 + 1;
+    }
+    list.push(*basin);
+    list.len() as u16
+}
+
+/// Makes regions of one seed, parents first, remembering the ones it made.
+pub struct RegionBuilder<S: Steepness> {
+    seed: u64,
+    land: LandField,
+    steep: S,
+    made: BTreeMap<(usize, i64, i64), Arc<Region>>,
+}
+
+impl<S: Steepness> RegionBuilder<S> {
+    pub fn new(seed: u64, steep: S) -> Self {
+        Self {
+            seed,
+            land: LandField::new(seed),
+            steep,
+            made: BTreeMap::new(),
+        }
+    }
+
+    pub fn land(&self) -> &LandField {
+        &self.land
+    }
+
+    pub fn seed(&self) -> u64 {
+        self.seed
+    }
+
+    pub fn steepness(&self) -> &S {
+        &self.steep
+    }
+
+    /// The node at node index `(x, z)` of `level`.
+    pub fn node(&mut self, level: usize, x: i64, z: i64) -> MapNode {
+        let r = REGION_NODES as i64;
+        let region = self.region(level, x.div_euclid(r), z.div_euclid(r));
+        region.grid.nodes[(z.rem_euclid(r) * r + x.rem_euclid(r)) as usize]
+    }
+
+    /// Region `(rx, rz)` of `level`, made from its parents if not made yet.
+    pub fn region(&mut self, level: usize, rx: i64, rz: i64) -> Arc<Region> {
+        if let Some(r) = self.made.get(&(level, rx, rz)) {
+            return r.clone();
+        }
+        let r = Arc::new(self.build(level, rx, rz, MARGIN[level]));
+        self.made.insert((level, rx, rz), r.clone());
+        r
+    }
+
+    /// Region `(rx, rz)` of `level` made from a window of `margin` nodes around
+    /// it, whatever that is: the used margin gives [`region`](Self::region), a
+    /// larger one proves the margin is enough, a smaller one shows it is needed.
+    pub fn build(&mut self, level: usize, rx: i64, rz: i64, margin: usize) -> Region {
+        let window = Window::of_region(level, rx, rz, margin);
+        let g = self.window(&window);
+        let r = REGION_NODES;
+        let mut nodes = Vec::with_capacity(r * r);
+        for j in 0..r {
+            let a = (j + margin) * g.w + margin;
+            nodes.extend_from_slice(&g.nodes[a..a + r]);
+        }
+        let mut basins: Vec<Basin> = Vec::new();
+        for q in nodes.iter_mut() {
+            if q.basin > 0 {
+                q.basin = join_basin(&mut basins, &g.basins[q.basin as usize - 1]);
+            }
+        }
+        Region {
+            level,
+            rx,
+            rz,
+            grid: NodeGrid {
+                x0: rx * r as i64,
+                z0: rz * r as i64,
+                w: r,
+                h: r,
+                nodes,
+                basins,
+            },
+        }
+    }
+
+    /// The nodes of one window, margin and all.
+    pub fn window(&mut self, window: &Window) -> NodeGrid {
+        let parent = if window.level == 0 {
+            None
+        } else {
+            let (qx, qz, qw, qh) = window.parent_rect();
+            Some(self.patch(window.level - 1, qx, qz, qw, qh))
+        };
+        let env = LineEnv {
+            seed: self.seed,
+            land: &self.land,
+            steep: &self.steep,
+        };
+        compute_window(&env, window, parent.as_ref())
+    }
+
+    /// A rectangle of nodes of `level`, assembled from the regions it touches.
+    pub fn patch(&mut self, level: usize, x0: i64, z0: i64, w: usize, h: usize) -> NodeGrid {
+        let mut g = NodeGrid {
+            x0,
+            z0,
+            w,
+            h,
+            nodes: vec![MapNode::default(); w * h],
+            basins: Vec::new(),
+        };
+        let r = REGION_NODES as i64;
+        for rz in z0.div_euclid(r)..=(z0 + h as i64 - 1).div_euclid(r) {
+            for rx in x0.div_euclid(r)..=(x0 + w as i64 - 1).div_euclid(r) {
+                let q = self.region(level, rx, rz);
+                let (xa, xb) = (x0.max(rx * r), (x0 + w as i64).min(rx * r + r));
+                for z in z0.max(rz * r)..(z0 + h as i64).min(rz * r + r) {
+                    let a = ((z - rz * r) * r + xa - rx * r) as usize;
+                    let b = ((z - z0) * w as i64 + xa - x0) as usize;
+                    let k = (xb - xa) as usize;
+                    g.nodes[b..b + k].copy_from_slice(&q.grid.nodes[a..a + k]);
+                    if !q.grid.basins.is_empty() {
+                        for node in &mut g.nodes[b..b + k] {
+                            if node.basin > 0 {
+                                node.basin = join_basin(
+                                    &mut g.basins,
+                                    &q.grid.basins[node.basin as usize - 1],
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        g
+    }
+}
