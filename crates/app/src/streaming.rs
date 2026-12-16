@@ -982,6 +982,47 @@ fn frontier_gap(camera: NodeKey, node: NodeKey) -> Option<i32> {
     )
 }
 
+/// Where a side of the far hole may stand ([`grow_frontier`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lines {
+    /// Whole [`FRONTIER_STEP`]s from the camera's node, single chunks up and
+    /// down: a box that opens round it.
+    FromCamera,
+    /// The grid of nodes this many chunks wide, the selection's coarsest: no
+    /// node lies across a side there, and a strip is made of them.
+    Grid(i32),
+}
+
+impl Lines {
+    /// The line at or before `at` going out along `axis` from `from`, a side
+    /// of the camera's node (`up`: the high one).
+    fn before(self, axis: usize, from: i32, at: i32, up: bool) -> i32 {
+        let out = if up { 1 } else { -1 };
+        match self {
+            Self::FromCamera => {
+                let step = if axis == 1 { 1 } else { FRONTIER_STEP };
+                from + (at - from) / step * step
+            }
+            Self::Grid(wide) => out * (out * at).div_euclid(wide) * wide,
+        }
+    }
+}
+
+/// Whether `node`'s ground is drawn though `node` is not: by a node it lies
+/// in, or by all of the eight that lie in it. A change of detail on its way
+/// -- those stay drawn until `node` replaces them ([`can_unload_each`]) --
+/// and no ground the far terrain has to draw.
+fn drawn_in_its_place<S: BuildHasher>(node: NodeKey, resident: &HashSet<NodeKey, S>) -> bool {
+    let mut up = node;
+    while up.level < ROOT_LEVEL {
+        up = up.parent();
+        if resident.contains(&up) {
+            return true;
+        }
+    }
+    node.level > 0 && node.each_child().all(|c| resident.contains(&c))
+}
+
 /// **The voxels' completed frontier, a side at a time** (#465): the box in
 /// `want` that holds `core` and no node of `missing` outside `kept` -- the
 /// undrawn nodes the search sees and the ones it could not see through --
@@ -1009,17 +1050,33 @@ fn frontier_gap(camera: NodeKey, node: NodeKey) -> Option<i32> {
 /// (cut to `want`): a node is cut on its largest gap, which is its
 /// [`frontier_gap`], never less than the cube's `within`. Where the cube did
 /// not hold the core the hole stood still, and this holds the core: so it
-/// is never the smaller of the two. And it is [`EMPTY`] where the cube is:
-/// under one step.
-fn grow_frontier(camera: NodeKey, kept: ChunkBox, want: ChunkBox, missing: &[NodeKey]) -> ChunkBox {
+/// is never the smaller of the two. And where the camera's node is not in
+/// `kept` it is [`EMPTY`] where the cube is: under one step.
+///
+/// **A node of `kept` nothing is known of holds sides still** (`unknown`:
+/// those of `missing` the search could not see through). What lies behind
+/// one is not known, and a search never turns back on an axis: so it may be
+/// ground past any side but the ones the node lies away from, and only
+/// those may move. (A node of `kept` that is only not drawn yet holds
+/// nothing: what lies behind it has been seen.)
+///
+/// The sides stand on `lines`.
+fn grow_frontier(
+    camera: NodeKey,
+    kept: ChunkBox,
+    want: ChunkBox,
+    (missing, unknown): (&[NodeKey], &[NodeKey]),
+    lines: Lines,
+) -> ChunkBox {
+    let cam = node_box(camera);
+    let holds = kept != EMPTY && contains(kept, cam);
     let within = nearest_frontier_gap(camera, missing.iter().copied());
-    if within / FRONTIER_STEP * FRONTIER_STEP <= 0 {
+    if !holds && within < FRONTIER_STEP {
         return EMPTY;
     }
-    let cam = node_box(camera);
     let core = match kept {
         EMPTY => cam,
-        _ if contains(kept, cam) => kept,
+        _ if holds => kept,
         _ => {
             let both = hull(kept, cam);
             let outside = |n: &NodeKey| {
@@ -1038,6 +1095,20 @@ fn grow_frontier(camera: NodeKey, kept: ChunkBox, want: ChunkBox, missing: &[Nod
         .collect();
     nodes.sort_unstable();
     let mut b = want;
+    for &n in unknown {
+        let nb = node_box(n);
+        if kept == EMPTY || intersect(nb, kept) == EMPTY || frontier_gap(camera, n).is_none() {
+            continue;
+        }
+        for a in 0..3 {
+            if nb.1[a] > cam.0[a] {
+                b.1[a] = core.1[a];
+            }
+            if nb.0[a] < cam.1[a] {
+                b.0[a] = core.0[a];
+            }
+        }
+    }
     for (_, n) in nodes {
         let nb = node_box(n);
         if b == EMPTY {
@@ -1059,12 +1130,11 @@ fn grow_frontier(camera: NodeKey, kept: ChunkBox, want: ChunkBox, missing: &[Nod
                 )
             });
         let Some(a) = cut else { continue };
-        let step = if a == 1 { 1 } else { FRONTIER_STEP };
         if nb.0[a] >= core.1[a] {
-            let at = cam.1[a] + (nb.0[a] - cam.1[a]) / step * step;
+            let at = lines.before(a, cam.1[a], nb.0[a], true);
             b.1[a] = b.1[a].min(at.max(core.1[a]));
         } else {
-            let at = cam.0[a] - (cam.0[a] - nb.1[a]) / step * step;
+            let at = lines.before(a, cam.0[a], nb.1[a], false);
             b.0[a] = b.0[a].max(at.min(core.0[a]));
         }
         if !(0..3).all(|i| b.0[i] < b.1[i]) {
@@ -1664,6 +1734,10 @@ pub struct NodeStreaming {
     /// so far that nothing is left of the hole. Nothing is hidden or given
     /// back then ([`veils`](Self::veils), #465).
     far_outrun: bool,
+    /// Tour only: frames, of them with the search from here, with the hole
+    /// short of the box, and opening; moves of the hole; and the last frame's
+    /// missing nodes outside the hole, and unknown ones in it.
+    pub growth: [u64; 7],
     /// Whether a far terrain draws the ground the voxels do not, as the
     /// last [`voxel_box`](Self::voxel_box) was told: with none drawn -- its
     /// quality off, or none of it in sight of an eye shut in underground --
@@ -1961,6 +2035,7 @@ impl NodeStreaming {
             given: NodeSet::default(),
             far_given: EMPTY,
             far_outrun: false,
+            growth: [0; 7],
             veiled: NodeSet::default(),
             far_draws: false,
             far_cut: Vec::new(),
@@ -2461,24 +2536,39 @@ impl NodeStreaming {
     fn voxel_box_after(&mut self, uploads: usize, eye: [f32; 3]) -> VoxelBox {
         let center = ChunkCoord::from_world_pos(eye);
         let want = node::covered_box_3d(center, self.rings.schedule());
+        let here = [center.x, center.y, center.z];
+        let here = (here, here.map(|v| v + 1));
         let jumped = jumped(self.far_want, center);
+        let kept = intersect(self.far_hole, want);
         if jumped {
             (self.far_opening, self.far_outrun) = (true, false);
             self.far_given = EMPTY;
+        } else if self.far_hole != EMPTY && !contains(kept, here) {
+            // A flight that has left the hole behind is no jump, whether
+            // the box was open or still opening.
+            (self.far_opening, self.far_outrun) = (true, true);
         } else if !self.far_opening && far_hole_starts_over(self.far_hole, want) {
-            // A first frame and a new world open as a jump does; a flight
-            // that has left all of the hole behind is no jump.
+            // A first frame and a new world open as a jump does.
             (self.far_opening, self.far_outrun) = (true, self.far_want != EMPTY);
         }
         let hole = if self.far_opening {
-            let kept = intersect(self.far_hole, want);
-            let frontier = self.frontier(uploads, center, if jumped { EMPTY } else { kept }, want);
             // The hole is the camera's: what a jump keeps of the old one
             // does not hold it. (A camera that walks on while the box
             // opens keeps the hole it has: §9.30 gives what the other way
             // measured.)
+            let mut from = if jumped { EMPTY } else { kept };
+            let mut frontier = self.frontier(uploads, center, from, want);
+            if from != EMPTY && !contains(from, here) && !contains(frontier, here) {
+                // The camera has left the hole, and it cannot follow:
+                // ground is missing between the two. It opens round the
+                // camera again as soon as anything there is drawn.
+                let anew = self.frontier(uploads, center, EMPTY, want);
+                if anew != EMPTY {
+                    (from, frontier) = (EMPTY, anew);
+                }
+            }
             let (hole, opening) = opening_far_hole(
-                if jumped { EMPTY } else { kept },
+                from,
                 want,
                 || frontier,
                 |_| self.drawn_within(uploads, center),
@@ -2489,8 +2579,26 @@ impl NodeStreaming {
             }
             hole
         } else {
-            next_far_hole(self.far_hole, want, |_| self.drawn_within(uploads, center))
+            match next_far_hole(self.far_hole, want, |_| self.drawn_within(uploads, center)) {
+                hole if hole == want => hole,
+                kept => self.into_strip(uploads, center, kept, want),
+            }
         };
+        self.growth[0] += 1;
+        self.growth[1] += u64::from(self.searched == Some(center));
+        self.growth[2] += u64::from(hole != want);
+        self.growth[3] += u64::from(self.far_opening);
+        self.growth[4] += u64::from(hole != self.far_hole);
+        self.growth[5] = self
+            .missing()
+            .iter()
+            .filter(|n| intersect(hole, node_box(**n)) == EMPTY)
+            .count() as u64;
+        self.growth[6] = self
+            .unknown
+            .iter()
+            .filter(|n| intersect(hole, node_box(**n)) != EMPTY)
+            .count() as u64;
         self.far_hole = hole;
         self.far_want = want;
         VoxelBox {
@@ -2688,6 +2796,51 @@ impl NodeStreaming {
         uploads == 0 && strip_drawn(self.search_state(), center, &self.visible, &self.resident)
     }
 
+    /// **The hole `kept` grown into the strip as far as the voxels draw
+    /// it**, each side for itself, a coarsest node at a time
+    /// ([`grow_frontier`]) -- and as it is while a mesh is still on its way
+    /// to the renderer (`uploads`), or before a search from here has
+    /// answered.
+    ///
+    /// The strip used to be handed over whole or not at all, once every node
+    /// the search saw anywhere was drawn and no search was due
+    /// ([`drawn_within`](Self::drawn_within)). A camera at 60 blocks a
+    /// second never had such a moment for seconds on end: the hole lost its
+    /// trailing side at every crossing and gained nothing, until the camera
+    /// had left it, and the voxels round it were drawn under the far
+    /// terrain or not at all.
+    fn into_strip(
+        &self,
+        uploads: usize,
+        center: ChunkCoord,
+        kept: ChunkBox,
+        want: ChunkBox,
+    ) -> ChunkBox {
+        match self.sure.camera {
+            Some(camera) if uploads == 0 && self.searched == Some(center) => grow_frontier(
+                camera,
+                kept,
+                want,
+                (&self.missing(), &self.unknown),
+                Lines::Grid(1 << ROOT_LEVEL),
+            ),
+            _ => kept,
+        }
+    }
+
+    /// The nodes whose ground nothing may be drawing: what the search sees
+    /// and neither it nor anything in its place is drawn
+    /// ([`drawn_in_its_place`]), and what it could not see through,
+    /// whatever is drawn there since: what lies behind is not known yet.
+    fn missing(&self) -> Vec<NodeKey> {
+        self.visible
+            .iter()
+            .filter(|n| !self.resident.contains(n) && !drawn_in_its_place(**n, &self.resident))
+            .chain(&self.unknown)
+            .copied()
+            .collect()
+    }
+
     /// The voxels' completed frontier round the camera (`frontier_box`),
     /// as the last search -- made from `center` -- and what is drawn since
     /// say: nothing while a mesh is still on its way to the renderer
@@ -2707,9 +2860,13 @@ impl NodeStreaming {
         if uploads != 0 || self.searched != Some(center) {
             return EMPTY;
         }
-        let undrawn = self.visible.iter().filter(|n| !self.resident.contains(n));
-        let missing: Vec<NodeKey> = undrawn.chain(&self.unknown).copied().collect();
-        let raw = grow_frontier(camera, kept, want, &missing);
+        let raw = grow_frontier(
+            camera,
+            kept,
+            want,
+            (&self.missing(), &self.unknown),
+            Lines::FromCamera,
+        );
         // What must stay: the hole as it is, where the frontier holds it,
         // else the camera's own node.
         let core = if kept != EMPTY && contains(raw, kept) {
@@ -5080,7 +5237,7 @@ mod tests {
             } else {
                 EMPTY
             };
-            let b = grow_frontier(camera, kept, want, &missing);
+            let b = grow_frontier(camera, kept, want, (&missing, &[]), Lines::FromCamera);
             let within = nearest_frontier_gap(camera, missing.iter().copied());
             if b == EMPTY {
                 assert!(
@@ -5124,10 +5281,13 @@ mod tests {
         let kept = ([5, 5, -1], [12, 8, 2]);
         let want = ([-60, 0, -60], [60, 14, 60]);
         let gap = NodeKey::new(0, [3, 6, 0]);
-        assert_eq!(grow_frontier(camera, kept, want, &[gap]), kept);
+        let grown = |missing: &[NodeKey]| {
+            grow_frontier(camera, kept, want, (missing, &[]), Lines::FromCamera)
+        };
+        assert_eq!(grown(&[gap]), kept);
         // Without it the box holds the hull of both.
         let far = NodeKey::new(0, [30, 6, 0]);
-        let b = grow_frontier(camera, kept, want, &[far]);
+        let b = grown(&[far]);
         assert!(
             contains(b, hull(kept, node_box(camera))) && b.1[0] <= 30,
             "{b:?}"
