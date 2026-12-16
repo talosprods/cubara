@@ -1175,6 +1175,9 @@ pub struct MeshPool {
     next_ticket: u64,
     workers: Vec<JoinHandle<()>>,
     bulletin: Arc<Bulletin>,
+    /// Tour only, never merged: jobs worked, microseconds spent on them, and
+    /// results nobody wanted any more.
+    pub tally: Arc<[AtomicU64; 3]>,
 }
 
 impl MeshPool {
@@ -1202,12 +1205,15 @@ impl MeshPool {
         let bulletin = Arc::new(Bulletin::default());
 
         let cache = Arc::new(ParentCache::default());
+        let tally: Arc<[AtomicU64; 3]> = Arc::default();
+        let tallied = Arc::clone(&tally);
         let workers = (0..workers)
             .map(|_| {
                 let jobs = Arc::clone(&job_rx);
                 let bulletin = Arc::clone(&bulletin);
                 let cache = Arc::clone(&cache);
                 let results = result_tx.clone();
+                let tally = Arc::clone(&tallied);
                 std::thread::Builder::new()
                     .name("cubara-mesher".into())
                     .spawn(move || {
@@ -1267,6 +1273,7 @@ impl MeshPool {
                             };
                             // The regions this reads are made here, on a worker, from
                             // the node's own area (the eye's list goes on after).
+                            let began = std::time::Instant::now();
                             world.prepare_node(node);
                             let mut built = build_node_shared(
                                 &world, &registry, &*layer_of, node, blocks, &cache,
@@ -1276,6 +1283,9 @@ impl MeshPool {
                                     &world, &registry, &*layer_of, node, blocks, &cache,
                                 );
                             }
+                            tally[0].fetch_add(1, Ordering::Relaxed);
+                            tally[1]
+                                .fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
                             if results.send((ticket, built)).is_err() {
                                 return; // caller gone
                             }
@@ -1292,12 +1302,20 @@ impl MeshPool {
             next_ticket: 0,
             workers,
             bulletin,
+            tally,
         }
     }
 
     /// How many worker threads the pool runs: what it was made with.
     pub fn workers(&self) -> usize {
         self.workers.len()
+    }
+
+    /// Tour only: workers, jobs waiting, then [`tally`](Self::tally).
+    pub fn tally(&self) -> [u64; 5] {
+        let t = |i: usize| self.tally[i].load(Ordering::Relaxed);
+        let waiting = self.bulletin.pending.load(Ordering::Relaxed) as u64;
+        [self.workers.len() as u64, waiting, t(0), t(1), t(2)]
     }
 
     /// Queue `node` for meshing against the `world` snapshot, `registry` and
@@ -1378,6 +1396,8 @@ impl MeshPool {
             if self.in_flight.get(&built.node) == Some(&ticket) {
                 self.in_flight.remove(&built.node);
                 done.push(built);
+            } else {
+                self.tally[2].fetch_add(1, Ordering::Relaxed);
             }
         }
         done

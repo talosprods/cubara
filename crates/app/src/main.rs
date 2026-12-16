@@ -1974,9 +1974,10 @@ fn main() {
             }
         });
 
-    let tour = args.iter().position(|a| a == "--tour").map(|i| {
-        tour::Tour::new(args.get(i + 1).expect("--tour needs a file"))
-    });
+    let tour = args
+        .iter()
+        .position(|a| a == "--tour")
+        .map(|i| tour::Tour::new(args.get(i + 1).expect("--tour needs a file")));
     let mut app = App {
         _profiler: Profiler::init(),
         connect_to,

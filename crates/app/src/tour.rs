@@ -27,10 +27,16 @@ impl Path {
     pub fn load(file: &str) -> Self {
         let text = std::fs::read_to_string(file).expect("--tour: the file can be read");
         let mut lines = text.lines();
-        let dt = lines.next().and_then(|l| l.trim().parse().ok()).expect("--tour: seconds a row");
+        let dt = lines
+            .next()
+            .and_then(|l| l.trim().parse().ok())
+            .expect("--tour: seconds a row");
         let rows = lines
             .map(|l| {
-                let v: Vec<f64> = l.split_whitespace().map(|w| w.parse().expect("a number")).collect();
+                let v: Vec<f64> = l
+                    .split_whitespace()
+                    .map(|w| w.parse().expect("a number"))
+                    .collect();
                 [v[0], v[1], v[2], v[3], v[4], v[5]]
             })
             .collect();
@@ -49,7 +55,9 @@ impl Path {
         let row = |j: i64| &self.rows[j.clamp(0, last) as usize];
         std::array::from_fn(|c| {
             let (a, b, d, e) = (row(i - 1)[c], row(i)[c], row(i + 1)[c], row(i + 2)[c]);
-            b + 0.5 * k * (d - a + k * (2.0 * a - 5.0 * b + 4.0 * d - e + k * (3.0 * (b - d) + e - a)))
+            b + 0.5
+                * k
+                * (d - a + k * (2.0 * a - 5.0 * b + 4.0 * d - e + k * (3.0 * (b - d) + e - a)))
         })
     }
 
@@ -61,14 +69,23 @@ impl Path {
     /// The look and the bank at the row nearest `eye`.
     pub fn look_near(&self, eye: [f32; 3]) -> (glam::Vec3, f32) {
         let far = |r: &[f64; 6]| (0..3).map(|c| (r[c] - eye[c] as f64).powi(2)).sum::<f64>();
-        let r = self.rows.iter().min_by(|a, b| far(a).total_cmp(&far(b))).expect("rows");
+        let r = self
+            .rows
+            .iter()
+            .min_by(|a, b| far(a).total_cmp(&far(b)))
+            .expect("rows");
         (look(r), r[5] as f32)
     }
 }
 
 fn look(r: &[f64; 6]) -> glam::Vec3 {
     let (yaw, pitch) = (r[3], r[4]);
-    glam::dvec3(yaw.cos() * pitch.cos(), pitch.sin(), yaw.sin() * pitch.cos()).as_vec3()
+    glam::dvec3(
+        yaw.cos() * pitch.cos(),
+        pitch.sin(),
+        yaw.sin() * pitch.cos(),
+    )
+    .as_vec3()
 }
 
 /// The bank the next frame is drawn with.
@@ -95,7 +112,11 @@ pub struct Tour {
 
 impl Tour {
     pub fn new(file: &str) -> Self {
-        Self { path: Path::load(file), phase: Phase::Spectate, take_over: false }
+        Self {
+            path: Path::load(file),
+            phase: Phase::Spectate,
+            take_over: false,
+        }
     }
 
     pub fn flying(&self) -> bool {
@@ -130,7 +151,12 @@ impl Tour {
                 t = *at;
                 if t >= self.path.seconds() || self.take_over {
                     let p = self.path.at(t);
-                    log::info!("TOUR: over to the player at {:.0} {:.0} {:.0}", p[0], p[1], p[2]);
+                    log::info!(
+                        "TOUR: over to the player at {:.0} {:.0} {:.0}",
+                        p[0],
+                        p[1],
+                        p[2]
+                    );
                     game.tour_command(&format!("tp {:.1} {:.1} {:.1}", p[0], p[1], p[2]));
                     game.tour_command("gamemode creative");
                     game.tour_command("gamemode spectator");
@@ -153,8 +179,15 @@ impl Tour {
             Phase::Done => return,
         }
         let r = self.path.at(t);
-        game.tour_pose = Some(CameraPose { eye: glam::dvec3(r[0], r[1], r[2]), look_dir: look(&r) });
-        let ease = if matches!(self.phase, Phase::HandOver(_)) { 0.0 } else { 1.0 };
+        game.tour_pose = Some(CameraPose {
+            eye: glam::dvec3(r[0], r[1], r[2]),
+            look_dir: look(&r),
+        });
+        let ease = if matches!(self.phase, Phase::HandOver(_)) {
+            0.0
+        } else {
+            1.0
+        };
         bank(r[5] as f32 * ease);
     }
 }

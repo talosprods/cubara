@@ -2103,7 +2103,10 @@ pub(crate) fn pose(flight: &Flight, eye: [f32; 3]) -> CameraPose {
     if let Some(p) = crate::tour::path() {
         let (look_dir, bank) = p.look_near(eye);
         crate::tour::bank(bank);
-        return CameraPose { eye: glam::Vec3::from(eye).as_dvec3(), look_dir };
+        return CameraPose {
+            eye: glam::Vec3::from(eye).as_dvec3(),
+            look_dir,
+        };
     }
     CameraPose {
         eye: glam::Vec3::from(eye).as_dvec3(),
@@ -2355,6 +2358,8 @@ pub fn fly_with(
     let start = Instant::now();
     let mut next_frame = start;
     let mut next_keep = 0.0;
+    let mut next_look = 0.0;
+    let mut tally = [0u64; 5];
     // The real-time pass's clock: the detail swaps slide by the time each
     // frame really took, as in the game (#380 decision 4).
     let mut last_t = 0.0f32;
@@ -2422,6 +2427,40 @@ pub fn fly_with(
                     keeper.keep(f, true, &recent[at - 1]);
                 }
             }
+        }
+        if t >= next_look {
+            // One line a second: what the voxels round the eye have (tour only).
+            next_look += 1.0;
+            let (resident, held, meshing, visible) = live.nodes.counts();
+            let level = live.nodes.drawn_per_level();
+            let (hole, want) = live.nodes.far_boxes();
+            let side = |b: ([i32; 3], [i32; 3])| {
+                let c = [0, 1, 2].map(|i| (eye[i] / 16.0).floor() as i32);
+                format!(
+                    "x -{}+{} y -{}+{} z -{}+{}",
+                    c[0] - b.0[0],
+                    b.1[0] - c[0],
+                    c[1] - b.0[1],
+                    b.1[1] - c[1],
+                    c[2] - b.0[2],
+                    b.1[2] - c[2]
+                )
+            };
+            let now = live.nodes.tally();
+            let [workers, waiting, jobs, busy, wasted] = now;
+            log::info!(
+                "VOX t {t:.1}: resident {resident} {level:?} held {held} meshing {meshing} \
+                 visible {visible} uploads {} | jobs {} at {:.1} ms, unwanted {}, waiting \
+                 {waiting}, busy {:.0}% | hole {} | want {}",
+                live.renderer.uploads_pending(),
+                jobs - tally[2],
+                (busy - tally[3]) as f64 / 1e3 / (jobs - tally[2]).max(1) as f64,
+                wasted - tally[4],
+                (busy - tally[3]) as f64 / 1e4 / workers as f64,
+                side(hole),
+                side(want)
+            );
+            tally = now;
         }
         if t >= next_keep {
             let (resident, held, meshing, visible) = live.nodes.counts();

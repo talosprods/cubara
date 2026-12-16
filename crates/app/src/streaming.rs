@@ -3022,6 +3022,16 @@ impl NodeStreaming {
         self.blocks
     }
 
+    /// The mesh workers' tally (tour only: a log).
+    pub fn tally(&self) -> [u64; 5] {
+        self.mesh_pool.tally()
+    }
+
+    /// The far hole and the box the voxels want, in chunks (tour only: a log).
+    pub fn far_boxes(&self) -> (ChunkBox, ChunkBox) {
+        (self.far_hole, self.far_want)
+    }
+
     /// The box, in blocks, every node of which is drawn now, and the box the
     /// nodes draw once loaded ([`voxel_box`](Self::voxel_box)); `None` while
     /// the two agree. Where they differ, the far terrain stands in for nodes
