@@ -274,7 +274,13 @@ pub fn voxel_hole(eye: [f32; 3]) -> Hole {
 /// The renderer's form of a patch's faces: the same rectangles, field for
 /// field (the render crate does not know the world crate, Rule 3).
 pub fn to_far_faces(p: &PatchHeights) -> Vec<FarFace> {
-    p.faces
+    far_faces_of(&p.faces)
+}
+
+/// [`to_far_faces`] of any faces of a patch: its resting ones, or those it
+/// stands in with ([`PatchHeights::faces_standing_in`]).
+pub fn far_faces_of(faces: &[far::Face]) -> Vec<FarFace> {
+    faces
         .iter()
         .map(|f| FarFace {
             dir: match f.dir {
@@ -294,6 +300,7 @@ pub fn to_far_faces(p: &PatchHeights) -> Vec<FarFace> {
             mix: f.mix,
             open: f.open,
             trees: f.trees,
+            water: f.water,
         })
         .collect()
 }
@@ -353,7 +360,6 @@ pub struct VoxelBox {
 
 impl VoxelBox {
     /// A box whose nodes are all drawn.
-    #[cfg(test)]
     pub fn settled(hole: Hole) -> Self {
         Self {
             wanted: hole,
@@ -421,14 +427,21 @@ fn finest_patches_between(outer: Hole, inner: Hole) -> Vec<PatchKey> {
 /// it at its own selection -- finer the nearer the eye.
 fn standin_possible(voxels: VoxelBox) -> bool {
     let (lo, hi) = far::ground_range();
-    let (w, d) = (voxels.wanted, voxels.drawn);
-    let a_strip = [0, 2]
-        .iter()
-        .all(|&a| d.min[a] == w.min[a] || d.max[a] == w.max[a]);
-    a_strip
+    a_strip(voxels)
         && [voxels.wanted, voxels.drawn]
             .iter()
             .all(|b| b.min[1] < lo && hi <= b.max[1])
+}
+
+/// Whether what the voxels do not draw yet is a **strip**, what a move of
+/// their box gains on the side it moved to: on each ground axis `drawn`
+/// still reaches one of `wanted`'s two sides. A box opening from nothing
+/// round the camera (a first frame, a jump) reaches neither.
+fn a_strip(voxels: VoxelBox) -> bool {
+    let (w, d) = (voxels.wanted, voxels.drawn);
+    [0, 2]
+        .iter()
+        .all(|&a| d.min[a] == w.min[a] || d.max[a] == w.max[a])
 }
 
 /// **The far terrain's stand-in for the strip** (`docs/PHASE3_ARCHITECTURE.md`
@@ -500,6 +513,113 @@ pub fn standin_faces(patch: &PatchHeights, voxels: VoxelBox) -> Vec<FarFace> {
         .collect()
 }
 
+/// How a drawn far patch stands in for something finer that is not drawn
+/// yet ([`stands_in`]), and which of its quads do ([`raises`](Self::raises)).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StandsIn {
+    /// For its own finer patches, which the selection wants and which are
+    /// not generated yet (#262's rule keeps it drawn): every quad of it on
+    /// the far terrain's own ground. `Some` for a patch with ground in the
+    /// voxels' box: of that ground only a strip's quads stand in, and
+    /// `drawn` is `wanted` when no strip waits.
+    Finer(Option<VoxelBox>),
+    /// For the voxels' nodes of the strip their box gained, before the
+    /// strip's level-3 stand-in is generated (§9.11): its quads in the
+    /// strip of this box.
+    Strip(VoxelBox),
+}
+
+impl StandsIn {
+    /// Whether the quad `(i, j)` of the patch `key` is one that stands in:
+    /// drawn on its envelope ([`PatchHeights::faces_standing_in`]).
+    ///
+    /// **Never a quad inside the sides of the hole the far terrain is drawn
+    /// with.** There the renderer leaves a quad to the voxels by the height
+    /// of its top (`cubara_render::far::join`: its middle inside the box's
+    /// sides, its top between the box's floor and ceiling). A quad whose
+    /// ground lies under the floor is the far terrain's to draw, and raised
+    /// over the floor it was left to voxels that are not there: one saw
+    /// through the ground after a jump, until the box had opened past it.
+    pub fn raises(self, key: PatchKey, i: i32, j: i32) -> bool {
+        let [ox, oz] = key.origin().map(|o| o as f64);
+        let quad = key.quad() as f64;
+        let at = [ox + i as f64 * quad, oz + j as f64 * quad];
+        // Any of its ground in the box the voxels want, and not the part of
+        // it they draw: a quad wider than the strip's edge lines stands in
+        // whole.
+        let in_strip = |v: VoxelBox| {
+            v.wanted != v.drawn && overlaps(v.wanted, at, quad) && !holds_middle(v.drawn, at, quad)
+        };
+        match self {
+            StandsIn::Finer(None) => true,
+            StandsIn::Finer(Some(v)) => !holds_middle(v.wanted, at, quad) || in_strip(v),
+            StandsIn::Strip(v) => in_strip(v),
+        }
+    }
+}
+
+/// Whether the middle of the square of ground from `(x, z)` to
+/// `(x + side, z + side)` is inside `hole`'s sides: whose ground the
+/// renderer takes the square for (`cubara_render::far::join`).
+fn holds_middle(hole: Hole, [x, z]: [f64; 2], side: f64) -> bool {
+    let (x, z) = (x + side / 2.0, z + side / 2.0);
+    hole.min[0] < x && x < hole.max[0] && hole.min[2] < z && z < hole.max[2]
+}
+
+/// Whether the square of ground from `(x, z)` to `(x + side, z + side)` has
+/// ground inside `hole` (edges excluded).
+fn overlaps(hole: Hole, [x, z]: [f64; 2], side: f64) -> bool {
+    hole.min[0] < x + side && x < hole.max[0] && hole.min[2] < z + side && z < hole.max[2]
+}
+
+/// **Whether the drawn far patch `key` stands in for something finer, and
+/// how** (issue #478; the one place it is decided). `wanted` is the
+/// selection, `hole` the box the far terrain is holed at ([`far_stand`]),
+/// `voxels` the voxels' box.
+///
+/// - A drawn patch the selection does not want, with a patch under it that
+///   the selection does want, is drawn in place of finer ones still being
+///   generated ([`draw_set`]): [`StandsIn::Finer`]. Any other patch the
+///   selection does not want rests: the finer one of a late merge (a
+///   wanted patch over it, §9.14), or one about to leave.
+/// - While the voxels' box has moved and the far terrain is still holed at
+///   the box they draw, the strip's level-3 stand-in is not there
+///   ([`far_stand`]) and the far terrain draws the strip with its own
+///   quads: [`StandsIn::Strip`] for a patch with ground in it.
+/// - **While the box opens from nothing there is no strip** ([`a_strip`]):
+///   after a jump nothing has been drawn from this eye that a lower quad
+///   could take away, so over the voxels' box the far terrain rests.
+///
+/// `None` at rest: every drawn patch wanted, the far terrain holed at the
+/// box the voxels want.
+pub fn stands_in(
+    key: PatchKey,
+    wanted: &HashSet<PatchKey>,
+    hole: Hole,
+    voxels: VoxelBox,
+) -> Option<StandsIn> {
+    let strip_waits = voxels.wanted != voxels.drawn && hole == voxels.drawn && a_strip(voxels);
+    let at = key.origin().map(|o| o as f64);
+    let size = key.size() as f64;
+    let in_box = overlaps(voxels.wanted, at, size);
+    if !wanted.contains(&key) {
+        // Only for a patch drawn late, so the walk over the selection is
+        // not a resting frame's.
+        let under =
+            |w: &PatchKey| w.level < key.level && ancestors(*w, key.level).last() == Some(key);
+        if !wanted.iter().any(under) {
+            return None;
+        }
+        let voxels = if strip_waits {
+            voxels
+        } else {
+            VoxelBox::settled(voxels.wanted)
+        };
+        return Some(StandsIn::Finer(in_box.then_some(voxels)));
+    }
+    (strip_waits && in_box && !within(voxels.drawn, at, size)).then_some(StandsIn::Strip(voxels))
+}
+
 /// **The voxel level the stand-in draws the strip as**: the coarsest, the
 /// level of the nodes a strip gains (`node::covered_box_3d` moves the box a
 /// coarsest node on). The finest far level's quads are its cells (§9.8),
@@ -557,6 +677,43 @@ pub fn standin_trees<'a>(
         .collect();
     crate::streaming::tree_placements(&trees)
 }
+
+/// The most patches that begin to stand in on one frame
+/// ([`FarStreaming::restand`]). **Chosen, not derived**: the frame the
+/// voxels' box moves starts 52 at once, some 2 ms of meshing on the M3
+/// (§9.28). Measured on the x10 slow flight, one run each: 12 and 24 read
+/// one FLICKER frame (1 px), 36 and unbudgeted read none -- 36 is the
+/// smallest that does, and it takes that frame down to some 1.4 ms.
+const STARTS_PER_FRAME: usize = 36;
+
+/// Whether a patch that stood as `was` and is to stand as `now` **begins**
+/// to stand in: a start, which may wait a frame ([`schedule_starts`]). One
+/// that stands in already and is to with other quads may not: the box moved,
+/// and what the patch raises has to leave the hole in that same frame
+/// ([`StandsIn::raises`]).
+fn starts(was: Option<StandsIn>, now: Option<StandsIn>) -> bool {
+    was.is_none() && now.is_some()
+}
+
+/// **Which of the patches that are to start standing in start this frame**:
+/// the `budget` nearest the eye (the patch's centre; the key breaks a tie),
+/// nearest first. The rest are asked again next frame.
+fn schedule_starts(keys: &[PatchKey], eye: [f64; 3], budget: usize) -> Vec<PatchKey> {
+    let distance = |k: &PatchKey| {
+        let [ox, oz] = k.origin().map(|o| o as f64);
+        let half = k.size() as f64 / 2.0;
+        (ox + half - eye[0]).powi(2) + (oz + half - eye[2]).powi(2)
+    };
+    let mut order: Vec<PatchKey> = keys.to_vec();
+    order.sort_by(|a, b| distance(a).total_cmp(&distance(b)).then(a.cmp(b)));
+    order.truncate(budget);
+    order
+}
+
+/// How many levels above a patch asked for a drawn patch is looked for, to
+/// work its envelope out ahead of the standing in. **Chosen, not derived**:
+/// the patch's parent, and the levels a late merge skips.
+const ENVELOPE_AHEAD_LEVELS: u32 = 3;
 
 /// Every coarser patch holding `key`, up to `top_level`.
 fn ancestors(key: PatchKey, top_level: u32) -> impl Iterator<Item = PatchKey> {
@@ -704,7 +861,20 @@ type Job = (
 struct Queues {
     now: VecDeque<Job>,
     ahead: VecDeque<Job>,
+    /// Patches that are to stand in and need their envelope worked out
+    /// ([`far::envelope_of`]): before any patch, a stand-in is late already.
+    envelopes: VecDeque<EnvelopeJob>,
     closed: bool,
+}
+
+/// One patch's envelope to work out: the generation it was asked for in,
+/// the world, the patch.
+type EnvelopeJob = (u64, WorldGen, PatchKey);
+
+/// What a worker does next.
+enum Work {
+    Patch(Box<Job>),
+    Envelope(EnvelopeJob),
 }
 
 impl Queues {
@@ -751,6 +921,7 @@ impl Queues {
     fn clear(&mut self) {
         self.now.clear();
         self.ahead.clear();
+        self.envelopes.clear();
     }
 }
 
@@ -759,6 +930,9 @@ impl Queues {
 struct Pool {
     queues: Arc<(Mutex<Queues>, Condvar)>,
     done: Receiver<(u64, PatchHeights, PreparedPatch, Vec<TreeSite>)>,
+    /// The envelopes worked out ([`Work::Envelope`]): generation, patch,
+    /// [`far::envelope_of`].
+    enveloped: Receiver<(u64, PatchKey, Vec<i32>)>,
     _workers: Vec<std::thread::JoinHandle<()>>,
 }
 
@@ -774,16 +948,30 @@ impl Pool {
         assert!(workers >= 1, "a far pool with no workers never generates");
         let queues = Arc::new((Mutex::new(Queues::default()), Condvar::new()));
         let (done_tx, done) = std::sync::mpsc::channel();
+        let (enveloped_tx, enveloped) = std::sync::mpsc::channel();
         let _workers = (0..workers)
             .map(|_| {
                 let queues = Arc::clone(&queues);
                 let done = done_tx.clone();
+                let enveloped = enveloped_tx.clone();
                 std::thread::Builder::new()
                     .name("cubara-far".into())
                     .spawn(move || {
-                        while let Some((generation, gen, key, blocks, far_trees)) =
-                            next_job(&queues)
-                        {
+                        while let Some(work) = next_job(&queues) {
+                            let (generation, gen, key, blocks, far_trees) = match work {
+                                Work::Patch(job) => *job,
+                                Work::Envelope((generation, gen, key)) => {
+                                    // As slow as the patch it belongs to.
+                                    let mut envelope = far::envelope_of(&gen, key);
+                                    for _ in 1..slow {
+                                        envelope = far::envelope_of(&gen, key);
+                                    }
+                                    if enveloped.send((generation, key, envelope)).is_err() {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                            };
                             // The upload made ready here too: sorting and
                             // walking a patch's faces is a worker's job,
                             // not the frame's (#454) -- and so are the
@@ -809,6 +997,7 @@ impl Pool {
         Self {
             queues,
             done,
+            enveloped,
             _workers,
         }
     }
@@ -833,6 +1022,11 @@ impl Pool {
         self.with_queues(|q| q.promote(key));
     }
 
+    /// Work out `job`'s patch's envelope, before anything else queued.
+    fn ask_envelope(&self, job: EnvelopeJob) {
+        self.with_queues(|q| q.envelopes.push_back(job));
+    }
+
     /// [`Queues::cancel`]: the jobs for `keys` not taken yet, forgotten.
     fn cancel(&self, keys: &[PatchKey]) -> Vec<PatchKey> {
         if keys.is_empty() {
@@ -855,17 +1049,21 @@ impl Drop for Pool {
     }
 }
 
-/// A worker's next job: the oldest urgent one, else the oldest prefetch,
+/// A worker's next job: an envelope to work out, else the oldest urgent
+/// patch, else the oldest prefetch,
 /// waiting for one; `None` once the pool is closed.
-fn next_job(queues: &(Mutex<Queues>, Condvar)) -> Option<Job> {
+fn next_job(queues: &(Mutex<Queues>, Condvar)) -> Option<Work> {
     let (lock, wake) = queues;
     let mut q = lock.lock().expect("far queues");
     loop {
         if q.closed {
             return None;
         }
+        if let Some(job) = q.envelopes.pop_front() {
+            return Some(Work::Envelope(job));
+        }
         if let Some(job) = q.take() {
-            return Some(job);
+            return Some(Work::Patch(Box::new(job)));
         }
         q = wake.wait(q).expect("far queues");
     }
@@ -930,6 +1128,9 @@ struct FarPlan {
     slack: f64,
     /// The last selection.
     wanted: HashSet<PatchKey>,
+    /// Counts every change of `wanted`: what [`FarStreaming::restand`]
+    /// compares to know the selection moved.
+    wanted_version: u64,
     /// Where the eye was when the prefetch was last worked out, and every
     /// patch it walked: the ones it keeps and the ones it splits
     /// ([`ahead_view`]).
@@ -983,6 +1184,7 @@ impl FarPlan {
             selected_at: None,
             slack: 0.0,
             wanted: HashSet::new(),
+            wanted_version: 0,
             ahead_at: None,
             ahead: HashSet::new(),
             hole: None,
@@ -1008,6 +1210,7 @@ impl FarPlan {
         self.in_flight.clear();
         self.selected_at = None;
         self.wanted.clear();
+        self.wanted_version += 1;
         self.ahead_at = None;
         self.ahead.clear();
         self.ring.clear();
@@ -1050,6 +1253,11 @@ impl FarPlan {
     /// The heights of a generated patch still held.
     fn patch(&self, key: PatchKey) -> Option<&PatchHeights> {
         self.heights.get(&key)
+    }
+
+    /// The heights of a generated patch still held, to fill in its envelope.
+    fn patch_mut(&mut self, key: PatchKey) -> Option<&mut PatchHeights> {
+        self.heights.get_mut(&key)
     }
 
     /// The hole the far terrain is drawn with now ([`step`](Self::step)).
@@ -1251,6 +1459,7 @@ impl FarPlan {
             self.selected_at = Some(eye);
             self.ahead_at = Some(eye);
             self.wanted.clear();
+            self.wanted_version += 1;
             self.ahead.clear();
             self.drawn_to = 0.0;
             step.leave = drawn.into_iter().collect();
@@ -1361,7 +1570,11 @@ impl FarPlan {
                 .collect();
             cancel.sort();
             step.cancel = cancel;
-            self.wanted = wanted.into_iter().collect();
+            let wanted: HashSet<PatchKey> = wanted.into_iter().collect();
+            if wanted != self.wanted {
+                self.wanted = wanted;
+                self.wanted_version += 1;
+            }
         }
         step
     }
@@ -1471,6 +1684,29 @@ pub struct FarStreaming {
     /// ([`prepare_patch`]), for as long as the plan holds the patch: it can
     /// arrive, leave and arrive again, and the main thread only writes.
     uploads: Uploads,
+    /// The drawn patches standing in for something finer ([`stands_in`]),
+    /// and how: uploaded with the faces they stand in with instead of their
+    /// resting ones. Empty at rest.
+    standing_in: HashMap<PatchKey, StandsIn>,
+    /// What [`restand`](Self::restand) last looked at and found settled: the
+    /// selection's version, the hole, the voxels' box and `revision`. The
+    /// same again means the same answer, and the walk over the slots is not
+    /// made -- at rest it costs nothing.
+    restood: Option<(u64, Hole, VoxelBox, u64)>,
+    /// Counts what changes which patches are drawn or have their envelope:
+    /// arrivals, departures, an envelope that came.
+    revision: u64,
+    /// How often [`stands_in`] was asked, for the test that a resting
+    /// frame asks never.
+    #[cfg(test)]
+    stands_in_asked: u64,
+    /// Patches whose envelope a worker is working out ([`restand`](Self::restand)):
+    /// asked for once, when the patch is first to stand in.
+    enveloping: HashSet<PatchKey>,
+    /// Patches no worker is asked for, so a test can hold a stand-in back
+    /// (`strip_standin`): asked for and cancelled again on every frame.
+    #[cfg(test)]
+    withheld: HashSet<PatchKey>,
     /// The blocks the stand-in's trees grow from ([`with_trees`](Self::with_trees)):
     /// `None`, no trees.
     blocks: Option<TerrainBlocks>,
@@ -1535,6 +1771,14 @@ impl FarStreaming {
             plan: FarPlan::new(quality, FAR_VIEW_RADIUS),
             slots: HashMap::new(),
             standin_slots: HashMap::new(),
+            standing_in: HashMap::new(),
+            enveloping: HashSet::new(),
+            restood: None,
+            revision: 0,
+            #[cfg(test)]
+            stands_in_asked: 0,
+            #[cfg(test)]
+            withheld: HashSet::new(),
             uploads: Uploads::default(),
             blocks: None,
             trees: HashMap::new(),
@@ -1603,6 +1847,9 @@ impl FarStreaming {
     /// A different world -- New World, a load, joining a server: drop every
     /// patch, drawn or generating, and start again from `seed`.
     pub fn reset(&mut self, seed: u64, renderer: &mut Renderer) {
+        self.standing_in.clear();
+        self.enveloping.clear();
+        self.restood = None;
         for (_, slot) in self.slots.drain().chain(self.standin_slots.drain()) {
             renderer.far_remove(slot);
         }
@@ -1619,7 +1866,7 @@ impl FarStreaming {
     /// Nothing generating, and the selection up to date with what has
     /// arrived (`crate::flight`).
     pub fn settled(&self) -> bool {
-        self.plan.settled()
+        self.plan.settled() && self.enveloping.is_empty()
     }
 
     /// **Whether the far terrain takes over the ground of `node`**, a voxel
@@ -1704,6 +1951,36 @@ impl FarStreaming {
         self.plan.reselect();
     }
 
+    /// Never generate `keys` (or generate them again once this is called
+    /// with fewer): what holds a stand-in back in a test.
+    #[cfg(test)]
+    pub fn withhold(&mut self, keys: impl IntoIterator<Item = PatchKey>) {
+        self.withheld = keys.into_iter().collect();
+    }
+
+    /// How many times [`stands_in`] was asked, in all.
+    #[cfg(test)]
+    pub fn stands_in_asked(&self) -> u64 {
+        self.stands_in_asked
+    }
+
+    /// How many patches held have their envelope worked out: none at rest.
+    #[cfg(test)]
+    pub fn envelopes_held(&self) -> usize {
+        self.plan
+            .heights
+            .values()
+            .filter(|p| p.has_envelope())
+            .count()
+    }
+
+    /// How many drawn patches stand in on their envelope now
+    /// ([`stands_in`]).
+    #[cfg(test)]
+    pub fn standing_in(&self) -> usize {
+        self.standing_in.len()
+    }
+
     /// Bring the far terrain in line with the camera at `eye` and the
     /// voxels' box: take in what has been generated, work the selection out
     /// again if the eye has moved or new patches arrived, ask for what is
@@ -1735,6 +2012,17 @@ impl FarStreaming {
             }
             self.plan.take(patch);
         }
+        while let Ok((generation, key, envelope)) = self.pool.enveloped.try_recv() {
+            if generation != self.generation {
+                continue;
+            }
+            self.enveloping.remove(&key);
+            self.revision += 1;
+            // A patch that left meanwhile has no use for it.
+            if let Some(patch) = self.plan.patch_mut(key) {
+                patch.envelope = envelope;
+            }
+        }
         laps.lap(Phase::FarArrivals);
         if !self.density_told {
             let density = self.far_trees.map(cubara_world::far_trees::density);
@@ -1748,7 +2036,8 @@ impl FarStreaming {
         });
         let eye64 = eye.map(|v| v as f64);
         let slots = &self.slots;
-        let step = self.plan.step(eye64, renderer.size().1, voxels, || {
+        #[cfg_attr(not(test), allow(unused_mut))]
+        let mut step = self.plan.step(eye64, renderer.size().1, voxels, || {
             slots.keys().copied().collect()
         });
         self.uploads.follow(&self.plan);
@@ -1811,10 +2100,35 @@ impl FarStreaming {
             Count::FarAsks,
             (step.promote.len() + step.request.len() + step.prefetch.len()) as u64,
         );
+        #[cfg(test)]
+        {
+            let mut kept = Vec::new();
+            for list in [&mut step.promote, &mut step.request, &mut step.prefetch] {
+                let (held, rest): (Vec<_>, Vec<_>) =
+                    list.drain(..).partition(|k| self.withheld.contains(k));
+                *list = rest;
+                kept.extend(held);
+            }
+            self.plan.cancelled(&kept);
+        }
         // What no worker has taken of what is of no use any more is not
         // generated (#465).
         let cancelled = self.pool.cancel(&step.cancel);
         self.plan.cancelled(&cancelled);
+        // **A drawn patch finer ones are asked for under is about to stand
+        // in** (#478): its envelope is worked out now, ahead of them, so
+        // that it is there when the selection stops wanting the patch.
+        // Only what is asked for this frame is looked at: nothing at rest.
+        for key in step.request.iter().chain(&step.prefetch) {
+            for above in ancestors(*key, key.level + ENVELOPE_AHEAD_LEVELS) {
+                if self.plan.patch(above).is_some_and(|p| !p.has_envelope())
+                    && self.slots.contains_key(&above)
+                    && self.enveloping.insert(above)
+                {
+                    self.pool.ask_envelope((self.generation, self.gen, above));
+                }
+            }
+        }
         for key in step.promote {
             self.pool.promote(key);
         }
@@ -1831,7 +2145,9 @@ impl FarStreaming {
             );
         }
         laps.lap(Phase::FarAsks);
+        self.revision += (step.leave.len() + step.arrive.len()) as u64;
         for key in step.leave {
+            self.standing_in.remove(&key);
             if let Some(slot) = self.slots.remove(&key) {
                 laps.count(Count::FarFreed, 1);
                 renderer.far_remove(slot);
@@ -1864,7 +2180,112 @@ impl FarStreaming {
                 None => {}
             }
         }
+        self.restand(renderer, eye64, voxels, hole, laps);
         laps.lap(Phase::FarInserts);
+    }
+
+    /// **Draw every patch that stands in on its envelope, and every one
+    /// that no longer does at rest again** (issue #478): each drawn patch
+    /// whose [`stands_in`] changed is uploaded again with the faces for it
+    /// ([`PatchHeights::faces_standing_in`], or its resting upload) and its
+    /// old slot freed, in this frame -- never a frame of neither. At rest
+    /// nothing stands in and nothing changed: no upload, and the renderer
+    /// draws what it drew.
+    fn restand(
+        &mut self,
+        renderer: &mut Renderer,
+        eye: [f64; 3],
+        voxels: VoxelBox,
+        hole: Hole,
+        laps: &mut impl Laps,
+    ) {
+        // Nothing it reads has changed since it last found everything as it
+        // should be: not a patch asked about. (Compared, not flagged: the
+        // inputs are named here and nowhere else.)
+        let inputs = (self.plan.wanted_version, hole, voxels, self.revision);
+        if self.restood == Some(inputs) {
+            return;
+        }
+        let mut unresolved = false;
+        let wanted = &self.plan.wanted;
+        let standing_in = &self.standing_in;
+        #[cfg(test)]
+        {
+            self.stands_in_asked += self.slots.len() as u64;
+        }
+        let changed: Vec<(PatchKey, Option<StandsIn>)> = self
+            .slots
+            .keys()
+            .map(|&key| (key, stands_in(key, wanted, hole, voxels)))
+            .filter(|(key, now)| standing_in.get(key).copied() != *now)
+            .collect();
+        // At most [`STARTS_PER_FRAME`] patches begin to stand in on a frame,
+        // the nearest the eye first: each is a mesh and an upload on the
+        // main thread. Until something finer arrives nothing replaces a
+        // patch, so the rest start on the frames after ([`starts`]).
+        let starting: Vec<PatchKey> = changed
+            .iter()
+            .filter(|(key, now)| {
+                starts(standing_in.get(key).copied(), *now)
+                    && self
+                        .plan
+                        .patch(*key)
+                        .is_some_and(PatchHeights::has_envelope)
+            })
+            .map(|(key, _)| *key)
+            .collect();
+        let allowed: HashSet<PatchKey> = schedule_starts(&starting, eye, STARTS_PER_FRAME)
+            .into_iter()
+            .collect();
+        for (key, now) in changed {
+            let Some(patch) = self.plan.patch(key) else {
+                continue;
+            };
+            let starts = starts(self.standing_in.get(&key).copied(), now);
+            if starts && patch.has_envelope() && !allowed.contains(&key) {
+                // Next frame's, and until then not settled.
+                unresolved = true;
+                continue;
+            }
+            // A patch is first to stand in: its envelope is worked out by a
+            // worker, ahead of everything else, and it stands in on the
+            // frame after it arrives. Not at rest: nothing asks.
+            if now.is_some() && !patch.has_envelope() {
+                if self.enveloping.insert(key) {
+                    self.pool.ask_envelope((self.generation, self.gen, key));
+                }
+                // Its arrival bumps the revision.
+                continue;
+            }
+            let slot = match now {
+                Some(how) => {
+                    let faces =
+                        far_faces_of(&patch.faces_standing_in(|i, j| how.raises(key, i, j)));
+                    laps.count(Count::FarBytes, face_bytes(&faces));
+                    renderer.far_insert_as(to_far_patch(patch, &faces), FarRole::Terrain)
+                }
+                None => renderer.far_insert_prepared(self.uploads.of(key, patch), FarRole::Terrain),
+            };
+            // Out of slots or vertices: it stays drawn as it was.
+            let Some(slot) = slot else {
+                unresolved = true;
+                continue;
+            };
+            laps.count(Count::FarInserts, 1);
+            if !patch.trees.is_empty() {
+                renderer.far_trees_insert(slot, crate::far_trees::to_far_trees(patch));
+            }
+            if let Some(old) = self.slots.insert(key, slot) {
+                laps.count(Count::FarFreed, 1);
+                renderer.far_remove(old);
+            }
+            match now {
+                Some(how) => self.standing_in.insert(key, how),
+                None => self.standing_in.remove(&key),
+            };
+        }
+        // A patch left as it was for want of room is looked at again.
+        self.restood = (!unresolved).then_some(inputs);
     }
 }
 
@@ -1883,6 +2304,46 @@ fn face_bytes(faces: &[FarFace]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **No more than [`STARTS_PER_FRAME`] patches start standing in on a
+    /// frame**, nearest the eye first, all within `ceil(n / budget)` frames.
+    #[test]
+    fn at_most_a_budget_of_patches_start_standing_in_on_a_frame_nearest_the_eye_first() {
+        let eye = [100.0, 50.0, -40.0];
+        let mut left: Vec<PatchKey> = (0..52)
+            .map(|n| PatchKey::new(4, (n * 7) % 13 - 6, (n * 5) % 11 - 5))
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        left.sort();
+        let n = left.len();
+        let dist = |k: &PatchKey| {
+            let [ox, oz] = k.origin().map(|o| o as f64);
+            let h = k.size() as f64 / 2.0;
+            (ox + h - eye[0]).powi(2) + (oz + h - eye[2]).powi(2)
+        };
+        let (mut frames, mut started, mut last) = (0, Vec::new(), 0.0f64);
+        while !left.is_empty() {
+            let now = schedule_starts(&left, eye, STARTS_PER_FRAME);
+            assert!(now.len() <= STARTS_PER_FRAME, "{} on one frame", now.len());
+            assert!(!now.is_empty(), "nothing starts and some are left");
+            // Nearest first within a frame, and no later one nearer than an
+            // earlier frame's farthest.
+            for k in &now {
+                assert!(dist(k) >= last, "{k:?} started after a farther one");
+                last = dist(k);
+            }
+            left.retain(|k| !now.contains(k));
+            started.extend(now);
+            frames += 1;
+        }
+        assert_eq!(started.len(), n, "all of them start");
+        assert_eq!(
+            frames,
+            n.div_ceil(STARTS_PER_FRAME),
+            "within ceil(n / budget) frames"
+        );
+    }
 
     /// **A patch comes from the far pool with its upload made ready**
     /// (#454): the main thread only writes it. What the worker hands over
@@ -4059,7 +4520,17 @@ mod tests {
         );
         let open = (Mutex::new(Queues::default()), Condvar::new());
         open.0.lock().unwrap().push(job(6), Urgency::Ahead);
-        assert_eq!(next_job(&open).map(|j| j.2.x), Some(6));
+        assert!(
+            matches!(next_job(&open), Some(Work::Patch(j)) if j.2.x == 6),
+            "the open pool's job"
+        );
+        // An envelope to work out goes before any patch.
+        open.0
+            .lock()
+            .unwrap()
+            .envelopes
+            .push_back((0, gen, PatchKey::new(4, 7, 0)));
+        assert!(matches!(next_job(&open), Some(Work::Envelope(_))));
     }
 
     /// **A patch the prefetch asked for and the eye now wants is promoted**,
@@ -5099,5 +5570,218 @@ mod tests {
             "only {needed} columns needed the seam closed"
         );
         assert!(skirted > 500, "only {skirted} columns needed the skirt");
+    }
+
+    /// Issue #478's rule for which drawn patch stands in: one the selection
+    /// does not want and has nothing wanted over it (drawn for its finer
+    /// ones, late), all of it; one with ground in a strip the far terrain
+    /// still draws itself, its quads there; and nothing at rest -- a late
+    /// merge's finer patches included, and every patch once the far terrain
+    /// is holed at the box the voxels want.
+    #[test]
+    fn a_drawn_patch_stands_in_only_for_something_finer_that_is_late() {
+        let box_of = |x0: f64, x1: f64| Hole {
+            min: [x0, -512.0, -1024.0],
+            max: [x1, 512.0, 1024.0],
+        };
+        let rest = VoxelBox::settled(box_of(-1024.0, 1024.0));
+        let moved = VoxelBox {
+            wanted: box_of(-896.0, 1152.0),
+            drawn: box_of(-896.0, 1024.0),
+        };
+        // Level 4: patches of 512 blocks, quads of 16. This one is x 1024
+        // to 1536, z 0 to 512: the strip is its quads 0 to 7 along x.
+        let beside = PatchKey::new(4, 2, 0);
+        let parent = PatchKey::new(5, 1, 0);
+        let far_off = PatchKey::new(4, 6, 0);
+        let wanted: HashSet<PatchKey> = [beside, far_off].into_iter().collect();
+        let at =
+            |key, wanted: &HashSet<PatchKey>, hole, voxels| stands_in(key, wanted, hole, voxels);
+        // At rest: nothing.
+        assert_eq!(at(beside, &wanted, rest.drawn, rest), None);
+        // The box moved, the far terrain still holed at what is drawn.
+        let strip = at(beside, &wanted, moved.drawn, moved);
+        assert_eq!(strip, Some(StandsIn::Strip(moved)));
+        assert_eq!(at(far_off, &wanted, moved.drawn, moved), None);
+        let how = strip.unwrap();
+        for j in [0, 31] {
+            assert!(how.raises(beside, 0, j) && how.raises(beside, 7, j));
+            assert!(!how.raises(beside, 8, j) && !how.raises(beside, 31, j));
+        }
+        // The level-3 stand-in took the strip: holed at the wanted box.
+        assert_eq!(at(beside, &wanted, moved.wanted, moved), None);
+        // Drawn for its finer patches: all of it that is the far terrain's
+        // own ground. This one is x 1024 to 2048, quads of 32: beside the
+        // box at rest, its quads 0 to 3 along x in the strip once it moved.
+        let late = at(parent, &wanted, rest.drawn, rest);
+        assert_eq!(late, Some(StandsIn::Finer(None)));
+        assert!(late.unwrap().raises(parent, 0, 0) && late.unwrap().raises(parent, 31, 31));
+        let late = at(parent, &wanted, moved.drawn, moved);
+        assert_eq!(late, Some(StandsIn::Finer(Some(moved))));
+        assert!(late.unwrap().raises(parent, 0, 0) && late.unwrap().raises(parent, 31, 31));
+        // The strip taken: its ground is the voxels', and rests.
+        let late = at(parent, &wanted, moved.wanted, moved);
+        let taken = VoxelBox::settled(moved.wanted);
+        assert_eq!(late, Some(StandsIn::Finer(Some(taken))));
+        assert!(!late.unwrap().raises(parent, 3, 0) && late.unwrap().raises(parent, 4, 0));
+        // **A box opening from nothing is no strip**: over it a wanted patch
+        // rests, and one drawn for its finer patches raises nothing.
+        let opening = VoxelBox {
+            wanted: rest.wanted,
+            drawn: Hole {
+                min: [-64.0, 64.0, -64.0],
+                max: [64.0, 192.0, 64.0],
+            },
+        };
+        let (near, over) = (PatchKey::new(4, 0, 0), PatchKey::new(5, 0, 0));
+        let near_wanted: HashSet<PatchKey> = [near].into_iter().collect();
+        assert_eq!(at(near, &near_wanted, opening.drawn, opening), None);
+        let late = at(over, &near_wanted, opening.drawn, opening);
+        assert_eq!(late, Some(StandsIn::Finer(Some(rest))));
+        assert!((0..32).all(|j| (0..32).all(|i| !late.unwrap().raises(over, i, j))));
+        // Drawn and not wanted, with nothing wanted under it: leaving.
+        assert_eq!(at(PatchKey::new(5, 9, 9), &wanted, rest.drawn, rest), None);
+        // Only a patch that rested may wait for the frame's budget: one that
+        // stood in and is to with other quads may not, nor one that is to rest.
+        assert!(starts(None, strip));
+        assert!(!starts(strip, late) && !starts(strip, strip) && !starts(strip, None));
+        assert!(!starts(None, None));
+        // A late merge: the finer patch drawn while its parent is wanted.
+        let merged: HashSet<PatchKey> = [parent].into_iter().collect();
+        assert_eq!(at(beside, &merged, rest.drawn, rest), None);
+    }
+
+    /// **No quad that stands in lies inside the hole's sides** -- where the
+    /// renderer leaves a quad to the voxels by its top's height, so a raised
+    /// one is taken out of the picture over ground the voxels do not draw.
+    /// That is what a jump of 5 km showed before the rule held: 3 to 6% of
+    /// the nearest band nothing at all for one to two seconds, in 11 of 17
+    /// runs of `--bench reload --away 5000`.
+    ///
+    /// Over every box an opening passes and every strip a move of the box
+    /// gains, for every patch of levels 4 to 9 (quads of 16 to 512, wider
+    /// than a strip) with ground near the box, wanted and drawn late.
+    #[test]
+    fn no_quad_that_stands_in_lies_inside_the_hole() {
+        // Two places of the box, so that quads wider than a strip lie across
+        // its sides with their middle on either side of them.
+        let mut boxes = Vec::new();
+        for shift in [0.0, 384.0] {
+            let cube = |lo: [f64; 2], hi: [f64; 2], half: f64| Hole {
+                min: [lo[0] + shift, 128.0 - half, lo[1]],
+                max: [hi[0] + shift, 128.0 + half, hi[1]],
+            };
+            let wanted = cube([-1152.0; 2], [1152.0; 2], 640.0);
+            boxes.push((VoxelBox::settled(wanted), false));
+            // An opening: round the camera, four chunks further out at a
+            // time, and one that has reached one side of the box only.
+            for within in (64..1152).step_by(64).map(f64::from) {
+                let drawn = cube([-within; 2], [within; 2], within / 2.0);
+                boxes.push((VoxelBox { wanted, drawn }, false));
+                let drawn = cube([-1152.0, -within], [within; 2], within / 2.0);
+                boxes.push((VoxelBox { wanted, drawn }, false));
+            }
+            // A strip: a coarsest node on one side, or on two at once.
+            for (lo, hi) in [
+                ([-1024.0, -1152.0], [1152.0, 1152.0]),
+                ([-1152.0, -1152.0], [1024.0, 1152.0]),
+                ([-1152.0, -1024.0], [1152.0, 1152.0]),
+                ([-1152.0, -1152.0], [1024.0, 1024.0]),
+            ] {
+                let drawn = cube(lo, hi, 640.0);
+                boxes.push((VoxelBox { wanted, drawn }, true));
+            }
+        }
+        let (mut raised, mut raised_in_a_strip) = (0, 0);
+        for (voxels, is_a_strip) in boxes {
+            // What the far terrain is holed at: what the voxels draw, or the
+            // box they want once the strip's level-3 stand-in is there.
+            for hole in [voxels.drawn, voxels.wanted] {
+                for level in 4..=9 {
+                    let reach = (2048 / PatchKey::new(level, 0, 0).size()).max(1) as i32;
+                    for (x, z) in (-reach..reach).flat_map(|x| (-reach..reach).map(move |z| (x, z)))
+                    {
+                        let key = PatchKey::new(level, x, z);
+                        let finer = PatchKey::new(level - 1, 2 * x, 2 * z);
+                        for wanted in [key, finer] {
+                            let selection: HashSet<PatchKey> = [wanted].into_iter().collect();
+                            let Some(how) = stands_in(key, &selection, hole, voxels) else {
+                                continue;
+                            };
+                            let [ox, oz] = key.origin().map(|o| o as f64);
+                            let quad = key.quad() as f64;
+                            for (i, j) in (0..32).flat_map(|i| (0..32).map(move |j| (i, j))) {
+                                if !how.raises(key, i, j) {
+                                    continue;
+                                }
+                                let middle =
+                                    [ox + (i as f64 + 0.5) * quad, oz + (j as f64 + 0.5) * quad];
+                                let inside = hole.min[0] < middle[0]
+                                    && middle[0] < hole.max[0]
+                                    && hole.min[2] < middle[1]
+                                    && middle[1] < hole.max[2];
+                                assert!(
+                                    !inside,
+                                    "{key:?} quad ({i}, {j}) stands in inside {hole:?} ({how:?})"
+                                );
+                                raised += 1;
+                                raised_in_a_strip += (is_a_strip && wanted == key) as u32;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // It asked something: the far terrain's own ground stands in, and
+        // the strip of a wanted patch does.
+        assert!(raised > 100_000, "only {raised} quads stood in");
+        assert!(
+            raised_in_a_strip > 100,
+            "only {raised_in_a_strip} in a strip"
+        );
+    }
+
+    /// Measurement, not a check (#478): what a patch costs the far worker
+    /// to generate (`generate`: no envelope), and what its envelope costs
+    /// when the patch is to stand in (`envelope_of`: run once, by a worker,
+    /// only for a patch that stands in), in milliseconds, the median of
+    /// five over four patches. Before this issue's change `generate` was
+    /// the sum of the two. Release only; quiet machine:
+    ///
+    /// ```text
+    /// cargo test --release -p cubara --bin cubara envelope_cost_report -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "a measurement: prints the milliseconds a patch costs"]
+    fn envelope_cost_report() {
+        use std::time::Instant;
+        let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
+        let median = |mut v: Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        for level in far::FINEST_LEVEL..far::FINEST_LEVEL + 5 {
+            let (mut whole, mut env) = (Vec::new(), Vec::new());
+            for (x, z) in [(8, 8), (-848, 4832), (5000, -3000), (-20_000, 9000)] {
+                let key = PatchKey::containing(level, x, z);
+                for _ in 0..5 {
+                    let t = Instant::now();
+                    let patch = far::generate(&gen, key);
+                    whole.push(t.elapsed().as_secs_f64() * 1e3);
+                    std::hint::black_box(&patch);
+                    let t = Instant::now();
+                    let envelope = far::envelope_of(&gen, key);
+                    env.push(t.elapsed().as_secs_f64() * 1e3);
+                    std::hint::black_box(envelope);
+                }
+            }
+            let (w, e) = (median(whole), median(env));
+            println!(
+                "ENVELOPE_COST level {level} (quads of {}): generate {w:.2} ms, the envelope \
+                 of a patch that stands in {e:.2} ms ({:.0}% of what generate cost before)",
+                far::PatchKey::new(level, 0, 0).quad(),
+                100.0 * e / (w + e),
+            );
+        }
     }
 }

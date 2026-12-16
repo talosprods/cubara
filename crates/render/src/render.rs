@@ -593,6 +593,10 @@ impl FrameUniform {
     /// Where `water` lies in the buffer, for a write of it alone.
     pub(crate) const WATER_OFFSET: u64 = std::mem::offset_of!(FrameUniform, water) as u64;
 
+    /// Where the colour the far passes, trees and figures fade into is
+    /// (`fog_color`): the frame's water replaces it with the water's haze.
+    pub(crate) const FOG_COLOR_OFFSET: u64 = std::mem::offset_of!(FrameUniform, fog_color) as u64;
+
     /// Where `fog` lies in the buffer, for a write of it alone.
     pub(crate) const FOG_OFFSET: u64 = std::mem::offset_of!(FrameUniform, fog) as u64;
 

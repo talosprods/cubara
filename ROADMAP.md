@@ -636,8 +636,8 @@ against 509, CPU/frame 0.961 against 0.950 ms (one run each, not repeated). The 
   is nearly gone, because haze is per vertex and a merged quad is wider than the sight distance. Two levers exist and neither
   was pulled: a thinner haze (`UNDER_WATER_REMAINDER`, chosen, not derived) and haze per fragment while the eye is in water
   (a second set of pipelines). The goldens pin the view as built. The owner's call.
-- The far terrain draws no water (#342): beyond the join the sea is its bed. The test that compares the trees' mean colour where
-  the voxels end draws the level-3 frames dry for this reason; **drop that dry compare when #342 lands**.
+- The far terrain drew no water when this landed; it does since #342 (`docs/PHASE3_ARCHITECTURE.md` §9.29), and the test that
+  compares the trees' mean colour where the voxels end has its water back on both sides.
 - Water takes no part in the distance morph: where the ground under a shore morphs, the water's edge does not.
 - `WaterArena`'s capacity (262,144 vertices) is chosen, not derived; a view that is all sea is not measured.
 - Across a node's border the neighbour is read at the node's own level: where two levels meet at a shore a thin strip of a side
@@ -680,7 +680,7 @@ against 509, CPU/frame 0.961 against 0.950 ms (one run each, not repeated). The 
 
 - **#492**, the default transition: main keeps the morph; `--transition dither` stays behind its flag for the A/B.
 - **#468**, every screen equal.
-- **#493**, the soil colour (`--dirt-color` renders candidates; nothing chosen).
+- **#493**, the soil colour (chosen 2026-12-15: `#68442c`, baked into `soil.png` and `grass_side.png`; `--dirt-color` stays as a diagnostic).
 - **#486's choice**: the slide stays on at 250 ms by the direction of 2026-12-14 (with the depth rule it is 3.8x better in the
   base arm, 3.1x for late swaps, 1.2x on time); `--swap-fade-ms 0` swaps at once for an A/B. His to confirm or reverse.
 - **#422's images** are still waiting for him to look at them.
