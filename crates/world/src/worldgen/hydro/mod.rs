@@ -252,14 +252,21 @@ impl Hydro {
         self.collect(min, max, None, (lod_level(q), q as f64 / 32.0), out);
     }
 
-    /// How far the nearest wet river line is from `(x, z)`, in blocks, if one lies
-    /// within `limit`: the distance to the line's middle, so 0 on the line. Looks
-    /// in rings of growing radius, so a near river costs a near query.
+    /// How far the nearest wet river line of map level 3 (the finest, which holds
+    /// every river) is from `(x, z)`, in blocks, if one lies within `limit`: the
+    /// distance to the line's middle, so 0 on the line. Looks in rings of growing
+    /// radius, so a near river costs a near query.
     pub fn nearest_river(&self, x: f64, z: f64, limit: f64, out: &mut Near) -> Option<f64> {
         let mut radius = 128.0f64;
         loop {
             radius = radius.min(limit);
-            self.near_into(x, z, radius, 0, out);
+            self.collect(
+                [x - radius, z - radius],
+                [x + radius, z + radius],
+                Some(([x, z], radius)),
+                (3, 0.0),
+                out,
+            );
             let best = out
                 .pieces()
                 .flat_map(|(_, pts)| pts.windows(2))

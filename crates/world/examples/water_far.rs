@@ -8,8 +8,9 @@
 //!
 //! For each seed: a square of land round the first inland place the land field
 //! offers, columns every `step` blocks, the distance to the nearest wet river line
-//! of any map level (rivers only: lakes and the sea come later / are not counted).
+//! of map level 3, which holds every river (rivers only: lakes come later, the sea is not counted).
 
+use cubara_world::climate::ClimateView;
 use cubara_world::hydro::{Hydro, Near};
 use cubara_world::map::maps::{wanted, Maps};
 
@@ -32,6 +33,12 @@ fn main() {
         while m.make_next(&w) {}
         let h = Hydro::new(m.clone());
         let mut d: Vec<f64> = Vec::new();
+        let mut wetness: Vec<i32> = Vec::new();
+        let clim = ClimateView::over(
+            &m,
+            [(cx - half) as i32, (cz - half) as i32],
+            [(cx + half) as i32 + 1, (cz + half) as i32 + 1],
+        );
         let (mut land, mut none) = (0usize, 0usize);
         let n = (2.0 * half / step) as i64;
         for j in 0..n {
@@ -41,6 +48,7 @@ fn main() {
                     continue;
                 }
                 land += 1;
+                wetness.push(clim.at(x as i32, z as i32).wet);
                 match h.nearest_river(x, z, limit, &mut out) {
                     Some(v) => d.push(v),
                     None => none += 1,
@@ -48,6 +56,9 @@ fn main() {
             }
         }
         d.sort_by(|a, b| a.total_cmp(b));
+        wetness.sort();
+        let dry = wetness.iter().filter(|&&w| w < 250).count();
+        println!("   humidity of the land (per-mille): median {}, p10 {}, p90 {}; {:.1}% dry (under 250)", wetness[wetness.len() / 2], wetness[wetness.len() / 10], wetness[wetness.len() * 9 / 10], 100.0 * dry as f64 / wetness.len() as f64);
         let p = |q: usize| {
             d.get(d.len().saturating_sub(1) * q / 100)
                 .copied()
