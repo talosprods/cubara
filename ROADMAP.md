@@ -680,7 +680,7 @@ against 509, CPU/frame 0.961 against 0.950 ms (one run each, not repeated). The 
 
 - **#492**, the default transition: main keeps the morph; `--transition dither` stays behind its flag for the A/B.
 - **#468**, every screen equal.
-- **#493**, the soil colour (`--dirt-color` renders candidates; nothing chosen).
+- **#493**, the soil colour (chosen 2026-12-15: `#68442c`, baked into `soil.png` and `grass_side.png`; `--dirt-color` stays as a diagnostic).
 - **#486's choice**: the slide stays on at 250 ms by the direction of 2026-12-14 (with the depth rule it is 3.8x better in the
   base arm, 3.1x for late swaps, 1.2x on time); `--swap-fade-ms 0` swaps at once for an A/B. His to confirm or reverse.
 - **#422's images** are still waiting for him to look at them.
