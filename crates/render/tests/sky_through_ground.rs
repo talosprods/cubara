@@ -112,10 +112,12 @@ fn to_meshed_node(built: &cubara_world::mesh::BuiltNode) -> Option<MeshedNode> {
             indices: geometry.mesh.indices.clone(),
             face_indices: geometry.mesh.face_indices,
         },
+        late_cover: cubara_voxel::LateCover::default(),
         local_aabb: geometry.local_aabb,
         trees: Vec::new(),
         tree_model: TreeModel::Oak,
         rise: 0.0,
+        water: None,
     })
 }
 

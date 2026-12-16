@@ -202,6 +202,7 @@ fn test_blocks() -> TerrainBlocks {
         grass: BlockId(1),
         soil: BlockId(2),
         stone: BlockId(3),
+        water: cubara_voxel::BlockId(u16::MAX),
     }
 }
 
@@ -245,7 +246,7 @@ fn the_owners_floating_block_is_rock_where_level_0_hides_it() {
                             let caves: Vec<i32> = (0..dims[1])
                                 .map(|ly| (ly, origin[1] + ly as i32))
                                 .filter(|&(ly, y)| {
-                                    y <= top && chunk.drawn(lx, ly, lz) == BlockId::AIR
+                                    y <= top && !blocks.is_solid(chunk.drawn(lx, ly, lz))
                                 })
                                 .map(|(_, y)| y)
                                 .collect();
@@ -376,11 +377,15 @@ fn no_level_opens_a_cave_through_level_0s_ground() {
         if let Some(first) = through.first() {
             report.push(format!("  the first: {first:?}"));
         }
-        // Chosen, not derived: half of what is measured at level 3 (20 rows
-        // open, 2,728 cave rows), so that a rule that drew no caves at all
-        // could not pass for one that keeps them shut.
+        // Chosen, not derived: half of what is measured at level 3, so that
+        // a rule that drew no caves at all could not pass for one that keeps
+        // them shut. That was 20 rows open of 2,728 cave rows when this was
+        // written. Since block 3.1b (#340) it is 8 of 2,344: a carved row
+        // that level 0 seals a block of stays ground (the seal, 380 rows of
+        // these squares' shores at level 3, 4 of them open), and 12 of 2,724
+        // with that rule taken out.
         assert!(
-            caves >= 1_000 && open >= 10,
+            caves >= 1_000 && open >= 4,
             "level {level}: {caves} cave rows, {open} of them open -- too few for the sweep to mean anything"
         );
     }

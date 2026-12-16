@@ -130,6 +130,17 @@ const MORPH_DELTA_BITS: u32 = 32 - MORPH_DELTA_SHIFT;
 /// split into by material in between are rounded, and they stay inside the
 /// riser's plane. Chosen, not derived.
 pub const MORPH_DELTA_STEP: f32 = 0.25;
+/// A **water** vertex's drop (issue #341, decision 2): how far below its
+/// lattice position the vertex is drawn, in sixteenths of a block -- word 2's
+/// bits 20-23, the bits an opaque vertex's morph level and the low end of its
+/// morph delta are in. The two never meet: a vertex is in a node's opaque
+/// mesh or in its water mesh ([`NodeMesh`]), each drawn by its own shader,
+/// and water takes no part in the distance morph (`crate::voxel`).
+const DROP_SHIFT: u32 = MORPH_LEVEL_SHIFT;
+const DROP_MASK: u32 = 0b1111;
+/// The furthest [`Vertex::with_drop`] can lower a vertex: fifteen sixteenths
+/// of a block.
+pub const MAX_DROP_16THS: u32 = DROP_MASK;
 /// Word 1's one spare bit: this vertex is a corner of a latent riser, one
 /// the distance morph opens from no height (`crate::voxel`). `mesh.wgsl`
 /// scales its vertical crack seal by the morph factor, so unmorphed it stays
@@ -154,9 +165,17 @@ pub const PARENT_OPEN_STEPS: f32 = 255.0;
 const OWN_OPEN_SHIFT: u32 = 21;
 const OWN_OPEN_MASK: u32 = 0xFF;
 const HAS_OWN_OPEN_BIT: u32 = 1 << 29;
+const OWN_OPEN_BITS: u32 = (OWN_OPEN_MASK << OWN_OPEN_SHIFT) | HAS_OWN_OPEN_BIT;
+/// Word 3, bits 30-31: the seal corner a vertex takes in a node **at rest**
+/// -- one whose every vertex `mesh.wgsl` draws at morph factor 0
+/// (`morph.wgsl`'s `node_at_rest`; per node, not per vertex) -- stored as
+/// its XOR with [`Vertex::corner`], so a vertex nobody gives one is sealed
+/// toward its corner everywhere ([`Vertex::with_rest_corner`], issue #469).
+const REST_FLIP_SHIFT: u32 = 30;
+const REST_FLIP_BITS: u32 = 3 << REST_FLIP_SHIFT;
 /// Word 3's bits that are not the colour morph's: kept by
 /// [`Vertex::with_parent`] and [`Vertex::without_parent`].
-const OWN_OPEN_BITS: u32 = (OWN_OPEN_MASK << OWN_OPEN_SHIFT) | HAS_OWN_OPEN_BIT;
+const NOT_PARENT_BITS: u32 = OWN_OPEN_BITS | REST_FLIP_BITS;
 
 /// The largest morph delta a vertex can carry, in blocks.
 pub const MAX_MORPH_DELTA: f32 = ((1i32 << (MORPH_DELTA_BITS - 1)) - 1) as f32 * MORPH_DELTA_STEP;
@@ -171,8 +190,16 @@ pub const MAX_MORPH_DELTA: f32 = ((1i32 << (MORPH_DELTA_BITS - 1)) - 1) as f32 *
 /// word 0:  x:10  y:10  z:10  ao:2
 /// word 1:  tex_layer:12  face:3  u:8  v:8  latent:1
 /// word 2:  node_index:16  corner_u:1  corner_v:1  ao_width_log2:2  morph_level:2  morph_delta:10
-/// word 3:  parent_layer:12  parent_open:8  has_parent:1  own_open:8  has_own_open:1  (2 spare)
+///   (water)  node_index:16  (4 unused)  drop_16ths:4  (8 unused)
+/// word 3:  parent_layer:12  parent_open:8  has_parent:1  own_open:8  has_own_open:1  rest_flip:2
 /// ```
+///
+/// A vertex of a node's **water** mesh ([`NodeMesh`]) is the same sixteen
+/// bytes read by another shader (`water.wgsl`): position, face and tile
+/// coordinate where an opaque vertex has them, and word 2's bits 20-23 its
+/// drop ([`Vertex::with_drop`]) where an opaque vertex has its morph. It has
+/// no shade, no corner bits, no morph and no parent, and its texture layer
+/// field is left 0: water has one texture, which its pipeline knows.
 ///
 /// Word 3 is the colour morph ([`Vertex::with_parent`]): the texture layer
 /// and the openness ([`Vertex::openness`]) the parent level draws at this
@@ -275,6 +302,37 @@ impl Vertex {
         )
     }
 
+    /// Returns a copy of this vertex sealed toward `(u_max, v_max)` in a
+    /// node **at rest** -- one whose every vertex `mesh.wgsl` draws at
+    /// morph factor 0 (`morph.wgsl`'s `node_at_rest`) -- and toward its
+    /// [`corner`](Self::corner) in a node any part of which the morph moves
+    /// (issue #469): the watertight pass's one direction for all copies of
+    /// a plane vertex that the morph parts -- one position at rest, apart
+    /// in its band. Per node, not per vertex: a face that straddles the
+    /// band's start must not turn one corner in while its far corners have
+    /// sunk (#469's low eye). Stored as the XOR with the corner (word 3,
+    /// bits 30-31), so a vertex nobody gives one is sealed toward its
+    /// corner everywhere. Set
+    /// it after [`with_corner`](Self::with_corner): a later corner turns
+    /// the rest corner with it.
+    pub fn with_rest_corner(self, u_max: bool, v_max: bool) -> Self {
+        let (cu, cv) = self.corner();
+        let flip = u32::from(u_max != cu) | (u32::from(v_max != cv) << 1);
+        Self {
+            packed3: (self.packed3 & !REST_FLIP_BITS) | (flip << REST_FLIP_SHIFT),
+            ..self
+        }
+    }
+
+    /// The corner this vertex is sealed toward at rest
+    /// ([`with_rest_corner`](Self::with_rest_corner)); its
+    /// [`corner`](Self::corner) where none was set.
+    pub fn rest_corner(self) -> (bool, bool) {
+        let flip = (self.packed3 & REST_FLIP_BITS) >> REST_FLIP_SHIFT;
+        let (cu, cv) = self.corner();
+        (cu != (flip & 1 != 0), cv != (flip & 2 != 0))
+    }
+
     /// Returns a copy of this vertex carrying `log2_width` (the log2 of this
     /// face's cell width in blocks) in word 2's spare bits 18-19, for
     /// `mesh.wgsl` to scale its AO gradient by -- without this, a coarse
@@ -343,6 +401,33 @@ impl Vertex {
         ((self.packed2 as i32) >> MORPH_DELTA_SHIFT) as f32 * MORPH_DELTA_STEP
     }
 
+    /// Returns a copy of this **water** vertex drawn `drop_16ths` sixteenths
+    /// of a block below its lattice position (issue #341, decision 2: the
+    /// water surface, and the upper edge of the water's sides beneath it).
+    /// It overwrites the bits [`with_morph`](Self::with_morph) writes its
+    /// level and the low end of its delta to, so a vertex has a drop or a
+    /// morph, never both: debug builds refuse one whose morph delta reaches
+    /// past the drop's bits.
+    pub fn with_drop(self, drop_16ths: u32) -> Self {
+        debug_assert!(drop_16ths <= MAX_DROP_16THS, "drop out of range");
+        debug_assert!(
+            self.packed2 >> (DROP_SHIFT + DROP_MASK.count_ones()) == 0,
+            "a vertex has a drop or a morph, never both"
+        );
+        Self {
+            packed2: (self.packed2 & !(DROP_MASK << DROP_SHIFT))
+                | ((drop_16ths & DROP_MASK) << DROP_SHIFT),
+            ..self
+        }
+    }
+
+    /// The drop [`with_drop`](Self::with_drop) set, in sixteenths of a
+    /// block. Only a water vertex has one: in an opaque vertex these bits
+    /// are its morph.
+    pub fn drop_16ths(self) -> u32 {
+        (self.packed2 >> DROP_SHIFT) & DROP_MASK
+    }
+
     /// Returns a copy of this vertex at node-local height `y` -- for a riser
     /// laid down with no height of its own, whose rows the morph opens
     /// ([`crate::voxel`]'s latent risers).
@@ -403,7 +488,7 @@ impl Vertex {
         debug_assert!(layer <= PARENT_LAYER_MASK, "parent layer out of range");
         let open = (openness.clamp(0.0, 1.0) * PARENT_OPEN_STEPS).round() as u32;
         Self {
-            packed3: (self.packed3 & OWN_OPEN_BITS)
+            packed3: (self.packed3 & NOT_PARENT_BITS)
                 | layer
                 | (open << PARENT_OPEN_SHIFT)
                 | HAS_PARENT_BIT,
@@ -415,7 +500,7 @@ impl Vertex {
     /// of word 3 cleared): drawn in its own colours whatever its morph.
     pub fn without_parent(self) -> Self {
         Self {
-            packed3: self.packed3 & OWN_OPEN_BITS,
+            packed3: self.packed3 & NOT_PARENT_BITS,
             ..self
         }
     }
@@ -549,6 +634,31 @@ impl Mesh {
     }
 }
 
+/// What one pass of the mesher makes of a node (issue #341, decision 1): the
+/// faces of its solid blocks, and the faces of its water.
+///
+/// They are two meshes because they are drawn differently -- the opaque one
+/// culled and front to back with depth, the water one blended after
+/// everything opaque -- and one pass because both are read off the same
+/// cells: a face is between two cells, and which mesh it belongs to, if
+/// either, follows from the pair.
+#[derive(Default)]
+pub struct NodeMesh {
+    /// Faces of solid blocks, toward anything that is not solid (air and
+    /// water alike).
+    pub opaque: Mesh,
+    /// Faces of water cells toward cells that are neither water nor solid.
+    /// Its vertices are water vertices ([`Vertex::with_drop`]).
+    pub water: Mesh,
+}
+
+impl NodeMesh {
+    /// Whether the node draws nothing at all.
+    pub fn is_empty(&self) -> bool {
+        self.opaque.indices.is_empty() && self.water.indices.is_empty()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -611,6 +721,45 @@ mod tests {
             (q.packed0, q.packed1, q.packed2),
             (base.packed0, base.packed1, base.packed2)
         );
+    }
+
+    /// A vertex's rest corner (issue #469) is its corner until one is set;
+    /// every one of the four round-trips from every corner, the colour
+    /// morph and the own openness keep it both ways, and it leaves them
+    /// and the other three words alone.
+    #[test]
+    fn a_vertex_keeps_its_rest_corner_beside_the_rest_of_word_3() {
+        let corners = [(false, false), (true, false), (false, true), (true, true)];
+        let base = Vertex::new(1023, 7, 512, 2, Face::NegZ, 4095, 255, 200)
+            .with_ao_width(3)
+            .with_node_index(0xBEEF)
+            .with_morph(2, -3.25);
+        for corner in corners {
+            let v = base.with_corner(corner.0, corner.1);
+            assert_eq!(v.rest_corner(), corner, "none set");
+            for rest in corners {
+                let r = v.with_rest_corner(rest.0, rest.1);
+                assert_eq!((r.corner(), r.rest_corner()), (corner, rest));
+                assert_eq!(
+                    (r.packed0, r.packed1, r.packed2),
+                    (v.packed0, v.packed1, v.packed2)
+                );
+                let p = r.with_parent(17, 0.25).with_own_openness(0.6);
+                assert_eq!(p.rest_corner(), rest);
+                assert_eq!(p.without_parent().rest_corner(), rest);
+                assert_eq!(p.parent().map(|(layer, _)| layer), Some(17));
+                assert!(p.own_openness().is_some());
+                // Set last, it keeps what is there; set back to the corner,
+                // the vertex is as it was.
+                let q = v.with_parent(17, 0.25).with_own_openness(0.6);
+                let t = q.with_rest_corner(rest.0, rest.1);
+                assert_eq!(
+                    (t.parent(), t.own_openness()),
+                    (q.parent(), q.own_openness())
+                );
+                assert_eq!(t.with_rest_corner(corner.0, corner.1), q);
+            }
+        }
     }
 
     /// The openness `mesh.wgsl` lights a vertex by: its AO in thirds, the
@@ -803,5 +952,57 @@ mod tests {
         assert_eq!(Face::from_axis_sign(1, -1), Face::NegY);
         assert_eq!(Face::from_axis_sign(2, 1), Face::PosZ);
         assert_eq!(Face::from_axis_sign(2, -1), Face::NegZ);
+    }
+
+    /// Issue #341, decision 2: a water vertex's drop is word 2's bits 20-23,
+    /// and setting it leaves the fields `water.wgsl` reads beside it alone --
+    /// the position, the face, the tile coordinate and the node index, each
+    /// at its limit.
+    #[test]
+    fn a_water_vertex_carries_its_drop_and_keeps_the_rest() {
+        let base = Vertex::new(
+            POS_MASK,
+            POS_MASK,
+            POS_MASK,
+            AO_MASK,
+            Face::NegZ,
+            0,
+            EXTENT_MASK,
+            EXTENT_MASK,
+        )
+        .with_node_index(NODE_INDEX_MASK);
+        assert_eq!(base.drop_16ths(), 0, "no drop until one is set");
+        for drop in [0, 1, 2, 8, MAX_DROP_16THS] {
+            let v = base.with_drop(drop);
+            assert_eq!(v.drop_16ths(), drop);
+            assert_eq!((v.packed2 >> 20) & 0xF, drop, "bits 20-23 of word 2");
+            assert_eq!(
+                v.packed2 & !(0xF << 20),
+                base.packed2,
+                "and no other bit of word 2"
+            );
+            assert_eq!(
+                (v.packed0, v.packed1, v.packed3),
+                (base.packed0, base.packed1, base.packed3)
+            );
+            assert_eq!(v.node_index(), NODE_INDEX_MASK);
+        }
+        // Set twice, the second drop replaces the first.
+        assert_eq!(base.with_drop(MAX_DROP_16THS).with_drop(2).drop_16ths(), 2);
+    }
+
+    /// Why the drop is a water vertex's alone: it is in the bits an opaque
+    /// vertex's morph is in, so a morph reads back as a drop (and the other
+    /// way round). A vertex is one or the other by the mesh it is in.
+    #[test]
+    fn the_drop_is_in_the_bits_an_opaque_vertex_morphs_with() {
+        let morphed = Vertex::new(0, 0, 0, 0, Face::PosY, 0, 0, 0).with_morph(3, 0.25);
+        assert_eq!(
+            morphed.drop_16ths(),
+            3 | (1 << 2),
+            "the level, and the delta's lowest bits above it"
+        );
+        let dropped = Vertex::new(0, 0, 0, 0, Face::PosY, 0, 0, 0).with_drop(2);
+        assert_eq!(dropped.morph_level(), 2, "and a drop reads back as a level");
     }
 }

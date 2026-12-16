@@ -136,16 +136,26 @@ grep -rn --include='*.rs' --exclude='instance.rs' -E "wgpu::Instance::new|Instan
 # and its instance_index ignore first_instance. (Direct draws are unaffected:
 # wgpu-hal's D3D12 backend passes both to the shader itself on every direct
 # draw -- `prepare_draw` -- and only rewrites indirect ones when validation is
-# on.) So: indirect draws are issued in exactly one file, arena.rs, whose shader
-# is mesh.wgsl, and mesh.wgsl reads neither. far.wgsl does read both -- its
-# runs of faces find their patch by instance_index and their faces by
-# vertex_index (issue #422) -- which is sound only while the far
-# terrain's draw stays direct; the first check keeps it that way.
+# on.) So: indirect draws are issued in exactly one file, arena.rs, whose
+# shaders are mesh.wgsl (and dissolve.wgsl, which is mesh.wgsl edited) and,
+# since issue #423, cover.wgsl -- the late nodes' covers are listed in the
+# same indirect buffer -- and neither reads either. (cover.wgsl's first
+# version did: three instances a face, told apart by instance_index, drawn
+# directly; on macOS CI's virtualized Metal adapter one node's instanced draw
+# came out as nothing, so its three faces are three pipelines now.) far.wgsl
+# does read both -- its runs of faces find their patch by instance_index and
+# their faces by vertex_index (issue #422) -- which is sound only while the
+# far terrain's draw stays direct; the first check keeps it that way.
 grep -rn --include='*.rs' --exclude='arena.rs' -E "\.(multi_)?draw(_indexed)?_indirect(_count)?\(" crates \
     | report "Rule 5" "an indirect draw outside arena.rs -- its shader must not read vertex_index/instance_index (D3D12, instance.rs); check it, then extend this rule to it"
-grep -n -E "^[^/]*@builtin\((vertex_index|instance_index)\)" crates/render/src/shaders/mesh.wgsl \
-    | sed 's|^|crates/render/src/shaders/mesh.wgsl:|' \
-    | report "Rule 5" "an indirectly drawn shader reads vertex_index/instance_index -- wrong on D3D12 without indirect validation (instance.rs)"
+for shader in crates/render/src/shaders/mesh.wgsl crates/render/src/shaders/cover.wgsl; do
+    # A tree without the file has nothing to read (the self-test's skeleton
+    # has no cover.wgsl unless a fixture is spliced into one).
+    [ -f "$shader" ] || continue
+    grep -n -E "^[^/]*@builtin\((vertex_index|instance_index)\)" "$shader" \
+        | sed "s|^|$shader:|" \
+        | report "Rule 5" "an indirectly drawn shader reads vertex_index/instance_index -- wrong on D3D12 without indirect validation (instance.rs)"
+done
 
 # ── Rule 5 — one budget of threads ──────────────────────────────────────────
 # The game's background pools -- the mesh pool, the far terrain's, the
