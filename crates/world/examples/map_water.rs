@@ -47,16 +47,29 @@ macro_rules! with_builder {
     };
 }
 
+/// Nanoseconds this thread has run on a CPU (Linux: the scheduler's own count, so
+/// other work on the machine does not count; hyper-threads still share a core),
+/// else the wall clock.
+fn cpu_ns() -> u64 {
+    std::fs::read_to_string("/proc/thread-self/schedstat")
+        .ok()
+        .and_then(|s| s.split_whitespace().next()?.parse().ok())
+        .unwrap_or_else(|| {
+            static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+            T0.get_or_init(Instant::now).elapsed().as_nanos() as u64
+        })
+}
+
 fn time<S: Steepness>(b: &mut RegionBuilder<S>) {
     for (level, &margin) in MARGIN.iter().enumerate() {
         let _ = b.build(level, 0, 0, margin);
         let mut best = f64::MAX;
-        for _ in 0..3 {
-            let t = Instant::now();
+        for _ in 0..5 {
+            let t = cpu_ns();
             let _ = b.build(level, 0, 0, margin);
-            best = best.min(t.elapsed().as_secs_f64() * 1e3);
+            best = best.min((cpu_ns() - t) as f64 / 1e6);
         }
-        println!("map level {level}: {best:.1} ms a region (best of three)");
+        println!("map level {level}: {best:.1} ms a region (CPU time, best of five)");
     }
 }
 
@@ -74,6 +87,18 @@ fn main() {
                     println!("{level} {rx} {rz}");
                 }
             );
+        }
+        Some("lattice") => {
+            // Region time of every map level for a lattice step, the same for
+            // every level: `lattice <ranges|rock> <seed> <nodes>...`.
+            let seed = arg(&a, 2, 1000u64);
+            for n in a.iter().skip(3).filter_map(|s| s.parse::<i64>().ok()) {
+                println!("lattice {n} nodes:");
+                with_builder!(kind, "lattice", seed, |b| {
+                    let mut b = b.with_lattice_nodes(n);
+                    time(&mut b)
+                });
+            }
         }
         Some("time") => {
             // Best of three per map level: with the water, and without.

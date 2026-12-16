@@ -58,12 +58,13 @@ const KM: f64 = 1000.0;
 
 /// How many nodes apart the corners of the climate lattice are, per map level.
 ///
-/// 16 on map levels 1 to 3 (the lead's number); 8 on map level 0, where 16 nodes
-/// are 262 km, more than the 164 km wavelength of the humidity field, and 4 would
-/// cost 40% of the region's time. Chosen, not derived: the cost against the budget
-/// of +25% a level, with the error the lattice makes in section 12.17
+/// Map level 0: 1, so the climate is the node's own to within the mixing between
+/// corners that are one node apart (a level-0 region may cost up to 40% more for
+/// it); levels 1 to 3: 4, 8 and 16 (at most 25% more each). Measured on the
+/// example `map_water time ranges 1000`, CPU time, in section 12.17. Chosen, not
+/// derived: the cost against the budget, with the error the lattice makes
 /// (`lattice_against_exact`).
-pub const LATTICE_NODES: [i64; 4] = [8, 16, 16, 16];
+pub const LATTICE_NODES: [i64; 4] = [1, 4, 8, 16];
 
 /// Where the humidity and the sea-level temperature of a node come from.
 #[derive(Clone, Copy)]
