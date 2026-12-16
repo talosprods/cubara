@@ -897,7 +897,7 @@ impl WorldGen {
         // The far quads wider than a tile's lattice leave cracks out, as they
         // leave out the rivers; water is no crack's, and the sea is not
         // cut.
-        if self.lod.is_some() || ground.water.is_some() || ground.surface < SEA_LEVEL + cracks::ABOVE_SEA {
+        if (self.lod.is_some() && cracks::mutant() != 13) || ground.water.is_some() || ground.surface < SEA_LEVEL + cracks::ABOVE_SEA {
             return ground;
         }
         let near = || self.river_near(x, z);
@@ -912,7 +912,7 @@ impl WorldGen {
     /// ([`cracks`]): where no tree stands and nobody spawns. Not asked of the
     /// far quads, which have no cracks.
     pub fn crack_near(&self, x: i32, z: i32, margin: i32) -> bool {
-        if self.lod.is_some() {
+        if self.lod.is_some() || cracks::mutant() == 12 {
             return false;
         }
         match self.cracks.as_ref().filter(|c| c.contains(x - margin, z - margin) && c.contains(x + margin, z + margin)) {
