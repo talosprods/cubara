@@ -3095,11 +3095,11 @@ mod block_tests {
     fn a_far_top_shows_pit_floors_in_the_share_level_0_does() {
         /// Per far level, how far the count may be from the expectation, as
         /// a share of it. **Chosen, not derived**: the pick is a hash per
-        /// quad, so the count is a sample -- 1,010.5, 252.6 and 63.2 quads
-        /// expected here at 8, 16 and 32 blocks (6.17% of the columns are
-        /// pit), 1,010, 261 and 66 measured; the bounds are about three
-        /// standard deviations of a count that size.
-        const WITHIN: [(u32, f64); 3] = [(3, 0.3), (4, 0.5), (5, 0.9)];
+        /// quad, so the count is a sample -- 305.2, 76.3 and 19.1 quads
+        /// expected here at 8, 16 and 32 blocks (0.47% of the columns are
+        /// crack floor or bed), 307, 78 and 21 measured; the bounds are about
+        /// three standard deviations of a count that size.
+        const WITHIN: [(u32, f64); 3] = [(3, 0.2), (4, 0.35), (5, 0.7)];
         const SPAN: i32 = 2048;
         let gen = WorldGen::new(SEED);
         let pits = pits(&gen);
