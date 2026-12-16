@@ -117,6 +117,19 @@ const SPAWN_NO_PIT_REACH: i32 = 32;
 /// How far above the sea a column must stand for spawn to count it land.
 const SPAWN_LAND_ABOVE_SEA: i32 = 2;
 
+/// **The search goes over the coarse ground first** (#350): asking a column's
+/// ground makes its level-3 region (2,048 blocks), and with the origin at sea
+/// the rings go out to the coast -- 140 regions at the median distance, 1,040
+/// at 33 km, 3,900 at 84 km. A column whose ground on map level 1 (a quad of
+/// `SPAWN_COARSE_QUAD` blocks, one region of it 131 km) is more than
+/// `SPAWN_COARSE_MARGIN` blocks under the land bar is not asked about on the
+/// fine ground. **Measured, not derived**: over 12 seeds and 25,921 columns of
+/// 256 apart each (out to 20 km), no column with fine ground at the bar or
+/// above had coarse ground under the bar at all (the largest shortfall was 0);
+/// 16 blocks is room to spare on that.
+const SPAWN_COARSE_QUAD: i32 = 2048;
+const SPAWN_COARSE_MARGIN: i32 = 16;
+
 /// Blocks above the surface that must be free of solids for spawn to count it
 /// open: the tallest tree and then some.
 const SPAWN_CLEARANCE: i32 = 32;
@@ -629,7 +642,7 @@ impl Server {
                         continue;
                     }
                     let (cx, cz) = (lx * SPAWN_LAND_STEP, lz * SPAWN_LAND_STEP);
-                    if self.world.surface_height(cx, cz) < SEA_LEVEL + SPAWN_LAND_ABOVE_SEA {
+                    if !self.is_land(cx, cz) {
                         continue;
                     }
                     if let Some(at) = self.open_surface_near(cx, cz, terrain) {
@@ -649,6 +662,20 @@ impl Server {
             cubara_voxel::Fixed::from_blocks(hit.block[1] + 2),
             cubara_voxel::Fixed::from_f32(0.5),
         ))
+    }
+
+    /// Whether the column `(cx, cz)` stands at least `SPAWN_LAND_ABOVE_SEA`
+    /// above the sea: the coarse ground first (`SPAWN_COARSE_QUAD`), the fine
+    /// only where the coarse one is not clearly under it.
+    fn is_land(&self, cx: i32, cz: i32) -> bool {
+        let coarse = SEA_LEVEL
+            + self
+                .world
+                .maps()
+                .ground_lod(cx, cz, SPAWN_COARSE_QUAD)
+                .div_euclid(256);
+        coarse >= SEA_LEVEL + SPAWN_LAND_ABOVE_SEA - SPAWN_COARSE_MARGIN
+            && self.world.surface_height(cx, cz) >= SEA_LEVEL + SPAWN_LAND_ABOVE_SEA
     }
 
     /// The pits test: whether a pit opens within `SPAWN_NO_PIT_REACH`.
@@ -694,7 +721,7 @@ impl Server {
                         continue;
                     }
                     let (cx, cz) = (lx * SPAWN_LAND_STEP, lz * SPAWN_LAND_STEP);
-                    if self.world.surface_height(cx, cz) < SEA_LEVEL + SPAWN_LAND_ABOVE_SEA {
+                    if !self.is_land(cx, cz) {
                         continue;
                     }
                     seen += 1;
@@ -2533,6 +2560,7 @@ fn grant_creative_loadout(player: &mut Player, blocks: &BlockRegistry, items: &I
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     /// [`Server::hash`] states its own vertical band because `cubara-world`'s

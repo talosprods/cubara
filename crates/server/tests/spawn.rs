@@ -138,3 +138,30 @@ fn the_default_world_starts_gentle_by_a_coast_with_mountains_in_reach() {
     assert!(sea <= 5_000, "the sea is {sea} blocks off");
     assert!(up >= 600, "the highest ground is only {up} over the start");
 }
+
+/// **A world whose origin is far out at sea does not make every region out to
+/// the coast to find its start** (#350): the search goes over the coarse
+/// ground and asks the fine ground only where that is not clearly under the
+/// sea. Seed 10's origin is about 15 km from land; every column asked about
+/// on the fine ground makes its level-3 region (2,048 blocks), and the rings
+/// out to the coast ask about thousands: the level-3 regions held after the
+/// search are the cache's 256 (its limit) with the fine ground alone, 17 with
+/// the coarse first. A count, no clock; the start is the same either way
+/// (checked once on nine seeds, five of them at sea).
+#[test]
+fn a_world_far_out_at_sea_makes_few_regions_to_find_its_start() {
+    const BOUND: usize = 40;
+    let mut s = Server::new();
+    s.open(std::path::Path::new("cubara-nonexistent-spawn-fixture"));
+    s.new_world(10);
+    assert!(
+        s.world.surface_height(0, 0) < cubara_world::SEA_LEVEL,
+        "the origin is not at sea"
+    );
+    let (x, _, z) = column(s.world_spawn().expect("a spawn"));
+    let held = s.world.maps().census()[3].0;
+    println!("level-3 regions held after the search: {held}, start ({x}, {z})");
+    assert!(held <= BOUND, "the search made {held} regions");
+    // Not vacuous: the start is far from the origin.
+    assert!(x.abs().max(z.abs()) > 10_000, "start ({x}, {z})");
+}
