@@ -139,24 +139,25 @@ pub(crate) fn peaks(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
     found.into_iter().take(n).map(|(_, x, z)| (x, z)).collect()
 }
 
-/// The first `n` wide pits, nearest the origin on a lattice of 16: a column
-/// whose sky sees a floor under its surface, with the eight round it at 4
-/// blocks the same. What the tests of a pit's walls and floors stand on.
+/// The first `n` places in a wide crack, **found by rule**: the cracks of the
+/// sets near the origin ([`super::cracks::Cracks::around`]; no scan of
+/// columns), the widest first, and along each the points of its line whose
+/// column and eight round it (one block off) are all in the crack, its sky
+/// seeing a floor under the surface. What the tests of a pit's walls and
+/// floors stand on.
 pub(crate) fn pits(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
     let pit = |x: i32, z: i32| {
         let c = gen.column(x, z);
         c.top < c.surface
     };
-    // Inland only (a sea floor is not a pit of the ground, and nothing of it
-    // morphs): coarse lattice of 128 first, then the fine one of 16 round it.
-    rings(128, 150)
+    let cracks = super::cracks::Cracks::around(gen.seed(), 0, 0, 3000);
+    let mut lines: Vec<_> = cracks.cracks().iter().collect();
+    lines.sort_by(|a, b| b.widest().0.total_cmp(&a.widest().0));
+    lines
+        .into_iter()
+        .flat_map(|c| c.points.iter().map(|p| (p.x.floor() as i32, p.z.floor() as i32)))
         .filter(|&(x, z)| is_inland(gen, x, z, 6))
-        .flat_map(|(cx, cz)| {
-            (-64..=64)
-                .step_by(16)
-                .flat_map(move |dz| (-64..=64).step_by(16).map(move |dx| (cx + dx, cz + dz)))
-        })
-        .filter(|&(x, z)| (-1..=1).all(|dz| (-1..=1).all(|dx| pit(x + dx * 4, z + dz * 4))))
+        .filter(|&(x, z)| (-1..=1).all(|dz| (-1..=1).all(|dx| pit(x + dx, z + dz))))
         .take(n)
         .collect()
 }

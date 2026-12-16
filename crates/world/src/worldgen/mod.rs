@@ -15,6 +15,7 @@ use cubara_voxel::{
 use crate::noise::{fbm2, fbm3, ridged2};
 
 mod caves;
+mod cracks;
 pub mod climate;
 pub mod eyes;
 pub mod hydro;
@@ -233,10 +234,6 @@ pub const SEA_LEVEL: i32 = 20;
 /// nothing in the maps reaches near it.
 pub const SURFACE_MAX: i32 = 4096;
 
-/// How far down from the bed a cave is kept shut under a river and beside it,
-/// blocks. *Chosen, not derived*: the lead's "at least 4".
-const RIVER_SEAL: i32 = 4;
-
 /// The sea's level as a bound: no sea water stands above it. **Not a bound on
 /// all generated water** (issue #354 decision 15): a river or a lake stands
 /// above the sea, and what lets a cell skip the question is
@@ -294,6 +291,10 @@ pub struct Column {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Ground {
     pub(crate) surface: i32,
+    /// The highest block no crack has taken: `surface` where none runs
+    /// ([`cracks`]). Above it, down from the surface, is air, and never
+    /// water.
+    pub(crate) floor: i32,
     pub(crate) water: Option<i32>,
     pub(crate) fill16: u8,
     pub(crate) flow: u8,
@@ -309,6 +310,7 @@ impl Ground {
     pub(crate) const fn dry_or_sea(surface: i32, water: Option<i32>, flow: u8) -> Self {
         Self {
             surface,
+            floor: surface,
             water,
             fill16: if water.is_some() { 16 } else { 0 },
             flow,
@@ -319,6 +321,7 @@ impl Ground {
     pub(crate) const fn of_surface(surface: i32) -> Self {
         Self {
             surface,
+            floor: surface,
             water: WorldGen::sea_water_top(surface),
             fill16: if surface < SEA_LEVEL { 16 } else { 0 },
             flow: 0,
@@ -628,6 +631,8 @@ pub struct CellGround {
     pub water_top: Option<i32>,
     /// Each column's top ([`WorldGen::column_top`]), row by row (`z` outer).
     tops: Vec<i32>,
+    /// Each column's surface, in the same order: what the cave roof is measured from.
+    surfaces: Vec<i32>,
     /// The highest water there is over the cell ([`WorldGen::water_bound`]).
     bound: i32,
 }
@@ -655,7 +660,12 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 ///
 /// **4** (block 3.1, issue #340): water stands in every column below
 /// [`SEA_LEVEL`], and a cave cell beside it is sealed.
-pub const WORLDGEN_VERSION: u32 = 4;
+///
+/// **7** (cracks, `docs/PHASE3_ARCHITECTURE.md` §12): a cave lies at least
+/// [`CAVE_ROOF`] blocks under its own column's surface, and the round pits
+/// are replaced by cracks in the rock ([`cracks`]). (5 is the game's world
+/// from the maps, 6 the rivers.)
+pub const WORLDGEN_VERSION: u32 = 7;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
 /// ([`WorldGen::cell_top`]; issue #423). **A measurement switch, not a
@@ -714,6 +724,9 @@ pub struct WorldGen {
     /// (issue #354); `None` where the tile has none. A column no line reaches is
     /// the maps' own.
     rivers: Option<std::sync::Arc<river_ground::Rivers>>,
+    /// Set with `tile`: the cracks within reach of its area, asked once; empty
+    /// where none runs, and then a column pays nothing for them.
+    cracks: Option<std::sync::Arc<cracks::Cracks>>,
     /// The scratch the single-column path asks the river lines with: kept, so
     /// that a walk along a river costs a scan (a speed, never a result).
     scratch: std::sync::Arc<Scratch>,
@@ -770,6 +783,7 @@ impl WorldGen {
             lod: None,
             tile: None,
             rivers: None,
+            cracks: None,
             scratch: Default::default(),
         }
     }
@@ -800,6 +814,7 @@ impl WorldGen {
             lod: Some(std::sync::Arc::new(LodGround { q, view })),
             tile: None,
             rivers: None,
+            cracks: None,
             scratch: self.scratch.clone(),
         }
     }
@@ -838,6 +853,7 @@ impl WorldGen {
             lod: None,
             tile: Some(std::sync::Arc::new(tile)),
             rivers: Some(std::sync::Arc::new(rivers)),
+            cracks: Some(std::sync::Arc::new(cracks::Cracks::over(self.seed, min, max))),
             scratch: self.scratch.clone(),
         }
     }
@@ -877,6 +893,57 @@ impl WorldGen {
     /// under the sea. The tile and the single column both end here, so a column
     /// is the same whichever asked.
     pub(crate) fn ground_at(&self, x: i32, z: i32) -> Ground {
+        let ground = self.ground_before_cracks(x, z);
+        // The far quads wider than a tile's lattice leave cracks out, as they
+        // leave out the rivers; water is no crack's, and the sea is not
+        // cut.
+        if self.lod.is_some() || ground.water.is_some() || ground.surface < SEA_LEVEL + cracks::ABOVE_SEA {
+            return ground;
+        }
+        let near = || self.river_near(x, z);
+        let floor = match self.cracks.as_ref().filter(|c| c.contains(x, z)) {
+            Some(c) => c.floor(x, z, ground.surface, &near),
+            None => cracks::Cracks::over(self.seed, [x, z], [x, z]).floor(x, z, ground.surface, &near),
+        };
+        Ground { floor, ..ground }
+    }
+
+    /// Whether `(x, z)` lies in a crack or within `margin` blocks of one
+    /// ([`cracks`]): where no tree stands and nobody spawns. Not asked of the
+    /// far quads, which have no cracks.
+    pub fn crack_near(&self, x: i32, z: i32, margin: i32) -> bool {
+        if self.lod.is_some() {
+            return false;
+        }
+        match self.cracks.as_ref().filter(|c| c.contains(x - margin, z - margin) && c.contains(x + margin, z + margin)) {
+            Some(c) => c.near(x, z, margin),
+            None => cracks::Cracks::over(self.seed, [x - margin, z - margin], [x + margin, z + margin]).near(x, z, margin),
+        }
+    }
+
+    /// How far the nearest wet river's edge is from the column `(x, z)`,
+    /// blocks (`f64::MAX` if none is within reach; 0 or less on the water):
+    /// what a crack keeps its distance by ([`cracks`]). Asked only of a
+    /// column a crack reaches.
+    fn river_near(&self, x: i32, z: i32) -> f64 {
+        let plane = match &self.tile {
+            Some(t) => t.get(x, z).unwrap_or_else(|| self.maps.ground(x, z)),
+            None => self.maps.ground(x, z),
+        };
+        if plane < 0 {
+            return f64::MAX;
+        }
+        match self.rivers.as_ref().filter(|r| r.contains(x, z)) {
+            Some(r) => r.near(x, z, plane),
+            None => self
+                .with_near(|near| river_ground::Rivers::over(&self.maps, near, [x, z], [x, z], f64::from(plane) / 256.0))
+                .near(x, z, plane),
+        }
+    }
+
+    /// The ground of a column before a crack is cut in it: the maps', and a
+    /// river's where one is within reach.
+    fn ground_before_cracks(&self, x: i32, z: i32) -> Ground {
         let (plane, in_tile) = match (&self.lod, &self.tile) {
             (Some(l), _) => (l.view.ground_lod(x, z), false),
             (None, Some(t)) => match t.get(x, z) {
@@ -901,6 +968,7 @@ impl WorldGen {
             if let Some((top, fill)) = b.water {
                 return Ground {
                     surface: SEA_LEVEL + b.surface,
+                    floor: SEA_LEVEL + b.surface,
                     water: Some(SEA_LEVEL + top),
                     fill16: fill,
                     flow: b.dir,
@@ -1053,8 +1121,9 @@ impl WorldGen {
     /// **One block of level 0.** A coarse cell is not this function at a
     /// larger size: its top is [`cell_top`](Self::cell_top), and it is cave
     /// where [`row_is_cave`](Self::row_is_cave) says so.
-    fn density_at(&self, x: i32, y: i32, z: i32, surface: i32) -> f32 {
-        let terrain = (surface - y + 1) as f32;
+    fn density_at(&self, x: i32, y: i32, z: i32, surface: i32, floor: i32) -> f32 {
+        // Solid down from the floor: the air of a crack is not ground.
+        let terrain = (floor - y + 1) as f32;
         if terrain <= 0.0 {
             // Already air from the height field alone. `carved` below is
             // always >= 0 (it's either 0 or CAVE_CARVE_AMOUNT), so caves can
@@ -1069,7 +1138,7 @@ impl WorldGen {
             // surface-amortization above it together fix.
             return terrain;
         }
-        let carved = if self.cave_at(x, y, z) {
+        let carved = if self.cave_in(x, y, z, surface) {
             CAVE_CARVE_AMOUNT
         } else {
             0.0
@@ -1225,7 +1294,7 @@ impl WorldGen {
         let reaching = &covered[covered.partition_point(|c| c.top < y)..];
         let reaching_blocks = reaching
             .iter()
-            .map(|c| (x + c.at[0] as i32, z + c.at[1] as i32, c.top));
+            .map(|c| (x + c.at[0] as i32, z + c.at[1] as i32, c.top, c.surface));
         if self.row_is_cave(reaching_blocks, peak, top, y, v)
             && Self::cave_opens_only_where_level_0_does(
                 &|x, z| ground.column_top(x, z),
@@ -1556,16 +1625,14 @@ impl WorldGen {
             // `density_at`), and water only ever fills what is not solid.
             return if wet(own) { Level0::Water } else { Level0::Air };
         }
-        if !self.cave_at(x, y, z) {
-            return Level0::Ground;
+        if y > own.floor {
+            // The air of a crack: it holds no water.
+            return Level0::Air;
         }
-        // No cave opens into a river, its bed or the column beside it: the
-        // ground is whole from the bed (the surface of a wet column) down by
-        // `RIVER_SEAL` blocks (issue #354). The sea's caves flood as ever.
-        if y > surface - RIVER_SEAL
-            && self.may_hold_rivers()
-            && (own.flow != 0 || (0..GROUND_DIRECTIONS.len()).any(|d| beside(d).flow != 0))
-        {
+        // The roof: no cave opens into a river's bed or the column beside it,
+        // nor anywhere else the surface is (`CAVE_ROOF`, which says all that
+        // the rivers' old seal of four blocks said).
+        if !self.cave_in(x, y, z, surface) {
             return Level0::Ground;
         }
         if wet(own) {
@@ -1577,7 +1644,7 @@ impl WorldGen {
         let water_beside = |d: usize| {
             let [dx, dz] = GROUND_DIRECTIONS[d];
             let there = beside(d);
-            wet(there) && (y > there.surface || self.cave_at(x + dx, y, z + dz))
+            wet(there) && (y > there.surface || self.cave_in(x + dx, y, z + dz, there.surface))
         };
         if (0..GROUND_DIRECTIONS.len()).any(water_beside) {
             Level0::Sealed
@@ -1702,14 +1769,19 @@ impl WorldGen {
                 Level0::Ground | Level0::Sealed
             )
         };
-        if ground(surface) {
+        // Air from the floor up to the surface (a crack's): the walk down
+        // starts at the floor, and a floor with ground at it is the top.
+        if own.floor == surface && ground(surface) {
             return None;
+        }
+        if ground(own.floor) {
+            return Some(own.floor);
         }
         Some(
             (1..=PIT_FLOOR_SEARCH)
-                .map(|d| surface - d)
+                .map(|d| own.floor - d)
                 .find(|&y| ground(y))
-                .unwrap_or(surface - PIT_FLOOR_SEARCH),
+                .unwrap_or(own.floor - PIT_FLOOR_SEARCH),
         )
     }
 
@@ -1750,6 +1822,7 @@ impl WorldGen {
             .map(|k| this.column(x0 + k % w, z0 + k / w))
             .collect();
         let tops: Vec<i32> = columns.iter().map(|c| c.top).collect();
+        let surfaces: Vec<i32> = columns.iter().map(|c| c.surface).collect();
         let top = Self::top_over(
             &|x: i32, z: i32| {
                 if (x0..x0 + w).contains(&x) && (z0..z0 + w).contains(&z) {
@@ -1778,6 +1851,7 @@ impl WorldGen {
             peak: *tops.iter().max().expect("a cell covers a column"),
             water_top,
             tops,
+            surfaces,
             bound: this.water_bound(),
         }
     }
@@ -1803,7 +1877,7 @@ impl WorldGen {
             .tops
             .iter()
             .enumerate()
-            .map(|(k, &top)| (cell.x0 + k as i32 % w, cell.z0 + k as i32 / w, top));
+            .map(|(k, &top)| (cell.x0 + k as i32 % w, cell.z0 + k as i32 / w, top, cell.surfaces[k]));
         if !self.row_is_cave(columns, cell.peak, cell.top, row, v) {
             return true;
         }
@@ -2313,7 +2387,8 @@ impl WorldGen {
     /// solid" and "the surface block is solid" contradict each other by
     /// exactly one block.
     pub fn density(&self, x: i32, y: i32, z: i32) -> f32 {
-        self.density_at(x, y, z, self.surface_height(x, z))
+        let own = self.ground_at(x, z);
+        self.density_at(x, y, z, own.surface, own.floor)
     }
 
     /// Shorthand for `density(x, y, z) > 0.0` -- what a single-block

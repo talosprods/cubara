@@ -312,6 +312,8 @@ impl WorldGen {
     ) -> bool {
         blocks.oak.is_some_and(|oak| {
             !carved
+                // No tree in a crack or beside one.
+                && !self.crack_near(x, z, cracks::MARGIN)
                 && !{
                     let g = self.ground_at(x, z);
                     g.water.is_some() || g.dry_bed

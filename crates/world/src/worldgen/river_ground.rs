@@ -548,9 +548,30 @@ impl Rivers {
         *slot.get_or_init(|| self.work_out(x, z, plane))
     }
 
+    /// How far the nearest wet channel's edge is from `(x, z)`, blocks
+    /// (`f64::MAX` if none is within [`PAD`], 0 or less on the water): what a
+    /// crack keeps its distance by. Not memoised: asked only of the few columns
+    /// a crack reaches.
+    pub fn near(&self, x: i32, z: i32, plane: i32) -> f64 {
+        if self.reach.is_empty() {
+            return f64::MAX;
+        }
+        self.raised(x, z, plane).near
+    }
+
     fn work_out(&self, x: i32, z: i32, plane: i32) -> Option<Blocks> {
         self.worked
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let t = f64::from(plane) / 256.0;
+        let r = self.raised(x, z, plane);
+        if r.water.is_none() && r.ground.to_bits() == t.to_bits() {
+            return None;
+        }
+        Some(blocks(&r))
+    }
+
+    /// What the rule makes of the column `(x, z)` whose plane is `plane`.
+    fn raised(&self, x: i32, z: i32, plane: i32) -> Raised {
         let (i, j) = (
             x.div_euclid(CELL) - self.cell0[0],
             z.div_euclid(CELL) - self.cell0[1],
@@ -569,11 +590,7 @@ impl Rivers {
                 i64::from(steep.tilt(&self.steep, 3, fx, fz)),
             )
         });
-        let r = self.reach.column(climb, fx, fz, t, rock);
-        if r.water.is_none() && r.ground.to_bits() == t.to_bits() {
-            return None;
-        }
-        Some(blocks(&r))
+        self.reach.column(climb, fx, fz, t, rock)
     }
 }
 

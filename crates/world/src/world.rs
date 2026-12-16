@@ -463,6 +463,12 @@ impl WorldSnapshot {
         self.worldgen.column(x, z)
     }
 
+    /// [`WorldGen::crack_near`]: whether `(x, z)` is in a crack or within
+    /// `margin` blocks of one.
+    pub fn crack_near(&self, x: i32, z: i32, margin: i32) -> bool {
+        self.worldgen.crack_near(x, z, margin)
+    }
+
     /// The maps of this world's seed, shared with every clone.
     pub fn maps(&self) -> &Arc<crate::worldgen::map::maps::Maps> {
         self.worldgen.maps()

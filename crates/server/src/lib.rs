@@ -102,6 +102,10 @@ const SPAWN_LAND_ABOVE_SEA: i32 = 2;
 /// open: the tallest tree and then some.
 const SPAWN_CLEARANCE: i32 = 32;
 
+/// Nobody spawns within this many blocks of a crack's edge (`chosen`: a few
+/// strides of a walking player).
+const SPAWN_CRACK_MARGIN: i32 = 4;
+
 pub struct Server {
     /// The world being simulated. Behind an [`Arc`] so meshing jobs can carry
     /// the exact snapshot they were queued against; an edit publishes a new one.
@@ -652,7 +656,9 @@ impl Server {
         let column = self.world.column(x, z);
         let surface = column.surface;
         let solid = |y| self.world.is_solid_at(x, y, z, terrain);
+        // Nobody spawns in a crack or beside one.
         (column.water_top.is_none()
+            && !self.world.crack_near(x, z, SPAWN_CRACK_MARGIN)
             && solid(surface)
             && (surface + 1..=surface + SPAWN_CLEARANCE).all(|y| !solid(y)))
         .then_some(surface)

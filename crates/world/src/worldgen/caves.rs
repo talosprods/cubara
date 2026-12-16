@@ -32,7 +32,26 @@ pub(super) const CAVE_CARVE_AMOUNT: f32 = 1_000_000.0;
 
 pub(super) const CAVE_SEED_MIX: u64 = 0xD6E8_FEB8_6659_FD93;
 
+/// How far under its own column's surface a block must lie to be cave, in
+/// blocks (**rule 1, the roof**): a cave stays under the ground and never
+/// opens a round pit in it. *Chosen, not derived*: the lead's "at least 8",
+/// more than the rivers' old four-block seal and enough that a tree's roots,
+/// a house's cellar and a footstep never meet a cave. A cliff may still show
+/// a cave in its side: the roof is measured down each column's own surface.
+pub(super) const CAVE_ROOF: i32 = 8;
+
 impl WorldGen {
+    /// **Whether the block at `(x, y, z)` is cave in a column whose surface
+    /// block is at `surface`: the one place the roof is decided**
+    /// ([`CAVE_ROOF`]). Level 0 ([`density_at`](Self::density_at),
+    /// [`level0`](Self::level0), the seal's question about a neighbour) and
+    /// the coarse cells ([`row_is_cave`](Self::row_is_cave)) all ask this
+    /// and never [`cave_at`](Self::cave_at) alone. The roof is compared
+    /// first, so no noise is asked for a surface block or the rows under it.
+    pub(super) fn cave_in(&self, x: i32, y: i32, z: i32, surface: i32) -> bool {
+        y <= surface - CAVE_ROOF && self.cave_at(x, y, z)
+    }
+
     /// Whether the block at `(x, y, z)` is cave: where the cave noise
     /// crosses the threshold. **A block, and only a block**: a coarse cell is
     /// cave where every block of ground in it is
@@ -53,8 +72,9 @@ impl WorldGen {
 impl WorldGen {
     /// Whether a cave has carved away the row of `v` blocks from `y` of a
     /// coarse cell whose top is `top` and whose highest column is `peak`:
-    /// `columns` its level-0 columns as `(x, z, top)`, each one's top what
-    /// the sky sees of it ([`column_top`](Self::column_top)).
+    /// `columns` its level-0 columns as `(x, z, top, surface)`, each one's top
+    /// what the sky sees of it ([`column_top`](Self::column_top)) and its
+    /// surface what the roof is measured from ([`cave_in`](Self::cave_in)).
     ///
     /// **Only where every block of ground in the row is cave at level 0**:
     /// every block of the cell's columns in these rows that is at or under
@@ -93,7 +113,7 @@ impl WorldGen {
     /// ([`cave_opens_only_where_level_0_does`](Self::cave_opens_only_where_level_0_does)).
     pub(super) fn row_is_cave(
         &self,
-        columns: impl Iterator<Item = (i32, i32, i32)>,
+        columns: impl Iterator<Item = (i32, i32, i32, i32)>,
         peak: i32,
         top: i32,
         y: i32,
@@ -104,9 +124,9 @@ impl WorldGen {
         }
         let last = (y + v - 1).min(top);
         let mut ground = false;
-        for (x, z, column_top) in columns {
+        for (x, z, column_top, surface) in columns {
             for row in y..=last.min(column_top) {
-                if !self.cave_at(x, row, z) {
+                if !self.cave_in(x, row, z, surface) {
                     return false;
                 }
                 ground = true;
