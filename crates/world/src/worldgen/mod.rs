@@ -19,6 +19,8 @@ pub mod climate;
 pub mod eyes;
 pub mod map;
 mod ores;
+#[cfg(test)]
+pub(crate) mod places;
 mod trees;
 
 pub use self::ores::{OreGen, OreSet, MAX_ORES};
@@ -2420,7 +2422,7 @@ impl WorldGen {
 mod climate_tests;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     /// The area a generator is tiled for is a speed, never a result: the same
     /// column has the same surface inside it, outside it and on no tile at all.
     #[test]
@@ -2452,31 +2454,44 @@ mod tests {
     use super::*;
 
     /// `World::new`'s seed: the one a player gets.
-    const DEFAULT_TEST_SEED: u64 = 0x005E_ED00_00C0_FFEE;
+    pub(crate) const DEFAULT_TEST_SEED: u64 = 0x005E_ED00_00C0_FFEE;
 
     /// `surface_range` is what the far terrain trusts before it has generated
     /// anything (`crate::far`), so a surface outside it would be a patch
     /// culled or split on the wrong distance.
     #[test]
     fn the_surface_stays_inside_its_range() {
-        let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let (lo, hi) = WorldGen::surface_range();
         let (mut seen_lo, mut seen_hi) = (i32::MAX, i32::MIN);
-        for x in (-20_000..20_000).step_by(97) {
-            for z in (-20_000..20_000).step_by(89) {
-                let h = gen.surface_height(x, z);
-                assert!(
-                    (lo..=hi).contains(&h),
-                    "{h} at ({x}, {z}) outside {lo}..={hi}"
-                );
-                seen_lo = seen_lo.min(h);
-                seen_hi = seen_hi.max(h);
+        // The default seed is all land; the second has seas, so the low end
+        // of the range is met as well.
+        for seed in [DEFAULT_TEST_SEED, 42] {
+            let gen = WorldGen::new(seed);
+            for x in (-20_000..20_000).step_by(97) {
+                for z in (-20_000..20_000).step_by(89) {
+                    let h = gen.surface_height(x, z);
+                    assert!(
+                        (lo..=hi).contains(&h),
+                        "{h} at ({x}, {z}) outside {lo}..={hi}"
+                    );
+                    seen_lo = seen_lo.min(h);
+                    seen_hi = seen_hi.max(h);
+                }
             }
         }
-        // And the range is not so loose it means nothing: the sample reaches
-        // well into both ends of it.
-        assert!(seen_hi > hi - 60, "highest seen {seen_hi}, range to {hi}");
-        assert!(seen_lo < lo + 10, "lowest seen {seen_lo}, range from {lo}");
+        // The range is a hard limit of the maps (`SEA_FLOOR_MIN`,
+        // `SURFACE_MAX`), no longer a tight bound of the sample (#350
+        // decision 7: a place is judged by its own area's bound, held tight
+        // by `nothing_generates_above_the_highest_y`): the sample holds both
+        // a sea floor and a mountain, or it tested nothing.
+        assert!(
+            seen_lo < SEA_LEVEL - 100,
+            "no sea floor seen: lowest {seen_lo}"
+        );
+        assert!(
+            seen_hi > SEA_LEVEL + 400,
+            "no mountain seen: highest {seen_hi}"
+        );
     }
 
     fn test_blocks() -> TerrainBlocks {
@@ -2512,22 +2527,25 @@ mod tests {
         // interfere by carving the probed cell to air.
         let gen = WorldGen::new(42);
         let blocks = test_blocks();
-        let surface = gen.surface_height(0, 0);
+        // On dry land (nothing grows under water: the top of a sea floor is
+        // soil), found by rule.
+        let (x, z) = places::dry_land(&gen);
+        let surface = gen.surface_height(x, z);
 
         assert_eq!(
-            gen.material_at(0, surface, 0, surface, blocks),
+            gen.material_at(x, surface, z, surface, blocks),
             blocks.grass,
             "surface"
         );
         for depth in 1..=SOIL_DEPTH {
             assert_eq!(
-                gen.material_at(0, surface - depth, 0, surface, blocks),
+                gen.material_at(x, surface - depth, z, surface, blocks),
                 blocks.soil,
                 "depth {depth}"
             );
         }
         assert_eq!(
-            gen.material_at(0, surface - SOIL_DEPTH - 1, 0, surface, blocks),
+            gen.material_at(x, surface - SOIL_DEPTH - 1, z, surface, blocks),
             blocks.stone,
             "below the soil layer"
         );
@@ -2538,12 +2556,31 @@ mod tests {
         // The density/is_solid boundary should land exactly where
         // surface_height says, not off by one in either direction.
         let gen = WorldGen::new(7);
-        let surface = gen.surface_height(3, -5);
-        assert!(gen.is_solid(3, surface, -5), "the surface block is solid");
-        assert!(
-            !gen.is_solid(3, surface + 1, -5),
-            "one block above the surface is air"
-        );
+        // Over dry land (a sea floor is under water), found by rule: nine
+        // columns round it.
+        let (ox, oz) = places::dry_land(&gen);
+        // Only where no cave has opened the surface (`column_top` is the
+        // surface itself): a mouth there is ground gone by design.
+        let mut checked = 0;
+        for dz in -12..=12 {
+            for dx in -12..=12 {
+                let (x, z) = (ox + dx * 3, oz + dz * 3);
+                let surface = gen.surface_height(x, z);
+                if gen.column_top(x, z) != surface {
+                    continue;
+                }
+                checked += 1;
+                assert!(
+                    gen.is_solid(x, surface, z),
+                    "the surface block is solid at ({x}, {z})"
+                );
+                assert!(
+                    !gen.is_solid(x, surface + 1, z),
+                    "one block above the surface is air at ({x}, {z})"
+                );
+            }
+        }
+        assert!(checked >= 300, "only {checked} columns checked");
     }
 
     /// Surface heights over an 8,192-block square, every 32 blocks.
@@ -2714,7 +2751,7 @@ mod tests {
     }
 
     /// A terrain palette with trees, for the structure-pass tests.
-    fn tree_blocks() -> TerrainBlocks {
+    pub(crate) fn tree_blocks() -> TerrainBlocks {
         TerrainBlocks {
             oak: Some(Oak {
                 log: BlockId(10),
@@ -2737,8 +2774,8 @@ mod tests {
     /// the moment the terrain noise is retuned.
     fn find_a_trunk(gen: &WorldGen, blocks: TerrainBlocks) -> (i32, i32, i32) {
         let oak = blocks.oak.expect("this fixture has trees");
-        for cz in -4..4 {
-            for cx in -4..4 {
+        for (cx, cz) in places::rings(1, 48) {
+            {
                 let trees = gen.trees_near(cx, cz, blocks);
                 for x in cx * 16..(cx + 1) * 16 {
                     for z in cz * 16..(cz + 1) * 16 {
@@ -2760,7 +2797,7 @@ mod tests {
         // The walk-through-a-trunk bug. `is_solid` answers from the density
         // field, which knows nothing about trees, so the tree-aware query is
         // the one physics and raycasting have to use.
-        let gen = WorldGen::new(0x77EE_5EED);
+        let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let blocks = tree_blocks();
         let (x, y, z) = find_a_trunk(&gen, blocks);
 
@@ -2789,12 +2826,12 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            survey(&WorldGen::new(0x77EE_5EED)),
-            survey(&WorldGen::new(0x77EE_5EED)),
+            survey(&WorldGen::new(DEFAULT_TEST_SEED)),
+            survey(&WorldGen::new(DEFAULT_TEST_SEED)),
             "the same seed grows the same trees"
         );
         assert_ne!(
-            survey(&WorldGen::new(0x77EE_5EED)),
+            survey(&WorldGen::new(DEFAULT_TEST_SEED)),
             survey(&WorldGen::new(0x77EE_5EEE)),
             "a different seed grows different ones -- otherwise the seed is not              reaching placement at all"
         );
@@ -2804,7 +2841,7 @@ mod tests {
     fn trees_do_not_grow_on_stone_or_in_caves() {
         // `grows_on` is the whole rule. Point it at a block no surface ever
         // is, and nothing may grow anywhere.
-        let gen = WorldGen::new(0x77EE_5EED);
+        let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let mut blocks = tree_blocks();
         blocks.oak = Some(Oak {
             grows_on: BlockId(99),
@@ -2824,7 +2861,7 @@ mod tests {
     fn lod_nodes_contain_no_tree_blocks() {
         // §8.4: structures run at level 0 only, because a tree sampled every
         // eight blocks is one stray voxel. `generate` is the LOD path.
-        let gen = WorldGen::new(0x77EE_5EED);
+        let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let blocks = tree_blocks();
         let oak = blocks.oak.unwrap();
         let node = gen.generate([0, 0, 0], 8, blocks);
@@ -2843,7 +2880,7 @@ mod tests {
     fn node_trees_is_empty_at_level_zero() {
         // Level 0 already grows real voxel trees (`block_at`); `node_trees`
         // must not place a second, independent set on top of them.
-        let gen = WorldGen::new(0x77EE_5EED);
+        let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let blocks = tree_blocks();
         let node = crate::node::NodeKey::new(0, [0, 0, 0]);
         assert!(gen.node_trees(node, blocks).is_empty());
@@ -2851,7 +2888,7 @@ mod tests {
 
     #[test]
     fn node_trees_is_exactly_one_per_tree_bearing_column_in_the_footprint() {
-        let gen = WorldGen::new(0x77EE_5EED);
+        let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let blocks = tree_blocks();
         let node = crate::node::NodeKey::new(2, [1, 0, -1]); // level 2, extent 4
         let trees = gen.node_trees(node, blocks);
@@ -2898,7 +2935,7 @@ mod tests {
     /// which the two differ, or the test could not tell them apart.
     #[test]
     fn a_tree_stands_on_the_top_of_the_cell_that_draws_its_ground() {
-        let gen = WorldGen::new(0x77EE_5EED);
+        let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let blocks = tree_blocks();
         for level in 1..=3u32 {
             let (mut trees, mut lifted) = (0, 0);
@@ -2942,7 +2979,7 @@ mod tests {
         use crate::node::NodeKey;
         use cubara_voxel::ChunkCoord;
 
-        let gen = WorldGen::new(0x77EE_5EED);
+        let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let blocks = tree_blocks();
         // `node::DEFAULT_RING_SCHEDULE`'s first ring ends at chunk-radius 10
         // (160 m): level 0 up to there, level 1 picks up past it. Trees are

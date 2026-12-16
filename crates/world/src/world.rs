@@ -1425,8 +1425,10 @@ mod tests {
     /// moment the terrain is retuned.
     fn find_a_log(world: &World, blocks: TerrainBlocks) -> (ChunkCoord, [i32; 3]) {
         let log = blocks.oak.unwrap().log;
-        for cz in -4..4 {
-            for cx in -4..4 {
+        // Rings of chunks out from the origin: where the first tree is depends
+        // on the seed's land, so it is looked for, not assumed.
+        for (cx, cz) in crate::worldgen::places::rings(1, 48) {
+            {
                 // The chunks a tree can stand in: round the ground of this column.
                 let sy = world
                     .surface_height(cx * 16 + 8, cz * 16 + 8)
@@ -1461,14 +1463,14 @@ mod tests {
     fn a_broken_log_stays_broken_after_a_reload() {
         let blocks = tree_blocks();
         let log = blocks.oak.unwrap().log;
-        let mut original = World::with_seed(0x77EE_5EED);
+        let mut original = World::with_seed(crate::worldgen::tests::DEFAULT_TEST_SEED);
         let (cc, [x, y, z]) = find_a_log(&original, blocks);
         assert_eq!(original.block_at(x, y, z, blocks), log, "the tree is there");
 
         original.set_block(x, y, z, BlockId::AIR);
         let saved = original.edited_chunk_at(cc, blocks);
 
-        let mut loaded = World::with_seed(0x77EE_5EED);
+        let mut loaded = World::with_seed(crate::worldgen::tests::DEFAULT_TEST_SEED);
         loaded.load_chunk_edits(cc, &saved, blocks);
         assert_eq!(
             loaded.block_at(x, y, z, blocks),
@@ -1485,7 +1487,7 @@ mod tests {
     #[test]
     fn an_untouched_tree_in_a_dirty_chunk_is_not_an_edit() {
         let blocks = tree_blocks();
-        let mut original = World::with_seed(0x77EE_5EED);
+        let mut original = World::with_seed(crate::worldgen::tests::DEFAULT_TEST_SEED);
         let (cc, log_pos) = find_a_log(&original, blocks);
         // One genuine edit in the same chunk, somewhere that is not the tree:
         // the first air cell found that is air in the unedited chunk.
@@ -1508,7 +1510,7 @@ mod tests {
         assert_eq!(before.len(), 1);
 
         let saved = original.edited_chunk_at(cc, blocks);
-        let mut loaded = World::with_seed(0x77EE_5EED);
+        let mut loaded = World::with_seed(crate::worldgen::tests::DEFAULT_TEST_SEED);
         loaded.load_chunk_edits(cc, &saved, blocks);
 
         assert_eq!(
@@ -1601,6 +1603,17 @@ mod tests {
         }
     }
 
+    /// The node of this level over column `(nx, nz)` that the ground stands
+    /// in, found from the generator: where the land is depends on the seed,
+    /// so a test that wants ground in its node asks the world for it, not
+    /// for height 0.
+    fn node_over_ground(world: &World, level: u32, nx: i32, nz: i32) -> NodeKey {
+        let w = NodeKey::new(level, [0, 0, 0]).extent_chunks();
+        let (x, z) = (nx * w * 16 + w * 8, nz * w * 16 + w * 8);
+        let cy = world.surface_height(x, z).div_euclid(16);
+        NodeKey::containing(ChunkCoord::new(nx * w, cy, nz * w), level)
+    }
+
     /// **T2** `coarse_tops_are_the_surface` (issue #327's Done-when, and
     /// R1b's own scope: "T2 goes green"): a coarse column's drawn top is the
     /// surface block, **exactly at `surface + 1`**, over sampled columns in
@@ -1629,7 +1642,7 @@ mod tests {
             let (mut sampled, mut at_the_surface, mut tops_are_grass) = (0u32, 0u32, 0u32);
             for nx in -4..=4i32 {
                 for nz in -4..=4i32 {
-                    let node = NodeKey::new(level, [nx, 0, nz]);
+                    let node = node_over_ground(&world, level, nx, nz);
                     let Some(chunk @ NodeChunk::Aniso(_)) = world.node_at(node, blocks) else {
                         continue;
                     };
@@ -1710,8 +1723,10 @@ mod tests {
         for level in [1u32, 2, 3] {
             let (mut checked, mut above_the_top) = (0u32, 0u32);
             for (nx, nz) in [(0, 0), (-3, 2), (5, -4)] {
+                // The node the ground stands in, and the ones above and below.
+                let ground = node_over_ground(&world, level, nx, nz);
                 for ny in -1..=1 {
-                    let node = NodeKey::new(level, [nx, ny, nz]);
+                    let node = NodeKey::new(level, [nx, ground.pos[1] + ny, nz]);
                     let Some(chunk) = world.node_at(node, blocks) else {
                         continue;
                     };
