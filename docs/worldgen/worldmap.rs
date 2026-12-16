@@ -223,7 +223,9 @@ impl World {
         let h = 0.5 + 0.5 * gn(s + 41, rx / 95.0, ry / 95.0);
         (m, age, band, 0.45 + 1.5 * h * h, 0.72 + 0.56 * (0.5 + 0.5 * gn(s + 42, wx / 26.0, wy / 26.0)))
     }
-    fn steep(&self, lv: usize, x: f64, y: f64, c: f64) -> f64 {
+    fn steep(&self, lv: usize, x: f64, y: f64, c: f64) -> f64 { self.steep_v(lv, x, y, c, self.volc.vm) }
+    /// vm: how much steeper than plain land the cone's flank climbs (VA only)
+    fn steep_v(&self, lv: usize, x: f64, y: f64, c: f64, vm: f64) -> f64 {
         let (m, age, band, hill, v) = self.relief(x, y);
         let pl = PLAIN[lv] * hill;
         let rg = (OLD[lv] + age * (YOUNG[lv] - OLD[lv])) * v;
@@ -231,6 +233,7 @@ impl World {
         let s = s * (0.25 + 0.75 * c01(c * 130.0 / COAST[lv])) * if self.rock.mode & 8 != 0 && lv >= 1 { self.rock.fault(x, y, SP[lv]).0 } else { 1.0 };
         if self.volc.on && lv >= 1 { // a cone: the steepness is 2 Hv (1 - rho) / R, so that the climb in from the foot is Hv (1 - rho)^2; the ground's own steepness only fades in over the outer 30%
             let (rho, rl) = self.volc.rho(x, y);
+            if rho < 1.0 && self.volc.a { return s * (1.0 + vm * c01((0.95 - rho) / 0.15)); }
             if rho < 1.0 { return 2.0 * self.volc.hv() * (1.0 - rho) / rl + s * c01((rho - 0.7) / 0.3); }
         }
         s
@@ -270,9 +273,11 @@ impl World {
             out.push(Pt { x, y, h: 0, s: 0, a: ar, q: if w == 1 { q } else { 0 }, w });
         }
         let near: Vec<&Lake> = lakes.iter().filter(|l| { let r = 2.5 * l.r + SP[lv]; (l.x - n.x).abs() < r && (l.y - n.y).abs() < r }).collect();
-        let mut part = |i0: usize, i1: usize, k0: i64, k1: i64| {
+        let va = self.volc.on && self.volc.a;
+        let mut part = |i0: usize, i1: usize, k0: i64, k1: i64, p0: (f64, f64), p1: (f64, f64)| {
             if i1 <= i0 { return; }
-            let (h0, h1, s0, s1) = (k0 >> SB, k1 >> SB, k0 & SM, k1 & SM);
+            let (mut h0, mut h1, s0, s1) = (k0 >> SB, k1 >> SB, k0 & SM, k1 & SM);
+            if va { h0 -= (self.volc.am(p0.0, p0.1) * 256.0) as i64; h1 -= (self.volc.am(p1.0, p1.1) * 256.0) as i64; } // the line is interpolated on what is left of the ground when the cone is taken off, and the cone is put back at every point
             let mut cum = vec![0.0; i1 - i0 + 1];
             let mut st = 1.0;
             for i in i0..i1 {
@@ -291,13 +296,14 @@ impl World {
                 let f = if tot > 0.0 { cum[i - i0] / tot } else { t };
                 out[i].h = if !rl { h0 - ((h0 - h1) as f64 * f) as i64 } else if i == i0 { h0 } else if i == i1 { h1 } else { (h0 - ((h0 as f64 / 256.0 - (tm + self.rock.rinv(r0 - (r0 - r1) * f))) * 256.0) as i64).min(h0).max(h1) }; // the drop is spread in R: steeper where the rock is hard
                 out[i].s = s0 - ((s0 - s1) as f64 * t) as i64;
+                if va { out[i].h += (self.volc.am(out[i].x, out[i].y) * 256.0) as i64; }
             }
         };
-        part(0, half, ka, n.key);
-        part(half, steps, n.key, n.mid);
+        part(0, half, ka, n.key, (ax, ay), (n.x, n.y));
+        part(half, steps, n.key, n.mid, (n.x, n.y), (ex, ey));
     }
     /// the window margin of a level in nodes: with a volcano on, the long steady slope of the cone makes heights depend on lines far away, see `vloc` and VOLCANO_DRAFT.md
-    fn margin(&self, lv: usize) -> usize { if self.volc.on { [32, 24, 24, 96][lv] } else { MARGIN[lv] } }
+    fn margin(&self, lv: usize) -> usize { if self.volc.on && !self.volc.a { [32, 24, 24, 96][lv] } else if self.volc.on && lv == 3 { 24 } else { MARGIN[lv] } }
     /// where the node of a cell lies: a hash of the cell; the cell of the volcano's centre holds a node at the centre itself (on every level from 1), or the lines of the level above would pass under the summit
     fn npos(&self, lv: usize, gx: i64, gy: i64) -> (f64, f64) {
         let sp = SP[lv];
@@ -390,7 +396,8 @@ impl World {
             if best < 0.0 { fl[v] |= LAKE; }
         }
         let mut vin = vec![false; nn]; // nodes inside the disc of the volcano
-        if self.volc.on && lv >= 1 { for v in 0..nn { vin[v] = fl[v] & SEA == 0 && self.volc.inside(px[v], py[v]); } }
+        if self.volc.on && !self.volc.a && lv >= 1 { for v in 0..nn { vin[v] = fl[v] & SEA == 0 && self.volc.inside(px[v], py[v]); } }
+        let av: Vec<i64> = if self.volc.on && self.volc.a && lv >= 1 { (0..nn).map(|v| if fl[v] & SEA != 0 { 0 } else { (self.volc.am(px[v], py[v]) * 256.0) as i64 }).collect() } else { vec![0; nn] }; // the cone at every node
         // one diagonal per square, so no two rivers cross
         let mut dt = vec![0u8; nn];
         let mut forced = vec![i64::MAX; nn];
@@ -479,9 +486,9 @@ impl World {
                 if fl[v] & SEA != 0 { key[v] = 0; done[v] = true; continue; }
                 if fl[v] & (SEED | SINK) != 0 {
                     key[v] = sk[v];
-                    if fl[v] & SINK == 0 && sc[v].is_finite() { key[v] = key[v].min((if rl { climb(tl[v], 0, sc[v]) << SB } else { ((sc[v] * 256.0) as i64) << SB }) | (sk[v] & SM)); }
+                    if fl[v] & SINK == 0 && sc[v].is_finite() { key[v] = key[v].min(((if rl { climb(tl[v], 0, sc[v]) << SB } else { ((sc[v] * 256.0) as i64) << SB }) + (av[v] << SB)) | (sk[v] & SM)); }
                 } else if sc[v].is_finite() {
-                    key[v] = (if rl { climb(tl[v], 0, sc[v] * fac[v]) << SB } else { ((sc[v] * fac[v] * 256.0) as i64) << SB }) + 1 + (sf[v] as f64 * sp / 8.0) as i64;
+                    key[v] = (if rl { climb(tl[v], 0, sc[v] * fac[v]) << SB } else { ((sc[v] * fac[v] * 256.0) as i64) << SB }) + (av[v] << SB) + 1 + (sf[v] as f64 * sp / 8.0) as i64;
                     dn[v] = sdir[v] | 128;
                 } else { continue; }
                 heap.push(Reverse((key[v], v as u32)));
@@ -494,7 +501,8 @@ impl World {
                 let seed = fl[v] & SEED != 0;
                 if seed && sd[v] < 8 && !vin[v] { // a river that was cut down takes the rest of its course down with it (not inside the disc: on a steady slope it drains the whole flank, see VOLCANO_DRAFT.md)
                     let t = (v as i64 + DY[sd[v] as usize] * n as i64 + DX[sd[v] as usize]) as usize;
-                    if !done[t] && fl[t] & SINK == 0 && key[t] >> SB > k >> SB { key[t] = ((k >> SB) << SB) | (sk[t] & SM); heap.push(Reverse((key[t], t as u32))); }
+                    let zt = (k >> SB) + av[t] - av[v];
+                    if !done[t] && fl[t] & SINK == 0 && key[t] >> SB > zt { key[t] = (zt << SB) | (sk[t] & SM); heap.push(Reverse((key[t], t as u32))); }
                 }
                 for d in 0..8u8 {
                     let (u, kind, q) = match edge(v, d, n, &dt) { Some(t) => t, None => continue };
@@ -507,11 +515,11 @@ impl World {
                     let (ff, tv, tu) = (fac[v].max(fac[u]), if rl { 0.75 * tl[v] + 0.25 * tl[u] } else { 0.0 }, if rl { 0.25 * tl[v] + 0.75 * tl[u] } else { 0.0 });
                     if fl[u] & SEED != 0 && vin[u] { continue; } // inside the disc a line keeps the height of the level above
                     if fl[u] & SEED != 0 { // a river is never above the land beside it
-                        let z = if !seed { k >> SB } else if rl { climb2(tv, tu, k >> SB, cv as f64, cu as f64, (w[0] + w[1]) as f64 * ff) } else { (k >> SB) + ((w[0] + w[1]) as f64 * fac[v].max(fac[u]) * 256.0) as i64 };
+                        let z = (if !seed { k >> SB } else if rl { climb2(tv, tu, k >> SB, cv as f64, cu as f64, (w[0] + w[1]) as f64 * ff) } else { (k >> SB) + ((w[0] + w[1]) as f64 * fac[v].max(fac[u]) * 256.0) as i64 }) + av[u] - av[v];
                         if key[u] >> SB > z { key[u] = (z << SB) | (sk[u] & SM); heap.push(Reverse((key[u], u as u32))); }
                         continue;
                     }
-                    let k2 = if rl { (climb2(tv, tu, k >> SB, cv as f64, cu as f64, (w[0] + w[1]) as f64 * ff) << SB) + (k & SM) + 1 + (w[2] as i64 >> 3) } else { k + ((((w[0] + w[1]) as f64 * fac[v].max(fac[u]) * 256.0) as i64) << SB) + 1 + (w[2] as i64 >> 3) };
+                    let k2 = (if rl { (climb2(tv, tu, k >> SB, cv as f64, cu as f64, (w[0] + w[1]) as f64 * ff) << SB) + (k & SM) + 1 + (w[2] as i64 >> 3) } else { k + ((((w[0] + w[1]) as f64 * fac[v].max(fac[u]) * 256.0) as i64) << SB) + 1 + (w[2] as i64 >> 3) }) + ((av[u] - av[v]).max(0) << SB);
                     let g = |z: usize| hash(s + 900, x0 + (z % n) as i64, y0 + (z / n) as i64);
                     if k2 < key[u] || (k2 == key[u] && dn[u] < 8 && g(v) < g((u as i64 + DY[dn[u] as usize] * n as i64 + DX[dn[u] as usize]) as usize)) {
                         key[u] = k2;
@@ -536,7 +544,7 @@ impl World {
             if gx >= x0 && gy >= y0 && gx < x0 + n as i64 && gy < y0 + n as i64 {
                 let v = (gy - y0) as usize * n + (gx - x0) as usize;
                 if fl[v] & SEA == 0 && key1[v] != i64::MAX {
-                    let f = ((key1[v] >> SB) - (2.0 * 0.09 * self.volc.hv() * 256.0) as i64).max(256);
+                    let f = ((key1[v] >> SB) - if self.volc.a { 0 } else { (2.0 * 0.09 * self.volc.hv() * 256.0) as i64 }).max(256);
                     sk[v] = (f << SB) | 1;
                     fl[v] |= SINK;
                 }
@@ -559,7 +567,7 @@ impl World {
         let mut lr = vec![0f64; nn];
         for v in 0..nn { // lakes of this level, on its own streams
             let h = hash(s + 800 + lv as u64, x0 + (v % n) as i64, y0 + (v / n) as i64);
-            if fl[v] & (SEED | SEA | LAKE | SINK) != 0 || dn1[v] >= 8 || ar1[v] < 4 * cell || lo01(h) >= LAKEP[lv] * (1.0 - st[v] * fac[v] / (0.35 * YOUNG[lv])).max(0.0) || c[v] * 130.0 * KM < 1.5 * sp { continue; }
+            if fl[v] & (SEED | SEA | LAKE | SINK) != 0 || (self.volc.on && self.volc.a && self.volc.rho(px[v], py[v]).0 < 1.15) || dn1[v] >= 8 || ar1[v] < 4 * cell || lo01(h) >= LAKEP[lv] * (1.0 - st[v] * fac[v] / (0.35 * YOUNG[lv])).max(0.0) || c[v] * 130.0 * KM < 1.5 * sp { continue; }
             lr[v] = sp * (0.09 + 0.13 * hi01(h));
             for d in 0..8u8 {
                 if let Some((u, kind, q)) = edge(v, d, n, &dt) {
@@ -669,11 +677,12 @@ impl World {
                     nd.mx = (mx + ox - px[v]) as f32;
                     nd.my = (my + oy - py[v]) as f32;
                     nd.down = d;
-                    nd.mid = if seed { (((key[v] >> SB) + (key[t] >> SB)) >> 1 << SB) | (((key[v] & SM) + (key[t] & SM)) >> 1) } else {
+                    let am_mid = if self.volc.on && self.volc.a && lv >= 1 { (self.volc.am(px[v] + nd.mx as f64, py[v] + nd.my as f64) * 256.0) as i64 } else { 0 };
+                    nd.mid = if seed { (((((key[v] >> SB) - av[v]) + ((key[t] >> SB) - av[t])) >> 1) + am_mid << SB) | (((key[v] & SM) + (key[t] & SM)) >> 1) } else {
                         let w = e[kind][q];
                         let va = if hk == 3 { v == q + 1 } else { v == q };
                         if rl { (climb(0.75 * tl[t] + 0.25 * tl[v], key[t] >> SB, (if va { w[1] } else { w[0] }) as f64 * fac[v].max(fac[t])) << SB) + (key[t] & SM) + (w[2] as i64 >> 4) }
-                        else { key[t] + ((((if va { w[1] } else { w[0] }) as f64 * fac[v].max(fac[t]) * 256.0) as i64) << SB) + (w[2] as i64 >> 4) }
+                        else { key[t] + ((((if va { w[1] } else { w[0] }) as f64 * fac[v].max(fac[t]) * 256.0) as i64) << SB) + (w[2] as i64 >> 4) + ((am_mid - av[t]).max(0) << SB) }
                     };
                 }
                 if inner && seed {
@@ -1145,9 +1154,9 @@ impl Rock {
 }
 // ---------------------------------------------------------------- a volcano (#351, decision 4: a trial)
 #[derive(Clone, Copy)]
-struct Volc { on: bool, x: f64, y: f64, r: f64, k: f64, sea: bool, s: u64 } // centre, mean radius R of the disc (blocks), Hv = k R, an island
+struct Volc { on: bool, a: bool, vm: f64, vv: f64, x: f64, y: f64, r: f64, k: f64, sea: bool, s: u64 } // centre, mean radius R of the disc (blocks), Hv = k R, an island
 impl Volc {
-    fn off() -> Volc { Volc { on: false, x: 0.0, y: 0.0, r: 1.0, k: 0.0, sea: false, s: 0 } }
+    fn off() -> Volc { Volc { on: false, a: false, vm: -0.7, vv: 1.5, x: 0.0, y: 0.0, r: 1.0, k: 0.0, sea: false, s: 0 } }
     fn hv(&self) -> f64 { self.k * self.r }
     /// distance from the centre in units of the radius in that direction (the edge is not a circle: R varies about 12% with the direction), and that radius
     fn rho(&self, x: f64, y: f64) -> (f64, f64) {
@@ -1160,6 +1169,16 @@ impl Volc {
         (d / rl, rl)
     }
     fn inside(&self, x: f64, y: f64) -> bool { self.on && self.rho(x, y).0 < 1.0 }
+    /// VA: the cone as a known function A(x, y) = Hv (1 - rho)^2 minus a bowl of 0.36 Hv inside rho 0.09; the climb only works on what is left (cost + max(0, A(v) - A(u))), lines are interpolated as h - A
+    fn am(&self, x: f64, y: f64) -> f64 {
+        if !self.on || !self.a { return 0.0; }
+        let rho = self.rho(x, y).0;
+        if rho >= 1.0 { return 0.0; }
+        self.prof(rho)
+    }
+    fn prof(&self, rho: f64) -> f64 { let u = rho / 0.09; self.hv() * ((1.0 - rho) * (1.0 - rho) - if u < 1.0 { 0.36 * (1.0 - u * u) * (1.0 - u * u) } else { 0.0 }) }
+    /// rim above floor of A
+    fn bowl(&self) -> f64 { (0..=300).map(|i| self.prof(i as f64 * 0.0005)).fold(0.0, f64::max) - self.prof(0.0) }
     /// the height of the cone above its foot: Hv (1 - rho)^2, 0 outside the disc
     fn hc(&self, x: f64, y: f64) -> f64 { if !self.on { return 0.0; } let r = self.rho(x, y).0; if r >= 1.0 { 0.0 } else { self.hv() * (1.0 - r) * (1.0 - r) } }
     /// 1 inside the disc, fading to 0 at 1.25: the area factor (area^-0.406) would flatten a cone along its streams
@@ -1183,7 +1202,7 @@ impl World {
         let (r, dl) = if vd { let d: i64 = std::env::var("VDL").ok().and_then(|v| v.parse().ok()).unwrap_or(13); (d + 1, d) } else { (7, 5) };
         let g = self.patch(5, cx - r - 1, cy - r - 1, (2 * r + 3) as usize, (2 * r + 3) as usize);
         let mut c = Ctx { ns: vec![], segs: vec![], lakes: vec![], sv: 0.0, coast: false };
-        c.sv = self.steep(3, mx, my, 1.0);
+        c.sv = if self.volc.a { self.steep_v(3, mx, my, 1.0, self.volc.vv) } else { self.steep(3, mx, my, 1.0) }; // the valley model wants a steeper side than the climb's cost: the lines are lower than the ground a few cells away by more than the cheap climb allows
         c.lakes = g.lakes.iter().filter(|l| (l.x - mx).abs() < 2.2 * l.r + 60.0 && (l.y - my).abs() < 2.2 * l.r + 60.0).cloned().collect();
         let lev: Vec<f64> = g.basins.iter().map(|b| self.blevel(b) as f64 / 256.0).collect();
         let mut pts = vec![];
@@ -1208,10 +1227,11 @@ impl World {
                     let hw = if wet { 0.5 * river_w(q[1].q as f64 / KM2 * 2.0) } else if bed { (0.3 * river_w(a)).min(14.0) } else { 0.2 };
                     let (dx, dy) = (q[1].x - q[0].x, q[1].y - q[0].y);
                     let len = (dx * dx + dy * dy).sqrt().max(1e-6);
-                    let (g, e0) = ((q[0].h - q[1].h) as f64 / 256.0 / len, if a > 0.15 { 5.0 + 1.5 * river_w(a) } else { 11.0 });
+                    let (a0, a1) = if self.volc.a { (self.volc.am(q[0].x, q[0].y), self.volc.am(q[1].x, q[1].y)) } else { (0.0, 0.0) }; // with VA the line is taken off the cone: its valley is cut in what is left
+                    let (g, e0) = (((q[0].h - q[1].h) as f64 / 256.0 - (a0 - a1)) / len, if a > 0.15 { 5.0 + 1.5 * river_w(a) } else { 11.0 });
                     let k = (g / (1.1 * c.sv)).clamp(0.0, 0.95); // how steep the line is against its sides
                     let r = hw + e0 * (1.0 / (1.0 - k).sqrt() - 1.0);
-                    c.segs.push(Seg { x: q[0].x, y: q[0].y, dx: dx / len, dy: dy / len, len, h: q[0].h as f64 / 256.0, g, hw, wet, bed, e0, r2: r * r, ci: 1.0 / (1.0 - k * k) });
+                    c.segs.push(Seg { x: q[0].x, y: q[0].y, dx: dx / len, dy: dy / len, len, h: q[0].h as f64 / 256.0 - a0, g, hw, wet, bed, e0, r2: r * r, ci: 1.0 / (1.0 - k * k) });
                 }
             }
         } }
@@ -1238,6 +1258,7 @@ impl World {
         let rk = self.rock.mode & 1 != 0;
         let tx = if rk { self.tilt(x, y) } else { 0.0 };
         if rk { t = tx + self.rock.rinv(t); } // the plane was fitted in R, the stack is turned back with the tilt of this column
+        let ac = if self.volc.a { self.volc.am(x, y) } else { 0.0 }; // the cone at this column
         let (mut up, mut near, mut rl, mut hw, mut bed) = (1e9, 1e9, 0.0, 0.0, false);
         for s in &c.segs {
             let (px, py) = (x - s.x, y - s.y);
@@ -1246,12 +1267,12 @@ impl World {
             // not the nearest point of the line but the cheapest to climb from: further down, the steeper the line
             let b = (a + (s.r2 + q2 * (s.ci - 1.0)).sqrt()).clamp(0.0, s.len);
             let e = ((q2 + (a - b) * (a - b)).sqrt() - s.hw).max(0.0);
-            let p = if rk { self.rock.up(tx, s.h - s.g * b, 0.3 + 1.1 * c.sv * e * e / (e + s.e0)) } else { s.h - s.g * b + 0.3 + 1.1 * c.sv * e * e / (e + s.e0) };
+            let p = if rk { self.rock.up(tx, s.h - s.g * b + ac, 0.3 + 1.1 * c.sv * e * e / (e + s.e0)) } else { s.h - s.g * b + ac + 0.3 + 1.1 * c.sv * e * e / (e + s.e0) };
             if p < up { up = p; }
             if s.wet || s.bed {
                 let b = a.clamp(0.0, s.len);
                 let q = (q2 + (a - b) * (a - b)).sqrt() - s.hw;
-                if s.wet && q < near { near = q; rl = s.h - s.g * b; hw = s.hw; }
+                if s.wet && q < near { near = q; rl = s.h - s.g * b + ac; hw = s.hw; }
                 bed |= s.bed && q < 0.0;
             }
         }
@@ -1529,6 +1550,63 @@ fn vmeas(w: &World) {
     } }
     println!("crater water: {inn} nodes of level 3 inside the rim radius: {sink_n} drain to the sink, {out_n} do not; wet nodes: {wet_in} drain to the sink, {wet_out} run out of the crater ({wet_rim} wet in the inner half)");
 }
+/// the share of flank columns (rho 0.15 to 0.9) with a step of more than 4 blocks to a neighbour (at 1 block), over 5 distances and 6 directions
+fn vstep(w: &World) {
+    if !w.volc.on { println!("vstep: VOLC is not set"); return; }
+    let n = 256usize;
+    let bands = [(0.15, 0.3), (0.3, 0.5), (0.5, 0.7), (0.7, 0.9)];
+    let (mut tot, mut big) = ([0usize; 4], [0usize; 4]);
+    for rr in [0.22, 0.4, 0.55, 0.7, 0.82] { for k in 0..6 {
+        let a = k as f64 * 1.047 + 0.3;
+        let (cx, cy) = (w.volc.x + a.cos() * w.volc.r * rr, w.volc.y + a.sin() * w.volc.r * rr);
+        let l = fill_level(w, cx, cy, 1.0, n);
+        let at = |i: usize, j: usize| l.v[j * n + i][0] as f64;
+        for j in 1..n - 1 { for i in 1..n - 1 {
+            let (x, y) = (l.x0 + i as f64 + 0.5, l.y0 + j as f64 + 0.5);
+            let rho = w.volc.rho(x, y).0;
+            let Some(b) = bands.iter().position(|b| rho >= b.0 && rho < b.1) else { continue };
+            if l.v[j * n + i][1] > 0.5 { continue; }
+            tot[b] += 1;
+            let d = (at(i + 1, j) - at(i, j)).abs().max((at(i, j + 1) - at(i, j)).abs()).max((at(i - 1, j) - at(i, j)).abs()).max((at(i, j - 1) - at(i, j)).abs());
+            if d > 4.0 { big[b] += 1; }
+        } }
+    } }
+    let (t, b): (usize, usize) = (tot.iter().sum(), big.iter().sum());
+    println!("steps over 4 blocks to a neighbour, flank columns rho 0.15 to 0.9: {:.3}% of {} ({})", 100.0 * b as f64 / t.max(1) as f64, t, bands.iter().enumerate().map(|(i, b)| format!("{:.2}-{:.2}: {:.3}%", b.0, b.1, 100.0 * big[i] as f64 / tot[i].max(1) as f64)).collect::<Vec<_>>().join(", "));
+}
+/// the most the ground rises above any place within 1152 blocks (a square of 2305), over the whole disc, at 8 blocks
+fn vrise(w: &World) {
+    if !w.volc.on { println!("vrise: VOLC is not set"); return; }
+    let (n, k) = (1300usize, 144usize); // 10.4 km, 1152 blocks = 144 cells
+    let l = fill_level(w, w.volc.x, w.volc.y, 8.0, n);
+    let h: Vec<f32> = (0..n * n).map(|i| l.v[i][0]).collect();
+    let mut m1 = h.clone();
+    for j in 0..n { for i in 0..n { let (a, b) = (i.saturating_sub(k), (i + k).min(n - 1)); m1[j * n + i] = (a..=b).map(|x| h[j * n + x]).fold(f32::MAX, f32::min); } }
+    let (mut best, mut at, mut sl) = (0f32, (0usize, 0usize), 0f64);
+    for j in 0..n { for i in 0..n {
+        let (a, b) = (j.saturating_sub(k), (j + k).min(n - 1));
+        let lo = (a..=b).map(|y| m1[y * n + i]).fold(f32::MAX, f32::min);
+        let (x, y) = (l.x0 + (i as f64 + 0.5) * 8.0, l.y0 + (j as f64 + 0.5) * 8.0);
+        if w.volc.rho(x, y).0 > 1.1 || l.v[j * n + i][1] > 0.5 { continue; }
+        if h[j * n + i] - lo > best { best = h[j * n + i] - lo; at = (i, j); sl = w.volc.rho(x, y).0; }
+    } }
+    println!("the most the ground rises above any place within 1152 blocks (square): {:.0} blocks at rho {:.2} ({:.0},{:.0} from the centre); a cone of Hv {:.0} on a plain gives at most 2 Hv/R x 1152 = {:.0}", best, sl, l.x0 + at.0 as f64 * 8.0 - w.volc.x, l.y0 + at.1 as f64 * 8.0 - w.volc.y, w.volc.hv(), 2.0 * w.volc.hv() / w.volc.r * 1152.0);
+}
+/// what a level 3 region (64 x 64 nodes) costs: inside the disc against well outside it; the levels under it are warm
+fn vcost(w: &World) {
+    if !w.volc.on { println!("vcost: VOLC is not set"); return; }
+    let one = |x: f64, y: f64, name: &str| {
+        let (rx, ry) = ((x / 32.0 / RN as f64).floor() as i64, (y / 32.0 / RN as f64).floor() as i64);
+        let _ = w.cut(3, rx, ry, false);
+        let t = Instant::now();
+        let g = w.cut(3, rx, ry, false);
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        let c = cpu(); let _ = c;
+        println!("level 3 region {name}: {:.0} ms (second run, lower levels cached), {} nodes", ms, g.nodes.len());
+    };
+    one(w.volc.x + 0.3 * w.volc.r, w.volc.y + 0.1 * w.volc.r, "inside the disc");
+    one(w.volc.x + 3.0 * w.volc.r, w.volc.y, "3 R away");
+}
 /// does the grid of 32 block cells show? In rings of rho around the centre, at 1 block: the step of the ground across a cell border against the steps inside the cells
 fn vgrid(w: &World) {
     if !w.volc.on { println!("vgrid: VOLC is not set"); return; }
@@ -1555,7 +1633,7 @@ fn vgrid(w: &World) {
 fn vloc(w: &World) {
     if !w.volc.on { println!("vloc: VOLC is not set"); return; }
     for lv in 1..4usize {
-        let mg: &[usize] = if lv == 3 { &[16, 32, 48, 64, 96] } else { &[8, 16, 24, 32] };
+        let mg: &[usize] = if lv == 3 { &[16, 20, 24, 32, 48, 96] } else { &[8, 16, 24, 32] };
         let (cx, cy) = ((w.volc.x / SP[lv]).floor() as i64, (w.volc.y / SP[lv]).floor() as i64);
         let mut line = String::new();
         let mut cnt = 0;
@@ -1984,7 +2062,7 @@ fn main() {
     if let Ok(v) = std::env::var("VOLC") {
         let p: Vec<&str> = v.split(',').collect();
         let f = |i: usize| p.get(i).and_then(|z| z.parse::<f64>().ok()).unwrap_or(0.0);
-        w.volc = Volc { on: true, x: f(0) * KM, y: f(1) * KM, r: f(2) * KM, k: if f(3) > 0.0 { f(3) } else { 0.32 }, sea: p.get(4).map_or(false, |z| z.starts_with('s')), s: w.seed + 3 };
+        w.volc = Volc { on: true, a: std::env::var("VA").is_ok(), vm: std::env::var("VSM").ok().and_then(|v| v.parse().ok()).unwrap_or(-0.7), vv: std::env::var("VSV").ok().and_then(|v| v.parse().ok()).unwrap_or(1.5), x: f(0) * KM, y: f(1) * KM, r: f(2) * KM, k: if f(3) > 0.0 { f(3) } else { 0.32 }, sea: p.get(4).map_or(false, |z| z.starts_with('s')), s: w.seed + 3 };
     }
     let fw: usize = std::env::var("FW").ok().and_then(|v| v.parse().ok()).unwrap_or(1200);
     let f = Frame { x: num(3, 0.0), y: num(4, 0.0), km: num(5, 1000.0), w: fw, h: fw * 3 / 4 };
@@ -2082,6 +2160,28 @@ fn main() {
         }
         "vloc" => vloc(&w),
         "vgrid" => vgrid(&w),
+        "vstep" => vstep(&w),
+        "vcol" => { // debug: steps of more than 3 blocks along a north-south line, at 1 block
+            let (x, y) = (num(3, 0.0) * KM, num(4, 0.0) * KM);
+            let l = fill_level(&w, x, y, 1.0, 1024);
+            let (i, _) = (((x - l.x0) as usize).min(1023), 0);
+            for j in 1..1023 { let d = l.v[(j + 1) * 1024 + i][0] - l.v[j * 1024 + i][0]; if d.abs() > 3.0 { println!("y {:.0} (cell {}): step {:.1} (ground {:.1}, rho {:.2})", l.y0 + j as f64, ((l.y0 + j as f64) / 32.0).floor(), d, l.v[j * 1024 + i][0], w.volc.rho(x, l.y0 + j as f64).0); } }
+        }
+        "vray" => { // debug: ground, the cone, and the level 3 node nearest, along a ray
+            let a: f64 = num(3, 0.0);
+            let l = fill_level(&w, w.volc.x, w.volc.y, 4.0, 2800);
+            for i in 0..=24 {
+                let rho = 0.02 + i as f64 * 0.02;
+                let (mut lo, mut hi) = (0.0, 2.0 * w.volc.r);
+                for _ in 0..30 { let m = 0.5 * (lo + hi); if w.volc.rho(w.volc.x + a.cos() * m, w.volc.y + a.sin() * m).0 < rho { lo = m } else { hi = m } }
+                let (x, y) = (w.volc.x + a.cos() * lo, w.volc.y + a.sin() * lo);
+                let g = w.patch(5, (x / 32.0).floor() as i64 - 1, (y / 32.0).floor() as i64 - 1, 3, 3);
+                let nd = &g.nodes[4];
+                println!("rho {rho:.2}: ground {:.0}, A {:.0}, node key {:.0} bas {} fl {} down {}", l.at(x, y)[0], w.volc.am(x, y), (nd.key >> SB) as f64 / 256.0, nd.bas, nd.fl, nd.down);
+            }
+        }
+        "vrise" => vrise(&w),
+        "vcost" => vcost(&w),
         "vmeas" => vmeas(&w),
         "vprof" => { // debug: node heights of each level against the cone, along rays from the centre
             for lv in [1usize, 2, 3] {
