@@ -7244,3 +7244,43 @@ Still called by nothing in the game (part 3 switches `column` and the far terrai
    the land share of a window do not hold (23 to 37 km at the median against 8 to
    18, 59 to 112 km at the 95th percentile against 40, 46 to 56% land against 55
    +- 5) and are kept in an ignored test with the numbers. Not tuned: the owner's.
+
+### 12.16 The climate as data (#361)
+
+Called by nothing in the game yet: no `WORLDGEN_VERSION` change, no cost in a frame.
+`worldgen/climate.rs`, as the issue's decisions 1 to 4 say, with these changes and
+findings.
+
+1. **The type and the lattice** as decided: `Climate { t_sl, amp, wet, wet_amp }`, four
+   `i32`, a lattice point every 256 blocks, bilinear in integers (weights out of
+   256 x 256, rounded half up by `div_euclid`), so a column is four reads. The noise is
+   the maps' own `gradient_noise` (Rule 5), in `f64`, quantised once at the lattice
+   point; only `+ - * /`, `floor` and exact min and max.
+2. **No cache in this version** (a change to decision 2, decided by the lead). A
+   `ClimateView::over(maps, min, max)` makes the lattice points of an area once and
+   `view.at(x, z)` is four reads; a chunk needs 2 x 2 points, a map region of 16 km
+   65 x 65. @@COST@@
+3. **The rain shadow reads map level 0 only**, as the fitted plane between its nodes
+   (`View::ground` of map level 0, not the nearest node, which would show steps of 16
+   km), and so does the ground height `amp` reads (the issue says `column_lod(x, z,
+   256)`, map level 3; level 0 keeps the rule that the climate reads one map level and
+   the water of every level can be made from it with no loop; the error is a few
+   centi-degrees: 0.15 per block of height, the ground of a lattice point being known to
+   some tens of blocks). The eight samples of the shadow, 4,096 blocks apart, are the
+   heights of the lattice points 16, 32, ... 128 columns west, so every height of an
+   area is read once (`every_height_is_read_once`); the sea floor counts as zero, so a
+   coast is not a cliff. A shadow of `s` blocks takes `s / 4` per-mille, at most 600.
+   Before #351 there are no ranges, so the shadow is tried on a ridge of its own
+   (`the_lee_side_is_drier_behind_a_ridge`); the same test on real ranges is
+   `the_lee_side_is_drier` in the maps' tests, once they exist.
+4. **The tables are read from quantiles.** The temperature field (domain-warped fbm of
+   three octaves, wavelength 196,608, warp 98,304 x 40,000) and the humidity field (163,840,
+   warped by a field of its own) are mapped to centi-degrees and per-mille by a
+   piecewise-linear table whose knots are the quantiles of the field
+   (`climate_map -- quantiles`, 8 seeds), so the shares do not depend on how the octaves add
+   up. PROVISIONAL: owner question in #361 (option (a), 15% polar, 20% tropical).
+5. **What it gives** @@SHARES@@
+6. **The two sets of wavelengths** @@COMPARE@@
+7. **Not here:** `every_spawn_is_temperate` needs the game's spawn and is left to #356;
+   `Climate::is_temperate(y)` is the rule it will call (decision 5, tested on its edges).
+   Moisture (decision 8) is #362's.
