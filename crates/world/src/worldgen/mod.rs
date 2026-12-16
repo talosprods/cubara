@@ -872,7 +872,7 @@ impl WorldGen {
             let rivers = self.with_near(|near| river_ground::Rivers::over(&self.maps, near, [x, z], [x, z], f64::from(plane) / 256.0));
             rivers.column(x, z, plane)
         };
-        if let Some((_, b)) = river {
+        if let Some(b) = river {
             if let Some((top, fill)) = b.water {
                 return Ground {
                     surface: SEA_LEVEL + b.surface,
@@ -3299,6 +3299,49 @@ pub(crate) mod tests {
         );
         let used = world.worldgen.river_queries() - before;
         assert!(used <= 1, "{used} river queries for one chunk");
+    }
+
+    /// A tile works a column out once, however often it is asked (the voxels ask
+    /// a column once per row and once per neighbour).
+    #[test]
+    fn a_tile_works_each_column_out_once() {
+        for (name, gen) in worlds() {
+            let (x, z) = places::river(&gen, 60.0).expect("a river by rule");
+            let (x0, z0) = (x.div_euclid(16) * 16, z.div_euclid(16) * 16);
+            let tile = gen.tiled([x0 - 1, z0 - 1], [x0 + 16, z0 + 16]);
+            let rivers = tile.rivers.as_ref().expect("a river within reach");
+            let first: Vec<_> = (-1..=16)
+                .flat_map(|dz| (-1..=16).map(move |dx| (dx, dz)))
+                .map(|(dx, dz)| tile.ground_at(x0 + dx, z0 + dz))
+                .collect();
+            for _ in 0..4 {
+                for (k, g) in first.iter().enumerate() {
+                    let (dx, dz) = (k as i32 % 18 - 1, k as i32 / 18 - 1);
+                    assert_eq!(&tile.ground_at(x0 + dx, z0 + dz), g, "{name}");
+                }
+            }
+            assert!(rivers.worked() <= 18 * 18, "{name}: {} columns worked", rivers.worked());
+        }
+    }
+
+    /// The tile and the single column give the same ground and water, to the bit,
+    /// beside a river on both worlds.
+    #[test]
+    fn a_tile_and_a_single_column_agree_beside_a_river() {
+        for (name, gen) in worlds() {
+            let (x, z) = places::river(&gen, 60.0).expect("a river by rule");
+            let (x0, z0) = (x.div_euclid(16) * 16, z.div_euclid(16) * 16);
+            let tile = gen.tiled([x0 - 1, z0 - 1], [x0 + 16, z0 + 16]);
+            let mut wet = 0;
+            for dz in -1..=16 {
+                for dx in -1..=16 {
+                    let (a, b) = (tile.ground_at(x0 + dx, z0 + dz), gen.ground_at(x0 + dx, z0 + dz));
+                    assert_eq!(a, b, "{name} ({dx}, {dz})");
+                    wet += a.water.is_some() as u32;
+                }
+            }
+            eprintln!("{name}: {wet} wet columns of 324 at ({x}, {z})");
+        }
     }
 
     #[test]

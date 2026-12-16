@@ -386,6 +386,16 @@ pub struct Rivers {
     cells: [usize; 2],
     climbs: Vec<Climb>,
     steep: <Steep as Steepness>::Near,
+    /// The highest water of the wet segments some column of the area reads.
+    highest: i32,
+    /// Every column of the area, worked out once, when first asked: the rule is
+    /// a loop over the segments and the voxels ask a column many times (a row
+    /// each, a neighbour each). The area belongs to one job.
+    area: ([i32; 2], usize),
+    memo: Vec<std::sync::OnceLock<Option<Blocks>>>,
+    /// How many columns the rule was worked out for: what a test bounds by the
+    /// area's size.
+    worked: std::sync::atomic::AtomicU64,
 }
 
 impl std::fmt::Debug for Rivers {
@@ -442,6 +452,14 @@ impl Rivers {
                 }
             }
         }
+        let highest = climbs
+            .iter()
+            .flat_map(|c| c.idx.iter())
+            .filter_map(|&i| reach.segs.get(i as usize).filter(|s| s.wet))
+            .map(|s| s.h.ceil() as i32)
+            .max()
+            .unwrap_or(0);
+        let (w, h) = ((max[0] - min[0] + 1) as usize, (max[1] - min[1] + 1) as usize);
         Self {
             maps: maps.clone(),
             reach,
@@ -449,12 +467,22 @@ impl Rivers {
             cells,
             climbs,
             steep,
+            highest,
+            area: (min, w),
+            memo: (0..w * h).map(|_| std::sync::OnceLock::new()).collect(),
+            worked: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
     /// [`Reach::highest_water`] of the lines within reach.
     pub fn highest_water(&self) -> i32 {
-        self.reach.highest_water()
+        self.highest
+    }
+
+    /// How many columns the rule has been worked out for ([`Rivers::column`] asks
+    /// each column of the area at most once).
+    pub fn worked(&self) -> u64 {
+        self.worked.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// No line within reach of the area: nothing here changes any column.
@@ -466,10 +494,25 @@ impl Rivers {
     /// above the sea, in blocks; `None` where the rivers change nothing (no
     /// line in reach, or the ground the plane's own to the bit), so that a column
     /// no river touches is the one the maps give.
-    pub fn column(&self, x: i32, z: i32, plane: i32) -> Option<(Raised, Blocks)> {
+    pub fn column(&self, x: i32, z: i32, plane: i32) -> Option<Blocks> {
         if self.reach.is_empty() {
             return None;
         }
+        let ([x0, z0], w) = self.area;
+        assert!(
+            x >= x0 && z >= z0 && ((x - x0) as usize) < w,
+            "a column outside the area the rivers were asked for"
+        );
+        let slot = self
+            .memo
+            .get((z - z0) as usize * w + (x - x0) as usize)
+            .expect("a column outside the area the rivers were asked for");
+        *slot.get_or_init(|| self.work_out(x, z, plane))
+    }
+
+    fn work_out(&self, x: i32, z: i32, plane: i32) -> Option<Blocks> {
+        self.worked
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (i, j) = (
             x.div_euclid(CELL) - self.cell0[0],
             z.div_euclid(CELL) - self.cell0[1],
@@ -492,7 +535,7 @@ impl Rivers {
         if r.water.is_none() && r.ground.to_bits() == t.to_bits() {
             return None;
         }
-        Some((r, blocks(&r)))
+        Some(blocks(&r))
     }
 }
 
