@@ -1418,13 +1418,14 @@ flooring it, because an exact `pos <-> feet` round trip does not need the nudge.
 ### Worldgen — what generation costs (`--bench worldgen`)
 
 CPU only, no window, one thread after a one-second warm-up, around the four gate eyes (issue #349). Median (p99) of
-each call timed on its own: 100,000 random columns of the eye square, 1,000 level-0 chunks, 100 level-2 nodes, and 50
-far patches at each of levels 3, 6, 9 and 12. Every terrain PR of phase 3 adds a row with the delta against this
+each call timed on its own, except the column: 1,000 batches of 100 random columns of the eye square, each batch timed
+and divided by 100 (one call is three ticks of the M3's 24 MHz clock). Then 1,000 level-0 chunks and 100 level-2 nodes,
+each the one that holds the surface of its column's middle, and 50 distinct far patches at each of levels 3, 6, 9 and 12. Every terrain PR of phase 3 adds a row with the delta against this
 baseline; each issue states its budget relative to it. The eyes are explained in ¹³³.
 
 | Date | Machine | Change | column (µs) | chunk (ms) | node L2 (ms) | patch L3 (ms) | patch L6 (ms) | patch L9 (ms) | patch L12 (ms) | Commit |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 2026-12-16 | macOS, Apple M3 | **Baseline** at #349, before any terrain change; one run, **not a quiet machine**: other sessions were building and testing¹³⁴ | 0.12 (0.79) | 0.02 (0.28) | 0.87 (2.34) | 43.41 (80.25) | 13.42 (20.22) | 14.27 (20.34) | 19.04 (22.49) | *(this PR)* |
+| 2026-12-16 | macOS, Apple M3 | **Baseline** at #349, before any terrain change; one run, **not a quiet machine**: other sessions were building and testing¹³⁴ | 0.11 (0.28) | 0.07 (0.28) | 1.12 (12.09) | 63.69 (107.04) | 17.36 (30.66) | 28.03 (54.67) | 34.55 (53.37) | *(this PR)* |
 
 ### Flight — how much of the screen is still loading (`--bench flight`)
 
@@ -3981,4 +3982,8 @@ The re-run was on 2026-12-02, 22:21-23:22, on a quiet machine with no agents run
 - **Provisional:** whether the gate wants rules (this), coordinates fixed now, or rules until the Alpine forms land is the owner's open question on #349. Rules are used until he answers.
 - **Rows at the new eyes are the M3's, the Linux and the Windows laptop's, and are not yet taken.**
 
-¹³⁴ **`--bench worldgen` on the M3, 2026-12-16, one run at the release build of #349.** Not a quiet machine: the Mac was building and running tests for other sessions, so the numbers are a baseline to be taken again on a quiet one, not a reference. The column median is below a microsecond, so the timer's own cost (about 40 ns a call) is a share of it. The chunk median is small because most of the 1,000 chunks around the four eyes are all air or all stone; the p99 is the chunk that has a surface in it.
+¹³⁴ **`--bench worldgen` on the M3, 2026-12-16, one run at the release build of #349 (second version of the bench).** Not a quiet machine: the Mac was building and running tests for other sessions, so the numbers are a baseline to be taken again on a quiet one, not a reference.
+
+- **Column:** 1,000 batches of 100, each divided by 100. One call is about 3 ticks of the M3's 24 MHz clock (41.7 ns a tick), so a single call cannot show a 20% change; the p99 is of batch means.
+- **Chunks and nodes** are the ones that hold ground: in each of the 250 nearest chunk columns round an eye (25 level-2 node columns), the chunk (node) that holds the surface of the column's middle. The first version timed the eye's own layers, which are air at the flight eye, and read the median of an empty chunk.
+- **Patches:** 50 distinct at every level. The first version timed 24 at levels 9 and 12, where the squares round the four eyes fall on each other.
