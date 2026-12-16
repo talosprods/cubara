@@ -696,7 +696,10 @@ impl WorldGen {
         if map::maps::lod_level(q) == 3 && q <= TILED_LOD_QUAD {
             return self.over_tile(min, max, |maps| maps.view(3, min, max).tile(min, max));
         }
+        // Wider ones read a column here and there: the view keeps the fits it
+        // makes, and the next reader of a quad finds them.
         let view = self.maps.view_shared(map::maps::lod_level(q), min, max);
+        let view = view.remembering();
         WorldGen {
             seed: self.seed,
             maps: self.maps.clone(),
