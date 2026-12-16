@@ -613,21 +613,16 @@ impl Hydro {
             // the lake's own level: the line is the water on land, the lake is the
             // water in the lake, and the two meet at one height.
             let (mut run, mut run_hw): (Vec<PiecePoint>, Vec<f64>) = (Vec::new(), Vec::new());
-            // The water the run comes out of (its bed is at most that) and the
-            // water it runs into (at least that): where the climb has the line
-            // dip under the lake's level before the shore, the river stands at the
-            // lake's level there (decision 3 of the lakes' stretch: no step, no rise).
-            let (mut from_lake, mut into_lake): (Option<i32>, Option<i32>) = (None, None);
+            // Where the climb has the line dip under the lake's level before the
+            // shore, the river stands at the lake's level there: it never rises into
+            // the lake. (Out of a lake it never rises either, as the climb has it:
+            // `rivers_stop_at_the_shore_at_the_lakes_level` looks.)
             let mut prev: Option<(PiecePoint, f64, Option<&Lake>)> = None;
             let mut keep = |m: &mut MemoNode,
                             run: &mut Vec<PiecePoint>,
                             hws: &mut Vec<f64>,
-                            from: Option<i32>,
                             into: Option<i32>| {
                 for p in run.iter_mut() {
-                    if let Some(t) = from {
-                        p.bed = p.bed.min(t);
-                    }
                     if let Some(t) = into {
                         p.bed = p.bed.max(t);
                     }
@@ -645,14 +640,11 @@ impl Hydro {
                     (Some((q, qhw, None)), Some(l)) => {
                         run.push(shore(&q, l, p));
                         run_hw.push(qhw);
-                        into_lake = Some(bed_height(l.h));
-                        keep(m, &mut run, &mut run_hw, from_lake, into_lake);
-                        (from_lake, into_lake) = (None, None);
+                        keep(m, &mut run, &mut run_hw, Some(bed_height(l.h)));
                     }
                     (Some((q, _, Some(l))), None) => {
                         run.push(shore(p, l, &q));
                         run_hw.push(hw);
-                        from_lake = Some(bed_height(l.h));
                     }
                     _ => {}
                 }
@@ -662,7 +654,7 @@ impl Hydro {
                 }
                 prev = Some((*p, hw, here));
             }
-            keep(m, &mut run, &mut run_hw, from_lake, into_lake);
+            keep(m, &mut run, &mut run_hw, None);
         }
         out.scratch = lakes;
     }
