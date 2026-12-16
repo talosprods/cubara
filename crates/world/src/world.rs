@@ -479,6 +479,26 @@ impl WorldSnapshot {
             .prepare([x - AROUND, z - AROUND], [x + w + AROUND, z + w + AROUND], 8);
     }
 
+    /// **This snapshot for one node's job**: its ground fitted once for
+    /// everything the job reads -- the node's own columns, the ring the morph
+    /// and the border faces look at (`morph::PAD` cells of the node's own
+    /// width), the parent's cells those round down to -- instead of once a
+    /// column each. A column outside is answered as ever, so the area is a
+    /// speed and never a result; a job's inner readers that ask inside it
+    /// ([`WorldGen::tiled`]) reuse it.
+    pub fn tiled_for(&self, node: crate::node::NodeKey) -> WorldSnapshot {
+        let [x, _, z] = node.world_origin();
+        let w = node.extent_chunks();
+        let side = 16 * w;
+        let around = (crate::morph::PAD + 3) * w + 16;
+        WorldSnapshot {
+            worldgen: self
+                .worldgen
+                .tiled([x - around, z - around], [x + side + around, z + side + around]),
+            edits: Arc::clone(&self.edits),
+        }
+    }
+
     /// The seed this world's terrain is generated from.
     pub fn seed(&self) -> u64 {
         self.worldgen.seed()
@@ -675,7 +695,7 @@ impl WorldSnapshot {
     /// Whether `node` lies wholly above anything the generator places and no
     /// edit is inside it -- in which case it is air, and generating 4,096 cells
     /// to find that out is the cost of having no height limit on what is drawn.
-    fn is_certainly_sky(&self, node: NodeKey, blocks: TerrainBlocks) -> bool {
+    pub(crate) fn is_certainly_sky(&self, node: NodeKey, blocks: TerrainBlocks) -> bool {
         let o = node.world_origin();
         let size = Chunk::SIZE as i32 * node.extent_chunks();
         // The highest the ground can be over the node's own columns, from the

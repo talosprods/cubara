@@ -627,6 +627,12 @@ pub struct WorldGen {
     tile: Option<std::sync::Arc<map::maps::Tile>>,
 }
 
+/// The widest far quad whose patch is read from a tile of the lattice
+/// ([`WorldGen::lod`]). **Chosen**, from `what_a_far_patch_reads`: wider, a
+/// patch's samples are sparser than the lattice and a tile would fit more
+/// points than the samples read.
+const TILED_LOD_QUAD: i32 = 16;
+
 /// The ground of one far patch: `q` is its quad width, `view` the regions of
 /// the map level `q` reads, taken once for the patch's area (§12.7).
 struct LodGround {
@@ -678,6 +684,14 @@ impl WorldGen {
     /// ([`map::maps::Maps::ground_lod`]), read from one view of the regions
     /// taken now -- no lock per column. Columns outside the area panic.
     pub fn lod(&self, q: i32, min: [i32; 2], max: [i32; 2]) -> WorldGen {
+        // Where quads sample the ground more than once a lattice cell (every
+        // column of a quad of 8, a column in four of 16) the lattice is
+        // fitted once for the patch -- a tile -- not four fits a column. On
+        // map level 3 the lod ground *is* the ground, so a tile gives the
+        // same bits.
+        if map::maps::lod_level(q) == 3 && q <= TILED_LOD_QUAD {
+            return self.tiled(min, max);
+        }
         let view = self.maps.view_shared(map::maps::lod_level(q), min, max);
         WorldGen {
             seed: self.seed,
@@ -698,7 +712,13 @@ impl WorldGen {
     /// whole area instead of once a column. A column outside the area is
     /// answered as ever, by the same definition, so the area is a speed and
     /// never a result.
+    ///
+    /// An area inside the tile this generator already has is read from it:
+    /// **one tile per job**, however many readers ask inside it.
     pub fn tiled(&self, min: [i32; 2], max: [i32; 2]) -> WorldGen {
+        if self.tile.as_ref().is_some_and(|t| t.covers(min, max)) {
+            return self.clone();
+        }
         let s = map::maps::LATTICE;
         let view = self
             .maps

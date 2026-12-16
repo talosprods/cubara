@@ -72,6 +72,12 @@ pub struct Maps {
     /// (a tick, a mesh worker asking for a column): after the cold start none
     /// in flight (#350 decision 6).
     made_by_others: AtomicU64,
+    /// Columns read one at a time, each with a view of its own
+    /// ([`ground`](Maps::ground), [`ground_lod`](Maps::ground_lod)): what a tile
+    /// or a view over an area exists to avoid. A job over an area reads none.
+    single_reads: AtomicU64,
+    /// Views opened ([`view`](Maps::view)): each looks up the regions of its area.
+    views_opened: AtomicU64,
     /// The list the workers make regions from, and the level-3 region of the
     /// eye it was made for ([`follow`](Maps::follow)).
     current: RwLock<Option<(RegionKey, Arc<Wanted>)>>,
@@ -93,6 +99,8 @@ impl Maps {
             land: LandField::new(seed),
             cache: Cache::new(keep),
             made_by_others: AtomicU64::new(0),
+            single_reads: AtomicU64::new(0),
+            views_opened: AtomicU64::new(0),
             current: RwLock::new(None),
             reach: REACH,
         })
@@ -108,6 +116,8 @@ impl Maps {
             land: LandField::new(seed),
             cache: Cache::new(KEEP),
             made_by_others: AtomicU64::new(0),
+            single_reads: AtomicU64::new(0),
+            views_opened: AtomicU64::new(0),
             current: RwLock::new(None),
             reach,
         })
@@ -139,9 +149,21 @@ impl Maps {
         self.made_for(key, false)
     }
 
+    /// How many views were opened.
+    pub fn views_opened(&self) -> u64 {
+        self.views_opened.load(Ordering::Relaxed)
+    }
+
+    /// How many columns were read one at a time ([`ground`](Self::ground),
+    /// [`ground_lod`](Self::ground_lod)), each with a view of its own.
+    pub fn single_reads(&self) -> u64 {
+        self.single_reads.load(Ordering::Relaxed)
+    }
+
     /// How many regions were made by a caller that asked for a column rather
-    /// than by [`make_next`](Self::make_next). The tick must not add to it in a
-    /// flight (`the_tick_never_makes_a_region_in_flight`).
+    /// than by [`make_next`](Self::make_next) or a worker's
+    /// [`prepare`](Self::prepare). The tick must not add to it in a flight
+    /// (`the_tick_never_makes_a_region_in_flight`).
     pub fn made_by_others(&self) -> u64 {
         self.made_by_others.load(Ordering::Relaxed)
     }
@@ -293,6 +315,7 @@ impl Maps {
         min: [i32; 2],
         max: [i32; 2],
     ) -> View<'a> {
+        self.views_opened.fetch_add(1, Ordering::Relaxed);
         let sp = SPACING[level];
         let reach = (LATTICE + 1) as f64;
         // The lattice a tile is made of reaches `LATTICE` blocks past the area.
@@ -333,6 +356,7 @@ impl Maps {
     /// The ground at one column on map level 3, in 1/256 block above sea level.
     /// For many columns take a [`view`](Self::view) once.
     pub fn ground(&self, x: i32, z: i32) -> i32 {
+        self.single_reads.fetch_add(1, Ordering::Relaxed);
         self.view(3, [x, z], [x, z]).ground(x, z)
     }
 
@@ -341,6 +365,7 @@ impl Maps {
     /// below 2,048 map level 2, from 2,048 map level 1, each with the rise that
     /// stands in for the levels it leaves out (§12.7).
     pub fn ground_lod(&self, x: i32, z: i32, q: i32) -> i32 {
+        self.single_reads.fetch_add(1, Ordering::Relaxed);
         self.view_lod(q, [x, z], [x, z]).ground_lod(x, z)
     }
 
@@ -760,12 +785,20 @@ impl Tile {
 
     /// The ground at a column, or `None` outside the rectangle the tile was made for.
     pub fn get(&self, x: i32, z: i32) -> Option<i32> {
+        self.inside(x, z).then(|| self.ground(x, z))
+    }
+
+    fn inside(&self, x: i32, z: i32) -> bool {
         let (i, j) = (
             x.div_euclid(LATTICE) - self.i0,
             z.div_euclid(LATTICE) - self.j0,
         );
-        let inside = i >= 0 && j >= 0 && (i as usize) + 1 < self.w && (j as usize) + 1 < self.h;
-        inside.then(|| self.ground(x, z))
+        i >= 0 && j >= 0 && (i as usize) + 1 < self.w && (j as usize) + 1 < self.h
+    }
+
+    /// Whether every column of `[min, max]` (inclusive) is inside the tile.
+    pub fn covers(&self, min: [i32; 2], max: [i32; 2]) -> bool {
+        self.inside(min[0], min[1]) && self.inside(max[0], max[1])
     }
 
     /// The ground at a column, in 1/256 block: four reads.

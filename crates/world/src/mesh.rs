@@ -236,6 +236,29 @@ fn build_node_with(
     blocks: TerrainBlocks,
     parents: &Parents,
 ) -> BuiltNode {
+    // **One tile for the whole job** (the cold start of the maps' world): the
+    // columns the node, its morph, its borders and its parent read are fitted
+    // once, not one at a time. A node in the sky reads none.
+    let tiled;
+    let world = if world.is_certainly_sky(node, blocks) {
+        world
+    } else {
+        tiled = world.tiled_for(node);
+        &tiled
+    };
+    build_node_in(world, registry, layer_of, node, blocks, parents)
+}
+
+/// [`build_node_with`] over `world` as it is: tiled or not, the same node
+/// (the ground is the same at every column).
+fn build_node_in(
+    world: &WorldSnapshot,
+    registry: &BlockRegistry,
+    layer_of: &dyn Fn(&str) -> u32,
+    node: NodeKey,
+    blocks: TerrainBlocks,
+    parents: &Parents,
+) -> BuiltNode {
     let chunk = world.node_at(node, blocks);
     let links = crate::visibility::node_links(chunk.as_ref(), registry);
     // Worked out once: the mesh bakes them, and the trees ride them.
@@ -665,6 +688,13 @@ fn parent_faces(
     parent: NodeKey,
     blocks: TerrainBlocks,
 ) -> Option<Arc<ParentFaces>> {
+    let tiled;
+    let world = if world.is_certainly_sky(parent, blocks) {
+        world
+    } else {
+        tiled = world.tiled_for(parent);
+        &tiled
+    };
     let chunk = world.node_at(parent, blocks)?;
     let geometry = mesh_faces_with(world, registry, layer_of, parent, blocks, &chunk, None).0?;
     let w = parent.extent_chunks();
@@ -1820,6 +1850,48 @@ mod tests {
     /// the lattice its mesh is built on, and `border_samples` is asked
     /// about, has rows that tall and fills the node -- at level 3 too, whose
     /// stored rows are four blocks.
+    /// **A node's job reads no column on its own** (the cold start of the
+    /// maps' world): one tile covers everything `build_node` reads -- the
+    /// node, its morph ring, its borders, its parent -- so the single-column
+    /// reads are none, at every level; and the node built over the tile is
+    /// the node built column by column, to the byte.
+    #[test]
+    fn a_node_job_reads_no_single_column_and_builds_the_same_node() {
+        let registry = test_registry();
+        let layer_of = |_: &str| 0;
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let world = World::new();
+        let snap = world.snapshot();
+        let surface = snap.surface_height(40, -25);
+        let mut built = 0;
+        for level in 0..=3u32 {
+            let chunk = ChunkCoord::new(2, surface.div_euclid(16), -2);
+            let node = NodeKey::containing(chunk, level);
+            snap.prepare_node(node);
+            let before = snap.maps().single_reads();
+            let tiled_build = build_node(&snap, &registry, &layer_of, node, blocks);
+            let singles = snap.maps().single_reads() - before;
+            assert_eq!(singles, 0, "level {level}: single-column reads in a node job");
+            // The reference: the same job over the world as it is, read a column at a time.
+            let parents = |p| parent_faces(&snap, &registry, &layer_of, p, blocks);
+            let plain = build_node_in(&snap, &registry, &layer_of, node, blocks, &parents);
+            let (a, b) = (
+                plain.geometry.as_ref().map(|g| &g.mesh),
+                tiled_build.geometry.as_ref().map(|g| &g.mesh),
+            );
+            assert_eq!(a.is_some(), b.is_some(), "level {level}: drawn or not");
+            if let (Some(a), Some(b)) = (a, b) {
+                assert!(
+                    a.vertices == b.vertices && a.indices == b.indices,
+                    "level {level}: the tile changed the mesh"
+                );
+            }
+            assert_eq!(plain.links, tiled_build.links, "level {level}: links");
+            built += usize::from(plain.geometry.is_some());
+        }
+        assert!(built >= 2, "the nodes were drawn ground, not sky ({built})");
+    }
+
     #[test]
     fn a_node_is_drawn_in_block_rows() {
         let registry = test_registry();

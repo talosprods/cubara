@@ -555,4 +555,87 @@ mod tests {
             "{line}"
         );
     }
+
+    /// **What a mesh job costs, and how many columns it reads one at a time**
+    /// (the cold start of the new world, `--ignored --nocapture`): per node
+    /// level, over eight nodes round the spawn eye, the milliseconds of
+    /// `build_node` and the single-column reads and fits it makes.
+    #[test]
+    #[ignore = "a measurement; prints its table"]
+    fn what_a_node_job_reads_one_column_at_a_time() {
+        use cubara_voxel::ChunkCoord;
+        let registry = cubara_render::load_registry();
+        let blocks = cubara_world::TerrainBlocks::from_registry(&registry);
+        let textures: Vec<String> = registry.texture_names().into_iter().map(str::to_string).collect();
+        let layer_of = |name: &str| textures.iter().position(|t| t == name).unwrap() as u32;
+        let world = cubara_world::World::new();
+        let snap = world.snapshot();
+        let maps = world.maps().clone();
+        maps.follow([0.0, 0.0], [0.0, 0.0], 30_000.0);
+        let eye = ChunkCoord::new(0, 48, 0);
+        let all = cubara_world::node::desired_nodes_3d(
+            eye,
+            2,
+            cubara_world::node::DEFAULT_RING_SCHEDULE,
+        );
+        for level in 0..=5u32 {
+            let mut of: Vec<NodeKey> = all.iter().copied().filter(|n| n.level == level).collect();
+            let step = (of.len() / 8).max(1);
+            of = of.into_iter().step_by(step).take(8).collect();
+            let mut built = 0;
+            let (mut singles, mut ms) = (0u64, 0.0f64);
+            for n in &of {
+                snap.prepare_node(*n);
+                let before = maps.single_reads();
+                let t = Instant::now();
+                let b = cubara_world::mesh::build_node(&snap, &registry, &layer_of, *n, blocks);
+                ms += t.elapsed().as_secs_f64() * 1e3;
+                singles += maps.single_reads() - before;
+                built += usize::from(b.geometry.is_some());
+            }
+            let k = of.len().max(1) as f64;
+            eprintln!(
+                "NODE L{level}: {} nodes ({built} with ground), {:.1} ms and {:.0} single reads a node",
+                of.len(),
+                ms / k,
+                singles as f64 / k
+            );
+        }
+    }
+
+    /// **What a far patch reads**, per level (`--ignored --nocapture`): the
+    /// milliseconds of `far::generate`, and the single-column reads, views
+    /// opened and regions in the cache it takes, after the regions of its area
+    /// are made.
+    #[test]
+    #[ignore = "a measurement; prints its table"]
+    fn what_a_far_patch_reads() {
+        let gen = WorldGen::new(0x5EED_0000_C0FF_EE);
+        let maps = gen.maps().clone();
+        let eyes = [[0.0f32, 773.0, 0.0]];
+        for level in [3u32, 6, 9, 12] {
+            let keys = patches_at(level, &eyes);
+            let keys: Vec<PatchKey> = keys.into_iter().take(4).collect();
+            let (mut ms, mut singles, mut views, mut regions) = (0.0, 0u64, 0u64, 0usize);
+            for k in &keys {
+                far::prepare(&gen, *k);
+                let (s0, v0) = (maps.single_reads(), maps.views_opened());
+                let r0: usize = maps.census().iter().map(|c| c.0).sum();
+                let t = Instant::now();
+                far::generate_with(&gen, *k, None);
+                ms += t.elapsed().as_secs_f64() * 1e3;
+                singles += maps.single_reads() - s0;
+                views += maps.views_opened() - v0;
+                regions += maps.census().iter().map(|c| c.0).sum::<usize>() - r0;
+            }
+            let n = keys.len() as f64;
+            eprintln!(
+                "PATCH L{level}: {:.1} ms, {:.0} single reads, {:.1} views, {:.1} regions made a patch",
+                ms / n,
+                singles as f64 / n,
+                views as f64 / n,
+                regions as f64 / n
+            );
+        }
+    }
 }

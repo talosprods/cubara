@@ -788,12 +788,18 @@ fn patch_gen(gen: &WorldGen, key: PatchKey) -> WorldGen {
 /// [`patch_gen`] over the area of `key`, for quads `read` blocks wide: the
 /// patch's own, or the next finer level's, which the error is measured against.
 fn patch_gen_for(gen: &WorldGen, key: PatchKey, read: i64) -> WorldGen {
+    let (min, max) = patch_area(key);
+    gen.lod(read as i32, min, max)
+}
+
+/// The columns a patch's generator is made for: its own, a quad's rim and
+/// [`PATCH_READ_MARGIN`] round them.
+fn patch_area(key: PatchKey) -> ([i32; 2], [i32; 2]) {
     let q = key.quad();
     let [ox, oz] = key.origin();
     let m = q / 2 + PATCH_READ_MARGIN;
     let (lo, hi) = (-q - m, (PATCH_QUADS as i64 + 2) * q + m);
-    gen.lod(
-        read as i32,
+    (
         [(ox + lo) as i32, (oz + lo) as i32],
         [(ox + hi) as i32, (oz + hi) as i32],
     )
@@ -809,14 +815,15 @@ pub fn generate(gen: &WorldGen, key: PatchKey) -> PatchHeights {
 /// ([`WorldGen::prepare`]): its square, the margin its generator is made
 /// with, at its own quad width.
 pub fn prepare(gen: &WorldGen, key: PatchKey) {
-    let [ox, oz] = key.origin();
-    let last = key.size() - 1;
-    let m = PATCH_READ_MARGIN;
-    gen.prepare(
-        [(ox - m) as i32, (oz - m) as i32],
-        [(ox + last + m) as i32, (oz + last + m) as i32],
-        key.quad() as i32,
-    );
+    let (min, max) = patch_area(key);
+    gen.prepare(min, max, key.quad() as i32);
+    // Where the next finer level reads another map level, the patch's error
+    // against it does too ([`finer_gap`]): made here, by the list, rather than
+    // on this worker in the middle of the job.
+    let half = (key.quad() / 2) as i32;
+    if half >= 1 && lod_level(half) != lod_level(key.quad() as i32) {
+        gen.prepare(min, max, half);
+    }
 }
 
 /// The heights of `key`, from the generator, with the world's trees when
@@ -1672,6 +1679,31 @@ pub(crate) mod tests {
                 }
                 prev = here;
             }
+        }
+    }
+
+    /// **A far patch reads the ground in bulk**: where its quads sample the
+    /// lattice densely it is read from one tile of the patch's area, and at no
+    /// level does it read a column on its own or open more than one view for
+    /// its own width (two at a switch, the finer level's for the error).
+    #[test]
+    fn a_far_patch_reads_its_ground_in_bulk() {
+        let gen = WorldGen::new(0x5EED_0000_C0FF_EE);
+        let maps = gen.maps().clone();
+        for level in [3u32, 4, 6, 9] {
+            let key = PatchKey::containing(level, 0, 0);
+            prepare(&gen, key);
+            let (s0, v0) = (maps.single_reads(), maps.views_opened());
+            let patch_gen = patch_gen(&gen, key);
+            if key.quad() <= 16 {
+                let fits = patch_gen.tile_fits().expect("a dense patch is read from a tile");
+                let (min, max) = patch_area(key);
+                let side = ((max[0] - min[0]) / 4 + 4) as usize;
+                assert!(fits <= side * side, "level {level}: {fits} fits");
+            }
+            generate_with(&gen, key, None);
+            assert_eq!(maps.single_reads() - s0, 0, "level {level}: single reads");
+            assert!(maps.views_opened() - v0 <= 3, "level {level}: views");
         }
     }
 

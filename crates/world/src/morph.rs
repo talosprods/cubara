@@ -258,7 +258,7 @@ pub fn node_at_rest(
 /// How many rings of columns around a node [`node_columns`] looks at: the
 /// ring the mesher reads, the ring whose purity that needs, and its
 /// neighbours' tops.
-const PAD: i32 = 3;
+pub(crate) const PAD: i32 = 3;
 
 /// `node`'s columns and the ring just outside them, as the mesher wants them
 /// ([`MorphColumns`], node-local face rows): each column's drawn top, where
