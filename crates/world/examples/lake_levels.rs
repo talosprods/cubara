@@ -33,8 +33,7 @@ fn main() {
     let px = 420usize;
     let gap = 8usize;
     let mut img = vec![255u8; (4 * px + 3 * gap) * px * 3];
-    for level in 0..4 {
-        let sp = SPACING[level];
+    for (level, &sp) in SPACING.iter().enumerate() {
         // Map level 3 is cut from a patch of 128 nodes: its panel shows the middle.
         let span = if level == 3 {
             span_all.min(3900.0)

@@ -59,7 +59,10 @@ fn window_of(level: usize, rx: i64, rz: i64) -> Window {
 
 /// What one seed's sites give, with and without lakes: `(level, grid without,
 /// grid with)` of the windows, run on one thread to a seed.
-fn windows(seed: u64) -> Vec<(usize, NodeGrid, NodeGrid)> {
+/// A site's level with its window made without and with lakes.
+type Pair = (usize, NodeGrid, NodeGrid);
+
+fn windows(seed: u64) -> Vec<Pair> {
     let mut a = plain(seed);
     let mut b = lakey(seed);
     let mut all = sites(&mut a);
@@ -72,7 +75,7 @@ fn windows(seed: u64) -> Vec<(usize, NodeGrid, NodeGrid)> {
         .collect()
 }
 
-fn all_windows() -> Vec<(u64, Vec<(usize, NodeGrid, NodeGrid)>)> {
+fn all_windows() -> Vec<(u64, Vec<Pair>)> {
     std::thread::scope(|s| {
         let t: Vec<_> = SEEDS
             .into_iter()

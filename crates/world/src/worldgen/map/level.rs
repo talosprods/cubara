@@ -338,7 +338,7 @@ pub fn compute_window<S: Steepness>(
                     key,
                     dn,
                     diagonal: &diagonal,
-                    costs: &costs,
+                    costs,
                     factor: &factor,
                     rock: env.steep.rock().filter(|_| lv >= 2).map(|s| (s, &tilt[..])),
                 },
