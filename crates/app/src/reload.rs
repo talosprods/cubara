@@ -1808,7 +1808,15 @@ mod tests {
             cubara_render::headless::skip_or_require_gpu(name);
             return;
         };
-        assert_no_hole_in_the_far_band(&report);
+        // Bands and the ground left behind are read from the frame the eye
+        // ends in (`reload_walking_on`): they say nothing of a frame drawn
+        // from where it was while it walked, 480 blocks off at first. Only
+        // the frames after the walk are held to them.
+        let after_the_walk = ReloadReport {
+            rows: report.rows.iter().filter(|r| r.t >= 5.0).copied().collect(),
+            ..report.clone()
+        };
+        assert_no_hole_in_the_far_band(&after_the_walk);
         assert_opened_from_the_camera(&report);
         let near = |r: &&Row| r.near_veiled > 0;
         let last_near = report.rows.iter().filter(near).last().map(|r| r.t);
