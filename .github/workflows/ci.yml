@@ -73,17 +73,15 @@ jobs:
     # adapter -- or never had one -- would go green having rendered zero
     # frames, and nothing would say so. Checked directly against this
     # workflow's own recent runs (`gh run view --job <id> --log`, the
-    # "Golden image deltas" step only, which runs with `--nocapture`) before
+    # "Golden image deltas" step, which shows what those tests print) before
     # setting this: all three matrix members print real `golden <name>: N%
     # differ` lines there, with no "SKIPPED"/"no GPU adapter" among them --
     # ubuntu-latest via the `mesa-vulkan-drivers` (lavapipe) install below,
     # macos-latest and windows-latest via whatever software/virtual adapter
-    # their own OS exposes to wgpu, with no extra driver install needed. The
-    # plain "Test" step below proves nothing either way about SKIP lines:
-    # `cargo test` only shows captured output (including `eprintln!` SKIPs)
-    # for a *failing* test, so a passing-but-silently-skipped test's SKIP
-    # line is invisible there regardless of whether an adapter exists --
-    # only the `--nocapture` step, or this `CUBARA_REQUIRE_GPU` switch
+    # their own OS exposes to wgpu, with no extra driver install needed. A
+    # plain `cargo test` proves nothing either way about SKIP lines: it only
+    # shows captured output (including `eprintln!` SKIPs) for a *failing*
+    # test -- only `--show-output`, or this `CUBARA_REQUIRE_GPU` switch
     # itself, can actually prove a test rendered something. All three
     # runners already have a real adapter today, so all three get the
     # switch; if a runner ever genuinely loses its adapter, this job should
@@ -139,15 +137,26 @@ jobs:
       # exactly what happened investigating audit #4/#5: the macOS job's
       # `bench.rs` panic meant the golden-image regressions on the same run
       # never even got a chance to show up in this job's log.
+      #
+      # `--show-output`: what a *passing* test printed is in the log too, after
+      # its binary's results. The next step reads the goldens' lines from there.
+      # (`shell: bash` is what makes a failed `cargo test` fail the step through
+      # the pipe, on every runner.)
       - name: Test
-        run: cargo test --all --no-fail-fast -- --skip radius_64_world_load_settles_within_budget
-      # Re-run just the golden tests with output shown. `cargo test` captures
-      # stderr for *passing* tests, so without this the measured image deltas are
-      # invisible until something already fails. The reference is generated on one
-      # backend and checked on the others, so this line is how cross-backend drift
-      # becomes visible while there is still headroom to react to it.
+        shell: bash
+        run: |
+          cargo test --all --no-fail-fast -- --show-output \
+            --skip radius_64_world_load_settles_within_budget 2>&1 | tee test.log
+      # The measured image deltas, which a passing test shows nobody. The
+      # reference is generated on one backend and checked on the others, so these
+      # lines are how cross-backend drift becomes visible while there is still
+      # headroom to react to it. Read from the run above: the golden tests ran a
+      # second time here until 2026-12-16, 5 to 10 minutes on every runner. No
+      # such line at all fails the step.
       - name: Golden image deltas
-        run: cargo test -p cubara-render --test golden -- --nocapture
+        if: success() || failure()
+        shell: bash
+        run: grep '^golden ' test.log
       # The top-rule switch's guard (#467, #475): `the_switch_reaches_every_cell_top`
       # can fail only in a `top-rule-max` build -- in the default build the rule
       # is the mean, so a coarse-top path that ignores the switch draws the mean
