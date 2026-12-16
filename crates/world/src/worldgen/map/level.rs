@@ -266,6 +266,7 @@ pub fn compute_window<S: Steepness>(
                     diagonal: &diagonal,
                     costs: &costs,
                     factor: &factor,
+                    rock: env.steep.rock().filter(|_| lv >= 2).map(|s| (s, &tilt[..])),
                 },
                 env.seed,
                 window,
@@ -342,6 +343,8 @@ struct Facts<'a> {
     diagonal: &'a [u8],
     costs: &'a super::edges::Costs,
     factor: &'a [f64],
+    /// The rock and the tilt of every node, on map levels 2 and 3 with rock.
+    rock: Option<(&'a super::rock::Stack, &'a [i32])>,
 }
 
 /// Fill in the river line's shape for a land node: where it leaves the node
@@ -427,12 +430,19 @@ fn finish_node(nd: &mut MapNode, v: usize, n: usize, f: &Facts, seed_salt: u64, 
         } else {
             let wgt = f.costs.edges[kind][q];
             let va = if hk == 3 { v == q + 1 } else { v == q };
-            f.key[t]
-                + ((((if va { wgt[1] } else { wgt[0] }) as f64
-                    * f.factor[v].max(f.factor[t])
-                    * 256.0) as i64)
-                    << KEY_SHIFT)
-                + (wgt[2] as i64 >> 4)
+            let half = ((if va { wgt[1] } else { wgt[0] }) as f64
+                * f.factor[v].max(f.factor[t])
+                * 256.0) as i64;
+            match f.rock {
+                // Half an edge up through the layers, at the tilt in the middle of
+                // that half.
+                Some((stack, tilt)) => {
+                    let tm = (3 * tilt[t] as i64 + tilt[v] as i64).div_euclid(4);
+                    let up = stack.up(tm, f.key[t] >> KEY_SHIFT, half);
+                    (up << KEY_SHIFT) + (f.key[t] & KEY_MASK) + (wgt[2] as i64 >> 4)
+                }
+                None => f.key[t] + (half << KEY_SHIFT) + (wgt[2] as i64 >> 4),
+            }
         };
     }
 }

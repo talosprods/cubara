@@ -114,3 +114,22 @@ fn every_node_is_lower_than_the_one_above_it_with_rock() {
         }
     }
 }
+
+/// The test above can only fail if a window that is too small really does give
+/// other nodes: with the margin cut to 12, the rock's mountains must differ.
+#[test]
+fn a_window_of_12_nodes_is_not_enough_with_rock() {
+    let mut differed = [0usize; 2];
+    for seed in SEEDS {
+        let mut b = rocky(seed);
+        for (i, level) in [2usize, 3].into_iter().enumerate() {
+            for (rx, rz) in mountain_regions(seed, level, 4) {
+                let x = b.build(level, rx, rz, 12);
+                let y = b.build(level, rx, rz, MARGIN[level] + 8);
+                differed[i] += (x.to_bytes() != y.to_bytes()) as usize;
+            }
+        }
+    }
+    eprintln!("regions that a window of 12 gets wrong, map levels 2 and 3: {differed:?}");
+    assert!(differed[0] > 0 && differed[1] > 0, "{differed:?}");
+}

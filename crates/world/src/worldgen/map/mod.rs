@@ -88,7 +88,7 @@ pub const CELL_AREA: [i64; LEVELS] = [262_144, 4_096, 64, 1];
 /// The margin of nodes a window carries around its region, per map level: the
 /// used one. The *needed* ones (24, 20, 16, 16) are the margins from which the
 /// prototype saw no difference between two windows; the used ones leave room.
-pub const MARGIN: [usize; LEVELS] = [32, 24, 16, 24];
+pub const MARGIN: [usize; LEVELS] = [32, 24, 20, 24];
 /// The random part of an edge's cost, per map level: how far the cost of an edge
 /// may differ from length x steepness, as a fraction. Equal land would otherwise
 /// give straight, equal rivers.
