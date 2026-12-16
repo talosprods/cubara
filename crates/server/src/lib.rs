@@ -124,7 +124,7 @@ const SPAWN_LAND_ABOVE_SEA: i32 = 2;
 /// `SPAWN_COARSE_QUAD` blocks, one region of it 131 km) is more than
 /// `SPAWN_COARSE_MARGIN` blocks under the land bar is not asked about on the
 /// fine ground. **Measured, not derived**: over 12 seeds and 25,921 columns of
-/// 256 apart each (out to 20 km), no column with fine ground at the bar or
+/// 256 apart each (311,000 in all, out to 20 km), no column with fine ground at the bar or
 /// above had coarse ground under the bar at all (the largest shortfall was 0);
 /// 16 blocks is room to spare on that.
 const SPAWN_COARSE_QUAD: i32 = 2048;

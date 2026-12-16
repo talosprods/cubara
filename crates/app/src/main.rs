@@ -745,11 +745,14 @@ impl ApplicationHandler for App {
             threads,
         )
         .with_rings(self.rings);
-        let mut far =
-            far_streaming::FarStreaming::new(self.game.world().seed(), self.settings.far, threads)
-                .with_maps(Arc::clone(self.game.world().maps()))
-                .with_quad_scale(self.far_quad_scale)
-                .with_trees(streaming.blocks());
+        let mut far = far_streaming::FarStreaming::new(
+            self.game.world().seed(),
+            Arc::clone(self.game.world().maps()),
+            self.settings.far,
+            threads,
+        )
+        .with_quad_scale(self.far_quad_scale)
+        .with_trees(streaming.blocks());
         // The idle mesh workers make far patches too (cold start).
         far.lend_helpers(streaming.help_offers());
         // The far terrain's own trees (issue #433 item 1), unless `--far-trees
@@ -1096,8 +1099,7 @@ impl ApplicationHandler for App {
                     // changed its seed, and the far terrain follows the seed.
                     let seed = self.game.world().seed();
                     if far.seed() != seed {
-                        far.reset(seed, renderer);
-                        far.set_maps(Arc::clone(self.game.world().maps()));
+                        far.reset(seed, Arc::clone(self.game.world().maps()), renderer);
                         if let Some(w) = self.frame_watch.as_mut() {
                             w.settle();
                         }

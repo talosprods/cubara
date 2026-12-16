@@ -23,6 +23,7 @@
 //! everything).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use cubara_render::{CameraPose, Frame, MeshedNode, Renderer};
 use cubara_voxel::{ChunkCoord, Mesh};
@@ -637,6 +638,7 @@ fn the_games_far_streaming_draws_the_strip_by_the_rule() {
         .with_oak(&crate::game::load_structure_registry(), &assets.registry);
     let mut far = FarStreaming::new(
         world.seed(),
+        Arc::clone(world.maps()),
         flight.quality,
         crate::threads::ThreadBudget::of_this_machine(),
     )
@@ -826,6 +828,7 @@ fn the_games_far_streaming_stands_in_on_the_envelope_and_rests_again() {
     let new_far = || {
         FarStreaming::new(
             world.seed(),
+            Arc::clone(world.maps()),
             flight.quality,
             crate::threads::ThreadBudget::of_this_machine(),
         )
