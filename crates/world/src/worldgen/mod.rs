@@ -5288,6 +5288,13 @@ pub(crate) mod tests {
                                         .filter(|(_, c)| c.top >= row)
                                         .min_by_key(|&(k, c)| (c.top, k))
                                         .map(|(_, c)| c.surface);
+                                    // (A cell with a river's column in it may wear the bed's soil.)
+                                    if gen.touches_a_river(x0, z0, step)
+                                        || gen.river_cell(x0, z0, step).is_some()
+                                    {
+                                        bare += 1;
+                                        continue;
+                                    }
                                     assert_eq!(
                                         wears,
                                         WorldGen::layer_at(
