@@ -125,7 +125,7 @@ pub fn downstream(water: i64, arid: f64, len: f64) -> i64 {
 
 #[inline]
 fn clamp01(x: f64) -> f64 {
-    x.max(0.0).min(1.0)
+    x.clamp(0.0, 1.0)
 }
 
 /// The corners of the climate lattice over an area.

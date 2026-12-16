@@ -4,8 +4,8 @@
 //! Every property here has been seen to fail with the code it guards broken on
 //! purpose; the pull request lists what was injected and what caught it.
 
-use super::node::{flag, wet_state, NodeGrid, DX, DZ, NO_KEY};
 use super::check::sites;
+use super::node::{flag, wet_state, NodeGrid, DX, DZ, NO_KEY};
 use super::water::{downstream, KAPPA, QEND, QSTART};
 use super::*;
 
@@ -21,7 +21,9 @@ fn rocky(seed: u64) -> RegionBuilder<RangeSteepness> {
 
 /// The three kinds of land the properties run on: plain ranges, and ranges with
 /// rock layers.
-fn lands() -> [(&'static str, fn(u64) -> RegionBuilder<RangeSteepness>); 2] {
+type Make = fn(u64) -> RegionBuilder<RangeSteepness>;
+
+fn lands() -> [(&'static str, Make); 2] {
     [("ranges", ranges), ("rock", rocky)]
 }
 
@@ -182,7 +184,8 @@ fn every_river_runs_down() {
     // neighbours on a level stretch of the line (a pool before a step) can have the
     // same key: there the order is "not up". Every other node of a river is
     // strictly higher than its receiver.
-    let (mut checked, mut equal_keys, mut level_seeds, mut up_seeds) = (0usize, 0usize, 0usize, 0usize);
+    let (mut checked, mut equal_keys, mut level_seeds, mut up_seeds) =
+        (0usize, 0usize, 0usize, 0usize);
     for_every_site(|name, seed, level, rx, rz, g| {
         for j in 1..g.h - 1 {
             for i in 1..g.w - 1 {
@@ -208,7 +211,10 @@ fn every_river_runs_down() {
     });
     assert!(checked > 5_000, "{checked} river steps checked");
     eprintln!("{checked} river steps, {level_seeds} level steps along a parent's line");
-    assert_eq!(equal_keys, 0, "steps of the climb's own nodes that do not go strictly down in the key");
+    assert_eq!(
+        equal_keys, 0,
+        "steps of the climb's own nodes that do not go strictly down in the key"
+    );
     // On a parent's line the key's low bits (the path length, interpolated along
     // the line) can tie or invert by a unit at the same height; the height itself
     // never rises (asserted above), so this is not a step up.
@@ -243,7 +249,10 @@ fn every_river_ends_in_the_sea_or_a_basin() {
                         break Some(false);
                     }
                     let (x, z) = (v % g.w, v / g.w);
-                    let (nx, nz) = (x as i64 + DX[n.down as usize], z as i64 + DZ[n.down as usize]);
+                    let (nx, nz) = (
+                        x as i64 + DX[n.down as usize],
+                        z as i64 + DZ[n.down as usize],
+                    );
                     if nx < 0 || nz < 0 || nx >= g.w as i64 || nz >= g.h as i64 {
                         break None;
                     }
@@ -301,8 +310,14 @@ fn a_dried_up_river_does_not_start_again() {
         }
     });
     eprintln!("dried up {dried}, joined by a wet arm {joined}, on the parent's line {seeded}");
-    assert!(dried > 50, "{dried} dry bed nodes: the sites must hold some");
-    assert!(joined > 0, "no dry arm met a wet one: the test does not look");
+    assert!(
+        dried > 50,
+        "{dried} dry bed nodes: the sites must hold some"
+    );
+    assert!(
+        joined > 0,
+        "no dry arm met a wet one: the test does not look"
+    );
     assert!(restarts.is_empty(), "restarts: {restarts:?}");
 }
 
@@ -352,7 +367,12 @@ fn a_finer_level_never_undercuts_its_parent() {
         }
     });
     assert!(seeds > 2_000, "{seeds} nodes on a parent's line");
-    assert!(under.is_empty(), "{} undercut: {:?}", under.len(), &under[..under.len().min(8)]);
+    assert!(
+        under.is_empty(),
+        "{} undercut: {:?}",
+        under.len(),
+        &under[..under.len().min(8)]
+    );
 }
 
 /// The water of every node of a region, as `(state, water)`, sea and BAD nodes
@@ -415,15 +435,25 @@ fn rain_makes_rivers() {
     eprintln!("rain: {less_on_a_line} of {seeds} wet nodes on a parent's line carry less");
     assert!(less_on_a_line * 100 < seeds, "{less_on_a_line} of {seeds}");
     assert!(base_wet > 5_000, "{base_wet} wet nodes");
-    assert!(more > base_wet / 2, "only {more} of {base_wet} river nodes got more water");
-    assert!(new_wet > 1_000, "{new_wet} new river nodes: the rain starts rivers");
+    assert!(
+        more > base_wet / 2,
+        "only {more} of {base_wet} river nodes got more water"
+    );
+    assert!(
+        new_wet > 1_000,
+        "{new_wet} new river nodes: the rain starts rivers"
+    );
 }
 
 #[test]
 fn the_dry_land_takes_what_the_formula_says() {
     // The loss along a river (`(sqrt(q) - KAPPA x aridity x km)^2`, or nothing).
     // Exact values.
-    assert_eq!(downstream(10_000, 1.0, 10_000.0), 6_400, "100 - 2 x 10 = 80");
+    assert_eq!(
+        downstream(10_000, 1.0, 10_000.0),
+        6_400,
+        "100 - 2 x 10 = 80"
+    );
     assert_eq!(downstream(10_000, 0.5, 10_000.0), 8_100, "100 - 10 = 90");
     assert_eq!(downstream(10_000, 1.0, 50_000.0), 0, "100 - 100 = nothing");
     assert_eq!(downstream(10_000, 1.0, 80_000.0), 0, "never negative water");
@@ -455,10 +485,16 @@ fn the_dry_land_takes_what_the_formula_says() {
     }
     // The loss is by the kilometre, so two steps are one: to a unit of rounding
     // a step each.
-    for (q, a, l1, l2) in [(1_000_000, 0.9, 7_000.0, 11_000.0), (250_000, 0.4, 3_000.0, 21_000.0)] {
+    for (q, a, l1, l2) in [
+        (1_000_000, 0.9, 7_000.0, 11_000.0),
+        (250_000, 0.4, 3_000.0, 21_000.0),
+    ] {
         let two = downstream(downstream(q, a, l1), a, l2);
         let one = downstream(q, a, l1 + l2);
-        assert!((two - one).abs() <= 2 * (q as f64).sqrt() as i64, "{two} against {one}");
+        assert!(
+            (two - one).abs() <= 2 * (q as f64).sqrt() as i64,
+            "{two} against {one}"
+        );
     }
 }
 
@@ -566,6 +602,9 @@ fn the_lattice_is_close_to_the_exact_climate() {
     for (level, share, med, p90, land) in failures {
         assert!(land > 1_000);
         assert!(share <= share_bound[level], "map level {level}: {share}");
-        assert!(med <= 0.1 && p90 <= 0.5, "map level {level}: q error {med} {p90}");
+        assert!(
+            med <= 0.1 && p90 <= 0.5,
+            "map level {level}: q error {med} {p90}"
+        );
     }
 }

@@ -101,6 +101,7 @@ pub struct LineEnv<'a, S: Steepness> {
 /// `from` is `None` for a node nothing runs into: the line then starts at the
 /// node itself. `main` says whether `from` is the largest of the nodes running
 /// in; the others keep their own area to the confluence.
+#[allow(clippy::too_many_arguments)]
 pub fn river_line<S: Steepness>(
     env: &LineEnv<S>,
     level: usize,
