@@ -53,7 +53,9 @@ use cubara_sim::REACH;
 /// [`Server::within_reach`].
 const HALF_DIAGONAL: f32 = 0.866_025_4;
 use cubara_voxel::{BlockId, DropRule, FixedVec3, Interact, ItemId, ItemStack, ItemState};
-use cubara_world::{ChunkState, Furnace, SmeltCtx, TerrainBlocks, TimedProcess, World};
+use cubara_world::{
+    ChunkState, Furnace, SmeltCtx, TerrainBlocks, TimedProcess, World, SEA_LEVEL,
+};
 
 /// Everything the simulation is authoritative about.
 ///
@@ -86,6 +88,17 @@ struct Mining {
 
 /// How far from the origin column, in blocks, spawn looks for open ground.
 const SPAWN_SEARCH_RADIUS: i32 = 64;
+
+/// Spacing of the square rings spawn walks out from the origin to find land,
+/// and how far out it goes, in blocks (#350 decision 8). **Chosen, not
+/// derived**: the coast lies within 12 km (median), 33 km (90%) and 84 km at
+/// most of the origin over 6,000 seeds, so 64 km reaches land from every seed
+/// the lead measured.
+const SPAWN_LAND_STEP: i32 = 256;
+const SPAWN_LAND_REACH: i32 = 65_536;
+
+/// How far above the sea a column must stand for spawn to count it land.
+const SPAWN_LAND_ABOVE_SEA: i32 = 2;
 
 /// Blocks above the surface that must be free of solids for spawn to count it
 /// open: the tallest tree and then some.
@@ -580,21 +593,40 @@ impl Server {
         let Some(terrain) = self.terrain else {
             return Some(FixedVec3::from_blocks(0, 48, 0));
         };
-        // The nearest column to the origin that is real surface under open
-        // sky, searched in square rings outward and, inside a ring, in a fixed
-        // z-then-x order: the same answer on every machine (Rule 1).
-        for ring in 0..=SPAWN_SEARCH_RADIUS {
-            for dz in -ring..=ring {
-                for dx in -ring..=ring {
-                    if dx.abs().max(dz.abs()) != ring {
+        // The nearest land to the origin, walked in square rings of
+        // `SPAWN_LAND_STEP` blocks (a fixed order: z, then x, inside a ring):
+        // the first column at least `SPAWN_LAND_ABOVE_SEA` above the sea,
+        // then today's search for open surface around it (#350 decision 8).
+        for land_ring in 0..=SPAWN_LAND_REACH / SPAWN_LAND_STEP {
+            for lz in -land_ring..=land_ring {
+                for lx in -land_ring..=land_ring {
+                    if lx.abs().max(lz.abs()) != land_ring {
                         continue;
                     }
-                    if let Some(surface) = self.open_surface_at(dx, dz, terrain) {
-                        return Some(FixedVec3::new(
-                            cubara_voxel::Fixed::from_f32(dx as f32 + 0.5),
-                            cubara_voxel::Fixed::from_blocks(surface + 2),
-                            cubara_voxel::Fixed::from_f32(dz as f32 + 0.5),
-                        ));
+                    let (cx, cz) = (lx * SPAWN_LAND_STEP, lz * SPAWN_LAND_STEP);
+                    if self.world.surface_height(cx, cz) < SEA_LEVEL + SPAWN_LAND_ABOVE_SEA {
+                        continue;
+                    }
+                    // The nearest column to the land column that is real
+                    // surface under open sky, searched in square rings
+                    // outward and, inside a ring, in a fixed z-then-x order:
+                    // the same answer on every machine (Rule 1).
+                    for ring in 0..=SPAWN_SEARCH_RADIUS {
+                        for dz in -ring..=ring {
+                            for dx in -ring..=ring {
+                                if dx.abs().max(dz.abs()) != ring {
+                                    continue;
+                                }
+                                let (x, z) = (cx + dx, cz + dz);
+                                if let Some(surface) = self.open_surface_at(x, z, terrain) {
+                                    return Some(FixedVec3::new(
+                                        cubara_voxel::Fixed::from_f32(x as f32 + 0.5),
+                                        cubara_voxel::Fixed::from_blocks(surface + 2),
+                                        cubara_voxel::Fixed::from_f32(z as f32 + 0.5),
+                                    ));
+                                }
+                            }
+                        }
                     }
                 }
             }

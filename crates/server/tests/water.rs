@@ -48,6 +48,26 @@ fn spawn_is_never_under_water() {
     );
 }
 
+/// #350 decision 8, over 200 seeds: spawn is on land. Not in the sea and not on
+/// a seabed: the column it stands in is dry and its surface at or above the sea,
+/// wherever the nearest land is (the walk goes out to 64 km).
+#[test]
+fn spawn_is_on_land() {
+    for seed in 0..200u64 {
+        let s = world_with_seed(seed);
+        let spawn = s.world_spawn().expect("a spawn");
+        let b = |f: cubara_voxel::Fixed| f.to_f32().floor() as i32;
+        let (x, z) = (b(spawn.x), b(spawn.z));
+        let column = s.world.column(x, z);
+        assert_eq!(column.water_top, None, "seed {seed}: spawn at ({x}, {z}) is wet");
+        assert!(
+            column.surface >= cubara_world::SEA_LEVEL,
+            "seed {seed}: spawn at ({x}, {z}) stands on a surface of {}",
+            column.surface
+        );
+    }
+}
+
 /// A column of water two or three blocks deep over a whole seabed, nearest
 /// the origin first, as `(x, surface, z)`.
 fn shallow_water(s: &Server) -> (i32, i32, i32) {
