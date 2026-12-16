@@ -6745,6 +6745,23 @@ over most of the view meanwhile (§9.26 gives main's overlap at 2 km).
    that to respawns, where main draws those nodes as they load. (The lead
    decided to keep it, 2026-12-16.)
 
+**Rule 5, tried three ways** (release build, GPU, the Mac; one to two runs
+each, counts of frames and pixels, not timings). Rule 5 is whether the hole
+goes on with a camera that moves on while the box opens. A variant that
+restarts the hole from the camera also gives back what the old hole drew
+outside the new one (`give_up`), which is why a walking camera is worse off.
+
+| variant | walk-on: nodes veiled within 8 chunks of the eye, max / last frame | standing jump 1.5 km: frames with far terrain in front / most px | 2 km |
+|---|---|---|---|
+| A. restart when the hole reaches less than half as far round the camera as the frontier | 3,415 and 3,358 / 8.0 and 8.2 s (opening to 8.3 and 8.5 s) | 30 of 332 / 3,886 | 6 of 404 / 436 |
+| B. restart when the frontier's box shows more of the 8 chunks round the camera than the old hole | 2,877 and 3,102 / 9.6 and 8.5 s (to 9.8 and 8.6 s) | 170 of 387 / 3,735 | 5 of 351 / 436 |
+| C. no restart but on a jump | 454, 473, 211 and 211 / 5.0, 6.4, 5.7 and 4.0 s (to 8.3 to 9.7 s) | 230 of 397 / 3,927 | 295 of 517 / 1,356 |
+
+The walk-on is `reload::tests::a_camera_that_walks_on_after_a_jump_is_not_left_behind_a_veil`
+(1.5 km, then twice the flight's speed for six seconds; the bands are read
+from the frame the eye ends in, so only the frames after the walk are held to
+them). The 5 km jump's own overlap, for scale: 154 of 351 frames, 1,705 px.
+
 **Not covered.** "1.1 to 2.2 km" is along one axis: a diagonal jump of up to
 about 1.6 km can land in a corner of the old box and is still a strip's
 hand-over; so is every jump under 1 km.
