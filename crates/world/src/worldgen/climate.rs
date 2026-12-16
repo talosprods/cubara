@@ -77,13 +77,14 @@ const T_TABLE: [(f64, f64); 8] = [
     (0.33, 2700.0),
     (0.80, 3000.0),
 ];
-/// Humidity, per-mille, as a function of the humidity field: through the same
-/// quantiles, so that about 15% of the lattice is dry (`wet < 250`) before the
-/// coast and the shadow move it. Chosen, not derived.
+/// Humidity, per-mille, as a function of the humidity field: through the
+/// quantiles, with the dry knot (250) at the 19th, which gives about 15% of the
+/// land dry (`wet < 250`) once the coasts are wetter (no ranges yet, so no
+/// shadow). Chosen, not derived.
 const W_TABLE: [(f64, f64); 7] = [
     (-0.70, 0.0),
-    (-0.327, 120.0),
-    (-0.208, 250.0),
+    (-0.327, 110.0),
+    (-0.178, 250.0),
     (0.00, 520.0),
     (0.209, 800.0),
     (0.328, 920.0),

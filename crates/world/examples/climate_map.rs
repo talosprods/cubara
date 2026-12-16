@@ -183,7 +183,7 @@ fn median(mut v: Vec<f64>) -> f64 {
 
 /// The median distance in km between crossings of freezing, along 1,000 lines of
 /// 1,000 km over the eight seeds, for a temperature function.
-fn zone_median(t: &dyn Fn(u64, f64, f64) -> f64) -> (f64, usize) {
+fn zone_median(t: &dyn Fn(u64, f64, f64) -> f64, level: f64) -> (f64, usize) {
     let mut gaps = Vec::new();
     for seed in SEEDS {
         for l in 0..125u64 {
@@ -193,12 +193,12 @@ fn zone_median(t: &dyn Fn(u64, f64, f64) -> f64) -> (f64, usize) {
                 z ^= z >> 29;
                 (z % 6_000_000) as f64 - 3_000_000.0
             };
-            let (x0, z0, along_x) = (h(1), h(2), h(3) & 1 == 0);
-            let (mut last, mut prev) = (None, t(seed, x0, z0) < 0.0);
+            let (x0, z0, along_x) = (h(1), h(2), h(3) > 0.0);
+            let (mut last, mut prev) = (None, t(seed, x0, z0) < level);
             for s in 1..=488 {
                 let d = s as f64 * 2048.0;
                 let (x, z) = if along_x { (x0 + d, z0) } else { (x0, z0 + d) };
-                let now = t(seed, x, z) < 0.0;
+                let now = t(seed, x, z) < level;
                 if now != prev {
                     if let Some(at) = last {
                         gaps.push((d - at) / 1000.0);
@@ -210,17 +210,25 @@ fn zone_median(t: &dyn Fn(u64, f64, f64) -> f64) -> (f64, usize) {
         }
     }
     let n = gaps.len();
+    if n == 0 {
+        return (f64::NAN, 0);
+    }
     (median(gaps), n)
 }
 
 fn compare() {
     println!("                        issue (this file)   prototype");
-    let mine = zone_median(&|s, x, z| cubara_world::climate::t_sl_at(s, x, z) as f64 + 0.5);
-    let proto = zone_median(&|s, x, z| prototype(s, x, z).0);
-    println!(
-        "median zone width, km   {:>12.0} ({} gaps)   {:>5.0} ({} gaps)",
-        mine.0, mine.1, proto.0, proto.1
-    );
+    let mine = |level: f64| {
+        zone_median(&|s, x, z| cubara_world::climate::t_sl_at(s, x, z) as f64 / 100.0, level)
+    };
+    let proto = |level: f64| zone_median(&|s, x, z| prototype(s, x, z).0, level);
+    for (what, level) in [("freezing (0 degrees)", 0.0), ("14.5 degrees", 14.5)] {
+        let (m, p) = (mine(level), proto(level));
+        println!(
+            "median zone width at {what}: {:.0} km ({} gaps) | prototype {:.0} km ({} gaps)",
+            m.0, m.1, p.0, p.1
+        );
+    }
     let (mut n, mut mp, mut mt, mut md, mut pp, mut pt, mut pd) =
         (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     for seed in SEEDS {
@@ -320,14 +328,6 @@ fn map(seed: u64, x_km: f64, z_km: f64, km: f64, dir: &str) {
         .max(1);
     let _ = tiles;
     let per_tile = ((16_384.0 / mpp) as usize).max(1);
-    let heights = maps.view(
-        0,
-        [bx as i32 - 40_000, bz as i32 - 40_000],
-        [
-            (bx + km * 1000.0) as i32 + 40_000,
-            (bz + km * 1000.0) as i32 + 40_000,
-        ],
-    );
     let mut pixels = vec![(0i32, 0i32, 0i32, 0i32, false, 0i32); PX * PX];
     let rows: Vec<usize> = (0..PX).step_by(per_tile).collect();
     let results = std::sync::Mutex::new(Vec::new());
@@ -353,6 +353,7 @@ fn map(seed: u64, x_km: f64, z_km: f64, km: f64, dir: &str) {
                         (bz + py1 as f64 * mpp) as i32,
                     ];
                     let view = ClimateView::over(&maps, min, max);
+                    let heights = maps.view(0, min, max);
                     for py in py0..py1 {
                         for px in px0..px1 {
                             let (x, z) =

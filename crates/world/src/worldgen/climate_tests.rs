@@ -473,7 +473,7 @@ fn climate_is_bit_identical() {
     assert_eq!(h, PINNED_LATTICE, "{h:#018x}");
 }
 
-const PINNED_LATTICE: u64 = 0x624c19caffcfd767;
+const PINNED_LATTICE: u64 = 0xb107d0295884640f;
 
 #[test]
 fn a_cold_cache_and_a_warm_one_give_the_same_lattice() {
