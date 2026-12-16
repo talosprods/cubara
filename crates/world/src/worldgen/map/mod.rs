@@ -58,9 +58,11 @@ pub mod node;
 pub mod provisional;
 pub mod region;
 pub mod river_line;
+pub mod rivers;
 pub mod rock;
 pub mod seeds;
 pub mod steepness;
+pub mod water;
 
 #[cfg(test)]
 mod maps_tests;
@@ -70,10 +72,12 @@ mod tests;
 mod tests_ranges;
 #[cfg(test)]
 mod tests_rock;
+#[cfg(test)]
+mod tests_water;
 
 pub use basin::Basin;
 pub use land::LandField;
-pub use node::{flag, MapNode, NodeGrid};
+pub use node::{flag, wet_state, MapNode, NodeGrid, NodeWater};
 pub use region::{Region, RegionBuilder};
 pub use steepness::{PlainSteepness, RangeSteepness, Steepness};
 

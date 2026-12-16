@@ -1,0 +1,467 @@
+//! The water of the maps (`docs/PHASE3_ARCHITECTURE.md` §12.17, issue #353): how
+//! much water every node carries, where a river starts, where it dries up.
+//!
+//! > A river is a line of the climb's tree that carries water.
+//!
+//! The climb already made the tree: every node has its receiver and the area that
+//! drains through it. The water is made in the **same pass that sums the area**
+//! (down the tree, from the highest node to the lowest), with the same windows
+//! and margins: each node adds its area times a **runoff** that follows from the
+//! humidity, the temperature and the height of the node, and what flows down is
+//! the square root of the water less what the dry land takes
+//! (`sqrt(q) - KAPPA x aridity x length / 1 km`, squared). A node is **wet**
+//! where its water reaches [`QSTART`]; a river that falls under [`QEND`] has
+//! **dried up**, and a dried-up river does not start again unless a wet tributary
+//! joins (its valley goes on as a dry bed). A node of a finer map that a line of
+//! its parent crosses takes the parent's water there.
+//!
+//! The values live **beside** the region ([`NodeWater`], then the sparse list of
+//! [`RiverList`]), never in the bytes of the nodes: the heights do not move.
+//!
+//! **The climate** is the part that is too dear per node (a lattice point costs
+//! about 1.5 microseconds, a node's budget is about 0.1). So the humidity and the
+//! temperature at sea level are made at the corners of a lattice of
+//! [`LATTICE_NODES`] nodes, aligned to the world, and mixed between the four
+//! corners; the part that follows from the height (the runoff and the aridity) is
+//! per node. A corner is a function of its place alone, so every window that asks
+//! gets the same value. [`ClimateSource::Exact`] makes the true climate at every
+//! node, for the test that shows what the lattice changes.
+//!
+//! **Floats:** `+ - * /`, `sqrt` and `floor` only; the sums after the runoff are
+//! integers.
+
+use std::collections::HashMap;
+
+use super::ground::{fit_plane, GroundNode};
+use super::maps::{RISE, SEA_FLOOR_PER_FIELD};
+use super::node::{flag, wet_state, NodeGrid, NodeWater, DX, DZ, NO_KEY};
+use super::river_line::LineEnv;
+use super::seeds::Seeds;
+use super::steepness::Steepness;
+use super::{Window, CELL_AREA, SPACING};
+use crate::worldgen::climate::{at_point, SHADOW_STEP, SHADOW_STEPS};
+
+/// Water (32 x 32 cells x runoff) that starts a brook.
+///
+/// PROVISIONAL: owner question in #353 (how dense are rivers, §12.10). The
+/// prototype's number, tried on its three seeds only.
+pub const QSTART: i64 = 75;
+/// Under this a river has dried up (the hysteresis that stops a brook flickering).
+/// PROVISIONAL: owner question in #353.
+pub const QEND: i64 = 40;
+/// What dry land takes: `sqrt(q)` per kilometre of river, times the aridity.
+/// PROVISIONAL: owner question in #353 (the desert numbers).
+pub const KAPPA: f64 = 2.0;
+
+/// Blocks per kilometre.
+const KM: f64 = 1000.0;
+
+/// How many nodes apart the corners of the climate lattice are, per map level.
+///
+/// 16 on map levels 1 to 3 (the lead's number); 8 on map level 0, where 16 nodes
+/// are 262 km, more than the 164 km wavelength of the humidity field, and 4 would
+/// cost 40% of the region's time. Chosen, not derived: the cost against the budget
+/// of +25% a level, with the error the lattice makes in section 12.17
+/// (`lattice_against_exact`).
+pub const LATTICE_NODES: [i64; 4] = [8, 16, 16, 16];
+
+/// Where the humidity and the sea-level temperature of a node come from.
+#[derive(Clone, Copy)]
+pub enum ClimateSource<'a> {
+    /// The lattice of [`LATTICE_NODES`] nodes, mixed between its corners (the
+    /// game).
+    Lattice,
+    /// The true climate ([`ClimateView`]) at every node: slow, for the test that
+    /// shows what the lattice changes.
+    Exact,
+    /// A function of the place alone, `(humidity 0..1, temperature at sea level
+    /// in degrees)`: the prototype's own climate, for the comparison with it.
+    Formula(&'a (dyn Fn(f64, f64) -> (f64, f64) + Sync)),
+}
+
+/// What the water pass needs besides the nodes: where the climate comes from.
+pub struct WaterEnv<'a> {
+    /// The ground of map level 0 at a column in 1/256 block (the rain shadow reads
+    /// it). `None` on map level 0 itself: it reads its own window.
+    pub ground0: Option<&'a (dyn Fn(i32, i32) -> i32 + Sync)>,
+    pub source: ClimateSource<'a>,
+    /// Nodes between two corners of the lattice; `None` is [`LATTICE_NODES`] (a
+    /// test sets another to show what the lattice changes).
+    pub lattice_nodes: Option<i64>,
+    /// Per-mille added to the humidity of every corner (then kept within 0 to
+    /// 1,000): 0 in the game. A test raises it to ask what rain does to the same
+    /// land.
+    pub wet_shift: i32,
+}
+
+/// Runoff per 32 x 32 cell and aridity, from the humidity (0..1), the temperature
+/// at sea level (degrees) and the height (blocks). The prototype's `water`, less
+/// the evaporation of open water (lakes, #353 part 2).
+#[inline]
+pub fn runoff(hum: f64, t0: f64, h: f64) -> (f64, f64) {
+    let up = clamp01(h / 1500.0);
+    let p = hum * (1.0 + 0.5 * up) + 0.12 * up;
+    let pet = clamp01((t0 - 0.0065 * h + 4.0) / 34.0);
+    (
+        (1.1 * p - 0.42 * pet).max(0.02 * p),
+        clamp01((0.45 * pet + 0.08 - p) / 0.3),
+    )
+}
+
+/// The water a node passes on: `water` (what flows in and what falls on the
+/// node) less what dry land takes along `len` blocks of river, `KAPPA x aridity`
+/// of `sqrt(water)` for every kilometre: `(sqrt(water) - KAPPA x aridity x len / 1
+/// km)^2`, or nothing.
+#[inline]
+pub fn downstream(water: i64, arid: f64, len: f64) -> i64 {
+    let r = (water as f64).sqrt() - KAPPA * arid * len / KM;
+    if r > 0.0 {
+        (r * r) as i64
+    } else {
+        0
+    }
+}
+
+#[inline]
+fn clamp01(x: f64) -> f64 {
+    x.max(0.0).min(1.0)
+}
+
+/// The corners of the climate lattice over an area.
+struct Corners {
+    /// Corner index of the first column and row; corners per row and rows.
+    i0: i64,
+    j0: i64,
+    n: usize,
+    /// Humidity and temperature at sea level at each corner.
+    hum: Vec<f64>,
+    t0: Vec<f64>,
+    /// Blocks between corners.
+    step: f64,
+}
+
+impl Corners {
+    fn mix(&self, x: f64, z: f64) -> (f64, f64) {
+        let (u, v) = (x / self.step, z / self.step);
+        let (iu, iv) = (u.floor(), v.floor());
+        let (fu, fv) = (u - iu, v - iv);
+        let (a, b) = (iu as i64 - self.i0, iv as i64 - self.j0);
+        let k = b as usize * self.n + a as usize;
+        let at = |f: &[f64]| {
+            let (p, q) = (
+                f[k] + (f[k + 1] - f[k]) * fu,
+                f[k + self.n] + (f[k + self.n + 1] - f[k + self.n]) * fu,
+            );
+            p + (q - p) * fv
+        };
+        (at(&self.hum), at(&self.t0))
+    }
+}
+
+/// The ground of map level 0 at a column, from nodes of map level 0 (a window, or
+/// a patch of regions): what `View::ground_lod` answers on map level 0, the plane
+/// fitted through the nodes, the sea floor where the land field says sea, and the
+/// rise that stands in for the finer levels. Nodes outside the grid are taken as
+/// the nearest inside it. 1/256 block.
+pub fn ground_of_nodes<S: Steepness>(env: &LineEnv<S>, g: &NodeGrid, x: i32, z: i32) -> i32 {
+    let (fx, fz) = (x as f64, z as f64);
+    let (w, h) = (g.w as i64, g.h as i64);
+    let (t, coast) = fit_plane(SPACING[0], fx, fz, &mut |i, j| {
+        let (a, b) = ((i - g.x0).clamp(0, w - 1), (j - g.z0).clamp(0, h - 1));
+        let v = (b * w + a) as usize;
+        let n = &g.nodes[v];
+        GroundNode {
+            x: n.x,
+            z: n.z,
+            h: if n.is_sea() {
+                0.0
+            } else {
+                g.height_256(v) as f64 / 256.0
+            },
+            sea: n.is_sea(),
+            bad: n.flags & flag::BAD != 0,
+            tilt: 0,
+        }
+    });
+    let k = env.land.sample(fx, fz).0;
+    let mut blocks = if k < 0.0 {
+        k * SEA_FLOOR_PER_FIELD
+    } else if coast {
+        t.max(0.3)
+    } else {
+        t
+    };
+    if k >= 0.0 {
+        for l in 0..3 {
+            blocks += RISE[l] * env.steep.steep(env.near, l + 1, fx, fz, k) * SPACING[l];
+        }
+    }
+    (blocks * 256.0).floor() as i32
+}
+
+/// The prototype's own climate (`docs/worldgen/worldmap.rs`, `clim`): humidity 0
+/// to 1 and temperature at sea level in degrees at a place. Not the game's
+/// climate (that is #361's): it is what the comparison with the prototype's
+/// water runs on, so that a difference is the water's and not the climate's.
+pub fn prototype_climate(seed: u64, x: f64, z: f64) -> (f64, f64) {
+    let (qx, qz) = (x / KM, z / KM);
+    let (rx, rz) = (0.8 * qx + 0.6 * qz, 0.8 * qz - 0.6 * qx);
+    let gn = super::gradient::gradient_noise;
+    let t = 15.0
+        + 16.0 * gn(seed + 51, rx / 780.0, rz / 780.0)
+        + 2.0 * gn(seed + 52, qx / 140.0, qz / 140.0);
+    let h = 0.5
+        + 0.85 * gn(seed + 53, rx / 560.0, rz / 560.0)
+        + 0.16 * gn(seed + 54, qx / 120.0, qz / 120.0)
+        + 0.05 * gn(seed + 55, qx / 22.0, qz / 22.0);
+    (clamp01(h), t)
+}
+
+/// The area of blocks the ground of map level 0 has to be known over, for the
+/// climate of a window of map level `level` whose nodes lie in `[lo, hi]`: the
+/// corners of the lattice lie up to a lattice step beyond the nodes, and the rain
+/// shadow of a corner looks 32 km (and a lattice point) west.
+pub fn ground0_area(level: usize, (lo, hi): ([i32; 2], [i32; 2])) -> ([i32; 2], [i32; 2]) {
+    let step = (LATTICE_NODES[level] as f64 * SPACING[level]) as i32;
+    let west = step + SHADOW_STEPS * SHADOW_STEP + 512;
+    let other = step + 512;
+    (
+        [lo[0] - west, lo[1] - other],
+        [hi[0] + other, hi[1] + other],
+    )
+}
+
+/// The lattice corners over the nodes of `g` (their positions), made once.
+fn corners<S: Steepness>(
+    lenv: &LineEnv<S>,
+    level: usize,
+    g: &NodeGrid,
+    land: &(dyn Fn(f64, f64) -> f64 + Sync),
+    env: &WaterEnv,
+) -> Corners {
+    let seed = lenv.seed;
+    let step = env.lattice_nodes.unwrap_or(LATTICE_NODES[level]) as f64 * SPACING[level];
+    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+    for n in &g.nodes {
+        lo = [lo[0].min(n.x), lo[1].min(n.z)];
+        hi = [hi[0].max(n.x), hi[1].max(n.z)];
+    }
+    let (i0, j0) = ((lo[0] / step).floor() as i64, (lo[1] / step).floor() as i64);
+    let (i1, j1) = (
+        (hi[0] / step).floor() as i64 + 1,
+        (hi[1] / step).floor() as i64 + 1,
+    );
+    let (n, m) = ((i1 - i0 + 1) as usize, (j1 - j0 + 1) as usize);
+    let own = |x: i32, z: i32| ground_of_nodes(lenv, g, x, z);
+    let ground: &dyn Fn(i32, i32) -> i32 = match env.ground0 {
+        Some(f) => f,
+        None => &own,
+    };
+    // The ground of map level 0 at a place, 1/256 block, never under the sea.
+    // On map levels 2 and 3 (corners 4,096 blocks or nearer) the ground is read at
+    // the places 4,096 blocks apart that the rain shadow itself steps over and
+    // mixed between them: the field is a fit through nodes 16,384 apart, so it is
+    // smooth over that length, and a corner is then a few reads, not nine fits.
+    let mut memo: HashMap<(i32, i32), i32> = HashMap::new();
+    let coarse = step <= SHADOW_STEP as f64;
+    let mut sample =
+        |x: i32, z: i32| -> i32 { *memo.entry((x, z)).or_insert_with(|| ground(x, z).max(0)) };
+    let mut height = |x: i32, z: i32| -> i32 {
+        if !coarse {
+            return sample(x, z);
+        }
+        let (i, j) = (x.div_euclid(SHADOW_STEP), z.div_euclid(SHADOW_STEP));
+        let (u, v) = ((x - i * SHADOW_STEP) as i64, (z - j * SHADOW_STEP) as i64);
+        let s = SHADOW_STEP as i64;
+        if u == 0 && v == 0 {
+            return sample(x, z);
+        }
+        let c = [
+            sample(i * SHADOW_STEP, j * SHADOW_STEP) as i64,
+            sample((i + 1) * SHADOW_STEP, j * SHADOW_STEP) as i64,
+            sample(i * SHADOW_STEP, (j + 1) * SHADOW_STEP) as i64,
+            sample((i + 1) * SHADOW_STEP, (j + 1) * SHADOW_STEP) as i64,
+        ];
+        let sum = (s - u) * (s - v) * c[0] + u * (s - v) * c[1] + (s - u) * v * c[2] + u * v * c[3];
+        (sum + s * s / 2).div_euclid(s * s) as i32
+    };
+    let (mut hum, mut t0) = (Vec::with_capacity(n * m), Vec::with_capacity(n * m));
+    for j in j0..=j1 {
+        for i in i0..=i1 {
+            let (x, z) = ((i as f64 * step) as i32, (j as f64 * step) as i32);
+            let here = height(x, z);
+            let mut shadow = 0;
+            for k in 1..=SHADOW_STEPS {
+                shadow = shadow.max(height(x - SHADOW_STEP * k, z) - here);
+            }
+            let c = at_point(seed, x, z, land(x as f64, z as f64), here, shadow);
+            hum.push((c.wet + env.wet_shift).clamp(0, 1000) as f64 / 1000.0);
+            t0.push(c.t_sl as f64 / 100.0);
+        }
+    }
+    Corners {
+        i0,
+        j0,
+        n,
+        hum,
+        t0,
+        step,
+    }
+}
+
+/// What the water pass reads of the finished window.
+pub struct WaterIn<'a> {
+    pub seed: u64,
+    pub window: &'a Window,
+    /// The finished nodes: positions, keys, basins (for the heights).
+    pub grid: &'a NodeGrid,
+    /// The climb's order, low to high, and the way down of every node (bit 7: the
+    /// shore).
+    pub order: &'a [u32],
+    pub down: &'a [u8],
+    /// Flags as the climb saw them (`SEED`, `SINK`, `SEA`).
+    pub flags: &'a [u8],
+    /// How steep the land is at every node (blocks per block).
+    pub steep: &'a [f64],
+    pub seeds: &'a Seeds,
+    /// The land field at a place (positive land).
+    pub land: &'a (dyn Fn(f64, f64) -> f64 + Sync),
+}
+
+/// The water of every node of a window, in the order of its nodes.
+///
+/// The prototype's accumulation (`docs/worldgen/worldmap.rs`, `compute`, "water:
+/// runoff of every node, summed down the tree"), with the climate from the
+/// lattice.
+pub fn make_water<S: Steepness>(
+    lenv: &LineEnv<S>,
+    inp: &WaterIn,
+    env: &WaterEnv,
+) -> Vec<NodeWater> {
+    let w = inp.window;
+    let (lv, n) = (w.level, w.n);
+    let nn = n * n;
+    let (sp, cell) = (SPACING[lv], CELL_AREA[lv]);
+    let g = inp.grid;
+    let step = |v: usize, d: u8| (v as i64 + DZ[d as usize] * n as i64 + DX[d as usize]) as usize;
+
+    let lattice =
+        matches!(env.source, ClimateSource::Lattice).then(|| corners(lenv, lv, g, inp.land, env));
+    let exact_ground = |x: i32, z: i32| ground_of_nodes(lenv, g, x, z);
+    let mut exact_memo: HashMap<(i32, i32), i32> = HashMap::new();
+    let mut climate_at = |x: f64, z: f64| -> (f64, f64) {
+        match env.source {
+            ClimateSource::Lattice => lattice.as_ref().unwrap().mix(x, z),
+            ClimateSource::Exact => {
+                // The climate of the lattice point at the node itself.
+                let ground = |x: i32, z: i32| match env.ground0 {
+                    Some(f) => f(x, z),
+                    None => exact_ground(x, z),
+                };
+                let mut height = |x: i32, z: i32| -> i32 {
+                    *exact_memo
+                        .entry((x, z))
+                        .or_insert_with(|| ground(x, z).max(0))
+                };
+                let (ix, iz) = (x as i32, z as i32);
+                let here = height(ix, iz);
+                let mut shadow = 0;
+                for k in 1..=SHADOW_STEPS {
+                    shadow = shadow.max(height(ix - SHADOW_STEP * k, iz) - here);
+                }
+                let c = at_point(inp.seed, ix, iz, (inp.land)(x, z), here, shadow);
+                (c.wet as f64 / 1000.0, c.t_sl as f64 / 100.0)
+            }
+            ClimateSource::Formula(f) => f(x, z),
+        }
+    };
+
+    let (mut q, mut st) = (vec![0i64; nn], vec![wet_state::NEVER; nn]);
+    // What flows into a node: its water, and bits of how its arms arrived: 1 a wet
+    // arm, 2 a dried-up arm, 4 a dried-up arm of the parent's river, 8 a dried-up
+    // local arm, 16 a parent's arm without water.
+    let (mut qi, mut si) = (vec![0i64; nn], vec![0u8; nn]);
+    let seeds = inp.seeds;
+    for &v in inp.order.iter().rev() {
+        let v = v as usize;
+        if inp.flags[v] & flag::SEA != 0 {
+            continue;
+        }
+        if inp.flags[v] & flag::SEED != 0 {
+            // The parent's water, unless only dried-up arms arrive here.
+            let i = si[v];
+            if seeds.wet[v] == wet_state::WET
+                && i & 1 == 0
+                && (i & 4 != 0 || (i & 8 != 0 && (seeds.head[v] || i & 16 != 0)))
+            {
+                st[v] = wet_state::DRY;
+            } else {
+                q[v] = seeds.q[v];
+                st[v] = seeds.wet[v];
+            }
+            if seeds.dir[v] < 8 {
+                si[step(v, seeds.dir[v])] |= match st[v] {
+                    wet_state::DRY => 4,
+                    wet_state::WET => 1,
+                    _ => 16,
+                };
+            }
+            continue;
+        }
+        let node = &g.nodes[v];
+        if inp.down[v] == super::node::NO_DIR && node.key == NO_KEY {
+            continue;
+        }
+        let h = (node.key >> super::node::KEY_SHIFT) as f64 / 256.0 + inp.steep[v] * sp;
+        let (hum, t0) = climate_at(node.x, node.z);
+        let (f, arid) = runoff(hum, t0, h);
+        let d = inp.down[v] & 127;
+        let sink = inp.flags[v] & flag::SINK != 0;
+        let len = if sink || d >= 8 {
+            0.0
+        } else {
+            let u = &g.nodes[step(v, d)];
+            ((u.x - node.x) * (u.x - node.x) + (u.z - node.z) * (u.z - node.z)).sqrt()
+        };
+        if si[v] & 3 == 2 {
+            st[v] = wet_state::DRY;
+        } else {
+            let wq = downstream(qi[v] + (cell as f64 * f) as i64, arid, len);
+            if si[v] & 1 != 0 {
+                if wq >= QEND {
+                    q[v] = wq;
+                    st[v] = wet_state::WET;
+                } else {
+                    st[v] = wet_state::DRY;
+                }
+            } else {
+                q[v] = wq;
+                st[v] = if wq >= QSTART {
+                    wet_state::WET
+                } else {
+                    wet_state::NEVER
+                };
+            }
+        }
+        if sink {
+            continue;
+        }
+        if inp.down[v] < 8 {
+            let u = step(v, d);
+            if inp.flags[u] & (flag::SEED | flag::SEA) == 0 {
+                qi[u] += q[v];
+                si[u] |= st[v];
+            } else if st[v] == wet_state::WET {
+                si[u] |= 1;
+            } else if st[v] == wet_state::DRY {
+                si[u] |= 8;
+            }
+        }
+    }
+    (0..nn)
+        .map(|v| NodeWater {
+            q: q[v],
+            state: st[v],
+        })
+        .collect()
+}

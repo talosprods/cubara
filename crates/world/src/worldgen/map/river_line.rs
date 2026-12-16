@@ -13,8 +13,9 @@
 
 use super::gradient::gradient_noise;
 use super::land::LandSampler;
-use super::node::{MapNode, KEY_MASK, KEY_SHIFT};
+use super::node::{wet_state, MapNode, NodeWater, KEY_MASK, KEY_SHIFT};
 use super::steepness::Steepness;
+use super::water::{QEND, QSTART};
 use super::SPACING;
 
 /// A point of a river line.
@@ -28,6 +29,59 @@ pub struct LinePoint {
     pub s: i64,
     /// Area drained at this point.
     pub a: i64,
+    /// The water at this point (zero unless the river is wet here) and its state
+    /// ([`wet_state`]); all zero when the line was drawn without water.
+    pub q: i64,
+    pub w: u8,
+}
+
+/// What a line needs to know of the water, when the map has it (#353): the water
+/// of the node the line comes from (if any), of the node it runs through, and
+/// how the line takes it.
+#[derive(Clone, Copy, Debug)]
+pub struct LineWater {
+    pub from: Option<NodeWater>,
+    pub node: NodeWater,
+    /// 2: the line starts a river here or is the main arm of one with no wet arm
+    /// (the water grows along it); 1: the wettest arm into the node; 0: any other
+    /// arm (a wet one keeps its own water to the confluence).
+    pub mode: u8,
+}
+
+impl LineWater {
+    /// The water and its state at fraction `t` along the line.
+    fn at(&self, t: f64) -> (i64, u8) {
+        let us = self.from.map_or(0, |u| u.state);
+        let sq = |w: &NodeWater| {
+            if w.state == wet_state::WET {
+                (w.q as f64).sqrt()
+            } else {
+                0.0
+            }
+        };
+        let (qa, qb) = (self.from.as_ref().map_or(0.0, sq), sq(&self.node));
+        let (q, w) = if us == wet_state::WET && self.mode == 0 {
+            (self.from.map_or(0, |u| u.q), wet_state::WET)
+        } else if us == wet_state::WET || self.mode == 2 {
+            let r = qa + (qb - qa) * t;
+            let q = (r * r) as i64;
+            let w = if us == wet_state::WET {
+                if q >= QEND {
+                    wet_state::WET
+                } else {
+                    wet_state::DRY
+                }
+            } else if q >= QSTART && us == wet_state::NEVER {
+                wet_state::WET
+            } else {
+                us
+            };
+            (q, w)
+        } else {
+            (0, us)
+        };
+        (if w == wet_state::WET { q } else { 0 }, w)
+    }
 }
 
 /// What a line needs to know about the land.
@@ -37,6 +91,8 @@ pub struct LineEnv<'a, S: Steepness> {
     pub steep: &'a S,
     /// What this computation remembers for the steepness.
     pub near: &'a S::Near,
+    /// Where the water's climate comes from; `None` makes the map without water.
+    pub water: Option<&'a super::water::WaterEnv<'a>>,
 }
 
 /// The line of the river from `from` through `node` towards the node it runs to,
@@ -52,6 +108,7 @@ pub fn river_line<S: Steepness>(
     node: &MapNode,
     main: bool,
     steps: usize,
+    water: Option<LineWater>,
     out: &mut Vec<LinePoint>,
 ) {
     out.clear();
@@ -116,12 +173,15 @@ pub fn river_line<S: Steepness>(
             x += k * l * wx;
             z += k * l * wz;
         }
+        let (q, w) = water.map_or((0, 0), |lw| lw.at(t));
         out.push(LinePoint {
             x,
             z,
             h: 0,
             s: 0,
             a: area,
+            q,
+            w,
         });
     }
 
