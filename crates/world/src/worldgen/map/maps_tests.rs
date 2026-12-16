@@ -624,3 +624,21 @@ fn a_bay_is_sea_from_afar() {
     // Level 3 sees no pond smaller than its own spacing.
     assert!(differ * 100 <= total, "{differ} of {total} columns differ");
 }
+
+/// #350 decision 6: regions made by `make_next` are not counted against the
+/// callers that ask for a column; one a caller had to make is.
+#[test]
+fn a_column_over_made_regions_makes_none() {
+    let maps = Maps::new(11);
+    let eye = [100.0, -300.0];
+    let list = super::maps::wanted(eye, [1.0, 0.0], 3_000.0);
+    while maps.make_next(&list) {}
+    assert_eq!(maps.made_by_others(), 0, "make_next's own are not counted");
+    for k in 0..40 {
+        maps.ground(100 + k * 37, -300 + k * 11);
+    }
+    assert_eq!(maps.made_by_others(), 0, "columns over made regions");
+    // A column far outside what was wanted has to make its own.
+    maps.ground(900_000, 900_000);
+    assert!(maps.made_by_others() > 0, "the counter sees one made in place");
+}

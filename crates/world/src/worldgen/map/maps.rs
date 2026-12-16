@@ -21,7 +21,7 @@
 //! **Heights out** are integers: the floor of 1/256 block above sea level, taken
 //! once, at the end.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use super::cache::{Cache, Lookup, MakerGuard, RegionKey, KEEP};
@@ -68,6 +68,10 @@ pub struct Maps {
     steep: Steep,
     land: LandField,
     cache: Cache,
+    /// Regions made by a caller that was not [`make_next`](Maps::make_next)
+    /// (a tick, a mesh worker asking for a column): after the cold start none
+    /// in flight (#350 decision 6).
+    made_by_others: AtomicU64,
 }
 
 impl Maps {
@@ -83,6 +87,7 @@ impl Maps {
             steep: Steep::new(seed),
             land: LandField::new(seed),
             cache: Cache::new(keep),
+            made_by_others: AtomicU64::new(0),
         })
     }
 
@@ -109,6 +114,17 @@ impl Maps {
     /// Region `key`, made (and kept) if it is not there yet. Waits if another
     /// thread is making it.
     pub fn made(&self, key: RegionKey) -> Arc<Made> {
+        self.made_for(key, false)
+    }
+
+    /// How many regions were made by a caller that asked for a column rather
+    /// than by [`make_next`](Self::make_next). The tick must not add to it in a
+    /// flight (`the_tick_never_makes_a_region_in_flight`).
+    pub fn made_by_others(&self) -> u64 {
+        self.made_by_others.load(Ordering::Relaxed)
+    }
+
+    fn made_for(&self, key: RegionKey, by_make_next: bool) -> Arc<Made> {
         loop {
             match self.cache.lookup(key) {
                 Lookup::Made(m) => return m,
@@ -120,6 +136,9 @@ impl Maps {
                         pending,
                         finished: false,
                     };
+                    if !by_make_next {
+                        self.made_by_others.fetch_add(1, Ordering::Relaxed);
+                    }
                     let made = Arc::new(self.compute(key));
                     self.cache.finish(key, &guard.pending, made.clone());
                     guard.finished = true;
@@ -276,7 +295,7 @@ impl Maps {
                 None => in_front = false,
             }
             if let Some(k) = self.first_makeable(key) {
-                self.made(k);
+                self.made_for(k, true);
                 return true;
             }
         }
