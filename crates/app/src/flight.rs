@@ -2272,11 +2272,10 @@ fn explain(
         let [ox, oz] = key.origin();
         let (i, j) = (((x - ox).div_euclid(q)) as i32, ((z - oz).div_euclid(q)) as i32);
         let patch = far::generate(gen, *key);
-        let raised = far::envelope_of(gen, *key);
         log::info!(
             "WHY   far patch {key:?} drawn, wanted {wanted}, {how}, envelope known {envelope}: quad ({i}, {j}) of {q}, top {} envelope {}",
             patch.top(i, j),
-            raised[(j * far::PATCH_QUADS as i32 + i) as usize]
+            patch.envelope_top(i, j)
         );
     }
     for key in far.1.iter().filter(|k| far::PatchKey::containing(k.level, x, z) == **k) {
