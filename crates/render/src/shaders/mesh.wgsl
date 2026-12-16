@@ -55,6 +55,10 @@ override diffuse_weight: f32 = 0.75;
 override sun_dir_x: f32 = 0.37115407;
 override sun_dir_y: f32 = 0.92788516;
 override sun_dir_z: f32 = 0.27836555;
+// The haze of the eye in water per fragment (`haze.wgsl`): the density, or 0
+// for the vertex stage's haze as it always was. A constant of a second
+// pipeline, drawn only with the eye in water.
+override uw_haze: f32 = 0.0;
 override sun_color_r: f32 = 1.0;
 override sun_color_g: f32 = 1.0;
 override sun_color_b: f32 = 1.0;
@@ -99,12 +103,8 @@ const TAN_HALF_FOV: f32 = 0.5773502691896257;
 @group(2) @binding(0) var block_textures: texture_2d_array<f32>;
 @group(2) @binding(1) var block_sampler: sampler;
 
-struct VsIn {
-    @location(0) packed0: u32,
-    @location(1) packed1: u32,
-    @location(2) packed2: u32,
-    @location(3) packed3: u32,
-};
+// `VsIn`, the packed vertex, and what every shader reads of it alike are
+// `vertex_decode.wgsl`'s (prepended, `haze.rs`), with `FACE_NORMALS`.
 
 struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
@@ -127,41 +127,28 @@ struct VsOut {
     @location(3) @interpolate(flat) layers: u32,
 };
 
-// Indexed by the packed `face` field (3 bits) -- always one of the six axis
-// directions, since greedy-meshed voxel faces never point anywhere else.
-const FACE_NORMALS = array<vec3<f32>, 6>(
-    vec3<f32>(1.0, 0.0, 0.0),
-    vec3<f32>(-1.0, 0.0, 0.0),
-    vec3<f32>(0.0, 1.0, 0.0),
-    vec3<f32>(0.0, -1.0, 0.0),
-    vec3<f32>(0.0, 0.0, 1.0),
-    vec3<f32>(0.0, 0.0, -1.0),
-);
-
 // `CRACK_SEAL`, how far a corner moves out of its quad, is `face.wgsl`'s:
 // the far terrain's blocks seal their T-junctions with the same number.
 
 @vertex
 fn vs_main(in: VsIn) -> VsOut {
+    // The position, the face, the tile coordinate and the node index are
+    // read by `vertex_decode.wgsl`, as `water.wgsl` reads them; what follows
+    // is the opaque mesh's own.
     // word 0: x:10 y:10 z:10 ao:2
-    let x = f32(in.packed0 & 0x3FFu);
-    let y = f32((in.packed0 >> 10u) & 0x3FFu);
-    let z = f32((in.packed0 >> 20u) & 0x3FFu);
     let ao_raw = (in.packed0 >> 30u) & 0x3u;
 
     // word 1: tex_layer:12 face:3 u:8 v:8 latent:1
     let tex_layer = in.packed1 & 0xFFFu;
-    let face = (in.packed1 >> 12u) & 0x7u;
-    let u = f32((in.packed1 >> 15u) & 0xFFu);
-    let v = f32((in.packed1 >> 23u) & 0xFFu);
+    let face = vertex_face(in);
 
     // word 2: node_index:16 corner_u:1 corner_v:1 ao_width_log2:2
     //         morph_level:2 morph_delta:10 (read below)
-    let node_index = in.packed2 & 0xFFFFu;
+    let node_index = vertex_node_index(in);
     let corner = (in.packed2 >> 16u) & 3u;
     let ao_width_log2 = (in.packed2 >> 18u) & 3u;
 
-    let local_pos = vec3<f32>(x, y, z);
+    let local_pos = vertex_local_pos(in);
     let node_origin = node_origins[node_index];
     let on_lattice = node_origin.xyz + local_pos * node_origin.w;
 
@@ -192,8 +179,24 @@ fn vs_main(in: VsIn) -> VsOut {
     let axis = face / 2u;
     let ua = (axis + 1u) % 3u;
     let va = (axis + 2u) % 3u;
-    let su = select(-1.0, 1.0, (corner & 1u) != 0u);
-    let sv = select(-1.0, 1.0, (corner & 2u) != 0u);
+    // In a node at rest -- every vertex of it at factor exactly 0
+    // (`node_at_rest`), so every copy of a plane vertex is one position and
+    // every face lies where the watertight pass judged it -- all the copies
+    // of a point are sealed one way, the plane's (word 3's bits 30-31, XOR
+    // the corner: `Vertex::with_rest_corner`, issue #469); in a node any part
+    // of which the morph moves, each out of its own quad. Per node, not per
+    // vertex: where the band starts inside a quad, a corner short of it
+    // turned in toward its quad's middle while the quad's far corner had
+    // already sunk, and the face beside it no longer covered the strip it
+    // gave up -- a pixel of sky on the low flight, 232 blocks out. The
+    // node's level is the vertex's morph level: the pass gives every copy it
+    // turns its node's (a copy it does not turn is sealed alike either way).
+    // A step, not a blend: half-way between the two a T-junction keeps only
+    // part of its overlap, short of the snap in any view at small factors.
+    let rest_corner = corner ^ ((in.packed3 >> 30u) & 3u);
+    let sealed = select(corner, rest_corner, node_at_rest(node_origin.xyz, morph_level));
+    let su = select(-1.0, 1.0, (sealed & 1u) != 0u);
+    let sv = select(-1.0, 1.0, (sealed & 2u) != 0u);
     let outward = vec3<f32>(
         select(0.0, su, ua == 0u) + select(0.0, sv, va == 0u),
         select(0.0, su, ua == 1u) + select(0.0, sv, va == 1u),
@@ -261,12 +264,30 @@ fn vs_main(in: VsIn) -> VsOut {
         frame.fog.w > 0.5 && frame.fog.y > frame.fog.x,
     );
     let haze = haze_amount(frame.eye.xyz, world_pos, frame.haze, frame.anchor.y);
+    // Under water per fragment: the slot carries the eye's depth instead.
+    let haze_or_depth = select(max(haze, moving_fog), uw_depth_amount(frame.haze.z), uw_haze > 0.0);
 
     var out: VsOut;
-    out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
+    // A node drawn below its place loses every depth tie (issue #380
+    // amendment H). A detail swap's slide draws two nodes over one ground,
+    // one of them lifted (`node_lifted`): the other stands at its place,
+    // the cover (`crates/render/src/fade.rs`), and the two meshes' walls lie
+    // in one plane with their textures a lift apart. Two meshes interpolate
+    // one plane's depth only up to rounding, so which of them a pixel shows
+    // would be arbitrary and change every frame as the lift does -- a
+    // flicker the swap at once never shows. Moved back by
+    // `LIFTED_DEPTH_SCALE` (`morph.wgsl`), the lifted node shows only where
+    // it stands above the cover, which is what the slide is for. At rest no
+    // node is lifted and `select` hands `clip.z` back untouched, bit for bit.
+    let clip = frame.view_proj * vec4<f32>(world_pos, 1.0);
+    out.clip_pos = vec4<f32>(
+        clip.xy,
+        select(clip.z, clip.z * LIFTED_DEPTH_SCALE, node_lifted(node_origin.y)),
+        clip.w,
+    );
     out.normal = FACE_NORMALS[face];
-    out.ao_haze = vec3<f32>(lit_ao, max(haze, moving_fog), blend);
-    out.uv = vec2<f32>(u, v);
+    out.ao_haze = vec3<f32>(lit_ao, haze_or_depth, blend);
+    out.uv = vertex_tile(in);
     out.layers = tex_layer | (parent_layer << 16u);
     return out;
 }
@@ -341,8 +362,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let off_axis_y = ndc_y * TAN_HALF_FOV;
     let radial = view_depth * sqrt(1.0 + off_axis_x * off_axis_x + off_axis_y * off_axis_y);
     let edge = select(0.0, smoothstep(fog_start, fog_end, radial), fog_end > fog_start);
-    let fog_amount = max(edge, in.ao_haze.y);
+    let uw = 1.0 - exp(-uw_haze * radial);
+    let fog_amount = select(max(edge, in.ao_haze.y), max(edge, uw), uw_haze > 0.0);
     let fog_color = vec3<f32>(fog_color_r, fog_color_g, fog_color_b);
-    let color = mix(lit, fog_color, fog_amount);
+    let haze_color = select(fog_color, mix(UW_SURFACE_COLOUR, UW_DEEP_COLOUR, in.ao_haze.y), uw_haze > 0.0);
+    let color = mix(lit, haze_color, fog_amount);
     return vec4<f32>(color, 1.0);
 }

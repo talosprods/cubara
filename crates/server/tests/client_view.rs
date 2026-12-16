@@ -58,14 +58,13 @@ fn two_clients_in_one_world_leave_one_authoritative_state() {
     let mut a = server();
     let local = a.local.expect("a local client");
     let ground = a.sim.player(local).pos;
-    let second = add_player(
-        &mut a,
-        [
-            ground.x.floor_block() + 6,
-            ground.y.floor_block(),
-            ground.z.floor_block() + 6,
-        ],
-    );
+    // On its own column's ground, two blocks over the surface block as the
+    // first stands: since block 3.1b (#340) the columns around the default
+    // spawn are under a sea a block or two deep, and at the first player's
+    // height the second would hang over the water with nothing solid under it.
+    let (sx, sz) = (ground.x.floor_block() + 6, ground.z.floor_block() + 6);
+    let sy = a.world.surface_height(sx, sz) + 2;
+    let second = add_player(&mut a, [sx, sy, sz]);
 
     assert_eq!(a.sim.player_count(), 2, "two players are in the world");
 

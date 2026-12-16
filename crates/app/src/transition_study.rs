@@ -275,10 +275,12 @@ impl Scene {
                 indices: b.indices.clone(),
                 face_indices: b.face_indices,
             },
+            late_cover: cubara_voxel::LateCover::default(),
             local_aabb: b.local_aabb,
             trees: b.trees.clone(),
             tree_model: b.model,
             rise: 0.0,
+            water: None,
         })
     }
 }

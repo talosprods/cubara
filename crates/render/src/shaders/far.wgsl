@@ -52,6 +52,9 @@ struct Params {
     side_color: vec4<f32>,
     soil_color: vec4<f32>,
     stone_color: vec4<f32>,
+    // What a face of water shows (issue #342): the mean of the texture the
+    // voxels' water wears.
+    water_color: vec4<f32>,
     // What a top shows of the trees not drawn one by one (issue #433 item 1,
     // `far_trees.rs`'s `TintGpu`): `.x` the trunk heights in use, `.yzw` the
     // fade (`fade.wgsl`); per height its density where every column may grow
@@ -75,7 +78,7 @@ struct Params {
 
 // One face, packed (`far.rs`'s `FarFace::pack`).
 struct Face {
-    // i0:6 j0:6 i1:6 j1:6 dir:3 border:1
+    // i0:6 j0:6 i1:6 j1:6 dir:3 border:1 water:1
     word0: u32,
     // top + 131072 : 18, rise : 14
     word1: u32,
@@ -94,6 +97,11 @@ struct Run {
 };
 
 const QUADS: i32 = 32;
+
+// How far above where it stands a face of water is drawn, in blocks
+// (`far.rs`'s `WATER_SURFACE`): the top of its highest block of water, less
+// the drop `water.wgsl` draws the voxels' surface with -- 14/16.
+const WATER_SURFACE: f32 = 0.875;
 
 // `Run::flags`: the run is of a stand-in for voxel nodes not drawn yet
 // (`far.rs`'s `FarRole::StandIn` and `RUN_STANDIN`).
@@ -143,6 +151,10 @@ fn vs_main(
     let word2 = face.word2;
     let dir = (word0 >> 24u) & 0x7u;
     let border = ((word0 >> 27u) & 1u) != 0u;
+    // A face of water (issue #342): the top of a quad of water, or a side
+    // of one. It stands at its water top, is drawn `WATER_SURFACE` above
+    // that, and shows the water's colour.
+    let water = ((word0 >> 28u) & 1u) != 0u;
     let wall = dir != DIR_TOP;
     // Which of the face's four corners (`FarFace::shader_corner` is these
     // lines, and a test holds it against `FarFace::corners`): bit 0 of the
@@ -168,8 +180,9 @@ fn vs_main(
     let top = f32(i32(word1 & 0x3FFFFu) - 131072) - frame.anchor.y;
     let rise = f32(word1 >> 18u);
     // A wall's lower corners hang the step below its top, and on the patch's
-    // edge a skirt below that.
-    var y = top;
+    // edge a skirt below that. Water's surface, and the upper edge of its
+    // sides, lie over where it stands (`FarVertex::y`).
+    var y = top + select(0.0, WATER_SURFACE, water);
     if wall && (corner & 2u) == 0u {
         y = top - rise - select(0.0, tile.skirt, border);
     }
@@ -320,7 +333,11 @@ fn vs_main(
     if !wall {
         tint = tree_tint(sealed, f32(word2 >> 24u) / 255.0, tile.quad);
     }
-    out.color = shade(sealed, face_colour(dir, word2) * face_open(word2), FACE_NORMALS[dir], tint);
+    // Water is its own colour, open to the sky (`far.rs`'s `face_colour`):
+    // with the light and the haze below, what `water.wgsl` gives the voxels'
+    // water where its alpha has reached 1, at the join.
+    let colour = select(face_colour(dir, word2) * face_open(word2), params.water_color.rgb, water);
+    out.color = shade(sealed, colour, FACE_NORMALS[dir], tint);
     return out;
 }
 

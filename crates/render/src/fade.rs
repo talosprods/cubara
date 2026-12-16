@@ -18,6 +18,17 @@
 //! that do not -- a late one (the swap lag of a slow machine, a fast
 //! camera), and ground the morph does not move.
 //!
+//! **A node below its place loses every depth tie** (#380 amendment H). The
+//! streaming slides every swap, on time or not, and an on-time one trades
+//! two copies of one surface: drawn together with one of them lifted, their
+//! tops part but their walls lie in one plane, textures a lift apart, and
+//! two meshes interpolate one plane's depth only up to rounding -- a flicker
+//! the swap at once never showed. `mesh.wgsl` draws a lifted node's depth
+//! a little farther back (`node_lifted`, `LIFTED_DEPTH_SCALE`), and some
+//! node over every column stands at its place at every instant (decision
+//! 5, [`HOLD_BIAS`] 0), so a lifted node shows only where it stands above
+//! that cover: still the higher of the two surfaces, never a tie.
+//!
 //! **One node's slide is a pure function of its own times**
 //! ([`lift`], decision 4): how long since it began to rise and from where,
 //! and how long since its Remove became ready and by how much it sinks. The

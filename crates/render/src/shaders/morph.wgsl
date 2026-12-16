@@ -47,3 +47,41 @@ fn morph_factor(at: vec3<f32>, row: f32, level: u32) -> f32 {
 fn node_floor(y: f32) -> f32 {
     return round(y / 16.0) * 16.0;
 }
+
+// Whether the node whose origin, relative to the anchor, is `y` is drawn
+// below its place -- sliding in a detail swap (issue #380 amendment H): its
+// origin is its floor exactly when it is not (`node_floor`; a node at rest
+// stands on a multiple of 16 blocks, an exact `f32`). A lift too small to
+// move the origin's `f32` at all reads as none, and draws nothing other
+// than the node at its place. `cubara_render::node_lifted` is its CPU twin.
+fn node_lifted(y: f32) -> bool {
+    return y != node_floor(y);
+}
+
+// How far back a lifted node's depth is drawn (issue #380 amendment H):
+// `mesh.wgsl` multiplies its clip `z` by this, so under reverse-z it moves
+// 2^-18 of its depth farther -- 32 to 64 ulps of a depth value, against the
+// few by which two meshes' interpolations of one plane differ; 0.0008
+// blocks at 200, 0.004 at 1,000 -- and loses every depth tie with a node at
+// its place. 1 - 2^-18 is an exact `f32`. **Chosen, not derived.** `x`, `y`
+// and `w` are untouched, so what a node covers is too.
+const LIFTED_DEPTH_SCALE: f32 = 1.0 - 1.0 / 262144.0;
+
+// Whether every vertex of the level-`level` node whose min corner, relative
+// to the anchor, is `origin` is at factor 0: the node's farthest corner from
+// its level's eye, horizontally, short of that level's band. The metric's
+// vertical part is the node's slab's, one for the whole node, so that corner
+// has the node's largest metric. The level is the caller's: `node_origins.w`
+// is 1 at every level (`cubara_world::mesh::mesh_node`'s baked scale).
+// `mesh.wgsl` seals toward the rest corner only in such a node (issue #469):
+// there every copy of a plane vertex is one position and every face lies
+// where the watertight pass judged it at rest. A level whose band no metric
+// reaches is always at rest. `cubara_world::morph::node_at_rest` is its CPU
+// twin.
+fn node_at_rest(origin: vec3<f32>, level: u32) -> bool {
+    let eye = frame.morph_eye[level].xyz;
+    let lo = origin.xz;
+    let hi = lo + vec2<f32>(f32(16u << level));
+    let far = select(lo, hi, abs(hi - eye.xz) > abs(lo - eye.xz));
+    return morph_factor(vec3<f32>(far.x, origin.y, far.y), node_floor(origin.y), level) == 0.0;
+}
