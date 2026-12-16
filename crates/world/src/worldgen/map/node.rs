@@ -126,6 +126,9 @@ pub struct NodeGrid {
     /// The water of every node, same order as `nodes`; empty when the grid was
     /// made without water.
     pub water: Vec<NodeWater>,
+    /// The nodes with a lake, `(index in `nodes`, radius in blocks)`: only on a
+    /// window made with lakes (§12.18); empty otherwise.
+    pub lakes: Vec<(u32, f32)>,
 }
 
 /// The nodes that run into one node, from [`NodeGrid::ups`].

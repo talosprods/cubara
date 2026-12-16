@@ -21,6 +21,7 @@ use super::climb::{climb, ClimbGraph, PlainRise, RockRise};
 use super::edges::{edge_costs, NodeFacts};
 use super::gradient::{clamp01, pow_m04};
 use super::hashing::{hash, hi01, lo01};
+use super::lakes::{cheaper, lake_radii, LakeFacts};
 use super::lattice::{edge, quad};
 use super::node::{flag, MapNode, NodeGrid, DX, DZ, KEY_MASK, KEY_SHIFT, NO_DIR, NO_KEY};
 use super::provisional::BASIN_CHANCE;
@@ -163,8 +164,30 @@ pub fn compute_window<S: Steepness>(
                 .min(1.0)
         })
         .collect();
-    // (Lakes of this level would scale the cost of their edges here, and climb
-    // again: #353.)
+    // Lakes of this level: the halves of the edges next to them cost less, and the
+    // climb is made with those costs (§12.18). Off, `costs` stay as they are.
+    let lake_radii = if env.lakes {
+        lake_radii(&LakeFacts {
+            seed: env.seed,
+            level: lv,
+            n,
+            x0,
+            z0,
+            cell_area: cell,
+            flags: &flags,
+            first_down: &first.down,
+            first_area: &first.area,
+            steep: &steep,
+            factor: &factor,
+            coast: &coast,
+        })
+    } else {
+        Vec::new()
+    };
+    let lake_costs = env
+        .lakes
+        .then(|| cheaper(&costs, &lake_radii, n, &diagonal));
+    let costs = lake_costs.as_ref().unwrap_or(&costs);
     let graph = ClimbGraph {
         seed: env.seed,
         n,
@@ -173,7 +196,7 @@ pub fn compute_window<S: Steepness>(
         x0,
         z0,
         diagonal: &diagonal,
-        costs: &costs,
+        costs,
         seed_dir: &seeds.dir,
         seed_area: &seeds.area,
     };
@@ -284,6 +307,12 @@ pub fn compute_window<S: Steepness>(
         nodes,
         basins,
         water: Vec::new(),
+        lakes: lake_radii
+            .iter()
+            .enumerate()
+            .filter(|(_, &r)| r > 0.0)
+            .map(|(v, &r)| (v as u32, r as f32))
+            .collect(),
     };
     if let Some(we) = env.water {
         let land = |x: f64, z: f64| env.land.sample(x, z).0;

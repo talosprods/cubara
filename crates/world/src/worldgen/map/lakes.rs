@@ -1,0 +1,102 @@
+//! Lakes in the climb (§12.18, #353 part 2): the first stretch of them.
+//!
+//! A lake is an area on a river's route where climbing costs nothing. The
+//! prototype made it as a node with a radius: every edge half that leaves the node
+//! costs less by the share of the edge the lake covers (`1 - 2.6 r / length`, never
+//! below 0), so the climb crosses the lake level and a river that leaves it takes
+//! the lake's height. Where a node is a lake is a hash of the node, the water it
+//! drains (found by a first climb), the steepness and the distance to the coast.
+//! **Off, the maps do not differ by one bit** ([`LineEnv::lakes`]).
+//!
+//! The chances and the radius are the prototype's, PROVISIONAL: owner question in
+//! #353 (how many lakes the world has, how large).
+
+use super::edges::Costs;
+use super::hashing::{hash, hi01, lo01};
+use super::lattice::edge;
+use super::node::flag;
+use super::steepness::YOUNG;
+use super::SPACING;
+
+/// The chance that a node of a map level has a lake, before the steepness takes
+/// its share (map level 3 has none). PROVISIONAL: the prototype's.
+pub const LAKE_CHANCE: [f64; 4] = [0.10, 0.05, 0.03, 0.0];
+/// A lake's radius is this much plus up to this much more of the node spacing.
+/// PROVISIONAL: the prototype's.
+pub const LAKE_RADIUS: (f64, f64) = (0.09, 0.13);
+/// A lake needs a catchment of at least this many cells...
+pub const LAKE_MIN_CELLS: i64 = 4;
+/// ...and lies at least this many spacings from the coast (the land field is the
+/// distance to it in 130 km).
+pub const LAKE_MIN_COAST: f64 = 1.5;
+/// The share of a lake's edge cost that is gone: the prototype's `2.6 r / length`.
+const LAKE_EDGE: f64 = 2.6;
+
+/// The radius of the lake at each node (0: none), from what the first climb
+/// found: the way down `first_down`, the area `first_area`, the flags, the
+/// steepness with the area's factor, the land field.
+pub struct LakeFacts<'a> {
+    pub seed: u64,
+    pub level: usize,
+    pub n: usize,
+    pub x0: i64,
+    pub z0: i64,
+    pub cell_area: i64,
+    pub flags: &'a [u8],
+    pub first_down: &'a [u8],
+    pub first_area: &'a [i64],
+    pub steep: &'a [f64],
+    pub factor: &'a [f64],
+    pub coast: &'a [f64],
+}
+
+/// See [`LakeFacts`].
+pub fn lake_radii(f: &LakeFacts) -> Vec<f64> {
+    let nn = f.n * f.n;
+    let lv = f.level;
+    let sp = SPACING[lv];
+    let mut lr = vec![0f64; nn];
+    for (v, r) in lr.iter_mut().enumerate() {
+        let h = hash(
+            f.seed + 800 + lv as u64,
+            f.x0 + (v % f.n) as i64,
+            f.z0 + (v / f.n) as i64,
+        );
+        if f.flags[v] & (flag::SEED | flag::SEA | flag::SINK) != 0
+            || f.first_down[v] >= 8
+            || f.first_area[v] < LAKE_MIN_CELLS * f.cell_area
+            || lo01(h)
+                >= LAKE_CHANCE[lv] * (1.0 - f.steep[v] * f.factor[v] / (0.35 * YOUNG[lv])).max(0.0)
+            || f.coast[v] * 130.0 * 1000.0 < LAKE_MIN_COAST * sp
+        {
+            continue;
+        }
+        *r = sp * (LAKE_RADIUS.0 + (LAKE_RADIUS.1 - LAKE_RADIUS.0) * hi01(h));
+    }
+    lr
+}
+
+/// The edge costs with the halves next to a lake made cheaper.
+pub fn cheaper(costs: &Costs, lr: &[f64], n: usize, diagonal: &[u8]) -> Costs {
+    let mut out = costs.clone();
+    for (v, &r) in lr.iter().enumerate() {
+        if r == 0.0 {
+            continue;
+        }
+        for d in 0..8u8 {
+            if let Some((u, kind, q)) = edge(v, d, n, diagonal) {
+                // The edge's first half belongs to its first node.
+                let v_first = if kind == 2 && diagonal[q] == 1 {
+                    v == q + 1
+                } else {
+                    v == q
+                };
+                let _ = u;
+                let w = &mut out.edges[kind][q];
+                let side = usize::from(!v_first);
+                w[side] *= (1.0 - LAKE_EDGE * r / w[2] as f64).max(0.0) as f32;
+            }
+        }
+    }
+    out
+}

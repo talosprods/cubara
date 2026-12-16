@@ -420,6 +420,7 @@ impl Hydro {
                 steep,
                 near: &steep_near,
                 water: None,
+                lakes: false,
             };
             for j in &jobs {
                 river_line(

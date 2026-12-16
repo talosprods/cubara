@@ -71,6 +71,8 @@ pub struct Maps {
     cache: Cache,
     /// [`REACH`](super::steepness::REACH), unless a test measures it.
     reach: f64,
+    /// Whether lakes are made (§12.18); off by default.
+    lakes: bool,
 }
 
 impl Maps {
@@ -87,6 +89,7 @@ impl Maps {
             land: LandField::new(seed),
             cache: Cache::new(keep),
             reach: REACH,
+            lakes: false,
         })
     }
 
@@ -100,6 +103,7 @@ impl Maps {
             land: LandField::new(seed),
             cache: Cache::new(KEEP),
             reach,
+            lakes: false,
         })
     }
 
@@ -112,6 +116,7 @@ impl Maps {
             land: LandField::new(seed),
             cache: Cache::new(KEEP),
             reach,
+            lakes: false,
         })
     }
 
@@ -124,6 +129,21 @@ impl Maps {
             land: LandField::new(seed),
             cache: Cache::new(KEEP),
             reach: REACH,
+            lakes: false,
+        })
+    }
+
+    /// The maps of a land with lakes (#353 part 2): the same seed, with the climb
+    /// cheaper across them. Without them (every other constructor) not one bit
+    /// differs.
+    pub fn with_lakes(seed: u64) -> Arc<Self> {
+        Arc::new(Self {
+            seed,
+            steep: Steep::new(seed),
+            land: LandField::new(seed),
+            cache: Cache::new(KEEP),
+            reach: REACH,
+            lakes: true,
         })
     }
 
@@ -234,6 +254,7 @@ impl Maps {
             steep: &self.steep,
             near: &steep_near,
             water: Some(&wenv),
+            lakes: self.lakes,
         };
         let g = compute_window(&env, &window, parent.as_ref());
         let region = cut_region(level, key.rx, key.rz, margin, &g);

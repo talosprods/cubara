@@ -21,6 +21,7 @@ use super::{Window, RANDOM_COST};
 pub type EdgeCosts = [Vec<[f32; 3]>; 3];
 
 /// Everything the climb needs about the edges.
+#[derive(Clone)]
 pub struct Costs {
     pub edges: EdgeCosts,
     /// For a land node next to the sea: the cost of the direct way to the shore,
