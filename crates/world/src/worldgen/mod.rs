@@ -16,6 +16,7 @@ use crate::noise::{fbm2, fbm3, ridged2};
 
 mod caves;
 pub mod eyes;
+pub mod map;
 mod ores;
 mod trees;
 
@@ -23,6 +24,7 @@ pub use self::ores::{OreGen, OreSet, MAX_ORES};
 pub use self::trees::{Oak, TreeSite};
 #[allow(unused_imports)]
 use self::{caves::*, ores::*, trees::*};
+
 /// The three block ids unedited terrain is layered with by depth below the
 /// surface -- resolved by the caller from its own loaded registry by name
 /// (e.g. `registry.id_of("cubara:grass")`) rather than assumed as fixed
