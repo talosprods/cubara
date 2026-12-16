@@ -227,6 +227,20 @@ impl Reach {
         t: f64,
         rock: Option<(&Stack, i64)>,
     ) -> Raised {
+        self.column_with(climb, x, z, t, rock, true)
+    }
+
+    /// [`column`](Self::column), with the rock world's pruned climb switched on or
+    /// off: the two are the same bits (a test holds them to it).
+    pub(crate) fn column_with(
+        &self,
+        climb: &Climb,
+        x: f64,
+        z: f64,
+        t: f64,
+        rock: Option<(&Stack, i64)>,
+        prune: bool,
+    ) -> Raised {
         let none = Raised {
             ground: t,
             water: None,
@@ -246,8 +260,8 @@ impl Reach {
         // is known, a segment whose line starts (in 1/256 block) at or above where
         // that climb ended can offer nothing lower: **exact**, and nearly every
         // segment is skipped.
-        let mut seed_q = i64::MIN;
-        if let Some((stack, tilt)) = rock {
+        let mut seed_q = i64::MAX;
+        if let (true, Some((stack, tilt))) = (prune, rock) {
             let mut lowest: Option<(i64, f64)> = None;
             for (&i, &(r2, ci)) in climb.idx.iter().zip(&climb.slope) {
                 let s = &self.segs[i as usize];
@@ -650,9 +664,20 @@ impl Rivers {
         }
     }
 
+    /// The column worked out with the rock world's pruned climb on or off, no memo
+    /// and no count: for the test that the two are the same bits.
+    #[cfg(test)]
+    pub fn column_pruned_or_not(&self, x: i32, z: i32, plane: i32, prune: bool) -> Option<Blocks> {
+        self.work_out_with(x, z, plane, prune)
+    }
+
     fn work_out(&self, x: i32, z: i32, plane: i32) -> Option<Blocks> {
         self.worked
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.work_out_with(x, z, plane, true)
+    }
+
+    fn work_out_with(&self, x: i32, z: i32, plane: i32, prune: bool) -> Option<Blocks> {
         let (i, j) = (
             x.div_euclid(CELL) - self.cell0[0],
             z.div_euclid(CELL) - self.cell0[1],
@@ -669,7 +694,7 @@ impl Rivers {
         let rock = steep
             .rock()
             .map(|stack| (stack, i64::from(steep.tilt(near, 3, fx, fz))));
-        let r = self.reach.column(climb, fx, fz, t, rock);
+        let r = self.reach.column_with(climb, fx, fz, t, rock, prune);
         if r.water.is_none() && r.ground.to_bits() == t.to_bits() {
             return None;
         }
