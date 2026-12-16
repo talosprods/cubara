@@ -1173,15 +1173,18 @@ impl HelpOffers {
         });
     }
 
-    /// Take `hook` back: no worker is offered it again, and a worker drops it
-    /// at its next look. For whoever offered it and is gone, so that the hook
-    /// does not keep what it holds alive.
+    /// Take `hook` back: no worker is offered it again, and a worker that
+    /// works it drops it at its next look, whatever the hook says. For whoever
+    /// offered it and is gone, so that the hook does not keep what it holds
+    /// alive.
     pub fn withdraw(&self, hook: &HelpHook) {
-        let hooks = &mut self.waiting.lock().hooks;
-        hooks.1.retain(|h| !Arc::ptr_eq(h, hook));
-        if hooks.0.as_ref().is_some_and(|h| Arc::ptr_eq(h, hook)) {
-            hooks.0 = None;
+        let mut w = self.waiting.lock();
+        w.hooks.1.retain(|h| !Arc::ptr_eq(h, hook));
+        if w.hooks.0.as_ref().is_some_and(|h| Arc::ptr_eq(h, hook)) {
+            w.hooks.0 = None;
         }
+        // Nobody is woken: a worker that waits works no hook.
+        w.offers += 1;
     }
 
     /// How many hooks are offered (what a test counts).
@@ -2862,6 +2865,110 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         stop.store(true, Ordering::SeqCst);
+    }
+
+    /// Help that always says there is more, and how often it was called.
+    fn endless_help() -> (HelpHook, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let hook: HelpHook = Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            true
+        });
+        (hook, calls)
+    }
+
+    /// Wait until `met`, at most thirty seconds, in sleeps (Rule 1 keeps the
+    /// clock out of this crate).
+    fn wait_for(what: &str, met: impl Fn() -> bool) {
+        let mut waited_ms = 0;
+        while !met() {
+            assert!(waited_ms < 30_000, "{what}: not in 30 s");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            waited_ms += 1;
+        }
+    }
+
+    /// **Help that was taken back is worked no more**, though it says there
+    /// is more to do: every worker lets go of it, so what it holds is freed.
+    /// Help offered beside it goes on.
+    #[test]
+    fn help_taken_back_is_worked_no_more() {
+        use std::sync::atomic::Ordering;
+        let pool = MeshPool::new(3, 1);
+        let offers = pool.help_offers();
+        let ((gone, gone_calls), (stays, stays_calls)) = (endless_help(), endless_help());
+        for first in [false, true] {
+            let before = gone_calls.load(Ordering::SeqCst);
+            if first {
+                offers.offer_first(&gone);
+            } else {
+                offers.offer(&gone);
+            }
+            offers.offer(&stays);
+            wait_for("help", || gone_calls.load(Ordering::SeqCst) > before + 3);
+            offers.withdraw(&gone);
+            wait_for("a worker kept what was taken back", || {
+                Arc::strong_count(&gone) == 1
+            });
+            let then = stays_calls.load(Ordering::SeqCst);
+            wait_for("the other help", || {
+                stays_calls.load(Ordering::SeqCst) > then + 3
+            });
+        }
+        offers.withdraw(&stays);
+        wait_for("a worker kept the last of it", || {
+            Arc::strong_count(&stays) == 1
+        });
+    }
+
+    /// **A pool that is gone leaves no worker at work**: those that wait,
+    /// those that help with something endless, and those with jobs waiting
+    /// all stop, and the jobs are not worked. Whoever offered the help keeps
+    /// its handle, as the far terrain's pool does.
+    #[test]
+    fn a_pool_that_is_gone_leaves_no_worker_at_work() {
+        let ended = |mut pool: MeshPool, what: &str| {
+            let workers = std::mem::take(&mut pool.workers);
+            drop(pool);
+            wait_for(what, || workers.iter().all(|w| w.is_finished()));
+            for w in workers {
+                w.join().expect("no worker panicked");
+            }
+        };
+        ended(MeshPool::new(3, 1), "workers that wait");
+
+        let pool = MeshPool::new(3, 1);
+        let offers = pool.help_offers();
+        let (help, calls) = endless_help();
+        offers.offer(&help);
+        wait_for("help", || {
+            calls.load(std::sync::atomic::Ordering::SeqCst) > 3
+        });
+        ended(pool, "workers that help");
+        assert_eq!(offers.hooks_on_bulletin(), 1, "the offer itself stays");
+
+        // Forty jobs behind a worker at rest: let go, it works none of them.
+        let (mut pool, go) = pool_at_rest();
+        let world = Arc::new(World::new().snapshot());
+        let registry = test_registry();
+        let asked: Arc<dyn Fn(&str) -> u32 + Send + Sync> =
+            Arc::new(|_: &str| panic!("a job was worked for a pool that is gone"));
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let ground = world.surface_height(8, 8).div_euclid(16);
+        let jobs = (0..40).map(|x| (NodeKey::new(0, [x, ground, 0]), None));
+        pool.request_all(&world, &registry, &asked, jobs, blocks);
+        let workers = std::mem::take(&mut pool.workers);
+        drop(pool);
+        go.store(true, std::sync::atomic::Ordering::SeqCst);
+        wait_for("the worker with jobs waiting", || {
+            workers.iter().all(|w| w.is_finished())
+        });
+        for w in workers {
+            w.join().expect("it worked a job");
+        }
     }
 
     /// The pool runs as many workers as its caller asked for, not a number

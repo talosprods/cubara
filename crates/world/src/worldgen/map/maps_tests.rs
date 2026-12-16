@@ -843,6 +843,66 @@ fn a_tile_is_what_single_columns_are() {
     }
 }
 
+/// **A tile of the fits the jobs share is the one a view of its own makes**,
+/// to the bit: on plain land and on rock layers, over the borders of the
+/// patches they are kept in (every 64 blocks) and of the regions, at negative
+/// coordinates, for a chunk's area and for a coarse node's, and read a second
+/// time when every patch is there.
+#[test]
+fn a_tile_of_kept_fits_is_the_one_a_view_makes() {
+    for maps in [Maps::new(1000), Maps::with_rock(1000)] {
+        for (x0, z0) in [(0, 0), (-70, 61), (2030, 4090), (-30_001, -61_003)] {
+            for side in [0, 17, 55, 64, 223] {
+                let (min, max) = ([x0, z0], [x0 + side, z0 + side]);
+                let want = maps.view(3, min, max).tile(min, max);
+                for read in 0..2 {
+                    assert_eq!(maps.tile(min, max), want, "{min:?} {side} read {read}");
+                }
+            }
+        }
+    }
+}
+
+/// **A fit is made once**, whoever reads it and however many at the same
+/// time: the areas of a place's nodes of every level make the patches under
+/// the widest of them, and nothing more; past what is kept, the ones used
+/// longest ago are made again and the ones in use are not.
+#[test]
+fn the_jobs_share_their_fits() {
+    let maps = Maps::with_rock(1000);
+    // 224 blocks from -48 on: patches -1 to 2 each way (the last point is
+    // 176, in patch 2).
+    let widest = ([-48, -48], [175, 175]);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                for (min, max) in [widest, ([-20, -20], [35, 35]), ([-32, -32], [95, 95])] {
+                    maps.tile(min, max);
+                }
+            });
+        }
+    });
+    assert_eq!(maps.fits().made(), 16);
+
+    let fits = super::fits::Fits::new(8);
+    let read = |a: i32| {
+        // One patch: the points from 16 a on.
+        let g = fits.over((16 * a, 0), (16, 16), |min, _| vec![min[0]; 256]);
+        assert_eq!(g, [64 * a; 256]);
+    };
+    for a in 0..8 {
+        read(a);
+        read(0);
+    }
+    assert_eq!(fits.made(), 8);
+    // The ninth: the quarter used longest ago goes (1 and 2), not 0.
+    read(8);
+    (3..=8).chain([0]).for_each(read);
+    assert_eq!(fits.made(), 9);
+    read(1);
+    assert_eq!(fits.made(), 10);
+}
+
 #[test]
 fn the_lattice_differs_little_from_the_fit_everywhere() {
     // 100,000 columns on land, mountains and at the coast: the difference of the

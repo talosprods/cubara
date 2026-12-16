@@ -371,9 +371,13 @@ pub struct Sight {
     /// air for certain (`sky`): searched through as [`OPEN`], and there is
     /// nothing in them to mesh. In the order it came by them.
     pub sky: Vec<NodeKey>,
-    /// The other nodes it came by that nothing is known about: walls, and
-    /// the ones searched on what drew their space before ([`stand_in`]).
-    pub unknown: Vec<NodeKey>,
+    /// **The walls: the nodes it stopped at**, because nothing is known about
+    /// them nor about what drew their space before ([`stand_in`]). What lies
+    /// behind one is not known either: at least as far out as it on every
+    /// axis it lies off the camera's node on, as a line of sight never turns
+    /// back on an axis. A node that split or merged is none: it is searched
+    /// through as [`OPEN`], and nothing behind it is left out.
+    pub walls: Vec<NodeKey>,
     /// The camera's node the search started from: what
     /// [`sure_within`](Self::sure_within) is measured from. `None` when the
     /// camera is outside the region.
@@ -454,7 +458,7 @@ pub fn search(
             open_to_sky: true,
             sure_within: Some(0),
             sky: Vec::new(),
-            unknown: Vec::new(),
+            walls: Vec::new(),
             camera_node: None,
         };
     }
@@ -468,7 +472,7 @@ pub fn search(
     // comes by it: it comes by a part of them, and a node nothing is known
     // about takes a dozen lookups.
     let mut known: Vec<Option<Option<NodeLinks>>> = vec![None; index.nodes.len()];
-    let (mut in_sky, mut unknown) = (Vec::new(), Vec::new());
+    let (mut in_sky, mut walls) = (Vec::new(), Vec::new());
     let mut inside_of = |n: u32| {
         *known[n as usize].get_or_insert_with(|| {
             let node = index.nodes[n as usize];
@@ -477,8 +481,11 @@ pub fn search(
                     in_sky.push(node);
                     return Some(OPEN);
                 }
-                unknown.push(node);
-                stand_in(node, &links)
+                let before = stand_in(node, &links);
+                if before.is_none() {
+                    walls.push(node);
+                }
+                before
             })
         })
     };
@@ -578,7 +585,7 @@ pub fn search(
         open_to_sky,
         sure_within,
         sky: in_sky,
-        unknown,
+        walls,
         camera_node: start,
     }
 }
@@ -905,10 +912,10 @@ mod tests {
             nodes.iter().copied().filter(seen).collect(),
             "all but the node inside the hill"
         );
-        let (sky, unknown) = (told(&sight.sky), told(&sight.unknown));
+        let (sky, unknown) = (told(&sight.sky), told(&sight.walls));
         assert_eq!(
             (sky.len(), unknown.len()),
-            (sight.sky.len(), sight.unknown.len())
+            (sight.sky.len(), sight.walls.len())
         );
         assert!(sky.iter().all(|&n| !ground(n)) && unknown.iter().all(|&n| ground(n)));
         assert_eq!(
@@ -931,6 +938,29 @@ mod tests {
             known.sky.iter().all(|&n| ground(n)),
             "asked of a node with links"
         );
+    }
+
+    /// **Only a node the search stopped at is a wall**: of a row of nodes
+    /// none has links of its own, the one whose parent is known (it split)
+    /// and the one whose child is (it merged) are gone through, and what
+    /// lies behind them is seen; the next, of which nothing is known, is the
+    /// wall, and nothing behind it is. The far hole grows by this
+    /// (`cubara`'s streamer): a flight always has nodes that split or merge,
+    /// and as walls they held it still however fast the meshes came
+    /// (2026-12-16).
+    #[test]
+    fn a_node_that_split_or_merged_is_no_wall() {
+        let camera = ChunkCoord::new(0, 0, 0);
+        let fine = |x: i32| NodeKey::new(0, [x, 0, 0]);
+        let (split, merged, wall) = (fine(1), NodeKey::new(1, [1, 0, 0]), fine(4));
+        let row: HashSet<NodeKey> = [fine(0), split, merged, wall, fine(5)].into();
+        let known = [fine(0), split.parent(), merged.children()[3]];
+        let links = |n: NodeKey| known.contains(&n).then_some(OPEN);
+        let sight = search(camera, &row, links, |_| false);
+        assert_eq!(sight.walls, [wall]);
+        let seen: HashSet<NodeKey> = [fine(0), split, merged, wall].into();
+        assert_eq!(sight.nodes, seen, "behind what split and what merged");
+        assert_eq!(sight.sure_within, Some(3));
     }
 
     /// A split node is open whatever its ancestor drew in its place: the

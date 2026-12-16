@@ -993,6 +993,72 @@ mod tests {
         );
     }
 
+    /// **Known sky holds nothing**: no tree, nor a leaf hanging over from
+    /// higher ground beside it, nor a block a player put there. Every chunk
+    /// from under the ground to well over the trees, round the first trees of
+    /// the seed and round the steepest ground of a wide area: where it is
+    /// called sky, it is generated and found empty. The search draws such a
+    /// node without asking for it, so a block in one would never be seen.
+    #[test]
+    fn known_sky_holds_no_tree_and_no_tower() {
+        let blocks = crate::worldgen::tests::tree_blocks();
+        let mut world = World::new();
+        // The steepest 32 blocks of a wide area, and the chunks round the
+        // first trees.
+        let rise = |(x, z): (i32, i32)| {
+            let h = |dx: i32, dz: i32| world.surface_height(x + dx, z + dz);
+            (h(16, 0) - h(-16, 0))
+                .abs()
+                .max((h(0, 16) - h(0, -16)).abs())
+        };
+        let steep = (-2048..2048)
+            .step_by(32)
+            .flat_map(|x| (-2048..2048).step_by(32).map(move |z| (x, z)))
+            .max_by_key(|&at| (rise(at), at))
+            .expect("an area");
+        let grown = (0..64)
+            .flat_map(|cx| (-8..8).map(move |cz| (cx, cz)))
+            .find(|&(cx, cz)| !world.worldgen.trees_near(cx, cz, blocks).is_empty())
+            .expect("a tree within a kilometre");
+        let (mut sky, mut leaves) = (0, 0);
+        for (cx, cz) in [(steep.0 >> 4, steep.1 >> 4), grown] {
+            for (dx, dz) in (-3..=3).flat_map(|dx| (-3..=3).map(move |dz| (dx, dz))) {
+                let (cx, cz) = (cx + dx, cz + dz);
+                let ground = world.surface_height(cx * 16 + 8, cz * 16 + 8) >> 4;
+                for cy in ground - 2..ground + 12 {
+                    let coord = ChunkCoord::new(cx, cy, cz);
+                    let chunk = world.unedited_chunk(coord, blocks);
+                    if world.is_known_sky(NodeKey::containing(coord, 0), blocks) {
+                        sky += 1;
+                        assert!(chunk.is_empty(), "{coord:?} is not sky");
+                    } else if !chunk.is_empty() {
+                        leaves += usize::from(cy > ground);
+                    }
+                }
+            }
+        }
+        assert!(
+            sky > 100 && leaves > 5,
+            "{sky} of sky, {leaves} over ground"
+        );
+
+        // A tower of one block, as high as one may build and lower: no node
+        // that holds it is sky, at any level, and one beside it still is.
+        let (x, z) = (grown.0 * 16 + 5, grown.1 * 16 + 9);
+        for up in [120, 1_500] {
+            let y = world.surface_height(x, z) + up;
+            let at = ChunkCoord::from_block(x, y, z);
+            assert!(world.is_known_sky(NodeKey::containing(at, 0), blocks));
+            world.set_block(x, y, z, blocks.stone);
+            for level in 0..4 {
+                let node = NodeKey::containing(at, level);
+                assert!(!world.is_known_sky(node, blocks), "level {level}, {up} up");
+            }
+            let beside = ChunkCoord::new(at.x, at.y + 1, at.z);
+            assert!(world.is_known_sky(NodeKey::containing(beside, 0), blocks));
+        }
+    }
+
     fn test_registry() -> BlockRegistry {
         BlockRegistry::from_materials(vec![(
             std::path::PathBuf::from("test-fixture.ron"),
