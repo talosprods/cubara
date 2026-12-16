@@ -6832,7 +6832,8 @@ with 3 km at the fastest flight and a fall from 4 km, with nothing finished
 after the first box; rule 5 over 4,000 seeded sets of missing nodes (holds
 the core, the cube and keeps every missing node out) and the hull case.
 `reload::tests` (GPU): the jump at 1.5 and 2 km, held to the 5 km jump's
-overlap (154 frames, 14,650 px; chosen from runs, not derived), and one in
+overlap (154 of 351 frames, as a share, and 14,650 px; chosen from runs, not
+derived), and one in
 which the camera walks on (`a_camera_that_walks_on_after_a_jump_is_not_left_behind_a_veil`,
 which went red under variants A and B); `Row::near_veiled` counts the veiled
 nodes within eight chunks of the eye.
