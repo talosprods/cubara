@@ -6737,30 +6737,70 @@ over most of the view meanwhile (§9.26 gives main's overlap at 2 km).
 4. *A flight that outruns the voxels hides nothing and gives nothing back*
    (`far_outrun`): the hole shrinks round a camera that is still moving, and
    hiding what loads on the way would last as long as the flight.
-5. *The hole goes on with a camera that moves on* while the box opens: once
-   the hole no longer reaches half as far round the camera as the frontier
-   does (`halfway`), it starts over from the camera's node. Without it a
-   player who walks on after a jump leaves the hole, and the nodes round him
-   stay veiled until the whole box is drawn; rules 1 to 3 alone would bring
-   that to respawns, where main draws those nodes as they load. (The lead
-   decided to keep it, 2026-12-16.)
+5. *The frontier grows a side at a time* (`grow_frontier`). It was a cube as
+   wide as the nearest missing node in any direction: one node missing six
+   chunks off held the other five sides at six, and a search that found a
+   nearer one no longer held the hole as it was, which stalled it on every
+   side -- most of why a standing jump at 1.5 km showed the far terrain
+   in front of drawn voxels in 230 of 397 frames. Now the box starts at the
+   voxels' box and each missing node (the undrawn nodes the search sees and
+   the ones it could not see through, `SearchDone::unknown`) cuts it on the
+   one axis, among those it lies beside the core on, where it is furthest
+   from the camera's node, the side going in to its near edge rounded down
+   to `FRONTIER_STEP`. The core is the hole as it is, or the camera's node;
+   where that lies outside the hole it is the hull of both, and a missing
+   node in the hull holds the hole as it is. The box always holds the cube
+   it replaces (pinned over seeded sets), so the hole is never smaller
+   than before, and never restarts but on a jump.
 
-**Rule 5, tried three ways** (release build, GPU, the Mac; one to two runs
-each, counts of frames and pixels, not timings). Rule 5 is whether the hole
-goes on with a camera that moves on while the box opens. A variant that
-restarts the hole from the camera also gives back what the old hole drew
-outside the new one (`give_up`), which is why a walking camera is worse off.
+**What it replaced: rule 5 tried four ways** (release build, GPU, the Mac; one
+to two runs each, counts of frames and pixels, not timings). Rule 5 was
+"the hole goes on with a camera that moves on while the box opens". A
+variant that restarts the hole from the camera also gives back what the old
+hole drew outside the new one (`give_up`), which is why a walking camera is
+worse off with it.
 
 | variant | walk-on: nodes veiled within 8 chunks of the eye, max / last frame | standing jump 1.5 km: frames with far terrain in front / most px | 2 km |
 |---|---|---|---|
 | A. restart when the hole reaches less than half as far round the camera as the frontier | 3,415 and 3,358 / 8.0 and 8.2 s (opening to 8.3 and 8.5 s) | 30 of 332 / 3,886 | 6 of 404 / 436 |
 | B. restart when the frontier's box shows more of the 8 chunks round the camera than the old hole | 2,877 and 3,102 / 9.6 and 8.5 s (to 9.8 and 8.6 s) | 170 of 387 / 3,735 | 5 of 351 / 436 |
 | C. no restart but on a jump | 454, 473, 211 and 211 / 5.0, 6.4, 5.7 and 4.0 s (to 8.3 to 9.7 s) | 230 of 397 / 3,927 | 295 of 517 / 1,356 |
+| **D. no restart but on a jump, and the frontier a side at a time (this section)** | **185 / 4.7 s (to 9.8 s)** | **31 of 339 / 3,713** | **3 of 349 / 436** |
+
+D is what ships: the standing jumps are A's, the walker is better than C's.
+The far worker takes more hole moves for it: 78 and 88 frontier moves at
+1.5 and 2 km (50 in the walk-on), against A's 78 and 105 and main's 36 and
+38 at the bench's size; the overlap numbers say it keeps up. C's moves were
+not counted.
 
 The walk-on is `reload::tests::a_camera_that_walks_on_after_a_jump_is_not_left_behind_a_veil`
 (1.5 km, then twice the flight's speed for six seconds; the bands are read
 from the frame the eye ends in, so only the frames after the walk are held to
 them). The 5 km jump's own overlap, for scale: 154 of 351 frames, 1,705 px.
+Not tried: a camera at walking speed on a slow machine (x10) with the rule on
+and off.
+
+**`--bench reload --overlap`** (release, 1080p-sized frames, one run each; main
+is `928d216`). The camera of that bench stands still after its jump, so the
+walking case above does not enter it. Frames with the far terrain in front of
+drawn voxels of their box / most pixels in one frame, and frames outside-in:
+
+| away | main | this | outside-in |
+|---|---|---|---|
+| 1,500 | 373 of 375 / 260,297 | 34 of 272 / 76,587 | 0 and 0 |
+| 2,000 | 384 of 386 / 255,249 | 43 of 248 / 8,405 | 0 and 0 |
+| 5,000 | 137 of 248 / 21,538 | 0 of 250 / 0 | 0 and 0 |
+| 20,000 | 156 of 237 / 280,779 | 160 of 250 / 134,786 | 0 and 0 |
+
+None after the box has opened, in any. No hole in L0 in any (the ground the
+old box left behind showed nothing in at most 154 pixels of 136,210, in 33
+frames, the last at 1.4 s). The 5 km row is better than main's for reasons of
+the stack this lands after (#512 to #518) as much as this change; the 20 km
+row is unchanged, which this section does not claim to touch.
+
+**The gate's four flights** (`scripts/check-phase-gate.sh`'s eyes, 1920 x 1080,
+release): HOLES 0 of 1,199 / 1,192 / 898 / 1,799 frames and FLICKER 0 in all
+four (low, high, down, toward a mountain). Frame times are not claimed here.
 
 **Not covered.** "1.1 to 2.2 km" is along one axis: a diagonal jump of up to
 about 1.6 km can land in a corner of the old box and is still a strip's
@@ -6769,10 +6809,13 @@ hand-over; so is every jump under 1 km.
 **Tests.** `streaming::tests`: the jump rule at five directions and eight
 camera positions; rules 2 and 3 through the streamer's bookkeeping; rule 4
 with 3 km at the fastest flight and a fall from 4 km, with nothing finished
-after the first box; rule 5 (`a_hole_that_opens_after_a_jump_follows_a_camera_that_moves_on`).
-`reload::tests` (GPU): the jump at 1.5 and 2 km, and one in which the camera
-walks on (`a_camera_that_walks_on_after_a_jump_is_not_left_behind_a_veil`);
-`Row::near_veiled` counts the veiled nodes within eight chunks of the eye.
+after the first box; rule 5 over 4,000 seeded sets of missing nodes (holds
+the core, the cube and keeps every missing node out) and the hull case.
+`reload::tests` (GPU): the jump at 1.5 and 2 km, held to the 5 km jump's
+overlap (154 frames, 14,650 px; chosen from runs, not derived), and one in
+which the camera walks on (`a_camera_that_walks_on_after_a_jump_is_not_left_behind_a_veil`,
+which went red under variants A and B); `Row::near_veiled` counts the veiled
+nodes within eight chunks of the eye.
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
