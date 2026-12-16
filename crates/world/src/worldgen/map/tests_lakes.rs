@@ -218,6 +218,8 @@ fn a_lake_only_lowers_the_land_of_its_own_level() {
     // nodes can rise as well as fall. What moves is printed per level: lakes, the
     // share of nodes that change, how many of them up, the drop in blocks.
     let mut per: [(usize, usize, usize, usize, Vec<i64>); 4] = Default::default();
+    type Mover = (i64, f64, f64, u8, u8, Option<(f64, u8, f64)>);
+    let mut biggest: [[Mover; 2]; 4] = [[(0, 0.0, 0.0, 0, 0, None); 2]; 4];
     for (seed, per_level) in all_windows() {
         for (level, a, b) in &per_level {
             assert!(a.lakes.is_empty(), "lakes without the switch");
@@ -237,6 +239,18 @@ fn a_lake_only_lowers_the_land_of_its_own_level() {
                     );
                 }
                 if hb != ha {
+                    let big = &mut biggest[*level];
+                    for (k, d) in [(0, ha - hb), (1, hb - ha)] {
+                        if d > big[k].0 {
+                            // The nearest lake of the grid, as a share of its radius.
+                            let near = b
+                                .lakes
+                                .iter()
+                                .map(|l| ((l.x - nb.x).hypot(l.z - nb.z) / l.r, l.level, l.r))
+                                .min_by(|p, q| p.0.total_cmp(&q.0));
+                            big[k] = (d, nb.x, nb.z, na.flags, nb.flags, near);
+                        }
+                    }
                     t.2 += 1;
                     t.3 += usize::from(hb > ha);
                     t.4.push(ha - hb);
@@ -256,6 +270,12 @@ fn a_lake_only_lowers_the_land_of_its_own_level() {
             "level {level}: {} lakes; {} of {} nodes change ({:.2}%), {} up; drop in blocks p1 {:.2}, median {:.2}, p99 {:.2}, largest {:.2}",
             t.0, t.2, t.1, 100.0 * t.2 as f64 / t.1.max(1) as f64, t.3, at(1), at(50), at(99), at(100)
         );
+    }
+    for (level, big) in biggest.iter().enumerate() {
+        for (k, name) in ["largest drop", "largest rise"].iter().enumerate() {
+            let m = &big[k];
+            eprintln!("level {level} {name}: {:.1} blocks at ({:.0}, {:.0}), flags {} -> {}, nearest lake (distance in radii, level, radius) {:?}", m.0 as f64 / 256.0, m.1, m.2, m.3, m.4, m.5);
+        }
     }
     let (lakes, moved) = per.iter().fold((0, 0), |a, t| (a.0 + t.0, a.1 + t.2));
     assert!(
@@ -305,10 +325,11 @@ fn the_same_nodes_from_two_windows_with_lakes() {
 fn a_lake_is_one_lake() {
     // The record of a lake is the same on every level that lists it, and listed
     // once; every node of a finer level inside its outline is flagged. On map level
-    // 3, the level the blocks are made from, every node inside stands at the lake's
-    // water level or lower. On levels 1 and 2 (far view, 2,048 and 256 blocks a
-    // node) a node close to the shore can stand a few blocks over it, when its only
-    // way down is across the shore; counted and printed.
+    // 2 and 3 (256 and 32 blocks a node; the blocks are made from level 3) every
+    // node inside stands at the lake's water level or lower. On level 1 (2,048
+    // blocks a node: a lake covers two or three of them) a node close to the shore
+    // can stand a few blocks over it, when its only way down is across the shore;
+    // counted and printed, not asserted.
     let mut per = [(0usize, 0usize, 0i64, 0usize); 4]; // inside, over, highest, deep over
     let mut records = 0usize;
     for seed in SEEDS {
@@ -364,7 +385,11 @@ fn a_lake_is_one_lake() {
         "{} nodes inside, {records} records",
         per[3].0
     );
-    assert_eq!(per[3].1, 0, "nodes of map level 3 over the water of a lake");
+    assert_eq!(
+        per[2].1 + per[3].1,
+        0,
+        "nodes of map levels 2 and 3 over the water of a lake"
+    );
 }
 
 #[test]
@@ -398,7 +423,7 @@ fn lakes_take_the_height_of_their_outlet() {
             let g = b.patch(level, rx * 64 - 1, rz * 64 - 1, 66, 66);
             for v in 0..g.nodes.len() {
                 let nd = &g.nodes[v];
-                if nd.flags & flag::LAKE == 0
+                if lake.sdf(nd.x, nd.z) >= 0.0
                     || nd.flags & (flag::SEA | flag::END) != 0
                     || nd.down >= 8
                     || nd.key == NO_KEY
@@ -411,7 +436,7 @@ fn lakes_take_the_height_of_their_outlet() {
                     continue;
                 }
                 let u = &g.nodes[z as usize * g.w + x as usize];
-                if u.flags & flag::LAKE != 0 || u.key == NO_KEY || lake.sdf(u.x, u.z) < 0.0 {
+                if u.key == NO_KEY || lake.sdf(u.x, u.z) < 0.0 {
                     continue;
                 }
                 // `nd` is inside, its receiver `u` is outside: the outlet.
