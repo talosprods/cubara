@@ -989,47 +989,6 @@ fn frontier_gap(camera: NodeKey, node: NodeKey) -> Option<i32> {
     )
 }
 
-/// How many chunks round the camera's chunk count as the ground the player
-/// sees drawn ([`shown_near`]): the same eight as `Row::near_veiled`
-/// (`reload::NEAR_CHUNKS`), chosen, not derived.
-pub(crate) const NEAR_CHUNKS: i32 = 8;
-
-/// How many chunks of the box [`NEAR_CHUNKS`] round `camera` the hole `b`
-/// holds: how much of the ground round the camera it shows.
-fn shown_near(b: ChunkBox, camera: ChunkCoord) -> i64 {
-    let near = (
-        [camera.x, camera.y, camera.z].map(|c| c - NEAR_CHUNKS),
-        [camera.x, camera.y, camera.z].map(|c| c + NEAR_CHUNKS + 1),
-    );
-    let (lo, hi) = intersect(b, near);
-    if (lo, hi) == EMPTY {
-        return 0;
-    }
-    (0..3).map(|i| i64::from(hi[i] - lo[i])).product()
-}
-
-/// **The far hole's next step while the box opens** (#465): the hole `kept`
-/// of the frame before, cut to the box `want`, grows to what the frontier
-/// has reached ([`opening_far_hole`]) -- unless the camera has jumped, or
-/// the frontier's box would show more of the ground round the camera
-/// ([`shown_near`]) than `kept` does: then the hole starts over from the
-/// camera. A camera that outruns the loading has a frontier of one small
-/// node, which shows less than the large hole it left behind, so it keeps
-/// that hole; one that has walked out of a hole, on a slow machine, gets a
-/// new one as soon as it shows more. **No step shows less of the ground
-/// round the camera than the hole it replaces.**
-pub(crate) fn opening_step(
-    jumped: bool,
-    kept: ChunkBox,
-    want: ChunkBox,
-    camera: ChunkCoord,
-    frontier: ChunkBox,
-    drawn: impl FnOnce(ChunkBox) -> bool,
-) -> (ChunkBox, bool) {
-    let left = jumped || shown_near(intersect(frontier, want), camera) > shown_near(kept, camera);
-    opening_far_hole(if left { EMPTY } else { kept }, want, || frontier, drawn)
-}
-
 /// The smallest box round `a` and `b`.
 fn hull(a: ChunkBox, b: ChunkBox) -> ChunkBox {
     (
@@ -2382,12 +2341,15 @@ impl NodeStreaming {
             let kept = intersect(self.far_hole, want);
             let frontier = self.frontier(uploads, center, kept);
             // The hole is the camera's: what a jump keeps of the old one
-            // does not hold it, and one the camera has walked out of goes
-            // on with it once the new one shows more of the ground round
-            // it ([`opening_step`]).
-            let (hole, opening) = opening_step(jumped, kept, want, center, frontier, |_| {
-                self.drawn_within(uploads, center)
-            });
+            // does not hold it. (A camera that walks on while the box
+            // opens keeps the hole it has: §9.30 gives what the other way
+            // measured.)
+            let (hole, opening) = opening_far_hole(
+                if jumped { EMPTY } else { kept },
+                want,
+                || frontier,
+                |_| self.drawn_within(uploads, center),
+            );
             self.far_opening = opening;
             if !contains(hole, kept) {
                 self.give_up(hole, want);
@@ -4877,115 +4839,6 @@ mod tests {
         assert_eq!(search_every(false), VISIBILITY_EVERY_FRAMES);
     }
 
-    /// **A box that opens after a jump goes on with a camera that moves
-    /// on** (#465, rule 5): the hole is the camera's. A step of a chunk
-    /// keeps what has opened; a camera that has gone 30 chunks on, past the
-    /// point where the hole reaches half as far round it as the frontier
-    /// does, is in the hole again the next frame -- not left outside it,
-    /// with the nodes round it veiled until all of the box is drawn.
-    #[test]
-    fn a_hole_that_opens_after_a_jump_follows_a_camera_that_moves_on() {
-        let mut s = real_streaming();
-        // Everything the frontier needs at an eye's chunk: the search has
-        // answered for it, the nodes round it are drawn, none beyond is.
-        let arrive = |s: &mut NodeStreaming, x: i32| {
-            let eye = [x as f32 + 8.0, 104.0, 8.0];
-            let center = ChunkCoord::from_world_pos(eye);
-            let camera = NodeKey::new(0, [center.x, 6, 0]);
-            let near = NodeKey::new(0, [center.x + 1, 6, 0]);
-            let far = NodeKey::new(0, [center.x + 9, 6, 0]);
-            s.searched = Some(center);
-            s.sure = Sure::of(Some(camera), Some(8));
-            s.ground_known = 16;
-            s.visible = [camera, near, far].into_iter().collect();
-            s.resident = [camera, near].into_iter().collect();
-            s.frontier_cut.set(None);
-            (eye, camera)
-        };
-        let (eye, _) = arrive(&mut s, 0);
-        s.far_draws = true;
-        s.voxel_box_after(0, eye);
-        // Jump 1,500 blocks: the hole opens round the camera.
-        let (eye, camera) = arrive(&mut s, 1_500);
-        s.voxel_box_after(0, eye);
-        assert!(s.far_opening && !s.far_outrun);
-        let first = s.far_hole;
-        assert!(contains(first, node_box(camera)), "{first:?}");
-        assert_ne!(first, s.far_want);
-        // One chunk on: the camera sees no less of the ground round it.
-        let (eye, camera) = arrive(&mut s, 1_516);
-        s.voxel_box_after(0, eye);
-        let here = camera.chunk_origin();
-        assert!(shown_near(s.far_hole, here) >= shown_near(first, here));
-        assert!(contains(s.far_hole, node_box(camera)));
-        // 480 blocks on, before the box has opened: the hole is where the
-        // camera is, whatever it was.
-        let (eye, camera) = arrive(&mut s, 2_000);
-        s.voxel_box_after(0, eye);
-        assert!(s.far_opening, "the box has not opened yet");
-        assert!(
-            contains(s.far_hole, node_box(camera)),
-            "the camera is outside the hole {:?}",
-            s.far_hole
-        );
-    }
-
-    /// **No step of the opening hole shows less of the ground round the
-    /// camera than the hole it replaces** (#465, rule 5), whatever the
-    /// boxes: seeded boxes, cameras and frontiers, a hole that is left or
-    /// kept. And the two cases the rule is for: a camera that outruns the
-    /// loading, whose frontier is one small node, keeps its large hole; one
-    /// that has walked out of a hole gets a new one that holds it.
-    #[test]
-    fn a_step_of_the_opening_hole_never_shows_less_ground_round_the_camera() {
-        let mut seed = 0x2545_f491_4f6c_dd1du64;
-        let mut next = |n: i32| {
-            seed = seed
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            ((seed >> 33) % n as u64) as i32
-        };
-        let mut left = 0;
-        for _ in 0..20_000 {
-            let camera = ChunkCoord::new(next(40) - 20, next(40) - 20, next(40) - 20);
-            let boxed = |next: &mut dyn FnMut(i32) -> i32| {
-                let lo = [next(60) - 30, next(60) - 30, next(60) - 30];
-                (lo, [0, 1, 2].map(|i| lo[i] + 1 + next(40)))
-            };
-            let want = boxed(&mut next);
-            let kept = if next(4) == 0 {
-                EMPTY
-            } else {
-                intersect(boxed(&mut next), want)
-            };
-            let frontier = boxed(&mut next);
-            let (hole, _) = opening_step(false, kept, want, camera, frontier, |_| false);
-            assert!(
-                shown_near(hole, camera) >= shown_near(kept, camera),
-                "{kept:?} -> {hole:?} for {camera:?}, frontier {frontier:?}"
-            );
-            left += usize::from(hole != kept && !contains(hole, kept));
-        }
-        assert!(left > 100, "only {left} steps left the hole: not vacuous");
-
-        // A camera that outruns the loading: a small cube round it, in a
-        // large hole behind it. The hole is kept.
-        let camera = ChunkCoord::new(30, 6, 0);
-        let want = ([-40, 0, -40], [80, 12, 40]);
-        let kept = ([-20, 0, -20], [40, 12, 20]);
-        let small = ([29, 5, -1], [32, 8, 2]);
-        let (hole, _) = opening_step(false, kept, want, camera, small, |_| false);
-        assert_eq!(hole, kept);
-        // One that has walked out of it: the new hole holds the camera.
-        let camera = ChunkCoord::new(60, 6, 0);
-        let frontier = ([52, 0, -8], [68, 12, 8]);
-        let (hole, _) = opening_step(false, kept, want, camera, frontier, |_| false);
-        assert_eq!(hole, frontier);
-        // A jump always starts over.
-        let (hole, _) = opening_step(true, kept, want, camera, small, |_| false);
-        assert_eq!(hole, intersect(small, want));
-    }
-
     /// **Over a quad of the far terrain that the hole's side runs through,
     /// no node is veiled** (#465, the lead's bench of the 20 km jump: 9 of
     /// 558 frames outside-in with every node beyond the hole veiled).
@@ -5504,8 +5357,8 @@ mod tests {
             let t = f64::from(frame * ticks) * tick;
             [8.0, 4_000.0 - 16.0 * t * t, 8.0]
         };
-        let along: [(&str, &dyn Fn(u32) -> [f64; 3], u32); 2] =
-            [("flying", &flight, 1_500), ("falling", &fall, 180)];
+        type Path<'a> = (&'a str, &'a dyn Fn(u32) -> [f64; 3], u32);
+        let along: [Path; 2] = [("flying", &flight, 1_500), ("falling", &fall, 180)];
         for (name, at, frames) in along {
             let mut s = real_streaming();
             let eye = |frame| at(frame).map(|v| v as f32);

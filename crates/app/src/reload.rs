@@ -355,7 +355,10 @@ pub fn refined_outside_in(shares: &[BandShare; BANDS]) -> bool {
     })
 }
 
-use crate::streaming::NEAR_CHUNKS;
+/// How near the eye, in chunks, a veiled node counts as under the player
+/// ([`Row::near_veiled`]): chosen, not derived -- the level-0 ring is 10
+/// chunks, and a node of level 1 is two wide.
+pub const NEAR_CHUNKS: i32 = 8;
 
 /// One frame after the jump back.
 #[derive(Clone, Copy, Debug)]
@@ -385,8 +388,8 @@ pub struct Row {
     /// still opening (`NodeStreaming::veiled`, #465's clip).
     pub veiled: usize,
     /// Of those, the nodes within [`NEAR_CHUNKS`] chunks of the eye: ground
-    /// the player stands on, hidden because the hole did not follow him
-    /// (#465, the hole goes on with a camera that moves on).
+    /// the player stands on, hidden because the hole is not where he is
+    /// (#465: a camera that walks on while the box opens).
     pub near_veiled: usize,
     /// The pixels in which the far terrain was drawn in front of drawn
     /// voxels of the voxels' box ([`far_in_front`]); `None` when not
@@ -739,7 +742,7 @@ impl ReloadReport {
             },
             match row.veiled {
                 0 => String::new(),
-                n => format!(", {n} veiled"),
+                n => format!(", {n} veiled ({} near the eye)", row.near_veiled),
             },
             match row.overlap {
                 None | Some(0) => String::new(),
@@ -1779,14 +1782,17 @@ mod tests {
         assert_opened_from_the_camera(&report);
     }
 
-    /// **A player who walks on while the box opens** (#465, rule 5): the
+    /// **A player who walks on while the box opens** (#465): the
     /// jump back at 1,500 blocks, then the eye goes on along the look at
     /// twice the flight's speed for six seconds (chosen, not derived:
     /// 288 blocks, far past where the hole of a fresh opening reaches).
-    /// Without the hole going on with the camera, the nodes round it stay
-    /// veiled until all of the box is drawn. The last frame with a node
-    /// veiled within [`NEAR_CHUNKS`] chunks of the eye is printed and bound.
-    /// Needs a GPU.
+    /// The hole is not moved to a camera that moves on: a rule that did so
+    /// (restarting it once the frontier's box showed more of the ground
+    /// round the camera) left nodes veiled within [`NEAR_CHUNKS`] chunks of
+    /// the eye for 8 to 9.6 s, to the end of the opening, where without it
+    /// the last was at 5.0 to 6.4 s (section 9.30). The last such frame is
+    /// printed and bound to end a second before the opening does. Needs a
+    /// GPU.
     #[test]
     fn a_camera_that_walks_on_after_a_jump_is_not_left_behind_a_veil() {
         // Seconds of walking: chosen, not derived.
@@ -1822,8 +1828,7 @@ mod tests {
         };
         assert_no_hole_in_the_far_band(&after_the_walk);
         assert_opened_from_the_camera(&report);
-        let near = |r: &&Row| r.near_veiled > 0;
-        let last_near = report.rows.iter().filter(near).last().map(|r| r.t);
+        let last_near = report.rows.iter().rfind(|r| r.near_veiled > 0).map(|r| r.t);
         let opened = report
             .rows
             .iter()
@@ -1883,8 +1888,8 @@ mod tests {
              frames in all, at most {most} pixels, the last at {at:?} s)"
         );
         let nothing = |r: &Row| r.shares.iter().map(|s| s.hole).sum::<u32>();
-        let holed = report.rows.iter().filter(|r| nothing(r) > 0);
-        let (count, last) = (holed.clone().count(), holed.last().map(|r| r.t));
+        let mut holed = report.rows.iter().filter(|r| nothing(r) > 0);
+        let (count, last) = (holed.clone().count(), holed.next_back().map(|r| r.t));
         let most = report.rows.iter().map(nothing).max().unwrap_or(0);
         println!(
             "pixels of land showing nothing: at most {most} in a frame, in {count} frames, the \
