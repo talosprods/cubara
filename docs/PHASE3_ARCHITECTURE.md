@@ -6705,6 +6705,58 @@ and without water at the gate's eyes and has been compiled, never run.
 - A stand-in (§9.28) over water is the quad's water, opaque, under the
   voxels' translucent water while both are drawn; not looked at on screen.
 
+### 9.30 A short jump opens from the camera ([#465](../../issues/465))
+
+**What was left.** §9.22 and §9.26 open the far hole from nothing when the
+two boxes of the voxels share nothing: a jump of about 2.2 km or more.
+Between 1.1 and 2.2 km they still share a sliver, far from the camera, and
+that jump was a strip's hand-over: the hole stayed the sliver until all of
+the new box was drawn, and the far terrain stood in front of drawn voxels
+over most of the view meanwhile (§9.26 gives main's overlap at 2 km).
+
+**The rules.** `streaming.rs`; no new constant.
+
+1. *A jump is the camera leaving the box the voxels wanted the frame before*
+   (`jumped`), not the boxes sharing nothing. A jump opens the hole from
+   nothing round the camera, with the veil, as after a 5 km jump. The box
+   reaches 1,024 blocks past the camera, a frame moves the player two blocks
+   at most (`MAX_TICKS_PER_FRAME` ticks of `FLY_SPEED`), so movement is never
+   one, at any speed of the machine: the rule looks at the box *wanted*, not
+   the hole (a flight that outruns the voxels leaves the hole, not the box).
+2. *What the new hole leaves of the old box is given back to the far
+   terrain* (`NodeStreaming::give_back`): a drawn node there stays drawn
+   until one far patch draws all of its ground (`FarStreaming::takes_over`,
+   asked after the far terrain's update in the same frame), is hidden in
+   that frame (`Renderer::veil_nodes`), stays resident and is drawn again
+   when the hole reaches it. A node never goes hidden over ground nobody
+   draws; over a far quad a side of the hole runs through, or over or under
+   the hole itself, it stays drawn.
+3. *A node that arrives on ground given back before the far terrain draws
+   it is drawn, not veiled:* veiled, it could replace a drawn node and leave
+   a gap.
+4. *A flight that outruns the voxels hides nothing and gives nothing back*
+   (`far_outrun`): the hole shrinks round a camera that is still moving, and
+   hiding what loads on the way would last as long as the flight.
+5. *The hole goes on with a camera that moves on* while the box opens: once
+   the hole no longer reaches half as far round the camera as the frontier
+   does (`halfway`), it starts over from the camera's node. Without it a
+   player who walks on after a jump leaves the hole, and the nodes round him
+   stay veiled until the whole box is drawn; rules 1 to 3 alone would bring
+   that to respawns, where main draws those nodes as they load. (The lead
+   decided to keep it, 2026-12-16.)
+
+**Not covered.** "1.1 to 2.2 km" is along one axis: a diagonal jump of up to
+about 1.6 km can land in a corner of the old box and is still a strip's
+hand-over; so is every jump under 1 km.
+
+**Tests.** `streaming::tests`: the jump rule at five directions and eight
+camera positions; rules 2 and 3 through the streamer's bookkeeping; rule 4
+with 3 km at the fastest flight and a fall from 4 km, with nothing finished
+after the first box; rule 5 (`a_hole_that_opens_after_a_jump_follows_a_camera_that_moves_on`).
+`reload::tests` (GPU): the jump at 1.5 and 2 km, and one in which the camera
+walks on (`a_camera_that_walks_on_after_a_jump_is_not_left_behind_a_veil`);
+`Row::near_veiled` counts the veiled nodes within eight chunks of the eye.
+
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
 The arena had two constants, 8 million vertices and 12 million indices,
