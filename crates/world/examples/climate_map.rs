@@ -44,7 +44,7 @@ fn prototype(seed: u64, x: f64, z: f64) -> (f64, f64) {
         + 0.85 * g(53, rx, rz, 560.0)
         + 0.16 * g(54, qx, qz, 120.0)
         + 0.05 * g(55, qx, qz, 22.0);
-    (t, h.max(0.0).min(1.0))
+    (t, h.clamp(0.0, 1.0))
 }
 
 fn quantiles() {
@@ -219,7 +219,10 @@ fn zone_median(t: &dyn Fn(u64, f64, f64) -> f64, level: f64) -> (f64, usize) {
 fn compare() {
     println!("                        issue (this file)   prototype");
     let mine = |level: f64| {
-        zone_median(&|s, x, z| cubara_world::climate::t_sl_at(s, x, z) as f64 / 100.0, level)
+        zone_median(
+            &|s, x, z| cubara_world::climate::t_sl_at(s, x, z) as f64 / 100.0,
+            level,
+        )
     };
     let proto = |level: f64| zone_median(&|s, x, z| prototype(s, x, z).0, level);
     for (what, level) in [("freezing (0 degrees)", 0.0), ("14.5 degrees", 14.5)] {
@@ -265,7 +268,7 @@ fn compare() {
 }
 
 fn lerp(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
-    let t = t.max(0.0).min(1.0);
+    let t = t.clamp(0.0, 1.0);
     [
         a[0] + (b[0] - a[0]) * t,
         a[1] + (b[1] - a[1]) * t,
@@ -376,7 +379,7 @@ fn map(seed: u64, x_km: f64, z_km: f64, km: f64, dir: &str) {
         let mut rgb = Vec::with_capacity(PX * PX * 3);
         for &(t, a, w, wa, land, g) in &pixels {
             let c = f(t, a, w, wa, land, g);
-            rgb.extend(c.iter().map(|v| v.max(0.0).min(255.0) as u8));
+            rgb.extend(c.iter().map(|v| v.clamp(0.0, 255.0) as u8));
         }
         std::fs::write(format!("{dir}/{name}.png"), png::encode(PX, PX, &rgb)).unwrap();
     };

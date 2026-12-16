@@ -185,7 +185,9 @@ fn slope(points: &[(f64, f64)]) -> f64 {
 /// The polar fraction of every 500 km square of a 10,000 km area, per seed, as
 /// points `(x or z in km, fraction)`, with `tilt` blocks of cold added per block
 /// of `z` (zero for the real climate; a test of the test adds one).
-fn polar_by_square(seed: u64, tilt: f64) -> (Vec<(f64, f64)>, Vec<(f64, f64)>) {
+type Series = Vec<(f64, f64)>;
+
+fn polar_by_square(seed: u64, tilt: f64) -> (Series, Series) {
     let (mut by_x, mut by_z) = (Vec::new(), Vec::new());
     for sz in -10..10 {
         for sx in -10..10 {

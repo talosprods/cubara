@@ -122,7 +122,7 @@ impl Climate {
 }
 
 fn smoothstep(lo: f64, hi: f64, x: f64) -> f64 {
-    let t = ((x - lo) / (hi - lo)).max(0.0).min(1.0);
+    let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
@@ -225,7 +225,7 @@ pub fn at_point(seed: u64, x: i32, z: i32, c: f64, ground: i32, shadow: i32) -> 
     // The rain shadow: wind from -x, so a range dries the land behind it. One
     // per-mille for every four blocks the range is higher, at most 600.
     wet -= (shadow / (4 * 256)).min(600);
-    let wet = wet.max(0).min(1000);
+    let wet = wet.clamp(0, 1000);
 
     let above = ground.max(0) as f64 / 256.0;
     let tropic = smoothstep(1800.0, 2500.0, t_sl as f64);
