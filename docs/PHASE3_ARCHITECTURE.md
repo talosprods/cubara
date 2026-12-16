@@ -8194,3 +8194,33 @@ and `cracked` find a crack by rule from the cracks themselves, never by scanning
 
 **What it moves.** `WORLDGEN_VERSION` is 7. Every world's underground: no round
 pits, cracks in their place, caves no nearer the surface than 8 blocks.
+
+**A way out is measured, not promised.** The owner's shape rises a crack to the
+ground over the outer half of each arm, and the ground it is cut in rises as well
+on a mountain, so a floor with a step of two blocks turns up. `who_falls_in_can_walk_out`
+walks every crack from its deepest column and holds how many have a way up to
+ground no crack has taken at steps of one block (at least 30%) and at steps of
+two (at least 80%); the measured shares are in the PR text. Whoever cannot walk
+out can dig: the ground is ordinary rock and soil, and the walls are steep, not
+sheer.
+
+**Cost.** A tile asks the cracks near it once (`Cracks::over`, 4 cells of 640
+and the sets in reach), a column pays one box test per crack and nothing where
+none is near; a single column off a tile makes the same query for itself. The roof
+asks no noise of a surface block or the rows under it, which is most of what a
+level-0 column asked of the cave noise (the timings of the change are in the PR
+text).
+
+### What is pinned (12.18)
+
+| Rule | Test |
+|---|---|
+| Roof: the top is the surface and 8 blocks under it are solid where no crack runs | `where_no_crack_runs_the_top_is_the_surface_and_eight_blocks_are_solid` (both worlds, 390,000 columns) |
+| A crack is air to its floor, ground (or a deeper cave) under it, no floating block | `a_crack_is_air_to_its_floor_and_ground_under_it` |
+| Way out | `who_falls_in_can_walk_out` |
+| Dry | `a_crack_is_dry` |
+| One answer from the column, a small tile and a big one; chunks agree | `a_column_is_the_same_from_any_tile_and_chunks_agree`, `a_tile_and_a_single_column_ask_the_same_cracks` |
+| How much | `cracks_are_rare_and_cover_a_small_share` (sets a km2, share of columns) |
+| Shape: kinks, side cracks, forks, ledges, width, reach | `a_crack_turns_at_its_corners`, `a_set_has_side_cracks_and_forks`, `a_walls_outer_quarter_has_ledges`, `a_crack_is_at_most_290_blocks_long_and_never_narrower_than_a_path`, `cracks_stay_within_reach` |
+| No tree beside a crack; no crack in the far quads | `no_tree_beside_a_crack_and_no_crack_in_the_far_quads` |
+| Coarse caves nest | `coarse_caves_nest`, `a_coarse_cell_is_cave_only_where_all_its_ground_is`: unchanged |

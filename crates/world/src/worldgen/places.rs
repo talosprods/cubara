@@ -150,12 +150,23 @@ pub(crate) fn pits(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
         let c = gen.column(x, z);
         c.top < c.surface
     };
-    let cracks = super::cracks::Cracks::around(gen.seed(), 0, 0, 3000);
+    let cracks = super::cracks::Cracks::around(gen.seed(), 0, 0, 8000);
     let mut lines: Vec<_> = cracks.cracks().iter().collect();
     lines.sort_by(|a, b| b.widest().0.total_cmp(&a.widest().0));
     lines
         .into_iter()
-        .flat_map(|c| c.points.iter().map(|p| (p.x.floor() as i32, p.z.floor() as i32)))
+        // Along each line, every few blocks, not only at its corners.
+        .flat_map(|c| {
+            c.points.windows(2).flat_map(|w| {
+                (0..4).map(move |k| {
+                    let t = f64::from(k) / 4.0;
+                    (
+                        (w[0].x + (w[1].x - w[0].x) * t).floor() as i32,
+                        (w[0].z + (w[1].z - w[0].z) * t).floor() as i32,
+                    )
+                })
+            })
+        })
         // (Cracks are dry land by rule: no inland test.)
         .filter(|&(x, z)| (-1..=1).all(|dz| (-1..=1).all(|dx| pit(x + dx, z + dz))))
         .take(n)
@@ -172,9 +183,16 @@ pub(crate) fn cracked(gen: &WorldGen) -> (i32, i32) {
     let all = super::cracks::Cracks::around(gen.seed(), 0, 0, 6000);
     let mut lines: Vec<_> = all.cracks().iter().collect();
     lines.sort_by(|a, b| b.widest().0.total_cmp(&a.widest().0));
+    // Dry for 2,048 blocks round (the far tests count tops over a window that
+    // wide, and a sea floor wears soil): a lattice of 32 over it.
     let dry = |c: &&super::cracks::Crack| {
         let p = c.points[c.points.len() / 2];
-        is_inland(gen, p.x as i32, p.z as i32, 20)
+        let (cx, cz) = (p.x as i32, p.z as i32);
+        (-1024..=1024).step_by(64).all(|dz| {
+            (-1024..=1024)
+                .step_by(64)
+                .all(|dx| gen.surface_height(cx + dx, cz + dz) >= SEA_LEVEL + 10)
+        })
     };
     lines
         .into_iter()
@@ -183,7 +201,10 @@ pub(crate) fn cracked(gen: &WorldGen) -> (i32, i32) {
         .map(|c| {
             let p = c.points[c.points.len() / 2];
             let (cx, cz) = (p.x as i32, p.z as i32);
-            let (lo, hi) = ([cx - SPAN / 2, cz - SPAN / 2], [cx + SPAN / 2 - 1, cz + SPAN / 2 - 1]);
+            let (lo, hi) = (
+                [cx - SPAN / 2, cz - SPAN / 2],
+                [cx + SPAN / 2 - 1, cz + SPAN / 2 - 1],
+            );
             let here = super::cracks::Cracks::over(gen.seed(), lo, hi);
             let mut columns = std::collections::BTreeSet::new();
             for c in here.cracks() {
@@ -263,7 +284,7 @@ pub(crate) fn tour_eyes(gen: &WorldGen) -> [[f32; 3]; 2] {
 /// ([`pits`]'s), the first that has one. Returns `(x0, y, z)` for the columns
 /// `x0..x0 + 5`.
 pub(crate) fn pit_floor(gen: &WorldGen) -> Option<(i32, i32, i32)> {
-    let cracks = super::cracks::Cracks::around(gen.seed(), 0, 0, 6000);
+    let cracks = super::cracks::Cracks::around(gen.seed(), 0, 0, 8000);
     let mut lines: Vec<_> = cracks.cracks().iter().collect();
     lines.sort_by(|a, b| b.widest().0.total_cmp(&a.widest().0));
     for c in lines.into_iter().filter(|c| c.widest().0 >= 1.5) {
@@ -437,7 +458,11 @@ pub(crate) fn river(gen: &WorldGen, reach: f64) -> Option<(i32, i32)> {
 /// nearest to the origin on a lattice of 1,024 blocks (squares of 1,024 asked of
 /// the query), as the points of its line, every one a wet point of that width,
 /// in order along the line, `None` if no square within `rings` has one.
-pub(crate) fn wide_river(gen: &WorldGen, min_half_width: f32, rings_out: i32) -> Option<Vec<[f64; 2]>> {
+pub(crate) fn wide_river(
+    gen: &WorldGen,
+    min_half_width: f32,
+    rings_out: i32,
+) -> Option<Vec<[f64; 2]>> {
     use super::hydro::{Hydro, Near};
     let hydro = Hydro::new(gen.maps().clone());
     let mut near = Near::default();

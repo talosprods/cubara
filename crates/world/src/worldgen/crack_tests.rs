@@ -115,7 +115,10 @@ fn a_crack_is_air_to_its_floor_and_ground_under_it() {
                 } else {
                     // A cave right under the floor: deeper than the roof.
                     deep += 1;
-                    assert!(top < g.floor && g.floor <= g.surface - 8, "{name}: ({x}, {z}) top {top}");
+                    assert!(
+                        top < g.floor && g.floor <= g.surface - 8,
+                        "{name}: ({x}, {z}) top {top}"
+                    );
                     assert!(tile.cave_in(x, g.floor, z, g.surface));
                 }
                 // The top is ground, and nothing stands over it but air.
@@ -144,13 +147,17 @@ fn who_falls_in_can_walk_out() {
         let mut stuck = Vec::new();
         for c in widest(&gen, 40) {
             let (_, cols) = columns_of(&gen, &c);
-            let floors: std::collections::BTreeMap<(i32, i32), (i32, i32)> =
-                cols.iter().map(|&(x, z, g)| ((x, z), (g.floor, g.surface))).collect();
+            let floors: std::collections::BTreeMap<(i32, i32), (i32, i32)> = cols
+                .iter()
+                .map(|&(x, z, g)| ((x, z), (g.floor, g.surface)))
+                .collect();
             let deepest = cols
                 .iter()
                 .filter(|(_, _, g)| g.floor < g.surface)
                 .max_by_key(|&&(x, z, g)| (g.surface - g.floor, x, z));
-            let Some(&(sx, sz, _)) = deepest else { continue };
+            let Some(&(sx, sz, _)) = deepest else {
+                continue;
+            };
             walked += 1;
             for (k, step) in [1, 2].into_iter().enumerate() {
                 let mut seen = std::collections::BTreeSet::from([(sx, sz)]);
@@ -179,8 +186,16 @@ fn who_falls_in_can_walk_out() {
         }
         eprintln!("{name}: {walked} cracks walked; a way out at steps of 1: {}, of 2: {}; none at 2: {stuck:?}", out[0], out[1]);
         assert!(walked >= 10, "{name}: {walked} cracks");
-        assert!(out[0] * 10 >= walked * 3, "{name}: a way out at steps of 1 in only {} of {walked}", out[0]);
-        assert!(out[1] * 10 >= walked * 8, "{name}: a way out at steps of 2 in only {} of {walked}", out[1]);
+        assert!(
+            out[0] * 10 >= walked * 3,
+            "{name}: a way out at steps of 1 in only {} of {walked}",
+            out[0]
+        );
+        assert!(
+            out[1] * 10 >= walked * 8,
+            "{name}: a way out at steps of 2 in only {} of {walked}",
+            out[1]
+        );
     }
 }
 
@@ -204,10 +219,16 @@ fn a_crack_is_dry() {
                 }
                 checked += 1;
                 assert!(g.water.is_none(), "{name}: water in a crack at ({x}, {z})");
-                assert!(g.surface >= SEA_LEVEL + 12 && g.floor >= SEA_LEVEL + 4, "{name}: ({x}, {z}) {g:?}");
+                assert!(
+                    g.surface >= SEA_LEVEL + 12 && g.floor >= SEA_LEVEL + 4,
+                    "{name}: ({x}, {z}) {g:?}"
+                );
                 for &(wx, wz) in &wet {
                     let d = (((wx - x).pow(2) + (wz - z).pow(2)) as f64).sqrt();
-                    assert!(d >= 16.0, "{name}: a crack column ({x}, {z}) is {d} from water at ({wx}, {wz})");
+                    assert!(
+                        d >= 16.0,
+                        "{name}: a crack column ({x}, {z}) is {d} from water at ({wx}, {wz})"
+                    );
                 }
                 let _ = &tile;
             }
@@ -232,7 +253,11 @@ fn a_column_is_the_same_from_any_tile_and_chunks_agree() {
                     let (x, z) = (mx + dx, mz + dz);
                     let own = gen.column(x, z);
                     let small = gen.tiled([x - 3, z - 3], [x + 3, z + 3]);
-                    assert_eq!(own, small.column(x, z), "{name}: a small tile at ({x}, {z})");
+                    assert_eq!(
+                        own,
+                        small.column(x, z),
+                        "{name}: a small tile at ({x}, {z})"
+                    );
                     assert_eq!(own, big.column(x, z), "{name}: a big tile at ({x}, {z})");
                 }
             }
@@ -248,7 +273,8 @@ fn a_column_is_the_same_from_any_tile_and_chunks_agree() {
                             let (x, y, z) = (origin[0] + lx, origin[1] + ly, origin[2] + lz);
                             assert_eq!(
                                 chunk.get(lx as usize, ly as usize, lz as usize),
-                                gen.terrain_block_at(x, y, z, blocks).unwrap_or(BlockId::AIR),
+                                gen.terrain_block_at(x, y, z, blocks)
+                                    .unwrap_or(BlockId::AIR),
                                 "{name}: ({x}, {y}, {z})"
                             );
                         }
@@ -281,7 +307,10 @@ fn cracks_are_rare_and_cover_a_small_share() {
             }
         }
         let share = in_crack.len() as f64 / (km2 * 1.0e6);
-        eprintln!("{name}: {cracks} cracks in 400 km2, {sets:.2} sets a km2, {:.4}% of columns", share * 100.0);
+        eprintln!(
+            "{name}: {cracks} cracks in 400 km2, {sets:.2} sets a km2, {:.4}% of columns",
+            share * 100.0
+        );
         assert!((0.9..=1.3).contains(&sets), "{name}: {sets} sets a km2");
         assert!((0.0002..=0.004).contains(&share), "{name}: {share}");
     }
@@ -314,7 +343,11 @@ fn probe_the_way_out() {
     for c in widest(&gen, 6) {
         let (tile, cols) = columns_of(&gen, &c);
         let g = |x: i32, z: i32| tile.ground_at(x, z);
-        eprintln!("crack with {} points, widest {:?}", c.points.len(), c.widest());
+        eprintln!(
+            "crack with {} points, widest {:?}",
+            c.points.len(),
+            c.widest()
+        );
         // The floor along the line: where the line passes, the floor and the surface.
         let line: Vec<String> = c
             .points
@@ -327,4 +360,47 @@ fn probe_the_way_out() {
         eprintln!("  floor/surface at the corners: {}", line.join(" "));
         let _ = cols;
     }
+}
+
+/// No tree stands in a crack or beside one, on ground a tree grows on
+/// elsewhere; and the far quads wider than 16 have no crack.
+#[test]
+fn no_tree_beside_a_crack_and_no_crack_in_the_far_quads() {
+    let blocks = super::tests::tree_blocks();
+    let (_, gen) = worlds().remove(0);
+    let (mut elsewhere, mut beside) = (0u32, 0u32);
+    for c in widest(&gen, 3) {
+        let (tile, cols) = columns_of(&gen, &c);
+        for &(x, z, g) in &cols {
+            let ok = tile.tree_may_grow(x, z, g.surface, false, blocks);
+            if g.floor < g.surface {
+                assert!(!ok, "a tree may grow in the crack at ({x}, {z})");
+            } else if tile.crack_near(x, z, 3) {
+                assert!(!ok, "a tree may grow beside a crack at ({x}, {z})");
+                beside += 1;
+            } else {
+                elsewhere += ok as u32;
+            }
+        }
+        // The far quads (32 wide) leave the crack out.
+        let m = c.points[c.points.len() / 2];
+        let (mx, mz) = (m.x as i32, m.z as i32);
+        let far = gen.lod(32, [mx - 64, mz - 64], [mx + 63, mz + 63]);
+        for dz in -8..8 {
+            for dx in -8..8 {
+                let g = far.ground_at(mx + dx, mz + dz);
+                assert_eq!(
+                    g.floor,
+                    g.surface,
+                    "a crack in a far quad at ({}, {})",
+                    mx + dx,
+                    mz + dz
+                );
+            }
+        }
+    }
+    assert!(
+        elsewhere > 100 && beside > 100,
+        "{elsewhere} trees may grow elsewhere, {beside} columns beside"
+    );
 }

@@ -1779,7 +1779,11 @@ mod tests {
         let snapshot = world.snapshot();
         let registry = test_registry();
         let blocks = TerrainBlocks::from_registry(&registry);
-        let (px, pz) = (336 * 16, 213 * 16);
+        // Where the land is cut by the most cracks (found by rule): the ground
+        // whose walls the tops that rise stand beside.
+        let (px, pz) = crate::worldgen::places::cracked(&crate::worldgen::WorldGen::new(
+            crate::world::DEFAULT_SEED,
+        ));
         let (mut turned, mut split, mut covered) = (0, 0, 0);
         for level in 1..=3u32 {
             let extent = 16 << level;

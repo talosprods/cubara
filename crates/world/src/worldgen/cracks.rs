@@ -179,8 +179,7 @@ pub(crate) struct Crack {
 
 impl Crack {
     fn new(key: [i64; 4], points: Vec<Point>) -> Self {
-        let key = key[0]
-            .wrapping_mul(73_856_093)
+        let key = key[0].wrapping_mul(73_856_093)
             ^ key[1].wrapping_mul(19_349_663)
             ^ key[2].wrapping_mul(83_492_791)
             ^ key[3].wrapping_mul(2_654_435_761);
@@ -281,7 +280,11 @@ fn arm(
     flat: f64,
 ) -> Vec<Point> {
     let (mut x, mut z) = (start.x, start.z);
-    let mut side = if h(seed, [19, key[0], key[1], key[2], key[3]]) < 0.5 { 1.0 } else { -1.0 };
+    let mut side = if h(seed, [19, key[0], key[1], key[2], key[3]]) < 0.5 {
+        1.0
+    } else {
+        -1.0
+    };
     let mut travelled = 0.0;
     let mut out = vec![start];
     let mut s = 0i64;
@@ -297,7 +300,11 @@ fn arm(
         z += ez * run;
         travelled += run;
         let left = length - travelled;
-        let f = if left <= 1e-9 { 0.0 } else { ((1.0 - travelled / length) / (1.0 - flat)).min(1.0) };
+        let f = if left <= 1e-9 {
+            0.0
+        } else {
+            ((1.0 - travelled / length) / (1.0 - flat)).min(1.0)
+        };
         let narrow = NARROW_ENDS.0 + NARROW_ENDS.1 * (left / NARROW_LENGTH).min(1.0);
         out.push(Point {
             x,
@@ -335,19 +342,34 @@ fn set_of(seed: u64, ci: i64, cj: i64, (cx, cz): (f64, f64)) -> Vec<Crack> {
         let along = (h(seed, [7, ci, cj, k]) - 0.5) * SET_ALONG;
         let (mx, mz) = (cx - jz * off + jx * along, cz + jx * off + jz * along);
         // A set is not a ruler: the others lean off the first one's direction.
-        let lean = if k == 0 { 0.0 } else { (h(seed, [18, ci, cj, k]) - 0.5) * 2.0 * SET_LEAN };
+        let lean = if k == 0 {
+            0.0
+        } else {
+            (h(seed, [18, ci, cj, k]) - 0.5) * 2.0 * SET_LEAN
+        };
         let (dx, dz) = unit(jx - jz * lean, jz + jx * lean);
         let big = h(seed, [8, ci, cj, k]);
         let sibling = if k == 0 { 1.0 } else { SIBLING };
         let w0 = ((HALF_WIDTH.0 + HALF_WIDTH.1 * big * big) * sibling).max(MIN_HALF_WIDTH);
         let depth = DEPTH.0 + DEPTH.1 * w0 + DEPTH.2 * h(seed, [9, ci, cj, k]);
-        let length = 12.0 * (3 + (9.99 * (0.25 + 0.75 * big) * (0.6 + 0.4 * h(seed, [10, ci, cj, k]))) as i64) as f64;
-        let mid = Point { x: mx, z: mz, half: w0, depth };
+        let length = 12.0
+            * (3 + (9.99 * (0.25 + 0.75 * big) * (0.6 + 0.4 * h(seed, [10, ci, cj, k]))) as i64)
+                as f64;
+        let mid = Point {
+            x: mx,
+            z: mz,
+            half: w0,
+            depth,
+        };
         let tag = |t: i64| [ci, cj, k, t];
         let mut back = arm(seed, tag(1), mid, (-dx, -dz), length, 0.5);
         back.reverse();
         let mut pts = back;
-        pts.extend(arm(seed, tag(2), mid, (dx, dz), length, 0.5).into_iter().skip(1));
+        pts.extend(
+            arm(seed, tag(2), mid, (dx, dz), length, 0.5)
+                .into_iter()
+                .skip(1),
+        );
         // Side cracks: from a corner in the middle 60%, to one side.
         if w0 > SIDE_FROM {
             let count = 1 + (h(seed, [20, ci, cj, k]) < SECOND_SIDE) as i64;
@@ -366,23 +388,40 @@ fn set_of(seed: u64, ci: i64, cj: i64, (cx, cz): (f64, f64)) -> Vec<Crack> {
                     depth: from.depth * SIDE_DEPTH,
                     ..from
                 };
-                out.push(Crack::new([ci, cj, k, 30 + m], arm(seed, [ci, cj, k, 30 + m], start, dir, len, 0.0)));
+                out.push(Crack::new(
+                    [ci, cj, k, 30 + m],
+                    arm(seed, [ci, cj, k, 30 + m], start, dir, len, 0.0),
+                ));
             }
         }
         // A fork: the last run of one end splits in two thin ones.
         if h(seed, [25, ci, cj, k]) < FORK_SHARE {
             let at_front = h(seed, [26, ci, cj, k]) < 0.5;
             let (from, d) = if at_front {
-                (pts[1], { let (ex, ez) = run_dir(&pts, 0); (-ex, -ez) })
+                (pts[1], {
+                    let (ex, ez) = run_dir(&pts, 0);
+                    (-ex, -ez)
+                })
             } else {
                 let l = pts.len() - 2;
                 (pts[l], run_dir(&pts, l))
             };
-            let side = if h(seed, [27, ci, cj, k]) < 0.5 { 1.0 } else { -1.0 };
+            let side = if h(seed, [27, ci, cj, k]) < 0.5 {
+                1.0
+            } else {
+                -1.0
+            };
             let dir = unit(d.0 - d.1 * side * FORK_TAN, d.1 + d.0 * side * FORK_TAN);
-            let start = Point { half: MIN_HALF_WIDTH, depth: from.depth * SIDE_DEPTH, ..from };
+            let start = Point {
+                half: MIN_HALF_WIDTH,
+                depth: from.depth * SIDE_DEPTH,
+                ..from
+            };
             let len = RUN.0 + RUN.1 * h(seed, [28, ci, cj, k]);
-            out.push(Crack::new([ci, cj, k, 40], arm(seed, [ci, cj, k, 40], start, dir, len, 0.0)));
+            out.push(Crack::new(
+                [ci, cj, k, 40],
+                arm(seed, [ci, cj, k, 40], start, dir, len, 0.0),
+            ));
         }
         out.push(Crack::new([ci, cj, k, 0], pts));
     }
@@ -433,7 +472,12 @@ impl Cracks {
                 }
             }
         }
-        Self { seed, cracks, min, max }
+        Self {
+            seed,
+            cracks,
+            min,
+            max,
+        }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -462,7 +506,14 @@ impl Cracks {
         let mut cut = 0.0_f64;
         let mut dry = None;
         for crack in &self.cracks {
-            let Some(Nearest { d, half, depth, at, left }) = crack.nearest(px, pz) else {
+            let Some(Nearest {
+                d,
+                half,
+                depth,
+                at,
+                left,
+            }) = crack.nearest(px, pz)
+            else {
                 continue;
             };
             // Never narrower than the line's own: a floor of one path stays one.
@@ -479,10 +530,12 @@ impl Cracks {
             if q > LEDGE_FROM {
                 // The outer quarter of a wall stops short, by a hash that holds
                 // over a few blocks of length and differs by side: ledges.
-                let long = LEDGE_LENGTH.0 + (LEDGE_LENGTH.1 - LEDGE_LENGTH.0) * h(self.seed, [33, crack.key]);
+                let long = LEDGE_LENGTH.0
+                    + (LEDGE_LENGTH.1 - LEDGE_LENGTH.0) * h(self.seed, [33, crack.key]);
                 let run = (at / long).floor() as i64;
                 let reach = LEDGE_REACH.0
-                    + (LEDGE_REACH.1 - LEDGE_REACH.0) * h(self.seed, [34, crack.key, run, i64::from(left)]);
+                    + (LEDGE_REACH.1 - LEDGE_REACH.0)
+                        * h(self.seed, [34, crack.key, run, i64::from(left)]);
                 here = here.min(depth * reach);
             }
             let scale = *dry.get_or_insert_with(|| {
@@ -494,7 +547,9 @@ impl Cracks {
         if blocks == 0 {
             return surface;
         }
-        (surface - blocks).max(SEA_LEVEL + FLOOR_ABOVE_SEA).min(surface)
+        (surface - blocks)
+            .max(SEA_LEVEL + FLOOR_ABOVE_SEA)
+            .min(surface)
     }
 
     /// Whether `(x, z)` lies within `margin` blocks of a crack's edge, or in
@@ -513,7 +568,10 @@ impl Cracks {
     pub(crate) fn sets_in(seed: u64, min: [i32; 2], max: [i32; 2]) -> usize {
         let cell = |v: i32| i64::from(v.div_euclid(CELL));
         let inside = |(x, z): (f64, f64)| {
-            x >= f64::from(min[0]) && x <= f64::from(max[0]) && z >= f64::from(min[1]) && z <= f64::from(max[1])
+            x >= f64::from(min[0])
+                && x <= f64::from(max[0])
+                && z >= f64::from(min[1])
+                && z <= f64::from(max[1])
         };
         (cell(min[1])..=cell(max[1]))
             .flat_map(|cj| (cell(min[0])..=cell(max[0])).map(move |ci| (ci, cj)))
@@ -548,7 +606,12 @@ mod tests {
         for cj in -n..n {
             for ci in -n..n {
                 if let Some(m) = set_middle(SEED, i64::from(ci), i64::from(cj)) {
-                    out.push((i64::from(ci), i64::from(cj), m, set_of(SEED, i64::from(ci), i64::from(cj), m)));
+                    out.push((
+                        i64::from(ci),
+                        i64::from(cj),
+                        m,
+                        set_of(SEED, i64::from(ci), i64::from(cj), m),
+                    ));
                 }
             }
         }
@@ -572,7 +635,11 @@ mod tests {
             for c in cracks {
                 for p in &c.points {
                     let (dx, dz) = ((p.x - cx).abs(), (p.z - cz).abs());
-                    assert!(dx.max(dz) + p.half < f64::from(REACH), "{dx} {dz} {}", p.half);
+                    assert!(
+                        dx.max(dz) + p.half < f64::from(REACH),
+                        "{dx} {dz} {}",
+                        p.half
+                    );
                 }
             }
         }
@@ -605,7 +672,10 @@ mod tests {
         let big = Cracks::over(SEED, [-1000, -1000], [1000, 1000]);
         for (x, z) in [(300, 300), (-640, 17), (2534, 591)] {
             let one = Cracks::over(SEED, [x, z], [x, z]);
-            assert_eq!(one.floor(x, z, 100, &|| f64::MAX), Cracks::over(SEED, [x - 9, z - 9], [x + 9, z + 9]).floor(x, z, 100, &|| f64::MAX));
+            assert_eq!(
+                one.floor(x, z, 100, &|| f64::MAX),
+                Cracks::over(SEED, [x - 9, z - 9], [x + 9, z + 9]).floor(x, z, 100, &|| f64::MAX)
+            );
             let area = Cracks::over(SEED, [x - 20, z - 20], [x + 20, z + 20]);
             let far = || f64::MAX;
             for dz in -3..3 {
@@ -617,5 +687,85 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_crack_turns_at_its_corners() {
+        // The corners of a crack leave the straight line between its ends by
+        // blocks: kinks, not a ruler.
+        let (mut bent, mut total) = (0, 0);
+        for (.., cracks) in many(20) {
+            for c in cracks.iter().filter(|c| c.points.len() >= 8) {
+                let (a, b) = (c.points[0], c.points[c.points.len() - 1]);
+                let (dx, dz) = unit(b.x - a.x, b.z - a.z);
+                let off = c
+                    .points
+                    .iter()
+                    .map(|p| ((p.x - a.x) * dz - (p.z - a.z) * dx).abs())
+                    .fold(0.0, f64::max);
+                total += 1;
+                bent += (off >= 3.0) as u32;
+            }
+        }
+        assert!(
+            total > 400 && bent * 10 >= total * 8,
+            "{bent} of {total} cracks leave their chord by 3 blocks"
+        );
+    }
+
+    #[test]
+    fn a_set_has_side_cracks_and_forks() {
+        // Per set: 1 to 3 cracks (2 on average), a side crack or two on each
+        // that is wider than 1.3 (about 61% of them), and a fork on one in
+        // three: about 4 cracks a set (4.05 measured); 2.7 without the side
+        // cracks and 3.4 without the forks.
+        let sets = many(30);
+        let n: usize = sets.iter().map(|(.., c)| c.len()).sum();
+        let per = n as f64 / sets.len() as f64;
+        assert!((3.6..=4.5).contains(&per), "{per} cracks a set");
+    }
+
+    #[test]
+    fn a_walls_outer_quarter_has_ledges() {
+        // Alone on flat ground (a surface of 100), a column beyond three
+        // quarters of the half width reaches 45 to 85% of the depth there; the
+        // reach differs from run to run along the wall.
+        let all = Cracks::over(SEED, [-3000, -3000], [3000, 3000]);
+        let wide = all.cracks().iter().filter(|c| c.widest().0 >= 2.5).take(6);
+        let (mut seen, mut reaches) = (0, std::collections::BTreeSet::new());
+        for crack in wide {
+            let (lo, hi) = crack.bounds();
+            let alone = Cracks {
+                seed: SEED,
+                cracks: vec![crack.clone()],
+                min: lo,
+                max: hi,
+            };
+            for z in lo[1]..=hi[1] {
+                for x in lo[0]..=hi[0] {
+                    let Some(n) = crack.nearest(f64::from(x) + 0.5, f64::from(z) + 0.5) else {
+                        continue;
+                    };
+                    let half =
+                        n.half + WALL_ROUGH * h(SEED, [31, i64::from(x >> 1), i64::from(z >> 1)]);
+                    let q = n.d / half;
+                    if q <= LEDGE_FROM + 0.02 || q >= 1.0 || n.depth < 10.0 {
+                        continue;
+                    }
+                    let cut = f64::from(100 - alone.floor(x, z, 100, &|| f64::MAX));
+                    assert!(
+                        cut <= n.depth * LEDGE_REACH.1 + 0.5 + 1e-9,
+                        "cut {cut} of {} at q {q}",
+                        n.depth
+                    );
+                    seen += 1;
+                    reaches.insert((cut / n.depth * 10.0) as i32);
+                }
+            }
+        }
+        assert!(
+            seen > 100 && reaches.len() >= 3,
+            "{seen} wall columns, reaches {reaches:?}"
+        );
     }
 }
