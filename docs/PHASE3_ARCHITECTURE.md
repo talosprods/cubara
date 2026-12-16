@@ -7449,10 +7449,19 @@ game uses them), #385, #351, #519, #361, #353, #354, then #355 and #356.
 
 ### 12.10 Open, and the owner's
 
-How much of the world is sea (proposed: 45%); how dense the rivers are; how far
-the coast is from the start; which ores there are and in which rock; what a
-volcano is (#351: how large, how many, and whether its flanks are cut by gullies, §12.4); and whether water that flows when somebody digs (block 3.2)
-comes before or after this (proposed: after).
+- How much of the world is sea (proposed: 45%), and how dense the rivers are.
+- Where a world starts (proposed: on flat land, with the sea within a few km).
+  On the default seed the origin is a mountain flank and the nearest sea is
+  22.8 km away.
+- Which ores there are, and in which rock. Whether the rock layers (#519) may
+  make this many cliffs.
+- What a volcano is (#351: how large, how many, and whether its flanks are cut
+  by gullies, §12.4). How high the highest peaks may be.
+- How common an inland sea is (as built: about one per 1,100 km).
+- How much of the land is cold or hot (as built: about 15% polar and 20%
+  tropical, §12.16), and how strong the rain shadow is.
+- Whether water that flows when somebody digs (block 3.2) comes before or after
+  this (proposed: after).
 
 ### 12.11 Pinned by tests when it is built
 
