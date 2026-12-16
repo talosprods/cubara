@@ -1131,7 +1131,7 @@ impl WorldGen {
         let share = grows as f32 / columns.len() as f32;
         columns.sort_unstable();
         let (floor, _, _, surface) = columns[self.top_pick(x0, z0, top, columns.len())];
-        (Self::ground_layer(surface - floor), share)
+        (Self::layer_at(surface, floor), share)
     }
 
     /// What level 0 shows from directly above `column`, the column at
@@ -1545,6 +1545,10 @@ impl WorldGen {
     /// far wall all read it, each from the surface of the column the face
     /// stands for and never from the height of the face itself (issue #423
     /// decision 2).
+    ///
+    /// Ground under water has no surface block of its own: see
+    /// [`layer_at`](Self::layer_at), which every reader of a column's layers
+    /// asks.
     pub fn ground_layer(depth: i32) -> GroundLayer {
         if depth <= 0 {
             GroundLayer::Surface
@@ -1552,6 +1556,22 @@ impl WorldGen {
             GroundLayer::Soil
         } else {
             GroundLayer::Stone
+        }
+    }
+
+    /// **What the block at `y` of a column whose surface block is at `surface`
+    /// is made of**: [`ground_layer`](Self::ground_layer) of its depth, except
+    /// that **nothing grows under water**: where the column holds water
+    /// ([`water_top`](Self::water_top)) the surface block is soil, not grass
+    /// (the owner's rule: no grass on a seabed, #350). The one place that
+    /// rule lives -- level 0's blocks ([`material_at`](Self::material_at)),
+    /// a coarse riser, a far quad's top and the trees (which grow on the
+    /// block the oak grows on, [`tree_may_grow`](Self::tree_may_grow)) all
+    /// read it. Sand and gravel are #365's.
+    pub fn layer_at(surface: i32, y: i32) -> GroundLayer {
+        match Self::ground_layer(surface - y) {
+            GroundLayer::Surface if Self::water_top(surface).is_some() => GroundLayer::Soil,
+            layer => layer,
         }
     }
 
@@ -1907,7 +1927,7 @@ impl WorldGen {
                 for (d, [dx, dz]) in GROUND_DIRECTIONS.into_iter().enumerate() {
                     let below = near[(1 + dz) as usize][(1 + dx) as usize];
                     for y in below + 1..=h {
-                        out.sides[d][Self::ground_layer(own.surface - y) as usize] += 1.0;
+                        out.sides[d][Self::layer_at(own.surface, y) as usize] += 1.0;
                         let ao = if dx != 0 {
                             cubara_voxel::face_ao_of(&solid, 0, 1, 2, x + dx, y, z)
                         } else {
@@ -1973,7 +1993,7 @@ impl WorldGen {
     /// breaches it, and a breach is exactly where grass at a cave wall
     /// would be correct anyway).
     fn material_at(&self, x: i32, y: i32, z: i32, surface: i32, blocks: TerrainBlocks) -> BlockId {
-        match Self::ground_layer(surface - y) {
+        match Self::layer_at(surface, y) {
             GroundLayer::Surface => blocks.grass,
             GroundLayer::Soil => blocks.soil,
             GroundLayer::Stone => self.ore_or(x, y, z, blocks.stone, blocks.ores),
@@ -4360,6 +4380,50 @@ mod tests {
             }
         }
         panic!("only {} coast chunks within 40 chunks of the shore", found.len());
+    }
+
+    /// **Nothing grows under water** (the owner's rule, #350): 2,000 sea
+    /// columns of each of three seeds, found at the shore, have soil on top and
+    /// no tree may grow on them; the dry land beside them still has grass (the
+    /// control: the rule is about water, not a world without grass).
+    #[test]
+    fn nothing_grows_under_water() {
+        let blocks = tree_blocks();
+        for seed in WATER_SEEDS {
+            let gen = WorldGen::new(seed);
+            let (bx, bz) = gen.shore_chunk();
+            let (mut wet, mut dry_with_grass) = (0, 0);
+            'scan: for k in 0..400 * 400 {
+                let (x, z) = (bx * 16 - 800 + k % 400 * 4, bz * 16 - 800 + k / 400 * 4);
+                let column = gen.column(x, z);
+                if column.water_top.is_none() {
+                    if column.top == column.surface
+                        && gen.terrain_block_at(x, column.surface, z, blocks) == Some(blocks.grass)
+                    {
+                        dry_with_grass += 1;
+                    }
+                    continue;
+                }
+                if column.top != column.surface {
+                    continue; // a pit: its floor is made of what the depth says
+                }
+                assert_eq!(
+                    gen.terrain_block_at(x, column.surface, z, blocks),
+                    Some(blocks.soil),
+                    "seed {seed:#x}: the seabed at ({x}, {z}) is not soil"
+                );
+                assert!(
+                    !gen.tree_may_grow(x, z, column.surface, false, blocks),
+                    "seed {seed:#x}: a tree may grow under water at ({x}, {z})"
+                );
+                wet += 1;
+                if wet == 2000 {
+                    break 'scan;
+                }
+            }
+            assert_eq!(wet, 2000, "seed {seed:#x}: too little sea near the shore");
+            assert!(dry_with_grass > 50, "seed {seed:#x}: no grass on the land beside");
+        }
     }
 
     /// Issue #340's first done-when: every column whose ground is below sea
