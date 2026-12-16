@@ -63,6 +63,9 @@ override water_layer: u32 = 0u;
 // How much of what is behind it near water hides (`water.rs`'s
 // `WATER_ALPHA`).
 override water_alpha: f32 = 0.65;
+// How far the view runs through water before it is whole (`water.rs`'s
+// `UNDER_WATER_SIGHT`, `path_alpha`).
+override water_sight: f32 = 48.0;
 // The haze of the eye in water per fragment, as `mesh.wgsl`'s.
 override uw_haze: f32 = 0.0;
 // tan(30 deg), as in `mesh.wgsl`: half the fixed 60 deg vertical field of view.
@@ -76,6 +79,11 @@ const TAN_HALF_FOV: f32 = 0.5773502691896257;
 
 @group(2) @binding(0) var block_textures: texture_2d_array<f32>;
 @group(2) @binding(1) var block_sampler: sampler;
+
+// The scene's depth, as the opaque pass left it: the water pass attaches it
+// read-only, so it can be bound here too. What is behind a water fragment is
+// what the way through the water is measured to (`water.rs`'s `view_path`).
+@group(3) @binding(0) var scene_depth: texture_depth_2d;
 
 struct WaterOut {
     @builtin(position) clip_pos: vec4<f32>,
@@ -151,5 +159,17 @@ fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
     let fog_amount = select(max(edge, in.haze_alpha.x), max(edge, uw), uw_haze > 0.0);
     let haze_color = select(fog_color, mix(UW_SURFACE_COLOUR, UW_DEEP_COLOUR, in.haze_alpha.x), uw_haze > 0.0);
     let color = mix(lit, haze_color, fog_amount);
-    return vec4<f32>(color, in.haze_alpha.y);
+
+    // The way the view runs through the water: from this fragment to what
+    // the scene's depth holds behind it, along the ray. Nothing behind (the
+    // sky, depth 0) is the far plane and so a whole way. Seen from under
+    // water what is behind the surface is air and says nothing: the vertex's
+    // alpha stays (`water.rs`'s `alpha_through`).
+    let behind = textureLoad(scene_depth, vec2<i32>(in.clip_pos.xy), 0);
+    let behind_depth = depth_a / (behind + depth_b);
+    let ray_scale = sqrt(1.0 + off_axis_x * off_axis_x + off_axis_y * off_axis_y);
+    let path = max(behind_depth - view_depth, 0.0) * ray_scale;
+    let deep = mix(water_alpha, 1.0, clamp(path / water_sight, 0.0, 1.0));
+    let alpha = select(max(in.haze_alpha.y, deep), in.haze_alpha.y, uw_haze > 0.0);
+    return vec4<f32>(color, alpha);
 }
