@@ -39,15 +39,40 @@ fn plateaus(s: &RangeSteepness, count: usize) -> Vec<((i64, i64), Plateau)> {
         .collect()
 }
 
-/// The place on the ring of `p` in direction `angle` (radians): where the ring's
+/// `n` unit vectors round the circle, counter-clockwise from east, by halving
+/// the angle between the four axes with `sqrt` alone (no trigonometry in this
+/// module). `n` is 4 times a power of two.
+fn circle(n: usize) -> Vec<(f64, f64)> {
+    let mut points: Vec<(f64, f64)> = vec![(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
+    while points.len() < n {
+        let mut next = Vec::with_capacity(points.len() * 2);
+        for (k, &a) in points.iter().enumerate() {
+            let b = points[(k + 1) % points.len()];
+            let (mx, mz) = (a.0 + b.0, a.1 + b.1);
+            let l = (mx * mx + mz * mz).sqrt();
+            next.push(a);
+            next.push((mx / l, mz / l));
+        }
+        points = next;
+    }
+    assert_eq!(points.len(), n);
+    points
+}
+
+/// The place on the ring of `p` in direction `dir` (a unit vector): where the ring's
 /// weight is highest along the ray from the centre, in blocks.
-fn ring_point(s: &RangeSteepness, p: &Plateau, angle: f64) -> (f64, f64) {
-    let (dx, dz) = (angle.cos(), angle.sin());
+fn ring_point(s: &RangeSteepness, p: &Plateau, dir: (f64, f64)) -> (f64, f64) {
+    let (dx, dz) = dir;
+    let reach = 1.8 * p.radius * 1000.0;
+    let here = s.near(
+        [p.cx * 1000.0 - reach, p.cz * 1000.0 - reach],
+        [p.cx * 1000.0 + reach, p.cz * 1000.0 + reach],
+    );
     let mut best = (0.0, p.cx * 1000.0, p.cz * 1000.0);
     let mut d = 0.5 * p.radius;
     while d < 1.7 * p.radius {
         let (x, z) = ((p.cx + d * dx) * 1000.0, (p.cz + d * dz) * 1000.0);
-        let w = s.ring_weight(&near(s), x, z);
+        let w = s.ring_weight(&here, x, z);
         if w > best.0 {
             best = (w, x, z);
         }
@@ -55,7 +80,7 @@ fn ring_point(s: &RangeSteepness, p: &Plateau, angle: f64) -> (f64, f64) {
     }
     assert!(
         best.0 > 0.99,
-        "no ring found in direction {angle}: {best:?}"
+        "no ring found in direction {dir:?}: {best:?}"
     );
     (best.1, best.2)
 }
@@ -81,8 +106,8 @@ fn ranges_and_ring_sites(
     let mut out = sites(b);
     let s = RangeSteepness::new(seed);
     for (_, p) in plateaus(&s, 2) {
-        for angle in [0.0, 3.2] {
-            let (x, z) = ring_point(&s, &p, angle);
+        for dir in [(1.0, 0.0), (-1.0, 0.0)] {
+            let (x, z) = ring_point(&s, &p, dir);
             out.extend(regions_at(x, z));
         }
     }
@@ -138,7 +163,7 @@ fn a_ring_is_as_steep_as_the_table_says() {
         let s = RangeSteepness::new(seed);
         for (_, p) in plateaus(&s, 4) {
             for k in 0..8 {
-                let (x, z) = ring_point(&s, &p, k as f64 * 0.8);
+                let (x, z) = ring_point(&s, &p, circle(8)[k]);
                 for level in 0..LEVELS {
                     let v = s.steep(&near(&s), level, x, z, 1.0);
                     let top = 1.28 * steepness::BAND[level].max(steepness::YOUNG[level]);
@@ -323,9 +348,8 @@ fn a_plateau_ring_lies_on_land() {
         let s = RangeSteepness::new(seed);
         let field = LandField::new(seed);
         for (_, p) in plateaus(&s, 6) {
-            for k in 0..24 {
-                let angle = k as f64 * std::f64::consts::TAU / 24.0;
-                let (x, z) = ring_point(&s, &p, angle);
+            for &dir in &circle(32) {
+                let (x, z) = ring_point(&s, &p, dir);
                 let c = field.sample(x, z).0;
                 assert!(
                     c > 0.0,
@@ -335,7 +359,7 @@ fn a_plateau_ring_lies_on_land() {
             }
         }
     }
-    assert!(seen >= 3 * 6 * 24, "the test must see plateaus: {seen}");
+    assert!(seen >= 3 * 6 * 32, "the test must see plateaus: {seen}");
 }
 
 #[test]
@@ -373,7 +397,7 @@ fn a_plateau_is_a_function_of_its_cell() {
         let mut order: Vec<(f64, f64)> = vec![];
         for (_, p) in plateaus(&first, 3) {
             for k in 0..8 {
-                order.push(ring_point(&first, &p, k as f64 * 0.8));
+                order.push(ring_point(&first, &p, circle(8)[k]));
             }
         }
         let forward: Vec<f64> = order
@@ -404,9 +428,8 @@ fn a_ring_has_no_seam_where_it_crosses_a_cell_border() {
             // must differ by no more than the ring's slope allows (1 per 6.5 km,
             // at most 1.5 times that for the smoothstep).
             let mut last: Option<(f64, f64, (i64, i64))> = None;
-            for k in 0..720 {
-                let angle = k as f64 * std::f64::consts::TAU / 720.0;
-                let (x, z) = ring_point(&s, &p, angle);
+            for &dir in &circle(512) {
+                let (x, z) = ring_point(&s, &p, dir);
                 let cell = (
                     (x / 1000.0 / steepness::PLATEAU_CELL_KM).floor() as i64,
                     (z / 1000.0 / steepness::PLATEAU_CELL_KM).floor() as i64,
