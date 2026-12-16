@@ -341,7 +341,10 @@ fn the_lee_side_is_drier() {
         eprintln!("  shadow x{f}, cap {cap}: {n} of {}", diffs.len());
     }
     let shadowed = diffs.iter().filter(|&&(_, s)| s > 0).count();
-    eprintln!("  downwind point has a shadow in {shadowed} of {}", diffs.len());
+    eprintln!(
+        "  downwind point has a shadow in {shadowed} of {}",
+        diffs.len()
+    );
     assert!(total >= 500, "only {total} crossings");
     assert!(
         drier * 100 >= total * 80,

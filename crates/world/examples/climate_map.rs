@@ -259,7 +259,10 @@ fn strip() {
     let n = widths.len();
     println!("{n} places where cold meets tropical along a line");
     for q in [0.0, 1.0, 5.0, 25.0, 50.0] {
-        println!("  {q:4.0}%: {:.1} km", widths[((n - 1) as f64 * q / 100.0) as usize]);
+        println!(
+            "  {q:4.0}%: {:.1} km",
+            widths[((n - 1) as f64 * q / 100.0) as usize]
+        );
     }
 }
 

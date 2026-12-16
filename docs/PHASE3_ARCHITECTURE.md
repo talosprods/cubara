@@ -7357,9 +7357,23 @@ findings.
    heights of the lattice points 16, 32, ... 128 columns west, so every height of an
    area is read once (`every_height_is_read_once`); the sea floor counts as zero, so a
    coast is not a cliff. A shadow of `s` blocks takes `s / 4` per-mille, at most 600.
-   Before #351 there are no ranges, so the shadow is tried on a ridge of its own
-   (`the_lee_side_is_drier_behind_a_ridge`); the same test on real ranges is
-   `the_lee_side_is_drier` in the maps' tests, once they exist.
+   **The ground it reads is `View::ground_lod` of map level 0, not `ground`**: the
+   plane alone gives ranges a p99 of 640 blocks (max 1,380; seeds 1000 and 3000, 2,000
+   km squares), with the rise that stands in for the finer levels 1,100 to 1,200 (max
+   2,000); still map level 0 and the steepness, both pure, so no loop. Reverting is one
+   word in `ClimateView::over`. The shadow is tried on a ridge of its own
+   (`the_lee_side_is_drier_behind_a_ridge`) and on real ranges
+   (`the_lee_side_is_drier`, see below).
+   **Measured, not met:** a crossing is a crest of that ground at least 600 blocks high
+   and 400 higher than the ground 12 km to either side, with land 20 km to either side;
+   602 crossings along +x over 8 seeds. The humidity 20 km behind is at least 150 under
+   the humidity 20 km in front in **43% (258)**, against the issue's 80%; with the
+   shadow taken out 26% (156), so more than half of what the test sees is the noise of
+   the humidity field over 40 km, not the shadow. What would change it, not tried: the
+   shadow at 1/2 of the height gives 66% (396), at 1 per-mille a block (the 1/4 factor
+   turned to 1) 93% (559), the cap 600 raised to 900 or 1,000 hardly matters (396 and
+   567), so the factor is the knob, not the cap. The test is `#[ignore]` with these
+   numbers; the factor and the cap are not turned. A look of the world: the owner's.
 4. **The tables are read from quantiles.** The temperature field (domain-warped fbm of
    three octaves, wavelength 196,608, warp 98,304 x 40,000) and the humidity field (163,840,
    warped by a field of its own) are mapped to centi-degrees and per-mille by a
@@ -7375,7 +7389,11 @@ findings.
    `climate_map -- map <seed> <x km> <z km> <km> <dir>` draws the pictures (temperature,
    humidity, the swing, land and sea, and a rough preview of the two together:
    cold under 2 degrees at the ground, desert under 250 per-mille, steppe under 400,
-   tropics over 22 degrees and from 400; a preview, no biome decision).
+   tropics over 22 degrees and from 400; a preview, no biome decision). Where cold runs
+   straight into tropical (`climate_map -- strip`, along lines in x and z, 5,178 places
+   over 8 seeds) the strip between under 2 and over 22 degrees is 22.5 km wide at the
+   narrowest 1% (13 km the narrowest, 30 km at 5%, 83 km the median); a number for the
+   owner's question, no change.
 6. **The two sets of wavelengths** (decision 3's open
    comparison, same seeds, same land points): the issue's field against the prototype's
    (`temperature 15 + 16 x noise(780 km) + 2 x noise(140 km)`, humidity from noises of 560,
