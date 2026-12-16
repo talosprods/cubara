@@ -763,7 +763,12 @@ fn patch_gen(gen: &WorldGen, key: PatchKey) -> WorldGen {
 /// patch's own, or the next finer level's, which the error is measured against.
 fn patch_gen_for(gen: &WorldGen, key: PatchKey, read: i64) -> WorldGen {
     let (min, max) = patch_area(key);
-    gen.lod(read as i32, min, max)
+    // Quads of 8 and 16 read a tile, and ask it for the same columns again
+    // and again (tops, cover, faces, envelope): each is worked out once
+    // ([`WorldGen::remembering`], the memory of columns; not the view's
+    // memory of fits, [`WorldGen::lod`]). Wider quads have no tile, and this
+    // returns them as they are.
+    gen.lod(read as i32, min, max).remembering()
 }
 
 /// The columns a patch's generator is made for: its own, a quad's rim and
