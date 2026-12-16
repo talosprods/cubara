@@ -4619,7 +4619,7 @@ mod tests {
             usage: wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let mut frames = |r: &mut Renderer, count: u32| {
+        let frames = |r: &mut Renderer, count: u32| {
             for _ in 0..count {
                 r.queue.write_buffer(&upload, 0, &[7; 4096]);
                 let hud = crate::scene::Hud {
