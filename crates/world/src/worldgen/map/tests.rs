@@ -174,30 +174,38 @@ fn every_node_is_lower_than_the_one_above_it_in_ranges() {
     }
 }
 
+/// Where the rim of the coarsest map once let the land outside in on map level 1:
+/// found by looking at about 700 basins on each of three seeds with the rim
+/// allowance at zero, so these are the basins the property is most likely to
+/// catch a change in (the seed, the level-0 region, and how far under its rim the
+/// way in ran then: 5.4, 3.1 and 9.0 blocks).
+const BASINS_THAT_LET_THE_OUTSIDE_IN: [(u64, (i64, i64)); 3] =
+    [(4000, (-1, 0)), (4000, (-1, -1)), (5000, (-2, -1))];
+
 #[test]
 fn no_basin_floor_reaches_the_sea_below_its_rim() {
     let mut seen = 0;
-    for seed in SEEDS {
+    let mut check = |seed: u64, regions: &[(i64, i64)], limit: usize| {
         let mut b = plain(seed);
-        let ways = basin_ways(&mut b, 1, &[(0, 0), (-1, 0), (0, -1), (-1, -1)], 12);
+        let ways = basin_ways(&mut b, 1, regions, limit);
         for way in &ways {
-            assert!(
-                way.floor < 0.0,
-                "a floor below the sea was asked for: {way:?}"
-            );
+            assert!(way.floor < 0.0, "a floor below the sea was asked for: {way:?}");
             assert!(
                 way.below_rim() <= 0.0,
                 "seed {seed}: the land outside gets in {:.2} blocks under the rim: {way:?}",
                 way.below_rim()
             );
-            assert!(
-                way.spill > 0.0,
-                "seed {seed}: a way in below sea level: {way:?}"
-            );
+            assert!(way.spill > 0.0, "seed {seed}: a way in below sea level: {way:?}");
         }
         seen += ways.len();
+    };
+    for seed in SEEDS {
+        check(seed, &[(0, 0), (-1, 0), (0, -1), (-1, -1)], 12);
     }
-    assert!(seen >= 20, "the test must see basins: {seen}");
+    for (seed, region) in BASINS_THAT_LET_THE_OUTSIDE_IN {
+        check(seed, &[region], usize::MAX);
+    }
+    assert!(seen >= 60, "the test must see basins: {seen}");
 }
 
 #[test]
