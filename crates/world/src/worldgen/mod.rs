@@ -2714,19 +2714,19 @@ pub(crate) mod tests {
         let surface = gen.surface_height(x, z);
 
         assert_eq!(
-            gen.material_at(x, surface, z, surface, blocks),
+            gen.material_at(x, surface, z, surface, false, blocks),
             blocks.grass,
             "surface"
         );
         for depth in 1..=SOIL_DEPTH {
             assert_eq!(
-                gen.material_at(x, surface - depth, z, surface, blocks),
+                gen.material_at(x, surface - depth, z, surface, false, blocks),
                 blocks.soil,
                 "depth {depth}"
             );
         }
         assert_eq!(
-            gen.material_at(x, surface - SOIL_DEPTH - 1, z, surface, blocks),
+            gen.material_at(x, surface - SOIL_DEPTH - 1, z, surface, false, blocks),
             blocks.stone,
             "below the soil layer"
         );
@@ -4248,7 +4248,9 @@ pub(crate) mod tests {
                     Column {
                         surface,
                         top: floor,
-                        water_top: WorldGen::water_top(surface),
+                        water_top: WorldGen::sea_water_top(surface),
+                        fill16: if surface < SEA_LEVEL { 16 } else { 0 },
+                        flow: 0,
                     }
                 );
                 let shows = gen
@@ -4324,7 +4326,7 @@ pub(crate) mod tests {
                         for (c, around) in &columns {
                             for n in around {
                                 for row in n.surface + 1..=c.top {
-                                    all[WorldGen::layer_at(c.surface, row) as usize] += 1;
+                                    all[WorldGen::layer_at(c.surface, false, row) as usize] += 1;
                                 }
                             }
                         }
@@ -4357,7 +4359,7 @@ pub(crate) mod tests {
                                         // a seabed).
                                         assert_eq!(
                                             wears,
-                                            WorldGen::layer_at(top, top),
+                                            WorldGen::layer_at(top, false, top),
                                             "{at}: the top cell"
                                         );
                                     }
@@ -4371,7 +4373,7 @@ pub(crate) mod tests {
                                 for row in y..y + v {
                                     for (c, around) in &columns {
                                         if row <= c.top {
-                                            let layer = WorldGen::layer_at(c.surface, row);
+                                            let layer = WorldGen::layer_at(c.surface, false, row);
                                             for n in around {
                                                 here[layer as usize] += (n.surface < row) as u64;
                                                 pit[layer as usize] +=
@@ -4450,7 +4452,7 @@ pub(crate) mod tests {
                                         .map(|(_, c)| c.surface);
                                     assert_eq!(
                                         wears,
-                                        WorldGen::layer_at(reaches.unwrap_or(top), row),
+                                        WorldGen::layer_at(reaches.unwrap_or(top), false, row),
                                         "{at}: no level-0 face at these rows"
                                     );
                                     bare += 1;
@@ -4859,7 +4861,7 @@ pub(crate) mod tests {
                             assert!(gen.is_solid(x, y, z), "a sealed cell is solid");
                             assert_eq!(
                                 block,
-                                gen.material_at(x, y, z, surface, blocks),
+                                gen.material_at(x, y, z, surface, false, blocks),
                                 "and made of what its column is at that depth"
                             );
                         }
@@ -5195,7 +5197,7 @@ pub(crate) mod tests {
         for z in (cz - 2000..cz + 2000).step_by(8) {
             for x in (cx - 2000..cx + 2000).step_by(8) {
                 all += 1;
-                wet += WorldGen::water_top(gen.surface_height(x, z)).is_some() as u32;
+                wet += gen.column(x, z).water_top.is_some() as u32;
             }
         }
         let share = wet as f32 / all as f32;

@@ -124,6 +124,17 @@ impl Reach {
         self.segs.is_empty()
     }
 
+    /// The highest water any wet segment can hold, blocks above the sea (rounded
+    /// up): what a cell above it need not ask about water.
+    pub fn highest_water(&self) -> i32 {
+        self.segs
+            .iter()
+            .filter(|s| s.wet)
+            .map(|s| s.h.ceil() as i32)
+            .max()
+            .unwrap_or(0)
+    }
+
     pub fn len(&self) -> usize {
         self.segs.len()
     }
@@ -346,6 +357,12 @@ pub struct Rivers {
     steep: <Steep as Steepness>::Near,
 }
 
+impl std::fmt::Debug for Rivers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Rivers({} segments)", self.reach.len())
+    }
+}
+
 /// Blocks per cell of the steepness the climb reads (map level 3's spacing).
 const CELL: i32 = 32;
 
@@ -393,6 +410,11 @@ impl Rivers {
             climbs,
             steep,
         }
+    }
+
+    /// [`Reach::highest_water`] of the lines within reach.
+    pub fn highest_water(&self) -> i32 {
+        self.reach.highest_water()
     }
 
     /// No line within reach of the area: nothing here changes any column.
