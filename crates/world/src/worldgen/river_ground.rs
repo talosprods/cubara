@@ -240,6 +240,34 @@ impl Reach {
         }
         let (mut up, mut near, mut rl, mut hw, mut dir, mut dry) =
             (f64::MAX, f64::MAX, 0.0, 0.0, 0u8, false);
+        // In the rock world every segment's climb goes through the layers, which
+        // costs far more than the rest of the loop. [`Stack::up`] never ends below
+        // where it starts, so once the climb of the segment with the lowest line
+        // is known, a segment whose line starts (in 1/256 block) at or above where
+        // that climb ended can offer nothing lower: **exact**, and nearly every
+        // segment is skipped.
+        let mut seed_q = i64::MIN;
+        if let Some((stack, tilt)) = rock {
+            let mut lowest: Option<(i64, f64)> = None;
+            for (&i, &(r2, ci)) in climb.idx.iter().zip(&climb.slope) {
+                let s = &self.segs[i as usize];
+                let (px, pz) = (x - s.x, z - s.z);
+                let a = px * s.dx + pz * s.dz;
+                let q2 = (px * px + pz * pz - a * a).max(0.0);
+                let b = (a + (r2 + q2 * (ci - 1.0)).sqrt()).clamp(0.0, s.len);
+                let e = ((q2 + (a - b) * (a - b)).sqrt() - s.hw).max(0.0);
+                let cost = BANK_LIFT + BANK_RISE * climb.sv * e * e / (e + s.e0);
+                let start = ((s.h - s.g * b) * 256.0).floor() as i64;
+                if lowest.is_none_or(|(l, _)| start < l) {
+                    lowest = Some((start, cost));
+                }
+            }
+            if let Some((start, cost)) = lowest {
+                let end = stack.up(tilt, start, (cost * 256.0).floor() as i64);
+                seed_q = end;
+                up = end as f64 / 256.0;
+            }
+        }
         for (&i, &(r2, ci)) in climb.idx.iter().zip(&climb.slope) {
             let s = &self.segs[i as usize];
             let (px, pz) = (x - s.x, z - s.z);
@@ -260,12 +288,12 @@ impl Reach {
             let p = match rock {
                 None => line + cost,
                 Some((stack, tilt)) => {
-                    stack.up(
-                        tilt,
-                        (line * 256.0).floor() as i64,
-                        (cost * 256.0).floor() as i64,
-                    ) as f64
-                        / 256.0
+                    let start = (line * 256.0).floor() as i64;
+                    if start >= seed_q {
+                        f64::MAX
+                    } else {
+                        stack.up(tilt, start, (cost * 256.0).floor() as i64) as f64 / 256.0
+                    }
                 }
             };
             if p < up {
@@ -385,13 +413,15 @@ pub struct Rivers {
     cell0: [i32; 2],
     cells: [usize; 2],
     climbs: Vec<Climb>,
-    steep: <Steep as Steepness>::Near,
+    /// (`None` when no line is in reach: nothing reads it then.)
+    steep: Option<<Steep as Steepness>::Near>,
     /// The highest water of the wet segments some column of the area reads.
     highest: i32,
     /// Every column of the area, worked out once, when first asked: the rule is
     /// a loop over the segments and the voxels ask a column many times (a row
     /// each, a neighbour each). The area belongs to one job.
-    area: ([i32; 2], usize),
+    area: ([i32; 2], [usize; 2]),
+    /// Empty for an area wider than [`MEMO_SIDE`]: see there.
     memo: Vec<std::sync::OnceLock<Option<Blocks>>>,
     /// How many columns the rule was worked out for: what a test bounds by the
     /// area's size.
@@ -403,6 +433,14 @@ impl std::fmt::Debug for Rivers {
         write!(f, "Rivers({} segments)", self.reach.len())
     }
 }
+
+/// The widest side, in columns, of an area whose columns are kept once worked out.
+/// *Chosen:* a node's tile of level 3 is the widest a job asks for one column many
+/// times (a row of voxels each, a neighbour each), 128 columns across with its
+/// border and the lattice's slack inside 160. A far patch's area is 512 or 1,024
+/// across and asks a column a few times, not once a row: a memo there would be
+/// 25 MB of slots a job (1,024 x 1,024 of 24 bytes) for a river in reach somewhere.
+pub const MEMO_SIDE: usize = 160;
 
 /// Blocks per cell of the steepness the climb reads (map level 3's spacing).
 const CELL: i32 = 32;
@@ -426,6 +464,25 @@ impl Rivers {
         );
         let mut reach = Reach::default();
         reach.fill(near);
+        let (w, h) = (
+            (max[0] - min[0] + 1) as usize,
+            (max[1] - min[1] + 1) as usize,
+        );
+        if reach.is_empty() {
+            // No line in reach: nothing is allocated or worked out.
+            return Self {
+                maps: maps.clone(),
+                reach,
+                cell0: [0, 0],
+                cells: [0, 0],
+                climbs: Vec::new(),
+                steep: None,
+                highest: 0,
+                area: (min, [w, h]),
+                memo: Vec::new(),
+                worked: std::sync::atomic::AtomicU64::new(0),
+            };
+        }
         let (c0, c1) = (
             [min[0].div_euclid(CELL), min[1].div_euclid(CELL)],
             [max[0].div_euclid(CELL), max[1].div_euclid(CELL)],
@@ -462,20 +519,20 @@ impl Rivers {
             .map(|s| s.h.ceil() as i32)
             .max()
             .unwrap_or(0);
-        let (w, h) = (
-            (max[0] - min[0] + 1) as usize,
-            (max[1] - min[1] + 1) as usize,
-        );
         Self {
             maps: maps.clone(),
             reach,
             cell0: c0,
             cells,
             climbs,
-            steep,
+            steep: Some(steep),
             highest,
-            area: (min, w),
-            memo: (0..w * h).map(|_| std::sync::OnceLock::new()).collect(),
+            area: (min, [w, h]),
+            memo: if w <= MEMO_SIDE && h <= MEMO_SIDE {
+                (0..w * h).map(|_| std::sync::OnceLock::new()).collect()
+            } else {
+                Vec::new()
+            },
             worked: std::sync::atomic::AtomicU64::new(0),
         }
     }
@@ -488,8 +545,8 @@ impl Rivers {
     /// Whether `(x, z)` is a column of the area the lines were asked for: only
     /// those are answered from here (the tile's lattice reaches a little past it).
     pub fn contains(&self, x: i32, z: i32) -> bool {
-        let ([x0, z0], w) = self.area;
-        x >= x0 && z >= z0 && ((x - x0) as usize) < w && ((z - z0) as usize) < self.memo.len() / w
+        let ([x0, z0], [w, h]) = self.area;
+        x >= x0 && z >= z0 && ((x - x0) as usize) < w && ((z - z0) as usize) < h
     }
 
     /// **Whether the cell of `w` x `w` columns at `(x0, z0)` is a river's, and its
@@ -501,18 +558,49 @@ impl Rivers {
     /// corner passes through the cell too; the lead's rule said `w / 2`). A narrower river is not drawn at this width at all. Of the
     /// nearest such line, its level at the nearest point.
     pub fn wet_cell(&self, x0: i32, z0: i32, w: i32) -> Option<i32> {
+        // For a cell of at most 16 columns (inside one 32-block cell) the segments
+        // of that cell's climb are enough: a line that counts is at most
+        // `half * sqrt 2` from the middle with a half width of at least `half / 2`,
+        // so at most `0.92 * half <= 7.4` blocks from its edge, and the climb keeps
+        // every wet segment whose edge is within [`LIFT_REACH`] (10) of the cell.
+        if (2..=16).contains(&w) {
+            let (i, j) = (
+                x0.div_euclid(CELL) - self.cell0[0],
+                z0.div_euclid(CELL) - self.cell0[1],
+            );
+            if i >= 0 && j >= 0 && (i as usize) < self.cells[0] && (j as usize) < self.cells[1] {
+                let climb = &self.climbs[j as usize * self.cells[0] + i as usize];
+                return self.wet_among(
+                    climb.idx.iter().map(|&k| &self.reach.segs[k as usize]),
+                    x0,
+                    z0,
+                    w,
+                );
+            }
+        }
+        self.wet_cell_by_the_whole_reach(x0, z0, w)
+    }
+
+    /// [`wet_cell`](Self::wet_cell) over every segment of the reach: the rule's
+    /// own statement, which the short list must agree with.
+    pub fn wet_cell_by_the_whole_reach(&self, x0: i32, z0: i32, w: i32) -> Option<i32> {
+        self.wet_among(self.reach.segs.iter(), x0, z0, w)
+    }
+
+    fn wet_among<'a>(
+        &self,
+        segs: impl Iterator<Item = &'a Seg>,
+        x0: i32,
+        z0: i32,
+        w: i32,
+    ) -> Option<i32> {
         let half = f64::from(w) / 2.0;
         let (mx, mz) = (
             f64::from(x0) + f64::from(w - 1) / 2.0,
             f64::from(z0) + f64::from(w - 1) / 2.0,
         );
         let mut best: Option<(f64, f64)> = None;
-        for s in self
-            .reach
-            .segs
-            .iter()
-            .filter(|s| s.wet && 2.0 * s.hw >= half)
-        {
+        for s in segs.filter(|s| s.wet && 2.0 * s.hw >= half) {
             let (px, pz) = (mx - s.x, mz - s.z);
             let a = (px * s.dx + pz * s.dz).clamp(0.0, s.len);
             let (ex, ez) = (px - a * s.dx, pz - a * s.dz);
@@ -531,6 +619,13 @@ impl Rivers {
         self.worked.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// How many column slots the area keeps (0 for an area wider than
+    /// [`MEMO_SIDE`], and where no line is in reach).
+    #[cfg(test)]
+    pub fn memo_len(&self) -> usize {
+        self.memo.len()
+    }
+
     /// No line within reach of the area: nothing here changes any column.
     pub fn is_empty(&self) -> bool {
         self.reach.is_empty()
@@ -544,16 +639,15 @@ impl Rivers {
         if self.reach.is_empty() {
             return None;
         }
-        let ([x0, z0], w) = self.area;
         assert!(
-            x >= x0 && z >= z0 && ((x - x0) as usize) < w,
+            self.contains(x, z),
             "a column outside the area the rivers were asked for"
         );
-        let slot = self
-            .memo
-            .get((z - z0) as usize * w + (x - x0) as usize)
-            .expect("a column outside the area the rivers were asked for");
-        *slot.get_or_init(|| self.work_out(x, z, plane))
+        let ([x0, z0], [w, _]) = self.area;
+        match self.memo.get((z - z0) as usize * w + (x - x0) as usize) {
+            Some(slot) => *slot.get_or_init(|| self.work_out(x, z, plane)),
+            None => self.work_out(x, z, plane),
+        }
     }
 
     fn work_out(&self, x: i32, z: i32, plane: i32) -> Option<Blocks> {
@@ -571,9 +665,10 @@ impl Rivers {
         let steep = self.maps.steepness();
         let (fx, fz) = (f64::from(x), f64::from(z));
         let t = f64::from(plane) / 256.0;
+        let near = self.steep.as_ref().expect("lines are in reach");
         let rock = steep
             .rock()
-            .map(|stack| (stack, i64::from(steep.tilt(&self.steep, 3, fx, fz))));
+            .map(|stack| (stack, i64::from(steep.tilt(near, 3, fx, fz))));
         let r = self.reach.column(climb, fx, fz, t, rock);
         if r.water.is_none() && r.ground.to_bits() == t.to_bits() {
             return None;

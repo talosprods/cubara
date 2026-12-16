@@ -312,10 +312,7 @@ impl WorldGen {
     ) -> bool {
         blocks.oak.is_some_and(|oak| {
             !carved
-                && !{
-                    let g = self.ground_at(x, z);
-                    g.water.is_some() || g.dry_bed
-                }
+                && !self.in_a_river(x, z)
                 && self.material_at(x, surface, z, surface, false, blocks) == oak.grows_on
         })
     }

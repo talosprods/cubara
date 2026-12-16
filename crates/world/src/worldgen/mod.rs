@@ -302,8 +302,11 @@ pub(crate) struct Ground {
 }
 
 impl Ground {
-    /// The ground of the sea and the land the maps give: water where it is
-    /// under the sea.
+    /// Whether the column is a river's: under its water, or in its dry bed.
+    pub(crate) const fn in_a_river(&self) -> bool {
+        self.flow != 0 || self.dry_bed
+    }
+
     /// A column known by its surface and its water top: what a node's records
     /// keep of it (a river's sixteenths and direction are not the seal's).
     pub(crate) const fn dry_or_sea(surface: i32, water: Option<i32>, flow: u8) -> Self {
@@ -316,6 +319,8 @@ impl Ground {
         }
     }
 
+    /// The ground of the sea and the land the maps give: water where it is
+    /// under the sea.
     pub(crate) const fn of_surface(surface: i32) -> Self {
         Self {
             surface,
@@ -359,14 +364,44 @@ pub(crate) struct Covered {
     pub(crate) around: [i32; 4],
     /// The four neighbours' surfaces.
     pub(crate) beside: [i32; 4],
-    /// The column's own water top, and the four neighbours'.
-    pub(crate) water: Option<i32>,
-    pub(crate) beside_water: [Option<i32>; 4],
-    /// And their flow directions (a river's water: non-zero).
-    pub(crate) flow: u8,
-    pub(crate) beside_flow: [u8; 4],
+    /// The column's own water top, and the four neighbours', blocks above the sea
+    /// ([`NO_WATER`] for none): small ints, as a level-3 node holds 16,384 of
+    /// these. Read by [`Covered::water`] and [`Covered::beside_water`].
+    wet: [i16; 5],
+    /// And their flow directions (a river's water: non-zero): own, then beside.
+    flows: [u8; 5],
     /// Blocks from the cell's corner, along x and along z.
     pub(crate) at: [u8; 2],
+}
+
+/// "No water" in a [`Covered`] record's water tops.
+const NO_WATER: i16 = i16::MIN;
+
+impl Covered {
+    /// The water top of the column itself.
+    pub(crate) fn water(&self) -> Option<i32> {
+        (self.wet[0] != NO_WATER).then(|| SEA_LEVEL + i32::from(self.wet[0]))
+    }
+
+    /// The water top of the neighbour `d`.
+    pub(crate) fn beside_water(&self, d: usize) -> Option<i32> {
+        (self.wet[d + 1] != NO_WATER).then(|| SEA_LEVEL + i32::from(self.wet[d + 1]))
+    }
+
+    /// The flow direction of the column itself.
+    pub(crate) fn flow(&self) -> u8 {
+        self.flows[0]
+    }
+
+    /// The flow direction of the neighbour `d`.
+    pub(crate) fn beside_flow(&self, d: usize) -> u8 {
+        self.flows[d + 1]
+    }
+
+    /// The packed form of a water top.
+    fn pack_water(water: Option<i32>) -> i16 {
+        water.map_or(NO_WATER, |w| (w - SEA_LEVEL) as i16)
+    }
 }
 
 /// The ground under a coarse node, cell by cell: what
@@ -477,10 +512,20 @@ impl<'a> NodeGround<'a> {
                             top: own.top,
                             around: near.map(|c| c.top),
                             beside: near.map(|c| c.surface),
-                            water: own.water_top,
-                            beside_water: near.map(|c| c.water_top),
-                            flow: own.flow,
-                            beside_flow: near.map(|c| c.flow),
+                            wet: [
+                                Covered::pack_water(own.water_top),
+                                Covered::pack_water(near[0].water_top),
+                                Covered::pack_water(near[1].water_top),
+                                Covered::pack_water(near[2].water_top),
+                                Covered::pack_water(near[3].water_top),
+                            ],
+                            flows: [
+                                own.flow,
+                                near[0].flow,
+                                near[1].flow,
+                                near[2].flow,
+                                near[3].flow,
+                            ],
                             at: [dx as u8, dz as u8],
                         });
                     }
@@ -1017,6 +1062,12 @@ impl WorldGen {
             && (own.flow != 0 || (0..GROUND_DIRECTIONS.len()).any(|d| beside(d).flow != 0))
     }
 
+    /// Whether the column `(x, z)` is a river's (under its water or in its dry
+    /// bed): no tree grows there.
+    pub(crate) fn in_a_river(&self, x: i32, z: i32) -> bool {
+        self.ground_at(x, z).in_a_river()
+    }
+
     /// Whether a river may be in the columns this generator answers for: a tile
     /// asks it of its lines, a generator with no tile has no way to say.
     fn may_hold_rivers(&self) -> bool {
@@ -1301,7 +1352,7 @@ impl WorldGen {
                             row,
                             z,
                             c.surface,
-                            c.water.is_some(),
+                            c.water().is_some(),
                             blocks,
                         ));
                     }
@@ -1336,7 +1387,7 @@ impl WorldGen {
                                 c.top - depth,
                                 z,
                                 c.surface,
-                                c.water.is_some(),
+                                c.water().is_some(),
                                 blocks,
                             ));
                         }
@@ -1359,7 +1410,7 @@ impl WorldGen {
             row,
             z,
             covered[at].surface,
-            covered[at].water.is_some(),
+            covered[at].water().is_some(),
             blocks,
         ))
     }
@@ -1392,13 +1443,13 @@ impl WorldGen {
         let column = Column {
             surface: c.surface,
             top: c.top,
-            water_top: c.water,
-            fill16: if c.water.is_some() { 16 } else { 0 },
+            water_top: c.water(),
+            fill16: if c.water().is_some() { 16 } else { 0 },
             flow: 0,
         };
         match self.from_above(x + c.at[0] as i32, z + c.at[1] as i32, column, blocks) {
             Some(floor) => floor,
-            None => self.material_at(x, top, z, top, c.water.is_some(), blocks),
+            None => self.material_at(x, top, z, top, c.water().is_some(), blocks),
         }
     }
 
@@ -1700,12 +1751,12 @@ impl WorldGen {
                                 cx,
                                 row,
                                 cz,
-                                Ground::dry_or_sea(c.surface, c.water, c.flow),
+                                Ground::dry_or_sea(c.surface, c.water(), c.flow()),
                                 &|d| {
                                     Ground::dry_or_sea(
                                         c.beside[d],
-                                        c.beside_water[d],
-                                        c.beside_flow[d],
+                                        c.beside_water(d),
+                                        c.beside_flow(d),
                                     )
                                 },
                             ) == Level0::Sealed
@@ -1727,7 +1778,7 @@ impl WorldGen {
                     row,
                     z,
                     cell.columns[under].surface,
-                    cell.columns[under].water.is_some(),
+                    cell.columns[under].water().is_some(),
                     blocks,
                 )
             }
@@ -3676,7 +3727,7 @@ pub(crate) mod tests {
                     trees += 1;
                     let g = tile.ground_at(t.x, t.z);
                     assert!(
-                        g.water.is_none() && !g.dry_bed,
+                        !g.in_a_river(),
                         "{name}: a trunk at ({}, {}) in a river",
                         t.x,
                         t.z
@@ -3880,7 +3931,7 @@ pub(crate) mod tests {
             let mut would = 0;
             for &(x, z) in &cols {
                 let g = tile.ground_at(x, z);
-                if g.water.is_none() && !g.dry_bed {
+                if !g.in_a_river() {
                     continue;
                 }
                 assert!(
@@ -3891,6 +3942,85 @@ pub(crate) mod tests {
                     == oak.grows_on) as u32;
             }
             assert!(would > 0, "{name}: no river column that could bear a tree");
+        }
+    }
+
+    /// The columns of a river's area the same from a far patch's wide area (no memo)
+    /// as from a tile's (the memo), and the wide area keeps no slots.
+    #[test]
+    fn a_far_patchs_area_gives_the_tiles_columns_with_no_memo() {
+        use super::hydro::Near;
+        for (name, gen) in worlds() {
+            let Some(line) = places::wide_river(&gen, 0.5, 12) else {
+                continue;
+            };
+            let (cx, cz) = (line[0][0] as i32, line[0][1] as i32);
+            let mut near = Near::default();
+            let small = river_ground::Rivers::over(
+                gen.maps(),
+                &mut near,
+                [cx - 60, cz - 60],
+                [cx + 60, cz + 60],
+                f64::MAX,
+            );
+            let wide = river_ground::Rivers::over(
+                gen.maps(),
+                &mut near,
+                [cx - 512, cz - 512],
+                [cx + 511, cz + 511],
+                f64::MAX,
+            );
+            assert!(small.memo_len() > 0, "{name}: a tile keeps its columns");
+            assert_eq!(wide.memo_len(), 0, "{name}: a 1,024-wide area keeps none");
+            let mut wet = 0;
+            for z in cz - 60..=cz + 60 {
+                for x in cx - 60..=cx + 60 {
+                    let plane = gen.maps().ground(x, z);
+                    let (a, b) = (small.column(x, z, plane), wide.column(x, z, plane));
+                    assert_eq!(a, b, "{name}: ({x}, {z})");
+                    wet += a.is_some_and(|c| c.water().is_some()) as u32;
+                }
+            }
+            assert!(wet > 0, "{name}: no water in the area");
+        }
+    }
+
+    /// The short list of a 32-block cell's segments gives a river's cell as the walk
+    /// over the whole reach does, at 2, 4, 8 and 16 wide.
+    #[test]
+    fn a_rivers_cell_from_the_cells_own_list_is_the_one_from_the_whole_reach() {
+        use super::hydro::Near;
+        for (name, gen) in worlds() {
+            let Some(line) = places::wide_river(&gen, 1.0, 12) else {
+                continue;
+            };
+            let (cx, cz) = (line[0][0] as i32, line[0][1] as i32);
+            let mut near = Near::default();
+            let rivers = river_ground::Rivers::over(
+                gen.maps(),
+                &mut near,
+                [cx - 128, cz - 128],
+                [cx + 127, cz + 127],
+                f64::MAX,
+            );
+            for w in [2, 4, 8, 16] {
+                let mut wet = 0;
+                for z in (cz - 96..cz + 96).step_by(w as usize) {
+                    for x in (cx - 96..cx + 96).step_by(w as usize) {
+                        let (x, z) = (x.div_euclid(w) * w, z.div_euclid(w) * w);
+                        let (a, b) = (
+                            rivers.wet_cell(x, z, w),
+                            rivers.wet_cell_by_the_whole_reach(x, z, w),
+                        );
+                        assert_eq!(a, b, "{name}: w {w} at ({x}, {z})");
+                        wet += a.is_some() as u32;
+                    }
+                }
+                eprintln!("{name}: w {w}: {wet} river cells compared");
+                if w <= 4 {
+                    assert!(wet > 0, "{name}: w {w}: no river cell to compare");
+                }
+            }
         }
     }
 
@@ -4873,14 +5003,16 @@ pub(crate) mod tests {
                     gen.is_solid(x, floor, z) || floor == surface - PIT_FLOOR_SEARCH,
                     "({x}, {floor}, {z}): the floor is air"
                 );
+                // The ground's own water (the sea's, or a river's where one runs).
+                let ground = gen.ground_at(x, z);
                 assert_eq!(
                     gen.column(x, z),
                     Column {
                         surface,
                         top: floor,
-                        water_top: WorldGen::sea_water_top(surface),
-                        fill16: if surface < SEA_LEVEL { 16 } else { 0 },
-                        flow: 0,
+                        water_top: ground.water,
+                        fill16: ground.fill16,
+                        flow: ground.flow,
                     }
                 );
                 let shows = gen
@@ -4983,7 +5115,11 @@ pub(crate) mod tests {
                                 let wears = layer_of(block);
                                 let at = format!("step {step} cell ({x0}, {y}, {z0})");
                                 if top < y + v {
-                                    if !gen.a_pit_under_shows(x0, z0, step, block, blocks) {
+                                    // A river's cell wears the bed under its water
+                                    // (soil), whatever level 0's banks in it show.
+                                    let river = gen.river_cell(x0, z0, step).is_some();
+                                    if !river && !gen.a_pit_under_shows(x0, z0, step, block, blocks)
+                                    {
                                         // Grass, or soil where the top is under the
                                         // sea (the owner's rule, #350: no grass on
                                         // a seabed).
@@ -5718,9 +5854,15 @@ pub(crate) mod tests {
                     for lx in 0..Chunk::SIZE {
                         let (x0, z0) = (ox + lx as i32 * step, oz + lz as i32 * step);
                         let top = gen.cell_top(x0, z0, step);
+                        // The sea's and the lakes' water of its columns, and a river's
+                        // only where the cell is a river's ([`WorldGen::river_cell`]:
+                        // a river narrower than half the cell is not drawn at it).
                         let over = (0..step * step)
-                            .filter_map(|k| gen.column(x0 + k % step, z0 + k / step).water_top)
-                            .max();
+                            .map(|k| gen.column(x0 + k % step, z0 + k / step))
+                            .filter(|c| c.flow == 0)
+                            .filter_map(|c| c.water_top)
+                            .max()
+                            .max(gen.river_cell(x0, z0, step));
                         let at =
                             format!("step {step} cell ({x0}, {z0}), top {top}, water {over:?}");
                         // The node as it is drawn, block row by block row.

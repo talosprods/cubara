@@ -283,7 +283,7 @@ mod tests {
                         for dx in 0..8 {
                             let (x, z) = (x0 + dx, z0 + dz);
                             let surface = gen.surface_height(x, z);
-                            if gen.solid_on(x, surface, z, surface) {
+                            if gen.solid_on(x, surface, z, surface) && !gen.in_a_river(x, z) {
                                 grows += 1;
                             }
                         }

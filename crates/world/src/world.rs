@@ -1669,6 +1669,11 @@ mod tests {
                             if !blocks.is_solid(block) {
                                 continue; // a cave carved the predicted top away
                             }
+                            // A river's cell is the bed under its water, not grass
+                            // (decided by [`WorldGen::river_cell`]).
+                            if world.worldgen.river_cell(x, z, step_h).is_some() {
+                                continue;
+                            }
                             sampled += 1;
                             // What is drawn of that cell: its block rows, on
                             // the lattice the node is meshed on.
