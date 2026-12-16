@@ -8153,7 +8153,9 @@ water of a lake. PROVISIONAL (the prototype's, owner question in #353): `LAKE_CH
      water level or lower whatever lines cross the window;
    - no area is passed on between two lake nodes: the way down on a flat plane is a tie
      that depends on what the window holds far away, and only the areas differed (25 nodes,
-     by 49 cells); the lake's inflow comes by the parent's line.
+     by 49 cells). Nothing is lost by it: the parent's line already carries the water of
+     the whole catchment, so the runoff round the lake is not lost, only not counted a
+     second time.
    Where the record decides instead of the climb (every node a seed at the lake's height,
    the way down from the record) was not needed: the two windows agree at every site tried.
 4. **Evidence** (`tests_lakes.rs`, seeds 1000 and 2000, the usual sites and five on and
@@ -8168,6 +8170,9 @@ water of a lake. PROVISIONAL (the prototype's, owner question in #353): `LAKE_CH
      the water level or lower (362 and 15,859 nodes, none over); on level 1 five isolated
      nodes close to the shore stand up to 4.2 blocks over it (a lake covers two or three
      nodes of 2,048 blocks; counted, not asserted);
+     they never show: #354 decision 6 sinks the ground inside the outline by the record
+     (0.12 per block from the shore, at most 40), so a level-1 node over the water is
+     not what is drawn; level 1 stays as it is;
    - `lakes_take_the_height_of_their_outlet`: every river that leaves the lake on level 2
      (5) and level 3 (7) leaves it at the water level; on level 1, one of two 1.2 blocks over.
 5. **What a lake moves** (nodes that change against the same world without lakes):

@@ -632,7 +632,10 @@ impl Hydro {
                         p.bed = p.bed.max(t);
                     }
                 }
-                Self::keep_run(m, j.arm, run, hws);
+                // A run of the shore alone is no line.
+                if run.len() >= 2 {
+                    Self::keep_run(m, j.arm, run, hws);
+                }
                 run.clear();
                 hws.clear();
             };
@@ -664,9 +667,9 @@ impl Hydro {
         out.scratch = lakes;
     }
 
-    /// Keep one run of points as a line of the node (nothing if under two points).
+    /// Keep one run of points as a line of the node.
     fn keep_run(m: &mut MemoNode, arm: u8, pts: &[PiecePoint], hws: &[f64]) {
-        if pts.len() < 2 {
+        if pts.is_empty() {
             return;
         }
         let start = m.points.len();

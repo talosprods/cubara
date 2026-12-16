@@ -118,6 +118,10 @@ fn a_lake_thinner_than_the_footprint_is_left_out() {
         }
     }
     assert!(checked[0] > 0 && checked[1] > 0, "{checked:?}");
+    // Many at once come in the order of their ids, each once.
+    h.near_area([-20000.0, -20000.0], [35000.0, 5000.0], 1024, &mut out);
+    assert!(out.lakes().len() >= 10, "{}", out.lakes().len());
+    assert!(out.lakes().windows(2).all(|w| w[0].id < w[1].id));
 }
 
 #[test]
