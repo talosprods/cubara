@@ -64,7 +64,8 @@ fn two_clients_in_one_world_leave_one_authoritative_state() {
     // height the second would hang over the water with nothing solid under it.
     let (sx, sz) = (ground.x.floor_block() + 6, ground.z.floor_block() + 6);
     let sy = a.world.surface_height(sx, sz) + 2;
-    let second = add_player(&mut a, [sx, sy, sz]);
+    let second_at = [sx, sy, sz];
+    let second = add_player(&mut a, second_at);
 
     assert_eq!(a.sim.player_count(), 2, "two players are in the world");
 
@@ -106,11 +107,7 @@ fn two_clients_in_one_world_leave_one_authoritative_state() {
     let b_local = b.local.expect("a local client");
     let b_second = add_player(
         &mut b,
-        [
-            ground.x.floor_block() + 6,
-            ground.y.floor_block(),
-            ground.z.floor_block() + 6,
-        ],
+        second_at,
     );
     assert_eq!(b_local, local, "the local id is not positional luck");
     assert_eq!(b_second, second, "the second id is not positional luck");
@@ -126,11 +123,7 @@ fn two_clients_in_one_world_leave_one_authoritative_state() {
     let mut untouched = server();
     add_player(
         &mut untouched,
-        [
-            ground.x.floor_block() + 6,
-            ground.y.floor_block(),
-            ground.z.floor_block() + 6,
-        ],
+        second_at,
     );
     for _ in 0..20 {
         tick(&mut untouched, &PlayerInputs::default());
@@ -147,11 +140,7 @@ fn two_clients_in_one_world_leave_one_authoritative_state() {
     let mut swapped = server();
     let swapped_second = add_player(
         &mut swapped,
-        [
-            ground.x.floor_block() + 6,
-            ground.y.floor_block(),
-            ground.z.floor_block() + 6,
-        ],
+        second_at,
     );
     let _ = swapped_second;
     swapped.break_at(a_block);

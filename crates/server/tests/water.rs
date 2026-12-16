@@ -84,27 +84,47 @@ fn spawn_is_on_land() {
 
 /// A column of water two or three blocks deep over a whole seabed, nearest
 /// the origin first, as `(x, surface, z)`.
+///
+/// The sea is far from the origin now (#350): walk square rings of 256 blocks
+/// out to the first wet column, then back toward the origin in steps of two
+/// blocks until the shore, and take the first shallow column on the way. Next
+/// wet column of the ring walk if that finds none.
 fn shallow_water(s: &Server) -> (i32, i32, i32) {
     let terrain = s.terrain.expect("assets are loaded");
-    for ring in 0..400i32 {
-        for dz in -ring..=ring {
-            for dx in -ring..=ring {
-                if dx.abs().max(dz.abs()) != ring {
+    let shallow = |x: i32, z: i32| {
+        let column = s.world.column(x, z);
+        let depth = SEA_LEVEL - column.surface;
+        (column.water_top == Some(SEA_LEVEL)
+            && (2..=3).contains(&depth)
+            && column.top == column.surface
+            && s.world.is_solid_at(x, column.surface, z, terrain))
+        .then_some((x, column.surface, z))
+    };
+    for ring in 0..=256i32 {
+        for lz in -ring..=ring {
+            for lx in -ring..=ring {
+                if lx.abs().max(lz.abs()) != ring {
                     continue;
                 }
-                let column = s.world.column(dx, dz);
-                let depth = SEA_LEVEL - column.surface;
-                if column.water_top == Some(SEA_LEVEL)
-                    && (2..=3).contains(&depth)
-                    && column.top == column.surface
-                    && s.world.is_solid_at(dx, column.surface, dz, terrain)
-                {
-                    return (dx, column.surface, dz);
+                let (wx, wz) = (lx * 256, lz * 256);
+                if s.world.column(wx, wz).water_top.is_none() {
+                    continue;
+                }
+                let len = ((wx as f64).hypot(wz as f64)).max(1.0);
+                for k in 0..256 {
+                    let t = k as f64 * 2.0;
+                    let (x, z) = (
+                        wx - (wx as f64 / len * t).round() as i32,
+                        wz - (wz as f64 / len * t).round() as i32,
+                    );
+                    if let Some(found) = shallow(x, z) {
+                        return found;
+                    }
                 }
             }
         }
     }
-    panic!("no shallow water within 400 blocks of the origin");
+    panic!("no shallow water within 65 km of the origin");
 }
 
 /// A player hovering over the water at `(x, z)`, looking straight down.
