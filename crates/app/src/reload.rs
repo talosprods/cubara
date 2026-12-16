@@ -355,10 +355,7 @@ pub fn refined_outside_in(shares: &[BandShare; BANDS]) -> bool {
     })
 }
 
-/// How near the eye, in chunks, a veiled node counts as under the player
-/// ([`Row::near_veiled`]): chosen, not derived -- the level-0 ring is 10
-/// chunks, and a node of level 1 is two wide.
-pub const NEAR_CHUNKS: i32 = 8;
+use crate::streaming::NEAR_CHUNKS;
 
 /// One frame after the jump back.
 #[derive(Clone, Copy, Debug)]
@@ -1815,7 +1812,12 @@ mod tests {
         // from where it was while it walked, 480 blocks off at first. Only
         // the frames after the walk are held to them.
         let after_the_walk = ReloadReport {
-            rows: report.rows.iter().filter(|r| r.t >= WALK).copied().collect(),
+            rows: report
+                .rows
+                .iter()
+                .filter(|r| r.t >= WALK)
+                .copied()
+                .collect(),
             ..report.clone()
         };
         assert_no_hole_in_the_far_band(&after_the_walk);
