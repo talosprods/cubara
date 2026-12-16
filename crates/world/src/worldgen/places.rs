@@ -165,10 +165,21 @@ pub(crate) fn pits(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
 /// has one, else the steepest slope that has 40, 20 or 10 blocks of relief
 /// within 64.
 pub(crate) fn mountain(gen: &WorldGen) -> (i32, i32) {
+    // Dry for 96 blocks each way: the windows of nodes the tests count in are
+    // up to 128 wide, and a seabed's top is soil by the owner's rule.
+    let dry = |x: i32, z: i32| {
+        (-96..=96).step_by(32).all(|dz| {
+            (-96..=96)
+                .step_by(32)
+                .all(|dx| gen.surface_height(x + dx, z + dz) > SEA_LEVEL + 6)
+        })
+    };
     cliff(gen, 32, 250, 5)
-        .or_else(|| steep_place(gen, 128, 40))
-        .or_else(|| steep_place(gen, 128, 20))
-        .or_else(|| steep_place(gen, 128, 10))
+        .or_else(|| {
+            [40, 20, 10].into_iter().find_map(|min| {
+                rings(128, 150).find(|&(x, z)| dry(x, z) && relief(gen, x, z) >= min)
+            })
+        })
         .expect("ground that rises")
 }
 
@@ -245,13 +256,17 @@ mod probe {
     fn probe_continent() {
         let seed = crate::worldgen::tests::DEFAULT_TEST_SEED;
         let blocks = crate::worldgen::tests::tree_blocks();
-        let mut kept: Vec<(f64, u64, i32, i32, i32, i32)> = vec![];
+        let mut kept: Vec<(i32, u64, i32, i32, i32, i32, bool)> = vec![];
         let (mut dry, mut gentle, mut nopit, mut high) = (0, 0, 0, 0);
         let n: u64 = std::env::var("CONTINENTS")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(300);
-        for k in 0..n {
+            .unwrap_or(100);
+        let first: u64 = std::env::var("FIRST")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        for k in first..first + n {
             let mix = if k == 0 {
                 0
             } else {
@@ -275,21 +290,19 @@ mod probe {
                     hi = hi.max(h);
                 }
             }
-            if hi - lo > 16 {
-                continue;
-            }
-            gentle += 1;
-            if !(-32..=32).step_by(8).all(|dz| {
+            let nopit_here = (-32..=32).step_by(8).all(|dz| {
                 (-32..=32).step_by(8).all(|dx| {
                     let c = gen.column(dx, dz);
                     c.top == c.surface
                 })
-            }) {
+            });
+            gentle += (hi - lo <= 16) as i32;
+            nopit += nopit_here as i32;
+            if hi - lo > 40 {
                 continue;
             }
-            nopit += 1;
             let (mut sea, mut tall) = (f64::MAX, i32::MIN);
-            for (x, z) in rings(250, 100) {
+            for (x, z) in rings(500, 50) {
                 let h = gen.surface_height(x, z);
                 let d = ((x as f64) * (x as f64) + (z as f64) * (z as f64)).sqrt();
                 if h < SEA_LEVEL {
@@ -297,21 +310,40 @@ mod probe {
                 }
                 tall = tall.max(h - h0);
             }
-            if tall < 600 {
-                continue;
-            }
-            high += 1;
+            high += (tall >= 600) as i32;
             let trees = (-6..=6)
                 .flat_map(|cz| (-6..=6).map(move |cx| (cx, cz)))
                 .filter(|&(cx, cz)| gen.tree_site(cx, cz, blocks).is_some())
                 .count() as i32;
-            kept.push((sea, mix, h0, hi - lo, tall, trees));
+            kept.push((hi - lo, mix, h0, sea as i32, tall, trees, nopit_here));
         }
-        kept.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        eprintln!("of {n} mixes: dry {dry}, gentle {gentle}, no pit {nopit}, mountains {high}");
-        for (sea, mix, h0, relief, tall, trees) in kept.iter().take(12) {
-            eprintln!("mix {mix:#018x}: sea {sea:.0}, start {h0}, relief {relief}, highest {tall} over, trees in 169 chunks {trees}");
+        kept.sort();
+        eprintln!("of {n} mixes from {first}: dry {dry}, relief <= 16 {gentle}, no pit {nopit}; kept (relief <= 40) {}, with mountains {high}", kept.len());
+        for (relief, mix, h0, sea, tall, trees, nopit) in kept.iter().take(14) {
+            eprintln!("mix {mix:#018x}: relief in 256 {relief}, start {h0}, sea {sea}, highest {tall} over, trees in 169 chunks {trees}, no pit {nopit}");
         }
+    }
+
+    #[test]
+    #[ignore]
+    fn probe_window() {
+        let gen = WorldGen::new(crate::worldgen::tests::DEFAULT_TEST_SEED);
+        let (mx, mz) = mountain(&gen);
+        let (ox, oz) = (mx.div_euclid(32) * 32, mz.div_euclid(32) * 32);
+        let (mut lo, mut hi, mut steps) = (i32::MAX, i32::MIN, 0);
+        for z in oz..oz + 32 {
+            for x in ox..ox + 32 {
+                let h = gen.surface_height(x, z);
+                lo = lo.min(h);
+                hi = hi.max(h);
+                steps += (gen.surface_height(x + 1, z) != h) as i32;
+            }
+        }
+        eprintln!("mountain {mx},{mz}; window {ox},{oz}: heights {lo}..{hi}, {steps} columns with a step along x; relief {}", relief(&gen, mx, mz));
+        let row: Vec<i32> = (0..40)
+            .map(|k| gen.surface_height(ox + k * 2, oz))
+            .collect();
+        eprintln!("a row every 2 blocks: {row:?}");
     }
 
     #[test]

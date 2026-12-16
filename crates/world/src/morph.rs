@@ -624,7 +624,16 @@ mod tests {
                         level,
                         [
                             x.div_euclid(extent),
-                            column.top.div_euclid(extent),
+                            // The node the *cell* over the pit stands in: a
+                            // coarse cell's top is the mean of its columns,
+                            // which a small pit leaves above its floor.
+                            snapshot
+                                .cell_surface_height(
+                                    x.div_euclid(1 << level) << level,
+                                    z.div_euclid(1 << level) << level,
+                                    1 << level,
+                                )
+                                .div_euclid(extent),
                             z.div_euclid(extent),
                         ],
                     ));

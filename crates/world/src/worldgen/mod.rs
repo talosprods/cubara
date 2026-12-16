@@ -4105,15 +4105,23 @@ pub(crate) mod tests {
             b if b == blocks.stone => GroundLayer::Stone,
             other => panic!("a coarse cell of {other:?}"),
         };
-        for (_, gen) in worlds() {
-            let (mx, mz) = places::mountain(&gen);
-            for ((step, v), allowed) in [(2, 1), (4, 1), (8, 4)].into_iter().zip(SHARE) {
-                let size = 16 * step;
+        for ((step, v), allowed) in [(2, 1), (4, 1), (8, 4)].into_iter().zip(SHARE) {
+            let size = 16 * step;
+            // Level 0's faces per layer, and the same faces filed under the
+            // layer the cell that stands for them wears.
+            let (mut level0, mut coarse) = ([0u64; 3], [0u64; 3]);
+            let (mut bare, mut reach, mut tops, mut walls) = (0u32, 0u32, 0u32, 0u32);
+            // Each world's mountain, found by rule: the exact comparison
+            // holds on both; the counts that tell the rules apart (steep
+            // faces, soil) are of both worlds together, the rock world's
+            // cliffs giving what the game's smooth slopes cannot.
+            for (name, gen) in worlds() {
+                let (mx, mz) = places::mountain(&gen);
+                eprintln!(
+                    "{name}: the mountain at ({mx}, {mz}), relief {}",
+                    places::relief(&gen, mx, mz)
+                );
                 let (ox, oz) = (mx.div_euclid(size) * size, mz.div_euclid(size) * size);
-                // Level 0's faces per layer, and the same faces filed under the
-                // layer the cell that stands for them wears.
-                let (mut level0, mut coarse) = ([0u64; 3], [0u64; 3]);
-                let (mut bare, mut reach, mut tops, mut walls) = (0u32, 0u32, 0u32, 0u32);
                 let mut nodes = std::collections::BTreeMap::new();
                 for lz in 0..Chunk::SIZE as i32 {
                     for lx in 0..Chunk::SIZE as i32 {
@@ -4135,7 +4143,7 @@ pub(crate) mod tests {
                         for (c, around) in &columns {
                             for n in around {
                                 for row in n.surface + 1..=c.top {
-                                    all[WorldGen::ground_layer(c.surface - row) as usize] += 1;
+                                    all[WorldGen::layer_at(c.surface, row) as usize] += 1;
                                 }
                             }
                         }
@@ -4163,9 +4171,12 @@ pub(crate) mod tests {
                                 let at = format!("step {step} cell ({x0}, {y}, {z0})");
                                 if top < y + v {
                                     if !gen.a_pit_under_shows(x0, z0, step, block, blocks) {
+                                        // Grass, or soil where the top is under the
+                                        // sea (the owner's rule, #350: no grass on
+                                        // a seabed).
                                         assert_eq!(
                                             wears,
-                                            GroundLayer::Surface,
+                                            WorldGen::layer_at(top, top),
                                             "{at}: the top cell"
                                         );
                                     }
@@ -4179,7 +4190,7 @@ pub(crate) mod tests {
                                 for row in y..y + v {
                                     for (c, around) in &columns {
                                         if row <= c.top {
-                                            let layer = WorldGen::ground_layer(c.surface - row);
+                                            let layer = WorldGen::layer_at(c.surface, row);
                                             for n in around {
                                                 here[layer as usize] += (n.surface < row) as u64;
                                                 pit[layer as usize] +=
@@ -4258,7 +4269,7 @@ pub(crate) mod tests {
                                         .map(|(_, c)| c.surface);
                                     assert_eq!(
                                         wears,
-                                        WorldGen::ground_layer(reaches.unwrap_or(top) - row),
+                                        WorldGen::layer_at(reaches.unwrap_or(top), row),
                                         "{at}: no level-0 face at these rows"
                                     );
                                     bare += 1;
@@ -4276,33 +4287,37 @@ pub(crate) mod tests {
                         }
                     }
                 }
-                let total: u64 = level0.iter().sum();
-                let share = |n: u64| n as f64 / total as f64;
-                println!(
+            }
+            let total: u64 = level0.iter().sum();
+            let share = |n: u64| n as f64 / total as f64;
+            println!(
                 "step {step}: {total} faces, level 0 {:.3?}, the cells {:.3?}; {bare} cells with none, {reach} under their lowest column, {walls} on a pit's wall, {tops} top cells",
                 level0.map(share),
                 coarse.map(share)
             );
-                assert!(
-                    total > 1000,
-                    "step {step}: only {total} faces on this mountain"
-                );
-                assert!(
-                share(level0[GroundLayer::Soil as usize]) > 0.2,
+            assert!(
+                total > 1000,
+                "step {step}: only {total} faces on this mountain"
+            );
+            assert!(
+                // **Chosen, not derived**: a count, not the old share of 0.2
+                // -- the rock world's cliffs are tall and mostly stone, so a
+                // share depends on how tall; the soil faces there are still
+                // hundreds, and the share of each layer is held below.
+                level0[GroundLayer::Soil as usize] > 100,
                 "step {step}: this mountain's faces are not soil enough to tell the rules apart"
             );
+            assert!(
+                bare > 0 && reach > 0 && tops > 0 && walls > 0,
+                "step {step}: {bare}, {reach}, {tops}, {walls}"
+            );
+            for (layer, (a, b)) in level0.into_iter().zip(coarse).enumerate() {
                 assert!(
-                    bare > 0 && reach > 0 && tops > 0 && walls > 0,
-                    "step {step}: {bare}, {reach}, {tops}, {walls}"
+                    (share(a) - share(b)).abs() <= allowed,
+                    "step {step}, layer {layer}: {:.3} of level 0's faces, {:.3} of the cells'",
+                    share(a),
+                    share(b)
                 );
-                for (layer, (a, b)) in level0.into_iter().zip(coarse).enumerate() {
-                    assert!(
-                        (share(a) - share(b)).abs() <= allowed,
-                        "step {step}, layer {layer}: {:.3} of level 0's faces, {:.3} of the cells'",
-                        share(a),
-                        share(b)
-                    );
-                }
             }
         }
     }
@@ -4355,26 +4370,40 @@ pub(crate) mod tests {
             // carved row that level 0 seals a block of stays ground.)
             for (_, gen) in &worlds {
                 let (bx, bz) = places::dry_land(gen);
-                // Two node columns a world: the cost is every cell's neighbours.
-                // Node columns: two a world at steps 2 and 4; one at 8, whose
-                // cells each look at sixty-four columns.
-                let columns: &[(i32, i32)] = if step == 8 {
-                    &[(0, 0)]
-                } else {
-                    &[(0, 0), (-384, 256)]
-                };
+                let columns: &[(i32, i32)] =
+                    &[(0, 0), (-384, 256), (512, 128), (-768, -640), (1024, -128)];
                 for &(ox, oz) in columns {
                     let (ox, oz): (i32, i32) = ((bx + ox) / size * size, (bz + oz) / size * size);
                     let ground = gen.surface_height(ox, oz).div_euclid(size) * size;
                     for oy in [ground - size, ground] {
+                        // The generator of this case reads a tile over the node
+                        // and a margin (as a node job does), and what it is
+                        // asked twice it answers from a map for the case.
+                        let gen = &gen.tiled(
+                            [ox - 4 * step, oz - 4 * step],
+                            [ox + size + 4 * step, oz + size + 4 * step],
+                        );
+                        let tops = std::cell::RefCell::new(std::collections::HashMap::new());
+                        let column_top = |x: i32, z: i32| {
+                            *tops
+                                .borrow_mut()
+                                .entry((x, z, 1))
+                                .or_insert_with(|| gen.column_top(x, z))
+                        };
+                        let cell_top = |x: i32, z: i32, w: i32| {
+                            *tops
+                                .borrow_mut()
+                                .entry((x, z, w))
+                                .or_insert_with(|| gen.cell_top(x, z, w))
+                        };
                         let node = gen.generate_aniso([ox, oy, oz], step, v, blocks);
                         for lz in 0..Chunk::SIZE {
                             for lx in 0..Chunk::SIZE {
                                 let (x0, z0) = (ox + lx as i32 * step, oz + lz as i32 * step);
-                                let top = gen.cell_top(x0, z0, step);
+                                let top = cell_top(x0, z0, step);
                                 let columns: Vec<(i32, i32, i32)> = (0..step * step)
                                     .map(|k| (x0 + k % step, z0 + k / step))
-                                    .map(|(x, z)| (x, z, gen.column_top(x, z)))
+                                    .map(|(x, z)| (x, z, column_top(x, z)))
                                     .collect();
                                 let peak = columns.iter().map(|c| c.2).max().unwrap();
                                 for ly in 0..node.dims()[1] {
@@ -4410,10 +4439,9 @@ pub(crate) mod tests {
                                     // over it -- beside it, inside it, or over it.
                                     let highest = (y + v - 1).min(top);
                                     let unroofs = |cx: i32, cz: i32, cw: i32, r: i32| {
-                                        gen.cell_top(cx, cz, cw) < r
-                                            && (0..cw * cw).any(|k| {
-                                                gen.column_top(cx + k % cw, cz + k / cw) >= r
-                                            })
+                                        cell_top(cx, cz, cw) < r
+                                            && (0..cw * cw)
+                                                .any(|k| column_top(cx + k % cw, cz + k / cw) >= r)
                                     };
                                     let holding = |x: i32, z: i32, cw: i32, r: i32| {
                                         unroofs(x.div_euclid(cw) * cw, z.div_euclid(cw) * cw, cw, r)
