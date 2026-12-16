@@ -26,10 +26,14 @@
 //! none anywhere; adding it only beside rivers would draw a zone), and the
 //! volcano cone (the prototype's `ac`).
 
-use super::hydro::{Near, KM2};
+use std::sync::Arc;
+
+use super::hydro::{Hydro, Near, KM2};
+use super::map::maps::{Maps, Steep};
 use super::map::node::wet_state;
 use super::map::rivers::river_width;
 use super::map::rock::Stack;
+use super::map::steepness::Steepness;
 
 /// How far from a column a line segment can still pull its ground down, blocks.
 /// The prototype reaches 3 node cells for a brook and `d > 3` only for wide
@@ -127,7 +131,7 @@ impl Reach {
     /// This reach read at a steepness `sv` (blocks climbed per block walked at the
     /// column's 32-block cell, map level 3): the prototype's per segment `r2` and
     /// `ci`, the two numbers the cheapest point of the climb needs.
-    pub fn climb(&self, sv: f64) -> Climb<'_> {
+    pub fn climb(&self, sv: f64) -> Climb {
         let slope = self
             .segs
             .iter()
@@ -138,17 +142,14 @@ impl Reach {
                 (r * r, 1.0 / (1.0 - k * k))
             })
             .collect();
-        Climb {
-            reach: self,
-            sv,
-            slope,
-        }
+        Climb { sv, slope }
     }
 }
 
-/// A [`Reach`] at the steepness of one 32-block cell.
-pub struct Climb<'a> {
-    reach: &'a Reach,
+/// The steepness of one 32-block cell and what it makes of every segment of a
+/// [`Reach`] (made by [`Reach::climb`] and read with the same reach).
+#[derive(Clone, Debug)]
+pub struct Climb {
     sv: f64,
     slope: Vec<(f64, f64)>,
 }
@@ -174,7 +175,7 @@ pub struct Raised {
     pub nearest_level: f64,
 }
 
-impl Climb<'_> {
+impl Reach {
     /// The column `(x, z)`: the plane `t` (blocks above the sea) taken down to
     /// the climb from the lines in reach; a river's channel at its bed and
     /// its water in it; the bank beside a channel never under the water.
@@ -184,7 +185,14 @@ impl Climb<'_> {
     /// does.
     ///
     /// A plane under the sea (`t < 0`) is the sea floor and no river is cut in it.
-    pub fn column(&self, x: f64, z: f64, t: f64, rock: Option<(&Stack, i64)>) -> Raised {
+    pub fn column(
+        &self,
+        climb: &Climb,
+        x: f64,
+        z: f64,
+        t: f64,
+        rock: Option<(&Stack, i64)>,
+    ) -> Raised {
         let none = Raised {
             ground: t,
             water: None,
@@ -193,12 +201,12 @@ impl Climb<'_> {
             near: f64::MAX,
             nearest_level: 0.0,
         };
-        if t < 0.0 || self.reach.segs.is_empty() {
+        if t < 0.0 || self.segs.is_empty() {
             return none;
         }
         let (mut up, mut near, mut rl, mut hw, mut dir, mut dry) =
             (f64::MAX, f64::MAX, 0.0, 0.0, 0u8, false);
-        for (s, &(r2, ci)) in self.reach.segs.iter().zip(&self.slope) {
+        for (s, &(r2, ci)) in self.segs.iter().zip(&climb.slope) {
             let (px, pz) = (x - s.x, z - s.z);
             let a = px * s.dx + pz * s.dz;
             let q2 = (px * px + pz * pz - a * a).max(0.0);
@@ -212,7 +220,7 @@ impl Climb<'_> {
             // further down, the steeper the line.
             let b = (a + (r2 + q2 * (ci - 1.0)).sqrt()).clamp(0.0, s.len);
             let e = ((q2 + (a - b) * (a - b)).sqrt() - s.hw).max(0.0);
-            let cost = BANK_LIFT + BANK_RISE * self.sv * e * e / (e + s.e0);
+            let cost = BANK_LIFT + BANK_RISE * climb.sv * e * e / (e + s.e0);
             let line = s.h - s.g * b;
             let p = match rock {
                 None => line + cost,
@@ -324,6 +332,108 @@ pub fn blocks(r: &Raised) -> Blocks {
     }
 }
 
+/// The rivers over an area of columns: the segments within [`PAD`] of it, and the
+/// steepness of every 32-block cell it touches, made once (**one query per
+/// tile**: [`Hydro::near_area`], never per column).
+pub struct Rivers {
+    maps: Arc<Maps>,
+    reach: Reach,
+    /// The cells of 32 x 32 blocks over the area: the first one's indices, the
+    /// width, and the climb of each.
+    cell0: [i32; 2],
+    cells: [usize; 2],
+    climbs: Vec<Climb>,
+    steep: <Steep as Steepness>::Near,
+}
+
+/// Blocks per cell of the steepness the climb reads (map level 3's spacing).
+const CELL: i32 = 32;
+
+impl Rivers {
+    /// The rivers over the columns `[min, max]` (blocks, inclusive), asked of
+    /// `near`, which the caller keeps from tile to tile.
+    pub fn over(maps: &Arc<Maps>, near: &mut Near, min: [i32; 2], max: [i32; 2]) -> Self {
+        let hydro = Hydro::new(maps.clone());
+        hydro.near_area(
+            [f64::from(min[0]) - PAD, f64::from(min[1]) - PAD],
+            [f64::from(max[0] + 1) + PAD, f64::from(max[1] + 1) + PAD],
+            0,
+            near,
+        );
+        let mut reach = Reach::default();
+        reach.fill(near);
+        let (c0, c1) = (
+            [min[0].div_euclid(CELL), min[1].div_euclid(CELL)],
+            [max[0].div_euclid(CELL), max[1].div_euclid(CELL)],
+        );
+        let cells = [(c1[0] - c0[0] + 1) as usize, (c1[1] - c0[1] + 1) as usize];
+        let steep_s = maps.steepness();
+        let steep = steep_s.near(
+            [f64::from(c0[0] * CELL), f64::from(c0[1] * CELL)],
+            [f64::from((c1[0] + 1) * CELL), f64::from((c1[1] + 1) * CELL)],
+        );
+        let mut climbs = Vec::new();
+        if !reach.is_empty() {
+            for cz in 0..cells[1] as i32 {
+                for cx in 0..cells[0] as i32 {
+                    // The cell's middle, coast 1.0: the prototype's own call.
+                    let (mx, mz) = (
+                        f64::from((c0[0] + cx) * CELL) + f64::from(CELL) / 2.0,
+                        f64::from((c0[1] + cz) * CELL) + f64::from(CELL) / 2.0,
+                    );
+                    climbs.push(reach.climb(steep_s.steep(&steep, 3, mx, mz, 1.0)));
+                }
+            }
+        }
+        Self {
+            maps: maps.clone(),
+            reach,
+            cell0: c0,
+            cells,
+            climbs,
+            steep,
+        }
+    }
+
+    /// No line within reach of the area: nothing here changes any column.
+    pub fn is_empty(&self) -> bool {
+        self.reach.is_empty()
+    }
+
+    /// The column `(x, z)`, whose plane (the maps' ground) is `plane`, 1/256 block
+    /// above the sea, in blocks; `None` where the rivers change nothing (no
+    /// line in reach, or the ground the plane's own to the bit), so that a column
+    /// no river touches is the one the maps give.
+    pub fn column(&self, x: i32, z: i32, plane: i32) -> Option<(Raised, Blocks)> {
+        if self.reach.is_empty() {
+            return None;
+        }
+        let (i, j) = (
+            x.div_euclid(CELL) - self.cell0[0],
+            z.div_euclid(CELL) - self.cell0[1],
+        );
+        assert!(
+            i >= 0 && j >= 0 && (i as usize) < self.cells[0] && (j as usize) < self.cells[1],
+            "a column outside the area the rivers were asked for"
+        );
+        let climb = &self.climbs[j as usize * self.cells[0] + i as usize];
+        let steep = self.maps.steepness();
+        let (fx, fz) = (f64::from(x), f64::from(z));
+        let t = f64::from(plane) / 256.0;
+        let rock = steep.rock().map(|stack| {
+            (
+                stack,
+                i64::from(steep.tilt(&self.steep, 3, fx, fz)),
+            )
+        });
+        let r = self.reach.column(climb, fx, fz, t, rock);
+        if r.water.is_none() && r.ground.to_bits() == t.to_bits() {
+            return None;
+        }
+        Some((r, blocks(&r)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -355,7 +465,7 @@ mod tests {
         let reach = Reach::default();
         let climb = reach.climb(0.3);
         for t in [-3.5, 0.0, 0.3, 17.123_456, 400.0] {
-            let r = climb.column(5.0, 9.0, t, None);
+            let r = reach.column(&climb, 5.0, 9.0, t, None);
             assert_eq!(r.ground.to_bits(), t.to_bits());
             assert_eq!(r.water, None);
         }
@@ -365,7 +475,7 @@ mod tests {
     fn a_column_on_the_channel_is_water_over_a_bed() {
         let reach = river(30.0, 0.002, 4.0, 10, 0.0);
         let climb = reach.climb(0.3);
-        let r = climb.column(100.0, 1.0, 60.0, None);
+        let r = reach.column(&climb, 100.0, 1.0, 60.0, None);
         let level = 30.0 - 0.002 * 100.0;
         assert_eq!(r.water, Some(level));
         assert!((r.ground - (level - 0.6 - 0.35 * 2.0)).abs() < 1e-9);
@@ -439,7 +549,7 @@ mod tests {
             for xi in 0..600 {
                 for zi in -30..=30 {
                     let (x, z) = (50.0 + xi as f64 * 0.7, zi as f64);
-                    let r = climb.column(x, z, 80.0, None);
+                    let r = reach.column(&climb, x, z, 80.0, None);
                     if r.water.is_some() || r.near >= 28.0 {
                         continue;
                     }
