@@ -300,6 +300,7 @@ pub fn far_faces_of(faces: &[far::Face]) -> Vec<FarFace> {
             mix: f.mix,
             open: f.open,
             trees: f.trees,
+            water: f.water,
         })
         .collect()
 }

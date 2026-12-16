@@ -116,7 +116,20 @@ pub struct FarFace {
     /// is tinted by stand where they are not drawn one by one
     /// (`crate::far_trees`, issue #433 item 1). Zero for a wall.
     pub trees: u8,
+    /// **The face is water** (issue #342; `cubara_world::far::Face::water`):
+    /// the top of a quad of water, or a side of one. `top` is then where
+    /// the water stands -- the `y` of its highest block -- and the face's
+    /// upper edge is drawn [`WATER_SURFACE`] above it; it shows the water's
+    /// colour ([`face_colour`]) whatever `mix` says.
+    pub water: bool,
 }
+
+/// How far above where it stands a face of water is drawn, in blocks: the
+/// top of its highest block of water, less the drop the voxels draw a water
+/// surface with (`cubara_voxel::WATER_SURFACE_DROP_16THS`, `water.wgsl`) --
+/// so the far terrain's water lies where the voxels' does. `far.wgsl`'s
+/// `WATER_SURFACE`.
+pub const WATER_SURFACE: f32 = (16 - cubara_voxel::WATER_SURFACE_DROP_16THS) as f32 / 16.0;
 
 /// One corner of a [`FarFace`]: what `far.wgsl` is handed per vertex.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,6 +147,8 @@ pub struct FarVertex {
     pub border: bool,
     /// How many quads the face runs: a wall along its line, a top along x.
     pub run: u8,
+    /// The face is water ([`FarFace::water`]).
+    pub water: bool,
 }
 
 /// The heights a face can carry: 18 bits, biased.
@@ -143,15 +158,18 @@ pub const FAR_MAX_RISE: u32 = 16_383;
 
 impl FarVertex {
     /// The corner's height, in blocks, in a patch whose skirt is `skirt`
-    /// deep: the face's top, but for a wall's lower corners.
+    /// deep: the face's top -- and for water its surface, [`WATER_SURFACE`]
+    /// above that -- but for a wall's lower corners, which hang the step
+    /// and the skirt below the top itself.
     pub fn y(&self, skirt: f32) -> f32 {
         let low = self.dir != FarDir::Top && self.corner & 2 == 0;
-        let drop = if low {
-            self.rise as f32 + if self.border { skirt } else { 0.0 }
+        if low {
+            self.top as f32 - self.rise as f32 - if self.border { skirt } else { 0.0 }
+        } else if self.water {
+            self.top as f32 + WATER_SURFACE
         } else {
-            0.0
-        };
-        self.top as f32 - drop
+            self.top as f32
+        }
     }
 
     /// The direction `face.wgsl`'s `CRACK_SEAL` moves this corner in: out of
@@ -190,7 +208,7 @@ impl FarFace {
     }
 
     /// The three words `far.wgsl` unpacks: `i0:6 j0:6 i1:6 j1:6 dir:3
-    /// border:1`, then `top + 131072 : 18, rise : 14`, then `surface:8
+    /// border:1 water:1`, then `top + 131072 : 18, rise : 14`, then `surface:8
     /// soil:8 open:8 trees:8`. A height or a step beyond what fits is clamped -- the
     /// terrain's own range is a small part of either (the app asserts it,
     /// `far_streaming`).
@@ -203,7 +221,8 @@ impl FarFace {
                 | (self.i1 as u32) << 12
                 | (self.j1 as u32) << 18
                 | (self.dir as u32) << 24
-                | (self.border as u32) << 27,
+                | (self.border as u32) << 27
+                | (self.water as u32) << 28,
             (top - FAR_TOP_RANGE.start()) as u32 | rise << 18,
             self.mix[0] as u32
                 | (self.mix[1] as u32) << 8
@@ -222,6 +241,7 @@ impl FarFace {
             j1: six(18),
             dir: FarDir::ALL[((w0 >> 24) & 0x7) as usize],
             border: (w0 >> 27) & 1 != 0,
+            water: (w0 >> 28) & 1 != 0,
             top: (w1 & 0x3_FFFF) as i32 + FAR_TOP_RANGE.start(),
             rise: w1 >> 18,
             mix: [(w2 & 0xFF) as u8, ((w2 >> 8) & 0xFF) as u8],
@@ -251,6 +271,7 @@ impl FarFace {
             rise: self.rise,
             border: self.border,
             run: if wall && self.dir.faces_x() { dj } else { di } as u8,
+            water: self.water,
         }
     }
 
@@ -271,6 +292,7 @@ impl FarFace {
             rise: self.rise,
             border: self.border,
             run,
+            water: self.water,
         };
         let (i0, j0, i1, j1) = (self.i0, self.j0, self.i1, self.j1);
         match self.dir {
@@ -322,7 +344,15 @@ pub const QUAD_INDICES: [u16; 6] = [0, 2, 1, 1, 2, 3];
 /// quad (`cubara_world::far::QuadGround`, issue #423 decision 2), not what
 /// the wall's height would suggest; a top's is the surface block, or the
 /// floor of a pit level 0 shows from above there (`WorldGen::top_layer`).
+///
+/// **A face of water is the water's colour** (issue #342): the mean of the
+/// texture the voxels' water wears, top and sides alike. Lit and hazed as
+/// every far face is, that is what `water.wgsl` gives the voxels' water
+/// where its alpha has reached 1 -- at the join, where the two meet.
 pub fn face_colour(materials: &Materials, face: &FarFace) -> Vec3 {
+    if face.water {
+        return materials.water;
+    }
     let shown = if face.dir == FarDir::Top {
         materials.top
     } else {
@@ -439,6 +469,7 @@ pub fn ground_materials_in(soil_depth: f32, palette: &crate::materials::Palette)
         side: mean("grass_side", p.side),
         soil: mean("soil", p.soil),
         stone: mean("stone", p.stone),
+        water: mean("water", p.water),
         soil_depth,
     }
 }
@@ -449,6 +480,7 @@ const PLACEHOLDER_MATERIALS: Materials = Materials {
     side: Vec3::new(0.3, 0.3, 0.15),
     soil: Vec3::new(0.3, 0.2, 0.1),
     stone: Vec3::new(0.4, 0.4, 0.4),
+    water: Vec3::new(0.1, 0.2, 0.5),
     soil_depth: 3.0,
 };
 
@@ -471,6 +503,8 @@ struct ParamsGpu {
     side_color: [f32; 4],
     soil_color: [f32; 4],
     stone_color: [f32; 4],
+    /// What a face of water shows ([`FarFace::water`]).
+    water_color: [f32; 4],
     /// The far trees' tint of the tops (`crate::far_trees::TintGpu`).
     tint: crate::far_trees::TintGpu,
 }
@@ -498,6 +532,7 @@ impl ParamsGpu {
             side_color: m.side.extend(m.soil_depth).to_array(),
             soil_color: m.soil.extend(1.0).to_array(),
             stone_color: m.stone.extend(1.0).to_array(),
+            water_color: m.water.extend(1.0).to_array(),
             tint: *tint,
         }
     }
@@ -2149,6 +2184,7 @@ mod tests {
             mix,
             open: next(256) as u8,
             trees: if wall { 0 } else { next(256) as u8 },
+            water: next(4) == 0,
         }
     }
 
@@ -2181,6 +2217,7 @@ mod tests {
             mix: [0, 0],
             open: 255,
             trees: 0,
+            water: false,
         };
         assert_eq!(FarFace::unpack(edge.pack()), edge);
         let low = FarFace {
@@ -2201,6 +2238,7 @@ mod tests {
     /// out of -- the side the pipeline does not cull -- and its corners are
     /// where the face is: a top at its height over its rectangle, a wall
     /// from its top down exactly its rise, and a skirt further on the edge.
+    /// A face of water has its upper edge [`WATER_SURFACE`] over its top.
     #[test]
     fn a_face_winds_towards_its_normal_and_spans_what_it_says() {
         let mut next = stream(0x51DE);
@@ -2222,11 +2260,16 @@ mod tests {
             let x = |i: u8| 64.0 + i as f32 * 4.0;
             let z = |j: u8| -128.0 + j as f32 * 4.0;
             let depth = face.rise as f32 + if face.border { 9.0 } else { 0.0 };
-            assert_eq!(
-                lo,
-                Vec3::new(x(face.i0), face.top as f32 - depth, z(face.j0))
-            );
-            assert_eq!(hi, Vec3::new(x(face.i1), face.top as f32, z(face.j1)));
+            // Water lies over where it stands; a wall's foot hangs from
+            // where the face stands, water or not.
+            let surface = face.top as f32 + if face.water { WATER_SURFACE } else { 0.0 };
+            let foot = if face.dir == FarDir::Top {
+                surface
+            } else {
+                face.top as f32 - depth
+            };
+            assert_eq!(lo, Vec3::new(x(face.i0), foot, z(face.j0)));
+            assert_eq!(hi, Vec3::new(x(face.i1), surface, z(face.j1)));
             // And each corner is pushed out of the face, not into it.
             let centre = (lo + hi) / 2.0;
             for (v, at) in face.corners().iter().zip(p) {
@@ -2352,6 +2395,7 @@ mod tests {
             side: Vec3::new(0.3, 0.5, 0.1),
             soil: Vec3::new(0.4, 0.3, 0.2),
             stone: Vec3::splat(0.5),
+            water: Vec3::new(0.1, 0.2, 0.7),
             soil_depth: 3.0,
         };
         let top = unit_top(3, 4, 20);
@@ -2387,6 +2431,129 @@ mod tests {
         assert!((half - 0.52).abs() < 1e-6, "{half}");
     }
 
+    /// **A face of water** (issue #342) is a face with one bit set: it
+    /// stands at its water top, its upper edge is drawn [`WATER_SURFACE`]
+    /// above that -- where the voxels draw their water's surface -- while a
+    /// wall's lower edge hangs from where the water *stands*; and it shows
+    /// the water's colour, top and sides alike, with all its light. The
+    /// shader does the same, by the same constant.
+    #[test]
+    fn a_face_of_water_lies_over_where_it_stands_in_the_waters_colour() {
+        assert_eq!(WATER_SURFACE, 0.875);
+        let top = FarFace {
+            water: true,
+            mix: [0, 0],
+            ..unit_top(3, 4, 20)
+        };
+        let ground = unit_top(3, 4, 20);
+        // The one bit, and nothing else of the three words.
+        assert_eq!(
+            top.pack()[0]
+                ^ FarFace {
+                    water: false,
+                    ..top
+                }
+                .pack()[0],
+            1 << 28
+        );
+        assert_eq!(FarFace::unpack(top.pack()), top);
+        for (v, g) in top.corners().iter().zip(ground.corners()) {
+            assert!(v.water && !g.water);
+            assert_eq!((v.y(5.0), g.y(5.0)), (20.875, 20.0));
+        }
+        for dir in [FarDir::PosX, FarDir::NegX, FarDir::PosZ, FarDir::NegZ] {
+            let wall = FarFace {
+                dir,
+                i1: if dir.faces_x() { 3 } else { 4 },
+                j1: if dir.faces_x() { 5 } else { 4 },
+                rise: 3,
+                border: true,
+                ..top
+            };
+            let (mut upper, mut lower) = (0, 0);
+            for v in wall.corners() {
+                if v.corner & 2 != 0 {
+                    assert_eq!(v.y(5.0), 20.875, "{v:?}");
+                    upper += 1;
+                } else {
+                    // The step and the skirt below where the water stands.
+                    assert_eq!(v.y(5.0), 20.0 - 3.0 - 5.0, "{v:?}");
+                    lower += 1;
+                }
+            }
+            assert_eq!((upper, lower), (2, 2));
+        }
+        // The cull's boxes hold the raised surface; a tile's floor -- the
+        // height under which its tops face away -- is where the water
+        // stands, which errs towards drawing.
+        let cull = PatchCull::of(&stored_order(&[top]), 0.0);
+        let tile = cull.tiles[top.tile()];
+        assert_eq!((tile.lo, tile.hi, tile.floor), (20.875, 20.875, 20.0));
+        let patch = FarPatch {
+            origin: [0, 0],
+            quad: 16.0,
+            faces: &[top],
+            skirt: 0.0,
+        };
+        assert_eq!(patch_box(&patch).max.y, 20.875);
+
+        let m = Materials {
+            top: Vec3::new(0.1, 0.8, 0.1),
+            side: Vec3::new(0.3, 0.5, 0.1),
+            soil: Vec3::new(0.4, 0.3, 0.2),
+            stone: Vec3::splat(0.5),
+            water: Vec3::new(0.1, 0.2, 0.7),
+            soil_depth: 3.0,
+        };
+        assert_eq!(face_colour(&m, &top), m.water);
+        assert_eq!(
+            face_colour(
+                &m,
+                &FarFace {
+                    mix: [255, 0],
+                    ..top
+                }
+            ),
+            m.water
+        );
+        let side = FarFace {
+            dir: FarDir::NegZ,
+            j1: 4,
+            rise: 2,
+            ..top
+        };
+        assert_eq!(face_colour(&m, &side), m.water);
+        assert_eq!(face_open(&top, 0.4), 1.0);
+
+        let wgsl = crate::haze::FAR_WGSL;
+        let surface: f32 = wgsl
+            .lines()
+            .find_map(|l| l.strip_prefix("const WATER_SURFACE: f32 = "))
+            .and_then(|v| v.trim_end_matches(';').parse().ok())
+            .expect("far.wgsl has WATER_SURFACE");
+        assert_eq!(surface, WATER_SURFACE, "far.wgsl's WATER_SURFACE");
+        for line in [
+            // `FarFace::pack`'s bit.
+            "let water = ((word0 >> 28u) & 1u) != 0u;",
+            // `FarVertex::y`.
+            "var y = top + select(0.0, WATER_SURFACE, water);",
+            "y = top - rise - select(0.0, tile.skirt, border);",
+            // `face_colour` and `face_open`.
+            "let colour = select(face_colour(dir, word2) * face_open(word2), params.water_color.rgb, water);",
+            "out.color = shade(sealed, colour, FACE_NORMALS[dir], tint);",
+            "water_color: vec4<f32>,",
+        ] {
+            assert!(wgsl.contains(line), "far.wgsl no longer has: {line}");
+        }
+        // The water's colour is the texture's the voxels' water wears.
+        let game = ground_materials(3.0);
+        assert_eq!(
+            Some(game.water.to_array()),
+            crate::materials::mean_color("water"),
+            "the far water is not the water texture's mean"
+        );
+    }
+
     fn unit_top(i: u8, j: u8, top: i32) -> FarFace {
         FarFace {
             dir: FarDir::Top,
@@ -2400,6 +2567,7 @@ mod tests {
             mix: [255, 0],
             open: 255,
             trees: 0,
+            water: false,
         }
     }
 
@@ -2420,6 +2588,7 @@ mod tests {
                 mix: [0, 0],
                 open: 255,
                 trees: 0,
+                water: false,
             },
         ];
         let b = patch_box(&FarPatch {
@@ -2859,6 +3028,7 @@ mod tests {
                             mix: [0, 0],
                             open: 255,
                             trees: 0,
+                            water: false,
                         };
                         let corners = face.corners();
                         let raw = corners.map(|v| place(&v, (origin, quad, 40.0), None, 0.0));
@@ -2921,6 +3091,7 @@ mod tests {
             mix: [0, 0],
             open: 255,
             trees: 0,
+            water: false,
         };
         let p = face
             .corners()
@@ -3514,6 +3685,7 @@ mod tests {
             mix: [255, 0],
             open: 255,
             trees: 0,
+            water: false,
         };
         let placed = |f: FarFace| {
             f.corners()
