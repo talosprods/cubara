@@ -174,8 +174,7 @@ impl Pool {
         }
         self.renderer.apply_node_updates([], nodes);
         self.renderer.set_water_view(view);
-        let f = sea_frame(&mut self.renderer, self.camera);
-        f
+        sea_frame(&mut self.renderer, self.camera)
     }
 
     /// The unit ray through the middle of pixel `(px, py)`.
