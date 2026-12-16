@@ -7295,6 +7295,27 @@ shared land field and the table of decided cells sit behind a `Mutex`, taken
 when a cell is new to a region. A place outside the `Near` takes the shared
 path and gives the same bits: the area is a speed, never a result.
 
+**The bound over ranges.** What the finer levels can climb above a node depends on
+the place, not on a constant: a plain cell climbs tens of blocks, a young range
+over a thousand. The `Steepness` trait gives `climb_above(near, level, x, z,
+coast)`: the sum over the finer levels `m` of `steep(m) * SPACING[m - 1]`, times
+`REACH` (0.85, chosen, not derived). Map levels 1 and 2 keep it per node, in
+1/16 block, and the `max` of every square of their pyramid is the highest of
+`height + climb`, the `min` the height; a bound that reads single nodes reads
+the same sum. Map level 3 has nothing above it; map level 0 has nodes 16 km
+apart, so a whole range fits between two, and it reads one constant, the sum
+over the steepest table (`TOP`, 1.28 times the young range or ring, 1.95 times
+plain), only for areas wider than 131 km. `REACH` is measured by
+`reach_covers_the_climb_of_the_finer_levels`: over the 24 steepest cells of
+map levels 1 and 2 round the places of three seeds, the least that covers
+the finest ground is 0.45 to 0.68, and `REACH` is 1.25 times the worst.
+`surface_bound_holds` takes areas of 32 to 131,072 blocks round the places of
+three seeds: no sampled surface is outside the bound, and over lowland up to
+16 km wide the bound's top is at most 67 blocks over the sampled top (the limit
+is 128); no lowland area wider than 16 km turned up. Land stands at most 595
+blocks above land within 1,152 blocks (the 20 steepest cells of map level 1
+of two seeds, ground read every 64 blocks; the limit is 1,024).
+
 `downhill` walks to the sea across region borders, so the "lower than the one
 above" tests are also a locality test; worth knowing for the rock.
 
