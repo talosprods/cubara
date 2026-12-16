@@ -7235,5 +7235,17 @@ difference from 12 nodes beyond what was already proved.
 one-off decision of each cell (a few thousand samples of the land field); the
 cells are remembered.
 
-`RangeSteepness` is not `Sync` (its caches are `RefCell`s, like the land field's
-were); the maps-machinery part makes the caches mutexes.
+`RangeSteepness` is `Sync`. A region makes one `Near` over its window (an
+`OnceLock` per plateau cell, each holding the nine cells' candidates); only the
+shared land field and the table of decided cells sit behind a `Mutex`, taken
+when a cell is new to a region. A place outside the `Near` takes the shared
+path and gives the same bits: the area is a speed, never a result.
+
+`downhill` walks to the sea across region borders, so the "lower than the one
+above" tests are also a locality test; worth knowing for the rock.
+
+One finding stays open (draft issue, for #353): a river that was cut down takes
+the rest of its course down with it, without limit. Two windows of a trunk river
+near the sea agree only from a margin of about 74 nodes (70 gives 61/256 block
+of difference). Proposed answer: river water less than one block above the sea
+is drawn at sea level.
