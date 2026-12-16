@@ -103,53 +103,6 @@ fn the_water_is_the_prototypes_on_the_prototypes_climate() {
     }
 }
 
-use std::sync::{Mutex, OnceLock};
-
-/// One builder per land and seed, shared by every test of this file: the regions
-/// are made once (the tests take turns), not once per test.
-fn shared(land: usize, seed: usize) -> &'static Mutex<RegionBuilder<RangeSteepness>> {
-    static B: OnceLock<Vec<Mutex<RegionBuilder<RangeSteepness>>>> = OnceLock::new();
-    let all = B.get_or_init(|| {
-        let mut v = Vec::new();
-        for (_, make) in lands() {
-            for s in SEEDS {
-                v.push(Mutex::new(make(s)));
-            }
-        }
-        v
-    });
-    &all[land * SEEDS.len() + seed]
-}
-
-/// Run `f` over every land and seed with that builder.
-fn each(mut f: impl FnMut(&str, u64, &mut RegionBuilder<RangeSteepness>)) {
-    // The first caller makes the regions of every site, one thread to a builder.
-    static WARM: std::sync::Once = std::sync::Once::new();
-    WARM.call_once(|| {
-        std::thread::scope(|s| {
-            for li in 0..lands().len() {
-                for si in 0..SEEDS.len() {
-                    s.spawn(move || {
-                        let mut b = shared(li, si).lock().unwrap_or_else(|e| e.into_inner());
-                        for (level, rx, rz) in sites(&mut b) {
-                            let _ = ring(&mut b, level, rx, rz);
-                        }
-                    });
-                }
-            }
-        });
-    });
-    for (li, (name, _)) in lands().into_iter().enumerate() {
-        for (si, seed) in SEEDS.into_iter().enumerate() {
-            f(
-                name,
-                seed,
-                &mut shared(li, si).lock().unwrap_or_else(|e| e.into_inner()),
-            );
-        }
-    }
-}
-
 fn is_river(g: &NodeGrid, v: usize) -> bool {
     g.water[v].state != wet_state::NEVER && g.nodes[v].flags & (flag::SEA | flag::BAD) == 0
 }
@@ -168,12 +121,31 @@ fn has_arm(g: &NodeGrid, v: usize, s: u8) -> bool {
 /// The land and sea sites of one seed with their grids, every land: `(land name,
 /// seed, level, rx, rz, grid with a ring of nodes round the region)`.
 fn for_every_site(mut f: impl FnMut(&str, u64, usize, i64, i64, &NodeGrid)) {
-    each(|name, seed, b| {
-        for (level, rx, rz) in sites(b) {
-            let g = ring(b, level, rx, rz);
-            f(name, seed, level, rx, rz, &g);
-        }
+    // One thread to a builder (each test has its own: nothing is shared between
+    // tests, the architecture rule against ambient state), the checks on this thread.
+    type Site = (usize, i64, i64, NodeGrid);
+    let made: Vec<(&str, u64, Vec<Site>)> = std::thread::scope(|sc| {
+        let threads: Vec<_> = lands()
+            .into_iter()
+            .flat_map(|(name, make)| SEEDS.into_iter().map(move |seed| (name, make, seed)))
+            .map(|(name, make, seed)| {
+                sc.spawn(move || {
+                    let mut b = make(seed);
+                    let grids: Vec<Site> = sites(&mut b)
+                        .into_iter()
+                        .map(|(level, rx, rz)| (level, rx, rz, ring(&mut b, level, rx, rz)))
+                        .collect();
+                    (name, seed, grids)
+                })
+            })
+            .collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
     });
+    for (name, seed, grids) in &made {
+        for (level, rx, rz, g) in grids {
+            f(name, *seed, *level, *rx, *rz, g);
+        }
+    }
 }
 
 #[test]
@@ -528,11 +500,11 @@ fn the_same_water_from_two_windows() {
     // One thread to a builder (they are independent).
     let listed = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|sc| {
-        for (li, (name, _)) in lands().into_iter().enumerate() {
-            for (si, seed) in SEEDS.into_iter().enumerate() {
+        for (name, make) in lands() {
+            for seed in SEEDS {
                 let listed = &listed;
                 sc.spawn(move || {
-                    let mut b = shared(li, si).lock().unwrap_or_else(|e| e.into_inner());
+                    let mut b = make(seed);
                     for (level, rx, rz) in sites(&mut b) {
                         if level < 2 && name == "rock" {
                             continue; // no rock on map levels 0 and 1: the plain land's
