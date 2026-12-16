@@ -58,6 +58,7 @@ pub mod node;
 pub mod provisional;
 pub mod region;
 pub mod river_line;
+pub mod rock;
 pub mod seeds;
 pub mod steepness;
 
