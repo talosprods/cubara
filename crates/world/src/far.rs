@@ -28,6 +28,7 @@
 //! their steps fall on the same lines.
 
 use crate::far_trees::FarTree;
+use crate::worldgen::map::maps::lod_level;
 use crate::{TerrainBlocks, WorldGen};
 
 /// Quads along one side of a patch.
@@ -550,6 +551,7 @@ pub fn quad_envelope(gen: &WorldGen, key: PatchKey, i: i32, j: i32) -> i32 {
 /// expensive part of standing in -- 256 column tops a quad at quads of 16 --
 /// kept out of [`generate`] and run by whoever finds a patch is to stand in.
 pub fn envelope_of(gen: &WorldGen, key: PatchKey) -> Vec<i32> {
+    let gen = &patch_gen(gen, key);
     let mut envelope = Vec::with_capacity(PATCH_QUADS * PATCH_QUADS);
     for j in 0..PATCH_QUADS as i32 {
         for i in 0..PATCH_QUADS as i32 {
@@ -712,6 +714,36 @@ pub struct WithTrees {
     pub up_to_level: u32,
 }
 
+/// How far beyond the quads a patch draws (and the tops of its neighbours'
+/// nearest quads) its columns are read, in blocks, besides half a quad: the
+/// footprint offsets, a face's neighbours, a tree's cell. **Chosen, not
+/// derived**; a column outside the view panics, so a test that is short of it
+/// fails loudly.
+const PATCH_READ_MARGIN: i64 = 160;
+
+/// `gen` for the one patch `key`: its surface is the ground the patch's quads
+/// are drawn from ([`WorldGen::lod`]), read from **one view** of the regions
+/// of its area -- a patch of quads of 512 reads map level 2, from 2,048 map
+/// level 1, a handful of regions instead of thousands. The tops, the
+/// envelope, the faces, the top layer and the water of a quad all read it.
+fn patch_gen(gen: &WorldGen, key: PatchKey) -> WorldGen {
+    patch_gen_for(gen, key, key.quad())
+}
+
+/// [`patch_gen`] over the area of `key`, for quads `read` blocks wide: the
+/// patch's own, or the next finer level's, which the error is measured against.
+fn patch_gen_for(gen: &WorldGen, key: PatchKey, read: i64) -> WorldGen {
+    let q = key.quad();
+    let [ox, oz] = key.origin();
+    let m = q / 2 + PATCH_READ_MARGIN;
+    let (lo, hi) = (-q - m, (PATCH_QUADS as i64 + 2) * q + m);
+    gen.lod(
+        read as i32,
+        [(ox + lo) as i32, (oz + lo) as i32],
+        [(ox + hi) as i32, (oz + hi) as i32],
+    )
+}
+
 /// The heights of `key`, from the generator: [`generate_with`] without
 /// trees -- a world drawn as bare ground beyond the voxels.
 pub fn generate(gen: &WorldGen, key: PatchKey) -> PatchHeights {
@@ -728,6 +760,7 @@ pub fn generate(gen: &WorldGen, key: PatchKey) -> PatchHeights {
 /// the answer changes as the patch moves. At `level` 0 a vertex is one
 /// column, taken exactly.
 pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) -> PatchHeights {
+    let gen = &patch_gen(gen, key);
     let q = key.quad();
     let [ox, oz] = key.origin();
     let mut heights = Vec::with_capacity(PATCH_VERTS * PATCH_VERTS);
@@ -767,7 +800,13 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
     let (error_max, error) = if q < 2 {
         (0.0, 0.0)
     } else {
-        finer_gap(gen, &heights, ox, oz, q)
+        // What the finer patch draws there is read from the map level it
+        // reads, which at the two switches is not this patch's own.
+        if lod_level(q as i32 / 2) == lod_level(q as i32) {
+            finer_gap(gen, &heights, ox, oz, q)
+        } else {
+            finer_gap(&patch_gen_for(gen, key, q / 2), &heights, ox, oz, q)
+        }
     };
     let mut patch = PatchHeights {
         key,

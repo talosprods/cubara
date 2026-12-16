@@ -197,6 +197,27 @@ impl Maps {
     /// The regions of map level `level` that the ground of every column in
     /// `[min, max]` (blocks, inclusive) reads, taken once.
     pub fn view(&self, level: usize, min: [i32; 2], max: [i32; 2]) -> View<'_> {
+        self.view_as(MapsRef::Borrowed(self), level, min, max)
+    }
+
+    /// [`view`](Self::view) that owns a share of the maps, so it can be kept in
+    /// a value that outlives the borrow (a `WorldGen` made for one far patch).
+    pub fn view_shared(
+        self: &Arc<Self>,
+        level: usize,
+        min: [i32; 2],
+        max: [i32; 2],
+    ) -> View<'static> {
+        self.view_as(MapsRef::Shared(Arc::clone(self)), level, min, max)
+    }
+
+    fn view_as<'a>(
+        &self,
+        maps: MapsRef<'a>,
+        level: usize,
+        min: [i32; 2],
+        max: [i32; 2],
+    ) -> View<'a> {
         let sp = SPACING[level];
         let node = |v: i32, d: i64| (v as f64 / sp).floor() as i64 + d;
         let (i0, i1) = (node(min[0], -2), node(max[0], 2));
@@ -214,7 +235,7 @@ impl Maps {
             }
         }
         View {
-            maps: self,
+            maps,
             level,
             rx0,
             rz0,
@@ -369,10 +390,27 @@ pub fn wanted(eye: [f64; 2], heading: [f64; 2], reach: f64) -> Vec<RegionKey> {
     out.into_iter().map(|t| t.3).collect()
 }
 
+/// The maps a [`View`] reads its land field and steepness from: borrowed, or a
+/// share of them.
+enum MapsRef<'a> {
+    Borrowed(&'a Maps),
+    Shared(Arc<Maps>),
+}
+
+impl std::ops::Deref for MapsRef<'_> {
+    type Target = Maps;
+    fn deref(&self) -> &Maps {
+        match self {
+            MapsRef::Borrowed(m) => m,
+            MapsRef::Shared(m) => m,
+        }
+    }
+}
+
 /// A rectangle of regions of one map level, held so that columns can be answered
 /// without a lock.
 pub struct View<'a> {
-    maps: &'a Maps,
+    maps: MapsRef<'a>,
     level: usize,
     rx0: i64,
     rz0: i64,

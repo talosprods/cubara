@@ -612,6 +612,22 @@ pub const TOP_RULE: TopRule = if cfg!(feature = "top-rule-max") {
 pub struct WorldGen {
     seed: u64,
     maps: std::sync::Arc<map::maps::Maps>,
+    /// Set on the value [`lod`](Self::lod) makes for one far patch: the
+    /// surface is then the ground that patch's quads are drawn from.
+    lod: Option<std::sync::Arc<LodGround>>,
+}
+
+/// The ground of one far patch: `q` is its quad width, `view` the regions of
+/// the map level `q` reads, taken once for the patch's area (§12.7).
+struct LodGround {
+    q: i32,
+    view: map::maps::View<'static>,
+}
+
+impl std::fmt::Debug for LodGround {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LodGround(q {})", self.q)
+    }
 }
 
 impl PartialEq for WorldGen {
@@ -627,6 +643,22 @@ impl WorldGen {
         Self {
             seed,
             maps: map::maps::Maps::new(seed),
+            lod: None,
+        }
+    }
+
+    /// This generator for the far quads of width `q` over `[min, max]` (blocks,
+    /// inclusive): its surface is the ground those quads are drawn from
+    /// ([`map::maps::Maps::ground_lod`]), read from one view of the regions
+    /// taken now -- no lock per column. Columns outside the area panic.
+    pub fn lod(&self, q: i32, min: [i32; 2], max: [i32; 2]) -> WorldGen {
+        let view = self
+            .maps
+            .view_shared(map::maps::lod_level(q), min, max);
+        WorldGen {
+            seed: self.seed,
+            maps: self.maps.clone(),
+            lod: Some(std::sync::Arc::new(LodGround { q, view })),
         }
     }
 
@@ -654,7 +686,12 @@ impl WorldGen {
     /// [`density`](Self::density)'s solid/air split (before caves) is
     /// measured against. A pure function of `(seed, x, z)` alone (§8.1).
     pub fn surface_height(&self, x: i32, z: i32) -> i32 {
-        SEA_LEVEL + self.maps.ground(x, z).div_euclid(256)
+        let ground = match &self.lod {
+            Some(l) if l.q > 8 => l.view.ground_lod(x, z),
+            Some(l) => l.view.ground(x, z),
+            None => self.maps.ground(x, z),
+        };
+        SEA_LEVEL + ground.div_euclid(256)
     }
 
     /// How much a mountain range raises the column at `(x, z)`: zero outside
