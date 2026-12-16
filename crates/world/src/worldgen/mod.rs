@@ -994,6 +994,15 @@ impl WorldGen {
         }
     }
 
+    /// Whether the cave cell at height `y` of the column `own` stays ground
+    /// because a river's bed or its water is the column's or a neighbour's:
+    /// within `RIVER_SEAL` blocks under the surface (the bed, in a wet column).
+    fn sealed_by_a_river(&self, y: i32, own: Ground, beside: &impl Fn(usize) -> Ground) -> bool {
+        y > own.surface - RIVER_SEAL
+            && self.may_hold_rivers()
+            && (own.flow != 0 || (0..GROUND_DIRECTIONS.len()).any(|d| beside(d).flow != 0))
+    }
+
     /// Whether a river may be in the columns this generator answers for: a tile
     /// asks it of its lines, a generator with no tile has no way to say.
     fn may_hold_rivers(&self) -> bool {
@@ -1566,10 +1575,7 @@ impl WorldGen {
         // No cave opens into a river, its bed or the column beside it: the
         // ground is whole from the bed (the surface of a wet column) down by
         // `RIVER_SEAL` blocks (issue #354). The sea's caves flood as ever.
-        if y > surface - RIVER_SEAL
-            && self.may_hold_rivers()
-            && (own.flow != 0 || (0..GROUND_DIRECTIONS.len()).any(|d| beside(d).flow != 0))
-        {
+        if self.sealed_by_a_river(y, own, beside) {
             return Level0::Ground;
         }
         if wet(own) {
@@ -3728,6 +3734,51 @@ pub(crate) mod tests {
                 }
             }
             eprintln!("{name}: {wet} wet columns read");
+        }
+    }
+
+    /// The seal's decision, on its own (a cave cell cannot be asked for by hand):
+    /// under a wet column, and under a dry one beside it, the cells from the bed
+    /// down `RIVER_SEAL` blocks stay ground; deeper ones, and any beside no river,
+    /// are the cave's.
+    #[test]
+    fn a_cave_cell_by_a_river_is_sealed_to_the_depth_and_no_further() {
+        for (name, gen) in worlds() {
+            let (tile, _) = columns_by_a_river(&gen);
+            let wet = Ground::dry_or_sea(80, Some(80), 3);
+            let dry = Ground::dry_or_sea(82, None, 0);
+            let none = |_: usize| dry;
+            let by = |d: usize| if d == 1 { wet } else { dry };
+            for y in 80 - RIVER_SEAL + 1..=80 {
+                assert!(tile.sealed_by_a_river(y, wet, &none), "{name}: under the water, y {y}");
+            }
+            assert!(!tile.sealed_by_a_river(80 - RIVER_SEAL, wet, &none), "{name}: too deep");
+            for y in 82 - RIVER_SEAL + 1..=82 {
+                assert!(tile.sealed_by_a_river(y, dry, &by), "{name}: beside a river, y {y}");
+                assert!(!tile.sealed_by_a_river(y, dry, &none), "{name}: beside none, y {y}");
+            }
+        }
+    }
+
+    /// No tree grows on a column under river water or in its dry bed, **and the
+    /// same column would grow one were it not for the river** (so that the test
+    /// can tell): over the columns by a river.
+    #[test]
+    fn a_tree_is_refused_on_a_river_column_that_would_otherwise_bear_one() {
+        let blocks = tree_blocks();
+        let oak = blocks.oak.expect("oak");
+        for (name, gen) in worlds() {
+            let (tile, cols) = columns_by_a_river(&gen);
+            let mut would = 0;
+            for &(x, z) in &cols {
+                let g = tile.ground_at(x, z);
+                if g.water.is_none() && !g.dry_bed {
+                    continue;
+                }
+                assert!(!tile.tree_may_grow(x, g.surface, z, false, blocks), "{name}: ({x}, {z})");
+                would += (tile.material_at(x, g.surface, z, g.surface, false, blocks) == oak.grows_on) as u32;
+            }
+            assert!(would > 0, "{name}: no river column that could bear a tree");
         }
     }
 
