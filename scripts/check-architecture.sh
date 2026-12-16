@@ -56,6 +56,19 @@ for d in $SIM_CRATES; do [ -d "$d" ] || continue
     grep -rn --include='*.rs' --exclude='angle.rs' -E "\.(sin|cos|tan|sin_cos|atan2|asin|acos)\(\)" "$d"
 done | report "Rule 1" "floating-point trigonometry in a simulation crate — use cubara_voxel::Angle"
 
+# The same holds for the rest of libm: exp, ln, powf and friends are not
+# rounded identically across platforms either. Worldgen's floats are accepted
+# only because they are plain IEEE + - * /, `sqrt` and `floor`
+# (`docs/PHASE1_ARCHITECTURE.md` §8.5); `sqrt`, `powi` (repeated
+# multiplication), `floor` and `abs` stay allowed. Issue #349.
+# `morph.rs` is the one file left out: its `hypot` is the render-side morph
+# metric (a distance for a blend, never a block or a decision the simulation
+# makes), added after #349 was written; rewriting it as `sqrt` would move the
+# metric by an ulp, a change to the look that is the owner's to make.
+for d in $SIM_CRATES; do [ -d "$d" ] || continue
+    grep -rn --include='*.rs' --exclude='angle.rs' --exclude='morph.rs' -E "\.(exp|exp2|exp_m1|ln|ln_1p|log|log2|log10|powf|cbrt|hypot|sinh|cosh|tanh)\(" "$d"
+done | report "Rule 1" "a non-portable float function (exp, ln, powf, ...) in a simulation crate — IEEE + - * /, sqrt and floor only (PHASE1 §8.5)"
+
 # ── Rule 2 — no ambient state ────────────────────────────────────────────────
 # A system that cannot be instantiated twice cannot be tested in isolation.
 # `tests/common/gpu_lifecycle.rs` is excluded by name: its `static

@@ -1,0 +1,161 @@
+//! The river line of an edge: a smooth curve from the middle of the edge into a
+//! node to the middle of the edge out of it, with a height at every point.
+//!
+//! The map below climbs *from* these lines (§12.3, item 2): each of its nodes
+//! that a line passes takes the point where the lowest line leaves its cell, at
+//! the height the line has there. This is the only place the geometry of a river
+//! is made; the heights are the parent's heights, spread along the line in
+//! proportion to the cost of the climb along it.
+//!
+//! **Lakes** would be a stretch of the line whose cost is zero: a lake takes the
+//! height of its outlet and the river goes on from there. The cost sum below is
+//! where such a stretch would be skipped; nothing of it is built here (#353).
+
+use super::gradient::gradient_noise;
+use super::land::LandField;
+use super::node::{MapNode, KEY_MASK, KEY_SHIFT};
+use super::steepness::Steepness;
+use super::SPACING;
+
+/// A point of a river line.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LinePoint {
+    pub x: f64,
+    pub z: f64,
+    /// Height in 1/256 block.
+    pub h: i64,
+    /// Path length, the low bits of the climb's key.
+    pub s: i64,
+    /// Area drained at this point.
+    pub a: i64,
+}
+
+/// What a line needs to know about the land.
+pub struct LineEnv<'a, S: Steepness> {
+    pub seed: u64,
+    pub land: &'a LandField,
+    pub steep: &'a S,
+}
+
+/// The line of the river from `from` through `node` towards the node it runs to,
+/// on map level `level`, as `steps + 1` points in `out`.
+///
+/// `from` is `None` for a node nothing runs into: the line then starts at the
+/// node itself. `main` says whether `from` is the largest of the nodes running
+/// in; the others keep their own area to the confluence.
+pub fn river_line<S: Steepness>(
+    env: &LineEnv<S>,
+    level: usize,
+    from: Option<&MapNode>,
+    node: &MapNode,
+    main: bool,
+    steps: usize,
+    out: &mut Vec<LinePoint>,
+) {
+    out.clear();
+    let n = node;
+    let (ex, ez) = (n.x + n.mx as f64, n.z + n.mz as f64);
+    let (ax, az, t0, t1, ka, aa, half) = match from {
+        Some(u) => (
+            u.x + u.mx as f64,
+            u.z + u.mz as f64,
+            (u.tx as f64, u.tz as f64),
+            (n.tx as f64, n.tz as f64),
+            u.mid,
+            u.area,
+            steps / 2,
+        ),
+        None => (
+            n.x,
+            n.z,
+            (n.mx as f64, n.mz as f64),
+            (n.tx as f64 * 0.5, n.tz as f64 * 0.5),
+            n.key,
+            n.area * 3 / 20,
+            0,
+        ),
+    };
+    for i in 0..=steps {
+        let t = i as f64 / steps as f64;
+        let (t2, t3) = (t * t, t * t * t);
+        // The Hermite basis.
+        let (a, b, c, d) = (
+            2.0 * t3 - 3.0 * t2 + 1.0,
+            t3 - 2.0 * t2 + t,
+            3.0 * t2 - 2.0 * t3,
+            t3 - t2,
+        );
+        let area = if from.is_none() || main {
+            aa + ((n.area - aa) as f64 * t) as i64
+        } else {
+            aa
+        };
+        let (mut x, mut z) = (
+            a * ax + b * t0.0 + c * ex + d * t1.0,
+            a * az + b * t0.1 + c * ez + d * t1.1,
+        );
+        if level < 3 {
+            // One smooth warp for all lines of a level: they bend together and
+            // cannot cross.
+            let amp = from.map_or(n.amp, |u| u.amp) as f64 * (1.0 - t) + n.amp as f64 * t;
+            let (l, k) = (
+                SPACING[level],
+                amp * if n.flags & super::node::flag::END != 0 {
+                    1.0 - t
+                } else {
+                    1.0
+                },
+            );
+            let (s, u, v) = (env.seed + 400 + level as u64 * 4, x / l, z / l);
+            let wx = 0.085 * gradient_noise(s, u * 2.0, v * 2.0)
+                + 0.04 * gradient_noise(s + 1, u * 4.7, v * 4.7);
+            let wz = 0.085 * gradient_noise(s + 2, u * 2.0, v * 2.0)
+                + 0.04 * gradient_noise(s + 3, u * 4.7, v * 4.7);
+            x += k * l * wx;
+            z += k * l * wz;
+        }
+        out.push(LinePoint {
+            x,
+            z,
+            h: 0,
+            s: 0,
+            a: area,
+        });
+    }
+
+    // Heights: from the key where the line starts to the key where it ends,
+    // spread in proportion to the cost of the climb along each piece.
+    let mut part = |i0: usize, i1: usize, k0: i64, k1: i64| {
+        if i1 <= i0 {
+            return;
+        }
+        let (h0, h1, s0, s1) = (
+            k0 >> KEY_SHIFT,
+            k1 >> KEY_SHIFT,
+            k0 & KEY_MASK,
+            k1 & KEY_MASK,
+        );
+        let mut cum = vec![0.0; i1 - i0 + 1];
+        let mut st = 1.0;
+        for i in i0..i1 {
+            let (p, q) = (out[i], out[i + 1]);
+            let (mx, mz) = ((p.x + q.x) * 0.5, (p.z + q.z) * 0.5);
+            if level <= 1 && (i - i0).is_multiple_of(4) {
+                st = env
+                    .steep
+                    .steep(level, mx, mz, env.land.sample(mx, mz).0.max(0.0));
+            }
+            let l = ((p.x - q.x) * (p.x - q.x) + (p.z - q.z) * (p.z - q.z)).sqrt();
+            cum[i - i0 + 1] = cum[i - i0] + l * st;
+        }
+        let tot = cum[i1 - i0];
+        for i in i0..=i1 {
+            let t = (i - i0) as f64 / (i1 - i0) as f64;
+            let f = if tot > 0.0 { cum[i - i0] / tot } else { t };
+            out[i].h = h0 - ((h0 - h1) as f64 * f) as i64;
+            out[i].s = s0 - ((s0 - s1) as f64 * t) as i64;
+        }
+    };
+    part(0, half, ka, n.key);
+    part(half, steps, n.key, n.mid);
+}

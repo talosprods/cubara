@@ -1146,6 +1146,24 @@ steepest of 64 seeded columns, times 1.25 for a swap (chosen, not derived),
 under the capacity. A capacity derived from the selection, instead of a
 constant held to it, is the lead's follow-up.
 
+**Tried before it, and not adopted.** Before one ground there were two
+prototypes for quieting the band between 160 m and 1 km, where the rings'
+detail layers were plainly visible in play (2026-09-27 to 2026-11-09,
+branches `proto/f6-B`, `-C`, `-D`, `proto/band-b-block-tops` and
+`proto/band-c-far-from-512m`). Their outcome was written down nowhere on
+main until 2026-12-16; the figures are those of the plan of 2026-11-09, not
+measured again.
+
+- **Tile a coarse top face once per block, and always draw its surface
+  block.** On its own it changed nothing the eye could see. The tiling was
+  built later for another reason: it is the rule above.
+- **Drop ring level 3, so that the far terrain starts at 512 m.** It removed
+  19 to 47% of the voxel triangles. The far terrain then showed as a smooth
+  band, which reads less like "every block", the ring edges at 160 and 288 m
+  stayed, and the cost on the M3 had no known sign (between -10% and +15% of
+  a frame). What was done instead is this section, the far terrain on the
+  same ground (§9.9) and the morph across the ring edges.
+
 ### 9.5 What a split node hides: the low flight's hole (PR 2, after its benchmark)
 
 The lead's flight benchmark of PR 2 (M3, 1920 x 1080, 2026-11-21): on the
@@ -6749,9 +6767,11 @@ over most of the view meanwhile (§9.26 gives main's overlap at 2 km).
    from the camera's node, the side going in to its near edge rounded down
    to `FRONTIER_STEP`. The core is the hole as it is, or the camera's node;
    where that lies outside the hole it is the hull of both, and a missing
-   node in the hull holds the hole as it is. The box always holds the cube
-   it replaces (pinned over seeded sets), so the hole is never smaller
-   than before, and never restarts but on a jump.
+   node in the hull holds the hole as it is. The box holds the cube it
+   replaces wherever that cube held the hole as it was, and the hole as it
+   was everywhere else, where the cube stood still (pinned over seeded
+   sets): so the hole is never smaller than before, and never restarts but
+   on a jump.
 
 **What it replaced: rule 5 tried four ways** (release build, GPU, the Mac; one
 to two runs each, counts of frames and pixels, not timings). Rule 5 was
@@ -6985,7 +7005,8 @@ down, how much land drains through it. Three things follow:
 - **No river can run uphill, stop or loop.**
 - **Both sides of a ridge agree on its height.** A ridge is where two climbs
   meet, in one computation. Growing terrain from a river tree failed elsewhere
-  on exactly this point (`PROPOSAL_CLIMATE.md` §2.2a).
+  on exactly this point (`PROPOSAL_CLIMATE.md` §2.2a;
+  `RESEARCH_RIVERS.md` has the sources and the ways that were compared).
 - **It is the end state of uplift against erosion**, in which a river's slope
   falls with the land it drains (about `area^-0.4`). The owner would like "a
   whole geology through time" and feared it would be too much; this is where
@@ -7033,7 +7054,9 @@ down, how much land drains through it. Three things follow:
    `+ − × /`, `sqrt` and `floor` only.
 6. **Regions are made on background workers**, ahead of the way the player
    moves and nearest first; a frame never waits for one. The cache is an
-   accelerator only (§3). Estimate, from the costs above and the distances of
+   accelerator only (§3). A patch or chunk whose region is not made yet is not
+   started: its coarser parent stays drawn, and that one is there because it
+   needs coarser maps only, which are made first (#350 decision 11). Estimate, from the costs above and the distances of
    §12.7: a cold start over the whole 262 km of view is about 800 regions, 5.4 s
    of one thread and 66 MB (82 kB a region once packed).
 
@@ -7055,7 +7078,9 @@ down, how much land drains through it. Three things follow:
 ### 12.5 The rock is read during the climb (not tried)
 
 This is the answer to the prototype's clearest fault: ridges of the same size
-and spacing everywhere, and no cliffs.
+and spacing everywhere, and no cliffs. It has an issue of its own,
+[#519](../../issues/519): a prototype with pictures first, and engine code only
+if the pictures are better.
 
 - Rock is a stack of layers, each with a thickness and a hardness. The stack
   lies flat under plains and is tilted or folded where ranges rose. The rock at
@@ -7100,8 +7125,10 @@ and spacing everywhere, and no cliffs.
   record (§2) says where water stands. Two places in `worldgen.rs` assume
   otherwise today: `WorldGen::water_top` decides from the surface's height alone,
   and `HIGHEST_WATER` is `SEA_LEVEL`, which a mountain lake breaks.
-- **Moisture** is the larger of the humidity and the nearness of water, less the
-  height above that water. A river in a desert gets a green strip on its valley
+- **The rain shadow** reads the heights of level 0 only, because it looks 32 km
+  upwind, further than the finer levels' margins (#361 decision 7; not tried).
+- **Moisture** (#362) is the larger of the humidity and the nearness of water, less
+  the height above that water. A river in a desert gets a green strip on its valley
   floor that stops where the land rises.
 
 ![A large river through a desert, 64 km wide](images/world/desert-river-64km.jpg)
@@ -7130,7 +7157,13 @@ and spacing everywhere, and no cliffs.
 
   (A pixel at 1080 rows and 60 degrees is 0.00107 of the distance.) So level 3 is
   used out to 30 km, level 2 to 90 km and level 1 beyond; level 0 only feeds level
-  1. *Not measured:* this compares single nodes; a surface drawn between them may
+  1. **In the engine the switch goes by the width of the far quad, not by
+  distance** (2026-12-16). A far quad is at most 16 pixels on any screen, so a
+  left-over divided by the quad's width is what the eye sees, at any resolution.
+  One pixel for the 90% asks for quads of 16 × 32 = 512 and 16 × 93 = 1,488
+  blocks; quads are powers of two, so level 2 starts at 512 and level 1 at 2,048.
+  At those two switches §9.2's definition test allows a 16th of the quad for 90%
+  of the cells and an 8th for 99%. Nowhere else does it allow anything. *Not measured:* this compares single nodes; a surface drawn between them may
   do better. It needs the same slow-flight check as every other change of level.
 
 ### 12.8 What the prototype showed
@@ -7169,7 +7202,11 @@ cell), and the sea share is found by sampling (make it a constant).
 | #354 | 2, 4 and 6: carving, levees, lake masks | 1, 3, 5 and 7–10 |
 | #361 | its place in the order: temperature and humidity are needed as soon as rivers are | its rules |
 
-An issue's text is brought in line with this section before its block starts.
+An issue's text is brought in line with this section before its block starts. The
+five above were, on 2026-12-16; the others carry a note that says what changes.
+
+**The order:** #349, #350 (three PRs: the maps, the machinery around them, the
+game uses them), #385, #351, #519, #361, #353, #354, then #355 and #356.
 
 ### 12.10 Open, and the owner's
 
@@ -7186,3 +7223,84 @@ beside a river lower than its water; a dried-up river does not restart; no basin
 floor connected to the sea below its rim; a cold cache and one warmed from far
 away agree bit for bit, on every platform; and the cost of a region and of a
 chunk as rows of `--bench worldgen`.
+
+### 12.12 The maps as built (#350, part 1)
+
+`crates/world/src/worldgen/map/` makes the four map levels as pure values of
+`(seed, map level, region x, region z)` and the regions above them. Nothing in
+the game calls it: no `WORLDGEN_VERSION` change, no golden, no cost in a frame.
+Later parts add the cache and the column function (part 2) and make the game
+use it (part 3).
+
+| File | Holds |
+|---|---|
+| `hashing.rs`, `gradient.rs` | the integer hash; gradient noise from a table of sixteen gradients; `pow_m04` from `sqrt` alone |
+| `land.rs` | the land field, and the inland-sea cells (a function of their own 196 km cell) |
+| `steepness.rs` | the `Steepness` trait the climb asks, and `PlainSteepness` (the prototype's `PLAIN` x its roughness, eased in from the shore) |
+| `lattice.rs`, `node.rs` | the jittered grid, one diagonal per square, `MapNode`, `NodeGrid` |
+| `river_line.rs`, `seeds.rs` | a parent river as a line with heights; the cells it seeds in the level below |
+| `edges.rs`, `climb.rs`, `level.rs` | what an edge costs; the search with an integer key; the nine steps of one level |
+| `basin.rs` | closed basins, `deepen`, the rim and the floor |
+| `region.rs` | a region of 64 x 64 nodes, `RegionBuilder` (parents first), `to_bytes`, `fingerprint` |
+| `check.rs` | the walk down and the way in to a basin, for the tests and the example |
+| `provisional.rs` | the owner's values, each marked `// PROVISIONAL: owner question in #350` |
+
+**Where lakes and ranges go.** A lake is a stretch that costs nothing to climb:
+`edges.rs` and `river_line.rs` have the one place each where a cost is summed and
+say so. A range, a plateau ring or a volcano changes `Steepness::steep` and
+nothing else; the test double of `tests.rs` (`RangesForTest`, the prototype's
+ranges) is what proves the climb already copes with steep land.
+
+**What was compared with the prototype.** With lakes, ranges and plateaus off,
+and the prototype's sea share and basin chance set to the constants of
+`provisional.rs`, a dump of one region per map level at three places (near a
+coast, inland, at the first closed basin) on seeds 1000, 2000 and 3000, 36
+regions, is byte for byte equal to the prototype's (`Region::to_bytes`: every
+position, key, receiver, area, line tangent and basin). The inland-sea cells are
+compared inside the prototype's own table (+-4,700 km), where the rule is the
+same one; outside it the prototype has none and this has them.
+
+**Three defects the prototype did not show, and the fix of each.** They are in
+the maps of the prototype too; its four frames did not contain them.
+
+1. *A node with no way down, beside a basin.* A river line's second-to-last
+   point took the cell from the line that goes on whenever the two had equal
+   keys and the line that goes on had been drawn first, leaving a seeded cell
+   with no direction. Now the whole of a line's last cell stays with the line
+   that goes on (`seeds.rs`). 0 stuck nodes on the sites (the prototype's rule
+   left 81 at seed 1000's first basin, map level 3).
+2. *Rings and dead ends on a flat course.* With steep land (the test double of
+   ranges), a course cut down to one height beside a basin's floor can lie along
+   the border of two cells; the cells then point at each other, or a seed has no
+   way on. Rings of seeds give up being seeds; a dead end runs on into the lowest
+   neighbouring seed that does not lead back, else gives up as well
+   (`break_cycles`, `repair_dead_ends`). They fire on no plain site (the maps there
+   are equal to the prototype's).
+3. *A way in below a basin's rim.* The rim is the lowest pass the coarsest map
+   found; the finer maps find lower ones. On map level 1, of about 700 basins per
+   seed, 3 to 5 had a way in under the rim, by up to 9 blocks (the prototype: 2
+   of 156, by 3 and 5). The deepening now works under `rim - min(span / 2, 32
+   blocks)` (`RIM_ALLOWANCE`, chosen, not derived): over 2,160 basins on three
+   seeds, none, by at least 1.6 blocks; on map level 2, 36 basins, none, by at
+   least 23.
+
+A fourth (`climb.rs`): when a seed's course is cut down into a cell that is no
+seed (a repair gave it up) and no node has reached that cell, the cell takes the
+lowest settled neighbour that does not run into it as its way down, instead of
+ending with a height and none. Giving such a seed up as well was tried and
+rejected: the release runs up the whole course, and where a course is flat that
+reaches past the margin, so two windows then disagree. The case occurs in the
+ranges tests (one seed), where a neighbour had reached the cell anyway; the unit
+test of `climb.rs` builds the case by hand on a 6 x 6 grid and goes red without
+the line.
+
+**Open, found while building.** (a) The inland-sea rule as the prototype wrote it
+(the whole disc of about 180 km around the centre on land) never fires: 0 cells
+of 2,304 on each of six seeds. `INLAND_DISC_STEPS` is 6 (about 100 km; the sea
+reaches about 60 km at most, so some 40 km of land stays between it and the
+coast): 57 to 79 inland seas in 2,304 cells, about one per 1,100 km of world.
+How often they should come is the owner's (`provisional.rs`). (b) The basin chance is one constant
+(`BASIN_CHANCE`, 3.9% of the eligible nodes) where the prototype made it depend on
+the aridity; the height may not read the climate. (c) The constant sea share
+`SEA_BIAS` = 0.045 gives 44.8 to 45.6% sea on six seeds (the prototype found 0.039 to
+0.047 by sampling).

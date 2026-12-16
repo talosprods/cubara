@@ -1014,10 +1014,12 @@ fn frontier_gap(camera: NodeKey, node: NodeKey) -> Option<i32> {
 /// turns back on an axis" says nothing of it -- and if a missing node lies
 /// in the hull outside `kept`, the hole stays `kept` this frame.
 ///
-/// **It always holds the cube of `frontier_box`** (cut to `want`): a node
-/// is cut on its largest gap, which is its [`frontier_gap`], never less than
-/// the cube's `within`. And it is [`EMPTY`] where the cube is: under one
-/// step.
+/// **Where the cube of `frontier_box` holds the core, this holds the cube**
+/// (cut to `want`): a node is cut on its largest gap, which is its
+/// [`frontier_gap`], never less than the cube's `within`. Where the cube did
+/// not hold the core the hole stood still, and this holds the core: so it
+/// is never the smaller of the two. And it is [`EMPTY`] where the cube is:
+/// under one step.
 fn grow_frontier(camera: NodeKey, kept: ChunkBox, want: ChunkBox, missing: &[NodeKey]) -> ChunkBox {
     let within = nearest_frontier_gap(camera, missing.iter().copied());
     if within / FRONTIER_STEP * FRONTIER_STEP <= 0 {
@@ -4951,9 +4953,10 @@ mod tests {
 
     /// **The frontier grows a side at a time, and never less than the cube**
     /// (#465): over seeded sets of missing nodes, the box holds its core, no
-    /// missing node outside `kept` reaches into it, and it holds the cube of
-    /// `frontier_box` (cut to `want`) -- so the hole is never smaller than
-    /// it was with the cube.
+    /// missing node outside `kept` reaches into it, and where the cube of
+    /// `frontier_box` holds `kept` it holds the cube (cut to `want`) -- so
+    /// the hole is never smaller than it was with the cube, which stood
+    /// still where it did not hold `kept`.
     #[test]
     fn the_frontier_holds_the_core_and_the_cube_and_no_missing_node() {
         let mut seed = 0x9e37_79b9_7f4a_7c15u64;

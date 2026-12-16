@@ -1970,6 +1970,167 @@ fn the_inventory_screen_shows_slots_a_recipe_and_the_cursor() {
     assert_golden("inventory_screen", &world, shot);
 }
 
+/// **The inventory fits a small window, and what is drawn is what the clicks
+/// read** (issue #394, the panel's half): at 480 x 270 today's fixed panel
+/// (360 px tall) does not fit; the layout takes the largest scale that does,
+/// and every slot lies on the frame, drawn where `hit` finds it. The frame is
+/// kept (`CUBARA_GOLDEN_FRAMES`) for looking at; the assertion reads the
+/// pixels, so it needs no reference image and no existing golden moves.
+#[test]
+fn the_inventory_fits_a_small_window_and_is_drawn_where_it_is_hit() {
+    let (width, height) = (480u32, 270u32);
+    let panel = InventoryPanel::layout(width, height, 2);
+    let swatch = Some(HotbarSlot {
+        color: [0.66, 0.50, 0.31],
+        count: 12,
+        icon: None,
+    });
+    let contents: Vec<Option<HotbarSlot>> = panel
+        .slots()
+        .iter()
+        .map(|s| match (s.kind, s.index) {
+            (PanelSlotKind::Inventory, 0) => swatch,
+            _ => None,
+        })
+        .collect();
+    let world = World::new();
+    let shot = Shot {
+        water: Default::default(),
+        morph: None,
+        width,
+        height,
+        region_radius: 2,
+        orbit_t: 0.0,
+        camera: None,
+        players: Vec::new(),
+        highlighted_block: None,
+        cracking: None,
+        hotbar: None,
+        health: None,
+        crosshair: false,
+        tooltip: None,
+        gauges: None,
+        icons: Vec::new(),
+        anchor: None,
+        menu: None,
+        lighting: Lighting::default(),
+        panel: Some((PanelLayout::Grid(2), contents, None, (0.0, 0.0))),
+    };
+    let Some(frame) = render_world(&world, shot) else {
+        return;
+    };
+    keep_frame("inventory_small_window", &frame);
+
+    let at = |x: f32, y: f32| -> [u8; 4] {
+        let i = ((y as u32 * frame.width + x as u32) * 4) as usize;
+        frame.pixels[i..i + 4].try_into().unwrap()
+    };
+    let (mut wells, mut off_screen) = (Vec::new(), Vec::new());
+    for slot in panel.slots() {
+        let (cx, cy) = (slot.x + slot.size * 0.5, slot.y + slot.size * 0.5);
+        // Drawn where it is clicked: the middle of the slot hits it.
+        assert_eq!(panel.hit(cx, cy), Some((slot.kind, slot.index)));
+        let on = slot.x >= 0.0
+            && slot.y >= 0.0
+            && slot.x + slot.size <= width as f32
+            && slot.y + slot.size <= height as f32;
+        if !on {
+            off_screen.push((slot.kind, slot.index));
+            continue;
+        }
+        // An empty, plain slot's well: one colour wherever it is.
+        if slot.kind != PanelSlotKind::Result
+            && !(slot.kind == PanelSlotKind::Inventory && slot.index == 0)
+        {
+            wells.push(at(slot.x + 1.0, slot.y + 1.0));
+        }
+    }
+    assert!(
+        off_screen.is_empty(),
+        "slots off the {width} x {height} frame: {off_screen:?}"
+    );
+    assert!(
+        wells.iter().all(|w| *w == wells[0]),
+        "the wells are not one colour: they are not where the layout puts them"
+    );
+    // ... and that colour is the panel's, not the dimmed world's.
+    assert_ne!(wells[0], at(0.0, 0.0), "no panel is drawn at the slots");
+}
+
+/// **The HUD fits the smallest screen and is drawn where its layout says**
+/// (issue #394 decision 5): at 320 x 180 today's fixed hotbar (470 px wide)
+/// does not fit; the layout takes the scale that does, and the pixels agree
+/// with it -- nine wells of one colour at the slots' corners, the selected
+/// slot's frame white, a heart where the row starts and the crosshair's
+/// centre white. Reads pixels, so it needs no reference image.
+#[test]
+fn the_hud_fits_the_smallest_screen_and_is_drawn_where_it_is_laid_out() {
+    let (width, height) = (320u32, 180u32);
+    let hud = cubara_render::ui::HudLayout::of(width, height, 9);
+    assert_eq!(hud.scale, cubara_render::ui::UiScale::new(1));
+    assert!(hud.fits());
+    let shot = Shot {
+        width,
+        height,
+        region_radius: 2,
+        hotbar: Some([None; 9]),
+        health: Some((20, 20)),
+        crosshair: true,
+        ..Shot::default()
+    };
+    let Some(frame) = render_world(&World::new(), shot) else {
+        return;
+    };
+    keep_frame("hud_smallest_screen", &frame);
+    let at = |x: f32, y: f32| -> [u8; 4] {
+        let i = ((y as u32 * frame.width + x as u32) * 4) as usize;
+        frame.pixels[i..i + 4].try_into().unwrap()
+    };
+    // The hotbar's wells, one colour, none off the frame.
+    let well = at(hud.slot_x(1) + 1.0, hud.hotbar_y + 1.0);
+    for i in 1..9 {
+        assert_eq!(
+            at(hud.slot_x(i) + 1.0, hud.hotbar_y + 1.0),
+            well,
+            "slot {i}"
+        );
+    }
+    assert_ne!(well, at(1.0, 1.0), "no hotbar is drawn");
+    // ... each as wide as the layout says: its far corner is a well, the
+    // pixel after it (the frame between two slots) is not.
+    for i in 1..8 {
+        let (right, bottom) = (hud.slot_x(i) + hud.slot, hud.hotbar_y + hud.slot);
+        assert_eq!(at(right - 1.0, bottom - 1.0), well, "slot {i}'s far corner");
+        assert_ne!(
+            at(right, hud.hotbar_y + 1.0),
+            well,
+            "slot {i} is wider than laid out"
+        );
+    }
+    // The selected slot's frame is white, the others' is not.
+    assert_eq!(
+        at(hud.slot_x(0) - 1.0, hud.hotbar_y + 1.0)[..3],
+        [255, 255, 255]
+    );
+    assert_ne!(
+        at(hud.slot_x(1) - 1.0, hud.hotbar_y + 1.0)[..3],
+        [255, 255, 255]
+    );
+    // The first heart's fill (full health) starts at the hotbar's left edge.
+    assert_ne!(
+        at(hud.hearts_x + 1.0, hud.hearts_y + 1.0),
+        at(1.0, 1.0),
+        "no heart"
+    );
+    assert_eq!(hud.hearts_x, hud.slot_x(0));
+    // The crosshair's centre is its mark.
+    let mark = at(hud.centre.0, hud.centre.1);
+    assert!(
+        mark[..3].iter().all(|&c| c >= 235),
+        "the crosshair's centre is {mark:?}: a one-pixel line not on a pixel is a blur"
+    );
+}
+
 #[test]
 fn an_item_name_shows_beside_the_cursor() {
     // The owner asked for it: hovering an item says what it is. One filled
@@ -2133,8 +2294,9 @@ fn hearts_show_health_including_a_half() {
     // PER_HEART)`) would pass `assert_golden` alone, exactly as the audit's
     // own wording predicts ("a half heart drawn full or empty changes far
     // fewer pixels"). `(373, 447, 20, 20)` is that heart's cell, computed
-    // from `queue_hearts`'s own layout (`HEART`=18, `GAP`=3, `MARGIN`=16,
-    // `HOTBAR`=48, `LIFT`=10; x0=248, y=448; heart 6 at x=374). Measured: 0
+    // from the HUD's layout (`cubara_render::ui::design`: `HEART`=18,
+    // `HEART_GAP`=3, `MARGIN`=16, `SLOT`=48, `HEART_LIFT`=10 at the reference
+    // scale; x0=248, y=448; heart 6 at x=374). Measured: 0
     // pixels differ from the golden here. Kept at 0, not just a
     // near-matching guess: flat `queue_rect` quads through `TextRenderer`'s
     // `Nearest`, no-mip sampler (see `hotbar`'s region above), so none of
