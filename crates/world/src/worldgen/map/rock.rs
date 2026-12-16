@@ -181,6 +181,79 @@ impl Stack {
     }
 }
 
+/// The tilt of the stack at a place in blocks, in blocks: the folds where ranges
+/// rose (weight `m`, youth `1 - age`), along an axis warped by noise. The far tilt
+/// of the draft (bit 2) is out and must stay out (§12.15): a gradient that keeps
+/// its direction over more than the margin breaks the locality proof.
+pub fn fold_tilt(seed: u64, x: f64, z: f64, m: f64, age: f64) -> f64 {
+    if m <= 0.0 {
+        return 0.0;
+    }
+    let s = seed;
+    let (wx, wz) = (
+        x + 900.0 * gradient_noise(s + 603, x / 9000.0, z / 9000.0),
+        z + 900.0 * gradient_noise(s + 604, x / 9000.0, z / 9000.0),
+    );
+    let (rx, rz) = (0.8 * wx - 0.6 * wz, 0.6 * wx + 0.8 * wz);
+    m * (0.3 + 0.7 * age)
+        * (1300.0 * gradient_noise(s + 605, rx / 7000.0, rz / 7000.0)
+            + 450.0 * gradient_noise(s + 606, wx / 2800.0, wz / 2800.0))
+}
+
+/// The prototype's smoothstep.
+fn smooth(x: f64) -> f64 {
+    let t = clamp01(x);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Faults: long thin lines, a pure function of the 30 km cell they start in (no
+/// state, no lock: nine cells of a few hashes each). At a place in blocks, with
+/// the node spacing of the level `node` (blocks), the factor on the steepness
+/// (0.3 to 0.5 beside a line, else 1) and the throw of the stack across it
+/// (blocks, 50 to 300, fading to 0 at both ends and with distance).
+///
+/// The direction of a line is a hashed vector made unit with a square root, not
+/// an angle: no trigonometry in the simulation (§3).
+pub fn fault(seed: u64, x: f64, z: f64, node: f64) -> (f64, f64) {
+    const CELL: f64 = 30_000.0;
+    let (ci, cj) = ((x / CELL).floor() as i64, (z / CELL).floor() as i64);
+    let (mut fac, mut throw) = (1.0f64, 0.0f64);
+    for j in cj - 1..=cj + 1 {
+        for i in ci - 1..=ci + 1 {
+            let h = hash(seed + 640, i, j);
+            if lo01(h) >= 0.6 {
+                continue;
+            }
+            let h2 = hash(seed + 641, i, j);
+            let (sx, sz) = ((i as f64 + lo01(h2)) * CELL, (j as f64 + hi01(h2)) * CELL);
+            let (vx, vz) = (
+                2.0 * hi01(h) - 1.0,
+                2.0 * lo01(hash(seed + 647, i, j)) - 1.0,
+            );
+            let norm = (vx * vx + vz * vz).sqrt().max(1e-9);
+            let (ux, uz) = (vx / norm, vz / norm);
+            let len = 12_000.0 + 33_000.0 * lo01(hash(seed + 642, i, j));
+            let (px, pz) = (x - sx, z - sz);
+            let t = (px * ux + pz * uz) / len;
+            if !(-0.05..=1.05).contains(&t) {
+                continue;
+            }
+            // Signed distance to the line, which bends.
+            let sd = px * uz - pz * ux
+                + 900.0 * gradient_noise(seed + 645, x / 4200.0, z / 4200.0)
+                + 250.0 * gradient_noise(seed + 646, x / 1300.0, z / 1300.0);
+            let d = sd.abs();
+            let wd = 220.0f64.max(0.6 * node);
+            let taper = smooth(t.min(1.0 - t) * 5.0);
+            let f = 0.3 + 0.2 * lo01(hash(seed + 643, i, j));
+            fac = fac.min(1.0 - (1.0 - f) * smooth(1.0 - d / wd) * taper);
+            let amp = 50.0 + 250.0 * lo01(hash(seed + 644, i, j));
+            throw += amp * taper * (smooth((sd + 25.0) / 50.0) - 0.5) * smooth(1.0 - d / 1500.0);
+        }
+    }
+    (fac, throw)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,77 +384,4 @@ mod tests {
             [261, -1_290_260, 2_323_777, 0, 1_079_388_213, 73_469]
         );
     }
-}
-
-/// The tilt of the stack at a place in blocks, in blocks: the folds where ranges
-/// rose (weight `m`, youth `1 - age`), along an axis warped by noise. The far tilt
-/// of the draft (bit 2) is out and must stay out (§12.15): a gradient that keeps
-/// its direction over more than the margin breaks the locality proof.
-pub fn fold_tilt(seed: u64, x: f64, z: f64, m: f64, age: f64) -> f64 {
-    if m <= 0.0 {
-        return 0.0;
-    }
-    let s = seed;
-    let (wx, wz) = (
-        x + 900.0 * gradient_noise(s + 603, x / 9000.0, z / 9000.0),
-        z + 900.0 * gradient_noise(s + 604, x / 9000.0, z / 9000.0),
-    );
-    let (rx, rz) = (0.8 * wx - 0.6 * wz, 0.6 * wx + 0.8 * wz);
-    m * (0.3 + 0.7 * age)
-        * (1300.0 * gradient_noise(s + 605, rx / 7000.0, rz / 7000.0)
-            + 450.0 * gradient_noise(s + 606, wx / 2800.0, wz / 2800.0))
-}
-
-/// The prototype's smoothstep.
-fn smooth(x: f64) -> f64 {
-    let t = clamp01(x);
-    t * t * (3.0 - 2.0 * t)
-}
-
-/// Faults: long thin lines, a pure function of the 30 km cell they start in (no
-/// state, no lock: nine cells of a few hashes each). At a place in blocks, with
-/// the node spacing of the level `node` (blocks), the factor on the steepness
-/// (0.3 to 0.5 beside a line, else 1) and the throw of the stack across it
-/// (blocks, 50 to 300, fading to 0 at both ends and with distance).
-///
-/// The direction of a line is a hashed vector made unit with a square root, not
-/// an angle: no trigonometry in the simulation (§3).
-pub fn fault(seed: u64, x: f64, z: f64, node: f64) -> (f64, f64) {
-    const CELL: f64 = 30_000.0;
-    let (ci, cj) = ((x / CELL).floor() as i64, (z / CELL).floor() as i64);
-    let (mut fac, mut throw) = (1.0f64, 0.0f64);
-    for j in cj - 1..=cj + 1 {
-        for i in ci - 1..=ci + 1 {
-            let h = hash(seed + 640, i, j);
-            if lo01(h) >= 0.6 {
-                continue;
-            }
-            let h2 = hash(seed + 641, i, j);
-            let (sx, sz) = ((i as f64 + lo01(h2)) * CELL, (j as f64 + hi01(h2)) * CELL);
-            let (vx, vz) = (
-                2.0 * hi01(h) - 1.0,
-                2.0 * lo01(hash(seed + 647, i, j)) - 1.0,
-            );
-            let norm = (vx * vx + vz * vz).sqrt().max(1e-9);
-            let (ux, uz) = (vx / norm, vz / norm);
-            let len = 12_000.0 + 33_000.0 * lo01(hash(seed + 642, i, j));
-            let (px, pz) = (x - sx, z - sz);
-            let t = (px * ux + pz * uz) / len;
-            if !(-0.05..=1.05).contains(&t) {
-                continue;
-            }
-            // Signed distance to the line, which bends.
-            let sd = px * uz - pz * ux
-                + 900.0 * gradient_noise(seed + 645, x / 4200.0, z / 4200.0)
-                + 250.0 * gradient_noise(seed + 646, x / 1300.0, z / 1300.0);
-            let d = sd.abs();
-            let wd = 220.0f64.max(0.6 * node);
-            let taper = smooth(t.min(1.0 - t) * 5.0);
-            let f = 0.3 + 0.2 * lo01(hash(seed + 643, i, j));
-            fac = fac.min(1.0 - (1.0 - f) * smooth(1.0 - d / wd) * taper);
-            let amp = 50.0 + 250.0 * lo01(hash(seed + 644, i, j));
-            throw += amp * taper * (smooth((sd + 25.0) / 50.0) - 0.5) * smooth(1.0 - d / 1500.0);
-        }
-    }
-    (fac, throw)
 }

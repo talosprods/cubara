@@ -3,7 +3,8 @@
 //!
 //! The same commands as `map_regions`, with the steepness named first:
 //! `plain`, `ranges` (the prototype's ranges, no plateau rings: what the
-//! comparison with the prototype runs on) or `full` (ranges and rings).
+//! comparison with the prototype runs on), `full` (ranges and rings) or `rock`
+//! (`ranges` with the rock layers, #519: compared with the prototype's `ROCK=13`).
 //!
 //! ```text
 //! cargo run --release -p cubara-world --example map_ranges -- time <plain|ranges|full> [seed]
@@ -43,7 +44,20 @@ macro_rules! with_builder {
                 let mut $b = RegionBuilder::new($seed, RangeSteepness::new($seed));
                 $body
             }
-            other => panic!("plain, ranges or full, not {other}"),
+            "rock" => {
+                let mut $b =
+                    RegionBuilder::new($seed, RangeSteepness::ranges_only($seed).with_rock());
+                $body
+            }
+            "rock1" | "rock5" | "rock9" => {
+                let (folds, faults) = (matches!($kind, "rock5"), matches!($kind, "rock9"));
+                let mut $b = RegionBuilder::new(
+                    $seed,
+                    RangeSteepness::ranges_only($seed).with_rock_parts(folds, faults),
+                );
+                $body
+            }
+            other => panic!("plain, ranges, full or rock, not {other}"),
         }
     };
 }
@@ -107,6 +121,59 @@ fn main() {
                     println!("{level} {rx} {rz}");
                 }
             );
+        }
+        Some("mountains") => {
+            // The first regions of a map level in the mountains, the places the
+            // rock is compared at: `mountains <seed> <level> <count>`.
+            let (seed, level, count) =
+                (arg(&a, 2, 1000u64), arg(&a, 3, 3usize), arg(&a, 4, 4usize));
+            let s = RangeSteepness::new(seed);
+            let near = s.near([0.0, 0.0], [0.0, 0.0]);
+            let size =
+                (cubara_world::map::REGION_NODES as f64 * cubara_world::map::SPACING[level]) as i64;
+            let mut out: Vec<(i64, i64)> = vec![];
+            'scan: for ring in 0..200i64 {
+                for k in -ring..=ring {
+                    for (i, j) in [(k, -ring), (k, ring), (-ring, k), (ring, k)] {
+                        let (x, z) = ((i * 6000) as f64, (j * 6000) as f64);
+                        if s.range_weight(&near, x, z) > 0.8 && s.ring_weight(&near, x, z) < 0.05 {
+                            let r = ((x as i64).div_euclid(size), (z as i64).div_euclid(size));
+                            if !out.contains(&r) {
+                                out.push(r);
+                                println!("{level} {} {}", r.0, r.1);
+                                if out.len() == count {
+                                    break 'scan;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Some("tilt") => {
+            // The fold tilt and the relief at six places 1,500 blocks apart.
+            let seed = arg(&a, 2, 1000u64);
+            let (x0, z0) = (arg(&a, 3, 0.0f64), arg(&a, 4, 0.0f64));
+            let s = RangeSteepness::ranges_only(seed).with_rock_parts(true, false);
+            let near = s.near([x0, z0], [x0 + 9000.0, z0 + 1.0]);
+            for k in 0..6 {
+                let x = x0 + k as f64 * 1500.0;
+                let (m, age) = s.range_and_age(&near, x, z0);
+                println!(
+                    "{x} {z0} m {m:.6} age {age:.6} tilt {:.6}",
+                    s.tilt(&near, 2, x, z0) as f64 / 256.0
+                );
+            }
+        }
+        Some("rtab") => {
+            let stack = cubara_world::map::rock::Stack::new(arg(&a, 2, 1000u64), false);
+            for k in -12..=12i64 {
+                println!(
+                    "{} {:.4}",
+                    k * 25,
+                    stack.r(k * 25 * 256) as f64 / (256.0 * 65536.0)
+                );
+            }
         }
         Some("dump") => {
             let (seed, level, rx, rz) = (

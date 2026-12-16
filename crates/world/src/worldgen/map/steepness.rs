@@ -304,6 +304,9 @@ pub struct RangeSteepness {
     plateaus: bool,
     /// The rock layers; `None` is the world without them.
     rock: Option<Stack>,
+    /// Which of the rock's tilts are on, for the comparison with the prototype's
+    /// modes: the folds, the faults. Both on is the rock.
+    parts: (bool, bool),
     shared: Mutex<Shared>,
 }
 
@@ -336,6 +339,14 @@ impl RangeSteepness {
         self
     }
 
+    /// The layers with only some of the tilts (the prototype's `ROCK` modes 1, 5
+    /// and 9): `folds`, `faults`. For the comparison and nothing else.
+    pub fn with_rock_parts(mut self, folds: bool, faults: bool) -> Self {
+        self.rock = Some(Stack::new(self.seed, false));
+        self.parts = (folds, faults);
+        self
+    }
+
     /// The same land with rock layers all of hardness 1: the proof that the rock's
     /// machinery adds nothing of its own (the maps equal the plain ones).
     pub fn with_uniform_rock(mut self) -> Self {
@@ -343,11 +354,20 @@ impl RangeSteepness {
         self
     }
 
+    fn fold(&self, x: f64, z: f64, r: (f64, f64, f64, f64, f64)) -> f64 {
+        if self.parts.0 {
+            fold_tilt(self.seed, x, z, r.0, r.1)
+        } else {
+            0.0
+        }
+    }
+
     fn build(seed: u64, plateaus: bool) -> Self {
         Self {
             seed,
             plateaus,
             rock: None,
+            parts: (true, true),
             shared: Mutex::new(Shared {
                 land: LandField::new(seed),
                 known: BTreeMap::new(),
@@ -471,6 +491,13 @@ impl RangeSteepness {
         (m, age, band, roughness(s, rx, rz), v)
     }
 
+    /// The range weight and the age at a place (the comparison with the prototype
+    /// reads both).
+    pub fn range_and_age(&self, near: &RangeNear, x: f64, z: f64) -> (f64, f64) {
+        let r = self.relief(near, x, z);
+        (r.0, r.1)
+    }
+
     /// The range weight at a place, 0 to 1: a test reads where the ranges are.
     pub fn range_weight(&self, near: &RangeNear, x: f64, z: f64) -> f64 {
         self.relief(near, x, z).0
@@ -517,8 +544,12 @@ impl Steepness for RangeSteepness {
                 let (fac, throw) = fault(self.seed, x, z, super::SPACING[level]);
                 // (The proof stack leaves the steepness alone: it proves the
                 // machinery, and a fault's factor is not machinery.)
-                let fac = if stack.is_uniform() { 1.0 } else { fac };
-                let tilt = fold_tilt(self.seed, x, z, r.0, r.1) + throw;
+                let fac = if stack.is_uniform() || !self.parts.1 {
+                    1.0
+                } else {
+                    fac
+                };
+                let tilt = self.fold(x, z, r) + if self.parts.1 { throw } else { 0.0 };
                 (steep * fac, (tilt * 256.0).floor() as i32)
             }
             _ => (steep, 0),
@@ -529,8 +560,12 @@ impl Steepness for RangeSteepness {
         match self.rock {
             Some(_) if level >= 2 => {
                 let r = self.relief(near, x, z);
-                let throw = fault(self.seed, x, z, super::SPACING[level]).1;
-                ((fold_tilt(self.seed, x, z, r.0, r.1) + throw) * 256.0).floor() as i32
+                let throw = if self.parts.1 {
+                    fault(self.seed, x, z, super::SPACING[level]).1
+                } else {
+                    0.0
+                };
+                ((self.fold(x, z, r) + throw) * 256.0).floor() as i32
             }
             _ => 0,
         }

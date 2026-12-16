@@ -31,7 +31,7 @@ pub trait Rise {
 
     /// The height of a land node next to the sea after the direct climb of `cost`
     /// (1/256 block of the plain world) from sea level.
-    fn from_sea(&self, _node: usize, cost: i64) -> i64 {
+    fn start_at_sea(&self, _node: usize, cost: i64) -> i64 {
         cost
     }
 }
@@ -66,7 +66,7 @@ impl Rise for RockRise<'_> {
         self.stack.up((tf + 3 * tt).div_euclid(4), h1, total - a)
     }
 
-    fn from_sea(&self, node: usize, cost: i64) -> i64 {
+    fn start_at_sea(&self, node: usize, cost: i64) -> i64 {
         self.stack.up(self.tilt[node] as i64, 0, cost)
     }
 }
@@ -130,12 +130,12 @@ pub fn climb<R: Rise>(
             key[v] = seed_key[v];
             if flags[v] & flag::SINK == 0 && sc[v].is_finite() {
                 key[v] = key[v].min(
-                    (rise.from_sea(v, (sc[v] * 256.0) as i64) << KEY_SHIFT)
+                    (rise.start_at_sea(v, (sc[v] * 256.0) as i64) << KEY_SHIFT)
                         | (seed_key[v] & KEY_MASK),
                 );
             }
         } else if sc[v].is_finite() {
-            key[v] = (rise.from_sea(v, (sc[v] * factor[v] * 256.0) as i64) << KEY_SHIFT)
+            key[v] = (rise.start_at_sea(v, (sc[v] * factor[v] * 256.0) as i64) << KEY_SHIFT)
                 + 1
                 + (g.costs.shore_frac[v] as f64 * g.spacing / 8.0) as i64;
             dn[v] = g.costs.shore_dir[v] | 128;
@@ -197,13 +197,15 @@ pub fn climb<R: Rise>(
             if !w[0].is_finite() {
                 continue;
             }
-            let up = rise.up(
-                v,
-                u,
-                k >> KEY_SHIFT,
-                w[..2].try_into().unwrap(),
-                factor[v].max(factor[u]),
-            );
+            // The edge's first half belongs to its first node (`q`, or its other end
+            // on the anti-diagonal), so the half next to `v` comes first.
+            let v_first = if kind == 2 && g.diagonal[q] == 1 {
+                v == q + 1
+            } else {
+                v == q
+            };
+            let halves = if v_first { [w[0], w[1]] } else { [w[1], w[0]] };
+            let up = rise.up(v, u, k >> KEY_SHIFT, halves, factor[v].max(factor[u]));
             if flags[u] & flag::SEED != 0 {
                 // A river is never above the land beside it.
                 let z = if seed { up } else { k >> KEY_SHIFT };
