@@ -458,13 +458,12 @@ impl Maps {
         self.current.read().unwrap().as_ref().map(|(_, w)| Arc::clone(w))
     }
 
-    /// **What a worker calls before it starts a node or a patch**: until
-    /// [`ready`](Self::ready) holds for the area at width `q`, make the next
-    /// region of the list ([`follow`](Self::follow)) -- nearest first, so
-    /// the regions of what is about to start come first -- and when the list
-    /// has nothing left for it, the area's own. Nothing on the thread that
-    /// draws or ticks makes a region (#350 decision 5, 6): after this, the
-    /// column reads of the job find every region made.
+    /// **What a worker calls before it starts a node or a patch**: make the
+    /// regions the area at width `q` reads (its own, parents first), and one
+    /// more of the eye's list ([`follow`](Self::follow)), so the list moves on
+    /// at the pace the jobs come at. Nothing on the thread that draws or ticks
+    /// makes a region (#350 decision 5, 6): after this, the column reads of
+    /// the job find every region made.
     pub fn prepare(&self, min: [i32; 2], max: [i32; 2], q: i32) {
         self.prepare_ground(min, max, q);
         // And what the bound of the area reads (`surface_bound`: the sky test
@@ -475,20 +474,34 @@ impl Maps {
     }
 
     fn prepare_ground(&self, min: [i32; 2], max: [i32; 2], q: i32) {
-        while !self.ready(min, max, q) {
-            let list = self
-                .current
-                .read()
-                .expect("wanted lock")
-                .as_ref()
-                .map(|(_, w)| Arc::clone(w));
-            if list.is_some_and(|w| self.make_next(&w)) {
-                continue;
+        // **The job's own regions first**, parents before children, nearest
+        // the job's eye by construction (the pools ask nearest first): going
+        // through the eye's list from its start made a job at the eye wait
+        // for every coarse region of the whole view before its own.
+        for k in regions_for_area(lod_level(q), min, max) {
+            while self.cache.state(k) != Some(true) {
+                match self.first_makeable(k) {
+                    Some(m) => {
+                        self.made_for(m, true);
+                    }
+                    // What it needs is being made by other threads: wait.
+                    None => {
+                        self.made_for(k, true);
+                    }
+                }
             }
-            for k in regions_for_area(lod_level(q), min, max) {
-                self.made_for(k, true);
-            }
-            return;
+        }
+        // Then, since a worker is here and the list is for whoever has the
+        // time, one more region of it: the list moves on at the pace the
+        // jobs come at, nearest first.
+        let list = self
+            .current
+            .read()
+            .expect("wanted lock")
+            .as_ref()
+            .map(|(_, w)| Arc::clone(w));
+        if let Some(w) = list {
+            self.make_next(&w);
         }
     }
 
