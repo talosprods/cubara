@@ -299,7 +299,13 @@ impl CameraUniform {
             NEAR_PLANE,
             FAR_PLANE,
         ));
-        let view = glam::Mat4::look_at_rh(eye, eye + look_dir, glam::Vec3::Y);
+        let bank = f32::from_bits(TOUR_BANK.load(std::sync::atomic::Ordering::Relaxed));
+        let up = if bank == 0.0 {
+            glam::Vec3::Y
+        } else {
+            glam::Quat::from_axis_angle(look_dir.normalize(), bank) * glam::Vec3::Y
+        };
+        let view = glam::Mat4::look_at_rh(eye, eye + look_dir, up);
         proj * view
     }
 
@@ -632,6 +638,9 @@ impl FrameUniform {
 /// before anything becomes `f32` -- an `f32` eye a million blocks out would
 /// already have lost the fraction of a block that subtraction preserves.
 /// The look direction is a unit vector and stays `f32`.
+/// The camera's bank in the local tour build, as `f32` bits. Never merged.
+pub static TOUR_BANK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 #[derive(Clone, Copy, Debug)]
 pub struct CameraPose {
     pub eye: glam::DVec3,

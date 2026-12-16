@@ -213,6 +213,8 @@ pub struct Game {
     /// they're consumed by only the first tick of a catch-up burst.
     jump_pending: bool,
     spectate_toggle_pending: bool,
+    /// The local tour's camera, while it flies.
+    pub tour_pose: Option<CameraPose>,
     /// Mouse motion (pixels) accumulated since the last `advance` call.
     /// Mouse motion accumulated since the last tick, already converted to
     /// [`Angle`]s.
@@ -425,6 +427,7 @@ impl Game {
             spectate_toggle_held: false,
             jump_pending: false,
             spectate_toggle_pending: false,
+            tour_pose: None,
             look_delta: (Angle::ZERO, Angle::ZERO),
             scroll_pending: 0.0,
         }
@@ -629,6 +632,9 @@ impl Game {
     /// between its previous and current tick by the accumulator's leftover
     /// fraction. Render-side only (§9) -- never read back into the sim.
     pub fn camera_pose(&self) -> CameraPose {
+        if let Some(pose) = self.tour_pose {
+            return pose;
+        }
         let alpha = (self.accumulator / TICK_DT as f64).clamp(0.0, 1.0) as f32;
         let player = self.prev_player.lerp(self.me.player(), alpha);
         CameraPose {
@@ -1691,6 +1697,24 @@ impl Game {
     /// What the last command answered, while it is still on screen.
     pub fn console_reply(&self) -> Option<&str> {
         self.console_reply.as_ref().map(|(text, _)| text.as_str())
+    }
+
+    pub fn tour_command(&mut self, text: &str) {
+        self.act(Action::Command(text.to_string()));
+    }
+
+    /// Whether the player's own camera stands over `(x, z)`.
+    pub fn tour_view(&self, x: f64, z: f64) -> bool {
+        let at = self.me.player().view_pos().to_f64();
+        self.me.player().is_spectating() && (at[0] - x).abs() < 2.0 && (at[2] - z).abs() < 2.0
+    }
+
+    /// Turn the player's camera to `yaw` and `pitch` (radians).
+    pub fn tour_turn(&mut self, yaw: f32, pitch: f32) {
+        let d = self.me.player().view_dir_f32();
+        let (now_yaw, now_pitch) = (d.x.atan2(-d.z), d.y.clamp(-1.0, 1.0).asin());
+        self.look_delta.0 = Angle::from_radians(yaw - now_yaw);
+        self.look_delta.1 = Angle::from_radians(now_pitch - pitch);
     }
 
     /// Close the console without sending anything.

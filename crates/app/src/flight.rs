@@ -705,6 +705,9 @@ pub struct Flight {
 
 /// Where the eye is `t` seconds into `flight`.
 pub fn eye_at(flight: &Flight, t: f32) -> [f32; 3] {
+    if let Some(p) = crate::tour::path() {
+        return p.eye(f64::from(t));
+    }
     let dir = glam::Vec3::from(flight.look).normalize_or_zero();
     (glam::Vec3::from(flight.start) + dir * flight.speed * t).to_array()
 }
@@ -2097,6 +2100,11 @@ impl Streamed {
 }
 
 pub(crate) fn pose(flight: &Flight, eye: [f32; 3]) -> CameraPose {
+    if let Some(p) = crate::tour::path() {
+        let (look_dir, bank) = p.look_near(eye);
+        crate::tour::bank(bank);
+        return CameraPose { eye: glam::Vec3::from(eye).as_dvec3(), look_dir };
+    }
     CameraPose {
         eye: glam::Vec3::from(eye).as_dvec3(),
         look_dir: glam::Vec3::from(flight.look).normalize_or_zero(),

@@ -58,6 +58,7 @@ mod streaming;
 mod strip_standin;
 mod threads;
 mod tick_cost;
+mod tour;
 #[cfg(test)]
 mod transition_study;
 mod worldgen_cost;
@@ -164,6 +165,8 @@ struct App {
     /// `--bench walk --window`: the recorder and the walk script, inside this
     /// same loop (Rule 5: no second game loop).
     bench: Option<WindowBench>,
+    tour: Option<tour::Tour>,
+    tour_loaded: bool,
     /// `--no-tune`: never start the start-up `--bench tune` child.
     no_tune: bool,
     /// The far terrain's quads this many times as wide on screen as its
@@ -666,6 +669,9 @@ impl ApplicationHandler for App {
                 attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
             }
         }
+        if self.tour.is_some() {
+            attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
+        }
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         // Before the surface is configured: the frame cap decides its present
         // mode (issue #425).
@@ -959,6 +965,12 @@ impl ApplicationHandler for App {
                         self.game.toggle_inventory();
                         self.follow_screen();
                     } else {
+                        if let Some(tour) = self.tour.as_mut().filter(|t| pressed && t.flying()) {
+                            use winit::keyboard::KeyCode as K;
+                            if matches!(code, K::KeyW | K::KeyA | K::KeyS | K::KeyD | K::Space) {
+                                tour.take_over = true;
+                            }
+                        }
                         self.game.key_input(code, pressed);
                     }
                 }
@@ -1055,6 +1067,9 @@ impl ApplicationHandler for App {
                         .get_or_insert((self.game.camera_pose().eye, self.game.sim_tick()));
                     b.script.before(&mut self.game, (now - began).as_secs_f32());
                 }
+                if let Some(tour) = self.tour.as_mut() {
+                    tour.step(&mut self.game, f64::from(dt), self.tour_loaded);
+                }
                 // The only place `Instant::now()` appears -- `Game::advance` turns
                 // this wall-clock `dt` into fixed sim ticks without ever reading
                 // the clock itself (`ARCHITECTURE.md` Rule 1, §9).
@@ -1111,6 +1126,11 @@ impl ApplicationHandler for App {
                 } else {
                     // No far terrain: nothing takes over, nothing waits.
                     streaming.hand_over(renderer, |_| true);
+                }
+                if self.tour.is_some() {
+                    self.tour_loaded = streaming.settled()
+                        && self.far.as_ref().is_none_or(|f| f.settled())
+                        && renderer.uploads_pending() == 0;
                 }
                 // The fog ends where the drawn land does (#491): the voxels'
                 // edge until the far terrain is drawn there, by the same
@@ -1346,6 +1366,11 @@ fn main() {
     // the display's refresh on the CPU where that mode does not (#501).
     // `--bench walk --window` is the one place the arguments can be wrong in a
     // way that must stop the run (`present::check_window_args`).
+    if args.iter().any(|a| a == "--bench") {
+        if let Some(i) = args.iter().position(|a| a == "--tour") {
+            tour::set_path(&args[i + 1]);
+        }
+    }
     let window_walk = present::check_window_args(&args, &paths).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(2);
@@ -1949,12 +1974,17 @@ fn main() {
             }
         });
 
+    let tour = args.iter().position(|a| a == "--tour").map(|i| {
+        tour::Tour::new(args.get(i + 1).expect("--tour needs a file"))
+    });
     let mut app = App {
         _profiler: Profiler::init(),
         connect_to,
         game: Game::with_paths(paths.clone()),
         paths,
         bench,
+        tour,
+        tour_loaded: false,
         no_tune,
         far_quad_scale,
         no_morph,

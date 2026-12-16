@@ -68,7 +68,7 @@ pub use instance::new_instance;
 pub use materials::{load_icon, swatch_color, MeshAssets};
 pub use panel::{InventoryPanel, PanelSlot, PanelSlotKind};
 pub use profiling::Profiler;
-pub use render::{
+pub use render::{TOUR_BANK, 
     camera_bind_group_layout, create_depth_view, gpu_driven_features, grab_cursor, load_far_trees,
     load_mesh_assets, load_mesh_assets_in, load_registry, load_structures, load_tree_models,
     view_depth, CameraPose, CameraUniform, FogReach, FrameUniform, Lighting, MorphParams,
