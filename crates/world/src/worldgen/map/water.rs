@@ -444,6 +444,24 @@ pub fn make_water<S: Steepness>(
     // joins the line brings above the line's own water, faded over `FADE` nodes
     // (sum of what arrives, and the most steps any of it has left).
     let (mut ex_in, mut k_in) = (vec![0i64; nn], vec![0u32; nn]);
+    // The largest water the parent's line had on the nodes before a node (within
+    // `FADE` of them) and the steps that has left: a node of the line is not lower
+    // than the lower of that and what the line has within `FADE` nodes after it
+    // (the line above has a node where its water dips for a node or two, where it
+    // took the water of a small river beside it: a pinch, §12.19).
+    let (mut back, mut k_back) = (vec![0i64; nn], vec![0u32; nn]);
+    // The node `d` away from `v` if the window has it.
+    let step_in = |v: usize, d: u8| -> Option<usize> {
+        let (x, z) = (
+            (v % n) as i64 + DX[d as usize],
+            (v / n) as i64 + DZ[d as usize],
+        );
+        (0..n as i64)
+            .contains(&x)
+            .then_some(())
+            .and((0..n as i64).contains(&z).then_some(()))
+            .map(|_| (z * n as i64 + x) as usize)
+    };
     let seeds = inp.seeds;
     // The climb's order, highest first, but never a node before the nodes that run
     // into it: two nodes of one height on a line can be in either order in the
@@ -563,6 +581,42 @@ pub fn make_water<S: Steepness>(
                     if lift > q[v] {
                         q[v] = lift;
                         made = false;
+                    }
+                    // The dip.
+                    let before = if k_back[v] > 0 { back[v] } else { 0 };
+                    let mut after = 0;
+                    let mut at = v;
+                    for _ in 0..FADE {
+                        let Some(u) = (seeds.dir[at] < 8)
+                            .then(|| step_in(at, seeds.dir[at]))
+                            .flatten()
+                            .filter(|&u| inp.flags[u] & flag::SEED != 0)
+                        else {
+                            break;
+                        };
+                        if seeds.wet[u] == wet_state::WET {
+                            after = after.max(seeds.q[u]);
+                        }
+                        at = u;
+                    }
+                    let floor = before.min(after);
+                    if floor > q[v] {
+                        q[v] = floor;
+                        made = false;
+                    }
+                    let (carry, k) = if base >= before {
+                        (base, FADE)
+                    } else {
+                        (before, k_back[v])
+                    };
+                    if k > 1 {
+                        if let Some(u) = (seeds.dir[v] < 8)
+                            .then(|| step_in(v, seeds.dir[v]))
+                            .flatten()
+                        {
+                            back[u] = back[u].max(carry);
+                            k_back[u] = k_back[u].max(k - 1);
+                        }
                     }
                     let k = if made { FADE } else { k_in[v] };
                     hand_on(

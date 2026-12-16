@@ -301,10 +301,11 @@ fn a_wet_line_never_ends_on_dry_land_round_the_biggest_lake() {
     );
     let (n, ends) = dangling(&h, [l.x, l.z], 4000.0, 600);
     assert!(n >= 40, "{n} pieces");
-    assert_eq!(
-        ends,
-        vec![(2, 3932, -809, 2)],
-        "the one open end on level 2"
+    assert!(
+        ends.is_empty(),
+        "level 2: {} ends on dry land: {:?}",
+        ends.len(),
+        ends
     );
 }
 
@@ -456,5 +457,48 @@ fn the_water_does_not_fall_at_a_join_elsewhere() {
         "{} of {n} joins lose water: {:?}",
         bad.len(),
         &bad[..bad.len().min(4)]
+    );
+}
+
+#[test]
+fn the_outlet_of_the_biggest_lake_keeps_its_water_past_the_first_join() {
+    // The river that leaves the lake with the most water (the picture of the
+    // outlet, §12.19): going down it for 60 pieces its water never drops under
+    // three quarters of what it left the lake with (a pinch: the river was 3
+    // pixels wide for 60 after a join, 13% of its water, then 8 again).
+    let h = lake_maps(1000);
+    let l = biggest_lake(&h);
+    let mut out = Near::default();
+    let e = 4.0 * l.r;
+    h.near_area([l.x - e, l.z - e], [l.x + e, l.z + e], 0, &mut out);
+    let key = |x: f64, z: f64| ((x * 64.0).round() as i64, (z * 64.0).round() as i64);
+    let (mut at, mut q0) = ((0, 0), 0);
+    let mut starts = std::collections::BTreeMap::new();
+    for (_, pts) in out.pieces() {
+        let f = pts[0];
+        if l.sdf(f.x, f.z).abs() < 0.01 && f.q > q0 {
+            (at, q0) = (key(f.x, f.z), f.q);
+        }
+        starts
+            .entry(key(f.x, f.z))
+            .or_insert_with(Vec::new)
+            .push(pts[pts.len() - 1]);
+    }
+    assert!(q0 > 1000, "an outlet with water: {q0}");
+    let (mut worst, mut steps) = (q0, 0);
+    for _ in 0..60 {
+        let Some(next) = starts.get(&at) else { break };
+        let n = next.iter().max_by_key(|p| p.q).unwrap();
+        if n.state != wet_state::WET {
+            break;
+        }
+        worst = worst.min(n.q);
+        at = key(n.x, n.z);
+        steps += 1;
+    }
+    assert!(steps >= 40, "followed {steps} pieces");
+    assert!(
+        worst * 4 >= q0 * 3,
+        "{worst} of the outlet's {q0} after {steps} pieces"
     );
 }
