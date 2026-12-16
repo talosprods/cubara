@@ -1533,6 +1533,20 @@ impl Renderer {
         }
     }
 
+    /// Leave these nodes, drawn so far, out of every frame from the next one
+    /// on, all in that one frame: [`unveil_nodes`](Self::unveil_nodes) the
+    /// other way. For ground something else takes over for a while: a short
+    /// jump gives what it keeps of the voxels' old box back to the far
+    /// terrain in the frame that draws there (issue #465). What a *mesh* of
+    /// such a node says when it is handed over later still goes before this
+    /// ([`apply_node_updates_veiled`](Self::apply_node_updates_veiled)).
+    pub fn veil_nodes(&mut self, ids: impl IntoIterator<Item = NodeId>) {
+        for id in ids {
+            self.veil.veil(id);
+            self.water.set_veiled(&self.queue, id, true);
+        }
+    }
+
     /// How many nodes are veiled
     /// ([`apply_node_updates_veiled`](Self::apply_node_updates_veiled)).
     pub fn veiled_nodes(&self) -> usize {

@@ -6723,6 +6723,121 @@ and without water at the gate's eyes and has been compiled, never run.
 - A stand-in (§9.28) over water is the quad's water, opaque, under the
   voxels' translucent water while both are drawn; not looked at on screen.
 
+### 9.30 A short jump opens from the camera ([#465](../../issues/465))
+
+**What was left.** §9.22 and §9.26 open the far hole from nothing when the
+two boxes of the voxels share nothing: a jump of about 2.2 km or more.
+Between 1.1 and 2.2 km they still share a sliver, far from the camera, and
+that jump was a strip's hand-over: the hole stayed the sliver until all of
+the new box was drawn, and the far terrain stood in front of drawn voxels
+over most of the view meanwhile (§9.26 gives main's overlap at 2 km).
+
+**The rules.** `streaming.rs`; no new constant.
+
+1. *A jump is the camera leaving the box the voxels wanted the frame before*
+   (`jumped`), not the boxes sharing nothing. A jump opens the hole from
+   nothing round the camera, with the veil, as after a 5 km jump. The box
+   reaches 1,024 blocks past the camera, a frame moves the player two blocks
+   at most (`MAX_TICKS_PER_FRAME` ticks of `FLY_SPEED`), so movement is never
+   one, at any speed of the machine: the rule looks at the box *wanted*, not
+   the hole (a flight that outruns the voxels leaves the hole, not the box).
+2. *What the new hole leaves of the old box is given back to the far
+   terrain* (`NodeStreaming::give_back`): a drawn node there stays drawn
+   until one far patch draws all of its ground (`FarStreaming::takes_over`,
+   asked after the far terrain's update in the same frame), is hidden in
+   that frame (`Renderer::veil_nodes`), stays resident and is drawn again
+   when the hole reaches it. A node never goes hidden over ground nobody
+   draws; over a far quad a side of the hole runs through, or over or under
+   the hole itself, it stays drawn.
+3. *A node that arrives on ground given back before the far terrain draws
+   it is drawn, not veiled:* veiled, it could replace a drawn node and leave
+   a gap.
+4. *A flight that outruns the voxels hides nothing and gives nothing back*
+   (`far_outrun`): the hole shrinks round a camera that is still moving, and
+   hiding what loads on the way would last as long as the flight.
+5. *The frontier grows a side at a time* (`grow_frontier`). It was a cube as
+   wide as the nearest missing node in any direction: one node missing six
+   chunks off held the other five sides at six, and a search that found a
+   nearer one no longer held the hole as it was, which stalled it on every
+   side -- most of why a standing jump at 1.5 km showed the far terrain
+   in front of drawn voxels in 230 of 397 frames. Now the box starts at the
+   voxels' box and each missing node (the undrawn nodes the search sees and
+   the ones it could not see through, `SearchDone::unknown`) cuts it on the
+   one axis, among those it lies beside the core on, where it is furthest
+   from the camera's node, the side going in to its near edge rounded down
+   to `FRONTIER_STEP`. The core is the hole as it is, or the camera's node;
+   where that lies outside the hole it is the hull of both, and a missing
+   node in the hull holds the hole as it is. The box holds the cube it
+   replaces wherever that cube held the hole as it was, and the hole as it
+   was everywhere else, where the cube stood still (pinned over seeded
+   sets): so the hole is never smaller than before, and never restarts but
+   on a jump.
+
+**What it replaced: rule 5 tried four ways** (release build, GPU, the Mac; one
+to two runs each, counts of frames and pixels, not timings). Rule 5 was
+"the hole goes on with a camera that moves on while the box opens". A
+variant that restarts the hole from the camera also gives back what the old
+hole drew outside the new one (`give_up`), which is why a walking camera is
+worse off with it.
+
+| variant | walk-on: nodes veiled within 8 chunks of the eye, max / last frame | standing jump 1.5 km: frames with far terrain in front / most px | 2 km |
+|---|---|---|---|
+| A. restart when the hole reaches less than half as far round the camera as the frontier | 3,415 and 3,358 / 8.0 and 8.2 s (opening to 8.3 and 8.5 s) | 30 of 332 / 3,886 | 6 of 404 / 436 |
+| B. restart when the frontier's box shows more of the 8 chunks round the camera than the old hole | 2,877 and 3,102 / 9.6 and 8.5 s (to 9.8 and 8.6 s) | 170 of 387 / 3,735 | 5 of 351 / 436 |
+| C. no restart but on a jump | 454, 473, 211 and 211 / 5.0, 6.4, 5.7 and 4.0 s (to 8.3 to 9.7 s) | 230 of 397 / 3,927 | 295 of 517 / 1,356 |
+| **D. no restart but on a jump, and the frontier a side at a time (this section)** | **185 / 4.7 s (to 9.8 s)** | **31 of 339 / 3,713** | **3 of 349 / 436** |
+
+D is what ships: the standing jumps are A's, the walker is better than C's.
+The far worker takes more hole moves for it: 78 and 88 frontier moves at
+1.5 and 2 km (50 in the walk-on), against A's 78 and 105 and main's 36 and
+38 at the bench's size; the overlap numbers say it keeps up. C's moves were
+not counted.
+
+The walk-on is `reload::tests::a_camera_that_walks_on_after_a_jump_is_not_left_behind_a_veil`
+(1.5 km, then twice the flight's speed for six seconds; the bands are read
+from the frame the eye ends in, so only the frames after the walk are held to
+them). The 5 km jump's own overlap, for scale: 154 of 351 frames, 1,705 px.
+Not tried: a camera at walking speed on a slow machine (x10) with the rule on
+and off.
+
+**`--bench reload --overlap`** (release, 1080p-sized frames, one run each; main
+is `928d216`). The camera of that bench stands still after its jump, so the
+walking case above does not enter it. Frames with the far terrain in front of
+drawn voxels of their box / most pixels in one frame, and frames outside-in:
+
+| away | main | this | outside-in |
+|---|---|---|---|
+| 1,500 | 373 of 375 / 260,297 | 34 of 272 / 76,587 | 0 and 0 |
+| 2,000 | 384 of 386 / 255,249 | 43 of 248 / 8,405 | 0 and 0 |
+| 5,000 | 137 of 248 / 21,538 | 0 of 250 / 0 | 0 and 0 |
+| 20,000 | 156 of 237 / 280,779 | 160 of 250 / 134,786 | 0 and 0 |
+
+None after the box has opened, in any. No hole in L0 in any (the ground the
+old box left behind showed nothing in at most 154 pixels of 136,210, in 33
+frames, the last at 1.4 s). The 5 km row is better than main's for reasons of
+the stack this lands after (#512 to #518) as much as this change; the 20 km
+row is unchanged, which this section does not claim to touch.
+
+**The gate's four flights** (`scripts/check-phase-gate.sh`'s eyes, 1920 x 1080,
+release): HOLES 0 of 1,199 / 1,192 / 898 / 1,799 frames and FLICKER 0 in all
+four (low, high, down, toward a mountain). Frame times are not claimed here.
+
+**Not covered.** "1.1 to 2.2 km" is along one axis: a diagonal jump of up to
+about 1.6 km can land in a corner of the old box and is still a strip's
+hand-over; so is every jump under 1 km.
+
+**Tests.** `streaming::tests`: the jump rule at five directions and eight
+camera positions; rules 2 and 3 through the streamer's bookkeeping; rule 4
+with 3 km at the fastest flight and a fall from 4 km, with nothing finished
+after the first box; rule 5 over 4,000 seeded sets of missing nodes (holds
+the core, the cube and keeps every missing node out) and the hull case.
+`reload::tests` (GPU): the jump at 1.5 and 2 km, held to the 5 km jump's
+overlap (154 of 351 frames, as a share, and 14,650 px; chosen from runs, not
+derived), and one in
+which the camera walks on (`a_camera_that_walks_on_after_a_jump_is_not_left_behind_a_veil`,
+which went red under variants A and B); `Row::near_veiled` counts the veiled
+nodes within eight chunks of the eye.
+
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
 The arena had two constants, 8 million vertices and 12 million indices,
@@ -6948,6 +7063,12 @@ down, how much land drains through it. Three things follow:
 
 ### 12.4 Steepness: plains, ranges, plateaus, volcanoes
 
+*Status. Plain, range and plateau steepness: tried in the prototype, built in the
+engine (#351 part 1). **Volcano: tried in the prototype, second variant (below);
+taken for the engine by the lead (2026-12-16), which settles decision 4 of
+[#351](../../issues/351); how large and how many volcanoes there are is the
+owner's (§12.10).** The first variant of the volcano does not work.*
+
 - One smooth field decides land or sea. Others decide how steep the land may
   be: plain, old range, young range, or the edge of a plateau (a steep ring with
   flat land inside). The prototype's values are its `PLAIN`, `OLD`, `YOUNG` and
@@ -6957,16 +7078,112 @@ down, how much land drains through it. Three things follow:
 - **The height never reads the climate.** It uses the plain upstream area, not
   the water. So the climate may read the height (colder with height, drier
   behind a range) without a circle.
-- *Not tried:* a volcano is a disc in which the steepness grows toward the
-  middle. The climb then makes the cone and its radial streams by itself, and
-  the crater is a small closed basin (§12.6) on top.
 
-### 12.5 The rock is read during the climb (not tried)
+#### The volcano: the cone is a known function, the climb works on what is left
+
+*Status: tried in the prototype (`VOLC=x,y,R,k[,s]` with `VA=1`, seed 1: one
+on a plain, one in the sea); proposed for the engine.*
+
+![A volcano on a plain and one in the sea: from above, from the ground, and across the crater](images/world/volcano.jpg)
+
+The cone is not found by the climb; it is written down, and the climb only
+finds what is left on top of it.
+
+- **The cone.** A disc around a centre, mean radius `R`, height `Hv = k R`
+  (`k = 0.32` in the pictures). `rho` is the distance over the radius in that
+  direction; the radius varies about 14% with the direction (gradient noise on
+  the unit vector, faded in over the first 0.3 R so the summit does not jump from
+  cell to cell). `A(x, y) = Hv (1 - rho)^2` inside the disc and 0 outside, the
+  same on every map level, minus a bowl of `0.36 Hv (1 - (rho / 0.09)^2)^2` inside
+  `rho < 0.09`: the crater.
+- **The climb.** The cost of a step from `u` to `v` is the ordinary cost
+  (length x steepness x random) **plus** `max(0, A(v) - A(u))`. Not instead of
+  it: a step sideways must still cost something (see "Tried first" below).
+- **Lines** (`curve`): a river line is interpolated between its ends in
+  `h - A`, and `A` is put back at every point. The height at the middle of an
+  edge likewise. Both lowering rules of the climb stay on and compare `h - A`,
+  so "a river is never above the land beside it" means above the land beside it
+  *in the rest*, not above the cone.
+- **Kept from the plain climb:** the area factor, eased to 1 inside the disc (to
+  0 at 1.25 R) or it would flatten the cone along its streams; a node exactly at
+  the centre on map levels 1 to 3 (else the lines of the level above pass under
+  the summit); the sink of a closed basin, here the centre node of map level 1 at the
+  height the climb gave it (`A` already holds the bowl). It passes down as a
+  sink cell like any basin.
+- **Steepness inside the disc** is 0.3 of the plain land's (the cone is carried
+  by `A`, so this only makes the gullies); the valley model of the column
+  uses 2.5 times, and takes the line off the cone as well, or the sides of a
+  valley are cut as if the slope were flat.
+- **In the sea:** the land field is lifted inside the disc, so the shore is the
+  foot of the cone and the volcano is an island (`0.004 (1 - rho)` inside, falling
+  away outside).
+- **Margins:** map level 3 needs 24 nodes (not 16) with a volcano in the
+  window; the others as in §12.3.
+- **No lakes inside 1.15 R.** A lake caps the ground around it at its own level;
+  on a flank that made a flat plateau with a cliff at the edge of its box.
+
+| Seed 1, R 5 km, Hv 1,600 | plain | sea |
+|---|---|---|
+| Height above the foot against `Hv (1 - rho)^2`, rho 0.1 to 0.5 | 0.99 | 1.01 to 1.02 |
+| Height at R/2 (target 400) | 396 | 406 |
+| Crater: depth from lowest rim to floor, rim radius | 313 blocks, 0.083 R | 325 blocks, 0.085 R |
+| Locality (24 places): map levels 1, 2 and 3 | clean from 16, 16 and 24 | clean from 16 |
+| Flank columns (rho 0.15 to 0.9) with a step of more than 4 blocks to a neighbour | 0.023% | 0.022% |
+| Most the ground rises above any place within 1,152 blocks (a square) | 815 | 819 |
+| A map level 3 region, inside the disc against 3 R away | 9 ms against 8 ms | |
+
+A cone of `Hv` alone allows at most `2 Hv / R x 1,152 = 737` blocks over 1,152
+blocks; the crater's rim adds the rest.
+
+**Tried first, and does not work: the cone as the steepness of the climb.** The
+steepness `2 Hv (1 - rho) / R` makes the climb from the foot `Hv (1 - rho)^2`
+with no `A` at all, and it did give a cone of the right height (0.94 of it) with
+a crater of 245 and 252 blocks. It must not come back, because on a long steady
+slope the maps stop being local:
+
+- Each finer level climbs the cone again with its own random costs, so each comes
+  out a little lower than the level above; a line of the coarser level then lies
+  above the land beside it, the rule above lowers it, and the lowering runs down
+  the whole flank to the edge of the window.
+- A line is interpolated between two nodes of the coarser level, but the cone is
+  hollow: at 2,048 blocks the chord lies about 67 blocks above the cone. That is
+  the size of the cracks seen along the lines (up to 74 blocks).
+- Result: map level 3 needed a margin of 96 (9,295 of 53,016 nodes wrong at 16;
+  2,248 at 32; 461 at 64), a level 3 region cost 72 ms, and the flank showed cliffs.
+- Tried against it, all failed: switching both lowering rules off inside the disc
+  (the cascade goes, the margin of 96 stays); the exact cost, the height difference
+  of the cone, instead of the ordinary cost (a step sideways then costs nothing,
+  and the lowering rule flattens every line: terraces and a lake); a random cost
+  of 0 inside the disc with 4% per level on the steepness (worse: 38,855 wrong at
+  16, 8,575 at 96). **A cone whose cost is 0 in a disc must not come back either:**
+  that is the same idea.
+
+**Settled and open.**
+- **No river line is drawn from a node inside the rim** (the bowl is a closed
+  basin). In the prototype a river still runs out of the crater (1 wet node on the
+  plain, 3 in the sea, because the nodes near the rim are climbed from outside);
+  forbidding the climb into the bowl from outside changed nothing measurable, so
+  the engine states the rule where lines are drawn. Whether a crater holds a lake
+  comes with the lakes ([#353](../../issues/353)).
+- **Smooth flanks: open, the owner's.** The ordinary steepness had to drop to 0.3
+  to keep the height within 3% of the cone (2.5 gave 12% too high), so there are
+  almost no gullies, only a few streams. Gullies are a question of look; the rock
+  (§12.5) will break the flank up later. Nothing to build.
+- **The faint plates in the crater wall** (where the climb from the sink and the
+  climb from the rim meet) **and the small pit at the sink:** left; the rock and the
+  blocks hide them.
+- *Not tried:* the volcano's own rock (hardness 1 and no layers inside the disc,
+  fading out over the last fifth of `R`); it and `ROCK=13` have not been run
+  together. The cone starts at map level 1 (level 0 does not see it).
+
+### 12.5 The rock is read during the climb
+
+*Status: tried in the prototype (`ROCK=13`, [#519](../../issues/519), seeds 1000,
+2000 and 3000); proposed for the engine, if the owner says yes. The far tilt is
+out.*
 
 This is the answer to the prototype's clearest fault: ridges of the same size
-and spacing everywhere, and no cliffs. It has an issue of its own,
-[#519](../../issues/519): a prototype with pictures first, and engine code only
-if the pictures are better.
+and spacing everywhere, and no cliffs.
 
 - Rock is a stack of layers, each with a thickness and a hardness. The stack
   lies flat under plains and is tilted or folded where ranges rose. The rock at
@@ -6984,6 +7201,71 @@ if the pictures are better.
   breaks up the even spacing.
 - **Ores belong to layers.** A valley cuts through the stack, so a gorge shows
   which layer lies where. Which ores, in which rock, is the owner's (§12.10).
+
+**What was tried.** One function, used in three places. `w = h - tilt(x, y)` is
+the height within the stack, `H(w)` the hardness there, `R(w)` the sum of
+`dw / H` (a table, strictly rising, searched both ways in `O(log n)`). A climb of
+cost `c` from height `h` is `up(tilt, h, c) = max(h, tilt + Rinv(R(h - tilt) + c))`:
+in layer space it is the plain climb, in blocks steep where the rock is hard and
+flat where it is soft. It rises with `h`, so two climbs never cross.
+
+1. **The climb**, map levels 2 and 3 only (levels 0 and 1 span the whole stack in
+   one edge and are unchanged). Each half of an edge gets the tilt at its middle;
+   both halves are rounded once, as the sum is today. The shore start, the rule
+   that a river is never above the land beside it, and the heights at the middle
+   of an edge use the same `up`.
+2. **The river's own profile** (levels 2 and 3): the drop between the two ends is
+   spread in `R`, not by cost, so a river drops more where it crosses hard rock.
+   The ends are exact.
+3. **The column:** the plane through the nodes is fitted to their `R` values and
+   turned back with the tilt of the column; the valley side is `up` from the river
+   line. Ledges and cliffs come out sharp at the layer's own edge.
+
+**The stack** (chosen, not derived): layers of 12 to 150 blocks, log-spread by hash
+of their index; a third soft (hardness 0.45 to 0.65), a third middling (0.8 to
+1.2), a third hard (1.6 to 2.8); then scaled so the mean of `1/H` over every
+600 blocks or so is 1 (peaks keep their height). **Tilt:** folds where ranges
+rose, `m (0.3 + 0.7 age) (1300 noise(7 km) + 450 noise(2.8 km))` along an axis
+warped by noise; the median dip in the ranges is 13 to 16 degrees, 90% under 21 to
+25, 99% under 31. **Faults:** lines of 12 to 45 km, a pure function of the 30 km cell
+they start in, bent by noise; the steepness is 0.3 to 0.5 within 220 blocks, and
+the tilt steps by 50 to 300 blocks across the line, fading to 0 at both ends.
+
+**Why the far tilt is out (so that nobody puts it back).** A slow tilt of 1,200
+blocks over 150 km breaks the locality proof. Seed 3, map level 2, stack plus far
+tilt: wrong node heights at margin 12 / 16 / 20 / 24: 36 / 157 / 1 / 56 (of 51,230),
+not converging; with the tilt scaled to 5% the proof is clean, at 30% clean from 16
+except 8 flow areas, at 100% erratic. With every hardness at 1 the same tilt
+changes nothing, so it is the layers together with the tilt. What probably happens
+(inferred from the dependence on the amplitude, not traced node by node): a tilt
+with one gradient over 100 km lets a soft layer run parallel to a long climb. A path
+whose gain keeps pace with the rise of the layer stays inside the soft rock for tens
+of kilometres at under half the cost, so which route is cheapest depends on where
+it entered that layer, far outside any margin. Folds change dip direction every 3 to
+7 km, so no conduit lasts. **Whatever the tilt, a gradient that stays the same over
+more than the margin (24 nodes = 6 km at level 2) is to be avoided.**
+
+**What did not work, and what surprised.**
+- The flat stack alone changes little (a monotone remap of the heights); the look
+  comes from the folds.
+- Soft layers make a valley wall reach further than a cell's context holds: the
+  first version had steps in the ground along cell borders. The context takes river
+  lines from 5 nodes away, not 3 (the prototype does this only with rock on).
+- Ledges: columns that stand 2 blocks or more out of their neighbours are 0.17 to
+  0.85% (without rock 0.01 to 0.18%); on slopes under 0.35 there are 3 to 5 times as
+  many, and one-column ledges appear. They are the layer edge, sharp by design, but
+  in blocks they read as loose blocks on a slope.
+- A layer's tilt shifts heights at low levels too: the valley floor in a plain lies
+  19 blocks higher than before, and a gorge floor 16 lower; the mean of `1/H` keeps
+  the peaks, not every path.
+- Hard layers make near-vertical faces: 6.6% of a range over 60 degrees on seed 1.
+  That share is a look decision for the owner.
+
+**For the engine, if the owner says yes:** `ROCK=13` only; the constants above; map
+levels 2 and 3 need a margin of 20 (not 16; 24 holds on all seeds); river lines in
+the column context from 5 nodes; the tilt cached per node; the layer table `R` built
+in integers or from fixed-point constants (the prototype uses floats and `powf`). Pin:
+the hardness-one test (below), the locality test at the new margins, each seen red.
 
 ### 12.6 Water
 
@@ -7054,6 +7336,8 @@ if the pictures are better.
 
 ### 12.8 What the prototype showed
 
+*Status: the checks and the pictures of the first prototype (2026-12-15): tried. The rock and the volcano were tried on 2026-12-16 (§12.5, §12.4), and the prototype now holds the engine's fixes behind two switches: tried, with the proof below.*
+
 ![1,000 km](images/world/1000km.jpg)
 ![128 km: a range on the coast and the river behind it](images/world/128km.jpg)
 
@@ -7069,13 +7353,82 @@ if the pictures are better.
 
 ![16 km of mountains: every ridge about the same size](images/world/16km.jpg)
 
-**Its known faults:** ridges of one size (§12.5); soft slopes up close, since
+**Its known faults:** ridges of one size (the rock of §12.5 is the answer, tried but not decided); soft slopes up close, since
 nothing is finer than 32 blocks; ranges are single curved ribbons; the green
 strip has holes; a basin looks like a crater; half-full lakes are too small at
 level 2, because their level is set at level 1; inland seas never came up, so
 that rule is untested. Two shortcuts cannot stay in an endless world: the tables
 of inland seas and plateaus cover ±4,700 km only (make them a function of their
 cell), and the sea share is found by sampling (make it a constant).
+
+
+**The rock (§12.5), three seeds.** The range is the strongest young range within
+1,500 km of the origin, a 6 km square at 4 blocks, mountain columns only (range
+weight over 0.5), slope over 4 blocks. Without rock, then with `ROCK=13`:
+
+| | seed 1000 | seed 2000 | seed 3000 |
+|---|---|---|---|
+| over 45 degrees | 6.2% to 18.9% | 0.1% to 13.8% | 0.0% to 11.9% |
+| over 60 degrees | 0.0% to 6.6% | 0.0% to 2.6% | 0.0% to 1.4% |
+| valley depth p10 / p50 / p90, blocks | 39/97/355 to 44/124/349 | 38/103/292 to 38/107/324 | 39/84/306 to 38/102/334 |
+| ridge distance p10 / p50 / p90, blocks | 344/720/1752 to 396/980/2220 | 412/848/2004 to 400/860/2256 | 372/776/2360 to 376/1008/2356 |
+| highest peak of the large map, blocks | 2299 to 2310 | 3270 to 3268 | 2075 to 1994 |
+
+Honest reading: there are far more cliffs. The *spread* of ridge distance did not
+widen (p90/p10 5.1 to 5.6, 4.9 to 5.6, 6.3 to 6.3); the median ridge is 0 to 36%
+wider and the valleys are 0 to 28% deeper at the median. What changed is the
+character (benches, cliffs, broad dip slopes beside narrow ribs), not the spread.
+Peaks stay within -4% to +0.5%. Plains hardly differ. Cost, one thread (ratios
+only, the machine was not quiet): a map level 2 region 9.8 to 14.0 ms, level 3 8.6
+to 15.0 ms (+40 to +75%, since the tilt reads the relief at every node, twice; the
+engine would hold it per node); levels 0 and 1 unchanged by construction.
+
+Proofs (`worldmap test`): the hardness-one test, every layer at 1 with the rock code
+on and tilt and faults off, against no rock: map level 2, 38,917 of 38,930 land
+nodes have the same height, the rest 1/256 block apart; level 3, 55,291 of 55,296;
+none differ in the way down (not bit for bit: the float step `tilt + (h - tilt + c)`
+is off by 1e-13 on a few nodes; in integers it is exact). With `ROCK=13` on all
+seeds: 0 uphill, 0 stuck, 0 loops at levels 1 to 3; undercut unchanged at level 1
+and 0 at levels 2 and 3; blocks, 0 of 10,051 banks lower than the water (1 without
+rock), 12,800 border columns, 0 differ. Locality needs more margin with rock:
+levels 2 and 3 need 20, not 16 (24 holds on all three seeds).
+
+**The volcano (§12.4):** its table is there. In short, the second variant is clean
+from margin 16 (24 on level 3), its flanks have 0.02% of columns with a step of
+more than 4 blocks, and a level 3 region costs 9 ms.
+
+**The prototype and the engine.** `docs/worldgen/worldmap.rs` is what the engine's
+maps are compared with, so it has to hold what the engine fixed. Two switches, both
+off unless set:
+
+- `FIXES=1`, the engine's fixes of faults the prototype had: a river line's last
+  cell stays with the line that goes on (else a seeded cell was left without a way
+  down); rings of seeds give up being seeds and a dead end runs on into the lowest
+  seed that does not lead back; a cell a seed's course runs into, with no way down,
+  takes the lowest settled neighbour (`break_cycles`, `repair_dead_ends`, and a line
+  in the climb); the rim of a closed basin is lowered by half its span, at most
+  32 blocks, so no way in lies under it; node positions are rounded down to 1/256 block
+  where they are made.
+- `ENGINE=plain` or `ENGINE=ranges`, the engine's own constants where the prototype
+  differs: no lakes, no plateaus, a constant sea share (0.045), an inland sea disc of
+  6 steps, the basin chance without the climate, and plain or ranges steepness.
+- `worldmap dump <seed> <level> <rx> <ry> <file>` writes one region as bytes: every
+  node (position, key, middle height, area, line tangents, basin, way down, flags) and
+  every basin.
+
+**Proof:** 36 regions (one of each map level at three places: near a coast, inland, at
+the first closed basin, on seeds 1000, 2000 and 3000), the prototype with
+`ENGINE=ranges FIXES=1` against the engine's map code (ranges, no plateau rings, with the
+rounding of #350 part 2): **36 of 36 byte for byte equal.** Before `FIXES` were ported
+it was 34 of 36 (the two that differed were map level 3, seed 1000 region 473, 77 and
+seed 3000 region 61, 3: a ring and a dead end). Without `FIXES` none of the 36 is equal,
+since the rounding alone changes every region.
+
+**With no variable set, the prototype gives main's output line for line:** `worldmap test 1`
+and `test 2` are identical to the output of main's prototype except for two added lines,
+the hardness-one check of the rock; three block maps (1,200 x 900 pixels) are identical
+byte for byte.
+
 
 ### 12.9 What this changes in the issues
 
@@ -7098,7 +7451,7 @@ game uses them), #385, #351, #519, #361, #353, #354, then #355 and #356.
 
 How much of the world is sea (proposed: 45%); how dense the rivers are; how far
 the coast is from the start; which ores there are and in which rock; what a
-volcano is (#351); and whether water that flows when somebody digs (block 3.2)
+volcano is (#351: how large, how many, and whether its flanks are cut by gullies, §12.4); and whether water that flows when somebody digs (block 3.2)
 comes before or after this (proposed: after).
 
 ### 12.11 Pinned by tests when it is built
@@ -7218,9 +7571,21 @@ Still called by nothing in the game (part 3 switches `column` and the far terrai
    2.7)^3` over the 5 x 5 nodes round the point, `0.04` on the diagonal of the
    spread), on the nodes of one map level, in units of that level's spacing; no
    noise. At the coast and at sea the sea floor follows the land field (`k x 130
-   km x 0.04` for `k < 0`; land is at least 0.3). The height out is the floor of
-   1/256 block, taken once at the end. A caller with many columns takes a `View`
-   (the `Arc`s of the regions of an area) once and asks it without a lock.
+   km x 0.04` for `k < 0`; land is at least 0.3); the field is asked on every
+   column of the coarse levels (a bay narrower than 1.6 spacings has no node at
+   sea and would be land from afar) and on level 3 where a node of the window is
+   at sea. The height out is the floor of 1/256 block, taken once.
+   **On map level 3 the fit is made at every 4th block (`LATTICE`) and the
+   columns between are the integer bilinear mix of the four corners, `((4-u)(4-v)
+   G00 + u(4-v) G10 + (4-u)v G01 + uv G11) >> 4`:** a definition, not an
+   approximation; on the lattice it is the fit itself, so a far quad of 8 blocks
+   or wider equals the voxel ground at its corners exactly. `View::tile(min,
+   max)` makes the lattice once; a column is then four reads, no lock, no fit.
+   The difference with the direct fit over 99,000 columns (land, mountain,
+   coast): median 0, 99% 2, largest 9 of 256 of a block (0.035 block). Levels 1
+   and 2 are one fit a column. A `View` owns what it keeps (the regions as
+   `Arc`s, a `NearSeas`, the maps by borrow or by `Arc` with `view_shared`) and
+   is `Send + Sync`, so it can be kept in a value and sent to workers.
 5. **`ground_lod(x, z, q)`:** `q <= 8` is `ground`; below 512 map level 3, from
    512 below 2,048 map level 2, from 2,048 map level 1, each with the rise of
    §12.7 added; the rises add up (map level 1 stands in for 2 and for 3). Only
@@ -7229,21 +7594,62 @@ Still called by nothing in the game (part 3 switches `column` and the far terrai
    is at least as wide (never a level-3 region for an area wider than one); the
    lowest and highest node of the pyramid squares that cover it and the nodes
    the fit reads, widened by `OVERSHOOT` (0.6) of their spread for the plane, and
-   upward by `CLIMB` (the finer levels' streams over half a spacing, 110 blocks at
-   map level 0, 36 at 1, 9 at 2); a square with sea reaches down to -6,500.
-   `OVERSHOOT` and `CLIMB` are chosen, not derived to the worst case, and the
-   test is the judge; ranges (#351) must supply the maximum steepness `CLIMB` is
-   built from (open).
+   upward by what the finer levels can climb there (per node since the ranges,
+   §12.14); a square with sea reaches down to -6,500. `OVERSHOOT` is chosen, not
+   derived to the worst case, and the test is the judge.
 7. **Who makes regions.** No new thread pool (`threads.rs` shares the machine's
    threads): `wanted(eye, heading, reach)` lists the regions a view needs (coarse
    before fine, then nearest, then ahead), `make_next(&wanted)` makes the first one
    nobody has, parents first, `ready(area, q)` says whether `ground_lod` has what
    it needs. Which workers call `make_next` is part 3.
-8. **The world's shape** (`the_world_is_continents_and_seas`): measured on 8 seeds
-   of 512 x 512 km; the thresholds of the issue for the distance to the shore and
-   the land share of a window do not hold (23 to 37 km at the median against 8 to
-   18, 59 to 112 km at the 95th percentile against 40, 46 to 56% land against 55
-   +- 5) and are kept in an ignored test with the numbers. Not tuned: the owner's.
+8. **The world's shape** (`a_world_of_continents_and_seas`): measured on 8 seeds
+   of 512 x 512 km, every 1,024 blocks. The thresholds of the issue were never
+   measured and do not hold on the field (23 to 37 km median distance to the sea
+   against 8 to 18, 59 to 112 km at the 95th percentile against 40; land share
+   0.45 to 0.63, mean 0.507). They are replaced by bounds that hold with room and
+   notice a changed field: per seed land share 0.40 to 0.66, median distance
+   45 km at most and 15 at least, 95th percentile at most 130 km, median sea at
+   least 150 km across; over the 8 seeds the mean land share within 4 points of
+   0.507. The field is not tuned; how far the coast should be is the owner's.
+9. **Who remembers the inland seas.** `NearSeas::over(area)` keeps, for every
+   196 km cell the area touches, the seas of the nine cells round it, once, behind
+   a `OnceLock`; `LandField::sample_near` answers as `sample` bit for bit and a
+   place outside the area takes the shared path, so the area is a speed and never
+   a result. A region being made and a view each own one: no lock per sample.
+10. **`make_next` has a cursor** (`Wanted`) that steps over what is made and
+   never goes back: with everything made a call is one atomic load.
+   `surface_bound_known` answers from what is made and never makes a region.
+
+Seen red once, each (the run of `mutate3.py`, one defect at a time, restored after):
+
+| defect injected, one at a time | caught by |
+|---|---|
+| a cache-dependent shortcut (smaller margin once the cache holds 3 regions) | `a_cold_cache_and_one_warmed_from_far_away_agree` |
+| eviction may take a region somebody holds | `eviction_keeps_what_somebody_holds_and_drops_the_oldest_of_the_rest` |
+| a thread that finds a region being made makes it again | `threads_that_need_one_region_make_it_once` |
+| weight of a node squared instead of cubed | `the_ground_is_the_same_on_every_system` |
+| the sea floor does not follow the land field | `a_bay_is_sea_from_afar`, `an_inland_sea_lies_where_the_rule_puts_one_in_the_maps_too` |
+| no rise at the coarse levels | `the_ground_is_the_same_on_every_system` |
+| the rises do not add up | `the_ground_is_the_same_on_every_system` |
+| the bound's overshoot 0 | **nothing**: `OVERSHOOT` is protection that no test asserts; the bound has slack, and #351 measures it again on mountains |
+| the bound always reads map level 3 | `a_bound_reads_the_finest_level_whose_region_covers_the_area` (instantly); also `a_bound_never_makes_a_region_...` by time only (the run does not end) |
+| wanted lists fine before coarse | `wanted_is_pure_and_coarse_before_fine_then_near_then_ahead` |
+| make_next makes the wanted region, not its parents first | first run: nothing; then `a_call_makes_one_region_and_the_parent_of_a_wanted_one_comes_first` |
+| map level 3 keeps its rivers | `a_map_level_3_region_keeps_its_ground_only_and_exactly` |
+| positions not rounded to 1/256 block | `a_map_level_3_region_keeps_its_ground_only_and_exactly`, `a_region_of_each_map_level_is_the_same_on_every_system` |
+| switch to map level 2 at 256 instead of 512 | `ground_lod_at_8_and_below_is_ground_and_the_switches_are_pinned` |
+| a view reads one node less on the low side | `a_bay_is_sea_from_afar`, `a_cold_cache_...`, `a_tile_is_what_single_columns_are` and others |
+| a bay is land from afar (the field asked only at a coast) | `the_ground_is_the_same_on_every_system` only: **`a_bay_is_sea_from_afar` does not see it** (no bay narrower than the nodes among the columns sampled) |
+| the lattice mix shifts by 3 instead of 4 | `a_tile_is_what_single_columns_are`, `surface_bound_holds`, `the_lattice_differs_little_from_the_fit_everywhere`, pins |
+| a tile reads two corners swapped | `a_tile_answers_only_inside_its_rectangle`, `a_tile_is_what_single_columns_are`, `views_and_tiles_can_be_kept_and_sent` |
+| the kept inland seas are those of the next cell | `the_land_sampler_is_the_field` |
+| the cursor steps over one region too many | first run: nothing; then `a_call_makes_one_region_and_the_parent_of_a_wanted_one_comes_first` |
+| `SEA_BIAS` moved by 0.1 | `a_world_of_continents_and_seas` and the pins |
+
+Cost and size, `cargo run --release -- --bench worldgen` prints the `MAPS:` line
+(a region per level, bytes, a tile column on land, coast and sea next to the
+direct fit, `ground_lod`, a cold start with 1, 4 and 6 threads):
+the numbers go into `BENCHMARKS.md` with the lead's next quiet run.
 
 ### 12.14 Ranges and plateau rings as built (#351, part 1)
 
