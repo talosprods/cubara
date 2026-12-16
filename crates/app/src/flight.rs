@@ -2362,6 +2362,7 @@ pub fn fly_with(
     let mut classed = [[0u64; 3]; 8];
     let mut tally = [0u64; 7];
     let mut whys = [0u64; 6];
+    let mut asked = [0u64; 6];
     let mut growth = [0u64; 7];
     // The real-time pass's clock: the detail swaps slide by the time each
     // frame really took, as in the game (#380 decision 4).
@@ -2495,17 +2496,26 @@ pub fn fly_with(
             );
             let why: [u64; 6] = std::array::from_fn(|i| live.nodes.why[i] - whys[i]);
             whys = live.nodes.why;
-            let (land_out, land_in, land) = live.nodes.land_left();
+            let asks: [u64; 6] = std::array::from_fn(|i| live.nodes.asks[i] - asked[i]);
+            asked = live.nodes.asks;
+            let per = |i: usize| asks[i] as f64 / (asks[1] + asks[2]).max(1) as f64;
             log::info!(
-                "FRT t {t:.1}: frames short: no search from here {}, uploads {}, missing {} \
-                 (mean {:.1} nodes, {:.1} of them being meshed), free {} | land not seen {land}, \
-                 not drawn outside {land_out:?} inside {land_in:?}",
+                "FRT t {t:.1}: frames short: no search from here {}, going up {}, missing {} \
+                 (mean {:.1} nodes, {:.1} of them being meshed), free {} | SRC t {t:.1}: searches \
+                 {} started, {} applied, {} dropped, {:.1} frames each, from {:.1} chunks, {:.0} \
+                 nodes seen",
                 why[0],
                 why[1],
                 why[2],
                 why[4] as f64 / why[2].max(1) as f64,
                 why[5] as f64 / why[2].max(1) as f64,
                 why[3],
+                asks[0],
+                asks[1],
+                asks[2],
+                per(3),
+                per(4),
+                per(5),
             );
         }
         if t >= next_keep {
@@ -2597,7 +2607,7 @@ pub fn fly_with(
         let frame = frame as u32;
         let kept_here = kept.remove(&frame);
         let cands = &candidates[frame as usize];
-        let check = !cands.is_empty() && {
+        let check = !cands.is_empty() && std::env::var_os("CUBARA_NO_CHECK").is_none() && {
             candidate_frames += 1;
             (candidate_frames - 1).is_multiple_of(FINISHED_CHECK_EVERY)
         };

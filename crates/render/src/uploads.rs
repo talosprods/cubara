@@ -339,6 +339,17 @@ impl<T> Uploads<T> {
         self.enqueue(ArenaOp::Insert(id, item), batch);
     }
 
+    /// The nodes with geometry still to be placed, in queue order: each
+    /// Insert that is the newest step queued for its node.
+    pub(crate) fn inserting(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.queue
+            .iter()
+            .filter_map(|(generation, _, op)| match op {
+                ArenaOp::Insert(id, _) if self.latest.get(id) == Some(generation) => Some(*id),
+                _ => None,
+            })
+    }
+
     /// Apply queued steps against `sink` -- the GPU arena, wrapped by the
     /// caller so `drain` can touch it through one value (two separate
     /// closures would each need their own exclusive borrow of the same

@@ -363,7 +363,7 @@ pub fn run(
     let mut open_to_sky = false;
     for eye in &eyes {
         let sight = cubara_world::visibility::search(
-            ChunkCoord::from_world_pos(*eye),
+            &[ChunkCoord::from_world_pos(*eye)],
             &desired,
             |n| links.get(&n).copied(),
             // Every node is meshed already: none is unknown.
@@ -513,11 +513,10 @@ pub fn run(
             // search that is always about this eye and never pending.
             terrain.set_shown(crate::streaming::far_in_sight(
                 crate::streaming::SearchState {
-                    searched: Some(center),
+                    here: true,
                     pending: false,
                     open_to_sky,
                 },
-                center,
             ));
             Some(terrain)
         }
