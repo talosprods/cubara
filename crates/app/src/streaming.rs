@@ -4837,6 +4837,58 @@ mod tests {
         assert_eq!(search_every(false), VISIBILITY_EVERY_FRAMES);
     }
 
+    /// **A box that opens after a jump goes on with a camera that moves
+    /// on** (#465, rule 5): the hole is the camera's. A step of a chunk
+    /// keeps what has opened; a camera that has gone 30 chunks on, past the
+    /// point where the hole reaches half as far round it as the frontier
+    /// does, is in the hole again the next frame -- not left outside it,
+    /// with the nodes round it veiled until all of the box is drawn.
+    #[test]
+    fn a_hole_that_opens_after_a_jump_follows_a_camera_that_moves_on() {
+        let mut s = real_streaming();
+        // Everything the frontier needs at an eye's chunk: the search has
+        // answered for it, the nodes round it are drawn, none beyond is.
+        let arrive = |s: &mut NodeStreaming, x: i32| {
+            let eye = [x as f32 + 8.0, 104.0, 8.0];
+            let center = ChunkCoord::from_world_pos(eye);
+            let camera = NodeKey::new(0, [center.x, 6, 0]);
+            let near = NodeKey::new(0, [center.x + 1, 6, 0]);
+            let far = NodeKey::new(0, [center.x + 9, 6, 0]);
+            s.searched = Some(center);
+            s.sure = Sure::of(Some(camera), Some(8));
+            s.ground_known = 16;
+            s.visible = [camera, near, far].into_iter().collect();
+            s.resident = [camera, near].into_iter().collect();
+            s.frontier_cut.set(None);
+            (eye, camera)
+        };
+        let (eye, _) = arrive(&mut s, 0);
+        s.far_draws = true;
+        s.voxel_box_after(0, eye);
+        // Jump 1,500 blocks: the hole opens round the camera.
+        let (eye, camera) = arrive(&mut s, 1_500);
+        s.voxel_box_after(0, eye);
+        assert!(s.far_opening && !s.far_outrun);
+        let first = s.far_hole;
+        assert!(contains(first, node_box(camera)), "{first:?}");
+        assert_ne!(first, s.far_want);
+        // One chunk on: what has opened is kept.
+        let (eye, camera) = arrive(&mut s, 1_516);
+        s.voxel_box_after(0, eye);
+        assert!(contains(s.far_hole, intersect(first, s.far_want)));
+        assert!(contains(s.far_hole, node_box(camera)));
+        // 480 blocks on, before the box has opened: the hole is where the
+        // camera is, whatever it was.
+        let (eye, camera) = arrive(&mut s, 2_000);
+        s.voxel_box_after(0, eye);
+        assert!(s.far_opening, "the box has not opened yet");
+        assert!(
+            contains(s.far_hole, node_box(camera)),
+            "the camera is outside the hole {:?}",
+            s.far_hole
+        );
+    }
+
     /// **Over a quad of the far terrain that the hole's side runs through,
     /// no node is veiled** (#465, the lead's bench of the 20 km jump: 9 of
     /// 558 frames outside-in with every node beyond the hole veiled).
