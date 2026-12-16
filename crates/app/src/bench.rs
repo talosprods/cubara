@@ -961,6 +961,7 @@ pub fn tree_work_line(work: cubara_render::TreeWork, rebuilt: u32, frames: u32) 
 /// What `--bench gate` (at 1,000) and `--bench tune` (at the monitor's
 /// refresh rate) both run, at the far quad scale given (the game's unless
 /// `--far-quad-scale` asked for another).
+#[allow(clippy::too_many_arguments)]
 pub fn try_qualities(
     target_fps: f64,
     size: (u32, u32),

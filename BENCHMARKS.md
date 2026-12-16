@@ -1415,6 +1415,17 @@ same additions and comparisons, and the collision sweep lost its epsilon skin
 along the way -- `move_axis` no longer nudges every bound by 1e-4 before
 flooring it, because an exact `pos <-> feet` round trip does not need the nudge.
 
+### Worldgen — what generation costs (`--bench worldgen`)
+
+CPU only, no window, one thread after a one-second warm-up, around the four gate eyes (issue #349). Median (p99) of
+each call timed on its own: 100,000 random columns of the eye square, 1,000 level-0 chunks, 100 level-2 nodes, and 50
+far patches at each of levels 3, 6, 9 and 12. Every terrain PR of phase 3 adds a row with the delta against this
+baseline; each issue states its budget relative to it. The eyes are explained in ¹³³.
+
+| Date | Machine | Change | column (µs) | chunk (ms) | node L2 (ms) | patch L3 (ms) | patch L6 (ms) | patch L9 (ms) | patch L12 (ms) | Commit |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-16 | macOS, Apple M3 | **Baseline** at #349, before any terrain change; one run, **not a quiet machine**: other sessions were building and testing¹³⁴ | 0.12 (0.79) | 0.02 (0.28) | 0.87 (2.34) | 43.41 (80.25) | 13.42 (20.22) | 14.27 (20.34) | 19.04 (22.49) | *(this PR)* |
+
 ### Flight — how much of the screen is still loading (`--bench flight`)
 
 Not a frame rate. The game's own streaming and renderer fly a straight line at
@@ -3961,3 +3972,13 @@ The re-run was on 2026-12-02, 22:21-23:22, on a quiet machine with no agents run
 - **The window before it, 2026-12-15, 23:24-00:00**, the same runs on `3793409`, the four PRs before #512 was repaired: ground 1,027 / 1,029 / 1,023, hill 993 / 1,003 / 1,006, flight 4,209 / 4,232 / 4,168, against 1,029 / 1,029 / 1,029, 1,005 / 1,005 / 1,001 and 4,195 / 4,154 / 4,240 on main. **One hill run of three read 993, so that run's gate line said MET at Low, not at Medium.** No cause found; no run of the final tree is under 1,000. A third build in that window, `7ccac79` (#515 with #512 in it), read 1,029 / 1,029 / 1,031, 1,004 / 1,006 / 1,002 and 4,059 / 4,259 / 4,336.
 - **What that window found:** away 5,000 blocks, 82 of 342 frames outside-in, against 0 on main. Repeated: a hole near the camera in 11 of 17 runs on the three builds with #512's first version, in 0 of 4 on main. The cause and the repair are in `PHASE3_ARCHITECTURE.md` §9.28; 8 runs on the repaired #512 and the one above read 0.
 - **Verdict:** the 1,000 FPS gate is met on the M3 at Medium at both eyes, with 3.0% (ground) and 0.7% (hill) to spare. The hill eye's margin is as small as the spread between windows: the same code read 1,011 in footnote ¹³⁰'s and 1,005 in both of these.
+
+¹³³ **The gate's eyes changed at #349: they are found by rules now, on the default world's seed.**
+
+- **Why.** Coordinates written down today would stand in the air or inside rock once the land is reshaped. The rules (`crates/world/src/worldgen/eyes.rs`) find a valley floor, a pass, a peak and a flight eye on the default seed, over the 32 km square around the origin, and the points move with the terrain; every gate row records where they were.
+- **Today's terrain:** valley `[-14015.5, 22.62, 11136.5]` (a dry shore at sea level 20), pass `[-11775.5, 111.62, -4095.5]`, peak `[-9980.5, 242.62, 12480.5]`, flight `[0.5, 3000, 0.5]`.
+- **The old eyes** (ground `[8, 40, 8]`, hill `[8, 300, 8]`, flight `[8, 3000, 8]`) stay runnable: `--bench gate --old-eyes`. Every row before this footnote measured them; rows are comparable across the change only when taken with `--old-eyes`.
+- **Provisional:** whether the gate wants rules (this), coordinates fixed now, or rules until the Alpine forms land is the owner's open question on #349. Rules are used until he answers.
+- **Rows at the new eyes are the M3's, the Linux and the Windows laptop's, and are not yet taken.**
+
+¹³⁴ **`--bench worldgen` on the M3, 2026-12-16, one run at the release build of #349.** Not a quiet machine: the Mac was building and running tests for other sessions, so the numbers are a baseline to be taken again on a quiet one, not a reference. The column median is below a microsecond, so the timer's own cost (about 40 ns a call) is a share of it. The chunk median is small because most of the 1,000 chunks around the four eyes are all air or all stone; the p99 is the chunk that has a surface in it.
