@@ -122,6 +122,7 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-08 | **Cold start** at #500, `--bench walk --world <fresh>`, 2 fresh worlds: far terrain drawn to the horizon after 8.99 / 9.09 s, everything loaded and the fog at rest after 12.85 / 12.98 s¹¹⁸ | -- | -- | -- | -- | -- | *(this PR)* |
 | 2026-12-08 | #388's windowed walk (`--bench walk --window`, 60 s from process start) at main `3185739`: seven configurations, 3 runs each, round-robin with a fresh world per run. Fullscreen is 2560x1440 at 120 Hz, windowed is the default 800x600. Verdicts: (a) tune child and (c) rebuild at 30 s refuted, (b) Fifo refuted in fullscreen and **confirmed windowed**. AC power, 100%¹¹⁹ | -- | -- | -- | -- | -- | `3185739` |
 | 2026-12-08 | #501's levers for the windowed Fifo that #388 confirmed (`--bench walk --window`, 60 s, 3 runs per configuration). No lever is confirmed for frame latency 1, FifoRelaxed or a 1920x1080 window. **DX12 is confirmed better windowed** (median 2 gaps over 33.3 ms per run against Vulkan's 6) **and worse fullscreen** (median 12 over 25.0 ms against 1). No default changed. AC power, 100%¹²⁰ | -- | -- | -- | -- | -- | `4c2a80d` |
+| 2026-12-08 | #501: where windowed Fifo's missed refreshes go, measured with #504's split (`--bench walk --window --present fifo`, 3 runs per configuration). **About 85% of the gaps over 25 ms in a Vulkan window came after a frame whose own work was under one 8.3 ms interval**, so the time was in acquire or present. That holds for 100% of fullscreen gaps on both backends. AC power, 100%¹²¹ | -- | -- | -- | -- | -- | `49ae839` |
 | 2026-12-08 | **Gate eye: ground** at #506 (#392: a changed tree list written in one copy), `--bench gate`, 3 runs alternating with main `cef14d7` (main: 3,021 / 3,060 / 3,032 FPS, CPU 0.193 / 0.201 / 0.201 ms, GPU 0.276 / 0.274 / 0.276 ms); trees 5.49 / 5.55 / 6.03 µs a frame¹²³ | 452 of 1,509 | 295,165 drawn | 3,021 / 3,030 / 3,008 (−0.4%) | 0.184 / 0.182 / 0.196 ms | 0.410 / 0.283 / 0.346 ms | *(this PR)* |
 | 2026-12-08 | Gate eye: hill at #506, the same runs (main: 3,067 / 3,033 / 2,994 FPS, CPU 0.171 / 0.168 / 0.167 ms, GPU 0.273 / 0.278 / 0.284 ms); trees 5.85 / 6.32 / 6.18 µs a frame¹²³ | 223 of 790 | 215,183 drawn | 3,040 / 3,065 / 3,049 (+0.5%) | 0.181 / 0.183 / 0.187 ms | 0.347 / 0.348 / 0.361 ms | *(this PR)* |
 | 2026-12-08 | Gate eye: flight at #506, the same runs; 0 draws (main: 6,498 / 6,700 / 6,679 FPS, CPU 0.109 / 0.113 / 0.103 ms)¹²³ | 0 | far only | 6,638 / 6,500 / 6,661 (−0.6%) | 0.111 / 0.129 / 0.112 ms | 0.213 / 0.276 / 0.197 ms | *(this PR)* |
@@ -3774,6 +3775,27 @@ The re-run was on 2026-12-02, 22:21-23:22, on a quiet machine with no agents run
   - So part of the Fifo tail is the walk's own frame work, rounded up to the next refresh: a 9 ms frame costs two intervals, a 17 ms frame three. The rest is the presentation path, which the backend moves.
   - Which part is which needs the per-frame trace (`--trace`) set against the frame's work. That is #501's next step, not done here.
 - **Nothing in the game changed.** The levers are switches for measuring: `--frame-latency N`, `--present fiforelaxed`, and `WGPU_BACKEND`, the same way wgpu's other `WGPU_*` variables already apply.
+
+¹²¹ **Where windowed Fifo's missed refreshes go: #504's split on the Windows laptop, 2026-12-08, 12:02-12:17 UTC, build `49ae839`.**
+
+- **Runs:** `--bench walk --window --present fifo --trace`, 60 s, three rounds round-robin, a fresh `--world` per run. The backend is chosen with `WGPU_BACKEND`, the panel is 120 Hz (one interval is 8.3 ms), and the window is the default 800x600.
+- **Conditions:** as footnote ¹²⁰. AC power at 100% at the start and the end, no agents, and a `gh` poll every 15 minutes that retries GitHub's cancelled macOS jobs.
+
+| Configuration | over 25.0 ms per run | of those, own work over 8.3 ms | acquire or present | p99 ms | frames |
+|---|---|---|---|---|---|
+| windowed, Vulkan | 54 / 62 / 63 | 8 / 14 / 7 | **46 / 48 / 56** | 24.5 / 25.1 / 25.0 | 6,088 / 6,097 / 6,074 |
+| windowed, DX12 | 12 / 14 / 21 | 3 / 5 / 5 | 9 / 9 / 16 | 18.7 / 19.7 / 19.3 | 6,949 / 6,979 / 6,952 |
+| fullscreen, Vulkan | 2 / 2 / 1 | 0 / 0 / 0 | 2 / 2 / 1 | 17.0 / 14.6 / 11.7 | 6,986 / 7,056 / 7,099 |
+| fullscreen, DX12 | 17 / 8 / 13 | 0 / 0 / 0 | 17 / 8 / 13 | 20.6 / 20.1 / 20.6 | 7,098 / 7,102 / 7,095 |
+
+**What this shows:**
+- **The tail is the presentation path, not the frame.** In a Vulkan window, 150 of 179 missed refreshes came after a frame that did its own work in under one interval. In fullscreen, all of them did.
+- **So making the walk's frames cheaper would not remove it.** What the backend and the window mode decide is how long acquire and present hold the loop.
+- **Fullscreen Vulkan is the cleanest Fifo here:** 1 or 2 misses a minute.
+- **#504's own caveats apply.**
+  - With two frames queued, a slow frame can surface one gap later and be counted as acquire or present.
+  - A frame that is cheap on the CPU and slow on the GPU also counts there.
+  - The GPU side cannot explain the windowed Vulkan figure, though. The same window under Mailbox presents about 1,200 frames a second (footnote ¹¹⁹), so the GPU finishes each frame in well under a millisecond.
 
 ¹²³ **#392 (PR #506) on the Windows laptop, 2026-12-08, 16:43-17:27 and 20:02-20:14 UTC.**
 
