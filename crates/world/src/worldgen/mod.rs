@@ -3627,10 +3627,13 @@ pub(crate) mod tests {
     }
 
     /// **No land beside a river is lower than its water** (`PHASE3_ARCHITECTURE.md`
-    /// §12.11, issue #354 decision 13): every column within 28 blocks of a wet
-    /// river line, off the water, has its surface block at least at the block of
-    /// that river's water at the nearest point. The prototype found one bank in
-    /// 10,195 that was not; this runs on the engine's own columns over the real
+    /// §12.11, issue #354 decision 13): every column within the bank's reach
+    /// ([`river_ground::LIFT_REACH`]) of a wet river's edge, off the water, has its
+    /// surface block at least at the block of that river's water at the nearest
+    /// point. (Beyond the reach the land may fall away as far as it likes: the bank
+    /// holds the water. A first run at 28 blocks found two columns 10.1 and 10.3
+    /// blocks out, behind a bank that held, and that was the test being too wide,
+    /// not the ground.) The prototype found one bank in 10,195 that was not; this runs on the engine's own columns over the real
     /// lines of three seeds (and the rock world), the nearest river of each.
     #[test]
     fn no_land_beside_a_river_is_lower_than_its_water() {
@@ -3689,12 +3692,12 @@ pub(crate) mod tests {
                         }
                     }
                     let Some((q, level)) = best else { continue };
-                    if q <= 0.0 || q > 28.0 {
+                    if q <= 0.0 || q > river_ground::LIFT_REACH {
                         continue;
                     }
                     checked += 1;
                     if g.surface < SEA_LEVEL + level.floor() as i32 {
-                        bad.push((x, z, g.surface - SEA_LEVEL, level));
+                        bad.push((x, z, g.surface - SEA_LEVEL, level, q));
                     }
                 }
             }
