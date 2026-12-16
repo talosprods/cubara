@@ -349,6 +349,10 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-16 | **Gate eye: ground** with #512, #515, #516 and #517 together (a patch standing in, water to the horizon, the view under water, the soil's colour), 3 runs alternating with main `928d216`'s, the delta against main in the same window (1,020 / 1,023 / 1,028; `GATE: MET at Medium` each; High 927 / 928 / 928, main 926 / 925 / 927)¹³¹ | -- | -- | 1,030 / 1,031 / 1,030 (+0.7%) | 0.466 / 0.465 / 0.464 ms | 1.057 / 1.069 / 1.027 ms | `1408b7e` |
 | 2026-12-16 | Gate eye: hill, the same build, 3 runs, same window (main `928d216` 1,007 / 1,005 / 1,005; High 882 / 881 / 882, main 883 / 879 / 886)¹³¹ | -- | -- | 1,007 / 1,005 / 1,009 (+0.2%) | 0.480 / 0.481 / 0.481 ms | 1.131 / 1.168 / 1.094 ms | `1408b7e` |
 | 2026-12-16 | Gate eye: flight, the same build, 3 runs, same window (main `928d216` 4,130 / 4,150 / 4,243); 0 draws (High 3,270 / 3,303 / 3,283, main 3,332 / 3,254 / 3,291)¹³¹ | 0 | far only | 4,272 / 4,139 / 4,220 (+1.7%) | 0.106 / 0.106 / 0.108 ms | 0.250 / 0.292 / 0.262 ms | `1408b7e` |
+| 2026-12-16 | **Gate eye: valley**, the first quiet runs at the eyes of ¹³³, 2 runs (**`GATE: NOT MET`** each, because of the peak; High 1,134 / 1,129, Low 1,303 / 1,301); AC power, battery 100% and charged, no thermal warning recorded, no agents running¹³⁵ | -- | -- | 1,213 / 1,210 | 0.390 / 0.391 ms | 0.888 / 0.847 ms | `09e1f41` |
+| 2026-12-16 | Gate eye: pass, the same 2 runs (High 1,211 / 1,204, Low 1,476 / 1,470)¹³⁵ | -- | -- | 1,292 / 1,291 | 0.291 / 0.293 ms | 0.740 / 0.734 ms | `09e1f41` |
+| 2026-12-16 | **Gate eye: peak, under the gate at every quality with the far terrain on**, the same 2 runs (High 735 / 731, Low 854 / 847; far terrain off 1,013 / 1,010)¹³⁵ | -- | -- | **757 / 760** | 0.677 / 0.678 ms | 1.533 / 1.507 ms | `09e1f41` |
+| 2026-12-16 | Gate eye: flight, the same 2 runs; 0 draws (High 3,227 / 3,207, Low 4,175 / 4,140)¹³⁵ | 0 | far only | 4,338 / 4,033 | 0.112 / 0.108 ms | 0.195 / 0.165 ms | `09e1f41` |
 
 ### Linux — Intel i7-8750H / NVIDIA GTX 1060 Max-Q Design (Vulkan)
 
@@ -1429,6 +1433,9 @@ baseline; each issue states its budget relative to it. The eyes are explained in
 | Date | Machine | Change | column (µs) | chunk (ms) | node L2 (ms) | patch L3 (ms) | patch L6 (ms) | patch L9 (ms) | patch L12 (ms) | Commit |
 |---|---|---|---|---|---|---|---|---|---|---|
 | 2026-12-16 | macOS, Apple M3 | **Baseline** at #349, before any terrain change; one run, **not a quiet machine**: other sessions were building and testing¹³⁴ | 0.11 (0.28) | 0.07 (0.28) | 1.12 (12.09) | 63.69 (107.04) | 17.36 (30.66) | 28.03 (54.67) | 34.55 (53.37) | *(this PR)* |
+| 2026-12-16 | macOS, Apple M3 | **The baseline again, on a quiet machine**: main before any terrain change, 2 runs in two windows¹³⁶ | 0.09 (0.11) / 0.08 (0.10) | 0.05 (0.08) / 0.05 (0.07) | 0.87 (1.42) / 0.81 (1.35) | 34.56 (41.34) / 32.04 (38.50) | 11.80 (23.98) / 10.99 (21.63) | 12.76 (13.55) / 11.68 (12.24) | 14.92 (15.57) / 13.75 (14.02) | `09e1f41` |
+| 2026-12-16 | macOS, Apple M3 | #526, the machinery round the maps, which nothing in the game calls yet: no change (medians within 2% of the row above in the same window); 4 runs in three windows¹³⁶ | 0.09 (0.11) / 0.08 (0.10) / 0.08 (0.10) / 0.09 (0.11) | 0.05 (0.08) / 0.05 (0.07) / 0.05 (0.07) / 0.05 (0.08) | 0.88 (1.42) / 0.81 (1.35) / 0.81 (1.35) / 0.87 (2.17) | 34.33 (47.57) / 32.03 (38.54) / 32.05 (38.60) / 33.08 (39.90) | 11.80 (13.47) / 10.97 (12.54) / 10.97 (18.14) / 11.32 (12.95) | 12.54 (13.11) / 11.71 (18.29) / 11.67 (12.26) / 12.02 (12.58) | 14.75 (14.99) / 13.75 (13.96) / 13.75 (13.97) / 14.12 (14.41) | `3e70d8d` |
+| 2026-12-16 | macOS, Apple M3 | #529 and #528, the ranges and the climate, not called by the game either: no change (the same as the last two runs above, which they alternate with); what a *map* costs rises by half, see¹³⁶; 2 runs | 0.08 (0.10) / 0.09 (0.11) | 0.05 (0.07) / 0.05 (0.08) | 0.82 (1.32) / 0.86 (1.43) | 32.26 (38.64) / 33.19 (39.66) | 10.98 (12.54) / 11.42 (12.96) | 11.73 (12.21) / 12.12 (12.63) | 13.76 (14.04) / 14.22 (16.06) | `f3783d1` |
 
 ### Flight — how much of the screen is still loading (`--bench flight`)
 
@@ -4002,10 +4009,50 @@ The re-run was on 2026-12-02, 22:21-23:22, on a quiet machine with no agents run
 - **Today's terrain:** valley `[-14015.5, 22.62, 11136.5]` (a dry shore at sea level 20), pass `[-11775.5, 111.62, -4095.5]`, peak `[-9980.5, 242.62, 12480.5]`, flight `[0.5, 3000, 0.5]`.
 - **The old eyes** (ground `[8, 40, 8]`, hill `[8, 300, 8]`, flight `[8, 3000, 8]`) stay runnable: `--bench gate --old-eyes`. Every row before this footnote measured them; rows are comparable across the change only when taken with `--old-eyes`.
 - **Provisional:** whether the gate wants rules (this), coordinates fixed now, or rules until the Alpine forms land is the owner's open question on #349. Rules are used until he answers.
-- **Rows at the new eyes are the M3's, the Linux and the Windows laptop's, and are not yet taken.**
+- **Rows at the new eyes:** the M3's are in ¹³⁵ (the peak is under the gate); the Linux and the Windows laptop's are not yet taken.
 
-¹³⁴ **`--bench worldgen` on the M3, 2026-12-16, one run at the release build of #349 (second version of the bench).** Not a quiet machine: the Mac was building and running tests for other sessions, so the numbers are a baseline to be taken again on a quiet one, not a reference.
+¹³⁴ **`--bench worldgen` on the M3, 2026-12-16, one run at the release build of #349 (second version of the bench).** Not a quiet machine: the Mac was building and running tests for other sessions, so the numbers are a baseline to be taken again on a quiet one, not a reference. Taken again: ¹³⁶.
 
 - **Column:** 1,000 batches of 100, each divided by 100. One call is about 3 ticks of the M3's 24 MHz clock (41.7 ns a tick), so a single call cannot show a 20% change; the p99 is of batch means.
 - **Chunks and nodes** are the ones that hold ground: in each of the 250 nearest chunk columns round an eye (25 level-2 node columns), the chunk (node) that holds the surface of the column's middle. The first version timed the eye's own layers, which are air at the flight eye, and read the median of an empty chunk.
 - **Patches:** 50 distinct at every level. The first version timed 24 at levels 9 and 12, where the squares round the four eyes fall on each other.
+
+¹³⁵ **The gate at the new eyes on the M3, 2026-12-16, 06:49-07:14 CET: not met, because of the peak.** The first quiet runs at the eyes of footnote ¹³³, on main `09e1f41` (#525; #527 after it changes documents and an example only). `--bench gate` twice: a run is four eyes at four far qualities and takes twelve minutes. Quiet: 5 minutes with no build and no process over 30% of a core before the first run, no agents or other sessions running on this machine, AC power with the battery at 100% and charged, no thermal or performance warning recorded, no input for about nine hours.
+
+| Eye | High | Medium | Low | Far terrain off | Draws | Nodes drawn |
+|---|---|---|---|---|---|---|
+| valley | 1,134 / 1,129 | 1,213 / 1,210 | 1,303 / 1,301 | 1,645 / 1,655 | 712 | 414 of 1,502 |
+| pass | 1,211 / 1,204 | 1,292 / 1,291 | 1,476 / 1,470 | 1,975 / 1,985 | 566 | 335 of 1,501 |
+| **peak** | 735 / 731 | **757 / 760** | 854 / 847 | 1,013 / 1,010 | 1,052 | 546 of 2,206 |
+| flight | 3,227 / 3,207 | 4,338 / 4,033 | 4,175 / 4,140 | nothing in view | 0 | 0 |
+
+- **The peak is 24% under the 1,000 the gate asks, and no quality with the far terrain on holds it.** With the far terrain off it reads 1,013 / 1,010, so the voxels alone use up the whole frame there, and the far terrain at Medium adds 0.33 ms to it (1.32 against 0.99 ms a frame).
+- **It is the heaviest of the four:** 1,052 draws, half as many again as the valley, and 0.677 / 0.678 ms of CPU a frame against 0.39 and 0.29.
+- **Not a regression.** Nothing was ever measured there: the old eyes, ground and hill, read 1,030 and 1,007 on almost the same build six hours earlier (¹³¹).
+- **No lever has been tried yet.** This is the old land. It changes when the game takes its height from the maps (`PHASE3_ARCHITECTURE.md` §12), and the eyes move with it. The gate's term in `ROADMAP.md` stays what it was.
+- GPU time is n/a: 1,006-1,022 of Metal's 1,024 warm-up timestamps were invalid.
+
+¹³⁶ **`--bench worldgen` and the cost of the maps on a quiet M3, 2026-12-16.** Three windows: 06:49 (main `09e1f41`, then #526 `3e70d8d`), 08:56 (the same two, then the climate's tool twice) and 09:03 (#526 and main `f3783d1`, which has the ranges, in turn, twice each). One run takes 5 to 16 seconds. Quiet before each window: 5 minutes with no build and no process over 30% of a core, no agents or other sessions running, AC power with the battery at 100% and charged, no thermal or performance warning, no input for nine to eleven hours. In the second window `mobileassetd` read 21% of a core right after the last run. Every run is in the rows as it came out.
+
+- **The baseline of ¹³⁴ was about twice too high**, because the machine was busy: far patches 63.7 ms then, 32 to 35 now; a level-0 chunk 0.07 against 0.05. Budgets against "the baseline" are against these rows.
+- **Compare within a window.** Both builds read 6 to 8% faster at 08:56 than at 06:49.
+
+What the maps cost (the `MAPS:` line; median of 20 regions a level; the 09:03 window, #526 and the ranges in turn):
+
+| | #526, plain land | With the ranges, #529 | |
+|---|---|---|---|
+| A region of map level 0 | 51.62 / 53.56 ms | 81.21 / 84.45 ms | +57% |
+| of map level 1 | 8.67 / 9.00 ms | 14.21 / 14.70 ms | +64% |
+| of map level 2 | 4.27 / 4.45 ms | 5.80 / 5.81 ms | +33% |
+| of map level 3 | 3.75 / 3.90 ms | 5.94 / 6.00 ms | +56%, with a margin of 24 nodes instead of 16 |
+| A cold start, the whole view, one thread | 3.53 / 3.64 s | 5.57 / 5.59 s | +56% |
+| the same, four threads | 0.99 / 0.99 s | 1.51 / 1.51 s | +53% |
+| the same, six threads | 0.99 / 1.00 s | 1.51 / 1.53 s | no better than four |
+| until the first chunk can be made, four threads | 0.22 / 0.22 s | 0.33 / 0.33 s | |
+| Memory for the whole view | 89.6 MB | 90.6 MB | |
+| The ground of a column, in a tile | 0.01 to 0.02 µs | the same | the direct fit: 0.10 to 0.16 µs |
+| `ground_lod` at a step of 16 / 512 / 2,048 | 0.58 / 0.42 / 0.42 µs | 0.58 to 0.62 / 0.58 / 0.62 µs | |
+
+- **The design's estimate holds.** `PHASE3_ARCHITECTURE.md` §12.3 guessed 5.4 s of one thread for a cold start over the whole view; it is 5.6 s with the ranges in. Rock layers (#519) come on top of it.
+- **The climate** (`climate_map -- time`, two runs alike): 1.5 µs a lattice point over a 16 km region (6.4 ms for its 4,225 points), 17 µs for a lone chunk, 6 ns to read a column from a view. The first call of a seed makes its map level 0 regions: 0.33 and 0.36 s.
+- Not measured: the game's frame. Nothing in the game calls the maps yet.
