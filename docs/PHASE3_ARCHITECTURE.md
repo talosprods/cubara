@@ -7244,3 +7244,62 @@ Still called by nothing in the game (part 3 switches `column` and the far terrai
    the land share of a window do not hold (23 to 37 km at the median against 8 to
    18, 59 to 112 km at the 95th percentile against 40, 46 to 56% land against 55
    +- 5) and are kept in an ignored test with the numbers. Not tuned: the owner's.
+
+### 12.14 Ranges and plateau rings as built (#351, part 1)
+
+`RangeSteepness` in `map/steepness.rs` is the prototype's `relief` and `steep`
+(ribbons, age, `OLD`, `YOUNG`, the local variation) value for value, plus
+plateau rings that are a function of their 230 km cell. Nothing in the game calls
+it yet; the cap, the volcanoes and the rock are not in it. `RangeSteepness::new`
+has ranges and rings, `RangeSteepness::ranges_only` ranges alone (what the
+prototype comparison runs on).
+
+**Compared with the prototype.** With plateaus off, 36 regions (three seeds, the
+three sites, every map level) are byte for byte equal to the prototype's dump in
+34 cases. The other two (map level 3, seed 1000 region 473 77 and seed 3000
+region 61 3) are equal once the engine's own fixes of §12.12 (rings of seeds, dead
+ends, the cell a course runs into) are switched off: the prototype has none of
+them and those regions are steep enough to need them.
+
+**Plateaus.** A cell decides once, from its hash: a jittered centre (0.2 to 0.8
+of the cell), a radius of 23 to 50 km, an 80% chance, and the whole ring on land.
+Two changes to the prototype's rule, because it let a ring reach the sea (the
+ring's edge wobbles out to 1.46 radii and it tested sixteen places at 1.4):
+
+1. *Land along the whole ring.* 32 rays from the centre, walked in 3 km steps;
+   every place within 6.5 km (the ring's half-width) plus 8 km of the ring's edge
+   must have a land field above 0.06 **with the inland seas** in it. At seed 1000 this
+   leaves 25 plateaus in 256 cells, about one per 730 km of world.
+   *PROVISIONAL: how common plateaus are is the owner's.*
+2. *Inside a ring the land is plain.* The range weight is multiplied by
+   `1 - inside`, where `inside` rises from 0 on the ring's edge to 1 one
+   half-width in. Without it a range crossing a plateau left 170 blocks of
+   relief in 512 blocks inside it (limit 120). *PROVISIONAL: design decision 2
+   read literally; the owner's.*
+
+**The margin of map level 3 is 24 nodes, not 16** (`MARGIN`, `mod.rs`). A ring is
+a steep wall; with it, two windows of 16 and 24 nodes disagree at map level 3
+(seed 3000 region -122 73); 20 is enough there, 24 is used. The cost is about
+1.36 times the window area at that level. The other levels showed no
+difference from 12 nodes beyond what was already proved.
+
+**Cost** (release, ms a region at (0, 0), seed 1000, best of three, noisy): plain
+115 / 11.5 / 5.6 / 7.4 for map levels 0 to 3; ranges 131-145 / 16-18 / 6.6-6.9 /
+8.1-8.8; ranges and rings 203 / 20 / 9.1 / 9.0. The rings' part is mostly the
+one-off decision of each cell (a few thousand samples of the land field); the
+cells are remembered.
+
+`RangeSteepness` is `Sync`. A region makes one `Near` over its window (an
+`OnceLock` per plateau cell, each holding the nine cells' candidates); only the
+shared land field and the table of decided cells sit behind a `Mutex`, taken
+when a cell is new to a region. A place outside the `Near` takes the shared
+path and gives the same bits: the area is a speed, never a result.
+
+`downhill` walks to the sea across region borders, so the "lower than the one
+above" tests are also a locality test; worth knowing for the rock.
+
+One finding stays open (draft issue, for #353): a river that was cut down takes
+the rest of its course down with it, without limit. Two windows of a trunk river
+near the sea agree only from a margin of about 74 nodes (70 gives 61/256 block
+of difference). Proposed answer: river water less than one block above the sea
+is drawn at sea level.

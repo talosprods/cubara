@@ -72,7 +72,7 @@ pub fn compute_window<S: Steepness>(
         if seeds.key[v] != NO_KEY {
             flags[v] = flag::SEED | if seeds.ended[v] == 2 { flag::SINK } else { 0 };
         }
-        steep[v] = env.steep.steep(lv, seeds.x[v], seeds.z[v], cc);
+        steep[v] = env.steep.steep(env.near, lv, seeds.x[v], seeds.z[v], cc);
         // (A lake the parent drew over this node would set its flag here: #353.)
     }
 
@@ -118,7 +118,8 @@ pub fn compute_window<S: Steepness>(
                 continue;
             }
             let h = hash(env.seed + 860, x0 + (v % n) as i64, z0 + (v / n) as i64);
-            if lo01(h) >= BASIN_CHANCE || !env.steep.allows_basin(seeds.x[v], seeds.z[v]) {
+            if lo01(h) >= BASIN_CHANCE || !env.steep.allows_basin(env.near, seeds.x[v], seeds.z[v])
+            {
                 continue;
             }
             // A start at 15 to 35% of the height the climb gave it, so the land
