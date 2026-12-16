@@ -7744,6 +7744,129 @@ the rest of its course down with it, without limit. Two windows of a trunk river
 near the sea agree only from a margin of about 74 nodes (70 gives 61/256 block
 of difference). Proposed answer: river water less than one block above the sea
 is drawn at sea level.
+
+### 12.15 The rock layers (#519)
+
+Nothing in the game asks for rock: `RangeSteepness::with_rock()` switches it on,
+`Maps::with_rock(seed)` builds maps with it; no version bump, no golden, no block, no
+ore. The look (how many cliffs, how steep, whether one-column ledges are smoothed) is
+the owner's; every number below is provisional and none was changed for taste.
+
+1. **`map/rock.rs`, in integers.** A stack of layers (12 to 150 blocks from a
+   constant table of 64 log-spread steps; a third soft with `H` 0.45 to 0.65, a third
+   middling 0.8 to 1.2, a third hard 1.6 to 2.8; then `1/H` scaled so its mean over
+   every ~600 blocks is 1 and clamped at `H >= 0.45`). Heights are 1/256 block, `1/H`
+   is 16.16, `R(w)` is an `i64`, strictly rising. `rinv(r(w)) == w` exactly;
+   `up(tilt, h, cost) = max(h, tilt + rinv(r(h - tilt) + (cost << 16)))` rises with `h`
+   and with `cost` (100,000 hashed triples), so two climbs entering an edge at
+   different heights never cross and the search stays exact. The table is pinned.
+   **Decided, with the reason:** the **table of 64 thicknesses** is there because no
+   `powf` may run in the simulation; the **floor `H >= 0.45`** is the brief's and comes
+   from `ROCK_DRAFT.md`: without it a soft layer lets a climb run so steep that the river
+   lines must come from further out and locality is lost. Both differ from the
+   prototype's continuous thickness and unclamped `1/H`; see the comparison below.
+2. **The tilt**, one `i32` a node (1/256 block), made in the call that makes the node's
+   steepness (`Steepness::node`, one reading of the relief) and **stored per node**
+   (`MapNode::tilt`, `Ground`): the folds of the prototype,
+   `m (0.3 + 0.7 age) (1300 n(7 km) + 450 n(2.8 km))` along a warped axis, plus the
+   throw of the faults. The far tilt of the draft (`ROCK` bit 2) is **out and must stay
+   out**: a tilt with one gradient over more than the margin lets a soft layer run
+   parallel to a long climb, and the locality proof breaks.
+3. **Faults**: a pure function of the 30 km cell (nine cells, a few hashes each; no
+   lock was needed). Steepness x 0.3 to 0.5 beside the line, the tilt steps 50 to 300
+   blocks across it, fading at both ends and with distance. The direction is a hashed
+   vector made unit with a square root, not an angle: no trigonometry in the
+   simulation. The two bend noises do not depend on the line: made once per call, and
+   only when a line is in reach (bytes unchanged, the pins are the proof).
+4. **The seam in the climb**: `trait Rise { up(from, to, h, w, fac) }`. `PlainRise` is
+   the old sum with the one rounding per edge (every pin of the plain world is
+   unchanged, it is no slower). `RockRise`, on map levels 2 and 3 only, rounds the
+   edge's cost once as before, splits it in two whole parts and lifts each half through
+   the layers at the tilt in the middle of that half, `(3a + b) / 4` from the near
+   node; the shore start (`start_at_sea`) and the rule that a river is never above the
+   land beside it use the same `up`. The halves are handed over starting at the node
+   being settled (they cost the same today, so no result depends on it yet).
+5. **Places that add a cost to a height, all done.** The climb's edges; the shore
+   start; a seed's way down and "never above the land beside it"; the height in the
+   middle of an edge (`finish_node`); **the drop along a river line**, spread in `R`
+   at the tilt in the middle of the piece (`river_line::part`, map levels 2 and 3);
+   **the fitted plane of the ground**, fitted through the nodes' `R` and turned back
+   with the tilt of the column (`Maps::ground_parts_with`). The region bytes carry the
+   tilts only where there are any, so a plain world's bytes are unchanged.
+6. **The fold on a coarse lattice (map level 3).** The fit is made every 4 blocks; the
+   tilt it needs is the folds (smooth over kilometres) plus the throw of the faults (a
+   step over 50 blocks). The folds are made at the corners of 16-block cells and mixed
+   bilinearly between them (a tile makes each corner once for sixteen fits); the
+   faults stay exact. The same `fold_mix` serves the direct fit and the tile, so they
+   agree to the bit. The ground differs from the exact fold by at most 7/256 block
+   (`the_folds_on_a_coarse_lattice_...`, three seeds). Map levels 0 to 2 are exact.
+7. **Margins** (for every world, also without rock: the window is one). `MARGIN` goes
+   from `[32, 24, 16, 24]` to `[32, 24, 20, 28]`. With the rock, map level 2 needs 20
+   nodes (16 fails in 1 of 6 sampled regions) and map level 3 needs 28 (24 fails in 1
+   of 12, seed 3000 region -9 8, with faults). A window is `64 + 2 margin` nodes a
+   side, so a **plain region costs 104^2 / 96^2 = 1.17 times the nodes at map level 2
+   and 120^2 / 112^2 = 1.15 times at level 3** (the climb is linear in nodes); levels 0
+   and 1 are unchanged.
+8. **The bound.** `climb_above` multiplies by the stack's hardest layer
+   (`Stack::max_hardness`). With the rock on: `surface_bound` has no surface outside
+   it (3 seeds x 18,000 samples); over lowland up to 16 km wide it is at most 81 blocks
+   above the sampled top (limit 128); `REACH` needed at most 0.38 (limit 0.68).
+9. **Proofs** (`tests_rock.rs`, `level.rs`): `hardness_one_is_the_old_world` (all layers
+   1, tilt on, a mountain's regions at map levels 2 and 3 byte for byte the plain ones,
+   three seeds), `the_rock_changes_the_mountains`, the same nodes from two windows, every
+   node lower than the one above it, a window of 12 is not enough (red), `cliffs_exist`
+   (the share of mountain columns over 45 degrees at least doubles: seed 1000 0.01% to
+   8.6%, seed 2000 0.00% to 0.9%, the first mountain region of each; seed 2000's first
+   regions are low, hence the floor of 0.5%), the middle of an edge through the layers,
+   the coarse fold, and `rock_regions_are_the_same_on_every_system` (six pinned
+   fingerprints, three seeds x map levels 2 and 3).
+
+**Comparison with the prototype's `ROCK=13`** (18 regions at map levels 2 and 3, three
+seeds; `compare_rock.py`; floats, so not byte for byte). The prototype copy was made to
+match on what differs by decision: thickness from the same 64-step table, fault
+direction as the hashed vector, `1/H` clamped at 0.45, plateaus, lakes and the sea share
+undone (as for the ranges). Then 0 to 99 of 4096 nodes per region differ by more than
+half a block, most by under 7 blocks; the largest is 102 blocks, in one region
+(seed 1000, level 2, region -2 1) that already has 93 nodes off in the plain baseline.
+At map level 3 at most 14 nodes, at most 17 blocks. Without the matches: the table's
+floor-bias makes layers 2% thinner and drifts boundaries by about 20 blocks; the missing
+clamp made R diverge below -60 blocks and put 1,000 nodes of seed 3000 off by up to 120
+blocks. Both are named causes, not defects.
+
+**Cost.** One tile column at map level 3 in the mountains (ns, release, a shared Mac under
+load, so the ratio is what counts): plain 14.6, with rock 29 (2.0 times; 2.7 times before the
+fold lattice). A direct fit costs 0.2 µs plain, 1.0 µs with rock (four fold corners): the
+game asks for tiles. **Bytes** with rock: +4 per node of map levels 2 and 3, so a region of
+level 2 365,565 to 381,949 and a region of level 3 62,461 to 78,845 bytes (+16.4 kB each);
+a view of 17 x 17 level-3 regions is about +4.7 MB, on the 90.6 MB of the view with ranges.
+Bench rows: **TO MEASURE** (the lead).
+
+**Picture**: `lead/scratch/frames-1216/steenlagen-engine.png`, the engine's maps at the
+prototype's place (seed 1000, the best young range, 16 km): over 45 degrees 1.8% plain, 17.5%
+with rock; over 60 degrees 0.0% and 4.5% (samples 20 blocks apart).
+
+Seen red once, each (`mutate_rock.py`, one defect at a time, restored after):
+
+| defect injected | caught by |
+|---|---|
+| the second half of an edge rounded on its own | `hardness_one_is_the_old_world` |
+| rinv one block too high above the table | `rinv_undoes_r_exactly_and_r_is_strictly_rising` |
+| rinv rounds up inside a layer | `the_table_is_the_same_on_every_system` |
+| the half-edge tilt is the far node's | first run: nothing; then `a_rock_edge_rises_through_each_half_at_its_own_tilt` |
+| margins 12 at map levels 2 and 3 | the window tests |
+| the bound does not ask the rock | `reach_covers_the_climb_of_the_finer_levels_with_the_rock` |
+| the middle of an edge ignores the layers | first run: nothing; the test written for it (`the_middle_of_an_edge_rises_through_the_layers_...`, which also compares with the far node's tilt) was not mutated again after `mid_key` was split out |
+| the edge halves are not turned to start at the settled node | nothing, **equivalent**: the two halves cost the same today |
+| the fit forgets the nodes' tilt | `reach_covers_..._with_the_rock`, `the_bound_holds_with_the_rock_too` |
+| the fit turns back without the column's tilt | the same two |
+| the river line spreads its drop in blocks | the pins only (`rock_regions_are_the_same_on_every_system`) |
+| the region bytes leave the tilts out | the pins only |
+| faults do not thin the steepness | the pins only |
+| no fold tilt | `a_window_of_12_nodes_is_not_enough_with_rock`, `cliffs_exist`, the pins |
+
+The pins alone see three of these; they are the fingerprints of whole regions, which is
+what a change in the line drop, the bytes or the steepness changes.
+
 ### 12.16 The climate as data (#361)
 
 Called by nothing in the game yet: no `WORLDGEN_VERSION` change, no cost in a frame.

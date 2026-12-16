@@ -19,6 +19,58 @@ use super::hashing::hash;
 use super::lattice::edge;
 use super::node::{flag, DX, DZ, KEY_MASK, KEY_SHIFT, NO_DIR, NO_KEY};
 
+/// How a climb of a given cost raises the height: the one seam where rock
+/// (§12.15) plugs into the search. Both implementations rise with `h` and with
+/// the cost, so two climbs entering an edge at different heights never cross and
+/// the search stays exact.
+pub trait Rise {
+    /// The height (1/256 block) reached at node `to` by the edge from node `from`
+    /// entered at height `h`: `w` the plain costs of the two halves (blocks), `fac`
+    /// the steepness factor of the area. One rounding for the edge.
+    fn up(&self, from: usize, to: usize, h: i64, w: [f32; 2], fac: f64) -> i64;
+
+    /// The height of a land node next to the sea after the direct climb of `cost`
+    /// (1/256 block of the plain world) from sea level.
+    fn start_at_sea(&self, _node: usize, cost: i64) -> i64 {
+        cost
+    }
+}
+
+/// The plain world: a climb adds its cost.
+pub struct PlainRise;
+
+impl Rise for PlainRise {
+    #[inline]
+    fn up(&self, _from: usize, _to: usize, h: i64, w: [f32; 2], fac: f64) -> i64 {
+        h + ((w[0] + w[1]) as f64 * fac * 256.0) as i64
+    }
+}
+
+/// The rock: each edge half rises through the layers at the tilt in the middle
+/// of that half, `(3a + b) / 4` from the near node (§12.15). The edge's cost is
+/// rounded once, as in the plain world, and split in two whole parts, so with
+/// every hardness 1 the heights are the plain ones to the last bit.
+pub struct RockRise<'a> {
+    pub stack: &'a super::rock::Stack,
+    /// The tilt of every node, 1/256 block.
+    pub tilt: &'a [i32],
+}
+
+impl Rise for RockRise<'_> {
+    fn up(&self, from: usize, to: usize, h: i64, w: [f32; 2], fac: f64) -> i64 {
+        let scale = fac * 256.0;
+        let total = ((w[0] + w[1]) as f64 * scale) as i64;
+        let a = ((w[0] as f64 * scale) as i64).clamp(0, total.max(0));
+        let (tf, tt) = (self.tilt[from] as i64, self.tilt[to] as i64);
+        let h1 = self.stack.up((3 * tf + tt).div_euclid(4), h, a);
+        self.stack.up((tf + 3 * tt).div_euclid(4), h1, total - a)
+    }
+
+    fn start_at_sea(&self, node: usize, cost: i64) -> i64 {
+        self.stack.up(self.tilt[node] as i64, 0, cost)
+    }
+}
+
 /// What a climb reads, fixed for both of the two climbs of a level.
 pub struct ClimbGraph<'a> {
     pub seed: u64,
@@ -51,7 +103,13 @@ pub struct Climb {
 /// Climb. `factor` is the steepness factor of each node's upstream area
 /// (`area^-0.406`, with a floor), 1 on the first climb, when the area is not yet
 /// known. `flags` and `seed_key` are as the nodes stand when the climb starts.
-pub fn climb(g: &ClimbGraph, factor: &[f64], flags: &[u8], seed_key: &[i64]) -> Climb {
+pub fn climb<R: Rise>(
+    g: &ClimbGraph,
+    rise: &R,
+    factor: &[f64],
+    flags: &[u8],
+    seed_key: &[i64],
+) -> Climb {
     let n = g.n;
     let nn = n * n;
     let sc = &g.costs.shore_cost;
@@ -71,11 +129,13 @@ pub fn climb(g: &ClimbGraph, factor: &[f64], flags: &[u8], seed_key: &[i64]) -> 
         if flags[v] & (flag::SEED | flag::SINK) != 0 {
             key[v] = seed_key[v];
             if flags[v] & flag::SINK == 0 && sc[v].is_finite() {
-                key[v] =
-                    key[v].min((((sc[v] * 256.0) as i64) << KEY_SHIFT) | (seed_key[v] & KEY_MASK));
+                key[v] = key[v].min(
+                    (rise.start_at_sea(v, (sc[v] * 256.0) as i64) << KEY_SHIFT)
+                        | (seed_key[v] & KEY_MASK),
+                );
             }
         } else if sc[v].is_finite() {
-            key[v] = (((sc[v] * factor[v] * 256.0) as i64) << KEY_SHIFT)
+            key[v] = (rise.start_at_sea(v, (sc[v] * factor[v] * 256.0) as i64) << KEY_SHIFT)
                 + 1
                 + (g.costs.shore_frac[v] as f64 * g.spacing / 8.0) as i64;
             dn[v] = g.costs.shore_dir[v] | 128;
@@ -137,17 +197,25 @@ pub fn climb(g: &ClimbGraph, factor: &[f64], flags: &[u8], seed_key: &[i64]) -> 
             if !w[0].is_finite() {
                 continue;
             }
-            let cost = ((w[0] + w[1]) as f64 * factor[v].max(factor[u]) * 256.0) as i64;
+            // The edge's first half belongs to its first node (`q`, or its other end
+            // on the anti-diagonal), so the half next to `v` comes first.
+            let v_first = if kind == 2 && g.diagonal[q] == 1 {
+                v == q + 1
+            } else {
+                v == q
+            };
+            let halves = if v_first { [w[0], w[1]] } else { [w[1], w[0]] };
+            let up = rise.up(v, u, k >> KEY_SHIFT, halves, factor[v].max(factor[u]));
             if flags[u] & flag::SEED != 0 {
                 // A river is never above the land beside it.
-                let z = (k >> KEY_SHIFT) + if seed { cost } else { 0 };
+                let z = if seed { up } else { k >> KEY_SHIFT };
                 if key[u] >> KEY_SHIFT > z {
                     key[u] = (z << KEY_SHIFT) | (seed_key[u] & KEY_MASK);
                     heap.push(Reverse((key[u], u as u32)));
                 }
                 continue;
             }
-            let k2 = k + (cost << KEY_SHIFT) + 1 + (w[2] as i64 >> 3);
+            let k2 = (up << KEY_SHIFT) + (k & KEY_MASK) + 1 + (w[2] as i64 >> 3);
             if k2 < key[u] || (k2 == key[u] && dn[u] < 8 && tie(v) < tie(step(u, dn[u]))) {
                 key[u] = k2;
                 dn[u] = (d + 4) & 7;
@@ -228,7 +296,7 @@ mod tests {
         flags[7] = flag::SEED;
         let mut seed_key = vec![NO_KEY; nn];
         seed_key[7] = 256 << KEY_SHIFT;
-        climb(&g, &vec![1.0; nn], &flags, &seed_key)
+        climb(&g, &PlainRise, &vec![1.0; nn], &flags, &seed_key)
     }
 
     #[test]
@@ -240,5 +308,42 @@ mod tests {
             "T has no way down, or one that goes back to S"
         );
         assert!(c.order.iter().position(|&v| v == 7) < c.order.iter().position(|&v| v == 8));
+    }
+
+    /// The two halves of an edge rise at the tilt in the middle of each half,
+    /// `(3a + b) / 4` from the near node, and the edge is rounded once.
+    #[test]
+    fn a_rock_edge_rises_through_each_half_at_its_own_tilt() {
+        let stack = super::super::rock::Stack::new(1000, false);
+        let tilt = [-300_000i32, 700_000, 0];
+        let rock = RockRise {
+            stack: &stack,
+            tilt: &tilt,
+        };
+        let mut differs_from_far_tilt = 0;
+        for k in 0..2000i64 {
+            let h = (hash(9, k, 0) % 1_500_000) as i64 - 300_000;
+            let w = [
+                (hash(9, k, 1) % 4000) as f32 / 1000.0,
+                (hash(9, k, 2) % 4000) as f32 / 1000.0,
+            ];
+            let fac = 0.5 + (hash(9, k, 3) % 1000) as f64 / 1000.0;
+            let scale = fac * 256.0;
+            let total = ((w[0] + w[1]) as f64 * scale) as i64;
+            let a = (w[0] as f64 * scale) as i64;
+            let h1 = stack.up((3 * -300_000i64 + 700_000).div_euclid(4), h, a);
+            let want = stack.up((-300_000i64 + 3 * 700_000).div_euclid(4), h1, total - a);
+            assert_eq!(rock.up(0, 1, h, w, fac), want);
+            // From the other end the halves swap tilts.
+            let h1 = stack.up((3 * 700_000i64 + -300_000).div_euclid(4), h, a);
+            let back = stack.up((700_000i64 + 3 * -300_000).div_euclid(4), h1, total - a);
+            assert_eq!(rock.up(1, 0, h, w, fac), back);
+            let far = stack.up(700_000, stack.up(700_000, h, a), total - a);
+            differs_from_far_tilt += (far != want) as i32;
+        }
+        assert!(
+            differs_from_far_tilt > 100,
+            "the tilt of the middle must matter"
+        );
     }
 }

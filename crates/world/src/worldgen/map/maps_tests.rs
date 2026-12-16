@@ -818,8 +818,12 @@ fn the_lattice_differs_little_from_the_fit_everywhere() {
 /// each column `g`, the least `r` with `g <= max over corners (h + r * unit)`,
 /// the unit being the climb at `REACH` 1. Returns the worst `r`, and how many
 /// columns were taken.
-fn reach_needed(seed: u64, level: usize, cells: usize, step: i32) -> (f64, usize) {
-    let maps = Maps::with_reach(seed, 1.0);
+fn reach_needed(seed: u64, level: usize, cells: usize, step: i32, rock: bool) -> (f64, usize) {
+    let maps = if rock {
+        Maps::with_rock_reach(seed, 1.0)
+    } else {
+        Maps::with_reach(seed, 1.0)
+    };
     let sp = SPACING[level];
     let side = REGION_NODES as f64 * sp;
     let node = |i: i64, j: i64| {
@@ -891,7 +895,7 @@ fn reach_covers_the_climb_of_the_finer_levels() {
     let mut worst = 0.0f64;
     for seed in [1000u64, 2000, 3000] {
         for (level, step) in [(1usize, 256), (2, 16)] {
-            let (r, columns) = reach_needed(seed, level, 24, step);
+            let (r, columns) = reach_needed(seed, level, 24, step, false);
             eprintln!("seed {seed} map level {level}: REACH needed {r:.3} over {columns} columns");
             worst = worst.max(r);
         }
@@ -981,4 +985,42 @@ fn land_stands_at_most_1024_above_any_place_within_1152_blocks() {
         worst <= 1024.0,
         "land stands {worst:.0} blocks above a place within 1,152"
     );
+}
+
+#[test]
+fn the_bound_holds_with_the_rock_too() {
+    // The hard layers climb steeper than the table: the bound asks the rock.
+    let (mut lowland, mut worst_small) = (0, 0);
+    for seed in [1000u64, 2000, 3000] {
+        let run = bound_run(&Maps::with_rock(seed), 3000);
+        eprintln!("rock, seed {seed}: {run:?}");
+        assert_eq!(run.outside, 0, "seed {seed}: a surface outside the bound");
+        lowland += run.lowland;
+        worst_small = worst_small.max(run.worst_small);
+    }
+    eprintln!(
+        "rock: lowland areas {lowland}, worst bound over the sampled top {} blocks up to 16 km",
+        worst_small / 256
+    );
+    assert!(lowland > 300);
+    assert!(
+        worst_small <= 128 * 256,
+        "the bound reaches {} blocks over a lowland area",
+        worst_small / 256
+    );
+}
+
+#[test]
+fn reach_covers_the_climb_of_the_finer_levels_with_the_rock() {
+    let mut worst = 0.0f64;
+    for seed in [1000u64, 2000, 3000] {
+        for (level, step) in [(1usize, 256), (2, 16)] {
+            let (r, columns) = reach_needed(seed, level, 24, step, true);
+            eprintln!(
+                "rock, seed {seed} map level {level}: REACH needed {r:.3} over {columns} columns"
+            );
+            worst = worst.max(r);
+        }
+    }
+    assert!(worst * 1.25 <= REACH, "REACH {REACH} < 1.25 * {worst}");
 }
