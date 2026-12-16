@@ -1050,3 +1050,127 @@ fn land_stands_at_most_1024_above_any_place_within_1152_blocks() {
         "land stands {worst:.0} blocks above a place within 1,152"
     );
 }
+
+/// **The land field on a lattice, for map levels 1 and 2** (#350, the cold
+/// start): the drawn height (the ground, or the sea's surface) and the place of
+/// the coast, against the exact field, in pixels at the nearest distance the
+/// quads of that level are drawn from (quads of 16 pixels at most: a pixel is
+/// `q / 32` blocks there). The lattice is a speed and may not be seen: under
+/// a quarter pixel, the share of one pixel the selection allows a patch.
+#[test]
+fn the_land_lattice_stays_under_a_quarter_pixel() {
+    use maps::LAND_CELL;
+    assert!(LAND_CELL[1].is_some() && LAND_CELL[2].is_some());
+    let (mut report, mut worst) = (String::new(), 0.0f64);
+    for q in [512i32, 1024, 2048, 4096] {
+        let pixel = f64::from(q) / 32.0;
+        let (mut height, mut shift) = (vec![], vec![]);
+        for seed in [1000u64, 2000, 3000] {
+            let maps = Maps::new(seed);
+            let mut spots = places(&maps);
+            spots.extend(maps.land().find_place(-0.08, -0.01, 4096.0));
+            spots.extend(maps.land().find_place(-0.01, 0.01, 2048.0));
+            for (px, pz) in spots {
+                let n = 24i32;
+                let min = [px as i32 - n / 2 * q, pz as i32 - n / 2 * q];
+                let max = [min[0] + n * q, min[1] + n * q];
+                maps.prepare(min, max, q);
+                let lattice = maps.view_lod(q, min, max);
+                let exact = maps.view_lod(q, min, max).with_exact_land();
+                let step = (q / 8).max(8);
+                for j in 0..(n * q / step) {
+                    let z = min[1] + j * step;
+                    let (mut last, mut cross_e, mut cross_l) =
+                        (None::<(f64, f64, f64)>, vec![], vec![]);
+                    for i in 0..(n * q / step) {
+                        let x = min[0] + i * step;
+                        let seen = |g: i32| f64::from(g.max(0)) / 256.0;
+                        let (a, b) = (lattice.ground_lod(x, z), exact.ground_lod(x, z));
+                        height.push((seen(a) - seen(b)).abs() / pixel);
+                        let (ka, kb) = (
+                            lattice.land_at(f64::from(x), f64::from(z)),
+                            exact.land_at(f64::from(x), f64::from(z)),
+                        );
+                        if let Some((pa, pb, x0)) = last {
+                            // Where each field crosses zero between two samples,
+                            // by linear interpolation.
+                            let at = |p: f64, k: f64| x0 + f64::from(step) * p / (p - k);
+                            if (pb < 0.0) != (kb < 0.0) {
+                                cross_e.push(at(pb, kb));
+                            }
+                            if (pa < 0.0) != (ka < 0.0) {
+                                cross_l.push(at(pa, ka));
+                            }
+                        }
+                        last = Some((ka, kb, f64::from(x)));
+                    }
+                    // Each coast of the exact field against the nearest one of
+                    // the lattice's in the row (none: the whole row's width).
+                    for e in cross_e {
+                        let d = cross_l
+                            .iter()
+                            .map(|l| (l - e).abs())
+                            .fold(f64::from(n * q), f64::min);
+                        shift.push(d / pixel);
+                    }
+                }
+            }
+        }
+        height.sort_by(f64::total_cmp);
+        shift.sort_by(f64::total_cmp);
+        let p = |v: &[f64], f: f64| {
+            v.get(((v.len() as f64 * f) as usize).min(v.len().saturating_sub(1)))
+                .copied()
+                .unwrap_or(0.0)
+        };
+        report += &format!(
+            "q {q}: height p99 {:.3} max {:.3} px over {}; coast shift p99 {:.3} max {:.3} px over {} crossings\n",
+            p(&height, 0.99), p(&height, 1.0), height.len(), p(&shift, 0.99), p(&shift, 1.0), shift.len()
+        );
+        assert!(!shift.is_empty(), "q {q}: no coast to measure on");
+        worst = worst.max(p(&height, 1.0)).max(p(&shift, 1.0));
+    }
+    eprintln!("{report}");
+    assert!(worst < 0.25, "{report}");
+}
+
+/// How far from zero the lattice's land field can be and still be on the wrong
+/// side of the coast, per map level: [`maps::LAND_ZONE`] keeps more than twice
+/// of it, so outside the zone the lattice never moves a shore.
+#[test]
+fn the_land_lattice_is_out_by_less_than_its_zone() {
+    let mut bad = false;
+    for (level, q) in [(2usize, 512i32), (1, 2048)] {
+        let mut worst = 0.0f64;
+        for seed in [1000u64, 2000, 3000, 4000] {
+            let maps = Maps::new(seed);
+            let mut spots = places(&maps);
+            spots.extend(maps.land().find_place(-0.08, -0.01, 4096.0));
+            spots.extend(maps.land().find_place(-0.01, 0.01, 2048.0));
+            for (px, pz) in spots {
+                let min = [px as i32 - 12 * q, pz as i32 - 12 * q];
+                let max = [min[0] + 24 * q, min[1] + 24 * q];
+                maps.prepare(min, max, q);
+                let view = maps.view_lod(q, min, max);
+                for j in 0..96 {
+                    for i in 0..96 {
+                        let (x, z) = (f64::from(min[0] + i * q / 4), f64::from(min[1] + j * q / 4));
+                        let lat = view.land_mix_only(x, z);
+                        let exact = maps.land().sample(x, z).0;
+                        // What the zone must cover: how far from zero the lattice
+                        // can be and still say the wrong side of the coast.
+                        if (lat < 0.0) != (exact < 0.0) {
+                            worst = worst.max(lat.abs());
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "level {level}: the lattice has the wrong side of the coast up to {worst:.5} from zero; the zone is {}",
+            maps::LAND_ZONE[level]
+        );
+        bad |= worst * 2.0 >= maps::LAND_ZONE[level];
+    }
+    assert!(!bad, "the lattice is out by more than half a zone");
+}

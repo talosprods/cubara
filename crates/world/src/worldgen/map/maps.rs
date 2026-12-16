@@ -22,7 +22,7 @@
 //! once, at the end.
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use super::cache::{Cache, Lookup, MakerGuard, RegionKey, KEEP};
 use super::ground::{fit_plane, Ground, GroundNode, Made, BOUND_LEVELS};
@@ -350,6 +350,10 @@ impl Maps {
                 [min[0] as f64 - reach, min[1] as f64 - reach],
                 [max[0] as f64 + reach, max[1] as f64 + reach],
             ),
+            area: (min, max),
+            land: OnceLock::new(),
+            #[cfg(test)]
+            exact_land: false,
         }
     }
 
@@ -672,9 +676,25 @@ pub struct View<'a> {
     cells: Vec<Arc<Made>>,
     near: NearSeas,
     steep_near: <Steep as Steepness>::Near,
+    /// The area the view was taken for (blocks, inclusive).
+    area: ([i32; 2], [i32; 2]),
+    /// The corners of the land field's lattice over the area, made once, on
+    /// the first read of a coarse level ([`View::land_at`]).
+    land: OnceLock<LandCorners>,
+    /// A test reads the land field exactly, to measure the lattice against.
+    #[cfg(test)]
+    exact_land: bool,
 }
 
 impl View<'_> {
+    /// This view with the land field read exactly at every column: what the
+    /// lattice is compared with.
+    #[cfg(test)]
+    pub(crate) fn with_exact_land(mut self) -> Self {
+        self.exact_land = true;
+        self
+    }
+
     pub fn level(&self) -> usize {
         self.level
     }
@@ -724,7 +744,7 @@ impl View<'_> {
         if !coast && self.level == 3 {
             return (t, None);
         }
-        let k = self.maps.land.sample_near(&self.near, x, z).0;
+        let k = self.land_at(x, z);
         if k < 0.0 {
             (k * SEA_FLOOR_PER_FIELD, Some(k))
         } else if coast {
@@ -732,6 +752,79 @@ impl View<'_> {
         } else {
             (t, Some(k))
         }
+    }
+
+    /// **The land field at a column** (§12.4): exact on map level 3, where a
+    /// coast needs it; on map levels 1 and 2 the bilinear mix of its exact
+    /// values at the corners of the world-aligned cells of [`LAND_CELL`]
+    /// blocks (one node spacing of level 1, level 2's own). The field's detail
+    /// narrower than that is what those levels leave out anyway, and the
+    /// corners are made once for a patch ([`LandCorners`]): one definition for
+    /// a single sample and for a patch, to the bit.
+    pub(crate) fn land_at(&self, x: f64, z: f64) -> f64 {
+        let Some(cell) = LAND_CELL[self.level] else {
+            return self.maps.land.sample_near(&self.near, x, z).0;
+        };
+        #[cfg(test)]
+        if self.exact_land {
+            return self.maps.land.sample_near(&self.near, x, z).0;
+        }
+        let k = self.land_mix(cell, x, z);
+        // Near a coast the field is slow (a few 1e-5 a block) and a mix that is
+        // out by 1e-4 puts the shore tens of blocks off: there it is read exactly.
+        if k.abs() < LAND_ZONE[self.level] {
+            return self.maps.land.sample_near(&self.near, x, z).0;
+        }
+        k
+    }
+
+    /// The mix of the corners alone, with no coast zone: what the bound test
+    /// measures.
+    #[cfg(test)]
+    pub(crate) fn land_mix_only(&self, x: f64, z: f64) -> f64 {
+        self.land_mix(LAND_CELL[self.level].expect("a level with a lattice"), x, z)
+    }
+
+    fn land_mix(&self, cell: i32, x: f64, z: f64) -> f64 {
+        let l = f64::from(cell);
+        let (cx, cz) = ((x / l).floor(), (z / l).floor());
+        let table = self.land.get_or_init(|| self.land_corners(cell));
+        let corner = |di: i64, dj: i64| {
+            let (i, j) = (cx as i64 + di, cz as i64 + dj);
+            table.get(i, j).unwrap_or_else(|| {
+                self.maps
+                    .land
+                    .sample_near(&self.near, i as f64 * l, j as f64 * l)
+                    .0
+            })
+        };
+        lattice_mix(
+            [corner(0, 0), corner(1, 0), corner(0, 1), corner(1, 1)],
+            (x - cx * l) / l,
+            (z - cz * l) / l,
+        )
+    }
+
+    /// The land field's corners over the view's area, plus one cell on every
+    /// side (a column at the edge mixes the next corner).
+    fn land_corners(&self, cell: i32) -> LandCorners {
+        let (min, max) = self.area;
+        let c = |v: i32| v.div_euclid(cell) as i64;
+        let (i0, j0) = (c(min[0]), c(min[1]));
+        let (w, h) = ((c(max[0]) + 2 - i0) as usize, (c(max[1]) + 2 - j0) as usize);
+        let l = f64::from(cell);
+        let mut k = Vec::with_capacity(w * h);
+        for dj in 0..h as i64 {
+            for di in 0..w as i64 {
+                k.push(
+                    self.maps
+                        .land
+                        .sample_near(&self.near, (i0 + di) as f64 * l, (j0 + dj) as f64 * l)
+                        .0,
+                );
+            }
+        }
+        LandCorners { i0, j0, w, h, k }
     }
 
     fn ground_blocks(&self, x: f64, z: f64) -> f64 {
@@ -805,6 +898,45 @@ impl View<'_> {
 
 /// Blocks between the points the ground is fitted at on map level 3.
 pub const LATTICE: i32 = 4;
+
+/// Blocks between the corners of the land field's lattice, per map level:
+/// `None` where the field is read exactly (level 3 and the voxels' own).
+/// **Chosen**, not derived: one node spacing of the level up to level 2's 256
+/// blocks and level 1's 2,048 (a patch then needs at most 129 x 129 corners),
+/// proven under a quarter pixel by `the_land_lattice_stays_under_a_quarter_pixel`.
+pub const LAND_CELL: [Option<i32>; LEVELS] = [None, Some(2048), Some(256), None];
+
+/// How far from zero the lattice's value must be for the lattice to answer, per
+/// map level: nearer than this to a coast the field is read exactly. It is
+/// more than twice the most the mix was ever found out by
+/// (`the_land_lattice_is_out_by_less_than_its_zone`), so the sign of the field,
+/// the shore, is always the exact one. **Chosen**, not derived.
+pub const LAND_ZONE: [f64; LEVELS] = [0.0, 0.015, 0.003, 0.0];
+
+/// The land field at the corners of a lattice of cells, over an area.
+#[derive(Debug)]
+struct LandCorners {
+    i0: i64,
+    j0: i64,
+    w: usize,
+    h: usize,
+    k: Vec<f64>,
+}
+
+impl LandCorners {
+    fn get(&self, i: i64, j: i64) -> Option<f64> {
+        let (di, dj) = (i - self.i0, j - self.j0);
+        ((0..self.w as i64).contains(&di) && (0..self.h as i64).contains(&dj))
+            .then(|| self.k[dj as usize * self.w + di as usize])
+    }
+}
+
+/// The bilinear mix of four corner values `[00, 10, 01, 11]` at `(u, v)`, both
+/// 0 to 1: the one function every read of the land lattice goes through.
+#[inline]
+fn lattice_mix(c: [f64; 4], u: f64, v: f64) -> f64 {
+    (c[0] * (1.0 - u) + c[1] * u) * (1.0 - v) + (c[2] * (1.0 - u) + c[3] * u) * v
+}
 
 /// The bilinear mix of the four corners `[00, 10, 01, 11]` at `(u, v)` of a
 /// lattice cell, in integers: exact on the corners.
