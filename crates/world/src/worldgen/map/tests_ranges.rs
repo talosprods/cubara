@@ -98,6 +98,52 @@ fn the_same_nodes_from_two_windows_with_ranges_and_rings() {
     }
 }
 
+/// Map level 3 regions beside a plateau's ring that a window of the plain land's
+/// 16 nodes gets wrong: found by building 96 ring regions on three seeds with 12 to
+/// 32 nodes of margin and comparing each with 40 (16 differs in three of them,
+/// 20 in one; 24 in none). As `(seed, region x, region z)`.
+const RING_REGIONS_THAT_NEED_THE_MARGIN: [(u64, i64, i64); 3] =
+    [(2000, -176, 289), (1000, -151, -299), (2000, 362, 100)];
+
+#[test]
+fn a_ring_needs_a_margin_of_more_than_16_nodes_on_map_level_3() {
+    let mut short = 0;
+    for (seed, rx, rz) in RING_REGIONS_THAT_NEED_THE_MARGIN {
+        let mut b = builder(seed);
+        let used = b.build(3, rx, rz, MARGIN[3]).to_bytes();
+        assert!(
+            used == b.build(3, rx, rz, 40).to_bytes(),
+            "seed {seed} region {rx} {rz}: the used margin of {} nodes is not enough",
+            MARGIN[3]
+        );
+        short += (b.build(3, rx, rz, 16).to_bytes() != used) as usize;
+    }
+    assert!(short >= 2, "a margin of 16 was enough in all but {short} of the regions");
+}
+
+/// What a ring's steepness is: the table's `BAND` times the local variation
+/// (0.72 to 1.28), or a range's if that is steeper, at the ring's edge.
+#[test]
+fn a_ring_is_as_steep_as_the_table_says() {
+    for seed in SEEDS {
+        let s = RangeSteepness::new(seed);
+        for (_, p) in plateaus(&s, 4) {
+            for k in 0..8 {
+                let (x, z) = ring_point(&s, &p, k as f64 * 0.8);
+                for level in 0..LEVELS {
+                    let v = s.steep(level, x, z, 1.0);
+                    let top = 1.28 * steepness::BAND[level].max(steepness::YOUNG[level]);
+                    assert!(
+                        v >= 0.99 * 0.72 * steepness::BAND[level] && v <= top + 1e-12,
+                        "seed {seed} level {level}: {v} not within 0.72 to 1.28 of {}",
+                        steepness::BAND[level]
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn every_node_is_lower_than_the_one_above_it_with_ranges_and_rings() {
     let mut land = 0;
