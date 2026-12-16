@@ -249,7 +249,7 @@ fn a_lake_only_lowers_the_land_of_its_own_level() {
                             let near = b
                                 .lakes
                                 .iter()
-                                .map(|l| ((l.x - nb.x).hypot(l.z - nb.z) / l.r, l.level, l.r))
+                                .map(|l| (((l.x - nb.x).powi(2) + (l.z - nb.z).powi(2)).sqrt() / l.r, l.level, l.r))
                                 .min_by(|p, q| p.0.total_cmp(&q.0));
                             big[k] = (d, nb.x, nb.z, na.flags, nb.flags, near);
                         }
