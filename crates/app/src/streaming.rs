@@ -2352,7 +2352,10 @@ impl NodeStreaming {
             // on with it.
             let left = jumped
                 || frontier != EMPTY
-                    && !contains(kept, halfway(node_box(NodeKey::containing(center, 0)), frontier));
+                    && !contains(
+                        kept,
+                        halfway(node_box(NodeKey::containing(center, 0)), frontier),
+                    );
             let (hole, opening) = opening_far_hole(
                 if left { EMPTY } else { kept },
                 want,

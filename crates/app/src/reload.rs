@@ -854,13 +854,7 @@ fn follow_jump(
 }
 
 /// A row's streamer counts, read after its frame.
-fn row_of(
-    t: f32,
-    shares: [BandShare; BANDS],
-    left: BandShare,
-    s: &Streamed,
-    eye: [f32; 3],
-) -> Row {
+fn row_of(t: f32, shares: [BandShare; BANDS], left: BandShare, s: &Streamed, eye: [f32; 3]) -> Row {
     let (_, _, meshing, visible) = s.nodes.counts();
     Row {
         t,
@@ -1011,22 +1005,23 @@ pub fn reload(reload: &Reload, frames: Option<&Path>) -> Option<ReloadReport> {
     let mut dumps = DUMP_AT.iter().copied().peekable();
     let wait = patience(RELOAD_TIMEOUT);
     let mut before: Option<Vec<u8>> = None;
-    let (settled, frame_work) = follow_jump(&mut s, flight, &|_| home, wait, &mut |t, shown, s| {
-        let left = mask_holes(&nothing_runs(shown), &left);
-        let mut row = row_of(t, band_shares(shown, &finished, &bands), left, s, home);
-        if reload.overlap {
-            row.overlap = probe_overlap(s, flight, home);
-            row.changed = before.as_ref().map(|b| changed_pixels(b, &shown.pixels));
-            before = Some(shown.pixels.clone());
-        }
-        rows.push(row);
-        if let (Some(dir), Some(&at)) = (frames, dumps.peek()) {
-            if t >= at {
-                dumps.next();
-                save(&dir.join(format!("reload-t{at:05.2}.png")), shown);
+    let (settled, frame_work) =
+        follow_jump(&mut s, flight, &|_| home, wait, &mut |t, shown, s| {
+            let left = mask_holes(&nothing_runs(shown), &left);
+            let mut row = row_of(t, band_shares(shown, &finished, &bands), left, s, home);
+            if reload.overlap {
+                row.overlap = probe_overlap(s, flight, home);
+                row.changed = before.as_ref().map(|b| changed_pixels(b, &shown.pixels));
+                before = Some(shown.pixels.clone());
             }
-        }
-    })?;
+            rows.push(row);
+            if let (Some(dir), Some(&at)) = (frames, dumps.peek()) {
+                if t >= at {
+                    dumps.next();
+                    save(&dir.join(format!("reload-t{at:05.2}.png")), shown);
+                }
+            }
+        })?;
     let end = rows.last()?.shares;
     let land: u32 = end.iter().map(|s| s.pixels).sum();
     let off_end: u32 = end.iter().map(|s| s.hole + s.stand_in).sum();
@@ -1147,7 +1142,13 @@ pub(crate) fn reload_walking_on(
     let mut before: Option<Vec<u8>> = None;
     let (settled, frame_work) = follow_jump(&mut s, flight, eye_at, wait, &mut |t, frame, s| {
         let eye = eye_at(t);
-        let mut row = row_of(t, [BandShare::default(); BANDS], BandShare::default(), s, eye);
+        let mut row = row_of(
+            t,
+            [BandShare::default(); BANDS],
+            BandShare::default(),
+            s,
+            eye,
+        );
         if reload.overlap {
             row.overlap = probe_overlap(s, flight, eye);
             row.changed = before.as_ref().map(|b| changed_pixels(b, &frame.pixels));
@@ -1811,7 +1812,12 @@ mod tests {
         assert_opened_from_the_camera(&report);
         let near = |r: &&Row| r.near_veiled > 0;
         let last_near = report.rows.iter().filter(near).last().map(|r| r.t);
-        let opened = report.rows.iter().rev().find(|r| r.box_opening).map(|r| r.t);
+        let opened = report
+            .rows
+            .iter()
+            .rev()
+            .find(|r| r.box_opening)
+            .map(|r| r.t);
         let most = report.rows.iter().map(|r| r.near_veiled).max();
         println!(
             "nodes veiled within {NEAR_CHUNKS} chunks of the eye: at most {most:?}, the last \
