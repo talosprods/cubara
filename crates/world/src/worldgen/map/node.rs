@@ -69,6 +69,9 @@ pub struct MapNode {
     pub down: u8,
     /// See [`flag`].
     pub flags: u8,
+    /// How far the rock layers are lifted here, 1/256 block (§12.15): 0 without
+    /// rock and on map levels 0 and 1.
+    pub tilt: i32,
 }
 
 impl MapNode {
