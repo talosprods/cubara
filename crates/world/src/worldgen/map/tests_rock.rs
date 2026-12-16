@@ -1,0 +1,251 @@
+//! The rock layers in the maps (`docs/PHASE3_ARCHITECTURE.md` §12.15, issue #519),
+//! each over three seeds.
+//!
+//! Every property here has been seen to fail with the code it guards broken on
+//! purpose; the pull request lists what was injected and what caught it.
+
+use super::check::downhill;
+use super::*;
+
+const SEEDS: [u64; 3] = [1000, 2000, 3000];
+
+fn plain(seed: u64) -> RegionBuilder<RangeSteepness> {
+    RegionBuilder::new(seed, RangeSteepness::new(seed))
+}
+
+fn uniform(seed: u64) -> RegionBuilder<RangeSteepness> {
+    RegionBuilder::new(seed, RangeSteepness::new(seed).with_uniform_rock())
+}
+
+fn rocky(seed: u64) -> RegionBuilder<RangeSteepness> {
+    RegionBuilder::new(seed, RangeSteepness::new(seed).with_rock())
+}
+
+/// Regions of map level `level` in the mountains of `seed`: the first `count`
+/// places of a coarse lattice round the origin where the range weight is high.
+fn mountain_regions(seed: u64, level: usize, count: usize) -> Vec<(i64, i64)> {
+    let s = RangeSteepness::new(seed);
+    let near = s.near([0.0, 0.0], [0.0, 0.0]);
+    let size = (REGION_NODES as f64 * SPACING[level]) as i64;
+    let mut out: Vec<(i64, i64)> = vec![];
+    'scan: for ring in 0..200i64 {
+        for k in -ring..=ring {
+            for (i, j) in [(k, -ring), (k, ring), (-ring, k), (ring, k)] {
+                let (x, z) = ((i * 6000) as f64, (j * 6000) as f64);
+                if s.range_weight(&near, x, z) > 0.8 && s.ring_weight(&near, x, z) < 0.05 {
+                    let r = ((x as i64).div_euclid(size), (z as i64).div_euclid(size));
+                    if !out.contains(&r) {
+                        out.push(r);
+                        if out.len() == count {
+                            break 'scan;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn hardness_one_is_the_old_world() {
+    // All layers hardness 1, the rock code on, a tilt everywhere there is a range:
+    // the regions are the plain ones to the last byte (integers: no 1/256 off).
+    for seed in SEEDS {
+        let (mut a, mut b) = (plain(seed), uniform(seed));
+        for level in [2usize, 3] {
+            for (rx, rz) in mountain_regions(seed, level, 3) {
+                assert_eq!(
+                    a.region(level, rx, rz).to_bytes_without_tilt(),
+                    b.region(level, rx, rz).to_bytes_without_tilt(),
+                    "seed {seed}, map level {level}, region {rx} {rz}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_rock_changes_the_mountains() {
+    // The proof above can only fail if the rock changes something: with the real
+    // layers the same regions are other bytes.
+    let mut changed = 0;
+    for seed in SEEDS {
+        let (mut a, mut b) = (plain(seed), rocky(seed));
+        for (rx, rz) in mountain_regions(seed, 3, 3) {
+            changed += (a.region(3, rx, rz).to_bytes() != b.region(3, rx, rz).to_bytes()) as i32;
+        }
+    }
+    assert!(changed >= 6, "{changed} of 9 regions changed");
+}
+
+#[test]
+fn the_same_nodes_from_two_windows_with_rock() {
+    for seed in SEEDS {
+        let mut b = rocky(seed);
+        for level in [2usize, 3] {
+            for (rx, rz) in mountain_regions(seed, level, 3) {
+                let m = MARGIN[level];
+                let x = b.build(level, rx, rz, m);
+                let y = b.build(level, rx, rz, m + 8);
+                assert!(
+                    x.to_bytes() == y.to_bytes(),
+                    "seed {seed}, map level {level}, region {rx} {rz}: a larger window gave other nodes"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn every_node_is_lower_than_the_one_above_it_with_rock() {
+    for seed in SEEDS {
+        let mut b = rocky(seed);
+        for level in [2usize, 3] {
+            for (rx, rz) in mountain_regions(seed, level, 2) {
+                let r = REGION_NODES as i64;
+                let report = downhill(&mut b, level, (rx * r, rz * r, rx * r + r, rz * r + r));
+                assert_eq!(
+                    (report.uphill, report.stuck, report.looped),
+                    (0, 0, 0),
+                    "seed {seed}, map level {level}, region {rx} {rz}: {report:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The test above can only fail if a window that is too small really does give
+/// other nodes: with the margin cut to 12, the rock's mountains must differ.
+#[test]
+fn a_window_of_12_nodes_is_not_enough_with_rock() {
+    let mut differed = [0usize; 2];
+    for seed in SEEDS {
+        let mut b = rocky(seed);
+        for (i, level) in [2usize, 3].into_iter().enumerate() {
+            for (rx, rz) in mountain_regions(seed, level, 4) {
+                let x = b.build(level, rx, rz, 12);
+                let y = b.build(level, rx, rz, MARGIN[level] + 8);
+                differed[i] += (x.to_bytes() != y.to_bytes()) as usize;
+            }
+        }
+    }
+    eprintln!("regions that a window of 12 gets wrong, map levels 2 and 3: {differed:?}");
+    assert!(differed[0] > 0 && differed[1] > 0, "{differed:?}");
+}
+
+/// Which margin the faults need on map level 3: the regions of the mountains,
+/// built from windows of 24 to 48 nodes and compared with one of 56.
+#[test]
+#[ignore = "an experiment: prints the margin the faults need"]
+fn what_margin_the_faults_need() {
+    for seed in SEEDS {
+        let mut b = rocky(seed);
+        for level in [2usize, 3] {
+            for (rx, rz) in mountain_regions(seed, level, 6) {
+                let want = b.build(level, rx, rz, 56).to_bytes();
+                let wrong: Vec<usize> = [16usize, 20, 24, 28, 32, 40, 48]
+                    .into_iter()
+                    .filter(|&m| b.build(level, rx, rz, m).to_bytes() != want)
+                    .collect();
+                eprintln!(
+                    "seed {seed} level {level} region {rx} {rz}: windows that differ {wrong:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The share of mountain columns (range weight over 0.5) of a 6 km square at 4
+/// blocks whose ground is steeper than `tan`.
+fn steep_share(maps: &super::maps::Maps, at: (i32, i32), tan: f64) -> f64 {
+    const N: i32 = 1500;
+    let near = maps.steepness().near([0.0, 0.0], [0.0, 0.0]);
+    let (x0, z0) = (at.0 - N * 2, at.1 - N * 2);
+    let view = maps.view(3, [x0, z0], [x0 + N * 4 + 8, z0 + N * 4 + 8]);
+    let g = |i: i32, j: i32| view.ground_fit(x0 + i * 4, z0 + j * 4) as f64 / 256.0;
+    let (mut mountain, mut over) = (0u32, 0u32);
+    for j in 0..N {
+        for i in 0..N {
+            let (x, z) = ((x0 + i * 4) as f64, (z0 + j * 4) as f64);
+            if maps.steepness().range_weight(&near, x, z) <= 0.5 {
+                continue;
+            }
+            mountain += 1;
+            let (dx, dz) = (g(i + 1, j) - g(i, j), g(i, j + 1) - g(i, j));
+            if (dx * dx + dz * dz).sqrt() / 4.0 > tan {
+                over += 1;
+            }
+        }
+    }
+    over as f64 / mountain.max(1) as f64
+}
+
+#[test]
+fn cliffs_exist() {
+    // In the mountains of each seed the share of columns over 45 degrees is at
+    // least twice what it is without rock (the prototype, on its three squares:
+    // 6.2, 0.1 and 0.0% before; 18.9, 13.8 and 11.9% after).
+    for seed in SEEDS {
+        let (rx, rz) = mountain_regions(seed, 3, 1)[0];
+        let size = (REGION_NODES as f64 * SPACING[3]) as i32;
+        let at = (rx as i32 * size + size / 2, rz as i32 * size + size / 2);
+        let (plain, rock) = (
+            super::maps::Maps::new(seed),
+            super::maps::Maps::with_rock(seed),
+        );
+        let (a, b) = (steep_share(&plain, at, 1.0), steep_share(&rock, at, 1.0));
+        eprintln!("seed {seed} at {at:?}: over 45 degrees {a:.4} -> {b:.4}");
+        assert!(b >= 2.0 * a && b > 0.005, "seed {seed}: {a} -> {b}");
+    }
+}
+
+/// Fingerprints of regions with rock, pinned: integer climb, integer layers, only
+/// `+ - * /`, `sqrt` and `floor` in the floats, so every system gets the same
+/// bytes. (Rock regions carry the tilts; plain ones do not.)
+#[test]
+fn rock_regions_are_the_same_on_every_system() {
+    let mut got = vec![];
+    for seed in SEEDS {
+        for level in [2usize, 3] {
+            let (rx, rz) = mountain_regions(seed, level, 1)[0];
+            got.push(rocky(seed).region(level, rx, rz).fingerprint());
+        }
+    }
+    let want: [u64; 6] = [
+        0xce1939bdcf5077bb,
+        0x948f683ef35ef03c,
+        0x8b5f6d9eeef1adeb,
+        0x026a8b9ae045b4c6,
+        0xd07a4615753c513e,
+        0x6ba54dfe1272394f,
+    ];
+    assert_eq!(got, want);
+}
+
+#[test]
+fn the_folds_on_a_coarse_lattice_move_the_ground_by_less_than_a_block_and_a_tile_agrees() {
+    // The fold of the tilt is made at the corners of 16-block cells and mixed
+    // between (§12.15). The fit with the exact fold is the reference.
+    let (mut worst, mut tile_off) = (0i32, 0u32);
+    for seed in SEEDS {
+        let (rx, rz) = mountain_regions(seed, 3, 1)[0];
+        let size = (REGION_NODES as f64 * SPACING[3]) as i32;
+        let (x0, z0) = (rx as i32 * size + size / 4, rz as i32 * size + size / 4);
+        let maps = super::maps::Maps::with_rock(seed);
+        let view = maps.view(3, [x0, z0], [x0 + 300, z0 + 300]);
+        let tile = view.tile([x0, z0], [x0 + 300, z0 + 300]);
+        for k in 0..2000i32 {
+            let (x, z) = (x0 + (k % 50) * 6 + 1, z0 + (k / 50) * 7 + 2);
+            worst = worst.max(
+                (view.ground_fit(x - x.rem_euclid(4), z - z.rem_euclid(4))
+                    - view.ground_fit_exact_fold(x - x.rem_euclid(4), z - z.rem_euclid(4)))
+                .abs(),
+            );
+            tile_off += (tile.ground(x, z) != view.ground(x, z)) as u32;
+        }
+    }
+    eprintln!("coarse fold: worst {worst} of 256 per block, tile off at {tile_off}");
+    assert!(worst < 256, "the ground moved by {worst}/256 block");
+    assert_eq!(tile_off, 0);
+}

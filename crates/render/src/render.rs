@@ -2608,10 +2608,14 @@ pub(crate) fn create_depth_texture(
     height: u32,
     readable: bool,
 ) -> wgpu::Texture {
+    // TEXTURE_BINDING always: the water pass reads the opaque pass's depth
+    // (`water.wgsl`, how far the view runs through water). Costs no byte.
     let usage = if readable {
-        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC
-    } else {
         wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC
+    } else {
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
     };
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some("depth-texture"),

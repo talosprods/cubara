@@ -40,6 +40,9 @@ pub struct Ground {
     /// up (the steepness's `climb_above`, §12.14); empty on the map levels
     /// whose bound needs none (0 has one constant, 3 has no finer level).
     up: Vec<u16>,
+    /// Per node, how far the rock layers are lifted there, 1/256 block (§12.15);
+    /// empty without rock, so the plain world costs nothing for it.
+    tilt: Vec<i32>,
     /// Lowest and highest height of the squares of 2, 4, ... 64 nodes (aligned to
     /// the region), `[level][square]`, row by row. Square `k` of side `2^(k+1)`
     /// holds `(64 >> (k+1))^2` entries. The highest includes the climb above the
@@ -60,6 +63,8 @@ pub struct GroundNode {
     pub h: f64,
     pub sea: bool,
     pub bad: bool,
+    /// The tilt of the rock layers at the node, 1/256 block; 0 without rock.
+    pub tilt: i32,
 }
 
 #[inline]
@@ -96,6 +101,11 @@ impl Ground {
             sea,
             bad,
             up,
+            tilt: if r.grid.nodes.iter().any(|n| n.tilt != 0) {
+                r.grid.nodes.iter().map(|n| n.tilt).collect()
+            } else {
+                Vec::new()
+            },
             lo: Default::default(),
             hi: Default::default(),
             wet: Default::default(),
@@ -169,6 +179,7 @@ impl Ground {
             h: h as f64 / 256.0,
             sea: bit(&self.sea, q),
             bad: bit(&self.bad, q),
+            tilt: self.tilt.get(q).copied().unwrap_or(0),
         }
     }
 
@@ -191,7 +202,11 @@ impl Ground {
         let b: usize = (0..BOUND_LEVELS)
             .map(|k| self.lo[k].len() * 4 * 2 + self.wet[k].len())
             .sum();
-        self.nodes.len() * 12 + self.up.len() * 2 + (self.sea.len() + self.bad.len()) * 8 + b
+        self.nodes.len() * 12
+            + self.up.len() * 2
+            + self.tilt.len() * 4
+            + (self.sea.len() + self.bad.len()) * 8
+            + b
     }
 }
 

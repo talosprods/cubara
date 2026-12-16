@@ -40,6 +40,16 @@ impl Region {
     /// The region as bytes, in a fixed order and byte order: what is compared
     /// with the prototype and what is hashed for the pinned fingerprints.
     pub fn to_bytes(&self) -> Vec<u8> {
+        self.bytes(true)
+    }
+
+    /// [`to_bytes`](Self::to_bytes) without the rock's tilts: what a region of the
+    /// plain world would be, whatever the rock did to the tilt (§12.15).
+    pub fn to_bytes_without_tilt(&self) -> Vec<u8> {
+        self.bytes(false)
+    }
+
+    fn bytes(&self, with_tilt: bool) -> Vec<u8> {
         let mut o = Vec::with_capacity(self.grid.nodes.len() * 64 + 4);
         for n in &self.grid.nodes {
             o.extend_from_slice(&n.x.to_le_bytes());
@@ -53,6 +63,13 @@ impl Region {
             o.extend_from_slice(&n.basin.to_le_bytes());
             o.push(n.down);
             o.push(n.flags);
+        }
+        // The tilts of the rock, only where there is some: the plain world's bytes
+        // are the same as before the rock.
+        if with_tilt && self.grid.nodes.iter().any(|n| n.tilt != 0) {
+            for n in &self.grid.nodes {
+                o.extend_from_slice(&n.tilt.to_le_bytes());
+            }
         }
         o.extend_from_slice(&(self.grid.basins.len() as u32).to_le_bytes());
         for b in &self.grid.basins {

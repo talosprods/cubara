@@ -487,6 +487,10 @@ pub struct SceneRenderer {
     outline_uniform_buffer: wgpu::Buffer,
     outline_bind_group: wgpu::BindGroup,
     depth_view: wgpu::TextureView,
+    /// The depth buffer as the water pass reads it, and its layout: remade
+    /// wherever `depth_view` is ([`Self::rebind_depth`]).
+    depth_bgl: wgpu::BindGroupLayout,
+    depth_bind_group: wgpu::BindGroup,
     /// The depth buffer's texture, kept only once a measurement asked to
     /// read it back ([`make_depth_readable`](Self::make_depth_readable)).
     readable_depth: Option<wgpu::Texture>,
@@ -608,8 +612,16 @@ impl SceneRenderer {
             &textures_bgl,
             &constants,
         );
-        let (water_shader, water_layout) =
-            water::build_water_shader_and_layout(device, &camera_bgl, &origins_bgl, &textures_bgl);
+        let depth_bgl = water::depth_bind_group_layout(device);
+        let depth_view = create_depth_view(device, width, height);
+        let depth_bind_group = water::depth_bind_group(device, &depth_bgl, &depth_view);
+        let (water_shader, water_layout) = water::build_water_shader_and_layout(
+            device,
+            &camera_bgl,
+            &origins_bgl,
+            &textures_bgl,
+            &depth_bgl,
+        );
         let water_pipeline = water::build_water_pipeline_from_module(
             device,
             format,
@@ -657,7 +669,9 @@ impl SceneRenderer {
             outline_vertex_buffer,
             outline_uniform_buffer,
             outline_bind_group,
-            depth_view: create_depth_view(device, width, height),
+            depth_view,
+            depth_bgl,
+            depth_bind_group,
             readable_depth: None,
             text: TextRenderer::new(device, queue, format),
             width,
@@ -722,6 +736,12 @@ impl SceneRenderer {
         let texture = crate::render::create_depth_texture(device, self.width, self.height, true);
         self.depth_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         self.readable_depth = Some(texture);
+        self.rebind_depth(device);
+    }
+
+    /// Bind the current depth view for the water pass.
+    fn rebind_depth(&mut self, device: &wgpu::Device) {
+        self.depth_bind_group = water::depth_bind_group(device, &self.depth_bgl, &self.depth_view);
     }
 
     /// The depth buffer's texture, if it was made readable.
@@ -758,6 +778,8 @@ impl SceneRenderer {
             self.depth_view = create_depth_view(device, width, height);
             if self.readable_depth.is_some() {
                 self.make_depth_readable(device);
+            } else {
+                self.rebind_depth(device);
             }
             let constants = mesh_pipeline_constants(&self.pipeline_lighting, width, height);
             self.pipeline = build_mesh_pipeline_from_module(
@@ -1171,13 +1193,17 @@ impl SceneRenderer {
             // than the encoder-level form's `_INSIDE_ENCODERS` tier, or the
             // imperative in-pass `RenderPass::write_timestamp`'s
             // `_INSIDE_PASSES` tier (neither of which this uses).
+            //
+            // A frame with water in view ends in a second pass (below), so
+            // the end write moves to it: the span still covers the frame.
+            let water_pass = in_water || water.is_some_and(|w| w.arena.drawn_indices() > 0);
             let timestamp_writes =
                 gpu_timestamps
                     .as_ref()
                     .map(|ts| wgpu::RenderPassTimestampWrites {
                         query_set: ts.query_set,
                         beginning_of_pass_write_index: Some(ts.begin),
-                        end_of_pass_write_index: Some(ts.end),
+                        end_of_pass_write_index: (!water_pass).then_some(ts.end),
                     });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("main-pass"),
@@ -1411,29 +1437,65 @@ impl SceneRenderer {
                 pass.draw(0..OUTLINE_CUBE_EDGES.len() as u32, 0..1);
             }
 
+            drop(pass);
             // The voxel water (issue #341), after everything that writes
-            // depth: one direct draw of every node's water, blended over
-            // what is behind it and hidden by what is in front. It writes no
-            // depth itself and is not sorted (decision 3). Gated like the
-            // blocks above it: a frame with no water binds nothing for it.
-            if let Some(w) = water.filter(|w| w.arena.drawn_indices() > 0) {
-                pass.set_pipeline(if in_water {
-                    &self.water_uw
-                } else {
-                    &self.water_pipeline
+            // depth, in a pass of its own: it reads the scene's depth to
+            // know how far the view runs through the water (`water.wgsl`),
+            // so the depth is attached read-only and bound as a texture.
+            // One direct draw of every node's water, blended over what is
+            // behind it and hidden by what is in front. It writes no depth
+            // itself and is not sorted (decision 3). A frame with no water
+            // in view has no such pass: nothing is bound, loaded or stored
+            // for it.
+            if water_pass {
+                let timestamp_writes =
+                    gpu_timestamps
+                        .as_ref()
+                        .map(|ts| wgpu::RenderPassTimestampWrites {
+                            query_set: ts.query_set,
+                            beginning_of_pass_write_index: None,
+                            end_of_pass_write_index: Some(ts.end),
+                        });
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("water-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: color,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.depth_view,
+                        depth_ops: None,
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
                 });
-                pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                pass.set_bind_group(1, w.arena.origins_bind_group(), &[]);
-                pass.set_bind_group(2, &self.texture_bind_group, &[]);
-                w.arena.encode(&mut pass);
-                encoded.water = true;
-            }
-            // The tint of water over everything, last, while the eye is in
-            // it (decision 5): one draw, and none on any other frame.
-            if in_water {
-                pass.set_pipeline(&self.tint_pipeline);
-                pass.draw(0..3, 0..1);
-                encoded.tint = true;
+                if let Some(w) = water.filter(|w| w.arena.drawn_indices() > 0) {
+                    pass.set_pipeline(if in_water {
+                        &self.water_uw
+                    } else {
+                        &self.water_pipeline
+                    });
+                    pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                    pass.set_bind_group(1, w.arena.origins_bind_group(), &[]);
+                    pass.set_bind_group(2, &self.texture_bind_group, &[]);
+                    pass.set_bind_group(3, &self.depth_bind_group, &[]);
+                    w.arena.encode(&mut pass);
+                    encoded.water = true;
+                }
+                // The tint of water over everything, last, while the eye is
+                // in it (decision 5): one draw, and none on any other frame.
+                if in_water {
+                    pass.set_pipeline(&self.tint_pipeline);
+                    pass.draw(0..3, 0..1);
+                    encoded.tint = true;
+                }
             }
         }
 

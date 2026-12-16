@@ -12,6 +12,7 @@ use std::sync::{Mutex, OnceLock};
 use super::gradient::{clamp01, gradient_noise};
 use super::hashing::{hash, hi01, lo01};
 use super::land::LandField;
+use super::rock::{fault, fold_tilt, Stack};
 use super::{LEVELS, SPACING};
 
 /// What the climb asks of the land. A pure function of the seed it was made
@@ -33,6 +34,46 @@ pub trait Steepness: Send + Sync {
     /// the upstream area itself.
     fn steep(&self, near: &Self::Near, level: usize, x: f64, z: f64, coast: f64) -> f64;
 
+    /// The steepness and the tilt of the rock layers at a node (1/256 block, the
+    /// stack's own height shift there), from one reading of the land. Plain land
+    /// has no tilt. The tilt is made in the call that makes the steepness: the
+    /// relief of the place is not read twice.
+    fn node(&self, near: &Self::Near, level: usize, x: f64, z: f64, coast: f64) -> (f64, i32) {
+        (self.steep(near, level, x, z, coast), 0)
+    }
+
+    /// The tilt of the rock layers at a place (1/256 block) as an exact function
+    /// of the place, for what lies between nodes: the fit of the ground and the
+    /// drop of a river line. 0 without rock.
+    fn tilt(&self, _near: &Self::Near, _level: usize, _x: f64, _z: f64) -> i32 {
+        0
+    }
+
+    /// The part of the tilt that is smooth over many nodes, blocks: the folds.
+    /// The ground fit may take it on a coarser lattice (§12.15).
+    fn fold(&self, _near: &Self::Near, _level: usize, _x: f64, _z: f64) -> f64 {
+        0.0
+    }
+
+    /// [`tilt`](Self::tilt) with the fold given: the fold plus the exact throw of
+    /// the faults.
+    fn tilt_with_fold(
+        &self,
+        _near: &Self::Near,
+        _level: usize,
+        _x: f64,
+        _z: f64,
+        _fold: f64,
+    ) -> i32 {
+        0
+    }
+
+    /// The layers of the rock, if the land has rock (§12.15): `None` is the plain
+    /// world, bit for bit.
+    fn rock(&self) -> Option<&Stack> {
+        None
+    }
+
     /// The most the finer levels can climb above a node of map level `level`
     /// at `(x, z)`, in blocks: for each finer level `m` the stream's steepness
     /// there times the spacing of the level above it, as much of it as a cell
@@ -43,7 +84,9 @@ pub trait Steepness: Send + Sync {
         for m in level + 1..LEVELS {
             sum += self.steep(near, m, x, z, coast) * SPACING[m - 1];
         }
-        REACH * sum
+        // Hard layers climb steeper than the table: a cost buys up to the
+        // hardest layer's factor in blocks (§12.15).
+        REACH * sum * self.rock().map_or(1.0, Stack::max_hardness)
     }
 
     /// Whether a closed basin may start at `(x, z)`. Basins start on plains: a
@@ -278,10 +321,24 @@ struct Shared {
 pub struct RangeSteepness {
     seed: u64,
     plateaus: bool,
+    /// The rock layers; `None` is the world without them.
+    rock: Option<Stack>,
+    /// Which of the rock's tilts are on, for the comparison with the prototype's
+    /// modes: the folds, the faults. Both on is the rock.
+    parts: (bool, bool),
     shared: Mutex<Shared>,
 }
 
 impl RangeSteepness {
+    /// The steepness from a place's relief `(m, age, band, hill, v)`.
+    fn steep_of(level: usize, coast: f64, r: (f64, f64, f64, f64, f64)) -> f64 {
+        let (m, age, band, hill, v) = r;
+        let plain = PLAIN[level] * hill;
+        let range = (OLD[level] + age * (YOUNG[level] - OLD[level])) * v;
+        let s = (plain + m * (range - plain).max(0.0)).max(band * BAND[level] * v);
+        s * (0.25 + 0.75 * clamp01(coast * 130.0 / COAST_RAMP_KM[level]))
+    }
+
     /// Ranges and plateaus, for `seed`.
     pub fn new(seed: u64) -> Self {
         Self::build(seed, true)
@@ -294,10 +351,42 @@ impl RangeSteepness {
         Self::build(seed, false)
     }
 
+    /// The same land with rock layers (§12.15). Nothing in the game asks for
+    /// this yet.
+    pub fn with_rock(mut self) -> Self {
+        self.rock = Some(Stack::new(self.seed, false));
+        self
+    }
+
+    /// The layers with only some of the tilts (the prototype's `ROCK` modes 1, 5
+    /// and 9): `folds`, `faults`. For the comparison and nothing else.
+    pub fn with_rock_parts(mut self, folds: bool, faults: bool) -> Self {
+        self.rock = Some(Stack::new(self.seed, false));
+        self.parts = (folds, faults);
+        self
+    }
+
+    /// The same land with rock layers all of hardness 1: the proof that the rock's
+    /// machinery adds nothing of its own (the maps equal the plain ones).
+    pub fn with_uniform_rock(mut self) -> Self {
+        self.rock = Some(Stack::new(self.seed, true));
+        self
+    }
+
+    fn fold_of(&self, x: f64, z: f64, r: (f64, f64, f64, f64, f64)) -> f64 {
+        if self.parts.0 {
+            fold_tilt(self.seed, x, z, r.0, r.1)
+        } else {
+            0.0
+        }
+    }
+
     fn build(seed: u64, plateaus: bool) -> Self {
         Self {
             seed,
             plateaus,
+            rock: None,
+            parts: (true, true),
             shared: Mutex::new(Shared {
                 land: LandField::new(seed),
                 known: BTreeMap::new(),
@@ -421,6 +510,13 @@ impl RangeSteepness {
         (m, age, band, roughness(s, rx, rz), v)
     }
 
+    /// The range weight and the age at a place (the comparison with the prototype
+    /// reads both).
+    pub fn range_and_age(&self, near: &RangeNear, x: f64, z: f64) -> (f64, f64) {
+        let r = self.relief(near, x, z);
+        (r.0, r.1)
+    }
+
     /// The range weight at a place, 0 to 1: a test reads where the ranges are.
     pub fn range_weight(&self, near: &RangeNear, x: f64, z: f64) -> f64 {
         self.relief(near, x, z).0
@@ -455,11 +551,63 @@ impl Steepness for RangeSteepness {
     }
 
     fn steep(&self, near: &RangeNear, level: usize, x: f64, z: f64, coast: f64) -> f64 {
-        let (m, age, band, hill, v) = self.relief(near, x, z);
-        let plain = PLAIN[level] * hill;
-        let range = (OLD[level] + age * (YOUNG[level] - OLD[level])) * v;
-        let s = (plain + m * (range - plain).max(0.0)).max(band * BAND[level] * v);
-        s * (0.25 + 0.75 * clamp01(coast * 130.0 / COAST_RAMP_KM[level]))
+        let r = self.relief(near, x, z);
+        Self::steep_of(level, coast, r)
+    }
+
+    fn node(&self, near: &RangeNear, level: usize, x: f64, z: f64, coast: f64) -> (f64, i32) {
+        let r = self.relief(near, x, z);
+        let steep = Self::steep_of(level, coast, r);
+        match self.rock {
+            Some(ref stack) if level >= 2 => {
+                let (fac, throw) = fault(self.seed, x, z, super::SPACING[level]);
+                // (The proof stack leaves the steepness alone: it proves the
+                // machinery, and a fault's factor is not machinery.)
+                let fac = if stack.is_uniform() || !self.parts.1 {
+                    1.0
+                } else {
+                    fac
+                };
+                let tilt = self.fold_of(x, z, r) + if self.parts.1 { throw } else { 0.0 };
+                (steep * fac, (tilt * 256.0).floor() as i32)
+            }
+            _ => (steep, 0),
+        }
+    }
+
+    fn tilt(&self, near: &RangeNear, level: usize, x: f64, z: f64) -> i32 {
+        match self.rock {
+            Some(_) if level >= 2 => {
+                let fold = self.fold(near, level, x, z);
+                self.tilt_with_fold(near, level, x, z, fold)
+            }
+            _ => 0,
+        }
+    }
+
+    fn fold(&self, near: &RangeNear, level: usize, x: f64, z: f64) -> f64 {
+        match self.rock {
+            Some(_) if level >= 2 => self.fold_of(x, z, self.relief(near, x, z)),
+            _ => 0.0,
+        }
+    }
+
+    fn tilt_with_fold(&self, _near: &RangeNear, level: usize, x: f64, z: f64, fold: f64) -> i32 {
+        match self.rock {
+            Some(_) if level >= 2 => {
+                let throw = if self.parts.1 {
+                    fault(self.seed, x, z, super::SPACING[level]).1
+                } else {
+                    0.0
+                };
+                ((fold + throw) * 256.0).floor() as i32
+            }
+            _ => 0,
+        }
+    }
+
+    fn rock(&self) -> Option<&Stack> {
+        self.rock.as_ref()
     }
 
     fn allows_basin(&self, near: &RangeNear, x: f64, z: f64) -> bool {

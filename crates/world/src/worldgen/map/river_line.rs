@@ -151,10 +151,29 @@ pub fn river_line<S: Steepness>(
             cum[i - i0 + 1] = cum[i - i0] + l * st;
         }
         let tot = cum[i1 - i0];
+        // On map levels 2 and 3 with rock the drop is spread in R, not in blocks:
+        // a river drops more where it crosses hard rock. The ends are exact.
+        let rock = env.steep.rock().filter(|_| level >= 2).map(|stack| {
+            let (a, b) = (out[i0], out[i1]);
+            let tm = env
+                .steep
+                .tilt(env.near, level, (a.x + b.x) * 0.5, (a.z + b.z) * 0.5)
+                as i64;
+            (stack, tm, stack.r(h0 - tm), stack.r(h1 - tm))
+        });
         for i in i0..=i1 {
             let t = (i - i0) as f64 / (i1 - i0) as f64;
             let f = if tot > 0.0 { cum[i - i0] / tot } else { t };
-            out[i].h = h0 - ((h0 - h1) as f64 * f) as i64;
+            out[i].h = match rock {
+                Some((stack, tm, r0, r1)) if i != i0 && i != i1 => {
+                    // The fraction of the drop is taken in whole 1/256 blocks of R,
+                    // the one rounding the plain line has: with every hardness 1
+                    // the line is the plain one to the last unit.
+                    let drop = ((r0 - r1) as f64 * f / 65536.0) as i64;
+                    (tm + stack.rinv(r0 - (drop << 16))).min(h0).max(h1)
+                }
+                _ => h0 - ((h0 - h1) as f64 * f) as i64,
+            };
             out[i].s = s0 - ((s0 - s1) as f64 * t) as i64;
         }
     };

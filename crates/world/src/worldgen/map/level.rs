@@ -17,7 +17,7 @@
 //! parent level around it; what a region is, is cut from one in `region`.
 
 use super::basin::{pass_height, Basin};
-use super::climb::{climb, ClimbGraph};
+use super::climb::{climb, ClimbGraph, PlainRise, RockRise};
 use super::edges::{edge_costs, NodeFacts};
 use super::gradient::{clamp01, pow_m04};
 use super::hashing::{hash, hi01, lo01};
@@ -33,6 +33,25 @@ use super::{Window, CELL_AREA, LOWEST_FACTOR, SPACING};
 const BASIN_MIN_COAST: f64 = 0.20;
 /// ...and at least this high above the sea, in 1/256 block.
 const BASIN_MIN_HEIGHT: i64 = 30 * 256;
+
+/// The climb through the rock on map levels 2 and 3 when the land has rock, the
+/// plain climb otherwise.
+fn climb_with_rock<S: Steepness>(
+    env: &LineEnv<S>,
+    level: usize,
+    tilt: &[i32],
+    graph: &ClimbGraph,
+    factor: &[f64],
+    flags: &[u8],
+    seed_key: &[i64],
+) -> super::climb::Climb {
+    match env.steep.rock() {
+        Some(stack) if level >= 2 => {
+            climb(graph, &RockRise { stack, tilt }, factor, flags, seed_key)
+        }
+        _ => climb(graph, &PlainRise, factor, flags, seed_key),
+    }
+}
 
 /// Make the nodes of `window`. `parent` holds the nodes of the level above,
 /// covering the window's cells with three nodes to spare (see
@@ -61,6 +80,7 @@ pub fn compute_window<S: Steepness>(
 
     // 3: land and steepness.
     let (mut flags, mut coast, mut steep) = (vec![0u8; nn], vec![0f64; nn], vec![0f64; nn]);
+    let mut tilt = vec![0i32; nn];
     for v in 0..nn {
         let (cc, inland) = env.land.sample(seeds.x[v], seeds.z[v]);
         coast[v] = cc;
@@ -72,7 +92,7 @@ pub fn compute_window<S: Steepness>(
         if seeds.key[v] != NO_KEY {
             flags[v] = flag::SEED | if seeds.ended[v] == 2 { flag::SINK } else { 0 };
         }
-        steep[v] = env.steep.steep(env.near, lv, seeds.x[v], seeds.z[v], cc);
+        (steep[v], tilt[v]) = env.steep.node(env.near, lv, seeds.x[v], seeds.z[v], cc);
         // (A lake the parent drew over this node would set its flag here: #353.)
     }
 
@@ -103,7 +123,7 @@ pub fn compute_window<S: Steepness>(
         seed_area: &seeds.area,
     };
     let unit = vec![1.0; nn];
-    let first = climb(&graph, &unit, &flags, &seeds.key);
+    let first = climb_with_rock(env, lv, &tilt, &graph, &unit, &flags, &seeds.key);
 
     // 7: closed basins start inland on the coarsest level, at a height of their own.
     let mut seed_key = seeds.key.clone();
@@ -156,7 +176,7 @@ pub fn compute_window<S: Steepness>(
         seed_dir: &seeds.dir,
         seed_area: &seeds.area,
     };
-    let done = climb(&graph, &factor, &flags, &seed_key);
+    let done = climb_with_rock(env, lv, &tilt, &graph, &factor, &flags, &seed_key);
     let (key, dn, ar, ord) = (&done.key, &done.down, &done.area, &done.order);
 
     // 9: which basin each node drains to, and its rim and floor.
@@ -229,6 +249,7 @@ pub fn compute_window<S: Steepness>(
             down: NO_DIR,
             basin: basin_of[v],
             amp: 1.0,
+            tilt: tilt[v],
             ..Default::default()
         };
         if flags[v] & flag::SEA == 0 {
@@ -246,6 +267,7 @@ pub fn compute_window<S: Steepness>(
                     diagonal: &diagonal,
                     costs: &costs,
                     factor: &factor,
+                    rock: env.steep.rock().filter(|_| lv >= 2).map(|s| (s, &tilt[..])),
                 },
                 env.seed,
                 window,
@@ -322,6 +344,29 @@ struct Facts<'a> {
     diagonal: &'a [u8],
     costs: &'a super::edges::Costs,
     factor: &'a [f64],
+    /// The rock and the tilt of every node, on map levels 2 and 3 with rock.
+    rock: Option<(&'a super::rock::Stack, &'a [i32])>,
+}
+
+/// The key halfway along the edge from node `t` (the lower end) to node `v`:
+/// half the edge's cost up from `t`'s key, through the layers when there is rock,
+/// at the tilt in the middle of that half. `len` is the edge's length in blocks.
+fn mid_key(
+    rock: Option<(&super::rock::Stack, &[i32])>,
+    v: usize,
+    t: usize,
+    key_t: i64,
+    half: i64,
+    len: f32,
+) -> i64 {
+    match rock {
+        Some((stack, tilt)) => {
+            let tm = (3 * tilt[t] as i64 + tilt[v] as i64).div_euclid(4);
+            let up = stack.up(tm, key_t >> KEY_SHIFT, half);
+            (up << KEY_SHIFT) + (key_t & KEY_MASK) + (len as i64 >> 4)
+        }
+        None => key_t + (half << KEY_SHIFT) + (len as i64 >> 4),
+    }
 }
 
 /// Fill in the river line's shape for a land node: where it leaves the node
@@ -407,12 +452,50 @@ fn finish_node(nd: &mut MapNode, v: usize, n: usize, f: &Facts, seed_salt: u64, 
         } else {
             let wgt = f.costs.edges[kind][q];
             let va = if hk == 3 { v == q + 1 } else { v == q };
-            f.key[t]
-                + ((((if va { wgt[1] } else { wgt[0] }) as f64
-                    * f.factor[v].max(f.factor[t])
-                    * 256.0) as i64)
-                    << KEY_SHIFT)
-                + (wgt[2] as i64 >> 4)
+            let half = ((if va { wgt[1] } else { wgt[0] }) as f64
+                * f.factor[v].max(f.factor[t])
+                * 256.0) as i64;
+            mid_key(f.rock, v, t, f.key[t], half, wgt[2])
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Half an edge rises through the layers at the tilt in the middle of that
+    /// half (nearer the lower node), and with no rock it is the plain sum.
+    #[test]
+    fn the_middle_of_an_edge_rises_through_the_layers_at_the_tilt_of_its_half() {
+        let stack = super::super::rock::Stack::new(2000, false);
+        let tilt = [400_000i32, -250_000];
+        let (mut differs_from_plain, mut differs_from_far) = (0, 0);
+        for k in 0..2000i64 {
+            let key_t =
+                (((hash(11, k, 0) % 900_000) as i64) << KEY_SHIFT) | (hash(11, k, 1) % 1000) as i64;
+            let half = (hash(11, k, 2) % 60_000) as i64;
+            let len = (hash(11, k, 3) % 300) as f32;
+            let got = mid_key(Some((&stack, &tilt)), 0, 1, key_t, half, len);
+            let tm = (3 * tilt[1] as i64 + tilt[0] as i64).div_euclid(4);
+            let want = (stack.up(tm, key_t >> KEY_SHIFT, half) << KEY_SHIFT)
+                + (key_t & KEY_MASK)
+                + (len as i64 >> 4);
+            assert_eq!(got, want);
+            // The far node's tilt would be another answer.
+            let far = (stack.up(tilt[0] as i64, key_t >> KEY_SHIFT, half) << KEY_SHIFT)
+                + (key_t & KEY_MASK)
+                + (len as i64 >> 4);
+            differs_from_plain += (got != mid_key(None, 0, 1, key_t, half, len)) as i32;
+            differs_from_far += (got != far) as i32;
+        }
+        assert!(
+            differs_from_plain > 1000,
+            "the layers must matter: {differs_from_plain}"
+        );
+        assert!(
+            differs_from_far > 100,
+            "the tilt of the half must matter: {differs_from_far}"
+        );
     }
 }
