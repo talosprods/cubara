@@ -267,6 +267,8 @@ pub struct MapsReport {
     /// as one batch of 256 over a view taken once, divided by 256; and the time
     /// of taking the view.
     pub tile: [Spread; 3],
+    /// The same columns by the direct fit, one fit a column (no lattice).
+    pub direct: [Spread; 3],
     pub view: Spread,
     /// `ground_lod` per column at q = 16, 512 and 2,048.
     pub lod: [Spread; 3],
@@ -301,7 +303,7 @@ impl MapsReport {
             .join("; ");
         format!(
             "MAPS: region L0/L1/L2/L3 {} / {} / {} / {} ms, bytes {} / {} / {} / {} kB | tile column inland/coast/sea \
-             {} / {} / {} µs, view {} µs | ground_lod q16/q512/q2048 {} / {} / {} µs | cold start (first chunk / \
+             {} / {} / {} µs (direct fit {} / {} / {}), view {} µs | ground_lod q16/q512/q2048 {} / {} / {} µs | cold start (first chunk / \
              levels 0-2 / all) {} | median (p99), {} regions a level",
             ms(self.region[0]),
             ms(self.region[1]),
@@ -314,6 +316,9 @@ impl MapsReport {
             us(self.tile[0]),
             us(self.tile[1]),
             us(self.tile[2]),
+            us(self.direct[0]),
+            us(self.direct[1]),
+            us(self.direct[2]),
             us(self.view),
             us(self.lod[0]),
             us(self.lod[1]),
@@ -366,7 +371,7 @@ pub fn maps_run(gen: &WorldGen) -> MapsReport {
     let census = maps.census();
     let bytes = [0, 1, 2, 3].map(|l| census[l].1 / census[l].0.max(1));
     // Tiles of 16 x 16 columns, a batch each.
-    let tiles = [inland, coast, sea].map(|p| {
+    let tile_cost = |p: (f64, f64), direct: bool| {
         let (x0, z0) = (p.0 as i32, p.1 as i32);
         let timings: Vec<f64> = (0..200)
             .map(|k| {
@@ -374,9 +379,18 @@ pub fn maps_run(gen: &WorldGen) -> MapsReport {
                 let started = Instant::now();
                 let v = maps.view(3, [x, z], [x + 15, z + 15]);
                 let mut sum = 0i64;
-                for dz in 0..16 {
-                    for dx in 0..16 {
-                        sum += v.ground(x + dx, z + dz) as i64;
+                if direct {
+                    for dz in 0..16 {
+                        for dx in 0..16 {
+                            sum += v.ground_fit(x + dx, z + dz) as i64;
+                        }
+                    }
+                } else {
+                    let tile = v.tile([x, z], [x + 15, z + 15]);
+                    for dz in 0..16 {
+                        for dx in 0..16 {
+                            sum += tile.ground(x + dx, z + dz) as i64;
+                        }
                     }
                 }
                 std::hint::black_box(sum);
@@ -384,7 +398,9 @@ pub fn maps_run(gen: &WorldGen) -> MapsReport {
             })
             .collect();
         Spread::of(timings)
-    });
+    };
+    let tiles = [inland, coast, sea].map(|p| tile_cost(p, false));
+    let direct = [inland, coast, sea].map(|p| tile_cost(p, true));
     let view = {
         let (x0, z0) = (inland.0 as i32, inland.1 as i32);
         time_each(&(0..200).collect::<Vec<i32>>(), |k| {
@@ -430,7 +446,7 @@ pub fn maps_run(gen: &WorldGen) -> MapsReport {
                         {
                             m[0] = t;
                         }
-                        let lower: usize = w.iter().filter(|k| k.level < 3).count();
+                        let lower: usize = w.keys().iter().filter(|k| k.level < 3).count();
                         if m[1].is_nan() && census[0].0 + census[1].0 + census[2].0 >= lower {
                             m[1] = t;
                         }
@@ -449,6 +465,7 @@ pub fn maps_run(gen: &WorldGen) -> MapsReport {
         region,
         bytes,
         tile: tiles,
+        direct,
         view,
         lod,
         cold,
