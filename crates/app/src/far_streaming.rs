@@ -2972,14 +2972,22 @@ mod tests {
     /// less moves nothing and the test would test nothing (its last assert).
     #[test]
     fn keeping_the_ancestors_keeps_the_selection_still() {
-        let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
-        // As the plan selects: by the maps' bound over each patch, not by
-        // the world's whole range of heights, which at this height is
-        // kilometres and puts the eye inside every patch's box.
-        let bound = made_bound(&gen);
-        let select_at = |view: &FarView, h: &HashMap<PatchKey, PatchHeights>| {
-            far::select_walk_bounded(view, |k| h.get(&k).map(|p| p.error), &bound)
+        // The walk and `to_keep` see an error and a bound per patch, and
+        // nothing else, so this gives them those and no land: the error of
+        // a patch above the finest level is too large to be kept for one key
+        // in three (what its quads' error would be on rough ground), nought
+        // for the rest; the bound is flat. (On the real land at (8, 8) not
+        // one of 60 splits is decided by the error alone, so land is a poor
+        // place to test this.)
+        let error_of = |k: PatchKey| -> f32 {
+            let rough = k.level > 0 && (7 * k.x + 13 * k.z + k.level as i32).rem_euclid(3) == 0;
+            if rough {
+                1.0e6
+            } else {
+                0.0
+            }
         };
+        let bound = |_: PatchKey| -> far::Bound { Some((0.0, 100.0)) };
         let view_at = |eye: [f64; 3]| FarView {
             radius: 20_000.0,
             ..far_view_scaled(
@@ -2991,79 +2999,67 @@ mod tests {
             )
             .unwrap()
         };
-        let ground = |at: [f64; 2]| f64::from(gen.surface_height(at[0] as i32, at[1] as i32));
-        let converge = |view: &FarView, heights: &mut HashMap<PatchKey, PatchHeights>| loop {
-            let wanted = select_at(view, heights).patches;
+        let select_at = |view: &FarView, known: &HashMap<PatchKey, f32>| {
+            far::select_walk_bounded(view, |k| known.get(&k).copied(), bound)
+        };
+        let mut known: HashMap<PatchKey, f32> = HashMap::new();
+        let converge = |view: &FarView, known: &mut HashMap<PatchKey, f32>| loop {
+            let wanted = select_at(view, known).patches;
             let new: Vec<_> = wanted
                 .iter()
-                .filter(|k| !heights.contains_key(k))
+                .filter(|k| !known.contains_key(k))
                 .copied()
                 .collect();
             if new.is_empty() {
                 return wanted;
             }
             for k in new {
-                heights.insert(k, far::generate(&gen, k));
+                known.insert(k, error_of(k));
             }
         };
-        // The cache also holds everything generated round a second eye far
-        // away, once for all the places.
-        let mut far_away: HashMap<PatchKey, PatchHeights> = HashMap::new();
-        converge(&view_at([60_000.0, 300.0, 60_000.0]), &mut far_away);
-        // The first place (`flight_places`, nine at most) where keeping less
-        // does move the selection: where no ancestor's split reaches it,
-        // keeping less moves nothing and the test would tell nothing.
-        let mut skipped = Vec::new();
-        for (n, at) in flight_places().into_iter().take(9).enumerate() {
-            let y = ground(at) + 270.0;
-            let here = view_at([at[0], y, at[1]]);
-            let mut heights = far_away.clone();
-            let wanted = converge(&here, &mut heights);
-            let selection = select_at(&here, &heights);
-            // Splits that only the error decided: the patch would have been
-            // kept whole at its distance, with every error nought.
-            let by_distance = far::select_walk_bounded(&here, |_| Some(0.0), &bound).split;
-            let by_error = selection
-                .split
-                .iter()
-                .filter(|k| !by_distance.contains(k))
-                .count();
-            if n == 0 {
-                println!(
-                    "{at:?}: {} patches wanted, {} split, {by_error} of them by the error alone",
-                    wanted.len(),
-                    selection.split.len()
-                );
-            }
+        // The cache also holds everything made round a second eye far away:
+        // what the rule has to drop, and what it must not drop with it.
+        converge(&view_at([60_000.0, 300.0, 60_000.0]), &mut known);
+        let here = view_at([8.0, 300.0, 8.0]);
+        let wanted = converge(&here, &mut known);
+        let selection = select_at(&here, &known);
+        let by_distance = far::select_walk_bounded(&here, |_| Some(0.0), bound).split;
+        let by_error = selection
+            .split
+            .iter()
+            .filter(|k| !by_distance.contains(k))
+            .count();
+        println!(
+            "{} patches wanted, {} split, {by_error} of them by the error alone",
+            wanted.len(),
+            selection.split.len()
+        );
+        assert!(by_error > 0, "no split is decided by the error alone");
 
-            let keep = to_keep(
-                &wanted,
-                wanted.iter().copied().collect(),
-                far::root_level_for(here.radius),
-            );
-            let mut kept = heights.clone();
-            kept.retain(|k, _| keep.contains(k));
-            if kept.len() >= heights.len() {
-                skipped.push(format!("{at:?}: nothing was dropped"));
-                continue;
-            }
-            assert_eq!(
-                select_at(&here, &kept).patches,
-                wanted,
-                "the selection moved with only the kept patches"
-            );
+        let keep = to_keep(
+            &wanted,
+            wanted.iter().copied().collect(),
+            far::root_level_for(here.radius),
+        );
+        let mut kept = known.clone();
+        kept.retain(|k, _| keep.contains(k));
+        assert!(
+            kept.len() < known.len(),
+            "nothing was dropped, so nothing was tested"
+        );
+        assert_eq!(
+            select_at(&here, &kept).patches,
+            wanted,
+            "the selection moved with only the kept patches"
+        );
 
-            let mut bare = heights;
-            bare.retain(|k, _| wanted.contains(k));
-            if select_at(&here, &bare).patches != wanted {
-                println!("moved at place {n} {at:?}: {by_error} splits by the error alone");
-                return;
-            }
-            skipped.push(format!(
-                "{at:?}: {by_error} splits by the error alone, and none moved"
-            ));
-        }
-        panic!("without the ancestors the selection moved nowhere: {skipped:#?}");
+        let mut bare = known;
+        bare.retain(|k, _| wanted.contains(k));
+        assert_ne!(
+            select_at(&here, &bare).patches,
+            wanted,
+            "without the ancestors it should have moved"
+        );
     }
 
     /// **A root split for its roughness alone keeps its heights.** Its
@@ -3535,9 +3531,59 @@ mod tests {
     /// sliver looked through.
     #[test]
     fn the_stand_in_draws_each_face_the_strips_nodes_will_draw() {
-        let voxels = low_flight_move();
         let gen = WorldGen::new(cubara_world::World::new().seed());
-        let patch = far::generate(&gen, PatchKey::new(3, 4, -2));
+        // The first place (a move of the low flight's box by whole patches
+        // of 256 blocks, `dx`, `dz`) where the strip's patch has walls of its
+        // own on both its sides, the drawn voxels never standing higher than
+        // it everywhere, and the end patch has the walls the stand-in leaves
+        // out: otherwise the test would tell nothing.
+        let moved = |dx: i32, dz: i32| {
+            let box_at = |c: [i32; 3]| {
+                node::covered_box_3d(
+                    ChunkCoord::new(c[0], c[1], c[2]),
+                    node::DEFAULT_RING_SCHEDULE,
+                )
+            };
+            let want = box_at([8 + 16 * dx, 6, 2 + 16 * dz]);
+            let drawn = crate::streaming::next_far_hole(
+                box_at([7 + 16 * dx, 6, 2 + 16 * dz]),
+                want,
+                |_| false,
+            );
+            VoxelBox {
+                wanted: hole_in_blocks(want),
+                drawn: hole_in_blocks(drawn),
+            }
+        };
+        let mut found = None;
+        'places: for ring in 0i32..=3 {
+            for dz in -ring..=ring {
+                for dx in -ring..=ring {
+                    if dx.abs().max(dz.abs()) != ring {
+                        continue;
+                    }
+                    let voxels = moved(dx, dz);
+                    let patch = far::generate(&gen, PatchKey::new(3, 4 + dx, -2 + dz));
+                    let faces = standin_faces(&patch, voxels);
+                    let count =
+                        |dir, i0| faces.iter().filter(|f| f.dir == dir && f.i0 == i0).count();
+                    let end = far::generate(&gen, PatchKey::new(3, 4 + dx, 4 + dz));
+                    if count(FarDir::NegX, 16) > 0
+                        && count(FarDir::PosX, 32) > 0
+                        && to_far_faces(&patch)
+                            .iter()
+                            .any(|f| f.dir == FarDir::PosX && f.i0 == 16)
+                        && to_far_faces(&end)
+                            .iter()
+                            .any(|f| f.dir == FarDir::NegZ && f.j0 == 16)
+                    {
+                        found = Some((voxels, dx, dz, patch));
+                        break 'places;
+                    }
+                }
+            }
+        }
+        let (voxels, dx, dz, patch) = found.expect("no place has the walls the test needs");
         let faces = standin_faces(&patch, voxels);
         let tops: u32 = faces
             .iter()
@@ -3570,7 +3616,7 @@ mod tests {
         // The strip's end, where it meets the box's side z = 1,152 halfway
         // across its last patch: nothing beyond it, and the walls on it the
         // strip's only where it is the higher (facing out).
-        let end = far::generate(&gen, PatchKey::new(3, 4, 4));
+        let end = far::generate(&gen, PatchKey::new(3, 4 + dx, 4 + dz));
         let faces = standin_faces(&end, voxels);
         let tops: u32 = faces
             .iter()
