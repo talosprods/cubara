@@ -100,6 +100,9 @@ pub struct NodeWater {
     pub q: i64,
     /// One of [`wet_state`].
     pub state: u8,
+    /// What open water at the node would lose to the air, per 32 x 32 cell, in
+    /// thousandths (0 where the node was not worked out): a lake's `dry` reads it.
+    pub evap: u16,
 }
 
 /// The states of [`NodeWater::state`].

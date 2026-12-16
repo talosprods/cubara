@@ -110,6 +110,15 @@ pub fn runoff(hum: f64, t0: f64, h: f64) -> (f64, f64) {
     )
 }
 
+/// What open water loses to the air at sea level, per 32 x 32 cell, in thousandths
+/// (the prototype's third value of `water`, at height 0: `max(1.3 pet - p, 0.05)`).
+/// A lake that gets less than it loses is dry (§12.18, PROVISIONAL).
+#[inline]
+pub fn evaporation(hum: f64, t0: f64) -> u16 {
+    let pet = clamp01((t0 + 4.0) / 34.0);
+    ((1.3 * pet - hum).max(0.05) * 1000.0) as u16
+}
+
 /// The water a node passes on: `water` (what flows in and what falls on the
 /// node) less what dry land takes along `len` blocks of river, `KAPPA x aridity`
 /// of `sqrt(water)` for every kilometre: `(sqrt(water) - KAPPA x aridity x len / 1
@@ -397,6 +406,7 @@ pub fn make_water<S: Steepness>(
     };
 
     let (mut q, mut st) = (vec![0i64; nn], vec![wet_state::NEVER; nn]);
+    let mut evap = vec![0u16; nn];
     // What flows into a node: its water, and bits of how its arms arrived: 1 a wet
     // arm, 2 a dried-up arm, 4 a dried-up arm of the parent's river, 8 a dried-up
     // local arm, 16 a parent's arm without water.
@@ -435,6 +445,7 @@ pub fn make_water<S: Steepness>(
         let h = (node.key >> super::node::KEY_SHIFT) as f64 / 256.0 + inp.steep[v] * sp;
         let (hum, t0) = climate_at(node.x, node.z);
         let (f, arid) = runoff(hum, t0, h);
+        evap[v] = evaporation(hum, t0);
         let d = inp.down[v] & 127;
         let sink = inp.flags[v] & flag::SINK != 0;
         let len = if sink || d >= 8 {
@@ -482,6 +493,7 @@ pub fn make_water<S: Steepness>(
         .map(|v| NodeWater {
             q: q[v],
             state: st[v],
+            evap: evap[v],
         })
         .collect()
 }

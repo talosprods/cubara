@@ -160,6 +160,11 @@ impl Maps {
         &self.steep
     }
 
+    /// Whether the windows make lakes (§12.18).
+    pub fn has_lakes(&self) -> bool {
+        self.lakes
+    }
+
     pub fn land(&self) -> &LandField {
         &self.land
     }
@@ -278,9 +283,11 @@ impl Maps {
         };
         let ground = Ground::from_region(&region, up);
         let water = region.water.clone();
+        let lakes = Arc::new(region.grid.lakes.clone());
         Made {
             ground,
             water,
+            lakes,
             // Map level 3 keeps the ground only: nothing reads its rivers before
             // #353, and keeping them is the difference between 34 and 230 MB.
             rivers: (level < 3).then(|| Arc::new(region)),

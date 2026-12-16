@@ -409,6 +409,7 @@ pub fn assemble_patch(
                         g.water[((z - z0) * w as i64 + x - x0) as usize] = NodeWater {
                             q: n.q,
                             state: n.state,
+                            evap: 0,
                         };
                     }
                 }

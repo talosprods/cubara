@@ -55,6 +55,10 @@ pub struct Lake {
     pub id: u64,
     /// The map level that chose it.
     pub level: u8,
+    /// Whether it holds no water: the river that feeds it is not wet, or less
+    /// flows in than the air takes off its surface (the prototype's rule,
+    /// PROVISIONAL). A dry lake is a flat of bare ground at `h`: no water top.
+    pub dry: bool,
 }
 
 impl Lake {

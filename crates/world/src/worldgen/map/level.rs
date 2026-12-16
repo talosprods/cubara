@@ -23,7 +23,9 @@ use super::gradient::{clamp01, pow_m04};
 use super::hashing::{hash, hi01, lo01};
 use super::lakes::{cheaper, lake_radii, Lake, LakeFacts};
 use super::lattice::{edge, quad};
-use super::node::{flag, MapNode, NodeGrid, DX, DZ, KEY_MASK, KEY_SHIFT, NO_DIR, NO_KEY};
+use super::node::{
+    flag, wet_state, MapNode, NodeGrid, DX, DZ, KEY_MASK, KEY_SHIFT, NO_DIR, NO_KEY,
+};
 use super::provisional::BASIN_CHANCE;
 use super::river_line::LineEnv;
 use super::seeds::Seeds;
@@ -348,6 +350,7 @@ pub fn compute_window<S: Steepness>(
         }
         nodes.push(nd);
     }
+    let mut own_lakes: Vec<(u64, usize)> = Vec::new();
     let lakes = {
         // Those handed down, and the ones this level chose, each once by id.
         let mut all = inherited.clone();
@@ -355,6 +358,12 @@ pub fn compute_window<S: Steepness>(
             let nd = &nodes[v];
             if r > 0.0 && nd.flags & flag::BAD == 0 {
                 let l = ((nd.tx * nd.tx + nd.tz * nd.tz) as f64).sqrt().max(1e-6);
+                let id = hash(
+                    env.seed + 850 + lv as u64,
+                    x0 + (v % n) as i64,
+                    z0 + (v / n) as i64,
+                );
+                own_lakes.push((id, v));
                 all.push(Lake {
                     x: nd.x,
                     z: nd.z,
@@ -362,12 +371,9 @@ pub fn compute_window<S: Steepness>(
                     ux: nd.tx as f64 / l,
                     uz: nd.tz as f64 / l,
                     h: nd.key >> KEY_SHIFT,
-                    id: hash(
-                        env.seed + 850 + lv as u64,
-                        x0 + (v % n) as i64,
-                        z0 + (v / n) as i64,
-                    ),
+                    id,
                     level: lv as u8,
+                    dry: false,
                 });
             }
         }
@@ -402,6 +408,16 @@ pub fn compute_window<S: Steepness>(
             },
             we,
         );
+        // A lake is dry if the river that feeds it is not wet, or less flows in than
+        // the air takes off its surface (the prototype's rule, 3 r^2 / 1024 cells
+        // of open water at the evaporation of sea level less 0.3).
+        for &(id, v) in &own_lakes {
+            let w = &grid.water[v];
+            if let Some(l) = grid.lakes.iter_mut().find(|l| l.id == id) {
+                let open = 3.0 * l.r * l.r / 1024.0 * (w.evap as f64 / 1000.0 - 0.3);
+                l.dry = w.state != wet_state::WET || (w.q as f64) < open;
+            }
+        }
     }
     grid
 }
