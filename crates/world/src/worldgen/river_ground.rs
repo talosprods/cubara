@@ -490,6 +490,32 @@ impl Rivers {
         x >= x0 && z >= z0 && ((x - x0) as usize) < w && ((z - z0) as usize) < self.memo.len() / w
     }
 
+    /// **Whether the cell of `w` x `w` columns at `(x0, z0)` is a river's, and its
+    /// water's top block above the sea** (issue #354, the lead's rule for the
+    /// coarse levels, so that a course is whole or absent and never a row of
+    /// dashes): the river's full width is at least `w / 2` and the line passes
+    /// through the cell, that is, the cell's middle is within `max(half width,
+    /// w / 2)` of it. A narrower river is not drawn at this width at all. Of the
+    /// nearest such line, its level at the nearest point.
+    pub fn wet_cell(&self, x0: i32, z0: i32, w: i32) -> Option<i32> {
+        let half = f64::from(w) / 2.0;
+        let (mx, mz) = (
+            f64::from(x0) + f64::from(w - 1) / 2.0,
+            f64::from(z0) + f64::from(w - 1) / 2.0,
+        );
+        let mut best: Option<(f64, f64)> = None;
+        for s in self.reach.segs.iter().filter(|s| s.wet && 2.0 * s.hw >= half) {
+            let (px, pz) = (mx - s.x, mz - s.z);
+            let a = (px * s.dx + pz * s.dz).clamp(0.0, s.len);
+            let (ex, ez) = (px - a * s.dx, pz - a * s.dz);
+            let d = (ex * ex + ez * ez).sqrt();
+            if d <= s.hw.max(half) && best.map_or(true, |(bd, _)| d < bd) {
+                best = Some((d, s.h - s.g * a));
+            }
+        }
+        best.map(|(_, level)| level.floor() as i32)
+    }
+
     /// How many columns the rule has been worked out for ([`Rivers::column`] asks
     /// each column of the area at most once).
     pub fn worked(&self) -> u64 {

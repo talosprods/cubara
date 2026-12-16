@@ -438,6 +438,7 @@ impl<'a> NodeGround<'a> {
         corner: [i32; 2],
         step: i32,
         column: impl Fn(i32, i32) -> Column + 'a,
+        river: impl Fn(i32, i32, i32) -> Option<i32>,
     ) -> Self {
         let height = |i: i32, j: i32| column(i, j).top;
         let surface = |i: i32, j: i32| column(i, j).surface;
@@ -458,7 +459,10 @@ impl<'a> NodeGround<'a> {
                     for dx in 0..step {
                         let (i, j) = (cx * step + dx, cz * step + dz);
                         let own = column(i, j);
-                        water = water.max(own.water_top);
+                        // (A river's water is the cell's as a whole, below.)
+                        if step == 1 || own.flow == 0 {
+                            water = water.max(own.water_top);
+                        }
                         let near = [(1, 0), (-1, 0), (0, 1), (0, -1)]
                             .map(|(di, dj): (i32, i32)| column(i + di, j + dj));
                         columns.push(Covered {
@@ -485,6 +489,12 @@ impl<'a> NodeGround<'a> {
                 // The cell's columns are sorted by top: its lowest first.
                 floors.push(cell[0].top);
                 let top = WorldGen::top_over(&height, cx * step, cz * step, step, step);
+                let wet = river(cx * step, cz * step, step);
+                let top = wet.map_or(top, |y| top.min(y - 1));
+                water = water.max(wet);
+                if let Some(y) = wet {
+                    floors[floors.len() - 1] = floors[floors.len() - 1].min(y - 1);
+                }
                 tops.push(top);
                 envelopes.push(WorldGen::top_over_by(
                     TopRule::Max,
@@ -925,6 +935,50 @@ impl WorldGen {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// **A river's cell** (issue #354): the top block of a river's water in the
+    /// cell of `w` x `w` columns at `(x0, z0)` if the cell is a river's at that
+    /// width ([`river_ground::Rivers::wet_cell`]); `None` for a cell of one
+    /// column, which is its column's own record, or none. A tile of this generator
+    /// answers if it covers the cell, else the lines are asked for the cell.
+    pub(crate) fn river_cell(&self, x0: i32, z0: i32, w: i32) -> Option<i32> {
+        if w < 2 {
+            return None;
+        }
+        let (x1, z1) = (x0 + w - 1, z0 + w - 1);
+        let held = self
+            .rivers
+            .as_ref()
+            .filter(|r| r.contains(x0, z0) && r.contains(x1, z1))
+            .cloned();
+        let rivers = held.unwrap_or_else(|| {
+            std::sync::Arc::new(self.with_near(|near| {
+                river_ground::Rivers::over(&self.maps, near, [x0, z0], [x1, z1], f64::MAX)
+            }))
+        });
+        rivers.wet_cell(x0, z0, w).map(|y| SEA_LEVEL + y)
+    }
+
+    /// A cell's top and water once a river's cell is taken into account
+    /// ([`river_cell`](Self::river_cell)): where the cell is a river's, its water
+    /// stands at the river's level and its top a block under it, whatever mean
+    /// its columns have; where it is not, the water of its columns that are
+    /// **not** a river's (a river narrower than the cell is not drawn at its
+    /// width). `columns_water` is the highest water over the cell's columns that
+    /// are not a river's.
+    pub(crate) fn river_cell_top(
+        &self,
+        x0: i32,
+        z0: i32,
+        w: i32,
+        top: i32,
+        columns_water: Option<i32>,
+    ) -> (i32, Option<i32>) {
+        match self.river_cell(x0, z0, w) {
+            Some(y) => (top.min(y - 1), columns_water.max(Some(y))),
+            None => (top, columns_water),
+        }
+    }
+
     /// The highest block any generated water can stand at in the columns this
     /// generator answers for (issue #354 decision 15, in place of the old
     /// constant): the sea's level, or the highest river water within reach of its
@@ -1025,7 +1079,11 @@ impl WorldGen {
         let grid = vec![std::cell::Cell::new(unasked); (side * side) as usize];
         let gen = self.tiled([x0 - step, z0 - step], [x0 + side - step, z0 + side - step]);
         let bound = gen.water_bound();
-        let mut ground = NodeGround::over([x0, z0], step, move |i, j| {
+        let rivers = gen.clone();
+        let mut ground = NodeGround::over(
+            [x0, z0],
+            step,
+            move |i, j| {
             let (a, b) = (i + step, j + step);
             if !(0..side).contains(&a) || !(0..side).contains(&b) {
                 return gen.column(x0 + i, z0 + j);
@@ -1035,7 +1093,9 @@ impl WorldGen {
                 slot.set(gen.column(x0 + i, z0 + j));
             }
             slot.get()
-        });
+        },
+            move |i, j, w| rivers.river_cell(x0 + i, z0 + j, w),
+        );
         ground.bound = bound;
         ground
     }
@@ -1673,13 +1733,20 @@ impl WorldGen {
             w,
             w,
         );
+        let dry_water = columns
+            .iter()
+            .filter(|c| w == 1 || c.flow == 0)
+            .map(|c| c.water_top)
+            .max()
+            .flatten();
+        let (top, water_top) = this.river_cell_top(x0, z0, w, top, dry_water);
         CellGround {
             x0,
             z0,
             w,
             top,
             peak: *tops.iter().max().expect("a cell covers a column"),
-            water_top: columns.iter().map(|c| c.water_top).max().flatten(),
+            water_top,
             tops,
             bound: this.water_bound(),
         }
@@ -1934,7 +2001,12 @@ impl WorldGen {
     /// A cell half as wide sampled with the same `n` looks at columns its
     /// parent skips.
     pub fn cell_top_sampled(&self, x0: i32, z0: i32, w: i32, n: i32) -> i32 {
-        Self::top_over(&|x, z| self.column_top(x, z), x0, z0, w, n)
+        let top = Self::top_over(&|x, z| self.column_top(x, z), x0, z0, w, n);
+        if n >= w {
+            self.river_cell_top(x0, z0, w, top, None).0
+        } else {
+            top
+        }
     }
 
     /// [`cell_top_sampled`](Self::cell_top_sampled), and **the cell's water
@@ -1959,7 +2031,10 @@ impl WorldGen {
                 // The cells around are asked too, where this one may hold a
                 // summit: their water is theirs.
                 if (x0..x0 + side).contains(&x) && (z0..z0 + side).contains(&z) {
-                    water.set(water.get().max(column.water_top));
+                    // A river's water is the cell's as a whole, below.
+                    if side == 1 || column.flow == 0 || n < w {
+                        water.set(water.get().max(column.water_top));
+                    }
                 }
                 column.top
             },
@@ -1968,6 +2043,9 @@ impl WorldGen {
             w,
             n,
         );
+        if n >= w {
+            return self.river_cell_top(x0, z0, w, top, water.get());
+        }
         (top, water.get())
     }
 
@@ -3373,6 +3451,59 @@ pub(crate) mod tests {
                     }
                 }
                 assert_eq!(differ, 0, "{name}: step {step}: {differ} of 256 cells differ");
+            }
+        }
+    }
+
+    /// **A course is whole or absent, never a row of dashes** (the lead's rule for
+    /// the coarse levels): along the line of a river 4 or more across, every cell
+    /// of 1, 2, 4 and 8 columns the line passes through is a river's cell with its
+    /// water showing over its top, and each cell the line enters from the last
+    /// shares a side with it.
+    #[test]
+    fn a_wide_river_is_wet_in_every_cell_along_its_line_at_every_level() {
+        for (name, gen) in worlds() {
+            let Some(line) = places::wide_river(&gen, 2.0, 12) else {
+                eprintln!("{name}: no river 4 across within reach: not checked");
+                continue;
+            };
+            let (cx, cz) = (line[0][0] as i32, line[0][1] as i32);
+            let tile = gen.tiled([cx - 400, cz - 400], [cx + 400, cz + 400]);
+            for w in [1, 2, 4, 8] {
+                let mut last: Option<(i32, i32)> = None;
+                let mut dry = Vec::new();
+                for pair in line.windows(2) {
+                    let (a, b) = (pair[0], pair[1]);
+                    let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+                    let steps = (len * 4.0).ceil() as i32;
+                    for k in 0..=steps {
+                        let t = f64::from(k) / f64::from(steps.max(1));
+                        let (x, z) = (
+                            (a[0] + (b[0] - a[0]) * t).round() as i32,
+                            (a[1] + (b[1] - a[1]) * t).round() as i32,
+                        );
+                        if !(cx - 380..cx + 380).contains(&x) || !(cz - 380..cz + 380).contains(&z) {
+                            continue;
+                        }
+                        let cell = (x.div_euclid(w) * w, z.div_euclid(w) * w);
+                        if last == Some(cell) {
+                            continue;
+                        }
+                        if let Some(l) = last {
+                            let (dx, dz) = ((cell.0 - l.0).abs(), (cell.1 - l.1).abs());
+                            assert!(
+                                (dx == w) != (dz == w) && dx <= w && dz <= w || (dx == 0 && dz == 0),
+                                "{name}: w {w}: the line goes from cell {l:?} to {cell:?} by a corner"
+                            );
+                        }
+                        last = Some(cell);
+                        let (top, water) = tile.cell_top_and_water_sampled(cell.0, cell.1, w, w);
+                        if !water.is_some_and(|y| y > top) {
+                            dry.push(cell);
+                        }
+                    }
+                }
+                assert!(dry.is_empty(), "{name}: w {w}: {} cells of the line show no water, e.g. {:?}", dry.len(), &dry[..dry.len().min(3)]);
             }
         }
     }
