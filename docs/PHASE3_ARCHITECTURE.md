@@ -6891,7 +6891,8 @@ down, how much land drains through it. Three things follow:
 - **No river can run uphill, stop or loop.**
 - **Both sides of a ridge agree on its height.** A ridge is where two climbs
   meet, in one computation. Growing terrain from a river tree failed elsewhere
-  on exactly this point (`PROPOSAL_CLIMATE.md` §2.2a).
+  on exactly this point (`PROPOSAL_CLIMATE.md` §2.2a;
+  `RESEARCH_RIVERS.md` has the sources and the ways that were compared).
 - **It is the end state of uplift against erosion**, in which a river's slope
   falls with the land it drains (about `area^-0.4`). The owner would like "a
   whole geology through time" and feared it would be too much; this is where
