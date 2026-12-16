@@ -1672,7 +1672,9 @@ mod tests {
                             // A cell with a river's column in it may show the bed under
                             // its water (soil), picked by the hash of the cell as any
                             // column's top is, not grass.
-                            if world.worldgen.touches_a_river(x, z, step_h) {
+                            if world.worldgen.touches_a_river(x, z, step_h)
+                                || world.worldgen.river_cell(x, z, step_h).is_some()
+                            {
                                 continue;
                             }
                             sampled += 1;
