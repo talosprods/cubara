@@ -376,17 +376,19 @@ fn within(hole: Hole, [x, z]: [f64; 2], side: f64) -> bool {
 }
 
 /// The patches of the finest far level ([`far::FINEST_LEVEL`]) with ground
-/// in `outer` and outside `inner`, across the ground -- in key order.
-fn finest_patches_between(outer: Hole, inner: Hole) -> Vec<PatchKey> {
+/// in `outer` and, when `inner` is given, outside it, across the ground --
+/// in key order. An iterator: the stand-in's rule walks it every frame a
+/// strip waits ([`standin_possible`]).
+fn finest_patches(outer: Hole, inner: Option<Hole>) -> impl Iterator<Item = PatchKey> {
     let level = far::FINEST_LEVEL;
     let size = (far::PATCH_QUADS as i64) << level;
-    let span = |a: usize| {
+    let span = move |a: usize| {
         (outer.min[a].floor() as i64).div_euclid(size)
             ..=(outer.max[a].ceil() as i64 - 1).div_euclid(size)
     };
-    let mut keys = Vec::new();
-    for z in span(2) {
-        for x in span(0) {
+    span(2)
+        .flat_map(move |z| span(0).map(move |x| (x, z)))
+        .filter_map(move |(x, z)| {
             let key = PatchKey::new(level, x as i32, z as i32);
             let [ox, oz] = key.origin().map(|o| o as f64);
             // The patch's ground in `outer` (some: the span is of patches
@@ -396,27 +398,41 @@ fn finest_patches_between(outer: Hole, inner: Hole) -> Vec<PatchKey> {
                 (ox + size as f64).min(outer.max[0]),
                 (oz + size as f64).min(outer.max[2]),
             ];
-            let all_inner = inner.min[0] <= lo[0]
-                && hi[0] <= inner.max[0]
-                && inner.min[2] <= lo[1]
-                && hi[1] <= inner.max[2];
-            if !all_inner {
-                keys.push(key);
-            }
-        }
-    }
-    keys
+            let all_inner = inner.is_some_and(|inner| {
+                inner.min[0] <= lo[0]
+                    && hi[0] <= inner.max[0]
+                    && inner.min[2] <= lo[1]
+                    && hi[1] <= inner.max[2]
+            });
+            (!all_inner).then_some(key)
+        })
+}
+
+/// The patches of the finest far level with ground in `outer` and outside
+/// `inner`, in key order.
+fn finest_patches_between(outer: Hole, inner: Hole) -> Vec<PatchKey> {
+    finest_patches(outer, Some(inner)).collect()
 }
 
 /// **Whether the far terrain can stand in for the strip as the voxels will
-/// draw it**: every height of ground any level draws ([`far::ground_range`])
-/// is inside both boxes -- so they differ across the ground only, where
-/// ground can be, and every top over the strip is one the strip's nodes
-/// will draw. Otherwise (an eye some 900 blocks above the ground or 770
-/// under it, the box's floor or ceiling through the hills) a move of the
-/// box up or down hands over a slab of ground under all of it, and the far
-/// terrain stands in for that as it always did: selected and holed at
-/// `drawn`.
+/// draw it**: the ground the stand-in speaks for lies inside both boxes
+/// across the height -- so they differ across the ground only, where that
+/// ground is, and every top over the strip is one the strip's nodes will
+/// draw. `bound` is the maps' own answer for a patch ([`far::maps_bound`]:
+/// the lowest and highest the patch draws, `None` where its regions are not
+/// made -- which asks nothing of them, so it is cheap and makes none): not
+/// the whole range the generator can make anywhere ([`far::ground_range`]),
+/// which a world with kilometre peaks and a deep sea floor never fits in a
+/// box. Otherwise (an eye high over its ground or deep under it, the box's
+/// floor or ceiling through the hills) a move of the box up or down hands
+/// over a slab of ground, and the far terrain stands in for that as it
+/// always did: selected and holed at `drawn`.
+///
+/// The ground is the strip's own patches when the two boxes share a floor
+/// and a ceiling; when they do not -- the box moved up or down as well --
+/// every patch under `wanted`, since a slab of ground anywhere under it is
+/// handed over with no stand-in. A patch whose bound is not known is no:
+/// the far terrain stands in at its own quads until its regions are made.
 ///
 /// **Nor while the box opens from nothing** (a first frame, a jump: issue
 /// #465, `streaming::opening_far_hole`): the stand-in is for a strip, what
@@ -426,12 +442,42 @@ fn finest_patches_between(outer: Hole, inner: Hole) -> Vec<PatchKey> {
 /// fine rings' as well, which level 3's cells are not, and it is far more
 /// than the ring generates ahead ([`standin_ring`]). The far terrain draws
 /// it at its own selection -- finer the nearer the eye.
-fn standin_possible(voxels: VoxelBox) -> bool {
-    let (lo, hi) = far::ground_range();
-    a_strip(voxels)
-        && [voxels.wanted, voxels.drawn]
-            .iter()
-            .all(|b| b.min[1] < lo && hi <= b.max[1])
+fn standin_possible(voxels: VoxelBox, bound: impl Fn(PatchKey) -> far::Bound) -> bool {
+    if !a_strip(voxels) {
+        return false;
+    }
+    let (w, d) = (voxels.wanted, voxels.drawn);
+    let inside = |k: PatchKey| {
+        bound(k).is_some_and(|(lo, hi)| [w, d].iter().all(|b| b.min[1] < lo && hi <= b.max[1]))
+    };
+    if w.min[1] == d.min[1] && w.max[1] == d.max[1] {
+        finest_patches(w, Some(d)).all(inside)
+    } else {
+        finest_patches(w, None).all(inside)
+    }
+}
+
+/// The maps' bound of a patch ([`far::maps_bound`]) for a plan that may have
+/// no world (`None`: every bound unknown, so nothing stands in), as the
+/// selection and the stand-in both judge ground by it.
+fn gen_bound(gen: Option<&WorldGen>) -> impl Fn(PatchKey) -> far::Bound + '_ {
+    move |k| gen.and_then(|g| far::maps_bound(g)(k))
+}
+
+/// [`gen_bound`] for a test or a GPU scene with no workers: the regions a
+/// patch's square lies on are made first, as the far workers do before the
+/// plan asks.
+#[cfg(test)]
+pub(crate) fn made_bound(gen: &WorldGen) -> impl Fn(PatchKey) -> far::Bound + '_ {
+    move |k| {
+        let [ox, oz] = k.origin();
+        let last = k.size() - 1;
+        gen.maps().surface_bound(
+            [ox as i32, oz as i32],
+            [(ox + last) as i32, (oz + last) as i32],
+        );
+        far::maps_bound(gen)(k)
+    }
 }
 
 /// Whether what the voxels do not draw yet is a **strip**, what a move of
@@ -456,11 +502,14 @@ fn a_strip(voxels: VoxelBox) -> bool {
 /// it -- quads of 16 to 32 -- and a sliver of sky between two of its ridges
 /// that level 3 covers slid over a pixel: land, sky, land, the owner's
 /// flicker (the low flight's t 5.49 s at (211, 358), #443).
-pub fn standin_keys(voxels: VoxelBox) -> Option<Vec<PatchKey>> {
+pub fn standin_keys(
+    voxels: VoxelBox,
+    bound: impl Fn(PatchKey) -> far::Bound,
+) -> Option<Vec<PatchKey>> {
     if voxels.wanted == voxels.drawn {
         return Some(Vec::new());
     }
-    standin_possible(voxels).then(|| finest_patches_between(voxels.wanted, voxels.drawn))
+    standin_possible(voxels, bound).then(|| finest_patches_between(voxels.wanted, voxels.drawn))
 }
 
 /// **What the far terrain draws for the voxels' box `voxels`**, with the
@@ -472,8 +521,12 @@ pub fn standin_keys(voxels: VoxelBox) -> Option<Vec<PatchKey>> {
 /// its own quads, as it always did. The one rule for it: [`FarPlan::step`]
 /// draws by it, and the GPU test of the strip (`strip_standin`) draws what
 /// it says.
-pub fn far_stand(voxels: VoxelBox, generated: impl Fn(PatchKey) -> bool) -> (Hole, Vec<PatchKey>) {
-    match standin_keys(voxels) {
+pub fn far_stand(
+    voxels: VoxelBox,
+    bound: impl Fn(PatchKey) -> far::Bound,
+    generated: impl Fn(PatchKey) -> bool,
+) -> (Hole, Vec<PatchKey>) {
+    match standin_keys(voxels, bound) {
         Some(keys) if keys.iter().all(|&k| generated(k)) => (voxels.wanted, keys),
         _ => (voxels.drawn, Vec::new()),
     }
@@ -1424,7 +1477,7 @@ impl FarPlan {
     /// now. (The ring has them generated before the box moves; a box that
     /// moves twice before its first strip is drawn can outrun it.)
     fn ask_for_standin(&mut self, voxels: VoxelBox, step: &mut Step) {
-        self.strip = standin_keys(voxels).unwrap_or_default();
+        self.strip = standin_keys(voxels, gen_bound(self.gen.as_ref())).unwrap_or_default();
         for &k in &self.strip {
             if self.heights.contains_key(&k) {
                 continue;
@@ -1537,7 +1590,9 @@ impl FarPlan {
         let on = self.quality.detail().is_some();
         let (hole, standin) = if on {
             self.ask_for_standin(voxels, &mut step);
-            far_stand(voxels, |k| self.heights.contains_key(&k))
+            far_stand(voxels, gen_bound(self.gen.as_ref()), |k| {
+                self.heights.contains_key(&k)
+            })
         } else {
             (voxels.drawn, Vec::new())
         };
@@ -1552,7 +1607,8 @@ impl FarPlan {
         // peaks are lower than level 3's (#443). On the low flight with one
         // far worker ten times slow: a band of sky along the skyline across
         // the whole screen at t 10.91 s.
-        let waits = standin_keys(voxels).is_some_and(|keys| !keys.is_empty());
+        let waits =
+            standin_keys(voxels, gen_bound(self.gen.as_ref())).is_some_and(|keys| !keys.is_empty());
         let now = (!standin.is_empty()).then_some((voxels, standin));
         let now = match (&self.standin, now) {
             (Some(old), None) if !self.replaced(&old.1, voxels, waits) => Some(old.clone()),
@@ -1639,7 +1695,7 @@ impl FarPlan {
             let walk = far::select_walk_bounded(
                 &view,
                 |k| error_of(&self.heights, k),
-                |k| self.gen.as_ref().and_then(|g| far::maps_bound(g)(k)),
+                gen_bound(self.gen.as_ref()),
             );
             self.slack = walk.slack;
             // Ask for what is missing, in [`ask_order`]: ground nothing
@@ -1686,7 +1742,7 @@ impl FarPlan {
             let walk = far::select_walk_bounded(
                 &ahead_view(&view),
                 |k| error_of(&self.heights, k),
-                |k| self.gen.as_ref().and_then(|g| far::maps_bound(g)(k)),
+                gen_bound(self.gen.as_ref()),
             );
             self.ahead = walk.patches.into_iter().chain(walk.split).collect();
             let mut ask: Vec<PatchKey> = self
@@ -1925,13 +1981,17 @@ impl FarStreaming {
     /// patches generated by `threads.far` workers -- its share of the game's
     /// one budget of threads (issue #454).
     pub fn new(seed: u64, quality: FarQuality, threads: ThreadBudget) -> Self {
+        // One set of maps: the plan's bound of a patch ([`gen_bound`]) sees
+        // the regions the workers' patches make, and makes none itself.
+        let gen = WorldGen::new(seed);
+        let plan_gen = WorldGen::with_maps(seed, Arc::clone(gen.maps()));
         Self {
-            gen: WorldGen::new(seed),
+            gen,
             seed,
             generation: 0,
             pool: Pool::new(threads.far, threads.slow),
             plan: FarPlan {
-                gen: Some(WorldGen::new(seed)),
+                gen: Some(plan_gen),
                 ..FarPlan::new(quality, FAR_VIEW_RADIUS)
             },
             slots: HashMap::new(),
@@ -2033,6 +2093,7 @@ impl FarStreaming {
         self.pool.clear();
         self.generation += 1;
         self.gen = WorldGen::new(seed);
+        self.plan.gen = Some(WorldGen::with_maps(seed, Arc::clone(self.gen.maps())));
         self.seed = seed;
     }
 
@@ -3064,6 +3125,192 @@ mod tests {
         }
     }
 
+    /// The lowest and highest the ground of `voxels`' strip draws, by the
+    /// maps' own bound (regions made first): the range a box has to hold for
+    /// the stand-in to be possible.
+    fn strip_ground(gen: &WorldGen, voxels: VoxelBox) -> (f64, f64) {
+        let bound = made_bound(gen);
+        finest_patches_between(voxels.wanted, voxels.drawn)
+            .into_iter()
+            .map(|k| bound(k).expect("made"))
+            .fold((f64::MAX, f64::MIN), |(lo, hi), (l, h)| {
+                (lo.min(l), hi.max(h))
+            })
+    }
+
+    /// A strip of eight patches of ground, **found by rule** on the world's
+    /// own maps: the nearest lattice square (rings outward from the origin)
+    /// of 8 by 8 patches whose east column is the strip, and for which
+    /// `wanted_of` -- given the strip's lowest and highest ground and the
+    /// bounds of the other 56 patches -- builds the boxes, or says this
+    /// square is not the place wanted. The boxes' ground is the maps' own.
+    fn strip_place(
+        gen: &WorldGen,
+        boxes: impl Fn((f64, f64), &[(f64, f64)]) -> Option<(f64, f64, f64, f64)>,
+    ) -> VoxelBox {
+        let bound = made_bound(gen);
+        let side = 8i32;
+        for ring in 0i32..6 {
+            for cz in -ring..=ring {
+                for cx in -ring..=ring {
+                    if cx.abs().max(cz.abs()) != ring {
+                        continue;
+                    }
+                    let (px, pz) = (cx * side, cz * side);
+                    let mut strip = (f64::MAX, f64::MIN);
+                    let mut rest = Vec::new();
+                    for z in pz..pz + side {
+                        for x in px..px + side {
+                            let b = bound(PatchKey::new(far::FINEST_LEVEL, x, z)).expect("made");
+                            if x == px + side - 1 {
+                                strip = (strip.0.min(b.0), strip.1.max(b.1));
+                            } else {
+                                rest.push(b);
+                            }
+                        }
+                    }
+                    let Some((wlo, whi, dlo, dhi)) = boxes(strip, &rest) else {
+                        continue;
+                    };
+                    let size = 256.0;
+                    let (x0, z0) = (f64::from(px) * size, f64::from(pz) * size);
+                    let edge = f64::from(side) * size;
+                    let hole = |lo: f64, hi: f64, x1: f64| Hole {
+                        min: [x0, lo, z0],
+                        max: [x1, hi, z0 + edge],
+                    };
+                    return VoxelBox {
+                        wanted: hole(wlo, whi, x0 + edge),
+                        drawn: hole(dlo, dhi, x0 + edge - size),
+                    };
+                }
+            }
+        }
+        panic!("no square of the maps has the ground the test needs: the test tells nothing");
+    }
+
+    /// **The strip is judged by its own ground, not by what the generator
+    /// can make anywhere**: a strip over low ground with a mountain
+    /// elsewhere under the box, both boxes holding the strip's ground and
+    /// nothing like the mountain, stands in. Judging every patch under
+    /// `wanted` (or the whole [`far::ground_range`]) calls it impossible.
+    #[test]
+    fn a_strip_over_low_ground_stands_in_with_a_mountain_elsewhere_under_the_box() {
+        let gen = WorldGen::new(cubara_world::World::new().seed());
+        let voxels = strip_place(&gen, |(lo, hi), rest| {
+            let taller = rest.iter().any(|b| b.1 > hi + 100.0);
+            taller.then_some((lo - 1.0, hi, lo - 1.0, hi))
+        });
+        let bound = made_bound(&gen);
+        let keys = standin_keys(voxels, &bound).expect("the strip's own ground is inside the box");
+        assert_eq!(keys, finest_patches_between(voxels.wanted, voxels.drawn));
+        assert_eq!(keys.len(), 8);
+        let high = finest_patches(voxels.wanted, None)
+            .filter_map(|k| bound(k))
+            .any(|(_, hi)| hi > voxels.wanted.max[1]);
+        assert!(high, "ground under the box does not fit it: not vacuous");
+    }
+
+    /// **A strip whose own ground sticks out of the box's top has no
+    /// stand-in** -- nor one whose ground dips under the floor: the voxels
+    /// will not draw that ground's top.
+    #[test]
+    fn a_strip_whose_ground_sticks_out_of_the_box_has_no_stand_in() {
+        let gen = WorldGen::new(cubara_world::World::new().seed());
+        let voxels = strip_place(&gen, |(lo, hi), _| {
+            (hi > lo + 2.0).then_some((lo - 1.0, hi, lo - 1.0, hi))
+        });
+        let bound = made_bound(&gen);
+        assert!(standin_keys(voxels, &bound).is_some(), "fits: not vacuous");
+        let with_ceiling = |b: Hole, y: f64| Hole {
+            max: [b.max[0], y, b.max[2]],
+            ..b
+        };
+        let with_floor = |b: Hole, y: f64| Hole {
+            min: [b.min[0], y, b.min[2]],
+            ..b
+        };
+        let top = voxels.wanted.max[1];
+        let floor = voxels.wanted.min[1];
+        for (what, cut) in [
+            (
+                "a ceiling under the strip's highest top",
+                VoxelBox {
+                    wanted: with_ceiling(voxels.wanted, top - 1.0),
+                    drawn: with_ceiling(voxels.drawn, top - 1.0),
+                },
+            ),
+            (
+                "a floor at the strip's lowest top",
+                VoxelBox {
+                    wanted: with_floor(voxels.wanted, floor + 1.0),
+                    drawn: with_floor(voxels.drawn, floor + 1.0),
+                },
+            ),
+        ] {
+            assert_eq!(standin_keys(cut, &bound), None, "{what}");
+        }
+    }
+
+    /// **Boxes that differ in height judge all the ground under `wanted`**:
+    /// the box also moved up or down, and a slab of ground anywhere under it
+    /// is handed over with no stand-in. The strip's own ground is inside
+    /// both boxes here; lower ground away from the strip is under the drawn
+    /// box's floor. With that ground inside, it stands in.
+    #[test]
+    fn boxes_that_differ_in_height_judge_the_ground_away_from_the_strip() {
+        let gen = WorldGen::new(cubara_world::World::new().seed());
+        let voxels = strip_place(&gen, |(lo, hi), rest| {
+            let lowest = rest.iter().map(|b| b.0).fold(f64::MAX, f64::min);
+            (lowest < lo - 20.0).then_some((lowest - 1.0, hi, lo - 1.0, hi))
+        });
+        let bound = made_bound(&gen);
+        let strip_lo = finest_patches_between(voxels.wanted, voxels.drawn)
+            .into_iter()
+            .map(|k| bound(k).expect("made").0)
+            .fold(f64::MAX, f64::min);
+        assert!(voxels.drawn.min[1] < strip_lo, "the strip fits both boxes");
+        assert_ne!(voxels.wanted.min[1], voxels.drawn.min[1], "heights differ");
+        assert_eq!(standin_keys(voxels, &bound), None, "ground in the slab");
+        // The same boxes with the drawn floor as low: all ground fits.
+        let level = VoxelBox {
+            drawn: Hole {
+                min: [
+                    voxels.drawn.min[0],
+                    voxels.wanted.min[1],
+                    voxels.drawn.min[2],
+                ],
+                ..voxels.drawn
+            },
+            ..voxels
+        };
+        assert!(standin_keys(level, &bound).is_some_and(|k| k.len() == 8));
+    }
+
+    /// **An unknown region is no, and asking makes none**: a world whose
+    /// regions are not made answers `None` ([`far::maps_bound`]), the
+    /// stand-in is not possible, the far terrain stands in at its own quads
+    /// ([`far_stand`] falls back), and the maps hold the regions they held.
+    #[test]
+    fn a_strip_over_regions_not_made_has_no_stand_in_and_makes_none() {
+        let gen = WorldGen::new(cubara_world::World::new().seed());
+        let voxels = low_flight_move();
+        let before = gen.maps().census();
+        let bound = far::maps_bound(&gen);
+        assert_eq!(standin_keys(voxels, &bound), None);
+        assert_eq!(
+            far_stand(voxels, &bound, |_| true),
+            (voxels.drawn, Vec::new())
+        );
+        assert_eq!(gen.maps().census(), before, "asking made a region");
+        assert!(
+            finest_patches_between(voxels.wanted, voxels.drawn)
+                .into_iter()
+                .all(|k| bound(k).is_none()),
+            "the regions were not made: not vacuous"
+        );
+    }
+
     /// **The stand-in is the finest far level over the strip and nothing
     /// else**: on the low flight's move, the strip x 1,152 to 1,280 the
     /// length of the box takes the column of nine patches of 256 blocks at
@@ -3072,17 +3319,23 @@ mod tests {
     #[test]
     fn the_stand_in_is_the_finest_patches_over_the_strip() {
         let voxels = low_flight_move();
+        let gen = WorldGen::new(cubara_world::World::new().seed());
         assert_eq!(
             (voxels.wanted.max[0], voxels.drawn.max[0]),
             (1280.0, 1152.0),
             "the move's strip"
         );
-        let keys = standin_keys(voxels).expect("the boxes differ across the ground only");
+        let keys = standin_keys(voxels, made_bound(&gen))
+            .expect("the boxes differ across the ground only");
         let column: Vec<PatchKey> = (-4..=4).map(|z| PatchKey::new(3, 4, z)).collect();
         assert_eq!(keys, column);
         const _: () = assert!(far::FINEST_LEVEL == 3, "level 3's cells are quads of 8");
         let settled = VoxelBox::settled(voxels.wanted);
-        assert_eq!(standin_keys(settled), Some(Vec::new()), "nothing waits");
+        assert_eq!(
+            standin_keys(settled, made_bound(&gen)),
+            Some(Vec::new()),
+            "nothing waits"
+        );
     }
 
     /// **The strip is stood in for only while every top it can hold is inside
@@ -3093,7 +3346,8 @@ mod tests {
     #[test]
     fn a_box_whose_floor_cuts_the_ground_has_no_stand_in() {
         let voxels = low_flight_move();
-        let (lo, hi) = far::ground_range();
+        let gen = WorldGen::new(cubara_world::World::new().seed());
+        let (lo, hi) = strip_ground(&gen, voxels);
         let with_floor = |b: Hole, y: f64| Hole {
             min: [b.min[0], y, b.min[2]],
             ..b
@@ -3125,8 +3379,12 @@ mod tests {
                 },
             ),
         ] {
-            assert_eq!(standin_keys(cut), None, "{what}");
-            assert_eq!(far_stand(cut, |_| true), (cut.drawn, Vec::new()), "{what}");
+            assert_eq!(standin_keys(cut, made_bound(&gen)), None, "{what}");
+            assert_eq!(
+                far_stand(cut, made_bound(&gen), |_| true),
+                (cut.drawn, Vec::new()),
+                "{what}"
+            );
         }
         // Just clear of the ground on both sides, it stands in.
         let clear = VoxelBox {
@@ -3134,7 +3392,7 @@ mod tests {
             drawn: with_ceiling(with_floor(voxels.drawn, lo - 1.0), hi),
         };
         assert!(
-            standin_keys(clear).is_some_and(|k| !k.is_empty()),
+            standin_keys(clear, made_bound(&gen)).is_some_and(|k| !k.is_empty()),
             "clear of the ground"
         );
     }
@@ -3147,16 +3405,23 @@ mod tests {
     #[test]
     fn the_far_terrain_is_the_finished_frames_once_the_stand_in_is_generated() {
         let voxels = low_flight_move();
-        let keys = standin_keys(voxels).unwrap();
-        assert_eq!(far_stand(voxels, |_| true), (voxels.wanted, keys.clone()));
+        let gen = WorldGen::new(cubara_world::World::new().seed());
+        let keys = standin_keys(voxels, made_bound(&gen)).unwrap();
+        assert_eq!(
+            far_stand(voxels, made_bound(&gen), |_| true),
+            (voxels.wanted, keys.clone())
+        );
         let missing = keys[4];
         assert_eq!(
-            far_stand(voxels, |k| k != missing),
+            far_stand(voxels, made_bound(&gen), |k| k != missing),
             (voxels.drawn, Vec::new()),
             "one patch of the stand-in still to come"
         );
         let settled = VoxelBox::settled(voxels.wanted);
-        assert_eq!(far_stand(settled, |_| false), (voxels.wanted, Vec::new()));
+        assert_eq!(
+            far_stand(settled, made_bound(&gen), |_| false),
+            (voxels.wanted, Vec::new())
+        );
     }
 
     /// **The ring holds every strip one move of the box can gain**: whichever
@@ -3167,6 +3432,7 @@ mod tests {
     #[test]
     fn the_ring_holds_every_strip_a_move_can_gain() {
         let voxels = low_flight_move();
+        let gen = WorldGen::new(cubara_world::World::new().seed());
         let ring: HashSet<PatchKey> = standin_ring(voxels.wanted).into_iter().collect();
         let node = coarsest_node_blocks();
         let mut needed = 0;
@@ -3193,10 +3459,13 @@ mod tests {
                 ],
             };
             let drawn = overlap(voxels.wanted, moved).expect("a move keeps most of the box");
-            let strip = standin_keys(VoxelBox {
-                wanted: moved,
-                drawn,
-            })
+            let strip = standin_keys(
+                VoxelBox {
+                    wanted: moved,
+                    drawn,
+                },
+                made_bound(&gen),
+            )
             .expect("a move across the ground");
             for k in &strip {
                 assert!(ring.contains(k), "({dx}, {dz}): {k:?} is not in the ring");
@@ -3335,7 +3604,8 @@ mod tests {
             ([15, 5, 5], [16, 5, 5], Some([10, -1])),
         ] {
             let voxels = box_move(from, to);
-            let keys = standin_keys(voxels).expect("the low flight's box stands in");
+            let keys =
+                standin_keys(voxels, made_bound(&gen)).expect("the low flight's box stands in");
             let sites: Vec<TreeSite> = keys
                 .iter()
                 .flat_map(|&k| patch_trees(&gen, k, blocks))
@@ -3436,7 +3706,8 @@ mod tests {
             voxels.drawn,
             PoolModel::new(4, 2),
             FAR_QUAD_SCALE,
-        );
+        )
+        .with_maps_bound();
         let eye = [133.0, 101.0, 45.0];
         sim.settle(eye);
         // Two nodes on in +x at once: a strip two nodes wide, the outer one
@@ -3458,7 +3729,8 @@ mod tests {
             wanted,
             drawn: overlap(voxels.drawn, wanted).expect("a move keeps most of the box"),
         };
-        let strip = standin_keys(sim.voxels).expect("a strip across the ground");
+        let strip =
+            standin_keys(sim.voxels, made_bound(&sim.gen)).expect("a strip across the ground");
         let ring = standin_ring(voxels.drawn);
         let beyond: Vec<PatchKey> = strip
             .iter()
@@ -3516,11 +3788,15 @@ mod tests {
             voxels.drawn,
             PoolModel::new(4, 2),
             FAR_QUAD_SCALE,
-        );
+        )
+        .with_maps_bound();
         let eye = [133.0, 101.0, 45.0];
         sim.settle(eye);
         sim.voxels = voxels;
-        let first: HashSet<PatchKey> = standin_keys(voxels).unwrap().into_iter().collect();
+        let first: HashSet<PatchKey> = standin_keys(voxels, made_bound(&sim.gen))
+            .unwrap()
+            .into_iter()
+            .collect();
         for _ in 0..400 {
             let done = sim.pool.tick();
             sim.frame(eye, done);
@@ -3547,7 +3823,10 @@ mod tests {
             wanted,
             drawn: overlap(voxels.drawn, wanted).expect("a move keeps most of the box"),
         };
-        let next: HashSet<PatchKey> = standin_keys(sim.voxels).unwrap().into_iter().collect();
+        let next: HashSet<PatchKey> = standin_keys(sim.voxels, made_bound(&sim.gen))
+            .unwrap()
+            .into_iter()
+            .collect();
         let missing = next
             .iter()
             .filter(|&&k| sim.plan.patch(k).is_none())
@@ -4201,6 +4480,15 @@ mod tests {
             }
         }
 
+        /// The plan judging ground by the maps the pool's patches are made
+        /// from, as the game's does: its selection and the stand-in both use
+        /// the maps' bound ([`gen_bound`]), so [`exact`](Self::exact) does.
+        fn with_maps_bound(mut self) -> Self {
+            let seed = cubara_world::World::new().seed();
+            self.plan.gen = Some(WorldGen::with_maps(seed, Arc::clone(self.gen.maps())));
+            self
+        }
+
         fn heights(&self, key: PatchKey) -> PatchHeights {
             self.memo
                 .borrow_mut()
@@ -4224,7 +4512,12 @@ mod tests {
                 ..far_view_scaled(eye, 1080, Some(hole), FarQuality::High, self.scale).unwrap()
             };
             loop {
-                let wanted = far::select(&view, |k| self.memo.borrow().get(&k).map(|p| p.error));
+                let wanted = far::select_walk_bounded(
+                    &view,
+                    |k| self.memo.borrow().get(&k).map(|p| p.error),
+                    gen_bound(self.plan.gen.as_ref()),
+                )
+                .patches;
                 let missing: Vec<PatchKey> = wanted
                     .iter()
                     .copied()
@@ -4406,7 +4699,8 @@ mod tests {
     fn frames_behind(scale: f64, frames: usize) -> Behind {
         let eyes = low_flight(frames);
         let mut holes = HoleLag::new(eyes[0], 12);
-        let mut sim = Sim::at_scale(TEST_RADIUS, holes.wanted, PoolModel::new(4, 2), scale);
+        let mut sim =
+            Sim::at_scale(TEST_RADIUS, holes.wanted, PoolModel::new(4, 2), scale).with_maps_bound();
         sim.settle(eyes[0]);
         let mut out = Behind::default();
         for (f, &eye) in eyes.iter().enumerate() {
@@ -4429,7 +4723,7 @@ mod tests {
                     .push(format!("{at}: drawn {drawn:?}, the eye's own {wanted:?}"));
             }
             // ...and over the strip the box still loads, level 3.
-            let strip: HashSet<PatchKey> = standin_keys(sim.voxels)
+            let strip: HashSet<PatchKey> = standin_keys(sim.voxels, made_bound(&sim.gen))
                 .expect("the low flight's boxes differ across the ground only")
                 .into_iter()
                 .collect();
@@ -4865,7 +5159,8 @@ mod tests {
             holes.wanted,
             PoolModel::new(4, 2),
             FAR_QUAD_SCALE,
-        );
+        )
+        .with_maps_bound();
         sim.settle(before);
         let old = sim.voxels.wanted;
         sim.voxels = holes.at(after);
@@ -4880,7 +5175,8 @@ mod tests {
         assert_eq!(sim.shown, sim.exact(after), "the move drew late");
         // ...and the strip the box gained stands in as level 3 from that
         // frame (§9.11): the ring round the old box had it generated.
-        let strip = standin_keys(sim.voxels).expect("a strip across the ground only");
+        let strip =
+            standin_keys(sim.voxels, made_bound(&sim.gen)).expect("a strip across the ground only");
         assert!(!strip.is_empty(), "the move gained no strip");
         assert_eq!(
             sim.standin,
