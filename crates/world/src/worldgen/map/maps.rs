@@ -582,6 +582,39 @@ impl View<'_> {
     /// turning to water at the switch to map level 3. Where the field says sea
     /// the sea floor is the answer, whatever the nodes say.
     fn ground_parts(&self, x: f64, z: f64) -> (f64, Option<f64>) {
+        self.ground_parts_with(x, z, &|x, z| self.fold_at(x, z))
+    }
+
+    /// The fold of the rock's tilt at a column of this view's fit. On map level 3
+    /// the fit is made at lattice points only, and there the fold is the bilinear
+    /// mix of its exact values at the corners of a `FOLD_LATTICE` cell (the folds
+    /// vary over kilometres: the error is a few hundredths of a block, and a tile
+    /// makes a corner once for sixteen fits). Elsewhere it is exact.
+    fn fold_at(&self, x: f64, z: f64) -> f64 {
+        if self.level != 3 {
+            return self.maps.steep.fold(&self.steep_near, self.level, x, z);
+        }
+        let l = FOLD_LATTICE as f64;
+        let (cx, cz) = ((x / l).floor(), (z / l).floor());
+        let c = |dx: f64, dz: f64| {
+            self.maps
+                .steep
+                .fold(&self.steep_near, 3, (cx + dx) * l, (cz + dz) * l)
+        };
+        fold_mix(
+            [c(0.0, 0.0), c(1.0, 0.0), c(0.0, 1.0), c(1.0, 1.0)],
+            (x - cx * l) / l,
+            (z - cz * l) / l,
+        )
+    }
+
+    /// [`ground_parts`](Self::ground_parts) with the fold given by `fold`.
+    fn ground_parts_with(
+        &self,
+        x: f64,
+        z: f64,
+        fold: &dyn Fn(f64, f64) -> f64,
+    ) -> (f64, Option<f64>) {
         let (t, coast) = match self.maps.steep.rock().filter(|_| self.level >= 2) {
             None => fit_plane(SPACING[self.level], x, z, &mut |i, j| self.node(i, j)),
             Some(stack) => {
@@ -595,7 +628,11 @@ impl View<'_> {
                     n.h = stack.r(h - n.tilt as i64) as f64 / R_UNIT;
                     n
                 });
-                let tilt = self.maps.steep.tilt(&self.steep_near, self.level, x, z) as i64;
+                let tilt =
+                    self.maps
+                        .steep
+                        .tilt_with_fold(&self.steep_near, self.level, x, z, fold(x, z))
+                        as i64;
                 let up = tilt + stack.rinv((r * R_UNIT).floor() as i64);
                 (up as f64 / 256.0, coast)
             }
@@ -615,6 +652,19 @@ impl View<'_> {
 
     fn ground_blocks(&self, x: f64, z: f64) -> f64 {
         self.ground_parts(x, z).0
+    }
+
+    /// [`ground_fit`](Self::ground_fit) with the fold made exactly at the column
+    /// instead of on its lattice: what the lattice is compared with.
+    #[cfg(test)]
+    pub(crate) fn ground_fit_exact_fold(&self, x: i32, z: i32) -> i32 {
+        self.ground_fit_with(x, z, &|x, z| {
+            self.maps.steep.fold(&self.steep_near, self.level, x, z)
+        })
+    }
+
+    fn ground_fit_with(&self, x: i32, z: i32, fold: &dyn Fn(f64, f64) -> f64) -> i32 {
+        (self.ground_parts_with(x as f64, z as f64, fold).0 * 256.0).floor() as i32
     }
 
     /// The ground of this view's map level at a column, in 1/256 block above sea
@@ -653,9 +703,46 @@ impl View<'_> {
         );
         let (w, h) = ((i1 - i0 + 1) as usize, (j1 - j0 + 1) as usize);
         let mut g = Vec::with_capacity(w * h);
-        for j in j0..=j1 {
-            for i in i0..=i1 {
-                g.push(self.ground_fit(i * LATTICE, j * LATTICE));
+        if self.maps.steep.rock().is_some() {
+            // The folds' corners, made once for the area.
+            let (c0, d0) = (
+                (i0 * LATTICE).div_euclid(FOLD_LATTICE),
+                (j0 * LATTICE).div_euclid(FOLD_LATTICE),
+            );
+            let cw = ((i1 * LATTICE).div_euclid(FOLD_LATTICE) + 2 - c0) as usize;
+            let ch = ((j1 * LATTICE).div_euclid(FOLD_LATTICE) + 2 - d0) as usize;
+            let l = FOLD_LATTICE as f64;
+            let mut corners = Vec::with_capacity(cw * ch);
+            for dj in 0..ch {
+                for ci in 0..cw {
+                    corners.push(self.maps.steep.fold(
+                        &self.steep_near,
+                        3,
+                        (c0 + ci as i32) as f64 * l,
+                        (d0 + dj as i32) as f64 * l,
+                    ));
+                }
+            }
+            let fold = |x: f64, z: f64| {
+                let (cx, cz) = ((x / l).floor(), (z / l).floor());
+                let (ci, cj) = (cx as i32 - c0, cz as i32 - d0);
+                let at = |di: i32, dj: i32| corners[(cj + dj) as usize * cw + (ci + di) as usize];
+                fold_mix(
+                    [at(0, 0), at(1, 0), at(0, 1), at(1, 1)],
+                    (x - cx * l) / l,
+                    (z - cz * l) / l,
+                )
+            };
+            for j in j0..=j1 {
+                for i in i0..=i1 {
+                    g.push(self.ground_fit_with(i * LATTICE, j * LATTICE, &fold));
+                }
+            }
+        } else {
+            for j in j0..=j1 {
+                for i in i0..=i1 {
+                    g.push(self.ground_fit(i * LATTICE, j * LATTICE));
+                }
             }
         }
         Tile { i0, j0, w, h, g }
@@ -684,6 +771,17 @@ impl View<'_> {
 
 /// Blocks between the points the ground is fitted at on map level 3.
 pub const LATTICE: i32 = 4;
+
+/// Blocks between the points the rock's fold tilt is made at, on map level 3.
+const FOLD_LATTICE: i32 = 16;
+
+/// The bilinear mix of four corner values `[00, 10, 01, 11]` at `(u, v)`, both 0
+/// to 1: one function for the direct fit and for the tile, so they agree to the
+/// bit.
+#[inline]
+fn fold_mix(c: [f64; 4], u: f64, v: f64) -> f64 {
+    (c[0] * (1.0 - u) + c[1] * u) * (1.0 - v) + (c[2] * (1.0 - u) + c[3] * u) * v
+}
 
 /// The bilinear mix of the four corners `[00, 10, 01, 11]` at `(u, v)` of a
 /// lattice cell, in integers: exact on the corners.

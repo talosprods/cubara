@@ -49,6 +49,25 @@ pub trait Steepness: Send + Sync {
         0
     }
 
+    /// The part of the tilt that is smooth over many nodes, blocks: the folds.
+    /// The ground fit may take it on a coarser lattice (§12.15).
+    fn fold(&self, _near: &Self::Near, _level: usize, _x: f64, _z: f64) -> f64 {
+        0.0
+    }
+
+    /// [`tilt`](Self::tilt) with the fold given: the fold plus the exact throw of
+    /// the faults.
+    fn tilt_with_fold(
+        &self,
+        _near: &Self::Near,
+        _level: usize,
+        _x: f64,
+        _z: f64,
+        _fold: f64,
+    ) -> i32 {
+        0
+    }
+
     /// The layers of the rock, if the land has rock (§12.15): `None` is the plain
     /// world, bit for bit.
     fn rock(&self) -> Option<&Stack> {
@@ -354,7 +373,7 @@ impl RangeSteepness {
         self
     }
 
-    fn fold(&self, x: f64, z: f64, r: (f64, f64, f64, f64, f64)) -> f64 {
+    fn fold_of(&self, x: f64, z: f64, r: (f64, f64, f64, f64, f64)) -> f64 {
         if self.parts.0 {
             fold_tilt(self.seed, x, z, r.0, r.1)
         } else {
@@ -549,7 +568,7 @@ impl Steepness for RangeSteepness {
                 } else {
                     fac
                 };
-                let tilt = self.fold(x, z, r) + if self.parts.1 { throw } else { 0.0 };
+                let tilt = self.fold_of(x, z, r) + if self.parts.1 { throw } else { 0.0 };
                 (steep * fac, (tilt * 256.0).floor() as i32)
             }
             _ => (steep, 0),
@@ -559,13 +578,29 @@ impl Steepness for RangeSteepness {
     fn tilt(&self, near: &RangeNear, level: usize, x: f64, z: f64) -> i32 {
         match self.rock {
             Some(_) if level >= 2 => {
-                let r = self.relief(near, x, z);
+                let fold = self.fold(near, level, x, z);
+                self.tilt_with_fold(near, level, x, z, fold)
+            }
+            _ => 0,
+        }
+    }
+
+    fn fold(&self, near: &RangeNear, level: usize, x: f64, z: f64) -> f64 {
+        match self.rock {
+            Some(_) if level >= 2 => self.fold_of(x, z, self.relief(near, x, z)),
+            _ => 0.0,
+        }
+    }
+
+    fn tilt_with_fold(&self, _near: &RangeNear, level: usize, x: f64, z: f64, fold: f64) -> i32 {
+        match self.rock {
+            Some(_) if level >= 2 => {
                 let throw = if self.parts.1 {
                     fault(self.seed, x, z, super::SPACING[level]).1
                 } else {
                     0.0
                 };
-                ((self.fold(x, z, r) + throw) * 256.0).floor() as i32
+                ((fold + throw) * 256.0).floor() as i32
             }
             _ => 0,
         }

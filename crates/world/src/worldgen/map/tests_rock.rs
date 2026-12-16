@@ -222,3 +222,30 @@ fn rock_regions_are_the_same_on_every_system() {
     ];
     assert_eq!(got, want);
 }
+
+#[test]
+fn the_folds_on_a_coarse_lattice_move_the_ground_by_less_than_a_block_and_a_tile_agrees() {
+    // The fold of the tilt is made at the corners of 16-block cells and mixed
+    // between (§12.15). The fit with the exact fold is the reference.
+    let (mut worst, mut tile_off) = (0i32, 0u32);
+    for seed in SEEDS {
+        let (rx, rz) = mountain_regions(seed, 3, 1)[0];
+        let size = (REGION_NODES as f64 * SPACING[3]) as i32;
+        let (x0, z0) = (rx as i32 * size + size / 4, rz as i32 * size + size / 4);
+        let maps = super::maps::Maps::with_rock(seed);
+        let view = maps.view(3, [x0, z0], [x0 + 300, z0 + 300]);
+        let tile = view.tile([x0, z0], [x0 + 300, z0 + 300]);
+        for k in 0..2000i32 {
+            let (x, z) = (x0 + (k % 50) * 6 + 1, z0 + (k / 50) * 7 + 2);
+            worst = worst.max(
+                (view.ground_fit(x - x.rem_euclid(4), z - z.rem_euclid(4))
+                    - view.ground_fit_exact_fold(x - x.rem_euclid(4), z - z.rem_euclid(4)))
+                .abs(),
+            );
+            tile_off += (tile.ground(x, z) != view.ground(x, z)) as u32;
+        }
+    }
+    eprintln!("coarse fold: worst {worst} of 256 per block, tile off at {tile_off}");
+    assert!(worst < 256, "the ground moved by {worst}/256 block");
+    assert_eq!(tile_off, 0);
+}

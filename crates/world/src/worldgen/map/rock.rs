@@ -218,6 +218,7 @@ pub fn fault(seed: u64, x: f64, z: f64, node: f64) -> (f64, f64) {
     const CELL: f64 = 30_000.0;
     let (ci, cj) = ((x / CELL).floor() as i64, (z / CELL).floor() as i64);
     let (mut fac, mut throw) = (1.0f64, 0.0f64);
+    let mut bend: Option<f64> = None;
     for j in cj - 1..=cj + 1 {
         for i in ci - 1..=ci + 1 {
             let h = hash(seed + 640, i, j);
@@ -239,9 +240,13 @@ pub fn fault(seed: u64, x: f64, z: f64, node: f64) -> (f64, f64) {
                 continue;
             }
             // Signed distance to the line, which bends.
-            let sd = px * uz - pz * ux
-                + 900.0 * gradient_noise(seed + 645, x / 4200.0, z / 4200.0)
-                + 250.0 * gradient_noise(seed + 646, x / 1300.0, z / 1300.0);
+            // The bend does not depend on the line: made once, when a line is first
+            // in reach.
+            let bend = *bend.get_or_insert_with(|| {
+                900.0 * gradient_noise(seed + 645, x / 4200.0, z / 4200.0)
+                    + 250.0 * gradient_noise(seed + 646, x / 1300.0, z / 1300.0)
+            });
+            let sd = px * uz - pz * ux + bend;
             let d = sd.abs();
             let wd = 220.0f64.max(0.6 * node);
             let taper = smooth(t.min(1.0 - t) * 5.0);
