@@ -2570,6 +2570,12 @@ mod tests {
             let keys: Vec<PatchKey> = (0..40).map(|i| PatchKey::new(3, i, 0)).collect();
             for key in &keys {
                 pool.ask((1, gen.clone(), *key, None, None), Urgency::Now);
+                // Other offers come in between (the regions of the eye's list
+                // do, all the time): a helper that other work interrupts goes
+                // on with the patches afterwards (seen in the game: helping
+                // stopped after eight patches).
+                mesh.help_offers().offer(&(Arc::new(|| false) as cubara_world::mesh::HelpHook));
+                std::thread::sleep(std::time::Duration::from_millis(2));
             }
             let mut got = HashSet::new();
             for _ in &keys {
@@ -2580,13 +2586,14 @@ mod tests {
                 assert!(got.insert(patch.key), "{:?} made twice", patch.key);
             }
             assert_eq!(got.len(), keys.len());
-            assert!(
-                pool.done.try_recv().is_err(),
-                "a patch came twice"
-            );
+            assert!(pool.done.try_recv().is_err(), "a patch came twice");
             let helped = pool.help.helped.load(Ordering::Relaxed);
             let peak = pool.help.peak.load(Ordering::Relaxed);
-            assert!(helped > 0, "{mesh_workers} mesh workers made no patch");
+            assert!(
+                helped >= 8,
+                "{mesh_workers} mesh workers made {helped} of {} patches",
+                keys.len()
+            );
             assert!(
                 (1..mesh_workers).contains(&peak),
                 "{peak} helpers at once of {mesh_workers} mesh workers"

@@ -1060,7 +1060,8 @@ type MeshJob = (
 /// ([`MeshPool::pump_regions`]).
 enum Job {
     Mesh(MeshJob),
-    Help(HelpHook),
+    /// The hook, and whether it goes before the others a worker has.
+    Help(HelpHook, bool),
 }
 
 /// A piece of background work an idle mesh worker may do: it does one unit
@@ -1081,8 +1082,19 @@ impl HelpOffers {
     /// Tell every worker about `hook`, once: each runs it while it has
     /// nothing to mesh.
     pub fn offer(&self, hook: &HelpHook) {
+        self.send(hook, false);
+    }
+
+    /// [`offer`](Self::offer), and a worker works this one before the others
+    /// it has: what must not wait for more background work (the regions of
+    /// the eye's list).
+    pub fn offer_first(&self, hook: &HelpHook) {
+        self.send(hook, true);
+    }
+
+    fn send(&self, hook: &HelpHook, first: bool) {
         for _ in 0..self.workers {
-            let _ = self.job_tx.send(Job::Help(Arc::clone(hook)));
+            let _ = self.job_tx.send(Job::Help(Arc::clone(hook), first));
         }
     }
 
@@ -1145,32 +1157,48 @@ impl MeshPool {
                 std::thread::Builder::new()
                     .name("cubara-mesher".into())
                     .spawn(move || {
-                        // A mesh job a pumping worker found waiting.
-                        let mut waiting: Option<Job> = None;
+                        // The background work this worker was offered, the first
+                        // to be worked first; each hook is kept until it says it
+                        // has nothing to do.
+                        let mut helping: Vec<HelpHook> = Vec::new();
                         loop {
-                            let job = match waiting.take() {
-                                Some(job) => job,
-                                None => {
-                                    let rx = jobs.lock().expect("mesher job lock");
-                                    match rx.recv() {
-                                        Ok(job) => job,
-                                        // All senders dropped (pool dropped) -- exit.
-                                        Err(_) => return,
+                            let job = if helping.is_empty() {
+                                let rx = jobs.lock().expect("mesher job lock");
+                                match rx.recv() {
+                                    Ok(job) => job,
+                                    // All senders dropped (pool dropped) -- exit.
+                                    Err(_) => return,
+                                }
+                            } else {
+                                // A mesh job (or another offer) waiting comes before
+                                // the next piece of help: it waits for one call.
+                                let next = jobs.try_lock().ok().and_then(|rx| rx.try_recv().ok());
+                                match next {
+                                    Some(job) => job,
+                                    None => {
+                                        // The first with work does one call; those before it
+                                        // had none and are done.
+                                        match (0..helping.len()).find(|&i| helping[i]()) {
+                                            Some(at) => {
+                                                helping.drain(..at);
+                                            }
+                                            None => helping.clear(),
+                                        }
+                                        continue;
                                     }
                                 }
                             };
                             let (world, registry, layer_of, node, blocks, ticket) = match job {
                                 Job::Mesh(job) => job,
-                                Job::Help(hook) => {
+                                Job::Help(hook, first) => {
                                     // Background work (the regions of the eye's list, far
-                                    // patches), nearest first, until it is done or a mesh
-                                    // job is waiting: no timer, an offer wakes the workers.
-                                    while hook() {
-                                        let next =
-                                            jobs.try_lock().ok().and_then(|rx| rx.try_recv().ok());
-                                        if next.is_some() {
-                                            waiting = next;
-                                            break;
+                                    // patches), kept until it has none: no timer, an offer
+                                    // wakes the workers.
+                                    if !helping.iter().any(|h| Arc::ptr_eq(h, &hook)) {
+                                        if first {
+                                            helping.insert(0, hook);
+                                        } else {
+                                            helping.push(hook);
                                         }
                                     }
                                     continue;
