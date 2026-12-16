@@ -10,7 +10,7 @@ use std::sync::Arc;
 use super::cache::RegionKey;
 use super::check::world_shape;
 use super::hashing::{hash, hi01, lo01};
-use super::maps::{lod_level, wanted, Maps, LOD_SWITCH};
+use super::maps::{lod_level, wanted, Maps, Tile, View, LOD_SWITCH};
 use super::*;
 
 /// Places of a seed to look at: at a coast, inland, and further inland, found
@@ -392,28 +392,57 @@ fn a_world_of_continents_and_seas() {
 
 #[test]
 fn the_land_sampler_is_the_field() {
-    // On both sides of the border of a cell near an inland sea, and over it.
+    // On both sides of the borders of cells near an inland sea and over it, with
+    // seas kept for an area that covers some of the places and not others: the
+    // area is a speed, never a result.
     let maps = Maps::new(3000);
     let sea = (-12..12)
         .flat_map(|j| (-12..12).map(move |i| (i, j)))
         .find_map(|(i, j)| maps.land().inland_sea(i, j))
         .expect("an inland sea");
-    let sampler = super::land::LandSampler::new(maps.land());
-    let cell = 196.0 * 1000.0;
+    let cell = 196_000.0;
     let (bx, bz) = (
         (sea.cx * 1000.0 / cell).floor() * cell,
         (sea.cz * 1000.0 / cell).floor() * cell,
     );
+    let (min, max) = (
+        [bx as i32 - 3000, bz as i32 - 3000],
+        [bx as i32 + 300_000, bz as i32 + 100_000],
+    );
+    let near = super::land::NearSeas::over(min, max);
     let mut seen_sea = false;
     for k in 0..4000i64 {
-        // Walks across the borders of its cell and the next, back and forth.
-        let x = bx - 3000.0 + (k % 200) as f64 * 1700.0;
-        let z = bz - 3000.0 + (k / 200) as f64 * 17_000.0;
+        let x = bx - 400_000.0 + (k % 200) as f64 * 4000.0;
+        let z = bz - 100_000.0 + (k / 200) as f64 * 17_000.0;
         let want = maps.land().sample(x, z);
-        assert_eq!(sampler.sample(x, z), want, "at {x}, {z}");
+        assert_eq!(maps.land().sample_near(&near, x, z), want, "at {x}, {z}");
         seen_sea |= want.1;
     }
     assert!(seen_sea, "the walk crosses an inland sea");
+}
+
+#[test]
+fn views_and_tiles_can_be_kept_and_sent() {
+    fn shared<T: Send + Sync>() {}
+    shared::<View<'static>>();
+    shared::<Tile>();
+    shared::<super::land::NearSeas>();
+    // A view that owns a share of the maps outlives the borrow, and answers the same.
+    let maps = Arc::new(Maps::new(1000));
+    let view = maps.view_shared(3, [0, 0], [63, 63]);
+    let want = maps.ground(17, 33);
+    drop(maps);
+    assert_eq!(view.ground(17, 33), want);
+    assert_eq!(view.tile([0, 0], [63, 63]).ground(17, 33), want);
+}
+
+#[test]
+fn a_tile_answers_only_inside_its_rectangle() {
+    let maps = Maps::new(1000);
+    let tile = maps.view(3, [0, 0], [15, 15]).tile([0, 0], [15, 15]);
+    assert_eq!(tile.get(15, 15), Some(maps.ground(15, 15)));
+    assert!(tile.get(0, 0).is_some());
+    assert!(tile.get(16, 0).is_none() && tile.get(-1, 0).is_none() && tile.get(0, 100).is_none());
 }
 
 #[test]
@@ -554,8 +583,8 @@ const PINNED_GROUND: [(i32, i32, i32, i32); 9] = [
     (-24575, 5992, 5953, 4737),
     (-22529, 3628, 3516, 4533),
     (-32768, 9563, 8810, 8159),
-    (-32767, 9554, 8809, 8158),
-    (-30721, 4915, 5139, 6240),
+    (-32767, 9553, 8809, 8158),
+    (-30721, 4914, 5139, 6240),
 ];
 
 #[test]
@@ -641,4 +670,66 @@ fn a_column_over_made_regions_makes_none() {
     // A column far outside what was wanted has to make its own.
     maps.ground(900_000, 900_000);
     assert!(maps.made_by_others() > 0, "the counter sees one made in place");
+#[test]
+fn a_tile_is_what_single_columns_are() {
+    // Tiles across region borders of map level 3 (every 2,048 blocks), at negative
+    // coordinates and at the origin: every column equals the single call, the
+    // lattice columns equal the fit.
+    let maps = Maps::new(1000);
+    for (x0, z0) in [(-2060, -2050), (2030, 4090), (-30, -10), (30_000, -61_000)] {
+        let (min, max) = ([x0, z0], [x0 + 70, z0 + 53]);
+        let view = maps.view(3, min, max);
+        let tile = view.tile(min, max);
+        for z in min[1]..=max[1] {
+            for x in min[0]..=max[0] {
+                let g = tile.ground(x, z);
+                assert_eq!(g, maps.ground(x, z), "at {x}, {z}");
+                assert_eq!(g, view.ground(x, z));
+                if x.rem_euclid(4) == 0 && z.rem_euclid(4) == 0 {
+                    assert_eq!(
+                        g,
+                        view.ground_fit(x, z),
+                        "the lattice is the fit at {x}, {z}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_lattice_differs_little_from_the_fit_everywhere() {
+    // 100,000 columns on land, mountains and at the coast: the difference of the
+    // lattice mix and the direct fit, in 1/256 block.
+    let maps = Maps::new(1000);
+    let mut diffs = vec![];
+    for p in places(&maps) {
+        let (min, max) = (
+            [p.0 as i32 - 1000, p.1 as i32 - 1000],
+            [p.0 as i32 + 1000, p.1 as i32 + 1000],
+        );
+        let view = maps.view(3, min, max);
+        for k in 0..33_000i64 {
+            let x = min[0] + (hash(90, k, 0) % 2000) as i32;
+            let z = min[1] + (hash(91, k, 0) % 2000) as i32;
+            diffs.push((view.ground(x, z) - view.ground_fit(x, z)).abs());
+        }
+    }
+    diffs.sort();
+    let (med, p99, max) = (
+        diffs[diffs.len() / 2],
+        diffs[diffs.len() * 99 / 100],
+        *diffs.last().unwrap(),
+    );
+    eprintln!(
+        "lattice vs fit over {} columns: median {} p99 {} max {} (1/256 block)",
+        diffs.len(),
+        med,
+        p99,
+        max
+    );
+    assert!(
+        p99 <= 256 / 4 && max <= 256,
+        "median {med} p99 {p99} max {max}"
+    );
 }

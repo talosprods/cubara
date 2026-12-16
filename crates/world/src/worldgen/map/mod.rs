@@ -118,6 +118,15 @@ impl Window {
         }
     }
 
+    /// The rectangle of blocks the window's nodes lie in, a spacing of slack on
+    /// every side for their jitter.
+    pub fn blocks(&self) -> ([i32; 2], [i32; 2]) {
+        let sp = SPACING[self.level];
+        let lo = |v: i64| ((v as f64 - 1.0) * sp) as i32;
+        let hi = |v: i64| ((v as f64 + self.n as f64 + 1.0) * sp) as i32;
+        ([lo(self.x0), lo(self.z0)], [hi(self.x0), hi(self.z0)])
+    }
+
     /// The nodes of the level above this window needs: a rectangle `(x0, z0, w,
     /// h)` in node indices of `level - 1`, with three nodes to spare on every
     /// side, so every river that can cross the window is drawn whole.

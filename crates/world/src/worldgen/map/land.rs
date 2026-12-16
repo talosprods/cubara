@@ -13,9 +13,8 @@
 //! is decided once per [`LandField`] and remembered, because the decision costs
 //! a few hundred samples of the field.
 
-use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use super::gradient::gradient_noise;
 use super::hashing::{hash, hi01, lo01};
@@ -149,69 +148,135 @@ impl LandField {
     /// The field at a place in blocks: land above zero, sea below, and whether
     /// the sea there is an inland one.
     pub fn sample(&self, x: f64, z: f64) -> (f64, bool) {
-        LandSampler::new(self).sample(x, z)
+        self.sample_with(x, z, |i, j| NearList::Nine(self.nine(i, j)))
     }
-}
 
-/// A [`LandField`] for one computation: the same `sample`, but the inland seas of
-/// the nine cells round the last sample are kept here, so a sample in the same
-/// cell as the one before takes no lock (the field's own cache is one lock shared
-/// by every thread). One per region being made and one per view; not shared.
-pub struct LandSampler<'a> {
-    field: &'a LandField,
-    cell: Cell<Option<(i64, i64)>>,
-    near: RefCell<Vec<InlandSea>>,
-}
+    /// [`sample`](Self::sample) with the inland seas round the place taken from
+    /// `near` when the place lies in the area it was made for: the same answer bit
+    /// for bit, without the field's lock. A place outside the area takes the
+    /// shared path, so the area is a speed and never a result.
+    pub fn sample_near(&self, near: &NearSeas, x: f64, z: f64) -> (f64, bool) {
+        self.sample_with(x, z, |i, j| match near.get(self, i, j) {
+            Some(list) => NearList::Kept(list),
+            None => NearList::Nine(self.nine(i, j)),
+        })
+    }
 
-impl<'a> LandSampler<'a> {
-    pub fn new(field: &'a LandField) -> Self {
-        Self {
-            field,
-            cell: Cell::new(None),
-            near: RefCell::new(Vec::new()),
+    /// The inland seas of the nine cells round `(i, j)`, in the order the field
+    /// looks at them: rows outer, columns inner.
+    fn nine(&self, i: i64, j: i64) -> Vec<InlandSea> {
+        let mut out = Vec::new();
+        for b in j - 1..=j + 1 {
+            for a in i - 1..=i + 1 {
+                if let Some(sea) = self.inland_sea(a, b) {
+                    out.push(sea);
+                }
+            }
         }
+        out
     }
 
-    /// As [`LandField::sample`], bit for bit.
-    pub fn sample(&self, x: f64, z: f64) -> (f64, bool) {
-        let f = self.field;
+    fn sample_with<'s>(
+        &'s self,
+        x: f64,
+        z: f64,
+        near: impl FnOnce(i64, i64) -> NearList<'s>,
+    ) -> (f64, bool) {
         let (qx, qz) = (x / KM, z / KM);
-        let c = f.base(qx, qz, 11, true);
+        let c = self.base(qx, qz, 11, true);
         // Far enough inland that no inland sea can reach: skip the cells.
         if c < 0.12 {
             return (c, false);
         }
         let (i, j) = ((qx / CELL_KM).floor() as i64, (qz / CELL_KM).floor() as i64);
-        if self.cell.get() != Some((i, j)) {
-            let mut near = self.near.borrow_mut();
-            near.clear();
-            for b in j - 1..=j + 1 {
-                for a in i - 1..=i + 1 {
-                    if let Some(sea) = f.inland_sea(a, b) {
-                        near.push(sea);
-                    }
-                }
-            }
-            self.cell.set(Some((i, j)));
-        }
-        for sea in self.near.borrow().iter() {
+        for sea in near(i, j).as_slice() {
             let d = ((qx - sea.cx) * (qx - sea.cx) + (qz - sea.cz) * (qz - sea.cz)).sqrt();
             if d < 3.0 * sea.radius {
-                let mut fl = 0.0;
+                let mut f = 0.0;
                 let (mut g, mut u, mut v) = (0.30, qx / 44.0, qz / 44.0);
                 for o in 0..8 {
-                    fl += g * gradient_noise(f.seed + 60 + o, u, v);
+                    f += g * gradient_noise(self.seed + 60 + o, u, v);
                     g *= 0.5;
                     let t = (0.8 * u - 0.6 * v) * 2.0;
                     v = (0.6 * u + 0.8 * v) * 2.0;
                     u = t;
                 }
-                let k = (d / sea.radius - 1.0 + fl) * 0.25;
+                let k = (d / sea.radius - 1.0 + f) * 0.25;
                 if k < c {
                     return (k, true);
                 }
             }
         }
         (c, false)
+    }
+}
+
+/// The seas a sample reads: kept in a [`NearSeas`], or looked up for this one.
+enum NearList<'a> {
+    Kept(&'a [InlandSea]),
+    Nine(Vec<InlandSea>),
+}
+
+impl NearList<'_> {
+    fn as_slice(&self) -> &[InlandSea] {
+        match self {
+            NearList::Kept(s) => s,
+            NearList::Nine(v) => v,
+        }
+    }
+}
+
+/// What a computation remembers of the land field's inland seas, without a
+/// reference to the field: for every 196 km cell an area touches, the seas of the
+/// nine cells round it, filled when first asked. `Send + Sync`, so a view that
+/// owns one can be kept and sent to workers; any number of threads may ask.
+#[derive(Debug)]
+pub struct NearSeas {
+    i0: i64,
+    j0: i64,
+    nx: i64,
+    nz: i64,
+    cells: Vec<OnceLock<Vec<InlandSea>>>,
+}
+
+impl NearSeas {
+    /// For the cells that the rectangle `[min, max]` (blocks) touches.
+    pub fn over(min: [i32; 2], max: [i32; 2]) -> Self {
+        let cell = |v: i32| (v as f64 / KM / CELL_KM).floor() as i64;
+        let (i0, j0) = (cell(min[0]), cell(min[1]));
+        let (nx, nz) = (cell(max[0]) - i0 + 1, cell(max[1]) - j0 + 1);
+        Self {
+            i0,
+            j0,
+            nx,
+            nz,
+            cells: (0..nx * nz).map(|_| OnceLock::new()).collect(),
+        }
+    }
+
+    fn get(&self, field: &LandField, i: i64, j: i64) -> Option<&[InlandSea]> {
+        let (di, dj) = (i - self.i0, j - self.j0);
+        if di < 0 || dj < 0 || di >= self.nx || dj >= self.nz {
+            return None;
+        }
+        Some(self.cells[(dj * self.nx + di) as usize].get_or_init(|| field.nine(i, j)))
+    }
+}
+
+/// A field and the seas kept for one computation: what the river lines ask the
+/// land of.
+pub struct LandSampler<'a> {
+    field: &'a LandField,
+    near: &'a NearSeas,
+}
+
+impl<'a> LandSampler<'a> {
+    pub fn new(field: &'a LandField, near: &'a NearSeas) -> Self {
+        Self { field, near }
+    }
+
+    /// As [`LandField::sample`], bit for bit.
+    pub fn sample(&self, x: f64, z: f64) -> (f64, bool) {
+        self.field.sample_near(self.near, x, z)
     }
 }

@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use super::cache::{Cache, Lookup, MakerGuard, RegionKey, KEEP};
 use super::ground::{fit_plane, Ground, GroundNode, Made, BOUND_LEVELS};
-use super::land::{LandField, LandSampler};
+use super::land::{LandField, LandSampler, NearSeas};
 use super::level::compute_window;
 use super::region::{assemble_patch, cut_region, Region};
 use super::river_line::LineEnv;
@@ -170,7 +170,9 @@ impl Maps {
                 self.region(level - 1, rx, rz)
             }))
         };
-        let sampler = LandSampler::new(&self.land);
+        let (lo, hi) = window.blocks();
+        let near = NearSeas::over(lo, hi);
+        let sampler = LandSampler::new(&self.land, &near);
         let env = LineEnv {
             seed: self.seed,
             land: &sampler,
@@ -218,10 +220,32 @@ impl Maps {
     /// The regions of map level `level` that the ground of every column in
     /// `[min, max]` (blocks, inclusive) reads, taken once.
     pub fn view(&self, level: usize, min: [i32; 2], max: [i32; 2]) -> View<'_> {
+        self.view_as(MapsRef::Borrowed(self), level, min, max)
+    }
+
+    /// [`view`](Self::view) that owns a share of the maps, so it can be kept in
+    /// a value that outlives the borrow (a `WorldGen` made for one far patch).
+    pub fn view_shared(
+        self: &Arc<Self>,
+        level: usize,
+        min: [i32; 2],
+        max: [i32; 2],
+    ) -> View<'static> {
+        self.view_as(MapsRef::Shared(Arc::clone(self)), level, min, max)
+    }
+
+    fn view_as<'a>(
+        &self,
+        maps: MapsRef<'a>,
+        level: usize,
+        min: [i32; 2],
+        max: [i32; 2],
+    ) -> View<'a> {
         let sp = SPACING[level];
+        // The lattice a tile is made of reaches `LATTICE` blocks past the area.
         let node = |v: i32, d: i64| (v as f64 / sp).floor() as i64 + d;
-        let (i0, i1) = (node(min[0], -2), node(max[0], 2));
-        let (j0, j1) = (node(min[1], -2), node(max[1], 2));
+        let (i0, i1) = (node(min[0] - LATTICE, -2), node(max[0] + LATTICE, 2));
+        let (j0, j1) = (node(min[1] - LATTICE, -2), node(max[1] + LATTICE, 2));
         let r = REGION_NODES as i64;
         let (rx0, rz0) = (i0.div_euclid(r), j0.div_euclid(r));
         let (nx, nz) = (
@@ -235,14 +259,17 @@ impl Maps {
             }
         }
         View {
-            maps: self,
+            maps,
             level,
             rx0,
             rz0,
             nx,
             nz,
             cells,
-            land: LandSampler::new(&self.land),
+            near: NearSeas::over(
+                [min[0] - LATTICE, min[1] - LATTICE],
+                [max[0] + LATTICE, max[1] + LATTICE],
+            ),
         }
     }
 
@@ -350,8 +377,8 @@ fn regions_of(level: usize, x0: i64, z0: i64, w: i64, h: i64) -> Vec<RegionKey> 
 fn regions_for_area(level: usize, min: [i32; 2], max: [i32; 2]) -> Vec<RegionKey> {
     let sp = SPACING[level];
     let node = |v: i32, d: i64| (v as f64 / sp).floor() as i64 + d;
-    let (i0, i1) = (node(min[0], -2), node(max[0], 2));
-    let (j0, j1) = (node(min[1], -2), node(max[1], 2));
+    let (i0, i1) = (node(min[0] - LATTICE, -2), node(max[0] + LATTICE, 2));
+    let (j0, j1) = (node(min[1] - LATTICE, -2), node(max[1] + LATTICE, 2));
     regions_of(level, i0, j0, i1 - i0 + 1, j1 - j0 + 1)
 }
 
@@ -437,17 +464,34 @@ impl Wanted {
     }
 }
 
+/// The maps a [`View`] reads its land field and steepness from: borrowed, or a
+/// share of them.
+enum MapsRef<'a> {
+    Borrowed(&'a Maps),
+    Shared(Arc<Maps>),
+}
+
+impl std::ops::Deref for MapsRef<'_> {
+    type Target = Maps;
+    fn deref(&self) -> &Maps {
+        match self {
+            MapsRef::Borrowed(m) => m,
+            MapsRef::Shared(m) => m,
+        }
+    }
+}
+
 /// A rectangle of regions of one map level, held so that columns can be answered
 /// without a lock.
 pub struct View<'a> {
-    maps: &'a Maps,
+    maps: MapsRef<'a>,
     level: usize,
     rx0: i64,
     rz0: i64,
     nx: usize,
     nz: usize,
     cells: Vec<Arc<Made>>,
-    land: LandSampler<'a>,
+    near: NearSeas,
 }
 
 impl View<'_> {
@@ -480,7 +524,7 @@ impl View<'_> {
         if !coast && self.level == 3 {
             return (t, None);
         }
-        let k = self.land.sample(x, z).0;
+        let k = self.maps.land.sample_near(&self.near, x, z).0;
         if k < 0.0 {
             (k * SEA_FLOOR_PER_FIELD, Some(k))
         } else if coast {
@@ -495,15 +539,56 @@ impl View<'_> {
     }
 
     /// The ground of this view's map level at a column, in 1/256 block above sea
-    /// level: no rise, the floor taken once.
+    /// level, no rise. On map level 3 this is the lattice definition (§12.13): the
+    /// fit is made at every `LATTICE`th block and the columns between are the
+    /// bilinear mix of the four corners, in integers; on the lattice it is the fit
+    /// itself. The other levels are one fit a column.
     pub fn ground(&self, x: i32, z: i32) -> i32 {
+        if self.level != 3 {
+            return self.ground_fit(x, z);
+        }
+        let (i, j) = (x.div_euclid(LATTICE), z.div_euclid(LATTICE));
+        let (u, v) = (x.rem_euclid(LATTICE), z.rem_euclid(LATTICE));
+        let at = |di: i32, dj: i32| self.ground_fit((i + di) * LATTICE, (j + dj) * LATTICE);
+        if u == 0 && v == 0 {
+            return at(0, 0);
+        }
+        mix([at(0, 0), at(1, 0), at(0, 1), at(1, 1)], u, v)
+    }
+
+    /// The fit itself at a column of this view's map level, in 1/256 block: the
+    /// lattice of [`ground`](Self::ground) is made of it.
+    pub fn ground_fit(&self, x: i32, z: i32) -> i32 {
         (self.ground_blocks(x as f64, z as f64) * 256.0).floor() as i32
+    }
+
+    /// The ground of every column of `[min, max]` on map level 3: the lattice
+    /// made once, after that a column is four reads, no lock and no fit. Equal to
+    /// [`ground`](Self::ground) at every column.
+    pub fn tile(&self, min: [i32; 2], max: [i32; 2]) -> Tile {
+        assert_eq!(self.level, 3, "a tile is of map level 3");
+        let (i0, j0) = (min[0].div_euclid(LATTICE), min[1].div_euclid(LATTICE));
+        let (i1, j1) = (
+            max[0].div_euclid(LATTICE) + 1,
+            max[1].div_euclid(LATTICE) + 1,
+        );
+        let (w, h) = ((i1 - i0 + 1) as usize, (j1 - j0 + 1) as usize);
+        let mut g = Vec::with_capacity(w * h);
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                g.push(self.ground_fit(i * LATTICE, j * LATTICE));
+            }
+        }
+        Tile { i0, j0, w, h, g }
     }
 
     /// As [`Maps::ground_lod`]: the ground with the rise that stands in for the
     /// finer levels this view's map level leaves out. The rises add up: map level
     /// 1 stands in for 2 and for 3.
     pub fn ground_lod(&self, x: i32, z: i32) -> i32 {
+        if self.level == 3 {
+            return self.ground(x, z);
+        }
         let (fx, fz) = (x as f64, z as f64);
         let (mut g, k) = self.ground_parts(fx, fz);
         // The rise only where it is land: a sea floor is the field's.
@@ -513,6 +598,68 @@ impl View<'_> {
             }
         }
         (g * 256.0).floor() as i32
+    }
+}
+
+/// Blocks between the points the ground is fitted at on map level 3.
+pub const LATTICE: i32 = 4;
+
+/// The bilinear mix of the four corners `[00, 10, 01, 11]` at `(u, v)` of a
+/// lattice cell, in integers: exact on the corners.
+#[inline]
+fn mix(c: [i32; 4], u: i32, v: i32) -> i32 {
+    let (u, v) = (u as i64, v as i64);
+    let l = LATTICE as i64;
+    (((l - u) * (l - v) * c[0] as i64
+        + u * (l - v) * c[1] as i64
+        + (l - u) * v * c[2] as i64
+        + u * v * c[3] as i64)
+        >> 4) as i32
+}
+
+/// The ground of an area of map level 3: the lattice, made once.
+#[derive(Debug)]
+pub struct Tile {
+    i0: i32,
+    j0: i32,
+    w: usize,
+    h: usize,
+    g: Vec<i32>,
+}
+
+impl Tile {
+    /// The ground at a column, or `None` outside the rectangle the tile was made for.
+    pub fn get(&self, x: i32, z: i32) -> Option<i32> {
+        let (i, j) = (
+            x.div_euclid(LATTICE) - self.i0,
+            z.div_euclid(LATTICE) - self.j0,
+        );
+        let inside = i >= 0 && j >= 0 && (i as usize) + 1 < self.w && (j as usize) + 1 < self.h;
+        inside.then(|| self.ground(x, z))
+    }
+
+    /// The ground at a column, in 1/256 block: four reads.
+    #[inline]
+    pub fn ground(&self, x: i32, z: i32) -> i32 {
+        let (i, j) = (
+            x.div_euclid(LATTICE) - self.i0,
+            z.div_euclid(LATTICE) - self.j0,
+        );
+        assert!(
+            i >= 0 && j >= 0 && (i as usize) + 1 < self.w && (j as usize) + 1 < self.h,
+            "a column outside the tile"
+        );
+        let k = j as usize * self.w + i as usize;
+        mix(
+            [
+                self.g[k],
+                self.g[k + 1],
+                self.g[k + self.w],
+                self.g[k + self.w + 1],
+            ],
+            x.rem_euclid(LATTICE),
+            z.rem_euclid(LATTICE),
+        )
     }
 }
 
@@ -571,8 +718,8 @@ impl Maps {
         let sp = SPACING[level];
         let r = REGION_NODES as i64;
         let node = |v: i32, d: i64| (v as f64 / sp).floor() as i64 + d;
-        let (i0, i1) = (node(min[0], -2), node(max[0], 2));
-        let (j0, j1) = (node(min[1], -2), node(max[1], 2));
+        let (i0, i1) = (node(min[0] - LATTICE, -2), node(max[0] + LATTICE, 2));
+        let (j0, j1) = (node(min[1] - LATTICE, -2), node(max[1] + LATTICE, 2));
         let (mut lo, mut hi, mut wet) = (i32::MAX, i32::MIN, false);
         // The largest squares of the pyramid that keep the number of them small.
         let mut k = BOUND_LEVELS; // `k == BOUND_LEVELS`: one whole region
