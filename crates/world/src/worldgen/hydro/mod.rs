@@ -242,6 +242,30 @@ impl Hydro {
         self.collect(min, max, None, q, out);
     }
 
+    /// How far the nearest wet river line is from `(x, z)`, in blocks, if one lies
+    /// within `limit`: the distance to the line's middle, so 0 on the line. Looks
+    /// in rings of growing radius, so a near river costs a near query.
+    pub fn nearest_river(&self, x: f64, z: f64, limit: f64, out: &mut Near) -> Option<f64> {
+        let mut radius = 128.0f64;
+        loop {
+            radius = radius.min(limit);
+            self.near_into(x, z, radius, 0, out);
+            let best = out
+                .pieces()
+                .flat_map(|(_, pts)| pts.windows(2))
+                .filter(|w| w[0].state == wet_state::WET && w[1].state == wet_state::WET)
+                .map(|w| segment_distance([x, z], [w[0].x, w[0].z], [w[1].x, w[1].z]))
+                .fold(f64::MAX, f64::min);
+            if best <= radius {
+                return Some(best);
+            }
+            if radius >= limit {
+                return None;
+            }
+            radius *= 4.0;
+        }
+    }
+
     fn held(&self, out: &mut Near, key: RegionKey) -> Arc<Made> {
         if let Some((_, m)) = out.held.iter().find(|(k, _)| *k == key) {
             return m.clone();

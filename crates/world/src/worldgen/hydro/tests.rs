@@ -671,7 +671,10 @@ fn a_kept_scratch_is_never_taken_for_the_maps_of_another_world() {
         met += kept.len();
     }
     eprintln!("{comebacks} of {ROUNDS} rounds gave the new maps the old address");
-    assert_eq!(comebacks, 0, "a scratch holds the old allocation, so its address is not free");
+    assert_eq!(
+        comebacks, 0,
+        "a scratch holds the old allocation, so its address is not free"
+    );
     assert!(met > 20, "{met} pieces met");
 }
 

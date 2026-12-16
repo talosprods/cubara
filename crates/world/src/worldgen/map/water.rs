@@ -58,9 +58,10 @@ const KM: f64 = 1000.0;
 
 /// How many nodes apart the corners of the climate lattice are, per map level.
 ///
-/// Map level 0: 1, so the climate is the node's own to within the mixing between
-/// corners that are one node apart (a level-0 region may cost up to 40% more for
-/// it); levels 1 to 3: 4, 8 and 16 (at most 25% more each). Measured on the
+/// Map level 0: 1, that is one corner per node, mixed: a node's climate is the
+/// bilinear mix of the four corners round it, not the climate at the node itself
+/// (a level-0 region costs up to 40% more for it); levels 1 to 3: 4, 8 and 16
+/// (at most 25% more each). Measured on the
 /// example `map_water time ranges 1000`, CPU time, in section 12.17. Chosen, not
 /// derived: the cost against the budget, with the error the lattice makes
 /// (`lattice_against_exact`).
