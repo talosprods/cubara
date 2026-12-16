@@ -441,6 +441,15 @@ impl Maps {
     /// draws or ticks makes a region (#350 decision 5, 6): after this, the
     /// column reads of the job find every region made.
     pub fn prepare(&self, min: [i32; 2], max: [i32; 2], q: i32) {
+        self.prepare_ground(min, max, q);
+        // And what the bound of the area reads (`surface_bound`: the sky test
+        // of a node, the box of a patch), which may be another map level.
+        if self.surface_bound_known(min, max).is_none() {
+            let _ = self.node_range_in(min, max, &|k| Some(self.made_for(k, true)));
+        }
+    }
+
+    fn prepare_ground(&self, min: [i32; 2], max: [i32; 2], q: i32) {
         while !self.ready(min, max, q) {
             let list = self
                 .current

@@ -859,6 +859,9 @@ mod tests {
             world.column(x, z);
             world.cell_surface_height(x, z, 4);
         }
+        // The sky test's own read, of the node's square.
+        let w = 16 * node.extent_chunks();
+        maps.surface_bound([x0, z0], [x0 + w - 1, z0 + w - 1]);
         assert_eq!(
             maps.made_by_others(),
             0,

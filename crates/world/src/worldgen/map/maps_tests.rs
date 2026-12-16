@@ -782,6 +782,8 @@ fn a_worker_prepares_what_its_job_reads() {
         maps.ground(min[0] + k * 9, min[1] + k * 7);
         maps.ground_lod(min[0] + k * 9, min[1] + k * 7, 8);
     }
+    maps.surface_bound(min, max);
+    maps.surface_bound([min[0] - 64, min[1] - 64], [max[0] + 64, max[1] + 64]);
     assert_eq!(maps.made_by_others(), 0, "the job's reads made a region");
     // Not prepared: the reader has to make one in place, and it is counted.
     let cold = Maps::new(12);
