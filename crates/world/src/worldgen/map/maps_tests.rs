@@ -528,6 +528,16 @@ fn surface_bound_holds() {
 }
 
 #[test]
+fn a_bound_reads_the_finest_level_whose_region_covers_the_area() {
+    // Pure and instant: the level the bound of an area reads. A region of map
+    // level 3 is 2,048 blocks wide, of level 2 16,384, of level 1 131,072.
+    use super::maps::bound_level;
+    for (extent, level) in [(1, 3), (2_048, 3), (2_049, 2), (16_384, 2), (16_385, 1), (131_072, 1), (131_073, 0), (262_144, 0)] {
+        assert_eq!(bound_level([0, 0], [extent - 1, extent - 1]), level, "extent {extent}");
+    }
+}
+
+#[test]
 fn a_bound_never_makes_a_region_of_map_level_3_for_an_area_wider_than_one() {
     let maps = Maps::new(6000);
     maps.surface_bound([100_000, 100_000], [100_000 + 5_000, 100_000 + 5_000]);
