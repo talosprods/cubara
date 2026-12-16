@@ -1832,7 +1832,8 @@ pub(crate) mod tests {
         let sea = |x: i32, z: i32| gen.maps().land_field(x as f64, z as f64).0 < 0.0;
         // Out to sea from the shore, away from the origin, until a square of
         // 4,096 round the eye is sea on a 256 grid, and so lies 2,000 off any coast.
-        let len = f64::from(shore[0]).hypot(f64::from(shore[1])).max(1.0);
+        let (sx, sz) = (f64::from(shore[0]), f64::from(shore[1]));
+        let len = (sx * sx + sz * sz).sqrt().max(1.0);
         let dir = [f64::from(shore[0]) / len, f64::from(shore[1]) / len];
         let mut eye = None;
         for step in 1..400 {

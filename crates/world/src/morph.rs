@@ -594,14 +594,30 @@ mod tests {
         })
     }
 
+    /// The worlds the morph tests run on (`worldgen::tests::worlds`): the
+    /// game's, and the rock world's, each with the eyes of the tour and a pit,
+    /// found by rule on its own ground.
+    fn worlds() -> Vec<(crate::World, [[f32; 3]; 2], (i32, i32))> {
+        use crate::worldgen::{places, tests as ground};
+        ground::world_pairs()
+            .into_iter()
+            .map(|(world, gen)| (world, places::tour_eyes(&gen), places::pits(&gen, 1)[0]))
+            .collect()
+    }
+
     /// Nodes of a morphing `level` that hold the pits near the spawn: those
     /// holding the floor of a pit column of the 192 blocks square from the
     /// origin, the first `count` in key order.
-    fn pit_nodes(snapshot: &WorldSnapshot, level: u32, count: usize) -> Vec<NodeKey> {
+    fn pit_nodes(
+        snapshot: &WorldSnapshot,
+        level: u32,
+        count: usize,
+        (px, pz): (i32, i32),
+    ) -> Vec<NodeKey> {
         let extent = 16 << level;
         let mut nodes = std::collections::BTreeSet::new();
-        for z in 0..192 {
-            for x in 0..192 {
+        for z in pz - 96..pz + 96 {
+            for x in px - 96..px + 96 {
                 let column = snapshot.column(x, z);
                 if column.top < column.surface {
                     nodes.insert(NodeKey::new(
@@ -629,28 +645,28 @@ mod tests {
     /// nothing of a pit moves).
     #[test]
     fn a_morphed_pit_is_closed_and_stands_on_its_parent() {
-        let world = crate::World::new();
-        let snapshot = world.snapshot();
-        let nodes = MORPH_LEVELS
-            .flat_map(|level| pit_nodes(&snapshot, level, 6))
-            .collect();
-        let Closed {
-            tops,
-            risers,
-            skipped,
-            pit_tops,
-            pit_risers,
-            pit_cells,
-            moves,
-        } = closed_at_every_factor(&snapshot, nodes);
-        eprintln!(
+        for (world, _, pit) in worlds() {
+            let snapshot = world.snapshot();
+            let nodes = MORPH_LEVELS
+                .flat_map(|level| pit_nodes(&snapshot, level, 6, pit))
+                .collect();
+            let Closed {
+                tops,
+                risers,
+                skipped,
+                pit_tops,
+                pit_risers,
+                pit_cells,
+                moves,
+            } = closed_at_every_factor(&snapshot, nodes);
+            eprintln!(
             "checked {tops} tops and {risers} risers, {pit_tops} and {pit_risers} of them a moving pit's; {skipped} pairs not a height field; cells that hold a pit, and morph, by level: {pit_cells:?}"
         );
-        for (level, (pit, other)) in moves.into_iter().enumerate() {
-            let describe = |mut v: Vec<i32>| {
-                v.sort_unstable();
-                let at = |p: usize| v.get((v.len() * p / 100).min(v.len().max(1) - 1)).copied();
-                format!(
+            for (level, (pit, other)) in moves.into_iter().enumerate() {
+                let describe = |mut v: Vec<i32>| {
+                    v.sort_unstable();
+                    let at = |p: usize| v.get((v.len() * p / 100).min(v.len().max(1) - 1)).copied();
+                    format!(
                     "{} cells, {} moving 3 blocks or more; median {:?}, 95th percentile {:?}, most {:?}",
                     v.len(),
                     v.iter().filter(|&&m| m >= 3).count(),
@@ -658,26 +674,27 @@ mod tests {
                     at(95),
                     v.last()
                 )
-            };
-            eprintln!(
-                "level {level}: morphing cells that hold a pit: {}; the others: {}",
-                describe(pit),
-                describe(other)
-            );
-        }
-        assert!(
-            pit_tops >= 100 && pit_risers >= 200,
-            "only {pit_tops} moving tops and {pit_risers} moving risers of pits were checked"
-        );
-        // Measured: 64, 51 and 71% of the cells that hold a pit morph at
-        // levels 0, 1 and 2. What does not is a pit that widens under its
-        // rim: a column with an overhang among the rows it shows stays
-        // still, and so does every column beside it (#436's limit).
-        for (level, (held, morphing)) in pit_cells.into_iter().enumerate() {
+                };
+                eprintln!(
+                    "level {level}: morphing cells that hold a pit: {}; the others: {}",
+                    describe(pit),
+                    describe(other)
+                );
+            }
             assert!(
-                held >= 50 && 5 * morphing >= 2 * held,
-                "level {level}: {morphing} of {held} cells that hold a pit morph"
+                pit_tops >= 100 && pit_risers >= 200,
+                "only {pit_tops} moving tops and {pit_risers} moving risers of pits were checked"
             );
+            // Measured: 64, 51 and 71% of the cells that hold a pit morph at
+            // levels 0, 1 and 2. What does not is a pit that widens under its
+            // rim: a column with an overhang among the rows it shows stays
+            // still, and so does every column beside it (#436's limit).
+            for (level, (held, morphing)) in pit_cells.into_iter().enumerate() {
+                assert!(
+                    held >= 50 && 5 * morphing >= 2 * held,
+                    "level {level}: {morphing} of {held} cells that hold a pit morph"
+                );
+            }
         }
     }
 
@@ -723,7 +740,8 @@ mod tests {
                 else {
                     continue;
                 };
-                let columns = node_columns(snapshot, node, blocks).expect("a morphing level");
+                let columns = node_columns(snapshot, node, blocks)
+                    .unwrap_or_else(|| panic!("{node:?}: no morphing columns"));
                 let chunk = snapshot.node_at(node, blocks).expect("a drawn node");
                 let ny = 16 * w; // rows of one block
                 for cz in 0..16 {
@@ -956,6 +974,7 @@ mod tests {
         let blocks = TerrainBlocks::from_registry(&registry);
         let world = crate::World::new();
         let snapshot = world.snapshot();
+        let pit = crate::worldgen::places::pits(&crate::WorldGen::new(world.seed()), 1)[0];
         let layer = |_: &str| 0u32;
         let mesh = |n: NodeKey| crate::mesh::mesh_node(&snapshot, &registry, &layer, n, blocks);
         let mut fine = vec![NodeKey::new(0, [-190, 10, -201])];
@@ -965,7 +984,7 @@ mod tests {
             // and since §9.9 it moves.
             let nodes = mountain_nodes(&snapshot, level)
                 .into_iter()
-                .chain(pit_nodes(&snapshot, level, 3));
+                .chain(pit_nodes(&snapshot, level, 3, pit));
             for n in nodes {
                 for dy in -1..=1 {
                     fine.push(NodeKey::new(level, [n.pos[0], n.pos[1] + dy, n.pos[2]]));
@@ -1255,58 +1274,59 @@ mod tests {
         const _: () = assert!(NEAR_EXACT >= 96.0, "the near field is at least 96 blocks");
         let registry = registry();
         let blocks = TerrainBlocks::from_registry(&registry);
-        let world = crate::World::new();
-        let snapshot = world.snapshot();
         let layer = |_: &str| 0u32;
         let band = morph_bands(DEFAULT_RING_SCHEDULE, SQUASH)[0].expect("level 0 morphs");
         let (mut near, mut steep) = (0, 0);
-        for eye in [[-960.5f32, 243.62, -3335.5], [-886.5, 70.62, -3137.5]] {
-            let at = ChunkCoord::from_world_pos(eye);
-            for node in desired_nodes_3d(at, SQUASH, DEFAULT_RING_SCHEDULE) {
-                let o = node.world_origin();
-                let size = CHUNK * node.extent_chunks() as f32;
-                let gap = |k: usize| {
-                    (o[k] as f32 - eye[k])
-                        .max(eye[k] - o[k] as f32 - size)
-                        .max(0.0)
-                };
-                if (gap(0).powi(2) + gap(1).powi(2) + gap(2).powi(2)).sqrt() >= NEAR_EXACT {
-                    continue;
-                }
-                assert_eq!(
-                    node.level, 0,
-                    "{node:?} comes within {NEAR_EXACT} of {eye:?}"
-                );
-                let Some(geometry) =
-                    crate::mesh::mesh_node(&snapshot, &registry, &layer, node, blocks)
-                else {
-                    continue;
-                };
-                for v in &geometry.mesh.vertices {
-                    if v.morph_delta() == 0.0 {
+        for (world, eyes, _) in worlds() {
+            let snapshot = world.snapshot();
+            for eye in eyes {
+                let at = ChunkCoord::from_world_pos(eye);
+                for node in desired_nodes_3d(at, SQUASH, DEFAULT_RING_SCHEDULE) {
+                    let o = node.world_origin();
+                    let size = CHUNK * node.extent_chunks() as f32;
+                    let gap = |k: usize| {
+                        (o[k] as f32 - eye[k])
+                            .max(eye[k] - o[k] as f32 - size)
+                            .max(0.0)
+                    };
+                    if (gap(0).powi(2) + gap(1).powi(2) + gap(2).powi(2)).sqrt() >= NEAR_EXACT {
                         continue;
                     }
-                    let at = [
-                        (o[0] + v.x() as i32) as f32,
-                        (o[1] + v.y() as i32) as f32,
-                        (o[2] + v.z() as i32) as f32,
-                    ];
-                    let rel = [at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]];
-                    let distance = (rel[0].powi(2) + rel[1].powi(2) + rel[2].powi(2)).sqrt();
-                    if distance >= NEAR_EXACT {
-                        continue;
-                    }
-                    near += 1;
-                    if 2.0 * rel[1].abs() > NEAR_EXACT {
-                        steep += 1;
-                    }
-                    let metric = morph_metric(at, o[1] as f32, node.level, eye, SQUASH);
                     assert_eq!(
-                        morph_factor(metric, band),
-                        0.0,
-                        "{node:?} vertex {rel:?}, {distance} blocks from {eye:?}, has metric \
-                         {metric} and moves"
+                        node.level, 0,
+                        "{node:?} comes within {NEAR_EXACT} of {eye:?}"
                     );
+                    let Some(geometry) =
+                        crate::mesh::mesh_node(&snapshot, &registry, &layer, node, blocks)
+                    else {
+                        continue;
+                    };
+                    for v in &geometry.mesh.vertices {
+                        if v.morph_delta() == 0.0 {
+                            continue;
+                        }
+                        let at = [
+                            (o[0] + v.x() as i32) as f32,
+                            (o[1] + v.y() as i32) as f32,
+                            (o[2] + v.z() as i32) as f32,
+                        ];
+                        let rel = [at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]];
+                        let distance = (rel[0].powi(2) + rel[1].powi(2) + rel[2].powi(2)).sqrt();
+                        if distance >= NEAR_EXACT {
+                            continue;
+                        }
+                        near += 1;
+                        if 2.0 * rel[1].abs() > NEAR_EXACT {
+                            steep += 1;
+                        }
+                        let metric = morph_metric(at, o[1] as f32, node.level, eye, SQUASH);
+                        assert_eq!(
+                            morph_factor(metric, band),
+                            0.0,
+                            "{node:?} vertex {rel:?}, {distance} blocks from {eye:?}, has metric \
+                         {metric} and moves"
+                        );
+                    }
                 }
             }
         }
@@ -1333,58 +1353,60 @@ mod tests {
     /// takes a top on the node's ceiling for one above it.
     #[test]
     fn a_node_the_ground_does_not_reach_into_has_nothing_to_morph() {
-        let world = crate::World::new();
-        let snapshot = world.snapshot();
         let blocks = blocks();
         let (mut over, mut under, mut kept) = (0, 0, 0);
-        for eye in [[-960.5f32, 243.62, -3335.5], [-886.5, 70.62, -3137.5]] {
-            let at = ChunkCoord::from_world_pos(eye);
-            for node in desired_nodes_3d(at, SQUASH, DEFAULT_RING_SCHEDULE) {
-                let o = node.world_origin();
-                let size = (16 * node.extent_chunks()) as f32;
-                let near = |k: usize| (o[k] as f32 - eye[k]).max(eye[k] - o[k] as f32 - size);
-                if !MORPH_LEVELS.contains(&node.level) || near(0) > 64.0 || near(2) > 64.0 {
-                    continue;
-                }
-                let full = columns_for(&snapshot, node, blocks, false).expect("a morphing level");
-                if node_columns(&snapshot, node, blocks).is_some() {
-                    kept += 1;
-                    continue;
-                }
-                let height = 16 * node.extent_chunks();
-                for z in 0..16 {
-                    for x in 0..16 {
-                        let own = full.at(x, z);
-                        assert!(
-                            !(1..=height).contains(&own[0]),
-                            "{node:?} spared, but column ({x},{z}) has its top on row {}",
-                            own[0]
-                        );
-                        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                            if let Some([s_bot, s_top, _, _]) =
-                                riser_map(own, full.at(x + dx, z + dz))
-                            {
-                                // The mesher keys rows `s_bot..s_top`, lays a
-                                // growing riser's foot on `s_bot` and a riser
-                                // with no rows on row `s_top`: none of them
-                                // the node's.
-                                assert!(
-                                    s_top <= 0
-                                        || s_bot > height
-                                        || (s_bot == height && s_top > height),
-                                    "{node:?} spared, but the riser of ({x},{z}) toward \
+        for (world, eyes, _) in worlds() {
+            let snapshot = world.snapshot();
+            for eye in eyes {
+                let at = ChunkCoord::from_world_pos(eye);
+                for node in desired_nodes_3d(at, SQUASH, DEFAULT_RING_SCHEDULE) {
+                    let o = node.world_origin();
+                    let size = (16 * node.extent_chunks()) as f32;
+                    let near = |k: usize| (o[k] as f32 - eye[k]).max(eye[k] - o[k] as f32 - size);
+                    if !MORPH_LEVELS.contains(&node.level) || near(0) > 64.0 || near(2) > 64.0 {
+                        continue;
+                    }
+                    let full =
+                        columns_for(&snapshot, node, blocks, false).expect("a morphing level");
+                    if node_columns(&snapshot, node, blocks).is_some() {
+                        kept += 1;
+                        continue;
+                    }
+                    let height = 16 * node.extent_chunks();
+                    for z in 0..16 {
+                        for x in 0..16 {
+                            let own = full.at(x, z);
+                            assert!(
+                                !(1..=height).contains(&own[0]),
+                                "{node:?} spared, but column ({x},{z}) has its top on row {}",
+                                own[0]
+                            );
+                            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                                if let Some([s_bot, s_top, _, _]) =
+                                    riser_map(own, full.at(x + dx, z + dz))
+                                {
+                                    // The mesher keys rows `s_bot..s_top`, lays a
+                                    // growing riser's foot on `s_bot` and a riser
+                                    // with no rows on row `s_top`: none of them
+                                    // the node's.
+                                    assert!(
+                                        s_top <= 0
+                                            || s_bot > height
+                                            || (s_bot == height && s_top > height),
+                                        "{node:?} spared, but the riser of ({x},{z}) toward \
                                      ({},{}) has rows {s_bot}..{s_top} of its {height}",
-                                    x + dx,
-                                    z + dz
-                                );
+                                        x + dx,
+                                        z + dz
+                                    );
+                                }
                             }
                         }
                     }
-                }
-                if full.at(0, 0)[0] <= 0 {
-                    over += 1;
-                } else {
-                    under += 1;
+                    if full.at(0, 0)[0] <= 0 {
+                        over += 1;
+                    } else {
+                        under += 1;
+                    }
                 }
             }
         }
@@ -1994,13 +2016,14 @@ mod tests {
         let blocks = TerrainBlocks::from_registry(&registry);
         let world = crate::World::new();
         let snapshot = world.snapshot();
+        let pit = crate::worldgen::places::pits(&crate::WorldGen::new(world.seed()), 1)[0];
         let layer = |_: &str| 0u32;
         let bands = morph_bands(DEFAULT_RING_SCHEDULE, SQUASH);
         let (mut walls, mut eyes_seen) = (0usize, 0usize);
         for level in MORPH_LEVELS {
             let band = bands[level as usize].expect("a morphing level has a band");
             let mut nodes = mountain_nodes(&snapshot, level);
-            nodes.extend(pit_nodes(&snapshot, level, 4));
+            nodes.extend(pit_nodes(&snapshot, level, 4, pit));
             for node in nodes {
                 let Some(geometry) =
                     crate::mesh::mesh_node(&snapshot, &registry, &layer, node, blocks)

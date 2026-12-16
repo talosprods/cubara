@@ -1449,3 +1449,175 @@ fn far_census_scale_scan() {
         println!();
     }
 }
+
+/// **Over an open sea at a grazing angle nothing is left undrawn, and no
+/// wall of water shows** (#350, the coast picture): an eye a few blocks over
+/// a sea that runs for kilometres, looking along it, the far terrain drawn
+/// as the game draws it and rasterised in software with the crack seal as
+/// `far.wgsl` has it. In the rows whose sight lines meet the sea between
+/// 1.5 and 6 km: how many pixels nothing owns (a hole: sky through the sea),
+/// and how many a wall of water owns (a line of a darker shade along a patch
+/// border). Three ways: as drawn now; as it was drawn, with the water walls
+/// sealed upward (the fault: walls show); and with the water walls left out
+/// (to show whether they are needed there: holes if so).
+#[test]
+fn the_open_sea_at_a_grazing_angle_shows_no_hole_and_no_wall() {
+    use cubara_render::far::{facing_runs, group_counts, groups_facing};
+    use cubara_world::SEA_LEVEL;
+    let gen = WorldGen::new(World::new().seed());
+    let wet = |x: i32, z: i32| gen.surface_height(x, z) < SEA_LEVEL - 20;
+    // An eye over open sea, found by rule: the first of a lattice outward
+    // with sea on a 5 x 5 lattice of 1,500 blocks round it, and a heading
+    // along which the sea runs for 8 km.
+    let mut found = None;
+    'search: for r in 0..=80i32 {
+        for k in -r..=r {
+            for (i, j) in [(k, -r), (k, r), (-r, k), (r, k)] {
+                let (x, z) = (i * 512, j * 512);
+                if !(-2..=2).all(|a| (-2..=2).all(|b| wet(x + a * 1500, z + b * 1500))) {
+                    continue;
+                }
+                for h in 0..16 {
+                    let a = h as f32 / 16.0 * std::f32::consts::TAU;
+                    let (dx, dz) = (a.cos(), a.sin());
+                    if (1..=32).all(|s| {
+                        wet(
+                            x + (dx * 250.0 * s as f32) as i32,
+                            z + (dz * 250.0 * s as f32) as i32,
+                        )
+                    }) {
+                        found = Some((x, z, dx, dz));
+                        break 'search;
+                    }
+                }
+            }
+        }
+    }
+    let (x, z, dx, dz) = found.expect("an open sea within 40 km");
+    let eye = Vec3::new(x as f32 + 0.5, SEA_LEVEL as f32 + 6.0, z as f32 + 0.5);
+    let gate_eye = GateEye {
+        name: "sea",
+        eye: eye.to_array(),
+        must_see: false,
+    };
+    let (hole, patches) = select_at(&gen, &gate_eye, FarQuality::Medium, 2.7);
+    let scene = Scene::of(eye, hole, &patches);
+    let dir = glam::vec3(dx, -0.05, dz).normalize();
+    let aspect = SIZE.0 as f32 / SIZE.1 as f32;
+    let view_proj = CameraUniform::look_view_proj(aspect, eye, dir);
+    let m = view_proj.as_dmat4();
+    let frustum = Frustum::from_view_proj(view_proj);
+    let in_view = scene.in_view(&frustum);
+    // The rows' sight lines: the horizontal distance at which each pixel's
+    // ray meets the water's surface.
+    let surface = SEA_LEVEL as f64 + cubara_render::far::WATER_SURFACE as f64;
+    let right = dir.cross(glam::Vec3::Y).normalize();
+    let up = right.cross(dir);
+    let t = (30f32).to_radians().tan();
+    let in_window = |px: usize, py: usize| {
+        let nx = ((px as f32 + 0.5) / SIZE.0 as f32 * 2.0 - 1.0) * t * aspect;
+        let ny = (1.0 - (py as f32 + 0.5) / SIZE.1 as f32 * 2.0) * t;
+        let d = (dir + right * nx + up * ny).normalize();
+        if d.y >= 0.0 {
+            return false;
+        }
+        let reach = (surface - eye.y as f64) / d.y as f64;
+        let horizontal = reach * ((d.x * d.x + d.z * d.z) as f64).sqrt();
+        (1500.0..6000.0).contains(&horizontal)
+    };
+    let old_outward = |v: &cubara_render::FarVertex| {
+        let o = v.outward();
+        if v.water && v.dir != FarDir::Top {
+            let sv = if v.corner & 2 != 0 { 1.0 } else { -1.0 };
+            Vec3::new(o.x, sv, o.z)
+        } else {
+            o
+        }
+    };
+    let mut result = Vec::new();
+    for (what, sealed_up, leave_walls_out) in [
+        ("as drawn now", false, false),
+        ("water walls sealed upward, as they were", true, false),
+        ("water walls left out", false, true),
+    ] {
+        let mut raster = Raster::new(SIZE.0 as usize, SIZE.1 as usize);
+        let mut walls = std::collections::HashSet::new();
+        let mut next_id = 0u32;
+        for &i in &in_view {
+            let mut runs = Vec::new();
+            facing_runs(
+                group_counts(&scene.faces[i]),
+                groups_facing(&scene.boxes[i], eye),
+                |first, count| runs.push((first as usize, count as usize)),
+            );
+            for (first, count) in runs {
+                for k in first..first + count {
+                    let face = &scene.faces[i][k];
+                    let water_wall = face.water && face.dir != FarDir::Top;
+                    if water_wall && leave_walls_out {
+                        continue;
+                    }
+                    let mut tris = Vec::with_capacity(2);
+                    triangles(
+                        face,
+                        scene.placement[i],
+                        scene.hole,
+                        view_proj,
+                        (eye, scene.hidden),
+                        &mut Census::default(),
+                        |t| tris.push(t),
+                    );
+                    let world = face.corners().map(|v| {
+                        let p = place(&v, scene.placement[i], Some(scene.hole), scene.hidden);
+                        let out = if sealed_up {
+                            old_outward(&v)
+                        } else {
+                            v.outward()
+                        };
+                        p + out * (CRACK_SEAL * p.distance(eye))
+                    });
+                    for (t, idx) in tris.iter().zip(QUAD_INDICES.chunks(3)) {
+                        let id = next_id;
+                        next_id += 1;
+                        if water_wall {
+                            walls.insert(id);
+                        }
+                        if t.fate == Fate::Front {
+                            let clip = [idx[0], idx[1], idx[2]].map(|v| {
+                                let p = world[v as usize];
+                                m * glam::DVec4::new(p.x as f64, p.y as f64, p.z as f64, 1.0)
+                            });
+                            raster.draw(clip, id);
+                        }
+                    }
+                }
+            }
+        }
+        let (mut holes, mut wall_pixels, mut window) = (0, 0, 0);
+        for py in 0..SIZE.1 as usize {
+            for px in 0..SIZE.0 as usize {
+                if !in_window(px, py) {
+                    continue;
+                }
+                window += 1;
+                let id = raster.id[py * SIZE.0 as usize + px];
+                holes += (id == u32::MAX) as u32;
+                // Beyond the voxels' box, which draws the water itself where
+                // the far terrain's walls are folded onto its sides.
+                let beyond = raster.depth[py * SIZE.0 as usize + px] < 1.0 / 1500.0;
+                wall_pixels += (walls.contains(&id) && beyond) as u32;
+            }
+        }
+        println!("{what}: {window} pixels in the rows, {holes} holes, {wall_pixels} owned by a wall of water");
+        result.push((window, holes, wall_pixels));
+    }
+    let [now, up, out] = [result[0], result[1], result[2]];
+    assert!(now.0 > 3_000, "only {} pixels looked at", now.0);
+    assert_eq!(now.1, 0, "holes in the sea as drawn");
+    assert_eq!(now.2, 0, "a wall of water shows over the sea as drawn");
+    assert!(
+        up.2 > 0,
+        "sealed upward the walls show over the sea in no pixel: the view cannot tell"
+    );
+    println!("left out: {} holes (walls needed there if over 0)", out.1);
+}

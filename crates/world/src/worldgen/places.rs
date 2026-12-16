@@ -99,3 +99,242 @@ pub(crate) fn coast_line(gen: &WorldGen, columns: i32) -> (i32, i32) {
         })
         .expect("the seed has a coast to cross")
 }
+
+/// The first column, nearest the origin on a lattice of `step`, with a step
+/// of at least `min_step` blocks to the column beside it: a cliff. `None`
+/// where the ground has none within `rings` rings (the game's, without rock).
+pub(crate) fn cliff(
+    gen: &WorldGen,
+    step: i32,
+    rings_out: i32,
+    min_step: i32,
+) -> Option<(i32, i32)> {
+    rings(step, rings_out).find(|&(x, z)| {
+        let h = gen.surface_height(x, z);
+        // Dry round it for the 16-block windows the tests count in (a cliff
+        // on a coast is not inland, which a 64-block rule would ask).
+        (-16..=16).step_by(8).all(|dz| {
+            (-16..=16)
+                .step_by(8)
+                .all(|dx| gen.surface_height(x + dx, z + dz) > SEA_LEVEL + 6)
+        }) && ((gen.surface_height(x + 1, z) - h).abs() >= min_step
+            || (gen.surface_height(x, z + 1) - h).abs() >= min_step)
+    })
+}
+
+/// The `n` highest summits on a lattice of 64 within 9.6 km: columns higher
+/// than the eight round them at 64, inland, highest first. Where a cell
+/// holds a summit (a coarse cell's top rule) is found only on such ground.
+pub(crate) fn peaks(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
+    let h = |x: i32, z: i32| gen.surface_height(x, z);
+    let mut found: Vec<(i32, i32, i32)> = rings(64, 150)
+        .filter(|&(x, z)| {
+            (-1..=1).all(|dz| {
+                (-1..=1).all(|dx| (dx, dz) == (0, 0) || h(x + dx * 64, z + dz * 64) < h(x, z))
+            }) && is_inland(gen, x, z, 6)
+        })
+        .map(|(x, z)| (h(x, z), x, z))
+        .collect();
+    found.sort_unstable_by(|a, b| b.cmp(a));
+    found.into_iter().take(n).map(|(_, x, z)| (x, z)).collect()
+}
+
+/// The first `n` wide pits, nearest the origin on a lattice of 16: a column
+/// whose sky sees a floor under its surface, with the eight round it at 4
+/// blocks the same. What the tests of a pit's walls and floors stand on.
+pub(crate) fn pits(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
+    let pit = |x: i32, z: i32| {
+        let c = gen.column(x, z);
+        c.top < c.surface
+    };
+    // Inland only (a sea floor is not a pit of the ground, and nothing of it
+    // morphs): coarse lattice of 128 first, then the fine one of 16 round it.
+    rings(128, 150)
+        .filter(|&(x, z)| is_inland(gen, x, z, 6))
+        .flat_map(|(cx, cz)| {
+            (-64..=64)
+                .step_by(16)
+                .flat_map(move |dz| (-64..=64).step_by(16).map(move |dx| (cx + dx, cz + dz)))
+        })
+        .filter(|&(x, z)| (-1..=1).all(|dz| (-1..=1).all(|dx| pit(x + dx * 4, z + dz * 4))))
+        .take(n)
+        .collect()
+}
+
+/// The ground the tests of coarse risers stand on: a cliff where the world
+/// has one, else the steepest slope that has 40, 20 or 10 blocks of relief
+/// within 64.
+pub(crate) fn mountain(gen: &WorldGen) -> (i32, i32) {
+    cliff(gen, 32, 250, 5)
+        .or_else(|| steep_place(gen, 128, 40))
+        .or_else(|| steep_place(gen, 128, 20))
+        .or_else(|| steep_place(gen, 128, 10))
+        .expect("ground that rises")
+}
+
+/// The two eyes of the acceptance tour, found by rule: on the highest peak
+/// near the origin (`peaks`), and at the foot of the steepest face beside it
+/// (the lowest column within 40 blocks of the most uneven place within 800 of
+/// the peak, on a lattice of 32). Eye height is the ground's and 1.62.
+pub(crate) fn tour_eyes(gen: &WorldGen) -> [[f32; 3]; 2] {
+    let (px, pz) = peaks(gen, 1)[0];
+    let steepest = rings(32, 25)
+        .map(|(dx, dz)| (px + dx, pz + dz))
+        .filter(|&(x, z)| is_inland(gen, x, z, 6))
+        .max_by_key(|&(x, z)| relief(gen, x, z))
+        .expect("ground beside the peak");
+    let foot = (-40..=40)
+        .step_by(8)
+        .flat_map(|dz| {
+            (-40..=40)
+                .step_by(8)
+                .map(move |dx| (steepest.0 + dx, steepest.1 + dz))
+        })
+        .min_by_key(|&(x, z)| gen.surface_height(x, z))
+        .expect("a foot");
+    let eye = |(x, z): (i32, i32)| {
+        [
+            x as f32 + 0.5,
+            gen.surface_height(x, z) as f32 + 1.62,
+            z as f32 + 0.5,
+        ]
+    };
+    [eye((px, pz)), eye(foot)]
+}
+
+/// A pit floor at the top row of a level-0 node whose chunk row is even (so
+/// that its level-1 parent has it in its lower half, as the low flight's
+/// does): five columns in a row along x at one `z`, whose floor is `y`
+/// with `y % 32 == 15` and whose sky sees that floor (a pit under an open
+/// sky). The nearest to the origin by `pits`' lattice. Returns
+/// `(x0, y, z)` for the columns `x0..x0 + 5`.
+pub(crate) fn pit_floor(gen: &WorldGen) -> Option<(i32, i32, i32)> {
+    for (px, pz) in pits(gen, 400) {
+        for z in pz - 24..=pz + 24 {
+            for x0 in px - 24..=px + 24 {
+                let first = gen.column(x0, z);
+                let y = first.top;
+                // In one chunk, an even one along x and an odd one along z:
+                // the low flight's floor was in chunk (22, 0, 5).
+                let (cx, cz) = (x0.div_euclid(16), z.div_euclid(16));
+                if first.top >= first.surface
+                    || y.rem_euclid(32) != 15
+                    || x0.rem_euclid(16) > 11
+                    || cx.rem_euclid(2) != 0
+                    || cz.rem_euclid(2) != 1
+                {
+                    continue;
+                }
+                if (1..5).all(|k| {
+                    let c = gen.column(x0 + k, z);
+                    c.top == y && c.top < c.surface
+                }) {
+                    return Some((x0, y, z));
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod probe {
+    use super::*;
+    #[test]
+    #[ignore]
+    fn probe_continent() {
+        let seed = crate::worldgen::tests::DEFAULT_TEST_SEED;
+        let blocks = crate::worldgen::tests::tree_blocks();
+        let mut kept: Vec<(f64, u64, i32, i32, i32, i32)> = vec![];
+        let (mut dry, mut gentle, mut nopit, mut high) = (0, 0, 0, 0);
+        let n: u64 = std::env::var("CONTINENTS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(300);
+        for k in 0..n {
+            let mix = if k == 0 {
+                0
+            } else {
+                let mut z = k.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                z ^ (z >> 31)
+            };
+            let maps = crate::worldgen::map::maps::Maps::new(seed ^ mix);
+            let gen = WorldGen::with_maps(seed ^ mix, maps);
+            let h0 = gen.surface_height(0, 0);
+            if h0 <= SEA_LEVEL + 2 {
+                continue;
+            }
+            dry += 1;
+            let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+            for dz in (-128..=128).step_by(32) {
+                for dx in (-128..=128).step_by(32) {
+                    let h = gen.surface_height(dx, dz);
+                    lo = lo.min(h);
+                    hi = hi.max(h);
+                }
+            }
+            if hi - lo > 16 {
+                continue;
+            }
+            gentle += 1;
+            if !(-32..=32).step_by(8).all(|dz| {
+                (-32..=32).step_by(8).all(|dx| {
+                    let c = gen.column(dx, dz);
+                    c.top == c.surface
+                })
+            }) {
+                continue;
+            }
+            nopit += 1;
+            let (mut sea, mut tall) = (f64::MAX, i32::MIN);
+            for (x, z) in rings(250, 100) {
+                let h = gen.surface_height(x, z);
+                let d = ((x as f64) * (x as f64) + (z as f64) * (z as f64)).sqrt();
+                if h < SEA_LEVEL {
+                    sea = sea.min(d);
+                }
+                tall = tall.max(h - h0);
+            }
+            if tall < 600 {
+                continue;
+            }
+            high += 1;
+            let trees = (-6..=6)
+                .flat_map(|cz| (-6..=6).map(move |cx| (cx, cz)))
+                .filter(|&(cx, cz)| gen.tree_site(cx, cz, blocks).is_some())
+                .count() as i32;
+            kept.push((sea, mix, h0, hi - lo, tall, trees));
+        }
+        kept.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        eprintln!("of {n} mixes: dry {dry}, gentle {gentle}, no pit {nopit}, mountains {high}");
+        for (sea, mix, h0, relief, tall, trees) in kept.iter().take(12) {
+            eprintln!("mix {mix:#018x}: sea {sea:.0}, start {h0}, relief {relief}, highest {tall} over, trees in 169 chunks {trees}");
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn probe_cliffs() {
+        for seed in [42u64, 0x5EED, 7, 0x005E_ED00_00C0_FFEE] {
+            let gen = WorldGen::with_maps(seed, crate::worldgen::map::maps::Maps::with_rock(seed));
+            let (mut all, mut inland, mut dry, mut first) = (0, 0, 0, None);
+            for (x, z) in rings(16, 400) {
+                let h = gen.surface_height(x, z);
+                let d = (gen.surface_height(x + 1, z) - h).abs();
+                if d >= 5 {
+                    all += 1;
+                    if h > SEA_LEVEL + 6 {
+                        dry += 1;
+                        first.get_or_insert((x, z, d, h));
+                    }
+                    if is_inland(&gen, x, z, 6) {
+                        inland += 1;
+                    }
+                }
+            }
+            eprintln!("seed {seed:#x}: steps>=5 on lattice 16 within 6.4 km: {all}, on dry ground {dry}, inland-6 {inland}; first dry {first:?}");
+        }
+    }
+}

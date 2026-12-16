@@ -2080,12 +2080,10 @@ mod tests {
         assert!(!list.keys().is_empty());
         let pool = MeshPool::new(2, 1);
         pool.pump_regions(&maps);
-        let start = std::time::Instant::now();
+        let mut polls = 0u32;
         while list.done() < list.keys().len() {
-            assert!(
-                start.elapsed().as_secs() < 60,
-                "the workers did not finish the list"
-            );
+            polls += 1;
+            assert!(polls < 3000, "the workers did not finish the list");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert_eq!(maps.made_by_others(), 0);
@@ -2667,9 +2665,10 @@ mod tests {
         let registry = test_registry();
         let mut pool = MeshPool::new(1, 1);
         pool.help_offers().offer(&hook);
-        let start = std::time::Instant::now();
+        let mut polls = 0u32;
         while calls.load(Ordering::SeqCst) < 2 {
-            assert!(start.elapsed().as_secs() < 10, "the worker never helped");
+            polls += 1;
+            assert!(polls < 2000, "the worker never helped");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let before = calls.load(Ordering::SeqCst);
@@ -2681,11 +2680,10 @@ mod tests {
             TerrainBlocks::from_registry(&registry),
         );
         let mut done = false;
+        polls = 0;
         while !done {
-            assert!(
-                start.elapsed().as_secs() < 10,
-                "the node waited for the endless help"
-            );
+            polls += 1;
+            assert!(polls < 5000, "the node waited for the endless help");
             done = !pool.poll().is_empty();
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
@@ -2717,9 +2715,10 @@ mod tests {
         let pool = MeshPool::new(1, 1);
         let offers = pool.help_offers();
         offers.offer(&far);
-        let start = std::time::Instant::now();
+        let mut polls = 0u32;
         while log.lock().unwrap().len() < 3 {
-            assert!(start.elapsed().as_secs() < 10, "no far help");
+            polls += 1;
+            assert!(polls < 5000, "no far help");
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         let left = Arc::new(AtomicUsize::new(3));
@@ -2736,8 +2735,10 @@ mod tests {
             })
         };
         offers.offer_first(&regions);
+        polls = 0;
         while left.load(Ordering::SeqCst) > 0 {
-            assert!(start.elapsed().as_secs() < 10, "the regions were not made");
+            polls += 1;
+            assert!(polls < 5000, "the regions were not made");
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         stop.store(1, Ordering::SeqCst);
@@ -2781,9 +2782,10 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let before = calls.load(Ordering::SeqCst);
-        let start = std::time::Instant::now();
+        let mut polls = 0u32;
         while calls.load(Ordering::SeqCst) < before + 10 {
-            assert!(start.elapsed().as_secs() < 10, "the helpers stopped");
+            polls += 1;
+            assert!(polls < 5000, "the helpers stopped");
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         stop.store(true, Ordering::SeqCst);
