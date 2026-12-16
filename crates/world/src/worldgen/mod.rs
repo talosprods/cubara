@@ -1159,7 +1159,7 @@ impl WorldGen {
                 for row in y..y + v {
                     let n = faces(c, row);
                     if pick < n {
-                        return Some(self.material_at(x, row, z, c.surface, blocks));
+                        return Some(self.material_at(x, row, z, c.surface, c.water.is_some(), blocks));
                     }
                     pick -= n;
                 }
@@ -1187,7 +1187,7 @@ impl WorldGen {
                         let tall = (c.top - n).max(0) as u64;
                         if pick < tall {
                             let depth = pick as i32;
-                            return Some(self.material_at(x, c.top - depth, z, c.surface, blocks));
+                            return Some(self.material_at(x, c.top - depth, z, c.surface, c.water.is_some(), blocks));
                         }
                         pick -= tall;
                     }
@@ -1203,7 +1203,7 @@ impl WorldGen {
         let at = covered
             .partition_point(|c| c.top < row)
             .min(covered.len() - 1);
-        Some(self.material_at(x, row, z, covered[at].surface, blocks))
+        Some(self.material_at(x, row, z, covered[at].surface, covered[at].water.is_some(), blocks))
     }
 
     /// The block a coarse cell's top wears, its top face being most of what
@@ -1240,7 +1240,7 @@ impl WorldGen {
         };
         match self.from_above(x + c.at[0] as i32, z + c.at[1] as i32, column, blocks) {
             Some(floor) => floor,
-            None => self.material_at(x, top, z, top, blocks),
+            None => self.material_at(x, top, z, top, c.water.is_some(), blocks),
         }
     }
 
@@ -1295,16 +1295,16 @@ impl WorldGen {
         top: i32,
         blocks: Option<TerrainBlocks>,
     ) -> (GroundLayer, f32) {
-        let mut columns: Vec<(i32, i32, i32, i32)> = Self::sample_columns(x0, z0, w, n)
+        let mut columns: Vec<(i32, i32, i32, i32, bool)> = Self::sample_columns(x0, z0, w, n)
             .map(|(x, z)| {
                 let column = self.column(x, z);
-                (column.top, z, x, column.surface)
+                (column.top, z, x, column.surface, column.water_top.is_some())
             })
             .collect();
         let grows = blocks.map_or(0, |blocks| {
             columns
                 .iter()
-                .filter(|&&(floor, z, x, surface)| {
+                .filter(|&&(floor, z, x, surface, _)| {
                     // `column`'s top is under its surface exactly where a
                     // cave has carved the surface block away (`pit_floor`).
                     self.tree_may_grow(x, z, surface, floor < surface, blocks)
@@ -1313,8 +1313,8 @@ impl WorldGen {
         });
         let share = grows as f32 / columns.len() as f32;
         columns.sort_unstable();
-        let (floor, _, _, surface) = columns[self.top_pick(x0, z0, top, columns.len())];
-        (Self::layer_at(surface, floor), share)
+        let (floor, _, _, surface, wet) = columns[self.top_pick(x0, z0, top, columns.len())];
+        (Self::layer_at(surface, wet, floor), share)
     }
 
     /// What level 0 shows from directly above `column`, the column at
@@ -1335,7 +1335,7 @@ impl WorldGen {
         blocks: TerrainBlocks,
     ) -> Option<BlockId> {
         (column.top < column.surface)
-            .then(|| self.material_at(x, column.top, z, column.surface, blocks))
+            .then(|| self.material_at(x, column.top, z, column.surface, column.water_top.is_some(), blocks))
     }
 
     /// The column at `(x, z)` as every level of detail reads it
@@ -1546,7 +1546,7 @@ impl WorldGen {
                     .columns
                     .partition_point(|c| c.top < row)
                     .min(cell.columns.len() - 1);
-                self.material_at(x, row, z, cell.columns[under].surface, blocks)
+                self.material_at(x, row, z, cell.columns[under].surface, cell.columns[under].water.is_some(), blocks)
             }
             Level0::Ground | Level0::Air => BlockId::AIR,
         }
@@ -1773,9 +1773,9 @@ impl WorldGen {
     /// a coarse riser, a far quad's top and the trees (which grow on the
     /// block the oak grows on, [`tree_may_grow`](Self::tree_may_grow)) all
     /// read it. Sand and gravel are #365's.
-    pub fn layer_at(surface: i32, y: i32) -> GroundLayer {
+    pub fn layer_at(surface: i32, wet: bool, y: i32) -> GroundLayer {
         match Self::ground_layer(surface - y) {
-            GroundLayer::Surface if Self::water_top(surface).is_some() => GroundLayer::Soil,
+            GroundLayer::Surface if wet => GroundLayer::Soil,
             layer => layer,
         }
     }
@@ -2132,7 +2132,7 @@ impl WorldGen {
                 for (d, [dx, dz]) in GROUND_DIRECTIONS.into_iter().enumerate() {
                     let below = near[(1 + dz) as usize][(1 + dx) as usize];
                     for y in below + 1..=h {
-                        out.sides[d][Self::layer_at(own.surface, y) as usize] += 1.0;
+                        out.sides[d][Self::layer_at(own.surface, own.water_top.is_some(), y) as usize] += 1.0;
                         let ao = if dx != 0 {
                             cubara_voxel::face_ao_of(&solid, 0, 1, 2, x + dx, y, z)
                         } else {
@@ -2197,8 +2197,16 @@ impl WorldGen {
     /// not near the surface except at the rare mouth where a tunnel
     /// breaches it, and a breach is exactly where grass at a cave wall
     /// would be correct anyway).
-    fn material_at(&self, x: i32, y: i32, z: i32, surface: i32, blocks: TerrainBlocks) -> BlockId {
-        match Self::layer_at(surface, y) {
+    fn material_at(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+        surface: i32,
+        wet: bool,
+        blocks: TerrainBlocks,
+    ) -> BlockId {
+        match Self::layer_at(surface, wet, y) {
             GroundLayer::Surface => blocks.grass,
             GroundLayer::Soil => blocks.soil,
             GroundLayer::Stone => self.ore_or(x, y, z, blocks.stone, blocks.ores),
@@ -2222,6 +2230,7 @@ impl WorldGen {
             self.level0(x, y, z, own, &self.beside(x, z)),
             [x, y, z],
             surface,
+            own.water.is_some(),
             blocks,
         )
     }
@@ -2233,10 +2242,11 @@ impl WorldGen {
         cell: Level0,
         [x, y, z]: [i32; 3],
         surface: i32,
+        wet: bool,
         blocks: TerrainBlocks,
     ) -> Option<BlockId> {
         match cell {
-            Level0::Ground | Level0::Sealed => Some(self.material_at(x, y, z, surface, blocks)),
+            Level0::Ground | Level0::Sealed => Some(self.material_at(x, y, z, surface, wet, blocks)),
             Level0::Water => Some(blocks.water),
             Level0::Air => None,
         }
@@ -2446,7 +2456,7 @@ impl WorldGen {
             };
             let own = surfaces[lz + 1][lx + 1];
             let cell = this.level0(x, y, z, own, &beside);
-            this.block_of(cell, [x, y, z], own.surface, blocks)
+            this.block_of(cell, [x, y, z], own.surface, own.water.is_some(), blocks)
                 .unwrap_or(BlockId::AIR)
         })
     }

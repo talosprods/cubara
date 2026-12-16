@@ -311,7 +311,9 @@ impl WorldGen {
         blocks: TerrainBlocks,
     ) -> bool {
         blocks.oak.is_some_and(|oak| {
-            !carved && self.material_at(x, surface, z, surface, blocks) == oak.grows_on
+            !carved
+                && self.ground_at(x, z).water.is_none()
+                && self.material_at(x, surface, z, surface, false, blocks) == oak.grows_on
         })
     }
 }
