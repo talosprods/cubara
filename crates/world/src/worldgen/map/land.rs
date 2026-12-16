@@ -13,8 +13,8 @@
 //! is decided once per [`LandField`] and remembered, because the decision costs
 //! a few hundred samples of the field.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 use super::gradient::gradient_noise;
 use super::hashing::{hash, hi01, lo01};
@@ -29,15 +29,15 @@ const GAIN: f64 = 0.48;
 
 /// The land field of one seed, with the inland-sea cells it has decided so far.
 ///
-/// Not `Sync`: the remembered cells are a private accelerator of one
-/// computation (§3 -- it could be empty at any time and the answers would be the
-/// same). Each worker makes its own.
+/// The remembered cells are a private accelerator behind a mutex (§3): it could
+/// be empty at any time and every answer would be the same, so any number of
+/// threads may share one field.
 pub struct LandField {
     seed: u64,
     /// The rule's disc: how many 16.4 km steps (a circle of this many) must lie
     /// on land around an inland sea's centre.
     disc_steps: i64,
-    inland: RefCell<BTreeMap<(i64, i64), Option<InlandSea>>>,
+    inland: Mutex<BTreeMap<(i64, i64), Option<InlandSea>>>,
 }
 
 /// An inland sea: centre and radius in km.
@@ -60,7 +60,7 @@ impl LandField {
         Self {
             seed,
             disc_steps: steps,
-            inland: RefCell::new(BTreeMap::new()),
+            inland: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -95,9 +95,9 @@ impl LandField {
     /// The inland sea of cell `(i, j)`, if the rule puts one there.
     ///
     /// The rule: a centre jittered inside the cell, a radius of 22 to 38 km, and
-    /// the whole disc of about 180 km around the centre on land.
+    /// the whole disc of about 100 km (`INLAND_DISC_STEPS`) around the centre on land.
     pub fn inland_sea(&self, i: i64, j: i64) -> Option<InlandSea> {
-        if let Some(found) = self.inland.borrow().get(&(i, j)) {
+        if let Some(found) = self.inland.lock().unwrap().get(&(i, j)) {
             return *found;
         }
         let h = hash(self.seed + 98, i, j);
@@ -122,7 +122,7 @@ impl LandField {
             cz,
             radius: 22.0 + 16.0 * lo01(h >> 7),
         });
-        self.inland.borrow_mut().insert((i, j), found);
+        self.inland.lock().unwrap().insert((i, j), found);
         found
     }
 

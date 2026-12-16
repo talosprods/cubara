@@ -25,6 +25,7 @@
 //! - [`steepness`]: the one function the climb asks, here the plain land;
 //! - [`climb`]: the shortest-path search, an integer key, twice per level;
 //! - [`basin`]: closed basins and the order-keeping deepening;
+//! - [`maps`]: the value the game holds (part 2);
 //! - [`region`]: a region of 64 x 64 nodes and the builder that makes it from its
 //!   parent regions.
 //!
@@ -42,14 +43,17 @@
 //! frame.
 
 pub mod basin;
+pub mod cache;
 pub mod check;
 pub mod climb;
 pub mod edges;
 pub mod gradient;
+pub mod ground;
 pub mod hashing;
 pub mod land;
 pub mod lattice;
 pub mod level;
+pub mod maps;
 pub mod node;
 pub mod provisional;
 pub mod region;
@@ -57,6 +61,8 @@ pub mod river_line;
 pub mod seeds;
 pub mod steepness;
 
+#[cfg(test)]
+mod maps_tests;
 #[cfg(test)]
 mod tests;
 
