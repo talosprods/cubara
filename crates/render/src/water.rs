@@ -150,6 +150,42 @@ pub fn alpha_at(distance: f32, join: Option<f32>) -> f32 {
     WATER_ALPHA + (1.0 - WATER_ALPHA) * toward_join
 }
 
+/// How opaque water is where the view runs `path` blocks through it
+/// (issue #341): [`WATER_ALPHA`] at a path of 0 -- the look of a shore, the
+/// owner's -- rising linearly to 1 at [`UNDER_WATER_SIGHT`], the distance one
+/// sees under water (one constant, not two), and 1 from there on, so deep
+/// water is closed and nothing behind it shows through. `water.wgsl`'s
+/// fragment stage, on the CPU. The far terrain's water is opaque, so at 1
+/// the near water is that colour and the two meet without another rule.
+pub fn path_alpha(path: f32) -> f32 {
+    WATER_ALPHA + (1.0 - WATER_ALPHA) * (path / UNDER_WATER_SIGHT).clamp(0.0, 1.0)
+}
+
+/// The way the view runs through water at one pixel, in blocks along the
+/// ray: the water's surface fragment is at view depth `surface`, what the
+/// scene's depth holds behind it at `scene` (both in blocks along the view
+/// axis, [`crate::render`]'s depth constants undo the buffer's value), and
+/// `ray_scale` is `sqrt(1 + x^2 + y^2)` of the pixel's off-axis tangents,
+/// which turns a distance along the axis into one along the ray.
+/// `water.wgsl` computes the same from the pixel.
+pub fn view_path(scene: f32, surface: f32, ray_scale: f32) -> f32 {
+    (scene - surface).max(0.0) * ray_scale
+}
+
+/// The opacity the fragment of a water surface is drawn with: the larger of
+/// [`alpha_at`] (the far terrain's join, per vertex) and [`path_alpha`] of
+/// the way through. `path` is `None` for a frame whose eye is in water: what
+/// is behind the surface seen from under it is air, so the way behind the
+/// fragment says nothing and the surface keeps [`alpha_at`]'s alone (the
+/// view under water, #341 decision 5/7, does not move).
+pub fn alpha_through(distance: f32, join: Option<f32>, path: Option<f32>) -> f32 {
+    let near = alpha_at(distance, join);
+    match path {
+        Some(path) => near.max(path_alpha(path)),
+        None => near,
+    }
+}
+
 /// `water.wgsl`'s pipeline constants: `mesh` is the mesh pipeline's
 /// ([`crate::render::mesh_pipeline_constants`]) -- the same light, fog and
 /// viewport -- less the ambient-occlusion floor, which water has none of,
@@ -164,6 +200,7 @@ pub fn pipeline_constants(
         .chain([
             ("water_layer", water_layer as f64),
             ("water_alpha", WATER_ALPHA as f64),
+            ("water_sight", UNDER_WATER_SIGHT as f64),
             ("uw_haze", 0.0),
         ])
         .collect()
@@ -745,14 +782,51 @@ impl WaterArena {
     }
 }
 
+/// The layout of the water pass's one extra group: the scene's depth, bound
+/// as a texture while the pass attaches it read-only (group 3 of
+/// `water.wgsl`). A depth texture is read by `textureLoad`, never filtered.
+pub(crate) fn depth_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("water-scene-depth-bgl"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        }],
+    })
+}
+
+/// The bind group of the scene's depth view for [`depth_bind_group_layout`]:
+/// remade wherever the depth buffer is.
+pub(crate) fn depth_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    depth: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("water-scene-depth"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(depth),
+        }],
+    })
+}
+
 /// `water.wgsl`'s shader module and pipeline layout: built once, like the
-/// mesh pipeline's, and the same three groups -- the frame, an arena's
-/// origins, the block textures.
+/// mesh pipeline's, and the same groups -- the frame, an arena's origins,
+/// the block textures -- and the scene's depth (the water pass's own).
 pub(crate) fn build_water_shader_and_layout(
     device: &wgpu::Device,
     camera_bgl: &wgpu::BindGroupLayout,
     origins_bgl: &wgpu::BindGroupLayout,
     textures_bgl: &wgpu::BindGroupLayout,
+    depth_bgl: &wgpu::BindGroupLayout,
 ) -> (wgpu::ShaderModule, wgpu::PipelineLayout) {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("water-shader"),
@@ -760,7 +834,12 @@ pub(crate) fn build_water_shader_and_layout(
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("water-layout"),
-        bind_group_layouts: &[Some(camera_bgl), Some(origins_bgl), Some(textures_bgl)],
+        bind_group_layouts: &[
+            Some(camera_bgl),
+            Some(origins_bgl),
+            Some(textures_bgl),
+            Some(depth_bgl),
+        ],
         immediate_size: 0,
     });
     (shader, layout)
@@ -1111,6 +1190,48 @@ mod tests {
         // No far terrain to meet: the same water at any distance.
         assert_eq!(join_uniform(None), [0.0; 4]);
         assert_eq!(alpha_at(4000.0, None), WATER_ALPHA);
+    }
+
+    #[test]
+    fn the_opacity_grows_with_the_way_through_the_water_and_is_whole_at_the_sight() {
+        // Today's look at no way through; whole from the sight on.
+        assert_eq!(path_alpha(0.0), WATER_ALPHA);
+        assert_eq!(path_alpha(UNDER_WATER_SIGHT), 1.0);
+        assert_eq!(path_alpha(200.0), 1.0);
+        assert_eq!(path_alpha(5000.0), 1.0);
+        // Linear in between, and never falling.
+        assert!((path_alpha(24.0) - (WATER_ALPHA + 1.0) / 2.0).abs() < 1e-6);
+        let mut last = 0.0;
+        for p in 0..=60 {
+            let a = path_alpha(p as f32);
+            assert!(a >= last);
+            last = a;
+        }
+        // A negative path (a depth that is not behind) is no path.
+        assert_eq!(path_alpha(-3.0), WATER_ALPHA);
+    }
+
+    #[test]
+    fn the_way_through_is_the_depth_behind_the_surface_along_the_ray() {
+        assert_eq!(view_path(30.0, 10.0, 1.0), 20.0);
+        assert!((view_path(30.0, 10.0, 1.25) - 25.0).abs() < 1e-6);
+        // Nothing behind (the scene is nearer): no way through.
+        assert_eq!(view_path(5.0, 10.0, 1.0), 0.0);
+    }
+
+    #[test]
+    fn the_surface_takes_the_larger_of_the_joins_opacity_and_the_paths() {
+        let join = Some(1024.0);
+        // Near, shallow: today's.
+        assert_eq!(alpha_through(10.0, join, Some(0.0)), WATER_ALPHA);
+        // Near, deep: the path's.
+        assert_eq!(alpha_through(10.0, join, Some(60.0)), 1.0);
+        // Far over a shallow bed: the join's, not lowered by the path.
+        assert_eq!(alpha_through(1024.0, join, Some(1.0)), 1.0);
+        // The eye in water: the way behind says nothing, the surface keeps
+        // today's alone.
+        assert_eq!(alpha_through(10.0, join, None), WATER_ALPHA);
+        assert_eq!(alpha_through(10.0, None, None), WATER_ALPHA);
     }
 
     #[test]
