@@ -344,34 +344,7 @@ impl InventoryPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// **`count` seeded screens, `(width, height)`**: a height in
-    /// 180..=2160 and an aspect from square to 32:9, each uniform, the width
-    /// clamped to 320..=7680 -- and the first two the corners (the smallest
-    /// screen, the widest tallest one), so every run has them. The same
-    /// `seed` gives the same screens; a failing test prints both. Ranges
-    /// chosen, not derived (the issue's "from 360p to a 4K super-ultrawide",
-    /// widened a notch each way).
-    fn sweep(count: usize, seed: u64) -> Vec<(u32, u32)> {
-        let mut s = seed | 1;
-        let mut next = move || {
-            s ^= s << 13;
-            s ^= s >> 7;
-            s ^= s << 17;
-            (s >> 11) as f64 / (1u64 << 53) as f64
-        };
-        let random = std::iter::repeat_with(move || {
-            let height = (180.0 + next() * (2160.0 - 180.0)).round() as u32;
-            let aspect = 1.0 + next() * (32.0 / 9.0 - 1.0);
-            let width = (height as f64 * aspect).round() as u32;
-            (width.clamp(320, 7680), height)
-        });
-        [(320, 180), (7680, 2160)]
-            .into_iter()
-            .chain(random)
-            .take(count)
-            .collect()
-    }
+    use crate::ui::tests::sweep;
 
     #[test]
     fn the_furnace_panel_has_three_slots_that_do_not_overlap_the_inventory() {
