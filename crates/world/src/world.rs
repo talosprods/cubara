@@ -714,6 +714,37 @@ impl WorldSnapshot {
         self.is_sky_under(node, blocks, |min, max| maps.surface_bound_known(min, max))
     }
 
+    /// **The lowest and the highest block the land may show over the columns of
+    /// `node`**, by what is made already: from as deep as a coarse cell is
+    /// carved under the lowest its ground can be, to the top of the tallest
+    /// tree on the highest. All there is where a region is not made yet.
+    pub fn known_land(&self, node: NodeKey, blocks: TerrainBlocks) -> (i32, i32) {
+        let maps = self.worldgen.maps();
+        self.land_under(node, blocks, |min, max| maps.surface_bound_known(min, max))
+            .unwrap_or((i32::MIN, i32::MAX))
+    }
+
+    /// [`known_land`](Self::known_land) where the ground over an area lies
+    /// within `bound`.
+    fn land_under(
+        &self,
+        node: NodeKey,
+        blocks: TerrainBlocks,
+        bound: impl FnOnce([i32; 2], [i32; 2]) -> Option<(i32, i32)>,
+    ) -> Option<(i32, i32)> {
+        let o = node.world_origin();
+        let size = Chunk::SIZE as i32 * node.extent_chunks();
+        // The lowest and highest the ground can be over the node's own columns,
+        // from the maps' bound for that area (#350 decision 7); cheap against
+        // the node's cells, and what a mountain's air above it is told apart by.
+        let (low, high) = bound([o[0], o[2]], [o[0] + size - 1, o[2] + size - 1])?;
+        let surface = |ground: i32| crate::SEA_LEVEL + ground.div_euclid(256);
+        Some((
+            WorldGen::lowest_shown_under(surface(low)),
+            WorldGen::highest_generated_over(surface(high) + 1, blocks),
+        ))
+    }
+
     /// Whether `node` is air for certain where the ground over an area lies
     /// within `bound`; `false` where that is not known.
     fn is_sky_under(
@@ -724,15 +755,8 @@ impl WorldSnapshot {
     ) -> bool {
         let o = node.world_origin();
         let size = Chunk::SIZE as i32 * node.extent_chunks();
-        // The highest the ground can be over the node's own columns, from the
-        // maps' bound for that area (#350 decision 7); cheap against the
-        // node's cells, and what a mountain's air above it is told apart by.
-        let Some((_, ground)) = bound([o[0], o[2]], [o[0] + size - 1, o[2] + size - 1]) else {
-            return false;
-        };
-        let top =
-            WorldGen::highest_generated_over(crate::SEA_LEVEL + ground.div_euclid(256) + 1, blocks);
-        if o[1] <= top {
+        let land = self.land_under(node, blocks, bound);
+        if land.is_none_or(|(_, top)| o[1] <= top) {
             return false;
         }
         !self
@@ -1042,11 +1066,19 @@ mod tests {
             "{sky} of sky, {leaves} over ground"
         );
 
-        // A tower of one block, as high as one may build and lower: no node
-        // that holds it is sky, at any level, and one beside it still is.
+        // A tower of one block, in the lowest known sky over a column and as
+        // high as one may build: no node that holds it is sky, at any level,
+        // and one over it still is.
         let (x, z) = (grown.0 * 16 + 5, grown.1 * 16 + 9);
-        for up in [120, 1_500] {
-            let y = world.surface_height(x, z) + up;
+        let ground = world.surface_height(x, z);
+        let known = |y: i32| {
+            let at = ChunkCoord::from_block(x, y, z);
+            world.is_known_sky(NodeKey::containing(at, 0), blocks)
+        };
+        let lowest = (ground..ground + 400).step_by(16).find(|&y| known(y));
+        let lowest = lowest.expect("sky within 400 blocks of the ground");
+        for y in [lowest, ground + 1_500] {
+            let up = y - ground;
             let at = ChunkCoord::from_block(x, y, z);
             assert!(world.is_known_sky(NodeKey::containing(at, 0), blocks));
             world.set_block(x, y, z, blocks.stone);

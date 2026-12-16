@@ -2155,6 +2155,14 @@ impl WorldGen {
         highest.max(HIGHEST_WATER)
     }
 
+    /// The lowest block of the land a coarse node shows over an area whose
+    /// surface is no lower than `surface`: as deep as its caves are carved
+    /// ([`DISTANT_CAVE_DEPTH`]). Under it there is rock, but for the caves of
+    /// level 0 and the deepest pits.
+    pub fn lowest_shown_under(surface: i32) -> i32 {
+        surface - DISTANT_CAVE_DEPTH
+    }
+
     pub fn terrain_block_at(
         &self,
         x: i32,

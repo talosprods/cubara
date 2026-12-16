@@ -895,9 +895,9 @@ fn the_jobs_share_their_fits() {
         read(0);
     }
     assert_eq!(fits.made(), 8);
-    // The ninth: the quarter used longest ago goes (1 and 2), not 0.
+    // The ninth: the ones used longest ago go (1, 2 and 3), not 0.
     read(8);
-    (3..=8).chain([0]).for_each(read);
+    (4..=8).chain([0]).for_each(read);
     assert_eq!(fits.made(), 9);
     read(1);
     assert_eq!(fits.made(), 10);

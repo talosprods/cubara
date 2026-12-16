@@ -1596,7 +1596,8 @@ changes pay for it, none of them specific to the near field:
   swap first; then the rest nearest first. By distance alone a swap waited
   behind the air, rock and new ground a search also asked for, much of it
   nearer than the ring edges where the swaps are, and its eight children
-  were spread over the batch.
+  were spread over the batch. (§9.31 turned the two round: new ground first,
+  now that a search asks for no air; a swap's nodes are still together.)
 - **The visibility search answers its neighbours in place**
   (`visibility::Index::neighbours`, no allocation per step): a search is 24%
   faster, 43 ms toward the peak where main's takes 49.
@@ -6780,7 +6781,8 @@ over most of the view meanwhile (§9.26 gives main's overlap at 2 km).
    side -- most of why a standing jump at 1.5 km showed the far terrain
    in front of drawn voxels in 230 of 397 frames. Now the box starts at the
    voxels' box and each missing node (the undrawn nodes the search sees and
-   the ones it could not see through, `SearchDone::unknown`) cuts it on the
+   the undrawn ones a wall may hide from it, `SearchDone::behind`, §9.31)
+   cuts it on the
    one axis, among those it lies beside the core on, where it is furthest
    from the camera's node, the side going in to its near edge rounded down
    to `FRONTIER_STEP`. The core is the hole as it is, or the camera's node;
@@ -6855,6 +6857,69 @@ derived), and one in
 which the camera walks on (`a_camera_that_walks_on_after_a_jump_is_not_left_behind_a_veil`,
 which went red under variants A and B); `Row::near_veiled` counts the veiled
 nodes within eight chunks of the eye.
+
+### 9.31 A fast flight keeps the blocks round it ([#465](../../issues/465), [#454](../../issues/454))
+
+**What was wrong.** A flight at 125 blocks a second on the M3 lost its near
+blocks within half a minute: first the far terrain stood in front of drawn
+voxels, then there was no far hole at all, and the land round the eye was the
+far terrain's. The eight-core machine is no exception: how fast a camera may
+fly is a share of what the workers make, so a slower machine meets the same
+at the game's own flying speed. Four things did it, each found by a line a
+second of what the streamer had, asked and drew.
+
+1. *The queue was worked in the order asked.* Behind a moving eye it was a
+   queue of what had been near. The pool sorts its waiting jobs from where
+   the eye is now (`MeshPool::set_eye`, `mesh::job_order`), and a job nobody
+   asks for any more leaves the queue (`MeshPool::cancel`).
+2. *Most of what was asked for was empty air.* A search looks through a node
+   only once it is known what it joins, so every node of sky was a job. Where
+   the maps know the land under a node and the node lies over it, over its
+   trees and over its water, it is known for air without one
+   (`WorldSnapshot::is_known_sky`): never where an edit put a block, never by
+   making a region.
+3. *New ground waited behind swaps.* Now ground nothing is drawn of comes
+   first, nearest first, and then the swaps, one after another
+   (`mesh::job_order`). A late swap is a moment of coarser ground; late new
+   ground is a hole, or the far terrain in its place. Swaps came first since
+   #451 because an answer's new ground was mostly air; that is point 2.
+4. *The hole waited for a moment that never came.* A strip was handed over
+   once every node seen anywhere was drawn and no search was due. The hole
+   takes it a side at a time, a coarsest node at a time (`into_strip`,
+   `grow_frontier` on that grid), as far as the voxels draw it.
+
+**When ground counts as drawn.** The hole may take ground only where
+everything that may show there is drawn: after it, nothing else draws it.
+What the search sees is easy. What it does not see is hidden, unless it lies
+behind a *wall*: a node the search stopped at because nothing is known of it
+yet. A flight always has some, as each crossing brings new ground into sight.
+
+The walls used to hold the hole: each held the sides it may hide ground past.
+At 125 blocks a second 12 to 55 of them were on their way to the workers at
+any moment, with nearly everything seen drawn, and the hole lost eight chunks
+of its lead at each step of the box until the eye had left it. What holds the
+hole now is the ground itself (`SearchDone::behind`): the nodes of the
+render distance that the search did not see, that may hold some of the land
+(`WorldSnapshot::known_land`: from as deep as a coarse node's caves are
+carved to the tallest tree or the water), and that lie behind some wall
+(`visibility::may_lie_behind`: a search never turns back on an axis, so it
+can tell). They count as missing until they are drawn, and those the hole's
+next step needs are asked for, seen or not (`NodeStreaming::ahead`) -- one
+coarsest node further out on every side, which in a flight is the row ahead.
+Caves deeper down do not count: the far terrain has no more of those than
+the voxels that are not there.
+
+**A camera that leaves the hole** is no jump: the box opens round it again,
+and nothing is hidden or given back (`far_outrun`, rule 4 of §9.30). Where
+the hole cannot follow it because ground between the two is missing, it
+starts over round the camera.
+
+**The maps' fits are shared** (`worldgen::map::fits`). A mesh job read a
+tile of the ground's lattice and fitted it anew for itself: 37% of all the
+workers' time at 125 blocks a second, as neighbouring nodes, their parents
+and their trees read the same ground. The fits are kept in patches of 64 x 64
+blocks, the least recently used dropped, and made once, by whoever asks
+first.
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 

@@ -1051,22 +1051,38 @@ struct MeshJob {
     /// worker re-deriving it from the registry per node -- which is what this
     /// used to do, and which also had no way to know about structures.
     blocks: TerrainBlocks,
-    /// The drawn node that stays until this one is meshed, if there is one:
-    /// such a job comes before ground nothing waits for.
+    /// The drawn node that stays until this one is meshed, if there is one
+    /// ([`job_order`]).
     waits: Option<NodeKey>,
     /// Which request this is -- see `MeshPool::in_flight`.
     ticket: u64,
 }
 
-/// **The order mesh jobs are worked in**, for an eye in chunk `eye`: what a
-/// drawn node `waits` for before it can go, one such swap after another, the
-/// nearest first; then the rest, nearest first. The one place it is decided
+/// **The order mesh jobs are worked in**, for an eye in chunk `eye`: ground
+/// nothing is drawn of first, nearest first; then what replaces a drawn node
+/// -- its parent or its own place, drawn at another level (`waits`) -- one
+/// such swap after another, the nearest first. The one place it is decided
 /// (Rule 5): the pool takes its jobs by it ([`MeshPool`]), and a measurement
 /// asks it what the game would do.
+///
+/// `waits` is the drawn node that cannot go before `node` is there: the one
+/// it replaces, or one beside it, which stays until there is ground to see
+/// past it. The latter is ground nothing is drawn of, as far off as the node
+/// that waits for it.
+///
+/// **Why new ground comes first**: a swap that is late is a moment of coarser
+/// or finer ground, and new ground that is late is a hole, or the far terrain
+/// standing in for it. The swaps used to come first, as an answer's new
+/// ground was mostly air to look through, and nearer than the swaps; the
+/// search looks through air by itself now (`WorldSnapshot::is_known_sky`).
+/// What is left is little -- in a flight at 125 blocks a second a fifth of
+/// the work -- and behind the swaps it did not come at all: the row of nodes
+/// ahead was still waiting when the eye flew over it (2026-12-16).
 pub fn job_order(node: NodeKey, waits: Option<NodeKey>, eye: ChunkCoord) -> impl Ord {
     let swap = waits.unwrap_or(node);
+    let replaces = waits.is_some_and(|w| w == node || w == node.parent());
     (
-        waits.is_none(),
+        replaces,
         node_dist_sq(swap, eye),
         swap,
         node_dist_sq(node, eye),
@@ -1363,8 +1379,7 @@ impl MeshPool {
     }
 
     /// [`request`](Self::request) several at once, each with the drawn node
-    /// that waits for it, if there is one -- that stays until this one is
-    /// meshed: it goes before ground nothing waits for ([`job_order`]). One
+    /// that stays until it is meshed, if there is one ([`job_order`]). One
     /// lock and one wake for all of them: a search asks for a thousand.
     pub fn request_all(
         &mut self,
@@ -3115,10 +3130,10 @@ mod tests {
         assert_eq!(all_of(&mut pool), [at(20), at(15), at(10), at(5), at(0)]);
     }
 
-    /// What a drawn node waits for comes before ground nothing waits for,
+    /// Ground nothing is drawn of comes before what replaces a drawn node,
     /// however near that is: the one order there is ([`job_order`]).
     #[test]
-    fn what_a_drawn_node_waits_for_is_worked_before_new_ground() {
+    fn new_ground_is_worked_before_what_replaces_a_drawn_node() {
         use std::sync::atomic::Ordering;
         let world = Arc::new(World::new().snapshot());
         let registry = test_registry();
@@ -3126,11 +3141,16 @@ mod tests {
         let at = |x: i32| NodeKey::new(0, [x, 300, 0]);
         let (mut pool, go) = pool_at_rest();
         pool.set_eye(ChunkCoord::new(0, 300, 0));
-        let held = at(12).parent();
-        let asked = [(at(1), None), (at(12), Some(held)), (at(2), None)];
+        let asked = [
+            (at(1), Some(at(1).parent())), // it split
+            (at(12), None),
+            (at(2), Some(at(2))), // its children merged
+            (at(9), Some(at(8))), // beside one that waits for it
+            (at(11), None),
+        ];
         pool.request_all(&world, &registry, &zero_layer(), asked, blocks);
         go.store(true, Ordering::SeqCst);
-        assert_eq!(all_of(&mut pool), [at(12), at(1), at(2)]);
+        assert_eq!(all_of(&mut pool), [at(9), at(11), at(12), at(1), at(2)]);
     }
 
     /// Cancel a node, then ask for it again against a newer world: what comes
