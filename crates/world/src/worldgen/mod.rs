@@ -536,7 +536,13 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 ///
 /// **4** (block 3.1, issue #340): water stands in every column below
 /// [`SEA_LEVEL`], and a cave cell beside it is sealed.
-pub const WORLDGEN_VERSION: u32 = 4;
+///
+/// **5** (issue #350): the ground is the maps' (coasts, ranges, rivers),
+/// not the noise of the old height field, and the maps of a world are made
+/// from its seed mixed with [`CONTINENT_SEED_MIX`]: every column of every
+/// seed changes. An old save would load into new land, its buildings in the
+/// air or under the ground, so the game sets it aside and starts afresh.
+pub const WORLDGEN_VERSION: u32 = 5;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
 /// ([`WorldGen::cell_top`]; issue #423). **A measurement switch, not a
@@ -4981,7 +4987,8 @@ pub(crate) mod tests {
             }
         }
         assert!(water > 100, "only {water} water cells in the pinned chunks");
-        assert_eq!(hash, 0x5b74_8ea9_009c_a72d, "the water pin: {hash:#018x}");
+        // 0x5b74_8ea9_009c_a72d before #350: the maps' coast, and the mix's.
+        assert_eq!(hash, 0x80be_c620_ad93_3d8e, "the water pin: {hash:#018x}");
     }
 
     #[test]

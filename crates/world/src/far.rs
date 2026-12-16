@@ -2572,16 +2572,25 @@ pub(crate) mod tests {
         assert_eq!(b.grown_across(-10.0), None, "z shrinks to nothing");
     }
 
+    /// **Four of the twelve moved with #350** (the eyes at y 400 and 450, at
+    /// both radii; the other eight are as they were): old (1351,
+    /// 0x5eb0a082c904d27f), (1342, 0xa5355f221dec017a), (2103,
+    /// 0x35464759fed1d207), (2094, 0x1cc170268a38e04a). A patch whose heights
+    /// are not known is judged as tall as the world can be
+    /// ([`surface_bounds`]): 10 to 258 before the maps, now the sea floor to
+    /// 4,096 over the sea. The eyes at y 120, 400 and 450 all lie inside that
+    /// height now and select alike (the first entry), where 400 and 450 lay
+    /// 140 and 190 above it.
     const PINNED: [(usize, u64); 12] = [
         (1354, 0x978e180d13ca8d0c),
-        (1351, 0x5eb0a082c904d27f),
-        (1342, 0xa5355f221dec017a),
+        (1354, 0x978e180d13ca8d0c),
+        (1354, 0x978e180d13ca8d0c),
         (1342, 0x51d201868e34f8b4),
         (1342, 0x51d201868e34f8b4),
         (1355, 0x515ee101814d02d6),
         (2106, 0xa6596bd608972c34),
-        (2103, 0x35464759fed1d207),
-        (2094, 0x1cc170268a38e04a),
+        (2106, 0xa6596bd608972c34),
+        (2106, 0xa6596bd608972c34),
         (2098, 0x8e80c3edccb13d74),
         (2094, 0x0edd665fec8c136c),
         (2097, 0x18b30fa785776798),

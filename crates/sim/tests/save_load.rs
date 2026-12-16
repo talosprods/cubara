@@ -598,6 +598,38 @@ fn loading_a_worldgen_version_mismatch_is_a_named_error() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// **A save made before the maps (worldgen version 4) is refused by name**
+/// (#350): written with the header `worldgen_version: 4` literally, not the
+/// constant's value less one, so the test keeps saying what it says when the
+/// number moves again.
+#[test]
+fn a_save_of_worldgen_version_4_is_refused() {
+    let registry = test_registry();
+    let blocks = TerrainBlocks::from_registry(&registry);
+    let seed = 0x0011_2233_4455_6677;
+    let world = World::with_seed(seed);
+    let sim = Sim::new(
+        seed,
+        Player::new(cubara_voxel::FixedVec3::ZERO, Angle::ZERO, Angle::ZERO),
+    );
+    let dir = scratch_dir("version-4");
+    save_world(&dir, &sim, &world, &registry, &test_items(), blocks).expect("save");
+    let level_path = dir.join("level.ron");
+    let text = std::fs::read_to_string(&level_path).unwrap();
+    let needle = format!("worldgen_version: {WORLDGEN_VERSION}");
+    let old = text.replacen(&needle, "worldgen_version: 4", 1);
+    assert_ne!(text, old, "the replace must have found something");
+    std::fs::write(&level_path, old).unwrap();
+    assert!(
+        matches!(
+            load_world(&dir, &registry, &test_items(), blocks).unwrap_err(),
+            LoadError::WorldgenVersionMismatch { found: 4, .. }
+        ),
+        "a version 4 save loaded"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn loading_an_unsupported_format_version_is_a_named_error() {
     let registry = test_registry();

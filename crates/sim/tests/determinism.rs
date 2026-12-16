@@ -414,10 +414,13 @@ fn a_left_players_id_never_comes_back() {
 #[test]
 fn a_player_who_sent_no_input_is_still_simulated() {
     let mut world = World::with_seed(FIXTURE_SEED);
-    let high = FixedVec3::from_f32([0.5, 60.0, 0.5]);
+    // 60 blocks over the ground of the world, wherever it stands (#350: the
+    // ground is no longer about 30 at the origin).
+    let sky = world.surface_height(0, 0).max(world.surface_height(2, 2)) as f32 + 60.0;
+    let high = FixedVec3::from_f32([0.5, sky, 0.5]);
     let mut sim = Sim::new(FIXTURE_SEED, Player::new(high, Angle::ZERO, Angle::ZERO));
     let quiet = sim.join(Player::new(
-        FixedVec3::from_f32([2.5, 60.0, 2.5]),
+        FixedVec3::from_f32([2.5, sky, 2.5]),
         Angle::ZERO,
         Angle::ZERO,
     ));
