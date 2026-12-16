@@ -797,7 +797,8 @@ impl crate::frame_work::Laps for Uploaded {
 /// again as they rest: the frame is, pixel for pixel, the one of a far
 /// streaming that never stood in.
 ///
-/// Red with `restand` never called: nothing stands in.
+/// Red with `restand` never called: nothing stands in; and, on the frame of
+/// the move, with an envelope a worker has yet to work out.
 #[test]
 fn the_games_far_streaming_stands_in_on_the_envelope_and_rests_again() {
     // First, so it drops last -- after the device it protects (#475).
@@ -862,20 +863,17 @@ fn the_games_far_streaming_stands_in_on_the_envelope_and_rests_again() {
         asked,
         "a resting frame walks the slots and asks who stands in"
     );
-    assert_eq!(
-        far.envelopes_held(),
-        0,
-        "at rest no patch has its envelope worked out: the far worker does not pay for it"
-    );
-    // The box has moved, its strip's stand-in is not generated.
+    // The box has moved, its strip's stand-in is not generated: every patch
+    // has its envelope with it, so it stands in on this very frame, and no
+    // frame shows the strip at its mean.
+    far.update(&mut game.renderer, eye, moved);
+    let at_once = far.standing_in();
     settle_far(&mut far, &mut game, at, moved);
+    println!("standing in on the frame of the move: {at_once}, settled: {}", far.standing_in());
+    assert!(at_once > 0, "no patch stands in on the frame the box moves");
     assert!(
         far.standing_in() > 0,
         "the strip waits for its stand-in and no far patch stands in for it"
-    );
-    assert!(
-        far.envelopes_held() > 0,
-        "a patch stands in with no envelope"
     );
     // Generated, and the voxels draw the strip: nothing stands in any more.
     far.withhold([]);
