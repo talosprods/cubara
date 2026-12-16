@@ -1082,6 +1082,11 @@ impl WorldGen {
             .is_empty()
     }
 
+    /// Whether any column of the cell of `w` x `w` at `(x0, z0)` is a river's.
+    pub(crate) fn touches_a_river(&self, x0: i32, z0: i32, w: i32) -> bool {
+        (0..w * w).any(|k| self.in_a_river(x0 + k % w, z0 + k / w))
+    }
+
     /// Whether the column `(x, z)` is a river's (under its water or in its dry
     /// bed): no tree grows there.
     pub(crate) fn in_a_river(&self, x: i32, z: i32) -> bool {
@@ -5010,7 +5015,16 @@ pub(crate) mod tests {
                         gen.is_solid(x, surface, z),
                         "({x}, {z}): no pit, no surface"
                     );
-                    assert_eq!(gen.column(x, z), Column::whole(surface));
+                    let ground = gen.ground_at(x, z);
+                    assert_eq!(
+                        gen.column(x, z),
+                        Column {
+                            water_top: ground.water,
+                            fill16: ground.fill16,
+                            flow: ground.flow,
+                            ..Column::whole(surface)
+                        }
+                    );
                     assert_eq!(gen.from_above(x, z, gen.column(x, z), blocks), None);
                     whole += 1;
                     continue;
@@ -5135,9 +5149,10 @@ pub(crate) mod tests {
                                 let wears = layer_of(block);
                                 let at = format!("step {step} cell ({x0}, {y}, {z0})");
                                 if top < y + v {
-                                    // A river's cell wears the bed under its water
-                                    // (soil), whatever level 0's banks in it show.
-                                    let river = gen.river_cell(x0, z0, step).is_some();
+                                    // A cell with a river's column in it may wear the bed
+                                    // under its water (soil), picked by the hash of the
+                                    // cell as any column's top is, whatever its banks show.
+                                    let river = gen.touches_a_river(x0, z0, step);
                                     if !river && !gen.a_pit_under_shows(x0, z0, step, block, blocks)
                                     {
                                         // Grass, or soil where the top is under the
