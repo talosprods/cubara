@@ -410,6 +410,12 @@ fn saving_the_same_world_twice_produces_byte_identical_files() {
 // did for mountain ranges: without it the save is refused before anything
 // about the version-4 format is tested. It is still `format_version: 4`,
 // and was not re-blessed.
+// Issue #350, `WORLDGEN_VERSION` 5: one more hand edit of the fixture's
+// `level.ron`, `worldgen_version: 4 -> 5`, for the same reason as the last
+// (without it the save is refused before the version-4 format is tested);
+// the files are otherwise as they were. The hash this loads it to moves with
+// the land its unedited chunks regenerate to: 0xc654_91ec_1899_9da8 before,
+// NOT YET BLESSED (see the pins list).
 const FIXTURE_HASH: u64 = 0xc654_91ec_1899_9da8;
 
 fn fixture_dir() -> PathBuf {
