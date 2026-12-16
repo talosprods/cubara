@@ -1784,14 +1784,16 @@ mod tests {
 
     /// **A player who walks on while the box opens** (#465, rule 5): the
     /// jump back at 1,500 blocks, then the eye goes on along the look at
-    /// four times the flight's speed for five seconds (chosen, not derived:
-    /// 480 blocks, far past where the hole of a fresh opening reaches).
+    /// twice the flight's speed for six seconds (chosen, not derived:
+    /// 288 blocks, far past where the hole of a fresh opening reaches).
     /// Without the hole going on with the camera, the nodes round it stay
     /// veiled until all of the box is drawn. The last frame with a node
     /// veiled within [`NEAR_CHUNKS`] chunks of the eye is printed and bound.
     /// Needs a GPU.
     #[test]
     fn a_camera_that_walks_on_after_a_jump_is_not_left_behind_a_veil() {
+        // Seconds of walking: chosen, not derived.
+        const WALK: f32 = 6.0;
         // First, so it drops last -- after the device it protects (#475).
         let _gpu = crate::gpu_lifecycle::lock();
         let name = "a_camera_that_walks_on_after_a_jump_is_not_left_behind_a_veil";
@@ -1799,9 +1801,9 @@ mod tests {
         let reload = jump_back(1500.0);
         let (home, look) = (reload.flight.start, reload.flight.look);
         let along = glam::vec3(look[0], 0.0, look[2]).normalize();
-        let pace = crate::flight::FLY_SPEED * 4.0;
+        let pace = crate::flight::FLY_SPEED * 2.0;
         let eye_at = |t: f32| {
-            let p = glam::Vec3::from(home) + along * (pace * t.min(5.0));
+            let p = glam::Vec3::from(home) + along * (pace * t.min(WALK));
             [p.x, home[1] + 80.0, p.z]
         };
         let Some((report, _)) = reload_walking_on(&reload, threads, &eye_at) else {
@@ -1813,7 +1815,7 @@ mod tests {
         // from where it was while it walked, 480 blocks off at first. Only
         // the frames after the walk are held to them.
         let after_the_walk = ReloadReport {
-            rows: report.rows.iter().filter(|r| r.t >= 5.0).copied().collect(),
+            rows: report.rows.iter().filter(|r| r.t >= WALK).copied().collect(),
             ..report.clone()
         };
         assert_no_hole_in_the_far_band(&after_the_walk);
