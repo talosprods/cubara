@@ -174,13 +174,26 @@ impl FarVertex {
 
     /// The direction `face.wgsl`'s `CRACK_SEAL` moves this corner in: out of
     /// its face along the face's two in-plane axes.
+    ///
+    /// **Not up or down on a wall of water**: its upper edge is the water's
+    /// surface, and sealed upward it stands a sliver above the sheet (the
+    /// 0.00006 of its distance: 0.06 of a block at a kilometre), which at the
+    /// grazing angle of the open sea is a one pixel line of the wall's darker
+    /// shade, eight to thirty pixels wide, at every border where two patches
+    /// of one sea meet. The wall is there to close a seam between two
+    /// levels, which its own sideways seal does.
     pub fn outward(&self) -> Vec3 {
         let su = if self.corner & 1 != 0 { 1.0 } else { -1.0 };
         let sv = if self.corner & 2 != 0 { 1.0 } else { -1.0 };
-        match self.dir {
+        let out = match self.dir {
             FarDir::Top => Vec3::new(su, 0.0, sv),
             d if d.faces_x() => Vec3::new(0.0, sv, su),
             _ => Vec3::new(su, sv, 0.0),
+        };
+        if self.water && self.dir != FarDir::Top {
+            Vec3::new(out.x, 0.0, out.z)
+        } else {
+            out
         }
     }
 }
@@ -2284,6 +2297,39 @@ mod tests {
         }
     }
 
+    /// **A wall of water never stands over its sheet**: sealed, each corner
+    /// of a water face is at or under the water's surface where its face
+    /// stands, whatever the distance. Over an open sea the sealed upper edge
+    /// of a patch's border wall was a sliver above the sheet -- a one pixel
+    /// line along every patch border (seen in the coast picture of #350).
+    #[test]
+    fn a_wall_of_water_never_stands_over_its_sheet() {
+        // `face.wgsl`'s `CRACK_SEAL`, as `far_census` holds it.
+        const CRACK_SEAL: f32 = 0.00006;
+        let mut next = stream(0xFEED);
+        let (mut walls, mut tops) = (0, 0);
+        for _ in 0..4_000 {
+            let mut face = some_face(&mut next);
+            face.water = true;
+            let surface = face.top as f32 + WATER_SURFACE;
+            for v in face.corners() {
+                for distance in [100.0f32, 1_000.0, 20_000.0] {
+                    let sealed = v.y(9.0) + v.outward().y * (CRACK_SEAL * distance);
+                    if face.dir == FarDir::Top {
+                        tops += 1;
+                        continue;
+                    }
+                    walls += 1;
+                    assert!(
+                        sealed <= surface,
+                        "{face:?}: sealed to {sealed}, over the surface {surface} at {distance}"
+                    );
+                }
+            }
+        }
+        assert!(walls > 1_000 && tops > 1_000, "{walls} walls, {tops} tops");
+    }
+
     /// `far.wgsl` makes a face's corners from the vertex index; that is
     /// [`FarFace::shader_corner`], which must be [`FarFace::corners`] -- and
     /// the shader must still say what `shader_corner` does.
@@ -2317,6 +2363,7 @@ mod tests {
             // `FarVertex::outward`.
             "var outward = vec3<f32>(su, 0.0, sv);",
             "outward = select(vec3<f32>(su, sv, 0.0), vec3<f32>(0.0, sv, su), faces_x);",
+            "outward.y = 0.0;",
         ] {
             assert!(wgsl.contains(line), "far.wgsl no longer has: {line}");
         }
