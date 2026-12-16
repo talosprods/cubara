@@ -7378,3 +7378,15 @@ Nothing in the game asks for rock: `RangeSteepness::with_rock()` switches it on,
    every node lower than the one above it, a window of 12 is not enough (red).
    **To do:** `cliffs_exist`, the pins, the comparison with the prototype's
    `ROCK=13`, the picture, and the bench rows (`TO MEASURE`).
+
+Seen red once, each (`mutate_rock.py`, one defect at a time, restored after):
+
+| defect injected | caught by |
+|---|---|
+| the second half of an edge rounded on its own | `hardness_one_is_the_old_world` |
+| rinv one block too high above the table | `rinv_undoes_r_exactly_and_r_is_strictly_rising` |
+| rinv rounds up inside a layer | `the_table_is_the_same_on_every_system` |
+| the half-edge tilt is the far node's | first run: nothing; then `a_rock_edge_rises_through_each_half_at_its_own_tilt` |
+| margins 12 at map levels 2 and 3 | the window tests (`the_same_nodes_from_two_windows_in_ranges`, the ring and rock ones) |
+| the bound does not ask the rock | `reach_covers_the_climb_of_the_finer_levels_with_the_rock` |
+| the middle of an edge ignores the layers | **nothing sees it yet**: a test needs the edge costs the line drop work will expose |

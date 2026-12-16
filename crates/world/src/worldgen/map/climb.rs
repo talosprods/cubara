@@ -307,4 +307,38 @@ mod tests {
         );
         assert!(c.order.iter().position(|&v| v == 7) < c.order.iter().position(|&v| v == 8));
     }
+
+    /// The two halves of an edge rise at the tilt in the middle of each half,
+    /// `(3a + b) / 4` from the near node, and the edge is rounded once.
+    #[test]
+    fn a_rock_edge_rises_through_each_half_at_its_own_tilt() {
+        let stack = super::super::rock::Stack::new(1000, false);
+        let tilt = [-300_000i32, 700_000, 0];
+        let rock = RockRise {
+            stack: &stack,
+            tilt: &tilt,
+        };
+        let mut differs_from_far_tilt = 0;
+        for k in 0..2000i64 {
+            let h = (hash(9, k, 0) % 1_500_000) as i64 - 300_000;
+            let w = [
+                (hash(9, k, 1) % 4000) as f32 / 1000.0,
+                (hash(9, k, 2) % 4000) as f32 / 1000.0,
+            ];
+            let fac = 0.5 + (hash(9, k, 3) % 1000) as f64 / 1000.0;
+            let scale = fac * 256.0;
+            let total = ((w[0] + w[1]) as f64 * scale) as i64;
+            let a = (w[0] as f64 * scale) as i64;
+            let h1 = stack.up((3 * -300_000i64 + 700_000).div_euclid(4), h, a);
+            let want = stack.up((-300_000i64 + 3 * 700_000).div_euclid(4), h1, total - a);
+            assert_eq!(rock.up(0, 1, h, w, fac), want);
+            // From the other end the halves swap tilts.
+            let h1 = stack.up((3 * 700_000i64 + -300_000).div_euclid(4), h, a);
+            let back = stack.up((700_000i64 + 3 * -300_000).div_euclid(4), h1, total - a);
+            assert_eq!(rock.up(1, 0, h, w, fac), back);
+            let far = stack.up(700_000, stack.up(700_000, h, a), total - a);
+            differs_from_far_tilt += (far != want) as i32;
+        }
+        assert!(differs_from_far_tilt > 100, "the tilt of the middle must matter");
+    }
 }
