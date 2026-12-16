@@ -3626,6 +3626,108 @@ pub(crate) mod tests {
         }
     }
 
+    /// **No land beside a river is lower than its water** (`PHASE3_ARCHITECTURE.md`
+    /// §12.11, issue #354 decision 13): every column within 28 blocks of a wet
+    /// river line, off the water, has its surface block at least at the block of
+    /// that river's water at the nearest point. The prototype found one bank in
+    /// 10,195 that was not; this runs on the engine's own columns over the real
+    /// lines of three seeds (and the rock world), the nearest river of each.
+    #[test]
+    fn no_land_beside_a_river_is_lower_than_its_water() {
+        use super::hydro::{Hydro, Near};
+        let mut gens = worlds();
+        gens.push(("seed 1000", WorldGen::new(1000)));
+        gens.push(("seed 3000", WorldGen::new(3000)));
+        let mut total = 0u32;
+        for (name, gen) in gens {
+            let Some(line) = places::wide_river(&gen, 0.5, 12) else {
+                eprintln!("{name}: no river by rule: not checked");
+                continue;
+            };
+            let (cx, cz) = (line[0][0] as i32, line[0][1] as i32);
+            let (lo, hi) = ([cx - 100, cz - 100], [cx + 100, cz + 100]);
+            let tile = gen.tiled(lo, hi);
+            let hydro = Hydro::new(gen.maps().clone());
+            let mut near = Near::default();
+            hydro.near_area(
+                [f64::from(lo[0]) - 40.0, f64::from(lo[1]) - 40.0],
+                [f64::from(hi[0]) + 40.0, f64::from(hi[1]) + 40.0],
+                0,
+                &mut near,
+            );
+            let mut segs = Vec::new();
+            for (_, pts) in near.pieces() {
+                for w in pts.windows(2) {
+                    if w[1].state == 1 {
+                        segs.push((w[0], w[1]));
+                    }
+                }
+            }
+            let (mut checked, mut bad) = (0u32, Vec::new());
+            for z in lo[1]..=hi[1] {
+                for x in lo[0]..=hi[0] {
+                    let g = tile.ground_at(x, z);
+                    if g.water.is_some() {
+                        continue;
+                    }
+                    // The nearest wet segment by the distance beyond its edge.
+                    let mut best: Option<(f64, f64)> = None;
+                    for (p0, p1) in &segs {
+                        let (dx, dz) = (p1.x - p0.x, p1.z - p0.z);
+                        let l2 = dx * dx + dz * dz;
+                        let t = if l2 > 0.0 {
+                            (((f64::from(x) - p0.x) * dx + (f64::from(z) - p0.z) * dz) / l2)
+                                .clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        let (px, pz) = (p0.x + t * dx - f64::from(x), p0.z + t * dz - f64::from(z));
+                        let q = (px * px + pz * pz).sqrt() - f64::from(p1.half_width);
+                        let level = (f64::from(p0.bed) + t * f64::from(p1.bed - p0.bed)) / 256.0;
+                        if best.map_or(true, |(bq, _)| q < bq) {
+                            best = Some((q, level));
+                        }
+                    }
+                    let Some((q, level)) = best else { continue };
+                    if q <= 0.0 || q > 28.0 {
+                        continue;
+                    }
+                    checked += 1;
+                    if g.surface < SEA_LEVEL + level.floor() as i32 {
+                        bad.push((x, z, g.surface - SEA_LEVEL, level));
+                    }
+                }
+            }
+            eprintln!("{name}: {checked} bank columns checked, {} lower than their water", bad.len());
+            assert!(bad.is_empty(), "{name}: {} of {checked} banks lower than their water, e.g. {:?}", bad.len(), &bad[..bad.len().min(4)]);
+            total += checked;
+        }
+        assert!(total > 1000, "only {total} bank columns checked");
+    }
+
+    /// The far quads up to 16 wide read the one carved ground: a patch of
+    /// `lod(q)` gives the column record of the voxels, water included, bit for
+    /// bit, by a river (issue #354 decision 16).
+    #[test]
+    fn a_far_quad_up_to_16_is_the_column_beside_a_river() {
+        for (name, gen) in worlds() {
+            let (x, z) = places::river(&gen, 40.0).expect("a river by rule");
+            let (x0, z0) = (x.div_euclid(32) * 32, z.div_euclid(32) * 32);
+            let mut wet = 0;
+            for q in [1, 2, 4, 8, 16] {
+                let lod = gen.lod(q, [x0, z0], [x0 + 63, z0 + 63]);
+                for dz in 0..64 {
+                    for dx in 0..64 {
+                        let (a, b) = (lod.column(x0 + dx, z0 + dz), gen.column(x0 + dx, z0 + dz));
+                        assert_eq!(a, b, "{name}: q {q} ({dx}, {dz})");
+                        wet += b.water_top.is_some() as u32;
+                    }
+                }
+            }
+            eprintln!("{name}: {wet} wet columns read");
+        }
+    }
+
     #[test]
     fn ground_layer_is_the_depth_rule() {
         assert_eq!(WorldGen::ground_layer(-3), GroundLayer::Surface);

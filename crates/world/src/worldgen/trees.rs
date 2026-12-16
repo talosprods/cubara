@@ -29,8 +29,8 @@ pub struct Oak {
 /// function of the seed and never depends on what has been generated (§8.1).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PlacedTree {
-    x: i32,
-    z: i32,
+    pub(super) x: i32,
+    pub(super) z: i32,
     base: i32,
     height: i32,
 }
@@ -88,7 +88,7 @@ impl TreeSet {
         self.len
     }
 
-    fn iter(&self) -> impl Iterator<Item = &PlacedTree> {
+    pub(super) fn iter(&self) -> impl Iterator<Item = &PlacedTree> {
         self.trees[..self.len].iter().flatten()
     }
 }
