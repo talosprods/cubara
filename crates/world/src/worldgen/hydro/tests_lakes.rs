@@ -4,7 +4,7 @@
 //! pull request lists what was injected and what caught it.
 
 use super::*;
-use crate::worldgen::map::water::{FADE, KAPPA};
+use crate::worldgen::map::water::{DIP_REACH, KAPPA};
 
 /// The lakes of map levels 0 to 2 in the nine regions of level 0 round the origin
 /// (those listed by the regions of level `level`), by id.
@@ -397,8 +397,8 @@ fn falls(h: &Hydro, c: [f64; 2], half: f64, q: i32) -> (usize, Vec<Fall>) {
         let loss =
             KAPPA * 2.43 * SPACING[if pc.level >= 2 { 1 } else { pc.level as usize }] / 1000.0;
         let least = ((f.q as f64).sqrt() - loss).max(0.0);
-        // (and a share of 1/FADE: the excess of a joined river fades)
-        if p.q < (least * least) as i64 * (FADE as i64 - 1) / FADE as i64 {
+        // (and a share of 1/DIP_REACH: the excess of a joined river fades)
+        if p.q < (least * least) as i64 * (DIP_REACH as i64 - 1) / DIP_REACH as i64 {
             bad.push((pc.level, pc.gx, pc.gz, f.q, p.q));
         }
     }
@@ -416,7 +416,7 @@ fn falls(h: &Hydro, c: [f64; 2], half: f64, q: i32) -> (usize, Vec<Fall>) {
         let least = (least * least) as i64;
         for &n in next {
             checked += 1;
-            if n < least * (FADE as i64 - 1) / FADE as i64 {
+            if n < least * (DIP_REACH as i64 - 1) / DIP_REACH as i64 {
                 bad.push((pc.level, pc.gx, pc.gz, p.q, n));
             }
         }
