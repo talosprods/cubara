@@ -15,9 +15,11 @@ use std::sync::Arc;
 use super::basin::Basin;
 use super::land::{LandField, LandSampler, NearSeas};
 use super::level::compute_window;
-use super::node::{MapNode, NodeGrid};
+use super::node::{wet_state, MapNode, NodeGrid, NodeWater};
 use super::river_line::LineEnv;
+use super::rivers::RiverList;
 use super::steepness::Steepness;
+use super::water::{ground0_area, ground_of_nodes, prototype_climate, ClimateSource, WaterEnv};
 use super::{Window, MARGIN, REGION_NODES, SPACING};
 
 /// A region of one map level.
@@ -29,6 +31,8 @@ pub struct Region {
     /// The 64 x 64 nodes, row by row from the lowest `z`, and the basins they
     /// refer to.
     pub grid: NodeGrid,
+    /// The nodes that carry water, beside the region's own bytes (§12.17).
+    pub water: Arc<RiverList>,
 }
 
 impl Region {
@@ -107,6 +111,21 @@ pub struct RegionBuilder<S: Steepness> {
     land: LandField,
     steep: S,
     made: BTreeMap<(usize, i64, i64), Arc<Region>>,
+    /// Whether the windows make the water too (§12.17); on by default.
+    water: bool,
+    /// Where the water's humidity comes from.
+    source: ClimateKind,
+    lattice_nodes: Option<i64>,
+    wet_shift: i32,
+}
+
+/// [`ClimateSource`] without the borrow, for a builder to hold.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ClimateKind {
+    Lattice,
+    Exact,
+    /// The prototype's own climate at every node ([`prototype_climate`]).
+    Prototype,
 }
 
 impl<S: Steepness> RegionBuilder<S> {
@@ -116,7 +135,44 @@ impl<S: Steepness> RegionBuilder<S> {
             land: LandField::new(seed),
             steep,
             made: BTreeMap::new(),
+            water: true,
+            source: ClimateKind::Lattice,
+            lattice_nodes: None,
+            wet_shift: 0,
         }
+    }
+
+    /// The humidity raised by `per_mille` everywhere (see
+    /// [`WaterEnv::wet_shift`](super::water::WaterEnv::wet_shift)).
+    pub fn with_wet_shift(mut self, per_mille: i32) -> Self {
+        self.wet_shift = per_mille;
+        self
+    }
+
+    /// Corners of the climate lattice `nodes` apart instead of
+    /// [`LATTICE_NODES`](super::water::LATTICE_NODES).
+    pub fn with_lattice_nodes(mut self, nodes: i64) -> Self {
+        self.lattice_nodes = Some(nodes);
+        self
+    }
+
+    /// Windows made with no water at all: the maps as they were before #353.
+    pub fn without_water(mut self) -> Self {
+        self.water = false;
+        self
+    }
+
+    /// The prototype's climate at every node, for the comparison with it.
+    pub fn with_prototype_climate(mut self) -> Self {
+        self.source = ClimateKind::Prototype;
+        self
+    }
+
+    /// The true climate at every node instead of the lattice's mix (slow: for the
+    /// test that shows what the lattice changes).
+    pub fn with_exact_climate(mut self) -> Self {
+        self.source = ClimateKind::Exact;
+        self
     }
 
     pub fn land(&self) -> &LandField {
@@ -165,6 +221,19 @@ impl<S: Steepness> RegionBuilder<S> {
             let (qx, qz, qw, qh) = window.parent_rect();
             Some(self.patch(window.level - 1, qx, qz, qw, qh))
         };
+        // The ground of map level 0 round the window, for the rain shadow.
+        let patch0 = (self.water && window.level > 0).then(|| {
+            let (lo, hi) = ground0_area(window.level, window.blocks());
+            let (i0, j0) = (
+                (lo[0] as f64 / SPACING[0]).floor() as i64 - 3,
+                (lo[1] as f64 / SPACING[0]).floor() as i64 - 3,
+            );
+            let (i1, j1) = (
+                (hi[0] as f64 / SPACING[0]).floor() as i64 + 4,
+                (hi[1] as f64 / SPACING[0]).floor() as i64 + 4,
+            );
+            self.patch(0, i0, j0, (i1 - i0 + 1) as usize, (j1 - j0 + 1) as usize)
+        });
         // What the steepness remembers of the area this window and the lines of
         // its parents can reach: the window with two nodes to spare.
         let spacing = SPACING[window.level];
@@ -187,8 +256,37 @@ impl<S: Steepness> RegionBuilder<S> {
             land: &sampler,
             steep: &self.steep,
             near: &near,
+            water: None,
         };
-        compute_window(&env, window, parent.as_ref())
+        if !self.water {
+            return compute_window(&env, window, parent.as_ref());
+        }
+        let env_ref = &env;
+        let ground0 = patch0
+            .as_ref()
+            .map(|p| move |x: i32, z: i32| ground_of_nodes(env_ref, p, x, z));
+        let seed = self.seed;
+        let proto = move |x: f64, z: f64| prototype_climate(seed, x, z);
+        let wenv = WaterEnv {
+            ground0: ground0
+                .as_ref()
+                .map(|f| f as &(dyn Fn(i32, i32) -> i32 + Sync)),
+            source: match self.source {
+                ClimateKind::Lattice => ClimateSource::Lattice,
+                ClimateKind::Exact => ClimateSource::Exact,
+                ClimateKind::Prototype => ClimateSource::Formula(&proto),
+            },
+            lattice_nodes: self.lattice_nodes,
+            wet_shift: self.wet_shift,
+        };
+        let wenv_env = LineEnv {
+            seed: self.seed,
+            land: &sampler,
+            steep: &self.steep,
+            near: &near,
+            water: Some(&wenv),
+        };
+        compute_window(&wenv_env, window, parent.as_ref())
     }
 
     /// A rectangle of nodes of `level`, assembled from the regions it touches.
@@ -224,7 +322,9 @@ pub fn cut_region(level: usize, rx: i64, rz: i64, margin: usize, g: &NodeGrid) -
             h: r,
             nodes,
             basins,
+            water: Vec::new(),
         },
+        water: Arc::new(RiverList::from_window(level, rx, rz, margin, g)),
     }
 }
 
@@ -246,6 +346,7 @@ pub fn assemble_patch(
         h,
         nodes: vec![MapNode::default(); w * h],
         basins: Vec::new(),
+        water: Vec::new(),
     };
     let r = REGION_NODES as i64;
     for rz in z0.div_euclid(r)..=(z0 + h as i64 - 1).div_euclid(r) {
@@ -263,6 +364,24 @@ pub fn assemble_patch(
                             node.basin =
                                 join_basin(&mut g.basins, &q.grid.basins[node.basin as usize - 1]);
                         }
+                    }
+                }
+            }
+            // The water of the nodes the region lists; the rest has none.
+            if !q.water.nodes.is_empty() {
+                if g.water.is_empty() {
+                    g.water = vec![NodeWater::default(); w * h];
+                }
+                for n in &q.water.nodes {
+                    let (x, z) = (rx * r + n.ix as i64, rz * r + n.iz as i64);
+                    if n.state != wet_state::NEVER
+                        && (x0..x0 + w as i64).contains(&x)
+                        && (z0..z0 + h as i64).contains(&z)
+                    {
+                        g.water[((z - z0) * w as i64 + x - x0) as usize] = NodeWater {
+                            q: n.q,
+                            state: n.state,
+                        };
                     }
                 }
             }

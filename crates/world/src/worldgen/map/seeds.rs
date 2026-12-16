@@ -6,13 +6,13 @@
 //! that undercuts its parent's river (§12.3, items 2 and 3).
 
 use super::lattice::{direction_of, node_position, round_256};
-use super::node::{flag, NodeGrid, DX, DZ, KEY_SHIFT, NO_DIR, NO_KEY};
-use super::river_line::{river_line, LineEnv, LinePoint};
+use super::node::{flag, wet_state, NodeGrid, DX, DZ, KEY_SHIFT, NO_DIR, NO_KEY};
+use super::river_line::{line_mode, river_line, LineEnv, LinePoint, LineWater};
 use super::steepness::Steepness;
 use super::{Window, SPACING};
 
 /// Points per river line.
-const LINE_STEPS: usize = 48;
+pub const LINE_STEPS: usize = 48;
 
 /// What the parent's lines gave this window, node by node.
 pub struct Seeds {
@@ -29,6 +29,13 @@ pub struct Seeds {
     pub ended: Vec<u8>,
     /// The closed basin the line drains to.
     pub basin: Vec<u16>,
+    /// The most water of a line through the cell (0 where the parent has none).
+    pub q: Vec<i64>,
+    /// Whether a line through the cell is wet (1), else dried up (2), else
+    /// neither (0): the first wet point wins, a dried one only over nothing.
+    pub wet: Vec<u8>,
+    /// The cell where a river of the parent begins.
+    pub head: Vec<bool>,
 }
 
 impl Seeds {
@@ -43,6 +50,9 @@ impl Seeds {
             area: vec![0; nn],
             ended: vec![0; nn],
             basin: vec![0; nn],
+            q: vec![0; nn],
+            wet: vec![0; nn],
+            head: vec![false; nn],
         };
         for v in 0..nn {
             s.reset_position(seed, w, v);
@@ -68,6 +78,7 @@ impl Seeds {
         let mut came_in = vec![false; nn];
         let mut pts: Vec<LinePoint> = Vec::new();
         let mut id = 0u32;
+        let has_water = !parent.water.is_empty();
         for j in 1..parent.h - 1 {
             for i in 1..parent.w - 1 {
                 let v = j * parent.w + i;
@@ -82,6 +93,16 @@ impl Seeds {
                     } else {
                         Some(&parent.nodes[up.nodes[z]])
                     };
+                    let line_water = has_water.then(|| LineWater {
+                        from: from.map(|_| parent.water[up.nodes[z]]),
+                        node: parent.water[v],
+                        mode: line_mode(
+                            up.count == 0,
+                            z == up.main,
+                            up.main_wet != 8,
+                            up.main_wet == z,
+                        ),
+                    });
                     river_line(
                         env,
                         w.level - 1,
@@ -89,6 +110,7 @@ impl Seeds {
                         nd,
                         z == up.main,
                         LINE_STEPS,
+                        line_water,
                         &mut pts,
                     );
                     id += 1;
@@ -106,7 +128,7 @@ impl Seeds {
                     // The cell the line ends in: the next line begins there.
                     let last_cell = cell_of(&pts[LINE_STEPS]);
                     let mut prev = usize::MAX;
-                    for q in pts.iter() {
+                    for (iq, q) in pts.iter().enumerate() {
                         let c = cell_of(q);
                         if c != prev && prev != usize::MAX && own[prev] == id && c != usize::MAX {
                             let (ex, ez) = (
@@ -139,9 +161,14 @@ impl Seeds {
                                 s.basin[c] = nd.basin;
                                 if c != prev {
                                     came_in[c] = prev != usize::MAX;
+                                    s.head[c] = up.count == 0 && iq == 0;
                                 }
                             }
                             s.area[c] = s.area[c].max(q.a);
+                            s.q[c] = s.q[c].max(q.q);
+                            if q.w == wet_state::WET || (q.w == wet_state::DRY && s.wet[c] == 0) {
+                                s.wet[c] = q.w;
+                            }
                         }
                         prev = c;
                     }
@@ -195,6 +222,8 @@ impl Seeds {
                         self.dir[c] = NO_DIR;
                         self.area[c] = 0;
                         self.basin[c] = 0;
+                        self.q[c] = 0;
+                        self.wet[c] = 0;
                     }
                     break;
                 }
@@ -272,6 +301,8 @@ impl Seeds {
                     self.key[v] = NO_KEY;
                     self.area[v] = 0;
                     self.basin[v] = 0;
+                    self.q[v] = 0;
+                    self.wet[v] = 0;
                 }
             }
         }
@@ -315,6 +346,8 @@ impl Seeds {
                 self.dir[v] = NO_DIR;
                 self.area[v] = 0;
                 self.basin[v] = 0;
+                self.q[v] = 0;
+                self.wet[v] = 0;
                 if let Some(t) = t {
                     inflow[t] -= 1;
                     v = t;

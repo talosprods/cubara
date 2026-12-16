@@ -89,6 +89,29 @@ impl MapNode {
     }
 }
 
+/// What a node carries of the water (#353): how much, and whether it is a river.
+/// Not part of [`MapNode`] and not in a region's bytes: the heights do not move
+/// for it, and every existing pin of a region stays what it was.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NodeWater {
+    /// Water that flows through the node: the area times the runoff, summed down
+    /// the tree, less what dry land took (32 x 32 cells x runoff, see
+    /// `water::CELL_RUNOFF`). Only meaningful for a wet node.
+    pub q: i64,
+    /// One of [`wet_state`].
+    pub state: u8,
+}
+
+/// The states of [`NodeWater::state`].
+pub mod wet_state {
+    /// The water never reached the start of a river here.
+    pub const NEVER: u8 = 0;
+    /// A river runs here.
+    pub const WET: u8 = 1;
+    /// A river ran here and has dried up: the valley goes on as a dry bed.
+    pub const DRY: u8 = 2;
+}
+
 /// A rectangle of nodes of one map level: a window of one computation, a patch
 /// cut from several regions, or one region.
 #[derive(Clone, Debug)]
@@ -100,6 +123,9 @@ pub struct NodeGrid {
     pub h: usize,
     pub nodes: Vec<MapNode>,
     pub basins: Vec<Basin>,
+    /// The water of every node, same order as `nodes`; empty when the grid was
+    /// made without water.
+    pub water: Vec<NodeWater>,
 }
 
 /// The nodes that run into one node, from [`NodeGrid::ups`].
@@ -108,6 +134,9 @@ pub struct Upstream {
     pub count: usize,
     /// Which of them drains the largest area.
     pub main: usize,
+    /// Which of them carries the most water among the wet ones; 8 if none is wet
+    /// or the grid has no water.
+    pub main_wet: usize,
 }
 
 impl NodeGrid {
@@ -124,6 +153,7 @@ impl NodeGrid {
             nodes: [0; 8],
             count: 0,
             main: 0,
+            main_wet: 8,
         };
         for d in 0..8u8 {
             let u = self.step(v, d);
@@ -131,6 +161,13 @@ impl NodeGrid {
             if q.down == (d + 4) & 7 && q.flags & (flag::END | flag::SEA | flag::BAD) == 0 {
                 if r.count == 0 || q.area > self.nodes[r.nodes[r.main]].area {
                     r.main = r.count;
+                }
+                if let Some(w) = self.water.get(u) {
+                    if w.state == wet_state::WET
+                        && (r.main_wet == 8 || w.q > self.water[r.nodes[r.main_wet]].q)
+                    {
+                        r.main_wet = r.count;
+                    }
                 }
                 r.nodes[r.count] = u;
                 r.count += 1;
