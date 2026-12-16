@@ -36,6 +36,7 @@ pub use raycast::{raycast, RayHit};
 pub use world::{
     simulation_box, EditMap, RegionEdits, RegionKey, World, WorldSnapshot, DEFAULT_SEED,
 };
+pub use worldgen::climate;
 pub use worldgen::eyes;
 pub use worldgen::map;
 pub use worldgen::{
