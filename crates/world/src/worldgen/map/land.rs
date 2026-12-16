@@ -13,6 +13,7 @@
 //! is decided once per [`LandField`] and remembered, because the decision costs
 //! a few hundred samples of the field.
 
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -148,32 +149,66 @@ impl LandField {
     /// The field at a place in blocks: land above zero, sea below, and whether
     /// the sea there is an inland one.
     pub fn sample(&self, x: f64, z: f64) -> (f64, bool) {
+        LandSampler::new(self).sample(x, z)
+    }
+}
+
+/// A [`LandField`] for one computation: the same `sample`, but the inland seas of
+/// the nine cells round the last sample are kept here, so a sample in the same
+/// cell as the one before takes no lock (the field's own cache is one lock shared
+/// by every thread). One per region being made and one per view; not shared.
+pub struct LandSampler<'a> {
+    field: &'a LandField,
+    cell: Cell<Option<(i64, i64)>>,
+    near: RefCell<Vec<InlandSea>>,
+}
+
+impl<'a> LandSampler<'a> {
+    pub fn new(field: &'a LandField) -> Self {
+        Self {
+            field,
+            cell: Cell::new(None),
+            near: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// As [`LandField::sample`], bit for bit.
+    pub fn sample(&self, x: f64, z: f64) -> (f64, bool) {
+        let f = self.field;
         let (qx, qz) = (x / KM, z / KM);
-        let c = self.base(qx, qz, 11, true);
+        let c = f.base(qx, qz, 11, true);
         // Far enough inland that no inland sea can reach: skip the cells.
         if c < 0.12 {
             return (c, false);
         }
         let (i, j) = ((qx / CELL_KM).floor() as i64, (qz / CELL_KM).floor() as i64);
-        for b in j - 1..=j + 1 {
-            for a in i - 1..=i + 1 {
-                if let Some(sea) = self.inland_sea(a, b) {
-                    let d = ((qx - sea.cx) * (qx - sea.cx) + (qz - sea.cz) * (qz - sea.cz)).sqrt();
-                    if d < 3.0 * sea.radius {
-                        let mut f = 0.0;
-                        let (mut g, mut u, mut v) = (0.30, qx / 44.0, qz / 44.0);
-                        for o in 0..8 {
-                            f += g * gradient_noise(self.seed + 60 + o, u, v);
-                            g *= 0.5;
-                            let t = (0.8 * u - 0.6 * v) * 2.0;
-                            v = (0.6 * u + 0.8 * v) * 2.0;
-                            u = t;
-                        }
-                        let k = (d / sea.radius - 1.0 + f) * 0.25;
-                        if k < c {
-                            return (k, true);
-                        }
+        if self.cell.get() != Some((i, j)) {
+            let mut near = self.near.borrow_mut();
+            near.clear();
+            for b in j - 1..=j + 1 {
+                for a in i - 1..=i + 1 {
+                    if let Some(sea) = f.inland_sea(a, b) {
+                        near.push(sea);
                     }
+                }
+            }
+            self.cell.set(Some((i, j)));
+        }
+        for sea in self.near.borrow().iter() {
+            let d = ((qx - sea.cx) * (qx - sea.cx) + (qz - sea.cz) * (qz - sea.cz)).sqrt();
+            if d < 3.0 * sea.radius {
+                let mut fl = 0.0;
+                let (mut g, mut u, mut v) = (0.30, qx / 44.0, qz / 44.0);
+                for o in 0..8 {
+                    fl += g * gradient_noise(f.seed + 60 + o, u, v);
+                    g *= 0.5;
+                    let t = (0.8 * u - 0.6 * v) * 2.0;
+                    v = (0.6 * u + 0.8 * v) * 2.0;
+                    u = t;
+                }
+                let k = (d / sea.radius - 1.0 + fl) * 0.25;
+                if k < c {
+                    return (k, true);
                 }
             }
         }

@@ -103,6 +103,15 @@ impl Cache {
         }
     }
 
+    /// The region if it is made; never starts to make it, never waits.
+    pub fn peek(&self, key: RegionKey) -> Option<Arc<Made>> {
+        let c = self.inner.lock().unwrap();
+        match c.map.get(&key) {
+            Some(Slot::Made(m, _)) => Some(m.clone()),
+            _ => None,
+        }
+    }
+
     /// The state of a region without touching it: made, being made, or neither.
     pub fn state(&self, key: RegionKey) -> Option<bool> {
         let c = self.inner.lock().unwrap();
