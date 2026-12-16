@@ -3294,7 +3294,7 @@ pub(crate) mod tests {
         let (x, z) = places::dry_land(&gen);
         let before = world.worldgen.river_queries();
         let _ = world.chunk_at(
-            crate::ChunkCoord::new(x.div_euclid(16), 1, z.div_euclid(16)),
+            cubara_voxel::ChunkCoord::new(x.div_euclid(16), 1, z.div_euclid(16)),
             test_blocks(),
         );
         let used = world.worldgen.river_queries() - before;
