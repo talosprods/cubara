@@ -39,8 +39,30 @@ use crate::worldgen::map::{REGION_NODES, SPACING};
 
 pub use crate::worldgen::map::rivers::{dry_half_width, river_width, wet_width};
 
-/// The height under which a river is drawn at sea level, 1/256 block.
+/// How far a node's box (and so every line through the node) reaches from the
+/// node's own position, in spacings of its map level. The nodes of a line lie at
+/// most 1.72 spacings apart (orthogonal, with jitter 0.36) or 2.43 (diagonal), a
+/// line starts in the middle of its edge and runs to the middle of the next,
+/// bends by at most 0.31, the warp adds 0.28, and the channel and a block add a
+/// little: under 2. Three leaves room, and `a_nodes_box_holds_every_line...`
+/// checks it on every node it draws. Chosen, not derived.
+pub const REACH: f64 = 3.0;
+
+/// The height under which a river is drawn at sea level, 1/256 block (decision 12).
 const SEA_SNAP: i64 = 256;
+
+/// The height a river's bed is drawn at, 1/256 block above the sea, from the
+/// height the climb gave it: decision 12 draws water that stands less than one
+/// block above the sea at the sea's level, so that two regions that disagree by a
+/// fraction of a block about it (the climb cuts a river to the height of the cell
+/// next to the sea) say the same.
+pub fn bed_height(h: i64) -> i32 {
+    if h < SEA_SNAP {
+        0
+    } else {
+        h as i32
+    }
+}
 
 /// One point of a piece.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -86,8 +108,10 @@ pub struct Near {
     held: Vec<(RegionKey, Arc<Made>)>,
     /// The lines drawn for the nodes asked about lately (see [`MemoNode`]).
     memo: Vec<MemoNode>,
-    /// Which maps `held` and `memo` are of (a pointer, only compared).
-    owner: usize,
+    /// Which maps `held` and `memo` are of. A `Weak` keeps the allocation, so the
+    /// address of other maps made later can never be the same one (a bare address
+    /// could come back after the maps were dropped).
+    owner: std::sync::Weak<Maps>,
 }
 
 /// How many nodes' lines a [`Near`] remembers. Chosen, not derived: a walk along
@@ -265,21 +289,23 @@ impl Hydro {
         out.clear();
         out.jobs.clear();
         out.order.clear();
-        let owner = Arc::as_ptr(&self.maps) as usize;
-        if out.owner != owner || out.held.len() > 48 {
+        let mine = std::sync::Weak::ptr_eq(&out.owner, &Arc::downgrade(&self.maps));
+        if !mine || out.held.len() > 48 {
             out.held.clear();
         }
-        if out.owner != owner || out.memo.len() > MEMO_NODES {
+        if !mine || out.memo.len() > MEMO_NODES {
             out.memo.clear();
         }
-        out.owner = owner;
+        if !mine {
+            out.owner = Arc::downgrade(&self.maps);
+        }
         let r = REGION_NODES as i64;
         // 1. The nodes whose boxes reach the area, in the fixed order. A node the
         //    scratch has not drawn gets its lines made as jobs.
         for (level, &sp) in SPACING.iter().enumerate() {
             let rsz = r as f64 * sp;
-            // The nodes whose boxes can reach the area lie within three spacings.
-            let pad = 3.0 * sp;
+            // The nodes whose boxes can reach the area lie within `REACH` spacings.
+            let pad = REACH * sp;
             let (lo, hi) = ([min[0] - pad, min[1] - pad], [max[0] + pad, max[1] + pad]);
             let (rx0, rx1) = ((lo[0] / rsz).floor() as i64, (hi[0] / rsz).floor() as i64);
             let (rz0, rz1) = ((lo[1] / rsz).floor() as i64, (hi[1] / rsz).floor() as i64);
@@ -432,7 +458,7 @@ impl Hydro {
             m.points.push(PiecePoint {
                 x: p.x,
                 z: p.z,
-                bed: if p.h < SEA_SNAP { 0 } else { p.h as i32 },
+                bed: bed_height(p.h),
                 q: p.q,
                 state: p.w,
                 half_width: hw as f32,

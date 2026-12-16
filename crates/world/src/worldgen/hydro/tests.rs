@@ -73,11 +73,7 @@ fn reference<S: Steepness>(
 }
 
 fn snap(h: i64) -> i32 {
-    if h < SEA_SNAP {
-        0
-    } else {
-        h as i32
-    }
+    bed_height(h)
 }
 
 fn trimmed(pts: &[LinePoint]) -> &[LinePoint] {
@@ -602,6 +598,14 @@ fn a_nodes_box_holds_every_line_through_it() {
                         for p in trimmed(&pts) {
                             lines += 1;
                             let b = node.bbox;
+                            // The box lies within `REACH` spacings of the node.
+                            let (nx, nz) = (node.x as f64 / 256.0, node.z as f64 / 256.0);
+                            let reach = REACH * SPACING[level];
+                            assert!(
+                                b[0] as f64 >= nx - reach && b[2] as f64 <= nx + reach
+                                    && b[1] as f64 >= nz - reach && b[3] as f64 <= nz + reach,
+                                "level {level}: the box {b:?} of ({nx}, {nz}) is more than {REACH} spacings wide"
+                            );
                             assert!(
                                 p.x >= ox + b[0] as f64 && p.x <= ox + b[2] as f64
                                     && p.z >= oz + b[1] as f64 && p.z <= oz + b[3] as f64,
@@ -645,3 +649,30 @@ fn a_kept_scratch_gives_the_answers_of_a_fresh_one() {
     }
     assert!(met > 50, "{met} pieces met");
 }
+
+#[test]
+fn a_kept_scratch_is_never_taken_for_the_maps_of_another_world() {
+    // One kept `Near` is asked of maps that are then dropped, and at once of maps of
+    // another seed made in their place; the allocator is free to give the new maps
+    // the address the old ones had (with the address alone kept as the owner it did, in
+    // the first round). Every answer is a fresh `Near`'s. Keeping only the address
+    // of the maps would take the new world for the old one.
+    let mut kept = Near::default();
+    let (mut met, mut comebacks) = (0usize, 0usize);
+    for round in 0..ROUNDS {
+        let old = Hydro::new(maps(1000, false));
+        old.near_into(0.0, 0.0, 2000.0, 0, &mut kept);
+        let address = Arc::as_ptr(old.maps());
+        drop(old);
+        let new = Hydro::new(maps(2000, false));
+        comebacks += (Arc::as_ptr(new.maps()) == address) as usize;
+        new.near_into(0.0, 0.0, 2000.0, 0, &mut kept);
+        assert!(kept == new.near(0.0, 0.0, 2000.0), "round {round}");
+        met += kept.len();
+    }
+    eprintln!("{comebacks} of {ROUNDS} rounds gave the new maps the old address");
+    assert_eq!(comebacks, 0, "a scratch holds the old allocation, so its address is not free");
+    assert!(met > 20, "{met} pieces met");
+}
+
+const ROUNDS: usize = 2;
