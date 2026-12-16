@@ -2359,7 +2359,7 @@ pub fn fly_with(
     let mut next_frame = start;
     let mut next_keep = 0.0;
     let mut next_look = 0.0;
-    let mut tally = [0u64; 5];
+    let mut tally = [0u64; 7];
     // The real-time pass's clock: the detail swaps slide by the time each
     // frame really took, as in the game (#380 decision 4).
     let mut last_t = 0.0f32;
@@ -2447,14 +2447,17 @@ pub fn fly_with(
                 )
             };
             let now = live.nodes.tally();
-            let [workers, waiting, jobs, busy, wasted] = now;
+            let [workers, waiting, jobs, busy, wasted, ground, ground_us] = now;
             log::info!(
                 "VOX t {t:.1}: resident {resident} {level:?} held {held} meshing {meshing} \
-                 visible {visible} uploads {} | jobs {} at {:.1} ms, unwanted {}, waiting \
+                 visible {visible} uploads {} | jobs {} at {:.1} ms ({} with a mesh at {:.1} ms), \
+                 unwanted {}, waiting \
                  {waiting}, busy {:.0}% | hole {} | want {}",
                 live.renderer.uploads_pending(),
                 jobs - tally[2],
                 (busy - tally[3]) as f64 / 1e3 / (jobs - tally[2]).max(1) as f64,
+                ground - tally[5],
+                (ground_us - tally[6]) as f64 / 1e3 / (ground - tally[5]).max(1) as f64,
                 wasted - tally[4],
                 (busy - tally[3]) as f64 / 1e4 / workers as f64,
                 side(hole),
