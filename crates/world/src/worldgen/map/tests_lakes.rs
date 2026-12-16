@@ -180,19 +180,19 @@ fn a_lake_only_lowers_the_land_of_its_own_level() {
     // Cheaper edges can only make the climb cheaper: on map level 0, which climbs
     // from nothing, no node ends higher than it did without lakes. The finer levels
     // climb from the parent's lines, whose heights the lakes moved, so there the
-    // nodes can rise as well as fall (printed, not asserted).
-    let (mut moved, mut total, mut up) = (0usize, 0usize, 0usize);
-    let mut drops: Vec<i64> = Vec::new();
-    let mut lakes = 0usize;
+    // nodes can rise as well as fall. What moves is printed per level: lakes, the
+    // share of nodes that change, how many of them up, the drop in blocks.
+    let mut per: [(usize, usize, usize, usize, Vec<i64>); 4] = Default::default();
     for (seed, per_level) in all_windows() {
         for (level, a, b) in &per_level {
-            lakes += b.lakes.len();
             assert!(a.lakes.is_empty(), "lakes without the switch");
+            let t = &mut per[*level];
+            t.0 += b.lakes.len();
             for (na, nb) in a.nodes.iter().zip(&b.nodes) {
                 if na.key == NO_KEY || nb.key == NO_KEY {
                     continue;
                 }
-                total += 1;
+                t.1 += 1;
                 let (ha, hb) = (na.key >> KEY_SHIFT, nb.key >> KEY_SHIFT);
                 if *level == 0 {
                     assert!(
@@ -202,23 +202,27 @@ fn a_lake_only_lowers_the_land_of_its_own_level() {
                     );
                 }
                 if hb != ha {
-                    moved += 1;
-                    up += usize::from(hb > ha);
-                    drops.push(ha - hb);
+                    t.2 += 1;
+                    t.3 += usize::from(hb > ha);
+                    t.4.push(ha - hb);
                 }
             }
         }
     }
-    drops.sort_unstable();
-    let at = |p: usize| drops[(drops.len().max(1) - 1) * p / 100] as f64 / 256.0;
-    eprintln!(
-        "{lakes} lakes; {moved} of {total} nodes change ({:.2}%), {up} of them up; the drop in blocks: p1 {:.2}, median {:.2}, p99 {:.2}, largest {:.2}",
-        100.0 * moved as f64 / total as f64,
-        at(1),
-        at(50),
-        at(99),
-        at(100)
-    );
+    for (level, t) in per.iter_mut().enumerate() {
+        t.4.sort_unstable();
+        let at = |p: usize| {
+            t.4.get((t.4.len().max(1) - 1) * p / 100)
+                .copied()
+                .unwrap_or(0) as f64
+                / 256.0
+        };
+        eprintln!(
+            "level {level}: {} lakes; {} of {} nodes change ({:.2}%), {} up; drop in blocks p1 {:.2}, median {:.2}, p99 {:.2}, largest {:.2}",
+            t.0, t.2, t.1, 100.0 * t.2 as f64 / t.1.max(1) as f64, t.3, at(1), at(50), at(99), at(100)
+        );
+    }
+    let (lakes, moved) = per.iter().fold((0, 0), |a, t| (a.0 + t.0, a.1 + t.2));
     assert!(
         lakes > 20 && moved > 0,
         "{lakes} lakes, {moved} nodes moved"
