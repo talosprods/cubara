@@ -8234,5 +8234,75 @@ byte (the 11 old tests of `hydro::`, run unchanged). Basin levels
    evaporation of sea level in thousandths per cell (`NodeWater::evap`, in the padding of the
    struct). The record says `dry`; a dry lake has no water top and its ground is bare, flat at
    its height. A dry lake is fed by no wet river, so rivers meet it rarely or never.
-5. **Numbers.** (filled below)
+5. **Rivers that ended on dry land** (found on the picture of the biggest lake, and
+   present with the lakes off: 24 of 8,802 wet lines ended inside a 10 km square of seed
+   1000, 12 of 6,013 on seed 2000, 20 of 9,027 on seed 3000). The cause is in the water of
+   `make_water`: a node on a line of the level above has the parent's water, and where the
+   parent's line has none yet (it starts further down) the wet arm of this level that
+   runs into the node was dropped, so the river stopped at a node with no water. Two
+   things fix it, both in `water.rs`, no height moves:
+   - a node on the line with no parent water and a wet arm arriving is **carried**: its
+     water is worked out as off the line (what flows in, its own rain, the loss on dry
+     land) and goes on along the line until the line's own water begins;
+   - the order the nodes are worked in never puts a node before those that run into it
+     (two nodes of one height on a line could be in either order in the climb's keys,
+     and the water of the one had not arrived when the other was worked out: that left
+     the last ends, 3 of 8,939 with the first fix, and the end on level 2).
+   Where the line's own water begins a node carries at least what this level brings into
+   it, so that more rain never takes water off a node (`rain_makes_rivers`: 113 of 10,072
+   line nodes carried less without it, 1.1% against the 1% it allows; with it under).
+   **What a player sees coming closer**: a stretch of river that appears on the finer map
+   level where the level above has none yet. Measured over the windows of
+   `the_same_water_from_two_windows`: at most 1 node on level 2 (256 blocks), 1 to 2
+   on level 3 (up to 64 blocks, round the big lake), on level 1 up to 15 nodes (about 30 km;
+   3 of 22 windows have a stretch over 10 nodes, most stretches are 1 to 3 nodes).
+   The same water, level 3, ends on dry land inside the 10 km squares after the fix: 0 on
+   all three seeds with the lakes off and on, and 0 on level 2 round the biggest lake
+   (`a_wet_line_never_ends_on_dry_land_*`: sea level, a lake's shore (a block or less), the
+   next line's start, or dried up). Injected: no carrying (both tests), no flow order
+   (round the lake), no hand-over (`rain_makes_rivers`).
+   **The pin moves**: the water of 21 of the 23 regions of `PROTOTYPE_PINS` (the
+   prototype's water on the prototype's climate) is not the prototype's any more, by
+   design: it is not blessed here (old and new hashes in the pull request), the maps'
+   heights and the region pins are untouched. The test now lists every region that moved.
+6. **The outlet's water, the big lake of seed 1000** (radius 2,130 blocks, `lake_levels`
+   picture). On level 3, 31 rivers enter it with 45,065 together (the largest 10,403,
+   9,677, 6,995, 6,894), two leave: 50,330 and 1,207 (61,041 for the largest after the
+   water fix above). Nothing is lost: the evaporation of open water at the lake's node is
+   0.05 per cell, under the 0.3 that the prototype's rule needs before a lake loses
+   anything (`3 r^2 / 1024 x (0.05 - 0.3)` is negative), so the outlets carry in plus the
+   rain on the lake's nodes (`the_water_of_a_lake_goes_out_by_its_outlets`). The big outlet is
+   a river of its own width in the zoomed picture; the other one is a brook. The river
+   of the level above that passes the lake carries 1,003,372 at the lake's node of map
+   level 0 (1,225,856 one node on): on level 3 it runs 1,200 to 3,000 blocks (outline distance) west of the
+   lake and enters the lake's catchment only as a neighbour, because the lake sits at the
+   level-0 **node** and a level-0 line wobbles by thousands of blocks from its node. So
+   the lake takes the water of its own catchment, 5% of what the level above says passes
+   there. Two ways to change it, not done here (a gameplay look, the lead's call): put the
+   lake on the nearest point of the line instead of the node, or hand the parent's water of
+   the node to the lake's outlet from the record (the same from every window).
+7. **`water_is_never_far`** (8 seeds, 194,688 land columns, rivers and lakes that hold
+   water): 82.65% within 1,500 blocks with the lakes on, 82.61% with them off after the
+   water fix, 82.59% before it, against 82.6% in §12.17. The lakes add 0.04 points: they
+   are few (a lake per level-0 node in ten) and the dry land has dry lakes. The seeds that
+   miss are the same (2000: 32.6%, 4000: 47.3%).
+8. **Cost of the query** (`hydro_cost`, release): tile walk, medians per tile 0.07 / 0.12 /
+   0.17 / 0.15 us with the lakes off, 0.10 / 0.17 / 0.21 / 0.21 us on (+0.03 to 0.06 us:
+   the lists of the regions are read for the lakes); random points at radius 8 / 64 / 512,
+   0.34 / 0.38 / 16.8 us off, 0.42 / 0.47 / 18.2 us on. `map_water time` (CPU time, load
+   1.7 to 2.0 from other runs, never idle): level 0 water 299.6 ms, water and lakes
+   297.5 ms, no water 221.9 ms (+35% against the 40% budget); levels 1 to 3 within 10%.
+9. **Seen red** (injected defect, what caught it), the query's tests: the shore point not at
+   the lake's level (rivers stop at the shore); no rise clamp into a lake (same); lines not
+   cut at lakes (same); an extent of 0.3 r (same); no thin rule (`a_lake_thinner...`); a
+   dry lake with a water top (`some_lakes_are_dry...`, `the_ground_in_a_lake...`); the
+   floor not capped at 40 (`the_ground_in_a_lake...`); a dry lake's ground sunk (same); no
+   dry lakes, all dry (`some_lakes_are_dry...`); lakes not sorted (`a_lake_thinner...`);
+   the outlet with no water (`the_water_of_a_lake...`); carrying off, flow order off, no
+   hand-over (item 5). Survived and removed: a clamp of the river's bed out of a lake (the
+   climb's beds never rise there).
+10. **Switching on** (`Maps::with_lakes` in the game, not done here): the heights of the
+   maps move, by up to tens of blocks at 20 to 40 lake radii from a lake (§12.18, item 5),
+   so the switch needs a new `WORLDGEN_VERSION` and new pins. The water already moved
+   with the lakes off (item 5).
 
