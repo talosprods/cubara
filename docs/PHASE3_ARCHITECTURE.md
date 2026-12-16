@@ -8175,10 +8175,29 @@ world, behind a bank that held; that was the test reaching past the bank, now li
 turns up on other lines the cause is the cheapest-climb point lying downstream of the
 nearest point, whose line is lower.
 
-**Cost.** Release, 324 columns of an 18 x 18 tile: wide river 2.8 ms, brook 0.25 ms, no
-river about 30 microseconds. The prototype's target was about 0.2 ms a tile; the wide one is
-over it by an order. The prototype's small detail noise (27 and 11 blocks) is not applied:
-the engine's ground has none anywhere. Both are the owner's to judge.
+**Cost.** Release, 324 columns of an 18 x 18 tile before the changes below: wide river 2.8 ms,
+brook 0.25 ms, no river about 30 microseconds. Since then: a tile with no line in reach makes
+no memo, steepness or climbs; the column memo exists only for areas up to `MEMO_SIDE` (160)
+columns a side (a far patch's area is 512 or 1,024 and asks a column a few times, not once a
+row); a river's coarse cell reads its 32-block cell's own segment list; in the rock world the
+climb of every segment but the lowest line's is skipped when it cannot end lower (exact);
+`Covered` keeps its water as `i16` and its flow as `u8`. Measured, release, medians (to fill
+in): dry build_node L0 / L3 branch ___ / ___ ms against base ___ / ___ ms; far patch q4 / q8 /
+q16 dry ___ / ___ / ___ ms (base ___), beside a brook ___, over a wide river ___; wide tile
+___ ms (target 0.5). The 2,539 s of `building_a_part_of_the_view_selects_what_building_it_all_does`
+before the pruning: ___ s after, base ___ s. The prototype's small detail noise (27 and 11
+blocks) is not applied: the engine's ground has none anywhere. That is the owner's to judge.
+
+**Far quads wider than 16 still lack** (the list for #355): the bed and banks (they read the
+plain ground, no climb, no channel); the river's width and its water (a river is drawn at
+those widths only where the tile path reads it, so from about 2,060 blocks at 1080p High, a
+river of any width is gone; the cells of 4 to 16 draw one whole down to half their width);
+the trees' ground (their base stands on the plain quad top, a tree beside a river stands where
+the carved ground says another height); and the error measure (a patch of 32 measures its
+error against the carved 16 only through `WorldGen::far_quad_is_carved`, so the patch's own
+heights and its error disagree until the wide quads are carved). Three tests skip quads with a
+river in reach until then: `a_wet_quad_carries_the_column_records_level`,
+`a_far_tree_stands_on_its_quads_top`, `a_patch_holds_the_trees_of_its_children`.
 
 **Pinned by** (each seen red once, below): `no_land_beside_a_river_is_lower_than_its_water`,
 `a_wide_river_is_wet_in_every_cell_along_its_line_at_every_level`,
