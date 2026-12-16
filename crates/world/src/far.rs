@@ -196,8 +196,18 @@ pub fn maps_bound(gen: &WorldGen) -> impl Fn(PatchKey) -> Bound + '_ {
         // How far under its surface a pit can take a column's top.
         let pit = (WorldGen::surface_range().0 - WorldGen::column_top_range().0) as f64;
         let blocks = |v: i32, up: i32| (crate::SEA_LEVEL + v.div_euclid(256) + up) as f64;
+        // **What the patch draws, not what lies under it.** A wet quad is
+        // drawn at its water and no ground of it at all ([`standing`]), so
+        // over the sea the lowest the patch draws is the water's surface,
+        // not the floor (down to `SEA_FLOOR_MIN`): with the floor in the
+        // box no patch over the sea ever lay inside the voxels' hole, and
+        // the far water was drawn twice under it, a dark rectangle. A dry
+        // column pitted under the sea is wet, so drawn at the water too.
+        // Every water today stands at the sea level; basins with their own
+        // level (#353) must feed this number.
+        let lowest_water = f64::from(crate::SEA_LEVEL - 1);
         Some((
-            blocks(lo, 0) + pit,
+            (blocks(lo, 0) + pit).max(lowest_water),
             blocks(hi, 2),
         ))
     }
@@ -1675,6 +1685,74 @@ pub(crate) mod tests {
         // And something still covers the hole's edge, where the rings end.
         let map = coverage(&keys, 64, 960, 1088);
         assert!(map.contains_key(&(1024, 1024)), "a gap where the rings end");
+    }
+
+    /// **A far patch over the sea is drawn at the water, not at the floor**
+    /// (it draws no ground, [`standing`]), so the box it is measured by to
+    /// the voxels' hole reaches down to the water, not to the deepest floor
+    /// the maps allow. With the floor in the box, no patch over the sea ever
+    /// lay inside the hole and the far water was drawn twice under the
+    /// voxels: a dark rectangle in the sea. An eye 60 blocks above the sea,
+    /// 500 blocks off a coast, with the voxels' box round it: no patch whose
+    /// square lies inside the hole's ground may be selected.
+    #[test]
+    fn far_water_inside_the_hole_is_not_drawn() {
+        let gen = WorldGen::new(0x5EED_0000_C0FF_EE);
+        let (cx, cz) = gen.shore_chunk();
+        let shore = [cx * 16, cz * 16];
+        let sea = |x: i32, z: i32| gen.maps().land_field(x as f64, z as f64).0 < 0.0;
+        // Out to sea from the shore, away from the origin, until a square of
+        // 4,096 round the eye is sea on a 256 grid, and so lies 2,000 off any coast.
+        let len = f64::from(shore[0]).hypot(f64::from(shore[1])).max(1.0);
+        let dir = [f64::from(shore[0]) / len, f64::from(shore[1]) / len];
+        let mut eye = None;
+        for step in 1..400 {
+            let d = 500.0 + 256.0 * f64::from(step);
+            let e = [
+                (f64::from(shore[0]) + dir[0] * d) as i32,
+                (f64::from(shore[1]) + dir[1] * d) as i32,
+            ];
+            if (-2048..=2048)
+                .step_by(256)
+                .all(|a| (-2048..=2048).step_by(256).all(|b| sea(e[0] + a, e[1] + b)))
+            {
+                eye = Some(e);
+                break;
+            }
+        }
+        let eye = eye.expect("open sea within 100 km of the shore");
+        let sea_y = f64::from(crate::SEA_LEVEL);
+        let hole = Hole {
+            min: [f64::from(eye[0]) - 1024.0, sea_y - 1024.0, f64::from(eye[1]) - 1024.0],
+            max: [f64::from(eye[0]) + 1024.0, sea_y + 1024.0, f64::from(eye[1]) + 1024.0],
+        };
+        // Make the regions the walk will look up, as the workers do.
+        for a in (-4096..4096).step_by(256) {
+            for b in (-4096..4096).step_by(256) {
+                let min = [eye[0] + a, eye[1] + b];
+                gen.maps().surface_bound(min, [min[0] + 255, min[1] + 255]);
+            }
+        }
+        let bound = maps_bound(&gen);
+        let sel = select_walk_bounded(
+            &FarView {
+                hole: Some(hole),
+                ..view([f64::from(eye[0]), sea_y + 60.0, f64::from(eye[1])], 20_000.0)
+            },
+            |_| None,
+            &bound,
+        );
+        let inside = |k: &PatchKey| {
+            let [ox, oz] = k.origin();
+            let s = k.size() as f64;
+            hole.min[0] <= ox as f64
+                && ox as f64 + s <= hole.max[0]
+                && hole.min[2] <= oz as f64
+                && oz as f64 + s <= hole.max[2]
+        };
+        assert!(!sel.patches.is_empty());
+        let bad: Vec<_> = sel.patches.iter().filter(|k| inside(k)).collect();
+        assert!(bad.is_empty(), "patches over the hole's ground: {bad:?}");
     }
 
     /// **The far terrain's finest quad is the voxel rings' coarsest cell**,
