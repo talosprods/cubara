@@ -24,7 +24,7 @@ use std::time::Instant;
 
 use cubara_world::climate::{at_point, raw_fields, ClimateView, LATTICE};
 use cubara_world::map::gradient::gradient_noise;
-use cubara_world::map::land::LandSampler;
+use cubara_world::map::land::{LandSampler, NearSeas};
 use cubara_world::map::maps::Maps;
 
 fn arg<T: std::str::FromStr>(a: &[String], i: usize, default: T) -> T {
@@ -142,7 +142,8 @@ fn shares() {
     let (mut sp, mut st, mut sd, mut n) = (0.0, 0.0, 0.0, 0.0);
     for seed in SEEDS {
         let maps = Maps::new(seed);
-        let sampler = LandSampler::new(maps.land());
+        let near = NearSeas::over([-3_100_000, -3_100_000], [3_100_000, 3_100_000]);
+        let sampler = LandSampler::new(maps.land(), &near);
         let all = 240.0 * 240.0;
         let pts = land_points(seed);
         let heights = maps.view(0, [-3_100_000, -3_100_000], [3_100_000, 3_100_000]);
@@ -236,7 +237,8 @@ fn compare() {
         (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     for seed in SEEDS {
         let maps = Maps::new(seed);
-        let sampler = LandSampler::new(maps.land());
+        let near = NearSeas::over([-3_100_000, -3_100_000], [3_100_000, 3_100_000]);
+        let sampler = LandSampler::new(maps.land(), &near);
         for (x, z) in land_points(seed) {
             let c = at_point(seed, x as i32, z as i32, sampler.sample(x, z).0, 0, 0);
             let (t, h) = prototype(seed, x, z);
@@ -343,7 +345,14 @@ fn map(seed: u64, x_km: f64, z_km: f64, km: f64, dir: &str) {
                     break;
                 }
                 let py0 = rows[r];
-                let sampler = LandSampler::new(maps.land());
+                let near = NearSeas::over(
+                    [bx as i32 - 1000, bz as i32 + py0 as i32 * mpp as i32 - 1000],
+                    [
+                        (bx + km * 1000.0) as i32 + 1000,
+                        bz as i32 + (py0 + per_tile) as i32 * mpp as i32 + 1000,
+                    ],
+                );
+                let sampler = LandSampler::new(maps.land(), &near);
                 let mut out = Vec::new();
                 for px0 in (0..PX).step_by(per_tile) {
                     let (px1, py1) = ((px0 + per_tile).min(PX), (py0 + per_tile).min(PX));

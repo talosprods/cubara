@@ -31,7 +31,7 @@
 //! no hemispheres and no latitude.
 
 use super::map::gradient::gradient_noise;
-use super::map::land::LandSampler;
+use super::map::land::{LandSampler, NearSeas};
 use super::map::maps::Maps;
 use super::SEA_LEVEL;
 
@@ -280,7 +280,8 @@ impl ClimateView {
             [min[0] - reach, min[1] - LATTICE],
             [max[0] + LATTICE, max[1] + LATTICE],
         );
-        let sampler = LandSampler::new(maps.land());
+        let near = NearSeas::over(min, [max[0] + LATTICE, max[1] + LATTICE]);
+        let sampler = LandSampler::new(maps.land(), &near);
         Self::over_with(
             maps.seed(),
             &|x, z| sampler.sample(x, z).0,

@@ -5,7 +5,7 @@ use std::cell::Cell;
 
 use super::climate::*;
 use super::map::hashing::hash;
-use super::map::land::{LandField, LandSampler};
+use super::map::land::{LandField, LandSampler, NearSeas};
 use super::map::maps::Maps;
 use super::SEA_LEVEL;
 
@@ -44,7 +44,8 @@ fn climate_is_continuous() {
     let ranged = ridge(5000, 12_000, 2500);
     for seed in SEEDS {
         let field = LandField::new(seed);
-        let sampler = LandSampler::new(&field);
+        let near = NearSeas::over([-61_000, -61_000], [61_000, 61_000]);
+        let sampler = LandSampler::new(&field, &near);
         for case in 0..2 {
             let g: &dyn Fn(i32, i32) -> i32 = if case == 0 { &flat } else { &ranged };
             let view = ClimateView::over_with(
@@ -455,7 +456,8 @@ fn climate_is_bit_identical() {
     // Linux gave the same value.
     let seed = 0x00C1_1A7E;
     let field = LandField::new(seed);
-    let sampler = LandSampler::new(&field);
+    let near = NearSeas::over([0, 0], [256 * 256, 256 * 256]);
+    let sampler = LandSampler::new(&field, &near);
     let view = ClimateView::over_with(
         seed,
         &|x, z| sampler.sample(x, z).0,
