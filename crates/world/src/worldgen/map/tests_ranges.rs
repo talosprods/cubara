@@ -47,7 +47,7 @@ fn ring_point(s: &RangeSteepness, p: &Plateau, angle: f64) -> (f64, f64) {
     let mut d = 0.5 * p.radius;
     while d < 1.7 * p.radius {
         let (x, z) = ((p.cx + d * dx) * 1000.0, (p.cz + d * dz) * 1000.0);
-        let w = s.ring_weight(&near(&s), x, z);
+        let w = s.ring_weight(&near(s), x, z);
         if w > best.0 {
             best = (w, x, z);
         }

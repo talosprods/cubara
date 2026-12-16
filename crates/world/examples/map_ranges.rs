@@ -19,9 +19,7 @@ mod png;
 
 use std::time::Instant;
 
-use cubara_world::map::{
-    check, PlainSteepness, RangeSteepness, RegionBuilder, Steepness, LEVELS, MARGIN,
-};
+use cubara_world::map::{check, PlainSteepness, RangeSteepness, RegionBuilder, Steepness, MARGIN};
 
 fn arg<T: std::str::FromStr>(a: &[String], i: usize, default: T) -> T {
     a.get(i).and_then(|s| s.parse().ok()).unwrap_or(default)
@@ -49,12 +47,12 @@ macro_rules! with_builder {
 }
 
 fn time<S: Steepness>(b: &mut RegionBuilder<S>) {
-    for level in 0..LEVELS {
-        let _ = b.build(level, 0, 0, MARGIN[level]);
+    for (level, &margin) in MARGIN.iter().enumerate() {
+        let _ = b.build(level, 0, 0, margin);
         let mut best = f64::MAX;
         for _ in 0..3 {
             let t = Instant::now();
-            let _ = b.build(level, 0, 0, MARGIN[level]);
+            let _ = b.build(level, 0, 0, margin);
             best = best.min(t.elapsed().as_secs_f64() * 1e3);
         }
         println!("map level {level}: {best:.1} ms a region (best of three)");
