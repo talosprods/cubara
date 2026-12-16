@@ -223,8 +223,14 @@ pub fn prototype_climate(seed: u64, x: f64, z: f64) -> (f64, f64) {
 /// shadow of a corner looks 32 km (and a lattice point) west.
 pub fn ground0_area(level: usize, (lo, hi): ([i32; 2], [i32; 2])) -> ([i32; 2], [i32; 2]) {
     let step = (LATTICE_NODES[level] as f64 * SPACING[level]) as i32;
-    let west = step + SHADOW_STEPS * SHADOW_STEP + 512;
-    let other = step + 512;
+    // `corners` reads the ground at the lattice points the window's nodes lie
+    // between (up to a step beyond them), the rain shadow reads west of each in
+    // steps of `SHADOW_STEP`, and where the lattice is finer than that step
+    // (`coarse` in `corners`) every read is mixed from the two shadow-step
+    // points round it: one more step on every side.
+    let mix = if step <= SHADOW_STEP { SHADOW_STEP } else { 0 };
+    let west = step + SHADOW_STEPS * SHADOW_STEP + mix;
+    let other = step + mix;
     (
         [lo[0] - west, lo[1] - other],
         [hi[0] + other, hi[1] + other],
