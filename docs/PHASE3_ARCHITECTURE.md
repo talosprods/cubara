@@ -1146,6 +1146,24 @@ steepest of 64 seeded columns, times 1.25 for a swap (chosen, not derived),
 under the capacity. A capacity derived from the selection, instead of a
 constant held to it, is the lead's follow-up.
 
+**Tried before it, and not adopted.** Before one ground there were two
+prototypes for quieting the band between 160 m and 1 km, where the rings'
+detail layers were plainly visible in play (2026-09-27 to 2026-11-09,
+branches `proto/f6-B`, `-C`, `-D`, `proto/band-b-block-tops` and
+`proto/band-c-far-from-512m`). Their outcome was written down nowhere on
+main until 2026-12-16; the figures are those of the plan of 2026-11-09, not
+measured again.
+
+- **Tile a coarse top face once per block, and always draw its surface
+  block.** On its own it changed nothing the eye could see. The tiling was
+  built later for another reason: it is the rule above.
+- **Drop ring level 3, so that the far terrain starts at 512 m.** It removed
+  19 to 47% of the voxel triangles. The far terrain then showed as a smooth
+  band, which reads less like "every block", the ring edges at 160 and 288 m
+  stayed, and the cost on the M3 had no known sign (between -10% and +15% of
+  a frame). What was done instead is this section, the far terrain on the
+  same ground (§9.9) and the morph across the ring edges.
+
 ### 9.5 What a split node hides: the low flight's hole (PR 2, after its benchmark)
 
 The lead's flight benchmark of PR 2 (M3, 1920 x 1080, 2026-11-21): on the
@@ -6873,7 +6891,8 @@ down, how much land drains through it. Three things follow:
 - **No river can run uphill, stop or loop.**
 - **Both sides of a ridge agree on its height.** A ridge is where two climbs
   meet, in one computation. Growing terrain from a river tree failed elsewhere
-  on exactly this point (`PROPOSAL_CLIMATE.md` §2.2a).
+  on exactly this point (`PROPOSAL_CLIMATE.md` §2.2a;
+  `RESEARCH_RIVERS.md` has the sources and the ways that were compared).
 - **It is the end state of uplift against erosion**, in which a river's slope
   falls with the land it drains (about `area^-0.4`). The owner would like "a
   whole geology through time" and feared it would be too much; this is where
@@ -6921,7 +6940,9 @@ down, how much land drains through it. Three things follow:
    `+ − × /`, `sqrt` and `floor` only.
 6. **Regions are made on background workers**, ahead of the way the player
    moves and nearest first; a frame never waits for one. The cache is an
-   accelerator only (§3). Estimate, from the costs above and the distances of
+   accelerator only (§3). A patch or chunk whose region is not made yet is not
+   started: its coarser parent stays drawn, and that one is there because it
+   needs coarser maps only, which are made first (#350 decision 11). Estimate, from the costs above and the distances of
    §12.7: a cold start over the whole 262 km of view is about 800 regions, 5.4 s
    of one thread and 66 MB (82 kB a region once packed).
 
@@ -6943,7 +6964,9 @@ down, how much land drains through it. Three things follow:
 ### 12.5 The rock is read during the climb (not tried)
 
 This is the answer to the prototype's clearest fault: ridges of the same size
-and spacing everywhere, and no cliffs.
+and spacing everywhere, and no cliffs. It has an issue of its own,
+[#519](../../issues/519): a prototype with pictures first, and engine code only
+if the pictures are better.
 
 - Rock is a stack of layers, each with a thickness and a hardness. The stack
   lies flat under plains and is tilted or folded where ranges rose. The rock at
@@ -6988,8 +7011,10 @@ and spacing everywhere, and no cliffs.
   record (§2) says where water stands. Two places in `worldgen.rs` assume
   otherwise today: `WorldGen::water_top` decides from the surface's height alone,
   and `HIGHEST_WATER` is `SEA_LEVEL`, which a mountain lake breaks.
-- **Moisture** is the larger of the humidity and the nearness of water, less the
-  height above that water. A river in a desert gets a green strip on its valley
+- **The rain shadow** reads the heights of level 0 only, because it looks 32 km
+  upwind, further than the finer levels' margins (#361 decision 7; not tried).
+- **Moisture** (#362) is the larger of the humidity and the nearness of water, less
+  the height above that water. A river in a desert gets a green strip on its valley
   floor that stops where the land rises.
 
 ![A large river through a desert, 64 km wide](images/world/desert-river-64km.jpg)
@@ -7018,7 +7043,13 @@ and spacing everywhere, and no cliffs.
 
   (A pixel at 1080 rows and 60 degrees is 0.00107 of the distance.) So level 3 is
   used out to 30 km, level 2 to 90 km and level 1 beyond; level 0 only feeds level
-  1. *Not measured:* this compares single nodes; a surface drawn between them may
+  1. **In the engine the switch goes by the width of the far quad, not by
+  distance** (2026-12-16). A far quad is at most 16 pixels on any screen, so a
+  left-over divided by the quad's width is what the eye sees, at any resolution.
+  One pixel for the 90% asks for quads of 16 × 32 = 512 and 16 × 93 = 1,488
+  blocks; quads are powers of two, so level 2 starts at 512 and level 1 at 2,048.
+  At those two switches §9.2's definition test allows a 16th of the quad for 90%
+  of the cells and an 8th for 99%. Nowhere else does it allow anything. *Not measured:* this compares single nodes; a surface drawn between them may
   do better. It needs the same slow-flight check as every other change of level.
 
 ### 12.8 What the prototype showed
@@ -7057,7 +7088,11 @@ cell), and the sea share is found by sampling (make it a constant).
 | #354 | 2, 4 and 6: carving, levees, lake masks | 1, 3, 5 and 7–10 |
 | #361 | its place in the order: temperature and humidity are needed as soon as rivers are | its rules |
 
-An issue's text is brought in line with this section before its block starts.
+An issue's text is brought in line with this section before its block starts. The
+five above were, on 2026-12-16; the others carry a note that says what changes.
+
+**The order:** #349, #350 (three PRs: the maps, the machinery around them, the
+game uses them), #385, #351, #519, #361, #353, #354, then #355 and #356.
 
 ### 12.10 Open, and the owner's
 

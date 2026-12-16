@@ -41,6 +41,7 @@ mod render;
 mod scene;
 mod text;
 mod trees;
+pub mod ui;
 mod uploads;
 mod veil;
 pub mod water;
