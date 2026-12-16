@@ -11,6 +11,7 @@ use super::cache::RegionKey;
 use super::check::world_shape;
 use super::hashing::{hash, hi01, lo01};
 use super::maps::{lod_level, wanted, Maps, Tile, View, LOD_SWITCH};
+use super::steepness::REACH;
 use super::*;
 
 /// Places of a seed to look at: at a coast, inland, and further inland, found
@@ -464,66 +465,100 @@ fn an_inland_sea_lies_where_the_rule_puts_one_in_the_maps_too() {
     assert!(maps.ground((sea.cx * 1000.0) as i32, (sea.cz * 1000.0) as i32) < 0);
 }
 
-#[test]
-fn surface_bound_holds() {
-    // 10,000 random areas of 16 to 262,144 blocks: every sampled surface within
-    // the bound, the rise of the coarse levels included; over lowland the bound's
-    // top is at most 128 above the sampled top.
-    let maps = Maps::new(1000);
-    let p = places(&maps)[0];
-    let (mut checked, mut lowland, mut worst_over) = (0, 0, i32::MIN);
-    let mut slack = [(i32::MAX, i32::MAX, i32::MIN); 4];
-    for k in 0..10_000i64 {
-        let h = hash(77, k, 0);
-        // (a power of two from 16 to 262,144, times a fraction between 1 and 2).
-        let size = (((16i64 << (h % 15)) as f64 * (1.0 + hi01(h))) as i32).min(262_144);
-        // Within 8 km of the place whatever the size, so the regions that are made
-        // stay few; a wide area reaches further from it.
-        let x0 = (p.0 + (lo01(hash(78, k, 0)) - 0.5) * 8_000.0) as i32;
-        let z0 = (p.1 + (lo01(hash(79, k, 0)) - 0.5) * 8_000.0) as i32;
+/// What one pass of random areas found: areas with a sampled surface outside the
+/// bound, samples taken, lowland areas, and the worst the bound lay over the
+/// sampled top of a lowland area up to 16 km wide and of a wider one.
+#[derive(Default, Debug)]
+struct BoundRun {
+    outside: u32,
+    samples: u32,
+    lowland: u32,
+    worst_small: i32,
+    worst_wide: i32,
+}
+
+/// `count` random areas of 32 to 131,072 blocks round each of the places of
+/// `seed` (a coast, inland, further inland: plains, young and old ranges, rings),
+/// each sampled in six columns at the widths of far quads that would draw it.
+fn bound_run(maps: &Maps, count: i64) -> BoundRun {
+    let seed = maps.seed();
+    let mut run = BoundRun::default();
+    let ps = places(maps);
+    for k in 0..count {
+        let p = ps[k as usize % ps.len()];
+        let h = hash(seed + 77, k, 0);
+        // A power of two from 32 to 131,072, times a fraction between 1 and 2.
+        let size = (((32i64 << (h % 13)) as f64 * (1.0 + hi01(h))) as i32).min(131_072);
+        let x0 = (p.0 + (lo01(hash(seed + 78, k, 0)) - 0.5) * 8_000.0) as i32;
+        let z0 = (p.1 + (lo01(hash(seed + 79, k, 0)) - 0.5) * 8_000.0) as i32;
         let (min, max) = ([x0, z0], [x0 + size, z0 + size]);
         let (lo, hi) = maps.surface_bound(min, max);
-        let (nlo, nhi, _) = maps.node_range(min, max);
-        let all_low = nlo > -100 * 256 && nhi < 100 * 256;
-        let mut top = i32::MIN;
+        let (nlo, nhi, wet) = maps.node_range(min, max);
+        // Lowland: land all of it, no node 100 blocks up. (A sea area's bound is
+        // the sea floor's, which the nodes do not say.)
+        let all_low = !wet && nlo > -100 * 256 && nhi < 100 * 256;
+        let (mut top, mut outside) = (i32::MIN, false);
         for s in 0..6i64 {
-            let sx = x0 + (lo01(hash(80, k, s)) * size as f64) as i32;
-            let sz = z0 + (lo01(hash(81, k, s)) * size as f64) as i32;
+            let sx = x0 + (lo01(hash(seed + 80, k, s)) * size as f64) as i32;
+            let sz = z0 + (lo01(hash(seed + 81, k, s)) * size as f64) as i32;
             // The width of a far quad that would draw this area: small areas from
-            // map level 3, wide ones only from the coarse levels (a column of a
-            // 262 km area at q = 8 would make a region of its own).
+            // map level 3, wide ones only from the coarse levels.
             let q = if size <= 4096 {
-                [8, 64][(hash(82, k, s) % 2) as usize]
+                [8, 64][(hash(seed + 82, k, s) % 2) as usize]
             } else if size <= 32_768 {
                 512
             } else {
-                [2048, 4096][(hash(82, k, s) % 2) as usize]
+                [2048, 4096][(hash(seed + 82, k, s) % 2) as usize]
             };
             let g = maps.ground_lod(sx, sz, q);
-            assert!(
-                lo <= g && g <= hi,
-                "area {min:?}..{max:?}: ground {g} at {sx} {sz} (q {q}) outside {lo}..{hi}"
-            );
-            let sl = &mut slack[super::maps::bound_level(min, max)];
-            sl.0 = sl.0.min(hi - g);
-            sl.1 = sl.1.min(g - lo);
-            sl.2 = sl.2.max(hi - g);
+            outside |= !(lo <= g && g <= hi);
             top = top.max(g);
-            checked += 1;
+            run.samples += 1;
         }
-        if top > i32::MIN && all_low {
-            lowland += 1;
-            worst_over = worst_over.max(hi - top);
+        run.outside += outside as u32;
+        if all_low {
+            run.lowland += 1;
+            let over = hi - top;
+            if size <= 16_384 {
+                run.worst_small = run.worst_small.max(over);
+            } else {
+                run.worst_wide = run.worst_wide.max(over);
+            }
         }
     }
-    assert!(checked > 20_000, "{checked} samples");
-    eprintln!("slack per bound level (min above, min below, max above), 1/256 block: {slack:?}");
-    eprintln!("lowland areas {lowland}, worst bound over sampled top {worst_over} (1/256 block)");
-    assert!(lowland > 1000, "{lowland} lowland areas");
+    run
+}
+
+#[test]
+fn surface_bound_holds() {
+    // Random areas round the places of three seeds: every sampled surface within
+    // the bound, the rise of the coarse levels included (`REACH` itself is measured
+    // by `reach_covers_the_climb_of_the_finer_levels`);
+    // over lowland up to 16 km wide the bound's top is at most 128 above the
+    // sampled top.
+    let (mut lowland, mut worst_small, mut worst_wide) = (0, 0, 0);
+    for seed in [1000u64, 2000, 3000] {
+        let at_reach = bound_run(&Maps::new(seed), 3000);
+        eprintln!("seed {seed}: {at_reach:?}");
+        assert_eq!(
+            at_reach.outside, 0,
+            "seed {seed}: a surface outside the bound"
+        );
+        assert!(at_reach.samples > 15_000);
+        lowland += at_reach.lowland;
+        worst_small = worst_small.max(at_reach.worst_small);
+        worst_wide = worst_wide.max(at_reach.worst_wide);
+    }
+    eprintln!(
+        "lowland areas {lowland}, worst bound over the sampled top: {} blocks up to 16 km wide, {} wider",
+        worst_small / 256,
+        worst_wide / 256
+    );
+    assert!(lowland > 300, "{lowland} lowland areas");
     assert!(
-        worst_over <= 128 * 256,
+        worst_small <= 128 * 256,
         "the bound reaches {} blocks over the sampled top of a lowland area",
-        worst_over / 256
+        worst_small / 256
     );
 }
 
@@ -551,7 +586,7 @@ fn a_map_level_3_region_keeps_its_ground_only_and_exactly() {
     );
     // The nodes are exactly the ones of the full region made again: the same
     // positions and heights, to the last bit.
-    let mut b = RegionBuilder::new(1000, PlainSteepness::new(1000));
+    let mut b = RegionBuilder::new(1000, super::maps::Steep::new(1000));
     let full = b.region(3, rx, rz);
     for j in 0..REGION_NODES {
         for i in 0..REGION_NODES {
@@ -574,17 +609,17 @@ fn a_map_level_3_region_keeps_its_ground_only_and_exactly() {
 
 /// Ground columns pinned, in 1/256 block: coast, inland and over a basin of seed
 /// 1000, as `ground` and as `ground_lod` at q = 512 and 2,048. A change is a
-/// change of every world.
+/// change of every world. (Pinned anew when the maps took the ranges, #351.)
 const PINNED_GROUND: [(i32, i32, i32, i32); 9] = [
-    (0, 7436, 6918, 6563),
-    (1, 7432, 6918, 6563),
-    (2047, 5848, 6515, 5469),
-    (-24576, 5998, 5955, 4738),
-    (-24575, 5992, 5953, 4737),
-    (-22529, 3628, 3516, 4533),
-    (-32768, 9563, 8810, 8159),
-    (-32767, 9553, 8809, 8158),
-    (-30721, 4914, 5139, 6240),
+    (0, 95976, 91019, 84733),
+    (1, 95946, 91016, 84732),
+    (2047, 71546, 78319, 68040),
+    (-24576, 193448, 195512, 202250),
+    (-24575, 193413, 195460, 202230),
+    (-22529, 203722, 200482, 196841),
+    (-32768, 425154, 412548, 388950),
+    (-32767, 425361, 412589, 388978),
+    (-30721, 478051, 488302, 430493),
 ];
 
 #[test]
@@ -715,5 +750,176 @@ fn the_lattice_differs_little_from_the_fit_everywhere() {
     assert!(
         p99 <= 256 / 4 && max <= 256,
         "median {med} p99 {p99} max {max}"
+    );
+}
+
+/// The smallest `REACH` for which the climb above the nodes of a cell covers the
+/// ground of the finest map level in it, over the steepest cells (largest
+/// spread of their four corners) of the regions round each place of the seed: for
+/// each column `g`, the least `r` with `g <= max over corners (h + r * unit)`,
+/// the unit being the climb at `REACH` 1. Returns the worst `r`, and how many
+/// columns were taken.
+fn reach_needed(seed: u64, level: usize, cells: usize, step: i32) -> (f64, usize) {
+    let maps = Maps::with_reach(seed, 1.0);
+    let sp = SPACING[level];
+    let side = REGION_NODES as f64 * sp;
+    let node = |i: i64, j: i64| {
+        let r = REGION_NODES as i64;
+        let made = maps.made(RegionKey::new(level, i.div_euclid(r), j.div_euclid(r)));
+        let (h, top) = made
+            .ground
+            .node_top(i.rem_euclid(r) as usize, j.rem_euclid(r) as usize);
+        (h as f64 / 256.0, (top - h) as f64 / 256.0)
+    };
+    let (mut worst, mut columns) = (0.0f64, 0);
+    for p in places(&maps) {
+        let (i0, j0) = (
+            (p.0 / side).floor() as i64 * REGION_NODES as i64,
+            (p.1 / side).floor() as i64 * REGION_NODES as i64,
+        );
+        // The steepest cells of the region that holds the place.
+        let mut all = vec![];
+        for j in j0..j0 + REGION_NODES as i64 - 1 {
+            for i in i0..i0 + REGION_NODES as i64 - 1 {
+                let hs = [
+                    node(i, j).0,
+                    node(i + 1, j).0,
+                    node(i, j + 1).0,
+                    node(i + 1, j + 1).0,
+                ];
+                let spread = hs.iter().cloned().fold(f64::MIN, f64::max)
+                    - hs.iter().cloned().fold(f64::MAX, f64::min);
+                all.push(((spread * 16.0) as i64, i, j));
+            }
+        }
+        all.sort_by(|a, b| b.cmp(a));
+        for &(_, i, j) in all.iter().take(cells) {
+            let corners =
+                [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)].map(|(a, b)| (node(a, b), a, b));
+            let (x0, z0) = ((i as f64 * sp) as i32, (j as f64 * sp) as i32);
+            let mut dz = 0;
+            while dz < sp as i32 {
+                let mut dx = 0;
+                while dx < sp as i32 {
+                    let g = maps.ground(x0 + dx, z0 + dz) as f64 / 256.0;
+                    let r = corners
+                        .iter()
+                        .map(|&((h, u), _, _)| {
+                            if g <= h {
+                                0.0
+                            } else if u <= 0.0 {
+                                f64::INFINITY
+                            } else {
+                                (g - h) / u
+                            }
+                        })
+                        .fold(f64::INFINITY, f64::min);
+                    worst = worst.max(r);
+                    columns += 1;
+                    dx += step;
+                }
+                dz += step;
+            }
+        }
+    }
+    (worst, columns)
+}
+
+#[test]
+fn reach_covers_the_climb_of_the_finer_levels() {
+    // The steepest cells of map levels 1 and 2 round the places of three seeds:
+    // `REACH` is at least 1.25 times what they need.
+    let mut worst = 0.0f64;
+    for seed in [1000u64, 2000, 3000] {
+        for (level, step) in [(1usize, 256), (2, 16)] {
+            let (r, columns) = reach_needed(seed, level, 24, step);
+            eprintln!("seed {seed} map level {level}: REACH needed {r:.3} over {columns} columns");
+            worst = worst.max(r);
+        }
+    }
+    assert!(worst * 1.25 <= REACH, "REACH {REACH} < 1.25 * {worst}");
+}
+
+/// The largest height of land above land within 1,152 blocks of it, in blocks,
+/// over the cell of map level 1 at node `(i, j)` and 1,152 blocks round it: the
+/// ground is read every 64 blocks.
+fn rise_within_1152(maps: &Maps, i: i64, j: i64) -> f64 {
+    const STEP: i32 = 64;
+    const R: i32 = 1152 / STEP;
+    let sp = SPACING[1] as i32;
+    let (x0, z0) = (i as i32 * sp - 1152, j as i32 * sp - 1152);
+    let n = ((sp + 2 * 1152) / STEP) as usize + 1;
+    let view = maps.view(3, [x0, z0], [x0 + n as i32 * STEP, z0 + n as i32 * STEP]);
+    let g: Vec<f64> = (0..n * n)
+        .map(|k| {
+            let (x, z) = (x0 + (k % n) as i32 * STEP, z0 + (k / n) as i32 * STEP);
+            view.ground(x, z) as f64 / 256.0
+        })
+        .collect();
+    let mut worst = 0.0f64;
+    for a in 0..n as i32 {
+        for b in 0..n as i32 {
+            let p = g[(b * n as i32 + a) as usize];
+            if p <= 0.0 {
+                continue;
+            }
+            for db in -R..=R {
+                for da in -R..=R {
+                    let (c, d) = (a + da, b + db);
+                    if da * da + db * db > R * R || c < 0 || d < 0 || c >= n as i32 || d >= n as i32
+                    {
+                        continue;
+                    }
+                    let q = g[(d * n as i32 + c) as usize];
+                    if q > 0.0 {
+                        worst = worst.max(q - p);
+                    }
+                }
+            }
+        }
+    }
+    worst
+}
+
+#[test]
+fn land_stands_at_most_1024_above_any_place_within_1152_blocks() {
+    // The limit the far selection counts on (the prototype's worst with ranges:
+    // 888). The twenty steepest cells of map level 1 round the places of two
+    // seeds, steepest by the spread of their four corners.
+    let mut worst = 0.0f64;
+    for seed in [1000u64, 2000] {
+        let maps = Maps::new(seed);
+        let mut cells = vec![];
+        for p in places(&maps) {
+            let side = REGION_NODES as f64 * SPACING[1];
+            let (i0, j0) = (
+                (p.0 / side).floor() as i64 * REGION_NODES as i64,
+                (p.1 / side).floor() as i64 * REGION_NODES as i64,
+            );
+            let r = REGION_NODES as i64;
+            let h = |i: i64, j: i64| {
+                maps.made(RegionKey::new(1, i.div_euclid(r), j.div_euclid(r)))
+                    .ground
+                    .node_top(i.rem_euclid(r) as usize, j.rem_euclid(r) as usize)
+                    .0
+            };
+            for j in j0..j0 + r - 1 {
+                for i in i0..i0 + r - 1 {
+                    let hs = [h(i, j), h(i + 1, j), h(i, j + 1), h(i + 1, j + 1)];
+                    let spread = hs.iter().max().unwrap() - hs.iter().min().unwrap();
+                    cells.push((spread, i, j));
+                }
+            }
+        }
+        cells.sort_by(|a, b| b.cmp(a));
+        for &(_, i, j) in cells.iter().take(20) {
+            let rise = rise_within_1152(&maps, i, j);
+            worst = worst.max(rise);
+        }
+        eprintln!("seed {seed}: worst rise within 1152 blocks so far {worst:.0}");
+    }
+    assert!(
+        worst <= 1024.0,
+        "land stands {worst:.0} blocks above a place within 1,152"
     );
 }

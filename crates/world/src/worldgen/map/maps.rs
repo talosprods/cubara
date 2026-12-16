@@ -30,12 +30,12 @@ use super::land::{LandField, LandSampler, NearSeas};
 use super::level::compute_window;
 use super::region::{assemble_patch, cut_region, Region};
 use super::river_line::LineEnv;
-use super::steepness::{PlainSteepness, Steepness};
+use super::steepness::{RangeSteepness, Steepness, REACH, TOP};
 use super::{Window, LEVELS, MARGIN, REGION_NODES, SPACING};
 
 /// The steepness of the land the maps are made with. #351 changes this one line
 /// (and `steepness.rs`) when ranges land.
-pub type Steep = PlainSteepness;
+pub type Steep = RangeSteepness;
 
 /// Blocks per kilometre.
 const KM: f64 = 1000.0;
@@ -68,6 +68,8 @@ pub struct Maps {
     steep: Steep,
     land: LandField,
     cache: Cache,
+    /// [`REACH`](super::steepness::REACH), unless a test measures it.
+    reach: f64,
 }
 
 impl Maps {
@@ -83,6 +85,20 @@ impl Maps {
             steep: Steep::new(seed),
             land: LandField::new(seed),
             cache: Cache::new(keep),
+            reach: REACH,
+        })
+    }
+
+    /// With the share of a cell's spacing the finer levels may climb above a
+    /// parent's line set to `reach` instead of [`REACH`]: `surface_bound_holds`
+    /// measures how much is needed.
+    pub fn with_reach(seed: u64, reach: f64) -> Arc<Self> {
+        Arc::new(Self {
+            seed,
+            steep: Steep::new(seed),
+            land: LandField::new(seed),
+            cache: Cache::new(KEEP),
+            reach,
         })
     }
 
@@ -154,14 +170,44 @@ impl Maps {
         let (lo, hi) = window.blocks();
         let near = NearSeas::over(lo, hi);
         let sampler = LandSampler::new(&self.land, &near);
+        let spacing = SPACING[level];
+        let steep_near = self.steep.near(
+            [
+                (window.x0 - 2) as f64 * spacing,
+                (window.z0 - 2) as f64 * spacing,
+            ],
+            [
+                (window.x0 + window.n as i64 + 2) as f64 * spacing,
+                (window.z0 + window.n as i64 + 2) as f64 * spacing,
+            ],
+        );
         let env = LineEnv {
             seed: self.seed,
             land: &sampler,
             steep: &self.steep,
+            near: &steep_near,
         };
         let g = compute_window(&env, &window, parent.as_ref());
         let region = cut_region(level, key.rx, key.rz, margin, &g);
-        let ground = Ground::from_region(&region);
+        // What the finer levels can climb above each node, where a bound needs it
+        // (map levels 1 and 2): worked out once, when the region is made.
+        let up = if level == 1 || level == 2 {
+            region
+                .grid
+                .nodes
+                .iter()
+                .map(|n| {
+                    let coast = sampler.sample(n.x, n.z).0.max(0.0);
+                    let blocks = self.steep.climb_above(&steep_near, level, n.x, n.z, coast)
+                        * self.reach
+                        / REACH;
+                    (blocks * 16.0).ceil().min(u16::MAX as f64) as u16
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let ground = Ground::from_region(&region, up);
         Made {
             ground,
             // Map level 3 keeps the ground only: nothing reads its rivers before
@@ -223,6 +269,7 @@ impl Maps {
         max: [i32; 2],
     ) -> View<'a> {
         let sp = SPACING[level];
+        let reach = (LATTICE + 1) as f64;
         // The lattice a tile is made of reaches `LATTICE` blocks past the area.
         let node = |v: i32, d: i64| (v as f64 / sp).floor() as i64 + d;
         let (i0, i1) = (node(min[0] - LATTICE, -2), node(max[0] + LATTICE, 2));
@@ -250,6 +297,10 @@ impl Maps {
             near: NearSeas::over(
                 [min[0] - LATTICE, min[1] - LATTICE],
                 [max[0] + LATTICE, max[1] + LATTICE],
+            ),
+            steep_near: self.steep.near(
+                [min[0] as f64 - reach, min[1] as f64 - reach],
+                [max[0] as f64 + reach, max[1] as f64 + reach],
             ),
         }
     }
@@ -473,6 +524,7 @@ pub struct View<'a> {
     nz: usize,
     cells: Vec<Arc<Made>>,
     near: NearSeas,
+    steep_near: <Steep as Steepness>::Near,
 }
 
 impl View<'_> {
@@ -575,7 +627,9 @@ impl View<'_> {
         // The rise only where it is land: a sea floor is the field's.
         if let Some(k) = k.filter(|&k| k >= 0.0 && self.level < 3) {
             for l in self.level..3 {
-                g += RISE[l] * self.maps.steep.steep(l + 1, fx, fz, k) * SPACING[l];
+                g += RISE[l]
+                    * self.maps.steep.steep(&self.steep_near, l + 1, fx, fz, k)
+                    * SPACING[l];
             }
         }
         (g * 256.0).floor() as i32
@@ -670,7 +724,7 @@ impl Maps {
     /// `surface_bound_holds` is the judge.
     pub fn surface_bound(&self, min: [i32; 2], max: [i32; 2]) -> (i32, i32) {
         let (lo, hi, wet) = self.node_range(min, max);
-        widen(bound_level(min, max), lo, hi, wet)
+        widen(bound_level(min, max), lo, hi, wet, self.reach)
     }
 
     /// The lowest and highest node (1/256 block) of the squares of the bound's map
@@ -686,7 +740,7 @@ impl Maps {
     /// waits, so the render thread may call it.
     pub fn surface_bound_known(&self, min: [i32; 2], max: [i32; 2]) -> Option<(i32, i32)> {
         let (lo, hi, wet) = self.node_range_in(min, max, &|k| self.cache.peek(k))?;
-        Some(widen(bound_level(min, max), lo, hi, wet))
+        Some(widen(bound_level(min, max), lo, hi, wet, self.reach))
     }
 
     fn node_range_in(
@@ -722,8 +776,8 @@ impl Maps {
                 let made = get(RegionKey::new(level, ni.div_euclid(r), nj.div_euclid(r)))?;
                 let (li, lj) = (ni.rem_euclid(r) as usize, nj.rem_euclid(r) as usize);
                 let (a, b, w) = if k == 0 {
-                    let n = made.ground.nodes[lj * REGION_NODES + li][2];
-                    (n, n, false)
+                    let (n, top) = made.ground.node_top(li, lj);
+                    (n, top, false)
                 } else {
                     made.ground.square(k - 1, li, lj)
                 };
@@ -737,11 +791,11 @@ impl Maps {
 }
 
 /// The bound from the nodes: widened for the plane and for the finer levels.
-fn widen(level: usize, lo: i32, hi: i32, wet: bool) -> (i32, i32) {
+fn widen(level: usize, lo: i32, hi: i32, wet: bool, reach: f64) -> (i32, i32) {
     let spread = (hi - lo) as f64;
     let (low, high) = (
         lo as f64 - OVERSHOOT * spread,
-        hi as f64 + OVERSHOOT * spread + CLIMB[level] * 256.0,
+        hi as f64 + OVERSHOOT * spread + ceiling(level, reach) * 256.0,
     );
     let low = if wet {
         low.min(SEA_FLOOR_MIN * 256.0)
@@ -755,31 +809,21 @@ fn widen(level: usize, lo: i32, hi: i32, wet: bool) -> (i32, i32) {
 /// fraction of their spread. Chosen, not derived: `surface_bound_holds` measures
 /// the real worst case and this keeps clear of it.
 const OVERSHOOT: f64 = 0.6;
-/// The most the finer levels climb above a map level's nodes inside one cell, in
-/// blocks, per map level: for each finer level `m`, its stream's steepness (the
-/// plain table, with the random part of the cost on top) over half a spacing of
-/// the level above, the distance a cell's ground lies from the parent's river.
-/// Chosen, not derived to the worst case: the hilliest land (1.95 times the
-/// table) and the whole spacing would give 3 times this, and put the bound of a
-/// lowland area over 128 blocks above its ground, which the issue forbids;
-/// `surface_bound_holds` measures that nothing reaches this high on plain land.
-/// Ranges (#351) change `steepness.rs` and must supply the maximum steepness
-/// this is built from (open: nothing supplies it yet).
-const CLIMB: [f64; LEVELS] = climb_table();
-
-const fn climb_table() -> [f64; LEVELS] {
-    let mut out = [0.0; LEVELS];
-    let mut level = 0;
-    while level < LEVELS {
-        let mut m = level + 1;
-        while m < LEVELS {
-            out[level] +=
-                super::steepness::PLAIN[m] * (1.0 + super::RANDOM_COST[m]) * 0.5 * SPACING[m - 1];
-            m += 1;
-        }
-        level += 1;
+/// What a bound adds above the highest node of map level `level`, in blocks:
+/// nothing for levels 1 to 3 (the nodes of 1 and 2 carry their own climb, level
+/// 3 has no finer level), and for level 0 a constant: its nodes are 16 km apart,
+/// a whole range fits between two, so what the finer levels can climb is the
+/// steepest table over the three finer levels. Only an area wider than 131 km
+/// reads it, so it may be loose.
+fn ceiling(level: usize, reach: f64) -> f64 {
+    if level != 0 {
+        return 0.0;
     }
-    out
+    let mut sum = 0.0;
+    for m in 1..LEVELS {
+        sum += TOP[m] * SPACING[m - 1];
+    }
+    reach * sum
 }
 /// The deepest the sea floor goes, in blocks: the field reaches about -1.2.
 const SEA_FLOOR_MIN: f64 = -6500.0;
