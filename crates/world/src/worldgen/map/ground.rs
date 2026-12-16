@@ -36,9 +36,14 @@ pub struct Ground {
     /// One bit per node: the climb never reached it. Its place is left out of
     /// every fit.
     bad: Vec<u64>,
+    /// Per node, what the finer levels can climb above it, in 1/16 block rounded
+    /// up (the steepness's `climb_above`, §12.14); empty on the map levels
+    /// whose bound needs none (0 has one constant, 3 has no finer level).
+    up: Vec<u16>,
     /// Lowest and highest height of the squares of 2, 4, ... 64 nodes (aligned to
     /// the region), `[level][square]`, row by row. Square `k` of side `2^(k+1)`
-    /// holds `(64 >> (k+1))^2` entries.
+    /// holds `(64 >> (k+1))^2` entries. The highest includes the climb above the
+    /// node (`up`); the lowest does not.
     lo: [Vec<i32>; BOUND_LEVELS],
     hi: [Vec<i32>; BOUND_LEVELS],
     /// Whether any node of the squares is at sea (the sea floor is the land
@@ -63,7 +68,8 @@ fn bit(v: &[u64], i: usize) -> bool {
 }
 
 impl Ground {
-    pub fn from_region(r: &Region) -> Self {
+    pub fn from_region(r: &Region, up: Vec<u16>) -> Self {
+        assert!(up.is_empty() || up.len() == R * R);
         let sp = SPACING[r.level];
         let (ox, oz) = (r.rx as f64 * R as f64 * sp, r.rz as f64 * R as f64 * sp);
         let mut nodes = Vec::with_capacity(R * R);
@@ -89,6 +95,7 @@ impl Ground {
             nodes,
             sea,
             bad,
+            up,
             lo: Default::default(),
             hi: Default::default(),
             wet: Default::default(),
@@ -116,7 +123,7 @@ impl Ground {
                             }
                             let h = self.nodes[i][2];
                             lo[q] = lo[q].min(h);
-                            hi[q] = hi[q].max(h);
+                            hi[q] = hi[q].max(h + self.climb(i));
                             wet[q] |= bit(&self.sea, i);
                         }
                     } else {
@@ -134,6 +141,20 @@ impl Ground {
             self.hi[k] = hi;
             self.wet[k] = wet;
         }
+    }
+
+    /// What can climb above node `i` (row by row), in 1/256 block.
+    #[inline]
+    fn climb(&self, i: usize) -> i32 {
+        self.up.get(i).map_or(0, |&u| u as i32 * 16)
+    }
+
+    /// The height of the node at `(i, j)` and the highest the finer levels can
+    /// reach above it, 1/256 block.
+    #[inline]
+    pub fn node_top(&self, i: usize, j: usize) -> (i32, i32) {
+        let q = j * R + i;
+        (self.nodes[q][2], self.nodes[q][2] + self.climb(q))
     }
 
     /// The node at local indices `(i, j)`.
@@ -170,7 +191,7 @@ impl Ground {
         let b: usize = (0..BOUND_LEVELS)
             .map(|k| self.lo[k].len() * 4 * 2 + self.wet[k].len())
             .sum();
-        self.nodes.len() * 12 + (self.sea.len() + self.bad.len()) * 8 + b
+        self.nodes.len() * 12 + self.up.len() * 2 + (self.sea.len() + self.bad.len()) * 8 + b
     }
 }
 

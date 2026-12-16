@@ -7594,11 +7594,9 @@ Still called by nothing in the game (part 3 switches `column` and the far terrai
    is at least as wide (never a level-3 region for an area wider than one); the
    lowest and highest node of the pyramid squares that cover it and the nodes
    the fit reads, widened by `OVERSHOOT` (0.6) of their spread for the plane, and
-   upward by `CLIMB` (the finer levels' streams over half a spacing, 110 blocks at
-   map level 0, 36 at 1, 9 at 2); a square with sea reaches down to -6,500.
-   `OVERSHOOT` and `CLIMB` are chosen, not derived to the worst case, and the
-   test is the judge; ranges (#351) must supply the maximum steepness `CLIMB` is
-   built from (open).
+   upward by what the finer levels can climb there (per node since the ranges,
+   §12.14); a square with sea reaches down to -6,500. `OVERSHOOT` is chosen, not
+   derived to the worst case, and the test is the judge.
 7. **Who makes regions.** No new thread pool (`threads.rs` shares the machine's
    threads): `wanted(eye, heading, reach)` lists the regions a view needs (coarse
    before fine, then nearest, then ahead), `make_next(&wanted)` makes the first one
@@ -7652,3 +7650,83 @@ Cost and size, `cargo run --release -- --bench worldgen` prints the `MAPS:` line
 (a region per level, bytes, a tile column on land, coast and sea next to the
 direct fit, `ground_lod`, a cold start with 1, 4 and 6 threads):
 the numbers go into `BENCHMARKS.md` with the lead's next quiet run.
+
+### 12.14 Ranges and plateau rings as built (#351, part 1)
+
+`RangeSteepness` in `map/steepness.rs` is the prototype's `relief` and `steep`
+(ribbons, age, `OLD`, `YOUNG`, the local variation) value for value, plus
+plateau rings that are a function of their 230 km cell. Nothing in the game calls
+it yet; the cap, the volcanoes and the rock are not in it. `RangeSteepness::new`
+has ranges and rings, `RangeSteepness::ranges_only` ranges alone (what the
+prototype comparison runs on).
+
+**Compared with the prototype.** With plateaus off, 36 regions (three seeds, the
+three sites, every map level) are byte for byte equal to the prototype's dump in
+34 cases. The other two (map level 3, seed 1000 region 473 77 and seed 3000
+region 61 3) are equal once the engine's own fixes of §12.12 (rings of seeds, dead
+ends, the cell a course runs into) are switched off: the prototype has none of
+them and those regions are steep enough to need them.
+
+**Plateaus.** A cell decides once, from its hash: a jittered centre (0.2 to 0.8
+of the cell), a radius of 23 to 50 km, an 80% chance, and the whole ring on land.
+Two changes to the prototype's rule, because it let a ring reach the sea (the
+ring's edge wobbles out to 1.46 radii and it tested sixteen places at 1.4):
+
+1. *Land along the whole ring.* 32 rays from the centre, walked in 3 km steps;
+   every place within 6.5 km (the ring's half-width) plus 8 km of the ring's edge
+   must have a land field above 0.06 **with the inland seas** in it. At seed 1000 this
+   leaves 25 plateaus in 256 cells, about one per 730 km of world.
+   *PROVISIONAL: how common plateaus are is the owner's.*
+2. *Inside a ring the land is plain.* The range weight is multiplied by
+   `1 - inside`, where `inside` rises from 0 on the ring's edge to 1 one
+   half-width in. Without it a range crossing a plateau left 170 blocks of
+   relief in 512 blocks inside it (limit 120). *PROVISIONAL: design decision 2
+   read literally; the owner's.*
+
+**The margin of map level 3 is 24 nodes, not 16** (`MARGIN`, `mod.rs`). A ring is
+a steep wall; with it, two windows of 16 and 24 nodes disagree at map level 3
+(seed 3000 region -122 73); 20 is enough there, 24 is used. The cost is about
+1.36 times the window area at that level. The other levels showed no
+difference from 12 nodes beyond what was already proved.
+
+**Cost** (release, ms a region at (0, 0), seed 1000, best of three, noisy): plain
+115 / 11.5 / 5.6 / 7.4 for map levels 0 to 3; ranges 131-145 / 16-18 / 6.6-6.9 /
+8.1-8.8; ranges and rings 203 / 20 / 9.1 / 9.0. The rings' part is mostly the
+one-off decision of each cell (a few thousand samples of the land field); the
+cells are remembered.
+
+`RangeSteepness` is `Sync`. A region makes one `Near` over its window (an
+`OnceLock` per plateau cell, each holding the nine cells' candidates); only the
+shared land field and the table of decided cells sit behind a `Mutex`, taken
+when a cell is new to a region. A place outside the `Near` takes the shared
+path and gives the same bits: the area is a speed, never a result.
+
+**The bound over ranges.** What the finer levels can climb above a node depends on
+the place, not on a constant: a plain cell climbs tens of blocks, a young range
+over a thousand. The `Steepness` trait gives `climb_above(near, level, x, z,
+coast)`: the sum over the finer levels `m` of `steep(m) * SPACING[m - 1]`, times
+`REACH` (0.85, chosen, not derived). Map levels 1 and 2 keep it per node, in
+1/16 block, and the `max` of every square of their pyramid is the highest of
+`height + climb`, the `min` the height; a bound that reads single nodes reads
+the same sum. Map level 3 has nothing above it; map level 0 has nodes 16 km
+apart, so a whole range fits between two, and it reads one constant, the sum
+over the steepest table (`TOP`, 1.28 times the young range or ring, 1.95 times
+plain), only for areas wider than 131 km. `REACH` is measured by
+`reach_covers_the_climb_of_the_finer_levels`: over the 24 steepest cells of
+map levels 1 and 2 round the places of three seeds, the least that covers
+the finest ground is 0.45 to 0.68, and `REACH` is 1.25 times the worst.
+`surface_bound_holds` takes areas of 32 to 131,072 blocks round the places of
+three seeds: no sampled surface is outside the bound, and over lowland up to
+16 km wide the bound's top is at most 67 blocks over the sampled top (the limit
+is 128); no lowland area wider than 16 km turned up. Land stands at most 595
+blocks above land within 1,152 blocks (the 20 steepest cells of map level 1
+of two seeds, ground read every 64 blocks; the limit is 1,024).
+
+`downhill` walks to the sea across region borders, so the "lower than the one
+above" tests are also a locality test; worth knowing for the rock.
+
+One finding stays open (draft issue, for #353): a river that was cut down takes
+the rest of its course down with it, without limit. Two windows of a trunk river
+near the sea agree only from a margin of about 74 nodes (70 gives 61/256 block
+of difference). Proposed answer: river water less than one block above the sea
+is drawn at sea level.

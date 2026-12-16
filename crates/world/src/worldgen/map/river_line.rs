@@ -35,6 +35,8 @@ pub struct LineEnv<'a, S: Steepness> {
     pub seed: u64,
     pub land: &'a LandSampler<'a>,
     pub steep: &'a S,
+    /// What this computation remembers for the steepness.
+    pub near: &'a S::Near,
 }
 
 /// The line of the river from `from` through `node` towards the node it runs to,
@@ -143,7 +145,7 @@ pub fn river_line<S: Steepness>(
             if level <= 1 && (i - i0).is_multiple_of(4) {
                 st = env
                     .steep
-                    .steep(level, mx, mz, env.land.sample(mx, mz).0.max(0.0));
+                    .steep(env.near, level, mx, mz, env.land.sample(mx, mz).0.max(0.0));
             }
             let l = ((p.x - q.x) * (p.x - q.x) + (p.z - q.z) * (p.z - q.z)).sqrt();
             cum[i - i0 + 1] = cum[i - i0] + l * st;
