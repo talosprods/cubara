@@ -1026,10 +1026,11 @@ mod tests {
         let seed = 0x5EA5;
         // Nodes of every level around the first columns under the sea.
         let probe = World::with_seed(seed);
+        let (cx, cz) = probe.worldgen.shore_chunk();
         let (x, z) = (0..4000)
-            .map(|k| (k % 64 * 8, k / 64 * 8))
+            .map(|k| (cx * 16 - 256 + k % 64 * 8, cz * 16 - 256 + k / 64 * 8))
             .find(|&(x, z)| probe.column(x, z).water_top.is_some())
-            .expect("the sea within 512 blocks");
+            .expect("the sea within 256 blocks of the shore");
         let at = ChunkCoord::from_block(x, crate::SEA_LEVEL, z);
         let mut keys = Vec::new();
         for level in 0..=3u32 {

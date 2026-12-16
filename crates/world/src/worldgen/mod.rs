@@ -2317,6 +2317,46 @@ impl WorldGen {
 }
 
 #[cfg(test)]
+impl WorldGen {
+    /// The chunk column nearest the origin where the land field says the sea
+    /// begins (#350: the sea is tens of kilometres away; the field alone finds
+    /// it, with no region made): square rings of 512 blocks, then back toward
+    /// the origin in 16-block steps to the last column the field calls land.
+    pub(crate) fn shore_chunk(&self) -> (i32, i32) {
+        let sea = |x: i32, z: i32| self.maps().land_field(x as f64, z as f64).0 < 0.0;
+        for ring in 0..=160i32 {
+            for lz in -ring..=ring {
+                for lx in -ring..=ring {
+                    if lx.abs().max(lz.abs()) != ring {
+                        continue;
+                    }
+                    let (mut x, mut z) = (lx * 512, lz * 512);
+                    if !sea(x, z) {
+                        continue;
+                    }
+                    let len = (x as f64).hypot(z as f64).max(1.0);
+                    let (ux, uz) = (x as f64 / len, z as f64 / len);
+                    for k in 1..=32 {
+                        let (px, pz) = (
+                            lx * 512 - (ux * 16.0 * k as f64) as i32,
+                            lz * 512 - (uz * 16.0 * k as f64) as i32,
+                        );
+                        if sea(px, pz) {
+                            (x, z) = (px, pz);
+                        } else {
+                            break;
+                        }
+                    }
+                    return (x.div_euclid(16), z.div_euclid(16));
+                }
+            }
+        }
+        panic!("no sea within 82 km of the origin");
+    }
+
+}
+
+#[cfg(test)]
 mod tests {
     /// The area a generator is tiled for is a speed, never a result: the same
     /// column has the same surface inside it, outside it and on no tile at all.
@@ -4292,15 +4332,18 @@ mod tests {
 
     /// Chunk columns `(cx, cz)` in which the sea meets the land: some of
     /// nine sampled columns are below [`SEA_LEVEL`] and some are not. Walked
-    /// in a fixed order from the origin outward, so the same `n` every run.
+    /// in a fixed order from the nearest shore ([`WorldGen::shore_chunk`]) outward, so
+    /// the same `n` every run.
     fn coast_chunks(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
+        let (bx, bz) = gen.shore_chunk();
         let mut found = Vec::new();
-        for ring in 0..200i32 {
-            for cz in -ring..=ring {
-                for cx in -ring..=ring {
-                    if cx.abs().max(cz.abs()) != ring {
+        for ring in 0..40i32 {
+            for dz in -ring..=ring {
+                for dx in -ring..=ring {
+                    if dx.abs().max(dz.abs()) != ring {
                         continue;
                     }
+                    let (cx, cz) = (bx + dx, bz + dz);
                     let wet = (0..9)
                         .filter(|k| {
                             let (x, z) = (cx * 16 + k % 3 * 7, cz * 16 + k / 3 * 7);
@@ -4316,7 +4359,7 @@ mod tests {
                 }
             }
         }
-        panic!("only {} coast chunks within 200 chunks", found.len());
+        panic!("only {} coast chunks within 40 chunks of the shore", found.len());
     }
 
     /// Issue #340's first done-when: every column whose ground is below sea
