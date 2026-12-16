@@ -123,6 +123,7 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-08 | #388's windowed walk (`--bench walk --window`, 60 s from process start) at main `3185739`: seven configurations, 3 runs each, round-robin with a fresh world per run. Fullscreen is 2560x1440 at 120 Hz, windowed is the default 800x600. Verdicts: (a) tune child and (c) rebuild at 30 s refuted, (b) Fifo refuted in fullscreen and **confirmed windowed**. AC power, 100%¹¹⁹ | -- | -- | -- | -- | -- | `3185739` |
 | 2026-12-08 | #501's levers for the windowed Fifo that #388 confirmed (`--bench walk --window`, 60 s, 3 runs per configuration). No lever is confirmed for frame latency 1, FifoRelaxed or a 1920x1080 window. **DX12 is confirmed better windowed** (median 2 gaps over 33.3 ms per run against Vulkan's 6) **and worse fullscreen** (median 12 over 25.0 ms against 1). No default changed. AC power, 100%¹²⁰ | -- | -- | -- | -- | -- | `4c2a80d` |
 | 2026-12-08 | #501: where windowed Fifo's missed refreshes go, measured with #504's split (`--bench walk --window --present fifo`, 3 runs per configuration). **About 85% of the gaps over 25 ms in a Vulkan window came after a frame whose own work was under one 8.3 ms interval**, so the time was in acquire or present. That holds for 100% of fullscreen gaps on both backends. AC power, 100%¹²¹ | -- | -- | -- | -- | -- | `49ae839` |
+| 2026-12-08 | #501: Mailbox paced to the refresh on the CPU (`--pace`, #505) against the default game's Fifo, Vulkan, 3 runs per configuration. **Windowed, over 25 ms falls from 70 / 62 / 54 to 19 / 30 / 11 per run (confirmed better).** Fullscreen counts are equal, and after 10 s p99.9 is 8.9-9.6 ms against Fifo's 16.7-22.4. No default changed. AC power, 100%¹²² | -- | -- | -- | -- | -- | `14150d4` |
 | 2026-12-08 | **Gate eye: ground** at #506 (#392: a changed tree list written in one copy), `--bench gate`, 3 runs alternating with main `cef14d7` (main: 3,021 / 3,060 / 3,032 FPS, CPU 0.193 / 0.201 / 0.201 ms, GPU 0.276 / 0.274 / 0.276 ms); trees 5.49 / 5.55 / 6.03 µs a frame¹²³ | 452 of 1,509 | 295,165 drawn | 3,021 / 3,030 / 3,008 (−0.4%) | 0.184 / 0.182 / 0.196 ms | 0.410 / 0.283 / 0.346 ms | *(this PR)* |
 | 2026-12-08 | Gate eye: hill at #506, the same runs (main: 3,067 / 3,033 / 2,994 FPS, CPU 0.171 / 0.168 / 0.167 ms, GPU 0.273 / 0.278 / 0.284 ms); trees 5.85 / 6.32 / 6.18 µs a frame¹²³ | 223 of 790 | 215,183 drawn | 3,040 / 3,065 / 3,049 (+0.5%) | 0.181 / 0.183 / 0.187 ms | 0.347 / 0.348 / 0.361 ms | *(this PR)* |
 | 2026-12-08 | Gate eye: flight at #506, the same runs; 0 draws (main: 6,498 / 6,700 / 6,679 FPS, CPU 0.109 / 0.113 / 0.103 ms)¹²³ | 0 | far only | 6,638 / 6,500 / 6,661 (−0.6%) | 0.111 / 0.129 / 0.112 ms | 0.213 / 0.276 / 0.197 ms | *(this PR)* |
@@ -3796,6 +3797,30 @@ The re-run was on 2026-12-02, 22:21-23:22, on a quiet machine with no agents run
   - With two frames queued, a slow frame can surface one gap later and be counted as acquire or present.
   - A frame that is cheap on the CPU and slow on the GPU also counts there.
   - The GPU side cannot explain the windowed Vulkan figure, though. The same window under Mailbox presents about 1,200 frames a second (footnote ¹¹⁹), so the GPU finishes each frame in well under a millisecond.
+
+¹²² **Mailbox paced on the CPU against Fifo on the Windows laptop, 2026-12-08, 12:33-12:48 UTC, build `14150d4`.**
+
+- **Runs:** `--bench walk --window --trace`, Vulkan, 120 Hz, 3 rounds round-robin, a fresh `--world` per run. Fifo is what the game presents under its default frame cap. `--present mailbox --pace` paces the loop to the refresh after each present (sleep, then spin the last millisecond).
+- **Conditions:** as footnote ¹²¹. AC power at 100% at the start and end, no agents, a `gh` poll every 15 minutes.
+
+| Configuration | over 25.0 ms (after 10 s) | over 33.3 ms | over 16.7 ms | p99 ms | after 10 s: p99.9 / max ms | of over 25 ms: own work / acquire or present |
+|---|---|---|---|---|---|---|
+| windowed Fifo | 70 / 62 / 54 (25 / 28 / 26) | 7 / 7 / 6 | 609 / 615 / 635 | 25.4 / 25.0 / 24.3 | 32.2-32.9 / 39.0-40.6 | 7 / 63, 11 / 51, 6 / 48 |
+| windowed paced | 19 / 30 / 11 (6 / 13 / 6) | 2 / 4 / 1 | 134 / 220 / 140 | 18.8 / 21.6 / 18.7 | 24.3-27.6 / 32.8-44.5 | 15 / 4, 17 / 13, 10 / 1 |
+| fullscreen Fifo | 2 / 1 / 3 (1 / 0 / 3) | 0 / 0 / 0 | 37 / 13 / 57 | 14.0 / 11.0 / 16.3 | 16.7-22.4 / 23.5-30.1 | 0 / 2, 0 / 1, 0 / 3 |
+| fullscreen paced | 1 / 3 / 0 (0 / 0 / 0) | 0 / 0 / 0 | 6 / 12 / 6 | 9.2 / 9.2 / 9.0 | **8.9-9.6 / 11.4-17.4** | 0 / 1, 0 / 3, 0 / 0 |
+
+**Verdicts** by #388's rule:
+- **Windowed: confirmed better.** Over 33.3 ms the medians are 2 against 7 with a larger spread of 3; over 25.0 ms they are 19 against 62 with a spread of 19.
+- **Fullscreen: no difference** on over 33.3 ms (0 / 0). Over 16.7 ms the medians are 6 against 37, which does not pass the rule against Fifo's spread of 44. After 10 s, every paced fullscreen run has its p99.9 within 1.3 ms of the 8.3 ms interval.
+
+**What it means, and what it does not:**
+- **Paced, the windowed misses that remain are mostly the frame's own work:** 42 of 60 gaps over 25 ms. Under Fifo it was 24 of 186. So pacing moves the window's tail from the presentation path to the walk's own frame spikes.
+- **This measures when `present()` returns, not what the display shows.**
+  - Mailbox shows the newest frame at each refresh. A CPU clock that drifts against the display's can show a frame twice, or skip one, without any long gap here. That judder is not measured.
+  - The schedule uses the monitor's rate rounded to whole hertz (#505's note). A 119.88 Hz display would be paced slightly fast.
+- **Spinning the last millisecond of each wait costs about 12% of one core at 120 Hz.**
+- **Whether the game should present this way under `Vsync`** (Windows, wherever Mailbox is offered) is the next step for #501. It needs a look at the real window first. The switch is there to try: `--present mailbox --pace`.
 
 ¹²³ **#392 (PR #506) on the Windows laptop, 2026-12-08, 16:43-17:27 and 20:02-20:14 UTC.**
 
