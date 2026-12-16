@@ -491,6 +491,10 @@ pub struct Materials {
     pub soil: Vec3,
     /// The side of the stone beneath that.
     pub stone: Vec3,
+    /// Water, where it stands over the column: what the far terrain draws a
+    /// quad of water with (`crate::far::face_colour`, issue #342). No part
+    /// of a slope's own colour.
+    pub water: Vec3,
     /// How many blocks of soil lie between the surface block and the stone
     /// (`cubara_world::SOIL_DEPTH`; this crate does not depend on the world).
     pub soil_depth: f32,
@@ -942,6 +946,7 @@ mod tests {
             side: Vec3::new(0.40, 0.45, 0.20),
             soil: Vec3::new(0.45, 0.30, 0.18),
             stone: Vec3::new(0.50, 0.50, 0.52),
+            water: Vec3::new(0.10, 0.25, 0.60),
             soil_depth: 3.0,
         }
     }

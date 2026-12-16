@@ -124,6 +124,18 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-08 | #501's levers for the windowed Fifo that #388 confirmed (`--bench walk --window`, 60 s, 3 runs per configuration). No lever is confirmed for frame latency 1, FifoRelaxed or a 1920x1080 window. **DX12 is confirmed better windowed** (median 2 gaps over 33.3 ms per run against Vulkan's 6) **and worse fullscreen** (median 12 over 25.0 ms against 1). No default changed. AC power, 100%¹²⁰ | -- | -- | -- | -- | -- | `4c2a80d` |
 | 2026-12-08 | #501: where windowed Fifo's missed refreshes go, measured with #504's split (`--bench walk --window --present fifo`, 3 runs per configuration). **About 85% of the gaps over 25 ms in a Vulkan window came after a frame whose own work was under one 8.3 ms interval**, so the time was in acquire or present. That holds for 100% of fullscreen gaps on both backends. AC power, 100%¹²¹ | -- | -- | -- | -- | -- | `49ae839` |
 | 2026-12-08 | #501: Mailbox paced to the refresh on the CPU (`--pace`, #505) against the default game's Fifo, Vulkan, 3 runs per configuration. **Windowed, over 25 ms falls from 70 / 62 / 54 to 19 / 30 / 11 per run (confirmed better).** Fullscreen counts are equal, and after 10 s p99.9 is 8.9-9.6 ms against Fifo's 16.7-22.4. No default changed. AC power, 100%¹²² | -- | -- | -- | -- | -- | `14150d4` |
+| 2026-12-08 | **Gate eye: ground** at #506 (#392: a changed tree list written in one copy), `--bench gate`, 3 runs alternating with main `cef14d7` (main: 3,021 / 3,060 / 3,032 FPS, CPU 0.193 / 0.201 / 0.201 ms, GPU 0.276 / 0.274 / 0.276 ms); trees 5.49 / 5.55 / 6.03 µs a frame¹²³ | 452 of 1,509 | 295,165 drawn | 3,021 / 3,030 / 3,008 (−0.4%) | 0.184 / 0.182 / 0.196 ms | 0.410 / 0.283 / 0.346 ms | *(this PR)* |
+| 2026-12-08 | Gate eye: hill at #506, the same runs (main: 3,067 / 3,033 / 2,994 FPS, CPU 0.171 / 0.168 / 0.167 ms, GPU 0.273 / 0.278 / 0.284 ms); trees 5.85 / 6.32 / 6.18 µs a frame¹²³ | 223 of 790 | 215,183 drawn | 3,040 / 3,065 / 3,049 (+0.5%) | 0.181 / 0.183 / 0.187 ms | 0.347 / 0.348 / 0.361 ms | *(this PR)* |
+| 2026-12-08 | Gate eye: flight at #506, the same runs; 0 draws (main: 6,498 / 6,700 / 6,679 FPS, CPU 0.109 / 0.113 / 0.103 ms)¹²³ | 0 | far only | 6,638 / 6,500 / 6,661 (−0.6%) | 0.111 / 0.129 / 0.112 ms | 0.213 / 0.276 / 0.197 ms | *(this PR)* |
+| 2026-12-08 | **Gate eye: ground** at #484 (#423: late voxel nodes stand on their envelope, the cover pass), `--bench gate`, 3 runs alternating with main `cef14d7` (main: 3,021 / 3,060 / 3,032 FPS, GPU 0.276 / 0.274 / 0.276 ms; this PR's GPU 0.280 / 0.282 / 0.284 ms, +2.2%)¹²⁴ | 452 of 1,509 | 295,165 drawn | 2,974 / 2,962 / 2,965 (−2.2%) | 0.218 / 0.193 / 0.203 ms | 0.415 / 0.356 / 0.349 ms | *(this PR)* |
+| 2026-12-08 | Gate eye: hill at #484, the same runs (main: 3,067 / 3,033 / 2,994 FPS, GPU 0.273 / 0.278 / 0.284 ms; this PR's GPU 0.284 / 0.287 / 0.282 ms)¹²⁴ | 223 of 790 | 215,183 drawn | 2,976 / 2,925 / 3,000 (−1.9%) | 0.195 / 0.176 / 0.207 ms | 0.356 / 0.339 / 0.360 ms | *(this PR)* |
+| 2026-12-08 | Gate eye: flight at #484, the same runs; 0 draws (main: 6,498 / 6,700 / 6,679 FPS)¹²⁴ | 0 | far only | 6,611 / 6,594 / 6,644 (−1.0%) | 0.104 / 0.108 / 0.114 ms | 0.224 / 0.250 / 0.245 ms | *(this PR)* |
+| 2026-12-08 | `--bench 64` at #484, 2 runs alternating with main (main: 1,479 / 1,507 FPS, CPU 0.096 / 0.091 ms, GPU 0.615 / 0.615 ms; this PR's GPU 0.627 / 0.632 ms, +2.4%)¹²⁴ | 1,695 | 989,450 drawn | 1,447 / 1,445 (−3.1%) | 0.102 / 0.107 ms | 0.255 / 0.234 ms | *(this PR)* |
+| 2026-12-08 | **Slow machine** (×10) at #484, `a_slow_machine_shows_no_land_drawn_before_as_nothing`, 1 run each: FLICKER 68 frames, worst 2 px (main: 293 frames, worst 13 px)¹²⁴ | -- | -- | -- | -- | -- | *(this PR)* |
+| 2026-12-08 | **Gate eye: ground** at #507 (#340: water exists -- sea level 20, flooded and sealed caves, not solid; nothing draws it yet), `--bench gate`, 2 runs alternating with main `cef14d7` (main: 3,021 / 3,060 / 3,032 FPS, CPU 0.193 / 0.201 / 0.201 ms, GPU 0.276 / 0.274 / 0.276 ms)¹²⁵ | 449 of 1,497 | 296,219 drawn | 3,022 / 3,023 (−0.3%) | 0.189 / 0.184 ms | 0.355 / 0.327 ms | *(this PR)* |
+| 2026-12-08 | Gate eye: hill at #507, the same runs (main: 3,067 / 3,033 / 2,994 FPS, CPU 0.171 / 0.168 / 0.167 ms)¹²⁵ | 221 of 779 | 214,730 drawn | 3,019 / 3,117 (+1.2%) | 0.187 / 0.181 ms | 0.338 / 0.314 ms | *(this PR)* |
+| 2026-12-08 | Gate eye: flight at #507, the same runs; 0 draws (main: 6,498 / 6,700 / 6,679 FPS)¹²⁵ | 0 | far only | 6,754 / 6,810 (+1.5%) | 0.121 / 0.103 ms | 0.250 / 0.159 ms | *(this PR)* |
+| 2026-12-08 | **Generation** at #507: `radius_64_smoke` scan 4.20 / 4.02 s (main 3.46 / 3.57 s, +17%); cold start (`--bench walk`, no `--world`) far terrain drawn after 11.37 / 11.30 s (main 10.31 / 10.37 s, +9.5%), everything loaded after 14.59 / 14.53 s (main 13.34 / 13.41 s, +9.0%); low flight swap lag p90 226 / 225 ms (main 190 / 189 ms)¹²⁵ | -- | -- | -- | -- | -- | *(this PR)* |
 
 ### macOS — Apple M3, 8 GB (integrated GPU, Metal)
 
@@ -310,6 +322,33 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-01 | **Gate eye: ground** at #470 (#380 R6: a detail swap can slide over 125 ms; the slide is off by default), 2 runs (`GATE: MET at Medium` each; High missed: 987 / 986), the delta against main `fc3d8ba` in the same window (1,099 / 1,100); AC power, no thermal or performance warning recorded, no agents running¹¹⁴ | -- | -- | 1,101 / 1,100 (+0.1%) | 0.437 / 0.437 ms | 0.981 / 0.985 ms | `c5c5658` |
 | 2026-12-01 | Gate eye: hill at #470, 2 runs, same window (main 1,070 / 1,069)¹¹⁴ | -- | -- | 1,068 / 1,068 (-0.1%) | 0.453 / 0.455 ms | 1.054 / 1.027 ms | `c5c5658` |
 | 2026-12-01 | Gate eye: flight at #470, 2 runs, same window (main 4,195 / 4,105); 0 draws¹¹⁴ | 0 | far only | 4,117 / 4,101 (-1.0%) | 0.103 / 0.105 ms | 0.242 / 0.258 ms | `c5c5658` |
+| 2026-12-09 | **Gate eye: ground** at #511 (#469: every copy of a coarse plane vertex sealed one way in a node at rest), 2 runs (`GATE: MET at Medium` each; High missed: 945 / 940, main 946 / 948), the delta against main `cef14d7` in the same window (1,056 / 1,059); AC power, no thermal or performance warning recorded, no agents running¹²⁶ | -- | -- | 1,055 / 1,051 (-0.4%) | 0.458 / 0.459 ms | 1.070 / 1.145 ms | `a1c4d41` |
+| 2026-12-09 | Gate eye: hill at #511, 2 runs, same window (main 1,026 / 1,025)¹²⁶ | -- | -- | 1,023 / 1,021 (-0.3%) | 0.477 / 0.478 ms | 1.075 / 1.089 ms | `a1c4d41` |
+| 2026-12-09 | Gate eye: flight at #511, 2 runs, same window (main 4,240 / 4,048); 0 draws¹²⁶ | 0 | far only | 4,136 / 4,255 (+1.2%) | 0.105 / 0.105 ms | 0.261 / 0.267 ms | `a1c4d41` |
+| 2026-12-09 | **Gate eye: ground** at #513 (#341: the water drawn -- its own mesh, one draw after everything opaque), 2 runs (`GATE: MET at Medium` each; High missed: 933 / 932, #507 944 / 947), the delta against #507 `825a65f` (water exists, not drawn) in the same window (1,053 / 1,056); AC power, no thermal or performance warning recorded, no agents running¹²⁷ | -- | -- | 1,036 / 1,036 (-1.8%) | 0.463 / 0.462 ms | 1.045 / 1.102 ms | `78930e5` |
+| 2026-12-09 | Gate eye: hill at #513, 2 runs, same window (#507 1,021 / 1,027)¹²⁷ | -- | -- | 1,008 / 1,011 (-1.4%) | 0.479 / 0.478 ms | 1.249 / 1.075 ms | `78930e5` |
+| 2026-12-09 | Gate eye: flight at #513, 2 runs, same window (#507 4,269 / 4,060); 0 draws¹²⁷ | 0 | far only | 4,339 / 4,364 (+4.5%) | 0.107 / 0.107 ms | 0.268 / 0.262 ms | `78930e5` |
+| 2026-12-14 | **Gate eye: ground** at #513 (water is drawn, #341), 3 runs alternating with main `e35394b`'s, the delta against main `e35394b` in the same window (1,052 / 1,053 / 1,053; `GATE: MET at Medium` each; High missed: 928 / 929 / 934, main `e35394b` 945 / 946 / 944); AC power, battery 100% and charged, no thermal warning recorded, no agents running¹²⁸ | -- | -- | 1,031 / 1,031 / 1,032 (-2.1%) | 0.465 / 0.465 / 0.465 ms | 1.030 / 1.037 / 1.020 ms | `4e987d6` |
+| 2026-12-14 | Gate eye: hill at #513, 3 runs, same window (main `e35394b` 1,025 / 1,026 / 1,022; High 888 / 883 / 883, main `e35394b` 900 / 899 / 897)¹²⁸ | -- | -- | 1,008 / 1,007 / 1,014 (-1.7%) | 0.481 / 0.479 / 0.480 ms | 1.076 / 1.063 / 1.092 ms | `4e987d6` |
+| 2026-12-14 | Gate eye: flight at #513, 3 runs, same window (main `e35394b` 3,654 / 3,681 / 3,742); 0 draws (High 3,271 / 3,284 / 3,234, main `e35394b` 2,853 / 2,824 / 2,869)¹²⁸ | 0 | far only | 4,326 / 3,983 / 4,118 (+11.9%) | 0.108 / 0.108 / 0.107 ms | 0.259 / 0.299 / 0.316 ms | `4e987d6` |
+| 2026-12-14 | **Gate eye: ground** at #486 (a node below its place loses every depth tie, #380 amendment H), 3 runs alternating with main `e35394b`'s, the delta against main `e35394b` in the same window (1,052 / 1,053 / 1,053; `GATE: MET at Medium` each; High missed: 945 / 946 / 946, main `e35394b` 945 / 946 / 944); AC power, battery 100% and charged, no thermal warning recorded, no agents running¹²⁸ | -- | -- | 1,054 / 1,051 / 1,052 (-0.1%) | 0.459 / 0.459 / 0.459 ms | 1.043 / 1.062 / 1.065 ms | `b629141` |
+| 2026-12-14 | Gate eye: hill at #486, 3 runs, same window (main `e35394b` 1,025 / 1,026 / 1,022; High 900 / 893 / 902, main `e35394b` 900 / 899 / 897)¹²⁸ | -- | -- | 1,023 / 1,023 / 1,022 (-0.2%) | 0.477 / 0.475 / 0.477 ms | 1.073 / 1.209 / 1.101 ms | `b629141` |
+| 2026-12-14 | Gate eye: flight at #486, 3 runs, same window (main `e35394b` 3,654 / 3,681 / 3,742); 0 draws (High 2,880 / 2,837 / 2,845, main `e35394b` 2,853 / 2,824 / 2,869)¹²⁸ | 0 | far only | 3,628 / 3,708 / 3,750 (+0.7%) | 0.107 / 0.104 / 0.108 ms | 0.293 / 0.243 / 0.275 ms | `b629141` |
+| 2026-12-14 | **Gate eye: ground** at #506 (a changed tree list is written in one copy, #392), 3 runs alternating with main `e35394b`'s, the delta against main `e35394b` in the same window (1,052 / 1,053 / 1,053; `GATE: MET at Medium` each; High missed: 948 / 946 / 947, main `e35394b` 945 / 946 / 944); AC power, battery 100% and charged, no thermal warning recorded, no agents running¹²⁸ | -- | -- | 1,051 / 1,055 / 1,051 (-0.2%) | 0.459 / 0.457 / 0.459 ms | 1.078 / 1.028 / 1.105 ms | `4f12a4d` |
+| 2026-12-14 | Gate eye: hill at #506, 3 runs, same window (main `e35394b` 1,025 / 1,026 / 1,022; High 901 / 896 / 895, main `e35394b` 900 / 899 / 897)¹²⁸ | -- | -- | 1,025 / 1,026 / 1,024 (0.0%) | 0.475 / 0.476 / 0.474 ms | 1.094 / 1.088 / 1.071 ms | `4f12a4d` |
+| 2026-12-14 | Gate eye: flight at #506, 3 runs, same window (main `e35394b` 3,654 / 3,681 / 3,742); 0 draws (High 2,813 / 2,838 / 2,897, main `e35394b` 2,853 / 2,824 / 2,869)¹²⁸ | 0 | far only | 3,772 / 3,666 / 3,717 (+1.0%) | 0.104 / 0.105 / 0.106 ms | 0.250 / 0.237 / 0.258 ms | `4f12a4d` |
+| 2026-12-14 | **Gate eye: ground** at #484 (the cover pass, #423), 3 runs alternating with main `e35394b`'s, the delta against main `e35394b` in the same window (1,052 / 1,053 / 1,053; `GATE: MET at Medium` each; High missed: 945 / 944 / 945, main `e35394b` 945 / 946 / 944); AC power, battery 100% and charged, no thermal warning recorded, no agents running¹²⁸ | -- | -- | 1,051 / 1,042 / 1,049 (-0.4%) | 0.461 / 0.468 / 0.459 ms | 1.026 / 1.128 / 1.083 ms | `3f2b0f5` |
+| 2026-12-14 | Gate eye: hill at #484, 3 runs, same window (main `e35394b` 1,025 / 1,026 / 1,022; High 898 / 898 / 896, main `e35394b` 900 / 899 / 897)¹²⁸ | -- | -- | 1,019 / 1,025 / 1,020 (-0.5%) | 0.478 / 0.474 / 0.477 ms | 1.091 / 1.125 / 1.083 ms | `3f2b0f5` |
+| 2026-12-14 | Gate eye: flight at #484, 3 runs, same window (main `e35394b` 3,654 / 3,681 / 3,742); 0 draws (High 2,829 / 2,838 / 2,852, main `e35394b` 2,853 / 2,824 / 2,869)¹²⁸ | 0 | far only | 3,749 / 3,701 / 3,649 (+0.5%) | 0.106 / 0.104 / 0.106 ms | 0.261 / 0.242 / 0.261 ms | `3f2b0f5` |
+| 2026-12-14 | **Gate eye: ground** at #510 (the far hole opens behind the voxels, #465), 3 runs alternating with main `5f3ec24`'s, the delta against main `5f3ec24` in the same window (1,051 / 1,052 / 1,050; `GATE: MET at Medium` each; High missed: 945 / 945 / 945, main `5f3ec24` 941 / 947 / 943); AC power, battery 100% and charged, no thermal warning recorded, no agents running¹²⁹ | -- | -- | 1,051 / 1,054 / 1,013 (0.0%) | 0.458 / 0.458 / 0.492 ms | 1.099 / 1.080 / 1.237 ms | `6a10fe6` |
+| 2026-12-14 | Gate eye: hill at #510, 3 runs, same window (main `5f3ec24` 1,024 / 1,025 / 1,026; High 900 / 895 / 899, main `5f3ec24` 886 / 895 / 901)¹²⁹ | -- | -- | 1,023 / 1,022 / 1,024 (-0.2%) | 0.476 / 0.473 / 0.475 ms | 1.123 / 1.084 / 1.160 ms | `6a10fe6` |
+| 2026-12-14 | Gate eye: flight at #510, 3 runs, same window (main `5f3ec24` 3,779 / 3,572 / 3,573); 0 draws (High 2,916 / 2,855 / 2,870, main `5f3ec24` 2,878 / 2,883 / 2,804)¹²⁹ | 0 | far only | 3,646 / 3,755 / 3,501 (+2.0%) | 0.104 / 0.105 / 0.103 ms | 0.238 / 0.252 / 0.247 ms | `6a10fe6` |
+| 2026-12-15 | **Gate eye: ground** at the final tree (**block 3.0 wrap-up, all merged**, tree = `73f2ace`'s, the measured one: main with #506, #484, #513 and #510 together), 3 runs alternating with main `5f3ec24`'s, the delta against main `5f3ec24` in the same window (1,055 / 1,049 / 1,051; `GATE: MET at Medium` each; High missed: 924 / 927 / 930, main `5f3ec24` 943 / 947 / 945); AC power, battery 100% and charged, no thermal warning recorded, no agents running¹³⁰ | -- | -- | 1,032 / 1,030 / 1,034 (-1.8%) | 0.466 / 0.466 / 0.466 ms | 1.052 / 1.028 / 1.042 ms | `fc7d3bc` |
+| 2026-12-15 | Gate eye: hill at the final tree, 3 runs, same window (main `5f3ec24` 1,022 / 1,025 / 1,023; High 886 / 883 / 887, main `5f3ec24` 898 / 899 / 898)¹³⁰ | -- | -- | 1,008 / 1,011 / 1,011 (-1.2%) | 0.478 / 0.481 / 0.479 ms | 1.081 / 1.080 / 1.208 ms | `fc7d3bc` |
+| 2026-12-15 | Gate eye: flight at the final tree, 3 runs, same window (main `5f3ec24` 3,463 / 3,749 / 3,742); 0 draws (High 3,311 / 3,323 / 3,329, main `5f3ec24` 2,833 / 2,828 / 2,810)¹³⁰ | 0 | far only | 4,078 / 3,971 / 4,331 (+9.0%) | 0.106 / 0.111 / 0.107 ms | 0.311 / 0.278 / 0.258 ms | `fc7d3bc` |
+| 2026-12-16 | **Gate eye: ground** with #512, #515, #516 and #517 together (a patch standing in, water to the horizon, the view under water, the soil's colour), 3 runs alternating with main `928d216`'s, the delta against main in the same window (1,020 / 1,023 / 1,028; `GATE: MET at Medium` each; High 927 / 928 / 928, main 926 / 925 / 927)¹³¹ | -- | -- | 1,030 / 1,031 / 1,030 (+0.7%) | 0.466 / 0.465 / 0.464 ms | 1.057 / 1.069 / 1.027 ms | `1408b7e` |
+| 2026-12-16 | Gate eye: hill, the same build, 3 runs, same window (main `928d216` 1,007 / 1,005 / 1,005; High 882 / 881 / 882, main 883 / 879 / 886)¹³¹ | -- | -- | 1,007 / 1,005 / 1,009 (+0.2%) | 0.480 / 0.481 / 0.481 ms | 1.131 / 1.168 / 1.094 ms | `1408b7e` |
+| 2026-12-16 | Gate eye: flight, the same build, 3 runs, same window (main `928d216` 4,130 / 4,150 / 4,243); 0 draws (High 3,270 / 3,303 / 3,283, main 3,332 / 3,254 / 3,291)¹³¹ | 0 | far only | 4,272 / 4,139 / 4,220 (+1.7%) | 0.106 / 0.106 / 0.108 ms | 0.250 / 0.292 / 0.262 ms | `1408b7e` |
 
 ### Linux — Intel i7-8750H / NVIDIA GTX 1060 Max-Q Design (Vulkan)
 
@@ -3782,3 +3821,143 @@ The re-run was on 2026-12-02, 22:21-23:22, on a quiet machine with no agents run
   - The schedule uses the monitor's rate rounded to whole hertz (#505's note). A 119.88 Hz display would be paced slightly fast.
 - **Spinning the last millisecond of each wait costs about 12% of one core at 120 Hz.**
 - **Whether the game should present this way under `Vsync`** (Windows, wherever Mailbox is offered) is the next step for #501. It needs a look at the real window first. The switch is there to try: `--present mailbox --pace`.
+
+¹²³ **#392 (PR #506) on the Windows laptop, 2026-12-08, 16:43-17:27 and 20:02-20:14 UTC.**
+
+- **Conditions:**
+  - AC power the whole time, no agents running in any session on this machine, no game window.
+  - Nothing had compiled for 8 minutes before the first run.
+  - Windows reports no thermal state.
+- **Binaries:**
+  - main `cef14d7` (A) and #506 `29375e9` (C), measured in one session with #484 (¹²⁴) and #507 (¹²⁵).
+  - Gate order: A C D E E D C A, then A C D at 20:02. The low flight: A C E E C A, then C A.
+  - Each binary ran with the bench worktree checked out at its own commit, because the game reads its assets from the source tree.
+  - An earlier run of the same binaries, at 13:42-14:11, is not used: agents were running then.
+- **The trees' own CPU cost** (the `TREES:` line this PR adds; C only, main has no such line):
+
+  | eye | cull | flatten | upload | sum |
+  |---|---|---|---|---|
+  | ground | 4.50 / 4.54 / 4.91 µs | 0.52 / 0.55 / 0.60 µs | 0.47 / 0.46 / 0.52 µs | 5.49 / 5.55 / 6.03 µs |
+  | hill | 4.76 / 5.14 / 4.97 µs | 0.61 / 0.67 / 0.70 µs | 0.48 / 0.51 / 0.51 µs | 5.85 / 6.32 / 6.18 µs |
+
+- **The budget is #392's decision 2, and nothing narrower.**
+  - CPU/frame at the ground eye on the Linux machine at most 0.180 ms (⁸⁶'s 0.170 ms plus 0.010 ms), the hill eye held to the same relative bound, the median of three alternating runs with the temperature recorded, not the best run.
+  - **It is not met or missed by this footnote.** These Windows runs measure no thermal state and are not the Linux machine, and the `TREES:` sum above times `prepare` alone: it leaves out the tree draws' encode (the binds and `draw_indexed` calls in `scene.rs`), so 5.5-6.3 µs says what `prepare` costs now, not what the trees cost the frame.
+  - The measurement that settles it is the lead's quiet three-binary run in the PR (main, the first commit with the split, the head). B, the first commit, is what says how much of the old cost was in `prepare` at all.
+- **CPU/frame against main** (medians):
+  - ground: 0.184 against 0.201 ms (−8%); hill: 0.183 against 0.168 ms (+9%).
+  - Each difference exceeds both sides' spreads, but they point opposite ways, and each is two to three times the new `prepare`'s whole cost.
+  - That does not say they are not this change: the bound that matters for the ground eye's -17 µs is the *old* `prepare`'s cost, which only the first commit's `TREES:` line prints, and it was not measured. Open until the three-binary run.
+- **GPU/frame is within 1% at every eye:** ground 0.277 against 0.276 ms, hill 0.278 against 0.278 ms, flight 0.126 at both.
+- **The low flight** (`--bench flight`, three runs of each):
+  - HOLES 0 and FLICKER 0 in all six runs.
+  - Work p99.9: 6.8 / 9.5 / 5.9 ms (C) against 4.7 / 5.6 / 8.3 ms (main). The medians, 6.8 and 5.6 ms, differ by less than either side's spread of 3.6 ms, so the difference is not confirmed.
+¹²⁴ **#423 (PR #484, way out c) on the Windows laptop, 2026-12-08, 16:43-17:59 and 20:02-20:14 UTC.**
+
+- **Setup.** The same agent-free session on AC power as footnote ¹²³. The binaries are main `cef14d7` (A) and #484 `f0ff4f1` (D). Each ran with the bench worktree checked out at its own commit.
+- **What it buys, on the slow machine** (×10, one run each, release `--ignored` test):
+
+  | | main | #484 |
+  |---|---:|---:|
+  | FLICKER frames (worst) | 293 (13 px) | **68 (2 px)** |
+  | HOLES frames | 290 | 68 |
+  | STALE kept frames | 28 | 12 |
+  | loading mean | 8.60% | 13.89% |
+  | POPS max | 5,693 px | 18,473 px |
+  | SWAP LAG p50 / p99 | 6.5 / 13.0 s | 6.4 / 13.0 s |
+  | ARENA OVERFLOWS | 0 | 0 |
+
+  - The 68 frames left are the far terrain's rows, which are #478.
+  - The loading share and the one larger pop are measured, not explained.
+- **What it costs at rest.** #484 draws no cover at rest, but its trees read how late their node stands, through one more vertex attribute and the origins group's second binding.
+  - **GPU/frame:** +2.2% at the ground eye (0.282 against 0.276 ms, medians) and +2.4% in `--bench 64` (0.630 against 0.615 ms). Both exceed either side's spread. At the hill eye, +0.006 ms is inside main's own spread of 0.011 ms.
+  - **FPS:** −1% to −3%.
+  - **CPU/frame:** within the build-to-build spread of ¹²³.
+- **Memory.** The arena holds the covers beside the meshes:
+  - gate ground: 3,426,554 vertices against 3,044,042 (+12.6%);
+  - hill: +17.8%;
+  - `--bench 64`: 3,588,689 against 3,189,217 (+12.5%);
+  - the slow flight: 9,573,375 against 8,586,438 (+11.5%).
+- **Frame work in flight** (work p99.9, two runs each, A D D A):
+
+  | flight | main | #484 |
+  |---|---|---|
+  | low (`--eye 8,120,8`) | 6.9 / 6.7 ms | 8.9 / 8.5 ms |
+  | high (`--eye 8,400,8`) | 8.3 / 6.8 ms | 9.8 / 7.9 ms |
+  | down (`--eye 8,450,8`) | 4.5 / 10.0 ms | 10.0 / 8.2 ms |
+  | toward the peak | 8.2 / 8.7 ms | 16.9 / 12.8 ms |
+
+  - Confirmed by the spread rule: the low flight, about +2 ms, and toward the peak, about +6 ms. Run 1 toward the peak had 3 frames over 16.7 ms.
+  - HOLES and FLICKER are 0 in every flight on both sides.
+  - The likely cause is the mesh worker's extra pass and the 9-19% more it uploads for a coarse node. That is not split out.
+- **Walk** (A D D A): frame p99 7.5 / 7.5 ms against 7.7 / 12.4 ms. Cold start: 10.36 / 10.23 s against 10.31 / 10.37 s to the far terrain drawn. Both are unchanged.
+- **Verdict:**
+  - The slow machine's flicker falls by 77%, to the far terrain's rows.
+  - Price at rest: about 2% GPU at the gate eyes, and about 12% more arena.
+  - Price in flight: a heavier p99.9 tail toward the peak.
+  - The at-rest GPU cost is the lever left: the trees could read how late their node stands only while some node does.
+
+¹²⁵ **#340 (PR #507) on the Windows laptop, 2026-12-08, 16:43-17:50 UTC.**
+
+- **Setup.** The same agent-free session on AC power as footnote ¹²³.
+  - Binaries: main `cef14d7` (A) and #507 `2a6658c` (E).
+  - Each binary ran with the bench worktree checked out at its own commit. This matters here: #507 adds `water.ron`, which main's binary cannot parse.
+- **#340's budget** is generation at most 30% slower, and frame time within noise.
+  - **Generation:**
+
+    | | main | #507 | change |
+    |---|---|---|---|
+    | `radius_64_smoke`'s scan (the time the issue names), release, two runs each | 3.46 / 3.57 s | 4.20 / 4.02 s | **+17%** |
+    | cold start, far terrain drawn to the horizon (`--bench walk` without `--world`) | 10.31 / 10.37 s | 11.37 / 11.30 s | +9.5% |
+    | cold start, everything loaded | 13.34 / 13.41 s | 14.59 / 14.53 s | +9.0% |
+    | swap lag in the low flight, p90 / p99 | 190 / 276 ms | 226 / 313 ms | +19% / +13% |
+
+  - **Frame time:** at the gate eyes, CPU/frame, GPU/frame (0.273-0.282 ms on both sides) and FPS are within main's spread.
+  - **Verdict: both parts of the budget are met.**
+- **The cost**, per the PR:
+  - Level-0 chunks go through the per-block path, which looks up four neighbour surface heights for every cave cell at or under sea level in a dry column.
+  - Chunks and nodes that hold only sea are no longer empty, so they reach the mesher, which makes nothing of them.
+  - Building level-0 chunks through `generate` is the lever not yet pulled.
+- **Two cautions on comparing:**
+  - **The walk is not comparable.** The spawn moved to the nearest dry column, so the scripted walk went 134 blocks instead of 26.
+  - **These cold starts are not comparable with ¹¹⁸'s** 8.99 / 9.09 s. Those ran with `--world <fresh>`, and on a main before #472.
+- **The low flight:** HOLES 0 and FLICKER 0 on both sides.
+
+¹²⁶ **#511 against main on the M3, 2026-12-09, 02:46-03:05 CET.** Release builds kept apart: main `cef14d7`, and the branch's working tree that became `a1c4d41` (`3dbd15f` plus docs and a test, so the binary's code is `3dbd15f`'s). `--bench gate` twice per binary, alternating, with footnote ¹²⁷'s two water binaries between them; every run is in the rows as it came out. Quiet: 5 minutes with no build before the first run, no agents running on this machine, AC power with the battery at 100% and charged, no thermal or performance warning recorded by `pmset -g therm` before or after, the built-in display only, Chrome open in the background at 1-5% CPU. GPU time is n/a: 1,019-1,022 of Metal's 1,024 warm-up timestamps were invalid, so the bench turned GPU timing off, and the per-node test's extra vertex work shows only in FPS. The cost: -0.3 to -0.4% FPS at the ground and hill eyes at Medium (-0.4 and -0.8% at High), and +0.001 to +0.003 ms CPU/frame. The hill eye stays at 1,021-1,023 FPS at Medium, 2% over the gate (main 1,025-1,026).
+¹²⁷ **#513 against #507 on the M3, 2026-12-09, 03:11-03:25 CET.** Release builds kept apart: #507 `825a65f` and #513 `78930e5`, which is stacked on it, so the difference is the water's drawing. `--bench gate` twice per binary, alternating; every run is in the rows as it came out. The conditions were footnote ¹²⁶'s, whose window came first: 5 minutes with no build before the first run, no agents running on this machine, AC power with the battery at 100% and charged, no thermal or performance warning recorded before or after, the built-in display only, Chrome open in the background at 1-5% CPU. In that first window #513 also ran twice beside main `cef14d7`, and agrees with this one: ground 1,035 / 1,035 and hill 1,013 / 1,009 at Medium. #507's binary failed there because of the measurement, not the PR. A release binary reads `assets/blocks` from its build worktree at run time, and that worktree had been moved back to main, which has no water block. The water's own draw is not in the draws column, which counts node draws. Metal's warm-up timestamps were invalid, so GPU timing was off, and the cost shows only in FPS and CPU/frame: -1.4 to -1.8% FPS at the ground and hill eyes (-0.9 to -1.4% at High), and +0.004 ms CPU/frame. The hill eye stays at 1,008-1,013 FPS at Medium, about 1% over the gate. The under-water check's per-frame cost (`World::block_at`) is not in these rows: `--bench gate`'s eyes do not ask it.
+
+¹²⁸ **#513, #486, #506 and #484 against main on the M3, 2026-12-14, 19:33-20:26 CET.** Five release builds kept apart: main `e35394b` and the four branches as they stood then: #513 `4e987d6` (water drawn; its head was later merged with other work, so these runs are of the PR before it was stacked), #486 `b629141`, #506 `4f12a4d`, #484 `3f2b0f5`. `--bench gate` three times per binary, the five binaries in turn, so every binary has runs from the whole window; every run is in the rows as it came out, none left out. Quiet: 5 minutes with no build before the first run, no agents running on this machine (the Claude app included), AC power with the battery at 100% and charged, no thermal or performance warning recorded by `pmset -g therm`, no input for over 80 minutes. GPU time is n/a: 1,019-1,022 of Metal's 1,024 warm-up timestamps were invalid, so the bench turned GPU timing off; CPU/frame is the comparable figure. Medium medians against main's (ground 1,053, hill 1,025, flight 3,681; CPU/frame 0.458 and 0.475 ms):
+
+- **#513 (water drawn, #341): -2.1% at the ground eye (1,031) and -1.7% at the hill eye (1,008)**, CPU/frame +0.007 ms and +0.005 ms (0.465 and 0.480). Both eyes stay over the gate at Medium (1,007-1,014 at the hill). The issue's budget is CPU/frame +0.005 ms: the ground eye is 0.002 ms over it, the hill eye on it. The water's draw is one `draw_indexed`; its GPU time could not be taken here (n/a above), so the issue's "water-pass GPU time at most 0.10 ms" and its Linux and Windows rows are **not** answered by this run. The flight eye reads +11.9% (4,118; the three runs 4,326 / 3,983 / 4,118 against main's 3,654 / 3,681 / 3,742); its CPU/frame is +0.004 ms (0.107-0.108 against 0.104), so a faster flight eye is not an effect this footnote explains, and the flight eye is the noisy one (main's own three runs differ by 2.4%, this branch's by 8.6%).
+- **#486 (a node below its place loses every depth tie): -0.1% and -0.2%**, CPU/frame +0.001 ms. Noise: the compare, select and multiply per vertex cost nothing a run can see.
+- **#506 (a changed tree list is written in one copy, #392): -0.2% at the ground eye, 0.0% at the hill eye**, CPU/frame ground 0.459 ms against main's 0.458 and hill 0.475 against 0.475. #392's budget, in its decision 2's relative form (CPU/frame at most main's pre-#506 value plus 0.010 ms, median of three alternating runs), is met on the M3 with 0.009 ms to spare at the ground eye.
+- **#484 (the cover pass, #423): -0.4% at the ground eye (1,049), -0.5% at the hill eye (1,020)**, CPU/frame ground 0.459 ms against 0.458 (one run read 0.468: the 1,042 FPS one), hill 0.477 against 0.475. `--bench 64` (below): 509 FPS against main's 507, CPU/frame 0.949 against 0.950 ms. Footnote ¹²⁴ had measured +2.2% GPU time at the ground eye and +2.4% in `--bench 64` at rest on the Windows laptop; on the M3 the +2.4% of `--bench 64` is not there (509 FPS against 507), as expected now that the tree vertex shader reads nothing of lateness at rest. The GPU side was not re-measured (GPU time n/a on this machine).
+- **High** (information; High has never held the gate on this machine): main 945 / 899, #513 929 / 883, #486 946 / 900, #506 947 / 896, #484 945 / 898, so the same picture, with #513 at -1.7% and -1.8%.
+- **`--bench 64`** (main and #484 only; one run each): main 507 FPS, 0.950 ms CPU/frame (p99 2.395); #484 509 FPS, 0.949 ms (p99 2.195).
+- **What this does not show:** these are the PRs one at a time against `e35394b`. The four were merged into one another before they landed (the stack of footnote ¹³⁰), so none of the commit hashes above except as noted is a commit on main (merged as #513 `02d39a6`, #486 `5f3ec24`, #506 `a2f2a7e`, #484 `3c8435b`); footnote ¹³⁰ is the measurement of what main became.
+
+¹²⁹ **#510 against main on the M3, 2026-12-14, 23:32-00:0x CET.** Main `5f3ec24` (it has #507, #508 and #486) against #510 `6a10fe6`, which is #465's veil with main `5f3ec24` merged in. `--bench gate` three times per binary, alternating; `--bench reload --away 5000` and `--away 20000` once per binary; `--bench 64` once per binary. Quiet: 5 minutes with no build before the first run, no agents running on this machine, AC power with the battery at 100% and charged, no thermal or performance warning recorded, no input for over 100 minutes. Medium medians against main's (ground 1,051, hill 1,025, flight 3,572; CPU/frame 0.459 and 0.476 ms):
+
+- **#510: 0.0% at the ground eye (1,051), -0.2% at the hill eye (1,023)**, CPU/frame 0.458 and 0.475 ms against 0.459 and 0.476. The ground eye's third run read 1,013 (CPU/frame 0.492 ms; one slow run of three, no cause found, the hill eye of the same run reading 1,024); it is kept in the row, and the median is what the 0.0% reads. The flight eye (3,646 / 3,755 / 3,501 against 3,779 / 3,572 / 3,573) reads +2.0% on a median and is inside the spread of both sets.
+- **High:** main 941 / 947 / 943 at the ground eye and 886 / 895 / 901 at the hill, #510 945 / 945 / 945 and 900 / 895 / 899.
+- **`--bench 64`:** 508 FPS against 508, CPU/frame 0.949 against 0.950 ms (p99 2.184 against 2.482, one run each).
+- **`--bench reload`** (the veil's own subject, `RELOAD:` and `STALL:` lines): away 5,000 blocks: 0 of 342 frames outside-in on main and 0 of 344 on #510, frames with detail finished outside-in 263 against 281, settled in 5.72 against 5.76 s, the longest frame 4.03 against 3.82 ms of work; away 20,000 blocks: 0 of 353 and 0 of 354 outside-in, settled in 6.06 against 5.95 s, the longest 7.19 against 6.34 ms; 0 frames over 100 ms in all four.
+- **Verdict:** #510 costs nothing measurable at rest at the gate eyes, and the jump is as quick as main's. What the veil gains (the far terrain no longer standing in front of drawn voxels while the box opens) is counted by the `--overlap` probe and is in the PR, not in these rows.
+
+¹³⁰ **The final tree against main `5f3ec24` on the M3, 2026-12-15, 00:35-00:55 CET.** The tree main has once #506, #484, #513 and #510 have landed, as the head of the last PR of the stack: `73f2ace`; main's merge commit of #510, `fc7d3bc`, has exactly that tree (checked: tree = `73f2ace`, the measured one), which is the commit in the rows (#510 with #513 merged into it, with #484 merged into that, with #506 merged into that; each squash-merged in turn, with `git merge -s ours origin/main` between them so that each head's tree stayed what CI had passed). Against main `5f3ec24`, which has #507, #508 and #486 but none of the four. `--bench gate` three times per binary, alternating, then `--bench 64` once per binary. Quiet: 5 minutes with no build before the first run, no agents running on this machine, AC power with the battery at 100% and charged, no thermal or performance warning recorded, no input for 2.7-3 hours. **`GATE: MET at Medium` in all three runs**, ground 1,032 / 1,030 / 1,034, hill 1,008 / 1,011 / 1,011 (the hill eye's margin is **1.1%** over the 1,000 gate). Medium medians against main's (ground 1,051, hill 1,023, flight 3,742; CPU/frame 0.458 and 0.477 ms):
+
+- **Ground -1.8% (1,032), hill -1.2% (1,011), flight +9.0% (4,078; the runs 4,078 / 3,971 / 4,331 against 3,463 / 3,749 / 3,742).** CPU/frame ground 0.466 against 0.458 ms (+0.008), hill 0.479 against 0.477 (+0.002); p99 1.042 / 1.081 against 1.036 / 1.086. The ground eye's cost is #513's water (footnote ¹²⁸: +0.007 ms) and the rest is inside the noise.
+- **High:** ground 924 / 927 / 930 against 943 / 947 / 945 (-1.9%), hill 886 / 883 / 887 against 898 / 899 / 898 (-1.3%).
+- **`--bench 64`:** **492 FPS against 509 (-3.3%)**, CPU/frame 0.961 against 0.950 ms (+0.011, +1.2%; p99 2.485 against 2.427), one run each. The FPS drop is larger than the CPU/frame change: this scene is submit-bound and its FPS is the noisier of the two figures; the CPU/frame is the comparable one and it moved by a hundredth of a millisecond. Not repeated.
+- **Where the cost is, as far as these runs say:** #513's water (the ground and hill eyes, -2.1% and -1.7% alone, footnote ¹²⁸) is nearly all of it. #486, #506, #484 and #510 each measured within noise alone (footnotes ¹²⁸, ¹²⁹) and together add nothing that stands out of the water's. This is an inference from separate runs, not a measurement of the stack with one PR taken out.
+- **Verdict:** the 1,000 FPS gate is met on the M3 at Medium at both eyes with the whole of block 3.0's remaining work in, with 3.2% (ground) and 1.1% (hill) to spare. The water's GPU time and the Linux and Windows laptops' rows (#341's done-when) are not in this footnote: the Windows laptop was off.
+
+¹³¹ **#512, #515, #516 and #517 together against main `928d216` on the M3, 2026-12-16, 00:45-01:09 CET.** `1408b7e` is the head of #517, which has the other three merged into it: the tree main has once the four have landed. `--bench gate` three times per binary, alternating; `--bench reload --away 5000` and `--away 20000`, and `--bench 64`, once per binary. Quiet: 5 minutes with no build and no process over 30% of a core before the first run, no agents running on this machine, AC power with the battery at 100% and charged, no thermal or performance warning recorded, no input for over 170 minutes. Medium medians against main's:
+
+- **Ground +0.7% (1,030 against 1,023), hill +0.2% (1,007 against 1,005), flight +1.7% (4,220 against 4,150): nothing measurable.** CPU/frame 0.465 against 0.466 ms at the ground eye, 0.481 against 0.482 at the hill, 0.106 against 0.108 in flight.
+- **High:** ground 927 / 928 / 928 against 926 / 925 / 927, hill 882 / 881 / 882 against 883 / 879 / 886.
+- **`--bench 64`:** 500 FPS against 500, CPU/frame 0.964 against 0.964 ms (p99 2.568 against 2.553).
+- **`--bench reload`:** 0 frames outside-in on both sides, away 5,000 blocks (345 frames, main 338) and 20,000 (358, main 353); frames with detail finished outside-in at 5,000 blocks 40 against 285; the longest frame 6.52 against 6.17 ms and 5.84 against 5.62 ms of work; 0 frames over 100 ms in all four.
+- **The window before it, 2026-12-15, 23:24-00:00**, the same runs on `3793409`, the four PRs before #512 was repaired: ground 1,027 / 1,029 / 1,023, hill 993 / 1,003 / 1,006, flight 4,209 / 4,232 / 4,168, against 1,029 / 1,029 / 1,029, 1,005 / 1,005 / 1,001 and 4,195 / 4,154 / 4,240 on main. **One hill run of three read 993, so that run's gate line said MET at Low, not at Medium.** No cause found; no run of the final tree is under 1,000. A third build in that window, `7ccac79` (#515 with #512 in it), read 1,029 / 1,029 / 1,031, 1,004 / 1,006 / 1,002 and 4,059 / 4,259 / 4,336.
+- **What that window found:** away 5,000 blocks, 82 of 342 frames outside-in, against 0 on main. Repeated: a hole near the camera in 11 of 17 runs on the three builds with #512's first version, in 0 of 4 on main. The cause and the repair are in `PHASE3_ARCHITECTURE.md` §9.28; 8 runs on the repaired #512 and the one above read 0.
+- **Verdict:** the 1,000 FPS gate is met on the M3 at Medium at both eyes, with 3.0% (ground) and 0.7% (hill) to spare. The hill eye's margin is as small as the spread between windows: the same code read 1,011 in footnote ¹³⁰'s and 1,005 in both of these.

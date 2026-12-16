@@ -159,10 +159,12 @@ fn meshed(built: &BuiltNode) -> Option<MeshedNode> {
             indices: g.mesh.indices.clone(),
             face_indices: g.mesh.face_indices,
         },
+        late_cover: cubara_voxel::LateCover::default(),
         local_aabb: g.local_aabb,
         trees: tree_placements(&built.trees),
         tree_model: tree_model_for(built.node.level),
         rise: 0.0,
+        water: None,
     })
 }
 
@@ -741,6 +743,177 @@ fn the_games_far_streaming_draws_the_strip_by_the_rule() {
         game.renderer.standin_trees(),
         0,
         "the stand-in's trees outlived it"
+    );
+}
+
+/// Update `far` and draw `view` at `eye` until the far terrain has nothing
+/// left to generate, then once more so what arrived last is drawn. Gives up
+/// when nothing moves for two minutes (#488).
+fn settle_far(
+    far: &mut FarStreaming,
+    view: &mut View,
+    (eye, camera): ([f32; 3], CameraPose),
+    voxels: VoxelBox,
+) {
+    use std::time::{Duration, Instant};
+    let (mut seen, mut moved) = (far.progress(), Instant::now());
+    loop {
+        far.update(&mut view.renderer, eye, voxels);
+        view.frame(camera);
+        if far.settled() {
+            break;
+        }
+        if far.progress() != seen {
+            (seen, moved) = (far.progress(), Instant::now());
+        }
+        assert!(
+            moved.elapsed() < Duration::from_secs(120),
+            "the far terrain stopped moving and never settled: {seen:?}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    far.update(&mut view.renderer, eye, voxels);
+}
+
+/// What a frame uploads and frees of the far terrain: nothing at rest.
+#[derive(Default)]
+struct Uploaded(u64);
+
+impl crate::frame_work::Laps for Uploaded {
+    fn lap(&mut self, _: crate::frame_work::Phase) {}
+    fn count(&mut self, what: crate::frame_work::Count, n: u64) {
+        use crate::frame_work::Count;
+        if matches!(what, Count::FarInserts | Count::FarBytes | Count::FarFreed) {
+            self.0 += n;
+        }
+    }
+}
+
+/// **The game's far streaming draws the patches that stand in on their
+/// envelope, and puts them back** (#478, `FarStreaming::restand`): with the
+/// level-3 stand-in for the strip withheld, the strip's far patches stand in
+/// (`stands_in`) -- uploaded again with the raised faces -- and once the
+/// voxels draw the strip and the stand-in is generated, they are uploaded
+/// again as they rest: the frame is, pixel for pixel, the one of a far
+/// streaming that never stood in.
+///
+/// Red with `restand` never called: nothing stands in.
+#[test]
+fn the_games_far_streaming_stands_in_on_the_envelope_and_rests_again() {
+    // First, so it drops last -- after the device it protects (#475).
+    let _gpu = crate::gpu_lifecycle::lock();
+    let flight = low_flight();
+    let eye = eye_at(&flight, 5.50);
+    let camera = pose(&flight, eye);
+    let (Some((mut game, assets)), Some((mut fresh, _))) =
+        (View::new(&flight, eye), View::new(&flight, eye))
+    else {
+        cubara_render::headless::skip_or_require_gpu(
+            "the_games_far_streaming_stands_in_on_the_envelope_and_rests_again",
+        );
+        return;
+    };
+    let world = World::new();
+    let before = covered_box_3d(ChunkCoord::new(7, 6, 2), DEFAULT_RING_SCHEDULE);
+    let want = covered_box_3d(ChunkCoord::new(8, 6, 2), DEFAULT_RING_SCHEDULE);
+    let moved = VoxelBox {
+        wanted: hole_in_blocks(want),
+        drawn: hole_in_blocks(next_far_hole(before, want, |_| false)),
+    };
+    let rest = VoxelBox::settled(moved.wanted);
+    let blocks = TerrainBlocks::from_registry(&assets.registry)
+        .with_oak(&crate::game::load_structure_registry(), &assets.registry);
+    let new_far = || {
+        FarStreaming::new(
+            world.seed(),
+            flight.quality,
+            crate::threads::ThreadBudget::of_this_machine(),
+        )
+        .with_quad_scale(flight.far_quad_scale)
+        .with_trees(blocks)
+    };
+    let at = (eye, camera);
+
+    let mut far = new_far();
+    far.withhold(crate::far_streaming::standin_keys(moved).expect("the low flight's box moves"));
+    settle_far(
+        &mut far,
+        &mut game,
+        at,
+        VoxelBox::settled(hole_in_blocks(before)),
+    );
+    assert_eq!(far.standing_in(), 0, "nothing waits yet: nothing stands in");
+    let mut tally = Uploaded::default();
+    far.update_lapped(
+        &mut game.renderer,
+        eye,
+        VoxelBox::settled(hole_in_blocks(before)),
+        &mut tally,
+    );
+    assert_eq!(tally.0, 0, "a resting frame uploads or frees far terrain");
+    let asked = far.stands_in_asked();
+    far.update(
+        &mut game.renderer,
+        eye,
+        VoxelBox::settled(hole_in_blocks(before)),
+    );
+    assert_eq!(
+        far.stands_in_asked(),
+        asked,
+        "a resting frame walks the slots and asks who stands in"
+    );
+    assert_eq!(
+        far.envelopes_held(),
+        0,
+        "at rest no patch has its envelope worked out: the far worker does not pay for it"
+    );
+    // The box has moved, its strip's stand-in is not generated.
+    settle_far(&mut far, &mut game, at, moved);
+    assert!(
+        far.standing_in() > 0,
+        "the strip waits for its stand-in and no far patch stands in for it"
+    );
+    assert!(
+        far.envelopes_held() > 0,
+        "a patch stands in with no envelope"
+    );
+    // Generated, and the voxels draw the strip: nothing stands in any more.
+    far.withhold([]);
+    settle_far(&mut far, &mut game, at, moved);
+    settle_far(&mut far, &mut game, at, rest);
+    assert_eq!(far.standing_in(), 0, "a patch still stands in at rest");
+    let mut tally = Uploaded::default();
+    far.update_lapped(&mut game.renderer, eye, rest, &mut tally);
+    assert_eq!(tally.0, 0, "a resting frame uploads or frees far terrain");
+    let asked = far.stands_in_asked();
+    far.update(&mut game.renderer, eye, rest);
+    assert_eq!(
+        far.stands_in_asked(),
+        asked,
+        "a resting frame walks the slots and asks who stands in"
+    );
+    let shown = game.frame(camera);
+
+    let mut never = new_far();
+    settle_far(
+        &mut never,
+        &mut fresh,
+        at,
+        VoxelBox::settled(hole_in_blocks(before)),
+    );
+    settle_far(&mut never, &mut fresh, at, rest);
+    let expected = fresh.frame(camera);
+    let differ = shown
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(expected.pixels.as_chunks::<4>().0)
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(
+        differ, 0,
+        "{differ} pixels differ from a far streaming that never stood in: a patch was not put back"
     );
 }
 
