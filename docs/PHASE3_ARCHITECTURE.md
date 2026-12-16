@@ -8197,3 +8197,42 @@ Seen red (injected defect, the tests that caught it): costs dearer across a lake
 (`a_lake_only_lowers...`); the lake hash without the window's offset, no area rule (the
 two windows); negative costs (strict order, two windows); no clamp (`a_lake_is_one_lake`,
 the outlet test, two windows); no free stretch (`a_lake_is_one_lake`, the outlet test).
+
+### 12.19 Lakes in the query (#353, part 2, second stretch)
+
+Still behind the switch (`Maps::with_lakes`): off, the query is what §12.17 says, byte for
+byte (the 11 old tests of `hydro::`, run unchanged). Basin levels
+(`blevel`, the third part) are not here. PROVISIONAL, as in §12.18: the prototype's rules.
+
+1. **`Near::lakes()`.** The lakes of the one map level that answers (`lod_level(q)`), by
+   id, from the same call (`near_into`, `near_area`), no second lookup. Every region keeps
+   the lakes it lists (`Made::lakes`, all four levels), so a query reads the same lists
+   the climb did. A lake is listed if its extent (`LAKE_REACH` radii round its centre, which
+   holds the whole outline: the outline is an ellipse twice as long as wide, so the nearest
+   point of the area is no test) touches the area, or the square of the radius round the
+   place, and if its diameter is not under the footprint's thin rule (`q / 32`). A listed lake
+   may not reach the area itself: ask `Lake::sdf`. The record is the one the maps made: a
+   lake is the same record from every `q` (`a_lake_is_one_record_from_every_question`).
+2. **One rule for the ground inside a lake** (`hydro::lake_ground`, with `lake_top` and
+   `lake_floor_depth`; #354 decision 6 builds on it, the prototype's `h - min(0.12 d, 40) -
+   0.5`): inside the outline the ground lies `0.12` per block from the shore below the
+   water, at most 40 blocks, and half a block more; the water stands at `lake_top`, the
+   lake's height with decision 12 (under one block over the sea it is drawn at the sea). It
+   gives `None` outside the outline: the ground there is not the lake's to say. #354 then
+   sinks the ground by it, so a level-1 node 4 blocks over the water (§12.18) never shows.
+3. **The river at the lake.** A line is cut where it enters an outline: it ends on the
+   shore (found by halving the segment, 24 steps) at the lake's level, and the part
+   beyond the lake starts on the shore at that level. Nothing of a river lies inside a lake.
+   Where the climb has the line dip under the lake's level before the shore, the bed stands
+   at the lake's level there, so a river never rises into its lake and there is no step at
+   either end. Out of a lake the climb's beds never rose above the lake's level; that is
+   asserted, not forced (an injected clamp there never fired and was taken out). The cut
+   is in the line of the node, drawn once from the lakes the line's box touches, so a piece is
+   the same from every place that asks (`a_piece_cut_at_a_lake_is_the_same_from_any_place`).
+4. **A dry lake** (the prototype's rule): the river that feeds it is not wet, or less flows
+   in than the air takes off its surface: `q < 3 r^2 / 1024 x (evaporation - 0.3)` with the
+   evaporation of sea level in thousandths per cell (`NodeWater::evap`, in the padding of the
+   struct). The record says `dry`; a dry lake has no water top and its ground is bare, flat at
+   its height. A dry lake is fed by no wet river, so rivers meet it rarely or never.
+5. **Numbers.** (filled below)
+

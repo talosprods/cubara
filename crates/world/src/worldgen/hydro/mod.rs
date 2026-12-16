@@ -618,10 +618,10 @@ impl Hydro {
             // the lake. (Out of a lake it never rises either, as the climb has it:
             // `rivers_stop_at_the_shore_at_the_lakes_level` looks.)
             let mut prev: Option<(PiecePoint, f64, Option<&Lake>)> = None;
-            let mut keep = |m: &mut MemoNode,
-                            run: &mut Vec<PiecePoint>,
-                            hws: &mut Vec<f64>,
-                            into: Option<i32>| {
+            let keep = |m: &mut MemoNode,
+                        run: &mut Vec<PiecePoint>,
+                        hws: &mut Vec<f64>,
+                        into: Option<i32>| {
                 for p in run.iter_mut() {
                     if let Some(t) = into {
                         p.bed = p.bed.max(t);
