@@ -74,7 +74,8 @@ use crate::streaming::NodeStreaming;
 
 use winit::application::ApplicationHandler;
 use winit::event::{
-    DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent,
+    DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, MouseScrollDelta, StartCause,
+    WindowEvent,
 };
 
 /// Touchpad scroll distance, in pixels, that counts as one wheel notch.
@@ -202,6 +203,8 @@ struct App {
     /// way its frames are not judged (`FrameWatch::set_visible`).
     occluded: bool,
     minimised: bool,
+    /// Frames in a row that had no texture to draw into (`present::pause_after`).
+    skipped: u32,
 }
 
 /// `--pace`'s clock (issue #501). The schedule is `present::next_deadline`;
@@ -788,6 +791,13 @@ impl ApplicationHandler for App {
         }
     }
 
+    /// The wait after a skipped frame is over: ask for the next one.
+    fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
+        if let (StartCause::ResumeTimeReached { .. }, Some(renderer)) = (cause, &self.renderer) {
+            renderer.window().request_redraw();
+        }
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         let Some(renderer) = self.renderer.as_mut() else {
             return;
@@ -1260,8 +1270,19 @@ impl ApplicationHandler for App {
                         return;
                     }
                 }
-                // Immediately queue the next frame — we render continuously.
-                renderer.window().request_redraw();
+                // Immediately queue the next frame — we render continuously,
+                // unless nobody can see the window.
+                self.skipped = match presented {
+                    Some(_) => 0,
+                    None => self.skipped.saturating_add(1),
+                };
+                let pause = present::pause_after(self.skipped);
+                if pause.is_zero() {
+                    event_loop.set_control_flow(ControlFlow::Poll);
+                    renderer.window().request_redraw();
+                } else {
+                    event_loop.set_control_flow(ControlFlow::wait_duration(pause));
+                }
             }
             _ => {}
         }

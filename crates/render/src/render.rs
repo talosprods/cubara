@@ -942,6 +942,9 @@ pub struct Renderer {
     /// presenting -- under vsync, the wait for the display. Taken out of the
     /// frame time by the next [`update`](Self::update) ([`work_time`]).
     waited: std::time::Duration,
+    /// A test's window that has no texture to give.
+    #[cfg(test)]
+    no_texture: bool,
     /// Smoothed CPU work per frame in ms: the frame time without `waited`.
     work_ms: f32,
     /// The window's GPU timing around the scene pass, where the backend has
@@ -1263,6 +1266,8 @@ impl Renderer {
             show_debug: false,
             frame_ms: 0.0,
             waited: std::time::Duration::ZERO,
+            #[cfg(test)]
+            no_texture: false,
             work_ms: 0.0,
             gpu_timing,
             // `0.0`, not a guessed distance: `Lighting::fog_range(0.0)` is
@@ -1857,6 +1862,61 @@ impl Renderer {
         // nothing about that.
     }
 
+    /// The texture this frame is drawn into, with how long the window took to
+    /// give it, or `None` when the window has none: covered, minimised, in the
+    /// middle of a resize.
+    fn acquire(
+        &mut self,
+        work: &mut RenderWork,
+    ) -> Option<(
+        Option<(wgpu::SurfaceTexture, std::time::Duration)>,
+        wgpu::TextureView,
+    )> {
+        #[cfg(test)]
+        if self.no_texture {
+            return None;
+        }
+        match &self.target {
+            Target::Window {
+                surface, config, ..
+            } => {
+                let acquiring = std::time::Instant::now();
+                let frame = match surface.get_current_texture() {
+                    wgpu::CurrentSurfaceTexture::Success(frame)
+                    | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+                    // Covered: the surface is as good as it was.
+                    wgpu::CurrentSurfaceTexture::Occluded => return None,
+                    // Lost, outdated or timed out (e.g. during resize):
+                    // reconfigure and skip.
+                    wgpu::CurrentSurfaceTexture::Timeout
+                    | wgpu::CurrentSurfaceTexture::Outdated
+                    | wgpu::CurrentSurfaceTexture::Lost
+                    | wgpu::CurrentSurfaceTexture::Validation => {
+                        surface.configure(&self.device, config);
+                        return None;
+                    }
+                };
+                let acquire = acquiring.elapsed();
+                let view = frame
+                    .texture
+                    .create_view(&wgpu::TextureViewDescriptor::default());
+                Some((Some((frame, acquire)), view))
+            }
+            Target::Offscreen { color, .. } => {
+                // A measurement reads every frame back, so each must be drawn
+                // with the lighting it was asked for -- the window lets the
+                // pipeline catch up a frame or two late instead.
+                let waiting = Instant::now();
+                self.scene.wait_for_lighting_rebuild();
+                work.lighting_wait = waiting.elapsed();
+                Some((
+                    None,
+                    color.create_view(&wgpu::TextureViewDescriptor::default()),
+                ))
+            }
+        }
+    }
+
     /// `hud` is plain data the caller reduces its state to -- this crate never
     /// learns what an item is, or what hurt the player (Rule 3). `fog_reach`
     /// is how far the caller's own streaming actually reaches (`ARCHITECTURE.md`
@@ -1890,43 +1950,13 @@ impl Renderer {
         self.update(camera, &mut work);
         self.read_gpu_timing();
 
-        let (frame, view) = match &self.target {
-            Target::Window {
-                surface, config, ..
-            } => {
-                let acquiring = std::time::Instant::now();
-                let frame = match surface.get_current_texture() {
-                    wgpu::CurrentSurfaceTexture::Success(frame)
-                    | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-                    // Surface lost/outdated/occluded/timed out (e.g. during
-                    // resize) — reconfigure and skip.
-                    wgpu::CurrentSurfaceTexture::Timeout
-                    | wgpu::CurrentSurfaceTexture::Occluded
-                    | wgpu::CurrentSurfaceTexture::Outdated
-                    | wgpu::CurrentSurfaceTexture::Lost
-                    | wgpu::CurrentSurfaceTexture::Validation => {
-                        surface.configure(&self.device, config);
-                        return None;
-                    }
-                };
-                let acquire = acquiring.elapsed();
-                let view = frame
-                    .texture
-                    .create_view(&wgpu::TextureViewDescriptor::default());
-                (Some((frame, acquire)), view)
-            }
-            Target::Offscreen { color, .. } => {
-                // A measurement reads every frame back, so each must be drawn
-                // with the lighting it was asked for -- the window lets the
-                // pipeline catch up a frame or two late instead.
-                let waiting = Instant::now();
-                self.scene.wait_for_lighting_rebuild();
-                work.lighting_wait = waiting.elapsed();
-                (
-                    None,
-                    color.create_view(&wgpu::TextureViewDescriptor::default()),
-                )
-            }
+        let Some((frame, view)) = self.acquire(&mut work) else {
+            // The game goes on while its window is covered: the streaming and
+            // `update` have queued this frame's writes, and only a submit sends
+            // them. Without it they pile up for as long as nobody looks:
+            // 24 GB in six minutes took a Mac down (2026-12-16).
+            self.queue.submit([]);
+            return None;
         };
 
         // CPU frustum-cull + upload the indirect draw list before the pass begins.
@@ -4563,6 +4593,55 @@ mod tests {
             "the slots between written, though the gap is wider than the game closes"
         );
         assert_eq!(apart.bytes(), 32);
+    }
+
+    /// A covered window has no texture to give, and the game's loop goes on:
+    /// what the streaming and the frame queued has to reach the GPU all the
+    /// same, or it stays in memory for as long as the window is covered. A
+    /// skipped frame sent nothing, and the game grew by 24 GB in six minutes
+    /// behind another window, until the Mac it ran on gave up (2026-12-16).
+    #[test]
+    fn a_frame_with_no_texture_sends_what_it_queued() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 80.0, 8.0),
+            look_dir: glam::Vec3::NEG_Z,
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(16, 16, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu("a_frame_with_no_texture_sends_what_it_queued");
+            return;
+        };
+        // Stands for the streaming, which writes between the frames.
+        let upload = r.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 4096,
+            usage: wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut frames = |r: &mut Renderer, count: u32| {
+            for _ in 0..count {
+                r.queue.write_buffer(&upload, 0, &[7; 4096]);
+                let hud = crate::scene::Hud {
+                    hotbar: None,
+                    panel: None,
+                    health: None,
+                    crosshair: false,
+                    menu: None,
+                };
+                r.render(pose, None, None, &[], hud, 1000.0);
+            }
+            let _ = r.device.poll(wgpu::PollType::wait_indefinitely());
+            r.device.get_internal_counters().hal.buffers.read()
+        };
+        r.no_texture = true;
+        let before = frames(&mut r, 20);
+        assert!(before > 0, "nothing is counted: the test could not fail");
+        let after = frames(&mut r, 500);
+        assert!(
+            after <= before + 8,
+            "{before} buffers alive after 20 frames without a texture, {after} after 500 more"
+        );
     }
 
     /// MEASUREMENT (#477): what a flush of the slides' origins costs on the

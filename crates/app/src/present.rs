@@ -240,6 +240,20 @@ pub fn check_window_args(args: &[String], paths: &SavePaths) -> Result<bool, Str
     }
 }
 
+/// How long the loop waits before it tries again after `skipped` frames in a
+/// row found no texture to draw into. One or two are a resize: at once. A window
+/// that stays covered waits longer and longer, up to 50 ms: nothing blocks such a
+/// frame, so without a wait the loop turns thousands of times a second for nobody
+/// (2026-12-16). 50 ms is three ticks, under the five a frame may catch up on
+/// (`MAX_TICKS_PER_FRAME`), so the world behind the window keeps its time.
+pub fn pause_after(skipped: u32) -> std::time::Duration {
+    let ms = match skipped {
+        0..=2 => 0,
+        n => (1u64 << (n - 2).min(6)).min(50),
+    };
+    std::time::Duration::from_millis(ms)
+}
+
 /// How long past `seconds` a windowed run may last before the watchdog gives
 /// up: an occluded window can stop redrawing, and under Fifo `nextDrawable`
 /// blocks inside `render`, so no loop hook could end the run.
@@ -433,6 +447,23 @@ pub fn trace_csv(presents: &[f64], acquires: &[f32], presenting: &[f32], paced: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A covered window must not keep the loop turning, a resize must not be
+    /// felt, and the world behind the window must keep its time.
+    #[test]
+    fn a_covered_window_is_asked_for_less_and_less_often() {
+        assert!((0..=2).all(|n| pause_after(n).is_zero()), "a resize waits");
+        let waits: Vec<_> = (2..40).map(pause_after).collect();
+        assert!(waits.windows(2).all(|w| w[0] <= w[1]), "{waits:?}");
+        let longest = pause_after(u32::MAX);
+        assert_eq!(longest, waits[waits.len() - 1]);
+        assert!(longest.as_millis() >= 50, "{longest:?}: still a busy loop");
+        let caught_up = crate::game::MAX_TICKS_PER_FRAME as f32 * cubara_sim::TICK_DT;
+        assert!(
+            longest.as_secs_f32() < caught_up,
+            "{longest:?}: ticks are lost"
+        );
+    }
 
     fn report(presents: Vec<f64>) -> PresentReport {
         let n = presents.len();
