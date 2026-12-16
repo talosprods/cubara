@@ -1,6 +1,7 @@
 // worldmap.rs -- throwaway test: height = the cheapest climb from the sea. No crates.
 // nice rustc -O -C target-cpu=native worldmap.rs && ./worldmap scout|maps|test
 use std::cmp::Reverse;
+use std::convert::TryInto;
 use std::collections::{BinaryHeap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -219,7 +220,7 @@ impl World {
         s * (0.25 + 0.75 * c01(c * 130.0 / COAST[lv])) * if self.rock.mode & 8 != 0 && lv >= 1 { self.rock.fault(x, y, SP[lv]).0 } else { 1.0 }
     }
     /// the tilt of the rock stack at a place (blocks)
-    fn tilt(&self, x: f64, y: f64) -> f64 { let r = self.relief(x, y); self.rock.tilt(x, y, r.0, r.1, SP[2]) }
+    fn tilt(&self, x: f64, y: f64) -> f64 { let r = if self.rock.mode & 4 != 0 { self.relief(x, y) } else { (0.0, 0.0, 0.0, 0.0, 0.0) }; self.rock.tilt(x, y, r.0, r.1, SP[2]) }
     /// the river line from the middle of the edge u-n to the middle of the edge n-down, with heights
     fn curve(&self, lv: usize, u: Option<&Node>, n: &Node, main: bool, mode: u8, steps: usize, lakes: &[Lake], out: &mut Vec<Pt>) {
         out.clear();
@@ -1024,7 +1025,7 @@ impl Rock {
             let h = hash(seed + 620, i, 5);
             let t = 12.0 * (150.0f64 / 12.0).powf(lo01(h)); // 12 to 150 blocks, log-spread
             let (c, v) = (hi01(h), lo01(hash(seed + 621, i, 6)));
-            (t, if hone { 1.0 } else if c < 1.0 / 3.0 { 0.35 + 0.25 * v } else if c < 2.0 / 3.0 { 0.8 + 0.5 * v } else { 2.0 + 2.0 * v })
+            (t, if hone { 1.0 } else if c < 1.0 / 3.0 { 0.45 + 0.2 * v } else if c < 2.0 / 3.0 { 0.8 + 0.4 * v } else { 1.6 + 1.2 * v })
         };
         let (mut lo, mut hi): (Vec<(f64, f64)>, Vec<(f64, f64)>) = (vec![], vec![]);
         let (mut x, mut i) = (0.0, 0);
@@ -1075,7 +1076,7 @@ impl Rock {
             let (px, py) = (x - sx, y - sy);
             let t = (px * ux + py * uy) / len;
             if t < -0.05 || t > 1.05 { continue; }
-            let sd = px * uy - py * ux; // signed distance to the line
+            let sd = px * uy - py * ux + 900.0 * gn(self.seed + 645, x / 4200.0, y / 4200.0) + 250.0 * gn(self.seed + 646, x / 1300.0, y / 1300.0); // signed distance to the line, which bends
             let d = sd.abs();
             let wd = 220.0f64.max(0.6 * node);
             let taper = smooth(t.min(1.0 - t) * 5.0);
@@ -1124,7 +1125,7 @@ impl World {
             if d <= 3 { let hh = (n.key >> SB) as f64 / 256.0;
                 let (tt, rho) = if self.rock.mode & 1 != 0 { let tt = self.tilt(n.x, n.y); (tt, self.rock.r(hh - tt)) } else { (0.0, hh) };
                 c.ns.push((n.x, n.y, hh, n.m as f64, if n.bas > 0 { lev[n.bas as usize - 1] } else { -1e9 }, (n.wat == 3) as u8 as f64, tt, rho)); c.coast |= n.fl & SEA != 0; }
-            if n.fl & SEA != 0 || n.area < 3 || (d > 3 && river_w(n.area as f64 / KM2) * 0.5 + 40.0 < (d as f64 - 1.5) * 32.0) { continue; }
+            if n.fl & SEA != 0 || n.area < 3 || (d > 5 && river_w(n.area as f64 / KM2) * 0.5 + 40.0 < (d as f64 - 1.5) * 32.0) { continue; }
             let up = g.ups(v);
             for z in 0..up.k.max(1) {
                 let mode = g.mode(&up, z);
@@ -1226,6 +1227,121 @@ fn block_map(w: &World, f: &Frame, ex: f64, pen: Option<&Pen>, out: &str) {
     });
     let a = Acc::join(res.into_iter().map(|r| r.0).collect());
     compose(w, f, &a.v, ex, out);
+}
+
+// ---------------------------------------------------------------- a view from the ground: rays over the column heights
+struct Lvl { res: f64, n: usize, x0: f64, y0: f64, v: Vec<[f32; 4]> } // ground or water surface, water flag, moisture, hardness of the rock
+fn fill_level(w: &World, cx: f64, cy: f64, res: f64, n: usize) -> Lvl {
+    let (x0, y0) = ((cx / res).floor() * res - n as f64 * res / 2.0, (cy / res).floor() * res - n as f64 * res / 2.0);
+    let (c0, c1) = (((x0 / 32.0).floor() as i64), (((x0 + n as f64 * res) / 32.0).floor() as i64));
+    let (r0, r1) = (((y0 / 32.0).floor() as i64), (((y0 + n as f64 * res) / 32.0).floor() as i64));
+    let rows = (r1 - r0 + 1) as usize;
+    let parts = par(rows, Vec::new, |o: &mut Vec<(usize, [f32; 4])>, j| {
+        let cy = r0 + j as i64;
+        let (ja, jb) = ((((cy as f64 * 32.0 - y0) / res - 0.5).ceil().max(0.0)) as usize, ((((cy + 1) as f64 * 32.0 - y0) / res - 0.5).ceil().max(0.0)).min(n as f64) as usize);
+        if ja >= jb { return; }
+        for cx in c0..=c1 {
+            let (ia, ib) = ((((cx as f64 * 32.0 - x0) / res - 0.5).ceil().max(0.0)) as usize, ((((cx + 1) as f64 * 32.0 - x0) / res - 0.5).ceil().max(0.0)).min(n as f64) as usize);
+            if ia >= ib { continue; }
+            let c = w.ctx(cx, cy);
+            for jy in ja..jb { for ix in ia..ib {
+                let (x, y) = (x0 + (ix as f64 + 0.5) * res, y0 + (jy as f64 + 0.5) * res);
+                let q = w.column(&c, x, y);
+                let wet = matches!(q.kind, 1..=4);
+                let hd = if w.rock.mode & 1 != 0 { w.rock.hd[w.rock.layer(q.g - w.tilt(x, y))] } else { 0.0 };
+                o.push((jy * n + ix, [(if wet { q.water } else { q.g }) as f32, wet as u8 as f32, q.m as f32, hd as f32]));
+            } }
+        }
+    });
+    let mut v = vec![[0f32; 4]; n * n];
+    for p in parts { for (i, a) in p { v[i] = a; } }
+    Lvl { res, n, x0, y0, v }
+}
+impl Lvl {
+    fn has(&self, x: f64, y: f64, m: f64) -> bool { let e = self.n as f64 * self.res; x > self.x0 + m && y > self.y0 + m && x < self.x0 + e - m && y < self.y0 + e - m }
+    fn at(&self, x: f64, y: f64) -> [f64; 4] {
+        let (u, v) = ((x - self.x0) / self.res - 0.5, (y - self.y0) / self.res - 0.5);
+        let (i, j) = ((u.floor().max(0.0) as usize).min(self.n - 2), (v.floor().max(0.0) as usize).min(self.n - 2));
+        let (fu, fv) = (c01(u - i as f64), c01(v - j as f64));
+        let g = |a: usize, b: usize| self.v[(j + b) * self.n + i + a];
+        let mut o = [0.0; 4];
+        for k in 0..4 { o[k] = (1.0 - fv) * ((1.0 - fu) * g(0, 0)[k] as f64 + fu * g(1, 0)[k] as f64) + fv * ((1.0 - fu) * g(0, 1)[k] as f64 + fu * g(1, 1)[k] as f64); }
+        if k_is_flag(&g(0, 0), &g(1, 0), &g(0, 1), &g(1, 1)) { o[1] = 1.0 } else { o[1] = 0.0 }
+        o
+    }
+}
+fn k_is_flag(a: &[f32; 4], b: &[f32; 4], c: &[f32; 4], d: &[f32; 4]) -> bool { a[1] + b[1] + c[1] + d[1] >= 2.0 }
+fn view(w: &World, lv: &[Lvl], eye: [f64; 3], yaw: f64, pitch: f64, fov: f64, pw: usize, ph: usize, out: &str) {
+    let (cy, sy, cp, sp_) = (yaw.to_radians().cos(), yaw.to_radians().sin(), pitch.to_radians().cos(), pitch.to_radians().sin());
+    let (fx, fy, fz) = (cy * cp, sy * cp, sp_);
+    let (rx, ry) = (-sy, cy); // right
+    let (ux, uy, uz) = (-fz * cy, -fz * sy, cp); // up
+    let tf = (fov.to_radians() * 0.5).tan();
+    let sun = { let (a, b, c): (f64, f64, f64) = (0.55, 0.45, 0.70); let l = (a * a + b * b + c * c).sqrt(); [a / l, b / l, c / l] };
+    let sample = |x: f64, y: f64| -> ([f64; 4], f64) { for l in lv { if l.has(x, y, l.res * 2.0) { return (l.at(x, y), l.res); } } let l = lv.last().unwrap(); (l.at(x.max(l.x0 + 20.0).min(l.x0 + l.n as f64 * l.res - 20.0), y.max(l.y0 + 20.0).min(l.y0 + l.n as f64 * l.res - 20.0)), l.res) };
+    let horizon = [196.0, 211.0, 226.0];
+    let sky = |dz: f64, dx: f64, dy: f64| -> C3 {
+        let k = c01(dz * 2.2).sqrt();
+        let mut c = mix(horizon, [84.0, 134.0, 200.0], k);
+        let s = (dx * sun[0] + dy * sun[1] + dz * sun[2]).max(0.0);
+        c = mix(c, [255.0, 244.0, 220.0], s.powi(24) * 0.6);
+        c
+    };
+    let mut pix = vec![[0f64; 3]; pw * ph];
+    let rows = par(ph, Vec::new, |o: &mut Vec<(usize, Vec<C3>)>, j| {
+        let mut row = vec![[0.0; 3]; pw];
+        for i in 0..pw {
+            let (sx, sy2) = ((2.0 * (i as f64 + 0.5) / pw as f64 - 1.0) * tf * pw as f64 / ph as f64, (1.0 - 2.0 * (j as f64 + 0.5) / ph as f64) * tf);
+            let (mut dx, mut dy, mut dz) = (fx + rx * sx + ux * sy2, fy + ry * sx + uy * sy2, fz + uz * sy2);
+            let l = (dx * dx + dy * dy + dz * dz).sqrt();
+            dx /= l; dy /= l; dz /= l;
+            let (mut t, mut hit) = (1.0, false);
+            let mut tp = 0.5;
+            let maxd = 14000.0;
+            while t < maxd {
+                let (x, y, z) = (eye[0] + dx * t, eye[1] + dy * t, eye[2] + dz * t);
+                let (a, res) = sample(x, y);
+                let d = z - a[0];
+                if d < 0.0 { hit = true; break; }
+                if z > 4200.0 && dz > 0.0 { break; }
+                tp = t;
+                t += (0.45 * d).max(0.6 * res).min(300.0);
+            }
+            let col = if !hit { sky(dz, dx, dy) } else {
+                let (mut a0, mut b0) = (tp, t);
+                for _ in 0..8 { let m = 0.5 * (a0 + b0); let (x, y, z) = (eye[0] + dx * m, eye[1] + dy * m, eye[2] + dz * m); if z < sample(x, y).0[0] { b0 = m } else { a0 = m } }
+                let t = b0;
+                let (x, y) = (eye[0] + dx * t, eye[1] + dy * t);
+                let (a, res) = sample(x, y);
+                let e = res.max(1.0);
+                let (hx, hy) = (sample(x + e, y).0[0] - sample(x - e, y).0[0], sample(x, y + e).0[0] - sample(x, y - e).0[0]);
+                let wet = a[1] > 0.5;
+                let (gx, gy) = (hx / (2.0 * e), hy / (2.0 * e));
+                let (nx, ny, nz) = if wet { (0.0, 0.0, 1.0) } else { let l = (gx * gx + gy * gy + 1.0).sqrt(); (-gx / l, -gy / l, 1.0 / l) };
+                let slope = (gx * gx + gy * gy).sqrt();
+                let tm = w.clim(x, y).0 - 0.0065 * a[0];
+                let air = w.water(x, y, a[0].max(0.0)).3;
+                let patchy = 0.07 * gn(5, x / 75.0, y / 75.0) + 0.06 * gn(6, x / 19.0, y / 19.0);
+                let mut alb = cover(tm, air.max(a[2]) + patchy * c01(air.max(a[2]) * 4.0 - 0.6), slope * 0.9);
+                if a[3] > 0.0 && slope > 0.55 { // the rock shows its layer on a steep face: hard layers grey-blue, soft ones red-brown
+                    let k = c01((a[3].ln() + 1.1) / 2.4);
+                    let rock = mix([158.0, 112.0, 88.0], [96.0, 100.0, 112.0], k);
+                    alb = mix(alb, rock, c01((slope - 0.55) / 0.5));
+                }
+                if wet { alb = mix([40.0, 86.0, 128.0], [150.0, 180.0, 205.0], 0.25); }
+                let diff = (nx * sun[0] + ny * sun[1] + nz * sun[2]).max(0.0);
+                let sh = 0.30 + 0.85 * diff + 0.15 * (0.5 + 0.5 * nz);
+                let mut c = [alb[0] * sh, alb[1] * sh, alb[2] * sh];
+                if wet { let fr = c01(0.1 + 0.8 * (1.0 - dz.abs()).powi(3)); c = mix(c, sky(-dz, dx, dy), fr); }
+                let fog = 1.0 - (-t / 9000.0).exp();
+                mix(c, mix(horizon, [170.0, 190.0, 214.0], 0.3), fog * 0.9)
+            };
+            row[i] = col;
+        }
+        o.push((j, row));
+    });
+    for r in rows { for (j, row) in r { for i in 0..pw { pix[j * pw + i] = row[i]; } } }
+    bmp(out, pw, ph, |i| pix[i]);
 }
 // ---------------------------------------------------------------- tests
 extern "C" { fn clock_gettime(id: i32, t: *mut [i64; 2]) -> i32; }
@@ -1424,7 +1540,8 @@ fn main() {
     let mut w = World::new(num(2, 1.0) as u64 * 1000);
     let rm: u32 = std::env::var("ROCK").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     if rm != 0 { w.rock = Rock::new(w.seed, rm, std::env::var("ROCKH1").is_ok()); }
-    let f = Frame { x: num(3, 0.0), y: num(4, 0.0), km: num(5, 1000.0), w: 1200, h: 900 };
+    let fw: usize = std::env::var("FW").ok().and_then(|v| v.parse().ok()).unwrap_or(1200);
+    let f = Frame { x: num(3, 0.0), y: num(4, 0.0), km: num(5, 1000.0), w: fw, h: fw * 3 / 4 };
     match a[1].as_str() {
         "n" => { // node map: level, km2 of water where a line starts, exaggeration, width factor, file
             let (lv, thr, ex, k) = (num(6, 2.0) as usize, num(7, 400.0), num(8, 5.0), num(9, 0.013));
@@ -1476,6 +1593,27 @@ fn main() {
             println!("basins {}: floor below the sea {low}, full {full}, half {half}, dry {dry}", g.basins.len());
             for b in best.iter().take(7) { println!("  {}", b.1); }
             println!("largest river {} km2, longest {} km", g.nodes.iter().filter(|n| n.key != i64::MAX).map(|n| n.area).max().unwrap() / 977, g.nodes.iter().filter(|n| n.key != i64::MAX).map(|n| n.key & SM).max().unwrap() * 8 / 1000);
+        }
+        "v" => { // view: x km, y km, eye height above the ground, yaw, pitch, file; FOV env; the grids are 1, 3 and 9 blocks
+            let (ex, ey) = (num(3, 0.0) * KM, num(4, 0.0) * KM);
+            let t = Instant::now();
+            // GC=x,y km: where the grids are centred (default the camera), GCACHE=file: written once, read after, so a new camera costs seconds
+            let (gcx, gcy) = std::env::var("GC").ok().and_then(|v| { let p: Vec<f64> = v.split(',').filter_map(|z| z.parse().ok()).collect(); if p.len() == 2 { Some((p[0] * KM, p[1] * KM)) } else { None } }).unwrap_or((ex, ey));
+            let cache = std::env::var("GCACHE").ok();
+            let lv: Vec<Lvl> = match cache.as_ref().and_then(|c| std::fs::read(c).ok()) {
+                Some(b) => { let mut o = vec![]; let mut p = 0; while p < b.len() { let f = |k: usize| f64::from_le_bytes(b[p + 8 * k..p + 8 * k + 8].try_into().unwrap()); let (res, n, x0, y0) = (f(0), f(1) as usize, f(2), f(3)); p += 32; let mut v = vec![[0f32; 4]; n * n]; for z in v.iter_mut() { for k in 0..4 { z[k] = f32::from_le_bytes(b[p..p + 4].try_into().unwrap()); p += 4; } } o.push(Lvl { res, n, x0, y0, v }); } o }
+                None => {
+                    let o: Vec<Lvl> = [(2.0, 2048), (6.0, 1600), (16.0, 1200)].iter().map(|&(r, n)| fill_level(&w, gcx, gcy, r, n)).collect();
+                    if let Some(c) = &cache { let mut b = vec![]; for l in &o { for z in [l.res, l.n as f64, l.x0, l.y0] { b.extend_from_slice(&z.to_le_bytes()); } for z in &l.v { for k in 0..4 { b.extend_from_slice(&z[k].to_le_bytes()); } } } std::fs::write(c, b).unwrap(); }
+                    o
+                }
+            };
+            println!("grids {:.1} s", t.elapsed().as_secs_f64());
+            let g = lv[0].at(ex, ey)[0];
+            let fov = std::env::var("FOV").ok().and_then(|v| v.parse().ok()).unwrap_or(75.0);
+            let ez: f64 = std::env::var("EZ").ok().and_then(|v| v.parse().ok()).unwrap_or(g + num(5, 2.0)); // EZ: the eye's height in blocks, the same in both worlds
+            view(&w, &lv, [ex, ey, ez], num(6, 0.0), num(7, 0.0), fov, 1600, 900, &a[8]);
+            println!("ground at the camera {g:.1}");
         }
         "rise" => rise(&w),
         _ => {}
