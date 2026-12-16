@@ -415,8 +415,10 @@ fn saving_the_same_world_twice_produces_byte_identical_files() {
 // (without it the save is refused before the version-4 format is tested);
 // the files are otherwise as they were. The hash this loads it to moves with
 // the land its unedited chunks regenerate to: 0xc654_91ec_1899_9da8 before,
-// NOT YET BLESSED (see the pins list).
-const FIXTURE_HASH: u64 = 0xc654_91ec_1899_9da8;
+// 0x38af_bf85_1f2c_56a2 now. The player comes from the file; it stands at
+// the file's own place, whatever the land is under it, and this test is about
+// the format, so the file is left alone.
+const FIXTURE_HASH: u64 = 0x38af_bf85_1f2c_56a2;
 
 fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/save_fixture")

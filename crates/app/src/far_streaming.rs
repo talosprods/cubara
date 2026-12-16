@@ -6153,6 +6153,43 @@ mod tests {
         for o in open.iter().take(20) {
             println!("OPEN {o}");
         }
+        let mut by_stand: std::collections::BTreeMap<String, usize> = Default::default();
+        for o in &open {
+            *by_stand
+                .entry(o.split(" side").next().unwrap().to_string())
+                .or_default() += 1;
+        }
+        println!("OPEN by stand: {by_stand:?}");
+        let under_the_sea = open
+            .iter()
+            .filter(|o| {
+                let far: i32 = o
+                    .split("stands at ")
+                    .nth(1)
+                    .and_then(|t| t.split(' ').next())
+                    .and_then(|t| t.parse().ok())
+                    .unwrap_or(i32::MAX);
+                far < cubara_world::SEA_LEVEL
+            })
+            .count();
+        let gap = open
+            .iter()
+            .filter_map(|o| {
+                let n = |key: &str| -> Option<f32> {
+                    o.split(key)
+                        .nth(1)?
+                        .split(|c| c == ' ' || c == ',')
+                        .next()?
+                        .parse()
+                        .ok()
+                };
+                Some(n("inside, but the faces on the side reach down only to ")? - n("voxels at ")?)
+            })
+            .fold((f32::MAX, f32::MIN), |(lo, hi), g| (lo.min(g), hi.max(g)));
+        println!(
+            "OPEN under the sea: {under_the_sea} of {}; gap (reach - voxels) min/max {gap:?}",
+            open.len()
+        );
         assert!(
             open.is_empty(),
             "{} columns of the seam are open",

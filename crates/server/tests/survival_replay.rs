@@ -121,7 +121,16 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // folds hold water. Every station still runs, in order
 // (`every_station_of_the_loop_actually_ran`); the one change to the script is
 // that a stance may be taken in water (`aim`), which is walked through.
-const KNOWN_SURVIVAL_HASH: u64 = 0x700E_F08B_2637_CD50;
+//
+// Updated for #350 (`WORLDGEN_VERSION` 5, `0x700E_F08B_2637_CD50` before it):
+// **the world changed again, on purpose**: the maps' land, with the mix
+// `CONTINENT_SEED_MIX`, and a spawn that is the gentlest of the nearest land
+// points, not the first. The script starts at that spawn on the ground (it
+// is `world_spawn`'s), so it is not stuck in rock: every station still runs
+// (`every_station_of_the_loop_actually_ran` passes) -- the logs are felled,
+// the planks, bench, furnace and pick are made, the ore is smelted and the
+// damage is taken.
+const KNOWN_SURVIVAL_HASH: u64 = 0x4B80_FBFF_C031_454F;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so
