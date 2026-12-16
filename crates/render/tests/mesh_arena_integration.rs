@@ -1106,3 +1106,307 @@ fn the_view_is_the_airs_again_once_the_eye_is_out_of_the_water() {
         "out of the water the frame is not the air's again"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Issue #341: the water's opacity grows with the way the view runs through it.
+//
+// A pool: a 16 x 16 sheet of water (`sea_quad_at`) and, `depth` blocks under
+// it, a floor 1,000 blocks wide (so that an oblique ray through the sheet
+// lands on it too). Every pixel of the sheet is then drawn over the floor at
+// a way through that the geometry gives, and the test works the expected
+// pixel out from `water::path_alpha` and the two frames the pixel is made of
+// -- the water's own colour (the same sheet drawn whole, by a join at 1
+// block) and the floor's (no water) -- never from the renderer's blend.
+// ---------------------------------------------------------------------------
+
+const POOL_TOP: i32 = 300;
+const POOL_W: u32 = 96;
+const POOL_H: u32 = 72;
+
+/// The rendered colour of an sRGB byte in linear light, and back: the
+/// offscreen target is sRGB, so the blend happens in linear light.
+fn lin(c: u8) -> f32 {
+    let c = c as f32 / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+fn srgb(l: f32) -> f32 {
+    let c = if l <= 0.0031308 {
+        l * 12.92
+    } else {
+        1.055 * l.powf(1.0 / 2.4) - 0.055
+    };
+    c * 255.0
+}
+
+struct Pool {
+    renderer: cubara_render::Renderer,
+    floor_layers: [u32; 3],
+    camera: cubara_render::CameraPose,
+}
+
+impl Pool {
+    fn new(camera: cubara_render::CameraPose, name: &str) -> Option<Self> {
+        let Some((renderer, assets)) = cubara_render::Renderer::offscreen(
+            POOL_W,
+            POOL_H,
+            camera,
+            cubara_render::ArenaCapacity::FLOOR,
+        ) else {
+            cubara_render::headless::skip_or_require_gpu(name);
+            return None;
+        };
+        let l = |n: &str| assets.layers.layer_of(n);
+        Some(Self {
+            renderer,
+            floor_layers: [l("stone"), l("soil"), l("grass_top")],
+            camera,
+        })
+    }
+
+    fn node_id(pos: [i32; 3]) -> cubara_render::NodeId {
+        cubara_render::NodeId { level: 0, pos }
+    }
+
+    /// The pool's water, at [`POOL_TOP`], and the floor `depth` blocks under
+    /// it of the texture `floor` (an index into `floor_layers`) -- or none.
+    fn frame(
+        &mut self,
+        depth: u32,
+        floor: Option<usize>,
+        water: bool,
+        view: cubara_render::WaterView,
+    ) -> Vec<u8> {
+        self.renderer.clear_nodes();
+        let mut nodes = Vec::new();
+        if let Some(floor) = floor {
+            let layer = self.floor_layers[floor];
+            let corner = |x: u32, z: u32| {
+                cubara_voxel::Vertex::new(x, 0, z, 3, cubara_voxel::Face::PosY, layer, 0, 0)
+            };
+            let mut mesh = cubara_voxel::Mesh {
+                vertices: vec![
+                    corner(0, 0),
+                    corner(1000, 0),
+                    corner(1000, 1000),
+                    corner(0, 1000),
+                ],
+                indices: vec![0, 2, 1, 2, 0, 3],
+                ..Default::default()
+            };
+            mesh.group_by_face();
+            nodes.push(cubara_render::MeshedNode {
+                id: Self::node_id([1, 0, 0]),
+                origin: [-500, POOL_TOP - depth as i32, -500],
+                scale: 1.0,
+                mesh,
+                late_cover: Default::default(),
+                local_aabb: cubara_render::culling::Aabb::new(
+                    glam::Vec3::ZERO,
+                    glam::Vec3::new(1000.0, 1.0, 1000.0),
+                ),
+                trees: Vec::new(),
+                tree_model: cubara_render::TreeModel::Oak,
+                rise: 0.0,
+                water: None,
+            });
+        }
+        if water {
+            nodes.push(sea_node(
+                Self::node_id([0, 0, 0]),
+                [0, POOL_TOP - 8, 0],
+                sea_quad_at(8, Vec::new()),
+            ));
+        }
+        self.renderer.apply_node_updates([], nodes);
+        self.renderer.set_water_view(view);
+        let f = sea_frame(&mut self.renderer, self.camera);
+        eprintln!("DEBUG depth {depth} floor {floor:?} water {water} drawn {} px0 {:?} mid {:?}", self.renderer.last_work().drawn_nodes, &f[0..4], &f[(POOL_W as usize*36+48)*4..(POOL_W as usize*36+48)*4+4]);
+        f
+    }
+
+    /// The unit ray through the middle of pixel `(px, py)`.
+    fn ray(&self, px: u32, py: u32) -> glam::Vec3 {
+        let fwd = self.camera.look_dir.normalize();
+        let right = fwd.cross(glam::Vec3::Y).normalize();
+        let up = right.cross(fwd);
+        let tan = (30.0f32).to_radians().tan();
+        let ndc_x = (px as f32 + 0.5) / POOL_W as f32 * 2.0 - 1.0;
+        let ndc_y = 1.0 - (py as f32 + 0.5) / POOL_H as f32 * 2.0;
+        (fwd + right * ndc_x * tan * (POOL_W as f32 / POOL_H as f32) + up * ndc_y * tan).normalize()
+    }
+
+    /// The way the ray of a pixel runs between the surface of the sheet
+    /// (lowered by its drop) and a floor `depth` blocks under the top.
+    fn path(&self, px: u32, py: u32, depth: u32) -> f32 {
+        let dir = self.ray(px, py);
+        let drop = cubara_voxel::WATER_SURFACE_DROP_16THS as f32 / 16.0;
+        (depth as f32 - drop) / dir.y.abs()
+    }
+}
+
+fn whole(join_at: f32) -> cubara_render::WaterView {
+    cubara_render::WaterView {
+        under_water: false,
+        depth: 0.0,
+        join: Some(join_at),
+    }
+}
+
+const NO_JOIN: cubara_render::WaterView = cubara_render::WaterView {
+    under_water: false,
+    depth: 0.0,
+    join: None,
+};
+
+/// The sheet's pixels: where it changes the frame of nothing.
+fn wet_pixels(with: &[u8], without: &[u8]) -> Vec<usize> {
+    let (a, b) = (with.as_chunks::<4>().0, without.as_chunks::<4>().0);
+    (0..a.len()).filter(|&i| a[i] != b[i]).collect()
+}
+
+fn channel_error(got: &[u8; 4], want: [f32; 3]) -> f32 {
+    (0..3)
+        .map(|c| (got[c] as f32 - want[c]).abs())
+        .fold(0.0, f32::max)
+}
+
+/// Where the eye is for the two views of a pool: from above and at a low
+/// angle, over the sheet's middle.
+fn pool_camera(low: bool) -> cubara_render::CameraPose {
+    let top = POOL_TOP as f64;
+    if low {
+        cubara_render::CameraPose {
+            eye: glam::DVec3::new(8.0, top + 3.0, -20.0),
+            look_dir: glam::Vec3::new(0.0, -3.0, 28.0),
+        }
+    } else {
+        cubara_render::CameraPose {
+            eye: glam::DVec3::new(8.0, top + 30.0, 8.0),
+            look_dir: glam::Vec3::new(0.05, -1.0, 0.03),
+        }
+    }
+}
+
+/// Issue #341: how opaque a pixel of water is follows the way the view runs
+/// through it. For a pool 1, 10, 48 and 200 blocks deep, from above and at
+/// a low angle, every pixel of the sheet is what `water::path_alpha` of
+/// that pixel's way through makes of the water's colour and the floor's --
+/// within 2/255 where the path is short and the blend is read off the
+/// frames, and within 1/255 of the far water's (the sheet drawn whole)
+/// wherever the way is 48 blocks or more, whatever stands behind it: a
+/// stone floor, a soil one, or the sky.
+#[test]
+fn the_water_closes_with_the_way_through_it() {
+    let _gpu = gpu_lifecycle::lock();
+    for low in [false, true] {
+        let Some(mut pool) =
+            Pool::new(pool_camera(low), "the_water_closes_with_the_way_through_it")
+        else {
+            return;
+        };
+        for depth in [1u32, 10, 48, 200] {
+            // The sheet drawn whole is the far water's colour; the floor
+            // with no water is what lies behind.
+            let empty = pool.frame(depth, None, false, NO_JOIN);
+            let water = pool.frame(depth, Some(0), true, whole(1.0));
+            let wet = wet_pixels(&water, &pool.frame(depth, Some(0), false, NO_JOIN));
+            assert!(wet.len() > 150, "the sheet covers {} pixels", wet.len());
+            let mut checked_closed = 0;
+            for floor in [Some(0usize), Some(1), Some(2), None] {
+                let behind = pool.frame(depth, floor, false, NO_JOIN);
+                if floor.is_some() {
+                    // The floor is in the frame under the sheet: without
+                    // it every blend below would be of the sky and the
+                    // test could not tell the way through from none.
+                    let seen = wet
+                        .iter()
+                        .filter(|&&i| behind.as_chunks::<4>().0[i] != empty.as_chunks::<4>().0[i])
+                        .count();
+                    assert!(
+                        seen * 10 > wet.len() * 9,
+                        "the floor is behind {seen} of the sheet's pixels"
+                    );
+                }
+                let got = pool.frame(depth, floor, true, NO_JOIN);
+                let whole = pool.frame(depth, floor, true, whole(1.0));
+                for &i in &wet {
+                    let (px, py) = ((i as u32) % POOL_W, (i as u32) / POOL_W);
+                    let path = if floor.is_some() {
+                        pool.path(px, py, depth)
+                    } else {
+                        f32::INFINITY
+                    };
+                    let a = cubara_render::water::path_alpha(path);
+                    let pix = |f: &[u8]| -> [u8; 4] { f.as_chunks::<4>().0[i] };
+                    let (g, w, b) = (pix(&got), pix(&whole), pix(&behind));
+                    let want: [f32; 3] =
+                        std::array::from_fn(|c| srgb(a * lin(w[c]) + (1.0 - a) * lin(b[c])));
+                    let err = channel_error(&g, want);
+                    assert!(
+                        err <= 2.0,
+                        "low {low} depth {depth} floor {floor:?} pixel ({px},{py}): \
+                         path {path:.1}, alpha {a:.3}, drawn {g:?}, worked out {want:?}"
+                    );
+                    if a >= 1.0 {
+                        checked_closed += 1;
+                        assert!(
+                            channel_error(&g, [w[0] as f32, w[1] as f32, w[2] as f32]) <= 1.0,
+                            "low {low} depth {depth} floor {floor:?} pixel ({px},{py}): a way of \
+                             {path:.1} blocks is not the far water's colour {w:?}: {g:?}"
+                        );
+                    }
+                }
+            }
+            if depth >= 200 || (depth >= 48 && !low) {
+                assert!(
+                    checked_closed > 0,
+                    "depth {depth}: nothing was checked closed"
+                );
+            }
+        }
+    }
+}
+
+/// Issue #341, "seen from under water nothing changes": with the eye one
+/// block under the surface looking up, what is behind the sheet is air (the
+/// frame's clear), a way through of infinity to the pass -- and the surface
+/// keeps `WATER_ALPHA`, as the view under water always had it.
+#[test]
+fn seen_from_under_the_water_the_surface_keeps_its_opacity() {
+    let _gpu = gpu_lifecycle::lock();
+    let camera = cubara_render::CameraPose {
+        eye: glam::DVec3::new(8.0, POOL_TOP as f64 - 1.0, 8.0),
+        look_dir: glam::Vec3::new(0.05, 1.0, 0.03),
+    };
+    let Some(mut pool) = Pool::new(
+        camera,
+        "seen_from_under_the_water_the_surface_keeps_its_opacity",
+    ) else {
+        return;
+    };
+    let under = |join| cubara_render::WaterView {
+        under_water: true,
+        depth: 1.0,
+        join,
+    };
+    let none = pool.frame(8, None, false, under(None));
+    let alone = pool.frame(8, None, true, under(None));
+    // The sheet drawn whole: a join at one block makes every pixel of it so.
+    let whole = pool.frame(8, None, true, under(Some(0.5)));
+    let wet = wet_pixels(&alone, &none);
+    assert!(wet.len() > 300, "the sheet covers {} pixels", wet.len());
+    for &i in &wet {
+        let pix = |f: &[u8]| -> [u8; 4] { f.as_chunks::<4>().0[i] };
+        let (g, w, b) = (pix(&alone), pix(&whole), pix(&none));
+        let a = cubara_render::water::alpha_through(1.0, None, None);
+        let want: [f32; 3] = std::array::from_fn(|c| srgb(a * lin(w[c]) + (1.0 - a) * lin(b[c])));
+        assert!(
+            channel_error(&g, want) <= 2.0,
+            "pixel {i}: under water the surface is drawn {g:?}, not {want:?} (alpha {a})"
+        );
+    }
+}

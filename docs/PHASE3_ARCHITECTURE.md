@@ -6316,6 +6316,24 @@ figure behind it is seen through it. The fragment stage reads no uniform.
   64), per vertex: `FrameUniform.water`, which the frame's caller fills
   (`WaterView::join`; the ring schedule is the app's). With no far terrain
   there is no join and the water is 0.65 at any distance.
+- *Amended 2026-12-16: the opacity grows with the way through the water.*
+  A sea thousands of blocks deep showed what lies behind its surface at 35%
+  (the sky through the deep, the shaded wall of the far water at the box's
+  edge). The fragment stage now reads the scene's depth: the water is drawn
+  in a pass of its own after the opaque one, the depth attached read-only and
+  bound as a texture (`water.wgsl` group 3; `Depth32Float`, reversed-Z, one
+  sample). The way through is the view depth behind the fragment less the
+  fragment's, along the ray, and `alpha = WATER_ALPHA + (1 - WATER_ALPHA) *
+  min(path / UNDER_WATER_SIGHT, 1)` (`water::path_alpha`): today's at a path
+  of 0, whole from 48 blocks, the distance one sees under water (one
+  constant). Nothing behind is the far plane, so a whole way. The result is
+  the larger of that and the join's rule above, which stays: it is what
+  makes a *shallow* sea far from the eye opaque, so neither is redundant.
+  Seen from under water what is behind the surface is air, so the way says
+  nothing and the surface keeps today's alpha alone (`alpha_through` with
+  no path). A frame with no water in view has no water pass: nothing is
+  bound, loaded or stored for it; a frame with water costs one more pass
+  (colour loaded and stored once more, depth loaded read-only).
 - *No crack seal.* `mesh.wgsl` pushes every corner out of its quad by 0.06
   px to close a greedy mesh's T-junctions. `water.wgsl` does not: sealed
   quads overlap, and where two translucent quads overlap the water is drawn
