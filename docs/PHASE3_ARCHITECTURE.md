@@ -6896,16 +6896,16 @@ second of what the streamer had, asked and drew.
    will be in until the search after it has answered (`Course::chunks`,
    `visibility::search`): what it sees is what is seen from any of them, and
    it holds in each (`Sight::holds_for`). One that is running and will hold
-   in the next chunk is waited for (`search_due`). It sees 1 to 2% more nodes
-   than a search from one chunk, and the camera is about to see those anyway.
+   in the next chunk is waited for (`search_due`). What it sees more than a
+   search from one chunk, the camera is about to see anyway.
 6. *One mesh on its way to the GPU anywhere held every side.* At speed there
    nearly always is one. A mesh that has not been uploaded yet counts as not
    drawn, at the place where it is, and holds only the sides it lies beyond.
 
-A search also takes a third of the time it took. Two thirds of it was looking
-up what lies across a face, in tables with the standard library's hasher, for
-every step: that is looked up once for a face of a node now (`Index::across`),
-in tables whose hasher is two multiplications (`node::FastHash`).
+A search is also cheaper. Two thirds of its time was looking up what lies
+across a face, in tables with the standard library's hasher, for every step:
+that is looked up once for a face of a node now (`Index::across`), in tables
+whose hasher is two multiplications (`node::FastHash`).
 
 **When ground counts as drawn.** The hole may take ground only where
 everything that may show there is drawn: after it, nothing else draws it.
