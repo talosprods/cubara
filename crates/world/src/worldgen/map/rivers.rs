@@ -52,19 +52,22 @@ pub struct RiverNode {
     pub h_mid: i32,
     /// The water, see [`NodeWater`](super::node::NodeWater).
     pub q: i64,
+    /// Cells (32 x 32 blocks) that drain through the node: the width of a dry bed
+    /// follows from it.
+    pub area: i64,
 }
 
 impl RiverNode {
     /// The node as a river line reads it, in blocks, for a region whose corner is
-    /// at `(ox, oz)` blocks. The area is not kept (lines made for a query do not
-    /// use it); the key has the height only.
+    /// at `(ox, oz)` blocks. The key has the height only (the path length is not
+    /// kept: it moves no point of a line).
     pub fn map_node(&self, ox: f64, oz: f64) -> MapNode {
         MapNode {
             x: ox + self.x as f64 / 256.0,
             z: oz + self.z as f64 / 256.0,
             key: (self.h as i64) << KEY_SHIFT,
             mid: (self.h_mid as i64) << KEY_SHIFT,
-            area: 0,
+            area: self.area,
             mx: self.mx,
             mz: self.mz,
             tx: self.tx,
@@ -150,6 +153,7 @@ impl RiverList {
                 h: (n.key >> KEY_SHIFT) as i32,
                 h_mid: (n.mid >> KEY_SHIFT) as i32,
                 q: if w.state == wet_state::WET { w.q } else { 0 },
+                area: n.area,
             }
         };
         let mut guests: Vec<(i64, i64)> = Vec::new();

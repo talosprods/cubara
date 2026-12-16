@@ -218,6 +218,14 @@ pub fn prototype_climate(seed: u64, x: f64, z: f64) -> (f64, f64) {
     (clamp01(h), t)
 }
 
+/// Whether a lattice of `step` blocks is finer than the rain shadow's own step:
+/// then the ground is read at the shadow's points and mixed between them (one
+/// more step of ground to read on every side). The one place the condition is
+/// written: [`corners`] and [`ground0_area`] both ask it.
+fn is_coarse(step: f64) -> bool {
+    step <= SHADOW_STEP as f64
+}
+
 /// The area of blocks the ground of map level 0 has to be known over, for the
 /// climate of a window of map level `level` whose nodes lie in `[lo, hi]`: the
 /// corners of the lattice lie up to a lattice step beyond the nodes, and the rain
@@ -229,7 +237,7 @@ pub fn ground0_area(level: usize, (lo, hi): ([i32; 2], [i32; 2])) -> ([i32; 2], 
     // steps of `SHADOW_STEP`, and where the lattice is finer than that step
     // (`coarse` in `corners`) every read is mixed from the two shadow-step
     // points round it: one more step on every side.
-    let mix = if step <= SHADOW_STEP { SHADOW_STEP } else { 0 };
+    let mix = if is_coarse(step as f64) { SHADOW_STEP } else { 0 };
     let west = step + SHADOW_STEPS * SHADOW_STEP + mix;
     let other = step + mix;
     (
@@ -270,7 +278,7 @@ fn corners<S: Steepness>(
     // mixed between them: the field is a fit through nodes 16,384 apart, so it is
     // smooth over that length, and a corner is then a few reads, not nine fits.
     let mut memo: HashMap<(i32, i32), i32> = HashMap::new();
-    let coarse = step <= SHADOW_STEP as f64;
+    let coarse = is_coarse(step);
     let mut sample =
         |x: i32, z: i32| -> i32 { *memo.entry((x, z)).or_insert_with(|| ground(x, z).max(0)) };
     let mut height = |x: i32, z: i32| -> i32 {

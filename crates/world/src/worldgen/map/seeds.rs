@@ -7,12 +7,12 @@
 
 use super::lattice::{direction_of, node_position, round_256};
 use super::node::{flag, wet_state, NodeGrid, DX, DZ, KEY_SHIFT, NO_DIR, NO_KEY};
-use super::river_line::{river_line, LineEnv, LinePoint, LineWater};
+use super::river_line::{line_mode, river_line, LineEnv, LinePoint, LineWater};
 use super::steepness::Steepness;
 use super::{Window, SPACING};
 
 /// Points per river line.
-const LINE_STEPS: usize = 48;
+pub const LINE_STEPS: usize = 48;
 
 /// What the parent's lines gave this window, node by node.
 pub struct Seeds {
@@ -96,11 +96,12 @@ impl Seeds {
                     let line_water = has_water.then(|| LineWater {
                         from: from.map(|_| parent.water[up.nodes[z]]),
                         node: parent.water[v],
-                        mode: if up.count == 0 || (up.main_wet == 8 && z == up.main) {
-                            2
-                        } else {
-                            (up.main_wet == z) as u8
-                        },
+                        mode: line_mode(
+                            up.count == 0,
+                            z == up.main,
+                            up.main_wet != 8,
+                            up.main_wet == z,
+                        ),
                     });
                     river_line(
                         env,

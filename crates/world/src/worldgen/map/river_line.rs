@@ -84,6 +84,19 @@ impl LineWater {
     }
 }
 
+/// How the water of the arm `from` runs along its line into a node: the one rule
+/// the maps' lines ([`LineWater::mode`]) and the query's follow. `source`: nothing
+/// runs into the node; `is_main`: this arm drains the most area; `any_wet`: some
+/// arm into the node is wet; `is_wettest`: this arm carries the most water of the
+/// wet ones.
+pub fn line_mode(source: bool, is_main: bool, any_wet: bool, is_wettest: bool) -> u8 {
+    if source || (!any_wet && is_main) {
+        2
+    } else {
+        is_wettest as u8
+    }
+}
+
 /// What a line needs to know about the land.
 pub struct LineEnv<'a, S: Steepness> {
     pub seed: u64,
