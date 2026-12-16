@@ -173,10 +173,22 @@ impl Maps {
         let (lo, hi) = window.blocks();
         let near = NearSeas::over(lo, hi);
         let sampler = LandSampler::new(&self.land, &near);
+        let spacing = SPACING[level];
+        let steep_near = self.steep.near(
+            [
+                (window.x0 - 2) as f64 * spacing,
+                (window.z0 - 2) as f64 * spacing,
+            ],
+            [
+                (window.x0 + window.n as i64 + 2) as f64 * spacing,
+                (window.z0 + window.n as i64 + 2) as f64 * spacing,
+            ],
+        );
         let env = LineEnv {
             seed: self.seed,
             land: &sampler,
             steep: &self.steep,
+            near: &steep_near,
         };
         let g = compute_window(&env, &window, parent.as_ref());
         let region = cut_region(level, key.rx, key.rz, margin, &g);
@@ -242,6 +254,7 @@ impl Maps {
         max: [i32; 2],
     ) -> View<'a> {
         let sp = SPACING[level];
+        let reach = (LATTICE + 1) as f64;
         // The lattice a tile is made of reaches `LATTICE` blocks past the area.
         let node = |v: i32, d: i64| (v as f64 / sp).floor() as i64 + d;
         let (i0, i1) = (node(min[0] - LATTICE, -2), node(max[0] + LATTICE, 2));
@@ -269,6 +282,10 @@ impl Maps {
             near: NearSeas::over(
                 [min[0] - LATTICE, min[1] - LATTICE],
                 [max[0] + LATTICE, max[1] + LATTICE],
+            ),
+            steep_near: self.steep.near(
+                [min[0] as f64 - reach, min[1] as f64 - reach],
+                [max[0] as f64 + reach, max[1] as f64 + reach],
             ),
         }
     }
@@ -492,6 +509,7 @@ pub struct View<'a> {
     nz: usize,
     cells: Vec<Arc<Made>>,
     near: NearSeas,
+    steep_near: <Steep as Steepness>::Near,
 }
 
 impl View<'_> {
@@ -594,7 +612,9 @@ impl View<'_> {
         // The rise only where it is land: a sea floor is the field's.
         if let Some(k) = k.filter(|&k| k >= 0.0 && self.level < 3) {
             for l in self.level..3 {
-                g += RISE[l] * self.maps.steep.steep(l + 1, fx, fz, k) * SPACING[l];
+                g += RISE[l]
+                    * self.maps.steep.steep(&self.steep_near, l + 1, fx, fz, k)
+                    * SPACING[l];
             }
         }
         (g * 256.0).floor() as i32

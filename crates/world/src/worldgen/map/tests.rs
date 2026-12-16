@@ -7,69 +7,16 @@
 
 use super::basin::{pass_height, Basin};
 use super::check::{basin_ways, downhill, sites};
-use super::gradient::{clamp01, gradient_noise};
-use super::steepness::{COAST_RAMP_KM, PLAIN};
 use super::*;
 
 const SEEDS: [u64; 3] = [1000, 2000, 3000];
-
-/// Ranges and old mountains, as the prototype's `relief` made them: much
-/// steeper than the plain land, so the margins are tried where they are needed
-/// most (they were proven with ranges, not on plains). A test double: the real
-/// ranges are #351's.
-#[derive(Clone, Copy)]
-struct RangesForTest {
-    seed: u64,
-}
-
-impl RangesForTest {
-    const OLD: [f64; 4] = [0.012, 0.040, 0.12, 0.30];
-    const YOUNG: [f64; 4] = [0.050, 0.165, 0.44, 0.88];
-
-    fn smooth(x: f64) -> f64 {
-        let t = clamp01(x);
-        t * t * (3.0 - 2.0 * t)
-    }
-
-    /// (range weight, youth, plain roughness, local variation)
-    fn relief(&self, x: f64, z: f64) -> (f64, f64, f64, f64) {
-        let (s, qx, qz) = (self.seed, x / 1000.0, z / 1000.0);
-        let wx = qx + 28.0 * gradient_noise(s + 31, qx / 110.0, qz / 110.0);
-        let wz = qz + 28.0 * gradient_noise(s + 32, qx / 110.0, qz / 110.0);
-        let (rx, rz) = (0.8 * wx - 0.6 * wz, 0.6 * wx + 0.8 * wz);
-        let r = gradient_noise(s + 33, rx / 190.0, rz / 190.0)
-            + 0.30 * gradient_noise(s + 34, wx / 62.0, wz / 62.0)
-            + 0.12 * gradient_noise(s + 35, rx / 21.0, rz / 21.0)
-            + 0.05 * gradient_noise(s + 36, wx / 8.0, wz / 8.0);
-        let m = Self::smooth((1.0 - r.abs() / 0.27) * 1.25)
-            * Self::smooth((gradient_noise(s + 37, rx / 430.0, rz / 430.0) + 0.25) / 0.4);
-        let age = Self::smooth((gradient_noise(s + 38, rx / 520.0, rz / 520.0) + 0.28) / 0.5);
-        let h = 0.5 + 0.5 * gradient_noise(s + 41, rx / 95.0, rz / 95.0);
-        let v = 0.72 + 0.56 * (0.5 + 0.5 * gradient_noise(s + 42, wx / 26.0, wz / 26.0));
-        (m, age, 0.45 + 1.5 * h * h, v)
-    }
-}
-
-impl Steepness for RangesForTest {
-    fn steep(&self, level: usize, x: f64, z: f64, coast: f64) -> f64 {
-        let (m, age, hill, v) = self.relief(x, z);
-        let plain = PLAIN[level] * hill;
-        let range = (Self::OLD[level] + age * (Self::YOUNG[level] - Self::OLD[level])) * v;
-        let s = plain + m * (range - plain).max(0.0);
-        s * (0.25 + 0.75 * clamp01(coast * 130.0 / COAST_RAMP_KM[level]))
-    }
-
-    fn allows_basin(&self, x: f64, z: f64) -> bool {
-        self.relief(x, z).0 <= 0.12
-    }
-}
 
 fn plain(seed: u64) -> RegionBuilder<PlainSteepness> {
     RegionBuilder::new(seed, PlainSteepness::new(seed))
 }
 
-fn ranges(seed: u64) -> RegionBuilder<RangesForTest> {
-    RegionBuilder::new(seed, RangesForTest { seed })
+fn ranges(seed: u64) -> RegionBuilder<RangeSteepness> {
+    RegionBuilder::new(seed, RangeSteepness::ranges_only(seed))
 }
 
 /// Region `(rx, rz)` of `level` made from the used margin and from `extra`

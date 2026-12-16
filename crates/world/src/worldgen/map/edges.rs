@@ -119,7 +119,7 @@ pub fn edge_costs<S: Steepness>(
                     let cc = if m > 2 { env.land.sample(x, z).0 } else { 1.0 };
                     *slot = (
                         if cc > 0.0 {
-                            env.steep.steep(lv, x, z, cc)
+                            env.steep.steep(env.near, lv, x, z, cc)
                         } else {
                             0.0
                         },

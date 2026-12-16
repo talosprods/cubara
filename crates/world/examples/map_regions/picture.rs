@@ -2,10 +2,10 @@
 //! nodes of one map level, shaded from the side, and the drainage network (every
 //! node's line to its receiver) in blue, wider where more land drains.
 //!
-//! Only the plain steepness exists yet, so what it shows is plains: low, gently
-//! rolling land and the trees of rivers, no mountains.
+//! With the plain steepness it shows plains: low, gently rolling land and the
+//! trees of rivers; with the ranges (`map_ranges`) the mountains too.
 
-use cubara_world::map::{flag, PlainSteepness, RegionBuilder, REGION_NODES, SPACING};
+use cubara_world::map::{flag, RegionBuilder, Steepness, REGION_NODES, SPACING};
 
 pub struct View {
     /// Top left, in km.
@@ -25,7 +25,7 @@ fn level_for(km: f64, w: usize) -> usize {
         .min(3)
 }
 
-pub fn draw(b: &mut RegionBuilder<PlainSteepness>, v: &View, exaggeration: f64) -> Vec<u8> {
+pub fn draw<S: Steepness>(b: &mut RegionBuilder<S>, v: &View, exaggeration: f64) -> Vec<u8> {
     let level = level_for(v.km, v.w);
     let mpp = v.km * 1000.0 / v.w as f64;
     let (bx, bz) = (v.x * 1000.0, v.z * 1000.0);

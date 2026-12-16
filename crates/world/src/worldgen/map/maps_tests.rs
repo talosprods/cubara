@@ -551,7 +551,7 @@ fn a_map_level_3_region_keeps_its_ground_only_and_exactly() {
     );
     // The nodes are exactly the ones of the full region made again: the same
     // positions and heights, to the last bit.
-    let mut b = RegionBuilder::new(1000, PlainSteepness::new(1000));
+    let mut b = RegionBuilder::new(1000, super::maps::Steep::new(1000));
     let full = b.region(3, rx, rz);
     for j in 0..REGION_NODES {
         for i in 0..REGION_NODES {
