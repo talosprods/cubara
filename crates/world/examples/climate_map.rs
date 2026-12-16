@@ -215,15 +215,14 @@ fn zone_median(t: &dyn Fn(u64, f64, f64) -> f64) -> (f64, usize) {
 
 fn compare() {
     println!("                        issue (this file)   prototype");
-    let mine = zone_median(&|s, x, z| {
-        cubara_world::climate::t_sl_at(s, x, z) as f64 + 0.5
-    });
+    let mine = zone_median(&|s, x, z| cubara_world::climate::t_sl_at(s, x, z) as f64 + 0.5);
     let proto = zone_median(&|s, x, z| prototype(s, x, z).0);
     println!(
         "median zone width, km   {:>12.0} ({} gaps)   {:>5.0} ({} gaps)",
         mine.0, mine.1, proto.0, proto.1
     );
-    let (mut n, mut mp, mut mt, mut md, mut pp, mut pt, mut pd) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    let (mut n, mut mp, mut mt, mut md, mut pp, mut pt, mut pd) =
+        (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     for seed in SEEDS {
         let maps = Maps::new(seed);
         let sampler = LandSampler::new(maps.land());
@@ -316,13 +315,18 @@ fn map(seed: u64, x_km: f64, z_km: f64, km: f64, dir: &str) {
     // The climate of every pixel: one view per tile of 16 km, so the lattice
     // points are made once per tile.
     let tile = 64usize;
-    let tiles = PX.div_ceil((tile as f64 / (mpp / 250.0).max(1.0)) as usize + 1).max(1);
+    let tiles = PX
+        .div_ceil((tile as f64 / (mpp / 250.0).max(1.0)) as usize + 1)
+        .max(1);
     let _ = tiles;
     let per_tile = ((16_384.0 / mpp) as usize).max(1);
     let heights = maps.view(
         0,
         [bx as i32 - 40_000, bz as i32 - 40_000],
-        [(bx + km * 1000.0) as i32 + 40_000, (bz + km * 1000.0) as i32 + 40_000],
+        [
+            (bx + km * 1000.0) as i32 + 40_000,
+            (bz + km * 1000.0) as i32 + 40_000,
+        ],
     );
     let mut pixels = vec![(0i32, 0i32, 0i32, 0i32, false, 0i32); PX * PX];
     let rows: Vec<usize> = (0..PX).step_by(per_tile).collect();
@@ -351,7 +355,8 @@ fn map(seed: u64, x_km: f64, z_km: f64, km: f64, dir: &str) {
                     let view = ClimateView::over(&maps, min, max);
                     for py in py0..py1 {
                         for px in px0..px1 {
-                            let (x, z) = ((bx + px as f64 * mpp) as i32, (bz + py as f64 * mpp) as i32);
+                            let (x, z) =
+                                ((bx + px as f64 * mpp) as i32, (bz + py as f64 * mpp) as i32);
                             let c = view.at(x, z);
                             let land = sampler.sample(x as f64, z as f64).0 >= 0.0;
                             let g = heights.ground(x, z).max(0);
@@ -413,7 +418,11 @@ fn map(seed: u64, x_km: f64, z_km: f64, km: f64, dir: &str) {
         if !land {
             sea
         } else {
-            lerp([150.0, 190.0, 120.0], [120.0, 110.0, 90.0], g as f64 / 256.0 / 1500.0)
+            lerp(
+                [150.0, 190.0, 120.0],
+                [120.0, 110.0, 90.0],
+                g as f64 / 256.0 / 1500.0,
+            )
         }
     });
     write("seasons", &|_, a, _, wa, land, _| {
@@ -430,14 +439,19 @@ fn map(seed: u64, x_km: f64, z_km: f64, km: f64, dir: &str) {
             (a + wa) as f64,
         )
     });
-    write("preview", &|t, _, w, _, land, g| PREVIEW[preview_class(ground_t(t, g), w, land)]);
+    write("preview", &|t, _, w, _, land, g| {
+        PREVIEW[preview_class(ground_t(t, g), w, land)]
+    });
     // Shares in the picture, for the caption.
     let mut counts = [0usize; 6];
     for &(t, _, w, _, land, g) in &pixels {
         counts[preview_class(ground_t(t, g), w, land)] += 1;
     }
     println!("preview shares of the picture (sea, cold, desert, steppe, tropics, temperate):");
-    for (n, c) in ["sea", "cold", "desert", "steppe", "tropics", "temperate"].iter().zip(counts) {
+    for (n, c) in ["sea", "cold", "desert", "steppe", "tropics", "temperate"]
+        .iter()
+        .zip(counts)
+    {
         println!("  {n}: {:.1}%", 100.0 * c as f64 / (PX * PX) as f64);
     }
 }

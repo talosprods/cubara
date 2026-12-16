@@ -338,6 +338,11 @@ impl ClimateView {
         }
     }
 
+    /// How many lattice points the view made.
+    pub fn point_count(&self) -> usize {
+        self.points.len()
+    }
+
     /// The lattice point `(i, j)` (at `(256 i, 256 j)` blocks).
     pub fn point(&self, i: i64, j: i64) -> Climate {
         let (a, b) = (i - self.i0, j - self.j0);

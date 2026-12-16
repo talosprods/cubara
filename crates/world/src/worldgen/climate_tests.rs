@@ -297,22 +297,30 @@ fn a_range_dries_only_downwind() {
 
 #[test]
 fn the_shadow_saturates_and_the_sea_casts_none() {
-    let seed = 4000;
-    let wet = |g: &dyn Fn(i32, i32) -> i32| {
-        ClimateView::over_with(seed, &|_, _| 0.5, g, [20_000, 0], [20_000, 0])
-            .at(20_000, 0)
+    let wet = |seed: u64, z: i32, g: &dyn Fn(i32, i32) -> i32| {
+        ClimateView::over_with(seed, &|_, _| 0.5, g, [20_000, z], [20_000, z])
+            .at(20_000, z)
             .wet
     };
+    // A place whose humidity leaves room for the whole shadow.
+    let (seed, z) = SEEDS
+        .iter()
+        .flat_map(|&s| (0..40).map(move |k| (s, k * 150_000 - 3_000_000)))
+        .find(|&(s, z)| wet(s, z, &|_, _| 0) >= 800)
+        .expect("a place wet enough");
+    let wet = |g: &dyn Fn(i32, i32) -> i32| wet(seed, z, g);
     let none = wet(&|_, _| 0);
-    // A range of 2,400 blocks (and one of 5,000) takes 600 per-mille at most.
-    assert_eq!(wet(&ridge(0, 30_000, 2400)), (none - 600).max(0));
-    assert_eq!(wet(&ridge(0, 30_000, 5000)), (none - 600).max(0));
-    // A sea floor far below is no cliff: a sea upwind casts no shadow on land.
-    assert_eq!(
-        wet(&|x, _| if x < 10_000 { -80_000 * 256 } else { 0 }),
-        none
-    );
-    // A lowland dip behind a plain's height is not a shadow either.
+    // A range of 5,000 blocks (and one of 20,000) takes 600 per-mille and no more;
+    // one of 1,000 takes a quarter of its height, about 240.
+    assert_eq!(wet(&ridge(0, 12_000, 5000)), none - 600);
+    assert_eq!(wet(&ridge(0, 12_000, 20_000)), none - 600);
+    let low = none - wet(&ridge(0, 12_000, 1000));
+    assert!((200..=250).contains(&low), "{low}");
+    // Land 500 blocks up at 12 km upwind, and a sea floor 3,000 under the point:
+    // the shadow is 500 blocks, not 3,500 (the sea floor counts as zero).
+    let coast = |x: i32, _| if x < 10_000 { 500 * 256 } else { -3000 * 256 };
+    assert_eq!(wet(&coast), none - 500 / 4);
+    // A flat plain of any height is no shadow.
     assert_eq!(wet(&|_, _| 100 * 256), none);
 }
 
