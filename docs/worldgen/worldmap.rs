@@ -1,5 +1,8 @@
 // worldmap.rs -- throwaway test: height = the cheapest climb from the sea. No crates.
 // nice rustc -O -C target-cpu=native worldmap.rs && ./worldmap scout|maps|test
+// rock (#519, a trial): ROCK=<mask> ./worldmap ...  1 layers, 2 far tilt (breaks locality, do not use), 4 folds, 8 faults; ROCK=13 is the proposal.
+//   b: block map (FW=pixels wide), v: view from the ground (BLOCKS=1 in blocks, GC= GCACHE= EZ= FOV=), sec: section, s: numbers, test: proofs.
+//   see ROCK_DRAFT.md
 use std::cmp::Reverse;
 use std::convert::TryInto;
 use std::collections::{BinaryHeap, HashMap};
@@ -1097,7 +1100,7 @@ impl Rock {
     fn tilt(&self, x: f64, y: f64, m: f64, age: f64, node: f64) -> f64 {
         let s = self.seed;
         let mut t = 0.0;
-        if self.mode & 2 != 0 { t += 1200.0 * gn(s + 601, x / 150000.0, y / 150000.0) + 300.0 * gn(s + 602, x / 40000.0, y / 40000.0); }
+        if self.mode & 2 != 0 { t += self.fa * (1200.0 * gn(s + 601, x / 150000.0, y / 150000.0) + 300.0 * gn(s + 602, x / 40000.0, y / 40000.0)); }
         if self.mode & 4 != 0 && m > 0.0 {
             let (wx, wy) = (x + 900.0 * gn(s + 603, x / 9000.0, y / 9000.0), y + 900.0 * gn(s + 604, x / 9000.0, y / 9000.0));
             let (rx, ry) = (0.8 * wx - 0.6 * wy, 0.6 * wx + 0.8 * wy);
@@ -1536,13 +1539,43 @@ fn specks(w: &World, x: f64, y: f64) {
     } }
     println!("specks at ({x}, {y}) km, {c} dry columns: {sp} stand out by 2 blocks or more ({:.2}%), {spg} of them on a gentle slope; {ledge} one-column-wide ledges of 2 blocks or more", 100.0 * sp as f64 / c as f64);
 }
+
+/// the dip of the layers in the ranges: percentiles of the angle of the tilt's gradient (degrees), where the range weight is over 0.5
+fn dips(w: &World, cx: f64, cy: f64) {
+    let mut v: Vec<f64> = vec![];
+    for j in 0..120 { for i in 0..120 {
+        let (x, y) = (cx * KM + (i as f64 - 60.0) * 100.0, cy * KM + (j as f64 - 60.0) * 100.0);
+        if w.relief(x, y).0 < 0.5 { continue; }
+        let (gx, gy) = ((w.tilt(x + 25.0, y) - w.tilt(x - 25.0, y)) / 50.0, (w.tilt(x, y + 25.0) - w.tilt(x, y - 25.0)) / 50.0);
+        v.push((gx * gx + gy * gy).sqrt().atan().to_degrees());
+    } }
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let p = |q: f64| if v.is_empty() { 0.0 } else { v[((v.len() - 1) as f64 * q) as usize] };
+    println!("dip in the ranges at ({cx}, {cy}) km, {} places: p10/50/90/99 {:.1} {:.1} {:.1} {:.1} degrees", v.len(), p(0.1), p(0.5), p(0.9), p(0.99));
+}
+
+/// places in a 16 km frame where the dip is about 20 degrees: a line along the dip direction, for a section that shows slanted layers
+fn dipfind(w: &World, x0: f64, y0: f64) {
+    let mut n = 0;
+    for j in 0..40 { for i in 0..40 {
+        let (x, y) = ((x0 + 0.2 + 0.4 * i as f64) * KM, (y0 + 0.2 + 0.4 * j as f64) * KM);
+        if w.relief(x, y).0 < 0.7 { continue; }
+        let (gx, gy) = ((w.tilt(x + 25.0, y) - w.tilt(x - 25.0, y)) / 50.0, (w.tilt(x, y + 25.0) - w.tilt(x, y - 25.0)) / 50.0);
+        let d = (gx * gx + gy * gy).sqrt();
+        if d.atan().to_degrees() < 18.0 || d.atan().to_degrees() > 26.0 { continue; }
+        // does the dip hold along 500 blocks each side?
+        let (ux, uy) = (gx / d, gy / d);
+        let ok = (-10..=10).all(|k| { let (a, b) = (x + ux * 50.0 * k as f64, y + uy * 50.0 * k as f64); let (hx, hy) = ((w.tilt(a + 25.0, b) - w.tilt(a - 25.0, b)) / 50.0, (w.tilt(a, b + 25.0) - w.tilt(a, b - 25.0)) / 50.0); let z = (hx * hx + hy * hy).sqrt().atan().to_degrees(); z > 12.0 && z < 32.0 });
+        if ok && n < 8 { n += 1; println!("dip {:.0} deg at ({:.3}, {:.3}) km along ({:.3}, {:.3}) -> section from ({:.3}, {:.3}) to ({:.3}, {:.3})", d.atan().to_degrees(), x / KM, y / KM, ux, uy, (x - 500.0 * ux) / KM, (y - 500.0 * uy) / KM, (x + 500.0 * ux) / KM, (y + 500.0 * uy) / KM); }
+    } }
+}
 // ---------------------------------------------------------------- tests
 extern "C" { fn clock_gettime(id: i32, t: *mut [i64; 2]) -> i32; }
 fn cpu() -> f64 { let mut t = [0i64; 2]; unsafe { clock_gettime(16, &mut t); } t[0] as f64 * 1e3 + t[1] as f64 / 1e6 } // processor time of this thread in ms (macOS)
 fn tests(w: &World, f: &Frame, f2: &Frame, f3: &Frame, fb: &Frame, nile: &Frame) {
     let ix = |a: f64, lv: usize| (a * KM / SP[lv]).floor() as i64;
     // 1 locality: the same nodes from two windows 17 nodes apart
-    for lv in if std::env::var("ONLY6").is_ok() { 4 } else { 0 }..4usize {
+    for lv in if std::env::var("ONLY6").is_ok() { 4 } else { std::env::var("LOC").ok().and_then(|v| v.parse().ok()).unwrap_or(0) }..4usize {
         let mg: &[usize] = if lv == 0 { &[8, 16, 24, 32, 48, 64] } else { &[4, 8, 12, 16, 20, 24] };
         let places = if lv == 0 { 10 } else { 40 };
         let mut line = String::new();
@@ -1590,6 +1623,7 @@ fn tests(w: &World, f: &Frame, f2: &Frame, f3: &Frame, fb: &Frame, nile: &Frame)
             println!("8 hardness one L{lv}: {n} land nodes, {same} with the same height, at most {worst} (1/256 block) apart, {down} with another way down");
         }
     }
+    if std::env::var("LOC").is_ok() { return; } // LOC=1: the locality check only
     // 2 downhill, ends; 6 one line of water
     for (name, src, g) in [("L1 1000 km", 1usize, f), ("L2 128 km", 4, f2), ("L3 16 km", 5, f3), ("L2 nile", 4, nile)] {
         let lv = if src < 4 { src } else { src - 2 };
@@ -1752,7 +1786,7 @@ fn main() {
     let t = Instant::now();
     let mut w = World::new(num(2, 1.0) as u64 * 1000);
     let rm: u32 = std::env::var("ROCK").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-    if rm != 0 { w.rock = Rock::new(w.seed, rm, std::env::var("ROCKH1").is_ok()); }
+    if rm != 0 { w.rock = Rock::new(w.seed, rm, std::env::var("ROCKH1").is_ok()); w.rock.fa = std::env::var("FARK").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0); }
     let fw: usize = std::env::var("FW").ok().and_then(|v| v.parse().ok()).unwrap_or(1200);
     let f = Frame { x: num(3, 0.0), y: num(4, 0.0), km: num(5, 1000.0), w: fw, h: fw * 3 / 4 };
     match a[1].as_str() {
@@ -1830,6 +1864,8 @@ fn main() {
             println!("ground at the camera {g:.1}");
         }
         "s" => stats(&w),
+        "dipfind" => dipfind(&w, num(3, 0.0), num(4, 0.0)),
+        "dip" => dips(&w, num(3, 0.0), num(4, 0.0)),
         "sp" => specks(&w, num(3, 0.0), num(4, 0.0)),
         "sec" => section(&w, (num(3, 0.0) * KM, num(4, 0.0) * KM), (num(5, 0.0) * KM, num(6, 0.0) * KM), &a[7]),
         "pl" => plains(&w),
