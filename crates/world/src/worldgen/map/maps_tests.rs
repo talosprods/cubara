@@ -228,6 +228,35 @@ fn make_next_makes_parents_first_and_ends_when_everything_wanted_is() {
         assert!(maps.is_made(*k), "{k:?} is wanted and was not made");
     }
     assert!(!maps.make_next(&w), "nothing is left to make");
+    // The cursor stepped over exactly what is made and no further.
+    assert_eq!(w.done(), w.keys().len());
+}
+
+#[test]
+fn a_call_makes_one_region_and_the_parent_of_a_wanted_one_comes_first() {
+    // A list that names a region of map level 2 only: one call makes one region,
+    // and it is the one of map level 0 that the wanted one grows from.
+    let maps = Maps::new(1000);
+    let key = RegionKey::new(2, 3, -2);
+    let w = super::maps::Wanted::new(vec![key]);
+    assert!(maps.make_next(&w));
+    assert_eq!(maps.census().map(|c| c.0), [1, 0, 0, 0]);
+    assert!(!maps.is_made(key));
+    assert_eq!(
+        w.done(),
+        0,
+        "the cursor does not pass a region that is not made"
+    );
+    // More calls and the wanted region is there, then the cursor has passed it.
+    let mut calls = 1;
+    while !maps.is_made(key) {
+        assert_eq!(w.done(), 0);
+        assert!(maps.make_next(&w));
+        calls += 1;
+        assert!(calls < 200);
+    }
+    assert!(!maps.make_next(&w));
+    assert_eq!(w.done(), 1);
 }
 
 #[test]
@@ -563,6 +592,29 @@ fn surface_bound_holds() {
 }
 
 #[test]
+fn a_bound_reads_the_finest_level_whose_region_covers_the_area() {
+    // Pure and instant: the level the bound of an area reads. A region of map
+    // level 3 is 2,048 blocks wide, of level 2 16,384, of level 1 131,072.
+    use super::maps::bound_level;
+    for (extent, level) in [
+        (1, 3),
+        (2_048, 3),
+        (2_049, 2),
+        (16_384, 2),
+        (16_385, 1),
+        (131_072, 1),
+        (131_073, 0),
+        (262_144, 0),
+    ] {
+        assert_eq!(
+            bound_level([0, 0], [extent - 1, extent - 1]),
+            level,
+            "extent {extent}"
+        );
+    }
+}
+
+#[test]
 fn a_bound_never_makes_a_region_of_map_level_3_for_an_area_wider_than_one() {
     let maps = Maps::new(6000);
     maps.surface_bound([100_000, 100_000], [100_000 + 5_000, 100_000 + 5_000]);
@@ -664,14 +716,21 @@ fn a_bay_is_sea_from_afar() {
             }
             stretches += 1;
             // 12 columns across the coast, 80 blocks apart in a ring around it.
-            for s in 0..24i64 {
-                let cx = (x as i64 + (s - 12) * 83) as i32;
+            for s in 0..96i64 {
+                let cx = (x as i64 + (s - 48) * 23) as i32;
                 let cz = (z0 as i64 + (s % 5 - 2) * 61) as i32;
                 let (g8, g512, g2048) = (
                     maps.ground_lod(cx, cz, 8) < 0,
                     maps.ground_lod(cx, cz, 512) < 0,
                     maps.ground_lod(cx, cz, 2048) < 0,
                 );
+                // Wherever the field says sea, every level says sea.
+                if maps.land_field(cx as f64, cz as f64).0 < 0.0 {
+                    assert!(
+                        g512 && g2048,
+                        "seed {seed}: sea of the field is land at {cx}, {cz}"
+                    );
+                }
                 total += 1;
                 sea8 += g8 as u64;
                 differ += (g8 != g512 || g8 != g2048) as u64;

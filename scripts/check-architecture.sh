@@ -136,6 +136,19 @@ awk '
 grep -rn --include='*.rs' -E "static +[A-Za-z_]+ *: *[^=]*World|thread_local!.*World" crates | report "Rule 8" "a process-wide World — a process may host several, each owning its own"
 grep -rn --include='*.rs' -E "fn +(the_world|current_world|global_world|world_instance)" crates | report "Rule 8" "an implicit 'the world' accessor — pass the World in"
 
+# ── Rule 3 — the climate reads only what is made before it (#361) ───────────
+# `worldgen/climate.rs` reads the land field and the heights of map level 0 and
+# nothing else of the maps: the rivers' water (#353) is made *from* the climate,
+# so a climate that read a river, a lake or the network would be a loop between
+# the two. Comment lines are left out, because the file says in words what it does
+# not read.
+if [ -f crates/world/src/worldgen/climate.rs ]; then
+    grep -n -v -E '^[[:space:]]*//' crates/world/src/worldgen/climate.rs \
+        | grep -E "river_line|map::(edges|basin|climb|region|node|level)|\bRegion(Builder)?\b|\.region\(|\.made\(|\bBasin\b|NodeGrid|MapNode|[Ll]ake|[Nn]etwork" \
+        | sed 's|^|crates/world/src/worldgen/climate.rs:|' \
+        | report "Rule 3" "the climate reads a river, lake or the network -- they are made from the climate (#361 decision 2, #353); read the land field and map level 0 heights only"
+fi
+
 # ── Rule 5 — one wgpu instance, one set of flags ────────────────────────────
 # `crates/render/src/instance.rs` decides the instance flags: full validation in
 # debug builds, and no indirect-call validation in release, which was 17% of

@@ -355,6 +355,11 @@ pub fn refined_outside_in(shares: &[BandShare; BANDS]) -> bool {
     })
 }
 
+/// How near the eye, in chunks, a veiled node counts as under the player
+/// ([`Row::near_veiled`]): chosen, not derived -- the level-0 ring is 10
+/// chunks, and a node of level 1 is two wide.
+pub const NEAR_CHUNKS: i32 = 8;
+
 /// One frame after the jump back.
 #[derive(Clone, Copy, Debug)]
 pub struct Row {
@@ -382,6 +387,10 @@ pub struct Row {
     /// Nodes uploaded and not drawn: meshed beyond the frontier of the box
     /// still opening (`NodeStreaming::veiled`, #465's clip).
     pub veiled: usize,
+    /// Of those, the nodes within [`NEAR_CHUNKS`] chunks of the eye: ground
+    /// the player stands on, hidden because the hole is not where he is
+    /// (#465: a camera that walks on while the box opens).
+    pub near_veiled: usize,
     /// The pixels in which the far terrain was drawn in front of drawn
     /// voxels of the voxels' box ([`far_in_front`]); `None` when not
     /// probed ([`Reload::overlap`]).
@@ -733,7 +742,7 @@ impl ReloadReport {
             },
             match row.veiled {
                 0 => String::new(),
-                n => format!(", {n} veiled"),
+                n => format!(", {n} veiled ({} near the eye)", row.near_veiled),
             },
             match row.overlap {
                 None | Some(0) => String::new(),
@@ -804,7 +813,7 @@ type EachFrame<'a> = dyn FnMut(f32, &Frame, &mut Streamed) + 'a;
 fn follow_jump(
     s: &mut Streamed,
     flight: &Flight,
-    home: [f32; 3],
+    eye_at: &dyn Fn(f32) -> [f32; 3],
     patience: Duration,
     each: &mut EachFrame<'_>,
 ) -> Option<(bool, Vec<FrameWork>)> {
@@ -820,7 +829,7 @@ fn follow_jump(
         let t = start.elapsed().as_secs_f32();
         let step = Duration::from_secs_f32((t - last_t).max(0.0));
         last_t = t;
-        let mut work = s.frame(flight, home, step);
+        let mut work = s.frame(flight, eye_at(t), step);
         work.t = t;
         frame_work.push(work);
         let shown = s.renderer.read_frame()?;
@@ -845,7 +854,7 @@ fn follow_jump(
 }
 
 /// A row's streamer counts, read after its frame.
-fn row_of(t: f32, shares: [BandShare; BANDS], left: BandShare, s: &Streamed) -> Row {
+fn row_of(t: f32, shares: [BandShare; BANDS], left: BandShare, s: &Streamed, eye: [f32; 3]) -> Row {
     let (_, _, meshing, visible) = s.nodes.counts();
     Row {
         t,
@@ -858,6 +867,7 @@ fn row_of(t: f32, shares: [BandShare; BANDS], left: BandShare, s: &Streamed) -> 
         box_opening: s.nodes.far_strip().is_some(),
         waiting: s.nodes.waiting_for_far(),
         veiled: s.nodes.veiled(),
+        near_veiled: s.nodes.veiled_near(eye, NEAR_CHUNKS),
         overlap: None,
         changed: None,
     }
@@ -995,22 +1005,23 @@ pub fn reload(reload: &Reload, frames: Option<&Path>) -> Option<ReloadReport> {
     let mut dumps = DUMP_AT.iter().copied().peekable();
     let wait = patience(RELOAD_TIMEOUT);
     let mut before: Option<Vec<u8>> = None;
-    let (settled, frame_work) = follow_jump(&mut s, flight, home, wait, &mut |t, shown, s| {
-        let left = mask_holes(&nothing_runs(shown), &left);
-        let mut row = row_of(t, band_shares(shown, &finished, &bands), left, s);
-        if reload.overlap {
-            row.overlap = probe_overlap(s, flight, home);
-            row.changed = before.as_ref().map(|b| changed_pixels(b, &shown.pixels));
-            before = Some(shown.pixels.clone());
-        }
-        rows.push(row);
-        if let (Some(dir), Some(&at)) = (frames, dumps.peek()) {
-            if t >= at {
-                dumps.next();
-                save(&dir.join(format!("reload-t{at:05.2}.png")), shown);
+    let (settled, frame_work) =
+        follow_jump(&mut s, flight, &|_| home, wait, &mut |t, shown, s| {
+            let left = mask_holes(&nothing_runs(shown), &left);
+            let mut row = row_of(t, band_shares(shown, &finished, &bands), left, s, home);
+            if reload.overlap {
+                row.overlap = probe_overlap(s, flight, home);
+                row.changed = before.as_ref().map(|b| changed_pixels(b, &shown.pixels));
+                before = Some(shown.pixels.clone());
             }
-        }
-    })?;
+            rows.push(row);
+            if let (Some(dir), Some(&at)) = (frames, dumps.peek()) {
+                if t >= at {
+                    dumps.next();
+                    save(&dir.join(format!("reload-t{at:05.2}.png")), shown);
+                }
+            }
+        })?;
     let end = rows.last()?.shares;
     let land: u32 = end.iter().map(|s| s.pixels).sum();
     let off_end: u32 = end.iter().map(|s| s.hole + s.stand_in).sum();
@@ -1097,11 +1108,30 @@ pub(crate) fn reload_from_afar(
     reload: &Reload,
     threads: crate::threads::ThreadBudget,
 ) -> Option<(ReloadReport, Option<u32>)> {
+    reload_walking_on(reload, threads, &|_| reload.flight.start)
+}
+
+/// [`reload_from_afar`] with the eye moving on after the jump: `eye_at(t)`
+/// is where it stands `t` seconds after it (#465: a player who walks on
+/// while the box opens). The frame it settles to, and what is measured
+/// against, is the eye's last place (`eye_at(f32::MAX)`).
+#[cfg(test)]
+pub(crate) fn reload_walking_on(
+    reload: &Reload,
+    threads: crate::threads::ThreadBudget,
+    eye_at: &dyn Fn(f32) -> [f32; 3],
+) -> Option<(ReloadReport, Option<u32>)> {
     let flight = &reload.flight;
-    let home = flight.start;
+    let end = eye_at(f32::MAX);
+    // What the bands, the probe and the last frame are read from.
+    let at_end = Flight {
+        start: end,
+        ..flight.clone()
+    };
+    let (flight, home) = (&at_end, end);
     let mut s = Streamed::with_threads(flight, false, threads)?;
     let gen = cubara_world::WorldGen::new(s.world.seed());
-    let off = away_eye(&gen, home, flight.look, reload.away);
+    let off = away_eye(&gen, reload.flight.start, flight.look, reload.away);
     let slow = threads.slow.max(1);
     s.settle_within(flight, off, patience(Duration::from_secs(60)) * slow);
     if reload.overlap {
@@ -1110,10 +1140,17 @@ pub(crate) fn reload_from_afar(
     let mut shown = Vec::new();
     let wait = patience(RELOAD_TIMEOUT) * slow;
     let mut before: Option<Vec<u8>> = None;
-    let (settled, frame_work) = follow_jump(&mut s, flight, home, wait, &mut |t, frame, s| {
-        let mut row = row_of(t, [BandShare::default(); BANDS], BandShare::default(), s);
+    let (settled, frame_work) = follow_jump(&mut s, flight, eye_at, wait, &mut |t, frame, s| {
+        let eye = eye_at(t);
+        let mut row = row_of(
+            t,
+            [BandShare::default(); BANDS],
+            BandShare::default(),
+            s,
+            eye,
+        );
         if reload.overlap {
-            row.overlap = probe_overlap(s, flight, home);
+            row.overlap = probe_overlap(s, flight, eye);
             row.changed = before.as_ref().map(|b| changed_pixels(b, &frame.pixels));
             before = Some(frame.pixels.clone());
         }
@@ -1337,6 +1374,7 @@ mod tests {
             waiting: 0,
             left: BandShare::default(),
             veiled: 0,
+            near_veiled: 0,
             overlap: None,
             changed: None,
         }
@@ -1554,13 +1592,11 @@ mod tests {
     /// The jump back the owner made: 5 km away and back, the game's own eye
     /// and look, at a small frame so it takes seconds.
     ///
-    /// The jump from 5 km is probed for the far terrain in front of drawn
-    /// voxels ([`far_in_front`], #465): its box opens from nothing. The
-    /// shorter one's does not -- a strip's hand-over, which the probe is
-    /// not about -- and is spared the two draws a frame.
+    /// Every frame is probed for the far terrain in front of drawn voxels
+    /// ([`far_in_front`], #465).
     fn jump_back(away: f32) -> Reload {
         Reload {
-            overlap: away >= 5000.0,
+            overlap: true,
             flight: Flight {
                 start: [8.0, 120.0, 8.0],
                 look: [1.0, -0.15, 0.3],
@@ -1724,6 +1760,93 @@ mod tests {
             return;
         };
         assert_no_hole_in_the_far_band(&report);
+        assert_opened_from_the_camera(&report);
+        assert_overlap_no_worse_than_5km(&report);
+    }
+
+    /// **A jump the length of a respawn opens like any other** (#465): at
+    /// 2 km the old box and the new still share a sliver 900 blocks off, and
+    /// the far hole stayed that sliver until all of the new box was drawn --
+    /// the far terrain in front of drawn voxels in 384 of 386 frames on the
+    /// M3, up to a fifth of the land. Needs a GPU.
+    #[test]
+    fn a_jump_back_that_keeps_a_sliver_of_the_box_opens_from_the_camera() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
+        let name = "a_jump_back_that_keeps_a_sliver_of_the_box_opens_from_the_camera";
+        let threads = crate::threads::ThreadBudget::of_this_machine();
+        let Some((report, _)) = jump_from_afar(2000.0, threads) else {
+            cubara_render::headless::skip_or_require_gpu(name);
+            return;
+        };
+        assert_no_hole_in_the_far_band(&report);
+        assert_opened_from_the_camera(&report);
+        assert_overlap_no_worse_than_5km(&report);
+    }
+
+    /// **A player who walks on while the box opens** (#465): the
+    /// jump back at 1,500 blocks, then the eye goes on along the look at
+    /// twice the flight's speed for six seconds (chosen, not derived:
+    /// 288 blocks, far past where the hole of a fresh opening reaches).
+    /// The hole is not moved to a camera that moves on: a rule that did so
+    /// (restarting it once the frontier's box showed more of the ground
+    /// round the camera) left nodes veiled within [`NEAR_CHUNKS`] chunks of
+    /// the eye for 8 to 9.6 s, to the end of the opening, where without it
+    /// the last was at 5.0 to 6.4 s (section 9.30). The last such frame is
+    /// printed and bound to end a second before the opening does. Needs a
+    /// GPU.
+    #[test]
+    fn a_camera_that_walks_on_after_a_jump_is_not_left_behind_a_veil() {
+        // Seconds of walking: chosen, not derived.
+        const WALK: f32 = 6.0;
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
+        let name = "a_camera_that_walks_on_after_a_jump_is_not_left_behind_a_veil";
+        let threads = crate::threads::ThreadBudget::of_this_machine();
+        let reload = jump_back(1500.0);
+        let (home, look) = (reload.flight.start, reload.flight.look);
+        let along = glam::vec3(look[0], 0.0, look[2]).normalize();
+        let pace = crate::flight::FLY_SPEED * 2.0;
+        let eye_at = |t: f32| {
+            let p = glam::Vec3::from(home) + along * (pace * t.min(WALK));
+            [p.x, home[1] + 80.0, p.z]
+        };
+        let Some((report, _)) = reload_walking_on(&reload, threads, &eye_at) else {
+            cubara_render::headless::skip_or_require_gpu(name);
+            return;
+        };
+        // Bands and the ground left behind are read from the frame the eye
+        // ends in (`reload_walking_on`): they say nothing of a frame drawn
+        // from where it was while it walked, 480 blocks off at first. Only
+        // the frames after the walk are held to them.
+        let after_the_walk = ReloadReport {
+            rows: report
+                .rows
+                .iter()
+                .filter(|r| r.t >= WALK)
+                .copied()
+                .collect(),
+            ..report.clone()
+        };
+        assert_no_hole_in_the_far_band(&after_the_walk);
+        assert_opened_from_the_camera(&report);
+        let last_near = report.rows.iter().rfind(|r| r.near_veiled > 0).map(|r| r.t);
+        let opened = report
+            .rows
+            .iter()
+            .rev()
+            .find(|r| r.box_opening)
+            .map(|r| r.t);
+        let most = report.rows.iter().map(|r| r.near_veiled).max();
+        println!(
+            "nodes veiled within {NEAR_CHUNKS} chunks of the eye: at most {most:?}, the last \
+             frame at {last_near:?} s, the box opening until {opened:?} s"
+        );
+        let (last_near, opened) = (last_near.unwrap_or(0.0), opened.expect("the box opened"));
+        assert!(
+            last_near + 1.0 < opened,
+            "nodes round the eye stayed veiled to {last_near} s, the box opened until {opened} s"
+        );
     }
 
     /// [`a_short_jump_back_leaves_no_hole_in_the_far_band`] **on a slow
@@ -1745,6 +1868,54 @@ mod tests {
             return;
         };
         assert_no_hole_in_the_far_band(&report);
+        assert_opened_from_the_camera(&report);
+    }
+
+    /// **No worse than the 5 km jump's** (#465): the share of the frames
+    /// with the far terrain in front of drawn voxels and the most pixels in
+    /// one, while the box opens. Both bounds are the 5 km jump's own, chosen
+    /// from runs and not derived: 154 of 351 frames in the run of
+    /// 2026-12-16, and 14,650 pixels, the most of the M3's five release runs
+    /// (§9.26). A share and not a count: a slow machine draws fewer frames
+    /// in all than that count, and would pass with every one of them wrong.
+    /// The short jumps at 1.5 and 2 km showed 31 of 339 frames and 3,713
+    /// pixels, and 3 of 349 and 436; a strip's hand-over showed 373 of 375.
+    fn assert_overlap_no_worse_than_5km(report: &ReloadReport) {
+        let (frames, _, most, _) = report.overlap_frames().expect("probed");
+        let all = report.rows.len();
+        assert!(
+            frames * 351 <= 154 * all,
+            "{frames} of {all} frames had the far terrain in front"
+        );
+        assert!(most <= 14_650, "{most} pixels in one frame");
+    }
+
+    /// **The box opened from the camera after a short jump** (#465): nodes
+    /// waited behind the veil for the hole to reach them -- none did while
+    /// the jump was a strip's hand-over -- and once it was open the far
+    /// terrain stood in front of no drawn voxel. How much of it did before
+    /// is printed, as for the 5 km jump.
+    fn assert_opened_from_the_camera(report: &ReloadReport) {
+        println!("{}", report.overlap_line().expect("every jump is probed"));
+        let (frames, after, most, at) = report.overlap_frames().expect("probed");
+        assert!(
+            report.most_veiled() >= 10,
+            "only {} nodes waited for the hole: the box did not open from the camera",
+            report.most_veiled()
+        );
+        assert_eq!(
+            after, 0,
+            "the far terrain in front of drawn voxels after the box had opened ({frames} \
+             frames in all, at most {most} pixels, the last at {at:?} s)"
+        );
+        let nothing = |r: &Row| r.shares.iter().map(|s| s.hole).sum::<u32>();
+        let mut holed = report.rows.iter().filter(|r| nothing(r) > 0);
+        let (count, last) = (holed.clone().count(), holed.next_back().map(|r| r.t));
+        let most = report.rows.iter().map(nothing).max().unwrap_or(0);
+        println!(
+            "pixels of land showing nothing: at most {most} in a frame, in {count} frames, the \
+             last at {last:?} s"
+        );
     }
 
     /// The share of the ground a short jump leaves behind that may show

@@ -51,6 +51,7 @@ missed_names=""
 # only difference from a tree that passes clean.
 build_skeleton() {
     local root="$1"
+    mkdir -p "$root/crates/world/src/worldgen"
     for c in voxel world sim server; do
         mkdir -p "$root/crates/$c/src"
         printf '// selftest: nothing here trips any rule.\npub fn nothing() {}\n' \
@@ -125,6 +126,7 @@ check_fixture rule1_wall_clock "$ARCH_SCRIPT" crates/sim/src/lib.rs offending.rs
 check_fixture rule1_rng "$ARCH_SCRIPT" crates/sim/src/lib.rs offending.rs "unseeded RNG in a simulation crate"
 check_fixture rule1_trig "$ARCH_SCRIPT" crates/sim/src/lib.rs offending.rs "floating-point trigonometry in a simulation crate"
 check_fixture rule1_float_fn "$ARCH_SCRIPT" crates/world/src/lib.rs offending.rs "a non-portable float function"
+check_fixture rule3_climate_inputs "$ARCH_SCRIPT" crates/world/src/worldgen/climate.rs offending.rs "the climate reads a river, lake or the network"
 check_fixture rule2_static "$ARCH_SCRIPT" crates/server/src/lib.rs offending.rs "global mutable state"
 check_fixture rule3_4_cargo_dep "$ARCH_SCRIPT" crates/sim/Cargo.toml offending.toml "GPU/windowing dependency in a data or simulation crate"
 check_fixture rule3_4_type_use "$ARCH_SCRIPT" crates/sim/src/lib.rs offending.rs "GPU/windowing types in a data or simulation crate"

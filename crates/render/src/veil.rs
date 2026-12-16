@@ -31,7 +31,9 @@
 //! "veil this" kept such a node hidden for good: uploaded, never drawn, a
 //! hole once the far terrain had given way there (the review of #510).
 //! After that only [`Renderer::unveil_nodes`](crate::Renderer::unveil_nodes)
-//! changes it, for the nodes the caller's frontier has reached.
+//! changes it, for the nodes the caller's frontier has reached, and
+//! [`Renderer::veil_nodes`](crate::Renderer::veil_nodes), for drawn nodes
+//! whose ground the far terrain draws again after a jump.
 //!
 //! **What it costs.** With nothing veiled -- every frame but those of a box
 //! opening -- one test of an empty set per node the frustum holds, in each
