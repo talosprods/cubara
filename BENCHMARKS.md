@@ -386,6 +386,9 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-02 | Gate eye: ground at main, the same runs; −5.9% against `f04cf85`, the far trees of #449 (footnote ¹¹³)¹¹⁶ | -- | -- | 1,386 / 1,371 / 1,368 / 1,369 | 0.300-0.303 ms | 0.810-0.911 ms | `518cfbd` |
 | 2026-12-02 | Gate eye: hill at main, the same runs; −5.7% against `f04cf85`¹¹⁶ | -- | -- | 1,435 / 1,434 / 1,438 / 1,436 | 0.251-0.262 ms | 0.449-0.533 ms | `518cfbd` |
 | 2026-12-02 | Gate eye: flight at main, the same runs; 0 draws¹¹⁶ | 0 | far only | 2,636 / 2,597 / 2,634 / 2,624 (−0.6%) | 0.157-0.160 ms | 0.291-0.304 ms | `518cfbd` |
+| 2026-12-16 | **Gate eye: ground** at main with the whole of block 3.0, 4 runs, taken with #392's comparison¹³² | -- | -- | 1,370 / 1,348 / 1,361 / 1,347 (−1.1%, another day) | 0.289-0.301 ms | -- | `928d216` |
+| 2026-12-16 | Gate eye: hill, the same runs¹³² | -- | -- | 1,428 / 1,422 / 1,422 / 1,423 (−0.9%) | 0.266-0.267 ms | -- | `928d216` |
+| 2026-12-16 | Gate eye: flight, the same runs; 0 draws¹³² | 0 | far only | 2,611 / 2,638 / 2,606 / 2,616 (−0.6%) | 0.154-0.158 ms | -- | `928d216` |
 
 ¹ FPS at this scene is submit-bound and noisy. 4 back-to-back runs on `7a249d2`
 climbed **monotonically 9,732 → 10,471 → 11,719 → 13,657 FPS** — not random
@@ -3827,3 +3830,22 @@ The re-run was on 2026-12-02, 22:21-23:22, on a quiet machine with no agents run
 - **The window before it, 2026-12-15, 23:24-00:00**, the same runs on `3793409`, the four PRs before #512 was repaired: ground 1,027 / 1,029 / 1,023, hill 993 / 1,003 / 1,006, flight 4,209 / 4,232 / 4,168, against 1,029 / 1,029 / 1,029, 1,005 / 1,005 / 1,001 and 4,195 / 4,154 / 4,240 on main. **One hill run of three read 993, so that run's gate line said MET at Low, not at Medium.** No cause found; no run of the final tree is under 1,000. A third build in that window, `7ccac79` (#515 with #512 in it), read 1,029 / 1,029 / 1,031, 1,004 / 1,006 / 1,002 and 4,059 / 4,259 / 4,336.
 - **What that window found:** away 5,000 blocks, 82 of 342 frames outside-in, against 0 on main. Repeated: a hole near the camera in 11 of 17 runs on the three builds with #512's first version, in 0 of 4 on main. The cause and the repair are in `PHASE3_ARCHITECTURE.md` §9.28; 8 runs on the repaired #512 and the one above read 0.
 - **Verdict:** the 1,000 FPS gate is met on the M3 at Medium at both eyes, with 3.0% (ground) and 0.7% (hill) to spare. The hill eye's margin is as small as the spread between windows: the same code read 1,011 in footnote ¹³⁰'s and 1,005 in both of these.
+
+¹³² **#392, decision 2, on the Linux laptop, 2026-12-15 23:42 to 2026-12-16 01:23 CET: the trees' CPU budget is not met.** The budget: CPU/frame at most 0.010 ms over the commit before R2, at the ground and the hill eye, medians of alternating `--bench gate` runs. It is read in two steps, because other work landed in between: what R2 added (R − P) and what #506 took back (C − B).
+
+| | Commit | Ground, median (range) | Hill, median (range) | Runs |
+|---|---|---|---|---|
+| P | `4955e97`, the commit before R2 | 0.169 ms (0.169-0.170) | 0.160 ms (0.158-0.161) | 5 |
+| R | `5fc5a4c`, R2 | 0.207 ms (0.207-0.208) | 0.198 ms (0.197-0.199) | 5 |
+| B | `e44b0a6`, main `cef14d7` with the old `prepare`, timed | 0.2975 ms (0.292-0.298) | 0.260 ms (0.251-0.263) | 4 |
+| C | `29375e9`, the same main with #506's `prepare` | 0.2865 ms (0.283-0.293) | 0.2545 ms (0.254-0.258) | 4 |
+| D | `928d216`, main | 0.2975 ms (0.289-0.301) | 0.267 ms (0.266-0.267) | 4 |
+
+- **Ground +0.027 ms and hill +0.0325 ms, against +0.010.** R − P is +0.038 at both eyes, C − B is −0.011 and −0.0055. The first three rounds alone give +0.030 at both.
+- **The verdict holds; the size of C − B does not.** The budget is missed by 0.017 to 0.022 ms and the widest spread is 0.012 (D at the ground eye, B at the hill eye).
+- **`prepare` cannot close the gap by itself.** Its three parts read 13.4 µs a frame before #506 and 9.9 after it at the ground eye (8.5 cull, 0.9 flatten, 0.5 upload). With no `prepare` at all the trees would still cost about 17 µs more than the commit before them, by subtraction. That part was not timed. The encode of the tree draws, which the `TREES:` line leaves out, is the candidate.
+- **C − B is two to three times the 3.5 µs that `prepare` itself saves.** The rest is noise or something outside `prepare`; these runs cannot tell which.
+- **The trees are not the big step on this machine.** D − P is +0.128 ms at the ground eye and +0.107 at the hill: everything else between the commit before R2 and today's main.
+- **Conditions:** the laptop of footnote ¹¹⁵; the GTX 1060 in all 22 runs; mains power, power profile and governor at their defaults, display off, 75 s between runs. A window earlier that evening ran on the Intel GPU, after an unattended update of the NVIDIA driver, and is discarded. The GPU reported no slowdown at any of 44 readings. The CPU's throttle counter moved in R's runs and in B's third; their CPU/frame does not stand out from the others'. Rounds 4 and 5 were extra, because C and D spread more than 0.008 ms; the last three runs of round 5 were not made.
+- **The gate on D is met at High in 4 of 4 runs.** The percentages in the rows are against main `518cfbd` in footnote ¹¹⁶, two weeks earlier. The p99 was not in the report.
+- Every run is in [the comment on #392](https://github.com/talosprods/cubara/issues/392#issuecomment-7754634335).

@@ -645,6 +645,8 @@ against 509, CPU/frame 0.961 against 0.950 ms (one run each, not repeated). The 
   design doc; the season window of #371 has no home in word 2 any more, and where it goes is #371's to decide again.
 - **#513 is over its CPU budget on the M3:** the ground eye's CPU/frame is +0.007 ms against the +0.005 ms the issue allows. The owner approved the water knowing the hill eye stays about 1% over the gate (1.1% on the final tree).
 - **#392 waits for its Linux figure**: the budget's own machine was not run; the M3's relative form is met.
+  *2026-12-16: measured (`BENCHMARKS.md` ¹³²). The trees cost +0.027 ms at the ground eye and +0.0325 at the hill against a
+  budget of +0.010, so it is not met. The gate itself is met at High on that machine. Whether the budget stays is the owner's.*
 - #341's own done-when asks for the water's GPU time at every eye and rows on the Linux and Windows machines. On the M3 GPU
   time is n/a and only the ground eye's CPU/frame is +0.007 ms against a budget of +0.005. **#341 is not closed by this block.**
 - #507: the level-0 chunks of the game come through the single-block path (one surface height per block, up to four more for

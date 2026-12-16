@@ -1146,6 +1146,24 @@ steepest of 64 seeded columns, times 1.25 for a swap (chosen, not derived),
 under the capacity. A capacity derived from the selection, instead of a
 constant held to it, is the lead's follow-up.
 
+**Tried before it, and not adopted.** Before one ground there were two
+prototypes for quieting the band between 160 m and 1 km, where the rings'
+detail layers were plainly visible in play (2026-09-27 to 2026-11-09,
+branches `proto/f6-B`, `-C`, `-D`, `proto/band-b-block-tops` and
+`proto/band-c-far-from-512m`). Their outcome was written down nowhere on
+main until 2026-12-16; the figures are those of the plan of 2026-11-09, not
+measured again.
+
+- **Tile a coarse top face once per block, and always draw its surface
+  block.** On its own it changed nothing the eye could see. The tiling was
+  built later for another reason: it is the rule above.
+- **Drop ring level 3, so that the far terrain starts at 512 m.** It removed
+  19 to 47% of the voxel triangles. The far terrain then showed as a smooth
+  band, which reads less like "every block", the ring edges at 160 and 288 m
+  stayed, and the cost on the M3 had no known sign (between -10% and +15% of
+  a frame). What was done instead is this section, the far terrain on the
+  same ground (§9.9) and the morph across the ring edges.
+
 ### 9.5 What a split node hides: the low flight's hole (PR 2, after its benchmark)
 
 The lead's flight benchmark of PR 2 (M3, 1920 x 1080, 2026-11-21): on the
