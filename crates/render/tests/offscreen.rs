@@ -202,6 +202,16 @@ fn a_veiled_node_is_uploaded_and_not_drawn_until_it_is_unveiled() {
     assert_ne!(shown, sky, "an unveiled node is not drawn");
     assert_ne!(shown, ground, "an unveiled node's tree is not drawn");
 
+    // Drawn, and hidden again without a mesh of it: what a short jump keeps
+    // of the voxels' old box, in the frame the far terrain draws there. Not
+    // uploaded again to be drawn again.
+    renderer.veil_nodes([node]);
+    assert_eq!(draw(&mut renderer, camera), sky, "a hidden node is drawn");
+    assert_eq!(renderer.veiled_nodes(), 1);
+    renderer.unveil_nodes([node]);
+    assert_eq!(renderer.uploads_pending(), 0);
+    assert_eq!(draw(&mut renderer, camera), shown, "not the same node back");
+
     // A new mesh of it handed over veiled hides it from that moment, the
     // copy in the arena too. Dropped while veiled, the veil goes with it.
     renderer.apply_node_updates_veiled([], [meshed(true)], |_| true);
