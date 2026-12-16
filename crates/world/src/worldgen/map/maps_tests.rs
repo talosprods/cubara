@@ -1182,3 +1182,37 @@ fn the_land_lattice_is_out_by_less_than_its_zone() {
     }
     assert!(!bad, "the lattice is out by more than half a zone");
 }
+
+/// One definition: a column read through a view over a whole patch's area (the
+/// corners made once) and through a view of its own (four corners) has the same
+/// land field, bit for bit, at map levels 1 and 2.
+#[test]
+fn a_single_column_and_a_patch_read_the_same_land_field() {
+    let maps = Maps::new(2000);
+    let (px, pz) = maps
+        .land()
+        .find_place(-0.02, 0.05, 2048.0)
+        .expect("a coast");
+    for (level, q) in [(2usize, 512i32), (1, 2048)] {
+        let min = [px as i32 - 6 * q, pz as i32 - 6 * q];
+        let max = [min[0] + 12 * q, min[1] + 12 * q];
+        maps.prepare(min, max, q);
+        let patch = maps.view(level, min, max);
+        for k in 0..200i32 {
+            let h = hash(77, i64::from(k), i64::from(level as i32));
+            let (x, z) = (
+                f64::from(min[0]) + (lo01(h) * 12.0 * f64::from(q)).floor(),
+                f64::from(min[1]) + (hi01(h) * 12.0 * f64::from(q)).floor(),
+            );
+            let own = maps.view(level, [x as i32, z as i32], [x as i32, z as i32]);
+            // The mix alone, so that the coast zone's exact reads (all of
+            // this area, near a coast) do not hide it.
+            assert_eq!(
+                patch.land_mix_only(x, z).to_bits(),
+                own.land_mix_only(x, z).to_bits(),
+                "level {level} at ({x}, {z})"
+            );
+            assert_eq!(patch.land_at(x, z).to_bits(), own.land_at(x, z).to_bits());
+        }
+    }
+}
