@@ -9,8 +9,8 @@ pub mod flag {
     /// The node lies on a river line of the map above, and keeps the height that
     /// line gave it.
     pub const SEED: u8 = 2;
-    // Bit 4 is kept free for a lake: a node inside one, where climbing costs
-    // nothing (PR of #353).
+    /// The node lies inside a lake: climbing costs nothing there (§12.18).
+    pub const LAKE: u8 = 4;
     /// The river leaves the map here, into the sea or into a basin, rather than
     /// into the next node.
     pub const END: u8 = 8;
@@ -126,9 +126,10 @@ pub struct NodeGrid {
     /// The water of every node, same order as `nodes`; empty when the grid was
     /// made without water.
     pub water: Vec<NodeWater>,
-    /// The nodes with a lake, `(index in `nodes`, radius in blocks)`: only on a
-    /// window made with lakes (§12.18); empty otherwise.
-    pub lakes: Vec<(u32, f32)>,
+    /// The lakes this grid knows, each once by id: those of its own level whose
+    /// centre lies inside, and those of coarser levels that reach it (§12.18);
+    /// empty without lakes.
+    pub lakes: Vec<super::lakes::Lake>,
 }
 
 /// The nodes that run into one node, from [`NodeGrid::ups`].

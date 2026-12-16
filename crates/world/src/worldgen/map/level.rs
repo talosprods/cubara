@@ -21,7 +21,7 @@ use super::climb::{climb, ClimbGraph, PlainRise, RockRise};
 use super::edges::{edge_costs, NodeFacts};
 use super::gradient::{clamp01, pow_m04};
 use super::hashing::{hash, hi01, lo01};
-use super::lakes::{cheaper, lake_radii, LakeFacts};
+use super::lakes::{cheaper, lake_radii, Lake, LakeFacts};
 use super::lattice::{edge, quad};
 use super::node::{flag, MapNode, NodeGrid, DX, DZ, KEY_MASK, KEY_SHIFT, NO_DIR, NO_KEY};
 use super::provisional::BASIN_CHANCE;
@@ -80,6 +80,22 @@ pub fn compute_window<S: Steepness>(
         None => Seeds::none(env.seed, window),
     };
 
+    // The lakes of the levels above that can touch the window (§12.18).
+    let inherited: Vec<Lake> = match parent {
+        Some(p) if env.lakes => p
+            .lakes
+            .iter()
+            .filter(|l| l.reaches(x0 as f64 * sp, z0 as f64 * sp, n as f64 * sp, true))
+            .copied()
+            .collect(),
+        _ => Vec::new(),
+    };
+    let (mut lake_of, mut lake_sdf) = (Vec::new(), Vec::new());
+    if !inherited.is_empty() {
+        lake_of = vec![0u16; nn];
+        lake_sdf = vec![0f32; nn];
+    }
+
     // 3: land and steepness.
     let (mut flags, mut coast, mut steep) = (vec![0u8; nn], vec![0f64; nn], vec![0f64; nn]);
     let mut tilt = vec![0i32; nn];
@@ -95,7 +111,25 @@ pub fn compute_window<S: Steepness>(
             flags[v] = flag::SEED | if seeds.ended[v] == 2 { flag::SINK } else { 0 };
         }
         (steep[v], tilt[v]) = env.steep.node(env.near, lv, seeds.x[v], seeds.z[v], cc);
-        // (A lake the parent drew over this node would set its flag here: #353.)
+        // A lake of a level above that covers this node sets its flag; the nearest
+        // shore wins (§12.18).
+        let mut best = 1e30;
+        for (i, l) in inherited.iter().enumerate() {
+            if (l.x - seeds.x[v]).abs() > 2.5 * l.r + sp
+                || (l.z - seeds.z[v]).abs() > 2.5 * l.r + sp
+            {
+                continue;
+            }
+            let d = l.sdf(seeds.x[v], seeds.z[v]);
+            if d < best {
+                best = d;
+                lake_of[v] = i as u16 + 1;
+                lake_sdf[v] = d as f32;
+            }
+        }
+        if best < 0.0 {
+            flags[v] |= flag::LAKE;
+        }
     }
 
     // 4: one diagonal per square, so no two rivers cross.
@@ -108,6 +142,8 @@ pub fn compute_window<S: Steepness>(
         flags: &flags,
         coast: &coast,
         steep: &steep,
+        lake: &lake_of,
+        lake_sdf: &lake_sdf,
     };
     let costs = edge_costs(env, window, &facts, &diagonal);
 
@@ -299,6 +335,33 @@ pub fn compute_window<S: Steepness>(
         }
         nodes.push(nd);
     }
+    let lakes = {
+        // Those handed down, and the ones this level chose, each once by id.
+        let mut all = inherited.clone();
+        for (v, &r) in lake_radii.iter().enumerate() {
+            let nd = &nodes[v];
+            if r > 0.0 && nd.flags & flag::BAD == 0 {
+                let l = ((nd.tx * nd.tx + nd.tz * nd.tz) as f64).sqrt().max(1e-6);
+                all.push(Lake {
+                    x: nd.x,
+                    z: nd.z,
+                    r,
+                    ux: nd.tx as f64 / l,
+                    uz: nd.tz as f64 / l,
+                    h: nd.key >> KEY_SHIFT,
+                    id: hash(
+                        env.seed + 850 + lv as u64,
+                        x0 + (v % n) as i64,
+                        z0 + (v / n) as i64,
+                    ),
+                    level: lv as u8,
+                });
+            }
+        }
+        all.sort_by_key(|l| l.id);
+        all.dedup_by_key(|l| l.id);
+        all
+    };
     let mut grid = NodeGrid {
         x0,
         z0,
@@ -307,12 +370,7 @@ pub fn compute_window<S: Steepness>(
         nodes,
         basins,
         water: Vec::new(),
-        lakes: lake_radii
-            .iter()
-            .enumerate()
-            .filter(|(_, &r)| r > 0.0)
-            .map(|(v, &r)| (v as u32, r as f32))
-            .collect(),
+        lakes,
     };
     if let Some(we) = env.water {
         let land = |x: f64, z: f64| env.land.sample(x, z).0;

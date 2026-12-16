@@ -12,6 +12,7 @@
 //! #353 (how many lakes the world has, how large).
 
 use super::edges::Costs;
+use super::gradient::gradient_noise;
 use super::hashing::{hash, hi01, lo01};
 use super::lattice::edge;
 use super::node::flag;
@@ -31,6 +32,59 @@ pub const LAKE_MIN_CELLS: i64 = 4;
 pub const LAKE_MIN_COAST: f64 = 1.5;
 /// The share of a lake's edge cost that is gone: the prototype's `2.6 r / length`.
 const LAKE_EDGE: f64 = 2.6;
+
+/// How far past its radius a lake's outline can reach: its record is listed by
+/// every region this near (`2.2 r`).
+pub const LAKE_REACH: f64 = 2.2;
+
+/// One lake: where it is, how large, which way its river comes from, the height of
+/// its water and who it is (§12.18). Made by the map level that chose it and
+/// handed down unchanged to every finer one, so a lake is one lake on all levels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lake {
+    pub x: f64,
+    pub z: f64,
+    pub r: f64,
+    /// The direction its river comes from, a unit vector (the lake is longer
+    /// across it than along).
+    pub ux: f64,
+    pub uz: f64,
+    /// The height of the water, in 1/256 block: that of the lake's outlet.
+    pub h: i64,
+    /// A hash of where it was chosen, the same on every level.
+    pub id: u64,
+    /// The map level that chose it.
+    pub level: u8,
+}
+
+impl Lake {
+    /// The signed distance to the shore, in blocks, negative inside: an ellipse
+    /// with a wobbled outline (the prototype's, PROVISIONAL).
+    pub fn sdf(&self, x: f64, z: f64) -> f64 {
+        let (dx, dz) = (x - self.x, z - self.z);
+        let (a, b) = (
+            (dx * self.ux + dz * self.uz) * 0.66,
+            (dz * self.ux - dx * self.uz) * 1.3,
+        );
+        let d = (a * a + b * b).sqrt();
+        if d > 2.0 * self.r {
+            return d - self.r;
+        }
+        let q = 1.0 / self.r;
+        d - self.r
+            * (0.85
+                + 0.40 * gradient_noise(self.id, dx * q, dz * q)
+                + 0.2 * gradient_noise(self.id.wrapping_add(1), dx * q * 2.6, dz * q * 2.6))
+    }
+
+    /// Whether the lake can touch the square `[x, x + size) x [z, z + size)`,
+    /// widened by `extra` more blocks of reach (own-level lakes of a region count
+    /// only by their centre: `extra` 0 and `reach` false).
+    pub fn reaches(&self, x: f64, z: f64, size: f64, reach: bool) -> bool {
+        let r = if reach { LAKE_REACH * self.r } else { 0.0 };
+        self.x >= x - r && self.z >= z - r && self.x < x + size + r && self.z < z + size + r
+    }
+}
 
 /// The radius of the lake at each node (0: none), from what the first climb
 /// found: the way down `first_down`, the area `first_area`, the flags, the
@@ -62,7 +116,7 @@ pub fn lake_radii(f: &LakeFacts) -> Vec<f64> {
             f.x0 + (v % f.n) as i64,
             f.z0 + (v / f.n) as i64,
         );
-        if f.flags[v] & (flag::SEED | flag::SEA | flag::SINK) != 0
+        if f.flags[v] & (flag::SEED | flag::SEA | flag::LAKE | flag::SINK) != 0
             || f.first_down[v] >= 8
             || f.first_area[v] < LAKE_MIN_CELLS * f.cell_area
             || lo01(h)

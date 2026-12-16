@@ -334,7 +334,17 @@ pub fn cut_region(level: usize, rx: i64, rz: i64, margin: usize, g: &NodeGrid) -
             nodes,
             basins,
             water: Vec::new(),
-            lakes: Vec::new(),
+            lakes: {
+                // The lakes of the window that this region lists: those of its own
+                // level by their centre, those of the levels above by their reach.
+                let size = r as f64 * SPACING[level];
+                let (bx, bz) = (rx as f64 * size, rz as f64 * size);
+                g.lakes
+                    .iter()
+                    .filter(|l| l.reaches(bx, bz, size, l.level as usize != level))
+                    .copied()
+                    .collect()
+            },
         },
         water: Arc::new(RiverList::from_window(level, rx, rz, margin, g)),
     }
@@ -380,6 +390,11 @@ pub fn assemble_patch(
                     }
                 }
             }
+            for l in &q.grid.lakes {
+                if !g.lakes.iter().any(|m| m.id == l.id) {
+                    g.lakes.push(*l);
+                }
+            }
             // The water of the nodes the region lists; the rest has none.
             if !q.water.nodes.is_empty() {
                 if g.water.is_empty() {
@@ -400,5 +415,6 @@ pub fn assemble_patch(
             }
         }
     }
+    g.lakes.sort_by_key(|l| l.id);
     g
 }
