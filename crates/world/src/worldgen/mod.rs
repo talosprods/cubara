@@ -829,6 +829,16 @@ impl WorldGen {
         self.maps.prepare(min, max, q);
     }
 
+    /// **Which far quad widths are drawn from the carved ground** (the tile path,
+    /// where a river's bed and banks are in the heights): those of map level 3 up to
+    /// [`TILED_LOD_QUAD`]. Wider quads read the plain ground until #355. The one
+    /// condition: [`lod`](Self::lod) carves by it, and the far patches take the
+    /// finer level's own ground by it where it differs
+    /// (`far::finer_reads_other_ground`).
+    pub fn far_quad_is_carved(q: i32) -> bool {
+        map::maps::lod_level(q) == 3 && q <= TILED_LOD_QUAD
+    }
+
     /// This generator for the far quads of width `q` over `[min, max]` (blocks,
     /// inclusive): its surface is the ground those quads are drawn from
     /// ([`map::maps::Maps::ground_lod`]), read from one view of the regions
@@ -839,7 +849,7 @@ impl WorldGen {
         // fitted once for the patch -- a tile -- not four fits a column. On
         // map level 3 the lod ground *is* the ground, so a tile gives the
         // same bits.
-        if map::maps::lod_level(q) == 3 && q <= TILED_LOD_QUAD {
+        if Self::far_quad_is_carved(q) {
             return self.tiled(min, max);
         }
         let view = self.maps.view_shared(map::maps::lod_level(q), min, max);
@@ -1060,6 +1070,16 @@ impl WorldGen {
         y > own.surface - RIVER_SEAL
             && self.may_hold_rivers()
             && (own.flow != 0 || (0..GROUND_DIRECTIONS.len()).any(|d| beside(d).flow != 0))
+    }
+
+    /// Whether a river line lies within reach of the columns `[min, max]` (inclusive):
+    /// the ground there is the rivers' (`river_ground::PAD` round a line), so the plain
+    /// ground wide far quads are drawn from until #355 differs from the carved one
+    /// the columns give. What those quads' tests skip.
+    pub(crate) fn has_a_river_in_reach(&self, min: [i32; 2], max: [i32; 2]) -> bool {
+        !self
+            .with_near(|near| river_ground::Rivers::over(&self.maps, near, min, max, f64::MAX))
+            .is_empty()
     }
 
     /// Whether the column `(x, z)` is a river's (under its water or in its dry

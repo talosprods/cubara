@@ -782,6 +782,17 @@ fn patch_gen(gen: &WorldGen, key: PatchKey) -> WorldGen {
     patch_gen_for(gen, key, key.quad())
 }
 
+/// Whether the patches' next finer level (half the quad) is drawn from other ground
+/// than the quad's own: another map level, or the carved ground of the rivers
+/// against the plain ([`WorldGen::far_quad_is_carved`]). The error against it is
+/// then measured in its own generator ([`patch_gen_for`]), and [`prepare`] makes
+/// what it reads.
+fn finer_reads_other_ground(q: i64) -> bool {
+    let (q, half) = (q as i32, q as i32 / 2);
+    lod_level(half) != lod_level(q)
+        || WorldGen::far_quad_is_carved(half) != WorldGen::far_quad_is_carved(q)
+}
+
 /// [`patch_gen`] over the area of `key`, for quads `read` blocks wide: the
 /// patch's own, or the next finer level's, which the error is measured against.
 fn patch_gen_for(gen: &WorldGen, key: PatchKey, read: i64) -> WorldGen {
@@ -818,7 +829,7 @@ pub fn prepare(gen: &WorldGen, key: PatchKey) {
     // against it does too ([`finer_gap`]): made here, by the list, rather than
     // on this worker in the middle of the job.
     let half = (key.quad() / 2) as i32;
-    if half >= 1 && lod_level(half) != lod_level(key.quad() as i32) {
+    if half >= 1 && finer_reads_other_ground(key.quad()) {
         gen.prepare(min, max, half);
     }
 }
@@ -875,10 +886,10 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
     } else {
         // What the finer patch draws there is read from the map level it
         // reads, which at the two switches is not this patch's own.
-        if lod_level(q as i32 / 2) == lod_level(q as i32) {
-            finer_gap(gen, &heights, ox, oz, q)
-        } else {
+        if finer_reads_other_ground(q) {
             finer_gap(&patch_gen_for(gen, key, q / 2), &heights, ox, oz, q)
+        } else {
+            finer_gap(gen, &heights, ox, oz, q)
         }
     };
     let mut patch = PatchHeights {
@@ -3841,7 +3852,7 @@ mod water_tests {
     fn a_wet_quad_carries_the_column_records_level() {
         let gen = WorldGen::new(SEED);
         for level in FINEST_LEVEL..FINEST_LEVEL + 3 {
-            let (mut wet, mut dry, mut shore) = (0, 0, 0);
+            let (mut wet, mut dry, mut shore, mut looked) = (0, 0, 0, 0);
             for patch in lake_patches(&gen, level) {
                 let (key, q) = (patch.key, patch.key.quad());
                 let [ox, oz] = key.origin();
@@ -3849,6 +3860,18 @@ mod water_tests {
                 for j in 0..PATCH_QUADS as i32 {
                     for i in 0..PATCH_QUADS as i32 {
                         let (x0, z0) = ((ox + i as i64 * q) as i32, (oz + j as i64 * q) as i32);
+                        // A wide quad is drawn from the plain ground, the columns are
+                        // the carved ground: they differ where a river is in reach, until
+                        // #355 draws rivers on wide quads.
+                        if !WorldGen::far_quad_is_carved(q as i32)
+                            && gen.has_a_river_in_reach(
+                                [x0, z0],
+                                [x0 + q as i32 - 1, z0 + q as i32 - 1],
+                            )
+                        {
+                            continue;
+                        }
+                        looked += 1;
                         let columns: Vec<_> =
                             WorldGen::sample_columns(x0, z0, q as i32, top_samples(key))
                                 .map(|(x, z)| gen.column(x, z))
@@ -3873,6 +3896,7 @@ mod water_tests {
                 }
             }
             println!("level {level}: {wet} quads of water, {dry} of ground, {shore} of them shore");
+            assert!(looked > 500, "level {level}: only {looked} quads looked at");
             assert!(
                 wet >= 8 && dry > 100 && shore > 0,
                 "level {level}: {wet} wet, {dry} dry, {shore} shore"

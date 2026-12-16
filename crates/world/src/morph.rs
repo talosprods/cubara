@@ -690,8 +690,11 @@ mod tests {
                     describe(other)
                 );
             }
+            // 90 and 180, only there so that the test cannot pass on nothing: they were
+            // 100 and 200 before rivers, whose beds and banks seal the caves (and so
+            // the pits) beside them (#354: 98 and 195 were checked).
             assert!(
-                pit_tops >= 100 && pit_risers >= 200,
+                pit_tops >= 90 && pit_risers >= 180,
                 "only {pit_tops} moving tops and {pit_risers} moving risers of pits were checked"
             );
             // Measured: 64, 51 and 71% of the cells that hold a pit morph at
