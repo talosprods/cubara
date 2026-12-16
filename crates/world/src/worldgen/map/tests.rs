@@ -189,13 +189,19 @@ fn no_basin_floor_reaches_the_sea_below_its_rim() {
         let mut b = plain(seed);
         let ways = basin_ways(&mut b, 1, regions, limit);
         for way in &ways {
-            assert!(way.floor < 0.0, "a floor below the sea was asked for: {way:?}");
+            assert!(
+                way.floor < 0.0,
+                "a floor below the sea was asked for: {way:?}"
+            );
             assert!(
                 way.below_rim() <= 0.0,
                 "seed {seed}: the land outside gets in {:.2} blocks under the rim: {way:?}",
                 way.below_rim()
             );
-            assert!(way.spill > 0.0, "seed {seed}: a way in below sea level: {way:?}");
+            assert!(
+                way.spill > 0.0,
+                "seed {seed}: a way in below sea level: {way:?}"
+            );
         }
         seen += ways.len();
     };

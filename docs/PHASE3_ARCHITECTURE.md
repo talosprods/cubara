@@ -7135,6 +7135,16 @@ the maps of the prototype too; its four frames did not contain them.
    seeds, none, by at least 1.6 blocks; on map level 2, 36 basins, none, by at
    least 23.
 
+A fourth, defensive (`climb.rs`): when a seed's course is cut down into a cell
+that is no seed (a repair gave it up) and no node has reached that cell, the cell
+takes the lowest settled neighbour as its way down instead of ending with a
+height and none. Giving such a seed up as well was tried and rejected: the
+release runs up the whole course, and where a course is flat that reaches past
+the margin, so two windows then disagree. The case occurs (one seed in the
+regions the ranges tests build) but the cell there was reached by a neighbour
+anyway, so no test goes red without the line; it is unproven, and plain sites do
+not change (the pinned fingerprints).
+
 **Open, found while building.** (a) The inland-sea rule as written (the whole
 disc of about 180 km around the centre on land) never fires: 0 cells of 2,304 on
 each of six seeds, as the prototype found. It is untested in the sense that

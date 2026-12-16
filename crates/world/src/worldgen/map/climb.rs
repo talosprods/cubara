@@ -95,6 +95,28 @@ pub fn climb(g: &ClimbGraph, factor: &[f64], flags: &[u8], seed_key: &[i64]) -> 
         done[v] = true;
         ord.push(v as u32);
         let seed = flags[v] & flag::SEED != 0;
+        if !seed && dn[v] == NO_DIR && flags[v] & flag::SINK == 0 {
+            // Lowered by a seed's course that runs into this cell, and no node has
+            // reached it yet (a repair of the seeds gave it up, §12.12): its way
+            // down is the lowest settled neighbour that does not itself run into it.
+            let mut best: Option<(i64, usize, u8)> = None;
+            for d in 0..8u8 {
+                let Some((u, kind, q)) = edge(v, d, n, g.diagonal) else {
+                    continue;
+                };
+                let runs_in =
+                    flags[u] & flag::SEED != 0 && g.seed_dir[u] < 8 && step(u, g.seed_dir[u]) == v;
+                if done[u] && !runs_in && e[kind][q][0].is_finite() {
+                    let c = (key[u], u, d);
+                    if best.is_none_or(|b| (c.0, c.1) < (b.0, b.1)) {
+                        best = Some(c);
+                    }
+                }
+            }
+            if let Some((_, _, d)) = best {
+                dn[v] = d;
+            }
+        }
         if seed && g.seed_dir[v] < 8 {
             // A river that was cut down takes the rest of its course down with it.
             let t = step(v, g.seed_dir[v]);
