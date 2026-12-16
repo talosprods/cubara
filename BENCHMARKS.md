@@ -1418,6 +1418,18 @@ same additions and comparisons, and the collision sweep lost its epsilon skin
 along the way -- `move_axis` no longer nudges every bound by 1e-4 before
 flooring it, because an exact `pos <-> feet` round trip does not need the nudge.
 
+### Worldgen — what generation costs (`--bench worldgen`)
+
+CPU only, no window, one thread after a one-second warm-up, around the four gate eyes (issue #349). Median (p99) of
+each call timed on its own, except the column: 1,000 batches of 100 random columns of the eye square, each batch timed
+and divided by 100 (one call is three ticks of the M3's 24 MHz clock). Then 1,000 level-0 chunks and 100 level-2 nodes,
+each the one that holds the surface of its column's middle, and 50 distinct far patches at each of levels 3, 6, 9 and 12. Every terrain PR of phase 3 adds a row with the delta against this
+baseline; each issue states its budget relative to it. The eyes are explained in ¹³³.
+
+| Date | Machine | Change | column (µs) | chunk (ms) | node L2 (ms) | patch L3 (ms) | patch L6 (ms) | patch L9 (ms) | patch L12 (ms) | Commit |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-16 | macOS, Apple M3 | **Baseline** at #349, before any terrain change; one run, **not a quiet machine**: other sessions were building and testing¹³⁴ | 0.11 (0.28) | 0.07 (0.28) | 1.12 (12.09) | 63.69 (107.04) | 17.36 (30.66) | 28.03 (54.67) | 34.55 (53.37) | *(this PR)* |
+
 ### Flight — how much of the screen is still loading (`--bench flight`)
 
 Not a frame rate. The game's own streaming and renderer fly a straight line at
@@ -3983,3 +3995,17 @@ The re-run was on 2026-12-02, 22:21-23:22, on a quiet machine with no agents run
 - **Conditions:** the laptop of footnote ¹¹⁵; the GTX 1060 in all 22 runs; mains power, power profile and governor at their defaults, display off, 75 s between runs. A window earlier that evening ran on the Intel GPU, after an unattended update of the NVIDIA driver, and is discarded. The GPU reported no slowdown at any of 44 readings. The CPU's throttle counter moved in R's runs and in B's third; their CPU/frame does not stand out from the others'. Rounds 4 and 5 were extra, because C and D spread more than 0.008 ms; the last three runs of round 5 were not made.
 - **The gate on D is met at High in 4 of 4 runs.** The percentages in the rows are against main `518cfbd` in footnote ¹¹⁶, two weeks earlier. The p99 was not in the report.
 - Every run is in [the comment on #392](https://github.com/talosprods/cubara/issues/392#issuecomment-7754634335).
+
+¹³³ **The gate's eyes changed at #349: they are found by rules now, on the default world's seed.**
+
+- **Why.** Coordinates written down today would stand in the air or inside rock once the land is reshaped. The rules (`crates/world/src/worldgen/eyes.rs`) find a valley floor, a pass, a peak and a flight eye on the default seed, over the 32 km square around the origin, and the points move with the terrain; every gate row records where they were.
+- **Today's terrain:** valley `[-14015.5, 22.62, 11136.5]` (a dry shore at sea level 20), pass `[-11775.5, 111.62, -4095.5]`, peak `[-9980.5, 242.62, 12480.5]`, flight `[0.5, 3000, 0.5]`.
+- **The old eyes** (ground `[8, 40, 8]`, hill `[8, 300, 8]`, flight `[8, 3000, 8]`) stay runnable: `--bench gate --old-eyes`. Every row before this footnote measured them; rows are comparable across the change only when taken with `--old-eyes`.
+- **Provisional:** whether the gate wants rules (this), coordinates fixed now, or rules until the Alpine forms land is the owner's open question on #349. Rules are used until he answers.
+- **Rows at the new eyes are the M3's, the Linux and the Windows laptop's, and are not yet taken.**
+
+¹³⁴ **`--bench worldgen` on the M3, 2026-12-16, one run at the release build of #349 (second version of the bench).** Not a quiet machine: the Mac was building and running tests for other sessions, so the numbers are a baseline to be taken again on a quiet one, not a reference.
+
+- **Column:** 1,000 batches of 100, each divided by 100. One call is about 3 ticks of the M3's 24 MHz clock (41.7 ns a tick), so a single call cannot show a 20% change; the p99 is of batch means.
+- **Chunks and nodes** are the ones that hold ground: in each of the 250 nearest chunk columns round an eye (25 level-2 node columns), the chunk (node) that holds the surface of the column's middle. The first version timed the eye's own layers, which are air at the flight eye, and read the median of an empty chunk.
+- **Patches:** 50 distinct at every level. The first version timed 24 at levels 9 and 12, where the squares round the four eyes fall on each other.
