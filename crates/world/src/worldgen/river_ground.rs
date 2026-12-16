@@ -495,7 +495,8 @@ impl Rivers {
     /// coarse levels, so that a course is whole or absent and never a row of
     /// dashes): the river's full width is at least `w / 2` and the line passes
     /// through the cell, that is, the cell's middle is within `max(half width,
-    /// w / 2)` of it. A narrower river is not drawn at this width at all. Of the
+    /// w / 2 * sqrt 2)` of it (the cell's own half diagonal: a line that clips a
+    /// corner passes through the cell too; the lead's rule said `w / 2`). A narrower river is not drawn at this width at all. Of the
     /// nearest such line, its level at the nearest point.
     pub fn wet_cell(&self, x0: i32, z0: i32, w: i32) -> Option<i32> {
         let half = f64::from(w) / 2.0;
@@ -509,7 +510,7 @@ impl Rivers {
             let a = (px * s.dx + pz * s.dz).clamp(0.0, s.len);
             let (ex, ez) = (px - a * s.dx, pz - a * s.dz);
             let d = (ex * ex + ez * ez).sqrt();
-            if d <= s.hw.max(half) && best.map_or(true, |(bd, _)| d < bd) {
+            if d <= s.hw.max(half * std::f64::consts::SQRT_2) && best.map_or(true, |(bd, _)| d < bd) {
                 best = Some((d, s.h - s.g * a));
             }
         }

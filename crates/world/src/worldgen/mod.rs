@@ -233,6 +233,10 @@ pub const SEA_LEVEL: i32 = 20;
 /// nothing in the maps reaches near it.
 pub const SURFACE_MAX: i32 = 4096;
 
+/// How far down from the bed a cave is kept shut under a river and beside it,
+/// blocks. *Chosen, not derived*: the lead's "at least 4".
+const RIVER_SEAL: i32 = 4;
+
 /// The sea's level as a bound: no sea water stands above it. **Not a bound on
 /// all generated water** (issue #354 decision 15): a river or a lake stands
 /// above the sea, and what lets a cell skip the question is
@@ -302,12 +306,12 @@ impl Ground {
     /// under the sea.
     /// A column known by its surface and its water top: what a node's records
     /// keep of it (a river's sixteenths and direction are not the seal's).
-    pub(crate) const fn dry_or_sea(surface: i32, water: Option<i32>) -> Self {
+    pub(crate) const fn dry_or_sea(surface: i32, water: Option<i32>, flow: u8) -> Self {
         Self {
             surface,
             water,
             fill16: if water.is_some() { 16 } else { 0 },
-            flow: 0,
+            flow,
             dry_bed: false,
         }
     }
@@ -358,6 +362,9 @@ pub(crate) struct Covered {
     /// The column's own water top, and the four neighbours'.
     pub(crate) water: Option<i32>,
     pub(crate) beside_water: [Option<i32>; 4],
+    /// And their flow directions (a river's water: non-zero).
+    pub(crate) flow: u8,
+    pub(crate) beside_flow: [u8; 4],
     /// Blocks from the cell's corner, along x and along z.
     pub(crate) at: [u8; 2],
 }
@@ -472,6 +479,8 @@ impl<'a> NodeGround<'a> {
                             beside: near.map(|c| c.surface),
                             water: own.water_top,
                             beside_water: near.map(|c| c.water_top),
+                            flow: own.flow,
+                            beside_flow: near.map(|c| c.flow),
                             at: [dx as u8, dz as u8],
                         });
                     }
@@ -493,7 +502,9 @@ impl<'a> NodeGround<'a> {
                 let top = wet.map_or(top, |y| top.min(y - 1));
                 water = water.max(wet);
                 if let Some(y) = wet {
-                    floors[floors.len() - 1] = floors[floors.len() - 1].min(y - 1);
+                    let k = floors.len() - 1;
+                    let lowest = floors[k];
+                    floors[k] = lowest.min(y - 1);
                 }
                 tops.push(top);
                 envelopes.push(WorldGen::top_over_by(
@@ -976,6 +987,16 @@ impl WorldGen {
         match self.river_cell(x0, z0, w) {
             Some(y) => (top.min(y - 1), columns_water.max(Some(y))),
             None => (top, columns_water),
+        }
+    }
+
+    /// Whether a river may be in the columns this generator answers for: a tile
+    /// asks it of its lines, a generator with no tile has no way to say.
+    fn may_hold_rivers(&self) -> bool {
+        match (&self.tile, &self.rivers) {
+            (Some(_), Some(r)) => !r.is_empty(),
+            (Some(_), None) => false,
+            (None, _) => true,
         }
     }
 
@@ -1538,6 +1559,15 @@ impl WorldGen {
         if !self.cave_at(x, y, z) {
             return Level0::Ground;
         }
+        // No cave opens into a river, its bed or the column beside it: the
+        // ground is whole from the bed (the surface of a wet column) down by
+        // `RIVER_SEAL` blocks (issue #354). The sea's caves flood as ever.
+        if y > surface - RIVER_SEAL
+            && self.may_hold_rivers()
+            && (own.flow != 0 || (0..GROUND_DIRECTIONS.len()).any(|d| beside(d).flow != 0))
+        {
+            return Level0::Ground;
+        }
         if wet(own) {
             return Level0::Water;
         }
@@ -1619,8 +1649,8 @@ impl WorldGen {
                                 cx,
                                 row,
                                 cz,
-                                Ground::dry_or_sea(c.surface, c.water),
-                                &|d| Ground::dry_or_sea(c.beside[d], c.beside_water[d]),
+                                Ground::dry_or_sea(c.surface, c.water, c.flow),
+                                &|d| Ground::dry_or_sea(c.beside[d], c.beside_water[d], c.beside_flow[d]),
                             ) == Level0::Sealed
                     })
                 })
@@ -3491,10 +3521,19 @@ pub(crate) mod tests {
                         }
                         if let Some(l) = last {
                             let (dx, dz) = ((cell.0 - l.0).abs(), (cell.1 - l.1).abs());
-                            assert!(
-                                (dx == w) != (dz == w) && dx <= w && dz <= w || (dx == 0 && dz == 0),
-                                "{name}: w {w}: the line goes from cell {l:?} to {cell:?} by a corner"
-                            );
+                            assert!(dx <= w && dz <= w, "{name}: w {w}: a jump from {l:?} to {cell:?}");
+                            if dx == w && dz == w {
+                                // Through a corner: one of the two cells that
+                                // touch both by a side must be a river's too.
+                                let wet = |c: (i32, i32)| {
+                                    let (top, water) = tile.cell_top_and_water_sampled(c.0, c.1, w, w);
+                                    water.is_some_and(|y| y > top)
+                                };
+                                assert!(
+                                    wet((l.0, cell.1)) || wet((cell.0, l.1)),
+                                    "{name}: w {w}: cells {l:?} and {cell:?} touch by a corner only"
+                                );
+                            }
                         }
                         last = Some(cell);
                         let (top, water) = tile.cell_top_and_water_sampled(cell.0, cell.1, w, w);
