@@ -8125,3 +8125,77 @@ The pictures (`river_map`, from the query): a 64 km and an 8 km view of seed 100
 runs on (the Nile case). Rivers are drawn at their width, at least a pixel; the network
 branches down the valleys and joins as it should; the trunk is only a little wider than
 its streams (the widths are the prototype's, PROVISIONAL).
+
+### 12.19 Rivers in the blocks, as built (#354, first part: rivers only)
+
+What a player walks on beside a river. The rule is the prototype's (`worldmap.rs`
+`ctx` and `column`) with its numbers unchanged, in one function
+(`worldgen/river_ground.rs`) that the single column, the tile and the coarse levels all
+read. Lakes are a later step of the same order and leave an empty place in it.
+
+**The rule.** One query per tile (`Hydro::near_area`, one kept `Near`), never per column.
+For each line segment within 256 blocks of a column the ground is
+`line - climb + 0.3 + 1.1 * steepness * e^2 / (e + e0)` (`e` the distance beyond the river's
+edge, `e0` from the river's catchment, `steepness` taken at the middle of the 32-block
+cell), and the ground is the lowest of the maps' plane and that. On the water the bed is
+`water - 0.6 - 0.35 * sqrt(half width)`; within 10 blocks of a wet channel the bank is at
+least `water + 0.3`. The rock world takes the climb through `Stack::up`. A tile with no
+line in reach costs nothing and gives the maps' bits. Segments that cannot pull any column
+of a 32-block cell under the tile's highest ground are dropped per cell (the exact cull).
+
+**The water.** In sixteenths: the top block is `floor(level)` above the sea, its fill
+`floor(16 * frac(level)) + 1`; the bed's surface block is one under the top. The flow
+direction (1 to 8, counter-clockwise from east, by comparisons only) is carried for
+generated top faces. A drop of two blocks or more between neighbouring columns is a
+waterfall and the one place water may face air. The sea never receives a river.
+
+**One ground for every level.** `WorldGen::ground_at` is the single place that gives a
+column's surface, water, fill, flow and dry bed; `column`, `surface_height`, the apron of
+`generate`, the node ground and the far quads up to 16 wide (the tile path) read it. At a
+cell of `w` columns a river is drawn whole or not at all: it is a river's cell when the
+river's full width is at least `w / 2` and the cell's middle is within `max(half width,
+w / 2 * sqrt 2)` of the line (the lead's rule used `w / 2`; the half diagonal is what lets a
+line that clips a corner count). Its water then stands at the line's level at the nearest
+point, its top a block under, whatever mean its columns have. A narrower river is neither
+drawn nor carved at that width. Far quads wider than 16 still read the uncarved ground
+(#355).
+
+**Bounds and the seal.** `HIGHEST_WATER` is gone: `water_bound()` is the sea, or the highest
+wet segment a tile keeps (`i32::MAX` for a generator with no tile). No cave opens into a
+wet column, its bed or a column beside it, from the bed down `RIVER_SEAL` (4) blocks;
+chunks with no river in their tile skip it. No tree grows on a wet or dry-bed column;
+canopy over water is allowed. Spawn is not yet moved off water (open).
+
+**The bank defect.** The prototype's 1 in 10,195 was looked for on the engine's own columns
+over the real lines of the game world, the rock world and two more seeds: 19,408 bank
+columns (every column from the water's edge out to the reach of the lift), none lower than
+its water. A first run at 28 blocks found two columns 10.1 and 10.3 blocks out in the rock
+world, behind a bank that held; that was the test reaching past the bank, now limited to
+`LIFT_REACH`. So the defect was not reproduced and the lift stays at its 10 blocks. If it
+turns up on other lines the cause is the cheapest-climb point lying downstream of the
+nearest point, whose line is lower.
+
+**Cost.** Release, 324 columns of an 18 x 18 tile: wide river 2.8 ms, brook 0.25 ms, no
+river about 30 microseconds. The prototype's target was about 0.2 ms a tile; the wide one is
+over it by an order. The prototype's small detail noise (27 and 11 blocks) is not applied:
+the engine's ground has none anywhere. Both are the owner's to judge.
+
+**Pinned by** (each seen red once, below): `no_land_beside_a_river_is_lower_than_its_water`,
+`a_wide_river_is_wet_in_every_cell_along_its_line_at_every_level`,
+`every_level_draws_the_cell_tops_the_morph_reads_beside_a_river`,
+`a_tile_and_a_single_column_agree_beside_a_river`, `a_tile_works_each_column_out_once`,
+`a_chunk_asks_the_river_lines_once`, `a_far_quad_up_to_16_is_the_column_beside_a_river`,
+`a_cave_cell_by_a_river_is_sealed_to_the_depth_and_no_further`,
+`a_tree_is_refused_on_a_river_column_that_would_otherwise_bear_one`,
+`no_trunk_stands_in_a_river_or_its_bed`, `no_cave_opens_into_a_river_or_beside_it` and the
+unit tests of `river_ground.rs`.
+
+| Injected defect | Caught by |
+|---|---|
+| Bank lift removed | `no_land_beside_a_river_is_lower_than_its_water` |
+| Coarse river cell never wet | `a_wide_river_is_wet_in_every_cell_along_its_line_at_every_level` |
+| Column memo removed | `a_tile_works_each_column_out_once` |
+| Cave seal switched off | `a_cave_cell_by_a_river_is_sealed...` (the first test, which scanned the real columns, did not notice: no cave cell lay in the band) |
+| Tree check on water removed | `a_tree_is_refused_on_a_river_column...` (`no_trunk_stands...` did not notice) |
+| Tile path ignores the rivers (plane only) | `a_tile_and_a_single_column_agree_beside_a_river`, `every_level_draws_the_cell_tops...`, `a_far_quad_up_to_16...` |
+| One query per voxel again in `chunk_with` | not re-injected; the test was written after the minutes-long screenshot it explains |
