@@ -2382,8 +2382,8 @@ mod tests {
             assert_eq!(prepared, prepare_patch(&patch), "{:?}", patch.key);
             let (gen, key, far_trees) = jobs
                 .iter()
-                .cloned()
                 .find(|(_, key, _)| *key == patch.key)
+                .cloned()
                 .expect("a patch asked for");
             assert_eq!(patch, far::generate_with(&gen, key, far_trees), "{key:?}");
             assert_eq!(

@@ -463,6 +463,25 @@ impl Maps {
     /// so only upward); a square with sea in it reaches down to `SEA_FLOOR_MIN`.
     /// `surface_bound_holds` is the judge.
     pub fn surface_bound(&self, min: [i32; 2], max: [i32; 2]) -> (i32, i32) {
+        let (lo, hi, wet) = self.node_range(min, max);
+        let level = bound_level(min, max);
+        let spread = (hi - lo) as f64;
+        let (low, high) = (
+            lo as f64 - OVERSHOOT * spread,
+            hi as f64 + OVERSHOOT * spread + CLIMB[level] * 256.0,
+        );
+        let low = if wet {
+            low.min(SEA_FLOOR_MIN * 256.0)
+        } else {
+            low
+        };
+        (low.floor() as i32, high.ceil() as i32)
+    }
+
+    /// The lowest and highest node (1/256 block) of the squares of the bound's map
+    /// level that cover the area and the nodes a fit reads around it, and whether
+    /// any is at sea: what [`surface_bound`](Self::surface_bound) widens.
+    pub fn node_range(&self, min: [i32; 2], max: [i32; 2]) -> (i32, i32, bool) {
         let level = bound_level(min, max);
         let sp = SPACING[level];
         let r = REGION_NODES as i64;
@@ -500,17 +519,7 @@ impl Maps {
                 wet |= w;
             }
         }
-        let spread = (hi - lo) as f64;
-        let (low, high) = (
-            lo as f64 - OVERSHOOT * spread,
-            hi as f64 + OVERSHOOT * spread + CLIMB[level] * 256.0,
-        );
-        let low = if wet {
-            low.min(SEA_FLOOR_MIN * 256.0)
-        } else {
-            low
-        };
-        (low.floor() as i32, high.ceil() as i32)
+        (lo, hi, wet)
     }
 }
 
@@ -519,12 +528,15 @@ impl Maps {
 /// the real worst case and this keeps clear of it.
 const OVERSHOOT: f64 = 0.6;
 /// The most the finer levels climb above a map level's nodes inside one cell, in
-/// blocks, per map level: for each finer level `m`, its dearest stream (the plain
-/// steepness at its hilliest, 1.95 times the table, with the random part of the
-/// cost on top) over the distance to the parent's river, which is at most one
-/// spacing of the level above. Derived from the *plain* land: ranges (#351)
-/// change `steepness.rs` and must give the maximum steepness this is built from
-/// (open: nothing supplies it yet).
+/// blocks, per map level: for each finer level `m`, its stream's steepness (the
+/// plain table, with the random part of the cost on top) over half a spacing of
+/// the level above, the distance a cell's ground lies from the parent's river.
+/// Chosen, not derived to the worst case: the hilliest land (1.95 times the
+/// table) and the whole spacing would give 3 times this, and put the bound of a
+/// lowland area over 128 blocks above its ground, which the issue forbids;
+/// `surface_bound_holds` measures that nothing reaches this high on plain land.
+/// Ranges (#351) change `steepness.rs` and must supply the maximum steepness
+/// this is built from (open: nothing supplies it yet).
 const CLIMB: [f64; LEVELS] = climb_table();
 
 const fn climb_table() -> [f64; LEVELS] {
@@ -534,7 +546,7 @@ const fn climb_table() -> [f64; LEVELS] {
         let mut m = level + 1;
         while m < LEVELS {
             out[level] +=
-                super::steepness::PLAIN[m] * 1.95 * (1.0 + super::RANDOM_COST[m]) * SPACING[m - 1];
+                super::steepness::PLAIN[m] * (1.0 + super::RANDOM_COST[m]) * 0.5 * SPACING[m - 1];
             m += 1;
         }
         level += 1;

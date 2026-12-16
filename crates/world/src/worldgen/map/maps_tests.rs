@@ -79,8 +79,8 @@ fn a_cold_cache_and_one_warmed_from_far_away_agree() {
                 }
             }
             // The rivers of the parent regions too, bit for bit.
-            for level in 0..3 {
-                let size = (REGION_NODES as f64 * SPACING[level]) as i64;
+            for (level, spacing) in SPACING.iter().enumerate().take(3) {
+                let size = (REGION_NODES as f64 * spacing) as i64;
                 let (rx, rz) = ((p.0 as i64).div_euclid(size), (p.1 as i64).div_euclid(size));
                 assert_eq!(
                     cold.region(level, rx, rz).fingerprint(),
@@ -345,7 +345,7 @@ fn shapes() -> Vec<super::check::WorldShape> {
 }
 
 #[test]
-fn the_world_is_continents_and_seas() {
+fn a_world_of_continents_and_seas() {
     // What holds of the thresholds of the issue over 8 seeds: the sea is in great
     // components. The land share (within 5 points of the target on a window of
     // 512 km) and the distances to the shore do not hold on this field (see the
@@ -429,7 +429,9 @@ fn surface_bound_holds() {
         let z0 = (p.1 + (lo01(hash(79, k, 0)) - 0.5) * 8_000.0) as i32;
         let (min, max) = ([x0, z0], [x0 + size, z0 + size]);
         let (lo, hi) = maps.surface_bound(min, max);
-        let (mut top, mut all_low) = (i32::MIN, true);
+        let (nlo, nhi, _) = maps.node_range(min, max);
+        let all_low = nlo > -100 * 256 && nhi < 100 * 256;
+        let mut top = i32::MIN;
         for s in 0..6i64 {
             let sx = x0 + (lo01(hash(80, k, s)) * size as f64) as i32;
             let sz = z0 + (lo01(hash(81, k, s)) * size as f64) as i32;
@@ -453,10 +455,9 @@ fn surface_bound_holds() {
             sl.1 = sl.1.min(g - lo);
             sl.2 = sl.2.max(hi - g);
             top = top.max(g);
-            all_low &= g.abs() < 100 * 256;
             checked += 1;
         }
-        if top > i32::MIN && all_low && hi.abs() < 100_000 {
+        if top > i32::MIN && all_low {
             lowland += 1;
             worst_over = worst_over.max(hi - top);
         }
