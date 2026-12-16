@@ -7633,7 +7633,7 @@ Seen red once, each (the run of `mutate3.py`, one defect at a time, restored aft
 | the sea floor does not follow the land field | `a_bay_is_sea_from_afar`, `an_inland_sea_lies_where_the_rule_puts_one_in_the_maps_too` |
 | no rise at the coarse levels | `the_ground_is_the_same_on_every_system` |
 | the rises do not add up | `the_ground_is_the_same_on_every_system` |
-| the bound's overshoot 0 | **nothing**: `OVERSHOOT` is protection that no test asserts; the bound has slack, and the ranges lane re-measures both constants on mountains |
+| the bound's overshoot 0 | **nothing**: `OVERSHOOT` is protection that no test asserts; the bound has slack, and #351 measures it again on mountains |
 | the bound always reads map level 3 | `a_bound_reads_the_finest_level_whose_region_covers_the_area` (instantly); also `a_bound_never_makes_a_region_...` by time only (the run does not end) |
 | wanted lists fine before coarse | `wanted_is_pure_and_coarse_before_fine_then_near_then_ahead` |
 | make_next makes the wanted region, not its parents first | first run: nothing; then `a_call_makes_one_region_and_the_parent_of_a_wanted_one_comes_first` |
@@ -7651,5 +7651,4 @@ Seen red once, each (the run of `mutate3.py`, one defect at a time, restored aft
 Cost and size, `cargo run --release -- --bench worldgen` prints the `MAPS:` line
 (a region per level, bytes, a tile column on land, coast and sea next to the
 direct fit, `ground_lod`, a cold start with 1, 4 and 6 threads):
-`TO MEASURE` (the lead's quiet run; release build of 3e70d8d at
-`scratch/bench-1216/cubara-526`).
+the numbers go into `BENCHMARKS.md` with the lead's next quiet run.

@@ -241,7 +241,11 @@ fn a_call_makes_one_region_and_the_parent_of_a_wanted_one_comes_first() {
     assert!(maps.make_next(&w));
     assert_eq!(maps.census().map(|c| c.0), [1, 0, 0, 0]);
     assert!(!maps.is_made(key));
-    assert_eq!(w.done(), 0, "the cursor does not pass a region that is not made");
+    assert_eq!(
+        w.done(),
+        0,
+        "the cursor does not pass a region that is not made"
+    );
     // More calls and the wanted region is there, then the cursor has passed it.
     let mut calls = 1;
     while !maps.is_made(key) {
@@ -557,8 +561,21 @@ fn a_bound_reads_the_finest_level_whose_region_covers_the_area() {
     // Pure and instant: the level the bound of an area reads. A region of map
     // level 3 is 2,048 blocks wide, of level 2 16,384, of level 1 131,072.
     use super::maps::bound_level;
-    for (extent, level) in [(1, 3), (2_048, 3), (2_049, 2), (16_384, 2), (16_385, 1), (131_072, 1), (131_073, 0), (262_144, 0)] {
-        assert_eq!(bound_level([0, 0], [extent - 1, extent - 1]), level, "extent {extent}");
+    for (extent, level) in [
+        (1, 3),
+        (2_048, 3),
+        (2_049, 2),
+        (16_384, 2),
+        (16_385, 1),
+        (131_072, 1),
+        (131_073, 0),
+        (262_144, 0),
+    ] {
+        assert_eq!(
+            bound_level([0, 0], [extent - 1, extent - 1]),
+            level,
+            "extent {extent}"
+        );
     }
 }
 
@@ -674,7 +691,10 @@ fn a_bay_is_sea_from_afar() {
                 );
                 // Wherever the field says sea, every level says sea.
                 if maps.land_field(cx as f64, cz as f64).0 < 0.0 {
-                    assert!(g512 && g2048, "seed {seed}: sea of the field is land at {cx}, {cz}");
+                    assert!(
+                        g512 && g2048,
+                        "seed {seed}: sea of the field is land at {cx}, {cz}"
+                    );
                 }
                 total += 1;
                 sea8 += g8 as u64;
