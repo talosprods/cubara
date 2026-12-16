@@ -2131,6 +2131,92 @@ fn the_hud_fits_the_smallest_screen_and_is_drawn_where_it_is_laid_out() {
     );
 }
 
+/// PROTOTYPE (branch proto/394-ui-scale): the owner's question "how large
+/// should the interface be on a large screen", as nine pictures at his own
+/// screen's size. Ignored: run by hand with `CUBARA_GOLDEN_FRAMES` set.
+#[test]
+#[ignore]
+fn proto_ui_scale_pictures() {
+    let (width, height) = (2940u32, 1846u32);
+    let pause = "-- PAUSED --\n[Esc] resume\n[C] play mode: Survival\n[O] Options\n[N] New World\nCommands: press / -- /tp x y z, /give item [count], /gamemode, /seed";
+    let f3 = "Cubara  (F3)\n144 fps  (6.94 ms)\nwork  3.1 ms cpu  2.2 ms gpu\nxyz  8.0 / 40.0 / 8.0\nchunk  0 1 0\nanchor  0 0 0\nfacing  south (+z)\nnodes  412 drawn / 530 resident\nfog  384-512";
+    let swatch = |r: f32, g: f32, b: f32, count: u8| {
+        Some(HotbarSlot {
+            color: [r, g, b],
+            count,
+            icon: None,
+        })
+    };
+    let hotbar = [
+        swatch(0.45, 0.62, 0.30, 12),
+        swatch(0.52, 0.52, 0.55, 64),
+        swatch(0.66, 0.50, 0.31, 7),
+        None,
+        swatch(0.70, 0.35, 0.25, 3),
+        None,
+        None,
+        None,
+        None,
+    ];
+    let world = World::new();
+    for s in [2u32, 4, 5] {
+        cubara_render::ui::set_hand_scale(Some(s));
+        let base = || Shot {
+            width,
+            height,
+            region_radius: 2,
+            ..Shot::default()
+        };
+        // (a) the pause menu.
+        let a = Shot {
+            menu: Some(pause.to_string()),
+            ..base()
+        };
+        // (b) F3 with the hotbar, hearts and crosshair.
+        let b = Shot {
+            menu: Some(f3.to_string()),
+            hotbar: Some(hotbar),
+            health: Some((13, 20)),
+            crosshair: true,
+            ..base()
+        };
+        // (c) the inventory with some items in it, one held, one named.
+        let panel = InventoryPanel::layout(width, height, 2);
+        let contents: Vec<Option<HotbarSlot>> = panel
+            .slots()
+            .iter()
+            .map(|sl| match (sl.kind, sl.index) {
+                (PanelSlotKind::Grid, 0 | 1 | 3 | 4) => swatch(0.66, 0.50, 0.31, 4),
+                (PanelSlotKind::Result, _) => swatch(0.55, 0.40, 0.26, 1),
+                (PanelSlotKind::Inventory, 0) => swatch(0.45, 0.62, 0.30, 12),
+                (PanelSlotKind::Inventory, 2) => swatch(0.52, 0.52, 0.55, 64),
+                (PanelSlotKind::Inventory, 11) => swatch(0.70, 0.35, 0.25, 3),
+                _ => None,
+            })
+            .collect();
+        let hovered = panel.slots()[0];
+        let c = Shot {
+            panel: Some((
+                PanelLayout::Grid(2),
+                contents,
+                swatch(0.66, 0.50, 0.31, 7),
+                (
+                    hovered.x + hovered.size * 0.8,
+                    hovered.y + hovered.size * 0.8,
+                ),
+            )),
+            tooltip: Some("Oak Planks".to_string()),
+            ..base()
+        };
+        for (letter, shot) in [("a", a), ("b", b), ("c", c)] {
+            if let Some(frame) = render_world(&world, shot) {
+                keep_frame(&format!("menu-{letter}-schaal{s}"), &frame);
+            }
+        }
+    }
+    cubara_render::ui::set_hand_scale(None);
+}
+
 #[test]
 fn an_item_name_shows_beside_the_cursor() {
     // The owner asked for it: hovering an item says what it is. One filled

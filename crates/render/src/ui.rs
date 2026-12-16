@@ -22,6 +22,25 @@
 /// Physical pixels per font pixel at which every HUD size is written.
 pub const REFERENCE: u32 = 2;
 
+/// PROTOTYPE ONLY (branch proto/394-ui-scale, never merged): a scale set by
+/// hand, read by every layout. A process-wide value -- exactly what Rule 2
+/// forbids -- so the pictures of the owner's question can be made at any
+/// scale without threading a parameter through the renderer.
+static HAND_SET: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Set the hand-picked scale (`None`: the fitting rule of the layouts).
+pub fn set_hand_scale(scale: Option<u32>) {
+    HAND_SET.store(scale.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The hand-picked scale, if one is set.
+pub fn hand_scale() -> Option<UiScale> {
+    match HAND_SET.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => None,
+        s => Some(UiScale::new(s)),
+    }
+}
+
 /// The HUD's sizes in design pixels: what `scene.rs` drew with before issue
 /// #394, in one place, so the hotbar and the hearts cannot drift apart
 /// (they did: the hearts kept their own copy of the hotbar's width).
@@ -153,6 +172,9 @@ impl HudLayout {
     /// **The HUD on this screen**: at the reference scale where it fits,
     /// else at the largest scale that does, else at one.
     pub fn of(width: u32, height: u32, slots: usize) -> Self {
+        if let Some(scale) = hand_scale() {
+            return Self::at(width, height, slots, scale);
+        }
         (1..=REFERENCE)
             .rev()
             .map(|s| Self::at(width, height, slots, UiScale::new(s)))

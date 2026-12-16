@@ -126,6 +126,9 @@ impl InventoryPanel {
     /// one layout both the drawing and [`hit`](Self::hit) read, so a click
     /// lands on the slot drawn at any scale.
     pub fn layout(width: u32, height: u32, grid_width: usize) -> Self {
+        if let Some(scale) = crate::ui::hand_scale() {
+            return Self::layout_at(width, height, grid_width, scale);
+        }
         (1..=crate::ui::REFERENCE)
             .rev()
             .map(|s| Self::layout_at(width, height, grid_width, crate::ui::UiScale::new(s)))
