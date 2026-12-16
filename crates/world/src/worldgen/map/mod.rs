@@ -11,7 +11,7 @@
 //! | 0 | coasts, ranges, trunk rivers | 16,384 blocks | 1,049 km | 24 / 32 nodes |
 //! | 1 | main valleys, large lakes, closed basins | 2,048 | 131 km | 20 / 24 |
 //! | 2 | side valleys, ridges | 256 | 16 km | 16 / 16 |
-//! | 3 | streams, slopes | 32 | 2 km | 16 / 16 |
+//! | 3 | streams, slopes | 32 | 2 km | 16 / 24 (rings: 20 needed) |
 //!
 //! (Always "map level", never "level" alone: the far patch levels and the voxel
 //! levels of §9 are different things.)
@@ -59,12 +59,14 @@ pub mod steepness;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_ranges;
 
 pub use basin::Basin;
 pub use land::LandField;
 pub use node::{flag, MapNode, NodeGrid};
 pub use region::{Region, RegionBuilder};
-pub use steepness::{PlainSteepness, Steepness};
+pub use steepness::{PlainSteepness, RangeSteepness, Steepness};
 
 /// How many map levels there are.
 pub const LEVELS: usize = 4;
@@ -77,7 +79,7 @@ pub const CELL_AREA: [i64; LEVELS] = [262_144, 4_096, 64, 1];
 /// The margin of nodes a window carries around its region, per map level: the
 /// used one. The *needed* ones (24, 20, 16, 16) are the margins from which the
 /// prototype saw no difference between two windows; the used ones leave room.
-pub const MARGIN: [usize; LEVELS] = [32, 24, 16, 16];
+pub const MARGIN: [usize; LEVELS] = [32, 24, 16, 24];
 /// The random part of an edge's cost, per map level: how far the cost of an edge
 /// may differ from length x steepness, as a fraction. Equal land would otherwise
 /// give straight, equal rivers.
