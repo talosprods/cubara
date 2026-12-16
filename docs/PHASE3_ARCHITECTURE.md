@@ -8305,19 +8305,29 @@ byte (the 11 old tests of `hydro::`, run unchanged). Basin levels
    maps move, by up to tens of blocks at 20 to 40 lake radii from a lake (§12.18, item 5),
    so the switch needs a new `WORLDGEN_VERSION` and new pins. The water already moved
    with the lakes off (item 5).
-11. **Open: the water pinches after some joins** (found on the zoomed picture of the big lake's
-   outlet: the river is 8 pixels wide, joins a thin line, and is 3 pixels wide for about
-   60 pixels before it widens again). The cause, by the node data: the node after the
-   join is a node on the line of the level above; it takes that line's water
-   (6,652) and not what runs into it (52,975 from the outlet), for two nodes, until the
-   next node that is off the line. The hand-over of item 5 counts only what the nodes
-   off the line bring; counting what the line's previous node hands on as well removes
-   some of them (round the lake 15 to 10, on seed 2000 13 to 5 of about 9,000) but not
-   all: what is left are falls of 10 to 50% at joins of two lines. Not solved, and the
-   change is not in the branch (not tried against `rain_makes_rivers` or the pins).
-   `the_water_does_not_fall_at_a_join_*` (the water that leaves a node is at least
-   what enters it less what dry land takes, `KAPPA` x the edge of level 1 on levels 2 and
-   3) are red today and ignored with that reason: 15 of 9,245 on level 3 round the big
-   lake, 13 of 9,055 on seed 2000 with the lakes off. Remedy to try: a node on a line
-   gets the largest of the line's water, what the line's previous node hands on, and what
-   its own nodes bring, in the climb's flow order.
+11. **The water pinched after some joins** (found on the zoomed picture of the big lake's
+   outlet: the river is 8 pixels wide, joins a thin line, and was 3 to 4 pixels wide for
+   about 60 pixels before it widened again; now 8 along the whole stretch,
+   `the_outlet_of_the_biggest_lake_keeps_its_water_past_the_first_join`). The cause, by
+   the node data: two nodes on the line of the level above take the *parent's* water at
+   that place, 6,652, between nodes with 52,975 and 53,646: the parent's water at a
+   node of the line dips for a node or two (the node's water was read from a small river
+   beside the line). Two rules in `make_water`, no height moves:
+   - **The dip.** A wet node on a line has at least the lower of (the largest parent
+     water on the line within `FADE` = 8 nodes before it) and (the largest within 8 nodes
+     after it, looked up in the parent's water, which every node has before the climb's
+     order reaches it). A line that falls is not held up (its water after is lower), a head
+     is not lifted (nothing before it). The reach is bounded: 8 nodes either way.
+   - **The excess, faded.** What a river of this level that joins a line brings above the
+     line's own water is handed on along the line, `excess x (k - 1) / k` over `FADE`
+     nodes, in integers. A node's own way down that is not the line's counts as a
+     tributary (`qi`). **No test needs this one** (injected: nothing handed on, all of
+     `rain_makes_rivers`, the two join tests and the dry-end tests stay green): the rain
+     test was brought under its 1% by the node taking what its own nodes bring (`local`),
+     and the dip rule covers the picture. It stays as designed; say if it should go.
+   Proof: `the_water_does_not_fall_at_a_join_*` (what leaves a node is at least what
+   enters it less the dry-land loss along an edge of level 1 and 1/`FADE`): 15 of 9,245
+   joins fell too far round the lake and 13 of 9,055 on seed 2000 before the dip rule
+   (the worst 37,093 to 75, 677,075 to 100, 896,431 to 260), none after. Red when injected: the dip
+   off (both join tests, the outlet test), no carrying (item 5), no flow order. The open level-2
+   end of item 5 is closed too (the test asks for none now).
