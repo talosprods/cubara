@@ -2574,6 +2574,7 @@ mod m4 {
                 side: glam::Vec3::new(0.35, 0.4, 0.2),
                 soil: glam::Vec3::new(0.4, 0.3, 0.18),
                 stone: glam::Vec3::new(0.45, 0.45, 0.45),
+                water: glam::Vec3::new(0.1, 0.2, 0.5),
                 soil_depth: 3.0,
             };
             let lighting = Lighting::default();
@@ -3569,7 +3570,9 @@ mod tests {
                 ),
                 origin: lo.map(|v| v as i32),
                 scale: 1.0,
+                late_cover: cubara_voxel::LateCover::default(),
             }),
+            water: None,
             links: cubara_world::visibility::OPEN,
             trees: Vec::new(),
         }

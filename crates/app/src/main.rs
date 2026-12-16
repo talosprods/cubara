@@ -39,6 +39,8 @@ mod game;
 #[cfg(test)]
 #[path = "../../render/tests/common/gpu_lifecycle.rs"]
 mod gpu_lifecycle;
+#[cfg(test)]
+mod late_cover;
 mod lod_motion;
 #[cfg(test)]
 mod lod_probe;
@@ -634,13 +636,15 @@ impl ApplicationHandler for App {
         if let Some(n) = self.frame_latency {
             renderer.set_frame_latency(n);
         }
-        // Dissolving, every level stands at its own heights: no morph.
-        if !self.no_morph && self.transition == cubara_render::Transition::Morph {
-            renderer.set_morph(streaming::morph_params_for(
-                self.rings.schedule(),
-                streaming::VERTICAL_LOD_SQUASH,
-            ));
-        }
+        // Dissolving, every level stands at its own heights: no morph. The
+        // late nodes are picked by the schedule's bands either way (#423).
+        streaming::set_lod_bands(
+            &mut renderer,
+            self.rings.schedule(),
+            streaming::VERTICAL_LOD_SQUASH,
+            !self.no_morph,
+            self.transition,
+        );
         if self.rings != ring_schedule::Rings::GAME {
             log::info!("--ring-schedule {}: not the game's rings", self.rings);
         }
@@ -1028,10 +1032,21 @@ impl ApplicationHandler for App {
                             w.settle();
                         }
                     }
-                    let voxels = streaming.voxel_box(renderer, eye);
+                    // The far terrain drawn this frame: not off, and in
+                    // sight (#424). Only then does a node meshed beyond the
+                    // voxels' frontier wait behind the veil (#465).
+                    let far_draws = far.draws() && streaming.far_in_sight(eye);
+                    let voxels =
+                        streaming.voxel_box(renderer, eye, far_draws, || far.coarse_quads());
                     far.update(renderer, eye, voxels);
+                    // Ground that left the voxels' box goes once the far
+                    // terrain draws it (#465).
+                    streaming.hand_over(renderer, |n| far.takes_over(n));
                     // Shut in underground, none of it can be seen (#424).
                     renderer.set_far_shown(streaming.far_in_sight(eye));
+                } else {
+                    // No far terrain: nothing takes over, nothing waits.
+                    streaming.hand_over(renderer, |_| true);
                 }
                 // The fog ends where the drawn land does (#491): the voxels'
                 // edge until the far terrain is drawn there, by the same
@@ -1040,6 +1055,14 @@ impl ApplicationHandler for App {
                     self.far.as_ref().map_or(0.0, |far| far.drawn_to()),
                     std::time::Duration::from_secs_f32(dt.max(0.0)),
                 );
+                // Whether the eye is under water, and where the water has to
+                // be opaque by (issue #341): the world's and the rings' to say.
+                renderer.set_water_view(streaming.water_view(
+                    self.game.world(),
+                    self.game.terrain(),
+                    camera.eye,
+                    self.far.is_some(),
+                ));
                 // Spectating hides the play HUD (#305): no hotbar, hearts or
                 // crosshair. The outline and cracks go too, because the sim
                 // gives a spectator no target and the server no swing.
@@ -1492,8 +1515,12 @@ fn main() {
                 return;
             }
             // `--bench reload [--eye X,Y,Z] [--look DX,DY,DZ] [--away BLOCKS]
-            // [--fps F] [--frames DIR]`: jump the eye away, let that settle,
-            // jump back, and say in what order the picture returns.
+            // [--fps F] [--frames DIR] [--overlap]`: jump the eye away, let
+            // that settle, jump back, and say in what order the picture
+            // returns. `--overlap` also probes every frame for the far
+            // terrain drawn in front of drawn voxels (#465) and sizes the
+            // opening's last step: two more draws a frame, so its times do
+            // not compare with a run without it.
             bench::Target::Reload => {
                 let number = |name: &str, default: f32| {
                     flag(name).map_or(default, |t| {
@@ -1527,6 +1554,7 @@ fn main() {
                         rings,
                     },
                     away: number("--away", 5000.0),
+                    overlap: args.iter().any(|a| a == "--overlap"),
                 };
                 match reload::reload(&reload, flag("--frames").map(std::path::Path::new)) {
                     Some(report) => {
@@ -1535,6 +1563,9 @@ fn main() {
                         }
                         log::info!("{}", report.line());
                         log::info!("{}", report.stall_line());
+                        if let Some(line) = report.overlap_line() {
+                            log::info!("{line}");
+                        }
                     }
                     None => log::error!("RELOAD: no GPU to reload on"),
                 }

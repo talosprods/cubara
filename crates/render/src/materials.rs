@@ -494,9 +494,44 @@ pub struct MeshAssets {
     pub layers: TextureLayers,
 }
 
+impl MeshAssets {
+    /// The layer of the block texture array the voxel water is drawn with
+    /// ([`water_layer`]).
+    pub fn water_layer(&self) -> u32 {
+        water_layer(&self.registry, &self.layers)
+    }
+}
+
+/// The layer of the block texture array the voxel water is drawn with
+/// (issue #341): the texture of the registry's water block, the first by id
+/// if there are several. A constant of the water pipeline rather than a
+/// field of each water vertex, whose layer field is left for the ice of #371
+/// (`docs/PHASE3_ARCHITECTURE.md` §5). 0 for a registry with no water block,
+/// which makes no water mesh to draw with it.
+pub fn water_layer(registry: &BlockRegistry, layers: &TextureLayers) -> u32 {
+    registry
+        .ids()
+        .find(|&id| registry.is_water(id))
+        .and_then(|id| registry.texture_for_face(id, cubara_voxel::Face::PosY))
+        .map_or(0, |name| layers.layer_of(name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The water pipeline samples the water block's own texture, whichever
+    /// layer the registry's order gives it.
+    #[test]
+    fn the_water_layer_is_the_water_blocks_texture() {
+        let registry = crate::render::load_registry();
+        let layers = TextureLayers::from_registry(&registry);
+        let layer = water_layer(&registry, &layers);
+        assert_eq!(layer, layers.layer_of("water"));
+        // Not the fallback an unknown name gets, and not another block's.
+        assert_ne!(layer, 0, "the water's layer fell back to layer 0");
+        assert_ne!(layer, layers.layer_of("stone"));
+    }
 
     #[test]
     fn placeholder_color_is_deterministic_and_distinguishes_names() {
@@ -590,7 +625,7 @@ mod tests {
     /// `--dirt-color` is a diagnostic (issue #493): without it the game's
     /// colours are the texture files, byte for byte, and the far terrain's
     /// means are the ones written here. The numbers are the game's own
-    /// colours on the day the flag was added; a chosen palette changes them
+    /// colours since the owner chose the soil (#493, `#68442c`); a chosen palette changes them
     /// on purpose, and only then.
     #[test]
     fn the_default_palette_is_the_texture_files_byte_for_byte() {
@@ -614,8 +649,8 @@ mod tests {
         }
         assert!(seen >= SOIL_TEXTURES.len(), "no textures were compared");
         for (name, srgb) in [
-            ("soil", [118, 76, 51]),
-            ("grass_side", [107, 103, 67]),
+            ("soil", [104, 68, 44]),
+            ("grass_side", [96, 99, 64]),
             ("grass_top", [75, 145, 96]),
             ("stone", [126, 130, 136]),
         ] {

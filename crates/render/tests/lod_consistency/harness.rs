@@ -566,13 +566,19 @@ pub fn draw_voxels(setup: &Setup, fp: Footprint, level: u32, source: NodeSource)
                 // blocks, from the one place that says them.
                 let neighbours =
                     NeighbourBlocks::new(&setup.world, &setup.registry, node, setup.blocks);
-                let mesh = chunk.build_mesh_morph(
-                    &ctx,
-                    |_, _, _| false,
-                    |_, _, _| false,
-                    |x, y, z| neighbours.solid(x, y, z),
-                    None,
-                );
+                // The ground only: the harness compares what stands, and
+                // water is not solid (issue #341 draws it from the other
+                // half of this pass).
+                let mesh = chunk
+                    .build_mesh_morph(
+                        &ctx,
+                        |_, _, _| false,
+                        |_, _, _| false,
+                        |x, y, z| neighbours.solid(x, y, z),
+                        |_, _, _| cubara_voxel::Beside::Open,
+                        None,
+                    )
+                    .opaque;
                 meshes.push((origin, mesh));
             }
         }
@@ -897,7 +903,7 @@ fn any_carved(carved: &[bool], fp: Footprint, x: i32, z: i32, w: i32) -> bool {
 const SURFACE_MARGIN: i32 = 12;
 
 /// The far terrain's patches of `level` (quads of `2^level` blocks, up to a
-/// footprint's width) over `fp`, **as it is drawn** (issue #422): the game's
+/// footprint's width) over `fp`, **as its ground is drawn** (issue #422): the game's
 /// own patches (`far::generate`) and the faces its mesher made of them
 /// (`far::mesh`), face by face -- each lit as `far.wgsl` lights it, by the
 /// shader's CPU twins ([`face_colour`], [`face_open`], [`face_light`];
@@ -933,7 +939,15 @@ pub fn measure_far(setup: &Setup, fp: Footprint, level: u32) -> Measure {
     for key in keys {
         let patch = far::generate(&setup.gen, key);
         let [ox, oz] = key.origin();
-        for face in far_faces(&patch.faces) {
+        // The ground only, as the voxels are measured above: water is not
+        // what stands. Since issue #342 the far terrain draws a wet quad as
+        // water and nothing of its bed; meshed with no quad wet the patch
+        // is its ground, bed and all -- what level 0's opaque faces are
+        // compared with. The water has its own tests (`far::water_tests`,
+        // `far::join_tests`, the join's colour on screen).
+        let dry = vec![far::DRY; patch.water.len()];
+        let ground = far::mesh(key, &patch.tops, &dry, &patch.ground);
+        for face in far_faces(&ground) {
             // `FarDir` and `DIRECTIONS` are in one order.
             let d = face.dir as usize;
             let normal = face.dir.normal();
