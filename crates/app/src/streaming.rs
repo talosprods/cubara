@@ -18,7 +18,7 @@ use cubara_world::mesh::{job_order, sort_batch, BuiltNode, MeshPool};
 use cubara_world::node::{self, NodeKey};
 use cubara_world::visibility;
 use cubara_world::TerrainBlocks;
-use cubara_world::World;
+use cubara_world::{World, WorldSnapshot};
 
 use crate::far_streaming::{hole_in_blocks, VoxelBox};
 use crate::frame_work::{Count, Laps, Phase};
@@ -1754,6 +1754,10 @@ struct SearchJob {
     /// thread has no schedule of its own.
     rings: Rings,
     links: Arc<HashMap<NodeKey, visibility::NodeLinks>>,
+    /// The world as it was when the search started: what says which of the
+    /// nodes no link is known of are empty air (`WorldSnapshot::is_known_sky`).
+    world: WorldSnapshot,
+    blocks: TerrainBlocks,
 }
 
 /// A search's answer: the whole render distance around `center`, and what of it
@@ -1777,7 +1781,10 @@ struct SearchDone {
     visible: NodeSet,
     /// What of the rest it is sure is hidden ([`Sure`]).
     sure: Sure,
-    /// The nodes the search saw and had no links of, that can hold ground
+    /// The nodes of `visible` no link was known of that are empty air for
+    /// certain (`Sight::sky`): nothing to mesh.
+    sky: Vec<NodeKey>,
+    /// The nodes the search saw and knew nothing of, that can hold ground
     /// ([`frontier_gap`]): the far hole's frontier ([`grow_frontier`]) can
     /// be no further out than each of them (#465).
     unknown: Vec<NodeKey>,
@@ -1828,19 +1835,26 @@ impl Searcher {
                         center,
                         rings: _,
                         links,
+                        world,
+                        blocks,
                     } = job;
-                    let mut sight =
-                        visibility::search(center, &desired, |n| links.get(&n).copied());
+                    let search = || {
+                        visibility::search(
+                            center,
+                            &desired,
+                            |n| links.get(&n).copied(),
+                            |n| world.is_known_sky(n, blocks),
+                        )
+                    };
+                    let mut sight = search();
                     for _ in 1..slow {
-                        sight = visibility::search(center, &desired, |n| links.get(&n).copied());
+                        sight = search();
                     }
                     let forget = links_to_forget(&links, &desired);
                     let unknown: Vec<NodeKey> = sight.camera_node.map_or(Vec::new(), |camera| {
-                        let unknown = sight.nodes.iter().filter(|n| !links.contains_key(n));
+                        let mut unknown = sight.unknown;
+                        unknown.retain(|&n| frontier_gap(camera, n).is_some());
                         unknown
-                            .filter(|&&n| frontier_gap(camera, n).is_some())
-                            .copied()
-                            .collect()
                     });
                     // Let go of the links before answering: the answer's
                     // `Arc::make_mut` then has no one to copy them for.
@@ -1854,6 +1868,7 @@ impl Searcher {
                         selection: Selection::of(desired),
                         visible: sight.nodes.into_iter().collect(),
                         sure: Sure::of(sight.camera_node, sight.sure_within),
+                        sky: sight.sky,
                         unknown,
                         open_to_sky: sight.open_to_sky,
                     };
@@ -2026,12 +2041,12 @@ impl NodeStreaming {
         if self.center != Some(center) {
             self.center = Some(center);
             self.mesh_pool.set_eye(center);
-            self.start_search(center);
+            self.start_search(world, center);
         } else if self.visibility_stale
             && !self.searching
             && self.frames_since_visibility >= search_every(self.far_opening)
         {
-            self.start_search(center);
+            self.start_search(world, center);
         }
         while let Ok(done) = self.searcher.done.try_recv() {
             if done.generation == self.generation {
@@ -2063,11 +2078,11 @@ impl NodeStreaming {
         let snapshot = Arc::new(world.snapshot());
         // Its own earlier mesh waits for it: what was just broken or placed
         // is what the player looks at.
-        self.mesh_pool.request_waited(
+        self.mesh_pool.request_all(
             &snapshot,
             &self.registry,
             &self.layer_of,
-            (node, Some(node)),
+            [(node, Some(node))],
             self.blocks,
         );
     }
@@ -2135,7 +2150,7 @@ impl NodeStreaming {
     }
 
     /// Hand the search thread the camera's chunk and what is known now.
-    fn start_search(&mut self, center: ChunkCoord) {
+    fn start_search(&mut self, world: &World, center: ChunkCoord) {
         self.generation += 1;
         self.searching = true;
         self.visibility_stale = false;
@@ -2146,6 +2161,8 @@ impl NodeStreaming {
             center,
             rings: self.rings,
             links: Arc::clone(&self.links),
+            world: world.snapshot(),
+            blocks: self.blocks,
         };
         // A closed channel means the thread died with a panic, which it
         // reports itself; drawing what is already loaded is the best left.
@@ -2159,8 +2176,10 @@ impl NodeStreaming {
     /// **Ground nothing has drawn yet is meshed only once it is seen** -- and
     /// a node the search has not been able to reach is never even generated.
     /// A node not yet generated counts as seen but is not searched through
-    /// until its links arrive, so the visible set grows outward along what
-    /// can be seen as meshes come in.
+    /// until its links arrive -- unless it is empty air for certain
+    /// (`WorldSnapshot::is_known_sky`), which is never generated at all -- so
+    /// the visible set grows outward along what can be seen as meshes come
+    /// in.
     fn follow_visibility(
         &mut self,
         renderer: &mut Renderer,
@@ -2174,15 +2193,8 @@ impl NodeStreaming {
         // One snapshot for the whole batch (issue #387 decision 2): every job
         // this search starts meshes the same world, and shares the one copy.
         let snapshot = Arc::new(world.snapshot());
-        for node in load {
-            self.mesh_pool.request_waited(
-                &snapshot,
-                &self.registry,
-                &self.layer_of,
-                node,
-                self.blocks,
-            );
-        }
+        self.mesh_pool
+            .request_all(&snapshot, &self.registry, &self.layer_of, load, self.blocks);
     }
 
     /// [`follow_visibility`](Self::follow_visibility)'s bookkeeping, apart
@@ -2203,6 +2215,13 @@ impl NodeStreaming {
             if !self.resident.contains(n) {
                 links.remove(n);
             }
+        }
+        // Empty air is drawn as it stands: nothing to mesh or to wait for.
+        // What a mesh job found in the meantime is newer -- a block placed
+        // there since the search started -- and stays.
+        for &n in &done.sky {
+            links.entry(n).or_insert(visibility::OPEN);
+            self.resident.insert(n);
         }
         self.visible = done.visible;
         self.selection = done.selection;
@@ -3353,7 +3372,7 @@ mod tests {
         let chunk = ChunkCoord::new(13, 4, 0);
         for (rings, level) in [(Rings::GAME, 1), (wide, 0)] {
             let mut s = real_streaming().with_rings(rings);
-            s.start_search(center);
+            s.start_search(&World::new(), center);
             let done = s
                 .searcher
                 .done
@@ -3505,7 +3524,8 @@ mod tests {
                 .into_iter()
                 .collect();
                 let selected = began.elapsed().as_secs_f64() * 1000.0;
-                let sight = visibility::search(center, &desired, |n| links.get(&n).copied());
+                let known = |n: NodeKey| links.get(&n).copied();
+                let sight = visibility::search(center, &desired, known, |_| false);
                 let searched = began.elapsed().as_secs_f64() * 1000.0;
                 links.retain(|&n, _| worth_remembering(n, &desired));
                 let visible = sight.nodes;
@@ -3945,6 +3965,7 @@ mod tests {
             selection: Selection::of(selected),
             visible: seen.into_iter().collect(),
             sure: Sure::NOTHING,
+            sky: Vec::new(),
             unknown: Vec::new(),
             open_to_sky: true,
         }
@@ -4048,7 +4069,7 @@ mod tests {
         let world = Arc::new(World::new().snapshot());
         for &n in &answered.load {
             s.mesh_pool
-                .request_waited(&world, &s.registry, &s.layer_of, n, s.blocks);
+                .request_all(&world, &s.registry, &s.layer_of, [n], s.blocks);
         }
         assert!(answered.load.len() > 1);
         s.take_answer(answer_of(&s, center, selected.iter().copied(), [seen]));
@@ -6855,7 +6876,8 @@ mod tests {
                     )
                     .into_iter()
                     .collect();
-                    let sight = visibility::search(here, &desired, |n| links.get(&n).copied());
+                    let known = |n: NodeKey| links.get(&n).copied();
+                    let sight = visibility::search(here, &desired, known, |_| false);
                     let forgot = Instant::now();
                     let forget = links_to_forget(&links, &desired);
                     // The `retain` the answer did on the main thread before.

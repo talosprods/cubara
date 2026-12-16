@@ -700,16 +700,36 @@ impl WorldSnapshot {
     /// edit is inside it -- in which case it is air, and generating 4,096 cells
     /// to find that out is the cost of having no height limit on what is drawn.
     pub(crate) fn is_certainly_sky(&self, node: NodeKey, blocks: TerrainBlocks) -> bool {
+        let maps = self.worldgen.maps();
+        self.is_sky_under(node, blocks, |min, max| Some(maps.surface_bound(min, max)))
+    }
+
+    /// [`is_certainly_sky`](Self::is_certainly_sky) by what is made already:
+    /// `false` while a region it needs is not. It makes none and waits for
+    /// none, so the visibility search may ask it of every node it comes by
+    /// and walk on through the sky at once, where it used to stop at each
+    /// node of it until a mesh worker had said that it is empty.
+    pub fn is_known_sky(&self, node: NodeKey, blocks: TerrainBlocks) -> bool {
+        let maps = self.worldgen.maps();
+        self.is_sky_under(node, blocks, |min, max| maps.surface_bound_known(min, max))
+    }
+
+    /// Whether `node` is air for certain where the ground over an area lies
+    /// within `bound`; `false` where that is not known.
+    fn is_sky_under(
+        &self,
+        node: NodeKey,
+        blocks: TerrainBlocks,
+        bound: impl FnOnce([i32; 2], [i32; 2]) -> Option<(i32, i32)>,
+    ) -> bool {
         let o = node.world_origin();
         let size = Chunk::SIZE as i32 * node.extent_chunks();
         // The highest the ground can be over the node's own columns, from the
         // maps' bound for that area (#350 decision 7); cheap against the
         // node's cells, and what a mountain's air above it is told apart by.
-        let ground = self
-            .worldgen
-            .maps()
-            .surface_bound([o[0], o[2]], [o[0] + size - 1, o[2] + size - 1])
-            .1;
+        let Some((_, ground)) = bound([o[0], o[2]], [o[0] + size - 1, o[2] + size - 1]) else {
+            return false;
+        };
         let top =
             WorldGen::highest_generated_over(crate::SEA_LEVEL + ground.div_euclid(256) + 1, blocks);
         if o[1] <= top {
