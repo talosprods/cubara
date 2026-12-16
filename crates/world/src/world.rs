@@ -651,10 +651,22 @@ impl WorldSnapshot {
     /// to find that out is the cost of having no height limit on what is drawn.
     fn is_certainly_sky(&self, node: NodeKey, blocks: TerrainBlocks) -> bool {
         let o = node.world_origin();
-        if o[1] <= WorldGen::highest_generated_y(blocks) {
+        let size = Chunk::SIZE as i32 * node.extent_chunks();
+        // The highest the ground can be over the node's own columns, from the
+        // maps' bound for that area (#350 decision 7); cheap against the
+        // node's cells, and what a mountain's air above it is told apart by.
+        let ground = self
+            .worldgen
+            .maps()
+            .surface_bound([o[0], o[2]], [o[0] + size - 1, o[2] + size - 1])
+            .1;
+        let top = WorldGen::highest_generated_over(
+            crate::SEA_LEVEL + ground.div_euclid(256) + 1,
+            blocks,
+        );
+        if o[1] <= top {
             return false;
         }
-        let size = Chunk::SIZE as i32 * node.extent_chunks();
         !self
             .edits
             .any_in_box(o, [o[0] + size, o[1] + size, o[2] + size])
