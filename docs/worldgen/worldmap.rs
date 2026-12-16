@@ -125,7 +125,7 @@ impl Grid {
 #[derive(Clone, Copy)]
 struct Pt { x: f64, y: f64, h: i64, s: i64, a: i64, q: i64, w: u8 }
 
-struct World { seed: u64, bias: f64, inl: Vec<Option<(f64, f64, f64)>>, plat: Vec<Option<(f64, f64, f64)>>, cache: [Mutex<HashMap<(i64, i64), Arc<OnceLock<Grid>>>>; 6], lev: Mutex<HashMap<u64, i64>>, rock: Rock, volc: Volc }
+struct World { seed: u64, bias: f64, inl: Vec<Option<(f64, f64, f64)>>, plat: Vec<Option<(f64, f64, f64)>>, cache: [Mutex<HashMap<(i64, i64), Arc<OnceLock<Grid>>>>; 6], lev: Mutex<HashMap<u64, i64>>, rock: Rock, volc: Volc, eng: u8, fix: bool } // eng: ENGINE=plain|ranges, the engine's constants (see the header); fix: FIXES=1, the engine's fixes
 const LC: f64 = 196.0; // km, one inland sea candidate per such cell
 const LN: i64 = 24;
 const LP: f64 = 230.0; // km, one plateau candidate per such cell
@@ -133,23 +133,24 @@ const PN: i64 = 21;
 
 impl World {
     fn new(seed: u64) -> World {
-        let mut w = World { seed, bias: 0.0, inl: vec![], plat: vec![], cache: Default::default(), lev: Default::default(), rock: Rock::off(), volc: Volc::off() };
-        let mut v: Vec<f64> = (0..40000).map(|i| { let h = hash(seed + 99, i, 7); w.land0((lo01(h) - 0.5) * 8000.0, (hi01(h) - 0.5) * 8000.0, 6, false) }).collect();
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        w.bias = -v[18000]; // 45% sea
+        let mut w = World { seed, bias: 0.0, inl: vec![], plat: vec![], cache: Default::default(), lev: Default::default(), rock: Rock::off(), volc: Volc::off(), eng: match std::env::var("ENGINE").as_deref() { Ok("plain") => 1, Ok("ranges") => 2, _ => 0 }, fix: std::env::var("FIXES").is_ok() };
+        let mut v: Vec<f64> = if w.eng != 0 { vec![] } else { (0..40000).map(|i| { let h = hash(seed + 99, i, 7); w.land0((lo01(h) - 0.5) * 8000.0, (hi01(h) - 0.5) * 8000.0, 6, false) }).collect() };
+        if w.eng != 0 { w.bias = 0.045; } else { v.sort_by(|a, b| a.partial_cmp(b).unwrap()); w.bias = -v[18000]; } // 45% sea
         let mut t = vec![];
         for j in -LN..LN { for i in -LN..LN {
             let h = hash(seed + 98, i, j);
             let (cx, cy) = ((i as f64 + 0.3 + 0.4 * lo01(h)) * LC, (j as f64 + 0.3 + 0.4 * hi01(h)) * LC);
             let mut ok = true;
-            'o: for a in -11..=11i64 { for b in -11..=11i64 {
-                if a * a + b * b <= 121 && w.land0(cx + a as f64 * 16.4, cy + b as f64 * 16.4, 5, true) < 0.0 { ok = false; break 'o; }
+            let (dr, dq) = if w.eng != 0 { (6, 36) } else { (11, 121) }; // the engine's disc is 6 steps wide, the prototype's never fired on the engine's check
+            'o: for a in -dr..=dr { for b in -dr..=dr {
+                if a * a + b * b <= dq && w.land0(cx + a as f64 * 16.4, cy + b as f64 * 16.4, 5, true) < 0.0 { ok = false; break 'o; }
             } }
             t.push(if ok { Some((cx, cy, 22.0 + 16.0 * lo01(h >> 7))) } else { None });
         } }
         w.inl = t;
         // plateaus: only where the whole steep ring lies on land, or the inside drains through the gap and the ring stands there as a wall
         for j in -PN..PN { for i in -PN..PN {
+            if w.eng != 0 { w.plat.push(None); continue; }
             let h = hash(seed + 97, i, j);
             let (cx, cy, r) = ((i as f64 + 0.2 + 0.6 * lo01(h)) * LP, (j as f64 + 0.2 + 0.6 * hi01(h)) * LP, 23.0 + 27.0 * lo01(h >> 11));
             let ok = lo01(h >> 23) < 0.8 && (0..16).all(|k| w.land0(cx + 1.4 * r * G[k].0, cy + 1.4 * r * G[k].1, 5, true) > 0.06);
@@ -221,7 +222,8 @@ impl World {
             }
         } }
         let h = 0.5 + 0.5 * gn(s + 41, rx / 95.0, ry / 95.0);
-        (m, age, band, 0.45 + 1.5 * h * h, 0.72 + 0.56 * (0.5 + 0.5 * gn(s + 42, wx / 26.0, wy / 26.0)))
+        let var = 0.72 + 0.56 * (0.5 + 0.5 * gn(s + 42, wx / 26.0, wy / 26.0));
+        match self.eng { 1 => (0.0, 0.0, 0.0, 0.45 + 1.5 * h * h, var), 2 => (m, age, 0.0, 0.45 + 1.5 * h * h, var), _ => (m, age, band, 0.45 + 1.5 * h * h, var) }
     }
     fn steep(&self, lv: usize, x: f64, y: f64, c: f64) -> f64 { self.steep_v(lv, x, y, c, self.volc.vm) }
     /// vm: how much steeper than plain land the cone's flank climbs (VA only)
@@ -305,11 +307,13 @@ impl World {
     /// the window margin of a level in nodes: with a volcano on, the long steady slope of the cone makes heights depend on lines far away, see `vloc` and VOLCANO_DRAFT.md
     fn margin(&self, lv: usize) -> usize { if self.volc.on && !self.volc.a { [32, 24, 24, 96][lv] } else if self.volc.on && lv == 3 { 24 } else { MARGIN[lv] } }
     /// where the node of a cell lies: a hash of the cell; the cell of the volcano's centre holds a node at the centre itself (on every level from 1), or the lines of the level above would pass under the summit
+    /// a position rounded down to 1/256 block, once where a node gets it (the engine keeps nodes as counts of 1/256 block); FIXES only
+    fn r256(&self, v: f64) -> f64 { if self.fix { (v * 256.0).floor() / 256.0 } else { v } }
     fn npos(&self, lv: usize, gx: i64, gy: i64) -> (f64, f64) {
         let sp = SP[lv];
         if self.volc.on && lv >= 1 && gx == (self.volc.x / sp).floor() as i64 && gy == (self.volc.y / sp).floor() as i64 { return (self.volc.x, self.volc.y); }
         let h = hash(self.seed + 500 + lv as u64, gx, gy);
-        ((gx as f64 + 0.5 + JIT * (2.0 * lo01(h) - 1.0)) * sp, (gy as f64 + 0.5 + JIT * (2.0 * hi01(h) - 1.0)) * sp)
+        (self.r256((gx as f64 + 0.5 + JIT * (2.0 * lo01(h) - 1.0)) * sp), self.r256((gy as f64 + 0.5 + JIT * (2.0 * hi01(h) - 1.0)) * sp))
     }
     fn compute(&self, lv: usize, x0: i64, y0: i64, n: usize) -> Grid {
         let (s, sp, nn, cell) = (self.seed, SP[lv], n * n, CELLA[lv]);
@@ -339,6 +343,7 @@ impl World {
                 for z in 0..up.k.max(1) {
                     self.curve(lv - 1, if up.k == 0 { None } else { Some(&p.nodes[up.a[z]]) }, nd, z == up.m, p.mode(&up, z), 48, &p.lakes, &mut pts);
                     id += 1;
+                    let lastc = { let q = &pts[48]; let (cx, cy) = ((q.x / sp).floor() as i64 - x0, (q.y / sp).floor() as i64 - y0); if cx >= 0 && cy >= 0 && cx < n as i64 && cy < n as i64 { cy as usize * n + cx as usize } else { usize::MAX } }; // the cell the line ends in: the next line begins there
                     let mut prev = usize::MAX;
                     for (iq, q) in pts.iter().enumerate() {
                         let (cx, cy) = ((q.x / sp).floor() as i64 - x0, (q.y / sp).floor() as i64 - y0);
@@ -350,7 +355,7 @@ impl World {
                         if c != usize::MAX {
                             let k = (q.h << SB) | q.s;
                             // where one line ends the next begins with the same height: the one that goes on keeps the cell
-                            if k < sk[c] || (k == sk[c] && q.a >= oa[c] && (iq < 48 || nd.fl & END != 0)) { sk[c] = k; oa[c] = q.a; px[c] = q.x; py[c] = q.y; own[c] = id; sd[c] = NONE; ended[c] = 0; bas[c] = nd.bas; if c != prev { pred[c] = prev != usize::MAX; head[c] = up.k == 0 && iq == 0; } }
+                            if k < sk[c] || (k == sk[c] && q.a >= oa[c] && ((if self.fix { c != lastc } else { iq < 48 }) || nd.fl & END != 0)) { sk[c] = k; oa[c] = q.a; px[c] = self.r256(q.x); py[c] = self.r256(q.y); own[c] = id; sd[c] = NONE; ended[c] = 0; bas[c] = nd.bas; if c != prev { pred[c] = prev != usize::MAX; head[c] = up.k == 0 && iq == 0; } }
                             sa[c] = sa[c].max(q.a);
                             sq[c] = sq[c].max(q.q);
                             if q.w == 1 || (q.w == 2 && sw[c] == 0) { sw[c] = q.w; }
@@ -360,6 +365,46 @@ impl World {
                     if nd.fl & END != 0 && prev != usize::MAX && own[prev] == id { ended[prev] = if nd.fl & SINK != 0 { 2 } else { 1 }; }
                 }
             } }
+        }
+        if self.fix && lv > 0 { // the engine's two repairs (VOLCANO/ROCK drafts aside, see the header): rings of seeds give up being seeds; a dead end runs on into the lowest seed that does not lead back
+            let to_f = |v: usize, d: u8| { let (i, j) = ((v % n) as i64 + DX[d as usize], (v / n) as i64 + DY[d as usize]); if i < 0 || j < 0 || i >= n as i64 || j >= n as i64 { None } else { Some(j as usize * n + i as usize) } };
+            macro_rules! reset { ($c:expr) => {{ let c = $c; (px[c], py[c]) = self.npos(lv, x0 + (c % n) as i64, y0 + (c / n) as i64); sk[c] = i64::MAX; sa[c] = 0; bas[c] = 0; sq[c] = 0; sw[c] = 0; }}; }
+            let mut state = vec![0u8; nn]; // 0 not seen, 1 on the path being walked, 2 walked
+            let mut path: Vec<usize> = vec![];
+            for start in 0..nn {
+                if sk[start] == i64::MAX || state[start] != 0 { continue; }
+                path.clear();
+                let mut v = start;
+                loop {
+                    if state[v] == 1 {
+                        let first = path.iter().position(|&c| c == v).unwrap_or(0);
+                        for &c in &path[first..] { reset!(c); sd[c] = NONE; }
+                        break;
+                    }
+                    if state[v] == 2 || sk[v] == i64::MAX || sd[v] >= 8 { break; }
+                    state[v] = 1;
+                    path.push(v);
+                    match to_f(v, sd[v]) { Some(t) => v = t, None => break }
+                }
+                for &c in &path { state[c] = 2; }
+            }
+            for v in 0..nn {
+                if sk[v] == i64::MAX || sd[v] < 8 || ended[v] != 0 { continue; }
+                let mut best: Option<(i64, usize, u8)> = None;
+                for d in 0..8u8 {
+                    let Some(y) = to_f(v, d) else { continue };
+                    if sk[y] == i64::MAX || sk[y] > sk[v] { continue; }
+                    let (mut p, mut steps, mut back) = (y, 0, false); // does the course from y lead back to v?
+                    while steps <= nn {
+                        if p == v { back = true; break; }
+                        if sd[p] >= 8 { break; }
+                        match to_f(p, sd[p]) { Some(t) if sk[t] != i64::MAX => p = t, _ => break }
+                        steps += 1;
+                    }
+                    if !back && best.map_or(true, |(k, i, _)| (sk[y], y) < (k, i)) { best = Some((sk[y], y, d)); }
+                }
+                match best { Some((_, _, d)) => sd[v] = d, None => reset!(v) }
+            }
         }
         // where a line doubles back or is taken over by a lower one, the rest of it has lost its upper course: drop it down to the next confluence
         let to = |v: usize, d: u8| { let (i, j) = ((v % n) as i64 + DX[d as usize], (v / n) as i64 + DY[d as usize]); if i < 0 || j < 0 || i >= n as i64 || j >= n as i64 { None } else { Some(j as usize * n + i as usize) } };
@@ -499,6 +544,15 @@ impl World {
                 done[v] = true;
                 ord.push(v as u32);
                 let seed = fl[v] & SEED != 0;
+                if self.fix && !seed && dn[v] == NONE && fl[v] & SINK == 0 { // lowered by a seed's course that runs into this cell, and no node has reached it yet: its way down is the lowest settled neighbour that does not itself run into it
+                    let mut best: Option<(i64, usize, u8)> = None;
+                    for d in 0..8u8 {
+                        let (u, kind, q) = match edge(v, d, n, &dt) { Some(t) => t, None => continue };
+                        let runs_in = fl[u] & SEED != 0 && sd[u] < 8 && (u as i64 + DY[sd[u] as usize] * n as i64 + DX[sd[u] as usize]) as usize == v;
+                        if done[u] && !runs_in && e[kind][q][0].is_finite() && best.map_or(true, |b| (key[u], u) < (b.0, b.1)) { best = Some((key[u], u, d)); }
+                    }
+                    if let Some((_, _, d)) = best { dn[v] = d; }
+                }
                 if seed && sd[v] < 8 && !vin[v] { // a river that was cut down takes the rest of its course down with it (not inside the disc: on a steady slope it drains the whole flank, see VOLCANO_DRAFT.md)
                     let t = (v as i64 + DY[sd[v] as usize] * n as i64 + DX[sd[v] as usize]) as usize;
                     let zt = (k >> SB) + av[t] - av[v];
@@ -556,7 +610,7 @@ impl World {
                 let h = hash(s + 860, x0 + (v % n) as i64, y0 + (v / n) as i64);
                 if lo01(h) >= 0.09 { continue; }
                 let (m, _, band, _, _) = self.relief(px[v], py[v]);
-                let (_, arid, _, _) = self.water(px[v], py[v], 100.0);
+                let arid = if self.eng != 0 { 0.5 } else { self.water(px[v], py[v], 100.0).1 };
                 if m > 0.12 || band > 0.05 || lo01(h) >= 0.004 + 0.07 * arid { continue; }
                 sk[v] = (((key1[v] >> SB) as f64 * (0.15 + 0.2 * hi01(h))) as i64).max(4 * 256) << SB | 1;
                 fl[v] |= SINK;
@@ -567,7 +621,7 @@ impl World {
         let mut lr = vec![0f64; nn];
         for v in 0..nn { // lakes of this level, on its own streams
             let h = hash(s + 800 + lv as u64, x0 + (v % n) as i64, y0 + (v / n) as i64);
-            if fl[v] & (SEED | SEA | LAKE | SINK) != 0 || (self.volc.on && self.volc.a && self.volc.rho(px[v], py[v]).0 < 1.15) || dn1[v] >= 8 || ar1[v] < 4 * cell || lo01(h) >= LAKEP[lv] * (1.0 - st[v] * fac[v] / (0.35 * YOUNG[lv])).max(0.0) || c[v] * 130.0 * KM < 1.5 * sp { continue; }
+            if fl[v] & (SEED | SEA | LAKE | SINK) != 0 || (self.volc.on && self.volc.a && self.volc.rho(px[v], py[v]).0 < 1.15) || dn1[v] >= 8 || ar1[v] < 4 * cell || lo01(h) >= (if self.eng != 0 { 0.0 } else { LAKEP[lv] }) * (1.0 - st[v] * fac[v] / (0.35 * YOUNG[lv])).max(0.0) || c[v] * 130.0 * KM < 1.5 * sp { continue; }
             lr[v] = sp * (0.09 + 0.13 * hi01(h));
             for d in 0..8u8 {
                 if let Some((u, kind, q)) = edge(v, d, n, &dt) {
@@ -605,7 +659,12 @@ impl World {
                 if b.rim == i64::MAX { b.rim = b.hb; }
                 let u = lo01(b.id >> 3);
                 let want = -((50.0 + 350.0 * u * u) * 256.0) as i64;
-                b.floor = if b.rim - b.hb < 6 * 256 { b.hb } else { want.max(b.rim - 7 * (b.rim - b.hb)).min(b.hb) };
+                b.floor = if self.fix { // the finer maps find lower passes than the coarsest: the rim is lowered by half the span, at most 32 blocks, so no way in lies under it
+                    let pass_span = b.rim - b.hb;
+                    b.rim -= (pass_span / 2).min(32 * 256);
+                    let span = b.rim - b.hb;
+                    if pass_span < 6 * 256 { b.hb } else { want.max(b.rim - 7 * span).min(b.hb) }
+                } else if b.rim - b.hb < 6 * 256 { b.hb } else { want.max(b.rim - 7 * (b.rim - b.hb)).min(b.hb) };
             }
         }
         // water: runoff of every node, summed down the tree, less what dry land takes; a dried river stays dry until a wet tributary
@@ -621,7 +680,7 @@ impl World {
             let (f, arid, ev, _) = self.water(px[v], py[v], (key[v] >> SB) as f64 / 256.0 + st[v] * sp);
             let d = dn[v] & 127;
             let sink = fl[v] & SINK != 0;
-            let len = if sink { 0.0 } else { let u = nb(v, d); ((px[u] - px[v]) * (px[u] - px[v]) + (py[u] - py[v]) * (py[u] - py[v])).sqrt() };
+            let len = if sink || d >= 8 { 0.0 } else { let u = nb(v, d); ((px[u] - px[v]) * (px[u] - px[v]) + (py[u] - py[v]) * (py[u] - py[v])).sqrt() };
             if si[v] & 3 == 2 { qs[v] = 2; } else {
                 let r = ((qi[v] + (cell as f64 * f) as i64) as f64).sqrt() - KAPPA * arid * len / KM;
                 let w = if r > 0.0 { (r * r) as i64 } else { 0 };
@@ -2052,9 +2111,29 @@ fn tests(w: &World, f: &Frame, f2: &Frame, f3: &Frame, fb: &Frame, nile: &Frame)
         println!("7 basins L{lv}: {} with a floor below the sea, deepest {:.0}; way in below sea level {}, way in below the rim {} (worst {:.1} blocks under it); evaporation / inflow of the half full ones {}", a.len(), a.iter().map(|z| z.2).fold(0.0, f64::min), a.iter().filter(|z| z.1 <= 0.0).count(), a.iter().filter(|z| z.0 < 0.0).count(), a.first().map_or(0.0, |z| -z.0.min(0.0)), bal.join(" "));
     }
 }
+fn put(o: &mut Vec<u8>, b: &[u8]) { o.extend_from_slice(b); }
+fn dump_region(g: &Grid) -> Vec<u8> {
+    let mut o = vec![];
+    for n in &g.nodes {
+        put(&mut o, &n.x.to_le_bytes()); put(&mut o, &n.y.to_le_bytes());
+        put(&mut o, &n.key.to_le_bytes()); put(&mut o, &n.mid.to_le_bytes()); put(&mut o, &n.area.to_le_bytes());
+        for f in [n.mx, n.my, n.tx, n.ty, n.amp] { put(&mut o, &f.to_le_bytes()); }
+        put(&mut o, &n.bas.to_le_bytes()); o.push(n.down); o.push(n.fl);
+    }
+    put(&mut o, &(g.basins.len() as u32).to_le_bytes());
+    for b in &g.basins { for v in [b.id as i64, b.hb, b.rim, b.floor] { put(&mut o, &v.to_le_bytes()); } }
+    o
+}
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let num = |i: usize, d: f64| a.get(i).and_then(|s| s.parse().ok()).unwrap_or(d);
+    if a[1] == "dump" { // dump seed lv rx ry file: one raw region, every node and basin as bytes (the comparison with the engine's regions); the seed is the real one (1000, 2000, ...)
+        let (lv, rx, ry) = (num(3, 0.0) as usize, num(4, 0.0) as i64, num(5, 0.0) as i64);
+        let w = World::new(num(2, 1.0) as u64);
+        let r = w.region(lv, rx, ry);
+        std::fs::write(&a[6], dump_region(r.get().unwrap())).unwrap();
+        return;
+    }
     let t = Instant::now();
     let mut w = World::new(num(2, 1.0) as u64 * 1000);
     let rm: u32 = std::env::var("ROCK").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
