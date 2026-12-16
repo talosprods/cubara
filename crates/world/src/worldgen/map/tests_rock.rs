@@ -56,8 +56,8 @@ fn hardness_one_is_the_old_world() {
         for level in [2usize, 3] {
             for (rx, rz) in mountain_regions(seed, level, 3) {
                 assert_eq!(
-                    a.region(level, rx, rz).to_bytes(),
-                    b.region(level, rx, rz).to_bytes(),
+                    a.region(level, rx, rz).to_bytes_without_tilt(),
+                    b.region(level, rx, rz).to_bytes_without_tilt(),
                     "seed {seed}, map level {level}, region {rx} {rz}"
                 );
             }
@@ -153,5 +153,49 @@ fn what_margin_the_faults_need() {
                 );
             }
         }
+    }
+}
+
+/// The share of mountain columns (range weight over 0.5) of a 6 km square at 4
+/// blocks whose ground is steeper than `tan`.
+fn steep_share(maps: &super::maps::Maps, at: (i32, i32), tan: f64) -> f64 {
+    const N: i32 = 1500;
+    let near = maps.steepness().near([0.0, 0.0], [0.0, 0.0]);
+    let (x0, z0) = (at.0 - N * 2, at.1 - N * 2);
+    let view = maps.view(3, [x0, z0], [x0 + N * 4 + 8, z0 + N * 4 + 8]);
+    let g = |i: i32, j: i32| view.ground_fit(x0 + i * 4, z0 + j * 4) as f64 / 256.0;
+    let (mut mountain, mut over) = (0u32, 0u32);
+    for j in 0..N {
+        for i in 0..N {
+            let (x, z) = ((x0 + i * 4) as f64, (z0 + j * 4) as f64);
+            if maps.steepness().range_weight(&near, x, z) <= 0.5 {
+                continue;
+            }
+            mountain += 1;
+            let (dx, dz) = (g(i + 1, j) - g(i, j), g(i, j + 1) - g(i, j));
+            if (dx * dx + dz * dz).sqrt() / 4.0 > tan {
+                over += 1;
+            }
+        }
+    }
+    over as f64 / mountain.max(1) as f64
+}
+
+#[test]
+fn cliffs_exist() {
+    // In the mountains of each seed the share of columns over 45 degrees is at
+    // least twice what it is without rock (the prototype, on its three squares:
+    // 6.2, 0.1 and 0.0% before; 18.9, 13.8 and 11.9% after).
+    for seed in SEEDS {
+        let (rx, rz) = mountain_regions(seed, 3, 1)[0];
+        let size = (REGION_NODES as f64 * SPACING[3]) as i32;
+        let at = (rx as i32 * size + size / 2, rz as i32 * size + size / 2);
+        let (plain, rock) = (
+            super::maps::Maps::new(seed),
+            super::maps::Maps::with_rock(seed),
+        );
+        let (a, b) = (steep_share(&plain, at, 1.0), steep_share(&rock, at, 1.0));
+        eprintln!("seed {seed} at {at:?}: over 45 degrees {a:.4} -> {b:.4}");
+        assert!(b >= 2.0 * a && b > 0.005, "seed {seed}: {a} -> {b}");
     }
 }

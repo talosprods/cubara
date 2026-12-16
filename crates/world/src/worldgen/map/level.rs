@@ -249,6 +249,7 @@ pub fn compute_window<S: Steepness>(
             down: NO_DIR,
             basin: basin_of[v],
             amp: 1.0,
+            tilt: tilt[v],
             ..Default::default()
         };
         if flags[v] & flag::SEA == 0 {
@@ -347,6 +348,27 @@ struct Facts<'a> {
     rock: Option<(&'a super::rock::Stack, &'a [i32])>,
 }
 
+/// The key halfway along the edge from node `t` (the lower end) to node `v`:
+/// half the edge's cost up from `t`'s key, through the layers when there is rock,
+/// at the tilt in the middle of that half. `len` is the edge's length in blocks.
+fn mid_key(
+    rock: Option<(&super::rock::Stack, &[i32])>,
+    v: usize,
+    t: usize,
+    key_t: i64,
+    half: i64,
+    len: f32,
+) -> i64 {
+    match rock {
+        Some((stack, tilt)) => {
+            let tm = (3 * tilt[t] as i64 + tilt[v] as i64).div_euclid(4);
+            let up = stack.up(tm, key_t >> KEY_SHIFT, half);
+            (up << KEY_SHIFT) + (key_t & KEY_MASK) + (len as i64 >> 4)
+        }
+        None => key_t + (half << KEY_SHIFT) + (len as i64 >> 4),
+    }
+}
+
 /// Fill in the river line's shape for a land node: where it leaves the node
 /// (`mx`, `mz`), its tangent (`tx`, `tz`), how much it winds, the key halfway
 /// down the edge, and whether the river ends here.
@@ -433,16 +455,47 @@ fn finish_node(nd: &mut MapNode, v: usize, n: usize, f: &Facts, seed_salt: u64, 
             let half = ((if va { wgt[1] } else { wgt[0] }) as f64
                 * f.factor[v].max(f.factor[t])
                 * 256.0) as i64;
-            match f.rock {
-                // Half an edge up through the layers, at the tilt in the middle of
-                // that half.
-                Some((stack, tilt)) => {
-                    let tm = (3 * tilt[t] as i64 + tilt[v] as i64).div_euclid(4);
-                    let up = stack.up(tm, f.key[t] >> KEY_SHIFT, half);
-                    (up << KEY_SHIFT) + (f.key[t] & KEY_MASK) + (wgt[2] as i64 >> 4)
-                }
-                None => f.key[t] + (half << KEY_SHIFT) + (wgt[2] as i64 >> 4),
-            }
+            mid_key(f.rock, v, t, f.key[t], half, wgt[2])
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Half an edge rises through the layers at the tilt in the middle of that
+    /// half (nearer the lower node), and with no rock it is the plain sum.
+    #[test]
+    fn the_middle_of_an_edge_rises_through_the_layers_at_the_tilt_of_its_half() {
+        let stack = super::super::rock::Stack::new(2000, false);
+        let tilt = [400_000i32, -250_000];
+        let (mut differs_from_plain, mut differs_from_far) = (0, 0);
+        for k in 0..2000i64 {
+            let key_t =
+                (((hash(11, k, 0) % 900_000) as i64) << KEY_SHIFT) | (hash(11, k, 1) % 1000) as i64;
+            let half = (hash(11, k, 2) % 60_000) as i64;
+            let len = (hash(11, k, 3) % 300) as f32;
+            let got = mid_key(Some((&stack, &tilt)), 0, 1, key_t, half, len);
+            let tm = (3 * tilt[1] as i64 + tilt[0] as i64).div_euclid(4);
+            let want = (stack.up(tm, key_t >> KEY_SHIFT, half) << KEY_SHIFT)
+                + (key_t & KEY_MASK)
+                + (len as i64 >> 4);
+            assert_eq!(got, want);
+            // The far node's tilt would be another answer.
+            let far = (stack.up(tilt[0] as i64, key_t >> KEY_SHIFT, half) << KEY_SHIFT)
+                + (key_t & KEY_MASK)
+                + (len as i64 >> 4);
+            differs_from_plain += (got != mid_key(None, 0, 1, key_t, half, len)) as i32;
+            differs_from_far += (got != far) as i32;
+        }
+        assert!(
+            differs_from_plain > 1000,
+            "the layers must matter: {differs_from_plain}"
+        );
+        assert!(
+            differs_from_far > 100,
+            "the tilt of the half must matter: {differs_from_far}"
+        );
     }
 }

@@ -42,6 +42,13 @@ pub trait Steepness: Send + Sync {
         (self.steep(near, level, x, z, coast), 0)
     }
 
+    /// The tilt of the rock layers at a place (1/256 block) as an exact function
+    /// of the place, for what lies between nodes: the fit of the ground and the
+    /// drop of a river line. 0 without rock.
+    fn tilt(&self, _near: &Self::Near, _level: usize, _x: f64, _z: f64) -> i32 {
+        0
+    }
+
     /// The layers of the rock, if the land has rock (§12.15): `None` is the plain
     /// world, bit for bit.
     fn rock(&self) -> Option<&Stack> {
@@ -515,6 +522,17 @@ impl Steepness for RangeSteepness {
                 (steep * fac, (tilt * 256.0).floor() as i32)
             }
             _ => (steep, 0),
+        }
+    }
+
+    fn tilt(&self, near: &RangeNear, level: usize, x: f64, z: f64) -> i32 {
+        match self.rock {
+            Some(_) if level >= 2 => {
+                let r = self.relief(near, x, z);
+                let throw = fault(self.seed, x, z, super::SPACING[level]).1;
+                ((fold_tilt(self.seed, x, z, r.0, r.1) + throw) * 256.0).floor() as i32
+            }
+            _ => 0,
         }
     }
 

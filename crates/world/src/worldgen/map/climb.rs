@@ -339,6 +339,9 @@ mod tests {
             let far = stack.up(700_000, stack.up(700_000, h, a), total - a);
             differs_from_far_tilt += (far != want) as i32;
         }
-        assert!(differs_from_far_tilt > 100, "the tilt of the middle must matter");
+        assert!(
+            differs_from_far_tilt > 100,
+            "the tilt of the middle must matter"
+        );
     }
 }

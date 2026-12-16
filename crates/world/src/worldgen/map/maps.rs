@@ -114,6 +114,18 @@ impl Maps {
         })
     }
 
+    /// The maps of a land whose rock has every layer of hardness 1: the proof that
+    /// the rock's machinery adds nothing of its own.
+    pub fn with_uniform_rock(seed: u64) -> Arc<Self> {
+        Arc::new(Self {
+            seed,
+            steep: Steep::new(seed).with_uniform_rock(),
+            land: LandField::new(seed),
+            cache: Cache::new(KEEP),
+            reach: REACH,
+        })
+    }
+
     /// The maps of a land with rock layers.
     pub fn with_rock(seed: u64) -> Arc<Self> {
         Self::with_rock_reach(seed, REACH)
@@ -570,7 +582,24 @@ impl View<'_> {
     /// turning to water at the switch to map level 3. Where the field says sea
     /// the sea floor is the answer, whatever the nodes say.
     fn ground_parts(&self, x: f64, z: f64) -> (f64, Option<f64>) {
-        let (t, coast) = fit_plane(SPACING[self.level], x, z, &mut |i, j| self.node(i, j));
+        let (t, coast) = match self.maps.steep.rock().filter(|_| self.level >= 2) {
+            None => fit_plane(SPACING[self.level], x, z, &mut |i, j| self.node(i, j)),
+            Some(stack) => {
+                // The plane is fitted through the nodes' R (the height within the
+                // stack) and turned back with the tilt of the column itself:
+                // ledges stay sharp at the layer's own edge (§12.15).
+                const R_UNIT: f64 = 256.0 * 65536.0;
+                let (r, coast) = fit_plane(SPACING[self.level], x, z, &mut |i, j| {
+                    let mut n = self.node(i, j);
+                    let h = (n.h * 256.0).round() as i64;
+                    n.h = stack.r(h - n.tilt as i64) as f64 / R_UNIT;
+                    n
+                });
+                let tilt = self.maps.steep.tilt(&self.steep_near, self.level, x, z) as i64;
+                let up = tilt + stack.rinv((r * R_UNIT).floor() as i64);
+                (up as f64 / 256.0, coast)
+            }
+        };
         if !coast && self.level == 3 {
             return (t, None);
         }
