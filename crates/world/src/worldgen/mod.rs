@@ -365,7 +365,7 @@ pub(crate) struct Covered {
     /// The four neighbours' surfaces.
     pub(crate) beside: [i32; 4],
     /// The column's own water top, and the four neighbours', blocks above the sea
-    /// ([`NO_WATER`] for none): small ints, as a level-3 node holds 16,384 of
+    /// ([`NO_COVERED_WATER`] for none): small ints, as a level-3 node holds 16,384 of
     /// these. Read by [`Covered::water`] and [`Covered::beside_water`].
     wet: [i16; 5],
     /// And their flow directions (a river's water: non-zero): own, then beside.
@@ -375,17 +375,17 @@ pub(crate) struct Covered {
 }
 
 /// "No water" in a [`Covered`] record's water tops.
-const NO_WATER: i16 = i16::MIN;
+const NO_COVERED_WATER: i16 = i16::MIN;
 
 impl Covered {
     /// The water top of the column itself.
     pub(crate) fn water(&self) -> Option<i32> {
-        (self.wet[0] != NO_WATER).then(|| SEA_LEVEL + i32::from(self.wet[0]))
+        (self.wet[0] != NO_COVERED_WATER).then(|| SEA_LEVEL + i32::from(self.wet[0]))
     }
 
     /// The water top of the neighbour `d`.
     pub(crate) fn beside_water(&self, d: usize) -> Option<i32> {
-        (self.wet[d + 1] != NO_WATER).then(|| SEA_LEVEL + i32::from(self.wet[d + 1]))
+        (self.wet[d + 1] != NO_COVERED_WATER).then(|| SEA_LEVEL + i32::from(self.wet[d + 1]))
     }
 
     /// The flow direction of the column itself.
@@ -400,7 +400,7 @@ impl Covered {
 
     /// The packed form of a water top.
     fn pack_water(water: Option<i32>) -> i16 {
-        water.map_or(NO_WATER, |w| (w - SEA_LEVEL) as i16)
+        water.map_or(NO_COVERED_WATER, |w| (w - SEA_LEVEL) as i16)
     }
 }
 
@@ -3998,7 +3998,7 @@ pub(crate) mod tests {
                     let plane = gen.maps().ground(x, z);
                     let (a, b) = (small.column(x, z, plane), wide.column(x, z, plane));
                     assert_eq!(a, b, "{name}: ({x}, {z})");
-                    wet += a.is_some_and(|c| c.water().is_some()) as u32;
+                    wet += a.is_some_and(|c| c.water.is_some()) as u32;
                 }
             }
             assert!(wet > 0, "{name}: no water in the area");
