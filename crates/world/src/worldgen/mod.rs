@@ -15,6 +15,7 @@ use cubara_voxel::{
 use crate::noise::{fbm2, fbm3, ridged2};
 
 mod caves;
+pub mod climate;
 pub mod eyes;
 pub mod map;
 mod ores;
@@ -2373,8 +2374,10 @@ impl WorldGen {
         }
         panic!("no shore within 82 km of the origin");
     }
-
 }
+
+#[cfg(test)]
+mod climate_tests;
 
 #[cfg(test)]
 mod tests {
