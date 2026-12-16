@@ -293,6 +293,8 @@ pub(crate) struct Ground {
     pub(crate) water: Option<i32>,
     pub(crate) fill16: u8,
     pub(crate) flow: u8,
+    /// A river's dry bed (water it has lost): no tree stands in it.
+    pub(crate) dry_bed: bool,
 }
 
 impl Ground {
@@ -306,6 +308,7 @@ impl Ground {
             water,
             fill16: if water.is_some() { 16 } else { 0 },
             flow: 0,
+            dry_bed: false,
         }
     }
 
@@ -315,6 +318,7 @@ impl Ground {
             water: WorldGen::sea_water_top(surface),
             fill16: if surface < SEA_LEVEL { 16 } else { 0 },
             flow: 0,
+            dry_bed: false,
         }
     }
 }
@@ -879,9 +883,13 @@ impl WorldGen {
                     water: Some(SEA_LEVEL + top),
                     fill16: fill,
                     flow: b.dir,
+                    dry_bed: false,
                 };
             }
-            return Ground::of_surface(SEA_LEVEL + b.surface);
+            return Ground {
+                dry_bed: b.dry_bed,
+                ..Ground::of_surface(SEA_LEVEL + b.surface)
+            };
         }
         Ground::of_surface(SEA_LEVEL + plane.div_euclid(256))
     }
@@ -3341,6 +3349,31 @@ pub(crate) mod tests {
                 }
             }
             eprintln!("{name}: {wet} wet columns of 324 at ({x}, {z})");
+        }
+    }
+
+    /// **Every level reads the one carved ground**: the top a level-k node draws
+    /// for a cell is the top the morph of the finer node reads as its parent
+    /// (`cell_surface_height`), on a tile with a river and its banks, on both worlds
+    /// (issue #354: spikes in flat ground when the parent was read from the plain).
+    #[test]
+    fn every_level_draws_the_cell_tops_the_morph_reads_beside_a_river() {
+        for (name, gen) in worlds() {
+            let (x, z) = places::river(&gen, 40.0).expect("a river by rule");
+            for step in [2, 4, 8] {
+                let extent = 16 * step;
+                let (x0, z0) = (x.div_euclid(extent) * extent, z.div_euclid(extent) * extent);
+                let ground = gen.node_ground(x0, z0, step);
+                let mut differ = 0;
+                for cz in 0..16 {
+                    for cx in 0..16 {
+                        let drawn = ground.tops[(cz * 16 + cx) as usize];
+                        let read = gen.cell_surface_height(x0 + cx * step, z0 + cz * step, step);
+                        differ += (drawn != read) as u32;
+                    }
+                }
+                assert_eq!(differ, 0, "{name}: step {step}: {differ} of 256 cells differ");
+            }
         }
     }
 

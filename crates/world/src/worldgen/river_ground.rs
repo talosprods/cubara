@@ -347,6 +347,8 @@ pub struct Blocks {
     /// is full in sixteenths (1 to 16); `None` for a column no river stands in.
     pub water: Option<(i32, u8)>,
     pub dir: u8,
+    /// The column lies in a dry bed: nothing grows in it.
+    pub dry_bed: bool,
 }
 
 /// [`Raised`] in blocks. The water's top block is the floor of its level and its
@@ -361,6 +363,7 @@ pub fn blocks(r: &Raised) -> Blocks {
             surface: floor,
             water: None,
             dir: 0,
+            dry_bed: r.dry_bed,
         },
         Some(h) => {
             let top = h.floor() as i32;
@@ -369,6 +372,7 @@ pub fn blocks(r: &Raised) -> Blocks {
                 surface: floor.min(top - 1),
                 water: Some((top, fill.min(16))),
                 dir: r.dir,
+                dry_bed: false,
             }
         }
     }
