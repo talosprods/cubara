@@ -6844,3 +6844,233 @@ The box the cull tests has been the node's grown to its trees since #334
 side. The metric has since been told the class apart, by drawing the same
 frame without the trees' instances (`flight::holes_in_the_ground`, #461:
 "a tree's outline, not counted").
+
+## §12 The land is grown from its rivers (blocks 3.3 and 3.4, [#348](../../issues/348), [#352](../../issues/352))
+
+**Designed, and tried outside the engine on 2026-12-15. Nothing of it is in the
+game yet.** The owner agreed with the direction that evening (*"klinkt opzich
+goed … denk dat je nu genoeg hebt om aan de slag te gaan"*). The numbers are
+the prototype's: [`worldgen/worldmap.rs`](worldgen/worldmap.rs), one file, no
+crates, not part of the build; seeds 1, 2 and 3; one thread of an Apple M3 that
+was busy with other work. What has not been tried says so.
+
+Where this section and `PROPOSAL_CLIMATE.md` §2.2a or the issues #350, #351,
+#353 and #354 differ, this section holds (§12.9 lists where).
+
+### 12.1 The idea
+
+The earlier design took the height from noise and let the water find its way
+down. Noise is full of pits: water stops in the first one, and the mountains do
+not look worn by water. So it is turned round.
+
+> **The height of a place is the cheapest climb from the sea to it, where a
+> step costs its length times how steep the land may be there.**
+
+One shortest-path search from every coast at once gives each place its height,
+the neighbour its water runs to (the way the climb came from) and, summed back
+down, how much land drains through it. Three things follow:
+
+- **No river can run uphill, stop or loop.**
+- **Both sides of a ridge agree on its height.** A ridge is where two climbs
+  meet, in one computation. Growing terrain from a river tree failed elsewhere
+  on exactly this point (`PROPOSAL_CLIMATE.md` §2.2a).
+- **It is the end state of uplift against erosion**, in which a river's slope
+  falls with the land it drains (about `area^-0.4`). The owner would like "a
+  whole geology through time" and feared it would be too much; this is where
+  that geology ends up, without simulating the time.
+
+### 12.2 What the owner asked for (2026-12-15)
+
+- An endless world, and for every 16³ chunk exactly what must be there, with as
+  little land around it loaded as possible.
+- Ranges tens of kilometres wide, rising from sea level; peaks kilometres high.
+  The highest mountain and the sea need not be reachable on day one.
+- Lakes above sea level. Inland seas and deep depressions below it, with or
+  without water or a river.
+- A river is **one line**, always goes down, and winds. Waterfalls are welcome;
+  it need not be navigable. A river nobody has touched must visibly flow the
+  right way; what the flow does to a player is decided later.
+- Humidity, temperature and height together decide what grows and how it looks.
+  Less rain means smaller rivers and lower lakes. A large river through a desert
+  makes a Nile landscape; a small one may dry up on the way.
+- Maps are made in the background and never forced into one frame.
+- Rock lies in layers that may run diagonally, with ores per layer: following
+  one layer gives one or two ores, digging straight gives a bit of everything.
+
+### 12.3 Four maps, each made from the one above it
+
+| Level | Holds | Node spacing | Region (64 × 64 nodes) | Margin: needed / used | One region |
+|---|---|---|---|---|---|
+| 0 | coasts, ranges, climate, trunk rivers | 16,384 blocks | 1,049 km | 24 / 32 nodes | 95 ms |
+| 1 | main valleys, large lakes, closed basins | 2,048 | 131 km | 20 / 24 | 17 ms |
+| 2 | side valleys, ridges | 256 | 16 km | 16 / 16 | 6.4 ms |
+| 3 | streams, slopes | 32 | 2 km | 16 / 16 | 5.7 ms |
+
+1. **Nodes** are a jittered grid with eight neighbours, and one diagonal per
+   square (chosen by hash), so no two rivers can cross.
+2. **A level climbs from its parent's rivers**: from their lines, at their
+   heights, and from the sea, the lakes and the floors of closed basins. A cell
+   a parent river crosses takes the point where the lowest river leaves it.
+3. **The land gets steeper per level** (×2 to ×3.3), so a finer level never
+   finds a way that undercuts its parent's river.
+4. **A region is a pure function** of the seed, its parent regions and a fixed
+   margin (§3). "Needed" is the margin from which the same nodes, computed from
+   two windows, no longer differ.
+5. **Heights are integers**: the search key is the height in 1/256 block, then
+   the path length, then a hash. Positions and steepness are floats with
+   `+ − × /`, `sqrt` and `floor` only.
+6. **Regions are made on background workers**, ahead of the way the player
+   moves and nearest first; a frame never waits for one. The cache is an
+   accelerator only (§3). Estimate, from the costs above and the distances of
+   §12.7: a cold start over the whole 262 km of view is about 800 regions, 5.4 s
+   of one thread and 66 MB (82 kB a region once packed).
+
+### 12.4 Steepness: plains, ranges, plateaus, volcanoes
+
+- One smooth field decides land or sea. Others decide how steep the land may
+  be: plain, old range, young range, or the edge of a plateau (a steep ring with
+  flat land inside). The prototype's values are its `PLAIN`, `OLD`, `YOUNG` and
+  `BAND` tables.
+- The steepness is multiplied by `area^-0.406`, with a floor per level. The area
+  is only known after a climb, so each level climbs twice.
+- **The height never reads the climate.** It uses the plain upstream area, not
+  the water. So the climate may read the height (colder with height, drier
+  behind a range) without a circle.
+- *Not tried:* a volcano is a disc in which the steepness grows toward the
+  middle. The climb then makes the cone and its radial streams by itself, and
+  the crater is a small closed basin (§12.6) on top.
+
+### 12.5 The rock is read during the climb (not tried)
+
+This is the answer to the prototype's clearest fault: ridges of the same size
+and spacing everywhere, and no cliffs.
+
+- Rock is a stack of layers, each with a thickness and a hardness. The stack
+  lies flat under plains and is tilted or folded where ranges rose. The rock at
+  any `(x, y, z)` is a pure function of the seed.
+- The climb runs from low to high. When it takes a step, the height there is
+  known, and so is the rock. **The steepness of a step is its class times the
+  hardness of the rock at that height.** A hard layer becomes a cliff, a soft
+  one a bench, and a river crossing a hard layer gets a gorge or a waterfall.
+- **It stays exact.** Along one step the slope depends only on the place and the
+  height, so two climbs that enter it at different heights never cross: the
+  lowest to arrive stays the lowest, which is all the search needs. The step is
+  cut where it passes from one layer into the next, not at fixed distances, and
+  rounded one way, so this holds in integers too.
+- **Faults** are long thin lines of weak rock. Rivers will follow them, which
+  breaks up the even spacing.
+- **Ores belong to layers.** A valley cuts through the stack, so a gorge shows
+  which layer lies where. Which ores, in which rock, is the owner's (§12.10).
+
+### 12.6 Water
+
+- **Size.** Every node adds its area times a runoff that follows from humidity
+  and temperature. A river's water is the sum down the tree, less what it loses
+  in dry land. Its width follows from the water, its valley from the area.
+- **Dry land.** A river that has lost its water ends there and does not start
+  again without a tributary. Its valley goes on as a dry bed, so following it
+  still leads to the sea or a basin (approved by the owner, 2026-12-15).
+- **Flow.** Every river column holds the direction the water runs in and its
+  height in sixteenths of a block. The surface lies in steps: a level stretch,
+  then a block down, sloping over the last blocks before the step. The vertex
+  format has room for both (`drop_16ths`, and `flow_dir` reserved for
+  [#347](../../issues/347)). Where the bed is too steep for that, the step is a
+  waterfall.
+- **Lakes** are areas on the route where climbing costs nothing, so a lake takes
+  the height of its outlet and the river goes on from there.
+- **Closed basins** are extra starting points inland, with their own height.
+  Afterwards the inside of their catchment is lowered by a function that keeps
+  the order of heights and leaves the rim alone: the rivers still run down to
+  the floor, the sea cannot run in, and the floor may lie far below it. The
+  water level follows from what flows in against what evaporates, so a basin is
+  full, half full, or a dry salt flat.
+- **Below sea level is no longer the same as under water.** Only the column
+  record (§2) says where water stands. Two places in `worldgen.rs` assume
+  otherwise today: `WorldGen::water_top` decides from the surface's height alone,
+  and `HIGHEST_WATER` is `SEA_LEVEL`, which a mountain lake breaks.
+- **Moisture** is the larger of the humidity and the nearness of water, less the
+  height above that water. A river in a desert gets a green strip on its valley
+  floor that stops where the land rises.
+
+![A large river through a desert, 64 km wide](images/world/desert-river-64km.jpg)
+
+### 12.7 Blocks and the far terrain
+
+- The ground of a block column climbs from the river lines near it: 0.2 ms for
+  a 16 × 16 tile. The banks are above the water by construction, so no levees
+  are needed. One bank in 10,195 was not, which is a defect to fix.
+- Detail under 32 blocks comes from the rock (ledges, scree) and fades to
+  nothing at the water's edge. Caves and overhangs stay separate 3D work.
+- **How far each level reaches.** The far terrain can only afford the coarse
+  levels far away, and §9 asks for one ground at every distance. The mean of the
+  finer level lies above the coarse node, by as much as its streams climb inside
+  the cell, and **one factor per level says by how much**, in plains and in young
+  mountains alike: `rise = f × steepness of the finer level × spacing of the
+  coarser one`, with `f` = 0.138, 0.165 and 0.185 for levels 0, 1 and 2
+  (`worldmap rise 1`; 23,500 cells). A coarse level is drawn with that rise added.
+  What is left is how far one cell is off its own mean:
+
+  | In young ranges, blocks | Rise (median) | Left over: median / 90% / 99% | The 90% is under a pixel beyond |
+  |---|---|---|---|
+  | level 2 instead of 3 | 31 | 11 / 32 / 57 | 30 km |
+  | level 1 instead of 2 | 109 | 36 / 93 / 166 | 87 km |
+  | level 0 instead of 1 | 178 | 162 / 306 / 388 | 286 km: never, the view ends at 262 |
+
+  (A pixel at 1080 rows and 60 degrees is 0.00107 of the distance.) So level 3 is
+  used out to 30 km, level 2 to 90 km and level 1 beyond; level 0 only feeds level
+  1. *Not measured:* this compares single nodes; a surface drawn between them may
+  do better. It needs the same slow-flight check as every other change of level.
+
+### 12.8 What the prototype showed
+
+![1,000 km](images/world/1000km.jpg)
+![128 km: a range on the coast and the river behind it](images/world/128km.jpg)
+
+| Check | Result |
+|---|---|
+| Downhill | 943,358 land nodes: 0 uphill, 0 stuck, 0 loops; 96–98% end in the sea, the rest in closed basins |
+| Locality | no difference from the margins in §12.3; 12,800 columns on cell borders all equal |
+| Undercut | level 1: 35 of 52,027 river nodes, 3 of them by more than 4 blocks, at the coast; levels 2 and 3: 0 of 593,096 |
+| One line | 120 rivers dry up, 0 start again without a tributary |
+| Basins | 156 with a floor below the sea (deepest −246): 0 connected to it below sea level; 2 have a way in 3 and 5 blocks under their rim |
+| Longest river | 361 km; height every 40 km: 1161, 87, 71, 55, 42, 31, 25, 19, 7, 0 |
+| Highest peak | 2,299, 3,270 and 2,075 blocks on the three seeds |
+
+![16 km of mountains: every ridge about the same size](images/world/16km.jpg)
+
+**Its known faults:** ridges of one size (§12.5); soft slopes up close, since
+nothing is finer than 32 blocks; ranges are single curved ribbons; the green
+strip has holes; a basin looks like a crater; half-full lakes are too small at
+level 2, because their level is set at level 1; inland seas never came up, so
+that rule is untested. Two shortcuts cannot stay in an endless world: the tables
+of inland seas and plateaus cover ±4,700 km only (make them a function of their
+cell), and the sea share is found by sampling (make it a constant).
+
+### 12.9 What this changes in the issues
+
+| Issue | No longer holds | Stays |
+|---|---|---|
+| #349 | nothing: it comes first | all of it |
+| #350 | 1–3: height from continentalness, the drainage potential, dropping octaves per footprint | 4–8 (bounds now come from the regions), and the sea share question |
+| #351 | 1–3 and 6: belts, plinth and `smooth_max` as heights. They become steepness | volcanoes, islands and the cap, in the form of §12.4 |
+| #353 | 1–4 and 6: potential, receivers, sources, beds and lakes by flooding | 5, 7, 8 and 9: curved lines, the query, regions and cache, floats |
+| #354 | 2, 4 and 6: carving, levees, lake masks | 1, 3, 5 and 7–10 |
+| #361 | its place in the order: temperature and humidity are needed as soon as rivers are | its rules |
+
+An issue's text is brought in line with this section before its block starts.
+
+### 12.10 Open, and the owner's
+
+How much of the world is sea (proposed: 45%); how dense the rivers are; how far
+the coast is from the start; which ores there are and in which rock; what a
+volcano is (#351); and whether water that flows when somebody digs (block 3.2)
+comes before or after this (proposed: after).
+
+### 12.11 Pinned by tests when it is built
+
+Each as a property over several seeds, and each seen to fail once: the same
+nodes from two windows; every river node lower than the one above it; no land
+beside a river lower than its water; a dried-up river does not restart; no basin
+floor connected to the sea below its rim; a cold cache and one warmed from far
+away agree bit for bit, on every platform; and the cost of a region and of a
+chunk as rows of `--bench worldgen`.

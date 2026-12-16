@@ -596,8 +596,7 @@ against 509, CPU/frame 0.961 against 0.950 ms (one run each, not repeated). The 
   ground that comes up into its rows from below (82 open columns in the CPU proof, 0 px on any slow flight); 64 bytes a
   top instead of 88; `COLUMN_COST` and the "88 bytes per rising top" counts are upper bounds, not measured again; a late
   node's grown box at the frustum's edge has no test.
-- **#512 (#478), the far terrain standing in late, is not started on main.** A draft exists (rule and wiring, no
-  slow-machine flight, `restand` untested, a quad of 32 over the strip two levels short of exact); it is not landed.
+- **#512 (#478), the far terrain standing in late**, landed after this closeout: see "The evening of 2026-12-15" below.
 
 *#486, depth tie and the slide (§9.17)*
 
@@ -632,10 +631,8 @@ against 509, CPU/frame 0.961 against 0.950 ms (one run each, not repeated). The 
 
 *#513 and #507, water (§9.23, §9.27)*
 
-- **Under water the view is as decision 5 builds it, and it does not look right:** a pale fog in which the bed under the eye
-  is nearly gone, because haze is per vertex and a merged quad is wider than the sight distance. Two levers exist and neither
-  was pulled: a thinner haze (`UNDER_WATER_REMAINDER`, chosen, not derived) and haze per fragment while the eye is in water
-  (a second set of pipelines). The goldens pin the view as built. The owner's call.
+- The view under water as decision 5 built it did not look right. The owner chose another from images on 2026-12-15, and
+  #516 built it (below).
 - The far terrain drew no water when this landed; it does since #342 (`docs/PHASE3_ARCHITECTURE.md` §9.29), and the test that
   compares the trees' mean colour where the voxels end has its water back on both sides.
 - Water takes no part in the distance morph: where the ground under a shore morphs, the water's edge does not.
@@ -674,7 +671,6 @@ against 509, CPU/frame 0.961 against 0.950 ms (one run each, not repeated). The 
 
 - **#502-#505, the Windows-only stutter measurements, are parked** (they need the Windows laptop, which was off).
 - **#469 is not proven closed beyond the sweeps**: #511 sealed the third eye of it, and no test shows a fourth does not exist.
-- **#512 (#478): see above, not started.**
 
 *The owner's, not changed by anyone*
 
@@ -683,8 +679,8 @@ against 509, CPU/frame 0.961 against 0.950 ms (one run each, not repeated). The 
 - **#493**, the soil colour (chosen 2026-12-15: `#68442c`, baked into `soil.png` and `grass_side.png`; `--dirt-color` stays as a diagnostic).
 - **#486's choice**: the slide stays on at 250 ms by the direction of 2026-12-14 (with the depth rule it is 3.8x better in the
   base arm, 3.1x for late swaps, 1.2x on time); `--swap-fade-ms 0` swaps at once for an A/B. His to confirm or reverse.
-- **#422's images** are still waiting for him to look at them.
-- The look under water, and the goldens the water changed (approved to re-record on 2026-12-14; the 14 are listed in #513).
+- **#422**: he looked on 2026-12-15 ("bergen in de verte zijn denk wel goed") and it is closed.
+- The goldens the water changed were approved to re-record on 2026-12-14; the 14 are listed in #513.
 
 **What the engine work did not catch, and what it learned**
 
@@ -696,6 +692,42 @@ against 509, CPU/frame 0.961 against 0.950 ms (one run each, not repeated). The 
   #510.
 - CI ran into GitHub's macOS capacity from 2026-12-08: jobs were cancelled after 15 minutes without a runner, some PRs needed up to three reruns, and
   #509 moved `rustfmt` to Linux.
+
+### Recorded, 2026-12-15 — the evening after the closeout
+
+The owner answered what was waiting for him, and the work that followed from it landed the same night.
+
+| PR | What | Part of |
+|---|---|---|
+| #512 | A far patch standing in for something finer stands on that thing's envelope, so nothing shows through it however slowly the voxels load. The ten times slowed low flight went from 15 flickering frames, 14 frames with a hole and 5 stale ones to none; at most 36 patches start on one frame; `PHASE3` §9.28 | #478 |
+| #515 | Water to the horizon: a far quad over water is drawn as water, at the height and colour of the voxels'; 4 goldens re-recorded, 1 added; §9.29 | #342 (3.1d) |
+| #516 | The view under water as the owner chose it: haze per fragment, 48 blocks of sight, a blue that deepens with the eye's depth, the same for sky and far terrain; 2 goldens re-recorded; §9.27 | #341, decision 7 |
+| #517 | The soil is `#68442c`; 1 golden re-recorded | #493 |
+
+**Measured together on the M3** (`BENCHMARKS.md` ¹³¹): the gate is met at Medium in all three runs, ground 1,030, hill 1,007
+and flight 4,220 FPS against 1,023 / 1,005 / 4,150 for main without them, in the same window. The hill eye has 0.7% to
+spare. The bench's jump of 5 km and back also found a hole near the camera in #512, which no test had shown: a patch
+standing in was raised over ground that belongs to the voxels. It was repaired, with two tests, before anything landed.
+
+**What he decided**
+
+- The view under water: the candidate with the most sight, "a bit bluer". No grass belongs under water; that comes with the
+  world generation, and so do the trees that stand on pond beds today.
+- The soil: halfway between two candidates. The grass green is still "a bit highlighter"; that waits for the textures.
+- The far mountains are good as they are (#422, closed).
+- **The world is grown from its rivers.** He agreed with the direction, added climate, deep basins, rock layers with ores and
+  maps made in the background, and saw a first set of maps. `PHASE3` §12 is the design; blocks 3.3 and 3.4 follow it. What is
+  still his to choose is listed in §12.10.
+
+**Left open by these four**
+
+- #512: 36 starts on a frame cost about 1.4 ms on the M3, over the 1 ms aimed for. The way under it (the worker meshes the
+  stand-in) is in §9.28 and not built.
+- #515: no picture shows one lake crossing from voxels into far terrain; the count of water faces at the gate eyes was not run;
+  the default world has ponds and one lake, no sea.
+- #516: fog at a moving edge (#491) is left out while the eye is under water, because its slot carries the depth; four more
+  pipelines are built at start-up.
+- #465, a jump of 1 to 2 km: a first version exists on `fix/465-short-jump`, never built or run.
 
 ### Recorded, 2026-09-18 — the owner's starting shape for the pause menu
 
