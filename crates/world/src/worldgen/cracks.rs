@@ -23,11 +23,6 @@
 
 use super::SEA_LEVEL;
 
-pub(super) fn mutant() -> u32 {
-    static M: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *M.get_or_init(|| std::env::var("CRACK_MUT").ok().and_then(|v| v.parse().ok()).unwrap_or(0))
-}
-
 // ---- The numbers. All of them *chosen, not derived* (the lead's, 2026-12-16,
 // from the prototype that drew them), in one block so that one reads them
 // together.
@@ -96,9 +91,6 @@ const SMOOTH_FLOOR: f64 = 0.5;
 /// its widest half width, blocks: what a query looks out to (verified by
 /// `cracks_stay_within_reach`).
 const REACH: i32 = 330;
-fn reach() -> i32 {
-    if mutant() == 11 { 100 } else { REACH }
-}
 /// Dry: the ground must stand this far over the sea for a crack to cut it.
 pub(super) const ABOVE_SEA: i32 = 12;
 /// Dry: the floor is never under the sea's level plus this.
@@ -299,7 +291,7 @@ fn arm(
     while travelled < length - 1e-9 {
         let hs = |tag: i64| h(seed, [tag, key[0], key[1], key[2], key[3] * 64 + s]);
         let run = (RUN.0 + RUN.1 * hs(14)).min(length - travelled);
-        let lean = if mutant() == 4 { 0.0 } else { LEAN.0 + LEAN.1 * hs(15) };
+        let lean = LEAN.0 + LEAN.1 * hs(15);
         if hs(16) < SIDE_CHANGE {
             side = -side;
         }
@@ -317,7 +309,7 @@ fn arm(
         out.push(Point {
             x,
             z,
-            half: if mutant() == 3 { start.half * (PINCH.0 + PINCH.1 * hs(17)) * narrow } else { (start.half * (PINCH.0 + PINCH.1 * hs(17)) * narrow).max(MIN_HALF_WIDTH) },
+            half: (start.half * (PINCH.0 + PINCH.1 * hs(17)) * narrow).max(MIN_HALF_WIDTH),
             depth: start.depth * f,
         });
         s += 1;
@@ -379,7 +371,7 @@ fn set_of(seed: u64, ci: i64, cj: i64, (cx, cz): (f64, f64)) -> Vec<Crack> {
                 .skip(1),
         );
         // Side cracks: from a corner in the middle 60%, to one side.
-        if w0 > SIDE_FROM && mutant() != 5 {
+        if w0 > SIDE_FROM {
             let count = 1 + (h(seed, [20, ci, cj, k]) < SECOND_SIDE) as i64;
             for m in 0..count {
                 let hs = |tag: i64| h(seed, [tag, ci, cj, k, m]);
@@ -403,7 +395,7 @@ fn set_of(seed: u64, ci: i64, cj: i64, (cx, cz): (f64, f64)) -> Vec<Crack> {
             }
         }
         // A fork: the last run of one end splits in two thin ones.
-        if h(seed, [25, ci, cj, k]) < FORK_SHARE && mutant() != 6 {
+        if h(seed, [25, ci, cj, k]) < FORK_SHARE {
             let at_front = h(seed, [26, ci, cj, k]) < 0.5;
             let (from, d) = if at_front {
                 (pts[1], {
@@ -454,13 +446,13 @@ impl Cracks {
     pub(crate) fn over(seed: u64, min: [i32; 2], max: [i32; 2]) -> Self {
         let mut cracks = Vec::new();
         let cell = |v: i32, by: i32| i64::from((v + by).div_euclid(CELL));
-        for cj in cell(min[1], -reach())..=cell(max[1], reach()) {
-            for ci in cell(min[0], -reach())..=cell(max[0], reach()) {
+        for cj in cell(min[1], -REACH)..=cell(max[1], REACH) {
+            for ci in cell(min[0], -REACH)..=cell(max[0], REACH) {
                 let Some((cx, cz)) = set_middle(seed, ci, cj) else {
                     continue;
                 };
                 // The set's middle must be within reach of the area at all.
-                let r = f64::from(reach());
+                let r = f64::from(REACH);
                 if cx < f64::from(min[0]) - r
                     || cx > f64::from(max[0]) + r
                     || cz < f64::from(min[1]) - r
@@ -507,7 +499,7 @@ impl Cracks {
     /// column a crack reaches: how far the nearest wet river's edge is, blocks
     /// (`f64::MAX` if none), `0` or less for water in the column itself.
     pub(crate) fn floor(&self, x: i32, z: i32, surface: i32, river_near: &dyn Fn() -> f64) -> i32 {
-        if self.cracks.is_empty() || mutant() == 8 || surface < SEA_LEVEL + if mutant() == 9 { 0 } else { ABOVE_SEA } {
+        if self.cracks.is_empty() || surface < SEA_LEVEL + ABOVE_SEA {
             return surface;
         }
         let (px, pz) = (f64::from(x) + 0.5, f64::from(z) + 0.5);
@@ -535,7 +527,7 @@ impl Cracks {
             let rough = 0.9 + 0.2 * h(self.seed, [32, i64::from(x), i64::from(z)]);
             let wall = ((q - SMOOTH_FLOOR) / (1.0 - SMOOTH_FLOOR)).clamp(0.0, 1.0);
             let mut here = depth * (1.0 - q2 * q2) * (1.0 + (rough - 1.0) * wall);
-            if q > LEDGE_FROM && mutant() != 7 {
+            if q > LEDGE_FROM {
                 // The outer quarter of a wall stops short, by a hash that holds
                 // over a few blocks of length and differs by side: ledges.
                 let long = LEDGE_LENGTH.0
@@ -547,7 +539,7 @@ impl Cracks {
                 here = here.min(depth * reach);
             }
             let scale = *dry.get_or_insert_with(|| {
-                if mutant() == 10 { 1.0 } else { ((river_near() - RIVER_CLEAR) / (RIVER_FULL - RIVER_CLEAR)).clamp(0.0, 1.0) }
+                ((river_near() - RIVER_CLEAR) / (RIVER_FULL - RIVER_CLEAR)).clamp(0.0, 1.0)
             });
             cut = cut.max(here * scale);
         }

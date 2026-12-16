@@ -49,7 +49,7 @@ impl WorldGen {
     /// and never [`cave_at`](Self::cave_at) alone. The roof is compared
     /// first, so no noise is asked for a surface block or the rows under it.
     pub(super) fn cave_in(&self, x: i32, y: i32, z: i32, surface: i32) -> bool {
-        y <= surface - if super::cracks::mutant() == 1 { 0 } else { CAVE_ROOF } && self.cave_at(x, y, z)
+        y <= surface - CAVE_ROOF && self.cave_at(x, y, z)
     }
 
     /// Whether the block at `(x, y, z)` is cave: where the cave noise
