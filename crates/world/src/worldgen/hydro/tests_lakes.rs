@@ -364,7 +364,9 @@ fn the_water_of_a_lake_goes_out_by_its_outlets() {
 /// that level at a time, and the level above takes its water from the one above
 /// that: the edge of level 1, 2,048 blocks, counts on levels 2 and 3). Returns how many
 /// joins were looked at and those where it falls more.
-fn falls(h: &Hydro, c: [f64; 2], half: f64, q: i32) -> (usize, Vec<(u8, i64, i64, i64, i64)>) {
+type Fall = (u8, i64, i64, i64, i64);
+
+fn falls(h: &Hydro, c: [f64; 2], half: f64, q: i32) -> (usize, Vec<Fall>) {
     use std::collections::BTreeMap;
     let mut out = Near::default();
     let e = half + 1000.0;
