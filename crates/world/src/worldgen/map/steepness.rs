@@ -12,7 +12,7 @@ use std::sync::{Mutex, OnceLock};
 use super::gradient::{clamp01, gradient_noise};
 use super::hashing::{hash, hi01, lo01};
 use super::land::LandField;
-use super::rock::{fold_tilt, Stack};
+use super::rock::{fault, fold_tilt, Stack};
 
 /// What the climb asks of the land. A pure function of the seed it was made
 /// for and the place; shared between workers.
@@ -459,11 +459,18 @@ impl Steepness for RangeSteepness {
 
     fn node(&self, near: &RangeNear, level: usize, x: f64, z: f64, coast: f64) -> (f64, i32) {
         let r = self.relief(near, x, z);
-        let tilt = match self.rock {
-            Some(_) if level >= 2 => (fold_tilt(self.seed, x, z, r.0, r.1) * 256.0).floor() as i32,
-            _ => 0,
-        };
-        (Self::steep_of(level, coast, r), tilt)
+        let steep = Self::steep_of(level, coast, r);
+        match self.rock {
+            Some(ref stack) if level >= 2 => {
+                let (fac, throw) = fault(self.seed, x, z, super::SPACING[level]);
+                // (The proof stack leaves the steepness alone: it proves the
+                // machinery, and a fault's factor is not machinery.)
+                let fac = if stack.is_uniform() { 1.0 } else { fac };
+                let tilt = fold_tilt(self.seed, x, z, r.0, r.1) + throw;
+                (steep * fac, (tilt * 256.0).floor() as i32)
+            }
+            _ => (steep, 0),
+        }
     }
 
     fn rock(&self) -> Option<&Stack> {

@@ -15,7 +15,8 @@
 //! (the draft of the prototype is the source of the constants).
 
 use super::gradient::gradient_noise;
-use super::hashing::hash;
+use super::gradient::clamp01;
+use super::hashing::{hash, hi01, lo01};
 
 /// Where the table of layers starts and ends, in 1/256 block; beyond it the
 /// rock is uniform (a layer of hardness 1).
@@ -156,6 +157,11 @@ impl Stack {
         h.max(tilt + self.rinv(self.r(h - tilt) + (cost << 16)))
     }
 
+    /// Whether every layer has hardness 1 (the proof stack).
+    pub fn is_uniform(&self) -> bool {
+        self.inv.iter().all(|&i| i == ONE)
+    }
+
     pub fn layers(&self) -> usize {
         self.inv.len()
     }
@@ -259,6 +265,25 @@ mod tests {
     }
 
     #[test]
+    fn faults_are_a_pure_function_that_exists_and_stays_in_bounds() {
+        let (mut near, mut total, mut worst_throw) = (0, 0, 0.0f64);
+        for k in 0..20_000i64 {
+            let x = (hash(8, k, 0) % 400_000) as f64 - 200_000.0;
+            let z = (hash(8, k, 1) % 400_000) as f64 - 200_000.0;
+            let (fac, throw) = fault(1000, x, z, 256.0);
+            assert_eq!((fac, throw), fault(1000, x, z, 256.0));
+            assert!((0.3 - 1e-12..=1.0).contains(&fac), "factor {fac}");
+            total += 1;
+            near += (fac < 0.999) as i32;
+            worst_throw = worst_throw.max(throw.abs());
+        }
+        // Lines are thin: a few percent of the places lie beside one.
+        assert!(near > 100 && near * 5 < total, "{near} of {total} places beside a fault");
+        assert!(worst_throw <= 300.0, "throw {worst_throw}");
+        assert!(worst_throw > 20.0, "no fault throws the stack: {worst_throw}");
+    }
+
+    #[test]
     fn the_table_is_the_same_on_every_system() {
         // Pinned: a change here changes the rock of every seed.
         let s = Stack::new(1000, false);
@@ -294,4 +319,55 @@ pub fn fold_tilt(seed: u64, x: f64, z: f64, m: f64, age: f64) -> f64 {
     m * (0.3 + 0.7 * age)
         * (1300.0 * gradient_noise(s + 605, rx / 7000.0, rz / 7000.0)
             + 450.0 * gradient_noise(s + 606, wx / 2800.0, wz / 2800.0))
+}
+
+/// The prototype's smoothstep.
+fn smooth(x: f64) -> f64 {
+    let t = clamp01(x);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Faults: long thin lines, a pure function of the 30 km cell they start in (no
+/// state, no lock: nine cells of a few hashes each). At a place in blocks, with
+/// the node spacing of the level `node` (blocks), the factor on the steepness
+/// (0.3 to 0.5 beside a line, else 1) and the throw of the stack across it
+/// (blocks, 50 to 300, fading to 0 at both ends and with distance).
+///
+/// The direction of a line is a hashed vector made unit with a square root, not
+/// an angle: no trigonometry in the simulation (§3).
+pub fn fault(seed: u64, x: f64, z: f64, node: f64) -> (f64, f64) {
+    const CELL: f64 = 30_000.0;
+    let (ci, cj) = ((x / CELL).floor() as i64, (z / CELL).floor() as i64);
+    let (mut fac, mut throw) = (1.0f64, 0.0f64);
+    for j in cj - 1..=cj + 1 {
+        for i in ci - 1..=ci + 1 {
+            let h = hash(seed + 640, i, j);
+            if lo01(h) >= 0.6 {
+                continue;
+            }
+            let h2 = hash(seed + 641, i, j);
+            let (sx, sz) = ((i as f64 + lo01(h2)) * CELL, (j as f64 + hi01(h2)) * CELL);
+            let (vx, vz) = (2.0 * hi01(h) - 1.0, 2.0 * lo01(hash(seed + 647, i, j)) - 1.0);
+            let norm = (vx * vx + vz * vz).sqrt().max(1e-9);
+            let (ux, uz) = (vx / norm, vz / norm);
+            let len = 12_000.0 + 33_000.0 * lo01(hash(seed + 642, i, j));
+            let (px, pz) = (x - sx, z - sz);
+            let t = (px * ux + pz * uz) / len;
+            if !(-0.05..=1.05).contains(&t) {
+                continue;
+            }
+            // Signed distance to the line, which bends.
+            let sd = px * uz - pz * ux
+                + 900.0 * gradient_noise(seed + 645, x / 4200.0, z / 4200.0)
+                + 250.0 * gradient_noise(seed + 646, x / 1300.0, z / 1300.0);
+            let d = sd.abs();
+            let wd = 220.0f64.max(0.6 * node);
+            let taper = smooth(t.min(1.0 - t) * 5.0);
+            let f = 0.3 + 0.2 * lo01(hash(seed + 643, i, j));
+            fac = fac.min(1.0 - (1.0 - f) * smooth(1.0 - d / wd) * taper);
+            let amp = 50.0 + 250.0 * lo01(hash(seed + 644, i, j));
+            throw += amp * taper * (smooth((sd + 25.0) / 50.0) - 0.5) * smooth(1.0 - d / 1500.0);
+        }
+    }
+    (fac, throw)
 }

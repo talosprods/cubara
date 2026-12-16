@@ -133,3 +133,23 @@ fn a_window_of_12_nodes_is_not_enough_with_rock() {
     eprintln!("regions that a window of 12 gets wrong, map levels 2 and 3: {differed:?}");
     assert!(differed[0] > 0 && differed[1] > 0, "{differed:?}");
 }
+
+/// Which margin the faults need on map level 3: the regions of the mountains,
+/// built from windows of 24 to 48 nodes and compared with one of 56.
+#[test]
+#[ignore = "an experiment: prints the margin the faults need"]
+fn what_margin_the_faults_need() {
+    for seed in SEEDS {
+        let mut b = rocky(seed);
+        for level in [2usize, 3] {
+            for (rx, rz) in mountain_regions(seed, level, 6) {
+                let want = b.build(level, rx, rz, 56).to_bytes();
+                let wrong: Vec<usize> = [16usize, 20, 24, 28, 32, 40, 48]
+                    .into_iter()
+                    .filter(|&m| b.build(level, rx, rz, m).to_bytes() != want)
+                    .collect();
+                eprintln!("seed {seed} level {level} region {rx} {rz}: windows that differ {wrong:?}");
+            }
+        }
+    }
+}
