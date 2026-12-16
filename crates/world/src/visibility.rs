@@ -1393,8 +1393,8 @@ mod tests {
             .into_iter()
             .collect();
         let outside = ChunkCoord::new(camera.x + 40, camera.y, camera.z);
-        assert!(search(outside, &nodes, |_| Some(ROCK)).open_to_sky);
-        assert!(search(camera, &HashSet::new(), |_| Some(ROCK)).open_to_sky);
+        assert!(search(outside, &nodes, |_| Some(ROCK), |_| false).open_to_sky);
+        assert!(search(camera, &HashSet::new(), |_| Some(ROCK), |_| false).open_to_sky);
     }
 
     /// A cavern spanning two levels of detail, with rock all round it, is
