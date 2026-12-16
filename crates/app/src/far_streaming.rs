@@ -5970,18 +5970,10 @@ mod tests {
     /// steepest ground near the highest peak; every block column of all
     /// four sides.
     ///
-    /// **Over dry ground every column closes. Under the sea a column may
-    /// not** (#350): the skirt hangs `4 * quad + error` below the far
-    /// terrain's own top, and where the voxels' ground lies deeper than that
-    /// -- a seabed, where the far terrain's top stands up to 24 blocks above
-    /// the cell's (5,456 of 208,896 columns, at three of the twelve stands,
-    /// all with the far top under `SEA_LEVEL`) -- the opening lies wholly
-    /// under the water. From above the water is opaque and from under it is
-    /// a haze: `flight::tests::the_seam_over_a_seabed_can_be_seen_or_not`
-    /// draws the worst stand and a coast stand into magenta from three eyes
-    /// toward each side and finds none in the views from under or over it.
-    /// Closing it would take a skirt as deep as the deepest seabed on
-    /// every side of every box, dry or not.
+    /// Over water both sides are compared at the water, because neither the
+    /// far terrain nor an eye above it has a seabed there. (The seam was
+    /// also looked at from 60 over, 400 over and 5 under the surface at two
+    /// places, drawn into a colour that occurs nowhere: no pixel of nothing.)
     #[test]
     fn the_far_terrain_closes_the_seam_to_the_voxels_on_every_side() {
         use cubara_render::far::{hidden_height, lowest_over, patch_box, place, QUAD_INDICES};
@@ -6010,7 +6002,6 @@ mod tests {
         ];
         let (mut columns, mut needed, mut skirted) = (0usize, 0usize, 0usize);
         let mut open: Vec<String> = Vec::new();
-        let mut under_the_sea: Vec<String> = Vec::new();
         // The gate's screen and the owner's fullscreen one: the far quads at
         // the box's side are sized by the screen's rows.
         for ((sx, sz), rows) in stands.into_iter().flat_map(|s| [(s, 1080), (s, 1846)]) {
@@ -6096,13 +6087,14 @@ mod tests {
                 let top = ys.iter().copied().fold(f32::MIN, f32::max);
                 (!ys.is_empty()).then_some((foot, top))
             };
-            // The far terrain's top over a column, from the patch holding it.
+            // Where the far terrain stands over a column (its water, else its
+            // top), from the patch holding it.
             let far_top = |x: i64, z: i64| {
                 patches.iter().find_map(|p| {
                     let [ox, oz] = p.key.origin();
                     let (q, n) = (p.key.quad(), p.key.size());
                     ((ox..ox + n).contains(&x) && (oz..oz + n).contains(&z))
-                        .then(|| p.top(((x - ox) / q) as i32, ((z - oz) / q) as i32))
+                        .then(|| p.stands(((x - ox) / q) as i32, ((z - oz) / q) as i32).0)
                 })
             };
             for (side, axis, at, inward) in [
@@ -6125,7 +6117,15 @@ mod tests {
                     } else {
                         (a, inside, a, outside)
                     };
-                    let voxels = edge_cell_top(&world, ix as i32, iz as i32);
+                    // What is drawn, not the ground under it: the voxels'
+                    // top or their water's, the far terrain's quad where it
+                    // stands (`PatchHeights::stands`: water, else its top).
+                    let voxels = {
+                        let ground = edge_cell_top(&world, ix as i32, iz as i32);
+                        gen.column(ix as i32, iz as i32)
+                            .water_top
+                            .map_or(ground, |w| ground.max(w))
+                    };
                     let far = far_top(ox, oz).expect("the far terrain reaches the box");
                     columns += 1;
                     if far <= voxels {
@@ -6147,17 +6147,7 @@ mod tests {
                         }
                     }
                     if reach > voxels as f32 {
-                        // Over a seabed the far terrain stands under the sea
-                        // (`far` is under `SEA_LEVEL`, and `reach` is never
-                        // above `far`): the opening lies wholly under the
-                        // water, which is opaque from above and a haze from
-                        // under. Counted on its own, see below.
-                        let list = if far < cubara_world::SEA_LEVEL {
-                            &mut under_the_sea
-                        } else {
-                            &mut open
-                        };
-                        list.push(format!(
+                        open.push(format!(
                             "stand ({sx}, {sz}) at {rows} rows, side {side}, column {a} ({} from the \
                              corner): the far terrain stands at {far} outside and the voxels at \
                              {voxels} inside, but the faces on the side reach down only to {reach}",
@@ -6177,20 +6167,9 @@ mod tests {
         for o in open.iter().take(20) {
             println!("OPEN {o}");
         }
-        let mut by_stand: std::collections::BTreeMap<String, usize> = Default::default();
-        for o in open.iter().chain(&under_the_sea) {
-            *by_stand
-                .entry(o.split(" side").next().unwrap().to_string())
-                .or_default() += 1;
-        }
-        println!(
-            "{} open columns on dry ground, {} under the sea; by stand: {by_stand:?}",
-            open.len(),
-            under_the_sea.len()
-        );
         assert!(
             open.is_empty(),
-            "{} columns of the seam are open over dry ground",
+            "{} columns of the seam are open",
             open.len()
         );
         // Not vacuous: the join had work to do, and the skirt did some of it.

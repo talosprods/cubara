@@ -126,10 +126,12 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // **the world changed again, on purpose**: the maps' land, with the mix
 // `CONTINENT_SEED_MIX`, and a spawn that is the gentlest of the nearest land
 // points, not the first. The script starts at that spawn on the ground (it
-// is `world_spawn`'s), so it is not stuck in rock: every station still runs
-// (`every_station_of_the_loop_actually_ran` passes) -- the logs are felled,
-// the planks, bench, furnace and pick are made, the ore is smelted and the
-// damage is taken.
+// is `world_spawn`'s): it starts at (0.5, 52, 768.5) and ends at (-16.5,
+// 53.6, 795.5), so it is not stuck in rock, and
+// `every_station_of_the_loop_actually_ran` passes: the logs are felled, the
+// planks, bench, furnace and pick are made, the ore is smelted and the
+// damage is taken. Nothing more is claimed: whether it passes water or a
+// fall on the way is not what this script is about.
 const KNOWN_SURVIVAL_HASH: u64 = 0x4B80_FBFF_C031_454F;
 
 /// How many logs the script fells: three become planks, three become furnace
