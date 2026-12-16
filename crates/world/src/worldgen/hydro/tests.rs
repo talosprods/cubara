@@ -201,10 +201,11 @@ fn one_land(seed: u64, rock: bool, compared: &std::sync::atomic::AtomicUsize) {
                         continue;
                     }
                     let at = want[want.len() / 2];
-                    h.near_area(
+                    h.collect(
                         [at.x - 1.0, at.z - 1.0],
                         [at.x + 1.0, at.z + 1.0],
-                        0,
+                        None,
+                        (level, 0.0),
                         &mut out,
                     );
                     let (gx, gz) = (g.x0 + (v % g.w) as i64, g.z0 + (v / g.w) as i64);
@@ -517,7 +518,18 @@ fn a_far_view_leaves_out_the_channels_it_cannot_see() {
         );
         assert_eq!(full, h.near_lod(x, z, 600.0, 0), "q 0 leaves nothing out");
         all_pieces += full.len();
+        // Footprints of every map level; the level asked for is the ground's.
         for q in [64, 256, 1024, 4096] {
+            let level = lod_level(q);
+            let mut every = Near::default();
+            let area = ([x - 600.0, z - 600.0], [x + 600.0, z + 600.0]);
+            h.collect(
+                area.0,
+                area.1,
+                Some(([x, z], 600.0)),
+                (level, 0.0),
+                &mut every,
+            );
             let lod = h.near_lod(x, z, 600.0, q);
             let want = q as f64 / 32.0;
             for (p, pts) in lod.pieces() {
@@ -527,7 +539,7 @@ fn a_far_view_leaves_out_the_channels_it_cannot_see() {
                     widest(pts)
                 );
             }
-            for (p, pts) in full.pieces() {
+            for (p, pts) in every.pieces() {
                 let kept = ids(&lod).contains(&(p.level, p.gx, p.gz, p.arm));
                 assert_eq!(
                     kept,
@@ -536,12 +548,161 @@ fn a_far_view_leaves_out_the_channels_it_cannot_see() {
                     widest(pts)
                 );
             }
-            dropped += full.len() - lod.len();
+            dropped += every.len() - lod.len();
         }
     }
     assert!(
         all_pieces > 20 && dropped > 10,
         "{all_pieces} pieces, {dropped} left out"
+    );
+}
+
+#[test]
+fn a_river_is_one_line() {
+    // A question is answered from one map level, the one whose ground is drawn at
+    // the footprint (`lod_level`): no query returns pieces of two levels, whatever
+    // the footprint, so that a river is cut as one channel and not as the three
+    // that its trunk, valley and stream lines would make. The footprints are the
+    // edges of the levels' ranges and beyond them.
+    let mut b = builder(1000, false);
+    let sites = sites(&mut b);
+    let h = Hydro::new(maps(1000, false));
+    let mut out = Near::default();
+    let mut seen = [0usize; 4];
+    for &(level, rx, rz) in sites.iter().filter(|s| s.0 >= 1) {
+        let rsz = REGION_NODES as f64 * SPACING[level];
+        let (x, z) = ((rx as f64 + 0.5) * rsz, (rz as f64 + 0.5) * rsz);
+        // Centre on the widest channel of the level, where the coarse footprints
+        // that keep any channel at all can find one.
+        let mut every = Near::default();
+        h.collect(
+            [x - 12.0 * SPACING[level], z - 12.0 * SPACING[level]],
+            [x + 12.0 * SPACING[level], z + 12.0 * SPACING[level]],
+            None,
+            (level, 0.0),
+            &mut every,
+        );
+        let mut wide = (0.0, x, z);
+        for (_, pts) in every.pieces() {
+            for p in pts {
+                if p.half_width as f64 > wide.0 {
+                    wide = (p.half_width as f64, p.x, p.z);
+                }
+            }
+        }
+        let (_, x, z) = wide;
+        for q in [0, 1, 8, 511, 512, 1024, 2047, 2048, 4096, 100_000] {
+            h.near_into(x, z, 3.0 * SPACING[lod_level(q)], q, &mut out);
+            for (p, _) in out.pieces() {
+                assert_eq!(p.level as usize, lod_level(q), "q {q} at ({x}, {z})");
+                seen[p.level as usize] += 1;
+            }
+        }
+    }
+    // (Map level 1 is asked for at 2,048 blocks and more, which keeps channels 64
+    // across: too rare to count on in a box of this size.)
+    eprintln!("pieces seen per level: {seen:?}");
+    assert!(
+        seen[2] > 0 && seen[3] > 0,
+        "pieces seen per level: {seen:?}"
+    );
+}
+
+#[test]
+fn the_finest_level_carries_every_river() {
+    // The query leaves the coarse levels out because the next finer level holds
+    // the same river. So for the wet points of a coarse line (away from the coast:
+    // the bed 4 blocks up) the next finer level has a wet line within half a
+    // spacing of the coarse level (the finer climb starts from the coarse line and
+    // takes its water; its valley is where its own ground has it), carrying about
+    // the same water. The distances and the water ratios are printed.
+    let (mut out, mut fine) = (Near::default(), Near::default());
+    let mut dist: Vec<f64> = vec![];
+    let mut ratio: Vec<f64> = vec![];
+    let mut missing = 0usize;
+    for seed in [1000, 2000] {
+        let mut b = builder(seed, false);
+        let sites = sites(&mut b);
+        let h = Hydro::new(maps(seed, false));
+        for level in 0..3 {
+            let &(_, rx, rz) = sites.iter().find(|s| s.0 == level).unwrap();
+            let sp = SPACING[level];
+            let rsz = REGION_NODES as f64 * sp;
+            let c = [(rx as f64 + 0.5) * rsz, (rz as f64 + 0.5) * rsz];
+            let (lo, hi) = (
+                [c[0] - 4.0 * sp, c[1] - 4.0 * sp],
+                [c[0] + 4.0 * sp, c[1] + 4.0 * sp],
+            );
+            h.collect(lo, hi, None, (level, 0.0), &mut out);
+            let mut points = vec![];
+            for (_, pts) in out.pieces() {
+                for w in pts.windows(2) {
+                    if w[0].state == wet_state::WET
+                        && w[1].state == wet_state::WET
+                        && w[0].bed >= 1024
+                    {
+                        points.push((w[0].x, w[0].z, w[0].q));
+                    }
+                }
+            }
+            let step = (points.len() / 40).max(1);
+            for &(x, z, q) in points.iter().step_by(step) {
+                let bound = sp / 2.0;
+                h.collect(
+                    [x - bound, z - bound],
+                    [x + bound, z + bound],
+                    None,
+                    (level + 1, 0.0),
+                    &mut fine,
+                );
+                // The nearest wet fine line; its water is the largest among the wet
+                // points within a twentieth of a spacing of that distance (at a
+                // junction the nearest point can belong to the small branch).
+                let (mut best, mut qs) = (f64::MAX, 0i64);
+                let wet: Vec<(f64, i64)> = fine
+                    .pieces()
+                    .flat_map(|(_, pts)| pts.windows(2))
+                    .filter(|w| w[0].state == wet_state::WET && w[1].state == wet_state::WET)
+                    .map(|w| {
+                        (
+                            segment_distance([x, z], [w[0].x, w[0].z], [w[1].x, w[1].z]),
+                            w[0].q,
+                        )
+                    })
+                    .collect();
+                for &(d, _) in &wet {
+                    best = best.min(d);
+                }
+                for &(d, w) in &wet {
+                    if d <= best + sp / 20.0 {
+                        qs = qs.max(w);
+                    }
+                }
+                if best > bound {
+                    missing += 1;
+                } else {
+                    dist.push(best / sp);
+                    ratio.push(qs as f64 / q as f64);
+                }
+            }
+        }
+    }
+    dist.sort_by(|a, b| a.total_cmp(b));
+    ratio.sort_by(|a, b| a.total_cmp(b));
+    let at = |v: &[f64], p: usize| v[(v.len() - 1) * p / 100];
+    eprintln!(
+        "{} coarse points, {missing} with no finer line within half a spacing; distance in coarse spacings p50 {:.3} p90 {:.3} max {:.3}; water ratio p5 {:.2} p50 {:.2} p95 {:.2}",
+        dist.len() + missing,
+        at(&dist, 50), at(&dist, 90), at(&dist, 100), at(&ratio, 5), at(&ratio, 50), at(&ratio, 95)
+    );
+    assert!(dist.len() > 30, "{} points compared", dist.len());
+    assert_eq!(missing, 0, "a coarse river without a finer line");
+    // Not a trunk that is much thinner on the finer level.
+    assert!(at(&ratio, 5) >= 0.8, "water ratio p5 {}", at(&ratio, 5));
+    assert!(
+        (0.9..=1.1).contains(&at(&ratio, 50)),
+        "water ratio p50 {}",
+        at(&ratio, 50)
     );
 }
 

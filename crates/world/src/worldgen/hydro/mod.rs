@@ -10,6 +10,13 @@
 //! edge into a node to the middle of the edge out of it: node to node was the
 //! open question of decision 5, and the answer is middle to middle.
 //!
+//! **One map level answers a question** (the lead's decision, replacing "four
+//! sizes, one per map level" of the issue): the level whose ground is drawn at the
+//! footprint asked for, [`lod_level`] of `q`. A river is one line; every finer
+//! level climbs from its parent's lines and takes the parent's water there, so the
+//! finest level holds every river, trunks too, and the coarser levels hold the same
+//! river again up to some hundreds of blocks beside it.
+//!
 //! **Pure.** A piece is a function of `(seed, map level, node, arm)`: the
 //! answer does not depend on the place it was asked from, the order regions were
 //! made in or the cache, and the pieces come in a fixed order (map level, region,
@@ -29,7 +36,7 @@ use std::sync::Arc;
 use crate::worldgen::map::cache::RegionKey;
 use crate::worldgen::map::ground::Made;
 use crate::worldgen::map::land::{LandSampler, NearSeas};
-use crate::worldgen::map::maps::Maps;
+use crate::worldgen::map::maps::{lod_level, Maps};
 use crate::worldgen::map::node::{flag, wet_state, MapNode, NodeWater, DX, DZ};
 use crate::worldgen::map::river_line::{line_mode, river_line, LineEnv, LinePoint, LineWater};
 use crate::worldgen::map::rivers::{RiverList, RiverNode};
@@ -207,15 +214,18 @@ impl Hydro {
         &self.maps
     }
 
-    /// Every river line that comes within `radius` blocks of `(x, z)`.
+    /// Every river line that comes within `radius` blocks of `(x, z)`, of map
+    /// level 3 (the level the ground has at the voxels' footprint; see
+    /// [`near_into`](Self::near_into)).
     pub fn near(&self, x: f64, z: f64, radius: f64) -> Near {
         let mut out = Near::default();
         self.near_into(x, z, radius, 0, &mut out);
         out
     }
 
-    /// [`near`](Self::near) without the channels too narrow to see at a footprint
-    /// of `q` blocks (a far quad's width): those under `q / 32` across.
+    /// [`near`](Self::near) for a footprint of `q` blocks (a far quad's width):
+    /// the lines of the one map level whose ground is drawn there
+    /// ([`lod_level`]), without the channels under `q / 32` across.
     pub fn near_lod(&self, x: f64, z: f64, radius: f64, q: i32) -> Near {
         let mut out = Near::default();
         self.near_into(x, z, radius, q, &mut out);
@@ -231,7 +241,7 @@ impl Hydro {
             [x - radius, z - radius],
             [x + radius, z + radius],
             Some(([x, z], radius)),
-            q,
+            (lod_level(q), q as f64 / 32.0),
             out,
         );
     }
@@ -239,7 +249,7 @@ impl Hydro {
     /// Every river line that touches the rectangle `[min, max]` (blocks), as a
     /// tile of a chunk or a node asks, into `out` (cleared first).
     pub fn near_area(&self, min: [f64; 2], max: [f64; 2], q: i32, out: &mut Near) {
-        self.collect(min, max, None, q, out);
+        self.collect(min, max, None, (lod_level(q), q as f64 / 32.0), out);
     }
 
     /// How far the nearest wet river line is from `(x, z)`, in blocks, if one lies
@@ -307,7 +317,7 @@ impl Hydro {
         min: [f64; 2],
         max: [f64; 2],
         around: Option<([f64; 2], f64)>,
-        q: i32,
+        (level, thin): (usize, f64),
         out: &mut Near,
     ) {
         out.clear();
@@ -326,7 +336,13 @@ impl Hydro {
         let r = REGION_NODES as i64;
         // 1. The nodes whose boxes reach the area, in the fixed order. A node the
         //    scratch has not drawn gets its lines made as jobs.
-        for (level, &sp) in SPACING.iter().enumerate() {
+        // One map level answers (decision of the lead, replacing the issue's "four
+        // sizes"): the one whose ground is drawn at this footprint. Every finer
+        // level climbs from its parent's lines and takes the parent's water, so
+        // the finest level already holds every river, and the coarser ones hold
+        // it again some hundreds of blocks beside it.
+        {
+            let sp = SPACING[level];
             let rsz = r as f64 * sp;
             // The nodes whose boxes can reach the area lie within `REACH` spacings.
             let pad = REACH * sp;
@@ -380,16 +396,12 @@ impl Hydro {
         // 2. Draw the lines of the new nodes, on the land round the area.
         if !out.jobs.is_empty() {
             let jobs = std::mem::take(&mut out.jobs);
-            let widest = jobs.iter().map(|j| SPACING[j.level]).fold(0.0, f64::max);
+            // A node found lies within `REACH` spacings of the area, and its lines
+            // within `REACH` of the node.
+            let far = 2.0 * REACH * jobs.iter().map(|j| SPACING[j.level]).fold(0.0, f64::max);
             let (lo, hi) = (
-                [
-                    (min[0] - 2.0 * widest) as i32,
-                    (min[1] - 2.0 * widest) as i32,
-                ],
-                [
-                    (max[0] + 2.0 * widest) as i32,
-                    (max[1] + 2.0 * widest) as i32,
-                ],
+                [(min[0] - far) as i32, (min[1] - far) as i32],
+                [(max[0] + far) as i32, (max[1] + far) as i32],
             );
             let seas = NearSeas::over(lo, hi);
             let sampler = LandSampler::new(self.maps.land(), &seas);
@@ -420,7 +432,6 @@ impl Hydro {
         }
         // 3. The pieces: every line of those nodes that the area and the footprint
         //    ask for.
-        let thin = q as f64 / 32.0;
         for k in 0..out.order.len() {
             let e = out.order[k];
             for l in 0..out.memo[e].lines.len() {
