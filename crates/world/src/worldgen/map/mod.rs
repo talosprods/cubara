@@ -47,6 +47,7 @@ pub mod cache;
 pub mod check;
 pub mod climb;
 pub mod edges;
+pub mod fits;
 pub mod gradient;
 pub mod ground;
 pub mod hashing;

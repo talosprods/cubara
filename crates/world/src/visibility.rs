@@ -396,6 +396,21 @@ pub fn gap_chunks(a: NodeKey, b: NodeKey) -> i32 {
         .max(gap(ao.z, ao.z + ae, bo.z, bo.z + be))
 }
 
+/// **Whether `node` may be seen through `wall` and not be known of**
+/// ([`Sight::walls`]), for a search from the node `camera`: whether some of it
+/// lies at least as far out as the wall on every axis the wall is off the
+/// camera's node on. A line of sight never turns back on an axis, so what is
+/// not behind any wall the search has told for sure
+/// (`what_a_wall_hides_lies_behind_it`).
+pub fn may_lie_behind(camera: NodeKey, wall: NodeKey, node: NodeKey) -> bool {
+    let span = |n: NodeKey| {
+        let (o, e) = (n.chunk_origin(), n.extent_chunks());
+        ([o.x, o.y, o.z], [o.x + e, o.y + e, o.z + e])
+    };
+    let (c, w, n) = (span(camera), span(wall), span(node));
+    (0..3).all(|a| (w.0[a] < c.1[a] || n.1[a] > w.0[a]) && (w.1[a] > c.0[a] || n.0[a] < w.1[a]))
+}
+
 /// How far, in chunks, the farthest part of `b` lies from the box of `a` on
 /// the axis where it is farthest: no part of `b` is [`Sight::sure_within`] or
 /// more from the camera's node `a` exactly when this is less than it.
@@ -937,6 +952,105 @@ mod tests {
         assert!(
             known.sky.iter().all(|&n| ground(n)),
             "asked of a node with links"
+        );
+    }
+
+    /// **Only a node the search stopped at is a wall**: of a row of nodes
+    /// none has links of its own, the one whose parent is known (it split)
+    /// and the one whose child is (it merged) are gone through, and what
+    /// lies behind them is seen; the next, of which nothing is known, is the
+    /// wall, and nothing behind it is. The far hole grows by this
+    /// (`cubara`'s streamer): a flight always has nodes that split or merge,
+    /// and as walls they held it still however fast the meshes came
+    /// (2026-12-16).
+    #[test]
+    fn a_node_that_split_or_merged_is_no_wall() {
+        let camera = ChunkCoord::new(0, 0, 0);
+        let fine = |x: i32| NodeKey::new(0, [x, 0, 0]);
+        let coarse = |x: i32| NodeKey::new(1, [x, 0, 0]);
+        let (split, merged, wall) = (fine(1), coarse(1), coarse(2));
+        let row: HashSet<NodeKey> = [fine(0), split, merged, wall, coarse(3)].into();
+        let known = [fine(0), split.parent(), merged.children()[3]];
+        let links = |n: NodeKey| known.contains(&n).then_some(OPEN);
+        let sight = search(camera, &row, links, |_| false);
+        assert_eq!(sight.walls, [wall]);
+        let seen: HashSet<NodeKey> = [fine(0), split, merged, wall].into();
+        assert_eq!(sight.nodes, seen, "behind what split and what merged");
+        assert_eq!(sight.sure_within, Some(3));
+    }
+
+    /// **What a wall hides lies behind it** ([`may_lie_behind`]): in rooms of
+    /// nodes that join their faces by chance, some of them unknown, every
+    /// node seen once all of them are known and not before lies behind one of
+    /// the walls the search had stopped at. The other way about it is not
+    /// told of every node there is, or it would say nothing.
+    #[test]
+    fn what_a_wall_hides_lies_behind_it() {
+        let mut seed = 7u64;
+        let mut chance = move |in_: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33).is_multiple_of(in_)
+        };
+        let (mut came, mut behind, mut spared) = (0, 0, 0);
+        for _ in 0..60 {
+            // A coarse slab beside a fine one: nodes of two levels.
+            let mut nodes: HashSet<NodeKey> = HashSet::new();
+            for (x, y, z) in (0..64).map(|i| (i % 8 - 4, i / 32 - 1, i / 8 % 4 - 2)) {
+                nodes.insert(NodeKey::new(0, [x, y, z]));
+            }
+            for (x, z) in (0..8).map(|i| (i % 4 - 2, i / 4 + 1)) {
+                nodes.insert(NodeKey::new(1, [x, 0, z]));
+                nodes.insert(NodeKey::new(1, [x, -1, z]));
+            }
+            let links: HashMap<NodeKey, NodeLinks> = nodes
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .map(|n| {
+                    (
+                        n,
+                        if chance(3) {
+                            [FaceLinks::NONE; 8]
+                        } else {
+                            OPEN
+                        },
+                    )
+                })
+                .collect();
+            let camera = ChunkCoord::new(0, 0, 0);
+            let start = NodeKey::containing(camera, 0);
+            let unknown: HashSet<NodeKey> = links
+                .keys()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .filter(|&n| n != start && chance(6))
+                .collect();
+            let all = |n: NodeKey| links.get(&n).copied();
+            let some = |n: NodeKey| all(n).filter(|_| !unknown.contains(&n));
+            let (before, after) = (
+                search(camera, &nodes, some, |_| false),
+                search(camera, &nodes, all, |_| false),
+            );
+            let hid = |n: NodeKey| {
+                let walls = &before.walls;
+                walls.iter().any(|&w| may_lie_behind(start, w, n))
+            };
+            for &n in after.nodes.difference(&before.nodes) {
+                assert!(hid(n), "{n:?} came from behind none of {:?}", before.walls);
+                came += 1;
+            }
+            let unseen = nodes.difference(&before.nodes);
+            let (b, s): (Vec<NodeKey>, Vec<NodeKey>) = unseen.partition(|&&n| hid(n));
+            behind += b.len();
+            spared += s.len();
+        }
+        assert!(
+            came > 100 && spared > 100,
+            "{came} came, {behind} behind, {spared} not"
         );
     }
 

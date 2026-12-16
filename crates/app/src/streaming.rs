@@ -713,23 +713,17 @@ fn bare<S: BuildHasher>(node: NodeKey, resident: &HashSet<NodeKey, S>) -> bool {
         && !node.each_child().any(|c| resident.contains(&c))
 }
 
-/// The order to ask the mesh pool for `to_load` in: **what a swap waits for
-/// first, one swap after another** -- each node that replaces one drawn now
-/// (a child of a resident node, or the parent of resident children: not
-/// [`bare`]) and each bare node beside a node `held` until it arrives
-/// ([`can_unload_each`]), grouped by the swap it finishes, the nearest swap first
-/// -- then the rest, nearest first. The pool takes jobs in the order asked,
-/// and a search's answer asks for the swaps' replacements together with
-/// ground it only now sees and the air and rock it must open to see further,
-/// much of it nearer than the ring edges where the swaps are: by distance
-/// alone a swap waited behind all of it, and its eight children were spread
-/// over the batch, so it ended with the batch. A swap that lands late is a
-/// moment the old detail stays on screen, and where a hole of a pixel or two
-/// can flicker (#451's bench: the swap lag's p99 rose by half with the near
-/// field's added nodes).
+/// The order to ask the mesh pool for `to_load` in, which the pool keeps as
+/// the eye moves on ([`job_order`]): **ground nothing is drawn of first**
+/// ([`bare`]), nearest first -- one beside a node `held` until it arrives
+/// ([`can_unload_each`]) as near as that node -- **then one swap after
+/// another**: the nodes that replace one drawn now (a child of a resident
+/// node, or the parent of resident children), the nearest swap first. By
+/// distance alone a swap's eight children were spread over the batch, so it
+/// ended with the batch; and a swap that lands late is a moment the old
+/// detail stays on screen.
 ///
-/// Each with the swap it finishes, which the pool keeps the order by as the
-/// eye moves on ([`job_order`]).
+/// Each with the drawn node that stays until it is there.
 fn request_order<S: BuildHasher>(
     to_load: Vec<NodeKey>,
     resident: &HashSet<NodeKey, S>,
@@ -1053,19 +1047,15 @@ fn drawn_in_its_place<S: BuildHasher>(node: NodeKey, resident: &HashSet<NodeKey,
 /// is never the smaller of the two. And where the camera's node is not in
 /// `kept` it is [`EMPTY`] where the cube is: under one step.
 ///
-/// **A node of `kept` nothing is known of holds sides still** (`unknown`:
-/// those of `missing` the search could not see through). What lies behind
-/// one is not known, and a search never turns back on an axis: so it may be
-/// ground past any side but the ones the node lies away from, and only
-/// those may move. (A node of `kept` that is only not drawn yet holds
-/// nothing: what lies behind it has been seen.)
+/// A node of `kept` that is not drawn holds no side: what lies behind it has
+/// been seen, or is in `missing` itself ([`SearchDone::behind`]).
 ///
 /// The sides stand on `lines`.
 fn grow_frontier(
     camera: NodeKey,
     kept: ChunkBox,
     want: ChunkBox,
-    (missing, unknown): (&[NodeKey], &[NodeKey]),
+    missing: &[NodeKey],
     lines: Lines,
 ) -> ChunkBox {
     let cam = node_box(camera);
@@ -1095,20 +1085,6 @@ fn grow_frontier(
         .collect();
     nodes.sort_unstable();
     let mut b = want;
-    for &n in unknown {
-        let nb = node_box(n);
-        if kept == EMPTY || intersect(nb, kept) == EMPTY || frontier_gap(camera, n).is_none() {
-            continue;
-        }
-        for a in 0..3 {
-            if nb.1[a] > cam.0[a] {
-                b.1[a] = core.1[a];
-            }
-            if nb.0[a] < cam.1[a] {
-                b.0[a] = core.0[a];
-            }
-        }
-    }
     for (_, n) in nodes {
         let nb = node_box(n);
         if b == EMPTY {
@@ -1736,10 +1712,8 @@ pub struct NodeStreaming {
     far_outrun: bool,
     /// Tour only: frames, of them with the search from here, with the hole
     /// short of the box, and opening; moves of the hole; and the last frame's
-    /// missing nodes outside the hole, and unknown ones in it.
+    /// missing nodes outside the hole, and those of them not seen.
     pub growth: [u64; 7],
-    /// Tour only: the unknown nodes that hold sides still.
-    walls: Vec<NodeKey>,
     /// Whether a far terrain draws the ground the voxels do not, as the
     /// last [`voxel_box`](Self::voxel_box) was told: with none drawn -- its
     /// quality off, or none of it in sight of an eye shut in underground --
@@ -1771,9 +1745,9 @@ pub struct NodeStreaming {
     /// What of the selection that search did not see it is sure is hidden
     /// ([`Sure`]).
     sure: Sure,
-    /// The nodes that search saw and had no links of, that can hold ground
-    /// ([`SearchDone::unknown`]): missing, whatever is drawn.
-    unknown: Vec<NodeKey>,
+    /// The ground that search left out and a wall may hide
+    /// ([`SearchDone::behind`]).
+    behind: Vec<NodeKey>,
     /// Whether that search found a way out to the sky
     /// ([`visibility::Sight::open_to_sky`]): what the far terrain is drawn
     /// for ([`far_in_sight`](Self::far_in_sight)).
@@ -1860,12 +1834,85 @@ struct SearchDone {
     /// The nodes of `visible` no link was known of that are empty air for
     /// certain (`Sight::sky`): nothing to mesh.
     sky: Vec<NodeKey>,
-    /// The nodes the search saw and knew nothing of, that can hold ground
-    /// ([`frontier_gap`]): the far hole's frontier ([`grow_frontier`]) can
-    /// be no further out than each of them (#465).
-    unknown: Vec<NodeKey>,
-    walls: Vec<NodeKey>,
+    /// **The ground it cannot tell of**: the nodes it did not see that may
+    /// hold some of the land (`WorldSnapshot::known_land`) and lie behind a
+    /// node it stopped at ([`visibility::may_lie_behind`]). The far hole
+    /// takes none of it that is not drawn ([`NodeStreaming::missing`]), and
+    /// what it needs for its next step is asked for, seen or not
+    /// ([`NodeStreaming::ahead`]).
+    ///
+    /// The walls themselves held the hole before, on every side they may hide
+    /// ground past. A flight always has some: at 125 blocks a second new
+    /// ground came into sight at every crossing, 30 to 50 nodes of it were on
+    /// their way to the workers at any moment, and the hole gained nothing
+    /// for as long as the flight went on, with every node the search saw
+    /// drawn (2026-12-16). What they hid of the row of nodes the hole needed
+    /// was a dozen nodes.
+    behind: Vec<NodeKey>,
     open_to_sky: bool,
+}
+
+/// The answer to the search `(generation, frame, center)`: the render
+/// distance of `rings` round `center`, and what of it can be seen by the
+/// `links` known, through the nodes `sky` says are empty air. `land` is the
+/// lowest and the highest block of the land over a node's columns
+/// (`WorldSnapshot::known_land`). The search itself worked out `slow` times
+/// ([`Searcher::new`]).
+fn search_done(
+    (generation, frame, center): (u64, u64, ChunkCoord),
+    rings: Rings,
+    links: &HashMap<NodeKey, visibility::NodeLinks>,
+    sky: impl Fn(NodeKey) -> bool,
+    land: impl Fn(NodeKey) -> (i32, i32),
+    slow: u32,
+) -> SearchDone {
+    let desired: HashSet<NodeKey> =
+        node::desired_nodes_3d(center, VERTICAL_LOD_SQUASH, rings.schedule())
+            .into_iter()
+            .collect();
+    let search = || visibility::search(center, &desired, |n| links.get(&n).copied(), &sky);
+    let mut sight = search();
+    for _ in 1..slow {
+        sight = search();
+    }
+    let forget = links_to_forget(links, &desired);
+    let behind = match sight.camera_node {
+        Some(camera) if !sight.walls.is_empty() => {
+            // A column's nodes ask about the same land.
+            let mut lands: HashMap<(u32, i32, i32), (i32, i32), FastHash> = HashMap::default();
+            let mut holds_land = |n: NodeKey| {
+                let column = (n.level, n.pos[0], n.pos[2]);
+                let (lo, hi) = *lands.entry(column).or_insert_with(|| land(n));
+                let (min, max) = node_box(n);
+                min[1] * 16 <= hi && lo < max[1] * 16
+            };
+            let mut behind: Vec<NodeKey> = desired
+                .iter()
+                .copied()
+                .filter(|n| !sight.nodes.contains(n) && holds_land(*n))
+                .filter(|&n| {
+                    let mut walls = sight.walls.iter();
+                    walls.any(|&w| visibility::may_lie_behind(camera, w, n))
+                })
+                .collect();
+            behind.sort_unstable();
+            behind
+        }
+        _ => Vec::new(),
+    };
+    SearchDone {
+        generation,
+        frame,
+        center,
+        forget,
+        // Into the streamer's own hasher here, off the frame.
+        selection: Selection::of(desired),
+        visible: sight.nodes.into_iter().collect(),
+        sure: Sure::of(sight.camera_node, sight.sure_within),
+        sky: sight.sky,
+        behind,
+        open_to_sky: sight.open_to_sky,
+    }
 }
 
 /// A thread that works out the render distance and what of it is visible.
@@ -1899,65 +1946,22 @@ impl Searcher {
                     while let Ok(newer) = job_rx.try_recv() {
                         job = newer;
                     }
-                    let desired: HashSet<NodeKey> = node::desired_nodes_3d(
-                        job.center,
-                        VERTICAL_LOD_SQUASH,
-                        job.rings.schedule(),
-                    )
-                    .into_iter()
-                    .collect();
                     let SearchJob {
                         generation,
                         frame,
                         center,
-                        rings: _,
+                        rings,
                         links,
                         world,
                         blocks,
                     } = job;
-                    let search = || {
-                        visibility::search(
-                            center,
-                            &desired,
-                            |n| links.get(&n).copied(),
-                            |n| world.is_known_sky(n, blocks),
-                        )
-                    };
-                    let mut sight = search();
-                    for _ in 1..slow {
-                        sight = search();
-                    }
-                    let forget = links_to_forget(&links, &desired);
-                    let unknown: Vec<NodeKey> = sight.camera_node.map_or(Vec::new(), |camera| {
-                        let mut unknown = sight.walls;
-                        unknown.retain(|&n| frontier_gap(camera, n).is_some());
-                        unknown
-                    });
-                    let walls: Vec<NodeKey> = unknown
-                        .iter()
-                        .copied()
-                        .filter(|&n| {
-                            cubara_world::mesh::tour_setting("CUBARA_WALLS") == 0
-                                || !world.is_known_underground(n)
-                        })
-                        .collect();
+                    let sky = |n| world.is_known_sky(n, blocks);
+                    let land = |n| world.known_land(n, blocks);
+                    let asked = (generation, frame, center);
+                    let answer = search_done(asked, rings, &links, sky, land, slow);
                     // Let go of the links before answering: the answer's
                     // `Arc::make_mut` then has no one to copy them for.
                     drop(links);
-                    let answer = SearchDone {
-                        generation,
-                        frame,
-                        center,
-                        forget,
-                        // Into the streamer's own hasher here, off the frame.
-                        selection: Selection::of(desired),
-                        visible: sight.nodes.into_iter().collect(),
-                        sure: Sure::of(sight.camera_node, sight.sure_within),
-                        sky: sight.sky,
-                        unknown,
-                        walls,
-                        open_to_sky: sight.open_to_sky,
-                    };
                     if done_tx.send(answer).is_err() {
                         break;
                     }
@@ -2048,7 +2052,6 @@ impl NodeStreaming {
             far_given: EMPTY,
             far_outrun: false,
             growth: [0; 7],
-            walls: Vec::new(),
             veiled: NodeSet::default(),
             far_draws: false,
             far_cut: Vec::new(),
@@ -2059,7 +2062,7 @@ impl NodeStreaming {
             visible: NodeSet::default(),
             selection: Selection::default(),
             sure: Sure::NOTHING,
-            unknown: Vec::new(),
+            behind: Vec::new(),
             open_to_sky: true,
             visibility_stale: false,
             frames_since_visibility: 0,
@@ -2210,7 +2213,7 @@ impl NodeStreaming {
         self.visible.clear();
         self.selection = Selection::default();
         self.sure = Sure::NOTHING;
-        self.unknown.clear();
+        self.behind.clear();
         self.open_to_sky = true;
         self.visibility_stale = false;
         // A search still running was for the old world's links; moving the
@@ -2316,8 +2319,7 @@ impl NodeStreaming {
         // Cut back to the old selection's nodes, if it was.
         self.frontier_cut.set(None);
         self.sure = done.sure;
-        self.unknown = done.unknown;
-        self.walls = done.walls;
+        self.behind = done.behind;
         self.open_to_sky = done.open_to_sky;
 
         // **What is drawn stays drawn while it is selected -- unless the
@@ -2365,15 +2367,14 @@ impl NodeStreaming {
         let (beyond, unload_now): (Vec<NodeKey>, Vec<NodeKey>) =
             leave.into_iter().partition(|&n| self.selection.beyond(n));
         self.beyond = beyond.into_iter().collect();
+        let ahead = self.ahead(node::covered_box_3d(done.center, self.rings.schedule()));
         // Nothing in flight is worth finishing once nothing asks for it --
-        // not seen, and drawing no held node's space -- that is work, not
-        // geometry, and cancelling it is what keeps walking back and forth
-        // from queueing meshes nobody wants.
-        let unwanted: Vec<NodeKey> = self
-            .mesh_pool
-            .in_flight()
-            .filter(|n| !self.visible.contains(n) && !replacing.contains(n))
-            .collect();
+        // not seen, drawing no held node's space, and not what the far hole
+        // waits for -- that is work, not geometry, and cancelling it is what
+        // keeps walking back and forth from queueing meshes nobody wants.
+        let wanted =
+            |n: &NodeKey| self.visible.contains(n) || replacing.contains(n) || ahead.contains(n);
+        let unwanted: Vec<NodeKey> = self.mesh_pool.in_flight().filter(|n| !wanted(n)).collect();
         self.mesh_pool.cancel(unwanted);
         for &node in &unload_now {
             self.resident.remove(&node);
@@ -2386,10 +2387,12 @@ impl NodeStreaming {
         }
         self.held = held.into_iter().collect();
         // Asked for: what is seen and not drawn, and -- seen or not -- what
-        // draws a held node's space, without which it could never go.
+        // draws a held node's space, without which it could never go, and
+        // what the far hole needs for its next step.
         let load: Vec<NodeKey> = seen
             .into_iter()
             .chain(replacing.into_iter().filter(|n| !self.resident.contains(n)))
+            .chain(ahead)
             .filter(|n| !self.mesh_pool.is_in_flight(*n))
             .collect::<NodeSet>()
             .into_iter()
@@ -2603,16 +2606,13 @@ impl NodeStreaming {
         self.growth[2] += u64::from(hole != want);
         self.growth[3] += u64::from(self.far_opening);
         self.growth[4] += u64::from(hole != self.far_hole);
-        self.growth[5] = self
+        let outside: Vec<NodeKey> = self
             .missing()
-            .iter()
-            .filter(|n| intersect(hole, node_box(**n)) == EMPTY)
-            .count() as u64;
-        self.growth[6] = self
-            .unknown
-            .iter()
-            .filter(|n| intersect(hole, node_box(**n)) != EMPTY)
-            .count() as u64;
+            .into_iter()
+            .filter(|n| intersect(hole, node_box(*n)) == EMPTY)
+            .collect();
+        self.growth[5] = outside.len() as u64;
+        self.growth[6] = outside.iter().filter(|n| !self.visible.contains(n)).count() as u64;
         self.far_hole = hole;
         self.far_want = want;
         VoxelBox {
@@ -2835,23 +2835,42 @@ impl NodeStreaming {
                 camera,
                 kept,
                 want,
-                (&self.missing(), &self.walls),
+                &self.missing(),
                 Lines::Grid(1 << ROOT_LEVEL),
             ),
             _ => kept,
         }
     }
 
-    /// The nodes whose ground nothing may be drawing: what the search sees
-    /// and neither it nor anything in its place is drawn
-    /// ([`drawn_in_its_place`]), and what it could not see through,
-    /// whatever is drawn there since: what lies behind is not known yet.
+    /// Whether nothing draws the ground of `node`: neither it nor anything in
+    /// its place ([`drawn_in_its_place`]).
+    fn undrawn(&self, node: NodeKey) -> bool {
+        !self.resident.contains(&node) && !drawn_in_its_place(node, &self.resident)
+    }
+
+    /// The nodes that may show and whose ground nothing is drawing: what the
+    /// search sees, and what a wall may hide from it ([`SearchDone::behind`]).
     fn missing(&self) -> Vec<NodeKey> {
-        self.visible
+        let may_show = self.visible.iter().chain(&self.behind).copied();
+        may_show.filter(|&n| self.undrawn(n)).collect()
+    }
+
+    /// **The ground the far hole needs for its next step that the search did
+    /// not see** ([`SearchDone::behind`]): asked for as what is seen is. Its
+    /// next step is a coarsest node further out on every side, inside the
+    /// box `want` -- in a flight the row of nodes ahead, which the hole can
+    /// only take whole.
+    fn ahead(&self, want: ChunkBox) -> NodeSet {
+        let from = match (self.far_hole, self.sure.camera) {
+            (EMPTY, Some(camera)) => node_box(camera),
+            (hole, _) => hole,
+        };
+        let step = 1 << ROOT_LEVEL;
+        let next = intersect((from.0.map(|v| v - step), from.1.map(|v| v + step)), want);
+        self.behind
             .iter()
-            .filter(|n| !self.resident.contains(n) && !drawn_in_its_place(**n, &self.resident))
-            .chain(&self.unknown)
             .copied()
+            .filter(|&n| reaches(next, n) && !reaches(self.far_hole, n) && self.undrawn(n))
             .collect()
     }
 
@@ -2874,13 +2893,7 @@ impl NodeStreaming {
         if uploads != 0 || self.searched != Some(center) {
             return EMPTY;
         }
-        let raw = grow_frontier(
-            camera,
-            kept,
-            want,
-            (&self.missing(), &self.walls),
-            Lines::FromCamera,
-        );
+        let raw = grow_frontier(camera, kept, want, &self.missing(), Lines::FromCamera);
         // What must stay: the hole as it is, where the frontier holds it,
         // else the camera's own node.
         let core = if kept != EMPTY && contains(raw, kept) {
@@ -3212,6 +3225,18 @@ impl NodeStreaming {
         self.blocks
     }
 
+    /// The box, in blocks, every node of which is drawn now, and the box the
+    /// nodes draw once loaded ([`voxel_box`](Self::voxel_box)); `None` while
+    /// the two agree. Where they differ, the far terrain stands in for nodes
+    /// not drawn yet -- requested, in flight, or not even searched for; as
+    /// level 3 draws them once its stand-in is generated
+    /// (`crate::far_streaming::far_stand`) -- so ground seen there in a kept
+    /// frame is land still loading (issue #398 decision 1, share (b)),
+    /// whichever list the node is or is not in yet.
+    pub fn far_strip(&self) -> Option<(BlockBox, BlockBox)> {
+        self.strip_in_blocks()
+    }
+
     /// The mesh workers' tally (tour only: a log).
     pub fn tally(&self) -> [u64; 7] {
         self.mesh_pool.tally()
@@ -3222,12 +3247,12 @@ impl NodeStreaming {
         self.mesh_pool.per_class()
     }
 
-    /// Tour only: what is missing per level, outside the hole and in it; the
-    /// unknown nodes in the hole and those of them that hold sides still.
+    /// Tour only: what is seen and not drawn per level, outside the hole and
+    /// in it; the nodes a wall may hide, and those asked for, for the hole.
     pub fn held_by(&self) -> ([usize; 4], [usize; 4], usize, usize) {
         let (mut out, mut inside) = ([0; 4], [0; 4]);
         for &n in &self.visible {
-            if self.resident.contains(&n) || drawn_in_its_place(n, &self.resident) {
+            if !self.undrawn(n) {
                 continue;
             }
             let at = if reaches(self.far_hole, n) {
@@ -3237,8 +3262,8 @@ impl NodeStreaming {
             };
             at[n.level as usize] += 1;
         }
-        let in_hole = |v: &[NodeKey]| v.iter().filter(|&&n| reaches(self.far_hole, n)).count();
-        (out, inside, in_hole(&self.unknown), in_hole(&self.walls))
+        let ahead = self.ahead(self.far_want).len();
+        (out, inside, self.behind.len(), ahead)
     }
 
     /// The far hole and the box the voxels want, in chunks (tour only: a log).
@@ -3246,15 +3271,7 @@ impl NodeStreaming {
         (self.far_hole, self.far_want)
     }
 
-    /// The box, in blocks, every node of which is drawn now, and the box the
-    /// nodes draw once loaded ([`voxel_box`](Self::voxel_box)); `None` while
-    /// the two agree. Where they differ, the far terrain stands in for nodes
-    /// not drawn yet -- requested, in flight, or not even searched for; as
-    /// level 3 draws them once its stand-in is generated
-    /// (`crate::far_streaming::far_stand`) -- so ground seen there in a kept
-    /// frame is land still loading (issue #398 decision 1, share (b)),
-    /// whichever list the node is or is not in yet.
-    pub fn far_strip(&self) -> Option<(BlockBox, BlockBox)> {
+    fn strip_in_blocks(&self) -> Option<(BlockBox, BlockBox)> {
         (self.far_hole != self.far_want).then(|| {
             let blocks = |(min, max): ([i32; 3], [i32; 3])| {
                 (min.map(|c| (c * 16) as f32), max.map(|c| (c * 16) as f32))
@@ -4171,8 +4188,7 @@ mod tests {
             visible: seen.into_iter().collect(),
             sure: Sure::NOTHING,
             sky: Vec::new(),
-            unknown: Vec::new(),
-            walls: Vec::new(),
+            behind: Vec::new(),
             open_to_sky: true,
         }
     }
@@ -4234,7 +4250,6 @@ mod tests {
 
         let done = SearchDone {
             sky: vec![here, over, built_in],
-            unknown: vec![under],
             ..answer_of(&s, center, selected.iter().copied(), seen)
         };
         let answered = s.take_answer(done);
@@ -5176,7 +5191,7 @@ mod tests {
         s.searched = Some(center);
         s.searching = true;
         s.sure = Sure::of(Some(camera), Some(8));
-        s.unknown = Vec::new();
+        s.behind = Vec::new();
         s.visible = [camera, near, far].into_iter().collect();
         s.resident = [camera, near].into_iter().collect();
         // `far` is seen, not drawn, eight chunks from the camera's node: it
@@ -5196,16 +5211,20 @@ mod tests {
             EMPTY,
             "another chunk's search"
         );
-        // Drawn: what the search could not see through is the limit.
+        // Drawn: the ground a wall may hide is the limit, until it is too.
         s.resident.insert(far);
         assert_eq!(s.frontier(0, center, EMPTY, want), want);
-        s.unknown = vec![NodeKey::new(0, [0, 6, 12])];
+        let hidden = NodeKey::new(0, [0, 6, 12]);
+        s.behind = vec![hidden];
         assert_eq!(
             s.frontier(0, center, EMPTY, want),
             (want.0, [want.1[0], want.1[1], 11]),
-            "a node it could not see through holds its own side, a step from the camera"
+            "it holds its own side, a step from the camera"
         );
-        s.unknown = Vec::new();
+        s.resident.insert(hidden);
+        assert_eq!(s.frontier(0, center, EMPTY, want), want);
+        s.resident.remove(&hidden);
+        s.behind = Vec::new();
         // Cut back to the selection's nodes (the clip): a level-1 node the
         // box's east side runs through is left outside it, whole.
         let across = NodeKey::new(1, [8, 3, 0]);
@@ -5276,7 +5295,7 @@ mod tests {
             } else {
                 EMPTY
             };
-            let b = grow_frontier(camera, kept, want, (&missing, &[]), Lines::FromCamera);
+            let b = grow_frontier(camera, kept, want, &missing, Lines::FromCamera);
             let within = nearest_frontier_gap(camera, missing.iter().copied());
             if b == EMPTY {
                 assert!(
@@ -5320,9 +5339,8 @@ mod tests {
         let kept = ([5, 5, -1], [12, 8, 2]);
         let want = ([-60, 0, -60], [60, 14, 60]);
         let gap = NodeKey::new(0, [3, 6, 0]);
-        let grown = |missing: &[NodeKey]| {
-            grow_frontier(camera, kept, want, (missing, &[]), Lines::FromCamera)
-        };
+        let grown =
+            |missing: &[NodeKey]| grow_frontier(camera, kept, want, missing, Lines::FromCamera);
         assert_eq!(grown(&[gap]), kept);
         // Without it the box holds the hull of both.
         let far = NodeKey::new(0, [30, 6, 0]);
@@ -5331,6 +5349,356 @@ mod tests {
             contains(b, hull(kept, node_box(camera))) && b.1[0] <= 30,
             "{b:?}"
         );
+    }
+
+    /// A node's ground is drawn in its place by any node it lies in, or by
+    /// all eight that lie in it -- seven leave a gap -- and not by its own
+    /// neighbours.
+    #[test]
+    fn a_nodes_ground_is_drawn_in_its_place_by_what_holds_it_or_all_it_holds() {
+        let node = NodeKey::new(1, [5, 3, -4]);
+        let drawn = |by: &[NodeKey]| {
+            let resident: HashSet<NodeKey> = by.iter().copied().collect();
+            drawn_in_its_place(node, &resident)
+        };
+        assert!(!drawn(&[]));
+        assert!(drawn(&[node.parent()]));
+        assert!(drawn(&[node.parent().parent()]), "two levels up");
+        let eight = node.children();
+        assert!(drawn(&eight));
+        assert!(!drawn(&eight[..7]), "an eighth of it is drawn by nothing");
+        assert!(!drawn(&[NodeKey::new(1, [6, 3, -4])]), "a neighbour");
+        // The finest have nothing in them, and no children to ask for.
+        let resident = HashSet::from([NodeKey::new(0, [1, 0, 0])]);
+        assert!(!drawn_in_its_place(NodeKey::new(0, [0, 0, 0]), &resident));
+    }
+
+    /// **What a wall hides is not taken for ground that is drawn, and what
+    /// the far hole needs of it is asked for** (2026-12-16). Flat land, the
+    /// eye low over it, and a ridge across the whole view 40 chunks to the
+    /// east whose nodes nothing is known of yet. The search sees the land up
+    /// to the ridge, the ridge itself, and nothing behind it: that ground it
+    /// tells, all of it and nothing else. With the ridge known for closed it
+    /// tells of none: it is sure.
+    ///
+    /// Through the streamer, with the hole one row of nodes short in the
+    /// east and everything that is seen drawn: the row is asked for -- and
+    /// not the land between, which no step of the hole needs -- the hole
+    /// waits for the last of it, and takes it then, with the ridge still a
+    /// wall.
+    #[test]
+    fn the_ground_a_wall_may_hide_is_told_and_the_next_row_asked_for() {
+        let center = ChunkCoord::new(7, 6, 0);
+        let top = |n: NodeKey| {
+            if node_box(n).0[0] / 8 == 40 / 8 {
+                200
+            } else {
+                80
+            }
+        };
+        let air = |n: NodeKey| node_box(n).0[1] * 16 > top(n);
+        let ground = |n: NodeKey| !air(n) && node_box(n).1[1] * 16 > 80;
+        let ridge = |n: NodeKey| top(n) > 80 && !air(n);
+        // All but the ridge is known: open over the ground, closed in it.
+        let mut s = real_streaming();
+        let links = Arc::make_mut(&mut s.links);
+        for n in selection_round(center) {
+            if !ridge(n) {
+                let open = air(n) || ground(n);
+                let closed = [cubara_voxel::FaceLinks::NONE; 8];
+                links.insert(n, if open { visibility::OPEN } else { closed });
+            }
+        }
+        let search = |s: &NodeStreaming| {
+            let asked = (s.generation, s.frame, center);
+            search_done(asked, Rings::GAME, &s.links, air, |n| (80, top(n)), 1)
+        };
+        let done = search(&s);
+        let hidden: Vec<NodeKey> = {
+            let mut all = selection_round(center);
+            all.retain(|&n| ground(n) && !done.visible.contains(&n));
+            all.sort_unstable();
+            all
+        };
+        assert!(hidden.iter().all(|&n| node_box(n).0[0] >= 48), "{hidden:?}");
+        assert!(hidden.len() > 40, "{} nodes behind the ridge", hidden.len());
+        assert_eq!(done.behind, hidden);
+
+        let want = node::covered_box_3d(center, node::DEFAULT_RING_SCHEDULE);
+        let mut short = want;
+        short.1[0] -= 8;
+        (s.far_hole, s.far_want) = (short, want);
+        s.searched = Some(center);
+        s.resident.extend(done.visible.iter().copied());
+        let eye = [7.0 * 16.0 + 8.0, 104.0, 8.0];
+        let row = |n: &NodeKey| node_box(*n).1[0] == want.1[0];
+        let mut asked: Vec<NodeKey> = s.take_answer(done).load.iter().map(|l| l.0).collect();
+        asked.sort_unstable();
+        let needed: Vec<NodeKey> = hidden.iter().copied().filter(row).collect();
+        assert_eq!(asked, needed);
+        assert!(needed.len() > 10 && needed.len() < hidden.len());
+        for (i, &n) in needed.iter().enumerate() {
+            s.voxel_box_after(0, eye);
+            assert_eq!(s.far_hole, short, "{i} of {} drawn", needed.len());
+            s.resident.insert(n);
+        }
+        s.voxel_box_after(0, eye);
+        assert_eq!(s.far_hole, want);
+
+        let links = Arc::make_mut(&mut s.links);
+        for n in selection_round(center).into_iter().filter(|&n| ridge(n)) {
+            links.insert(n, [cubara_voxel::FaceLinks::NONE; 8]);
+        }
+        assert_eq!(search(&s).behind, []);
+    }
+
+    /// **A strip is handed over as far as it is drawn, and no further**:
+    /// over seeded sets of missing nodes, the hole grown on the coarsest
+    /// nodes' grid holds the hole as it was and stays in the box, no node
+    /// missing outside the old hole reaches into it, and every side of it
+    /// stands where it stood or on the grid, so no node lies across one.
+    #[test]
+    fn a_strip_is_handed_over_to_the_last_whole_row_of_drawn_nodes() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |n: i32| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((seed >> 33) % n as u64) as i32
+        };
+        let camera = NodeKey::new(0, [3, 6, -5]);
+        let want = ([-72, -64, -72], [72, 72, 72]);
+        let (mut moved, mut held) = (0, 0);
+        for _ in 0..4_000 {
+            // What is left of the old box: up to four rows gone on a side.
+            let mut kept = want;
+            for a in [0, 2] {
+                match next(3) {
+                    0 => kept.0[a] += 8 * next(5),
+                    1 => kept.1[a] -= 8 * next(5),
+                    _ => {}
+                }
+            }
+            let missing: Vec<NodeKey> = (0..next(6))
+                .map(|_| {
+                    let level = next(4) as u32;
+                    let (x, z) = (next(150) - 75, next(150) - 75);
+                    NodeKey::new(level, [x >> level, (4 + next(4)) >> level, z >> level])
+                })
+                .collect();
+            let b = grow_frontier(camera, kept, want, &missing, Lines::Grid(8));
+            assert!(contains(b, kept) && contains(want, b), "{b:?} of {kept:?}");
+            for n in &missing {
+                let nb = node_box(*n);
+                assert!(
+                    intersect(nb, kept) != EMPTY || intersect(nb, b) == EMPTY,
+                    "{n:?} reaches into {b:?}, out of {kept:?}"
+                );
+            }
+            for a in 0..3 {
+                for (side, old) in [(b.0[a], kept.0[a]), (b.1[a], kept.1[a])] {
+                    assert!(side == old || side % 8 == 0, "{b:?} of {kept:?}");
+                }
+            }
+            moved += usize::from(b != kept);
+            held += usize::from(b != want);
+        }
+        assert!(moved > 1_000 && held > 300, "{moved} moved, {held} held");
+    }
+
+    /// **The strip is handed over a side at a time, and what is missing
+    /// inside the hole holds nothing** -- through the streamer. The eye
+    /// crosses into a new box east and south of the old one, a search from
+    /// there has answered, and another is due: meshes keep arriving, so one
+    /// always is. A node in the hole changes detail, its parent drawn until
+    /// it is here. The south strip is drawn, a node of the east one is not:
+    /// the hole takes the south and stands still in the east, until that
+    /// node is here. (It waited for one moment with nothing missing anywhere
+    /// and no search due, which a camera at speed never has.)
+    #[test]
+    fn the_strip_is_handed_over_a_side_at_a_time_while_meshes_keep_arriving() {
+        let mut s = real_streaming();
+        let (before, after) = (ChunkCoord::new(7, 6, 7), ChunkCoord::new(8, 6, 8));
+        let old = node::covered_box_3d(before, node::DEFAULT_RING_SCHEDULE);
+        let new = node::covered_box_3d(after, node::DEFAULT_RING_SCHEDULE);
+        assert!(old.1[0] < new.1[0] && old.1[2] < new.1[2], "two strips");
+        (s.far_hole, s.far_want) = (old, old);
+        let eye = [133.0, 101.0, 133.0];
+        assert_eq!(ChunkCoord::from_world_pos(eye), after);
+        let east = NodeKey::containing(ChunkCoord::new(old.1[0], 6, 3), 3);
+        let south = NodeKey::containing(ChunkCoord::new(3, 6, old.1[2]), 3);
+        let finer = NodeKey::new(0, [-2, 5, 4]);
+        s.searched = Some(after);
+        s.sure = Sure::of(Some(NodeKey::containing(after, 0)), None);
+        s.visibility_stale = true;
+        s.visible = [east, south, finer].into_iter().collect();
+        s.resident = [south, finer.parent()].into_iter().collect();
+        let kept = intersect(old, new);
+        // A mesh still on its way to the renderer: nothing moves.
+        assert_eq!(s.voxel_box_after(1, eye).drawn, hole_in_blocks(kept));
+        s.voxel_box_after(0, eye);
+        let half = (kept.0, [kept.1[0], kept.1[1], new.1[2]]);
+        assert_eq!(s.far_hole, half, "the south is drawn, the east is not");
+        s.resident.insert(east);
+        let done = s.voxel_box_after(0, eye);
+        assert_eq!(done, VoxelBox::settled(hole_in_blocks(new)));
+        assert!(!s.far_opening);
+    }
+
+    /// **A camera that leaves a box still opening gets the voxels round it
+    /// back, and a hole of its own** (2026-12-16: a flight from a cold start
+    /// at 60 blocks a second drew no voxel at all -- the hole had stopped
+    /// behind the camera, and the veil hid every node beyond it for good).
+    /// Nothing is hidden from the frame the camera is outside the hole; and
+    /// once a search from there has answered and the nodes round it are
+    /// drawn, the hole opens round it, whatever is missing on the way back.
+    #[test]
+    fn a_camera_that_leaves_a_box_still_opening_is_not_left_behind_a_veil() {
+        let mut s = real_streaming();
+        let start = NodeKey::new(0, [0, 6, 0]);
+        let eye = |x: i32| [(x * 16 + 8) as f32, 104.0, 8.0];
+        let want = node::covered_box_3d(ChunkCoord::new(0, 6, 0), node::DEFAULT_RING_SCHEDULE);
+        let camera = NodeKey::new(0, [12, 6, 0]);
+        let (gap, ahead) = (NodeKey::new(0, [8, 6, 0]), NodeKey::new(0, [14, 6, 0]));
+        (s.far_opening, s.far_hole, s.far_want) = (true, frontier_box(start, 4), want);
+        s.resident = [camera, ahead].into_iter().collect();
+        s.veiled = [camera, ahead].into_iter().collect();
+        // In the hole: what lies beyond it waits behind the veil.
+        let (_, shown) = s.open_box(1, eye(2), true, Vec::new);
+        assert!(shown.is_empty() && s.veils(), "{shown:?}");
+        // Out of it: drawn at once, though the hole cannot move yet.
+        let (_, shown) = s.open_box(1, eye(12), true, Vec::new);
+        assert_eq!(shown, [to_node_id(camera), to_node_id(ahead)]);
+        assert!(!s.veils() && s.veiled.is_empty());
+        assert!(!contains(s.far_hole, node_box(camera)));
+        // A search from there: the node on the way back is missing.
+        s.searched = Some(ChunkCoord::new(12, 6, 0));
+        s.sure = Sure::of(Some(camera), None);
+        s.visible = [camera, gap, ahead].into_iter().collect();
+        s.voxel_box_after(0, eye(12));
+        assert!(
+            contains(s.far_hole, node_box(camera)) && !reaches(s.far_hole, gap),
+            "{:?}",
+            s.far_hole
+        );
+        assert!(contains(s.far_hole, node_box(ahead)), "{:?}", s.far_hole);
+        assert!(!s.veils(), "still a flight's");
+    }
+
+    /// **The far hole keeps up with a camera at 125 blocks a second, and
+    /// takes only ground the voxels draw.** Four seconds over a modelled
+    /// land of ridges, through the streamer's own answers and box: the
+    /// search's answer two frames late, as many meshes a frame as the M3's
+    /// workers make. In every frame the hole holds the camera and ends no
+    /// more than three coarsest nodes short of the box ahead of it. And
+    /// whatever ground it gained in a frame is drawn: asked of the land
+    /// itself, searched with everything known, not of what the streamer
+    /// believes it can see.
+    #[test]
+    fn the_far_hole_keeps_up_with_a_fast_flight_and_takes_only_drawn_ground() {
+        // Ridges across the flight, one every 24 chunks, 3 chunks high.
+        let top = |x: i32| 80 + (x.rem_euclid(24 * 16) - 12 * 16).abs() / 4;
+        let heights = |n: NodeKey| {
+            let (lo, hi) = node_box(n);
+            let over = (lo[0] * 16..hi[0] * 16).step_by(8).map(top);
+            over.fold((i32::MAX, i32::MIN), |(a, b), h| (a.min(h), b.max(h)))
+        };
+        let air = |n: NodeKey| node_box(n).0[1] * 16 > heights(n).1;
+        let ground = |n: NodeKey| !air(n) && node_box(n).1[1] * 16 > heights(n).0;
+        let links = |n: NodeKey| {
+            if ground(n) || air(n) {
+                visibility::OPEN
+            } else {
+                [cubara_voxel::FaceLinks::NONE; 8]
+            }
+        };
+        const MESHES_A_FRAME: usize = 16;
+        const LATE: u32 = 2;
+        let eye = |frame: u32| [8.0 + frame as f32 * 125.0 / 60.0, 200.0, 8.0];
+
+        let mut s = real_streaming();
+        let mut waiting: Vec<NodeKey> = Vec::new();
+        let mut due: Option<(u32, SearchDone)> = None;
+        let (mut here, mut since) = (None, 0u32);
+        // One frame at `at`: a search started, its answer applied, meshes
+        // in. Whether anything is left to do.
+        let mut step = |s: &mut NodeStreaming, frame: u32, at: [f32; 3]| {
+            let center = ChunkCoord::from_world_pos(at);
+            since += 1;
+            if here != Some(center) || (s.visibility_stale && due.is_none() && since >= 10) {
+                here = Some(center);
+                since = 0;
+                s.visibility_stale = false;
+                s.searching = true;
+                let asked = (s.generation, s.frame, center);
+                let done = search_done(asked, Rings::GAME, &s.links, air, heights, 1);
+                due = Some((frame + LATE, done));
+            }
+            if due.as_ref().is_some_and(|&(when, _)| when <= frame) {
+                let (_, done) = due.take().expect("due");
+                s.searching = false;
+                waiting = s
+                    .take_answer(done)
+                    .load
+                    .into_iter()
+                    .map(|(n, _)| n)
+                    .collect();
+            }
+            for n in waiting.drain(..waiting.len().min(MESHES_A_FRAME)) {
+                Arc::make_mut(&mut s.links).insert(n, links(n));
+                s.visibility_stale = true;
+                if s.selection.contains(&n) {
+                    s.resident.insert(n);
+                }
+            }
+            s.release_held(&mut ());
+            !waiting.is_empty() || due.is_some() || s.visibility_stale
+        };
+        // The box at rest first.
+        let mut frame = 0;
+        while step(&mut s, frame, eye(0)) || frame < 20 {
+            s.voxel_box_after(0, eye(0));
+            frame += 1;
+            assert!(frame < 5_000, "the start never loads");
+        }
+        s.voxel_box_after(0, eye(0));
+        assert_eq!(s.far_hole, s.far_want, "at rest");
+
+        let (from, mut gained, mut least) = (frame, 0, i32::MAX);
+        for f in 1..=240u32 {
+            let at = eye(f);
+            let center = ChunkCoord::from_world_pos(at);
+            step(&mut s, from + f, at);
+            let was = s.far_hole;
+            s.voxel_box_after(0, at);
+            let (hole, want) = (s.far_hole, s.far_want);
+            let camera = node_box(NodeKey::containing(center, 0));
+            assert!(contains(hole, camera), "frame {f}: {hole:?} left behind");
+            assert!(
+                want.1[0] - hole.1[0] <= 24,
+                "frame {f}: {} chunks of the box ahead are not the voxels' yet",
+                want.1[0] - hole.1[0]
+            );
+            least = least.min(hole.1[0] - center.x);
+            if contains(was, hole) {
+                continue;
+            }
+            // Everything the land shows from here, with all of it known.
+            gained += 1;
+            let selected: HashSet<NodeKey> = s.selection.nodes.iter().copied().collect();
+            let seen = visibility::search(center, &selected, |n| Some(links(n)), |_| false);
+            for n in seen.nodes {
+                let new = reaches(hole, n) && !reaches(intersect(was, hole), n);
+                assert!(
+                    !new || !ground(n)
+                        || s.resident.contains(&n)
+                        || drawn_in_its_place(n, &s.resident),
+                    "frame {f}: the hole took {n:?}, which nothing draws"
+                );
+            }
+        }
+        assert!(gained >= 3, "the hole moved on {gained} times");
+        assert!(least >= 40, "as near as {least} chunks ahead of the camera");
     }
 
     /// **Over a quad of the far terrain that the hole's side runs through,
@@ -6547,17 +6915,17 @@ mod tests {
     /// renderer does not draw yet is loading -- whether it is in flight or
     /// still waiting to be requested -- and a node that is drawn, or one the
     /// search cannot see, is not.
-    /// **What a swap waits for is asked for first, one swap after another**
-    /// (#451): the children replacing a resident parent, the parent
-    /// replacing resident children, and a bare node beside a node held until
-    /// it arrives go ahead of ground and air only now seen -- even nearer
-    /// ones -- the nodes of one swap together, the nearest swap first; the
-    /// rest nearest first; nothing dropped or asked for twice. Goes red with
-    /// the nearest-first order alone (the near frontier first), with the held
-    /// node's bare neighbour left among the rest, or with a swap's nodes
-    /// interleaved with another's.
+    /// **New ground is asked for first, then one swap after another**: ground
+    /// nothing is drawn of goes ahead of the children replacing a resident
+    /// parent and the parent replacing resident children, however near those
+    /// are, nearest first -- a bare node beside a node held until it arrives
+    /// as near as that one; then the swaps, the nodes of one together, the
+    /// nearest swap first (#451); nothing dropped or asked for twice. Goes
+    /// red with the nearest-first order alone, with the swaps first, with
+    /// the held node's neighbour as far off as itself, or with a swap's
+    /// nodes interleaved with another's.
     #[test]
-    fn what_a_swap_waits_for_is_asked_for_first() {
+    fn new_ground_is_asked_for_first_then_one_swap_after_another() {
         let center = ChunkCoord::new(0, 0, 0);
         // Two level-1 nodes splitting, as far from the eye as each other:
         // their children replace them, and by distance alone they interleave.
@@ -6566,11 +6934,17 @@ mod tests {
         // Children of a level-1 node merging into it: it replaces them.
         let merged = NodeKey::new(1, [-6, 0, 0]);
         let merging_child = merged.children()[0];
-        // A level-0 node held until the bare node beside it arrives.
-        let held_node = NodeKey::new(0, [0, 0, 8]);
-        let beside_held = NodeKey::new(0, [-1, 0, 8]);
-        // Ground and air only now seen, nearer than all of the above.
-        let frontier = [NodeKey::new(0, [1, 1, 0]), NodeKey::new(0, [0, -2, 1])];
+        // A level-0 node held until the bare node beside it arrives, which
+        // is farther off than the ground below.
+        let held_node = NodeKey::new(0, [0, 0, 15]);
+        let beside_held = NodeKey::new(0, [0, 0, 16]);
+        // Ground only now seen: nearer than all of the above, and farther.
+        let frontier = [
+            NodeKey::new(0, [1, 1, 0]),
+            NodeKey::new(0, [0, -2, 1]),
+            NodeKey::new(0, [0, 5, 15]),
+            NodeKey::new(3, [0, 0, 5]),
+        ];
         let resident: HashSet<NodeKey> = [split_a, split_b, merging_child, held_node]
             .into_iter()
             .collect();
@@ -6586,31 +6960,27 @@ mod tests {
         assert_eq!(order.len(), to_load.len());
         let set: HashSet<NodeKey> = order.iter().copied().collect();
         assert_eq!(set.len(), order.len(), "a node asked for twice");
-        // One swap after another, the nearest swap first: the held node's
-        // bare neighbour (its swap 8 chunks out), then each splitting node's
-        // eight children together (11 chunks out; the tie goes by key), then
-        // the merge (12 chunks out); then the frontier.
+        // New ground, nearest first: the held node's neighbour counts as 15
+        // chunks out, so before the node at 15 and 5 up.
+        let [a, b, c, d] = frontier;
+        assert_eq!(order[..5], [a, b, beside_held, c, d], "{order:?}");
+        // One swap after another, the nearest swap first: each splitting
+        // node's eight children together (11 chunks out; the tie goes by
+        // key), then the merge (12 chunks out).
         let swap = |range: std::ops::Range<usize>| -> HashSet<NodeKey> {
             order[range].iter().copied().collect()
         };
-        assert_eq!(order[0], beside_held, "{order:?}");
         assert_eq!(
-            swap(1..9),
-            children_b.iter().copied().collect(),
+            swap(5..13),
+            HashSet::from_iter(children_b.clone()),
             "{order:?}"
         );
         assert_eq!(
-            swap(9..17),
-            children_a.iter().copied().collect(),
+            swap(13..21),
+            HashSet::from_iter(children_a.clone()),
             "{order:?}"
         );
-        assert_eq!(order[17], merged, "{order:?}");
-        // The rest nearest first.
-        let rest = &order[18..];
-        assert!(frontier.iter().all(|n| rest.contains(n)), "{order:?}");
-        let mut nearest = rest.to_vec();
-        node::sort_nearest_first(&mut nearest, center);
-        assert_eq!(rest, &nearest[..]);
+        assert_eq!(order[21..], [merged], "{order:?}");
     }
 
     /// What [`HeldBeside`] replaced, as it was: a walk round each held

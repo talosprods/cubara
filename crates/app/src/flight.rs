@@ -2458,7 +2458,7 @@ pub fn fly_with(
                  visible {visible} uploads {} | jobs {} at {:.1} ms ({} with a mesh at {:.1} ms), \
                  unwanted {}, waiting \
                  {waiting}, busy {:.0}% | hole {} | want {} | frames {}: searched here {}, hole \
-                 short {}, opening {}, hole moves {}; missing outside {}, walls inside {}",
+                 short {}, opening {}, hole moves {}; missing outside {}, not seen {}",
                 live.renderer.uploads_pending(),
                 jobs - tally[2],
                 (busy - tally[3]) as f64 / 1e3 / (jobs - tally[2]).max(1) as f64,
@@ -2488,7 +2488,7 @@ pub fn fly_with(
             let (out, inside, unknown, walls) = live.nodes.held_by();
             log::info!(
                 "CLS t {t:.1}: bare {} | swaps {} | missing outside {out:?} inside {inside:?} | \
-                 unknown in the hole {unknown}, walls {walls}",
+                 behind walls {unknown}, asked for the hole {walls}",
                 per[..4].join(" "),
                 per[4..].join(" ")
             );
