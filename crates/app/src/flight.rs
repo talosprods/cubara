@@ -2316,7 +2316,8 @@ pub fn fly_with(
     // it is for a player who has been standing there. Loading a world from
     // nothing is a different question, with its own answer.
     let mut live = Streamed::with_threads(flight, video_every.is_some(), threads)?;
-    live.settle(flight, flight.start);
+    // Tour: where the path begins, not the straight flight's start 22 km away (that made every tour begin with a jump).
+    live.settle(flight, eye_at(flight, 0.0));
     // The flight ticks no simulation: nothing here calls `Arc::make_mut` on
     // the world, so this can only count a clone something else makes.
     let clones_before = live.world.clone_generation();
