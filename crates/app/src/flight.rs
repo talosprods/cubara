@@ -2208,6 +2208,18 @@ impl KeptFrames {
     }
 }
 
+/// Tour only, never merged: `CUBARA_LOOK=24.3-24.7` keeps and checks the candidate frames of those seconds only.
+fn looked_at(t: f32) -> bool {
+    static WINDOW: std::sync::OnceLock<Option<(f32, f32)>> = std::sync::OnceLock::new();
+    WINDOW
+        .get_or_init(|| {
+            let v = std::env::var("CUBARA_LOOK").ok()?;
+            let (a, b) = v.split_once('-')?;
+            Some((a.parse().ok()?, b.parse().ok()?))
+        })
+        .is_none_or(|(a, b)| (a..=b).contains(&t))
+}
+
 /// Whether rendered frame `frame` is a video frame when every `every`th is
 /// kept: frames 0, `every`, 2 `every`, ... (`every` 0 counts as 1).
 fn video_frame_selected(frame: u32, every: u32) -> bool {
@@ -2427,6 +2439,9 @@ pub fn fly_with(
         // `recent`; keep them, and the frame before each, for their dumps.
         if let Some(keeper) = &keeper {
             for f in newly {
+                if !looked_at(eyes[f as usize].0) {
+                    continue;
+                }
                 let at = recent.len() - 1 - (frame - f) as usize;
                 keeper.keep(f, false, &recent[at]);
                 if at > 0 {
@@ -2635,10 +2650,11 @@ pub fn fly_with(
         let frame = frame as u32;
         let kept_here = kept.remove(&frame);
         let cands = &candidates[frame as usize];
-        let check = !cands.is_empty() && std::env::var_os("CUBARA_NO_CHECK").is_none() && {
-            candidate_frames += 1;
-            (candidate_frames - 1).is_multiple_of(FINISHED_CHECK_EVERY)
-        };
+        let check =
+            !cands.is_empty() && std::env::var_os("CUBARA_NO_CHECK").is_none() && looked_at(t) && {
+                candidate_frames += 1;
+                (candidate_frames - 1).is_multiple_of(FINISHED_CHECK_EVERY)
+            };
         if kept_here.is_none() && !check {
             continue;
         }
