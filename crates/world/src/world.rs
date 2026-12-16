@@ -1183,6 +1183,14 @@ mod tests {
         // triangles are redundant geometry removed, not detail lost -- the
         // crack-hiding skirts are all still emitted, and
         // `no_crack_at_a_real_lod_boundary` still passes.
+        //
+        // **50 chunks / 13,590 triangles became 40 / 11,844** with the maps'
+        // world (#350), and the box moved up: it was y 0..48, now solid ground
+        // under a surface at 128 and pinning only caves; it is three chunk rows
+        // with the origin's surface in the middle one (`MIDDLE_LAYER`), so it
+        // holds chunks with sky (32 of ground under open air), solid chunks (8)
+        // and all-air ones (35, not counted). The fixture is one material, so
+        // grass against soil is `terrain_layers_by_depth`'s.
         let world = World::new();
         let registry = test_registry();
         let ctx = test_ctx(&registry);
@@ -1200,16 +1208,45 @@ mod tests {
             stone,
             water: BlockId(u16::MAX),
         };
-        let coords = streaming::desired_chunks(ChunkCoord::new(0, 0, 0), 2, 0..=2);
+        // The box: 5 x 5 columns of chunks round the origin, three layers
+        // high with the surface at the origin in the middle one
+        // (`MIDDLE_LAYER`), so it holds chunks with sky, chunks with grass,
+        // soil and steps, and solid ones: a box wholly under the ground pins
+        // only caves.
+        // The chunk row the surface at the origin lies in.
+        const MIDDLE_LAYER: i32 = 8;
+        let ground = world.surface_height(0, 0);
+        assert_eq!(
+            ground.div_euclid(16),
+            MIDDLE_LAYER,
+            "the surface at the origin ({ground}) is not in the middle layer of the box"
+        );
+        let coords = streaming::desired_chunks(
+            ChunkCoord::new(0, MIDDLE_LAYER, 0),
+            2,
+            MIDDLE_LAYER - 1..=MIDDLE_LAYER + 1,
+        );
         let mut chunks = 0usize;
         let mut tris = 0usize;
+        let (mut with_sky, mut solid) = (0, 0);
         for coord in coords {
             if let Some(chunk) = world.chunk_at(coord, blocks) {
                 chunks += 1;
                 tris += chunk.build_mesh(&ctx).triangle_count();
+                let air = (0..4096)
+                    .filter(|&k| chunk.get(k % 16, k / 16 % 16, k / 256) == BlockId(0))
+                    .count();
+                with_sky += (air > 0) as u32;
+                solid += (air == 0) as u32;
             }
         }
-        assert_eq!((chunks, tris), (50, 13590));
+        println!(
+            "{chunks} chunks, {tris} tris; {with_sky} with air, {solid} solid, surface {ground}"
+        );
+        // 75 chunks in the box: 35 are all air (not counted), 32 hold ground
+        // under open sky and 8 are solid.
+        assert_eq!((with_sky, solid), (32, 8));
+        assert_eq!((chunks, tris), (40, 11844));
     }
 
     #[test]

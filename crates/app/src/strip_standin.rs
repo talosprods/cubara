@@ -23,6 +23,7 @@
 //! everything).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use cubara_render::{CameraPose, Frame, MeshedNode, Renderer};
 use cubara_voxel::{ChunkCoord, Mesh};
@@ -32,8 +33,8 @@ use cubara_world::node::{covered_box_3d, desired_nodes_3d, NodeKey, DEFAULT_RING
 use cubara_world::{TerrainBlocks, World, WorldGen};
 
 use crate::far_streaming::{
-    far_materials, far_stand, far_view_scaled, hole_in_blocks, standin_faces, to_far_faces,
-    to_far_params, to_far_patch, FarQuality, FarStreaming, VoxelBox, FAR_QUAD_SCALE,
+    far_materials, far_stand, far_view_scaled, hole_in_blocks, made_bound, standin_faces,
+    to_far_faces, to_far_params, to_far_patch, FarQuality, FarStreaming, VoxelBox, FAR_QUAD_SCALE,
     FAR_VIEW_RADIUS,
 };
 use crate::flight::{
@@ -391,7 +392,7 @@ impl Scene {
         // rule), every patch of it generated: the ring round the box had it
         // generated before the box moved
         // (`far_streaming`'s `the_live_selection_is_the_exact_one_on_every_frame`).
-        let (hole, standin) = far_stand(self.voxels, |_| true);
+        let (hole, standin) = far_stand(self.voxels, made_bound(&self.gen), |_| true);
         let standin: Vec<PatchKey> = standin
             .into_iter()
             .filter(|&k| !self.cut || reaches(&self.flight, &self.eyes, patch_reach(k)))
@@ -637,6 +638,7 @@ fn the_games_far_streaming_draws_the_strip_by_the_rule() {
         .with_oak(&crate::game::load_structure_registry(), &assets.registry);
     let mut far = FarStreaming::new(
         world.seed(),
+        Arc::clone(world.maps()),
         flight.quality,
         crate::threads::ThreadBudget::of_this_machine(),
     )
@@ -684,7 +686,7 @@ fn the_games_far_streaming_draws_the_strip_by_the_rule() {
     let shown = game.frame(camera);
 
     let gen = WorldGen::new(world.seed());
-    let (hole, standin) = far_stand(voxels, |_| true);
+    let (hole, standin) = far_stand(voxels, made_bound(&gen), |_| true);
     assert!(
         !standin.is_empty(),
         "nothing stands in: the test tells nothing"
@@ -826,6 +828,7 @@ fn the_games_far_streaming_stands_in_on_the_envelope_and_rests_again() {
     let new_far = || {
         FarStreaming::new(
             world.seed(),
+            Arc::clone(world.maps()),
             flight.quality,
             crate::threads::ThreadBudget::of_this_machine(),
         )
@@ -835,7 +838,11 @@ fn the_games_far_streaming_stands_in_on_the_envelope_and_rests_again() {
     let at = (eye, camera);
 
     let mut far = new_far();
-    far.withhold(crate::far_streaming::standin_keys(moved).expect("the low flight's box moves"));
+    let gen = WorldGen::new(world.seed());
+    far.withhold(
+        crate::far_streaming::standin_keys(moved, made_bound(&gen))
+            .expect("the low flight's box moves"),
+    );
     settle_far(
         &mut far,
         &mut game,
@@ -932,7 +939,7 @@ fn the_cut_draws_the_region_as_the_whole_scene_does() {
     let _gpu = crate::gpu_lifecycle::lock();
     let frames = |cut: bool| -> Option<Vec<(Frame, Frame)>> {
         let mut scene = Scene::new(cut)?;
-        let (hole, standin) = far_stand(scene.voxels, |_| true);
+        let (hole, standin) = far_stand(scene.voxels, made_bound(&scene.gen), |_| true);
         for &k in &standin {
             scene
                 .patches
@@ -994,7 +1001,7 @@ fn standin_cost_report() {
         wanted: hole_in_blocks(want),
         drawn: hole_in_blocks(next_far_hole(before, want, |_| false)),
     };
-    let (_, standin) = far_stand(voxels, |_| true);
+    let (_, standin) = far_stand(voxels, made_bound(&gen), |_| true);
     let aspect = SIZE.0 as f32 / SIZE.1 as f32;
     for scale in [FAR_QUAD_SCALE, 3.0] {
         let mut have = HashMap::new();

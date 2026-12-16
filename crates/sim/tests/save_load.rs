@@ -410,7 +410,15 @@ fn saving_the_same_world_twice_produces_byte_identical_files() {
 // did for mountain ranges: without it the save is refused before anything
 // about the version-4 format is tested. It is still `format_version: 4`,
 // and was not re-blessed.
-const FIXTURE_HASH: u64 = 0xc654_91ec_1899_9da8;
+// Issue #350, `WORLDGEN_VERSION` 5: one more hand edit of the fixture's
+// `level.ron`, `worldgen_version: 4 -> 5`, for the same reason as the last
+// (without it the save is refused before the version-4 format is tested);
+// the files are otherwise as they were. The hash this loads it to moves with
+// the land its unedited chunks regenerate to: 0xc654_91ec_1899_9da8 before,
+// 0x38af_bf85_1f2c_56a2 now. The player comes from the file; it stands at
+// the file's own place, whatever the land is under it, and this test is about
+// the format, so the file is left alone.
+const FIXTURE_HASH: u64 = 0x38af_bf85_1f2c_56a2;
 
 fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/save_fixture")
@@ -595,6 +603,38 @@ fn loading_a_worldgen_version_mismatch_is_a_named_error() {
         }
         other => panic!("expected WorldgenVersionMismatch, got {other:?}"),
     }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// **A save made before the maps (worldgen version 4) is refused by name**
+/// (#350): written with the header `worldgen_version: 4` literally, not the
+/// constant's value less one, so the test keeps saying what it says when the
+/// number moves again.
+#[test]
+fn a_save_of_worldgen_version_4_is_refused() {
+    let registry = test_registry();
+    let blocks = TerrainBlocks::from_registry(&registry);
+    let seed = 0x0011_2233_4455_6677;
+    let world = World::with_seed(seed);
+    let sim = Sim::new(
+        seed,
+        Player::new(cubara_voxel::FixedVec3::ZERO, Angle::ZERO, Angle::ZERO),
+    );
+    let dir = scratch_dir("version-4");
+    save_world(&dir, &sim, &world, &registry, &test_items(), blocks).expect("save");
+    let level_path = dir.join("level.ron");
+    let text = std::fs::read_to_string(&level_path).unwrap();
+    let needle = format!("worldgen_version: {WORLDGEN_VERSION}");
+    let old = text.replacen(&needle, "worldgen_version: 4", 1);
+    assert_ne!(text, old, "the replace must have found something");
+    std::fs::write(&level_path, old).unwrap();
+    assert!(
+        matches!(
+            load_world(&dir, &registry, &test_items(), blocks).unwrap_err(),
+            LoadError::WorldgenVersionMismatch { found: 4, .. }
+        ),
+        "a version 4 save loaded"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 

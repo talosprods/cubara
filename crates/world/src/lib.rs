@@ -38,8 +38,10 @@ pub use world::{
 };
 pub use worldgen::climate;
 pub use worldgen::eyes;
+pub use worldgen::hydro;
 pub use worldgen::map;
 pub use worldgen::{
-    CellGround, Column, GroundFaces, GroundLayer, OreGen, OreSet, TerrainBlocks, TopRule, TreeSite,
-    WorldGen, GROUND_DIRECTIONS, MAX_ORES, SEA_LEVEL, SOIL_DEPTH, TOP_RULE, WORLDGEN_VERSION,
+    maps_seed, CellGround, Column, GroundFaces, GroundLayer, OreGen, OreSet, TerrainBlocks,
+    TopRule, TreeSite, WorldGen, CONTINENT_SEED_MIX, GROUND_DIRECTIONS, MAX_ORES, SEA_LEVEL,
+    SOIL_DEPTH, TOP_RULE, WORLDGEN_VERSION,
 };
