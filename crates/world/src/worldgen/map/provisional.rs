@@ -35,3 +35,16 @@ pub const BASIN_CHANCE: f64 = 0.039;
 /// PROVISIONAL: owner question in #350 (proposed: coast within 16 km of the
 /// start, on every seed a test or golden uses).
 pub const COAST_DISTANCE_OF_START_BLOCKS: i32 = 16_000;
+
+/// The disc of land the rule asks around an inland sea's centre, in steps of
+/// 16.4 km (a circle of this many steps must lie on land): 6 steps is about
+/// 100 km. The sea itself reaches about 60 km at most, so at least some 40 km of
+/// land stays between it and any coast.
+///
+/// What it gives (seeds 1000 to 6000, 48 x 48 cells of 196 km): 57 to 79 inland
+/// seas in 2,304 cells, about one per 1,100 km of world. The prototype's 11
+/// steps (about 180 km) gave none: the rule never fired, so there would have
+/// been no inland seas at all; 8 steps gave 7 to 12 and 4 steps about 300.
+///
+/// PROVISIONAL: owner question in #350 (how often inland seas come).
+pub const INLAND_DISC_STEPS: i64 = 6;

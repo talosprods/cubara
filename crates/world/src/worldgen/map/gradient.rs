@@ -92,8 +92,9 @@ mod tests {
     fn pow_m04_is_the_exponent_of_the_stream_power_law() {
         // The exponent is 0.40625 (13/32) on purpose: it needs sqrt alone.
         for a in [1.0f64, 2.0, 16.0, 4096.0, 262_144.0] {
-            let want = (-0.40625 * a.ln()).exp();
-            assert!((pow_m04(a) - want).abs() < 1e-12 * want, "{a}");
+            // (a^-13/32)^32 * a^13 is 1, with no exp or ln (not allowed here).
+            let one = pow_m04(a).powi(32) * a.powi(13);
+            assert!((one - 1.0).abs() < 1e-10, "{a}: {one}");
         }
     }
 }

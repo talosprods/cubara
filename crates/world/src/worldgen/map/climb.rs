@@ -183,3 +183,62 @@ pub fn climb(g: &ClimbGraph, factor: &[f64], flags: &[u8], seed_key: &[i64]) -> 
         order: ord,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 6 x 6 grid by hand: a seed `S` (node 7) whose course runs east into a
+    /// cell `T` (node 8) that is no seed, and `A` (node 9) beyond it, a node next
+    /// to the shore that nothing has reached when `S` is settled. `S` is the
+    /// lowest node, so `T` is lowered to its height before any neighbour
+    /// reaches it; only `S` and `A` are settled when `T` is.
+    fn a_course_into_a_cell_that_is_no_seed() -> Climb {
+        let n = 6;
+        let nn = n * n;
+        let costs = Costs {
+            edges: [
+                vec![[0.5, 0.5, 1.0]; nn],
+                vec![[0.5, 0.5, 1.0]; nn],
+                vec![[0.5, 0.5, 1.0]; nn],
+            ],
+            shore_cost: (0..nn)
+                .map(|v| if v == 9 { 1.0 } else { f64::INFINITY })
+                .collect(),
+            shore_frac: vec![0.0; nn],
+            shore_dir: vec![0; nn],
+        };
+        let diagonal = vec![0u8; nn];
+        let mut seed_dir = vec![NO_DIR; nn];
+        seed_dir[7] = 0;
+        let seed_area = vec![0i64; nn];
+        let g = ClimbGraph {
+            seed: 1,
+            n,
+            spacing: 1.0,
+            cell_area: 1,
+            x0: 0,
+            z0: 0,
+            diagonal: &diagonal,
+            costs: &costs,
+            seed_dir: &seed_dir,
+            seed_area: &seed_area,
+        };
+        let mut flags = vec![0u8; nn];
+        flags[7] = flag::SEED;
+        let mut seed_key = vec![NO_KEY; nn];
+        seed_key[7] = 256 << KEY_SHIFT;
+        climb(&g, &vec![1.0; nn], &flags, &seed_key)
+    }
+
+    #[test]
+    fn a_cell_a_seeds_course_runs_into_has_a_way_down() {
+        let c = a_course_into_a_cell_that_is_no_seed();
+        // T runs down to A, the only settled node that does not run into it.
+        assert_eq!(
+            c.down[8], 0,
+            "T has no way down, or one that goes back to S"
+        );
+        assert!(c.order.iter().position(|&v| v == 7) < c.order.iter().position(|&v| v == 8));
+    }
+}

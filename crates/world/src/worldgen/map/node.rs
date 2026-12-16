@@ -63,8 +63,9 @@ pub struct MapNode {
     /// The closed basin this node drains to, as an index into the basins of the
     /// grid it is in, plus one; 0 for none.
     pub basin: u16,
-    /// The neighbour it runs down to: an index into [`DX`], [`DZ`], or [`NO_DIR`].
-    /// Bit 7 marks a node whose way down is the shore.
+    /// The neighbour it runs down to: an index into [`DX`], [`DZ`], or [`NO_DIR`]
+    /// (the climb's own array marks a way down that is the shore with bit 7; the
+    /// record keeps a plain direction).
     pub down: u8,
     /// See [`flag`].
     pub flags: u8,

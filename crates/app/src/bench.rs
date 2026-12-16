@@ -147,6 +147,9 @@ pub enum Target {
     /// `--bench walk`: the whole frame's time -- the game's tick, streaming,
     /// drawing and the GPU -- while a scripted player walks (`crate::flight::walk`).
     Walk,
+    /// `--bench worldgen`: what generation costs (`crate::worldgen_cost`,
+    /// issue #349). No GPU.
+    Worldgen,
     /// `--bench edits`: the tick's CPU cost against how many blocks the world
     /// has ever had edited, with a mesh job's snapshot held across every
     /// tick (`crate::tick_cost`, issue #387). No GPU.
@@ -165,6 +168,7 @@ pub fn parse_target(word: Option<&str>) -> Target {
         Some("reload") => Target::Reload,
         Some("walk") => Target::Walk,
         Some("edits") => Target::Edits,
+        Some("worldgen") => Target::Worldgen,
         other => Target::Radius(other.and_then(|w| w.parse().ok()).unwrap_or(12)),
     }
 }
@@ -957,6 +961,7 @@ pub fn tree_work_line(work: cubara_render::TreeWork, rebuilt: u32, frames: u32) 
 /// What `--bench gate` (at 1,000) and `--bench tune` (at the monitor's
 /// refresh rate) both run, at the far quad scale given (the game's unless
 /// `--far-quad-scale` asked for another).
+#[allow(clippy::too_many_arguments)]
 pub fn try_qualities(
     target_fps: f64,
     size: (u32, u32),
@@ -965,11 +970,12 @@ pub fn try_qualities(
     fog: bool,
     (far_quad_scale, far_trees): (f64, bool),
     rings: crate::ring_schedule::Rings,
+    eyes: &[GateEye],
 ) -> Vec<(crate::far_streaming::FarQuality, Vec<(GateEye, Outcome)>)> {
     let view_radius = rings.reach_chunks();
     let mut tries = Vec::new();
     for quality in crate::far_streaming::FarQuality::BEST_FIRST {
-        let results: Vec<_> = GATE_EYES
+        let results: Vec<_> = eyes
             .iter()
             .map(|gate_eye| {
                 log::info!(
@@ -1082,6 +1088,51 @@ pub const GATE_EYES: [GateEye; 3] = [
         must_see: true,
     },
 ];
+
+/// The seed the gate's landscape eyes are resolved on: the default world's
+/// (issue #349 decision 1).
+pub const GATE_SEED: u64 = cubara_world::DEFAULT_SEED;
+
+/// **PROVISIONAL (the owner's open question on #349):** the gate's eyes are
+/// *rules* found on [`GATE_SEED`] -- answer (a), "rules, fixed now" -- not
+/// coordinates written down. Until he answers, (a) is what the gate measures;
+/// under (b) these four points would be frozen as constants and under (c)
+/// frozen once the Alpine forms land. Every `BENCHMARKS.md` gate row records
+/// where the rules found them.
+///
+/// The rules, `cubara_world::eyes`, resolved on [`GATE_SEED`]: a valley
+/// floor, a pass, a peak, and a flight eye over all of it.
+pub fn landscape_eyes() -> ([GateEye; 4], cubara_world::eyes::Landscape) {
+    let gen = cubara_world::WorldGen::new(GATE_SEED);
+    let landscape = cubara_world::eyes::resolve(&gen);
+    (eyes_of(&landscape), landscape)
+}
+
+/// The four [`GateEye`]s of a resolved landscape.
+pub fn eyes_of(l: &cubara_world::eyes::Landscape) -> [GateEye; 4] {
+    use cubara_world::eyes::{flight_eye, ground_eye};
+    let height = cubara_sim::physics::EYE_HEIGHT.to_f32();
+    let at = |name, eye| GateEye {
+        name,
+        eye,
+        must_see: true,
+    };
+    [
+        at("valley", ground_eye(l.valley, height)),
+        at("pass", ground_eye(l.pass, height)),
+        at("peak", ground_eye(l.peak, height)),
+        at("flight", flight_eye(l)),
+    ]
+}
+
+/// The eyes as the rows of `BENCHMARKS.md` record them.
+pub fn eyes_line(eyes: &[GateEye]) -> String {
+    let parts: Vec<String> = eyes
+        .iter()
+        .map(|e| format!("{} [{}, {}, {}]", e.name, e.eye[0], e.eye[1], e.eye[2]))
+        .collect();
+    format!("eyes {}", parts.join(" "))
+}
 
 /// Whether every eye in `results` held `target_fps` -- an empty view failing
 /// where the eye must see something -- and what each measured.
@@ -1440,6 +1491,60 @@ mod tests {
         );
     }
 
+    /// The four points the rules find on [`GATE_SEED`] today (issue #349).
+    /// A terrain PR that moves them updates this in a labelled commit and says
+    /// why, as it would a golden: the rows of `BENCHMARKS.md` record the
+    /// points they were measured at, so a moved point is a new baseline.
+    #[test]
+    fn the_gate_eyes_resolve_to_the_recorded_points() {
+        use cubara_world::eyes::{Landscape, Spot};
+        let spot = |x, z, surface| Spot { x, z, surface };
+        let recorded = Landscape {
+            peak: spot(-9981, 12480, 240),
+            second_peak: spot(-11712, -4160, 235),
+            valley: spot(-14016, 11136, 20),
+            pass: spot(-11776, -4096, 109),
+            flight_y: 3000,
+        };
+        let (eyes, found) = landscape_eyes();
+        assert_eq!(found, recorded, "the rules moved: record the new points");
+        let names: Vec<&str> = eyes.iter().map(|e| e.name).collect();
+        assert_eq!(names, ["valley", "pass", "peak", "flight"]);
+        assert!(eyes.iter().all(|e| e.must_see));
+        // Each ground eye stands over its column's middle, one block over the
+        // surface block plus the player's eye height.
+        let height = cubara_sim::physics::EYE_HEIGHT.to_f32();
+        for (eye, s) in eyes
+            .iter()
+            .zip([recorded.valley, recorded.pass, recorded.peak])
+        {
+            assert_eq!(
+                eye.eye,
+                [
+                    s.x as f32 + 0.5,
+                    (s.surface + 1) as f32 + height,
+                    s.z as f32 + 0.5
+                ]
+            );
+        }
+        assert_eq!(eyes[3].eye, [0.5, 3000.0, 0.5]);
+    }
+
+    /// `--old-eyes` keeps the three fixed points every row before #349
+    /// measured: the history does not break.
+    #[test]
+    fn the_old_eyes_are_still_the_three_fixed_points() {
+        let old: Vec<([f32; 3], &str)> = GATE_EYES.iter().map(|e| (e.eye, e.name)).collect();
+        assert_eq!(
+            old,
+            [
+                ([8.0, 40.0, 8.0], "ground"),
+                ([8.0, 300.0, 8.0], "hill"),
+                ([8.0, 3000.0, 8.0], "flight")
+            ]
+        );
+    }
+
     /// The flight eye is the one the far terrain (block F3) exists for. When
     /// that lands, this test is the reminder to hold it to the gate.
     #[test]
@@ -1449,6 +1554,7 @@ mod tests {
         assert_eq!(parse_target(Some("flight")), Target::Flight);
         assert_eq!(parse_target(Some("reload")), Target::Reload);
         assert_eq!(parse_target(Some("edits")), Target::Edits);
+        assert_eq!(parse_target(Some("worldgen")), Target::Worldgen);
         assert_eq!(parse_target(Some("64")), Target::Radius(64));
         assert_eq!(parse_target(None), Target::Radius(12));
         // A flag straight after `--bench` is not a radius.

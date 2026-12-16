@@ -18,9 +18,9 @@ use super::node::KEY_SHIFT;
 /// base).
 ///
 /// The rim is the lowest pass found on the coarsest map, at 16 km between
-/// nodes. The finer maps find lower ones: of about 700 basins on each of five
-/// seeds, 3 to 5 had a way in under the coarse rim on map level 1, by up to 9
-/// blocks, and up to a third of the basin's height. Chosen, not derived: with
+/// nodes. The finer maps find lower ones: of about 700 basins on each of three
+/// seeds (4000, 5000, 6000), 3 to 5 had a way in under the coarse rim on
+/// map level 1, by up to 9 blocks, and up to a third of the basin's height. Chosen, not derived: with
 /// this allowance the lowest way in stays over the rim on every seed and on map
 /// levels 1 and 2 (`no_basin_floor_reaches_the_sea_below_its_rim`).
 pub const RIM_ALLOWANCE: i64 = 32 * 256;
@@ -64,27 +64,30 @@ impl Basin {
 
     /// Fix the floor once the rim is known.
     ///
-    /// A basin whose rim is less than six blocks over its base stays where it is.
-    /// Otherwise the floor is a depth of 50 to 400 blocks below the sea (a hash
-    /// of the basin, weighted to the shallow), but never so deep that the walls
-    /// are more than seven times as steep as the land was, and never above the
-    /// base.
+    /// The rim the deepening leaves alone is lower than the pass the coarsest map
+    /// found: a finer map has lower passes, and a way in under the rim would let
+    /// the sea into the basin (see [`RIM_ALLOWANCE`]). So the rim is lowered
+    /// first, and the floor is chosen against the rim and span that are kept.
+    ///
+    /// A basin whose pass is less than six blocks over its base stays where it
+    /// is. Otherwise the floor is a depth of 50 to 400 blocks below the sea (a
+    /// hash of the basin, weighted to the shallow), but never so deep that the
+    /// walls are more than seven times as steep as the land was (`rim - floor <=
+    /// 7 * (rim - base)`, with the stored values), and never above the base.
     pub fn set_floor(&mut self) {
         if self.rim == i64::MAX {
             self.rim = self.base;
         }
+        let pass_span = self.rim - self.base;
+        self.rim -= (pass_span / 2).min(RIM_ALLOWANCE);
         let u = lo01(self.id >> 3);
         let want = -((50.0 + 350.0 * u * u) * 256.0) as i64;
         let span = self.rim - self.base;
-        self.floor = if span < 6 * 256 {
+        self.floor = if pass_span < 6 * 256 {
             self.base
         } else {
             want.max(self.rim - 7 * span).min(self.base)
         };
-        // The rim the deepening leaves alone is lower than the pass the coarsest
-        // map found: a finer map has lower passes, and a way in under the rim
-        // would let the sea into the basin. See `RIM_ALLOWANCE`.
-        self.rim -= (span / 2).min(RIM_ALLOWANCE);
     }
 }
 

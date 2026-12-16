@@ -46,7 +46,9 @@ mod tests {
     #[test]
     fn the_hash_is_pinned() {
         // Pinned values: a change here changes every map of every seed.
-        assert_eq!(hash(1000, 0, 0), hash(1000, 0, 0));
+        assert_eq!(hash(1000, 0, 0), 0x396c7856a308117);
+        assert_eq!(hash(2000, -7, 31), 0x5028c2e67df4c33a);
+        assert_eq!(hash(1900, 123456, -98765), 0x84ab1d714315b8e8);
         assert_ne!(hash(1000, 1, 0), hash(1000, 0, 1));
         assert_ne!(hash(1000, 0, 0), hash(1001, 0, 0));
         let h = hash(2000, -7, 31);

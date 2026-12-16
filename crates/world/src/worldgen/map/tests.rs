@@ -224,6 +224,14 @@ fn a_basin_deepens_in_order_and_leaves_its_rim_alone() {
         b.rim = rim;
         b.set_floor();
         assert!(b.floor <= base);
+        // The walls are at most seven times as steep as the land was, with the
+        // rim and floor that are stored (the rim is lowered before the floor is chosen).
+        assert!(
+            b.rim - b.floor <= 7 * (b.rim - base).max(0),
+            "basin {k}: rim {} floor {} base {base}",
+            b.rim,
+            b.floor
+        );
         assert_eq!(b.deepen(rim), rim);
         assert_eq!(b.deepen(rim + 5000), rim + 5000);
         assert_eq!(b.deepen(base), b.floor);
@@ -274,10 +282,18 @@ fn the_sea_share_is_the_one_the_constant_gives() {
 
 #[test]
 fn an_inland_sea_exists_where_the_rule_puts_one() {
-    // On the real rule (the whole disc of 180 km around the centre on land) a
-    // sea almost never comes up, which is why this forces one: a smaller disc (about 100 km).
+    // The rule as built (a disc of about 100 km around the centre on land) lets
+    // inland seas come up: 57 to 79 in 2,304 cells on six seeds.
     for seed in SEEDS {
-        let field = LandField::with_inland_disc(seed, 6);
+        let field = LandField::new(seed);
+        let count = (-24..24)
+            .flat_map(|j| (-24..24).map(move |i| (i, j)))
+            .filter(|&(i, j)| field.inland_sea(i, j).is_some())
+            .count();
+        assert!(
+            (30..120).contains(&count),
+            "seed {seed}: {count} inland seas"
+        );
         let found = (-12..12)
             .flat_map(|j| (-12..12).map(move |i| (i, j)))
             .find_map(|(i, j)| field.inland_sea(i, j).map(|s| (i, j, s)));
@@ -294,7 +310,7 @@ fn an_inland_sea_exists_where_the_rule_puts_one() {
         let (rim, _) = field.sample(x + 2.0 * sea.radius * 1000.0, z);
         assert!(rim > 0.0, "seed {seed}: the rim is not land: {rim}");
         // A function of its cell alone: a fresh field says the same.
-        let fresh = LandField::with_inland_disc(seed, 6);
+        let fresh = LandField::new(seed);
         assert_eq!(fresh.inland_sea(i, j), Some(sea));
         assert_eq!(fresh.sample(x, z), (c, inland));
     }
@@ -306,18 +322,18 @@ fn an_inland_sea_exists_where_the_rule_puts_one() {
 /// Region fingerprints are FNV-1a of `Region::to_bytes`.
 const PINNED: [(usize, i64, i64, u64); 12] = [
     // Near a coast.
-    (0, 0, 0, 0xf2f1_0063_a4a5_3453),
-    (1, 0, 0, 0xc7e7_8dd9_5773_79d3),
+    (0, 0, 0, 0xa2fa_2265_c813_0bad),
+    (1, 0, 0, 0xcdd7_190e_be61_f770),
     (2, 0, 0, 0xc4a5_45ad_3b13_3dee),
     (3, 0, 0, 0x8644_b12f_5a9b_6379),
     // Well inland.
-    (0, -1, 0, 0x766b_4a82_96b0_b21d),
-    (1, -1, 0, 0x943b_b890_aeba_1ac0),
+    (0, -1, 0, 0xb06c_8da8_0c49_802a),
+    (1, -1, 0, 0x95b7_b4fd_68b5_3608),
     (2, -1, 1, 0xe97d_1183_55a9_3a4e),
     (3, -8, 15, 0x16d6_896e_e543_892b),
     // At the first closed basin.
-    (0, 0, 0, 0xf2f1_0063_a4a5_3453),
-    (1, 0, 0, 0xc7e7_8dd9_5773_79d3),
+    (0, 0, 0, 0xa2fa_2265_c813_0bad),
+    (1, 0, 0, 0xcdd7_190e_be61_f770),
     (2, 5, 5, 0x352f_f495_117e_9f01),
     (3, 42, 41, 0x59e7_6fc9_cfe8_0a0d),
 ];

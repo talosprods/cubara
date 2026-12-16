@@ -33,7 +33,10 @@ mod worldgen;
 pub use block_entity::{BlockEntities, Furnace, FurnaceOutcome, SmeltCtx, TimedProcess};
 pub use chunk_state::{ChunkState, ChunkStates, Woken};
 pub use raycast::{raycast, RayHit};
-pub use world::{simulation_box, EditMap, RegionEdits, RegionKey, World, WorldSnapshot};
+pub use world::{
+    simulation_box, EditMap, RegionEdits, RegionKey, World, WorldSnapshot, DEFAULT_SEED,
+};
+pub use worldgen::eyes;
 pub use worldgen::map;
 pub use worldgen::{
     CellGround, Column, GroundFaces, GroundLayer, OreGen, OreSet, TerrainBlocks, TopRule, TreeSite,

@@ -18,14 +18,12 @@ use std::collections::BTreeMap;
 
 use super::gradient::gradient_noise;
 use super::hashing::{hash, hi01, lo01};
-use super::provisional::SEA_BIAS;
+use super::provisional::{INLAND_DISC_STEPS, SEA_BIAS};
 
 /// Blocks per kilometre: positions are in blocks, the field is written in km.
 const KM: f64 = 1000.0;
 /// One inland-sea candidate per cell of this many km.
 const CELL_KM: f64 = 196.0;
-/// The rule's disc, in steps of 16.4 km: about 180 km around the centre.
-const INLAND_DISC_STEPS: i64 = 11;
 /// Octave gain of the base field.
 const GAIN: f64 = 0.48;
 
@@ -56,8 +54,8 @@ impl LandField {
     }
 
     /// A field whose inland-sea rule asks for a disc of `steps` steps of 16.4 km
-    /// instead of the real 11 (about 180 km). The real rule almost never lets a
-    /// sea come up; a small disc is how a test forces one.
+    /// instead of [`INLAND_DISC_STEPS`]; a test uses it to see how the rule
+    /// reacts to the disc.
     pub fn with_inland_disc(seed: u64, steps: i64) -> Self {
         Self {
             seed,
