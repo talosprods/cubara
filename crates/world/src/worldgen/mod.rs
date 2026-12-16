@@ -15,6 +15,7 @@ use cubara_voxel::{
 use crate::noise::{fbm2, fbm3, ridged2};
 
 mod caves;
+pub mod ground_tile;
 pub mod eyes;
 pub mod map;
 mod ores;
@@ -615,6 +616,9 @@ pub struct WorldGen {
     /// Set on the value [`lod`](Self::lod) makes for one far patch: the
     /// surface is then the ground that patch's quads are drawn from.
     lod: Option<std::sync::Arc<LodGround>>,
+    /// Set on the value [`tiled`](Self::tiled) makes for one chunk or node: the
+    /// fits of its columns, taken once.
+    tile: Option<std::sync::Arc<ground_tile::GroundTile>>,
 }
 
 /// The ground of one far patch: `q` is its quad width, `view` the regions of
@@ -644,6 +648,7 @@ impl WorldGen {
             seed,
             maps: map::maps::Maps::new(seed),
             lod: None,
+            tile: None,
         }
     }
 
@@ -659,6 +664,26 @@ impl WorldGen {
             seed: self.seed,
             maps: self.maps.clone(),
             lod: Some(std::sync::Arc::new(LodGround { q, view })),
+            tile: None,
+        }
+    }
+
+    /// This generator for the columns of `[min, max]` (blocks, inclusive):
+    /// the ground is fitted once every [`ground_tile::STRIDE`] blocks for the
+    /// whole area instead of once a column. A column outside the area is
+    /// answered as ever, by the same definition, so the area is a speed and
+    /// never a result.
+    pub fn tiled(&self, min: [i32; 2], max: [i32; 2]) -> WorldGen {
+        let s = ground_tile::STRIDE;
+        let view = self
+            .maps
+            .view(3, [min[0] - s, min[1] - s], [max[0] + 2 * s, max[1] + 2 * s]);
+        let tile = ground_tile::GroundTile::new(min, max, |x, z| view.ground(x, z));
+        WorldGen {
+            seed: self.seed,
+            maps: self.maps.clone(),
+            lod: None,
+            tile: Some(std::sync::Arc::new(tile)),
         }
     }
 
@@ -689,9 +714,22 @@ impl WorldGen {
         let ground = match &self.lod {
             Some(l) if l.q > 8 => l.view.ground_lod(x, z),
             Some(l) => l.view.ground(x, z),
-            None => self.maps.ground(x, z),
+            None => self
+                .tile
+                .as_ref()
+                .and_then(|t| t.ground(x, z))
+                .unwrap_or_else(|| self.ground_alone(x, z)),
         };
         SEA_LEVEL + ground.div_euclid(256)
+    }
+
+    /// The ground of one column by the definition a tile shares
+    /// ([`ground_tile::interpolate`]): four fits, from one view.
+    fn ground_alone(&self, x: i32, z: i32) -> i32 {
+        let s = ground_tile::STRIDE;
+        let (x0, z0) = (x.div_euclid(s) * s, z.div_euclid(s) * s);
+        let view = self.maps.view(3, [x0, z0], [x0 + s, z0 + s]);
+        ground_tile::interpolate(x, z, &mut |i, j| view.ground(i * s, j * s))
     }
 
     /// How much a mountain range raises the column at `(x, z)`: zero outside
@@ -779,7 +817,7 @@ impl WorldGen {
         let side = (Chunk::SIZE as i32 + 2) * step;
         let unasked = Column::whole(i32::MIN);
         let grid = vec![std::cell::Cell::new(unasked); (side * side) as usize];
-        let gen = self.clone();
+        let gen = self.tiled([x0 - step, z0 - step], [x0 + side - step, z0 + side - step]);
         NodeGround::over([x0, z0], step, move |i, j| {
             let (a, b) = (i + step, j + step);
             if !(0..side).contains(&a) || !(0..side).contains(&b) {
@@ -2140,6 +2178,11 @@ impl WorldGen {
         // reaches down to the water asks, so one above it works out its own
         // 256 columns as before.
         const APRON: usize = Chunk::SIZE + 2;
+        let gen = self.tiled(
+            [origin[0] - 1, origin[2] - 1],
+            [origin[0] + Chunk::SIZE as i32, origin[2] + Chunk::SIZE as i32],
+        );
+        let this = &gen;
         let reaches_water = origin[1] <= HIGHEST_WATER;
         let mut surfaces = [[i32::MAX; APRON]; APRON];
         for (az, row) in surfaces.iter_mut().enumerate() {
@@ -2147,7 +2190,7 @@ impl WorldGen {
             for (ax, cell) in row.iter_mut().enumerate() {
                 let inside = (1..=Chunk::SIZE).contains(&ax) && (1..=Chunk::SIZE).contains(&az);
                 if inside || reaches_water {
-                    *cell = self.surface_height(origin[0] + ax as i32 - 1, z);
+                    *cell = this.surface_height(origin[0] + ax as i32 - 1, z);
                 }
             }
         }
@@ -2160,8 +2203,8 @@ impl WorldGen {
                 surfaces[(lz as i32 + 1 + dz) as usize][(lx as i32 + 1 + dx) as usize]
             };
             let surface = surfaces[lz + 1][lx + 1];
-            let cell = self.level0(x, y, z, surface, &beside);
-            self.block_of(cell, [x, y, z], surface, blocks)
+            let cell = this.level0(x, y, z, surface, &beside);
+            this.block_of(cell, [x, y, z], surface, blocks)
                 .unwrap_or(BlockId::AIR)
         })
     }
