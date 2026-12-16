@@ -2208,6 +2208,99 @@ impl KeptFrames {
     }
 }
 
+/// Tour only: what the live frame drew, and wanted, where a pixel of the finished frame shows land.
+#[allow(clippy::type_complexity)]
+fn explain(
+    pixel: u32,
+    (width, height): (u32, u32),
+    to_screen: glam::Mat4,
+    from_near: glam::Vec3,
+    eye: [f32; 3],
+    gen: &cubara_world::WorldGen,
+    (nodes, far, (hole, want)): &(
+        (Vec<(cubara_world::node::NodeKey, bool)>, Vec<cubara_world::node::NodeKey>),
+        (
+            Vec<(cubara_world::far::PatchKey, bool, String, bool)>,
+            Vec<cubara_world::far::PatchKey>,
+            Option<cubara_world::far::Hole>,
+        ),
+        (([i32; 3], [i32; 3]), ([i32; 3], [i32; 3])),
+    ),
+) {
+    use cubara_world::far;
+    let (px, py) = (pixel % width, pixel / width);
+    let ndc = glam::Vec3::new(
+        (px as f32 + 0.5) / width as f32 * 2.0 - 1.0,
+        1.0 - (py as f32 + 0.5) / height as f32 * 2.0,
+        0.0005,
+    );
+    let dir = (to_screen.inverse().project_point3(ndc) - from_near).normalize();
+    let from = glam::Vec3::from(eye);
+    // Where the ray passes nearest the ground (a ridge's edge: it may miss it by less than a pixel).
+    let mut best = (f32::INFINITY, 0.0f32);
+    let mut d = 60.0f32;
+    while d < 12_000.0 {
+        let p = from + dir * d;
+        let over = p.y - (gen.surface_height(p.x.floor() as i32, p.z.floor() as i32) as f32 + 1.0);
+        if over / d < best.0 {
+            best = (over / d, d);
+        }
+        if over < 0.0 {
+            break;
+        }
+        d += 1.0;
+    }
+    let d = best.1;
+    let p = from + dir * d;
+    let (x, z) = (p.x.floor() as i64, p.z.floor() as i64);
+    let ground = gen.surface_height(x as i32, z as i32);
+    let chunk = [p.x, p.y, p.z].map(|v| (v / 16.0).floor() as i32);
+    let inside = |b: &([i32; 3], [i32; 3])| (0..3).all(|a| b.0[a] <= chunk[a] && chunk[a] < b.1[a]);
+    log::info!(
+        "WHY ({px}, {py}): ground at ({x}, {ground}, {z}), the ray at {:.1}, {d:.0} blocks off (a pixel is {:.2} blocks); in the far hole {}, in the voxels' box {}, the far terrain holed at {:?}",
+        p.y,
+        d * 2.0 * 30f32.to_radians().tan() / height as f32,
+        inside(hole),
+        inside(want),
+        far.2.map(|h| (h.min, h.max))
+    );
+    for (key, wanted, how, envelope) in &far.0 {
+        if far::PatchKey::containing(key.level, x, z) != *key {
+            continue;
+        }
+        let q = key.quad();
+        let [ox, oz] = key.origin();
+        let (i, j) = (((x - ox).div_euclid(q)) as i32, ((z - oz).div_euclid(q)) as i32);
+        let patch = far::generate(gen, *key);
+        let raised = far::envelope_of(gen, *key);
+        log::info!(
+            "WHY   far patch {key:?} drawn, wanted {wanted}, {how}, envelope known {envelope}: quad ({i}, {j}) of {q}, top {} envelope {}",
+            patch.top(i, j),
+            raised[(j * far::PATCH_QUADS as i32 + i) as usize]
+        );
+    }
+    for key in far.1.iter().filter(|k| far::PatchKey::containing(k.level, x, z) == **k) {
+        log::info!("WHY   far patch {key:?} wanted, not drawn");
+    }
+    let over = |n: &cubara_world::node::NodeKey| {
+        let side = 1i32 << n.level;
+        n.pos[0] == chunk[0].div_euclid(side) && n.pos[2] == chunk[2].div_euclid(side)
+            && (n.pos[1] - chunk[1].div_euclid(side)).abs() <= 1
+    };
+    for (n, held) in nodes.0.iter().filter(|(n, _)| over(n)) {
+        let w = 1i32 << n.level;
+        let cell = [x, z].map(|v| (v as i32).div_euclid(w) * w);
+        log::info!(
+            "WHY   node {n:?} drawn, held {held}; its cell there: top {} envelope {}",
+            gen.cell_top(cell[0], cell[1], w) + 1,
+            gen.cell_envelope(cell[0], cell[1], w) + 1
+        );
+    }
+    for n in nodes.1.iter().filter(|n| over(n)) {
+        log::info!("WHY   node {n:?} seen, not drawn");
+    }
+}
+
 /// Tour only, never merged: `CUBARA_LOOK=24.3-24.7` keeps and checks the candidate frames of those seconds only.
 fn looked_at(t: f32) -> bool {
     static WINDOW: std::sync::OnceLock<Option<(f32, f32)>> = std::sync::OnceLock::new();
@@ -2365,6 +2458,7 @@ pub fn fly_with(
     let mut frame_work: Vec<FrameWork> = Vec::new();
     let mut holes: Option<HoleTracker> = None;
     let mut pops = Vec::new();
+    let mut seen_by = BTreeMap::new();
     // The most nodes resident at a kept frame, and how many of each level
     // were drawn then: what a ring schedule costs in nodes (issue #492).
     let mut most_nodes = (0usize, [0usize; 4]);
@@ -2402,6 +2496,9 @@ pub fn fly_with(
         }
         eyes.push((t, eye));
         open_swaps.push(live.nodes.open_swaps());
+        if std::env::var_os("CUBARA_LOOK").is_some() && looked_at(t) {
+            seen_by.insert(frame, (live.nodes.snapshot(), live.far.snapshot(), live.nodes.far_boxes()));
+        }
         // A swap this frame applied (nodes left the arena): its pop is what
         // changed inside the leavers' screen boxes since the frame before.
         let swapped = live.renderer.swapped_out();
@@ -2687,6 +2784,14 @@ pub fn fly_with(
                 confirmed_late[frame as usize],
                 open.len(),
             );
+            if let (false, Some(seen)) = (found.is_empty(), seen_by.get(&frame)) {
+                for &i in [found[0], found[found.len() / 2], found[found.len() - 1]].iter() {
+                    let near = cubara_render::anchor::anchor_for(glam::Vec3::from(eye).as_dvec3());
+                    let to_screen = pose(flight, eye).view_proj(aspect, near);
+                    let from = pose(flight, eye).relative_eye(near);
+                    explain(i, (width, height), to_screen, from, eye, &gen, seen);
+                }
+            }
             let dump = if found.is_empty() {
                 (rejected_dumps < REJECTED_DUMPS).then(|| {
                     rejected_dumps += 1;

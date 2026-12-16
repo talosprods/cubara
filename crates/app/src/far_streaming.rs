@@ -2274,6 +2274,24 @@ impl FarStreaming {
             .count()
     }
 
+    /// Tour only: every drawn patch (wanted or not, how it stands, whether its envelope is known), the wanted ones
+    /// that are not drawn, and the box the far terrain is holed at.
+    #[allow(clippy::type_complexity)]
+    pub fn snapshot(&self) -> (Vec<(PatchKey, bool, String, bool)>, Vec<PatchKey>, Option<Hole>) {
+        let drawn = self.slots.keys().map(|&k| {
+            let how = match self.standing_in.get(&k) {
+                None => "rests".to_owned(),
+                Some(StandsIn::Finer(v)) => format!("stands in for finer{}", if v.is_some() { " (in the box)" } else { "" }),
+                Some(StandsIn::Strip(_)) => "stands in for the strip".to_owned(),
+            };
+            let envelope = self.plan.patch(k).is_some_and(PatchHeights::has_envelope);
+            (k, self.plan.wanted.contains(&k), how, envelope)
+        });
+        let standins = self.standin_slots.keys().map(|&k| (k, true, "level 3 over the strip".to_owned(), true));
+        let missing = self.plan.wanted.iter().filter(|k| !self.slots.contains_key(k));
+        (drawn.chain(standins).collect(), missing.copied().collect(), self.plan.hole())
+    }
+
     /// How many drawn patches stand in on their envelope now
     /// ([`stands_in`]).
     #[cfg(test)]

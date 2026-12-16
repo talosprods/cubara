@@ -3431,6 +3431,13 @@ impl NodeStreaming {
         (out, inside, self.behind.len(), ahead)
     }
 
+    /// Tour only: the drawn nodes (with whether each is held for its successors) and the seen ones that are not drawn.
+    pub fn snapshot(&self) -> (Vec<(NodeKey, bool)>, Vec<NodeKey>) {
+        let drawn = self.resident.iter().map(|&n| (n, self.held.contains(&n)));
+        let missing = self.visible.iter().filter(|n| !self.resident.contains(n));
+        (drawn.collect(), missing.copied().collect())
+    }
+
     /// The far hole and the box the voxels want, in chunks (tour only: a log).
     pub fn far_boxes(&self) -> (ChunkBox, ChunkBox) {
         (self.far_hole, self.far_want)
