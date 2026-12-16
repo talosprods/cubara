@@ -17,6 +17,7 @@ use crate::noise::{fbm2, fbm3, ridged2};
 mod caves;
 pub mod climate;
 pub mod eyes;
+pub mod hydro;
 pub mod map;
 mod ores;
 mod trees;
