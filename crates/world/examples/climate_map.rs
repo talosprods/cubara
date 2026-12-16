@@ -217,6 +217,52 @@ fn zone_median(t: &dyn Fn(u64, f64, f64) -> f64, level: f64) -> (f64, usize) {
     (median(gaps), n)
 }
 
+/// How wide the strip is between "cold" (`t_sl` under 2 degrees) and "tropical"
+/// (over 22) where one runs straight into the other, along lines in x and z:
+/// the distance from the last cold sample to the first hot one with nothing
+/// else between. Lines of 1,000 km every 1,024 blocks over the eight seeds.
+fn strip() {
+    let mut widths = Vec::new();
+    for seed in SEEDS {
+        for l in 0..250u64 {
+            let h = |s: u64| {
+                let mut z = (seed * 7919 + l) ^ s;
+                z = z.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                z ^= z >> 29;
+                (z % 6_000_000) as f64 - 3_000_000.0
+            };
+            let (x0, z0, along_x) = (h(1), h(2), h(3) > 0.0);
+            let mut last: Option<(f64, bool)> = None; // where, was it hot
+            for s in 0..977 {
+                let d = s as f64 * 1024.0;
+                let (x, z) = if along_x { (x0 + d, z0) } else { (x0, z0 + d) };
+                let t = cubara_world::climate::t_sl_at(seed, x, z);
+                let class = if t < 200 {
+                    Some(false)
+                } else if t > 2200 {
+                    Some(true)
+                } else {
+                    None
+                };
+                if let Some(hot) = class {
+                    if let Some((at, was)) = last {
+                        if was != hot {
+                            widths.push((d - at) / 1000.0);
+                        }
+                    }
+                    last = Some((d, hot));
+                }
+            }
+        }
+    }
+    widths.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let n = widths.len();
+    println!("{n} places where cold meets tropical along a line");
+    for q in [0.0, 1.0, 5.0, 25.0, 50.0] {
+        println!("  {q:4.0}%: {:.1} km", widths[((n - 1) as f64 * q / 100.0) as usize]);
+    }
+}
+
 fn compare() {
     println!("                        issue (this file)   prototype");
     let mine = |level: f64| {
@@ -476,6 +522,7 @@ fn main() {
         Some("time") => time(arg(&a, 1, 1000u64)),
         Some("shares") => shares(),
         Some("compare") => compare(),
+        Some("strip") => strip(),
         Some("map") => map(
             arg(&a, 1, 1000u64),
             arg(&a, 2, -500.0),
