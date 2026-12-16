@@ -1,0 +1,77 @@
+
+// ------------------------------------------------------------------ properties
+
+use std::sync::{Mutex, OnceLock};
+
+/// One builder per land and seed, shared by every test of this file: the regions
+/// are made once (the tests take turns), not once per test.
+fn shared(land: usize, seed: usize) -> &'static Mutex<RegionBuilder<RangeSteepness>> {
+    static B: OnceLock<Vec<Mutex<RegionBuilder<RangeSteepness>>>> = OnceLock::new();
+    let all = B.get_or_init(|| {
+        let mut v = Vec::new();
+        for (_, make) in lands() {
+            for s in SEEDS {
+                v.push(Mutex::new(make(s)));
+            }
+        }
+        v
+    });
+    &all[land * SEEDS.len() + seed]
+}
+
+/// Run `f` over every land and seed with that builder.
+fn each(mut f: impl FnMut(&str, u64, &mut RegionBuilder<RangeSteepness>)) {
+    for (li, (name, _)) in lands().into_iter().enumerate() {
+        for (si, seed) in SEEDS.into_iter().enumerate() {
+            f(name, seed, &mut shared(li, si).lock().unwrap_or_else(|e| e.into_inner()));
+        }
+    }
+}
+
+fn is_river(g: &NodeGrid, v: usize) -> bool {
+    g.water[v].state != wet_state::NEVER && g.nodes[v].flags & (flag::SEA | flag::BAD) == 0
+}
+
+/// Whether node `v` has an arm of state `s` running into it.
+fn has_arm(g: &NodeGrid, v: usize, s: u8) -> bool {
+    (0..8u8).any(|d| {
+        let u = g.step(v, d);
+        let q = &g.nodes[u];
+        q.down == (d + 4) & 7
+            && q.flags & (flag::END | flag::SEA | flag::BAD) == 0
+            && g.water[u].state == s
+    })
+}
+
+#[test]
+fn every_river_runs_down() {
+    // The climb's order strictly decreases along every river (and so there is no
+    // uphill step, no loop), and a river node's receiver is never higher.
+    let (mut checked, mut equal_keys) = (0usize, 0usize);
+    each(|name, seed, b| {
+        for (level, rx, rz) in sites(b) {
+            let g = ring(b, level, rx, rz);
+            for j in 1..g.h - 1 {
+                for i in 1..g.w - 1 {
+                    let v = j * g.w + i;
+                    let n = &g.nodes[v];
+                    if !is_river(&g, v) || n.flags & (flag::END | flag::SINK) != 0 || n.down >= 8 {
+                        continue;
+                    }
+                    let t = g.step(v, n.down);
+                    let r = &g.nodes[t];
+                    checked += 1;
+                    assert!(
+                        r.height_256() <= n.height_256(),
+                        "{name} seed {seed}, map level {level}, region {rx} {rz}: a river runs uphill at ({i}, {j})"
+                    );
+                    if r.key >= n.key {
+                        equal_keys += 1;
+                    }
+                }
+            }
+        }
+    });
+    assert!(checked > 20_000, "{checked} river steps checked");
+    assert_eq!(equal_keys, 0, "steps that do not go strictly down in the climb's key");
+}
