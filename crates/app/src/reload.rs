@@ -1761,6 +1761,7 @@ mod tests {
         };
         assert_no_hole_in_the_far_band(&report);
         assert_opened_from_the_camera(&report);
+        assert_overlap_no_worse_than_5km(&report);
     }
 
     /// **A jump the length of a respawn opens like any other** (#465): at
@@ -1780,6 +1781,7 @@ mod tests {
         };
         assert_no_hole_in_the_far_band(&report);
         assert_opened_from_the_camera(&report);
+        assert_overlap_no_worse_than_5km(&report);
     }
 
     /// **A player who walks on while the box opens** (#465): the
@@ -1867,6 +1869,22 @@ mod tests {
         };
         assert_no_hole_in_the_far_band(&report);
         assert_opened_from_the_camera(&report);
+    }
+
+    /// **No worse than the 5 km jump's** (#465): the frames with the far
+    /// terrain in front of drawn voxels and the most pixels in one, while
+    /// the box opens. Both bounds are the 5 km jump's own, chosen from
+    /// runs and not derived: 154 of 351 frames in the run of 2026-12-16,
+    /// and 14,650 pixels, the most of the M3's five release runs (§9.26).
+    /// The short jumps at 1.5 and 2 km showed 30 frames and 3,886 pixels,
+    /// and 6 frames and 436.
+    fn assert_overlap_no_worse_than_5km(report: &ReloadReport) {
+        let (frames, _, most, _) = report.overlap_frames().expect("probed");
+        assert!(
+            frames <= 154,
+            "{frames} frames had the far terrain in front"
+        );
+        assert!(most <= 14_650, "{most} pixels in one frame");
     }
 
     /// **The box opened from the camera after a short jump** (#465): nodes
