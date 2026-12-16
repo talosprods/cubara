@@ -1580,9 +1580,6 @@ fn main() {
             // [--fullscreen] [--size WxH] [--no-tune] [--present MODE] [--pace]
             // [--rebuild-at S] [--trace FILE]`: the same walk in the game's own
             // window for 60 s from process start, timed present to present.
-            // `--bench edits [--ticks N]`: the tick's CPU cost with 0 and
-            // 10,000 edits, a mesh job's snapshot held across every tick
-            // (issue #387). No GPU.
             // `--bench worldgen`: what generating the world costs -- a column,
             // a chunk, a level-2 node, a far patch at four levels -- around
             // the gate's four eyes. No GPU (issue #349).
@@ -1599,6 +1596,9 @@ fn main() {
                 log::info!("{}", worldgen_cost::run(&gen, blocks, &points).line());
                 return;
             }
+            // `--bench edits [--ticks N]`: the tick's CPU cost with 0 and
+            // 10,000 edits, a mesh job's snapshot held across every tick
+            // (issue #387). No GPU.
             bench::Target::Edits => {
                 let ticks = flag("--ticks")
                     .and_then(|t| t.parse().ok())
