@@ -2741,6 +2741,8 @@ pub fn fly_with(
     let mut flicker_dumps = 0usize;
     let mut candidate_frames = 0usize;
     let (mut hole_dumps, mut rejected_dumps, mut stale_dumps) = (0usize, 0usize, 0usize);
+    // Tour only: frames with a hole in the land, its worst pixels, frames with one at a tree.
+    let mut in_the_land = (0usize, 0usize, 0usize);
     let gen = cubara_world::WorldGen::new(settled.world.seed());
     for (frame, &(t, eye)) in eyes.iter().enumerate() {
         let frame = frame as u32;
@@ -2768,6 +2770,20 @@ pub fn fly_with(
             .collect();
         if check {
             let found = confirm_holes(cands, &reference);
+            // Tour only: of those, the ones the land itself shows -- the same finished frame
+            // without its trees. The rest is sky under or beside a tree that stands on a
+            // coarser level's ground, a block higher than it will.
+            if !found.is_empty() {
+                settled.renderer.set_trees_shown(false);
+                settled.draw(flight, eye);
+                let bare = settled.renderer.read_frame()?;
+                settled.renderer.set_trees_shown(true);
+                settled.draw(flight, eye);
+                let land = confirm_holes(&found, &bare).len();
+                in_the_land.0 += usize::from(land > 0);
+                in_the_land.1 = in_the_land.1.max(land);
+                in_the_land.2 += usize::from(land < found.len());
+            }
             confirmed[frame as usize] = found.len() as u32;
             confirmed_late[frame as usize] = under_boxes(&found, width, &late_boxes) as u32;
             let at = |i: u32| (i % width, i / width);
@@ -2963,6 +2979,13 @@ pub fn fly_with(
         }
     }
     let pixels = (flight.size.0 * flight.size.1) as usize;
+    // Tour only.
+    log::info!(
+        "FLIGHT LAND: {} frames show a hole in the land, worst {} px; {} frames show sky at a tree that moves with its ground",
+        in_the_land.0,
+        in_the_land.1,
+        in_the_land.2
+    );
     Some(FlightReport {
         samples,
         // Each frame's work is its phases' sum (issue #454): the same span
