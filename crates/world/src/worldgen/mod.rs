@@ -15,6 +15,7 @@ use cubara_voxel::{
 use crate::noise::{fbm2, fbm3, ridged2};
 
 mod caves;
+pub mod eyes;
 mod ores;
 mod trees;
 
