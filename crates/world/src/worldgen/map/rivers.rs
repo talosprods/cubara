@@ -71,7 +71,7 @@ pub fn river_width(km2: f64) -> f64 {
 }
 
 /// Cells of 32 x 32 blocks to a square kilometre.
-const KM2: f64 = 976.5625;
+pub const KM2: f64 = 976.5625;
 
 /// How wide a wet river is where `q` water runs (the prototype's `q / KM2 * 2`).
 pub fn wet_width(q: i64) -> f64 {
