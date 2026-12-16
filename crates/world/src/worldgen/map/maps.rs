@@ -432,7 +432,9 @@ impl Maps {
     /// region (or the first time); otherwise one read lock and a comparison.
     /// Cheap enough for every frame. `heading` is the direction of movement,
     /// `reach` the view distance in blocks.
-    pub fn follow(&self, eye: [f64; 2], heading: [f64; 2], reach: f64) {
+    /// True when this made a new list: the idle workers are to be told
+    /// ([`pump`](Self::pump)).
+    pub fn follow(&self, eye: [f64; 2], heading: [f64; 2], reach: f64) -> bool {
         let size = REGION_NODES as f64 * SPACING[LEVELS - 1];
         let here = RegionKey::new(
             LEVELS - 1,
@@ -446,10 +448,23 @@ impl Maps {
             .as_ref()
             .is_some_and(|(k, _)| *k == here)
         {
-            return;
+            return false;
         }
         let list = Arc::new(wanted(eye, heading, reach));
         *self.current.write().expect("wanted lock") = Some((here, list));
+        true
+    }
+
+    /// Make the next region of the eye's list, if it has one left: what an
+    /// idle worker loops on. False when the list is done (or there is none).
+    pub fn pump(&self) -> bool {
+        let list = self
+            .current
+            .read()
+            .expect("wanted lock")
+            .as_ref()
+            .map(|(_, w)| Arc::clone(w));
+        list.is_some_and(|w| self.make_next(&w))
     }
 
     /// The list [`follow`](Self::follow) keeps (a test reads it).

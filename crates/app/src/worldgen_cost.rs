@@ -686,7 +686,7 @@ mod tests {
     #[ignore = "a profiler target"]
     fn l6_patches_for_a_profiler() {
         let gen = WorldGen::new(0x5EED_0000_C0FF_EE);
-        let key = patches_at(6, &[[0.0, 773.0, 0.0]])[0];
+        let key = patches_at(9, &[[0.0, 773.0, 0.0]])[0];
         far::prepare(&gen, key);
         let t = Instant::now();
         while t.elapsed().as_secs() < 12 {

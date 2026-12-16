@@ -1042,7 +1042,7 @@ pub fn mesh_nodes(
 /// `MeshContext`'s own convention) so this crate never has to name whatever
 /// GPU-side type actually owns the texture array — that stays the caller's
 /// business.
-type Job = (
+type MeshJob = (
     Arc<WorldSnapshot>,
     Arc<BlockRegistry>,
     Arc<dyn Fn(&str) -> u32 + Send + Sync>,
@@ -1054,6 +1054,14 @@ type Job = (
     // Which request this is -- see `MeshPool::in_flight`.
     u64,
 );
+
+/// What a worker is asked: a node to mesh, or -- at a lower priority than any
+/// mesh job waiting -- to make the regions of the eye's list
+/// ([`MeshPool::pump_regions`]).
+enum Job {
+    Mesh(MeshJob),
+    Regions(Arc<crate::worldgen::map::maps::Maps>),
+}
 
 /// A pool of worker threads that mesh nodes off the main thread.
 ///
@@ -1107,27 +1115,51 @@ impl MeshPool {
                 let results = result_tx.clone();
                 std::thread::Builder::new()
                     .name("cubara-mesher".into())
-                    .spawn(move || loop {
-                        let (world, registry, layer_of, node, blocks, ticket) = {
-                            let rx = jobs.lock().expect("mesher job lock");
-                            match rx.recv() {
-                                Ok(job) => job,
-                                // All senders dropped (pool dropped) — exit.
-                                Err(_) => break,
-                            }
-                        };
-                        // The regions this reads are made here, on a worker, in
-                        // the order of the eye's list; never by whoever draws.
-                        world.prepare_node(node);
-                        let mut built =
-                            build_node_shared(&world, &registry, &*layer_of, node, blocks, &cache);
-                        for _ in 1..slow {
-                            built = build_node_shared(
+                    .spawn(move || {
+                        // A mesh job a pumping worker found waiting.
+                        let mut waiting: Option<Job> = None;
+                        loop {
+                            let job = match waiting.take() {
+                                Some(job) => job,
+                                None => {
+                                    let rx = jobs.lock().expect("mesher job lock");
+                                    match rx.recv() {
+                                        Ok(job) => job,
+                                        // All senders dropped (pool dropped) -- exit.
+                                        Err(_) => return,
+                                    }
+                                }
+                            };
+                            let (world, registry, layer_of, node, blocks, ticket) = match job {
+                                Job::Mesh(job) => job,
+                                Job::Regions(maps) => {
+                                    // The regions of the eye's list, nearest first, until
+                                    // it is done or a mesh job is waiting: no timer, a new
+                                    // list wakes the workers again.
+                                    while maps.pump() {
+                                        let next = jobs.try_lock().ok().and_then(|rx| rx.try_recv().ok());
+                                        if next.is_some() {
+                                            waiting = next;
+                                            break;
+                                        }
+                                    }
+                                    continue;
+                                }
+                            };
+                            // The regions this reads are made here, on a worker, from
+                            // the node's own area (the eye's list goes on after).
+                            world.prepare_node(node);
+                            let mut built = build_node_shared(
                                 &world, &registry, &*layer_of, node, blocks, &cache,
                             );
-                        }
-                        if results.send((ticket, built)).is_err() {
-                            break; // caller gone
+                            for _ in 1..slow {
+                                built = build_node_shared(
+                                    &world, &registry, &*layer_of, node, blocks, &cache,
+                                );
+                            }
+                            if results.send((ticket, built)).is_err() {
+                                return; // caller gone
+                            }
                         }
                     })
                     .expect("spawn mesher thread")
@@ -1169,14 +1201,25 @@ impl MeshPool {
             self.next_ticket += 1;
             slot.insert(ticket);
             // Send can only fail if all workers died; nothing useful to do if so.
-            let _ = self.job_tx.send((
+            let _ = self.job_tx.send(Job::Mesh((
                 Arc::clone(world),
                 Arc::clone(registry),
                 Arc::clone(layer_of),
                 node,
                 blocks,
                 ticket,
-            ));
+            )));
+        }
+    }
+
+    /// **Make the regions of the eye's list on the idle workers**
+    /// ([`Maps::follow`](crate::worldgen::map::maps::Maps::follow)): every
+    /// worker is told once, makes regions nearest first while no mesh job
+    /// waits, and goes back to waiting when the list is done. A mesh job is
+    /// never behind it for longer than one region.
+    pub fn pump_regions(&self, maps: &Arc<crate::worldgen::map::maps::Maps>) {
+        for _ in 0..self.workers.len() {
+            let _ = self.job_tx.send(Job::Regions(Arc::clone(maps)));
         }
     }
 
@@ -1890,6 +1933,26 @@ mod tests {
             built += usize::from(plain.geometry.is_some());
         }
         assert!(built >= 2, "the nodes were drawn ground, not sky ({built})");
+    }
+
+    /// **Idle workers make the eye's regions** (decision 5, without a timer):
+    /// told once, the pool's workers make every region of the list and go back to
+    /// waiting, and none of them is made by a caller in place.
+    #[test]
+    fn idle_mesh_workers_make_the_regions_of_the_list() {
+        let world = World::new();
+        let maps = world.maps().clone();
+        maps.follow([0.0, 0.0], [1.0, 0.0], 6_000.0);
+        let list = maps.current_list().expect("a list");
+        assert!(!list.keys().is_empty());
+        let pool = MeshPool::new(2, 1);
+        pool.pump_regions(&maps);
+        let start = std::time::Instant::now();
+        while list.done() < list.keys().len() {
+            assert!(start.elapsed().as_secs() < 60, "the workers did not finish the list");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(maps.made_by_others(), 0);
     }
 
     #[test]

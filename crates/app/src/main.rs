@@ -1085,11 +1085,15 @@ impl ApplicationHandler for App {
                 // The list of regions the workers make, for where the eye is
                 // (one read lock a frame; a new list when it crosses a
                 // level-3 region). The frame itself makes none.
-                self.game.world().maps().follow(
+                let maps = self.game.world().maps();
+                if maps.follow(
                     [f64::from(eye[0]), f64::from(eye[2])],
                     [0.0, 0.0],
                     far_streaming::FAR_VIEW_RADIUS,
-                );
+                ) {
+                    // A new list: the mesh workers with nothing to mesh make its regions.
+                    streaming.pump_regions(maps);
+                }
                 streaming.update(renderer, self.game.world(), eye);
                 if let Some(far) = self.far.as_mut() {
                     // Whatever changed the world -- New World, a load, a join --
