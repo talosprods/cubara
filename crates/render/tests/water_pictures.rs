@@ -97,7 +97,7 @@ fn deep_water_pictures() {
     let _gpu = gpu_lifecycle::lock();
     let from_bank = cubara_render::CameraPose {
         eye: glam::DVec3::new(-2.0, TOP as f64 + 1.7, 0.0),
-        look_dir: glam::Vec3::new(1.0, -0.12, 0.15),
+        look_dir: glam::Vec3::new(0.6, -0.25, 1.0),
     };
     let from_above = cubara_render::CameraPose {
         eye: glam::DVec3::new(250.0, TOP as f64 + 60.0, 0.0),
