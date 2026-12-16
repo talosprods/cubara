@@ -43,10 +43,12 @@
 //! frame.
 
 pub mod basin;
+pub mod cache;
 pub mod check;
 pub mod climb;
 pub mod edges;
 pub mod gradient;
+pub mod ground;
 pub mod hashing;
 pub mod land;
 pub mod lattice;
@@ -59,6 +61,8 @@ pub mod river_line;
 pub mod seeds;
 pub mod steepness;
 
+#[cfg(test)]
+mod maps_tests;
 #[cfg(test)]
 mod tests;
 

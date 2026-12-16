@@ -253,6 +253,208 @@ pub fn run(gen: &WorldGen, blocks: TerrainBlocks, eyes: &[[f32; 3]; 4]) -> Repor
     }
 }
 
+/// What the maps cost (#350 part 2): a region of each map level, a tile of
+/// ground, the far levels, and a cold start with 1, 4 and 6 threads. Printed as
+/// a second line, `MAPS:`, after the `WORLDGEN:` one, which is unchanged.
+#[derive(Clone, Debug)]
+pub struct MapsReport {
+    /// One region of each map level, median and p99 of [`REGIONS`] distinct ones,
+    /// parents made first (the region's own time).
+    pub region: [Spread; 4],
+    /// Bytes a region of each map level takes as kept.
+    pub bytes: [usize; 4],
+    /// A column of a 16 x 16 tile on map level 3 inland, on a coast and at sea,
+    /// as one batch of 256 over a view taken once, divided by 256; and the time
+    /// of taking the view.
+    pub tile: [Spread; 3],
+    pub view: Spread,
+    /// `ground_lod` per column at q = 16, 512 and 2,048.
+    pub lod: [Spread; 3],
+    /// Cold start from an eye with `1`, `4` and `6` threads: seconds until the
+    /// regions under the first chunk are there, until map levels 0 to 2 cover the
+    /// view, and until everything wanted is, and the bytes of all of it.
+    pub cold: [(usize, [f64; 3], usize); 3],
+}
+
+/// Distinct regions timed per map level.
+pub const REGIONS: usize = 20;
+/// The view distance the cold start covers, in blocks.
+pub const VIEW_REACH: f64 = 262_144.0;
+
+impl MapsReport {
+    pub fn line(&self) -> String {
+        let ms = |s: Spread| format!("{:.2} ({:.2})", s.median * 1e3, s.p99 * 1e3);
+        let us = |s: Spread| format!("{:.2} ({:.2})", s.median * 1e6, s.p99 * 1e6);
+        let cold = self
+            .cold
+            .iter()
+            .map(|(t, s, bytes)| {
+                format!(
+                    "{t} thr {:.2}/{:.2}/{:.2} s, {:.1} MB",
+                    s[0],
+                    s[1],
+                    s[2],
+                    *bytes as f64 / 1e6
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        format!(
+            "MAPS: region L0/L1/L2/L3 {} / {} / {} / {} ms, bytes {} / {} / {} / {} kB | tile column inland/coast/sea \
+             {} / {} / {} µs, view {} µs | ground_lod q16/q512/q2048 {} / {} / {} µs | cold start (first chunk / \
+             levels 0-2 / all) {} | median (p99), {} regions a level",
+            ms(self.region[0]),
+            ms(self.region[1]),
+            ms(self.region[2]),
+            ms(self.region[3]),
+            self.bytes[0] / 1000,
+            self.bytes[1] / 1000,
+            self.bytes[2] / 1000,
+            self.bytes[3] / 1000,
+            us(self.tile[0]),
+            us(self.tile[1]),
+            us(self.tile[2]),
+            us(self.view),
+            us(self.lod[0]),
+            us(self.lod[1]),
+            us(self.lod[2]),
+            cold,
+            REGIONS,
+        )
+    }
+}
+
+/// Runs the maps bench on a fresh [`Maps`](cubara_world::map::maps::Maps) of
+/// `gen`'s seed, in places of the land field (not the gate's eyes: the maps are
+/// not drawn yet).
+pub fn maps_run(gen: &WorldGen) -> MapsReport {
+    use cubara_world::map::cache::RegionKey;
+    use cubara_world::map::maps::{wanted, Maps};
+    use cubara_world::map::{REGION_NODES, SPACING};
+    let seed = gen.seed();
+    let place = |lo: f64, hi: f64, step: f64| {
+        Maps::new(seed)
+            .land()
+            .find_place(lo, hi, step)
+            .expect("the seed has such a place")
+    };
+    let (inland, coast, sea) = (
+        place(0.4, 0.9, 8192.0),
+        place(0.03, 0.08, 4096.0),
+        place(-0.9, -0.3, 8192.0),
+    );
+    let maps = Maps::new(seed);
+    // A region of each map level: distinct ones, parents made first, so what is
+    // timed is the region's own climb.
+    let mut region = [Spread::of(vec![]); 4];
+    for level in 0..4 {
+        let size = (REGION_NODES as f64 * SPACING[level]) as i64;
+        let (cx, cz) = (
+            (inland.0 as i64).div_euclid(size),
+            (inland.1 as i64).div_euclid(size),
+        );
+        let keys: Vec<RegionKey> = (0..REGIONS as i64)
+            .map(|k| RegionKey::new(level, cx + k % 5 - 2, cz + k / 5 - 2))
+            .collect();
+        for k in &keys {
+            for p in Maps::parents_of(*k) {
+                maps.made(p);
+            }
+        }
+        region[level] = time_each(&keys, |k| maps.made(k));
+    }
+    let census = maps.census();
+    let bytes = [0, 1, 2, 3].map(|l| census[l].1 / census[l].0.max(1));
+    // Tiles of 16 x 16 columns, a batch each.
+    let tiles = [inland, coast, sea].map(|p| {
+        let (x0, z0) = (p.0 as i32, p.1 as i32);
+        let timings: Vec<f64> = (0..200)
+            .map(|k| {
+                let (x, z) = (x0 + (k % 14) * 16, z0 + (k / 14) * 16);
+                let started = Instant::now();
+                let v = maps.view(3, [x, z], [x + 15, z + 15]);
+                let mut sum = 0i64;
+                for dz in 0..16 {
+                    for dx in 0..16 {
+                        sum += v.ground(x + dx, z + dz) as i64;
+                    }
+                }
+                std::hint::black_box(sum);
+                started.elapsed().as_secs_f64() / 256.0
+            })
+            .collect();
+        Spread::of(timings)
+    });
+    let view = {
+        let (x0, z0) = (inland.0 as i32, inland.1 as i32);
+        time_each(&(0..200).collect::<Vec<i32>>(), |k| {
+            maps.view(3, [x0 + k * 16, z0], [x0 + k * 16 + 15, z0 + 15])
+        })
+    };
+    let lod = [16, 512, 2048].map(|q| {
+        let (x0, z0) = (inland.0 as i32, inland.1 as i32);
+        let pts: Vec<(i32, i32)> = (0..400)
+            .map(|k| (x0 + (k % 20) * 61, z0 + (k / 20) * 53))
+            .collect();
+        for &(x, z) in &pts {
+            maps.ground_lod(x, z, q);
+        }
+        time_each(&pts, |(x, z)| maps.ground_lod(x, z, q))
+    });
+    // Cold start from the inland eye, with 1, 4 and 6 threads.
+    let cold = [1usize, 4, 6].map(|threads| {
+        let maps = Maps::new(seed);
+        let eye = [inland.0, inland.1];
+        let w = wanted(eye, [1.0, 0.0], VIEW_REACH);
+        let first_chunk = RegionKey::new(
+            3,
+            (eye[0] as i64).div_euclid(2048),
+            (eye[1] as i64).div_euclid(2048),
+        );
+        let started = Instant::now();
+        let marks = std::sync::Mutex::new([f64::NAN; 3]);
+        std::thread::scope(|s| {
+            for _ in 0..threads {
+                s.spawn(|| {
+                    while maps.make_next(&w) {
+                        let t = started.elapsed().as_secs_f64();
+                        let mut m = marks.lock().unwrap();
+                        let census = maps.census();
+                        if m[0].is_nan()
+                            && census[3].0 > 0
+                            && maps.ready(
+                                [eye[0] as i32, eye[1] as i32],
+                                [eye[0] as i32, eye[1] as i32],
+                                8,
+                            )
+                        {
+                            m[0] = t;
+                        }
+                        let lower: usize = w.iter().filter(|k| k.level < 3).count();
+                        if m[1].is_nan() && census[0].0 + census[1].0 + census[2].0 >= lower {
+                            m[1] = t;
+                        }
+                    }
+                });
+            }
+        });
+        let _ = first_chunk;
+        let all = started.elapsed().as_secs_f64();
+        let mut m = marks.into_inner().unwrap();
+        m[2] = all;
+        let bytes: usize = maps.census().iter().map(|c| c.1).sum();
+        (threads, m, bytes)
+    });
+    MapsReport {
+        region,
+        bytes,
+        tile: tiles,
+        view,
+        lod,
+        cold,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
