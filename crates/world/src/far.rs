@@ -908,7 +908,33 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
 /// The mean top of the ground in a `q`-block square centred on `(x, z)`,
 /// sampled on a grid of at most [`FOOTPRINT_SAMPLES`] a side.
 fn footprint_mean(gen: &WorldGen, x: i64, z: i64, q: i64) -> f32 {
-    let samples = q.clamp(1, FOOTPRINT_SAMPLES);
+    footprint_mean_with(gen, x, z, q, footprint_samples(q))
+}
+
+/// Samples a side for a footprint of `q` blocks: **what the fitted ground can
+/// show, not what `q` could hold.** The ground has no shape narrower than its
+/// map level's node spacing, and the fit smooths over five nodes, so one
+/// sample per two spacings (a mean of a near-plane over a square is its value
+/// in the middle) -- at most [`FOOTPRINT_SAMPLES`], at least two up to a quad
+/// of 64, and the old `q` itself (every column of a quad up to
+/// [`EXACT_TOP_QUAD`], where the far terrain meets the voxels) below that. `footprint_samples_report`
+/// measures it against the old 4 x 4: at most 0.15 px at the far end of what a
+/// quad of that width is drawn at, a quarter of the one pixel the selection
+/// allows (0.25 px), for 16 fits a vertex becoming 1 to 4. **One definition**:
+/// the vertices, the gaps against the finer level and the test that measures
+/// both read it.
+fn footprint_samples(q: i64) -> i64 {
+    use crate::worldgen::map::maps::lod_level;
+    use crate::worldgen::map::SPACING;
+    if q <= EXACT_TOP_QUAD {
+        return q.clamp(1, FOOTPRINT_SAMPLES);
+    }
+    let cells = (q / SPACING[lod_level(q as i32)] as i64).clamp(1, FOOTPRINT_SAMPLES);
+    (cells / 2).max(if q <= 64 { 2 } else { 1 })
+}
+
+/// [`footprint_mean`] on a grid of `samples` a side.
+fn footprint_mean_with(gen: &WorldGen, x: i64, z: i64, q: i64, samples: i64) -> f32 {
     let step = q.max(1) / samples;
     let offset = |s: i64| s * step + step / 2 - q / 2;
     let mut sum = 0i64;
@@ -1704,6 +1730,49 @@ pub(crate) mod tests {
             generate_with(&gen, key, None);
             assert_eq!(maps.single_reads() - s0, 0, "level {level}: single reads");
             assert!(maps.views_opened() - v0 <= 3, "level {level}: views");
+        }
+    }
+
+    /// How far a footprint mean on fewer samples lies from the one on the old 4 x 4,
+    /// per quad width, on mountains, a shore and plains (`--ignored --nocapture`).
+    #[test]
+    #[ignore = "a measurement; prints its table"]
+    fn footprint_samples_report() {
+        use crate::worldgen::map::maps::lod_level;
+        use crate::worldgen::map::SPACING;
+        let gen = WorldGen::new(0x5EED_0000_C0FF_EE);
+        let places = [
+            ("mountains", -13_000i64, -11_250i64),
+            ("shore", 22_672, -22_672),
+            ("plains", 8_000, -4_000),
+        ];
+        for q in [32i64, 64, 128, 256, 512, 1024, 2048, 4096] {
+            let sp = SPACING[lod_level(q as i32)] as i64;
+            let cells = (q / sp).clamp(1, 4);
+            for (name, per) in [("one a cell", cells), ("one a two cells", (cells / 2).max(1)), ("the rule", footprint_samples(q))] {
+                let mut errs: Vec<f64> = Vec::new();
+                for (_, px, pz) in places {
+                    let area = [px as i32 - 2048, pz as i32 - 2048];
+                    gen.maps().prepare(area, [area[0] + 4 * q as i32 + 4096, area[1] + 4 * q as i32 + 4096], q as i32);
+                    let g = gen.lod(q as i32, [area[0], area[1]], [area[0] + 20 * q as i32, area[1] + 20 * q as i32]);
+                    for j in 0..12 {
+                        for i in 0..12 {
+                            let (x, z) = (area[0] as i64 + 4 * q + i * q, area[1] as i64 + 4 * q + j * q);
+                            let a = footprint_mean_with(&g, x, z, q, q.clamp(1, FOOTPRINT_SAMPLES));
+                            let b = footprint_mean_with(&g, x, z, q, per);
+                            errs.push(f64::from((a - b).abs()));
+                        }
+                    }
+                }
+                errs.sort_by(f64::total_cmp);
+                let (p99, max) = (errs[errs.len() * 99 / 100], errs[errs.len() - 1]);
+                // At the farthest a quad of this width is still drawn: a pixel is q/4 blocks.
+                eprintln!(
+                    "SAMPLES q {q:5} {name}: {per} a side, p99 {p99:.2} max {max:.2} blocks = {:.3} / {:.3} px at the far end",
+                    p99 * 4.0 / q as f64,
+                    max * 4.0 / q as f64
+                );
+            }
         }
     }
 

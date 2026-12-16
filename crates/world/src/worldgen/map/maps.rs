@@ -681,7 +681,27 @@ impl View<'_> {
     /// turning to water at the switch to map level 3. Where the field says sea
     /// the sea floor is the answer, whatever the nodes say.
     fn ground_parts(&self, x: f64, z: f64) -> (f64, Option<f64>) {
-        let (t, coast) = fit_plane(SPACING[self.level], x, z, &mut |i, j| self.node(i, j));
+        let sp = SPACING[self.level];
+        // The 5 x 5 nodes the fit reads lie in one region almost everywhere:
+        // find it once, then read them by index (the same nodes, in the same
+        // order, so the same bits) instead of working the region out again for
+        // every one of the 25.
+        let (i0, j0) = ((x / sp).floor() as i64 - 2, (z / sp).floor() as i64 - 2);
+        let r = REGION_NODES as i64;
+        let (rx, rz) = (i0.div_euclid(r) - self.rx0, j0.div_euclid(r) - self.rz0);
+        let (li, lj) = (i0.rem_euclid(r), j0.rem_euclid(r));
+        let (t, coast) = if li + 4 < r
+            && lj + 4 < r
+            && (0..self.nx as i64).contains(&rx)
+            && (0..self.nz as i64).contains(&rz)
+        {
+            let ground = &self.cells[rz as usize * self.nx + rx as usize].ground;
+            fit_plane(sp, x, z, &mut |i, j| {
+                ground.node((li + i - i0) as usize, (lj + j - j0) as usize)
+            })
+        } else {
+            fit_plane(sp, x, z, &mut |i, j| self.node(i, j))
+        };
         if !coast && self.level == 3 {
             return (t, None);
         }
