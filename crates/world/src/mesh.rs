@@ -2234,14 +2234,27 @@ mod tests {
         }
     }
 
-    /// The nodes of `level` round the origin that the sea's surface runs
+    /// The nodes of `level` round a coast that the sea's surface runs
     /// through, and at level 0 the ones under them, where its bed is: the
-    /// default world's origin is under a shallow sea with a shore beside it.
+    /// coast is the nearest to the origin on the default world, found by
+    /// rule (`worldgen::places::coast`; where the sea is depends on the
+    /// seed's maps, so no coordinate is written down).
     fn nodes_at_the_sea(level: u32) -> Vec<NodeKey> {
+        let gen = crate::worldgen::WorldGen::new(World::new().seed());
+        let (x, z) = crate::worldgen::places::coast(&gen, 96);
+        let at = cubara_voxel::ChunkCoord::new(
+            x.div_euclid(16),
+            crate::worldgen::SEA_LEVEL.div_euclid(16),
+            z.div_euclid(16),
+        );
+        let home = NodeKey::containing(at, level);
         let size = 16 << level;
         let ny = crate::worldgen::SEA_LEVEL.div_euclid(size);
         let mut nodes = Vec::new();
-        for (nx, nz) in [(0, 0), (-1, 0), (0, -1), (-1, -1), (1, 0)] {
+        // The nine round it: the sea lies on one side of a coast, and which
+        // is the seed's.
+        for (dx, dz) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx, dz))) {
+            let (nx, nz) = (home.pos[0] + dx, home.pos[2] + dz);
             nodes.push(NodeKey::new(level, [nx, ny, nz]));
             if level == 0 {
                 nodes.push(NodeKey::new(level, [nx, ny - 1, nz]));

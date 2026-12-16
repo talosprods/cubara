@@ -4939,9 +4939,13 @@ pub(crate) mod tests {
     #[test]
     fn the_flooded_fraction_of_a_4_km_square() {
         let gen = WorldGen::new(0);
+        // Round a coast, found by rule: the sea is a continent's, thousands
+        // of blocks across, so a square at the origin may be all land or
+        // all sea.
+        let (cx, cz) = places::coast(&gen, 96);
         let (mut wet, mut all) = (0u32, 0u32);
-        for z in (-2000..2000).step_by(8) {
-            for x in (-2000..2000).step_by(8) {
+        for z in (cz - 2000..cz + 2000).step_by(8) {
+            for x in (cx - 2000..cx + 2000).step_by(8) {
                 all += 1;
                 wet += WorldGen::water_top(gen.surface_height(x, z)).is_some() as u32;
             }

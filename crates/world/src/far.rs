@@ -3711,10 +3711,14 @@ mod water_tests {
 
     const SEED: u64 = 0x005E_ED00_00C0_FFEE;
 
-    /// The largest body of water within eight kilometres of the origin on
-    /// this seed: some 350 by 400 blocks round this column, six blocks deep
-    /// at most. (The world has no sea yet, only ponds like it.)
-    const LAKE: (i64, i64) = (-2963, -5857);
+    /// A coast of the seed's sea, found by rule (`worldgen::places::coast`):
+    /// the nearest to the origin with open water 96 blocks off one side and
+    /// dry land 96 off the other. Where the sea is depends on the seed's
+    /// maps, so no coordinate is written down.
+    fn lake(gen: &WorldGen) -> (i64, i64) {
+        let (x, z) = crate::worldgen::places::coast(gen, 96);
+        (x as i64, z as i64)
+    }
 
     const PLAIN: [QuadGround; PATCH_QUADS * PATCH_QUADS] =
         [QuadGround::PLAIN; PATCH_QUADS * PATCH_QUADS];
@@ -3752,7 +3756,8 @@ mod water_tests {
 
     /// The patches of `level` over the lake and round it.
     fn lake_patches(gen: &WorldGen, level: u32) -> Vec<PatchHeights> {
-        let key = PatchKey::containing(level, LAKE.0, LAKE.1);
+        let lake = lake(gen);
+        let key = PatchKey::containing(level, lake.0, lake.1);
         let mut out = Vec::new();
         for dz in -1..=1 {
             for dx in -1..=1 {
@@ -4235,26 +4240,47 @@ mod join_tests {
             stone: BlockId(3),
             water: BlockId(u16::MAX),
         };
-        // An eye on the hill east of the lake, and the box the voxels
-        // draw round it (`node::covered_box_3d` of the game's schedule):
-        // its low x side, at -2944, runs through the lake.
-        let eye = [-1919.5, 131.0, -5675.5];
-        let (min, max) = crate::node::covered_box_3d(
-            cubara_voxel::ChunkCoord::from_world_pos(eye.map(|v| v as f32)),
-            crate::node::DEFAULT_RING_SCHEDULE,
-        );
-        let hole = Hole {
-            min: min.map(|c| (c * 16) as f64),
-            max: max.map(|c| (c * 16) as f64),
+        // The side of the voxels' box that crosses a coast, found by rule
+        // (`worldgen::places::coast_line`): the box is 63 chunks to the low
+        // side of the eye's chunk (`node::covered_box_3d` of the game's
+        // schedule), so the eye stands there; its height is above the
+        // ground, or the sea, under it.
+        let (side, z0) = crate::worldgen::places::coast_line(&gen, 1000);
+        let ez = z0 + 500;
+        let hole_for = |ex: i32| {
+            let eye = [
+                ex as f64 + 0.5,
+                (gen.surface_height(ex, ez).max(crate::worldgen::SEA_LEVEL) + 8) as f64,
+                ez as f64 + 0.5,
+            ];
+            let (min, max) = crate::node::covered_box_3d(
+                cubara_voxel::ChunkCoord::from_world_pos(eye.map(|v| v as f32)),
+                crate::node::DEFAULT_RING_SCHEDULE,
+            );
+            (
+                eye,
+                Hole {
+                    min: min.map(|c| (c * 16) as f64),
+                    max: max.map(|c| (c * 16) as f64),
+                },
+            )
         };
-        assert_eq!(hole.min[0], -2944.0);
+        // The box reaches some chunks to the low side of the eye's: found
+        // from where it stands, the eye moved till the side is on the line.
+        let mut ex = side + 1000;
+        for _ in 0..4 {
+            let (_, h) = hole_for(ex);
+            ex += side - h.min[0] as i32;
+        }
+        let (eye, hole) = hole_for(ex);
+        assert_eq!(hole.min[0], side as f64);
         let view = FarView {
             hole: Some(hole),
             ..tests::game_view(eye, 16_384.0)
         };
         // The far terrain's side of the line: the column just outside.
         let x = hole.min[0] as i64 - 1;
-        let (z0, columns) = (-6400i64, 1000i64);
+        let (z0, columns) = (z0 as i64, 1000i64);
         let beside = |key: PatchKey| {
             let ([ox, oz], size) = (key.origin(), key.size());
             ox <= x && x < ox + size && oz < z0 + columns && z0 < oz + size
