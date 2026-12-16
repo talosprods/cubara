@@ -4,6 +4,7 @@
 //! pull request lists what was injected and what caught it.
 
 use super::*;
+use crate::worldgen::map::water::KAPPA;
 
 /// The lakes of map levels 0 to 2 in the nine regions of level 0 round the origin
 /// (those listed by the regions of level `level`), by id.
@@ -354,4 +355,99 @@ fn the_water_of_a_lake_goes_out_by_its_outlets() {
     assert!(ins >= 20 && outs >= 1, "{ins} in, {outs} out");
     assert!(outflow >= inflow, "{outflow} out, {inflow} in");
     assert!(outflow < 2 * inflow, "{outflow} out, {inflow} in");
+}
+
+/// Where a line ends and another starts, the water must not fall by more than dry
+/// land takes along an edge (`water::downstream`, at most `KAPPA` x the length of
+/// the longest edge, 2.43 spacings, in square roots of the water; a node on the line
+/// of the level above has the water of that line, which loses it a whole edge of
+/// that level at a time, and the level above takes its water from the one above
+/// that: the edge of level 1, 2,048 blocks, counts on levels 2 and 3). Returns how many
+/// joins were looked at and those where it falls more.
+fn falls(h: &Hydro, c: [f64; 2], half: f64, q: i32) -> (usize, Vec<(u8, i64, i64, i64, i64)>) {
+    use std::collections::BTreeMap;
+    let mut out = Near::default();
+    let e = half + 1000.0;
+    h.near_area([c[0] - e, c[1] - e], [c[0] + e, c[1] + e], q, &mut out);
+    let key = |x: f64, z: f64| ((x * 64.0).round() as i64, (z * 64.0).round() as i64);
+    // The water that leaves a join: the lines that start there.
+    let mut leaving: BTreeMap<(i64, i64), Vec<i64>> = BTreeMap::new();
+    for (_, pts) in out.pieces() {
+        if pts[0].state == wet_state::WET {
+            leaving
+                .entry(key(pts[0].x, pts[0].z))
+                .or_default()
+                .push(pts[0].q);
+        }
+    }
+    let (mut checked, mut bad) = (0, Vec::new());
+    // Along one edge.
+    for (pc, pts) in out.pieces() {
+        let (f, p) = (pts[0], pts[pts.len() - 1]);
+        if f.state != wet_state::WET || p.state != wet_state::WET {
+            continue;
+        }
+        if (f.x - c[0]).abs() > half || (f.z - c[1]).abs() > half {
+            continue;
+        }
+        checked += 1;
+        let loss =
+            KAPPA * 2.43 * SPACING[if pc.level >= 2 { 1 } else { pc.level as usize }] / 1000.0;
+        let least = ((f.q as f64).sqrt() - loss).max(0.0);
+        if p.q < (least * least) as i64 {
+            bad.push((pc.level, pc.gx, pc.gz, f.q, p.q));
+        }
+    }
+    for (pc, pts) in out.pieces() {
+        let p = pts[pts.len() - 1];
+        if p.state != wet_state::WET || (p.x - c[0]).abs() > half || (p.z - c[1]).abs() > half {
+            continue;
+        }
+        let Some(next) = leaving.get(&key(p.x, p.z)) else {
+            continue;
+        };
+        let loss =
+            KAPPA * 2.43 * SPACING[if pc.level >= 2 { 1 } else { pc.level as usize }] / 1000.0;
+        let least = ((p.q as f64).sqrt() - loss).max(0.0);
+        let least = (least * least) as i64;
+        for &n in next {
+            checked += 1;
+            if n < least {
+                bad.push((pc.level, pc.gx, pc.gz, p.q, n));
+            }
+        }
+    }
+    (checked, bad)
+}
+
+#[test]
+fn the_water_does_not_fall_at_a_join_round_the_biggest_lake() {
+    // Going down a wet line the water never falls by more than dry land takes
+    // (a pinch after a junction was the line's own, smaller, water taking over
+    // from the river that joined it, §12.19). Level 3 and level 2.
+    let h = lake_maps(1000);
+    let l = biggest_lake(&h);
+    for (q, least) in [(0, 3000), (600, 20)] {
+        let (n, bad) = falls(&h, [l.x, l.z], 4000.0, q);
+        assert!(n > least, "q {q}: {n} joins");
+        assert!(
+            bad.is_empty(),
+            "q {q}: {} of {n} joins lose water: {:?}",
+            bad.len(),
+            &bad[..bad.len().min(4)]
+        );
+    }
+}
+
+#[test]
+fn the_water_does_not_fall_at_a_join_elsewhere() {
+    let h = Hydro::new(Maps::new(2000));
+    let (n, bad) = falls(&h, [30000.0, 30000.0], 4000.0, 0);
+    assert!(n > 3000, "{n} joins");
+    assert!(
+        bad.is_empty(),
+        "{} of {n} joins lose water: {:?}",
+        bad.len(),
+        &bad[..bad.len().min(4)]
+    );
 }
