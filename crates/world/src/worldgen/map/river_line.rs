@@ -108,6 +108,49 @@ pub struct LineEnv<'a, S: Steepness> {
     pub water: Option<&'a super::water::WaterEnv<'a>>,
 }
 
+/// Where a line starts and ends and which way it leans there: `(start, tangent
+/// at the start, tangent at the end, end)` (the Hermite ends, before the warp).
+/// A node nothing runs into starts a line at itself.
+pub fn line_ends(from: Option<&MapNode>, n: &MapNode) -> ([f64; 2], (f64, f64), (f64, f64), [f64; 2]) {
+    let end = [n.x + n.mx as f64, n.z + n.mz as f64];
+    match from {
+        Some(u) => (
+            [u.x + u.mx as f64, u.z + u.mz as f64],
+            (u.tx as f64, u.tz as f64),
+            (n.tx as f64, n.tz as f64),
+            end,
+        ),
+        None => (
+            [n.x, n.z],
+            (n.mx as f64, n.mz as f64),
+            (n.tx as f64 * 0.5, n.tz as f64 * 0.5),
+            end,
+        ),
+    }
+}
+
+/// The rectangle a line lies in, `[min x, min z, max x, max z]`, before the warp
+/// of map levels 0 to 2 (at most [`WARP`] of a spacing): the box of the four
+/// control points of the Bezier the Hermite ends make.
+pub fn line_box(from: Option<&MapNode>, n: &MapNode) -> [f64; 4] {
+    let (a, t0, t1, e) = line_ends(from, n);
+    let pts = [
+        a,
+        [a[0] + t0.0 / 3.0, a[1] + t0.1 / 3.0],
+        [e[0] - t1.0 / 3.0, e[1] - t1.1 / 3.0],
+        e,
+    ];
+    let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    for p in pts {
+        b = [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])];
+    }
+    b
+}
+
+/// The most the warp of a level's lines moves a point, in spacings (`amp` is at
+/// most 2.2 and the two noises add to 0.125).
+pub const WARP: f64 = 0.28;
+
 /// The line of the river from `from` through `node` towards the node it runs to,
 /// on map level `level`, as `steps + 1` points in `out`.
 ///
@@ -127,26 +170,10 @@ pub fn river_line<S: Steepness>(
 ) {
     out.clear();
     let n = node;
-    let (ex, ez) = (n.x + n.mx as f64, n.z + n.mz as f64);
-    let (ax, az, t0, t1, ka, aa, half) = match from {
-        Some(u) => (
-            u.x + u.mx as f64,
-            u.z + u.mz as f64,
-            (u.tx as f64, u.tz as f64),
-            (n.tx as f64, n.tz as f64),
-            u.mid,
-            u.area,
-            steps / 2,
-        ),
-        None => (
-            n.x,
-            n.z,
-            (n.mx as f64, n.mz as f64),
-            (n.tx as f64 * 0.5, n.tz as f64 * 0.5),
-            n.key,
-            n.area * 3 / 20,
-            0,
-        ),
+    let ([ax, az], t0, t1, [ex, ez]) = line_ends(from, node);
+    let (ka, aa, half) = match from {
+        Some(u) => (u.mid, u.area, steps / 2),
+        None => (n.key, n.area * 3 / 20, 0),
     };
     for i in 0..=steps {
         let t = i as f64 / steps as f64;

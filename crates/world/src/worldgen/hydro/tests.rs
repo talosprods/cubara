@@ -7,7 +7,7 @@ use super::*;
 use crate::worldgen::map::check::sites;
 use crate::worldgen::map::node::NodeGrid;
 use crate::worldgen::map::steepness::RangeSteepness;
-use crate::worldgen::map::{RegionBuilder, Window, MARGIN};
+use crate::worldgen::map::{Region, RegionBuilder, Window, MARGIN};
 
 const SEEDS: [u64; 3] = [1000, 2000, 3000];
 
@@ -217,4 +217,336 @@ fn one_land(seed: u64, rock: bool, compared: &std::sync::atomic::AtomicUsize) {
             }
         }
     }
+}
+
+/// Whether region `a` has a wet node that runs into the sea within three nodes
+/// of its border on the side `(dx, dz)`.
+fn mouth_near_border(a: &Region, (dx, dz): (i64, i64)) -> bool {
+    let r = REGION_NODES;
+    (0..r).any(|j| {
+        (0..r).any(|i| {
+            let near = (dx > 0 && i >= r - 3) || (dx < 0 && i < 3) || (dz > 0 && j >= r - 3) || (dz < 0 && j < 3);
+            near && a.grid.nodes[j * r + i].flags & flag::END != 0
+                && a.water.get(i as i16, j as i16).is_some_and(|w| w.state == wet_state::WET)
+        })
+    })
+}
+
+/// Regions of map level 3 round the first site of that level, six by six.
+fn square_of_regions(b: &mut RegionBuilder<RangeSteepness>) -> Vec<(i64, i64)> {
+    let (_, rx0, rz0) = sites(b).into_iter().find(|s| s.0 == 3).unwrap();
+    let mut v = Vec::new();
+    for dz in -3..3 {
+        for dx in -3..3 {
+            v.push((rx0 + dx, rz0 + dz));
+        }
+    }
+    v
+}
+
+#[test]
+fn two_regions_give_the_same_water_at_a_river_mouth() {
+    // Decision 12. Two neighbouring regions of map level 3 each compute the nodes
+    // along their border: a river that has been cut down to the sea's height in
+    // one window can stand a fraction of a block higher in the other (the issue
+    // found 2/256 against 61/256 at a mouth). Where a node of one region stands in
+    // the margin of the next, the two say the same once water under one block is
+    // drawn at sea level; the state and the water of every river node there are
+    // the same outright.
+    let (mut nodes, mut mouths, mut raw) = (0usize, 0usize, 0usize);
+    for seed in SEEDS {
+        let mut b = builder(seed, false);
+        for (ax, az) in square_of_regions(&mut b) {
+            let a = b.region(3, ax, az);
+            for (bx, bz) in [(ax + 1, az), (ax, az + 1), (ax - 1, az), (ax, az - 1)] {
+                if !mouth_near_border(&a, (bx - ax, bz - az)) {
+                    continue;
+                }
+                let g = b.window(&Window::of_region(3, bx, bz, MARGIN[3]));
+                for j in 0..REGION_NODES {
+                    for i in 0..REGION_NODES {
+                        let (gx, gz) = (a.grid.x0 + i as i64, a.grid.z0 + j as i64);
+                        // Nodes of `a` within three of the other region.
+                        let (di, dj) = (
+                            (bx * 64 - gx).max(gx - (bx * 64 + 63)).max(0),
+                            (bz * 64 - gz).max(gz - (bz * 64 + 63)).max(0),
+                        );
+                        if di.max(dj) == 0 || di.max(dj) > 3 {
+                            continue;
+                        }
+                        let (wi, wj) = ((gx - g.x0) as usize, (gz - g.z0) as usize);
+                        let (na, nb) = (&a.grid.nodes[j * REGION_NODES + i], &g.nodes[wj * g.w + wi]);
+                        let (wa, wb) = (
+                            a.water.get(i as i16, j as i16).map_or((0, 0), |w| (w.state, w.q)),
+                            (g.water[wj * g.w + wi].state, if g.water[wj * g.w + wi].state == wet_state::WET { g.water[wj * g.w + wi].q } else { 0 }),
+                        );
+                        nodes += 1;
+                        mouths += (na.flags & flag::END != 0 && wa.0 == wet_state::WET) as usize;
+                        let (ha, hb) = (na.key >> 20, nb.key >> 20);
+                        raw += (ha != hb) as usize;
+                        assert_eq!(snap(ha), snap(hb), "seed {seed}, nodes {gx} {gz}: {ha} against {hb}");
+                        assert_eq!(snap(na.mid >> 20), snap(nb.mid >> 20), "seed {seed}, nodes {gx} {gz}: mid");
+                        assert_eq!(wa, wb, "seed {seed}, nodes {gx} {gz}: the water");
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("{nodes} border nodes, {mouths} river mouths among them, {raw} with another raw height");
+    assert!(nodes > 500 && mouths > 0, "{nodes} nodes, {mouths} mouths");
+}
+
+#[test]
+fn water_under_a_block_above_the_sea_is_at_the_sea() {
+    // Decision 12 on what the query returns: no bed lies between the sea (0) and
+    // one block above it, and the lines of the river mouths do reach the sea.
+    let (mut at_sea, mut points) = (0usize, 0usize);
+    for seed in SEEDS {
+        let mut b = builder(seed, false);
+        let h = Hydro::new(maps(seed, false));
+        let mut out = Near::default();
+        for (rx, rz) in square_of_regions(&mut b) {
+            let a = b.region(3, rx, rz);
+            if !a.grid.nodes.iter().any(|n| n.flags & flag::END != 0) {
+                continue;
+            }
+            let (x0, z0) = (rx as f64 * 2048.0, rz as f64 * 2048.0);
+            h.near_area([x0, z0], [x0 + 2048.0, z0 + 2048.0], 0, &mut out);
+            for (_, pts) in out.pieces() {
+                for p in pts {
+                    points += 1;
+                    at_sea += (p.bed == 0) as usize;
+                    assert!(p.bed == 0 || p.bed >= 256, "a bed of {}/256 above the sea", p.bed);
+                }
+            }
+        }
+    }
+    assert!(points > 1_000 && at_sea > 0, "{points} points, {at_sea} at the sea");
+}
+
+#[test]
+fn the_network_is_the_same_from_any_vantage_point() {
+    // `near` at 1,000 points on the borders of regions, three ways: from maps with
+    // a cold cache, in the reverse order from maps warmed by a place 50 km away,
+    // and from maps whose regions were made by 8 threads in shuffled orders:
+    // bit-identical pieces (positions, beds, water), on every platform.
+    let total = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|sc| {
+        for (seed, rock) in [(1000, false), (2000, true)] {
+            let total = &total;
+            sc.spawn(move || {
+                let mut b = builder(seed, rock);
+                let squares = square_of_regions(&mut b);
+                // 500 points on the borders (the lines between regions) of the square.
+                let (rx0, rz0) = squares[0];
+                let mut points = Vec::new();
+                let mut k = 0u64;
+                while points.len() < 500 {
+                    k += 1;
+                    let t = (k * 7919 % 1000) as f64 / 1000.0 * 4.0 * 2048.0;
+                    let line = (k % 5) as f64 * 2048.0;
+                    let (x, z) = if k % 2 == 0 {
+                        (rx0 as f64 * 2048.0 + line, rz0 as f64 * 2048.0 + t)
+                    } else {
+                        (rx0 as f64 * 2048.0 + t, rz0 as f64 * 2048.0 + line)
+                    };
+                    points.push([x, z]);
+                }
+                let ask = |h: &Hydro, order: &mut dyn Iterator<Item = usize>| {
+                    let mut got: Vec<Near> = Vec::new();
+                    let mut res: Vec<(usize, Near)> = Vec::new();
+                    for i in order {
+                        let mut n = Near::default();
+                        h.near_into(points[i][0], points[i][1], 200.0, 0, &mut n);
+                        res.push((i, n));
+                    }
+                    res.sort_by_key(|r| r.0);
+                    got.extend(res.into_iter().map(|r| r.1));
+                    got
+                };
+                // 1: cold maps, in order.
+                let cold = Hydro::new(maps(seed, rock));
+                let one = ask(&cold, &mut (0..points.len()));
+                // 2: warmed 50 km away first, then in reverse.
+                let warm = Hydro::new(maps(seed, rock));
+                let mut far = Near::default();
+                warm.near_into(rx0 as f64 * 2048.0 + 50_000.0, rz0 as f64 * 2048.0, 200.0, 0, &mut far);
+                let two = ask(&warm, &mut (0..points.len()).rev());
+                // 3: regions made by 8 threads in shuffled orders.
+                let shuffled = maps(seed, rock);
+                let mut keys: Vec<RegionKey> = Vec::new();
+                for &(rx, rz) in &squares {
+                    for level in 0..4 {
+                        let (n, r) = (1i64 << (3 * (3 - level)), level);
+                        let _ = r;
+                        let key = RegionKey::new(level, rx.div_euclid(n), rz.div_euclid(n));
+                        if !keys.contains(&key) {
+                            keys.push(key);
+                        }
+                    }
+                }
+                std::thread::scope(|s2| {
+                    for t in 0..8u64 {
+                        let (m, mut ks) = (shuffled.clone(), keys.clone());
+                        s2.spawn(move || {
+                            let mut x = 0x9e3779b97f4a7c15u64.wrapping_mul(t + 1);
+                            for i in (1..ks.len()).rev() {
+                                x ^= x << 13;
+                                x ^= x >> 7;
+                                x ^= x << 17;
+                                ks.swap(i, (x % (i as u64 + 1)) as usize);
+                            }
+                            for k in ks {
+                                let _ = m.made(k);
+                            }
+                        });
+                    }
+                });
+                let three = ask(&Hydro::new(shuffled), &mut (0..points.len()));
+                let mut pieces = 0;
+                for i in 0..points.len() {
+                    assert!(one[i] == two[i], "seed {seed}: the cold and the warmed disagree at {:?}", points[i]);
+                    assert!(one[i] == three[i], "seed {seed}: the shuffled disagree at {:?}", points[i]);
+                    pieces += one[i].len();
+                }
+                total.fetch_add(pieces, std::sync::atomic::Ordering::Relaxed);
+            });
+        }
+    });
+    assert!(total.into_inner() > 300, "the points must meet rivers");
+}
+
+fn ids(n: &Near) -> Vec<(u8, i64, i64, u8)> {
+    n.pieces().map(|(p, _)| (p.level, p.gx, p.gz, p.arm)).collect()
+}
+
+fn widest(pts: &[PiecePoint]) -> f64 {
+    pts.iter().map(|p| 2.0 * p.half_width as f64).fold(0.0, f64::max)
+}
+
+#[test]
+fn a_far_view_leaves_out_the_channels_it_cannot_see() {
+    // `near_lod` with a footprint of `q` blocks keeps exactly the pieces that are
+    // `q / 32` across somewhere; `near` is `near_lod` with nothing left out and
+    // lies inside the area form's answer.
+    let mut b = builder(1000, false);
+    let (_, rx0, rz0) = sites(&mut b).into_iter().find(|s| s.0 == 3).unwrap();
+    let h = Hydro::new(maps(1000, false));
+    let (mut all_pieces, mut dropped) = (0usize, 0usize);
+    for k in 0..12 {
+        let (x, z) = (
+            rx0 as f64 * 2048.0 + (k % 4) as f64 * 1300.0,
+            rz0 as f64 * 2048.0 + (k / 4) as f64 * 1700.0,
+        );
+        let full = h.near(x, z, 600.0);
+        let mut area = Near::default();
+        h.near_area([x - 600.0, z - 600.0], [x + 600.0, z + 600.0], 0, &mut area);
+        let in_area = ids(&area);
+        assert!(ids(&full).iter().all(|i| in_area.contains(i)), "near is inside the area form");
+        assert_eq!(full, h.near_lod(x, z, 600.0, 0), "q 0 leaves nothing out");
+        all_pieces += full.len();
+        for q in [64, 256, 1024, 4096] {
+            let lod = h.near_lod(x, z, 600.0, q);
+            let want = q as f64 / 32.0;
+            for (p, pts) in lod.pieces() {
+                assert!(widest(pts) >= want, "{p:?} is {} across at q {q}", widest(pts));
+            }
+            for (p, pts) in full.pieces() {
+                let kept = ids(&lod).contains(&(p.level, p.gx, p.gz, p.arm));
+                assert_eq!(kept, widest(pts) >= want, "{p:?}: {} across at q {q}", widest(pts));
+            }
+            dropped += full.len() - lod.len();
+        }
+    }
+    assert!(all_pieces > 20 && dropped > 10, "{all_pieces} pieces, {dropped} left out");
+}
+
+#[test]
+fn a_nodes_box_holds_every_line_through_it() {
+    // The box a region keeps for each river node (what the query skips a node by)
+    // holds every point of every line through the node, the warp and the widest
+    // channel included: on every map level, plain and with rock.
+    let mut lines = 0usize;
+    for rock in [false, true] {
+        let seed = 1000;
+        let mut b = builder(seed, rock);
+        for (level, rx, rz) in sites(&mut b) {
+            let region = b.region(level, rx, rz);
+            let g = ring(&mut b, level, rx, rz);
+            let wb = Window::of_region(level, rx, rz, MARGIN[level]);
+            let (blo, bhi) = wb.blocks();
+            let seas = NearSeas::over(blo, bhi);
+            let sampler = LandSampler::new(b.land(), &seas);
+            let near = b.steepness().near(
+                [blo[0] as f64, blo[1] as f64],
+                [bhi[0] as f64, bhi[1] as f64],
+            );
+            let env = LineEnv {
+                seed,
+                land: &sampler,
+                steep: b.steepness(),
+                near: &near,
+                water: None,
+            };
+            let rsz = REGION_NODES as f64 * SPACING[level];
+            let (ox, oz) = (rx as f64 * rsz, rz as f64 * rsz);
+            for j in 1..g.h - 1 {
+                for i in 1..g.w - 1 {
+                    let v = j * g.w + i;
+                    let (ix, iz) = (i as i16 - 1, j as i16 - 1);
+                    let Some(node) = region.water.get(ix, iz).filter(|n| n.state != wet_state::NEVER)
+                    else {
+                        continue;
+                    };
+                    let up = g.ups(v);
+                    let arms: Vec<u8> = if up.count == 0 {
+                        vec![8]
+                    } else {
+                        (0..up.count)
+                            .map(|z| (0..8u8).find(|&d| g.step(v, d) == up.nodes[z]).unwrap())
+                            .collect()
+                    };
+                    for arm in arms {
+                        let pts = reference(&env, level, &g, v, arm);
+                        for p in trimmed(&pts) {
+                            lines += 1;
+                            let b = node.bbox;
+                            assert!(
+                                p.x >= ox + b[0] as f64 && p.x <= ox + b[2] as f64
+                                    && p.z >= oz + b[1] as f64 && p.z <= oz + b[3] as f64,
+                                "seed {seed} rock {rock}, level {level}, node {ix} {iz}, arm {arm}: ({}, {}) outside {:?}",
+                                p.x - ox, p.z - oz, b
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(lines > 10_000, "{lines} points checked");
+}
+
+#[test]
+fn a_kept_scratch_gives_the_answers_of_a_fresh_one() {
+    // The lines a `Near` remembers between calls change no answer: a walk with one
+    // kept `Near` (and a second `Hydro` of other maps in between, which must not
+    // leak into it) returns what a fresh `Near` returns at every step.
+    let mut b = builder(1000, false);
+    let (_, rx0, rz0) = sites(&mut b).into_iter().find(|s| s.0 == 3).unwrap();
+    let (h, other) = (Hydro::new(maps(1000, false)), Hydro::new(maps(2000, false)));
+    let mut kept = Near::default();
+    let mut met = 0usize;
+    for k in 0..300 {
+        let (x, z) = (
+            rx0 as f64 * 2048.0 + (k % 30) as f64 * 97.0,
+            rz0 as f64 * 2048.0 + (k / 30) as f64 * 500.0,
+        );
+        if k % 50 == 49 {
+            other.near_into(x, z, 300.0, 0, &mut kept);
+        }
+        h.near_into(x, z, 300.0, 0, &mut kept);
+        assert!(kept == h.near(x, z, 300.0), "step {k}");
+        met += kept.len();
+    }
+    assert!(met > 50, "{met} pieces met");
 }

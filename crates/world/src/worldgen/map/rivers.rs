@@ -18,6 +18,7 @@
 //! neighbours in the margin; nothing here looks at another region.
 
 use super::node::{flag, wet_state, MapNode, NodeGrid, DX, DZ, KEY_SHIFT};
+use super::river_line::{line_box, WARP};
 use super::REGION_NODES;
 
 /// One node of the list: the record of the node as a river line needs it, and its
@@ -55,6 +56,67 @@ pub struct RiverNode {
     /// Cells (32 x 32 blocks) that drain through the node: the width of a dry bed
     /// follows from it.
     pub area: i64,
+    /// The rectangle every line through the node lies in, with the warp and the
+    /// widest channel, from the region's corner in blocks: `[min x, min z, max x,
+    /// max z]`, so a query skips the node without drawing a line. Zero for a
+    /// guest (it is never drawn as a node).
+    pub bbox: [f32; 4],
+}
+
+/// A river's width in blocks from the square kilometres of water that drain
+/// through it (the prototype's `river_w`; decision 4 of the issue says the width
+/// follows from the water).
+pub fn river_width(km2: f64) -> f64 {
+    1.0 + 0.55 * km2.sqrt()
+}
+
+/// Cells of 32 x 32 blocks to a square kilometre.
+const KM2: f64 = 976.5625;
+
+/// How wide a wet river is where `q` water runs (the prototype's `q / KM2 * 2`).
+pub fn wet_width(q: i64) -> f64 {
+    river_width(q as f64 / KM2 * 2.0)
+}
+
+/// Half the width of a dry bed that drains `area` cells.
+/// PROVISIONAL: the prototype's number, a look decision (#354).
+pub fn dry_half_width(area: i64) -> f64 {
+    (0.3 * river_width(area as f64 / KM2)).min(14.0)
+}
+
+/// The box every line through node `v` of `g` lies in, relative to `(ox, oz)`:
+/// the lines of its arms (or of the node itself if nothing runs into it).
+fn node_box(g: &NodeGrid, v: usize, level: usize, (ox, oz): (f64, f64)) -> [f32; 4] {
+    let n = &g.nodes[v];
+    let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    let mut reach = 0.0f64;
+    let q = |i: usize| g.water[i].q;
+    let mut any = false;
+    for d in 0..8u8 {
+        let u = g.step(v, d);
+        let m = &g.nodes[u];
+        if m.down == (d + 4) & 7 && m.flags & (flag::END | flag::SEA | flag::BAD) == 0 {
+            any = true;
+            let l = line_box(Some(m), n);
+            b = [b[0].min(l[0]), b[1].min(l[1]), b[2].max(l[2]), b[3].max(l[3])];
+            reach = reach
+                .max(0.5 * wet_width(q(v).max(q(u))))
+                .max(dry_half_width(n.area.max(m.area)));
+        }
+    }
+    if !any {
+        b = line_box(None, n);
+        reach = reach
+            .max(0.5 * wet_width(q(v)))
+            .max(dry_half_width(n.area));
+    }
+    let pad = reach + if level < 3 { WARP * super::SPACING[level] } else { 0.0 } + 1.0;
+    [
+        (b[0] - pad - ox) as f32,
+        (b[1] - pad - oz) as f32,
+        (b[2] + pad - ox) as f32,
+        (b[3] + pad - oz) as f32,
+    ]
 }
 
 impl RiverNode {
@@ -154,6 +216,11 @@ impl RiverList {
                 h_mid: (n.mid >> KEY_SHIFT) as i32,
                 q: if w.state == wet_state::WET { w.q } else { 0 },
                 area: n.area,
+                bbox: if w.state != wet_state::NEVER {
+                    node_box(g, v, level, (ox, oz))
+                } else {
+                    [0.0; 4]
+                },
             }
         };
         let mut guests: Vec<(i64, i64)> = Vec::new();

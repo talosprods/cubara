@@ -31,32 +31,15 @@ use crate::worldgen::map::ground::Made;
 use crate::worldgen::map::land::{LandSampler, NearSeas};
 use crate::worldgen::map::maps::Maps;
 use crate::worldgen::map::node::{flag, wet_state, MapNode, NodeWater, DX, DZ};
-use crate::worldgen::map::river_line::{line_mode, river_line, LineEnv, LinePoint, LineWater};
+use crate::worldgen::map::river_line::{
+    line_mode, river_line, LineEnv, LinePoint, LineWater,
+};
 use crate::worldgen::map::rivers::{RiverList, RiverNode};
 use crate::worldgen::map::seeds::LINE_STEPS;
 use crate::worldgen::map::steepness::Steepness;
 use crate::worldgen::map::{LEVELS, REGION_NODES, SPACING};
 
-/// Cells of 32 x 32 blocks to a square kilometre.
-const KM2: f64 = 976.5625;
-
-/// A river's width in blocks from the square kilometres of water that drain
-/// through it (the prototype's `river_w`; decision 4 of the issue says the width
-/// follows from the water).
-pub fn river_width(km2: f64) -> f64 {
-    1.0 + 0.55 * km2.sqrt()
-}
-
-/// How wide a wet river is where `q` water runs (the prototype's `q / KM2 * 2`).
-pub fn wet_width(q: i64) -> f64 {
-    river_width(q as f64 / KM2 * 2.0)
-}
-
-/// Half the width of a dry bed that drains `area` cells.
-/// PROVISIONAL: the prototype's number, a look decision (#354).
-pub fn dry_half_width(area: i64) -> f64 {
-    (0.3 * river_width(area as f64 / KM2)).min(14.0)
-}
+pub use crate::worldgen::map::rivers::{dry_half_width, river_width, wet_width};
 
 /// The height under which a river is drawn at sea level, 1/256 block.
 const SEA_SNAP: i64 = 256;
@@ -100,8 +83,37 @@ pub struct Near {
     points: Vec<PiecePoint>,
     pieces: Vec<Piece>,
     jobs: Vec<Job>,
+    order: Vec<usize>,
     line: Vec<LinePoint>,
     held: Vec<(RegionKey, Arc<Made>)>,
+    /// The lines drawn for the nodes asked about lately (see [`MemoNode`]).
+    memo: Vec<MemoNode>,
+    /// Which maps `held` and `memo` are of (a pointer, only compared).
+    owner: usize,
+}
+
+/// How many nodes' lines a [`Near`] remembers. Chosen, not derived: a walk along
+/// a river asks the same few nodes again and again.
+const MEMO_NODES: usize = 96;
+
+/// One line of a node, drawn and cut to the part that carries water.
+struct MemoLine {
+    arm: u8,
+    first: u32,
+    len: u32,
+    /// The widest the channel is, blocks.
+    widest: f64,
+    /// `[min x, min z, max x, max z]` of its points, widened by their half widths.
+    bbox: [f64; 4],
+}
+
+/// What a [`Near`] keeps of a node it has drawn: its lines as the query returns
+/// them. It is the caller's own scratch, not a cache shared between callers
+/// (Rule 2): the same answer comes whether it is there or not.
+struct MemoNode {
+    key: (u8, i64, i64),
+    lines: Vec<MemoLine>,
+    points: Vec<PiecePoint>,
 }
 
 impl PartialEq for Near {
@@ -145,9 +157,9 @@ impl Near {
 
 /// A line to draw: the nodes as the line reads them and how the water runs.
 struct Job {
+    /// The entry of [`Near::memo`] it fills.
+    entry: usize,
     level: usize,
-    gx: i64,
-    gz: i64,
     arm: u8,
     from: Option<MapNode>,
     node: MapNode,
@@ -186,7 +198,9 @@ impl Hydro {
     }
 
     /// [`near_lod`](Self::near_lod) into `out`, which is cleared first (`q` 0
-    /// leaves nothing out).
+    /// leaves nothing out). A `Near` that is kept between calls remembers the
+    /// regions and the lines it has met, so a walk along a river costs a scan and
+    /// a copy.
     pub fn near_into(&self, x: f64, z: f64, radius: f64, q: i32, out: &mut Near) {
         self.collect(
             [x - radius, z - radius],
@@ -249,13 +263,23 @@ impl Hydro {
     ) {
         out.clear();
         out.jobs.clear();
-        let thin = q as f64 / 32.0;
+        out.order.clear();
+        let owner = Arc::as_ptr(&self.maps) as usize;
+        if out.owner != owner || out.held.len() > 48 {
+            out.held.clear();
+        }
+        if out.owner != owner || out.memo.len() > MEMO_NODES {
+            out.memo.clear();
+        }
+        out.owner = owner;
         let r = REGION_NODES as i64;
+        // 1. The nodes whose boxes reach the area, in the fixed order. A node the
+        //    scratch has not drawn gets its lines made as jobs.
         for level in 0..LEVELS {
             let sp = SPACING[level];
             let rsz = r as f64 * sp;
-            // A line lies within two spacings of its node.
-            let pad = 2.0 * sp;
+            // The nodes whose boxes can reach the area lie within three spacings.
+            let pad = 3.0 * sp;
             let (lo, hi) = ([min[0] - pad, min[1] - pad], [max[0] + pad, max[1] + pad]);
             let (rx0, rx1) = ((lo[0] / rsz).floor() as i64, (hi[0] / rsz).floor() as i64);
             let (rz0, rz1) = ((lo[1] / rsz).floor() as i64, (hi[1] / rsz).floor() as i64);
@@ -269,169 +293,129 @@ impl Hydro {
                     let (ox, oz) = (rx as f64 * rsz, rz as f64 * rsz);
                     // The node's row is the cell its position is in.
                     let row0 = ((lo[1] / sp).floor() as i64 - rz * r - 1).clamp(-2, r + 2) as i16;
+                    let row1 = (hi[1] / sp).floor() as i64 - rz * r + 1;
                     let first = list.nodes.partition_point(|n| n.iz < row0);
                     for n in &list.nodes[first..] {
-                        let (nx, nz) = (ox + n.x as f64 / 256.0, oz + n.z as f64 / 256.0);
-                        if n.iz as i64 > (hi[1] / sp).floor() as i64 - rz * r + 1 {
+                        if n.iz as i64 > row1 {
                             break;
                         }
+                        let b = &n.bbox;
                         if n.state == wet_state::NEVER
-                            || nz < lo[1]
-                            || nx < lo[0]
-                            || nx > hi[0]
+                            || ox + b[0] as f64 > max[0]
+                            || ox + b[2] as f64 <= min[0]
+                            || oz + b[1] as f64 > max[1]
+                            || oz + b[3] as f64 <= min[1]
                         {
                             continue;
                         }
-                        self.jobs_of(out, level, (rx, rz), list, n, (ox, oz), thin);
+                        let key = (
+                            level as u8,
+                            rx * r + n.ix as i64,
+                            rz * r + n.iz as i64,
+                        );
+                        let entry = match out.memo.iter().position(|m| m.key == key) {
+                            Some(e) => e,
+                            None => {
+                                out.memo.push(MemoNode {
+                                    key,
+                                    lines: Vec::new(),
+                                    points: Vec::new(),
+                                });
+                                let e = out.memo.len() - 1;
+                                self.jobs_of(out, e, level, (rx, rz), list, n, (ox, oz));
+                                e
+                            }
+                        };
+                        out.order.push(entry);
                     }
                 }
             }
         }
-        if out.jobs.is_empty() {
-            return;
-        }
-        // The land the lines are drawn on: remembered over the area they lie in.
-        let jobs = std::mem::take(&mut out.jobs);
-        let widest = jobs.iter().map(|j| SPACING[j.level]).fold(0.0, f64::max);
-        let (lo, hi) = (
-            [(min[0] - 2.0 * widest) as i32, (min[1] - 2.0 * widest) as i32],
-            [(max[0] + 2.0 * widest) as i32, (max[1] + 2.0 * widest) as i32],
-        );
-        let seas = NearSeas::over(lo, hi);
-        let sampler = LandSampler::new(self.maps.land(), &seas);
-        let steep = self.maps.steepness();
-        let steep_near = steep.near(
-            [lo[0] as f64, lo[1] as f64],
-            [hi[0] as f64, hi[1] as f64],
-        );
-        let env = LineEnv {
-            seed: self.maps.seed(),
-            land: &sampler,
-            steep,
-            near: &steep_near,
-            water: None,
-        };
-        for j in &jobs {
-            river_line(
-                &env,
-                j.level,
-                j.from.as_ref(),
-                &j.node,
-                j.main,
-                LINE_STEPS,
-                Some(j.water),
-                &mut out.line,
+        // 2. Draw the lines of the new nodes, on the land round the area.
+        if !out.jobs.is_empty() {
+            let jobs = std::mem::take(&mut out.jobs);
+            let widest = jobs.iter().map(|j| SPACING[j.level]).fold(0.0, f64::max);
+            let (lo, hi) = (
+                [(min[0] - 2.0 * widest) as i32, (min[1] - 2.0 * widest) as i32],
+                [(max[0] + 2.0 * widest) as i32, (max[1] + 2.0 * widest) as i32],
             );
-            self.push_piece(out, j, min, max, around, thin);
-        }
-        out.jobs = jobs;
-        out.jobs.clear();
-    }
-
-    /// The lines through node `n`: one for every arm that carries water (or a
-    /// dry bed, or is the start of this river), or one from the node itself if
-    /// nothing runs into it.
-    #[allow(clippy::too_many_arguments)]
-    fn jobs_of(
-        &self,
-        out: &mut Near,
-        level: usize,
-        (rx, rz): (i64, i64),
-        list: &RiverList,
-        n: &RiverNode,
-        (ox, oz): (f64, f64),
-        thin: f64,
-    ) {
-        let r = REGION_NODES as i64;
-        let (gx, gz) = (rx * r + n.ix as i64, rz * r + n.iz as i64);
-        let node_water = NodeWater {
-            q: n.q,
-            state: n.state,
-        };
-        let node = n.map_node(ox, oz);
-        let source = n.main_dir >= 8;
-        // The arms: which run into the node, and which carries the most water.
-        let mut arms: [Option<(RiverNode, (f64, f64))>; 8] = [None; 8];
-        let (mut wettest, mut wettest_q) = (8u8, 0i64);
-        for d in 0..8u8 {
-            let at = (gx + DX[d as usize], gz + DZ[d as usize]);
-            if let Some((u, corner)) = self.lookup(out, level, (rx, rz), list, at) {
-                if u.down == (d + 4) & 7 && u.flags & (flag::END | flag::SEA | flag::BAD) == 0 {
-                    if u.state == wet_state::WET && (wettest == 8 || u.q > wettest_q) {
-                        (wettest, wettest_q) = (d, u.q);
-                    }
-                    arms[d as usize] = Some((u, corner));
-                }
-            }
-        }
-        let wide = |a: i64| {
-            // Could any point of the line be as wide as `thin`? (Only wet water
-            // can be bounded; a dry bed is always drawn.)
-            thin <= 0.0 || wet_width(a) >= thin
-        };
-        if source {
-            if n.state == wet_state::WET && !wide(n.q) {
-                return;
-            }
-            out.jobs.push(Job {
-                level,
-                gx,
-                gz,
-                arm: 8,
-                from: None,
-                node,
-                main: true,
-                water: LineWater {
-                    from: None,
-                    node: node_water,
-                    mode: line_mode(true, true, false, false),
-                },
-            });
-            return;
-        }
-        for d in 0..8u8 {
-            let Some((u, (ux, uz))) = arms[d as usize] else {
-                continue;
+            let seas = NearSeas::over(lo, hi);
+            let sampler = LandSampler::new(self.maps.land(), &seas);
+            let steep = self.maps.steepness();
+            let steep_near = steep.near(
+                [lo[0] as f64, lo[1] as f64],
+                [hi[0] as f64, hi[1] as f64],
+            );
+            let env = LineEnv {
+                seed: self.maps.seed(),
+                land: &sampler,
+                steep,
+                near: &steep_near,
+                water: None,
             };
-            if n.state == wet_state::WET && u.state != wet_state::DRY && !wide(n.q.max(u.q)) {
-                continue;
+            for j in &jobs {
+                river_line(
+                    &env,
+                    j.level,
+                    j.from.as_ref(),
+                    &j.node,
+                    j.main,
+                    LINE_STEPS,
+                    Some(j.water),
+                    &mut out.line,
+                );
+                Self::remember(out, j);
             }
-            out.jobs.push(Job {
-                level,
-                gx,
-                gz,
-                arm: d,
-                from: Some(u.map_node(ux, uz)),
-                node,
-                main: d == n.main_dir,
-                water: LineWater {
-                    from: Some(NodeWater {
-                        q: u.q,
-                        state: u.state,
-                    }),
-                    node: node_water,
-                    mode: line_mode(false, d == n.main_dir, wettest != 8, d == wettest),
-                },
-            });
+            out.jobs = jobs;
+            out.jobs.clear();
+        }
+        // 3. The pieces: every line of those nodes that the area and the footprint
+        //    ask for.
+        let thin = q as f64 / 32.0;
+        for k in 0..out.order.len() {
+            let e = out.order[k];
+            for l in 0..out.memo[e].lines.len() {
+                let (m, line) = (&out.memo[e], &out.memo[e].lines[l]);
+                let pts = &m.points[line.first as usize..(line.first + line.len) as usize];
+                let b = &line.bbox;
+                let seen = b[0] <= max[0] && b[2] >= min[0] && b[1] <= max[1] && b[3] >= min[1];
+                if !seen || line.widest < thin {
+                    continue;
+                }
+                if let Some((c, r)) = around {
+                    let near = pts.windows(2).any(|w| {
+                        let d = segment_distance(c, [w[0].x, w[0].z], [w[1].x, w[1].z]);
+                        d - w[0].half_width.max(w[1].half_width) as f64 <= r
+                    });
+                    if !near {
+                        continue;
+                    }
+                }
+                let first = out.points.len() as u32;
+                out.points.extend_from_slice(pts);
+                out.pieces.push(Piece {
+                    level: m.key.0,
+                    gx: m.key.1,
+                    gz: m.key.2,
+                    arm: line.arm,
+                    first,
+                    len: line.len,
+                });
+            }
         }
     }
 
-    fn push_piece(
-        &self,
-        out: &mut Near,
-        j: &Job,
-        min: [f64; 2],
-        max: [f64; 2],
-        around: Option<([f64; 2], f64)>,
-        thin: f64,
-    ) {
+    /// Keep the line just drawn (in `out.line`) with the node it belongs to: cut
+    /// to the part that carries water, with the bed as decision 12 says.
+    fn remember(out: &mut Near, j: &Job) {
         let pts = &out.line;
         let first = pts.iter().position(|p| p.w != wet_state::NEVER);
         let last = pts.iter().rposition(|p| p.w != wet_state::NEVER);
         let (Some(a), Some(b)) = (first, last) else {
             return;
         };
-        let start = out.points.len();
+        let m = &mut out.memo[j.entry];
+        let start = m.points.len();
         let (mut widest, mut bbox) = (0.0f64, [f64::MAX, f64::MAX, f64::MIN, f64::MIN]);
         for p in &pts[a..=b] {
             let hw = match p.w {
@@ -446,7 +430,7 @@ impl Hydro {
                 bbox[2].max(p.x + hw),
                 bbox[3].max(p.z + hw),
             ];
-            out.points.push(PiecePoint {
+            m.points.push(PiecePoint {
                 x: p.x,
                 z: p.z,
                 bed: if p.h < SEA_SNAP { 0 } else { p.h as i32 },
@@ -455,25 +439,88 @@ impl Hydro {
                 half_width: hw as f32,
             });
         }
-        let seen = bbox[0] <= max[0] && bbox[2] >= min[0] && bbox[1] <= max[1] && bbox[3] >= min[1];
-        let near = around.is_none_or(|(c, r)| {
-            out.points[start..].windows(2).any(|w| {
-                let d = segment_distance(c, [w[0].x, w[0].z], [w[1].x, w[1].z]);
-                d - w[0].half_width.max(w[1].half_width) as f64 <= r
-            })
-        });
-        if !seen || !near || widest < thin {
-            out.points.truncate(start);
-            return;
-        }
-        out.pieces.push(Piece {
-            level: j.level as u8,
-            gx: j.gx,
-            gz: j.gz,
+        m.lines.push(MemoLine {
             arm: j.arm,
             first: start as u32,
-            len: (out.points.len() - start) as u32,
+            len: (m.points.len() - start) as u32,
+            widest,
+            bbox,
         });
+    }
+
+    /// The lines through node `n`: one for every arm that carries water (or a
+    /// dry bed, or is the start of this river), or one from the node itself if
+    /// nothing runs into it.
+    #[allow(clippy::too_many_arguments)]
+    fn jobs_of(
+        &self,
+        out: &mut Near,
+        entry: usize,
+        level: usize,
+        (rx, rz): (i64, i64),
+        list: &RiverList,
+        n: &RiverNode,
+        (ox, oz): (f64, f64),
+    ) {
+        let r = REGION_NODES as i64;
+        let (gx, gz) = (rx * r + n.ix as i64, rz * r + n.iz as i64);
+        let node_water = NodeWater {
+            q: n.q,
+            state: n.state,
+        };
+        let node = n.map_node(ox, oz);
+        if n.main_dir >= 8 {
+            // Nothing runs into the node: its river starts here.
+            out.jobs.push(Job {
+                entry,
+                level,
+                arm: 8,
+                from: None,
+                node,
+                main: true,
+                water: LineWater {
+                    from: None,
+                    node: node_water,
+                    mode: line_mode(true, true, false, false),
+                },
+            });
+            return;
+        }
+        // The arms: which run into the node, and which carries the most water.
+        let mut arms: [Option<(RiverNode, (f64, f64))>; 8] = [None; 8];
+        let (mut wettest, mut wettest_q) = (8u8, 0i64);
+        for d in 0..8u8 {
+            let at = (gx + DX[d as usize], gz + DZ[d as usize]);
+            if let Some((u, corner)) = self.lookup(out, level, (rx, rz), list, at) {
+                if u.down == (d + 4) & 7 && u.flags & (flag::END | flag::SEA | flag::BAD) == 0 {
+                    if u.state == wet_state::WET && (wettest == 8 || u.q > wettest_q) {
+                        (wettest, wettest_q) = (d, u.q);
+                    }
+                    arms[d as usize] = Some((u, corner));
+                }
+            }
+        }
+        for d in 0..8u8 {
+            let Some((u, (ux, uz))) = arms[d as usize] else {
+                continue;
+            };
+            out.jobs.push(Job {
+                entry,
+                level,
+                arm: d,
+                from: Some(u.map_node(ux, uz)),
+                node,
+                main: d == n.main_dir,
+                water: LineWater {
+                    from: Some(NodeWater {
+                        q: u.q,
+                        state: u.state,
+                    }),
+                    node: node_water,
+                    mode: line_mode(false, d == n.main_dir, wettest != 8, d == wettest),
+                },
+            });
+        }
     }
 }
 
