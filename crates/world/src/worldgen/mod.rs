@@ -20,6 +20,8 @@ pub mod eyes;
 pub mod hydro;
 pub mod map;
 mod ores;
+#[cfg(feature = "test-land")]
+mod test_land;
 #[cfg(test)]
 pub(crate) mod places;
 mod trees;
@@ -598,6 +600,10 @@ pub struct WorldGen {
     /// Set on the value [`tiled`](Self::tiled) makes for one chunk or node: the
     /// fits of its columns, taken once.
     tile: Option<std::sync::Arc<map::maps::Tile>>,
+    /// Set by [`over_test_land`](Self::over_test_land): the height is the old
+    /// land's frozen formula (`test_land.rs`), the maps are not asked.
+    #[cfg(feature = "test-land")]
+    test_land: bool,
 }
 
 /// The widest far quad whose patch is read from a tile of the lattice
@@ -656,12 +662,68 @@ impl WorldGen {
             maps,
             lod: None,
             tile: None,
+            #[cfg(feature = "test-land")]
+            test_land: false,
         }
+    }
+
+    /// This seed over **the old land**, the frozen formula of the picture
+    /// tests (`test_land.rs`): `surface_height`, the bounds of a square and
+    /// the lod and tile readers answer from it; the maps are never asked.
+    /// Caves, trees and ores go by the plain seed as ever. Only with the
+    /// `test-land` feature, which the game is never built with.
+    #[cfg(feature = "test-land")]
+    pub fn over_test_land(seed: u64) -> Self {
+        let mut gen = Self::new(seed);
+        gen.test_land = true;
+        gen
+    }
+
+    #[cfg(feature = "test-land")]
+    fn on_test_land(&self) -> bool {
+        self.test_land
+    }
+
+    #[cfg(not(feature = "test-land"))]
+    #[inline(always)]
+    fn on_test_land(&self) -> bool {
+        false
+    }
+
+    /// The lowest and highest ground (1/256 block, as the maps' own) over
+    /// `[min, max]` (blocks, inclusive): [`map::maps::Maps::surface_bound`],
+    /// or the old land's whole range on the test land.
+    pub fn surface_bound(&self, min: [i32; 2], max: [i32; 2]) -> (i32, i32) {
+        #[cfg(feature = "test-land")]
+        if self.test_land {
+            return self.test_land_bound();
+        }
+        self.maps.surface_bound(min, max)
+    }
+
+    /// [`surface_bound`](Self::surface_bound) without making a region
+    /// ([`map::maps::Maps::surface_bound_known`]); the test land's is always
+    /// known.
+    pub fn surface_bound_known(&self, min: [i32; 2], max: [i32; 2]) -> Option<(i32, i32)> {
+        #[cfg(feature = "test-land")]
+        if self.test_land {
+            return Some(self.test_land_bound());
+        }
+        self.maps.surface_bound_known(min, max)
+    }
+
+    #[cfg(feature = "test-land")]
+    fn test_land_bound(&self) -> (i32, i32) {
+        let (lo, hi) = test_land::surface_range();
+        ((lo - SEA_LEVEL) * 256, (hi - SEA_LEVEL) * 256)
     }
 
     /// Make what a job over `[min, max]` (blocks, inclusive) at cell width `q`
     /// reads, before it starts: [`map::maps::Maps::prepare`].
     pub fn prepare(&self, min: [i32; 2], max: [i32; 2], q: i32) {
+        if self.on_test_land() {
+            return;
+        }
         self.maps.prepare(min, max, q);
     }
 
@@ -670,6 +732,9 @@ impl WorldGen {
     /// ([`map::maps::Maps::ground_lod`]), read from one view of the regions
     /// taken now -- no lock per column. Columns outside the area panic.
     pub fn lod(&self, q: i32, min: [i32; 2], max: [i32; 2]) -> WorldGen {
+        if self.on_test_land() {
+            return self.clone();
+        }
         // Where quads sample the ground more than once a lattice cell (every
         // column of a quad of 8, a column in four of 16) the lattice is
         // fitted once for the patch -- a tile -- not four fits a column. On
@@ -684,6 +749,8 @@ impl WorldGen {
             maps: self.maps.clone(),
             lod: Some(std::sync::Arc::new(LodGround { q, view })),
             tile: None,
+            #[cfg(feature = "test-land")]
+            test_land: false,
         }
     }
 
@@ -702,6 +769,9 @@ impl WorldGen {
     /// An area inside the tile this generator already has is read from it:
     /// **one tile per job**, however many readers ask inside it.
     pub fn tiled(&self, min: [i32; 2], max: [i32; 2]) -> WorldGen {
+        if self.on_test_land() {
+            return self.clone();
+        }
         if self.tile.as_ref().is_some_and(|t| t.covers(min, max)) {
             return self.clone();
         }
@@ -717,6 +787,8 @@ impl WorldGen {
             maps: self.maps.clone(),
             lod: None,
             tile: Some(std::sync::Arc::new(tile)),
+            #[cfg(feature = "test-land")]
+            test_land: false,
         }
     }
 
@@ -744,6 +816,10 @@ impl WorldGen {
     /// [`density`](Self::density)'s solid/air split (before caves) is
     /// measured against. A pure function of `(seed, x, z)` alone (§8.1).
     pub fn surface_height(&self, x: i32, z: i32) -> i32 {
+        #[cfg(feature = "test-land")]
+        if self.test_land {
+            return test_land::surface_height(self.seed, x, z);
+        }
         let ground = match &self.lod {
             Some(l) => l.view.ground_lod(x, z),
             None => self

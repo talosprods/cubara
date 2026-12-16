@@ -235,6 +235,13 @@ impl World {
         Self::with_worldgen(WorldGen::new(seed))
     }
 
+    /// An unedited world over the old land of the picture tests
+    /// ([`WorldGen::over_test_land`]).
+    #[cfg(feature = "test-land")]
+    pub fn over_test_land(seed: u64) -> Self {
+        Self::with_worldgen(WorldGen::over_test_land(seed))
+    }
+
     /// An unedited world over `maps` of its seed, made elsewhere: the client's
     /// world shares the server's maps instead of making its own.
     pub fn with_maps(seed: u64, maps: Arc<crate::worldgen::map::maps::Maps>) -> Self {
@@ -707,7 +714,6 @@ impl WorldSnapshot {
         // node's cells, and what a mountain's air above it is told apart by.
         let ground = self
             .worldgen
-            .maps()
             .surface_bound([o[0], o[2]], [o[0] + size - 1, o[2] + size - 1])
             .1;
         let top =

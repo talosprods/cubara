@@ -28,7 +28,15 @@ use cubara_render::{
 use cubara_voxel::{BlockId, BlockRegistry, Chunk, ChunkCoord};
 use cubara_world::mesh::{mesh_nodes, mesh_region};
 use cubara_world::node::{desired_nodes, schedule_for_radius, NodeKey};
-use cubara_world::{TerrainBlocks, World};
+use cubara_world::{TerrainBlocks, World, DEFAULT_SEED};
+
+/// **The land of these pictures is the old land** (`cubara-world`'s
+/// `test-land`, frozen): they guard the drawing, and the game's land moves
+/// (rivers, cracks) without moving a pixel here. The default seed's world
+/// over it, as the pictures were made.
+fn old_land() -> World {
+    World::over_test_land(DEFAULT_SEED)
+}
 
 /// The real `assets/blocks` registry -- the same one every entry point
 /// (window, `--bench`, `--screenshot`, these tests) meshes and renders
@@ -543,11 +551,11 @@ fn the_same_scene_renders_byte_identically() {
     // arena's internal layout is not reproducible. That matters the moment world
     // state is hashed or saved; see issue #83.
     let shot = Shot::default();
-    let Some(a) = render_world(&World::new(), shot.clone()) else {
+    let Some(a) = render_world(&old_land(), shot.clone()) else {
         headless::skip_or_require_gpu("the_same_scene_renders_byte_identically");
         return;
     };
-    let b = render_world(&World::new(), shot).expect("adapter was available a moment ago");
+    let b = render_world(&old_land(), shot).expect("adapter was available a moment ago");
 
     // Two bounds, not one. Together they are strictly stronger than the exact
     // comparison this used to make, because that one was not actually true.
@@ -651,7 +659,7 @@ fn describe(pixels: &[DifferingPixel]) -> String {
 
 #[test]
 fn terrain_renders_as_expected() {
-    assert_golden("terrain", &World::new(), Shot::default());
+    assert_golden("terrain", &old_land(), Shot::default());
 }
 
 /// `Lighting::ao_floor` reaches the vertex stage, where `mesh.wgsl` resolves
@@ -662,7 +670,7 @@ fn terrain_renders_as_expected() {
 /// and this frame came out the same as the default one.
 #[test]
 fn the_ao_floor_reaches_the_vertex_stage() {
-    let Some(lit) = render_world(&World::new(), Shot::default()) else {
+    let Some(lit) = render_world(&old_land(), Shot::default()) else {
         headless::skip_or_require_gpu("the_ao_floor_reaches_the_vertex_stage");
         return;
     };
@@ -673,7 +681,7 @@ fn the_ao_floor_reaches_the_vertex_stage() {
         },
         ..Shot::default()
     };
-    let open = render_world(&World::new(), open).expect("a GPU");
+    let open = render_world(&old_land(), open).expect("a GPU");
     let changed = differing_pixels(&open, &lit)
         .iter()
         .filter(|p| p.delta > TOLERANCE)
@@ -692,7 +700,7 @@ fn distance_fog_fades_the_far_ring_into_the_sky() {
     // steep overhead angle (`Shot::camera`'s doc comment) foreshortens the
     // ring near the top of the frame; a ground-level view looking outward
     // toward the region's edge is what a player actually sees fog do.
-    let world = World::new();
+    let world = old_land();
     let region_radius = 8; // 128 blocks -- small enough to mesh quickly,
                            // large enough that `Lighting::fog_range` puts
                            // the fade inside the meshed region rather than
@@ -748,7 +756,7 @@ fn a_cave_mouth_is_visible() {
     // how) -- not hand-placed, and not the only one; caves are common
     // enough that most seeds have several within a couple of hundred blocks
     // of any point.
-    let world = World::with_seed(119);
+    let world = World::over_test_land(119);
     let eye = glam::vec3(-6.0, 27.0, -2.0);
     let target = glam::vec3(-15.0, 29.0, -2.0);
     let shot = Shot {
@@ -793,7 +801,7 @@ fn iron_ore_is_visible_in_a_cave_wall() {
     // Note the ore is *below* the surface by construction (`max_y: 40`), which
     // is why none of the other goldens moved when ore was switched on -- they
     // all frame the surface, and ore never surfaces.
-    let world = World::with_seed(119);
+    let world = World::over_test_land(119);
     let eye = glam::vec3(-25.5, 17.5, 5.5);
     let target = glam::vec3(-31.0, 17.5, 5.5);
     let shot = Shot {
@@ -858,7 +866,7 @@ fn no_crack_at_a_real_lod_boundary() {
     // per-node behaviour, since a node can't tell a same-level neighbour
     // from a different-level one, but a confusing shot to assert "no
     // crack" against. This angle avoids that.)
-    let world = World::new();
+    let world = old_land();
     let shot = Shot {
         region_radius: 12,
         ..Shot::default()
@@ -965,7 +973,7 @@ fn render_frustum_nodes(world: &World, shot: Shot, schedule: &[(u32, i32)]) -> O
 /// count); a GPU-less runner skips, or fails under `CUBARA_REQUIRE_GPU`.
 #[test]
 fn the_288_m_edge_matches_a_finer_ring_on_screen() {
-    let world = World::new();
+    let world = old_land();
     let eye = glam::Vec3::new(8.0, 300.0, 8.0);
     let shot = Shot {
         region_radius: 32,
@@ -1013,7 +1021,7 @@ fn the_288_m_edge_matches_a_finer_ring_on_screen() {
 /// the morph) and the morph-on frame is the golden.
 #[test]
 fn the_level_one_ring_morphs_its_heights_on_screen() {
-    let world = World::new();
+    let world = old_land();
     let eye = glam::Vec3::new(8.0, 90.0, 8.0);
     let squash = 2;
     let schedule = schedule_for_radius(32);
@@ -1170,7 +1178,7 @@ fn the_near_field_is_level_0_in_every_direction() {
             ),
         ),
     ];
-    let world = World::new();
+    let world = old_land();
     let (width, height) = (1280, 832);
     for (name, eye, look) in poses {
         let shot = |morph| Shot {
@@ -1254,7 +1262,7 @@ fn the_morph_opens_no_crack_at_the_cliff() {
         headless::skip_or_require_gpu("the_morph_opens_no_crack_at_the_cliff");
         return;
     };
-    let world = World::new();
+    let world = old_land();
     let schedule = cubara_world::node::DEFAULT_RING_SCHEDULE;
     let nodes = selection_within(eye.as_vec3(), schedule, REACH);
     let one_shot = {
@@ -1384,7 +1392,7 @@ const TREES_DRAWN: f64 = 0.002;
 /// and [`level_three_trees_draw_as_silhouettes`], which differ only in which
 /// level they isolate.
 fn render_with_and_without_trees(schedule: &[(u32, i32)]) -> Option<(Frame, Frame)> {
-    let world = World::new();
+    let world = old_land();
     let registry = real_registry();
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);
@@ -1511,7 +1519,7 @@ fn the_selected_block_shows_an_outline() {
     // every other side: the box's other 11 edges are correctly hidden
     // behind that solid terrain (depth-tested like any other geometry),
     // which is why only the top face's outline shows here.
-    let world = World::new();
+    let world = old_land();
     let ground = world
         .raycast([5.5, 200.0, 5.5], [0.0, -1.0, 0.0], 400.0, real_blocks())
         .expect("ground below");
@@ -1589,7 +1597,7 @@ fn a_block_being_dug_shows_cracks() {
     // The owner asked to see a block take damage before it goes. The same
     // close camera as the outline shot, three quarters of the way through a
     // dig, so the crack is well grown and the face it sits on is in view.
-    let world = World::new();
+    let world = old_land();
     let ground = world
         .raycast([5.5, 200.0, 5.5], [0.0, -1.0, 0.0], 400.0, real_blocks())
         .expect("ground below");
@@ -1683,7 +1691,7 @@ fn items_show_their_icons() {
         });
     }
 
-    let world = World::new();
+    let world = old_land();
     let shot = Shot {
         water: Default::default(),
         morph: None,
@@ -1764,7 +1772,7 @@ fn the_hotbar_shows_slots_counts_and_the_held_one() {
         None,
     ];
 
-    let world = World::new();
+    let world = old_land();
     let shot = Shot {
         water: Default::default(),
         morph: None,
@@ -1895,7 +1903,7 @@ fn the_inventory_screen_shows_slots_a_recipe_and_the_cursor() {
         })
         .collect();
 
-    let world = World::new();
+    let world = old_land();
     let shot = Shot {
         water: Default::default(),
         morph: None,
@@ -1993,7 +2001,7 @@ fn the_inventory_fits_a_small_window_and_is_drawn_where_it_is_hit() {
             _ => None,
         })
         .collect();
-    let world = World::new();
+    let world = old_land();
     let shot = Shot {
         water: Default::default(),
         morph: None,
@@ -2078,7 +2086,7 @@ fn the_hud_fits_the_smallest_screen_and_is_drawn_where_it_is_laid_out() {
         crosshair: true,
         ..Shot::default()
     };
-    let Some(frame) = render_world(&World::new(), shot) else {
+    let Some(frame) = render_world(&old_land(), shot) else {
         return;
     };
     keep_frame("hud_smallest_screen", &frame);
@@ -2155,7 +2163,7 @@ fn an_item_name_shows_beside_the_cursor() {
         .find(|s| s.kind == PanelSlotKind::Inventory && s.index == 4)
         .expect("slot 4 exists");
 
-    let world = World::new();
+    let world = old_land();
     let shot = Shot {
         water: Default::default(),
         morph: None,
@@ -2214,7 +2222,7 @@ fn the_crosshair_marks_the_centre_of_the_screen() {
     // The owner asked for a mark in the middle: where a click lands. Over
     // terrain rather than sky, so the golden shows it reads against both the
     // rim and the ground behind it.
-    let world = World::new();
+    let world = old_land();
     let shot = Shot {
         water: Default::default(),
         morph: None,
@@ -2264,7 +2272,7 @@ fn hearts_show_health_including_a_half() {
     // representable -- so the shot picks an odd number to prove it.
     //
     // 13 of 20: six full hearts, one half, three empty.
-    let world = World::new();
+    let world = old_land();
     let shot = Shot {
         water: Default::default(),
         morph: None,
@@ -2339,7 +2347,7 @@ fn the_furnace_screen_shows_input_fuel_and_output() {
         })
         .collect();
 
-    let world = World::new();
+    let world = old_land();
     let shot = Shot {
         water: Default::default(),
         morph: None,
@@ -2454,7 +2462,7 @@ fn a_furnace_shows_its_flame_and_progress() {
         })
         .collect();
 
-    let world = World::new();
+    let world = old_land();
     let shot = Shot {
         water: Default::default(),
         morph: None,
@@ -2626,8 +2634,8 @@ fn edits_change_what_is_drawn() {
     // frame must differ from the untouched-terrain reference. A golden test that
     // cannot fail is worse than none, because it reads as coverage.
     let shot = Shot::default();
-    let mut world = World::new();
-    let Some(base) = render_world(&World::new(), shot.clone()) else {
+    let mut world = old_land();
+    let Some(base) = render_world(&old_land(), shot.clone()) else {
         headless::skip_or_require_gpu("edits_change_what_is_drawn");
         return;
     };
@@ -2671,7 +2679,7 @@ fn edits_change_what_is_drawn() {
 /// actually tellable apart by eye rather than only by distance in a test.
 #[test]
 fn three_players_stand_in_front_of_the_camera() {
-    let world = World::with_seed(119);
+    let world = World::over_test_land(119);
     let eye = glam::vec3(0.0, 40.0, 6.0);
     let shirt = |c: [u8; 3]| {
         [
@@ -2781,7 +2789,7 @@ fn far_terrain(
             max: [edge + 16.0, 48.0, edge + 16.0],
         }),
     };
-    build(&cubara_world::WorldGen::new(world.seed()), &view)
+    build(&cubara_world::WorldGen::over_test_land(world.seed()), &view)
 }
 
 /// The renderer's form of a world patch's faces (`cubara-app`'s
@@ -2866,7 +2874,7 @@ fn render_world_with_far(
 /// proposal's table B).
 #[test]
 fn the_far_terrain_reaches_the_horizon() {
-    let world = World::new();
+    let world = old_land();
     let eye = glam::Vec3::new(8.0, 120.0, 8.0);
     let shot = Shot {
         region_radius: 4,
@@ -2898,7 +2906,7 @@ fn the_far_terrain_reaches_the_horizon() {
 /// surface drew curves and gradients.
 #[test]
 fn a_far_mountain_range_is_made_of_blocks() {
-    let world = World::new();
+    let world = old_land();
     let eye = glam::Vec3::new(-1748.0, 420.0, 3432.0);
     let shot = Shot {
         region_radius: 4,
@@ -2927,7 +2935,7 @@ fn a_far_mountain_range_is_made_of_blocks() {
 #[test]
 fn the_sea_reaches_the_horizon() {
     use cubara_world::far::{mesh, FaceDir, DRY};
-    let world = World::new();
+    let world = old_land();
     let eye = glam::Vec3::new(-4152.0, 260.0, -6712.0);
     let shot = Shot {
         region_radius: 4,
@@ -3012,7 +3020,7 @@ fn far_pixels_from_inside_the_box(
     use cubara_render::far::FarParams;
     use cubara_world::far::{build, split_ratio_for, FarView, Hole};
     const REACH: i32 = 384;
-    let world = World::new();
+    let world = old_land();
     let shot = |look: glam::Vec3| Shot {
         width: 480,
         height: 270,
@@ -3046,7 +3054,7 @@ fn far_pixels_from_inside_the_box(
             max: max.map(f64::from),
         }),
     };
-    let far = build(&cubara_world::WorldGen::new(world.seed()), &view);
+    let far = build(&cubara_world::WorldGen::over_test_land(world.seed()), &view);
     assert!(far.len() > 20, "only {} patches", far.len());
     // The join is only tested if patches cross the box's sides.
     let crossing = far
@@ -3144,7 +3152,7 @@ fn no_far_terrain_is_drawn_inside_the_box_from_underground() {
 /// what is inside the box has not hidden what is beyond it.
 #[test]
 fn the_far_terrain_beyond_the_box_is_still_drawn_from_above_ground() {
-    let world = World::new();
+    let world = old_land();
     let eye = glam::Vec3::new(8.0, world.surface_height(8, 8) as f32 + 12.0, 8.0);
     let looks = [
         glam::Vec3::new(1.0, -0.15, 0.0),
@@ -3254,8 +3262,8 @@ fn no_sky_shows_through_the_far_terrain() {
     // blocks at that distance are 10 rows. Chosen, not derived.
     const RADIUS: f64 = 40_000.0;
     const BAND: usize = 16;
-    let world = World::new();
-    let gen = cubara_world::WorldGen::new(world.seed());
+    let world = old_land();
+    let gen = cubara_world::WorldGen::over_test_land(world.seed());
     let (approach, summit) = approach_to_the_peak(&gen);
     // (the eye, how steeply it looks down)
     let eyes = [
@@ -3429,8 +3437,8 @@ fn every_level_of_far_culling_draws_the_same_pixels() {
     use cubara_render::FarCulling;
     use cubara_world::far::{build, split_ratio_for, FarView, Hole};
     const SIZE: (u32, u32) = (960, 540);
-    let world = World::new();
-    let gen = cubara_world::WorldGen::new(world.seed());
+    let world = old_land();
+    let gen = cubara_world::WorldGen::over_test_land(world.seed());
     let (approach, _) = approach_to_the_peak(&gen);
     let ground = gen.surface_height(approach.x as i32, approach.y as i32) as f32;
     let eyes = [
@@ -4010,7 +4018,7 @@ fn anchored_scene(shift: [i64; 3]) -> AnchoredScene {
         shift.iter().all(|s| s % 16 == 0),
         "a shift must keep the nodes on the chunk grid: {shift:?}"
     );
-    let world = World::new();
+    let world = old_land();
     let registry = real_registry();
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);
@@ -4416,7 +4424,7 @@ fn render_mountain(
     morph: Option<cubara_render::MorphParams>,
     colour: bool,
 ) -> Option<Frame> {
-    let world = World::new();
+    let world = old_land();
     let registry = real_registry();
     let blocks = TerrainBlocks::from_registry(&registry);
     let layers = TextureLayers::from_registry(&registry);
@@ -4606,7 +4614,7 @@ fn the_mountains_mean_colour_holds_across_levels() {
 /// `docs/PHASE3_ARCHITECTURE.md` §9.14.
 #[test]
 fn the_owners_mountain_at_four_distances() {
-    let world = World::new();
+    let world = old_land();
     let peak = glam::DVec3::new(-3068.5, 240.0, -3235.5);
     let side = glam::DVec3::new(-1.0, 0.0, -1.0).normalize();
     let rise = 12f64.to_radians().tan();
@@ -4686,7 +4694,7 @@ fn render_forest(
     morph: Option<cubara_render::MorphParams>,
     trees: bool,
 ) -> Option<Frame> {
-    let world = World::new();
+    let world = old_land();
     let registry = real_registry();
     let blocks = if trees {
         real_blocks()
@@ -4878,8 +4886,8 @@ const FAR_EDGE: (i32, i32, i32) = (-1792, 0, 512);
 #[test]
 #[ignore]
 fn far_edge_scan() {
-    let world = World::new();
-    let gen = cubara_world::WorldGen::new(world.seed());
+    let world = old_land();
+    let gen = cubara_world::WorldGen::over_test_land(world.seed());
     let blocks = real_blocks();
     let mut best: Vec<(usize, i32, i32, i32)> = Vec::new();
     for z0 in (-3072..3072).step_by(256) {
@@ -4956,7 +4964,7 @@ fn middle_of(frame: &Frame) -> Frame {
 /// comparison: by the voxels here, and by the far terrain (issue #342).
 fn render_far_edge_level_3(trees: bool) -> Option<Frame> {
     use cubara_world::node::NodeKey;
-    let world = World::new();
+    let world = old_land();
     let registry = real_registry();
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);
@@ -4995,8 +5003,8 @@ fn render_far_edge_level_3(trees: bool) -> Option<Frame> {
 /// generated with the world's trees ([`real_blocks`]) up to `level`.
 fn far_region(x0: i32, z0: i32, side: i32, level: u32) -> Vec<cubara_world::far::PatchHeights> {
     use cubara_world::far::{generate_with, PatchKey, WithTrees};
-    let world = World::new();
-    let gen = cubara_world::WorldGen::new(world.seed());
+    let world = old_land();
+    let gen = cubara_world::WorldGen::over_test_land(world.seed());
     let size = PatchKey::new(level, 0, 0).size() as i32;
     let trees = Some(WithTrees {
         blocks: real_blocks(),
@@ -5059,7 +5067,7 @@ fn a_wood_swaps_nothing_where_the_voxels_end() {
         return;
     };
     let l3_without = render_far_edge_level_3(false).expect("a GPU");
-    let world = World::new();
+    let world = old_land();
     let (x0, z0, side) = FAR_EDGE;
     let far = far_region(x0, z0, side, 3);
     let placements = far_tree_placements(&far);
@@ -5146,7 +5154,7 @@ const FADING_RECT: (usize, usize) = (600, 30);
 /// [`FADING_WOOD`] from the eye `height` blocks up over `(8, 8)`, looking
 /// at [`FADING_AT`] on the ground, at 1080 rows, no fog.
 fn fading_wood_shot(height: f64) -> Shot {
-    let world = World::new();
+    let world = old_land();
     let (cx, cz) = FADING_AT;
     let eye = glam::DVec3::new(8.0, height, 8.0);
     let ground = world.surface_height(cx, cz) as f64;
@@ -5330,7 +5338,7 @@ fn far_wood_around(
     Vec<cubara_render::FarTreePlacement>,
 ) {
     use cubara_world::far::{build_with, split_ratio_for, FarView, WithTrees};
-    let gen = cubara_world::WorldGen::new(World::new().seed());
+    let gen = cubara_world::WorldGen::over_test_land(old_land().seed());
     let blocks = real_blocks();
     let fov = std::f64::consts::FRAC_PI_3;
     let pixel = fov / 1080.0;
@@ -5682,7 +5690,7 @@ fn changed_by(with: &Frame, without: &Frame) -> Vec<([u8; 3], [u8; 3])> {
 /// would leave no such difference; no water, no pixels to ask it of.
 #[test]
 fn the_seabed_shows_through_shallow_water() {
-    let world = World::new();
+    let world = old_land();
     let shot = lake_shot((30.5, 22.62, 0.5), (-1.0, -0.2, 0.15), Default::default());
     let Some(wet) = render_world(&world, shot.clone()) else {
         headless::skip_or_require_gpu("the_seabed_shows_through_shallow_water");
@@ -5738,7 +5746,7 @@ const BED_SHOWS_THROUGH: f64 = 6.0;
 /// differs there from the same view of the same blocks with no water drawn.
 #[test]
 fn the_water_surface_seen_from_below() {
-    let world = World::new();
+    let world = old_land();
     let eye = (24.5, 20.3, 0.5);
     assert!(in_water(&world, eye), "the eye is not in the lake");
     let shot = lake_shot(eye, (-1.0, 0.15, 0.1), UNDER_WATER);
@@ -5772,7 +5780,7 @@ const SURFACE_FROM_BELOW: f64 = 0.25;
 /// than the same view not told so.
 #[test]
 fn the_screen_is_tinted_under_water() {
-    let world = World::new();
+    let world = old_land();
     let eye = (10.5, 20.3, 18.5);
     assert!(in_water(&world, eye), "the eye is not in the lake");
     let look = (-0.5, -0.5, -1.0);
@@ -5817,7 +5825,7 @@ fn the_screen_is_tinted_under_water() {
 /// colour -- within one step of 8 bits.
 #[test]
 fn the_sky_under_water_is_the_haze_colour() {
-    let world = World::new();
+    let world = old_land();
     for depth in [0.0f32, 3.0, 12.0] {
         let view = cubara_render::WaterView {
             depth,
@@ -5863,7 +5871,7 @@ fn the_sky_under_water_is_the_haze_colour() {
 /// through the game's own selection and its distance morph.
 #[test]
 fn the_lakes_from_the_hill_eye() {
-    let world = World::new();
+    let world = old_land();
     let eye = glam::DVec3::new(8.0, 300.0, 8.0);
     let shot = Shot {
         width: 960,

@@ -189,7 +189,7 @@ pub fn maps_bound(gen: &WorldGen) -> impl Fn(PatchKey) -> Bound + '_ {
     move |key| {
         let [ox, oz] = key.origin();
         let last = key.size() - 1;
-        let (lo, hi) = gen.maps().surface_bound_known(
+        let (lo, hi) = gen.surface_bound_known(
             [ox as i32, oz as i32],
             [(ox + last) as i32, (oz + last) as i32],
         )?;
