@@ -48,12 +48,26 @@ fn spawn_is_never_under_water() {
     );
 }
 
-/// #350 decision 8, over 200 seeds: spawn is on land. Not in the sea and not on
-/// a seabed: the column it stands in is dry and its surface at or above the sea,
-/// wherever the nearest land is (the walk goes out to 64 km).
+/// #350 decision 8: spawn is on land. Not in the sea and not on a seabed: the
+/// column it stands in is dry and its surface at or above the sea, wherever the
+/// nearest land is (the walk goes out to 64 km).
+///
+/// The cases the rings exist for, chosen by rule: the default seed and the first
+/// eleven seeds whose origin is in the sea (the land field alone says so, no
+/// region is made to find them). The same check over seeds 0 to 199 passed once,
+/// and takes 140 s: it is in the PR text, not in the run.
 #[test]
 fn spawn_is_on_land() {
-    for seed in 0..200u64 {
+    let in_the_sea = |seed: u64| {
+        cubara_world::map::maps::Maps::new(seed)
+            .land_field(0.0, 0.0)
+            .0
+            < 0.0
+    };
+    let seeds: Vec<u64> = std::iter::once(cubara_world::DEFAULT_SEED)
+        .chain((0..).filter(|&s| in_the_sea(s)).take(11))
+        .collect();
+    for seed in seeds {
         let s = world_with_seed(seed);
         let spawn = s.world_spawn().expect("a spawn");
         let b = |f: cubara_voxel::Fixed| f.to_f32().floor() as i32;

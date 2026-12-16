@@ -628,6 +628,11 @@ pub struct Tile {
 }
 
 impl Tile {
+    /// How many fits the tile holds: what the tests count a chunk's ground by.
+    pub fn fits(&self) -> usize {
+        self.g.len()
+    }
+
     /// The ground at a column, or `None` outside the rectangle the tile was made for.
     pub fn get(&self, x: i32, z: i32) -> Option<i32> {
         let (i, j) = (

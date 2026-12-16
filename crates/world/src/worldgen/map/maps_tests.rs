@@ -670,6 +670,8 @@ fn a_column_over_made_regions_makes_none() {
     // A column far outside what was wanted has to make its own.
     maps.ground(900_000, 900_000);
     assert!(maps.made_by_others() > 0, "the counter sees one made in place");
+}
+
 #[test]
 fn a_tile_is_what_single_columns_are() {
     // Tiles across region borders of map level 3 (every 2,048 blocks), at negative
