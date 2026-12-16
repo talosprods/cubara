@@ -253,11 +253,132 @@ mod probe {
     use super::*;
     #[test]
     #[ignore]
-    fn probe_continent() {
+    fn probe_relief() {
+        let seed = crate::worldgen::tests::DEFAULT_TEST_SEED;
+        let relief9 = |gen: &WorldGen, x: i32, z: i32| {
+            let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+            for dz in (-128..=128).step_by(32) {
+                for dx in (-128..=128).step_by(32) {
+                    let h = gen.surface_height(x + dx, z + dz);
+                    lo = lo.min(h);
+                    hi = hi.max(h);
+                }
+            }
+            hi - lo
+        };
+        let mut rng = 0x1234_5678_9ABC_DEF1u64;
+        let mut next = move |m: i32| {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            (rng % (2 * m as u64 + 1)) as i32 - m
+        };
+        let q = |v: &mut Vec<i32>| {
+            v.sort();
+            let at = |p: usize| v[(v.len() * p / 100).min(v.len() - 1)];
+            format!(
+                "n {} p1 {} p5 {} p10 {} p25 {} median {}",
+                v.len(),
+                at(1),
+                at(5),
+                at(10),
+                at(25),
+                at(50)
+            )
+        };
+        for mix in [
+            0u64,
+            0x9E37_79B9_7F4A_7C15,
+            0xBF58_476D_1CE4_E5B9,
+            0x94D0_49BB_1331_11EB,
+        ] {
+            let gen = WorldGen::with_maps(
+                seed ^ mix,
+                crate::worldgen::map::maps::Maps::new(seed ^ mix),
+            );
+            let mut places = vec![];
+            while places.len() < 500 {
+                let (x, z) = (next(16_000), next(16_000));
+                if gen.surface_height(x, z) > SEA_LEVEL + 2 {
+                    places.push(relief9(&gen, x, z));
+                }
+            }
+            let mut at = |step: i32, reach: i32, n: usize| {
+                let mut v = vec![];
+                let mut tries = 0;
+                while v.len() < n && tries < 100_000 {
+                    tries += 1;
+                    let (x, z) = (next(reach) / step * step, next(reach) / step * step);
+                    if gen.surface_height(x, z) > SEA_LEVEL + 2 {
+                        v.push(relief9(&gen, x, z));
+                    }
+                }
+                v
+            };
+            let (mut n32, mut n256, mut n2048) = (
+                at(32, 16_000, 50),
+                at(256, 16_000, 50),
+                at(2048, 16_000, 50),
+            );
+            eprintln!("mix {mix:#x}: random dry places: {}", q(&mut places));
+            eprintln!(
+                "   on the 32 lattice: {}; 256: {}; 2048: {}",
+                q(&mut n32),
+                q(&mut n256),
+                q(&mut n2048)
+            );
+            let mut origin = vec![relief9(&gen, 0, 0)];
+            eprintln!("   origin: {origin:?} {}", q(&mut origin));
+        }
+    }
+
+    /// The server's start rule (`world_spawn`, gentle pass) on a world made
+    /// by `seed ^ mix`: the first land point of the 256-rings that is gentle.
+    fn gentle_start(gen: &WorldGen) -> Option<(i32, i32, u32, i32)> {
+        let (mut seen, mut best): (u32, Option<(i32, i32, i32)>) = (0, None);
+        for ring in 0..=256i32 {
+            for lz in -ring..=ring {
+                for lx in -ring..=ring {
+                    if lx.abs().max(lz.abs()) != ring {
+                        continue;
+                    }
+                    let (cx, cz) = (lx * 256, lz * 256);
+                    if gen.surface_height(cx, cz) < SEA_LEVEL + 2 {
+                        continue;
+                    }
+                    let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+                    for dz in (-128..=128).step_by(32) {
+                        for dx in (-128..=128).step_by(32) {
+                            let h = gen.surface_height(cx + dx, cz + dz);
+                            lo = lo.min(h);
+                            hi = hi.max(h);
+                        }
+                    }
+                    seen += 1;
+                    if best.is_none_or(|b| hi - lo < b.2)
+                        && (-32..=32).step_by(8).all(|dz| {
+                            (-32..=32).step_by(8).all(|dx| {
+                                let c = gen.column(cx + dx, cz + dz);
+                                c.top == c.surface
+                            })
+                        })
+                    {
+                        best = Some((cx, cz, hi - lo));
+                    }
+                    if best.is_some_and(|b| b.2 <= 24) || seen >= 64 {
+                        return best.map(|b| (b.0, b.1, seen, b.2));
+                    }
+                }
+            }
+        }
+        best.map(|b| (b.0, b.1, seen, b.2))
+    }
+
+    #[test]
+    #[ignore]
+    fn probe_start() {
         let seed = crate::worldgen::tests::DEFAULT_TEST_SEED;
         let blocks = crate::worldgen::tests::tree_blocks();
-        let mut kept: Vec<(i32, u64, i32, i32, i32, i32, bool)> = vec![];
-        let (mut dry, mut gentle, mut nopit, mut high) = (0, 0, 0, 0);
         let n: u64 = std::env::var("CONTINENTS")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -266,8 +387,12 @@ mod probe {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
+        let (mut dry, mut found, mut sea5, mut sea16, mut high, mut all5) = (0, 0, 0, 0, 0, 0);
+        let mut good: Vec<(i32, u64, i32, i32, i32, i32, i32, u32, i32)> = vec![];
         for k in first..first + n {
-            let mix = if k == 0 {
+            let mix = if let Ok(m) = std::env::var("MIX") {
+                u64::from_str_radix(m.trim_start_matches("0x"), 16).unwrap()
+            } else if k == 0 {
                 0
             } else {
                 let mut z = k.wrapping_mul(0x9E37_79B9_7F4A_7C15);
@@ -275,52 +400,48 @@ mod probe {
                 z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
                 z ^ (z >> 31)
             };
-            let maps = crate::worldgen::map::maps::Maps::new(seed ^ mix);
-            let gen = WorldGen::with_maps(seed ^ mix, maps);
-            let h0 = gen.surface_height(0, 0);
-            if h0 <= SEA_LEVEL + 2 {
+            let gen = WorldGen::with_maps(seed, crate::worldgen::map::maps::Maps::new(seed ^ mix));
+            if gen.surface_height(0, 0) <= SEA_LEVEL + 2 {
                 continue;
             }
             dry += 1;
-            let (mut lo, mut hi) = (i32::MAX, i32::MIN);
-            for dz in (-128..=128).step_by(32) {
-                for dx in (-128..=128).step_by(32) {
-                    let h = gen.surface_height(dx, dz);
-                    lo = lo.min(h);
-                    hi = hi.max(h);
-                }
-            }
-            let nopit_here = (-32..=32).step_by(8).all(|dz| {
-                (-32..=32).step_by(8).all(|dx| {
-                    let c = gen.column(dx, dz);
-                    c.top == c.surface
-                })
-            });
-            gentle += (hi - lo <= 16) as i32;
-            nopit += nopit_here as i32;
-            if hi - lo > 40 {
+            eprintln!("k {k}: dry");
+            let Some((sx, sz, examined, relief)) = gentle_start(&gen) else {
                 continue;
-            }
-            let (mut sea, mut tall) = (f64::MAX, i32::MIN);
-            for (x, z) in rings(500, 50) {
+            };
+            found += 1;
+            eprintln!("k {k}: start ({sx}, {sz}) relief {relief}, {examined} examined");
+            let h0 = gen.surface_height(sx, sz);
+            let (mut sea, mut tall) = (i32::MAX, i32::MIN);
+            for (dx, dz) in rings(500, 50) {
+                let (x, z) = (sx + dx, sz + dz);
                 let h = gen.surface_height(x, z);
-                let d = ((x as f64) * (x as f64) + (z as f64) * (z as f64)).sqrt();
-                if h < SEA_LEVEL {
-                    sea = sea.min(d);
+                let d = ((dx as f64).powi(2) + (dz as f64).powi(2)).sqrt() as i32;
+                if h < SEA_LEVEL && d < sea {
+                    sea = d;
                 }
                 tall = tall.max(h - h0);
             }
+            sea5 += (sea <= 5_000) as i32;
+            sea16 += (sea <= 16_000) as i32;
             high += (tall >= 600) as i32;
+            if sea > 16_000 || tall < 600 {
+                continue;
+            }
             let trees = (-6..=6)
                 .flat_map(|cz| (-6..=6).map(move |cx| (cx, cz)))
-                .filter(|&(cx, cz)| gen.tree_site(cx, cz, blocks).is_some())
-                .count() as i32;
-            kept.push((hi - lo, mix, h0, sea as i32, tall, trees, nopit_here));
+                .filter(|&(cx, cz)| {
+                    gen.tree_site(sx.div_euclid(16) + cx, sz.div_euclid(16) + cz, blocks)
+                        .is_some()
+                })
+                .count() as u32;
+
+            good.push((sea, mix, sx, sz, h0, tall, examined as i32, trees, relief));
         }
-        kept.sort();
-        eprintln!("of {n} mixes from {first}: dry {dry}, relief <= 16 {gentle}, no pit {nopit}; kept (relief <= 40) {}, with mountains {high}", kept.len());
-        for (relief, mix, h0, sea, tall, trees, nopit) in kept.iter().take(14) {
-            eprintln!("mix {mix:#018x}: relief in 256 {relief}, start {h0}, sea {sea}, highest {tall} over, trees in 169 chunks {trees}, no pit {nopit}");
+        good.sort();
+        eprintln!("of {n} mixes from {first}: dry origin {dry}, gentle start found {found}; sea<=5km {sea5}, <=16km {sea16}, mountains {high}; all of these {}", good.len());
+        for (sea, mix, sx, sz, h0, tall, examined, trees, relief) in good.iter().take(14) {
+            eprintln!("mix {mix:#018x}: start ({sx}, {sz}) h {h0}, sea {sea}, highest {tall} over, relief {relief}, {examined} land points examined, trees in 169 chunks {trees}");
         }
     }
 
@@ -350,7 +471,10 @@ mod probe {
     #[ignore]
     fn probe_cliffs() {
         for seed in [42u64, 0x5EED, 7, 0x005E_ED00_00C0_FFEE] {
-            let gen = WorldGen::with_maps(seed, crate::worldgen::map::maps::Maps::with_rock(seed));
+            let gen = WorldGen::with_maps(
+                seed,
+                crate::worldgen::map::maps::Maps::with_rock(crate::worldgen::maps_seed(seed)),
+            );
             let (mut all, mut inland, mut dry, mut first) = (0, 0, 0, None);
             for (x, z) in rings(16, 400) {
                 let h = gen.surface_height(x, z);

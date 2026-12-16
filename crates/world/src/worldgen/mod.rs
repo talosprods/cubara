@@ -656,17 +656,30 @@ impl PartialEq for WorldGen {
 
 impl Eq for WorldGen {}
 
+/// **Provisional** (#350 decision 9, the owner's open question where the new
+/// world starts): the mix that puts the default seed's start on a coast with
+/// mountains in reach, applied where a `WorldGen` makes its maps (so the maps'
+/// own seeds, and everything pinned on them, do not move). Found by a search
+/// over mixes of the default seed (program in the PR text): dry origin, sea
+/// and 600 blocks of ground within reach of the start `world_spawn` picks.
+pub const CONTINENT_SEED_MIX: u64 = 0x4fa9_fa73_2485_1729;
+
+/// The seed the maps of a world with this `seed` are made from.
+pub const fn maps_seed(seed: u64) -> u64 {
+    seed ^ CONTINENT_SEED_MIX
+}
+
 impl WorldGen {
     pub fn new(seed: u64) -> Self {
-        Self::with_maps(seed, map::maps::Maps::new(seed))
+        Self::with_maps(seed, map::maps::Maps::new(maps_seed(seed)))
     }
 
     /// This seed's generator over `maps` made by someone else: **one set of
     /// maps per world**, shared by the server's world, the client's, the far
     /// terrain and every worker, so a region is made once and a cache is
-    /// kept once. `maps` must be the maps of `seed`.
+    /// kept once. `maps` must be the maps of `seed` (`maps_seed(seed)`).
     pub fn with_maps(seed: u64, maps: std::sync::Arc<map::maps::Maps>) -> Self {
-        debug_assert_eq!(maps.seed(), seed, "the maps of another seed");
+        debug_assert_eq!(maps.seed(), maps_seed(seed), "the maps of another seed");
         Self {
             seed,
             maps,
@@ -2639,36 +2652,30 @@ pub(crate) mod tests {
         assert!(steepest.is_some(), "no step of 5 blocks within 12 km");
     }
 
+    /// **Every seed a test uses has a dry origin** (#350 decision 9): the
+    /// tests stand at the origin, and `CONTINENT_SEED_MIX` is chosen so that
+    /// they can. (Where a new world *starts* -- gentle, by a coast, mountains
+    /// in reach -- is `world_spawn`'s, tested in the server's `spawn.rs`.)
     #[test]
-    fn a_new_world_starts_on_dry_land_with_a_coast_and_mountains_in_reach() {
-        // The start of a new world (#350 decision 9): the origin is dry, the
-        // coast lies within 16 km, and there is ground at least 600 blocks
-        // above the start within 25 km. Whether the ground at the start
-        // itself is flat or sloping is the owner's open question, so nothing
-        // here says how far the first mountain is.
-        let gen = WorldGen::new(DEFAULT_TEST_SEED);
-        let start = gen.surface_height(0, 0);
-        assert!(start > SEA_LEVEL, "the origin is under water: {start}");
-        let (mut coast, mut above) = (f64::MAX, i32::MIN);
-        for (x, z) in places::rings(250, 240) {
-            let d = ((x as f64).powi(2) + (z as f64).powi(2)).sqrt();
-            let h = gen.surface_height(x, z);
-            if h < SEA_LEVEL {
-                coast = coast.min(d);
-            }
-            if d <= 25_000.0 {
-                above = above.max(h - start);
+    fn the_origin_of_every_seed_the_tests_use_is_dry() {
+        let mut wet = vec![];
+        for seed in [
+            DEFAULT_TEST_SEED,
+            0x5EED,
+            0x77EE_5EED,
+            42,
+            7,
+            1,
+            2,
+            0,
+            1_881_928_537_856_268_101,
+        ] {
+            let start = WorldGen::new(seed).surface_height(0, 0);
+            if start <= SEA_LEVEL {
+                wet.push((seed, start));
             }
         }
-        eprintln!("start {start}; the nearest sea {coast:.0}; the highest ground {above} over it");
-        assert!(
-            coast <= 16_000.0,
-            "the nearest sea is {coast:.0} blocks off"
-        );
-        assert!(
-            above >= 600,
-            "the highest ground is only {above} over the start"
-        );
+        assert!(wet.is_empty(), "origins under water: {wet:x?}");
     }
 
     #[test]
@@ -3045,7 +3052,7 @@ pub(crate) mod tests {
             ("game", WorldGen::new(DEFAULT_TEST_SEED)),
             (
                 "rock",
-                WorldGen::with_maps(ROCK_SEED, map::maps::Maps::with_rock(ROCK_SEED)),
+                WorldGen::with_maps(ROCK_SEED, map::maps::Maps::with_rock(maps_seed(ROCK_SEED))),
             ),
         ]
     }
@@ -3076,7 +3083,10 @@ pub(crate) mod tests {
                 let world = if name == "game" {
                     crate::World::new()
                 } else {
-                    crate::World::with_maps(gen.seed(), map::maps::Maps::with_rock(gen.seed()))
+                    crate::World::with_maps(
+                        gen.seed(),
+                        map::maps::Maps::with_rock(maps_seed(gen.seed())),
+                    )
                 };
                 (world, gen)
             })

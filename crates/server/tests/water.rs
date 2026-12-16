@@ -59,7 +59,7 @@ fn spawn_is_never_under_water() {
 #[test]
 fn spawn_is_on_land() {
     let in_the_sea = |seed: u64| {
-        cubara_world::map::maps::Maps::new(seed)
+        cubara_world::map::maps::Maps::new(cubara_world::maps_seed(seed))
             .land_field(0.0, 0.0)
             .0
             < 0.0
