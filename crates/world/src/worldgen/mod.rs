@@ -1058,16 +1058,6 @@ impl WorldGen {
         }
     }
 
-    /// Whether a river may be in the columns this generator answers for: a tile
-    /// asks it of its lines, a generator with no tile has no way to say.
-    fn may_hold_rivers(&self) -> bool {
-        match (&self.tile, &self.rivers) {
-            (Some(_), Some(r)) => !r.is_empty(),
-            (Some(_), None) => false,
-            (None, _) => true,
-        }
-    }
-
     /// The highest block any generated water can stand at in the columns this
     /// generator answers for (issue #354 decision 15, in place of the old
     /// constant): the sea's level, or the highest river water within reach of its
@@ -2813,6 +2803,8 @@ impl WorldGen {
 
 #[cfg(test)]
 mod climate_tests;
+#[cfg(test)]
+mod crack_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -2887,7 +2879,7 @@ pub(crate) mod tests {
         );
     }
 
-    fn test_blocks() -> TerrainBlocks {
+    pub(crate) fn test_blocks() -> TerrainBlocks {
         TerrainBlocks {
             oak: None,
             ores: OreSet::EMPTY,

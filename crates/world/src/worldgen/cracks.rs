@@ -141,6 +141,14 @@ impl Crack {
         }
     }
 
+    /// The box that holds the crack and its walls, as columns: `(lo, hi)`.
+    pub(crate) fn bounds(&self) -> ([i32; 2], [i32; 2]) {
+        (
+            [self.lo[0].floor() as i32, self.lo[1].floor() as i32],
+            [self.hi[0].ceil() as i32, self.hi[1].ceil() as i32],
+        )
+    }
+
     /// The widest half width and the greatest depth, in the middle.
     pub(crate) fn widest(&self) -> (f64, f64) {
         let w = self.points.iter().map(|p| p.half).fold(0.0, f64::max);
