@@ -148,7 +148,9 @@ fn what_margin_the_faults_need() {
                     .into_iter()
                     .filter(|&m| b.build(level, rx, rz, m).to_bytes() != want)
                     .collect();
-                eprintln!("seed {seed} level {level} region {rx} {rz}: windows that differ {wrong:?}");
+                eprintln!(
+                    "seed {seed} level {level} region {rx} {rz}: windows that differ {wrong:?}"
+                );
             }
         }
     }

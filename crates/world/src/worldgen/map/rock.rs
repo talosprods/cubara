@@ -14,8 +14,8 @@
 //! so the table is the same on every system. All numbers are chosen, not derived
 //! (the draft of the prototype is the source of the constants).
 
-use super::gradient::gradient_noise;
 use super::gradient::clamp01;
+use super::gradient::gradient_noise;
 use super::hashing::{hash, hi01, lo01};
 
 /// Where the table of layers starts and ends, in 1/256 block; beyond it the
@@ -157,6 +157,11 @@ impl Stack {
         h.max(tilt + self.rinv(self.r(h - tilt) + (cost << 16)))
     }
 
+    /// The most blocks a unit of cost buys in any layer: the hardest layer's `H`.
+    pub fn max_hardness(&self) -> f64 {
+        ONE as f64 / *self.inv.iter().min().unwrap() as f64
+    }
+
     /// Whether every layer has hardness 1 (the proof stack).
     pub fn is_uniform(&self) -> bool {
         self.inv.iter().all(|&i| i == ONE)
@@ -278,9 +283,15 @@ mod tests {
             worst_throw = worst_throw.max(throw.abs());
         }
         // Lines are thin: a few percent of the places lie beside one.
-        assert!(near > 100 && near * 5 < total, "{near} of {total} places beside a fault");
+        assert!(
+            near > 100 && near * 5 < total,
+            "{near} of {total} places beside a fault"
+        );
         assert!(worst_throw <= 300.0, "throw {worst_throw}");
-        assert!(worst_throw > 20.0, "no fault throws the stack: {worst_throw}");
+        assert!(
+            worst_throw > 20.0,
+            "no fault throws the stack: {worst_throw}"
+        );
     }
 
     #[test]
@@ -347,7 +358,10 @@ pub fn fault(seed: u64, x: f64, z: f64, node: f64) -> (f64, f64) {
             }
             let h2 = hash(seed + 641, i, j);
             let (sx, sz) = ((i as f64 + lo01(h2)) * CELL, (j as f64 + hi01(h2)) * CELL);
-            let (vx, vz) = (2.0 * hi01(h) - 1.0, 2.0 * lo01(hash(seed + 647, i, j)) - 1.0);
+            let (vx, vz) = (
+                2.0 * hi01(h) - 1.0,
+                2.0 * lo01(hash(seed + 647, i, j)) - 1.0,
+            );
             let norm = (vx * vx + vz * vz).sqrt().max(1e-9);
             let (ux, uz) = (vx / norm, vz / norm);
             let len = 12_000.0 + 33_000.0 * lo01(hash(seed + 642, i, j));

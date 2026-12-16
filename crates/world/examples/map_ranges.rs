@@ -19,7 +19,9 @@ mod png;
 
 use std::time::Instant;
 
-use cubara_world::map::{check, PlainSteepness, RangeSteepness, RegionBuilder, Steepness, MARGIN};
+use cubara_world::map::{
+    check, LandField, PlainSteepness, RangeSteepness, RegionBuilder, Steepness, MARGIN,
+};
 
 fn arg<T: std::str::FromStr>(a: &[String], i: usize, default: T) -> T {
     a.get(i).and_then(|s| s.parse().ok()).unwrap_or(default)
@@ -66,6 +68,35 @@ fn main() {
         Some("time") => {
             let seed = arg(&a, 2, 1000u64);
             with_builder!(kind, seed, |b| time(&mut b));
+        }
+        Some("climb") => {
+            // What the maps add when they make a region of map level 1 or 2: the
+            // climb above each of its 64 x 64 nodes (`climb_above`, one land
+            // field sample each), best of three.
+            let seed = arg(&a, 2, 1000u64);
+            let (s, land) = (RangeSteepness::new(seed), LandField::new(seed));
+            for (level, spacing) in [(1usize, 2048.0f64), (2, 256.0)] {
+                let (lo, hi) = (
+                    [-2.0 * spacing, -2.0 * spacing],
+                    [66.0 * spacing, 66.0 * spacing],
+                );
+                let mut best = f64::MAX;
+                for _ in 0..3 {
+                    let t = Instant::now();
+                    let near = s.near(lo, hi);
+                    let mut sum = 0.0;
+                    for j in 0..64 {
+                        for i in 0..64 {
+                            let (x, z) = (i as f64 * spacing, j as f64 * spacing);
+                            let coast = land.sample(x, z).0.max(0.0);
+                            sum += s.climb_above(&near, level, x, z, coast);
+                        }
+                    }
+                    std::hint::black_box(sum);
+                    best = best.min(t.elapsed().as_secs_f64() * 1e3);
+                }
+                println!("map level {level}: {best:.1} ms the climb of a region's nodes");
+            }
         }
         Some("sites") => {
             let seed = arg(&a, 2, 1000u64);

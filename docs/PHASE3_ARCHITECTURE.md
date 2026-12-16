@@ -7295,6 +7295,27 @@ shared land field and the table of decided cells sit behind a `Mutex`, taken
 when a cell is new to a region. A place outside the `Near` takes the shared
 path and gives the same bits: the area is a speed, never a result.
 
+**The bound over ranges.** What the finer levels can climb above a node depends on
+the place, not on a constant: a plain cell climbs tens of blocks, a young range
+over a thousand. The `Steepness` trait gives `climb_above(near, level, x, z,
+coast)`: the sum over the finer levels `m` of `steep(m) * SPACING[m - 1]`, times
+`REACH` (0.85, chosen, not derived). Map levels 1 and 2 keep it per node, in
+1/16 block, and the `max` of every square of their pyramid is the highest of
+`height + climb`, the `min` the height; a bound that reads single nodes reads
+the same sum. Map level 3 has nothing above it; map level 0 has nodes 16 km
+apart, so a whole range fits between two, and it reads one constant, the sum
+over the steepest table (`TOP`, 1.28 times the young range or ring, 1.95 times
+plain), only for areas wider than 131 km. `REACH` is measured by
+`reach_covers_the_climb_of_the_finer_levels`: over the 24 steepest cells of
+map levels 1 and 2 round the places of three seeds, the least that covers
+the finest ground is 0.45 to 0.68, and `REACH` is 1.25 times the worst.
+`surface_bound_holds` takes areas of 32 to 131,072 blocks round the places of
+three seeds: no sampled surface is outside the bound, and over lowland up to
+16 km wide the bound's top is at most 67 blocks over the sampled top (the limit
+is 128); no lowland area wider than 16 km turned up. Land stands at most 595
+blocks above land within 1,152 blocks (the 20 steepest cells of map level 1
+of two seeds, ground read every 64 blocks; the limit is 1,024).
+
 `downhill` walks to the sea across region borders, so the "lower than the one
 above" tests are also a locality test; worth knowing for the rock.
 
@@ -7303,3 +7324,57 @@ the rest of its course down with it, without limit. Two windows of a trunk river
 near the sea agree only from a margin of about 74 nodes (70 gives 61/256 block
 of difference). Proposed answer: river water less than one block above the sea
 is drawn at sea level.
+
+### 12.15 The rock layers (#519, step 2)
+
+Nothing in the game asks for rock: `RangeSteepness::with_rock()` switches it on,
+`Maps::with_rock(seed)` builds maps with it; no version bump, no golden.
+
+1. **`map/rock.rs`, in integers.** A stack of layers (12 to 150 blocks from a
+   constant table of 64 log-spread steps, so no `powf` runs; a third soft with `H`
+   0.45 to 0.65, a third middling 0.8 to 1.2, a third hard 1.6 to 2.8; then `1/H`
+   scaled so its mean over every ~600 blocks is 1 and clamped at `H >= 0.45`).
+   Heights are 1/256 block, `1/H` is 16.16, `R(w)` is an `i64`, strictly rising.
+   `rinv(r(w)) == w` exactly; `up(tilt, h, cost) = max(h, tilt + rinv(r(h - tilt)
+   + (cost << 16)))` rises with `h` and with `cost` (100,000 hashed triples), so two
+   climbs entering an edge at different heights never cross and the search stays
+   exact. The table is pinned.
+2. **The tilt**, one `i32` a node (1/256 block), made in the call that makes the
+   node's steepness (`Steepness::node`, one reading of the relief): the folds of the
+   prototype, `m (0.3 + 0.7 age) (1300 n(7 km) + 450 n(2.8 km))` along a warped axis,
+   plus the throw of the faults. The far tilt of the draft (`ROCK` bit 2) is **out
+   and must stay out**: a tilt with one gradient over more than the margin lets a
+   soft layer run parallel to a long climb, and the locality proof breaks.
+3. **Faults**: a pure function of the 30 km cell (nine cells, a few hashes each; no
+   lock was needed, so no shared cells behind one). Steepness x 0.3 to 0.5 beside
+   the line, the tilt steps 50 to 300 blocks across it, fading at both ends and with
+   distance. The direction is a hashed vector made unit with a square root, not an
+   angle: no trigonometry in the simulation.
+4. **The seam in the climb**: `trait Rise { up(from, to, h, w, fac) }`.
+   `PlainRise` is the old sum with the one rounding per edge (every pin of the plain
+   world is unchanged, it is no slower). `RockRise`, on map levels 2 and 3 only, rounds
+   the edge's cost once as before, splits it in two whole parts and lifts each half
+   through the layers at the tilt in the middle of that half, `(3a + b) / 4` from the
+   near node; the shore start (`from_sea`) and the rule that a river is never above
+   the land beside it use the same `up`.
+5. **Places that add a cost to a height, and what was done.** Done: the climb's
+   edges; the shore start; a seed's way down and "never above the land beside it";
+   the height in the middle of an edge (`finish_node`). **Not done yet** (each shows up
+   as an uphill node or a step along a cell border once the rock is switched on for
+   the game): the drop along a river line spread in `R` (`river_line::part`) and the
+   fitted plane of the ground in `R` turned back with the column's tilt. Both need the
+   tilt kept per node (`MapNode`, `Ground`), which changes the region bytes.
+6. **Margins.** With the rock, map level 2 needs 20 nodes (16 fails in 1 of 6
+   sampled regions, 20 holds in all; `MARGIN[2]` was 16) and map level 3 needs 28
+   (24 fails in 1 of 12 sampled regions, the one at seed 3000 region -9 8, with
+   faults; 28 holds in all). `MARGIN[3]` is 24 on the ranges branch; here it is 28.
+7. **The bound.** `climb_above` multiplies by the stack's hardest layer
+   (`Stack::max_hardness`). With the rock on: `surface_bound` has no surface outside
+   it (3 seeds x 18,000 samples); over lowland up to 16 km wide it is at most 81 blocks
+   above the sampled top (limit 128); `REACH` needed at most 0.38 (limit 0.68).
+8. **Proofs** (`tests_rock.rs`): `hardness_one_is_the_old_world` (all layers 1, tilt
+   on, a mountain's regions at map levels 2 and 3 byte for byte the plain ones, three
+   seeds), `the_rock_changes_the_mountains`, the same nodes from two windows,
+   every node lower than the one above it, a window of 12 is not enough (red).
+   **To do:** `cliffs_exist`, the pins, the comparison with the prototype's
+   `ROCK=13`, the picture, and the bench rows (`TO MEASURE`).
