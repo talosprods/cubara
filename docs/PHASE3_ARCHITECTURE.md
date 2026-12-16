@@ -8011,30 +8011,64 @@ maps' own, bit for bit (the existing region pins pass unchanged).
    lists with `river_line` (the climb's own function; one rule, `line_mode`, shared with
    the seeds), from the middle of the edge into a node to the middle of the edge out of
    it (the open question of decision 5: middle to middle). Order fixed (level, region,
-   node, arm); pure. `q` leaves out channels under `q / 32` across.
-   Machinery: every node keeps a box (`bbox`) of its lines; a scan of the lists finds the
-   nodes whose box reaches the area (`REACH = 3` spacings of the node's level: the
+   node, arm); pure.
+   **A question is answered from one map level: `lod_level(q)`, the level whose ground
+   is drawn at that footprint** (the ground's own function, no second table): map level
+   3 for `q` under 512 (every voxel footprint), level 2 from 512, level 1 from 2,048;
+   level 0 is never asked. On top of that, channels under `q / 32` across are left out.
+   Why: every finer level climbs from its parent's lines and takes the parent's water,
+   so the finest level already holds every river, trunks too, where its own ground has
+   the valley; the coarser levels hold the same river again, up to some hundreds of
+   blocks beside it (the by-level picture of 8 km: level 0 crossing the ridges, level 1
+   beside the valleys). Returned together, #354 would cut two or three beds for one
+   river. `a_river_is_one_line` asks for `q` from 0 to 100,000 and finds pieces of the
+   one level only; `the_finest_level_carries_every_river` checks the hand-over (below).
+   Machinery: every node keeps a box (`bbox`) of its lines; a scan of the lists finds
+   the nodes whose box reaches the area (`REACH = 3` spacings of the node's level: the
    nodes of a line lie within 2.43 spacings, plus bend and warp, under 2; the test
-   `a_nodes_box_holds_every_line_through_it` checks every box, and is red at 1.5); the
-   lines of nodes not yet drawn are drawn on one `NearSeas` over the area; a `Near` kept
-   by the caller remembers regions and nodes (`Weak` to its maps, so another world's
-   scratch is never taken for this one).
+   `a_nodes_box_holds_every_line_through_it` checks every box and is red at 1.5; the
+   land and steepness for drawing reach `2 * REACH` spacings, from the same constant);
+   the lines of nodes not yet drawn are drawn on one `NearSeas` over the area; a `Near`
+   kept by the caller remembers regions and nodes (a `Weak` to its maps, so another
+   world's scratch is never taken for this one).
 4. **Decision 12** (water under one block above the sea is drawn at sea level):
    `bed_height`. Found in this world: no raw disagreement between neighbouring regions
    at mouths (0 over 6 x 6 regions x 3 seeds), so only the injected one tests it.
 5. **Widths** (PROVISIONAL, the prototype's): `river_width(km2) = 1 + 0.55 sqrt(km2)`; a
    wet channel is `river_width(q / 976.5625 * 2)` across; a dry bed's half width
    `min(0.3 * river_width(area / 976.5625), 14)`.
-6. **Cost.** Tile walk (`near_area` 16 x 16, warm) 2 to 3 us median; random points with
-   a kept `Near` at radius 8 / 64 / 512: 6.4 / 14.7 / 120 us (450 us before the boxes).
-   Bytes a region at level 0 / 1 / 2 / 3: 161 / 120 / 72 / 8.9 KB. A whole view (4 + 13 +
-   94 + 674 regions): 15.4 MB. No extra level-0 region at the start (30 km reach), 10.4
-   s against 10.5 s.
-7. **`water_is_never_far`** (rivers only, a land column to the nearest wet line of any
-   map level; 8 seeds, a 20 km square round the first inland place, a column every 128
-   blocks, 194,688 columns; `water_far`): **83.5% within 1,500 blocks, median 334, p90
-   2,648, p95 4,310, p99 7,500, worst 9,015**. By seed the median goes from 155 to 2,712
-   (a dry place, seed 2000, 33.6% within 1,500). Reported, not tuned: the owner's question.
+6. **Cost of the query** (one map level now; seed 1000, release, load about 1.4): tile
+   walk (`near_area` 16 x 16, warm) median 0.07 to 0.18 us (it was 2 to 3 us with all four
+   levels); random points with a kept `Near` at radius 8 / 64 / 512: 0.33 / 0.41 / 16.7 us
+   median, p90 0.85 / 8.0 / 212 us (it was 6.4 / 14.7 / 120 us median). Bytes a region at
+   level 0 / 1 / 2 / 3: 161 / 120 / 72 / 8.9 KB. A whole view (4 + 13 + 94 + 674 regions):
+   15.4 MB. No extra level-0 region at the start (30 km reach), 10.4 s against 10.5 s.
+   `the_finest_level_carries_every_river`: for 245 wet points of lines on levels 0, 1 and 2
+   (seeds 1000 and 2000, the bed at least 4 blocks up), the next finer level has a wet line
+   within half a coarse spacing for all 245; the distance is a median of 0.011, p90 0.030,
+   at most 0.134 spacings, and the water there a median of 1.00 times the coarse water (p5
+   0.96, p95 6.1: past a confluence). A trunk missing or thinner on a finer level would fail
+   it (seen red: level 3's water divided by 4).
+7. **`water_is_never_far`** (rivers only, a land column to the nearest wet line of map
+   level 3, which holds every river; 8 seeds, a 20 km square round the first inland place,
+   a column every 128 blocks, 194,688 columns; `water_far`): **82.6% within 1,500 blocks,
+   median 361, p90 2,710, p95 4,381, p99 7,568, worst 9,016** (the issue asks for 95%;
+   lakes are not in yet). By seed, with the humidity of the sampled land (per-mille, the
+   median, and the share under 250, the climate's "dry"):
+
+   | Seed | Humidity median | Dry share | Within 1,500 blocks | Median | p90 | Worst |
+   |---|---|---|---|---|---|---|
+   | 1000 | 420 | 4.6% | 100.0% | 164 | 409 | 996 |
+   | 2000 | 96 | 100% | 32.5% | 2,740 | 7,293 | 9,016 |
+   | 3000 | 217 | 64.2% | 87.9% | 564 | 1,662 | 4,529 |
+   | 4000 | 0 | 99.8% | 47.2% | 1,611 | 4,012 | 6,226 |
+   | 5000 | 278 | 0.0% | 93.1% | 575 | 1,372 | 2,471 |
+   | 6000 | 273 | 44.7% | 100.0% | 235 | 596 | 1,291 |
+   | 7000 | 494 | 0.0% | 100.0% | 192 | 455 | 833 |
+   | 8000 | 553 | 0.0% | 100.0% | 201 | 476 | 820 |
+
+   The seeds that miss are the dry ones. Reported, not tuned: the density is the owner's
+   question (decision 11).
 
 **Differences from the issue's wording**
 
@@ -8048,13 +8082,12 @@ maps' own, bit for bit (the existing region pins pass unchanged).
   state is lost.
 - Level 0 of the lattice is one corner per node (item 2), not the node's own climate.
 - Middle to middle (item 3), a bed under a block at the sea (item 4).
-- **Found, not decided: the query returns the lines of every map level, and they do not
-  lie on one another.** A coarse line is smooth on its own scale and crosses ridges
-  where the finer river follows the valley (the picture of 8 km, level 0 red and level 1
-  orange against the streams, shows it). A consumer that carves every piece would carve
-  two channels. Which level wins where, or whether the query drops a coarse stretch
-  where a finer level has water, is for the caller of #354 / #355 (the decision of the
-  lead).
+- **One map level answers a question** (item 3; the lead's decision). This replaces "four
+  sizes, one per map level" of decisions 1 and 7: the four levels are all made and kept
+  (the finer ones climb from the coarser), but the query returns the one level the
+  ground uses at the footprint. The reason is the picture of 8 km by level: a coarse line
+  is smooth on its own scale and runs across ridges, where the finer river follows its
+  valley, so a consumer that cut every piece would cut two or three beds for one river.
 
 **Tests seen red** (an injected defect, the tests that caught it; `inject.sh` runs the
 tests with the change and reverts it):
@@ -8081,9 +8114,14 @@ tests with the change and reverts it):
 | Threshold `q / 16` | `a_far_view_leaves_out_the_channels_it_cannot_see` |
 | Warp left out of the box | `a_nodes_box_holds_every_line_through_it` |
 | `REACH` 1.5 | `a_nodes_box_holds_every_line_through_it` |
+| Query takes the level by another table (`q > 100` gives level 3) | `a_river_is_one_line` |
+| Level 3's water divided by 4 | `the_finest_level_carries_every_river` |
 | Owner check removed | `a_kept_scratch_gives_the_answers_of_a_fresh_one` |
 | Address as owner | `a_kept_scratch_is_never_taken_for_the_maps_of_another_world` (red in the first round: the allocator gave the new maps the old address at once) |
 | Heights at mouths +100 blocks for odd windows, the snap off | `two_regions_give_the_same_water_at_a_river_mouth` (with the snap on it passes: that is the rule) |
 
-The pictures (`river_map`): a 64 km and an 8 km view of seed 1000 and a dry place of
-seed 2000, where small rivers end in dry beds and a large one runs on (the Nile case).
+The pictures (`river_map`, from the query): a 64 km and an 8 km view of seed 1000, and a
+64 km view of a dry place of seed 2000, where small rivers end in dry beds and a large one
+runs on (the Nile case). Rivers are drawn at their width, at least a pixel; the network
+branches down the valleys and joins as it should; the trunk is only a little wider than
+its streams (the widths are the prototype's, PROVISIONAL).
