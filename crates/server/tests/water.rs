@@ -14,37 +14,63 @@ fn world_with_seed(seed: u64) -> Server {
     s
 }
 
-/// Issue #340 decision 7, over 200 seeds: the spawn column holds no water,
-/// and neither do the cells the player stands in. Water is not solid, so a
-/// seabed is "a solid surface under open sky" by every older test here.
+/// Whether the sea covers a seed's origin: the land field alone says so, no
+/// region is made.
+fn origin_in_the_sea(seed: u64) -> bool {
+    cubara_world::map::maps::Maps::new(cubara_world::maps_seed(seed))
+        .land_field(0.0, 0.0)
+        .0
+        < 0.0
+}
+
+/// Issue #340 decision 7: the spawn column holds no water and no water
+/// stands in the cells the player stands in. Water is not solid, so a seabed
+/// is "a solid surface under open sky" by every older test here.
+///
+/// Over 200 seeds when a world was free; a world is 2.4 s of map making now
+/// (#350), so the worlds it is for, chosen by rule from the land field: the
+/// first 8 seeds whose origin is under the sea and the first 4 whose origin
+/// is land, over 4 threads.
 #[test]
 fn spawn_is_never_under_water() {
-    let mut beside_the_sea = 0;
-    for seed in 0..200u64 {
-        let s = world_with_seed(seed);
-        let terrain = s.terrain.expect("assets are loaded");
-        let spawn = s.world_spawn().expect("a spawn");
-        let b = |f: cubara_voxel::Fixed| f.to_f32().floor() as i32;
-        let (x, feet, z) = (b(spawn.x), b(spawn.y), b(spawn.z));
-        let column = s.world.column(x, z);
-        assert_eq!(
-            column.water_top, None,
-            "seed {seed}: spawn at ({x}, {feet}, {z}) is in a column of water"
-        );
-        for y in feet - 1..=feet + 1 {
-            assert_ne!(
-                s.world.block_at(x, y, z, terrain),
-                terrain.water,
-                "seed {seed}: water at the spawn, y = {y}"
-            );
-        }
-        // The origin column itself is under the sea in some of these worlds:
-        // the ones the rule is for.
-        beside_the_sea += s.world.column(0, 0).water_top.is_some() as u32;
-    }
+    let sea: Vec<u64> = (0..).filter(|&s| origin_in_the_sea(s)).take(8).collect();
+    let land: Vec<u64> = (0..).filter(|&s| !origin_in_the_sea(s)).take(4).collect();
+    let seeds: Vec<u64> = sea.iter().chain(&land).copied().collect();
+    let beside_the_sea: u32 = std::thread::scope(|scope| {
+        let handles: Vec<_> = seeds
+            .chunks(3)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    let mut wet_origins = 0;
+                    for &seed in chunk {
+                        let s = world_with_seed(seed);
+                        let terrain = s.terrain.expect("assets are loaded");
+                        let spawn = s.world_spawn().expect("a spawn");
+                        let b = |f: cubara_voxel::Fixed| f.to_f32().floor() as i32;
+                        let (x, feet, z) = (b(spawn.x), b(spawn.y), b(spawn.z));
+                        let column = s.world.column(x, z);
+                        assert_eq!(
+                            column.water_top, None,
+                            "seed {seed}: spawn at ({x}, {feet}, {z}) is in a column of water"
+                        );
+                        for y in feet - 1..=feet + 1 {
+                            assert_ne!(
+                                s.world.block_at(x, y, z, terrain),
+                                terrain.water,
+                                "seed {seed}: water at the spawn, y = {y}"
+                            );
+                        }
+                        wet_origins += s.world.column(0, 0).water_top.is_some() as u32;
+                    }
+                    wet_origins
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).sum()
+    });
     assert!(
-        beside_the_sea >= 5,
-        "the origin is under water in only {beside_the_sea} of 200 worlds: too few to tell"
+        beside_the_sea >= 8,
+        "the origin is under water in only {beside_the_sea} of 12 worlds: too few to tell"
     );
 }
 
@@ -58,12 +84,7 @@ fn spawn_is_never_under_water() {
 /// and takes 140 s: it is in the PR text, not in the run.
 #[test]
 fn spawn_is_on_land() {
-    let in_the_sea = |seed: u64| {
-        cubara_world::map::maps::Maps::new(cubara_world::maps_seed(seed))
-            .land_field(0.0, 0.0)
-            .0
-            < 0.0
-    };
+    let in_the_sea = origin_in_the_sea;
     let seeds: Vec<u64> = std::iter::once(cubara_world::DEFAULT_SEED)
         .chain((0..).filter(|&s| in_the_sea(s)).take(11))
         .collect();
