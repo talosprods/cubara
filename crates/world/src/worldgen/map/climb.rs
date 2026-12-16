@@ -19,6 +19,33 @@ use super::hashing::hash;
 use super::lattice::edge;
 use super::node::{flag, DX, DZ, KEY_MASK, KEY_SHIFT, NO_DIR, NO_KEY};
 
+/// How a climb of a given cost raises the height: the one seam where rock
+/// (§12.15) plugs into the search. Both implementations rise with `h` and with
+/// the cost, so two climbs entering an edge at different heights never cross and
+/// the search stays exact.
+pub trait Rise {
+    /// The height (1/256 block) reached at node `to` by the edge from node `from`
+    /// entered at height `h`: `w` the plain costs of the two halves (blocks), `fac`
+    /// the steepness factor of the area. One rounding for the edge.
+    fn up(&self, from: usize, to: usize, h: i64, w: [f32; 2], fac: f64) -> i64;
+
+    /// The height of a land node next to the sea after the direct climb of `cost`
+    /// (1/256 block of the plain world) from sea level.
+    fn from_sea(&self, _node: usize, cost: i64) -> i64 {
+        cost
+    }
+}
+
+/// The plain world: a climb adds its cost.
+pub struct PlainRise;
+
+impl Rise for PlainRise {
+    #[inline]
+    fn up(&self, _from: usize, _to: usize, h: i64, w: [f32; 2], fac: f64) -> i64 {
+        h + ((w[0] + w[1]) as f64 * fac * 256.0) as i64
+    }
+}
+
 /// What a climb reads, fixed for both of the two climbs of a level.
 pub struct ClimbGraph<'a> {
     pub seed: u64,
@@ -51,7 +78,13 @@ pub struct Climb {
 /// Climb. `factor` is the steepness factor of each node's upstream area
 /// (`area^-0.406`, with a floor), 1 on the first climb, when the area is not yet
 /// known. `flags` and `seed_key` are as the nodes stand when the climb starts.
-pub fn climb(g: &ClimbGraph, factor: &[f64], flags: &[u8], seed_key: &[i64]) -> Climb {
+pub fn climb<R: Rise>(
+    g: &ClimbGraph,
+    rise: &R,
+    factor: &[f64],
+    flags: &[u8],
+    seed_key: &[i64],
+) -> Climb {
     let n = g.n;
     let nn = n * n;
     let sc = &g.costs.shore_cost;
@@ -71,11 +104,13 @@ pub fn climb(g: &ClimbGraph, factor: &[f64], flags: &[u8], seed_key: &[i64]) -> 
         if flags[v] & (flag::SEED | flag::SINK) != 0 {
             key[v] = seed_key[v];
             if flags[v] & flag::SINK == 0 && sc[v].is_finite() {
-                key[v] =
-                    key[v].min((((sc[v] * 256.0) as i64) << KEY_SHIFT) | (seed_key[v] & KEY_MASK));
+                key[v] = key[v].min(
+                    (rise.from_sea(v, (sc[v] * 256.0) as i64) << KEY_SHIFT)
+                        | (seed_key[v] & KEY_MASK),
+                );
             }
         } else if sc[v].is_finite() {
-            key[v] = (((sc[v] * factor[v] * 256.0) as i64) << KEY_SHIFT)
+            key[v] = (rise.from_sea(v, (sc[v] * factor[v] * 256.0) as i64) << KEY_SHIFT)
                 + 1
                 + (g.costs.shore_frac[v] as f64 * g.spacing / 8.0) as i64;
             dn[v] = g.costs.shore_dir[v] | 128;
@@ -137,17 +172,23 @@ pub fn climb(g: &ClimbGraph, factor: &[f64], flags: &[u8], seed_key: &[i64]) -> 
             if !w[0].is_finite() {
                 continue;
             }
-            let cost = ((w[0] + w[1]) as f64 * factor[v].max(factor[u]) * 256.0) as i64;
+            let up = rise.up(
+                v,
+                u,
+                k >> KEY_SHIFT,
+                w[..2].try_into().unwrap(),
+                factor[v].max(factor[u]),
+            );
             if flags[u] & flag::SEED != 0 {
                 // A river is never above the land beside it.
-                let z = (k >> KEY_SHIFT) + if seed { cost } else { 0 };
+                let z = if seed { up } else { k >> KEY_SHIFT };
                 if key[u] >> KEY_SHIFT > z {
                     key[u] = (z << KEY_SHIFT) | (seed_key[u] & KEY_MASK);
                     heap.push(Reverse((key[u], u as u32)));
                 }
                 continue;
             }
-            let k2 = k + (cost << KEY_SHIFT) + 1 + (w[2] as i64 >> 3);
+            let k2 = (up << KEY_SHIFT) + (k & KEY_MASK) + 1 + (w[2] as i64 >> 3);
             if k2 < key[u] || (k2 == key[u] && dn[u] < 8 && tie(v) < tie(step(u, dn[u]))) {
                 key[u] = k2;
                 dn[u] = (d + 4) & 7;
@@ -228,7 +269,7 @@ mod tests {
         flags[7] = flag::SEED;
         let mut seed_key = vec![NO_KEY; nn];
         seed_key[7] = 256 << KEY_SHIFT;
-        climb(&g, &vec![1.0; nn], &flags, &seed_key)
+        climb(&g, &PlainRise, &vec![1.0; nn], &flags, &seed_key)
     }
 
     #[test]

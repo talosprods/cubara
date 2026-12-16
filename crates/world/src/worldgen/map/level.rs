@@ -17,7 +17,7 @@
 //! parent level around it; what a region is, is cut from one in `region`.
 
 use super::basin::{pass_height, Basin};
-use super::climb::{climb, ClimbGraph};
+use super::climb::{climb, ClimbGraph, PlainRise};
 use super::edges::{edge_costs, NodeFacts};
 use super::gradient::{clamp01, pow_m04};
 use super::hashing::{hash, hi01, lo01};
@@ -103,7 +103,7 @@ pub fn compute_window<S: Steepness>(
         seed_area: &seeds.area,
     };
     let unit = vec![1.0; nn];
-    let first = climb(&graph, &unit, &flags, &seeds.key);
+    let first = climb(&graph, &PlainRise, &unit, &flags, &seeds.key);
 
     // 7: closed basins start inland on the coarsest level, at a height of their own.
     let mut seed_key = seeds.key.clone();
@@ -156,7 +156,7 @@ pub fn compute_window<S: Steepness>(
         seed_dir: &seeds.dir,
         seed_area: &seeds.area,
     };
-    let done = climb(&graph, &factor, &flags, &seed_key);
+    let done = climb(&graph, &PlainRise, &factor, &flags, &seed_key);
     let (key, dn, ar, ord) = (&done.key, &done.down, &done.area, &done.order);
 
     // 9: which basin each node drains to, and its rim and floor.
