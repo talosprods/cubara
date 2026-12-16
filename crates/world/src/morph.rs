@@ -2089,21 +2089,30 @@ mod tests {
         let blocks = TerrainBlocks::from_registry(&registry)
             .with_oak(&structures, &registry)
             .with_ores(&ores, &registry);
-        let world = crate::World::new();
-        let snapshot = world.snapshot();
         let layer = |_: &str| 0u32;
-        let node = NodeKey::new(1, [2, 0, 7]);
-        let geometry = crate::mesh::mesh_node(&snapshot, &registry, &layer, node, blocks)
-            .expect("the pit floor's node draws ground");
-        // The flight's eye moves along its look, (0.4, -0.8, 0.2) per unit,
-        // from (8, 450, 8): 322.77 units at the eye of the crack.
         let mut walls = 0;
-        for k in -6..=6 {
-            let u = 322.77 + 0.5 * k as f32;
-            let eye = [8.0 + 0.4 * u, 450.0 - 0.8 * u, 8.0 + 0.2 * u];
-            let (checked, _, turned) = turned_walls(&geometry, node, eye);
-            walls += checked;
-            assert!(turned.is_none(), "{}", turned.unwrap_or_default());
+        for (world, _, pit) in worlds() {
+            let snapshot = world.snapshot();
+            // A level-1 node over a pit floor, found by rule; the flight
+            // comes down at it along (0.4, -0.8, 0.2), the eye about 270
+            // units from its middle (the old node (2, 0, 7) was 240 blocks
+            // and 172 over its floor from the eye of the crack).
+            let node = pit_nodes(&snapshot, 1, 1, pit)[0];
+            let geometry = crate::mesh::mesh_node(&snapshot, &registry, &layer, node, blocks)
+                .expect("the pit floor's node draws ground");
+            let o = node.world_origin();
+            let middle = [o[0] as f32 + 16.0, o[1] as f32 + 16.0, o[2] as f32 + 16.0];
+            for k in -6..=6 {
+                let u = 270.0 + 0.5 * k as f32;
+                let eye = [
+                    middle[0] - 0.4 * u,
+                    middle[1] + 0.8 * u,
+                    middle[2] - 0.2 * u,
+                ];
+                let (checked, _, turned) = turned_walls(&geometry, node, eye);
+                walls += checked;
+                assert!(turned.is_none(), "{}", turned.unwrap_or_default());
+            }
         }
         eprintln!("{walls} walls of the pit floor's node checked");
         assert!(

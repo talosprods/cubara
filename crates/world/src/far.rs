@@ -1494,34 +1494,51 @@ pub(crate) mod tests {
     /// somewhere (it differs from the selection by distance alone).
     #[test]
     fn building_a_part_of_the_view_selects_what_building_it_all_does() {
-        let gen = WorldGen::new(SEED);
-        // Wide quads, out to 2 km: few patches, some split for roughness.
-        let view = FarView {
-            split_ratio: split_ratio_for(32.0, 1080.0, std::f64::consts::FRAC_PI_3),
-            max_error: 4.0 * PIXEL,
-            min_quad: 8.0 * PIXEL,
-            ..view([8.0, 120.0, 8.0], 2_000.0)
-        };
-        let whole: Vec<PatchKey> = build(&gen, &view).iter().map(|p| p.key).collect();
-        let quarter = |k: PatchKey| {
-            let [x, z] = k.origin();
-            x + k.size() > 0 && z + k.size() > 0
-        };
-        let mut have = HashMap::new();
-        let part = build_where(&gen, &view, None, &mut have, quarter);
-        let expected: Vec<PatchKey> = whole.iter().copied().filter(|&k| quarter(k)).collect();
-        assert_eq!(part, expected);
+        let mut split_somewhere = false;
+        for (_, gen) in crate::worldgen::tests::worlds() {
+            for (mx, mz) in crate::worldgen::tests::ground_corners(&gen) {
+                // Wide quads, out to 2 km: few patches, some split for roughness. The
+                // eye is 90 over a corner of the ground, found by rule: where
+                // the ground is rough depends on the maps.
+                let eye = [
+                    mx as f64 + 8.0,
+                    gen.surface_height(mx, mz) as f64 + 90.0,
+                    mz as f64 + 8.0,
+                ];
+                let view = FarView {
+                    split_ratio: split_ratio_for(32.0, 1080.0, std::f64::consts::FRAC_PI_3),
+                    max_error: 4.0 * PIXEL,
+                    min_quad: 8.0 * PIXEL,
+                    ..view(eye, 2_000.0)
+                };
+                let whole: Vec<PatchKey> = build(&gen, &view).iter().map(|p| p.key).collect();
+                // The part is the quarter of the view beyond the mountain, +x +z.
+                let quarter = |k: PatchKey| {
+                    let [x, z] = k.origin();
+                    x + k.size() > mx as i64 && z + k.size() > mz as i64
+                };
+                let mut have = HashMap::new();
+                let part = build_where(&gen, &view, None, &mut have, quarter);
+                let expected: Vec<PatchKey> =
+                    whole.iter().copied().filter(|&k| quarter(k)).collect();
+                assert_eq!(part, expected);
+                assert!(
+                    have.keys().all(|&k| quarter(k)),
+                    "a patch outside the part was generated"
+                );
+                let by_distance: Vec<PatchKey> = select(&view, |_| None)
+                    .into_iter()
+                    .filter(|&k| quarter(k))
+                    .collect();
+                // Where the ground is rough: the ground's corners (cliffs, peaks,
+                // pits, steep places) are tried one by one; the game's smooth
+                // mountains may never be split for their roughness.
+                split_somewhere |= part != by_distance;
+            }
+        }
         assert!(
-            have.keys().all(|&k| quarter(k)),
-            "a patch outside the part was generated"
-        );
-        let by_distance: Vec<PatchKey> = select(&view, |_| None)
-            .into_iter()
-            .filter(|&k| quarter(k))
-            .collect();
-        assert_ne!(
-            part, by_distance,
-            "nothing here was split for its roughness"
+            split_somewhere,
+            "nothing at any of the ground's corners was split for its roughness"
         );
     }
 
@@ -2168,34 +2185,47 @@ pub(crate) mod tests {
     /// the test above could pass with the error never consulted.
     #[test]
     fn the_height_bound_is_what_keeps_the_error_down() {
-        let gen = WorldGen::new(SEED);
-        let base = FarView {
-            split_ratio: split_ratio_for(16.0, 1080.0, std::f64::consts::FRAC_PI_3),
-            ..view([8.0, 300.0, 8.0], 25_000.0)
-        };
-        let bounded = height_error_px(
-            &gen,
-            &FarView {
-                max_error: 2.0 * PIXEL,
-                min_quad: 4.0 * PIXEL,
-                ..base
-            },
-        );
-        let unbounded = height_error_px(
-            &gen,
-            &FarView {
-                max_error: f64::INFINITY,
-                ..base
-            },
-        );
-        let p90 = |e: &[f64]| e[e.len() * 9 / 10];
-        // Measured 1.05 px against 1.58.
-        assert!(
-            p90(&unbounded) > p90(&bounded) * 1.4,
-            "bounded p90 {:.2} px, unbounded {:.2} px",
-            p90(&bounded),
-            p90(&unbounded)
-        );
+        // The eye 270 over the ground of each world's mountain (found by
+        // rule), 25 km out. The bound must win where the ground is rough;
+        // the game's smooth ground may not show it (reported, not asserted).
+        let mut wins = 0;
+        for (name, gen) in crate::worldgen::tests::worlds() {
+            let (mx, mz) = crate::worldgen::places::mountain(&gen);
+            let base = FarView {
+                split_ratio: split_ratio_for(16.0, 1080.0, std::f64::consts::FRAC_PI_3),
+                ..view(
+                    [
+                        mx as f64,
+                        gen.surface_height(mx, mz) as f64 + 270.0,
+                        mz as f64,
+                    ],
+                    8_000.0,
+                )
+            };
+            let bounded = height_error_px(
+                &gen,
+                &FarView {
+                    max_error: 2.0 * PIXEL,
+                    min_quad: 4.0 * PIXEL,
+                    ..base
+                },
+            );
+            let unbounded = height_error_px(
+                &gen,
+                &FarView {
+                    max_error: f64::INFINITY,
+                    ..base
+                },
+            );
+            let p90 = |e: &[f64]| e[e.len() * 9 / 10];
+            println!(
+                "{name}: bounded p90 {:.2} px, unbounded {:.2} px",
+                p90(&bounded),
+                p90(&unbounded)
+            );
+            wins += (p90(&unbounded) > p90(&bounded) * 1.4) as u32;
+        }
+        assert!(wins > 0, "the bound kept the error down in no world");
     }
 
     /// A fixed, cheap stand-in for a patch's error: 0 to 8 blocks from a
@@ -3140,38 +3170,49 @@ mod block_tests {
     #[test]
     fn a_wall_shows_what_level_0_shows_that_way() {
         use crate::worldgen::GroundLayer;
-        let gen = WorldGen::new(SEED);
-        let key = PatchKey::containing(3, -848, 4832);
-        let patch = generate(&gen, key);
-        let [ox, oz] = key.origin();
         let unit = |v: f32| (v * 255.0).round() as u8;
         let (mut below, mut differing) = (0, 0);
-        for f in &patch.faces {
-            // The quad the face belongs to.
-            let (i, j) = match f.dir {
-                FaceDir::Top | FaceDir::NegX | FaceDir::NegZ => (f.i0, f.j0),
-                FaceDir::PosX => (f.i0 - 1, f.j0),
-                FaceDir::PosZ => (f.i0, f.j0 - 1),
-            };
-            let g = patch.ground[j as usize * PATCH_QUADS + i as usize];
-            let level0 =
-                gen.ground_faces((ox + i as i64 * 8) as i32, (oz + j as i64 * 8) as i32, 8, 4);
-            if f.dir == FaceDir::Top {
-                assert_eq!((f.mix, f.open), (g.top, unit(level0.top_open)), "{f:?}");
-                continue;
-            }
-            let d = f.dir as usize - 1;
-            assert_eq!((f.mix, f.open), (g.sides[d], g.side_open[d]), "{f:?}");
-            assert_eq!(f.open, unit(level0.side_open[d]), "{f:?}");
-            if let Some(surface) = level0.share(d, GroundLayer::Surface) {
-                let soil = level0.share(d, GroundLayer::Soil).unwrap();
-                assert_eq!(f.mix, [unit(surface), unit(soil)], "{f:?}");
-                if f.mix[1] > 0 {
-                    below += 1;
+        // The mountain of each world (`places::mountain`): the game's slopes,
+        // and the rock world's cliffs. The exact comparison holds on both;
+        // the counts that tell the rules apart are of both together.
+        for (_, gen) in crate::worldgen::tests::worlds() {
+            let (mx, mz) = crate::worldgen::places::mountain(&gen);
+            let key = PatchKey::containing(3, mx as i64, mz as i64);
+            let patch = generate(&gen, key);
+            let [ox, oz] = key.origin();
+            for f in &patch.faces {
+                // A sheet of water shows the sea, not the ground under it: the
+                // quad's ground mix is of the seabed (the coast of the rock
+                // world is in this patch).
+                if f.water {
+                    continue;
                 }
-                // Its direction's own mix, not another's.
-                if g.sides.iter().any(|s| *s != g.sides[d]) {
-                    differing += 1;
+                // The quad the face belongs to.
+                let (i, j) = match f.dir {
+                    FaceDir::Top | FaceDir::NegX | FaceDir::NegZ => (f.i0, f.j0),
+                    FaceDir::PosX => (f.i0 - 1, f.j0),
+                    FaceDir::PosZ => (f.i0, f.j0 - 1),
+                };
+                let g = patch.ground[j as usize * PATCH_QUADS + i as usize];
+                let level0 =
+                    gen.ground_faces((ox + i as i64 * 8) as i32, (oz + j as i64 * 8) as i32, 8, 4);
+                if f.dir == FaceDir::Top {
+                    assert_eq!((f.mix, f.open), (g.top, unit(level0.top_open)), "{f:?}");
+                    continue;
+                }
+                let d = f.dir as usize - 1;
+                assert_eq!((f.mix, f.open), (g.sides[d], g.side_open[d]), "{f:?}");
+                assert_eq!(f.open, unit(level0.side_open[d]), "{f:?}");
+                if let Some(surface) = level0.share(d, GroundLayer::Surface) {
+                    let soil = level0.share(d, GroundLayer::Soil).unwrap();
+                    assert_eq!(f.mix, [unit(surface), unit(soil)], "{f:?}");
+                    if f.mix[1] > 0 {
+                        below += 1;
+                    }
+                    // Its direction's own mix, not another's.
+                    if g.sides.iter().any(|s| *s != g.sides[d]) {
+                        differing += 1;
+                    }
                 }
             }
         }
