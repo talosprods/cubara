@@ -624,9 +624,8 @@ fn the_finest_level_carries_every_river() {
         let mut b = builder(seed, false);
         let sites = sites(&mut b);
         let h = Hydro::new(maps(seed, false));
-        for level in 0..3 {
+        for (level, &sp) in SPACING.iter().enumerate().take(3) {
             let &(_, rx, rz) = sites.iter().find(|s| s.0 == level).unwrap();
-            let sp = SPACING[level];
             let rsz = REGION_NODES as f64 * sp;
             let c = [(rx as f64 + 0.5) * rsz, (rz as f64 + 0.5) * rsz];
             let (lo, hi) = (
