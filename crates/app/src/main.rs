@@ -60,6 +60,7 @@ mod threads;
 mod tick_cost;
 #[cfg(test)]
 mod transition_study;
+mod worldgen_cost;
 
 use std::sync::Arc;
 
@@ -1543,6 +1544,14 @@ fn main() {
         let radius = match target {
             bench::Target::Radius(radius) => radius,
             bench::Target::Gate => {
+                // The landscape eyes (issue #349): found by rules on the
+                // gate's fixed seed. `--old-eyes` measures the three fixed
+                // points every BENCHMARKS.md row before #349 measured.
+                let eyes: Vec<bench::GateEye> = if args.iter().any(|a| a == "--old-eyes") {
+                    bench::GATE_EYES.to_vec()
+                } else {
+                    bench::landscape_eyes().0.to_vec()
+                };
                 let tries = bench::try_qualities(
                     1000.0,
                     size,
@@ -1551,9 +1560,10 @@ fn main() {
                     fog,
                     (far_quad_scale, far_trees),
                     rings,
+                    &eyes,
                 );
                 let (_, line) = bench::gate_line(&tries, 1000.0);
-                log::info!("{line}");
+                log::info!("{line} | {}", bench::eyes_line(&eyes));
                 return;
             }
             // `--bench tune [--target FPS]`: the best far-terrain quality that
@@ -1573,6 +1583,22 @@ fn main() {
             // `--bench edits [--ticks N]`: the tick's CPU cost with 0 and
             // 10,000 edits, a mesh job's snapshot held across every tick
             // (issue #387). No GPU.
+            // `--bench worldgen`: what generating the world costs -- a column,
+            // a chunk, a level-2 node, a far patch at four levels -- around
+            // the gate's four eyes. No GPU (issue #349).
+            bench::Target::Worldgen => {
+                let (eyes, landscape) = bench::landscape_eyes();
+                log::info!("{}", bench::eyes_line(&eyes));
+                log::info!("EYES: {landscape:?}");
+                let registry = cubara_render::load_registry();
+                let blocks = cubara_world::TerrainBlocks::from_registry(&registry)
+                    .with_oak(&game::load_structure_registry(), &registry)
+                    .with_ores(&game::load_ore_registry(), &registry);
+                let gen = cubara_world::WorldGen::new(bench::GATE_SEED);
+                let points = eyes.map(|e| e.eye);
+                log::info!("{}", worldgen_cost::run(&gen, blocks, &points).line());
+                return;
+            }
             bench::Target::Edits => {
                 let ticks = flag("--ticks")
                     .and_then(|t| t.parse().ok())
@@ -1756,6 +1782,7 @@ fn main() {
                     // What is written to the settings is for the game's
                     // rings, whatever `--ring-schedule` says.
                     ring_schedule::Rings::GAME,
+                    &bench::GATE_EYES,
                 );
                 let far = bench::best_quality(&tries, target_fps as f64)
                     .unwrap_or(far_streaming::FarQuality::Off);
