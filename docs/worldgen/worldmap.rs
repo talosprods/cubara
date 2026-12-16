@@ -1258,7 +1258,7 @@ impl World {
     fn ctx(&self, cx: i64, cy: i64) -> Ctx {
         let (mx, my) = ((cx as f64 + 0.5) * 32.0, (cy as f64 + 0.5) * 32.0);
         let vd = self.volc.on && self.volc.rho(mx, my).0 < 1.2; // on a cone the gullies are deep: a line has to be taken from further away
-        let (r, dl) = if vd { let d: i64 = std::env::var("VDL").ok().and_then(|v| v.parse().ok()).unwrap_or(13); (d + 1, d) } else { (7, 5) };
+        let (r, dl) = if vd { let d: i64 = std::env::var("VDL").ok().and_then(|v| v.parse().ok()).unwrap_or(13); (d + 1, d) } else { (7, if self.rock.mode != 0 { 5 } else { 3 }) }; // with rock a soft layer's valley wall reaches further than a cell's context: lines from 5 nodes away, not 3
         let g = self.patch(5, cx - r - 1, cy - r - 1, (2 * r + 3) as usize, (2 * r + 3) as usize);
         let mut c = Ctx { ns: vec![], segs: vec![], lakes: vec![], sv: 0.0, coast: false };
         c.sv = if self.volc.a { self.steep_v(3, mx, my, 1.0, self.volc.vv) } else { self.steep(3, mx, my, 1.0) }; // the valley model wants a steeper side than the climb's cost: the lines are lower than the ground a few cells away by more than the cheap climb allows
