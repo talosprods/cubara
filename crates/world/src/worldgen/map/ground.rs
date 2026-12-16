@@ -13,6 +13,7 @@
 use std::sync::Arc;
 
 use super::region::Region;
+use super::rock::Stack;
 use super::{REGION_NODES, SPACING};
 
 /// Nodes along a side of a region.
@@ -43,6 +44,9 @@ pub struct Ground {
     /// Per node, how far the rock layers are lifted there, 1/256 block (§12.15);
     /// empty without rock, so the plain world costs nothing for it.
     tilt: Vec<i32>,
+    /// Per node, the rock layer its height lies in ([`Stack::layer_of`]): every
+    /// fit within two nodes of it asks. Empty without rock.
+    layer: Vec<u16>,
     /// Lowest and highest height of the squares of 2, 4, ... 64 nodes (aligned to
     /// the region), `[level][square]`, row by row. Square `k` of side `2^(k+1)`
     /// holds `(64 >> (k+1))^2` entries. The highest includes the climb above the
@@ -67,13 +71,18 @@ pub struct GroundNode {
     pub tilt: i32,
 }
 
+/// What one block of plain rock is in [`Stack::r`]: 1/256 block in 16.16.
+pub const R_UNIT: f64 = 256.0 * 65536.0;
+
 #[inline]
 fn bit(v: &[u64], i: usize) -> bool {
     v[i >> 6] >> (i & 63) & 1 != 0
 }
 
 impl Ground {
-    pub fn from_region(r: &Region, up: Vec<u16>) -> Self {
+    /// The ground of the region `r`, `up` what the finer levels climb above its
+    /// nodes and `rock` the layers its fits are made in, if it has any.
+    pub fn from_region(r: &Region, up: Vec<u16>, rock: Option<&Stack>) -> Self {
         assert!(up.is_empty() || up.len() == R * R);
         let sp = SPACING[r.level];
         let (ox, oz) = (r.rx as f64 * R as f64 * sp, r.rz as f64 * R as f64 * sp);
@@ -93,6 +102,11 @@ impl Ground {
                 bad[i >> 6] |= 1 << (i & 63);
             }
         }
+        let layer = rock.map_or_else(Vec::new, |stack| {
+            let tilts = r.grid.nodes.iter().map(|n| n.tilt as i64);
+            let within = nodes.iter().zip(tilts).map(|(n, t)| n[2] as i64 - t);
+            within.map(|w| stack.layer_of(w)).collect()
+        });
         let mut g = Self {
             level: r.level,
             rx: r.rx,
@@ -106,6 +120,7 @@ impl Ground {
             } else {
                 Vec::new()
             },
+            layer,
             lo: Default::default(),
             hi: Default::default(),
             wet: Default::default(),
@@ -183,6 +198,18 @@ impl Ground {
         }
     }
 
+    /// [`node`](Self::node) with its height measured in the layers of `rock`, the
+    /// stack this ground was made with: `R` of its height within the stack, in
+    /// blocks of plain rock ([`R_UNIT`]).
+    #[inline]
+    pub fn node_in_rock(&self, i: usize, j: usize, rock: &Stack) -> GroundNode {
+        let q = j * R + i;
+        let mut n = self.node(i, j);
+        let within = self.nodes[q][2] as i64 - n.tilt as i64;
+        n.h = rock.r_in(self.layer[q], within) as f64 / R_UNIT;
+        n
+    }
+
     /// Lowest and highest height in 1/256 block of the nodes of the square of
     /// `2^(k+1)` nodes that holds local node `(i, j)`, and whether any is at sea.
     #[inline]
@@ -205,6 +232,7 @@ impl Ground {
         self.nodes.len() * 12
             + self.up.len() * 2
             + self.tilt.len() * 4
+            + self.layer.len() * 2
             + (self.sea.len() + self.bad.len()) * 8
             + b
     }

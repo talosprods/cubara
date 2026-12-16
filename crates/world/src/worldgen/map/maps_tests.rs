@@ -863,6 +863,93 @@ fn a_tile_of_kept_fits_is_the_one_a_view_makes() {
     }
 }
 
+/// **A view that keeps its fits reads the ground of one that does not**, to the
+/// bit, the first time and the second, on plain land and on rock layers, over
+/// region borders and at negative coordinates: on the lattice's points, on its
+/// lines and between them, inside the area and past its edges.
+#[test]
+fn a_remembering_view_reads_the_same_ground() {
+    for maps in [Maps::new(1000), Maps::with_rock(1000)] {
+        for (x0, z0) in [(-2060, -2050), (2030, 4090), (-30_001, -61_003)] {
+            let (min, max) = ([x0, z0], [x0 + 130, z0 + 90]);
+            let plain = maps.view(3, min, max);
+            let keeping = maps.view(3, min, max).remembering();
+            assert_eq!(keeping.fits_kept(), Some(0), "nothing is made beforehand");
+            for read in 0..2 {
+                for z in (min[1] - 7..=max[1] + 7).step_by(3) {
+                    for x in (min[0] - 7..=max[0] + 7).step_by(3) {
+                        let want = plain.ground(x, z);
+                        assert_eq!(keeping.ground(x, z), want, "{x} {z} read {read}");
+                        assert_eq!(keeping.ground_lod(x, z), want, "{x} {z} read {read}");
+                    }
+                }
+            }
+            assert_eq!(plain.fits_kept(), None);
+        }
+    }
+    // The coarse levels have no lattice: there is nothing to keep.
+    let coarse = Maps::new(1000);
+    let view = coarse.view(2, [0, 0], [500, 500]).remembering();
+    assert_eq!(view.fits_kept(), None);
+}
+
+/// **A fit is made once for a view that keeps them, and only where a column needs
+/// it**: one for a column on a point of the lattice, two on a line of it, four
+/// between, and none again for a column of the same cell.
+#[test]
+fn a_remembering_view_makes_the_fits_its_columns_need_and_no_other() {
+    let maps = Maps::with_rock(1000);
+    let view = maps.view(3, [-64, -64], [63, 63]).remembering();
+    let mut made = 0;
+    for ((x, z), new) in [
+        ((0, 0), 1),     // a point
+        ((0, 0), 0),     // the same one
+        ((17, 8), 2),    // a line along x
+        ((19, 8), 0),    // and the same two
+        ((-12, -30), 2), // a line along z
+        ((-30, 21), 4),  // between
+        ((-29, 23), 0),  // the same cell
+        ((-28, 21), 0),  // the cell's far side: two of its four
+        ((-27, 21), 2),  // the next cell: two are there already
+    ] {
+        view.ground(x, z);
+        made += new;
+        assert_eq!(view.fits_kept(), Some(made), "after {x}, {z}");
+    }
+}
+
+/// A node's height within the rock layers is what the layers' own function says,
+/// for every node of regions with mountains, of map levels 2 and 3: the layer
+/// kept for a node is the one its height lies in.
+#[test]
+fn a_node_keeps_the_layer_its_height_lies_in() {
+    let mut layers = std::collections::BTreeSet::new();
+    for seed in [1000u64, 2000] {
+        let maps = Maps::with_rock(seed);
+        let stack = maps.steepness().rock().expect("rock");
+        for level in [2usize, 3] {
+            for key in [(0, 0), (-3, 2), (5, -4), (11, 7)] {
+                let made = maps.made(RegionKey::new(level, key.0, key.1));
+                for j in 0..REGION_NODES {
+                    for i in 0..REGION_NODES {
+                        let plain = made.ground.node(i, j);
+                        let within = (plain.h * 256.0).round() as i64 - plain.tilt as i64;
+                        let want = stack.r(within) as f64 / super::ground::R_UNIT;
+                        let got = made.ground.node_in_rock(i, j, stack);
+                        assert_eq!(got, super::ground::GroundNode { h: want, ..plain });
+                        layers.insert(stack.layer_of(within));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        layers.len() > 20,
+        "the nodes lie in {} layers",
+        layers.len()
+    );
+}
+
 /// **A fit is made once**, whoever reads it and however many at the same
 /// time: the areas of a place's nodes of every level make the patches under
 /// the widest of them, and nothing more; past what is kept, the ones used

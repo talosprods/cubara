@@ -696,7 +696,10 @@ impl WorldGen {
         if map::maps::lod_level(q) == 3 && q <= TILED_LOD_QUAD {
             return self.over_tile(min, max, |maps| maps.view(3, min, max).tile(min, max));
         }
+        // Wider ones read a column here and there: the view keeps the fits it
+        // makes, and the next reader of a quad finds them.
         let view = self.maps.view_shared(map::maps::lod_level(q), min, max);
+        let view = view.remembering();
         WorldGen {
             seed: self.seed,
             maps: self.maps.clone(),
@@ -1702,9 +1705,30 @@ impl WorldGen {
     /// stands at a mean of columns it covers, or the mean of one of its
     /// halves, and a morph moves it toward the cell that holds it. What a
     /// coarse node drawn late rises to (issue #423;
-    /// `docs/PHASE3_ARCHITECTURE.md` §9.25). Costs `w * w` column tops.
+    /// `docs/PHASE3_ARCHITECTURE.md` §9.25). Costs `w * w` surface heights
+    /// ([`highest_top_sampled`](Self::highest_top_sampled)).
     pub fn cell_envelope(&self, x0: i32, z0: i32, w: i32) -> i32 {
-        Self::top_over_by(TopRule::Max, &|x, z| self.column_top(x, z), x0, z0, w, w)
+        self.highest_top_sampled(x0, z0, w, w)
+    }
+
+    /// The y of the highest column top among the columns an `n` x `n`
+    /// sampling of the cell visits ([`sample_columns`](Self::sample_columns)):
+    /// what [`TopRule::Max`] gives over them.
+    ///
+    /// A column's top is never above its surface ([`column`](Self::column)),
+    /// so only a column whose surface stands over the highest top found so far
+    /// has its caves looked at: a few of a cell's, where every one of them is
+    /// a 3D noise.
+    pub fn highest_top_sampled(&self, x0: i32, z0: i32, w: i32, n: i32) -> i32 {
+        let mut highest = i32::MIN;
+        for (x, z) in Self::sample_columns(x0, z0, w, n) {
+            let surface = self.surface_height(x, z);
+            if surface > highest {
+                let top = self.pit_floor(x, z, surface).unwrap_or(surface);
+                highest = highest.max(top);
+            }
+        }
+        highest
     }
 
     /// **A cell's floor**: the y of the lowest column top over the columns
@@ -3686,6 +3710,42 @@ pub(crate) mod tests {
         assert!(
             differs > 0,
             "no sampled top ever differed from the exact one: nothing was tested"
+        );
+    }
+
+    /// **The highest top is the highest of the sampled columns' tops**, found by
+    /// asking all of them: over cells round pits, where the column whose
+    /// surface stands highest is often one a cave has carved -- the one the
+    /// short way must not take at its surface. Counted: it happened.
+    #[test]
+    fn a_highest_top_is_the_highest_of_the_columns_it_samples() {
+        let (mut cells, mut carved) = (0, 0);
+        for (name, gen) in worlds() {
+            for (px, pz) in places::pits(&gen, 40) {
+                for (w, n) in [(1, 1), (4, 4), (8, 8), (16, 16), (64, 8)] {
+                    for (dx, dz) in [(0, 0), (-w, 0), (3, -w), (w / 2, w / 2)] {
+                        let (x0, z0) = (px + dx, pz + dz);
+                        let columns = || WorldGen::sample_columns(x0, z0, w, n);
+                        let of = |f: &dyn Fn(Column) -> i32| {
+                            let all = columns().map(|(x, z)| f(gen.column(x, z)));
+                            all.max().expect("a cell covers a column")
+                        };
+                        let want = of(&|c| c.top);
+                        let got = gen.highest_top_sampled(x0, z0, w, n);
+                        assert_eq!(
+                            got, want,
+                            "{name}: {w} blocks from ({x0}, {z0}), {n} a side"
+                        );
+                        assert!(w != n || gen.cell_envelope(x0, z0, w) == want);
+                        cells += 1;
+                        carved += (of(&|c| c.surface) > want) as u32;
+                    }
+                }
+            }
+        }
+        assert!(
+            carved > 50,
+            "the highest column was carved in only {carved} of {cells} cells"
         );
     }
 

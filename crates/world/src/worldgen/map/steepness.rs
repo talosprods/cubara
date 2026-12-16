@@ -94,6 +94,10 @@ pub trait Steepness: Send + Sync {
     fn allows_basin(&self, near: &Self::Near, x: f64, z: f64) -> bool;
 }
 
+/// The map level from which on the land has its rock layers (§12.15): nodes and
+/// fits of the coarser levels know nothing of them.
+pub const ROCK_FROM: usize = 2;
+
 /// How much of the spacing of the level above a finer level's river climbs above
 /// the coarser line it starts from, at most (a finer climb starts at a line of
 /// the coarser level, at most about 0.7 spacing away). Chosen, not derived:
@@ -559,7 +563,7 @@ impl Steepness for RangeSteepness {
         let r = self.relief(near, x, z);
         let steep = Self::steep_of(level, coast, r);
         match self.rock {
-            Some(ref stack) if level >= 2 => {
+            Some(ref stack) if level >= ROCK_FROM => {
                 let (fac, throw) = fault(self.seed, x, z, super::SPACING[level]);
                 // (The proof stack leaves the steepness alone: it proves the
                 // machinery, and a fault's factor is not machinery.)
@@ -577,7 +581,7 @@ impl Steepness for RangeSteepness {
 
     fn tilt(&self, near: &RangeNear, level: usize, x: f64, z: f64) -> i32 {
         match self.rock {
-            Some(_) if level >= 2 => {
+            Some(_) if level >= ROCK_FROM => {
                 let fold = self.fold(near, level, x, z);
                 self.tilt_with_fold(near, level, x, z, fold)
             }
@@ -587,14 +591,14 @@ impl Steepness for RangeSteepness {
 
     fn fold(&self, near: &RangeNear, level: usize, x: f64, z: f64) -> f64 {
         match self.rock {
-            Some(_) if level >= 2 => self.fold_of(x, z, self.relief(near, x, z)),
+            Some(_) if level >= ROCK_FROM => self.fold_of(x, z, self.relief(near, x, z)),
             _ => 0.0,
         }
     }
 
     fn tilt_with_fold(&self, _near: &RangeNear, level: usize, x: f64, z: f64, fold: f64) -> i32 {
         match self.rock {
-            Some(_) if level >= 2 => {
+            Some(_) if level >= ROCK_FROM => {
                 let throw = if self.parts.1 {
                     fault(self.seed, x, z, super::SPACING[level]).1
                 } else {
