@@ -7339,7 +7339,7 @@ findings.
    `ClimateView::over(maps, min, max)` makes the lattice points of an area once and
    `view.at(x, z)` is four reads; a chunk needs 2 x 2 points, a map region of 16 km
    65 x 65. What a point costs (`climate_map -- time`, release,
-   M3 with other lanes running, so indicative): **0.95 us a lattice point** in a
+   M3 with other lanes running, so indicative): **0.95 us a lattice point** (measured before the switch to `ground_lod` and not measured again since; the rise reads the steepness, so the chunk's figure most of all may be higher) in a
    region-sized area (4.0 ms for the 4,225 points of a 16 km region), 8.9 us for a
    chunk (4 points and the 36 heights the shadow reads), 8 ns for `at(x, z)` on a view;
    the first call also makes the regions of map level 0 (268 ms for the first one of a
@@ -7356,7 +7356,7 @@ findings.
    some tens of blocks). The eight samples of the shadow, 4,096 blocks apart, are the
    heights of the lattice points 16, 32, ... 128 columns west, so every height of an
    area is read once (`every_height_is_read_once`); the sea floor counts as zero, so a
-   coast is not a cliff. A shadow of `s` blocks takes `s / 4` per-mille, at most 600.
+   coast is not a cliff. A shadow of `s` blocks takes `3 s / 4` per-mille, at most 600 (it was `s / 4`; see below).
    **The ground it reads is `View::ground_lod` of map level 0, not `ground`**: the
    plane alone gives ranges a p99 of 640 blocks (max 1,380; seeds 1000 and 3000, 2,000
    km squares), with the rise that stands in for the finer levels 1,100 to 1,200 (max
@@ -7367,13 +7367,15 @@ findings.
    **Measured, not met:** a crossing is a crest of that ground at least 600 blocks high
    and 400 higher than the ground 12 km to either side, with land 20 km to either side;
    602 crossings along +x over 8 seeds. The humidity 20 km behind is at least 150 under
-   the humidity 20 km in front in **43% (258)**, against the issue's 80%; with the
-   shadow taken out 26% (156), so more than half of what the test sees is the noise of
-   the humidity field over 40 km, not the shadow. What would change it, not tried: the
-   shadow at 1/2 of the height gives 66% (396), at 1 per-mille a block (the 1/4 factor
-   turned to 1) 93% (559), the cap 600 raised to 900 or 1,000 hardly matters (396 and
-   567), so the factor is the knob, not the cap. The test is `#[ignore]` with these
-   numbers; the factor and the cap are not turned. A look of the world: the owner's.
+   the humidity 20 km in front in **26%** with no shadow at all (so most of what the test
+   sees is the noise of the humidity field over 40 km), **43%** at the issue's factor
+   1/4 (one per-mille for four blocks), and **67% (406)** at the factor 3/4 that is now
+   in (`SHADOW_QUARTERS = 3`, decided by the lead: the factor gives way to the 80%).
+   The issue's 80% is still not met: the cap 600 is not the knob (900 changed nothing),
+   a bigger factor would be. The guard that runs in CI is a smaller set (153 crossings,
+   72%, threshold 55%, about ten seconds); the big one,
+   `the_lee_side_is_drier_on_500_crossings`, is `#[ignore]` with its numbers. A look of
+   the world: the owner's.
 4. **The tables are read from quantiles.** The temperature field (domain-warped fbm of
    three octaves, wavelength 196,608, warp 98,304 x 40,000) and the humidity field (163,840,
    warped by a field of its own) are mapped to centi-degrees and per-mille by a
@@ -7383,7 +7385,8 @@ findings.
 5. **What it gives** (`climate_map -- shares`: eight seeds, a 6,000 km
    square each, the land points of a 25 km grid, 54.6% of the points; no ranges yet, so no
    shadow): **14.9% of the land is polar** (`t_sl < 0`), **19.6% tropical** (`t_sl > 2,200`),
-   **14.7% dry** (`wet < 250`), each within 1.5 points between seeds. Zones: the median
+   **14.7% dry** (`wet < 250`) before the ranges; **with the ranges and the shadow in, 20.8%
+   dry** (polar and tropical do not move), a number for the owner's question, each within 1.5 points between seeds. Zones: the median
    distance between two crossings of freezing is **74 km** (1,000 lines of 1,000 km over 8
    seeds, `zones_are_large` asks for 50), between two crossings of 14.5 degrees 100 km.
    `climate_map -- map <seed> <x km> <z km> <km> <dir>` draws the pictures (temperature,

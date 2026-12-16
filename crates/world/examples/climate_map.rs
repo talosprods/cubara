@@ -138,19 +138,15 @@ fn land_points(seed: u64) -> Vec<(f64, f64)> {
 }
 
 fn shares() {
-    println!("seed   land%  polar%  tropical%  dry%   (shares of land points; no ranges yet, so no shadow)");
+    println!("seed   land%  polar%  tropical%  dry%   (shares of land points, ranges and rain shadow in)");
     let (mut sp, mut st, mut sd, mut n) = (0.0, 0.0, 0.0, 0.0);
     for seed in SEEDS {
         let maps = Maps::new(seed);
-        let near = NearSeas::over([-3_100_000, -3_100_000], [3_100_000, 3_100_000]);
-        let sampler = LandSampler::new(maps.land(), &near);
         let all = 240.0 * 240.0;
         let pts = land_points(seed);
-        let heights = maps.view(0, [-3_100_000, -3_100_000], [3_100_000, 3_100_000]);
         let (mut p, mut t, mut d) = (0, 0, 0);
         for &(x, z) in &pts {
-            let g = heights.ground(x as i32, z as i32);
-            let c = at_point(seed, x as i32, z as i32, sampler.sample(x, z).0, g, 0);
+            let c = cubara_world::climate::climate(&maps, x as i32, z as i32);
             p += (c.t_sl < 0) as i32;
             t += (c.t_sl > 2200) as i32;
             d += (c.wet < 250) as i32;

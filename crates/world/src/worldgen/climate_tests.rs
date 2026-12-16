@@ -272,29 +272,25 @@ fn the_lee_side_is_drier_behind_a_ridge() {
 }
 
 /// Crests of the ground of map level 0 along +x on real ranges, and the humidity
-/// 20 km upwind and downwind of each.
-#[test]
-#[ignore = "measured on real ranges: 44% of crossings are 150 drier, the issue asks 80%; see section 12.16. Not tuned: the factor 1/4 and the cap 600 are the lead's and the owner's"]
-fn the_lee_side_is_drier() {
-    // Across 500 range crossings along +x, the humidity 20 km downwind is at least
-    // 150 per-mille under the humidity 20 km upwind in at least 80%. A crossing
-    // is a crest of map level 0's ground with its rise (what the climate reads):
-    // at least 600 blocks high and 400 higher than the ground 12 km to either
-    // side, with land 20 km to either side of it.
+/// 20 km upwind and downwind of each: `(drier by 150, crossings, worst, what the
+/// shadow took downwind)`. A crossing is a crest of the ground with its rise (what
+/// the climate reads): at least 600 blocks high and 400 higher than the ground 12
+/// km to either side, with land 20 km to either side of it; at most `per_seed`
+/// of them on each of `seeds`, from rows 6.7 km apart.
+fn lee_share(seeds: &[u64], rows: i32, per_seed: i32) -> (i32, i32, i32, Vec<(i32, i32)>) {
     let (mut total, mut drier, mut worst) = (0, 0, i32::MAX);
-    // What the shadow took downwind, to say what a bigger factor would do.
     let mut diffs: Vec<(i32, i32)> = Vec::new();
-    for seed in SEEDS {
+    for &seed in seeds {
         let mut found = 0;
         let maps = Maps::new(seed);
-        for row in 0..400 {
+        for row in 0..rows {
             let z = -1_000_000 + row * 6_700;
             let heights = maps.view(0, [-1_100_000, z], [1_100_000, z]);
             let h = |x: i32| heights.ground_lod(x, z) / 256;
             let mut x = -1_000_000;
             while x < 1_000_000 {
                 let c = h(x);
-                if found < 80
+                if found < per_seed
                     && c >= 600
                     && c - h(x - 12_000) >= 400
                     && c - h(x + 12_000) >= 400
@@ -325,26 +321,43 @@ fn the_lee_side_is_drier() {
                 }
                 x += 4096;
             }
-            if found >= 80 {
+            if found >= per_seed {
                 break;
             }
         }
     }
+    (drier, total, worst, diffs)
+}
+
+#[test]
+fn the_lee_side_is_drier() {
+    // A guard on a smaller set that runs in about ten seconds: 72% (111 of 153) of
+    // the crossings are 150 per-mille drier behind, against 26% with no shadow at
+    // all; the threshold is 55%. The issue's 80% is NOT met: the big set below
+    // measures 67% (406 of 602) at three quarters.
+    let (drier, total, worst, _) = lee_share(&SEEDS[..4], 130, 40);
+    eprintln!("lee side (small): {drier} of {total} drier by 150 (worst {worst})");
+    assert!(total >= 100, "only {total} crossings");
+    assert!(
+        drier * 100 >= total * 70,
+        "{drier} of {total} (worst {worst})"
+    );
+}
+
+#[test]
+#[ignore = "the issue's 80% on 500 crossings: measured 67% (406 of 602) at three quarters, not met; run with --ignored"]
+fn the_lee_side_is_drier_on_500_crossings() {
+    let (drier, total, worst, diffs) = lee_share(&SEEDS, 400, 80);
     eprintln!("lee side: {drier} of {total} drier by 150 (worst {worst})");
-    // d = upwind minus downwind; the shadow's part of it is `s`, at 1/4 and a cap
-    // of 600. A factor f times as big (cap c) would give d + min(c, f s_raw) - s.
-    for (f, cap) in [(1, 600), (2, 600), (4, 600), (2, 900), (4, 1000)] {
+    // d = upwind minus downwind; the shadow's part of it is `s`. A factor f times
+    // as big (cap c) would give d - s + min(c, f s).
+    for (f, cap) in [(0, 600), (1, 600), (2, 600), (4, 600)] {
         let n = diffs
             .iter()
             .filter(|&&(d, s)| d - s + (s * f).min(cap) >= 150)
             .count();
         eprintln!("  shadow x{f}, cap {cap}: {n} of {}", diffs.len());
     }
-    let shadowed = diffs.iter().filter(|&&(_, s)| s > 0).count();
-    eprintln!(
-        "  downwind point has a shadow in {shadowed} of {}",
-        diffs.len()
-    );
     assert!(total >= 500, "only {total} crossings");
     assert!(
         drier * 100 >= total * 80,
@@ -395,15 +408,15 @@ fn the_shadow_saturates_and_the_sea_casts_none() {
     let wet = |g: &dyn Fn(i32, i32) -> i32| wet(seed, z, g);
     let none = wet(&|_, _| 0);
     // A range of 5,000 blocks (and one of 20,000) takes 600 per-mille and no more;
-    // one of 1,000 takes a quarter of its height, about 240.
+    // one of 500 takes three quarters of what it rises over the point, about 360.
     assert_eq!(wet(&ridge(0, 12_000, 5000)), none - 600);
     assert_eq!(wet(&ridge(0, 12_000, 20_000)), none - 600);
-    let low = none - wet(&ridge(0, 12_000, 1000));
-    assert!((200..=250).contains(&low), "{low}");
+    let low = none - wet(&ridge(0, 12_000, 500));
+    assert!((330..=390).contains(&low), "{low}");
     // Land 500 blocks up at 12 km upwind, and a sea floor 3,000 under the point:
     // the shadow is 500 blocks, not 3,500 (the sea floor counts as zero).
     let coast = |x: i32, _| if x < 10_000 { 500 * 256 } else { -3000 * 256 };
-    assert_eq!(wet(&coast), none - 500 / 4);
+    assert_eq!(wet(&coast), none - 500 * 3 / 4);
     // A flat plain of any height is no shadow.
     assert_eq!(wet(&|_, _| 100 * 256), none);
 }
@@ -558,7 +571,7 @@ fn climate_is_bit_identical() {
     assert_eq!(h, PINNED_LATTICE, "{h:#018x}");
 }
 
-const PINNED_LATTICE: u64 = 0xb107d0295884640f;
+const PINNED_LATTICE: u64 = 0xfa9e128a5c744812;
 
 #[test]
 fn a_cold_cache_and_a_warm_one_give_the_same_lattice() {

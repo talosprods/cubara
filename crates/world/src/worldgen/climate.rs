@@ -42,6 +42,14 @@ pub const LATTICE: i32 = 256;
 /// are lattice points themselves and every height is read once.
 const SHADOW_STEP: i32 = 4096;
 const SHADOW_STEPS: i32 = 8;
+/// How many quarters of a per-mille one block of shadow takes (3: three per-mille
+/// for every four blocks). Measured on real ranges (602 crests along +x, 8 seeds;
+/// a crest counts as drier behind when the humidity 20 km behind is 150 under the
+/// one 20 km in front): 26% with no shadow at all, 43% at 1 quarter, 66% at 2,
+/// **67% at 3**, 93% at 4 (the 2 and the 4 estimated from the 1 and the 3; see
+/// section 12.16). The issue asks for 80%: not met. Chosen, not derived;
+/// PROVISIONAL: how strong the rain shadow is, the owner's.
+const SHADOW_QUARTERS: i32 = 3;
 const SHADOW_STEP_LATTICE: i64 = (SHADOW_STEP / LATTICE) as i64;
 
 /// The wavelength of the temperature field, in blocks (chosen, not derived: the
@@ -222,9 +230,9 @@ pub fn at_point(seed: u64, x: i32, z: i32, c: f64, ground: i32, shadow: i32) -> 
     let mut wet = round(table(&W_TABLE, w_field(seed, fx, fz)));
     // Near coasts, and over the sea, it is wetter.
     wet += round(200.0 * (1.0 - smoothstep(0.0, 0.2, c)));
-    // The rain shadow: wind from -x, so a range dries the land behind it. One
+    // The rain shadow: wind from -x, so a range dries the land behind it. Three
     // per-mille for every four blocks the range is higher, at most 600.
-    wet -= (shadow / (4 * 256)).min(600);
+    wet -= (shadow * SHADOW_QUARTERS / (4 * 256)).min(600);
     let wet = wet.clamp(0, 1000);
 
     let above = ground.max(0) as f64 / 256.0;
