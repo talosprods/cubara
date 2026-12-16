@@ -763,7 +763,10 @@ fn a_column_over_made_regions_makes_none() {
     assert_eq!(maps.made_by_others(), 0, "columns over made regions");
     // A column far outside what was wanted has to make its own.
     maps.ground(900_000, 900_000);
-    assert!(maps.made_by_others() > 0, "the counter sees one made in place");
+    assert!(
+        maps.made_by_others() > 0,
+        "the counter sees one made in place"
+    );
 }
 
 /// #350 decision 5: a worker calls `prepare` before it starts, and what it then
@@ -774,7 +777,10 @@ fn a_worker_prepares_what_its_job_reads() {
     let maps = Maps::new(12);
     let (min, max) = ([5_000, -3_000], [5_300, -2_700]);
     maps.follow([5_100.0, -2_900.0], [1.0, 0.0], 6_000.0);
-    assert!(!maps.ready(min, max, 8), "nothing is made before the worker");
+    assert!(
+        !maps.ready(min, max, 8),
+        "nothing is made before the worker"
+    );
     maps.prepare(min, max, 8);
     assert!(maps.ready(min, max, 8));
     assert_eq!(maps.made_by_others(), 0, "a worker's regions are its own");
@@ -799,9 +805,15 @@ fn the_list_follows_the_eye_by_level_3_regions() {
     maps.follow([10.0, 10.0], [0.0, 0.0], 3_000.0);
     let first = maps.current_list().expect("a list");
     maps.follow([900.0, 1_000.0], [0.0, 0.0], 3_000.0);
-    assert!(Arc::ptr_eq(&first, &maps.current_list().unwrap()), "same region: same list");
+    assert!(
+        Arc::ptr_eq(&first, &maps.current_list().unwrap()),
+        "same region: same list"
+    );
     maps.follow([5_000.0, 10.0], [0.0, 0.0], 3_000.0);
-    assert!(!Arc::ptr_eq(&first, &maps.current_list().unwrap()), "left the region");
+    assert!(
+        !Arc::ptr_eq(&first, &maps.current_list().unwrap()),
+        "left the region"
+    );
 }
 
 #[test]

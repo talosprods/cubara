@@ -720,9 +720,11 @@ impl WorldGen {
             return self.clone();
         }
         let s = map::maps::LATTICE;
-        let view = self
-            .maps
-            .view(3, [min[0] - s, min[1] - s], [max[0] + 2 * s, max[1] + 2 * s]);
+        let view = self.maps.view(
+            3,
+            [min[0] - s, min[1] - s],
+            [max[0] + 2 * s, max[1] + 2 * s],
+        );
         let tile = view.tile(min, max);
         WorldGen {
             seed: self.seed,
@@ -2244,7 +2246,10 @@ impl WorldGen {
         const APRON: usize = Chunk::SIZE + 2;
         let gen = self.tiled(
             [origin[0] - 1, origin[2] - 1],
-            [origin[0] + Chunk::SIZE as i32, origin[2] + Chunk::SIZE as i32],
+            [
+                origin[0] + Chunk::SIZE as i32,
+                origin[2] + Chunk::SIZE as i32,
+            ],
         );
         let this = &gen;
         let reaches_water = origin[1] <= HIGHEST_WATER;
@@ -2424,7 +2429,11 @@ mod tests {
         let tiled = gen.tiled([100, -200], [180, -120]);
         for z in (-230..-90).step_by(7) {
             for x in (70..210).step_by(5) {
-                assert_eq!(tiled.surface_height(x, z), gen.surface_height(x, z), "{x},{z}");
+                assert_eq!(
+                    tiled.surface_height(x, z),
+                    gen.surface_height(x, z),
+                    "{x},{z}"
+                );
             }
         }
     }
@@ -2435,10 +2444,7 @@ mod tests {
     fn a_chunk_makes_at_most_49_fits_for_its_apron() {
         let gen = WorldGen::new(5);
         for origin in [(0, 0), (16, -32), (-48, 160), (1600, 3200)] {
-            let t = gen.tiled(
-                [origin.0 - 1, origin.1 - 1],
-                [origin.0 + 16, origin.1 + 16],
-            );
+            let t = gen.tiled([origin.0 - 1, origin.1 - 1], [origin.0 + 16, origin.1 + 16]);
             assert_eq!(t.tile_fits(), Some(49), "{origin:?}");
         }
     }
@@ -4417,7 +4423,10 @@ mod tests {
                 }
             }
         }
-        panic!("only {} coast chunks within 40 chunks of the shore", found.len());
+        panic!(
+            "only {} coast chunks within 40 chunks of the shore",
+            found.len()
+        );
     }
 
     /// **Nothing grows under water** (the owner's rule, #350): 2,000 sea
@@ -4457,7 +4466,10 @@ mod tests {
                 wet += 1;
             }
             assert_eq!(wet, 2000, "seed {seed:#x}: too little sea near the shore");
-            assert!(dry_with_grass > 50, "seed {seed:#x}: no grass on the land beside");
+            assert!(
+                dry_with_grass > 50,
+                "seed {seed:#x}: no grass on the land beside"
+            );
         }
     }
 

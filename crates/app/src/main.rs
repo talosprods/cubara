@@ -746,11 +746,13 @@ impl ApplicationHandler for App {
             threads,
         )
         .with_rings(self.rings);
-        let far =
+        let mut far =
             far_streaming::FarStreaming::new(self.game.world().seed(), self.settings.far, threads)
                 .with_maps(Arc::clone(self.game.world().maps()))
                 .with_quad_scale(self.far_quad_scale)
                 .with_trees(streaming.blocks());
+        // The idle mesh workers make far patches too (cold start).
+        far.lend_helpers(streaming.help_offers());
         // The far terrain's own trees (issue #433 item 1), unless `--far-trees
         // off` asks for the same commit's bare far ground.
         self.far = Some(if self.no_far_trees {

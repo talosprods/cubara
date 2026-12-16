@@ -1998,6 +1998,12 @@ impl NodeStreaming {
         self.update_lapped(renderer, world, eye, &mut ());
     }
 
+    /// How others offer the mesh workers background work when they have no
+    /// node to mesh ([`FarStreaming::lend_helpers`](crate::far_streaming::FarStreaming::lend_helpers)).
+    pub fn help_offers(&self) -> cubara_world::mesh::HelpOffers {
+        self.mesh_pool.help_offers()
+    }
+
     /// [`update`](Self::update), telling `laps` where its work went as it
     /// goes (issue #454): the search answers applied, the meshes taken, the
     /// held nodes let go -- and how many of each. Still no clock in here:

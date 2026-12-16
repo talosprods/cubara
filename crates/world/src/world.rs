@@ -475,8 +475,11 @@ impl WorldSnapshot {
         const AROUND: i32 = 64;
         let [x, _, z] = node.world_origin();
         let w = 16 * node.extent_chunks();
-        self.worldgen
-            .prepare([x - AROUND, z - AROUND], [x + w + AROUND, z + w + AROUND], 8);
+        self.worldgen.prepare(
+            [x - AROUND, z - AROUND],
+            [x + w + AROUND, z + w + AROUND],
+            8,
+        );
     }
 
     /// **This snapshot for one node's job**: its ground fitted once for
@@ -492,9 +495,10 @@ impl WorldSnapshot {
         let side = 16 * w;
         let around = (crate::morph::PAD + 3) * w + 16;
         WorldSnapshot {
-            worldgen: self
-                .worldgen
-                .tiled([x - around, z - around], [x + side + around, z + side + around]),
+            worldgen: self.worldgen.tiled(
+                [x - around, z - around],
+                [x + side + around, z + side + around],
+            ),
             edits: Arc::clone(&self.edits),
         }
     }
@@ -706,10 +710,8 @@ impl WorldSnapshot {
             .maps()
             .surface_bound([o[0], o[2]], [o[0] + size - 1, o[2] + size - 1])
             .1;
-        let top = WorldGen::highest_generated_over(
-            crate::SEA_LEVEL + ground.div_euclid(256) + 1,
-            blocks,
-        );
+        let top =
+            WorldGen::highest_generated_over(crate::SEA_LEVEL + ground.div_euclid(256) + 1, blocks);
         if o[1] <= top {
             return false;
         }
@@ -1426,7 +1428,9 @@ mod tests {
         for cz in -4..4 {
             for cx in -4..4 {
                 // The chunks a tree can stand in: round the ground of this column.
-                let sy = world.surface_height(cx * 16 + 8, cz * 16 + 8).div_euclid(16);
+                let sy = world
+                    .surface_height(cx * 16 + 8, cz * 16 + 8)
+                    .div_euclid(16);
                 for cy in sy - 1..=sy + 2 {
                     let cc = ChunkCoord::new(cx, cy, cz);
                     let chunk = world.unedited_chunk(cc, blocks);

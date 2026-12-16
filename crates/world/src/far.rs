@@ -206,10 +206,7 @@ pub fn maps_bound(gen: &WorldGen) -> impl Fn(PatchKey) -> Bound + '_ {
         // Every water today stands at the sea level; basins with their own
         // level (#353) must feed this number.
         let lowest_water = f64::from(crate::SEA_LEVEL - 1);
-        Some((
-            (blocks(lo, 0) + pit).max(lowest_water),
-            blocks(hi, 2),
-        ))
+        Some(((blocks(lo, 0) + pit).max(lowest_water), blocks(hi, 2)))
     }
 }
 
@@ -1722,7 +1719,9 @@ pub(crate) mod tests {
             let (s0, v0) = (maps.single_reads(), maps.views_opened());
             let patch_gen = patch_gen(&gen, key);
             if key.quad() <= 16 {
-                let fits = patch_gen.tile_fits().expect("a dense patch is read from a tile");
+                let fits = patch_gen
+                    .tile_fits()
+                    .expect("a dense patch is read from a tile");
                 let (min, max) = patch_area(key);
                 let side = ((max[0] - min[0]) / 4 + 4) as usize;
                 assert!(fits <= side * side, "level {level}: {fits} fits");
@@ -1749,15 +1748,30 @@ pub(crate) mod tests {
         for q in [32i64, 64, 128, 256, 512, 1024, 2048, 4096] {
             let sp = SPACING[lod_level(q as i32)] as i64;
             let cells = (q / sp).clamp(1, 4);
-            for (name, per) in [("one a cell", cells), ("one a two cells", (cells / 2).max(1)), ("the rule", footprint_samples(q))] {
+            for (name, per) in [
+                ("one a cell", cells),
+                ("one a two cells", (cells / 2).max(1)),
+                ("the rule", footprint_samples(q)),
+            ] {
                 let mut errs: Vec<f64> = Vec::new();
                 for (_, px, pz) in places {
                     let area = [px as i32 - 2048, pz as i32 - 2048];
-                    gen.maps().prepare(area, [area[0] + 4 * q as i32 + 4096, area[1] + 4 * q as i32 + 4096], q as i32);
-                    let g = gen.lod(q as i32, [area[0], area[1]], [area[0] + 20 * q as i32, area[1] + 20 * q as i32]);
+                    gen.maps().prepare(
+                        area,
+                        [area[0] + 4 * q as i32 + 4096, area[1] + 4 * q as i32 + 4096],
+                        q as i32,
+                    );
+                    let g = gen.lod(
+                        q as i32,
+                        [area[0], area[1]],
+                        [area[0] + 20 * q as i32, area[1] + 20 * q as i32],
+                    );
                     for j in 0..12 {
                         for i in 0..12 {
-                            let (x, z) = (area[0] as i64 + 4 * q + i * q, area[1] as i64 + 4 * q + j * q);
+                            let (x, z) = (
+                                area[0] as i64 + 4 * q + i * q,
+                                area[1] as i64 + 4 * q + j * q,
+                            );
                             let a = footprint_mean_with(&g, x, z, q, q.clamp(1, FOOTPRINT_SAMPLES));
                             let b = footprint_mean_with(&g, x, z, q, per);
                             errs.push(f64::from((a - b).abs()));
@@ -1838,8 +1852,16 @@ pub(crate) mod tests {
         let eye = eye.expect("open sea within 100 km of the shore");
         let sea_y = f64::from(crate::SEA_LEVEL);
         let hole = Hole {
-            min: [f64::from(eye[0]) - 1024.0, sea_y - 1024.0, f64::from(eye[1]) - 1024.0],
-            max: [f64::from(eye[0]) + 1024.0, sea_y + 1024.0, f64::from(eye[1]) + 1024.0],
+            min: [
+                f64::from(eye[0]) - 1024.0,
+                sea_y - 1024.0,
+                f64::from(eye[1]) - 1024.0,
+            ],
+            max: [
+                f64::from(eye[0]) + 1024.0,
+                sea_y + 1024.0,
+                f64::from(eye[1]) + 1024.0,
+            ],
         };
         // Make the regions the walk will look up, as the workers do.
         for a in (-4096..4096).step_by(256) {
@@ -1852,7 +1874,10 @@ pub(crate) mod tests {
         let sel = select_walk_bounded(
             &FarView {
                 hole: Some(hole),
-                ..view([f64::from(eye[0]), sea_y + 60.0, f64::from(eye[1])], 20_000.0)
+                ..view(
+                    [f64::from(eye[0]), sea_y + 60.0, f64::from(eye[1])],
+                    20_000.0,
+                )
             },
             |_| None,
             &bound,

@@ -53,9 +53,7 @@ use cubara_sim::REACH;
 /// [`Server::within_reach`].
 const HALF_DIAGONAL: f32 = 0.866_025_4;
 use cubara_voxel::{BlockId, DropRule, FixedVec3, Interact, ItemId, ItemStack, ItemState};
-use cubara_world::{
-    ChunkState, Furnace, SmeltCtx, TerrainBlocks, TimedProcess, World, SEA_LEVEL,
-};
+use cubara_world::{ChunkState, Furnace, SmeltCtx, TerrainBlocks, TimedProcess, World, SEA_LEVEL};
 
 /// Everything the simulation is authoritative about.
 ///

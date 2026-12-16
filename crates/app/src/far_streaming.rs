@@ -8,8 +8,8 @@
 //! drawn while any patch covering the same ground is still being generated.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::mpsc::Receiver;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex};
 
 use cubara_render::aggregate::Materials;
@@ -940,6 +940,8 @@ struct Pool {
     /// What the mesh workers help with ([`Pool::with_helpers`]).
     help: Arc<HelpState>,
     helpers: Option<(cubara_world::mesh::HelpOffers, cubara_world::mesh::HelpHook)>,
+    /// Each patch is generated this many times ([`Pool::new`]).
+    slow: u32,
 }
 
 impl Pool {
@@ -959,6 +961,8 @@ impl Pool {
             active: std::sync::atomic::AtomicUsize::new(0),
             max: std::sync::atomic::AtomicUsize::new(0),
             offered: std::sync::atomic::AtomicBool::new(false),
+            helped: std::sync::atomic::AtomicUsize::new(0),
+            peak: std::sync::atomic::AtomicUsize::new(0),
         });
         let _workers = (0..workers)
             .map(|_| {
@@ -986,42 +990,53 @@ impl Pool {
             _workers,
             help,
             helpers: None,
+            slow,
         }
     }
 
     /// **Let idle mesh workers take jobs from this pool's queue**, nearest
     /// first like its own worker, and never more than all but one of them at
     /// once: after the near ring stands, five mesh workers would otherwise do
-    /// nothing while one far worker has hundreds of patches. In a flight,
-    /// where near jobs always wait, they never get to.
-    fn with_helpers(mut self, offers: cubara_world::mesh::HelpOffers, slow: u32) -> Self {
+    /// nothing while one far worker has hundreds of patches. A helper looks
+    /// for a waiting job of the mesh pool after every patch (a mesh job, or
+    /// the offer to make the regions of the eye's list), so neither waits
+    /// for more than one patch. In a flight, where near jobs always wait, they never get to.
+    fn with_helpers(&mut self, offers: cubara_world::mesh::HelpOffers) {
         let max = offers.workers().saturating_sub(1);
         if max == 0 {
-            return self;
+            return;
         }
         self.help.max.store(max, Ordering::Relaxed);
-        let (queues, help) = (Arc::clone(&self.queues), Arc::clone(&self.help));
+        let (queues, help, slow) = (Arc::clone(&self.queues), Arc::clone(&self.help), self.slow);
         let (done, enveloped) = (self.done_tx.clone(), self.enveloped_tx.clone());
         let hook: cubara_world::mesh::HelpHook = Arc::new(move || {
-            if help.active.fetch_add(1, Ordering::AcqRel) >= help.max.load(Ordering::Relaxed) {
+            let now = help.active.fetch_add(1, Ordering::AcqRel) + 1;
+            if now > help.max.load(Ordering::Relaxed) {
                 help.active.fetch_sub(1, Ordering::AcqRel);
                 return false;
             }
+            help.peak.fetch_max(now, Ordering::Relaxed);
             let did = match try_job(&queues) {
                 Some(work) => {
                     run_work(work, slow, &done, &enveloped);
+                    help.helped.fetch_add(1, Ordering::Relaxed);
                     true
                 }
                 None => {
+                    // Offered again by the next ask; one that came in between
+                    // is not lost.
                     help.offered.store(false, Ordering::Release);
-                    false
+                    let waits = {
+                        let q = queues.0.lock().expect("far queues");
+                        !q.envelopes.is_empty() || !q.now.is_empty() || !q.ahead.is_empty()
+                    };
+                    waits && !help.offered.swap(true, Ordering::AcqRel)
                 }
             };
             help.active.fetch_sub(1, Ordering::AcqRel);
             did
         });
         self.helpers = Some((offers, hook));
-        self
     }
 
     /// Wake the helpers, unless a hook is out already.
@@ -1138,6 +1153,9 @@ struct HelpState {
     max: std::sync::atomic::AtomicUsize,
     /// A hook is out and has not yet found the queue empty: not offered again.
     offered: std::sync::atomic::AtomicBool,
+    /// Jobs done by helpers, and the most helpers at once (what a test reads).
+    helped: std::sync::atomic::AtomicUsize,
+    peak: std::sync::atomic::AtomicUsize,
 }
 
 /// A worker's next job: an envelope to work out, else the oldest urgent
@@ -1896,6 +1914,14 @@ impl FarStreaming {
         }
     }
 
+    /// **Let the mesh pool's idle workers generate patches too** (the
+    /// pool's [`help_offers`](cubara_world::mesh::MeshPool::help_offers)):
+    /// the one far thread has hundreds of patches to make at the start while
+    /// the mesh workers have nothing to mesh once the near ground stands.
+    pub fn lend_helpers(&mut self, offers: cubara_world::mesh::HelpOffers) {
+        self.pool.with_helpers(offers);
+    }
+
     /// The trees of the patches the renderer was handed and still draws:
     /// what it must hold (`far_trees`'s test of the wiring).
     #[cfg(test)]
@@ -2527,6 +2553,45 @@ mod tests {
             "a finest patch with no trees tells nothing"
         );
         assert_eq!(trees, patch_trees(&gen, key, blocks));
+    }
+
+    /// **Idle mesh workers generate far patches** (part A of the cold start):
+    /// with a far pool of one thread and a mesh pool beside it, the patches
+    /// asked for are made by the helpers too (never more than all but one
+    /// of the mesh workers at once), each exactly once, and what they hand
+    /// over is what the far worker would have.
+    #[test]
+    fn idle_mesh_workers_generate_far_patches() {
+        for mesh_workers in [2usize, 4] {
+            let mesh = cubara_world::mesh::MeshPool::new(mesh_workers, 1);
+            let mut pool = Pool::new(1, 1);
+            pool.with_helpers(mesh.help_offers());
+            let gen = WorldGen::new(7);
+            let keys: Vec<PatchKey> = (0..40).map(|i| PatchKey::new(3, i, 0)).collect();
+            for key in &keys {
+                pool.ask((1, gen.clone(), *key, None, None), Urgency::Now);
+            }
+            let mut got = HashSet::new();
+            for _ in &keys {
+                let (_, patch, _, _) = pool
+                    .done
+                    .recv_timeout(std::time::Duration::from_secs(120))
+                    .expect("a patch from the pool");
+                assert!(got.insert(patch.key), "{:?} made twice", patch.key);
+            }
+            assert_eq!(got.len(), keys.len());
+            assert!(
+                pool.done.try_recv().is_err(),
+                "a patch came twice"
+            );
+            let helped = pool.help.helped.load(Ordering::Relaxed);
+            let peak = pool.help.peak.load(Ordering::Relaxed);
+            assert!(helped > 0, "{mesh_workers} mesh workers made no patch");
+            assert!(
+                (1..mesh_workers).contains(&peak),
+                "{peak} helpers at once of {mesh_workers} mesh workers"
+            );
+        }
     }
 
     /// The uploads made ready follow the plan: kept while it holds the

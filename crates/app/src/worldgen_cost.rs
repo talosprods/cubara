@@ -566,18 +566,19 @@ mod tests {
         use cubara_voxel::ChunkCoord;
         let registry = cubara_render::load_registry();
         let blocks = cubara_world::TerrainBlocks::from_registry(&registry);
-        let textures: Vec<String> = registry.texture_names().into_iter().map(str::to_string).collect();
+        let textures: Vec<String> = registry
+            .texture_names()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
         let layer_of = |name: &str| textures.iter().position(|t| t == name).unwrap() as u32;
         let world = cubara_world::World::new();
         let snap = world.snapshot();
         let maps = world.maps().clone();
         maps.follow([0.0, 0.0], [0.0, 0.0], 30_000.0);
         let eye = ChunkCoord::new(0, 48, 0);
-        let all = cubara_world::node::desired_nodes_3d(
-            eye,
-            2,
-            cubara_world::node::DEFAULT_RING_SCHEDULE,
-        );
+        let all =
+            cubara_world::node::desired_nodes_3d(eye, 2, cubara_world::node::DEFAULT_RING_SCHEDULE);
         for level in 0..=5u32 {
             let mut of: Vec<NodeKey> = all.iter().copied().filter(|n| n.level == level).collect();
             let step = (of.len() / 8).max(1);
@@ -649,7 +650,10 @@ mod tests {
         for q in [8i32, 64, 512, 4096] {
             let side = 256;
             let step = (q / 4).max(1);
-            let (min, max) = ([-60_000, -60_000], [-60_000 + side * step, -60_000 + side * step]);
+            let (min, max) = (
+                [-60_000, -60_000],
+                [-60_000 + side * step, -60_000 + side * step],
+            );
             maps.prepare(min, max, q);
             let view = maps.view_lod(q, min, max);
             let t = Instant::now();
@@ -670,7 +674,9 @@ mod tests {
             let t = Instant::now();
             for j in 0..side {
                 for i in 0..side {
-                    sum += maps.land_field(f64::from(min[0] + i * step), f64::from(min[1] + j * step)).0 as i64;
+                    sum += maps
+                        .land_field(f64::from(min[0] + i * step), f64::from(min[1] + j * step))
+                        .0 as i64;
                 }
             }
             let land = t.elapsed().as_secs_f64() * 1e9 / f64::from(side * side);

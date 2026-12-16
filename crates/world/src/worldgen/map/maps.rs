@@ -470,7 +470,11 @@ impl Maps {
     /// The list [`follow`](Self::follow) keeps (a test reads it).
     #[cfg(test)]
     pub(crate) fn current_list(&self) -> Option<Arc<Wanted>> {
-        self.current.read().unwrap().as_ref().map(|(_, w)| Arc::clone(w))
+        self.current
+            .read()
+            .unwrap()
+            .as_ref()
+            .map(|(_, w)| Arc::clone(w))
     }
 
     /// **What a worker calls before it starts a node or a patch**: make the

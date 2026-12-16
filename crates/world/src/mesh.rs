@@ -1166,7 +1166,8 @@ impl MeshPool {
                                     // patches), nearest first, until it is done or a mesh
                                     // job is waiting: no timer, an offer wakes the workers.
                                     while hook() {
-                                        let next = jobs.try_lock().ok().and_then(|rx| rx.try_recv().ok());
+                                        let next =
+                                            jobs.try_lock().ok().and_then(|rx| rx.try_recv().ok());
                                         if next.is_some() {
                                             waiting = next;
                                             break;
@@ -1248,7 +1249,8 @@ impl MeshPool {
     /// never behind it for longer than one region.
     pub fn pump_regions(&self, maps: &Arc<crate::worldgen::map::maps::Maps>) {
         let maps = Arc::clone(maps);
-        self.help_offers().offer(&(Arc::new(move || maps.pump()) as HelpHook));
+        self.help_offers()
+            .offer(&(Arc::new(move || maps.pump()) as HelpHook));
     }
 
     /// A handle to offer [`HelpHook`]s with, for whoever has background work.
@@ -1950,7 +1952,10 @@ mod tests {
             let before = snap.maps().single_reads();
             let tiled_build = build_node(&snap, &registry, &layer_of, node, blocks);
             let singles = snap.maps().single_reads() - before;
-            assert_eq!(singles, 0, "level {level}: single-column reads in a node job");
+            assert_eq!(
+                singles, 0,
+                "level {level}: single-column reads in a node job"
+            );
             // The reference: the same job over the world as it is, read a column at a time.
             let parents = |p| parent_faces(&snap, &registry, &layer_of, p, blocks);
             let plain = build_node_in(&snap, &registry, &layer_of, node, blocks, &parents);
@@ -1985,7 +1990,10 @@ mod tests {
         pool.pump_regions(&maps);
         let start = std::time::Instant::now();
         while list.done() < list.keys().len() {
-            assert!(start.elapsed().as_secs() < 60, "the workers did not finish the list");
+            assert!(
+                start.elapsed().as_secs() < 60,
+                "the workers did not finish the list"
+            );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert_eq!(maps.made_by_others(), 0);
@@ -2532,6 +2540,57 @@ mod tests {
             .map(|g| g.mesh.triangle_count());
             assert_eq!(got.get(&n).copied().flatten(), expect, "mismatch at {n:?}");
         }
+    }
+
+    /// **A mesh job waits for at most one piece of help** (part A of the cold
+    /// start): a worker that is helping with something endless looks for a
+    /// waiting job after every call, takes it, and the node is meshed.
+    #[test]
+    fn a_mesh_job_waits_at_most_one_help_call() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let hook: HelpHook = {
+            let (calls, stop) = (Arc::clone(&calls), Arc::clone(&stop));
+            Arc::new(move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                !stop.load(Ordering::SeqCst)
+            })
+        };
+        let world = Arc::new(World::new().snapshot());
+        let registry = test_registry();
+        let mut pool = MeshPool::new(1, 1);
+        pool.help_offers().offer(&hook);
+        let start = std::time::Instant::now();
+        while calls.load(Ordering::SeqCst) < 2 {
+            assert!(start.elapsed().as_secs() < 10, "the worker never helped");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let before = calls.load(Ordering::SeqCst);
+        pool.request(
+            &world,
+            &registry,
+            &zero_layer(),
+            NodeKey::new(0, [0, 0, 0]),
+            TerrainBlocks::from_registry(&registry),
+        );
+        let mut done = false;
+        while !done {
+            assert!(
+                start.elapsed().as_secs() < 10,
+                "the node waited for the endless help"
+            );
+            done = !pool.poll().is_empty();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let after = calls.load(Ordering::SeqCst);
+        stop.store(true, Ordering::SeqCst);
+        assert!(
+            after - before <= 1,
+            "{} help calls started after the request",
+            after - before
+        );
     }
 
     /// The pool runs as many workers as its caller asked for, not a number

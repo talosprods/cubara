@@ -73,7 +73,10 @@ fn spawn_is_on_land() {
         let b = |f: cubara_voxel::Fixed| f.to_f32().floor() as i32;
         let (x, z) = (b(spawn.x), b(spawn.z));
         let column = s.world.column(x, z);
-        assert_eq!(column.water_top, None, "seed {seed}: spawn at ({x}, {z}) is wet");
+        assert_eq!(
+            column.water_top, None,
+            "seed {seed}: spawn at ({x}, {z}) is wet"
+        );
         assert!(
             column.surface >= cubara_world::SEA_LEVEL,
             "seed {seed}: spawn at ({x}, {z}) stands on a surface of {}",

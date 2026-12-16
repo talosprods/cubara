@@ -105,10 +105,7 @@ fn two_clients_in_one_world_leave_one_authoritative_state() {
     // same world -- and the hash is what says so, at one worker and at six.
     let mut b = server();
     let b_local = b.local.expect("a local client");
-    let b_second = add_player(
-        &mut b,
-        second_at,
-    );
+    let b_second = add_player(&mut b, second_at);
     assert_eq!(b_local, local, "the local id is not positional luck");
     assert_eq!(b_second, second, "the second id is not positional luck");
     b.break_at(a_block);
@@ -121,10 +118,7 @@ fn two_clients_in_one_world_leave_one_authoritative_state() {
     // script did not happen, and from one in which the second client is not
     // there. If it cannot, "the hashes agree" says nothing about two clients.
     let mut untouched = server();
-    add_player(
-        &mut untouched,
-        second_at,
-    );
+    add_player(&mut untouched, second_at);
     for _ in 0..20 {
         tick(&mut untouched, &PlayerInputs::default());
     }
@@ -138,10 +132,7 @@ fn two_clients_in_one_world_leave_one_authoritative_state() {
     // pockets the drops landed in differs. If the hash cannot see that,
     // players are not in it.
     let mut swapped = server();
-    let swapped_second = add_player(
-        &mut swapped,
-        second_at,
-    );
+    let swapped_second = add_player(&mut swapped, second_at);
     let _ = swapped_second;
     swapped.break_at(a_block);
     swapped.break_at(b_block);

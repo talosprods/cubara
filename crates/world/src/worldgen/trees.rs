@@ -161,7 +161,10 @@ impl WorldGen {
         let size = Chunk::SIZE as i32;
         let this = &self.tiled(
             [origin.x * size - w * size, origin.z * size - w * size],
-            [(origin.x + extent) * size + w * size, (origin.z + extent) * size + w * size],
+            [
+                (origin.x + extent) * size + w * size,
+                (origin.z + extent) * size + w * size,
+            ],
         );
         let mut out = Vec::new();
         for cz in origin.z..origin.z + extent {
