@@ -114,6 +114,13 @@ impl<S: Steepness> RegionBuilder<S> {
         &self.steep
     }
 
+    /// The node at node index `(x, z)` of `level`.
+    pub fn node(&mut self, level: usize, x: i64, z: i64) -> MapNode {
+        let r = REGION_NODES as i64;
+        let region = self.region(level, x.div_euclid(r), z.div_euclid(r));
+        region.grid.nodes[(z.rem_euclid(r) * r + x.rem_euclid(r)) as usize]
+    }
+
     /// Region `(rx, rz)` of `level`, made from its parents if not made yet.
     pub fn region(&mut self, level: usize, rx: i64, rz: i64) -> Arc<Region> {
         if let Some(r) = self.made.get(&(level, rx, rz)) {

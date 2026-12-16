@@ -88,17 +88,22 @@ impl Seeds {
                     };
                     river_line(env, w.level - 1, from, nd, z == up.main, LINE_STEPS, &mut pts);
                     id += 1;
-                    let mut prev = usize::MAX;
-                    for (iq, q) in pts.iter().enumerate() {
+                    let cell_of = |q: &LinePoint| {
                         let (cx, cz) = (
                             (q.x / sp).floor() as i64 - w.x0,
                             (q.z / sp).floor() as i64 - w.z0,
                         );
-                        let c = if cx >= 0 && cz >= 0 && cx < n as i64 && cz < n as i64 {
+                        if cx >= 0 && cz >= 0 && cx < n as i64 && cz < n as i64 {
                             cz as usize * n + cx as usize
                         } else {
                             usize::MAX
-                        };
+                        }
+                    };
+                    // The cell the line ends in: the next line begins there.
+                    let last_cell = cell_of(&pts[LINE_STEPS]);
+                    let mut prev = usize::MAX;
+                    for q in pts.iter() {
+                        let c = cell_of(q);
                         if c != prev && prev != usize::MAX && own[prev] == id && c != usize::MAX {
                             let (ex, ez) = (
                                 (c % n) as i64 - (prev % n) as i64,
@@ -109,11 +114,16 @@ impl Seeds {
                         if c != usize::MAX {
                             let k = (q.h << KEY_SHIFT) | q.s;
                             // Where one line ends the next begins with the same
-                            // height: the one that goes on keeps the cell.
+                            // height: the one that goes on keeps the cell. That
+                            // holds for every point of the ending line in its last
+                            // cell, not only its last point: the prototype let the
+                            // second-to-last point win a tie there, and the cell
+                            // was left without a way down whenever the line that
+                            // goes on had been drawn first.
                             if k < s.key[c]
                                 || (k == s.key[c]
                                     && q.a >= owner_area[c]
-                                    && (iq < LINE_STEPS || nd.flags & flag::END != 0))
+                                    && (c != last_cell || nd.flags & flag::END != 0))
                             {
                                 s.key[c] = k;
                                 owner_area[c] = q.a;
@@ -137,8 +147,125 @@ impl Seeds {
                 }
             }
         }
+        s.break_cycles(env.seed, w);
+        s.repair_dead_ends(env.seed, w);
         s.drop_orphaned_courses(env.seed, w, &came_in);
         s
+    }
+
+    /// Where two lines of equal height run along the same cells in opposite
+    /// directions (a flat course lying on the border of two cells, which happens
+    /// beside a basin's floor, where a whole course has been cut down to one
+    /// height), the cells would point at each other: a river that runs in a ring.
+    /// The cells of every such ring give up being seeds and are climbed like any
+    /// other node, which finds them a way down.
+    fn break_cycles(&mut self, seed: u64, w: &Window) {
+        let n = w.n;
+        let nn = n * n;
+        let to = |v: usize, d: u8| {
+            let (i, j) = ((v % n) as i64 + DX[d as usize], (v / n) as i64 + DZ[d as usize]);
+            if i < 0 || j < 0 || i >= n as i64 || j >= n as i64 {
+                None
+            } else {
+                Some(j as usize * n + i as usize)
+            }
+        };
+        // 0 not seen, 1 on the path being walked, 2 walked.
+        let mut state = vec![0u8; nn];
+        let mut path: Vec<usize> = Vec::new();
+        for start in 0..nn {
+            if self.key[start] == NO_KEY || state[start] != 0 {
+                continue;
+            }
+            path.clear();
+            let mut v = start;
+            loop {
+                if state[v] == 1 {
+                    let first = path.iter().position(|&c| c == v).unwrap_or(0);
+                    for k in first..path.len() {
+                        let c = path[k];
+                        self.reset_position(seed, w, c);
+                        self.key[c] = NO_KEY;
+                        self.dir[c] = NO_DIR;
+                        self.area[c] = 0;
+                        self.basin[c] = 0;
+                    }
+                    break;
+                }
+                if state[v] == 2 || self.key[v] == NO_KEY || self.dir[v] >= 8 {
+                    break;
+                }
+                state[v] = 1;
+                path.push(v);
+                match to(v, self.dir[v]) {
+                    Some(t) => v = t,
+                    None => break,
+                }
+            }
+            for &c in &path {
+                state[c] = 2;
+            }
+        }
+    }
+
+    /// A seeded cell that the river neither leaves nor ends in has no way down: its
+    /// line ran into a cell another line owns, on a flat course where every cell
+    /// is as low as the next. It runs on into the lowest seeded neighbour that
+    /// does not lead back to it (the course is flat, so any is as good as the
+    /// line's own); with none, it gives up being a seed and is climbed like any
+    /// other node.
+    fn repair_dead_ends(&mut self, seed: u64, w: &Window) {
+        let n = w.n;
+        let nn = n * n;
+        let to = |v: usize, d: u8| {
+            let (i, j) = ((v % n) as i64 + DX[d as usize], (v / n) as i64 + DZ[d as usize]);
+            if i < 0 || j < 0 || i >= n as i64 || j >= n as i64 {
+                None
+            } else {
+                Some(j as usize * n + i as usize)
+            }
+        };
+        for v in 0..nn {
+            if self.key[v] == NO_KEY || self.dir[v] < 8 || self.ended[v] != 0 {
+                continue;
+            }
+            let mut best: Option<(i64, usize, u8)> = None;
+            for d in 0..8u8 {
+                let Some(y) = to(v, d) else { continue };
+                if self.key[y] == NO_KEY || self.key[y] > self.key[v] {
+                    continue;
+                }
+                // Does the course from `y` lead back to `v`?
+                let (mut p, mut steps) = (y, 0);
+                let mut back = false;
+                while steps <= nn {
+                    if p == v {
+                        back = true;
+                        break;
+                    }
+                    if self.dir[p] >= 8 {
+                        break;
+                    }
+                    match to(p, self.dir[p]) {
+                        Some(t) if self.key[t] != NO_KEY => p = t,
+                        _ => break,
+                    }
+                    steps += 1;
+                }
+                if !back && best.map_or(true, |(k, i, _)| (self.key[y], y) < (k, i)) {
+                    best = Some((self.key[y], y, d));
+                }
+            }
+            match best {
+                Some((_, _, d)) => self.dir[v] = d,
+                None => {
+                    self.reset_position(seed, w, v);
+                    self.key[v] = NO_KEY;
+                    self.area[v] = 0;
+                    self.basin[v] = 0;
+                }
+            }
+        }
     }
 
     /// Where a line doubles back or is taken over by a lower one, the rest of it

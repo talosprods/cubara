@@ -13,6 +13,18 @@
 use super::hashing::lo01;
 use super::node::KEY_SHIFT;
 
+/// How far under the coarsest map's pass the deepening leaves the land alone, at
+/// most, in 1/256 block (and never more than half the basin's height over its
+/// base).
+///
+/// The rim is the lowest pass found on the coarsest map, at 16 km between
+/// nodes. The finer maps find lower ones: of about 700 basins on each of five
+/// seeds, 3 to 5 had a way in under the coarse rim on map level 1, by up to 9
+/// blocks, and up to a third of the basin's height. Chosen, not derived: with
+/// this allowance the lowest way in stays over the rim on every seed and on map
+/// levels 1 and 2 (`no_basin_floor_reaches_the_sea_below_its_rim`).
+pub const RIM_ALLOWANCE: i64 = 32 * 256;
+
 /// A closed basin of the coarsest map level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Basin {
@@ -20,7 +32,8 @@ pub struct Basin {
     pub id: u64,
     /// The height of its starting node, in 1/256 block, before deepening.
     pub base: i64,
-    /// The height of the lowest pass out of it, in 1/256 block.
+    /// The height under which the deepening works, in 1/256 block: the lowest pass
+    /// out of it that the coarsest map found, less [`RIM_ALLOWANCE`].
     pub rim: i64,
     /// The height the starting node is lowered to, in 1/256 block.
     pub floor: i64,
@@ -62,11 +75,16 @@ impl Basin {
         }
         let u = lo01(self.id >> 3);
         let want = -((50.0 + 350.0 * u * u) * 256.0) as i64;
-        self.floor = if self.rim - self.base < 6 * 256 {
+        let span = self.rim - self.base;
+        self.floor = if span < 6 * 256 {
             self.base
         } else {
-            want.max(self.rim - 7 * (self.rim - self.base)).min(self.base)
+            want.max(self.rim - 7 * span).min(self.base)
         };
+        // The rim the deepening leaves alone is lower than the pass the coarsest
+        // map found: a finer map has lower passes, and a way in under the rim
+        // would let the sea into the basin. See `RIM_ALLOWANCE`.
+        self.rim -= (span / 2).min(RIM_ALLOWANCE);
     }
 }
 

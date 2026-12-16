@@ -135,6 +135,14 @@ impl NodeGrid {
         r
     }
 
+    /// The height of node `v` in 1/256 block above sea level, **after** the
+    /// deepening of the basin it drains to: the height the land has.
+    pub fn height_256(&self, v: usize) -> i64 {
+        let n = &self.nodes[v];
+        let basin = (n.basin > 0).then(|| &self.basins[n.basin as usize - 1]);
+        super::basin::deepened_key_height(basin, n.key)
+    }
+
     /// The node at node indices `(x, z)` of this level, if inside the grid.
     pub fn get(&self, x: i64, z: i64) -> Option<&MapNode> {
         let (i, j) = (x - self.x0, z - self.z0);

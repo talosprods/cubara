@@ -24,6 +24,8 @@ use super::provisional::SEA_BIAS;
 const KM: f64 = 1000.0;
 /// One inland-sea candidate per cell of this many km.
 const CELL_KM: f64 = 196.0;
+/// The rule's disc, in steps of 16.4 km: about 180 km around the centre.
+const INLAND_DISC_STEPS: i64 = 11;
 /// Octave gain of the base field.
 const GAIN: f64 = 0.48;
 
@@ -34,6 +36,9 @@ const GAIN: f64 = 0.48;
 /// same). Each worker makes its own.
 pub struct LandField {
     seed: u64,
+    /// The rule's disc: how many 16.4 km steps (a circle of this many) must lie
+    /// on land around an inland sea's centre.
+    disc_steps: i64,
     inland: RefCell<BTreeMap<(i64, i64), Option<InlandSea>>>,
 }
 
@@ -47,8 +52,16 @@ pub struct InlandSea {
 
 impl LandField {
     pub fn new(seed: u64) -> Self {
+        Self::with_inland_disc(seed, INLAND_DISC_STEPS)
+    }
+
+    /// A field whose inland-sea rule asks for a disc of `steps` steps of 16.4 km
+    /// instead of the real 11 (about 180 km). The real rule almost never lets a
+    /// sea come up; a small disc is how a test forces one.
+    pub fn with_inland_disc(seed: u64, steps: i64) -> Self {
         Self {
             seed,
+            disc_steps: steps,
             inland: RefCell::new(BTreeMap::new()),
         }
     }
@@ -95,9 +108,10 @@ impl LandField {
             (j as f64 + 0.3 + 0.4 * hi01(h)) * CELL_KM,
         );
         let mut whole_disc_is_land = true;
-        'disc: for a in -11..=11i64 {
-            for b in -11..=11i64 {
-                if a * a + b * b <= 121
+        let steps = self.disc_steps;
+        'disc: for a in -steps..=steps {
+            for b in -steps..=steps {
+                if a * a + b * b <= steps * steps
                     && self.base(cx + a as f64 * 16.4, cz + b as f64 * 16.4, 5, true) < 0.0
                 {
                     whole_disc_is_land = false;

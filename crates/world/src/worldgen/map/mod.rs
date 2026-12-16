@@ -42,6 +42,7 @@
 //! frame.
 
 pub mod basin;
+pub mod check;
 pub mod climb;
 pub mod edges;
 pub mod gradient;
