@@ -178,6 +178,31 @@ pub fn surface_bounds() -> (f64, f64) {
     (lo as f64, hi as f64 + 1.0)
 }
 
+/// The box bound of a patch from the maps, **never making a region**
+/// ([`crate::map::maps::Maps::surface_bound_known`]): the ground of its square
+/// at its lowest (a pit floor included, [`WorldGen::column_top_range`]'s own
+/// allowance) to its highest, in blocks, the top face one above. `None` for a
+/// patch whose regions are not all made: the selection then uses the whole
+/// range, as it does for an error it does not know. For
+/// [`select_walk_bounded`].
+pub fn maps_bound(gen: &WorldGen) -> impl Fn(PatchKey) -> Bound + '_ {
+    move |key| {
+        let [ox, oz] = key.origin();
+        let last = key.size() - 1;
+        let (lo, hi) = gen.maps().surface_bound_known(
+            [ox as i32, oz as i32],
+            [(ox + last) as i32, (oz + last) as i32],
+        )?;
+        // How far under its surface a pit can take a column's top.
+        let pit = (WorldGen::surface_range().0 - WorldGen::column_top_range().0) as f64;
+        let blocks = |v: i32, up: i32| (crate::SEA_LEVEL + v.div_euclid(256) + up) as f64;
+        Some((
+            blocks(lo, 0) + pit,
+            blocks(hi, 2),
+        ))
+    }
+}
+
 /// The patches drawn around `view.eye`, each covering ground no other one
 /// does.
 ///
@@ -218,6 +243,24 @@ pub struct Selection {
 /// [`select`], with what else the walk found ([`Selection`]). One walk: the
 /// patches it returns are `select`'s.
 pub fn select_walk(view: &FarView, error_of: impl Fn(PatchKey) -> Option<f32>) -> Selection {
+    select_walk_bounded(view, error_of, |_| None)
+}
+
+/// The lowest and highest a patch can draw, in blocks, from the maps' bound
+/// for its square ([`maps_bound`]), or `None` where it is not known.
+pub type Bound = Option<(f64, f64)>;
+
+/// [`select_walk`] with each patch's box as high and as deep as the ground
+/// under **it** can be (`bound_of`, [`maps_bound`]) instead of every height
+/// the world can have: a patch whose ground is known to lie within a few
+/// hundred blocks is inside the voxels' hole, a mountain's is not
+/// (#350 decision 7). `None` from `bound_of` is the whole range
+/// ([`surface_bounds`]).
+pub fn select_walk_bounded(
+    view: &FarView,
+    error_of: impl Fn(PatchKey) -> Option<f32>,
+    bound_of: impl Fn(PatchKey) -> Bound,
+) -> Selection {
     let root_level = root_level_for(view.radius);
     let root_size = ((PATCH_QUADS as i64) << root_level) as f64;
     let [ex, _, ez] = view.eye;
@@ -241,6 +284,7 @@ pub fn select_walk(view: &FarView, error_of: impl Fn(PatchKey) -> Option<f32>) -
             walk(
                 view,
                 &error_of,
+                &bound_of,
                 PatchKey::new(root_level, x as i32, z as i32),
                 &mut out,
             );
@@ -263,10 +307,11 @@ pub fn root_level_for(radius: f64) -> u32 {
 fn walk(
     view: &FarView,
     error_of: &impl Fn(PatchKey) -> Option<f32>,
+    bound_of: &impl Fn(PatchKey) -> Bound,
     key: PatchKey,
     out: &mut Selection,
 ) {
-    let (min, max) = patch_box(key);
+    let (min, max) = patch_box(key, bound_of(key));
     // Each threshold below is met by a distance from the eye, so the gap
     // between the two is how far the eye can move before that decision
     // flips: the walk's slack is the smallest of them. A decision the eye
@@ -301,7 +346,7 @@ fn walk(
     if splittable && (near || rough) {
         out.split.push(key);
         for child in key.children() {
-            walk(view, error_of, child, out);
+            walk(view, error_of, bound_of, child, out);
         }
     } else {
         out.patches.push(key);
@@ -310,10 +355,10 @@ fn walk(
 
 /// A patch's box: its square of ground, and every height the terrain can
 /// reach.
-fn patch_box(key: PatchKey) -> ([f64; 3], [f64; 3]) {
+fn patch_box(key: PatchKey, bound: Bound) -> ([f64; 3], [f64; 3]) {
     let [ox, oz] = key.origin();
     let size = key.size() as f64;
-    let (lo, hi) = surface_bounds();
+    let (lo, hi) = bound.unwrap_or_else(surface_bounds);
     (
         [ox as f64, lo, oz as f64],
         [ox as f64 + size, hi, oz as f64 + size],
@@ -1541,7 +1586,7 @@ pub(crate) mod tests {
                 if key.level <= FINEST_LEVEL {
                     continue;
                 }
-                let (min, max) = patch_box(key);
+                let (min, max) = patch_box(key, None);
                 let d = distance(eye, min, max);
                 let angle = key.quad() as f64 / d;
                 let limit = 1.0 / (v.split_ratio * PATCH_QUADS as f64);
@@ -1621,7 +1666,7 @@ pub(crate) mod tests {
         );
         assert!(!keys.is_empty());
         for k in &keys {
-            let (min, max) = patch_box(*k);
+            let (min, max) = patch_box(*k, None);
             assert!(
                 !hole.contains_box(min, max),
                 "{k:?} lies wholly in the hole"
@@ -1787,7 +1832,7 @@ pub(crate) mod tests {
             flat.len()
         );
         for key in &rough {
-            let (min, max) = patch_box(*key);
+            let (min, max) = patch_box(*key, None);
             let d = distance(v.eye, min, max);
             // Its children would have been narrower than the floor.
             assert!(
@@ -2180,7 +2225,7 @@ pub(crate) mod tests {
             }
         }
         let dropped = |k: PatchKey| {
-            let (min, max) = patch_box(k);
+            let (min, max) = patch_box(k, None);
             ground_distance(v.eye, min, max) > v.radius
                 || v.hole.is_some_and(|h| h.contains_box(min, max))
         };

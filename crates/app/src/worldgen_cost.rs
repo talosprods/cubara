@@ -430,7 +430,7 @@ pub fn maps_run(gen: &WorldGen) -> MapsReport {
                         {
                             m[0] = t;
                         }
-                        let lower: usize = w.iter().filter(|k| k.level < 3).count();
+                        let lower: usize = w.keys().iter().filter(|k| k.level < 3).count();
                         if m[1].is_nan() && census[0].0 + census[1].0 + census[2].0 >= lower {
                             m[1] = t;
                         }

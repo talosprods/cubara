@@ -1109,6 +1109,10 @@ struct Step {
 /// late still takes its frames to generate, and #262's rule holds while it
 /// does ([`draw_set`]) -- the prefetch is what keeps that from happening.
 struct FarPlan {
+    /// The world's generator, for the maps' bound of each patch's box
+    /// ([`far::maps_bound`]); `None` in a plan the tests make, which then
+    /// selects with the whole range.
+    gen: Option<WorldGen>,
     quality: FarQuality,
     /// [`FAR_VIEW_RADIUS`] in the game; tests use less.
     radius: f64,
@@ -1176,6 +1180,7 @@ fn eye_distance(a: [f64; 3], b: [f64; 3]) -> f64 {
 impl FarPlan {
     fn new(quality: FarQuality, radius: f64) -> Self {
         Self {
+            gen: None,
             quality,
             radius,
             quad_scale: FAR_QUAD_SCALE,
@@ -1482,7 +1487,11 @@ impl FarPlan {
             {
                 self.selects += 1;
             }
-            let walk = far::select_walk(&view, |k| error_of(&self.heights, k));
+            let walk = far::select_walk_bounded(
+                &view,
+                |k| error_of(&self.heights, k),
+                |k| self.gen.as_ref().and_then(|g| far::maps_bound(g)(k)),
+            );
             self.slack = walk.slack;
             // Ask for what is missing, in [`ask_order`]: ground nothing
             // drawn covers first, then the ground the far terrain keeps --
@@ -1525,7 +1534,11 @@ impl FarPlan {
             {
                 self.prefetches += 1;
             }
-            let walk = far::select_walk(&ahead_view(&view), |k| error_of(&self.heights, k));
+            let walk = far::select_walk_bounded(
+                &ahead_view(&view),
+                |k| error_of(&self.heights, k),
+                |k| self.gen.as_ref().and_then(|g| far::maps_bound(g)(k)),
+            );
             self.ahead = walk.patches.into_iter().chain(walk.split).collect();
             let mut ask: Vec<PatchKey> = self
                 .ahead
@@ -1768,7 +1781,10 @@ impl FarStreaming {
             seed,
             generation: 0,
             pool: Pool::new(threads.far, threads.slow),
-            plan: FarPlan::new(quality, FAR_VIEW_RADIUS),
+            plan: FarPlan {
+                gen: Some(WorldGen::new(seed)),
+                ..FarPlan::new(quality, FAR_VIEW_RADIUS)
+            },
             slots: HashMap::new(),
             standin_slots: HashMap::new(),
             standing_in: HashMap::new(),
