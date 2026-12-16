@@ -41,6 +41,7 @@ pub struct NodeFacts<'a> {
     pub steep: &'a [f64],
 }
 
+#[allow(clippy::needless_range_loop)] // parallel arrays, one entry per node
 pub fn edge_costs<S: Steepness>(
     env: &LineEnv<S>,
     w: &Window,

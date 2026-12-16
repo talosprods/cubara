@@ -124,7 +124,11 @@ fn a_window_without_its_margin_gives_other_nodes() {
                 }
             }
         }
-        assert!(differed, "map level {level}: a margin of {} nodes made no difference", too_small[level]);
+        assert!(
+            differed,
+            "map level {level}: a margin of {} nodes made no difference",
+            too_small[level]
+        );
     }
 }
 
@@ -137,9 +141,18 @@ fn every_node_is_lower_than_the_one_above_it() {
             let r = REGION_NODES as i64;
             let report = downhill(&mut b, level, (rx * r, rz * r, rx * r + r, rz * r + r));
             land += report.land;
-            assert_eq!(report.uphill, 0, "seed {seed}, level {level}, region {rx} {rz}: {report:?}");
-            assert_eq!(report.stuck, 0, "seed {seed}, level {level}, region {rx} {rz}: {report:?}");
-            assert_eq!(report.looped, 0, "seed {seed}, level {level}, region {rx} {rz}: {report:?}");
+            assert_eq!(
+                report.uphill, 0,
+                "seed {seed}, level {level}, region {rx} {rz}: {report:?}"
+            );
+            assert_eq!(
+                report.stuck, 0,
+                "seed {seed}, level {level}, region {rx} {rz}: {report:?}"
+            );
+            assert_eq!(
+                report.looped, 0,
+                "seed {seed}, level {level}, region {rx} {rz}: {report:?}"
+            );
         }
     }
     assert!(land > 50_000, "the sites must hold land: {land}");
@@ -152,7 +165,11 @@ fn every_node_is_lower_than_the_one_above_it_in_ranges() {
         for (level, rx, rz) in sites(&mut b) {
             let r = REGION_NODES as i64;
             let report = downhill(&mut b, level, (rx * r, rz * r, rx * r + r, rz * r + r));
-            assert_eq!(report.uphill + report.stuck + report.looped, 0, "seed {seed}, level {level}, region {rx} {rz}: {report:?}");
+            assert_eq!(
+                report.uphill + report.stuck + report.looped,
+                0,
+                "seed {seed}, level {level}, region {rx} {rz}: {report:?}"
+            );
         }
     }
 }
@@ -164,13 +181,19 @@ fn no_basin_floor_reaches_the_sea_below_its_rim() {
         let mut b = plain(seed);
         let ways = basin_ways(&mut b, 1, &[(0, 0), (-1, 0), (0, -1), (-1, -1)], 12);
         for way in &ways {
-            assert!(way.floor < 0.0, "a floor below the sea was asked for: {way:?}");
+            assert!(
+                way.floor < 0.0,
+                "a floor below the sea was asked for: {way:?}"
+            );
             assert!(
                 way.below_rim() <= 0.0,
                 "seed {seed}: the land outside gets in {:.2} blocks under the rim: {way:?}",
                 way.below_rim()
             );
-            assert!(way.spill > 0.0, "seed {seed}: a way in below sea level: {way:?}");
+            assert!(
+                way.spill > 0.0,
+                "seed {seed}: a way in below sea level: {way:?}"
+            );
         }
         seen += ways.len();
     }
@@ -193,7 +216,10 @@ fn a_basin_deepens_in_order_and_leaves_its_rim_alone() {
         let mut last = i64::MIN;
         for h in (base - 256..rim + 256).step_by(37) {
             let d = b.deepen(h);
-            assert!(d >= last, "the order of the heights is kept: {h} -> {d} after {last}");
+            assert!(
+                d >= last,
+                "the order of the heights is kept: {h} -> {d} after {last}"
+            );
             last = d;
         }
     }
@@ -244,7 +270,10 @@ fn an_inland_sea_exists_where_the_rule_puts_one() {
         let (i, j, sea) = found.expect("a cell with the rule's conditions");
         let (x, z) = (sea.cx * 1000.0, sea.cz * 1000.0);
         let (c, inland) = field.sample(x, z);
-        assert!(c < 0.0 && inland, "seed {seed}: the centre of {i} {j} is not an inland sea: {c}");
+        assert!(
+            c < 0.0 && inland,
+            "seed {seed}: the centre of {i} {j} is not an inland sea: {c}"
+        );
         // Its floor: deeper than the sea.
         assert!(c < -0.01, "{c}");
         // Its rim is land (cut towards the sea, but above it).
@@ -285,7 +314,11 @@ fn a_region_of_each_map_level_is_the_same_on_every_system() {
     let found = sites(&mut b);
     assert_eq!(found.len(), PINNED.len());
     for (&(level, rx, rz), pinned) in found.iter().zip(PINNED) {
-        assert_eq!((level, rx, rz), (pinned.0, pinned.1, pinned.2), "the places moved");
+        assert_eq!(
+            (level, rx, rz),
+            (pinned.0, pinned.1, pinned.2),
+            "the places moved"
+        );
         let f = b.region(level, rx, rz).fingerprint();
         assert_eq!(f, pinned.3, "map level {level} region {rx} {rz}: {f:#018x}");
     }
@@ -316,12 +349,32 @@ fn debug_stuck() {
     for z in rz * r - 8..rz * r + r + 8 {
         for x in rx * r - 8..rx * r + r + 8 {
             let n = b.node(level, x, z);
-            if (n.flags & flag::BAD != 0 || (n.down >= 8 && n.flags & (flag::SINK | flag::END | flag::SEA) == 0)) && shown < 6 {
+            if (n.flags & flag::BAD != 0
+                || (n.down >= 8 && n.flags & (flag::SINK | flag::END | flag::SEA) == 0))
+                && shown < 6
+            {
                 shown += 1;
-                eprintln!("stuck {x} {z}: flags {} down {} h {} s {} area {} basin {} pos {:.1} {:.1}", n.flags, n.down, n.key >> 20, n.key & 0xfffff, n.area, n.basin, n.x, n.z);
+                eprintln!(
+                    "stuck {x} {z}: flags {} down {} h {} s {} area {} basin {} pos {:.1} {:.1}",
+                    n.flags,
+                    n.down,
+                    n.key >> 20,
+                    n.key & 0xfffff,
+                    n.area,
+                    n.basin,
+                    n.x,
+                    n.z
+                );
                 for d in 0..8 {
                     let m = b.node(level, x + node::DX[d], z + node::DZ[d]);
-                    eprintln!("   d{d}: flags {} down {} h {} s {} area {}", m.flags, m.down, m.key >> 20, m.key & 0xfffff, m.area);
+                    eprintln!(
+                        "   d{d}: flags {} down {} h {} s {} area {}",
+                        m.flags,
+                        m.down,
+                        m.key >> 20,
+                        m.key & 0xfffff,
+                        m.area
+                    );
                 }
             }
         }

@@ -71,8 +71,8 @@ pub fn climb(g: &ClimbGraph, factor: &[f64], flags: &[u8], seed_key: &[i64]) -> 
         if flags[v] & (flag::SEED | flag::SINK) != 0 {
             key[v] = seed_key[v];
             if flags[v] & flag::SINK == 0 && sc[v].is_finite() {
-                key[v] = key[v]
-                    .min((((sc[v] * 256.0) as i64) << KEY_SHIFT) | (seed_key[v] & KEY_MASK));
+                key[v] =
+                    key[v].min((((sc[v] * 256.0) as i64) << KEY_SHIFT) | (seed_key[v] & KEY_MASK));
             }
         } else if sc[v].is_finite() {
             key[v] = (((sc[v] * factor[v] * 256.0) as i64) << KEY_SHIFT)
@@ -126,9 +126,7 @@ pub fn climb(g: &ClimbGraph, factor: &[f64], flags: &[u8], seed_key: &[i64]) -> 
                 continue;
             }
             let k2 = k + (cost << KEY_SHIFT) + 1 + (w[2] as i64 >> 3);
-            if k2 < key[u]
-                || (k2 == key[u] && dn[u] < 8 && tie(v) < tie(step(u, dn[u])))
-            {
+            if k2 < key[u] || (k2 == key[u] && dn[u] < 8 && tie(v) < tie(step(u, dn[u]))) {
                 key[u] = k2;
                 dn[u] = (d + 4) & 7;
                 heap.push(Reverse((k2, u as u32)));

@@ -22,9 +22,7 @@ use super::edges::{edge_costs, NodeFacts};
 use super::gradient::{clamp01, pow_m04};
 use super::hashing::{hash, hi01, lo01};
 use super::lattice::{edge, quad};
-use super::node::{
-    flag, MapNode, NodeGrid, DX, DZ, KEY_MASK, KEY_SHIFT, NO_DIR, NO_KEY,
-};
+use super::node::{flag, MapNode, NodeGrid, DX, DZ, KEY_MASK, KEY_SHIFT, NO_DIR, NO_KEY};
 use super::provisional::BASIN_CHANCE;
 use super::river_line::LineEnv;
 use super::seeds::Seeds;
@@ -175,7 +173,11 @@ pub fn compute_window<S: Steepness>(
     for &v in ord {
         let v = v as usize;
         if flags[v] & (flag::SEED | flag::SINK) == 0 {
-            basin_of[v] = if dn[v] < 8 { basin_of[step(v, dn[v])] } else { 0 };
+            basin_of[v] = if dn[v] < 8 {
+                basin_of[step(v, dn[v])]
+            } else {
+                0
+            };
         }
     }
     if lv == 0 && !basins.is_empty() {
@@ -186,9 +188,11 @@ pub fn compute_window<S: Steepness>(
             }
             if basin_of[v] > 0 && costs.shore_cost[v].is_finite() {
                 let b = &mut basins[basin_of[v] as usize - 1];
-                b.rim = b
-                    .rim
-                    .min(pass_height(key[v] >> KEY_SHIFT, 0, costs.shore_cost[v] * factor[v]));
+                b.rim = b.rim.min(pass_height(
+                    key[v] >> KEY_SHIFT,
+                    0,
+                    costs.shore_cost[v] * factor[v],
+                ));
             }
             for d in 0..8u8 {
                 if let Some((u, kind, q)) = edge(v, d, n, &diagonal) {
@@ -261,6 +265,7 @@ pub fn compute_window<S: Steepness>(
 /// One diagonal per square. A river that leaves a node along a diagonal forces
 /// that square's diagonal; any other square takes the one whose two triangles are
 /// better shaped, and the one a hash prefers on a tie of shape.
+#[allow(clippy::needless_range_loop)] // parallel arrays, one entry per node
 fn choose_diagonals(seeds: &Seeds, flags: &[u8], n: usize) -> Vec<u8> {
     let nn = n * n;
     let mut diagonal = vec![0u8; nn];
@@ -326,8 +331,17 @@ fn finish_node(nd: &mut MapNode, v: usize, n: usize, f: &Facts, seed_salt: u64, 
     let s = seed_salt;
     let (px, pz) = (&f.seeds.x, &f.seeds.z);
     let is_seed = f.flags[v] & flag::SEED != 0;
-    let d = if is_seed { f.seeds.dir[v] } else { f.dn[v] & 127 };
-    let t = (v as i64 + if d < 8 { DZ[d as usize] * n as i64 + DX[d as usize] } else { 0 }) as usize;
+    let d = if is_seed {
+        f.seeds.dir[v]
+    } else {
+        f.dn[v] & 127
+    };
+    let t = (v as i64
+        + if d < 8 {
+            DZ[d as usize] * n as i64 + DX[d as usize]
+        } else {
+            0
+        }) as usize;
     if f.flags[v] & flag::SINK != 0 {
         nd.flags |= flag::END;
         nd.mid = f.key[v];

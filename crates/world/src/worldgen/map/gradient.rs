@@ -10,6 +10,9 @@ use super::hashing::hash;
 
 /// Sixteen unit gradients, evenly spaced around the circle, written out as
 /// literals so no `sin`/`cos` is ever called.
+// The literals are the prototype's, to ten digits; `FRAC_1_SQRT_2` would change
+// the last bits of every map and so every pinned fingerprint.
+#[allow(clippy::approx_constant)]
 const GRADIENTS: [(f64, f64); 16] = [
     (1.0, 0.0),
     (0.9238795325, 0.3826834324),
@@ -52,6 +55,9 @@ pub fn gradient_noise(salt: u64, x: f64, z: f64) -> f64 {
 
 /// Clamp to `[0, 1]`.
 #[inline]
+// `max` then `min`, not `clamp`: a NaN becomes 0 rather than staying NaN, as the
+// prototype's did.
+#[allow(clippy::manual_clamp)]
 pub fn clamp01(x: f64) -> f64 {
     x.max(0.0).min(1.0)
 }

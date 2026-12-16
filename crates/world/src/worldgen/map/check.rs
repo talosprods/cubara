@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BinaryHeap};
 
 use super::node::{flag, MapNode, DX, DZ};
 use super::region::RegionBuilder;
-use super::{LEVELS, REGION_NODES, SPACING};
 use super::steepness::Steepness;
+use super::{REGION_NODES, SPACING};
 
 /// Where a walk down from a land node ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +96,9 @@ pub fn downhill<S: Steepness>(
 /// surface of one map level.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BasinWay {
+    /// The basin, and the level-0 region it was found in.
+    pub id: u64,
+    pub region: (i64, i64),
     /// The lowest way in from outside the basin to its lowest node: the highest
     /// point on the lowest such way, in blocks.
     pub spill: f64,
@@ -158,7 +161,11 @@ pub fn basin_ways<S: Steepness>(
                 ((bb[3] - bb[1] + 7) * k) as usize,
             );
             let g = b.patch(level, (bb[0] - 3) * k, (bb[1] - 3) * k, w, h);
-            let id = g.basins.iter().position(|q| q.id == basin.id).map(|k| k as u16 + 1);
+            let id = g
+                .basins
+                .iter()
+                .position(|q| q.id == basin.id)
+                .map(|k| k as u16 + 1);
             let Some(id) = id else { continue };
             let height: Vec<i64> = (0..g.nodes.len()).map(|v| g.height_256(v)).collect();
             // The lowest path from outside the basin to each node, where a path
@@ -198,6 +205,8 @@ pub fn basin_ways<S: Steepness>(
                 }
             }
             found.push(BasinWay {
+                id: basin.id,
+                region: (rx, rz),
                 spill: at as f64 / 256.0,
                 rim: basin.rim as f64 / 256.0,
                 floor: low as f64 / 256.0,
@@ -243,8 +252,8 @@ pub fn sites<S: Steepness>(b: &mut RegionBuilder<S>) -> Vec<(usize, i64, i64)> {
     }
     let mut out = vec![];
     for (x, z) in places {
-        for level in 0..LEVELS {
-            let r = REGION_NODES as f64 * SPACING[level];
+        for (level, spacing) in SPACING.iter().enumerate() {
+            let r = REGION_NODES as f64 * spacing;
             out.push((level, (x / r).floor() as i64, (z / r).floor() as i64));
         }
     }

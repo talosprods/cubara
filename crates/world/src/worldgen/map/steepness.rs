@@ -67,6 +67,9 @@ impl PlainSteepness {
 impl Steepness for PlainSteepness {
     fn steep(&self, level: usize, x: f64, z: f64, coast: f64) -> f64 {
         let plain = PLAIN[level] * self.hill(x, z);
+        // The land field grows by about one per 130 km inland (the prototype's
+        // measured scale), so `coast * 130` is the distance from the shore in km:
+        // a quarter of the steepness at the shore, all of it from the ramp's end.
         plain * (0.25 + 0.75 * clamp01(coast * 130.0 / COAST_RAMP_KM[level]))
     }
 

@@ -58,11 +58,7 @@ impl Seeds {
     }
 
     /// Draw every river of `parent` and seed the cells they cross.
-    pub fn from_parent<S: Steepness>(
-        env: &LineEnv<S>,
-        w: &Window,
-        parent: &NodeGrid,
-    ) -> Self {
+    pub fn from_parent<S: Steepness>(env: &LineEnv<S>, w: &Window, parent: &NodeGrid) -> Self {
         let n = w.n;
         let nn = n * n;
         let sp = SPACING[w.level];
@@ -86,7 +82,15 @@ impl Seeds {
                     } else {
                         Some(&parent.nodes[up.nodes[z]])
                     };
-                    river_line(env, w.level - 1, from, nd, z == up.main, LINE_STEPS, &mut pts);
+                    river_line(
+                        env,
+                        w.level - 1,
+                        from,
+                        nd,
+                        z == up.main,
+                        LINE_STEPS,
+                        &mut pts,
+                    );
                     id += 1;
                     let cell_of = |q: &LinePoint| {
                         let (cx, cz) = (
@@ -163,7 +167,10 @@ impl Seeds {
         let n = w.n;
         let nn = n * n;
         let to = |v: usize, d: u8| {
-            let (i, j) = ((v % n) as i64 + DX[d as usize], (v / n) as i64 + DZ[d as usize]);
+            let (i, j) = (
+                (v % n) as i64 + DX[d as usize],
+                (v / n) as i64 + DZ[d as usize],
+            );
             if i < 0 || j < 0 || i >= n as i64 || j >= n as i64 {
                 None
             } else {
@@ -182,8 +189,7 @@ impl Seeds {
             loop {
                 if state[v] == 1 {
                     let first = path.iter().position(|&c| c == v).unwrap_or(0);
-                    for k in first..path.len() {
-                        let c = path[k];
+                    for &c in &path[first..] {
                         self.reset_position(seed, w, c);
                         self.key[c] = NO_KEY;
                         self.dir[c] = NO_DIR;
@@ -218,7 +224,10 @@ impl Seeds {
         let n = w.n;
         let nn = n * n;
         let to = |v: usize, d: u8| {
-            let (i, j) = ((v % n) as i64 + DX[d as usize], (v / n) as i64 + DZ[d as usize]);
+            let (i, j) = (
+                (v % n) as i64 + DX[d as usize],
+                (v / n) as i64 + DZ[d as usize],
+            );
             if i < 0 || j < 0 || i >= n as i64 || j >= n as i64 {
                 None
             } else {
@@ -252,7 +261,7 @@ impl Seeds {
                     }
                     steps += 1;
                 }
-                if !back && best.map_or(true, |(k, i, _)| (self.key[y], y) < (k, i)) {
+                if !back && best.is_none_or(|(k, i, _)| (self.key[y], y) < (k, i)) {
                     best = Some((self.key[y], y, d));
                 }
             }
@@ -274,7 +283,10 @@ impl Seeds {
         let n = w.n;
         let nn = n * n;
         let to = |v: usize, d: u8| {
-            let (i, j) = ((v % n) as i64 + DX[d as usize], (v / n) as i64 + DZ[d as usize]);
+            let (i, j) = (
+                (v % n) as i64 + DX[d as usize],
+                (v / n) as i64 + DZ[d as usize],
+            );
             if i < 0 || j < 0 || i >= n as i64 || j >= n as i64 {
                 None
             } else {

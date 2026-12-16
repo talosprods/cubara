@@ -129,13 +129,18 @@ pub fn river_line<S: Steepness>(
         if i1 <= i0 {
             return;
         }
-        let (h0, h1, s0, s1) = (k0 >> KEY_SHIFT, k1 >> KEY_SHIFT, k0 & KEY_MASK, k1 & KEY_MASK);
+        let (h0, h1, s0, s1) = (
+            k0 >> KEY_SHIFT,
+            k1 >> KEY_SHIFT,
+            k0 & KEY_MASK,
+            k1 & KEY_MASK,
+        );
         let mut cum = vec![0.0; i1 - i0 + 1];
         let mut st = 1.0;
         for i in i0..i1 {
             let (p, q) = (out[i], out[i + 1]);
             let (mx, mz) = ((p.x + q.x) * 0.5, (p.z + q.z) * 0.5);
-            if level <= 1 && (i - i0) % 4 == 0 {
+            if level <= 1 && (i - i0).is_multiple_of(4) {
                 st = env
                     .steep
                     .steep(level, mx, mz, env.land.sample(mx, mz).0.max(0.0));

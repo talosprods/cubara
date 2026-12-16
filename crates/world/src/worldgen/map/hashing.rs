@@ -16,7 +16,9 @@
 pub fn hash(salt: u64, x: i64, z: i64) -> u64 {
     let mut h = salt.wrapping_mul(0x9E37_79B9_7F4A_7C15)
         ^ (x as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93)
-        ^ (z as u64).wrapping_mul(0xA076_1D64_78BD_642F).rotate_left(32);
+        ^ (z as u64)
+            .wrapping_mul(0xA076_1D64_78BD_642F)
+            .rotate_left(32);
     h ^= h >> 32;
     h = h.wrapping_mul(0xD6E8_FEB8_6659_FD93);
     h ^= h >> 32;
