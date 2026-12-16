@@ -583,6 +583,14 @@ mod tests {
             let p = InventoryPanel::layout_furnace(w, h);
             smallest = smallest.min(p.scale.get());
             let g = p.furnace_gauges().expect("a furnace has gauges");
+            // The bar is today's 6 at the reference scale and the scale's
+            // share of it below (3 at one), on both gauges.
+            let bar = p.scale.px(6.0);
+            assert_eq!(
+                (g.flame[2], g.arrow[3]),
+                (bar, bar),
+                "screen {i} {v:?}: the gauges' bar is not the panel's scale"
+            );
             for [x, y, rw, rh] in [g.flame, g.arrow] {
                 assert!(
                     rw > 0.0
