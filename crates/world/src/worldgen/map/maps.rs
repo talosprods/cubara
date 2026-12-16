@@ -791,12 +791,15 @@ impl View<'_> {
         let table = self.land.get_or_init(|| self.land_corners(cell));
         let corner = |di: i64, dj: i64| {
             let (i, j) = (cx as i64 + di, cz as i64 + dj);
-            table.get(i, j).unwrap_or_else(|| {
+            let at = || {
                 self.maps
                     .land
                     .sample_near(&self.near, i as f64 * l, j as f64 * l)
                     .0
-            })
+            };
+            table
+                .get(i, j)
+                .map_or_else(at, |slot| *slot.get_or_init(at))
         };
         lattice_mix(
             [corner(0, 0), corner(1, 0), corner(0, 1), corner(1, 1)],
@@ -805,26 +808,22 @@ impl View<'_> {
         )
     }
 
-    /// The land field's corners over the view's area, plus one cell on every
-    /// side (a column at the edge mixes the next corner).
+    /// The table of the land field's corners over the view's area, plus one
+    /// cell on every side (a column at the edge mixes the next corner). Empty:
+    /// each corner is made when first read, so an area far larger than the
+    /// columns read from it (the root patches') costs what is read.
     fn land_corners(&self, cell: i32) -> LandCorners {
         let (min, max) = self.area;
         let c = |v: i32| v.div_euclid(cell) as i64;
         let (i0, j0) = (c(min[0]), c(min[1]));
         let (w, h) = ((c(max[0]) + 2 - i0) as usize, (c(max[1]) + 2 - j0) as usize);
-        let l = f64::from(cell);
-        let mut k = Vec::with_capacity(w * h);
-        for dj in 0..h as i64 {
-            for di in 0..w as i64 {
-                k.push(
-                    self.maps
-                        .land
-                        .sample_near(&self.near, (i0 + di) as f64 * l, (j0 + dj) as f64 * l)
-                        .0,
-                );
-            }
+        LandCorners {
+            i0,
+            j0,
+            w,
+            h,
+            k: (0..w * h).map(|_| OnceLock::new()).collect(),
         }
-        LandCorners { i0, j0, w, h, k }
     }
 
     fn ground_blocks(&self, x: f64, z: f64) -> f64 {
@@ -911,23 +910,29 @@ pub const LAND_CELL: [Option<i32>; LEVELS] = [None, Some(2048), Some(256), None]
 /// more than twice the most the mix was ever found out by
 /// (`the_land_lattice_is_out_by_less_than_its_zone`), so the sign of the field,
 /// the shore, is always the exact one. **Chosen**, not derived.
-pub const LAND_ZONE: [f64; LEVELS] = [0.0, 0.015, 0.003, 0.0];
+/// The zone is also wide enough that the sea floor is exact down to 64 blocks
+/// (64 blocks is 0.0123 of the field, and the mix is out by up to 0.0053 there): water shallower than that is seen
+/// through up close, and a floor the lattice moved would show
+/// (`the_sea_floor_error_of_the_lattice_is_known`); deeper, beyond the join the
+/// far terrain's water is opaque.
+pub const LAND_ZONE: [f64; LEVELS] = [0.0, 0.02, 0.015, 0.0];
 
-/// The land field at the corners of a lattice of cells, over an area.
+/// The land field at the corners of a lattice of cells, over an area, each
+/// made when first read.
 #[derive(Debug)]
 struct LandCorners {
     i0: i64,
     j0: i64,
     w: usize,
     h: usize,
-    k: Vec<f64>,
+    k: Vec<OnceLock<f64>>,
 }
 
 impl LandCorners {
-    fn get(&self, i: i64, j: i64) -> Option<f64> {
+    fn get(&self, i: i64, j: i64) -> Option<&OnceLock<f64>> {
         let (di, dj) = (i - self.i0, j - self.j0);
         ((0..self.w as i64).contains(&di) && (0..self.h as i64).contains(&dj))
-            .then(|| self.k[dj as usize * self.w + di as usize])
+            .then(|| &self.k[dj as usize * self.w + di as usize])
     }
 }
 

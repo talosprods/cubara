@@ -1216,3 +1216,65 @@ fn a_single_column_and_a_patch_read_the_same_land_field() {
         }
     }
 }
+
+/// **The sea floor under the lattice**: outside the coast zone the lattice
+/// answers for the sea floor too (`k * SEA_FLOOR_PER_FIELD`), and there its
+/// error is not zero. Measured here against the exact field, with the depth it
+/// occurs at, in blocks and in pixels at the nearest distance the level is
+/// drawn from. The far terrain's water is opaque beyond the voxels' join
+/// (#342, `water.wgsl`'s `toward_join`) and a level 1 or 2 quad is drawn from
+/// 16 km, so the floor is never seen at these levels; the test asserts what
+/// the numbers are, so that a lattice made coarser shows here.
+#[test]
+fn the_sea_floor_error_of_the_lattice_is_known() {
+    // Where water is shallow enough to be seen through at all (the voxels' own
+    // water is opaque after 48 blocks of way through it, `water_sight`).
+    const SHALLOW: f64 = 64.0;
+    for (level, q) in [(2usize, 512i32), (1, 2048)] {
+        let pixel = f64::from(q) / 32.0;
+        let (mut worst, mut deep_at, mut shallow, mut samples) = (0.0f64, 0.0f64, 0.0f64, 0usize);
+        for seed in [1000u64, 2000, 3000, 4000] {
+            let maps = Maps::new(seed);
+            let mut spots = places(&maps);
+            spots.extend(maps.land().find_place(-0.08, -0.01, 4096.0));
+            spots.extend(maps.land().find_place(-0.01, 0.01, 2048.0));
+            for (px, pz) in spots {
+                let min = [px as i32 - 12 * q, pz as i32 - 12 * q];
+                let max = [min[0] + 24 * q, min[1] + 24 * q];
+                maps.prepare(min, max, q);
+                let view = maps.view_lod(q, min, max);
+                let exact = maps.view_lod(q, min, max).with_exact_land();
+                for j in 0..96 {
+                    for i in 0..96 {
+                        let (x, z) = (min[0] + i * q / 4, min[1] + j * q / 4);
+                        let (a, b) = (view.ground_lod(x, z), exact.ground_lod(x, z));
+                        // Under water in the exact field: the floor below sea level.
+                        if b < 0 {
+                            samples += 1;
+                            let err = (f64::from(a) - f64::from(b)).abs() / 256.0;
+                            let depth = -f64::from(b) / 256.0;
+                            if depth <= SHALLOW {
+                                shallow = shallow.max(err);
+                            }
+                            if err > worst {
+                                worst = err;
+                                deep_at = depth;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "level {level}: sea floor out by {worst:.2} blocks at most ({:.3} px), at {deep_at:.0} blocks deep; at most {shallow:.3} blocks ({:.4} px) in water up to {SHALLOW} deep; {samples} columns",
+            worst / pixel,
+            shallow / pixel
+        );
+        assert!(samples > 1000);
+        // What the floor can show through shallow water stays under the quarter pixel.
+        assert!(
+            shallow / pixel < 0.25,
+            "level {level}: {shallow} blocks in shallow water"
+        );
+    }
+}
