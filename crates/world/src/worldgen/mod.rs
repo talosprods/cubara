@@ -3775,7 +3775,7 @@ pub(crate) mod tests {
                 if g.water.is_none() && !g.dry_bed {
                     continue;
                 }
-                assert!(!tile.tree_may_grow(x, g.surface, z, false, blocks), "{name}: ({x}, {z})");
+                assert!(!tile.tree_may_grow(x, z, g.surface, false, blocks), "{name}: ({x}, {z})");
                 would += (tile.material_at(x, g.surface, z, g.surface, false, blocks) == oak.grows_on) as u32;
             }
             assert!(would > 0, "{name}: no river column that could bear a tree");
