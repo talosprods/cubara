@@ -2359,6 +2359,7 @@ pub fn fly_with(
     let mut next_frame = start;
     let mut next_keep = 0.0;
     let mut next_look = 0.0;
+    let mut classed = [[0u64; 3]; 8];
     let mut tally = [0u64; 7];
     let mut growth = [0u64; 7];
     // The real-time pass's clock: the detail swaps slide by the time each
@@ -2476,6 +2477,21 @@ pub fn fly_with(
                 g[6]
             );
             tally = now;
+            let classes = live.nodes.per_class();
+            let per: Vec<String> = (0..8)
+                .map(|i| {
+                    let d: [u64; 3] = std::array::from_fn(|j| classes[i][j] - classed[i][j]);
+                    format!("{}/{}ms/{}", d[0], d[1] / 1000, d[2])
+                })
+                .collect();
+            classed = classes;
+            let (out, inside, unknown, walls) = live.nodes.held_by();
+            log::info!(
+                "CLS t {t:.1}: bare {} | swaps {} | missing outside {out:?} inside {inside:?} | \
+                 unknown in the hole {unknown}, walls {walls}",
+                per[..4].join(" "),
+                per[4..].join(" ")
+            );
         }
         if t >= next_keep {
             let (resident, held, meshing, visible) = live.nodes.counts();

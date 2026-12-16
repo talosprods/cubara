@@ -1066,13 +1066,38 @@ struct MeshJob {
 /// asks it what the game would do.
 pub fn job_order(node: NodeKey, waits: Option<NodeKey>, eye: ChunkCoord) -> impl Ord {
     let swap = waits.unwrap_or(node);
+    let units = node_dist_sq(swap, eye) >> (2 * swap.level);
+    let (class, first) = match tour_setting("CUBARA_ORDER") {
+        0 => (waits.is_none(), 0),
+        1 => (waits.is_some(), 0),
+        _ => (waits.is_some(), units),
+    };
     (
-        waits.is_none(),
+        class,
+        first,
         node_dist_sq(swap, eye),
         swap,
         node_dist_sq(node, eye),
         node,
     )
+}
+
+/// Tour only: a setting from the environment, read once.
+pub fn tour_setting(name: &'static str) -> u32 {
+    use std::sync::OnceLock;
+    static ORDER: OnceLock<u32> = OnceLock::new();
+    static WALLS: OnceLock<u32> = OnceLock::new();
+    let cell = if name == "CUBARA_ORDER" {
+        &ORDER
+    } else {
+        &WALLS
+    };
+    *cell.get_or_init(|| {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    })
 }
 
 /// **The mesh jobs no worker has taken yet, and the help offered for when
@@ -1219,6 +1244,8 @@ pub struct MeshPool {
     /// Tour only, never merged: jobs worked, microseconds spent on them, and
     /// results nobody wanted any more.
     pub tally: Arc<[AtomicU64; 5]>,
+    /// Tour only: per class (bare, swap) and level: jobs, us, with a mesh.
+    pub classes: Arc<[[AtomicU64; 3]; 8]>,
 }
 
 impl Drop for MeshPool {
@@ -1250,6 +1277,8 @@ impl MeshPool {
 
         let cache = Arc::new(ParentCache::default());
         let tally: Arc<[AtomicU64; 5]> = Arc::default();
+        let classes: Arc<[[AtomicU64; 3]; 8]> = Arc::default();
+        let classed = Arc::clone(&classes);
         let tallied = Arc::clone(&tally);
         let workers = (0..workers)
             .map(|_| {
@@ -1257,6 +1286,7 @@ impl MeshPool {
                 let cache = Arc::clone(&cache);
                 let results = result_tx.clone();
                 let tally = Arc::clone(&tallied);
+                let classes = Arc::clone(&classed);
                 std::thread::Builder::new()
                     .name("cubara-mesher".into())
                     .spawn(move || {
@@ -1303,7 +1333,7 @@ impl MeshPool {
                                 node,
                                 blocks,
                                 ticket,
-                                waits: _,
+                                waits,
                             } = job;
                             // The regions this reads are made here, on a worker, from
                             // the node's own area (the eye's list goes on after).
@@ -1318,6 +1348,16 @@ impl MeshPool {
                                 );
                             }
                             tally[0].fetch_add(1, Ordering::Relaxed);
+                            {
+                                let at = usize::from(waits.is_some()) * 4 + node.level as usize;
+                                let us = began.elapsed().as_micros() as u64;
+                                classes[at][0].fetch_add(1, Ordering::Relaxed);
+                                classes[at][1].fetch_add(us, Ordering::Relaxed);
+                                classes[at][2].fetch_add(
+                                    u64::from(built.geometry.is_some()),
+                                    Ordering::Relaxed,
+                                );
+                            }
                             if built.geometry.is_some() {
                                 tally[3].fetch_add(1, Ordering::Relaxed);
                                 tally[4].fetch_add(
@@ -1343,7 +1383,13 @@ impl MeshPool {
             next_ticket: 0,
             workers,
             tally,
+            classes,
         }
+    }
+
+    /// Tour only: [`classes`](Self::classes), read.
+    pub fn per_class(&self) -> [[u64; 3]; 8] {
+        std::array::from_fn(|i| std::array::from_fn(|j| self.classes[i][j].load(Ordering::Relaxed)))
     }
 
     /// How many worker threads the pool runs: what it was made with.

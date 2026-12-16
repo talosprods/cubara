@@ -714,6 +714,18 @@ impl WorldSnapshot {
         self.is_sky_under(node, blocks, |min, max| maps.surface_bound_known(min, max))
     }
 
+    /// Whether `node` lies wholly under the lowest ground over its own area,
+    /// by the regions made already; `false` where that is not known.
+    pub fn is_known_underground(&self, node: NodeKey) -> bool {
+        let o = node.world_origin();
+        let size = Chunk::SIZE as i32 * node.extent_chunks();
+        let area = ([o[0], o[2]], [o[0] + size - 1, o[2] + size - 1]);
+        self.worldgen
+            .maps()
+            .surface_bound_known(area.0, area.1)
+            .is_some_and(|(lo, _)| o[1] + size <= crate::SEA_LEVEL + lo.div_euclid(256))
+    }
+
     /// Whether `node` is air for certain where the ground over an area lies
     /// within `bound`; `false` where that is not known.
     fn is_sky_under(

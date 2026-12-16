@@ -1738,6 +1738,8 @@ pub struct NodeStreaming {
     /// short of the box, and opening; moves of the hole; and the last frame's
     /// missing nodes outside the hole, and unknown ones in it.
     pub growth: [u64; 7],
+    /// Tour only: the unknown nodes that hold sides still.
+    walls: Vec<NodeKey>,
     /// Whether a far terrain draws the ground the voxels do not, as the
     /// last [`voxel_box`](Self::voxel_box) was told: with none drawn -- its
     /// quality off, or none of it in sight of an eye shut in underground --
@@ -1862,6 +1864,7 @@ struct SearchDone {
     /// ([`frontier_gap`]): the far hole's frontier ([`grow_frontier`]) can
     /// be no further out than each of them (#465).
     unknown: Vec<NodeKey>,
+    walls: Vec<NodeKey>,
     open_to_sky: bool,
 }
 
@@ -1926,10 +1929,18 @@ impl Searcher {
                     }
                     let forget = links_to_forget(&links, &desired);
                     let unknown: Vec<NodeKey> = sight.camera_node.map_or(Vec::new(), |camera| {
-                        let mut unknown = sight.unknown;
+                        let mut unknown = sight.walls;
                         unknown.retain(|&n| frontier_gap(camera, n).is_some());
                         unknown
                     });
+                    let walls: Vec<NodeKey> = unknown
+                        .iter()
+                        .copied()
+                        .filter(|&n| {
+                            cubara_world::mesh::tour_setting("CUBARA_WALLS") == 0
+                                || !world.is_known_underground(n)
+                        })
+                        .collect();
                     // Let go of the links before answering: the answer's
                     // `Arc::make_mut` then has no one to copy them for.
                     drop(links);
@@ -1944,6 +1955,7 @@ impl Searcher {
                         sure: Sure::of(sight.camera_node, sight.sure_within),
                         sky: sight.sky,
                         unknown,
+                        walls,
                         open_to_sky: sight.open_to_sky,
                     };
                     if done_tx.send(answer).is_err() {
@@ -2036,6 +2048,7 @@ impl NodeStreaming {
             far_given: EMPTY,
             far_outrun: false,
             growth: [0; 7],
+            walls: Vec::new(),
             veiled: NodeSet::default(),
             far_draws: false,
             far_cut: Vec::new(),
@@ -2304,6 +2317,7 @@ impl NodeStreaming {
         self.frontier_cut.set(None);
         self.sure = done.sure;
         self.unknown = done.unknown;
+        self.walls = done.walls;
         self.open_to_sky = done.open_to_sky;
 
         // **What is drawn stays drawn while it is selected -- unless the
@@ -2821,7 +2835,7 @@ impl NodeStreaming {
                 camera,
                 kept,
                 want,
-                (&self.missing(), &self.unknown),
+                (&self.missing(), &self.walls),
                 Lines::Grid(1 << ROOT_LEVEL),
             ),
             _ => kept,
@@ -2864,7 +2878,7 @@ impl NodeStreaming {
             camera,
             kept,
             want,
-            (&self.missing(), &self.unknown),
+            (&self.missing(), &self.walls),
             Lines::FromCamera,
         );
         // What must stay: the hole as it is, where the frontier holds it,
@@ -3201,6 +3215,30 @@ impl NodeStreaming {
     /// The mesh workers' tally (tour only: a log).
     pub fn tally(&self) -> [u64; 7] {
         self.mesh_pool.tally()
+    }
+
+    /// Tour only: the pool's jobs per class and level.
+    pub fn per_class(&self) -> [[u64; 3]; 8] {
+        self.mesh_pool.per_class()
+    }
+
+    /// Tour only: what is missing per level, outside the hole and in it; the
+    /// unknown nodes in the hole and those of them that hold sides still.
+    pub fn held_by(&self) -> ([usize; 4], [usize; 4], usize, usize) {
+        let (mut out, mut inside) = ([0; 4], [0; 4]);
+        for &n in &self.visible {
+            if self.resident.contains(&n) || drawn_in_its_place(n, &self.resident) {
+                continue;
+            }
+            let at = if reaches(self.far_hole, n) {
+                &mut inside
+            } else {
+                &mut out
+            };
+            at[n.level as usize] += 1;
+        }
+        let in_hole = |v: &[NodeKey]| v.iter().filter(|&&n| reaches(self.far_hole, n)).count();
+        (out, inside, in_hole(&self.unknown), in_hole(&self.walls))
     }
 
     /// The far hole and the box the voxels want, in chunks (tour only: a log).
@@ -4134,6 +4172,7 @@ mod tests {
             sure: Sure::NOTHING,
             sky: Vec::new(),
             unknown: Vec::new(),
+            walls: Vec::new(),
             open_to_sky: true,
         }
     }
