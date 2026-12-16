@@ -389,7 +389,11 @@ pub(crate) fn river(gen: &WorldGen, reach: f64) -> Option<(i32, i32)> {
 /// nearest to the origin on a lattice of 1,024 blocks (squares of 1,024 asked of
 /// the query), as the points of its line, every one a wet point of that width,
 /// in order along the line, `None` if no square within `rings` has one.
-pub(crate) fn wide_river(gen: &WorldGen, min_half_width: f32, rings_out: i32) -> Option<Vec<[f64; 2]>> {
+pub(crate) fn wide_river(
+    gen: &WorldGen,
+    min_half_width: f32,
+    rings_out: i32,
+) -> Option<Vec<[f64; 2]>> {
     use super::hydro::{Hydro, Near};
     let hydro = Hydro::new(gen.maps().clone());
     let mut near = Near::default();

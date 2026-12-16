@@ -751,11 +751,9 @@ impl WorldSnapshot {
 
         // The terrain of the whole chunk at once: one tile, one river query for
         // its 16 x 16 columns (issue #354), not one per block.
-        let terrain = self.worldgen.generate(
-            [coord.x * size, coord.y * size, coord.z * size],
-            1,
-            blocks,
-        );
+        let terrain =
+            self.worldgen
+                .generate([coord.x * size, coord.y * size, coord.z * size], 1, blocks);
         Chunk::from_fn(|lx, ly, lz| {
             let wx = coord.x * size + lx as i32;
             let wy = coord.y * size + ly as i32;

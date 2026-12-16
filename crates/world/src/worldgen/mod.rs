@@ -834,7 +834,13 @@ impl WorldGen {
         );
         let tile = view.tile(min, max);
         let rivers = self.with_near(|near| {
-            river_ground::Rivers::over(&self.maps, near, min, max, f64::from(tile.max_ground()) / 256.0)
+            river_ground::Rivers::over(
+                &self.maps,
+                near,
+                min,
+                max,
+                f64::from(tile.max_ground()) / 256.0,
+            )
         });
         WorldGen {
             seed: self.seed,
@@ -898,7 +904,15 @@ impl WorldGen {
         } else if plane < 0 {
             None
         } else {
-            let rivers = self.with_near(|near| river_ground::Rivers::over(&self.maps, near, [x, z], [x, z], f64::from(plane) / 256.0));
+            let rivers = self.with_near(|near| {
+                river_ground::Rivers::over(
+                    &self.maps,
+                    near,
+                    [x, z],
+                    [x, z],
+                    f64::from(plane) / 256.0,
+                )
+            });
             rivers.column(x, z, plane)
         };
         if let Some(b) = river {
@@ -1118,16 +1132,16 @@ impl WorldGen {
             [x0, z0],
             step,
             move |i, j| {
-            let (a, b) = (i + step, j + step);
-            if !(0..side).contains(&a) || !(0..side).contains(&b) {
-                return gen.column(x0 + i, z0 + j);
-            }
-            let slot = &grid[(b * side + a) as usize];
-            if slot.get() == unasked {
-                slot.set(gen.column(x0 + i, z0 + j));
-            }
-            slot.get()
-        },
+                let (a, b) = (i + step, j + step);
+                if !(0..side).contains(&a) || !(0..side).contains(&b) {
+                    return gen.column(x0 + i, z0 + j);
+                }
+                let slot = &grid[(b * side + a) as usize];
+                if slot.get() == unasked {
+                    slot.set(gen.column(x0 + i, z0 + j));
+                }
+                slot.get()
+            },
             move |i, j, w| rivers.river_cell(x0 + i, z0 + j, w),
         );
         ground.bound = bound;
@@ -1282,7 +1296,14 @@ impl WorldGen {
                 for row in y..y + v {
                     let n = faces(c, row);
                     if pick < n {
-                        return Some(self.material_at(x, row, z, c.surface, c.water.is_some(), blocks));
+                        return Some(self.material_at(
+                            x,
+                            row,
+                            z,
+                            c.surface,
+                            c.water.is_some(),
+                            blocks,
+                        ));
                     }
                     pick -= n;
                 }
@@ -1310,7 +1331,14 @@ impl WorldGen {
                         let tall = (c.top - n).max(0) as u64;
                         if pick < tall {
                             let depth = pick as i32;
-                            return Some(self.material_at(x, c.top - depth, z, c.surface, c.water.is_some(), blocks));
+                            return Some(self.material_at(
+                                x,
+                                c.top - depth,
+                                z,
+                                c.surface,
+                                c.water.is_some(),
+                                blocks,
+                            ));
                         }
                         pick -= tall;
                     }
@@ -1326,7 +1354,14 @@ impl WorldGen {
         let at = covered
             .partition_point(|c| c.top < row)
             .min(covered.len() - 1);
-        Some(self.material_at(x, row, z, covered[at].surface, covered[at].water.is_some(), blocks))
+        Some(self.material_at(
+            x,
+            row,
+            z,
+            covered[at].surface,
+            covered[at].water.is_some(),
+            blocks,
+        ))
     }
 
     /// The block a coarse cell's top wears, its top face being most of what
@@ -1457,8 +1492,16 @@ impl WorldGen {
         column: Column,
         blocks: TerrainBlocks,
     ) -> Option<BlockId> {
-        (column.top < column.surface)
-            .then(|| self.material_at(x, column.top, z, column.surface, column.water_top.is_some(), blocks))
+        (column.top < column.surface).then(|| {
+            self.material_at(
+                x,
+                column.top,
+                z,
+                column.surface,
+                column.water_top.is_some(),
+                blocks,
+            )
+        })
     }
 
     /// The column at `(x, z)` as every level of detail reads it
@@ -1487,9 +1530,7 @@ impl WorldGen {
     fn column_over(&self, x: i32, z: i32, ground: Ground) -> Column {
         Column {
             surface: ground.surface,
-            top: self
-                .pit_floor_over(x, z, ground)
-                .unwrap_or(ground.surface),
+            top: self.pit_floor_over(x, z, ground).unwrap_or(ground.surface),
             water_top: ground.water,
             fill16: ground.fill16,
             flow: ground.flow,
@@ -1660,7 +1701,13 @@ impl WorldGen {
                                 row,
                                 cz,
                                 Ground::dry_or_sea(c.surface, c.water, c.flow),
-                                &|d| Ground::dry_or_sea(c.beside[d], c.beside_water[d], c.beside_flow[d]),
+                                &|d| {
+                                    Ground::dry_or_sea(
+                                        c.beside[d],
+                                        c.beside_water[d],
+                                        c.beside_flow[d],
+                                    )
+                                },
                             ) == Level0::Sealed
                     })
                 })
@@ -1675,7 +1722,14 @@ impl WorldGen {
                     .columns
                     .partition_point(|c| c.top < row)
                     .min(cell.columns.len() - 1);
-                self.material_at(x, row, z, cell.columns[under].surface, cell.columns[under].water.is_some(), blocks)
+                self.material_at(
+                    x,
+                    row,
+                    z,
+                    cell.columns[under].surface,
+                    cell.columns[under].water.is_some(),
+                    blocks,
+                )
             }
             Level0::Ground | Level0::Air => BlockId::AIR,
         }
@@ -2279,7 +2333,9 @@ impl WorldGen {
                 for (d, [dx, dz]) in GROUND_DIRECTIONS.into_iter().enumerate() {
                     let below = near[(1 + dz) as usize][(1 + dx) as usize];
                     for y in below + 1..=h {
-                        out.sides[d][Self::layer_at(own.surface, own.water_top.is_some(), y) as usize] += 1.0;
+                        out.sides[d]
+                            [Self::layer_at(own.surface, own.water_top.is_some(), y) as usize] +=
+                            1.0;
                         let ao = if dx != 0 {
                             cubara_voxel::face_ao_of(&solid, 0, 1, 2, x + dx, y, z)
                         } else {
@@ -2393,7 +2449,9 @@ impl WorldGen {
         blocks: TerrainBlocks,
     ) -> Option<BlockId> {
         match cell {
-            Level0::Ground | Level0::Sealed => Some(self.material_at(x, y, z, surface, wet, blocks)),
+            Level0::Ground | Level0::Sealed => {
+                Some(self.material_at(x, y, z, surface, wet, blocks))
+            }
             Level0::Water => Some(blocks.water),
             Level0::Air => None,
         }
@@ -3446,7 +3504,11 @@ pub(crate) mod tests {
                     assert_eq!(&tile.ground_at(x0 + dx, z0 + dz), g, "{name}");
                 }
             }
-            assert!(rivers.worked() <= 18 * 18, "{name}: {} columns worked", rivers.worked());
+            assert!(
+                rivers.worked() <= 18 * 18,
+                "{name}: {} columns worked",
+                rivers.worked()
+            );
         }
     }
 
@@ -3461,7 +3523,10 @@ pub(crate) mod tests {
             let mut wet = 0;
             for dz in -4..=19 {
                 for dx in -4..=19 {
-                    let (a, b) = (tile.ground_at(x0 + dx, z0 + dz), gen.ground_at(x0 + dx, z0 + dz));
+                    let (a, b) = (
+                        tile.ground_at(x0 + dx, z0 + dz),
+                        gen.ground_at(x0 + dx, z0 + dz),
+                    );
                     assert_eq!(a, b, "{name} ({dx}, {dz})");
                     wet += a.water.is_some() as u32;
                 }
@@ -3490,7 +3555,10 @@ pub(crate) mod tests {
                         differ += (drawn != read) as u32;
                     }
                 }
-                assert_eq!(differ, 0, "{name}: step {step}: {differ} of 256 cells differ");
+                assert_eq!(
+                    differ, 0,
+                    "{name}: step {step}: {differ} of 256 cells differ"
+                );
             }
         }
     }
@@ -3522,7 +3590,8 @@ pub(crate) mod tests {
                             (a[0] + (b[0] - a[0]) * t).round() as i32,
                             (a[1] + (b[1] - a[1]) * t).round() as i32,
                         );
-                        if !(cx - 380..cx + 380).contains(&x) || !(cz - 380..cz + 380).contains(&z) {
+                        if !(cx - 380..cx + 380).contains(&x) || !(cz - 380..cz + 380).contains(&z)
+                        {
                             continue;
                         }
                         let cell = (x.div_euclid(w) * w, z.div_euclid(w) * w);
@@ -3531,12 +3600,16 @@ pub(crate) mod tests {
                         }
                         if let Some(l) = last {
                             let (dx, dz) = ((cell.0 - l.0).abs(), (cell.1 - l.1).abs());
-                            assert!(dx <= w && dz <= w, "{name}: w {w}: a jump from {l:?} to {cell:?}");
+                            assert!(
+                                dx <= w && dz <= w,
+                                "{name}: w {w}: a jump from {l:?} to {cell:?}"
+                            );
                             if dx == w && dz == w {
                                 // Through a corner: one of the two cells that
                                 // touch both by a side must be a river's too.
                                 let wet = |c: (i32, i32)| {
-                                    let (top, water) = tile.cell_top_and_water_sampled(c.0, c.1, w, w);
+                                    let (top, water) =
+                                        tile.cell_top_and_water_sampled(c.0, c.1, w, w);
                                     water.is_some_and(|y| y > top)
                                 };
                                 assert!(
@@ -3552,7 +3625,12 @@ pub(crate) mod tests {
                         }
                     }
                 }
-                assert!(dry.is_empty(), "{name}: w {w}: {} cells of the line show no water, e.g. {:?}", dry.len(), &dry[..dry.len().min(3)]);
+                assert!(
+                    dry.is_empty(),
+                    "{name}: w {w}: {} cells of the line show no water, e.g. {:?}",
+                    dry.len(),
+                    &dry[..dry.len().min(3)]
+                );
             }
         }
     }
@@ -3588,14 +3666,21 @@ pub(crate) mod tests {
         let blocks = tree_blocks();
         for (name, gen) in worlds() {
             let (tile, cols) = columns_by_a_river(&gen);
-            let chunks: std::collections::BTreeSet<_> =
-                cols.iter().map(|&(x, z)| (x.div_euclid(16), z.div_euclid(16))).collect();
+            let chunks: std::collections::BTreeSet<_> = cols
+                .iter()
+                .map(|&(x, z)| (x.div_euclid(16), z.div_euclid(16)))
+                .collect();
             let (mut trees, mut wet_columns) = (0, 0);
             for (cx, cz) in chunks {
                 for t in tile.trees_near(cx, cz, blocks).iter() {
                     trees += 1;
                     let g = tile.ground_at(t.x, t.z);
-                    assert!(g.water.is_none() && !g.dry_bed, "{name}: a trunk at ({}, {}) in a river", t.x, t.z);
+                    assert!(
+                        g.water.is_none() && !g.dry_bed,
+                        "{name}: a trunk at ({}, {}) in a river",
+                        t.x,
+                        t.z
+                    );
                 }
             }
             for &(x, z) in &cols {
@@ -3625,7 +3710,10 @@ pub(crate) mod tests {
                 }
                 for y in g.surface - RIVER_SEAL + 1..=g.surface {
                     checked += 1;
-                    assert!(tile.is_solid(x, y, z), "{name}: a cave at ({x}, {y}, {z}) by a river");
+                    assert!(
+                        tile.is_solid(x, y, z),
+                        "{name}: a cave at ({x}, {y}, {z}) by a river"
+                    );
                 }
             }
             assert!(checked > 100, "{name}: only {checked} blocks checked");
@@ -3707,8 +3795,16 @@ pub(crate) mod tests {
                     }
                 }
             }
-            eprintln!("{name}: {checked} bank columns checked, {} lower than their water", bad.len());
-            assert!(bad.is_empty(), "{name}: {} of {checked} banks lower than their water, e.g. {:?}", bad.len(), &bad[..bad.len().min(4)]);
+            eprintln!(
+                "{name}: {checked} bank columns checked, {} lower than their water",
+                bad.len()
+            );
+            assert!(
+                bad.is_empty(),
+                "{name}: {} of {checked} banks lower than their water, e.g. {:?}",
+                bad.len(),
+                &bad[..bad.len().min(4)]
+            );
             total += checked;
         }
         assert!(total > 1000, "only {total} bank columns checked");
@@ -3750,12 +3846,24 @@ pub(crate) mod tests {
             let none = |_: usize| dry;
             let by = |d: usize| if d == 1 { wet } else { dry };
             for y in 80 - RIVER_SEAL + 1..=80 {
-                assert!(tile.sealed_by_a_river(y, wet, &none), "{name}: under the water, y {y}");
+                assert!(
+                    tile.sealed_by_a_river(y, wet, &none),
+                    "{name}: under the water, y {y}"
+                );
             }
-            assert!(!tile.sealed_by_a_river(80 - RIVER_SEAL, wet, &none), "{name}: too deep");
+            assert!(
+                !tile.sealed_by_a_river(80 - RIVER_SEAL, wet, &none),
+                "{name}: too deep"
+            );
             for y in 82 - RIVER_SEAL + 1..=82 {
-                assert!(tile.sealed_by_a_river(y, dry, &by), "{name}: beside a river, y {y}");
-                assert!(!tile.sealed_by_a_river(y, dry, &none), "{name}: beside none, y {y}");
+                assert!(
+                    tile.sealed_by_a_river(y, dry, &by),
+                    "{name}: beside a river, y {y}"
+                );
+                assert!(
+                    !tile.sealed_by_a_river(y, dry, &none),
+                    "{name}: beside none, y {y}"
+                );
             }
         }
     }
@@ -3775,8 +3883,12 @@ pub(crate) mod tests {
                 if g.water.is_none() && !g.dry_bed {
                     continue;
                 }
-                assert!(!tile.tree_may_grow(x, z, g.surface, false, blocks), "{name}: ({x}, {z})");
-                would += (tile.material_at(x, g.surface, z, g.surface, false, blocks) == oak.grows_on) as u32;
+                assert!(
+                    !tile.tree_may_grow(x, z, g.surface, false, blocks),
+                    "{name}: ({x}, {z})"
+                );
+                would += (tile.material_at(x, g.surface, z, g.surface, false, blocks)
+                    == oak.grows_on) as u32;
             }
             assert!(would > 0, "{name}: no river column that could bear a tree");
         }
