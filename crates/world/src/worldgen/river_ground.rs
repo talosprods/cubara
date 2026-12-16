@@ -479,6 +479,13 @@ impl Rivers {
         self.highest
     }
 
+    /// Whether `(x, z)` is a column of the area the lines were asked for: only
+    /// those are answered from here (the tile's lattice reaches a little past it).
+    pub fn contains(&self, x: i32, z: i32) -> bool {
+        let ([x0, z0], w) = self.area;
+        x >= x0 && z >= z0 && ((x - x0) as usize) < w && ((z - z0) as usize) < self.memo.len() / w
+    }
+
     /// How many columns the rule has been worked out for ([`Rivers::column`] asks
     /// each column of the area at most once).
     pub fn worked(&self) -> u64 {

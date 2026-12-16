@@ -812,7 +812,7 @@ impl WorldGen {
             maps: self.maps.clone(),
             lod: None,
             tile: Some(std::sync::Arc::new(tile)),
-            rivers: (!rivers.is_empty()).then(|| std::sync::Arc::new(rivers)),
+            rivers: Some(std::sync::Arc::new(rivers)),
             scratch: self.scratch.clone(),
         }
     }
@@ -864,8 +864,8 @@ impl WorldGen {
             // (The far quads wider than a tile's lattice: the river is theirs to
             // draw, #355; the join at q <= 16 is the tile's.)
             None
-        } else if in_tile {
-            self.rivers.as_ref().and_then(|r| r.column(x, z, plane))
+        } else if let Some(r) = self.rivers.as_ref().filter(|r| in_tile && r.contains(x, z)) {
+            r.column(x, z, plane)
         } else if plane < 0 {
             None
         } else {
@@ -3333,8 +3333,8 @@ pub(crate) mod tests {
             let (x0, z0) = (x.div_euclid(16) * 16, z.div_euclid(16) * 16);
             let tile = gen.tiled([x0 - 1, z0 - 1], [x0 + 16, z0 + 16]);
             let mut wet = 0;
-            for dz in -1..=16 {
-                for dx in -1..=16 {
+            for dz in -4..=19 {
+                for dx in -4..=19 {
                     let (a, b) = (tile.ground_at(x0 + dx, z0 + dz), gen.ground_at(x0 + dx, z0 + dz));
                     assert_eq!(a, b, "{name} ({dx}, {dz})");
                     wet += a.water.is_some() as u32;
