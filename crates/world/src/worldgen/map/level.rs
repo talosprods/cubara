@@ -72,7 +72,7 @@ pub fn compute_window<S: Steepness>(
 
     // 1, 2: positions, and what the parent's lines seed.
     let mut basins: Vec<Basin> = Vec::new();
-    let seeds = match parent {
+    let mut seeds = match parent {
         Some(p) => {
             basins = p.basins.clone();
             Seeds::from_parent(env, window, p)
@@ -129,6 +129,19 @@ pub fn compute_window<S: Steepness>(
         }
         if best < 0.0 {
             flags[v] |= flag::LAKE;
+        }
+    }
+    // A parent's line that crosses the lake stands at the lake's water level there,
+    // not above it, so that the climb from it keeps every node inside at the water
+    // level or lower, whatever lines cross the window. The climb takes the rest of
+    // a lowered line's course down with it (§12.12), so no cell downstream of it
+    // stands higher.
+    for v in 0..nn {
+        if flags[v] & flag::LAKE != 0 && seeds.key[v] != NO_KEY {
+            let h = inherited[lake_of[v] as usize - 1].h;
+            if seeds.key[v] >> KEY_SHIFT > h {
+                seeds.key[v] = (h << KEY_SHIFT) | (seeds.key[v] & KEY_MASK);
+            }
         }
     }
 

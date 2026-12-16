@@ -7,6 +7,7 @@
 //! unchanged.
 
 use super::check::sites;
+use super::lakes::Lake;
 use super::node::{flag, DX, DZ, KEY_SHIFT, NO_KEY};
 use super::*;
 
@@ -20,6 +21,38 @@ fn lakey(seed: u64) -> RegionBuilder<RangeSteepness> {
     plain(seed).with_lakes()
 }
 
+/// The largest lake of map level 0 among the nine regions round the origin, and
+/// the regions of every level at five places in and round it: its middle, and
+/// half a radius off along and across the way its river comes from. A window of
+/// map level 3 (120 nodes of 32 blocks) lies wholly inside a lake of 3,600 blocks
+/// radius there: no line of the parent need cross it.
+fn lake_sites(b: &mut RegionBuilder<RangeSteepness>) -> (Lake, Vec<(usize, i64, i64)>) {
+    let mut best: Option<Lake> = None;
+    for rz in -1..=1 {
+        for rx in -1..=1 {
+            for l in &b.region(0, rx, rz).grid.lakes {
+                if l.level == 0 && best.is_none_or(|m| l.r > m.r) {
+                    best = Some(*l);
+                }
+            }
+        }
+    }
+    let l = best.expect("a lake of map level 0");
+    let mut out = vec![];
+    for (dx, dz) in [(0.0, 0.0), (0.5, 0.0), (-0.5, 0.0), (0.0, 0.5), (0.0, -0.5)] {
+        let x = l.x + l.r * (dx * l.ux - dz * l.uz);
+        let z = l.z + l.r * (dx * l.uz + dz * l.ux);
+        for (level, sp) in SPACING.iter().enumerate() {
+            let size = REGION_NODES as f64 * sp;
+            let site = (level, (x / size).floor() as i64, (z / size).floor() as i64);
+            if !out.contains(&site) {
+                out.push(site);
+            }
+        }
+    }
+    (l, out)
+}
+
 fn window_of(level: usize, rx: i64, rz: i64) -> Window {
     Window::of_region(level, rx, rz, MARGIN[level])
 }
@@ -29,8 +62,9 @@ fn window_of(level: usize, rx: i64, rz: i64) -> Window {
 fn windows(seed: u64) -> Vec<(usize, NodeGrid, NodeGrid)> {
     let mut a = plain(seed);
     let mut b = lakey(seed);
-    sites(&mut a)
-        .into_iter()
+    let mut all = sites(&mut a);
+    all.extend(lake_sites(&mut b).1);
+    all.into_iter()
         .map(|(level, rx, rz)| {
             let w = window_of(level, rx, rz);
             (level, a.window(&w), b.window(&w))
@@ -55,8 +89,8 @@ fn inside(g: &NodeGrid, level: usize, i: i64, j: i64) -> bool {
     i >= m && j >= m && i < g.w as i64 - m && j < g.h as i64 - m
 }
 
-/// The receivers of a grid whose key is not below the node's own: `(checked,
-/// equal keys, higher receivers)`, counting only the nodes whose receiver lies in
+/// The receivers of a grid whose height is not below the node's own: `(checked,
+/// equal heights, higher receivers)`, counting only the nodes whose receiver lies in
 /// the grid.
 fn order(g: &NodeGrid, level: usize) -> (usize, usize, usize) {
     let (mut checked, mut equal, mut higher) = (0, 0, 0);
@@ -72,10 +106,11 @@ fn order(g: &NodeGrid, level: usize) -> (usize, usize, usize) {
         }
         let u = &g.nodes[z as usize * g.w + x as usize];
         checked += 1;
-        if nd.key == u.key {
+        if nd.key >> KEY_SHIFT == u.key >> KEY_SHIFT {
             equal += 1;
         } else if nd.key < u.key {
             higher += 1;
+            eprintln!("higher receiver: level {level} node ({i}, {j}) flags {} key {} -> ({x}, {z}) flags {} key {}, dn {}", nd.flags, nd.key >> KEY_SHIFT, u.flags, u.key >> KEY_SHIFT, nd.down);
         }
     }
     (checked, equal, higher)
@@ -238,17 +273,173 @@ fn the_same_nodes_from_two_windows_with_lakes() {
     for seed in SEEDS {
         let mut b = lakey(seed);
         let mut a = plain(seed);
-        for (level, rx, rz) in sites(&mut a) {
+        let mut all = sites(&mut a);
+        all.extend(lake_sites(&mut b).1);
+        for (level, rx, rz) in all {
             let r = b.region(level, rx, rz);
             let c = b.build(level, rx, rz, MARGIN[level] + 8);
+            let mut bad = 0;
             for (k, (n1, n2)) in r.grid.nodes.iter().zip(&c.grid.nodes).enumerate() {
-                assert!(
-                    (n1.key, n1.down, n1.area, n1.flags) == (n2.key, n2.down, n2.area, n2.flags),
-                    "seed {seed}, map level {level}, region {rx} {rz}, node {k}: a larger window gave other land"
-                );
+                if (n1.key, n1.down, n1.area, n1.flags) != (n2.key, n2.down, n2.area, n2.flags) {
+                    if bad < 6 {
+                        eprintln!(
+                            "seed {seed} level {level} region {rx} {rz} node ({}, {}): key {} / {}, down {} / {}, area {} / {}, flags {} / {}; lakes in the two lists: {} / {}",
+                            k % 64, k / 64, n1.key >> KEY_SHIFT, n2.key >> KEY_SHIFT, n1.down, n2.down, n1.area, n2.area, n1.flags, n2.flags,
+                            r.grid.lakes.len(), c.grid.lakes.len()
+                        );
+                    }
+                    bad += 1;
+                }
                 compared += 1;
             }
+            assert_eq!(
+                bad, 0,
+                "seed {seed}, map level {level}, region {rx} {rz}: a larger window gave other land"
+            );
         }
     }
     assert!(compared > 40_000, "{compared} nodes compared");
+}
+
+#[test]
+fn a_lake_is_one_lake() {
+    // The record of a lake is the same on every level that lists it, and listed
+    // once; every node of a finer level inside its outline is flagged. On map level
+    // 3, the level the blocks are made from, every node inside stands at the lake's
+    // water level or lower. On levels 1 and 2 (far view, 2,048 and 256 blocks a
+    // node) a node close to the shore can stand a few blocks over it, when its only
+    // way down is across the shore; counted and printed.
+    let mut per = [(0usize, 0usize, 0i64, 0usize); 4]; // inside, over, highest, deep over
+    let mut records = 0usize;
+    for seed in SEEDS {
+        let mut b = lakey(seed);
+        let (lake, all) = lake_sites(&mut b);
+        for (level, rx, rz) in all {
+            let r = b.region(level, rx, rz);
+            let listed: Vec<_> = r.grid.lakes.iter().filter(|l| l.id == lake.id).collect();
+            assert!(
+                listed.len() <= 1,
+                "seed {seed}, level {level}: listed twice"
+            );
+            if let Some(l) = listed.first() {
+                assert_eq!(**l, lake, "seed {seed}, level {level}: another record");
+                records += 1;
+            }
+            if level == 0 {
+                continue;
+            }
+            assert!(
+                !listed.is_empty() || r.grid.nodes.iter().all(|n| lake.sdf(n.x, n.z) >= 0.0),
+                "seed {seed}, level {level}: a lake that covers nodes of the region is not listed"
+            );
+            for nd in &r.grid.nodes {
+                if nd.flags & flag::SEA != 0 || nd.key == NO_KEY || lake.sdf(nd.x, nd.z) >= 0.0 {
+                    continue;
+                }
+                let t = &mut per[level];
+                t.0 += 1;
+                assert!(
+                    nd.flags & flag::LAKE != 0,
+                    "seed {seed}, level {level}: a node inside, unflagged"
+                );
+                let over = (nd.key >> KEY_SHIFT) - lake.h;
+                if over > 0 {
+                    t.1 += 1;
+                    t.2 = t.2.max(over);
+                    // Deeper than a fifth of the radius under the shore.
+                    t.3 += usize::from(lake.sdf(nd.x, nd.z) < -0.2 * lake.r);
+                }
+            }
+        }
+    }
+    for (level, t) in per.iter().enumerate().skip(1) {
+        eprintln!(
+            "level {level}: {} nodes inside the largest lakes, {} over the water (highest {:.2} blocks), {} of them deeper than 0.2 r",
+            t.0, t.1, t.2 as f64 / 256.0, t.3
+        );
+    }
+    eprintln!("{records} records equal");
+    assert!(
+        per[3].0 > 500 && records >= 8,
+        "{} nodes inside, {records} records",
+        per[3].0
+    );
+    assert_eq!(per[3].1, 0, "nodes of map level 3 over the water of a lake");
+}
+
+#[test]
+fn lakes_take_the_height_of_their_outlet() {
+    // On the finer levels a river that leaves a lake leaves it at the lake's water
+    // level or lower, never higher; and the lake's own node stands at its level.
+    let mut per = [(0usize, 0usize, 0usize, 0usize, 0i64); 4]; // outlets, at, lower, higher, highest
+    for seed in SEEDS {
+        let mut b = lakey(seed);
+        let (lake, all) = lake_sites(&mut b);
+        let own = b.region(
+            0,
+            (lake.x / (64.0 * SPACING[0])).floor() as i64,
+            (lake.z / (64.0 * SPACING[0])).floor() as i64,
+        );
+        let centre = own
+            .grid
+            .nodes
+            .iter()
+            .find(|n| n.x == lake.x && n.z == lake.z)
+            .expect("the lake's node");
+        assert_eq!(
+            centre.key >> KEY_SHIFT,
+            lake.h,
+            "seed {seed}: the lake is not at its own node's height"
+        );
+        for (level, rx, rz) in all {
+            if level == 0 {
+                continue;
+            }
+            let g = b.patch(level, rx * 64 - 1, rz * 64 - 1, 66, 66);
+            for v in 0..g.nodes.len() {
+                let nd = &g.nodes[v];
+                if nd.flags & flag::LAKE == 0
+                    || nd.flags & (flag::SEA | flag::END) != 0
+                    || nd.down >= 8
+                    || nd.key == NO_KEY
+                {
+                    continue;
+                }
+                let (i, j) = ((v % g.w) as i64, (v / g.w) as i64);
+                let (x, z) = (i + DX[nd.down as usize], j + DZ[nd.down as usize]);
+                if x < 0 || z < 0 || x >= g.w as i64 || z >= g.h as i64 {
+                    continue;
+                }
+                let u = &g.nodes[z as usize * g.w + x as usize];
+                if u.flags & flag::LAKE != 0 || u.key == NO_KEY || lake.sdf(u.x, u.z) < 0.0 {
+                    continue;
+                }
+                // `nd` is inside, its receiver `u` is outside: the outlet.
+                let h = u.key >> KEY_SHIFT;
+                let t = &mut per[level];
+                t.0 += 1;
+                match h.cmp(&lake.h) {
+                    std::cmp::Ordering::Equal => t.1 += 1,
+                    std::cmp::Ordering::Less => t.2 += 1,
+                    std::cmp::Ordering::Greater => {
+                        eprintln!("outlet over: level {level} node ({i}, {j}) flags {} key {} sdf {} -> ({x}, {z}) flags {} key {} sdf {}", nd.flags, nd.key >> KEY_SHIFT, lake.sdf(nd.x, nd.z), u.flags, h, lake.sdf(u.x, u.z));
+                        t.3 += 1;
+                        t.4 = t.4.max(h - lake.h);
+                    }
+                }
+            }
+        }
+    }
+    for (level, t) in per.iter().enumerate().skip(1) {
+        eprintln!(
+            "level {level}: {} outlets: {} at the water level, {} lower, {} higher (by up to {:.2} blocks)",
+            t.0, t.1, t.2, t.3, t.4 as f64 / 256.0
+        );
+    }
+    let exits = per[3].0;
+    assert_eq!(
+        per[3].3, 0,
+        "a river of map level 3 leaves a lake above its water"
+    );
+    assert!(exits > 0, "no outlet met");
 }
