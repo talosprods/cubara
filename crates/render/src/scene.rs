@@ -1516,7 +1516,9 @@ impl SceneRenderer {
             self.text
                 .queue_rect(slot.x, slot.y, slot.size, slot.size, well);
             if let Some(item) = content {
-                self.queue_item(slot.x, slot.y, slot.size, PAD, *item);
+                // At the panel's own scale (`crate::panel::InventoryPanel`:
+                // today's wherever it fits).
+                self.queue_item(slot.x, slot.y, slot.size, p.scale.px(PAD), *item, p.scale);
             }
         }
 
@@ -1524,8 +1526,15 @@ impl SceneRenderer {
         // being moved, and it has to be visible over whatever it is moved onto.
         if let Some(held) = view.held {
             let (cx, cy) = view.cursor;
-            let s = crate::panel::SLOT;
-            self.queue_item(cx - s * 0.5, cy - s * 0.5, s, PAD, held);
+            let s = p.slot_size();
+            self.queue_item(
+                cx - s * 0.5,
+                cy - s * 0.5,
+                s,
+                p.scale.px(PAD),
+                held,
+                p.scale,
+            );
         }
 
         if let Some(gauges) = view.gauges {
@@ -1533,7 +1542,7 @@ impl SceneRenderer {
         }
 
         if let Some(label) = view.tooltip {
-            self.queue_tooltip(label, view.cursor);
+            self.queue_tooltip(p, label, view.cursor);
         }
     }
 
@@ -1542,50 +1551,47 @@ impl SceneRenderer {
     ///
     /// Without them a furnace that is working looks exactly like one that is
     /// not until an ingot appears -- which in play read as "the furnace does not
-    /// work". Placed from the layout's own slots, so they move with it.
+    /// work". Placed by the layout, from its own slots at its scale
+    /// ([`InventoryPanel::furnace_gauges`]), so they move and shrink with it.
     fn queue_gauges(&mut self, p: &InventoryPanel, g: FurnaceGauges) {
         const TRACK: [f32; 3] = [0.08, 0.08, 0.10];
         const FLAME: [f32; 3] = [0.98, 0.55, 0.12];
         const ARROW: [f32; 3] = [0.92, 0.92, 0.92];
-        const BAR: f32 = 6.0;
-        let find = |kind| p.slots().iter().find(|s| s.kind == kind).copied();
-        let (Some(fuel), Some(output)) = (find(PanelSlotKind::Fuel), find(PanelSlotKind::Result))
-        else {
+        let Some(r) = p.furnace_gauges() else {
             return;
         };
 
         // Flame: a vertical bar left of the fuel slot, draining downward.
-        let (fx, fy, fh) = (fuel.x - BAR - 4.0, fuel.y, fuel.size);
-        self.text.queue_rect(fx, fy, BAR, fh, TRACK);
+        let [fx, fy, fw, fh] = r.flame;
+        self.text.queue_rect(fx, fy, fw, fh, TRACK);
         let lit = fh * g.burn.clamp(0.0, 1.0);
-        self.text.queue_rect(fx, fy + fh - lit, BAR, lit, FLAME);
+        self.text.queue_rect(fx, fy + fh - lit, fw, lit, FLAME);
 
         // Arrow: a horizontal bar from the input column to the output slot.
-        let x0 = fuel.x + fuel.size + 6.0;
-        let x1 = output.x - 6.0;
-        let ay = output.y + output.size * 0.5 - BAR * 0.5;
-        self.text.queue_rect(x0, ay, x1 - x0, BAR, TRACK);
+        let [ax, ay, aw, ah] = r.arrow;
+        self.text.queue_rect(ax, ay, aw, ah, TRACK);
         self.text
-            .queue_rect(x0, ay, (x1 - x0) * g.progress.clamp(0.0, 1.0), BAR, ARROW);
+            .queue_rect(ax, ay, aw * g.progress.clamp(0.0, 1.0), ah, ARROW);
     }
 
     /// An item's name in a dark box just above and right of the cursor, kept
-    /// on screen at the edges.
-    fn queue_tooltip(&mut self, label: &str, (cx, cy): (f32, f32)) {
-        const SCALE: f32 = 2.0;
-        const PAD: f32 = 5.0;
+    /// on screen at the edges: placed by the layout, at its scale
+    /// ([`InventoryPanel::tooltip`]).
+    fn queue_tooltip(&mut self, p: &InventoryPanel, label: &str, cursor: (f32, f32)) {
         const BACK: [f32; 3] = [0.05, 0.04, 0.08];
         const EDGE: [f32; 3] = [0.30, 0.20, 0.50];
-        let glyph = font::GLYPH as f32 * SCALE;
-        let w = label.chars().count() as f32 * glyph + PAD * 2.0;
-        let h = glyph + PAD * 2.0;
-        let x = (cx + 14.0).min(self.width as f32 - w).max(0.0);
-        let y = (cy - h - 6.0).max(0.0);
+        let t = p.tooltip(label, cursor, self.width, font::GLYPH as f32);
+        let [x, y, w, h] = t.rect;
         self.text
             .queue_rect(x - 1.0, y - 1.0, w + 2.0, h + 2.0, EDGE);
         self.text.queue_rect_alpha(x, y, w, h, BACK, 0.94);
-        self.text
-            .queue(label, x + PAD, y + PAD, SCALE, [1.0, 1.0, 1.0]);
+        self.text.queue(
+            label,
+            t.text_at.0,
+            t.text_at.1,
+            t.text_scale,
+            [1.0, 1.0, 1.0],
+        );
     }
 
     /// A small plus at the centre of the screen: where a click lands.
@@ -1622,7 +1628,15 @@ impl SceneRenderer {
 
     /// One item swatch plus its count, inside a slot of `size` at (`x`, `y`).
     /// Shared by the hotbar and the screen so the two cannot drift apart.
-    fn queue_item(&mut self, x: f32, y: f32, size: f32, pad: f32, item: HotbarSlot) {
+    fn queue_item(
+        &mut self,
+        x: f32,
+        y: f32,
+        size: f32,
+        pad: f32,
+        item: HotbarSlot,
+        ui: crate::ui::UiScale,
+    ) {
         let inner = size - pad * 2.0;
         let drawn = item
             .icon
@@ -1634,14 +1648,18 @@ impl SceneRenderer {
         // Counts of 1 are noise -- a slot with one thing in it is already
         // visibly a slot with something in it.
         if item.count > 1 {
-            const SCALE: f32 = 1.5;
+            // The count's text and inset in design pixels (issue #394):
+            // today's 1.5 and 2 at the reference scale, smaller with the
+            // panel on a screen that takes it smaller.
+            let scale = ui.text(1.5);
+            let inset = ui.px(2.0);
             let label = item.count.to_string();
-            let w = label.len() as f32 * font::GLYPH as f32 * SCALE;
-            let tx = x + size - w - 2.0;
-            let ty = y + size - font::GLYPH as f32 * SCALE - 2.0;
+            let w = label.len() as f32 * font::GLYPH as f32 * scale;
+            let tx = x + size - w - inset;
+            let ty = y + size - font::GLYPH as f32 * scale - inset;
             self.text
-                .queue(&label, tx + 1.0, ty + 1.0, SCALE, [0.0, 0.0, 0.0]);
-            self.text.queue(&label, tx, ty, SCALE, [1.0, 1.0, 1.0]);
+                .queue(&label, tx + 1.0, ty + 1.0, scale, [0.0, 0.0, 0.0]);
+            self.text.queue(&label, tx, ty, scale, [1.0, 1.0, 1.0]);
         }
     }
 
@@ -1734,7 +1752,7 @@ impl SceneRenderer {
 
             let Some(item) = slot else { continue };
             const PAD: f32 = 8.0;
-            self.queue_item(x, y, SLOT, PAD, *item);
+            self.queue_item(x, y, SLOT, PAD, *item, crate::ui::UiScale::REFERENCE);
         }
     }
 }
