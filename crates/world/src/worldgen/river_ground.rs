@@ -1004,6 +1004,28 @@ impl Rivers {
         })
     }
 
+    /// The winners that pull the columns of the square `(i, j)`: those at its four
+    /// corners, and, **where the corners disagree**, the one at its middle (where they
+    /// all name the same segment the middle is taken to as well). `full` finds each
+    /// by going through every segment.
+    fn winners_for(&self, i: i32, j: i32, full: bool) -> [u32; 5] {
+        let c = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| {
+            if full {
+                self.winner_of_point((i + a) * SUB, (j + b) * SUB, false)
+            } else {
+                self.winner_at(i + a, j + b)
+            }
+        });
+        let middle = if c.iter().all(|&w| w == c[0]) {
+            NO_SEG
+        } else if full {
+            self.winner_of_point(i * SUB + SUB / 2, j * SUB + SUB / 2, false)
+        } else {
+            self.middle_at(i, j)
+        };
+        [c[0], c[1], c[2], c[3], middle]
+    }
+
     /// The winner at the middle of the square whose first corner is `(i, j)`.
     fn middle_at(&self, i: i32, j: i32) -> u32 {
         let slot = (j - self.lat0[1]) as usize * self.lat[0] + (i - self.lat0[0]) as usize;
@@ -1134,8 +1156,7 @@ impl Rivers {
             .rock()
             .map(|stack| (stack, i64::from(steep.tilt(near, 3, fx, fz))));
         let (si, sj) = (x.div_euclid(SUB), z.div_euclid(SUB));
-        let w = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| self.winner_at(si + a, sj + b));
-        let winners = [w[0], w[1], w[2], w[3], self.middle_at(si, sj)];
+        let winners = self.winners_for(si, sj, false);
         let from = match how {
             How::AllSegments => Pulls::All,
             _ => Pulls::Only(&winners),
@@ -1178,23 +1199,7 @@ impl Rivers {
             .rock()
             .map(|stack| (stack, i64::from(steep.tilt(near, 3, fx, fz))));
         let (si, sj) = (x.div_euclid(SUB), z.div_euclid(SUB));
-        let mut winners = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| match how {
-            How::FullWinners => self.winner_of_point((si + a) * SUB, (sj + b) * SUB, false),
-            _ => self.winner_at(si + a, sj + b),
-        });
-        let _ = &mut winners;
-        let winners = [
-            winners[0],
-            winners[1],
-            winners[2],
-            winners[3],
-            match how {
-                How::FullWinners => {
-                    self.winner_of_point(si * SUB + SUB / 2, sj * SUB + SUB / 2, false)
-                }
-                _ => self.middle_at(si, sj),
-            },
-        ];
+        let winners = self.winners_for(si, sj, matches!(how, How::FullWinners));
         let from = match how {
             How::AllSegments => Pulls::All,
             _ => Pulls::Only(&winners),
