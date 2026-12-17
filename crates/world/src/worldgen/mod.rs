@@ -20,10 +20,13 @@ pub mod eyes;
 pub mod hydro;
 pub mod map;
 mod ores;
+/// Places to stand on, by rule: for this crate's tests, and -- with the
+/// `test-land` feature, which only a dev-dependency switches on -- for the
+/// picture tests of the crates above.
+#[cfg(any(test, feature = "test-land"))]
+pub mod places;
 #[cfg(feature = "test-land")]
 mod test_land;
-#[cfg(test)]
-pub(crate) mod places;
 mod trees;
 
 pub use self::ores::{OreGen, OreSet, MAX_ORES};
@@ -679,14 +682,16 @@ impl WorldGen {
         gen
     }
 
+    /// Whether this is the old land ([`over_test_land`](Self::over_test_land)):
+    /// always `false` without the `test-land` feature.
     #[cfg(feature = "test-land")]
-    fn on_test_land(&self) -> bool {
+    pub(crate) fn on_test_land(&self) -> bool {
         self.test_land
     }
 
     #[cfg(not(feature = "test-land"))]
     #[inline(always)]
-    fn on_test_land(&self) -> bool {
+    pub(crate) fn on_test_land(&self) -> bool {
         false
     }
 
@@ -1200,7 +1205,7 @@ impl WorldGen {
         let share = grows as f32 / columns.len() as f32;
         columns.sort_unstable();
         let (floor, _, _, surface) = columns[self.top_pick(x0, z0, top, columns.len())];
-        (Self::layer_at(surface, floor), share)
+        (self.layer_at(surface, floor), share)
     }
 
     /// What level 0 shows from directly above `column`, the column at
@@ -1630,16 +1635,21 @@ impl WorldGen {
 
     /// **What the block at `y` of a column whose surface block is at `surface`
     /// is made of**: [`ground_layer`](Self::ground_layer) of its depth, except
-    /// that **nothing grows under water**: where the column holds water
-    /// ([`water_top`](Self::water_top)) the surface block is soil, not grass
-    /// (the owner's rule: no grass on a seabed, #350). The one place that
-    /// rule lives -- level 0's blocks ([`material_at`](Self::material_at)),
-    /// a coarse riser, a far quad's top and the trees (which grow on the
-    /// block the oak grows on, [`tree_may_grow`](Self::tree_may_grow)) all
-    /// read it. Sand and gravel are #365's.
-    pub fn layer_at(surface: i32, y: i32) -> GroundLayer {
+    /// that **no grass grows under water** (the owner's rule, of 15 December
+    /// 2026): where the column holds water ([`water_top`](Self::water_top))
+    /// the surface block is soil. That it is *soil* is a placeholder of #350
+    /// (decision 7), until the sea floor's own materials (#362, #365) are
+    /// chosen. The one place that rule lives -- level 0's blocks
+    /// ([`material_at`](Self::material_at)), a coarse riser, a far quad's top
+    /// and the trees (which grow on the block the oak grows on,
+    /// [`tree_may_grow`](Self::tree_may_grow)) all read it. **The test land
+    /// ([`over_test_land`](Self::over_test_land)) is the old land whole, its
+    /// layers included: grass on its seabed.**
+    pub fn layer_at(&self, surface: i32, y: i32) -> GroundLayer {
         match Self::ground_layer(surface - y) {
-            GroundLayer::Surface if Self::water_top(surface).is_some() => GroundLayer::Soil,
+            GroundLayer::Surface if !self.on_test_land() && Self::water_top(surface).is_some() => {
+                GroundLayer::Soil
+            }
             layer => layer,
         }
     }
@@ -1996,7 +2006,7 @@ impl WorldGen {
                 for (d, [dx, dz]) in GROUND_DIRECTIONS.into_iter().enumerate() {
                     let below = near[(1 + dz) as usize][(1 + dx) as usize];
                     for y in below + 1..=h {
-                        out.sides[d][Self::layer_at(own.surface, y) as usize] += 1.0;
+                        out.sides[d][self.layer_at(own.surface, y) as usize] += 1.0;
                         let ao = if dx != 0 {
                             cubara_voxel::face_ao_of(&solid, 0, 1, 2, x + dx, y, z)
                         } else {
@@ -2062,7 +2072,7 @@ impl WorldGen {
     /// breaches it, and a breach is exactly where grass at a cave wall
     /// would be correct anyway).
     fn material_at(&self, x: i32, y: i32, z: i32, surface: i32, blocks: TerrainBlocks) -> BlockId {
-        match Self::layer_at(surface, y) {
+        match self.layer_at(surface, y) {
             GroundLayer::Surface => blocks.grass,
             GroundLayer::Soil => blocks.soil,
             GroundLayer::Stone => self.ore_or(x, y, z, blocks.stone, blocks.ores),
@@ -4159,7 +4169,7 @@ pub(crate) mod tests {
                         for (c, around) in &columns {
                             for n in around {
                                 for row in n.surface + 1..=c.top {
-                                    all[WorldGen::layer_at(c.surface, row) as usize] += 1;
+                                    all[gen.layer_at(c.surface, row) as usize] += 1;
                                 }
                             }
                         }
@@ -4192,7 +4202,7 @@ pub(crate) mod tests {
                                         // a seabed).
                                         assert_eq!(
                                             wears,
-                                            WorldGen::layer_at(top, top),
+                                            gen.layer_at(top, top),
                                             "{at}: the top cell"
                                         );
                                     }
@@ -4206,7 +4216,7 @@ pub(crate) mod tests {
                                 for row in y..y + v {
                                     for (c, around) in &columns {
                                         if row <= c.top {
-                                            let layer = WorldGen::layer_at(c.surface, row);
+                                            let layer = gen.layer_at(c.surface, row);
                                             for n in around {
                                                 here[layer as usize] += (n.surface < row) as u64;
                                                 pit[layer as usize] +=
@@ -4285,7 +4295,7 @@ pub(crate) mod tests {
                                         .map(|(_, c)| c.surface);
                                     assert_eq!(
                                         wears,
-                                        WorldGen::layer_at(reaches.unwrap_or(top), row),
+                                        gen.layer_at(reaches.unwrap_or(top), row),
                                         "{at}: no level-0 face at these rows"
                                     );
                                     bare += 1;

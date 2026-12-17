@@ -3242,6 +3242,27 @@ fn approach_to_the_peak(gen: &cubara_world::WorldGen) -> (glam::Vec2, f32) {
 /// different heights met on one upright line (4 pixels from the flight eye).
 #[test]
 fn no_sky_shows_through_the_far_terrain() {
+    // On the old land (the pictures' own), and on the game's: the maps' land
+    // rises to kilometres, so its eyes are higher (the rule holds for an eye
+    // above everything it sees).
+    let world = old_land();
+    no_sky_over(
+        "old land",
+        &cubara_world::WorldGen::over_test_land(world.seed()),
+        (3000.0, 900.0, 0.0),
+    );
+    no_sky_over(
+        "the maps' land",
+        &cubara_world::WorldGen::new(world.seed()),
+        (5200.0, 4800.0, 5000.0),
+    );
+}
+
+fn no_sky_over(
+    which: &str,
+    gen: &cubara_world::WorldGen,
+    (flight_y, low_y, peak_floor): (f32, f32, f32),
+) {
     use cubara_render::far::FarParams;
     use cubara_world::far::{build, split_ratio_for, FarView};
     // The counter counts: land with one pixel of sky in it, sky above, and
@@ -3262,16 +3283,14 @@ fn no_sky_shows_through_the_far_terrain() {
     // blocks at that distance are 10 rows. Chosen, not derived.
     const RADIUS: f64 = 40_000.0;
     const BAND: usize = 16;
-    let world = old_land();
-    let gen = cubara_world::WorldGen::over_test_land(world.seed());
-    let (approach, summit) = approach_to_the_peak(&gen);
+    let (approach, summit) = approach_to_the_peak(gen);
     // (the eye, how steeply it looks down)
     let eyes = [
-        ("the flight eye", glam::vec3(8.0, 3000.0, 8.0), -0.15),
-        ("over the low flight", glam::vec3(8.0, 900.0, 8.0), -0.35),
+        ("the flight eye", glam::vec3(8.0, flight_y, 8.0), -0.15),
+        ("over the low flight", glam::vec3(8.0, low_y, 8.0), -0.35),
         (
             "over the approach to the peak",
-            glam::vec3(approach.x, summit + 600.0, approach.y),
+            glam::vec3(approach.x, (summit + 600.0).max(peak_floor), approach.y),
             -0.5,
         ),
     ];
@@ -3317,11 +3336,18 @@ fn no_sky_shows_through_the_far_terrain() {
             radius: RADIUS,
             hole: None,
         };
-        let far = build(&gen, &view);
-        assert!(far.len() > 100, "{name}: only {} patches", far.len());
+        let far = build(gen, &view);
+        assert!(
+            far.len() > 100,
+            "{which}, {name}: only {} patches",
+            far.len()
+        );
         // Well above everything it sees, or the rule above does not hold.
         let highest = far.iter().map(|p| p.max).fold(f32::MIN, f32::max);
-        assert!(eye.y > highest + 200.0, "{name}: land up to {highest}");
+        assert!(
+            eye.y > highest + 200.0,
+            "{which}, {name}: land up to {highest}"
+        );
         let faces: Vec<_> = far.iter().map(|p| far_faces(&p.faces)).collect();
         let patches = far_patches(&far, &faces);
         let params = FarParams {
@@ -3337,7 +3363,7 @@ fn no_sky_shows_through_the_far_terrain() {
             let land = pixels.iter().filter(|p| **p != sky).count();
             assert!(
                 land > (SIZE.0 * SIZE.1 / 2) as usize,
-                "{name}, looking {look}: land on only {land} pixels, so this proves little"
+                "{which}, {name}, looking {look}: land on only {land} pixels, so this proves little"
             );
             let holes = sky_under_land(&frame.pixels, SIZE.0 as usize, sky, BAND);
             if !holes.is_empty() {
@@ -3347,12 +3373,16 @@ fn no_sky_shows_through_the_far_terrain() {
                     marked[(y * SIZE.0 as usize + x) * 4..][..4]
                         .copy_from_slice(&[255, 0, 255, 255]);
                 }
-                let file = format!("no_sky_{}_{dx}_{dz}.actual.png", name.replace(' ', "_"));
+                let file = format!(
+                    "no_sky_{}_{}_{dx}_{dz}.actual.png",
+                    which.replace(' ', "_"),
+                    name.replace(' ', "_")
+                );
                 save_png(&golden_dir().join(file), SIZE.0, SIZE.1, &marked);
             }
             assert!(
                 holes.is_empty(),
-                "{name}, looking {look}: {} pixels of sky under the land's outline, e.g. at {:?}",
+                "{which}, {name}, looking {look}: {} pixels of sky under the land's outline, e.g. at {:?}",
                 holes.len(),
                 &holes[..holes.len().min(8)]
             );
