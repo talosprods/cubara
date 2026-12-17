@@ -6493,21 +6493,24 @@ reads (`envelope_samples`).
   shape): bytes on every far vertex and a branch in the shader at rest.
   Not needed: see below.
 
-**How it is drawn: the patch meshed again, by the one mesher.** The
-envelope is **not** worked out with the tops: measured, it is 30% of a
-patch's generation at quads of 32 and wider and 50% at quads of 16 -- as
-much as all the rest (the `envelope_cost_report`: 5 to 22 ms on the M3
-against 11 to 36 ms for the rest), for something a resting patch never reads. A far worker works it out
-(`far::envelope_of`, a job of its own, taken before any patch) for a drawn
-patch that is to stand in, and hands it over beside the tops
-(`PatchHeights::envelope`, 1,024 numbers a patch, empty until then). It is
-asked for **when finer patches are asked for under a drawn patch** (the
-selection's request or the prefetch's, `FarStreaming::update_lapped`), so
-that it is there when the selection stops wanting the patch and
-`stands_in` says so; a patch that finds itself standing in without it asks
-then (the strip), and rests until it arrives. The first version asked only
-then: the slow flight read 2 FLICKER frames (1 px), the envelope's job
-being the wait. When a drawn patch begins to stand in, the main
+**How it is drawn: the patch meshed again, by the one mesher.** A patch
+**comes with its envelope**. `generate` works the envelope out beside the
+tops, from the same columns and the same view of the land
+(`PatchHeights::envelope`, 1,024 numbers a patch, one a quad), so there is
+no job of its own and nothing is asked for ahead: a patch that finds itself
+standing in has it already, on the frame it must. This is not how it began.
+The first version worked the envelope out in a job of its own
+(`far::envelope_of`), because it measured 30% of a patch's generation at
+quads of 32 and wider and 50% at quads of 16, as much as all the rest, for
+something a resting patch never reads. That job was asked for when finer
+patches were asked for under a drawn patch, and the slow flight still read
+FLICKER frames while it ran. What changed is the price. A patch of wide
+quads reads the same few thousand columns again and again (tops, cover,
+faces, envelope), and the kept fits, the kept columns and the fold's
+corners of §9.32 make each of them once. With those the envelope is a few
+milliseconds of reads that are already there, and the two jobs became one
+(numbers below).
+When a drawn patch begins to stand in, the main
 thread meshes it with the standing-in quads on their envelope
 (`PatchHeights::faces_standing_in` -- `far::mesh` over other tops) and
 uploads that in place of the resting upload, old slot freed in the same
@@ -6565,12 +6568,30 @@ with a hole and 0 stale ones.
   arrived envelopes -- with what it last found settled, and returns
   without walking the slots when they are the same: `stands_in` is asked
   0 times on a resting frame (counted, `the_games_far_streaming_stands_in_...`).
-- *On the far worker:* generation is what it was (the envelope is no
-  part of `generate`). The envelope is worked out only for a patch a finer
-  one is asked under: 262,144 column tops for a patch of quads of 16,
-  65,536 for every other level, once, whether or not the patch then
-  stands in (the prefetch asks for some that are never wanted).
-  `envelope_cost_report` times `generate` and `envelope_of` per level.
+- *On the far worker:* one job a patch, envelope included: 1,024 quads,
+  each with its top and its envelope, whether or not the patch ever stands
+  in. M3, release, one thread, indicative (`far_cost`, a measuring example,
+  not part of the repo). Milliseconds a patch, tops and envelope together,
+  on the mountain, plain land / with rock layers:
+  before this section's changes (two jobs, `kosten-voor`), after the
+  envelope came with the tops, kept fits and fold corners (`kosten-na2`),
+  and after the patches of narrow quads kept their columns and the coarse
+  levels read the land once a column (`kosten-stap3`):
+
+  | quad | before | after 94c0906 + ed53b55 | now |
+  |---|---|---|---|
+  | 8 | 17 / 30 | 13 / 15 | 8 / 10 |
+  | 16 | 23 / 50 | 13 / 18 | 13 / 18 |
+  | 32 | 73 / 540 | 13 / 19 | 13 / 20 |
+  | 64 | 73 / 555 | 34 / 59 | 35 / 59 |
+  | 128 | 77 / 576 | 41 / 80 | 42 / 81 |
+  | 256 | 85 / 596 | 40 / 112 | 41 / 125 |
+  | 512 | 46 / 124 | 39 / 83 | 40 / 69 |
+  | 1,024 | 50 / 121 | 40 / 75 | 42 / 62 |
+  | 2,048 | 56 / 61 | 49 / 53 | 42 / 44 |
+  | 4,096 | 39 / 39 | 33 / 33 | 28 / 28 |
+  The sums of the envelopes and the hashes of the tops are the same on all
+  three, so none of it changed what is drawn.
 - *The most patches that start standing in on one frame*, from the slow
   flight (x10) and an ordinary one (x1), the low flight on the M3, release,
   indicative: **52** on both (the frame the voxels' box moves and the strip
@@ -6586,7 +6607,7 @@ with a hole and 0 stale ones.
   no budget read none, x1 reads none), so the budget is **36**, the smallest
   measured that reads 0: the box-move frame comes down from about 2 ms to
   about 1.4 ms, not to 0.5. **The alternative, not built:** the worker that
-  works the envelope out also meshes the whole-patch case (`Finer`, which
+  makes the patch also meshes the whole-patch case (`Finer`, which
   does not depend on the voxels' box) and hands over the faces, so the main
   thread only uploads; that, not a smaller budget, is what takes the move
   frame under 1 ms without costing a frame of flicker.
@@ -6628,7 +6649,7 @@ version), and
 `strip_standin::the_games_far_streaming_stands_in_on_the_envelope_and_rests_again`
 (GPU: `FarStreaming::restand` -- the strip's patches stand in with the
 level-3 stand-in withheld, and are put back, pixel for pixel the frame of a
-far streaming that never stood in; no envelope is worked out and nothing is
+far streaming that never stood in; no envelope is read and nothing is
 uploaded at rest).
 
 ### 9.29 The sea to the horizon: a wet quad is water (block 3.1d, [#342](../../issues/342))
@@ -6877,6 +6898,138 @@ derived), and one in
 which the camera walks on (`a_camera_that_walks_on_after_a_jump_is_not_left_behind_a_veil`,
 which went red under variants A and B); `Row::near_veiled` counts the veiled
 nodes within eight chunks of the eye.
+
+### 9.31 A fast flight keeps the blocks round it ([#465](../../issues/465), [#454](../../issues/454))
+
+**What was wrong.** A flight at 125 blocks a second on the M3 lost its near
+blocks within half a minute: first the far terrain stood in front of drawn
+voxels, then there was no far hole at all, and the land round the eye was the
+far terrain's. The eight-core machine is no exception: how fast a camera may
+fly is a share of what the workers make, so a slower machine meets the same
+at the game's own flying speed. Six things did it, each found by a line a
+second of what the streamer had, asked and drew.
+
+1. *The queue was worked in the order asked.* Behind a moving eye it was a
+   queue of what had been near. The pool sorts its waiting jobs from where
+   the eye is now (`MeshPool::set_eye`, `mesh::job_order`), and a job nobody
+   asks for any more leaves the queue (`MeshPool::cancel`).
+2. *Most of what was asked for was empty air.* A search looks through a node
+   only once it is known what it joins, so every node of sky was a job. Where
+   the maps know the land under a node and the node lies over it, over its
+   trees and over its water, it is known for air without one
+   (`WorldSnapshot::is_known_sky`): never where an edit put a block, never by
+   making a region.
+3. *New ground waited behind swaps.* Now ground nothing is drawn of comes
+   first, nearest first, and then the swaps, one after another
+   (`mesh::job_order`). A late swap is a moment of coarser ground; late new
+   ground is a hole, or the far terrain in its place. Swaps came first since
+   #451 because an answer's new ground was mostly air; that is point 2.
+4. *The hole waited for a moment that never came.* A strip was handed over
+   once every node seen anywhere was drawn and no search was due. The hole
+   takes it a side at a time, a coarsest node at a time (`into_strip`,
+   `grow_frontier` on that grid), as far as the voxels draw it.
+5. *An answer was out of date when it came.* A search held for the one chunk
+   it was started from, and at 125 blocks a second the camera is in a chunk
+   for eight frames, with a new search started, and the running one's answer
+   thrown away, at every crossing. From the twentieth second on, 37 to 50
+   frames of every 60 had no answer from where the camera was, and in those
+   the hole could not move. Now a search starts from every chunk the camera
+   will be in until the search after it has answered (`Course::chunks`,
+   `visibility::search`): what it sees is what is seen from any of them, and
+   it holds in each (`Sight::holds_for`). One that is running and will hold
+   in the next chunk is waited for (`search_due`). What it sees more than a
+   search from one chunk, the camera is about to see anyway.
+6. *One mesh on its way to the GPU anywhere held every side.* At speed there
+   nearly always is one. A mesh that has not been uploaded yet counts as not
+   drawn, at the place where it is, and holds only the sides it lies beyond.
+
+A search is also cheaper. Two thirds of its time was looking up what lies
+across a face, in tables with the standard library's hasher, for every step:
+that is looked up once for a face of a node now (`Index::across`), in tables
+whose hasher is two multiplications (`node::FastHash`).
+
+**When ground counts as drawn.** The hole may take ground only where
+everything that may show there is drawn: after it, nothing else draws it.
+What the search sees is easy. What it does not see is hidden, unless it lies
+behind a *wall*: a node the search stopped at because nothing is known of it
+yet. A flight always has some, as each crossing brings new ground into sight.
+
+The walls used to hold the hole: each held the sides it may hide ground past.
+At 125 blocks a second 12 to 55 of them were on their way to the workers at
+any moment, with nearly everything seen drawn, and the hole lost eight chunks
+of its lead at each step of the box until the eye had left it. What holds the
+hole now is the ground itself (`SearchDone::behind`): the nodes of the
+render distance that the search did not see, that may hold some of the land
+(`WorldSnapshot::known_land`: from as deep as a coarse node's caves are
+carved to the tallest tree or the water), and that lie behind some wall
+(`visibility::may_lie_behind`: a search never turns back on an axis, so it
+can tell). They count as missing until they are drawn, and those the hole's
+next step needs are asked for, seen or not (`NodeStreaming::ahead`) -- one
+coarsest node further out on every side, which in a flight is the row ahead.
+Caves deeper down do not count: the far terrain has no more of those than
+the voxels that are not there.
+
+**A camera that leaves the hole** is no jump: the box opens round it again,
+and nothing is hidden or given back (`far_outrun`, rule 4 of §9.30). Where
+the hole cannot follow it because ground between the two is missing, it
+starts over round the camera.
+
+**The maps' fits are shared** (`worldgen::map::fits`). A mesh job read a
+tile of the ground's lattice and fitted it anew for itself: 37% of all the
+workers' time at 125 blocks a second, as neighbouring nodes, their parents
+and their trees read the same ground. The fits are kept in patches of 64 x 64
+blocks, the least recently used dropped, and made once, by whoever asks
+first.
+
+### 9.32 What a far patch and a node job keep: fits, columns, borders
+
+Three things are made once now that were made again and again. None of them
+changes a result: the top of every quad (hashed) and the sum of the envelopes
+are the same bit for bit, per level, before and after (`far_cost`), and so
+are the meshes of the node jobs (`node_cost`).
+
+- **A view keeps its fits** (`View::remembering`, map level 3). A patch of
+  wide quads asks for a column here and there, and the next reader finds
+  the fit that the last one made on the lattice. The fold of the rock's
+  tilt is made at the corners of its own lattice once for the view, not
+  once a column. A node keeps the layer of the rock its height lies in
+  (`Ground::layer`), so a fit does not search the stack again.
+- **A patch of narrow quads keeps its columns** (`WorldGen::remembering`).
+  Quads of 8 and 16 read a tiled generator, and one patch asks some 360,000
+  times for 90,000 different columns: tops, cover, faces and envelope. Each
+  column is worked out once and kept (8 bytes a column, over the patch's
+  area with its margin for trees). Two different things share the name
+  `remembering`: this one keeps columns, the view's keeps fits. At quads of 8
+  it takes a patch from 12.6 to 7.9 ms on plain land and from 15.0 to 10.1
+  ms with rock. At quads of 16 the gain is small, 13.3 to 12.9 and 18.0 to
+  17.4, and not yet explained: the expected 6 to 8 ms did not come, and
+  whether the memory's size (about 6 MB zeroed) or the reads are what is left
+  has not been measured.
+- **The land is read once a column on the coarse map levels.** A column of
+  map level 1 used to read the relief twice (for the rises of levels 2 and
+  3) and a column of level 2 with rock twice (for the fold and for the
+  rise). `Steepness::relief_at` reads it once and `steep_from` and
+  `fold_from` make the rest from it, with the same operations on the same
+  numbers. The fold also stops at once where the first factor of the range
+  weight is 0: no ring, no roughness, no variation is read for it.
+  Patches of quads of 512 and wider with rock drop from 82.6 to 68.7 ms
+  (512), 75.3 to 61.7 (1,024), 52.6 to 44.2 (2,048) and 33.0 to 28.3 (4,096).
+  Quads of 256 and narrower on map level 2 are within the noise of the
+  machine (about 5%).
+- **A node job's borders are bit rows** (`worldgen/columns.rs`, from
+  `perf/border-cells`): a job works each column of its tile out once and
+  reads its border from rows of bits. Milliseconds a node job, before to
+  after, with the same mesh hashes: level 0 0.86 to 0.61, level 1 3.55 to
+  2.41, level 2 7.08 to 4.10, level 3 7.35 to 4.65.
+
+**What it costs at rest, and why nothing on screen changes.** Memory while a
+job runs: the columns of a patch of narrow quads (about 6 MB at quads of 16)
+and the kept fits of a view, both dropped with the job. At rest, with no job,
+nothing: they are owned by the job's generator and the view. Nothing on
+screen changes because the answers are the same bits (the hashes above, and
+the pinned tests of `maps_tests`, `columns` and `far`); only the number of
+times they were worked out falls. The numbers are the M3's, release, one
+thread, indicative.
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 

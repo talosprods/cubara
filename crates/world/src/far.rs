@@ -2686,6 +2686,25 @@ mod measure {
     /// ridge stood at its mean, up to fourteen blocks low, until the finer
     /// patches came.
     #[test]
+    fn a_patch_of_narrow_quads_works_each_column_out_once() {
+        for (_, gen) in crate::worldgen::tests::worlds() {
+            for level in [FINEST_LEVEL, FINEST_LEVEL + 1, FINEST_LEVEL + 3] {
+                let key = PatchKey::containing(level, -848, 4832);
+                let own = patch_gen(&gen, key);
+                let tiled = key.quad() <= 16;
+                assert_eq!(own.columns_worked_out(), tiled.then_some(0), "{key:?}");
+                for j in 0..3 {
+                    for i in 0..3 {
+                        quad_top(&own, key, i, j);
+                    }
+                }
+                let worked = own.columns_worked_out();
+                assert_eq!(worked > Some(0), tiled, "{key:?}: {worked:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_patch_comes_with_its_envelope() {
         for (_, gen) in crate::worldgen::tests::worlds() {
             for level in [FINEST_LEVEL, FINEST_LEVEL + 1, FINEST_LEVEL + 3, 9] {
@@ -2698,6 +2717,18 @@ mod measure {
                     for i in 0..PATCH_QUADS as i32 {
                         let envelope = patch.envelope_top(i, j);
                         assert_eq!(envelope, quad_envelope(&own, key, i, j), "{key:?} {i} {j}");
+                        if envelope > patch.top(i, j) {
+                            // `+ 1`: the top face of the highest sampled column.
+                            let (q, [ox, oz]) = (key.quad(), key.origin());
+                            let (x0, z0) = (ox + i as i64 * q, oz + j as i64 * q);
+                            let highest = own.highest_top_sampled(
+                                x0 as i32,
+                                z0 as i32,
+                                q as i32,
+                                envelope_samples(key),
+                            );
+                            assert_eq!(envelope, highest + 1, "{key:?} {i} {j}");
+                        }
                         raised += (envelope > patch.top(i, j)) as u32;
                     }
                 }
