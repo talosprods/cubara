@@ -2140,6 +2140,15 @@ fn main() {
         std::fs::write(&a[6], dump_region(r.get().unwrap())).unwrap();
         return;
     }
+    if a[1] == "dumpw" { // dumpw seed lv rx ry file: the water of one raw region, per node the water (i64), its state (u8: 0 never wet, 1 wet, 2 dried up) and the flags (u8), in the order of `dump` (#353)
+        let (lv, rx, ry) = (num(3, 0.0) as usize, num(4, 0.0) as i64, num(5, 0.0) as i64);
+        let w = World::new(num(2, 1.0) as u64);
+        let r = w.region(lv, rx, ry);
+        let mut o = vec![];
+        for n in &r.get().unwrap().nodes { put(&mut o, &n.q.to_le_bytes()); o.push(n.qs); o.push(n.fl); }
+        std::fs::write(&a[6], o).unwrap();
+        return;
+    }
     let t = Instant::now();
     let mut w = World::new(num(2, 1.0) as u64 * 1000);
     let rm: u32 = std::env::var("ROCK").ok().and_then(|v| v.parse().ok()).unwrap_or(0);

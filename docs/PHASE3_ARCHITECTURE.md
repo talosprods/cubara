@@ -7980,3 +7980,255 @@ findings.
 7. **Not here:** `every_spawn_is_temperate` needs the game's spawn and is left to #356;
    `Climate::is_temperate(y)` is the rule it will call (decision 5, tested on its edges).
    Moisture (decision 8) is #362's.
+
+### 12.17 The water of the rivers as data and a query (#353, part 1)
+
+`worldgen/map/water.rs`, `rivers.rs`, `river_line.rs` (the water on the four map levels)
+and `worldgen/hydro/` (the query). Lakes and basin levels are the second part. Nothing
+in the game calls the query yet; the maps make the water with their regions (a switch
+on the builder, on by default). No `WORLDGEN_VERSION` change: the heights are the
+maps' own, bit for bit (the existing region pins pass unchanged).
+
+1. **The water is a column of each map region.** Every node gets area, runoff and the
+   water that reaches it (the area times the runoff, less what dry land takes on the way:
+   `(sqrt(q) - KAPPA * arid * length / km)^2`; `QSTART` 75, `QEND` 40, `KAPPA` 2,
+   PROVISIONAL, the prototype's). A node is never wet, wet or dried up, with the
+   hysteresis of the issue; a dried-up river does not start again. What the region keeps
+   is the sparse `RiverList` (wet and dry nodes, and the "guests": the main upstream
+   node of a river that starts), 80 bytes a node.
+2. **The climate lattice.** The humidity and the sea-level temperature of a node are
+   mixed from the corners of a lattice, `LATTICE_NODES = [1, 4, 8, 16]` nodes apart per
+   map level. **Level 0 is one corner per node, mixed: not the node's own climate**
+   (decided by the lead; exact at the corners, bilinear between). Cost with the water in
+   against without (CPU time, `map_water time ranges 1000`, load about 6), and the
+   error against the exact climate (`lattice_against_exact`):
+
+   | Map level | With water | Without | Cost | Budget | Land nodes in another state | q error median / p90 |
+   |---|---|---|---|---|---|---|
+   | 0 | 299 ms | 222 ms | +34% | 40% | 1.87% | 0.054 / 0.37 |
+   | 1 | 35 ms | 32 ms | +9% | 25% | 4.09% | 0.062 / 0.47 |
+   | 2 | 15 ms | 13 ms | +15% | 25% | 0.94% | 0.026 / 0.11 |
+   | 3 | 19 ms | 18 ms | +5.6% | 25% | 0.02% | 0.004 / 0.033 |
+
+   The 40% at level 0 is the lead's (a region there is dominated by the climb); the
+   water reads the ground of map level 0 (`ground0_area`, derived from what the mix
+   reads), which was the cause of nine reds met on the way.
+3. **The query.** `Hydro::{near, near_lod, near_into, near_area}` give a `Near`: pieces
+   `{level, gx, gz, arm, first, len}` over `PiecePoint {x, z, bed, q, state,
+   half_width}`. A piece is a line the maps drew: the query draws it again from the
+   lists with `river_line` (the climb's own function; one rule, `line_mode`, shared with
+   the seeds), from the middle of the edge into a node to the middle of the edge out of
+   it (the open question of decision 5: middle to middle). Order fixed (level, region,
+   node, arm); pure.
+   **A question is answered from one map level: `lod_level(q)`, the level whose ground
+   is drawn at that footprint** (the ground's own function, no second table): map level
+   3 for `q` under 512 (every voxel footprint), level 2 from 512, level 1 from 2,048;
+   level 0 is never asked. On top of that, channels under `q / 32` across are left out.
+   Why: every finer level climbs from its parent's lines and takes the parent's water,
+   so the finest level already holds every river, trunks too, where its own ground has
+   the valley; the coarser levels hold the same river again, up to some hundreds of
+   blocks beside it (the by-level picture of 8 km: level 0 crossing the ridges, level 1
+   beside the valleys). Returned together, #354 would cut two or three beds for one
+   river. `a_river_is_one_line` asks for `q` from 0 to 100,000 and finds pieces of the
+   one level only; `the_finest_level_carries_every_river` checks the hand-over (below).
+   Machinery: every node keeps a box (`bbox`) of its lines; a scan of the lists finds
+   the nodes whose box reaches the area (`REACH = 3` spacings of the node's level: the
+   nodes of a line lie within 2.43 spacings, plus bend and warp, under 2; the test
+   `a_nodes_box_holds_every_line_through_it` checks every box and is red at 1.5; the
+   land and steepness for drawing reach `2 * REACH` spacings, from the same constant);
+   the lines of nodes not yet drawn are drawn on one `NearSeas` over the area; a `Near`
+   kept by the caller remembers regions and nodes (a `Weak` to its maps, so another
+   world's scratch is never taken for this one).
+4. **Decision 12** (water under one block above the sea is drawn at sea level):
+   `bed_height`. Found in this world: no raw disagreement between neighbouring regions
+   at mouths (0 over 6 x 6 regions x 3 seeds), so only the injected one tests it.
+5. **Widths** (PROVISIONAL, the prototype's): `river_width(km2) = 1 + 0.55 sqrt(km2)`; a
+   wet channel is `river_width(q / 976.5625 * 2)` across; a dry bed's half width
+   `min(0.3 * river_width(area / 976.5625), 14)`.
+6. **Cost of the query** (one map level now; seed 1000, release, load about 1.4): tile
+   walk (`near_area` 16 x 16, warm) median 0.07 to 0.18 us (it was 2 to 3 us with all four
+   levels); random points with a kept `Near` at radius 8 / 64 / 512: 0.33 / 0.41 / 16.7 us
+   median, p90 0.85 / 8.0 / 212 us (it was 6.4 / 14.7 / 120 us median). Bytes a region at
+   level 0 / 1 / 2 / 3: 161 / 120 / 72 / 8.9 KB. A whole view (4 + 13 + 94 + 674 regions):
+   15.4 MB. No extra level-0 region at the start (30 km reach), 10.4 s against 10.5 s.
+   `the_finest_level_carries_every_river`: for 245 wet points of lines on levels 0, 1 and 2
+   (seeds 1000 and 2000, the bed at least 4 blocks up), the next finer level has a wet line
+   within half a coarse spacing for all 245; the distance is a median of 0.011, p90 0.030,
+   at most 0.134 spacings, and the water there a median of 1.00 times the coarse water (p5
+   0.96, p95 6.1: past a confluence). A trunk missing or thinner on a finer level would fail
+   it (seen red: level 3's water divided by 4).
+7. **`water_is_never_far`** (rivers only, a land column to the nearest wet line of map
+   level 3, which holds every river; 8 seeds, a 20 km square round the first inland place,
+   a column every 128 blocks, 194,688 columns; `water_far`): **82.6% within 1,500 blocks,
+   median 361, p90 2,710, p95 4,381, p99 7,568, worst 9,016** (the issue asks for 95%;
+   lakes are not in yet). By seed, with the humidity of the sampled land (per-mille, the
+   median, and the share under 250, the climate's "dry"):
+
+   | Seed | Humidity median | Dry share | Within 1,500 blocks | Median | p90 | Worst |
+   |---|---|---|---|---|---|---|
+   | 1000 | 420 | 4.6% | 100.0% | 164 | 409 | 996 |
+   | 2000 | 96 | 100% | 32.5% | 2,740 | 7,293 | 9,016 |
+   | 3000 | 217 | 64.2% | 87.9% | 564 | 1,662 | 4,529 |
+   | 4000 | 0 | 99.8% | 47.2% | 1,611 | 4,012 | 6,226 |
+   | 5000 | 278 | 0.0% | 93.1% | 575 | 1,372 | 2,471 |
+   | 6000 | 273 | 44.7% | 100.0% | 235 | 596 | 1,291 |
+   | 7000 | 494 | 0.0% | 100.0% | 192 | 455 | 833 |
+   | 8000 | 553 | 0.0% | 100.0% | 201 | 476 | 820 |
+
+   The seeds that miss are the dry ones. Reported, not tuned: the density is the owner's
+   question (decision 11).
+
+**Differences from the issue's wording**
+
+- `every_river_runs_down`: the issue asks for the climb's order to decrease strictly. It
+  does, for the climb's own nodes. On the lines of a parent (the seed nodes) the line is
+  level and its path length is interpolated: 498 of 95,175 steps have the same key and 2
+  a key that goes up, all on a parent's line. The test asserts the strict order for the
+  climb's nodes and non-increasing height plus the walk to the sea for line nodes.
+- `rain_makes_rivers`: 22 of 9,755 wet nodes on a parent's line carry less water in rain
+  (the main arm flips with the smoothing rule). The prototype's rule is kept; no river
+  state is lost.
+- Level 0 of the lattice is one corner per node (item 2), not the node's own climate.
+- Middle to middle (item 3), a bed under a block at the sea (item 4).
+- **One map level answers a question** (item 3; the lead's decision). This replaces "four
+  sizes, one per map level" of decisions 1 and 7: the four levels are all made and kept
+  (the finer ones climb from the coarser), but the query returns the one level the
+  ground uses at the footprint. The reason is the picture of 8 km by level: a coarse line
+  is smooth on its own scale and runs across ridges, where the finer river follows its
+  valley, so a consumer that cut every piece would cut two or three beds for one river.
+
+**Tests seen red** (an injected defect, the tests that caught it; `inject.sh` runs the
+tests with the change and reverts it):
+
+| Injected defect | Caught by |
+|---|---|
+| Dried-up state not remembered | `a_dried_up_river_does_not_start_again`, prototype pin |
+| Rain ignored in runoff | `rain_makes_rivers`, `a_dried_up...`, prototype pin |
+| Lattice mix flat in x | `the_lattice_is_close_to_the_exact_climate` |
+| Receiver of 1 in 211 nodes reversed | `every_river_runs_down`, `every_river_ends_in_the_sea_or_a_basin`, `the_same_water_from_two_windows`, prototype pin |
+| END flag dropped at the sea | `ends_in_the_sea`, `runs_down`, `a_dried_up`, `undercut`, prototype pin |
+| Seed heights +4 blocks on every third cell | `a_finer_level_never_undercuts_its_parent`, `ends_in_the_sea`, `runs_down`, `two_windows`, prototype pin |
+| Loss per km halved | the formula test, the Nile test, prototype pin |
+| Window-dependent loss in the first 40 rows | `the_same_water_from_two_windows`, the lattice test, prototype pin |
+| Down node of END nodes changed | `two_windows` only |
+| Hysteresis QEND to QSTART | **the prototype pin only** (accepted) |
+| Window-dependent loss in the first 16 rows | nothing, rightly: it stays inside the margin |
+| Query without the snap | `the_query_returns_the_lines_the_maps_draw`, `water_under_a_block...` |
+| Another rule for the wettest arm | `the_query_returns_the_lines_the_maps_draw` |
+| Arm looked up in the home list only | `the_query_returns_the_lines_the_maps_draw` |
+| Seed depends on the area | `the_query_returns_the_lines_the_maps_draw` |
+| Query skips regions not yet made | `the_network_is_the_same_from_any_vantage_point` |
+| Ground of the builder +156 blocks | `the_maps_and_the_builder_make_the_same_water` |
+| Threshold `q / 16` | `a_far_view_leaves_out_the_channels_it_cannot_see` |
+| Warp left out of the box | `a_nodes_box_holds_every_line_through_it` |
+| `REACH` 1.5 | `a_nodes_box_holds_every_line_through_it` |
+| Query takes the level by another table (`q > 100` gives level 3) | `a_river_is_one_line` |
+| Level 3's water divided by 4 | `the_finest_level_carries_every_river` |
+| Owner check removed | `a_kept_scratch_gives_the_answers_of_a_fresh_one` |
+| Address as owner | `a_kept_scratch_is_never_taken_for_the_maps_of_another_world` (red in the first round: the allocator gave the new maps the old address at once) |
+| Heights at mouths +100 blocks for odd windows, the snap off | `two_regions_give_the_same_water_at_a_river_mouth` (with the snap on it passes: that is the rule) |
+
+The pictures (`river_map`, from the query): a 64 km and an 8 km view of seed 1000, and a
+64 km view of a dry place of seed 2000, where small rivers end in dry beds and a large one
+runs on (the Nile case). Rivers are drawn at their width, at least a pixel; the network
+branches down the valleys and joins as it should; the trunk is only a little wider than
+its streams (the widths are the prototype's, PROVISIONAL).
+
+### 12.18 Caves under the ground, and cracks in the rock (block 3.3e, #535)
+
+**What the owner decided (2026-12-16).** The random round holes in the ground do
+not need to be there: cracks rather than random hollows. Nothing else about the
+underground changes.
+
+**Why there were holes.** A cave is a blob of 3D noise (`cave_at`), carved
+wherever it lies. Where a blob met the surface it opened a round pit, about one
+column in fifteen on the mountains (6.1% of the columns on the pitted ground the
+tests used to stand on).
+
+**Rule 1: the roof.** A block is cave only where it lies at least `CAVE_ROOF`
+(8) blocks under **its own column's surface** (`y <= surface - 8`), measured on
+the surface after a river has cut it, not on the top. One place decides it,
+`WorldGen::cave_in`, and every reader asks it: level 0 (`density_at`, `level0`,
+the seal's question about a neighbouring column) and the coarse cells
+(`row_is_cave`, which now gets each column's surface as well as its top). A cliff
+may still show a cave in its side. The roof is compared first, so **no noise is
+asked for a surface block or the rows under it**. The rivers' `RIVER_SEAL` (4
+blocks) said nothing the roof does not say and is gone; the water-beside-air seal
+at depth stays.
+
+**Rule 2: cracks** (`worldgen/cracks.rs`; pure, no state, `+ - * / sqrt` and
+comparisons on `f64` only).
+
+- The land is cut in cells of 640 blocks; 45% hold a *set* of one to three cracks
+  beside each other, 24 to 70 blocks apart. Their direction is the land's *joint
+  direction*, a slow noise that turns over some 5 km; one set in four runs across
+  it; the second and third lean up to 0.36 (tangent) off the first, so a set is
+  not a ruler and its cracks may touch.
+- A crack is **straight runs** of 6 to 26 blocks, meeting at corners. Each run
+  leans off the joint by a tangent of 0.15 to 0.9, the side changing at 4 corners
+  in 5; no smoothing. A crack is 70 to 290 blocks long.
+- Half width 0.9 to 3.5 blocks in the middle (the square of a hash: most are
+  narrow), 0.45 to 1.0 of that at each corner (it pinches and opens), narrowing
+  to one path (never under 1.0) over the last 40 blocks. Depth 9 + 9.5 x half
+  width + 0 to 6 blocks in the middle; over the outer half of each arm it rises
+  evenly to the ground.
+- A crack wider than 1.3 has one or two **side cracks** (35 to 60 degrees off, 25
+  to 80 blocks, half as wide, 0.6 of the depth where they leave); one end in three
+  **forks** in two thin ones. Each is a crack of its own with its own box, so a
+  column far from it pays nothing.
+- Across: depth x (1 - q^4) with q the distance over the half width (a floor in
+  the middle, steep walls); in the outer quarter a column reaches only 45 to 85%
+  of the depth there, by a hash that holds over 3 to 6 blocks of length and
+  differs by side: **ledges**, not noise. A little roughness of the walls per
+  column, none of the floor (`q < 0.5`).
+- **Dry**: only where the surface is at least 12 blocks over the sea; the floor is
+  never under the sea's level plus 4; none within 16 blocks of a wet river's edge
+  (`river_ground::Rivers::near`), full depth from 48 on, less between.
+- All numbers are *chosen, not derived*: one block of constants at the top of
+  `cracks.rs`, each with its reason.
+
+**How it fits.** `Ground` gets `floor`, the highest block no crack has taken
+(= `surface` where none runs). `level0`: above `floor` is air (a crack's column
+holds no water); at or under it the roof rule and `cave_at`. `Column.surface`
+stays the land before the crack, `Column.top` is what the sky sees: the floor, or
+lower where a cave lies right under it, and what a column is made of goes by depth
+under `surface`, so the walls show the layers and the floor is rock. A tile asks
+the cracks near it once, as it asks its river lines (`WorldGen::tiled`), and most
+tiles have none; a single column asks for its own box. The far quads wider than 16
+leave cracks out, as they leave out rivers. No tree on a crack's column or within
+3 blocks of one (`tree_may_grow`, which the far terrain asks as well); nobody
+spawns within 4 blocks of one (`open_surface_at`). `places::pits`, `pit_floor`
+and `cracked` find a crack by rule from the cracks themselves, never by scanning.
+
+**What it moves.** `WORLDGEN_VERSION` is 7. Every world's underground: no round
+pits, cracks in their place, caves no nearer the surface than 8 blocks.
+
+**A way out is measured, not promised.** The owner's shape rises a crack to the
+ground over the outer half of each arm, and the ground it is cut in rises as well
+on a mountain, so a floor with a step of two blocks turns up. `who_falls_in_can_walk_out`
+walks every crack from its deepest column and holds how many have a way up to
+ground no crack has taken at steps of one block (at least 30%) and at steps of
+two (at least 80%); the measured shares are in the PR text. Whoever cannot walk
+out can dig: the ground is ordinary rock and soil, and the walls are steep, not
+sheer.
+
+**Cost.** A tile asks the cracks near it once (`Cracks::over`, 4 cells of 640
+and the sets in reach), a column pays one box test per crack and nothing where
+none is near; a single column off a tile makes the same query for itself. The roof
+asks no noise of a surface block or the rows under it, which is most of what a
+level-0 column asked of the cave noise (the timings of the change are in the PR
+text).
+
+### What is pinned (12.18)
+
+| Rule | Test |
+|---|---|
+| Roof: the top is the surface and 8 blocks under it are solid where no crack runs | `where_no_crack_runs_the_top_is_the_surface_and_eight_blocks_are_solid` (both worlds, 390,000 columns) |
+| A crack is air to its floor, ground (or a deeper cave) under it, no floating block | `a_crack_is_air_to_its_floor_and_ground_under_it` |
+| Way out | `who_falls_in_can_walk_out` |
+| Dry | `a_crack_is_dry` |
+| One answer from the column, a small tile and a big one; chunks agree | `a_column_is_the_same_from_any_tile_and_chunks_agree`, `a_tile_and_a_single_column_ask_the_same_cracks` |
+| How much | `cracks_are_rare_and_cover_a_small_share` (sets a km2, share of columns) |
+| Shape: kinks, side cracks, forks, ledges, width, reach | `a_crack_turns_at_its_corners`, `a_set_has_side_cracks_and_forks`, `a_walls_outer_quarter_has_ledges`, `a_crack_is_at_most_290_blocks_long_and_never_narrower_than_a_path`, `cracks_stay_within_reach` |
+| No tree beside a crack; no crack in the far quads | `no_tree_beside_a_crack_and_no_crack_in_the_far_quads` |
+| Coarse caves nest | `coarse_caves_nest`, `a_coarse_cell_is_cave_only_where_all_its_ground_is`: unchanged |

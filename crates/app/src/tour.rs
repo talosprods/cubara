@@ -14,6 +14,15 @@ pub fn path() -> Option<&'static Path> {
     PATH.get()
 }
 
+/// The time of the frame a film draws (`--film`), as bits of an `f64`;
+/// `u64::MAX` when no film is made. The look is then the path's own at that
+/// time, not the one of the row nearest the eye.
+static FILM_T: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+pub fn film_at(t: f64) {
+    FILM_T.store(t.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn set_path(file: &str) {
     let _ = PATH.set(Path::load(file));
 }
@@ -68,6 +77,11 @@ impl Path {
 
     /// The look and the bank at the row nearest `eye`.
     pub fn look_near(&self, eye: [f32; 3]) -> (glam::Vec3, f32) {
+        let bits = FILM_T.load(std::sync::atomic::Ordering::Relaxed);
+        if bits != u64::MAX {
+            let r = self.at(f64::from_bits(bits));
+            return (look(&r), r[5] as f32);
+        }
         let far = |r: &[f64; 6]| (0..3).map(|c| (r[c] - eye[c] as f64).powi(2)).sum::<f64>();
         let r = self
             .rows

@@ -1,0 +1,758 @@
+//! The ground and the water of a column where river lines are near it
+//! (issue #354, `docs/PHASE3_ARCHITECTURE.md` §12.7).
+//!
+//! **One rule, in one place.** The single column, the tile of a chunk and the far
+//! quads of `q <= 16` all call [`Climb::column`]; nothing else decides how the
+//! ground climbs from a river or where its water stands. The rule is the
+//! prototype's `column` (`docs/worldgen/worldmap.rs`), its numbers unchanged
+//! ([`BANK_LIFT`] and the constants beside it, *chosen, not derived*): for every
+//! line segment within reach the ground is offered the height of the cheapest
+//! climb from it, not from its nearest point, `line height - slope * distance
+//! along + bank rise`; the ground is the lowest of that and the plane the maps
+//! give ([`Climb::column`]'s `t`).
+//!
+//! **Pure.** The answer is a function of the column, the plane's height there, the
+//! segments within [`PAD`] blocks of it and the steepness of its 32-block cell. A
+//! caller asks the lines of a whole tile once (`Hydro::near_area`) and a column
+//! asks them for nothing; which pieces were asked for never matters, because a
+//! segment farther than [`PAD`] from the column is left out here, whoever
+//! returned it (the cut is by distance, not by piece).
+//!
+//! **Where no line is within reach nothing changes, to the bit**: [`Raised`]
+//! carries the plane's own height back, and the integer ground is that.
+//!
+//! What this is not: the lakes and basins (a later step of the column function,
+//! through the same lines), the prototype's small noise (the engine's ground has
+//! none anywhere; adding it only beside rivers would draw a zone), and the
+//! volcano cone (the prototype's `ac`).
+
+use std::sync::Arc;
+
+use super::hydro::{Hydro, Near, KM2};
+use super::map::maps::{Maps, Steep};
+use super::map::node::wet_state;
+use super::map::rivers::river_width;
+use super::map::rock::Stack;
+use super::map::steepness::Steepness;
+
+/// How far from a column a line segment can still pull its ground down, blocks.
+/// The prototype reaches 3 node cells for a brook and `d > 3` only for wide
+/// rivers (up to 7 cells = 224 blocks); one distance for all is the stated form
+/// of that. **Chosen, not derived**: `a_line_at_the_reach_pulls_nothing_down`
+/// measures how much ground a segment 256 blocks away still takes.
+pub const PAD: f64 = 256.0;
+
+/// What a climb costs on the spot: the prototype's `0.3`, which keeps the bank
+/// above the line's water. *Chosen, not derived* (all constants of this block).
+pub const BANK_LIFT: f64 = 0.3;
+/// The prototype's `1.1`: the bank's rise per unit of steepness.
+pub const BANK_RISE: f64 = 1.1;
+/// How deep under its water a river's bed lies: `0.6 + 0.35 * sqrt(half width)`.
+pub const BED_DEPTH: f64 = 0.6;
+/// The root part of the bed's depth.
+pub const BED_ROOT: f64 = 0.35;
+/// Within this many blocks of a wet channel the bank is lifted to
+/// `water + BANK_LIFT` at least.
+pub const LIFT_REACH: f64 = 10.0;
+
+/// A line segment of a river: from one point of a piece to the next.
+#[derive(Clone, Copy, Debug)]
+struct Seg {
+    x: f64,
+    z: f64,
+    /// Unit direction, from the point towards the next.
+    dx: f64,
+    dz: f64,
+    len: f64,
+    /// The line's height at its start, blocks; `g` the blocks it falls per block.
+    h: f64,
+    g: f64,
+    /// Half the channel's width, blocks.
+    hw: f64,
+    wet: bool,
+    /// A dry bed: a channel that has lost its water.
+    bed: bool,
+    /// How far from the channel the bank's rise is slow: the prototype's `e0`.
+    e0: f64,
+    /// Compass direction of the segment, 1 to 8 ([`compass`]).
+    dir: u8,
+}
+
+impl Seg {
+    /// A lower bound of the distance from this segment to the rectangle
+    /// `[lo, hi]`: the distance of its bounding box (so never over the true one).
+    fn distance_at_least(&self, lo: [f64; 2], hi: [f64; 2]) -> f64 {
+        let (ex, ez) = (self.x + self.dx * self.len, self.z + self.dz * self.len);
+        let (bx0, bx1) = (self.x.min(ex), self.x.max(ex));
+        let (bz0, bz1) = (self.z.min(ez), self.z.max(ez));
+        let gx = (lo[0] - bx1).max(bx0 - hi[0]).max(0.0);
+        let gz = (lo[1] - bz1).max(bz0 - hi[1]).max(0.0);
+        (gx * gx + gz * gz).sqrt()
+    }
+}
+
+/// The segments of the river lines near an area, in the fixed order of the query.
+#[derive(Clone, Debug, Default)]
+pub struct Reach {
+    segs: Vec<Seg>,
+}
+
+impl Reach {
+    /// The segments of `near`'s pieces, replacing what was there.
+    pub fn fill(&mut self, near: &Near) {
+        self.segs.clear();
+        for (_, pts) in near.pieces() {
+            for w in pts.windows(2) {
+                let (p0, p1) = (&w[0], &w[1]);
+                let (dx, dz) = (p1.x - p0.x, p1.z - p0.z);
+                let len = (dx * dx + dz * dz).sqrt().max(1e-6);
+                let wet = p1.state == wet_state::WET;
+                let bed = p1.state == wet_state::DRY;
+                let area = p1.area as f64 / KM2;
+                let (h0, h1) = (f64::from(p0.bed) / 256.0, f64::from(p1.bed) / 256.0);
+                self.segs.push(Seg {
+                    x: p0.x,
+                    z: p0.z,
+                    dx: dx / len,
+                    dz: dz / len,
+                    len,
+                    h: h0,
+                    g: (h0 - h1) / len,
+                    // (A line that is neither wet nor a dry bed is 0.2 across.)
+                    hw: if wet || bed {
+                        f64::from(p1.half_width)
+                    } else {
+                        0.2
+                    },
+                    wet,
+                    bed,
+                    e0: if area > 0.15 {
+                        5.0 + 1.5 * river_width(area)
+                    } else {
+                        11.0
+                    },
+                    dir: compass(dx, dz),
+                });
+            }
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.segs.is_empty()
+    }
+
+    /// The highest water any wet segment can hold, blocks above the sea (rounded
+    /// up): what a cell above it need not ask about water.
+    pub fn highest_water(&self) -> i32 {
+        self.segs
+            .iter()
+            .filter(|s| s.wet)
+            .map(|s| s.h.ceil() as i32)
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub fn len(&self) -> usize {
+        self.segs.len()
+    }
+
+    /// This reach read at a steepness `sv` (blocks climbed per block walked at the
+    /// column's 32-block cell, map level 3): the prototype's per segment `r2` and
+    /// `ci`, the two numbers the cheapest point of the climb needs.
+    ///
+    /// Only the segments that can matter to a column of the rectangle `[lo, hi]`
+    /// are kept, **exactly**: those within [`PAD`] of it that can offer a height
+    /// under `plane_max` (the plane's highest there; none is dropped that could
+    /// pull a column under it), or that a channel, its bank's lift or a dry bed
+    /// is read from. `plane_max` is `None` in the rock world, whose climb the
+    /// bound does not cover.
+    pub fn climb(&self, sv: f64, lo: [f64; 2], hi: [f64; 2], plane_max: Option<f64>) -> Climb {
+        let (mut idx, mut slope) = (Vec::new(), Vec::new());
+        for (i, s) in self.segs.iter().enumerate() {
+            let d = s.distance_at_least(lo, hi);
+            if d > PAD {
+                continue;
+            }
+            let e = (d - s.hw).max(0.0);
+            let reads = (s.wet && e < LIFT_REACH) || (s.bed && e <= 0.0);
+            let low = s.h - s.g * s.len + BANK_LIFT + BANK_RISE * sv * e * e / (e + s.e0);
+            if !reads && plane_max.is_some_and(|t| low >= t) {
+                continue;
+            }
+            // How steep the line is against its sides.
+            let k = (s.g / (BANK_RISE * sv)).clamp(0.0, 0.95);
+            let r = s.hw + s.e0 * (1.0 / (1.0 - k).sqrt() - 1.0);
+            idx.push(i as u32);
+            slope.push((r * r, 1.0 / (1.0 - k * k)));
+        }
+        Climb { sv, idx, slope }
+    }
+}
+
+/// The steepness of one 32-block cell and what it makes of every segment of a
+/// [`Reach`] (made by [`Reach::climb`] and read with the same reach).
+#[derive(Clone, Debug)]
+pub struct Climb {
+    sv: f64,
+    /// The segments of the reach this climb reads.
+    idx: Vec<u32>,
+    slope: Vec<(f64, f64)>,
+}
+
+/// What the rule makes of a column.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Raised {
+    /// The ground, blocks above the sea (continuous; the surface block is its
+    /// floor, [`blocks`]).
+    pub ground: f64,
+    /// The height of the river's water in the column, blocks above the sea, if the
+    /// column is on a river's water; `dir` its flow direction (1 to 8, 0 if
+    /// none).
+    pub water: Option<f64>,
+    pub dir: u8,
+    /// The column lies in a dry bed (a river that lost its water).
+    pub dry_bed: bool,
+    /// How far the nearest wet channel's edge is, blocks (`f64::MAX` if none is
+    /// within [`PAD`]); at most 0 on the water.
+    pub near: f64,
+    /// The height of that nearest river's water at its nearest point (where
+    /// `near` is finite).
+    pub nearest_level: f64,
+}
+
+impl Reach {
+    /// The column `(x, z)`: the plane `t` (blocks above the sea) taken down to
+    /// the climb from the lines in reach; a river's channel at its bed and
+    /// its water in it; the bank beside a channel never under the water.
+    ///
+    /// `rock` is the rock world's stack and the tilt of the column (1/256 block),
+    /// where the climb goes through the layers ([`Stack::up`]) as the maps' own
+    /// does.
+    ///
+    /// A plane under the sea (`t < 0`) is the sea floor and no river is cut in it.
+    pub fn column(
+        &self,
+        climb: &Climb,
+        x: f64,
+        z: f64,
+        t: f64,
+        rock: Option<(&Stack, i64)>,
+    ) -> Raised {
+        let none = Raised {
+            ground: t,
+            water: None,
+            dir: 0,
+            dry_bed: false,
+            near: f64::MAX,
+            nearest_level: 0.0,
+        };
+        if t < 0.0 || climb.idx.is_empty() {
+            return none;
+        }
+        let (mut up, mut near, mut rl, mut hw, mut dir, mut dry) =
+            (f64::MAX, f64::MAX, 0.0, 0.0, 0u8, false);
+        for (&i, &(r2, ci)) in climb.idx.iter().zip(&climb.slope) {
+            let s = &self.segs[i as usize];
+            let (px, pz) = (x - s.x, z - s.z);
+            let a = px * s.dx + pz * s.dz;
+            let q2 = (px * px + pz * pz - a * a).max(0.0);
+            // The nearest point of the segment, and whether it is within reach.
+            let an = a.clamp(0.0, s.len);
+            let n2 = q2 + (a - an) * (a - an);
+            if n2 > PAD * PAD {
+                continue;
+            }
+            // Not the nearest point of the line but the cheapest to climb from:
+            // further down, the steeper the line.
+            let b = (a + (r2 + q2 * (ci - 1.0)).sqrt()).clamp(0.0, s.len);
+            let e = ((q2 + (a - b) * (a - b)).sqrt() - s.hw).max(0.0);
+            let cost = BANK_LIFT + BANK_RISE * climb.sv * e * e / (e + s.e0);
+            let line = s.h - s.g * b;
+            let p = match rock {
+                None => line + cost,
+                Some((stack, tilt)) => {
+                    stack.up(
+                        tilt,
+                        (line * 256.0).floor() as i64,
+                        (cost * 256.0).floor() as i64,
+                    ) as f64
+                        / 256.0
+                }
+            };
+            if p < up {
+                up = p;
+            }
+            if s.wet || s.bed {
+                let q = n2.sqrt() - s.hw;
+                if s.wet && q < near {
+                    near = q;
+                    rl = s.h - s.g * an;
+                    hw = s.hw;
+                    dir = s.dir;
+                }
+                dry |= s.bed && q < 0.0;
+            }
+        }
+        let mut ground = t.min(up);
+        let mut water = None;
+        if near <= 0.0 {
+            ground = rl - BED_DEPTH - BED_ROOT * hw.sqrt();
+            water = Some(rl);
+        } else if near < LIFT_REACH {
+            ground = ground.max(rl + BANK_LIFT);
+        }
+        Raised {
+            ground,
+            water,
+            dir: if water.is_some() { dir } else { 0 },
+            dry_bed: dry,
+            near,
+            nearest_level: rl,
+        }
+    }
+}
+
+/// The compass direction of `(dx, dz)`, 1 to 8 counter-clockwise from east (the
+/// maps' own order, [`DX`](super::map::node::DX) and `DZ` plus one), 0 for no
+/// direction. By comparison alone: no trigonometry, so every platform agrees.
+pub fn compass(dx: f64, dz: f64) -> u8 {
+    if dx == 0.0 && dz == 0.0 {
+        return 0;
+    }
+    // tan 22.5 degrees.
+    const T: f64 = 0.414_213_562_373_095;
+    let (ax, az) = (dx.abs(), dz.abs());
+    let d = if az <= ax * T {
+        if dx > 0.0 {
+            0
+        } else {
+            4
+        }
+    } else if ax <= az * T {
+        if dz > 0.0 {
+            2
+        } else {
+            6
+        }
+    } else {
+        match (dx > 0.0, dz > 0.0) {
+            (true, true) => 1,
+            (false, true) => 3,
+            (false, false) => 5,
+            (true, false) => 7,
+        }
+    };
+    d + 1
+}
+
+/// A column in blocks, relative to the sea: what the voxels store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Blocks {
+    /// The surface block's height above the sea (its floor).
+    pub surface: i32,
+    /// The highest block of the river's water above the sea, and how much of it
+    /// is full in sixteenths (1 to 16); `None` for a column no river stands in.
+    pub water: Option<(i32, u8)>,
+    pub dir: u8,
+    /// The column lies in a dry bed: nothing grows in it.
+    pub dry_bed: bool,
+}
+
+/// [`Raised`] in blocks. The water's top block is the floor of its level and its
+/// top face stands `fill / 16` up it, so the surface rises by a sixteenth where
+/// the level does and never above the block's top (the bank's plane, which the
+/// ground's own floor keeps at or over it); the bed is at least one block under
+/// that top, so a river's channel always holds water.
+pub fn blocks(r: &Raised) -> Blocks {
+    let floor = r.ground.floor() as i32;
+    match r.water {
+        None => Blocks {
+            surface: floor,
+            water: None,
+            dir: 0,
+            dry_bed: r.dry_bed,
+        },
+        Some(h) => {
+            let top = h.floor() as i32;
+            let fill = ((h - f64::from(top)) * 16.0).floor() as u8 + 1;
+            Blocks {
+                surface: floor.min(top - 1),
+                water: Some((top, fill.min(16))),
+                dir: r.dir,
+                dry_bed: false,
+            }
+        }
+    }
+}
+
+/// The rivers over an area of columns: the segments within [`PAD`] of it, and the
+/// steepness of every 32-block cell it touches, made once (**one query per
+/// tile**: [`Hydro::near_area`], never per column).
+pub struct Rivers {
+    maps: Arc<Maps>,
+    reach: Reach,
+    /// The cells of 32 x 32 blocks over the area: the first one's indices, the
+    /// width, and the climb of each.
+    cell0: [i32; 2],
+    cells: [usize; 2],
+    climbs: Vec<Climb>,
+    steep: <Steep as Steepness>::Near,
+    /// The highest water of the wet segments some column of the area reads.
+    highest: i32,
+    /// Every column of the area, worked out once, when first asked: the rule is
+    /// a loop over the segments and the voxels ask a column many times (a row
+    /// each, a neighbour each). The area belongs to one job.
+    area: ([i32; 2], usize),
+    memo: Vec<std::sync::OnceLock<Option<Blocks>>>,
+    /// How many columns the rule was worked out for: what a test bounds by the
+    /// area's size.
+    worked: std::sync::atomic::AtomicU64,
+}
+
+impl std::fmt::Debug for Rivers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Rivers({} segments)", self.reach.len())
+    }
+}
+
+/// Blocks per cell of the steepness the climb reads (map level 3's spacing).
+const CELL: i32 = 32;
+
+impl Rivers {
+    /// The rivers over the columns `[min, max]` (blocks, inclusive), asked of
+    /// `near`, which the caller keeps from tile to tile.
+    pub fn over(
+        maps: &Arc<Maps>,
+        near: &mut Near,
+        min: [i32; 2],
+        max: [i32; 2],
+        plane_max: f64,
+    ) -> Self {
+        let hydro = Hydro::new(maps.clone());
+        hydro.near_area(
+            [f64::from(min[0]) - PAD, f64::from(min[1]) - PAD],
+            [f64::from(max[0] + 1) + PAD, f64::from(max[1] + 1) + PAD],
+            0,
+            near,
+        );
+        let mut reach = Reach::default();
+        reach.fill(near);
+        let (c0, c1) = (
+            [min[0].div_euclid(CELL), min[1].div_euclid(CELL)],
+            [max[0].div_euclid(CELL), max[1].div_euclid(CELL)],
+        );
+        let cells = [(c1[0] - c0[0] + 1) as usize, (c1[1] - c0[1] + 1) as usize];
+        let steep_s = maps.steepness();
+        let steep = steep_s.near(
+            [f64::from(c0[0] * CELL), f64::from(c0[1] * CELL)],
+            [f64::from((c1[0] + 1) * CELL), f64::from((c1[1] + 1) * CELL)],
+        );
+        let mut climbs = Vec::new();
+        if !reach.is_empty() {
+            for cz in 0..cells[1] as i32 {
+                for cx in 0..cells[0] as i32 {
+                    // The cell's middle, coast 1.0: the prototype's own call.
+                    let (mx, mz) = (
+                        f64::from((c0[0] + cx) * CELL) + f64::from(CELL) / 2.0,
+                        f64::from((c0[1] + cz) * CELL) + f64::from(CELL) / 2.0,
+                    );
+                    let lo = [
+                        f64::from((c0[0] + cx) * CELL),
+                        f64::from((c0[1] + cz) * CELL),
+                    ];
+                    let hi = [lo[0] + f64::from(CELL), lo[1] + f64::from(CELL)];
+                    let bound = steep_s.rock().is_none().then_some(plane_max);
+                    climbs.push(reach.climb(steep_s.steep(&steep, 3, mx, mz, 1.0), lo, hi, bound));
+                }
+            }
+        }
+        let highest = climbs
+            .iter()
+            .flat_map(|c| c.idx.iter())
+            .filter_map(|&i| reach.segs.get(i as usize).filter(|s| s.wet))
+            .map(|s| s.h.ceil() as i32)
+            .max()
+            .unwrap_or(0);
+        let (w, h) = (
+            (max[0] - min[0] + 1) as usize,
+            (max[1] - min[1] + 1) as usize,
+        );
+        Self {
+            maps: maps.clone(),
+            reach,
+            cell0: c0,
+            cells,
+            climbs,
+            steep,
+            highest,
+            area: (min, w),
+            memo: (0..w * h).map(|_| std::sync::OnceLock::new()).collect(),
+            worked: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// [`Reach::highest_water`] of the lines within reach.
+    pub fn highest_water(&self) -> i32 {
+        self.highest
+    }
+
+    /// Whether `(x, z)` is a column of the area the lines were asked for: only
+    /// those are answered from here (the tile's lattice reaches a little past it).
+    pub fn contains(&self, x: i32, z: i32) -> bool {
+        let ([x0, z0], w) = self.area;
+        x >= x0 && z >= z0 && ((x - x0) as usize) < w && ((z - z0) as usize) < self.memo.len() / w
+    }
+
+    /// **Whether the cell of `w` x `w` columns at `(x0, z0)` is a river's, and its
+    /// water's top block above the sea** (issue #354, the lead's rule for the
+    /// coarse levels, so that a course is whole or absent and never a row of
+    /// dashes): the river's full width is at least `w / 2` and the line passes
+    /// through the cell, that is, the cell's middle is within `max(half width,
+    /// w / 2 * sqrt 2)` of it (the cell's own half diagonal: a line that clips a
+    /// corner passes through the cell too; the lead's rule said `w / 2`). A narrower river is not drawn at this width at all. Of the
+    /// nearest such line, its level at the nearest point.
+    pub fn wet_cell(&self, x0: i32, z0: i32, w: i32) -> Option<i32> {
+        let half = f64::from(w) / 2.0;
+        let (mx, mz) = (
+            f64::from(x0) + f64::from(w - 1) / 2.0,
+            f64::from(z0) + f64::from(w - 1) / 2.0,
+        );
+        let mut best: Option<(f64, f64)> = None;
+        for s in self
+            .reach
+            .segs
+            .iter()
+            .filter(|s| s.wet && 2.0 * s.hw >= half)
+        {
+            let (px, pz) = (mx - s.x, mz - s.z);
+            let a = (px * s.dx + pz * s.dz).clamp(0.0, s.len);
+            let (ex, ez) = (px - a * s.dx, pz - a * s.dz);
+            let d = (ex * ex + ez * ez).sqrt();
+            if d <= s.hw.max(half * std::f64::consts::SQRT_2) && best.map_or(true, |(bd, _)| d < bd)
+            {
+                best = Some((d, s.h - s.g * a));
+            }
+        }
+        best.map(|(_, level)| level.floor() as i32)
+    }
+
+    /// How many columns the rule has been worked out for ([`Rivers::column`] asks
+    /// each column of the area at most once).
+    pub fn worked(&self) -> u64 {
+        self.worked.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// No line within reach of the area: nothing here changes any column.
+    pub fn is_empty(&self) -> bool {
+        self.reach.is_empty()
+    }
+
+    /// The column `(x, z)`, whose plane (the maps' ground) is `plane`, 1/256 block
+    /// above the sea, in blocks; `None` where the rivers change nothing (no
+    /// line in reach, or the ground the plane's own to the bit), so that a column
+    /// no river touches is the one the maps give.
+    pub fn column(&self, x: i32, z: i32, plane: i32) -> Option<Blocks> {
+        if self.reach.is_empty() {
+            return None;
+        }
+        let ([x0, z0], w) = self.area;
+        assert!(
+            x >= x0 && z >= z0 && ((x - x0) as usize) < w,
+            "a column outside the area the rivers were asked for"
+        );
+        let slot = self
+            .memo
+            .get((z - z0) as usize * w + (x - x0) as usize)
+            .expect("a column outside the area the rivers were asked for");
+        *slot.get_or_init(|| self.work_out(x, z, plane))
+    }
+
+    /// How far the nearest wet channel's edge is from `(x, z)`, blocks
+    /// (`f64::MAX` if none is within [`PAD`], 0 or less on the water): what a
+    /// crack keeps its distance by. Not memoised: asked only of the few columns
+    /// a crack reaches.
+    pub fn near(&self, x: i32, z: i32, plane: i32) -> f64 {
+        if self.reach.is_empty() {
+            return f64::MAX;
+        }
+        self.raised(x, z, plane).near
+    }
+
+    fn work_out(&self, x: i32, z: i32, plane: i32) -> Option<Blocks> {
+        self.worked
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let t = f64::from(plane) / 256.0;
+        let r = self.raised(x, z, plane);
+        if r.water.is_none() && r.ground.to_bits() == t.to_bits() {
+            return None;
+        }
+        Some(blocks(&r))
+    }
+
+    /// What the rule makes of the column `(x, z)` whose plane is `plane`.
+    fn raised(&self, x: i32, z: i32, plane: i32) -> Raised {
+        let (i, j) = (
+            x.div_euclid(CELL) - self.cell0[0],
+            z.div_euclid(CELL) - self.cell0[1],
+        );
+        assert!(
+            i >= 0 && j >= 0 && (i as usize) < self.cells[0] && (j as usize) < self.cells[1],
+            "a column outside the area the rivers were asked for"
+        );
+        let climb = &self.climbs[j as usize * self.cells[0] + i as usize];
+        let steep = self.maps.steepness();
+        let (fx, fz) = (f64::from(x), f64::from(z));
+        let t = f64::from(plane) / 256.0;
+        let rock = steep
+            .rock()
+            .map(|stack| (stack, i64::from(steep.tilt(&self.steep, 3, fx, fz))));
+        self.reach.column(climb, fx, fz, t, rock)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A straight line of `n` segments of 32 blocks from the origin along +x,
+    /// falling `g` per block from `h`, wet and `hw` across.
+    fn river(h: f64, g: f64, hw: f64, n: usize, dz: f64) -> Reach {
+        let segs = (0..n)
+            .map(|i| Seg {
+                x: i as f64 * 32.0,
+                z: dz,
+                dx: 1.0,
+                dz: 0.0,
+                len: 32.0,
+                h: h - g * 32.0 * i as f64,
+                g,
+                hw,
+                wet: true,
+                bed: false,
+                e0: 8.0,
+                dir: 1,
+            })
+            .collect();
+        Reach { segs }
+    }
+
+    #[test]
+    fn a_reach_without_lines_gives_the_plane_back_to_the_bit() {
+        let reach = Reach::default();
+        let climb = reach.climb(0.3, [-1e4; 2], [1e4; 2], None);
+        for t in [-3.5, 0.0, 0.3, 17.123_456, 400.0] {
+            let r = reach.column(&climb, 5.0, 9.0, t, None);
+            assert_eq!(r.ground.to_bits(), t.to_bits());
+            assert_eq!(r.water, None);
+        }
+    }
+
+    #[test]
+    fn a_column_on_the_channel_is_water_over_a_bed() {
+        let reach = river(30.0, 0.002, 4.0, 10, 0.0);
+        let climb = reach.climb(0.3, [-1e4; 2], [1e4; 2], None);
+        let r = reach.column(&climb, 100.0, 1.0, 60.0, None);
+        let level = 30.0 - 0.002 * 100.0;
+        assert_eq!(r.water, Some(level));
+        assert!((r.ground - (level - 0.6 - 0.35 * 2.0)).abs() < 1e-9);
+        let b = blocks(&r);
+        let (top, fill) = b.water.unwrap();
+        assert!(b.surface < top, "the bed is under the water's top block");
+        assert!((1..=16).contains(&fill));
+        assert_eq!(b.dir, 1);
+    }
+
+    #[test]
+    fn the_bed_is_a_block_under_the_water_even_where_the_level_ends_high_in_its_block() {
+        // A level of 9.95: the continuous bed (9.95 - 0.95 = 9.0) floors to the
+        // water's own block; the rule takes it one down.
+        let r = Raised {
+            ground: 9.99,
+            water: Some(9.95),
+            dir: 3,
+            dry_bed: false,
+            near: -1.0,
+            nearest_level: 9.95,
+        };
+        let b = blocks(&r);
+        assert_eq!(b.water, Some((9, 15 + 1)));
+        assert_eq!(b.surface, 8);
+    }
+
+    #[test]
+    fn the_water_rises_by_sixteenths_and_never_falls_downstream() {
+        let mut last = (i32::MAX, 16u8);
+        for i in 0..2000 {
+            let h = 20.0 - i as f64 * 0.003;
+            let b = blocks(&Raised {
+                ground: 0.0,
+                water: Some(h),
+                dir: 1,
+                dry_bed: false,
+                near: 0.0,
+                nearest_level: h,
+            });
+            let now = b.water.unwrap();
+            assert!(
+                (now.0, now.1) <= (last.0, last.1),
+                "level {h}: {now:?} after {last:?}"
+            );
+            last = now;
+        }
+    }
+
+    #[test]
+    fn the_compass_has_eight_directions_by_comparison() {
+        let d = [
+            (1.0, 0.0),
+            (1.0, 1.0),
+            (0.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, 0.0),
+            (-1.0, -1.0),
+            (0.0, -1.0),
+            (1.0, -1.0),
+        ];
+        for (i, (x, z)) in d.iter().enumerate() {
+            assert_eq!(compass(*x, *z), i as u8 + 1);
+        }
+        assert_eq!(compass(0.0, 0.0), 0);
+        assert_eq!(compass(1.0, 0.41), 1);
+        assert_eq!(compass(1.0, 0.42), 2);
+    }
+
+    /// The bank test on a straight river: every column beside the channel, as far
+    /// out as the lift and the climb reach, stands in a block at least as high as
+    /// the water's block at the nearest point. (The real-lines test is the one
+    /// that matters, `bank_test_on_the_real_lines` in the world's tests; this is
+    /// the rule alone.)
+    #[test]
+    fn a_straight_river_has_banks_above_its_water() {
+        for (g, sv, hw) in [
+            (0.0005, 0.05, 1.0),
+            (0.01, 0.3, 4.0),
+            (0.05, 0.3, 6.0),
+            (0.2, 1.0, 2.0),
+        ] {
+            let reach = river(40.0, g, hw, 20, 0.0);
+            let climb = reach.climb(sv, [-1e4; 2], [1e4; 2], None);
+            for xi in 0..600 {
+                for zi in -30..=30 {
+                    let (x, z) = (50.0 + xi as f64 * 0.7, zi as f64);
+                    let r = reach.column(&climb, x, z, 80.0, None);
+                    if r.water.is_some() || r.near >= 28.0 {
+                        continue;
+                    }
+                    let b = blocks(&r);
+                    let at = 40.0 - g * x.clamp(0.0, 640.0);
+                    assert!(
+                        b.surface >= at.floor() as i32,
+                        "g {g} sv {sv} hw {hw} at ({x}, {z}): surface {} under the water's block {}",
+                        b.surface,
+                        at.floor()
+                    );
+                }
+            }
+        }
+    }
+}

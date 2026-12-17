@@ -1935,7 +1935,11 @@ mod tests {
         let walls = WallLayers::of(&registry, &layer_of);
         let mut sided = 0;
         let blocks = TerrainBlocks::from_registry(&registry);
-        let (px, pz) = (336 * 16, 213 * 16);
+        // Where the land is cut by the most cracks (found by rule): the ground
+        // whose walls the tops that rise stand beside.
+        let (px, pz) = crate::worldgen::places::cracked(&crate::worldgen::WorldGen::new(
+            crate::world::DEFAULT_SEED,
+        ));
         let (mut turned, mut split, mut covered) = (0, 0, 0);
         for level in 1..=3u32 {
             let extent = 16 << level;
@@ -2140,7 +2144,7 @@ mod tests {
             for level in 1..=3u32 {
                 let node = NodeKey::new(level, [0, 0, 0]);
                 let (w, v) = (node.extent_chunks(), node.cell_height_blocks());
-                let flat = NodeGround::over([0, 0], w, |_, _| crate::worldgen::Column::whole(t));
+                let flat = NodeGround::over([0, 0], w, |_, _| crate::worldgen::Column::whole(t), |_, _, _| None);
                 // The node that holds the surface.
                 let oy = t.div_euclid(16 * w) * 16 * w;
                 let chunk = gen.generate_aniso_over([0, oy, 0], w, v, blocks, &flat);

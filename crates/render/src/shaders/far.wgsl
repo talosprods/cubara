@@ -128,6 +128,9 @@ struct VertexOut {
     // The lit, fogged colour. The light is the face's, the same at all four
     // corners; the fog is worked out per vertex and interpolated.
     @location(0) color: vec3<f32>,
+    // TEMP (canyon trial): the world height, and whether the face is stone.
+    @location(1) wy: f32,
+    @location(2) @interpolate(flat) paint: f32,
 };
 
 @vertex
@@ -343,6 +346,8 @@ fn vs_main(
     // water where its alpha has reached 1, at the join.
     let colour = select(face_colour(dir, word2) * face_open(word2), params.water_color.rgb, water);
     out.color = shade(sealed, colour, FACE_NORMALS[dir], tint);
+    out.wy = world.y + frame.anchor.y;
+    out.paint = select(0.0, 1.0, !water && is_stone_grey(colour));
     return out;
 }
 
@@ -511,5 +516,9 @@ fn shade(p: vec3<f32>, colour: vec3<f32>, n: vec3<f32>, tint: vec4<f32>) -> vec3
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(in.color, 1.0);
+    var c = in.color;
+    if (in.paint > 0.5) {
+        c = c * canyon_paint(in.wy, vec3<f32>(1.0));
+    }
+    return vec4<f32>(c, 1.0);
 }

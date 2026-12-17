@@ -139,26 +139,89 @@ pub(crate) fn peaks(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
     found.into_iter().take(n).map(|(_, x, z)| (x, z)).collect()
 }
 
-/// The first `n` wide pits, nearest the origin on a lattice of 16: a column
-/// whose sky sees a floor under its surface, with the eight round it at 4
-/// blocks the same. What the tests of a pit's walls and floors stand on.
+/// The first `n` places in a wide crack, **found by rule**: the cracks of the
+/// sets near the origin ([`super::cracks::Cracks::around`]; no scan of
+/// columns), the widest first, and along each the points of its line whose
+/// column and eight round it (one block off) are all in the crack, its sky
+/// seeing a floor under the surface. What the tests of a pit's walls and
+/// floors stand on.
 pub(crate) fn pits(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
     let pit = |x: i32, z: i32| {
         let c = gen.column(x, z);
         c.top < c.surface
     };
-    // Inland only (a sea floor is not a pit of the ground, and nothing of it
-    // morphs): coarse lattice of 128 first, then the fine one of 16 round it.
-    rings(128, 150)
-        .filter(|&(x, z)| is_inland(gen, x, z, 6))
-        .flat_map(|(cx, cz)| {
-            (-64..=64)
-                .step_by(16)
-                .flat_map(move |dz| (-64..=64).step_by(16).map(move |dx| (cx + dx, cz + dz)))
+    let cracks = super::cracks::Cracks::around(gen.seed(), 0, 0, 8000);
+    let mut lines: Vec<_> = cracks.cracks().iter().collect();
+    lines.sort_by(|a, b| b.widest().0.total_cmp(&a.widest().0));
+    lines
+        .into_iter()
+        // Along each line, every few blocks, not only at its corners.
+        .flat_map(|c| {
+            c.points.windows(2).flat_map(|w| {
+                (0..4).map(move |k| {
+                    let t = f64::from(k) / 4.0;
+                    (
+                        (w[0].x + (w[1].x - w[0].x) * t).floor() as i32,
+                        (w[0].z + (w[1].z - w[0].z) * t).floor() as i32,
+                    )
+                })
+            })
         })
-        .filter(|&(x, z)| (-1..=1).all(|dz| (-1..=1).all(|dx| pit(x + dx * 4, z + dz * 4))))
+        // (Cracks are dry land by rule: no inland test.)
+        .filter(|&(x, z)| (-1..=1).all(|dz| (-1..=1).all(|dx| pit(x + dx, z + dz))))
         .take(n)
         .collect()
+}
+
+/// Where the land is cut by the most cracks: the middle of the window of 1,024
+/// blocks (centred on the middle of one of the 12 widest dry cracks within 6 km of
+/// the origin) that holds the most columns in a crack, found by rule from the
+/// cracks' own lines. What the tests that used to stand on pitted mountains
+/// stand on.
+pub(crate) fn cracked(gen: &WorldGen) -> (i32, i32) {
+    const SPAN: i32 = 1024;
+    let all = super::cracks::Cracks::around(gen.seed(), 0, 0, 6000);
+    let mut lines: Vec<_> = all.cracks().iter().collect();
+    lines.sort_by(|a, b| b.widest().0.total_cmp(&a.widest().0));
+    // Dry for 2,048 blocks round (the far tests count tops over a window that
+    // wide, and a sea floor wears soil): a lattice of 32 over it.
+    let dry = |c: &&super::cracks::Crack| {
+        let p = c.points[c.points.len() / 2];
+        let (cx, cz) = (p.x as i32, p.z as i32);
+        (-1024..=1024).step_by(64).all(|dz| {
+            (-1024..=1024)
+                .step_by(64)
+                .all(|dx| gen.surface_height(cx + dx, cz + dz) >= SEA_LEVEL + 10)
+        })
+    };
+    lines
+        .into_iter()
+        .filter(dry)
+        .take(12)
+        .map(|c| {
+            let p = c.points[c.points.len() / 2];
+            let (cx, cz) = (p.x as i32, p.z as i32);
+            let (lo, hi) = (
+                [cx - SPAN / 2, cz - SPAN / 2],
+                [cx + SPAN / 2 - 1, cz + SPAN / 2 - 1],
+            );
+            let here = super::cracks::Cracks::over(gen.seed(), lo, hi);
+            let mut columns = std::collections::BTreeSet::new();
+            for c in here.cracks() {
+                let (blo, bhi) = c.bounds();
+                for z in blo[1].max(lo[1])..=bhi[1].min(hi[1]) {
+                    for x in blo[0].max(lo[0])..=bhi[0].min(hi[0]) {
+                        if here.floor(x, z, 100, &|| f64::MAX) < 100 {
+                            columns.insert((x, z));
+                        }
+                    }
+                }
+            }
+            (columns.len(), cx, cz)
+        })
+        .max()
+        .map(|(_, x, z)| (x, z))
+        .expect("a crack on dry land within 6 km")
 }
 
 /// The ground the tests of coarse risers stand on: a cliff where the world
@@ -213,17 +276,23 @@ pub(crate) fn tour_eyes(gen: &WorldGen) -> [[f32; 3]; 2] {
     [eye((px, pz)), eye(foot)]
 }
 
-/// A pit floor at the top row of a level-0 node whose chunk row is even (so
+/// A crack's floor at the top row of a level-0 node whose chunk row is even (so
 /// that its level-1 parent has it in its lower half, as the low flight's
 /// does): five columns in a row along x at one `z`, whose floor is `y`
-/// with `y % 32 == 15` and whose sky sees that floor (a pit under an open
-/// sky). The nearest to the origin by `pits`' lattice. Returns
-/// `(x0, y, z)` for the columns `x0..x0 + 5`.
+/// with `y % 32 == 15` and whose sky sees that floor (a crack under an open
+/// sky). Found by rule: along the widest cracks near the origin
+/// ([`pits`]'s), the first that has one. Returns `(x0, y, z)` for the columns
+/// `x0..x0 + 5`.
 pub(crate) fn pit_floor(gen: &WorldGen) -> Option<(i32, i32, i32)> {
-    for (px, pz) in pits(gen, 400) {
-        for z in pz - 24..=pz + 24 {
-            for x0 in px - 24..=px + 24 {
-                let first = gen.column(x0, z);
+    let cracks = super::cracks::Cracks::around(gen.seed(), 0, 0, 8000);
+    let mut lines: Vec<_> = cracks.cracks().iter().collect();
+    lines.sort_by(|a, b| b.widest().0.total_cmp(&a.widest().0));
+    for c in lines.into_iter().filter(|c| c.widest().0 >= 1.5) {
+        let (lo, hi) = c.bounds();
+        let tile = gen.tiled(lo, hi);
+        for z in lo[1]..=hi[1] {
+            for x0 in lo[0]..=hi[0] - 4 {
+                let first = tile.column(x0, z);
                 let y = first.top;
                 // In one chunk, an even one along x and an odd one along z:
                 // the low flight's floor was in chunk (22, 0, 5).
@@ -237,7 +306,7 @@ pub(crate) fn pit_floor(gen: &WorldGen) -> Option<(i32, i32, i32)> {
                     continue;
                 }
                 if (1..5).all(|k| {
-                    let c = gen.column(x0 + k, z);
+                    let c = tile.column(x0 + k, z);
                     c.top == y && c.top < c.surface
                 }) {
                     return Some((x0, y, z));
@@ -369,4 +438,51 @@ mod probe {
             eprintln!("seed {seed:#x}: steps>=5 on lattice 16 within 6.4 km: {all}, on dry ground {dry}, inland-6 {inland}; first dry {first:?}");
         }
     }
+}
+
+/// A place a river runs by, found by rule: the first column, nearest the origin
+/// on a lattice of 128, within `reach` blocks of a wet line of map level 3 whose
+/// bed is at least 4 blocks over the sea. Where a test of rivers stands.
+pub(crate) fn river(gen: &WorldGen, reach: f64) -> Option<(i32, i32)> {
+    let hydro = super::hydro::Hydro::new(gen.maps().clone());
+    let mut near = super::hydro::Near::default();
+    rings(128, 80).find(|&(x, z)| {
+        hydro
+            .nearest_river(f64::from(x), f64::from(z), reach, &mut near)
+            .is_some()
+            && gen.surface_height(x, z) >= SEA_LEVEL + 4
+    })
+}
+
+/// A stretch of river at least `2 * min_half_width` across, found by rule: the
+/// nearest to the origin on a lattice of 1,024 blocks (squares of 1,024 asked of
+/// the query), as the points of its line, every one a wet point of that width,
+/// in order along the line, `None` if no square within `rings` has one.
+pub(crate) fn wide_river(
+    gen: &WorldGen,
+    min_half_width: f32,
+    rings_out: i32,
+) -> Option<Vec<[f64; 2]>> {
+    use super::hydro::{Hydro, Near};
+    let hydro = Hydro::new(gen.maps().clone());
+    let mut near = Near::default();
+    for (x, z) in rings(1024, rings_out) {
+        hydro.near_area(
+            [f64::from(x), f64::from(z)],
+            [f64::from(x + 1024), f64::from(z + 1024)],
+            0,
+            &mut near,
+        );
+        for (_, pts) in near.pieces() {
+            let run: Vec<[f64; 2]> = pts
+                .iter()
+                .take_while(|p| p.state == 1 && p.half_width >= min_half_width)
+                .map(|p| [p.x, p.z])
+                .collect();
+            if run.len() >= 6 {
+                return Some(run);
+            }
+        }
+    }
+    None
 }

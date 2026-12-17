@@ -2868,6 +2868,11 @@ mod block_tests {
     #[test]
     fn a_quads_top_is_the_voxel_cells_top() {
         let gen = WorldGen::new(SEED);
+        // Where the land is cut by the most cracks (`places::cracked`).
+        let (cx, cz) = {
+            let p = crate::worldgen::places::cracked(&gen);
+            (i64::from(p.0), i64::from(p.1))
+        };
         let highest = |x0: i64, z0: i64, q: i64| {
             let mut top = i32::MIN;
             for z in z0..z0 + q {
@@ -2881,7 +2886,7 @@ mod block_tests {
         // level 0, and the voxel cell's `cell_top` (never above the highest
         // column) at levels 1 and 2.
         for level in 0..3 {
-            let key = PatchKey::containing(level, -848, 4832);
+            let key = PatchKey::containing(level, cx, cz);
             let (q, [ox, oz]) = (key.quad(), key.origin());
             for (i, j) in [(-1, 3), (0, 0), (7, 19), (31, 31), (32, 8)] {
                 let (x0, z0) = (ox + i as i64 * q, oz + j as i64 * q);
@@ -2898,7 +2903,7 @@ mod block_tests {
         // pit sinks are among them (§9.9): under the same rule over the
         // surfaces, which is what a quad's top was until then, they stand
         // higher.
-        let key = PatchKey::containing(3, -848, 4832);
+        let key = PatchKey::containing(3, cx, cz);
         let [ox, oz] = key.origin();
         let mut sunk = 0;
         for j in -1..=PATCH_QUADS as i32 {
@@ -2919,7 +2924,7 @@ mod block_tests {
         }
         assert!(sunk >= 20, "only {sunk} quads of 8 stand lower for a pit");
         // Wider: the sampled form of the same rule.
-        let key = PatchKey::containing(6, -848, 4832);
+        let key = PatchKey::containing(6, cx, cz);
         let [ox, oz] = key.origin();
         for (i, j) in [(0, 0), (9, 30), (31, 2)] {
             let (x0, z0) = (ox + i as i64 * 64, oz + j as i64 * 64);
@@ -2996,10 +3001,12 @@ mod block_tests {
         }
     }
 
-    /// Where the default seed's mountains are riddled with pits: the ground
-    /// the voxels' own pit test measures (`worldgen`'s
-    /// `a_coarse_top_shows_pit_floors_in_the_share_level_0_does`).
-    const PITS: (i32, i32) = (-848, 4832);
+    /// Where the default seed's land is cut by the most cracks (by rule,
+    /// [`crate::worldgen::places::cracked`]): the ground the voxels' own crack
+    /// test measures.
+    fn pits(gen: &WorldGen) -> (i32, i32) {
+        crate::worldgen::places::cracked(gen)
+    }
 
     /// **A far quad of 8 wears what the level-3 cell over the same columns
     /// wears** (#422 on the colour morph's `top_block`): the same pick of
@@ -3022,13 +3029,14 @@ mod block_tests {
         };
         let (step, v) = (8, 4);
         assert_eq!(1i64 << FINEST_LEVEL, step as i64, "level 3's cell");
+        let pits = pits(&gen);
         let size = Chunk::SIZE as i32 * step;
         let (mut surface, mut floors) = (0, 0);
         let mut nodes = std::collections::BTreeMap::new();
         for (nx, nz) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
             let (ox, oz) = (
-                PITS.0.div_euclid(size) * size + nx * size,
-                PITS.1.div_euclid(size) * size + nz * size,
+                pits.0.div_euclid(size) * size + nx * size,
+                pits.1.div_euclid(size) * size + nz * size,
             );
             for lz in 0..Chunk::SIZE as i32 {
                 for lx in 0..Chunk::SIZE as i32 {
@@ -3083,21 +3091,27 @@ mod block_tests {
     fn a_far_top_shows_pit_floors_in_the_share_level_0_does() {
         /// Per far level, how far the count may be from the expectation, as
         /// a share of it. **Chosen, not derived**: the pick is a hash per
-        /// quad, so the count is a sample -- 1,010.5, 252.6 and 63.2 quads
-        /// expected here at 8, 16 and 32 blocks (6.17% of the columns are
-        /// pit), 1,010, 261 and 66 measured; the bounds are about three
-        /// standard deviations of a count that size.
-        const WITHIN: [(u32, f64); 3] = [(3, 0.1), (4, 0.2), (5, 0.35)];
-        const SPAN: i32 = 1024;
+        /// quad, so the count is a sample -- 305.2, 76.3 and 19.1 quads
+        /// expected here at 8, 16 and 32 blocks (0.47% of the columns are
+        /// crack floor or bed), 307, 78 and 21 measured; the bounds are about
+        /// three standard deviations of a count that size.
+        const WITHIN: [(u32, f64); 3] = [(3, 0.2), (4, 0.35), (5, 0.7)];
+        const SPAN: i32 = 2048;
         let gen = WorldGen::new(SEED);
+        let pits = pits(&gen);
         let (x_lo, z_lo) = (
-            PITS.0.div_euclid(SPAN) * SPAN - SPAN / 2,
-            PITS.1.div_euclid(SPAN) * SPAN - SPAN / 2,
+            pits.0 - SPAN / 2,
+            pits.1 - SPAN / 2,
         );
+        // (From one tile: every column asks the cracks once for all.)
+        let tile = gen.tiled([x_lo, z_lo], [x_lo + SPAN - 1, z_lo + SPAN - 1]);
         let pit: Vec<bool> = (0..SPAN * SPAN)
             .map(|k| {
                 let (x, z) = (x_lo + k % SPAN, z_lo + k / SPAN);
-                gen.pit_floor(x, z, gen.surface_height(x, z)).is_some()
+                // What a top wears other than the surface block: a crack's
+                // floor, and the soil of a bed under water.
+                let c = tile.column(x, z);
+                c.top < c.surface || c.water_top.is_some()
             })
             .collect();
         let expected_share = pit.iter().filter(|p| **p).count() as f64 / pit.len() as f64;
@@ -3213,7 +3227,9 @@ mod block_tests {
             }
         }
         assert!(
-            below > 200,
+            // 193 measured since the pits gave way to cracks (they showed more
+            // stone and soil under the surface block); 2,000-odd before.
+            below > 100,
             "only {below} walls show anything under the surface block"
         );
         assert!(

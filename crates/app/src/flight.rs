@@ -2384,6 +2384,35 @@ impl VideoDump {
     }
 }
 
+/// `--bench flight --film`: the frames of a film, none of the measuring. No
+/// clock, no judge, no second pass: settle at the first frame's eye, then for
+/// every frame `from..to` settle at its eye (the path's, at `i / fps`), read it
+/// and write it as a numbered PNG. The numbering is the frame's own, so a film
+/// made in parts (`--film-from A --film-to B`) goes on where the last part
+/// stopped. Returns how many frames were written; `None` without a GPU.
+pub fn film(flight: &Flight, dir: &Path, from: u32, to: u32) -> Option<u32> {
+    let fps = flight.fps.max(1);
+    let total = (flight.seconds * fps as f32).round() as u32;
+    let to = to.min(total);
+    let mut live = Streamed::new(flight, true)?;
+    let at = |i: u32| i as f64 / fps as f64;
+    crate::tour::film_at(at(from));
+    live.settle(flight, eye_at(flight, at(from) as f32));
+    let dump = VideoDump::new(dir, 1);
+    for i in from..to {
+        let t = at(i);
+        crate::tour::film_at(t);
+        let eye = eye_at(flight, t as f32);
+        live.settle_at(flight, eye, eye);
+        let shown = live.renderer.read_frame()?;
+        dump.offer(i, t as f32, &shown);
+        if i % 30 == 0 {
+            log::info!("FILM: frame {i} of {total} at {t:.2} s");
+        }
+    }
+    Some(dump.finish())
+}
+
 /// Fly `flight` and compare what was on screen with what should have been.
 /// With `frames`, the worst kept frame and its finished version are written
 /// there as `worst-live.png` and `worst-settled.png`, every kept frame over

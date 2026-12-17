@@ -27,6 +27,7 @@ use super::provisional::BASIN_CHANCE;
 use super::river_line::LineEnv;
 use super::seeds::Seeds;
 use super::steepness::{winding_yardstick, Steepness};
+use super::water::{make_water, WaterIn};
 use super::{Window, CELL_AREA, LOWEST_FACTOR, SPACING};
 
 /// A closed basin starts only on land at least this far inland (the land field)...
@@ -275,14 +276,34 @@ pub fn compute_window<S: Steepness>(
         }
         nodes.push(nd);
     }
-    NodeGrid {
+    let mut grid = NodeGrid {
         x0,
         z0,
         w: n,
         h: n,
         nodes,
         basins,
+        water: Vec::new(),
+    };
+    if let Some(we) = env.water {
+        let land = |x: f64, z: f64| env.land.sample(x, z).0;
+        grid.water = make_water(
+            env,
+            &WaterIn {
+                seed: env.seed,
+                window,
+                grid: &grid,
+                order: ord,
+                down: dn,
+                flags: &flags,
+                steep: &steep,
+                seeds: &seeds,
+                land: &land,
+            },
+            we,
+        );
     }
+    grid
 }
 
 /// One diagonal per square. A river that leaves a node along a diagonal forces

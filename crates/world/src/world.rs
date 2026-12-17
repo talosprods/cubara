@@ -146,7 +146,7 @@ impl EditMap {
 /// requests the node again with a newer snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorldSnapshot {
-    worldgen: WorldGen,
+    pub(crate) worldgen: WorldGen,
     /// Shared with the world this was taken from until the next edit to a
     /// region copies that region (see [`EditMap`]).
     edits: Arc<EditMap>,
@@ -461,6 +461,12 @@ impl WorldSnapshot {
     /// edits.
     pub fn column(&self, x: i32, z: i32) -> crate::worldgen::Column {
         self.worldgen.column(x, z)
+    }
+
+    /// [`WorldGen::crack_near`]: whether `(x, z)` is in a crack or within
+    /// `margin` blocks of one.
+    pub fn crack_near(&self, x: i32, z: i32, margin: i32) -> bool {
+        self.worldgen.crack_near(x, z, margin)
     }
 
     /// The maps of this world's seed, shared with every clone.
@@ -793,6 +799,13 @@ impl WorldSnapshot {
             .oak
             .map(|_| self.worldgen.trees_near(coord.x, coord.z, blocks));
 
+        // The terrain of the whole chunk at once: one tile, one river query for
+        // its 16 x 16 columns (issue #354), not one per block.
+        let terrain = self.worldgen.generate(
+            [coord.x * size, coord.y * size, coord.z * size],
+            1,
+            blocks,
+        );
         Chunk::from_fn(|lx, ly, lz| {
             let wx = coord.x * size + lx as i32;
             let wy = coord.y * size + ly as i32;
@@ -807,9 +820,7 @@ impl WorldSnapshot {
                     return block;
                 }
             }
-            self.worldgen
-                .terrain_block_at(wx, wy, wz, blocks)
-                .unwrap_or(BlockId::AIR)
+            terrain.get(lx, ly, lz)
         })
     }
 

@@ -1770,6 +1770,22 @@ fn main() {
                     eprintln!("{e}");
                     std::process::exit(2);
                 });
+                // `--film [--film-from A --film-to B]`: the frames of a film along
+                // `--tour FILE` into `--frames DIR`, frame A up to (not including) B,
+                // nothing measured (see `flight::film`).
+                if args.iter().any(|a| a == "--film") {
+                    let Some(dir) = flag("--frames") else {
+                        eprintln!("--film needs --frames DIR");
+                        std::process::exit(2);
+                    };
+                    let from = number("--film-from", 0.0) as u32;
+                    let to = number("--film-to", f32::MAX) as u32;
+                    match flight::film(&flight, std::path::Path::new(dir), from, to) {
+                        Some(n) => log::info!("FILM: {n} frames written"),
+                        None => log::error!("FILM: no GPU to film on"),
+                    }
+                    return;
+                }
                 if matches!(motion, lod_motion::Ask::No | lod_motion::Ask::Also) {
                     match flight::fly(
                         &flight,

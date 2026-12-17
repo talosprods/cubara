@@ -38,6 +38,7 @@ pub use world::{
 };
 pub use worldgen::climate;
 pub use worldgen::eyes;
+pub use worldgen::hydro;
 pub use worldgen::map;
 pub use worldgen::{
     CellGround, Column, GroundFaces, GroundLayer, OreGen, OreSet, TerrainBlocks, TopRule, TreeSite,

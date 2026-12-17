@@ -311,7 +311,16 @@ impl WorldGen {
         blocks: TerrainBlocks,
     ) -> bool {
         blocks.oak.is_some_and(|oak| {
-            !carved && self.material_at(x, surface, z, surface, blocks) == oak.grows_on
+            !carved
+                // No tree in a crack or beside one.
+                && !self.crack_near(x, z, cracks::MARGIN)
+                // No tree on bare rock (a canyon's wall).
+                && !self.canyon_bare(x, z, surface)
+                && !{
+                    let g = self.ground_at(x, z);
+                    g.water.is_some() || g.dry_bed
+                }
+                && self.material_at(x, surface, z, surface, false, blocks) == oak.grows_on
         })
     }
 }
