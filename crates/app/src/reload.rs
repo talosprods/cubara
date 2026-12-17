@@ -807,8 +807,9 @@ type EachFrame<'a> = dyn FnMut(f32, &Frame, &mut Streamed) + 'a;
 
 /// **The jump back**: draw `home` frame by frame, paced like a display, in
 /// real time -- the mesh workers get exactly the time a player's would --
-/// until nothing is left to load (or `patience` has gone by), and hand every
-/// frame to `each`. Returns whether it settled, and every frame's work.
+/// until nothing is left to load and the eye stands where it ends
+/// (`eye_at(f32::MAX)`), or `patience` has gone by, and hand every frame to
+/// `each`. Returns whether it settled, and every frame's work.
 /// `None` if a frame could not be read back.
 fn follow_jump(
     s: &mut Streamed,
@@ -822,6 +823,7 @@ fn follow_jump(
     let mut next_frame = start;
     let mut frame_work = Vec::new();
     let mut settled = false;
+    let end = eye_at(f32::MAX);
     // The real-time clock, as in the flight's live pass: a detail swap
     // slides by the time each frame really took (#380 decision 4).
     let mut last_t = 0.0f32;
@@ -838,7 +840,10 @@ fn follow_jump(
         if settled {
             break;
         }
-        settled = s.settled();
+        // An eye still on its way is not at rest, however little is left to
+        // load: the near blocks go in so early that a walk outlasts the
+        // loading, and a run that ended on it has no frame of its end.
+        settled = s.settled() && eye_at(t) == end;
         if start.elapsed() > patience {
             log::warn!("reload: nothing settled in {patience:?}");
             break;
