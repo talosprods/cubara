@@ -156,16 +156,31 @@ impl Reach {
     /// is read from. `plane_max` is `None` in the rock world, whose climb the
     /// bound does not cover.
     pub fn climb(&self, sv: f64, lo: [f64; 2], hi: [f64; 2], plane_max: Option<f64>) -> Climb {
+        let all: Vec<u32> = (0..self.segs.len() as u32).collect();
+        self.climb_among(&all, sv, lo, hi, plane_max)
+    }
+
+    /// [`climb`](Self::climb) over the segments `among` (ascending indices of a
+    /// superset of those within [`PAD`] of the rectangle): the same list.
+    pub fn climb_among(
+        &self,
+        among: &[u32],
+        sv: f64,
+        lo: [f64; 2],
+        hi: [f64; 2],
+        plane_max: Option<f64>,
+    ) -> Climb {
         let (mut idx, mut slope) = (Vec::new(), Vec::new());
         let (mut low_of, mut reads) = (Vec::new(), Vec::new());
-        for (i, s) in self.segs.iter().enumerate() {
+        for &i in among {
+            let (i, s) = (i as usize, &self.segs[i as usize]);
             let d = s.distance_at_least(lo, hi);
             if d > PAD {
                 continue;
             }
             let e = (d - s.hw).max(0.0);
             let reads_it = (s.wet && e < LIFT_REACH) || (s.bed && e <= 0.0);
-            let low = s.h - s.g * s.len + BANK_LIFT + BANK_RISE * sv * e * e / (e + s.e0);
+            let low = s.h.min(s.h - s.g * s.len) + BANK_LIFT + BANK_RISE * sv * e * e / (e + s.e0);
             if !reads_it && plane_max.is_some_and(|t| low >= t) {
                 continue;
             }
@@ -185,6 +200,12 @@ impl Reach {
         }
         let mut order: Vec<u32> = (0..idx.len() as u32).collect();
         order.sort_by(|&a, &b| low_of[a as usize].total_cmp(&low_of[b as usize]));
+        let (mut h_least, mut e0_most) = (f64::MAX, 0.0f64);
+        for &i in &idx {
+            let s = &self.segs[i as usize];
+            h_least = h_least.min(s.h.min(s.h - s.g * s.len));
+            e0_most = e0_most.max(s.e0);
+        }
         Climb {
             sv,
             idx,
@@ -192,13 +213,16 @@ impl Reach {
             low: low_of,
             order,
             reads,
+            h_least,
+            e0_most,
+            last: std::sync::atomic::AtomicU32::new(u32::MAX),
         }
     }
 }
 
 /// The steepness of one 32-block cell and what it makes of every segment of a
 /// [`Reach`] (made by [`Reach::climb`] and read with the same reach).
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Climb {
     sv: f64,
     /// The segments of the reach this climb reads.
@@ -216,6 +240,34 @@ pub struct Climb {
     /// the dry beds that reach it, in `idx` order: what the channel, the bank's lift
     /// and a dry bed are read from.
     reads: Vec<u32>,
+    /// The lowest height any segment of the list gives a column, before the cell's
+    /// own bank (blocks), and the greatest `e0` of the list: what a column's reach
+    /// is bounded by ([`Climb::reach_for`]).
+    h_least: f64,
+    e0_most: f64,
+    /// The position in `idx` of the segment that gave the column asked last: where
+    /// the next column starts (a speed, never a result: the minimum does not depend
+    /// on the order).
+    last: std::sync::atomic::AtomicU32,
+}
+
+impl Climb {
+    /// **How far from a segment's channel edge a column can still be pulled to
+    /// under `ceiling`** (blocks): the bank rises by `BANK_RISE * sv * e^2 / (e +
+    /// e0)` at `e` from the edge, never less than from a line at the list's
+    /// lowest height plus the lift; a segment further than this offers nothing
+    /// below `ceiling`. A bound, **exact** to drop by (`inf` where it is not one).
+    fn reach_for(&self, ceiling: f64) -> f64 {
+        let t = ceiling - self.h_least - BANK_LIFT;
+        let a = BANK_RISE * self.sv;
+        if !(a > 1e-9) {
+            return f64::INFINITY;
+        }
+        if t <= 0.0 {
+            return 0.0;
+        }
+        (t + (t * t + 4.0 * a * t * self.e0_most).sqrt()) / (2.0 * a) * (1.0 + 1e-9) + 1e-6
+    }
 }
 
 /// How far from a wet channel's edge a column knows it (`Raised::near`), blocks:
@@ -309,6 +361,7 @@ impl Reach {
         // The height a segment pulls this column to.
         let pulled = |k: u32| -> Option<f64> {
             let (s, a, _, q2, n2, r2, ci) = terms(k);
+            prof(4, 1);
             if n2 > PAD * PAD {
                 return None;
             }
@@ -334,17 +387,48 @@ impl Reach {
             // The segments in the order of the least they can pull a column to, and
             // no more of them once that reaches the ground the column has: nothing
             // after can bring it lower (**exact**: the bound is under every height
-            // the segment can give, [`Climb::low`]). A far patch asks a column from
-            // thousands of segments' worth of climbs and this is most of its cost.
+            // the segment can give, [`Climb::low`]). Start from the segment that won
+            // the column before (any real candidate is a fair start: the minimum
+            // does not depend on the order), and pass over a segment further from
+            // the column than it can pull below what is held ([`Climb::reach_for`]).
+            use std::sync::atomic::Ordering::Relaxed;
+            let mut best = u32::MAX;
+            let hint = climb.last.load(Relaxed);
+            if (hint as usize) < climb.idx.len() {
+                if let Some(p) = pulled(hint) {
+                    up = p;
+                    best = hint;
+                }
+            }
+            // (In the rock world the climb goes through the layers: no bound here.)
+            let reach_of = |up: f64| {
+                if rock.is_some() {
+                    f64::INFINITY
+                } else {
+                    climb.reach_for(t.min(up))
+                }
+            };
+            let mut reach = reach_of(up);
             for &k in &climb.order {
-                if climb.low[k as usize] >= t.min(up) {
+                let ceiling = t.min(up);
+                if climb.low[k as usize] >= ceiling {
                     break;
+                }
+                let (s, _, _, _, n2, _, _) = terms(k);
+                let lim = reach + s.hw;
+                if n2 > lim * lim {
+                    continue;
                 }
                 if let Some(p) = pulled(k) {
                     if p < up {
                         up = p;
+                        best = k;
+                        reach = reach_of(up);
                     }
                 }
+            }
+            if best != u32::MAX {
+                climb.last.store(best, Relaxed);
             }
         } else {
             for k in 0..climb.idx.len() as u32 {
@@ -482,11 +566,16 @@ pub struct Rivers {
     /// width, and the climb of each.
     cell0: [i32; 2],
     cells: [usize; 2],
-    climbs: Vec<Climb>,
+    climbs: Vec<std::sync::OnceLock<Climb>>,
+    /// Segment indices by 128-block bucket of the area plus [`PAD`]: a cell asks the
+    /// buckets round it, not every segment of the reach.
+    grid: Grid,
     /// (`None` when no line is in reach: nothing reads it then.)
     steep: Option<<Steep as Steepness>::Near>,
-    /// The highest water of the wet segments some column of the area reads.
+    /// The highest water of the wet segments of the reach.
     highest: i32,
+    /// The highest plane of the job ([`Reach::climb`]'s bound).
+    plane_max: f64,
     /// Every column of the area, worked out once, when first asked: the rule is
     /// a loop over the segments and the voxels ask a column many times (a row
     /// each, a neighbour each). The area belongs to one job.
@@ -512,6 +601,93 @@ impl std::fmt::Debug for Rivers {
 /// 25 MB of slots a job (1,024 x 1,024 of 24 bytes) for a river in reach somewhere.
 pub const MEMO_SIDE: usize = 160;
 
+/// PROFILE (scratch): [segments in reach, cells, sum of the cells' list lengths, columns
+/// worked out, `pulled` calls, ns in `over`, ns in `work_out`, `over` calls].
+pub static PROF: [std::sync::atomic::AtomicU64; 8] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+fn prof(k: usize, n: u64) {
+    PROF[k].fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Bucket side of [`Grid`], blocks.
+const BUCKET: f64 = 128.0;
+
+/// The segments of a [`Reach`] filed by the 128-block buckets their bounding boxes
+/// touch, so that a cell finds its candidates without walking the reach.
+#[derive(Default)]
+struct Grid {
+    x0: i64,
+    z0: i64,
+    w: usize,
+    h: usize,
+    buckets: Vec<Vec<u32>>,
+}
+
+impl Grid {
+    fn of(reach: &Reach) -> Self {
+        let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+        for s in &reach.segs {
+            for (x, z) in [(s.x, s.z), (s.x + s.dx * s.len, s.z + s.dz * s.len)] {
+                lo = [lo[0].min(x), lo[1].min(z)];
+                hi = [hi[0].max(x), hi[1].max(z)];
+            }
+        }
+        let (x0, z0) = (
+            (lo[0] / BUCKET).floor() as i64,
+            (lo[1] / BUCKET).floor() as i64,
+        );
+        let (w, h) = (
+            ((hi[0] / BUCKET).floor() as i64 - x0 + 1) as usize,
+            ((hi[1] / BUCKET).floor() as i64 - z0 + 1) as usize,
+        );
+        let mut buckets = vec![Vec::new(); w * h];
+        for (i, s) in reach.segs.iter().enumerate() {
+            let (ex, ez) = (s.x + s.dx * s.len, s.z + s.dz * s.len);
+            let b = |v: f64, o: i64| (v / BUCKET).floor() as i64 - o;
+            for bz in b(s.z.min(ez), z0)..=b(s.z.max(ez), z0) {
+                for bx in b(s.x.min(ex), x0)..=b(s.x.max(ex), x0) {
+                    buckets[bz as usize * w + bx as usize].push(i as u32);
+                }
+            }
+        }
+        Self {
+            x0,
+            z0,
+            w,
+            h,
+            buckets,
+        }
+    }
+
+    /// Ascending indices of every segment whose box touches a bucket within [`PAD`]
+    /// (and a little over) of `[lo, hi]`: a superset of those within [`PAD`].
+    fn near(&self, lo: [f64; 2], hi: [f64; 2]) -> Vec<u32> {
+        let pad = PAD + 1.0;
+        let cl =
+            |v: f64, o: i64, n: usize| (((v / BUCKET).floor() as i64) - o).clamp(0, n as i64 - 1);
+        if self.w == 0 {
+            return Vec::new();
+        }
+        let (bx0, bx1) = (
+            cl(lo[0] - pad, self.x0, self.w),
+            cl(hi[0] + pad, self.x0, self.w),
+        );
+        let (bz0, bz1) = (
+            cl(lo[1] - pad, self.z0, self.h),
+            cl(hi[1] + pad, self.z0, self.h),
+        );
+        let mut out = Vec::new();
+        for bz in bz0..=bz1 {
+            for bx in bx0..=bx1 {
+                out.extend_from_slice(&self.buckets[bz as usize * self.w + bx as usize]);
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
 /// Blocks per cell of the steepness the climb reads (map level 3's spacing).
 const CELL: i32 = 32;
 
@@ -525,6 +701,7 @@ impl Rivers {
         max: [i32; 2],
         plane_max: f64,
     ) -> Self {
+        let t_over = std::time::Instant::now();
         let hydro = Hydro::new(maps.clone());
         hydro.near_area(
             [f64::from(min[0]) - PAD, f64::from(min[1]) - PAD],
@@ -546,8 +723,10 @@ impl Rivers {
                 cell0: [0, 0],
                 cells: [0, 0],
                 climbs: Vec::new(),
+                grid: Grid::default(),
                 steep: None,
                 highest: 0,
+                plane_max: 0.0,
                 area: (min, [w, h]),
                 memo: Vec::new(),
                 worked: std::sync::atomic::AtomicU64::new(0),
@@ -563,39 +742,31 @@ impl Rivers {
             [f64::from(c0[0] * CELL), f64::from(c0[1] * CELL)],
             [f64::from((c1[0] + 1) * CELL), f64::from((c1[1] + 1) * CELL)],
         );
-        let mut climbs = Vec::new();
-        if !reach.is_empty() {
-            for cz in 0..cells[1] as i32 {
-                for cx in 0..cells[0] as i32 {
-                    // The cell's middle, coast 1.0: the prototype's own call.
-                    let (mx, mz) = (
-                        f64::from((c0[0] + cx) * CELL) + f64::from(CELL) / 2.0,
-                        f64::from((c0[1] + cz) * CELL) + f64::from(CELL) / 2.0,
-                    );
-                    let lo = [
-                        f64::from((c0[0] + cx) * CELL),
-                        f64::from((c0[1] + cz) * CELL),
-                    ];
-                    let hi = [lo[0] + f64::from(CELL), lo[1] + f64::from(CELL)];
-                    let bound = steep_s.rock().is_none().then_some(plane_max);
-                    climbs.push(reach.climb(steep_s.steep(&steep, 3, mx, mz, 1.0), lo, hi, bound));
-                }
-            }
-        }
-        let highest = climbs
+        let climbs: Vec<std::sync::OnceLock<Climb>> = (0..cells[0] * cells[1])
+            .map(|_| std::sync::OnceLock::new())
+            .collect();
+        let grid = Grid::of(&reach);
+        let highest = reach
+            .segs
             .iter()
-            .flat_map(|c| c.idx.iter())
-            .filter_map(|&i| reach.segs.get(i as usize).filter(|s| s.wet))
+            .filter(|s| s.wet)
             .map(|s| s.h.ceil() as i32)
             .max()
             .unwrap_or(0);
+        prof(0, reach.len() as u64);
+        prof(5, t_over.elapsed().as_nanos() as u64);
+        prof(7, 1);
+        let plane_max_of = plane_max;
+        let _ = plane_max_of;
         Self {
             maps: maps.clone(),
             reach,
             cell0: c0,
             cells,
             climbs,
+            grid,
             steep: Some(steep),
+            plane_max,
             highest,
             area: (min, [w, h]),
             memo: if w <= MEMO_SIDE && h <= MEMO_SIDE {
@@ -639,7 +810,7 @@ impl Rivers {
                 z0.div_euclid(CELL) - self.cell0[1],
             );
             if i >= 0 && j >= 0 && (i as usize) < self.cells[0] && (j as usize) < self.cells[1] {
-                let climb = &self.climbs[j as usize * self.cells[0] + i as usize];
+                let climb = self.climb_of(i as usize, j as usize);
                 return self.wet_among(
                     climb.idx.iter().map(|&k| &self.reach.segs[k as usize]),
                     x0,
@@ -649,6 +820,25 @@ impl Rivers {
             }
         }
         self.wet_cell_by_the_whole_reach(x0, z0, w)
+    }
+
+    /// The climb of cell `(i, j)` of the area (made when first asked).
+    fn climb_of(&self, i: usize, j: usize) -> &Climb {
+        self.climbs[j * self.cells[0] + i].get_or_init(|| {
+            let steep = self.maps.steepness();
+            let (cx, cz) = (i as i32 + self.cell0[0], j as i32 + self.cell0[1]);
+            let (mx, mz) = (
+                f64::from(cx * CELL) + f64::from(CELL) / 2.0,
+                f64::from(cz * CELL) + f64::from(CELL) / 2.0,
+            );
+            let lo = [f64::from(cx * CELL), f64::from(cz * CELL)];
+            let hi = [lo[0] + f64::from(CELL), lo[1] + f64::from(CELL)];
+            let bound = steep.rock().is_none().then_some(self.plane_max);
+            let near = self.steep.as_ref().expect("lines are in reach");
+            let among = self.grid.near(lo, hi);
+            self.reach
+                .climb_among(&among, steep.steep(near, 3, mx, mz, 1.0), lo, hi, bound)
+        })
     }
 
     /// [`wet_cell`](Self::wet_cell) over every segment of the reach: the rule's
@@ -730,7 +920,11 @@ impl Rivers {
     fn work_out(&self, x: i32, z: i32, plane: i32) -> Option<Blocks> {
         self.worked
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.work_out_with(x, z, plane, true)
+        let t = std::time::Instant::now();
+        let r = self.work_out_with(x, z, plane, true);
+        prof(6, t.elapsed().as_nanos() as u64);
+        prof(3, 1);
+        r
     }
 
     fn work_out_with(&self, x: i32, z: i32, plane: i32, prune: bool) -> Option<Blocks> {
@@ -742,7 +936,7 @@ impl Rivers {
             i >= 0 && j >= 0 && (i as usize) < self.cells[0] && (j as usize) < self.cells[1],
             "a column outside the area the rivers were asked for"
         );
-        let climb = &self.climbs[j as usize * self.cells[0] + i as usize];
+        let climb = self.climb_of(i as usize, j as usize);
         let steep = self.maps.steepness();
         let (fx, fz) = (f64::from(x), f64::from(z));
         let t = f64::from(plane) / 256.0;

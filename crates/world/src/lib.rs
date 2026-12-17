@@ -40,6 +40,7 @@ pub use worldgen::climate;
 pub use worldgen::eyes;
 pub use worldgen::hydro;
 pub use worldgen::map;
+pub use worldgen::river_prof;
 pub use worldgen::{
     maps_seed, CellGround, Column, GroundFaces, GroundLayer, OreGen, OreSet, TerrainBlocks,
     TopRule, TreeSite, WorldGen, CONTINENT_SEED_MIX, GROUND_DIRECTIONS, MAX_ORES, SEA_LEVEL,

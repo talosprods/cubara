@@ -23,7 +23,13 @@ pub mod map;
 mod ores;
 #[cfg(test)]
 pub(crate) mod places;
-pub(crate) mod river_ground;
+pub mod river_ground;
+/// PROFILE (scratch).
+pub fn river_prof() -> [u64; 8] {
+    river_ground::PROF
+        .each_ref()
+        .map(|a| a.swap(0, std::sync::atomic::Ordering::Relaxed))
+}
 mod trees;
 
 pub use self::ores::{OreGen, OreSet, MAX_ORES};
