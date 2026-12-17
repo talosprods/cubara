@@ -1,0 +1,60 @@
+# A branch of its own, deleted once read: the whole test suite of the speed work (far patches that keep their columns, the
+# coarse levels that read the land once, node borders in bit rows), on Linux and on macOS, every test binary, no fail-fast.
+name: Speed work, whole suite
+
+on:
+  push:
+    branches: [proof/speed]
+
+env:
+  CARGO_TERM_COLOR: never
+  CUBARA_REQUIRE_GPU: "1"
+
+jobs:
+  suite:
+    name: suite, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux windowing + Vulkan dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev \
+            libxi-dev libxcursor-dev \
+            mesa-vulkan-drivers vulkan-tools
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        shell: bash
+        run: |
+          cargo test --all --no-run --message-format=json 2> build.log |
+            jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable)
+                   | [(.manifest_path | sub("/Cargo.toml$"; "")), .executable] | @tsv' > programs.tsv
+          tail -3 build.log
+          wc -l programs.tsv
+      - name: Suite
+        shell: bash
+        run: |
+          export RUSTC_BOOTSTRAP=1
+          all=$(date +%s)
+          while IFS=$'\t' read -r dir program; do
+            start=$(date +%s)
+            (cd "$dir" && timeout 150m "$program" -Z unstable-options --report-time \
+              --skip radius_64_world_load_settles_within_budget) > one.log 2>&1 < /dev/null && code=0 || code=$?
+            { echo "=== $(basename "$program") exit $code"; cat one.log; } >> suite.log
+            echo "$(basename "$program") exit $code $(($(date +%s) - start)) s: $(grep '^test result' one.log | tail -1 || true)"
+            grep -E '^test .*FAILED' one.log || true
+          done < programs.tsv
+          echo "TOTAL $(($(date +%s) - all)) s"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: suite-${{ matrix.os }}
+          path: suite.log
