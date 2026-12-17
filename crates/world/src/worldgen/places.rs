@@ -281,6 +281,20 @@ pub(crate) fn wide_river(
     None
 }
 
+/// A place a river runs by, found by rule: the first column, nearest the origin
+/// on a lattice of 128, within `reach` blocks of a wet line of map level 3 whose
+/// bed is at least 4 blocks over the sea. Where a test of rivers stands.
+pub(crate) fn river(gen: &WorldGen, reach: f64) -> Option<(i32, i32)> {
+    let hydro = super::hydro::Hydro::new(gen.maps().clone());
+    let mut near = super::hydro::Near::default();
+    rings(128, 80).find(|&(x, z)| {
+        hydro
+            .nearest_river(f64::from(x), f64::from(z), reach, &mut near)
+            .is_some()
+            && gen.surface_height(x, z) >= SEA_LEVEL + 4
+    })
+}
+
 #[cfg(test)]
 mod probe {
     use super::*;
@@ -402,18 +416,4 @@ mod probe {
             eprintln!("seed {seed:#x}: steps>=5 on lattice 16 within 6.4 km: {all}, on dry ground {dry}, inland-6 {inland}; first dry {first:?}");
         }
     }
-}
-
-/// A place a river runs by, found by rule: the first column, nearest the origin
-/// on a lattice of 128, within `reach` blocks of a wet line of map level 3 whose
-/// bed is at least 4 blocks over the sea. Where a test of rivers stands.
-pub(crate) fn river(gen: &WorldGen, reach: f64) -> Option<(i32, i32)> {
-    let hydro = super::hydro::Hydro::new(gen.maps().clone());
-    let mut near = super::hydro::Near::default();
-    rings(128, 80).find(|&(x, z)| {
-        hydro
-            .nearest_river(f64::from(x), f64::from(z), reach, &mut near)
-            .is_some()
-            && gen.surface_height(x, z) >= SEA_LEVEL + 4
-    })
 }

@@ -298,7 +298,7 @@ impl Climb {
     fn reach_for(&self, ceiling: f64) -> f64 {
         let t = ceiling - self.h_least - BANK_LIFT;
         let a = BANK_RISE * self.sv;
-        if !(a > 1e-9) {
+        if a.is_nan() || a <= 1e-9 {
             return f64::INFINITY;
         }
         if t <= 0.0 {
@@ -500,6 +500,7 @@ impl Reach {
     }
 
     /// [`column`](Self::column) pulled by the segments `from` says.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn column_with(
         &self,
         climb: &Climb,
