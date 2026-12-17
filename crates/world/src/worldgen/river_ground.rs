@@ -711,13 +711,6 @@ impl std::fmt::Debug for Rivers {
 /// 25 MB of slots a job (1,024 x 1,024 of 24 bytes) for a river in reach somewhere.
 pub const MEMO_SIDE: usize = 160;
 
-/// PROFILE (scratch): [segments in reach, cells, sum of the cells' list lengths, columns
-/// worked out, `pulled` calls, ns in `over`, ns in `work_out`, `over` calls].
-pub static PROF: [std::sync::atomic::AtomicU64; 8] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 8];
-fn prof(k: usize, n: u64) {
-    PROF[k].fetch_add(n, std::sync::atomic::Ordering::Relaxed);
-}
 
 /// Bucket side of [`Grid`], blocks.
 const BUCKET: f64 = 128.0;
@@ -814,7 +807,6 @@ impl Rivers {
         max: [i32; 2],
         _plane_max: f64,
     ) -> Self {
-        let t_over = std::time::Instant::now();
         let hydro = Hydro::new(maps.clone());
         hydro.near_area(
             [f64::from(min[0] - SUB) - PAD, f64::from(min[1] - SUB) - PAD],
@@ -886,9 +878,6 @@ impl Rivers {
             .map(|s| s.h.ceil() as i32)
             .max()
             .unwrap_or(0);
-        prof(0, reach.len() as u64);
-        prof(5, t_over.elapsed().as_nanos() as u64);
-        prof(7, 1);
         Self {
             maps: maps.clone(),
             reach,
@@ -1177,7 +1166,6 @@ impl Rivers {
     fn work_out(&self, x: i32, z: i32, plane: i32) -> Option<Blocks> {
         self.worked
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        prof(3, 1);
         self.work_out_with(x, z, plane, How::Winners)
     }
 

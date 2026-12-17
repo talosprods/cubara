@@ -8443,6 +8443,39 @@ least `water + 0.3`. The rock world takes the climb through `Stack::up`. A tile 
 line in reach costs nothing and gives the maps' bits. Segments that cannot pull any column
 of a 32-block cell under the tile's highest ground are dropped per cell (the exact cull).
 
+**Which segments pull a column: the winners at the corners of its 8-block square.** The
+rule as the prototype states it (every segment in reach pulls every column) costs 27 to 107
+segments a column on a brook and put a far patch at 17 to 50 times a dry one. Version 6 has
+not shipped, so the definition is this instead, and it is a pure function of the place, the
+same at every level and for a lone column:
+
+- The lattice is the multiples of 8 blocks. At a lattice point the **winner** is the segment
+  that pulls the point lowest (`Reach::winner`; of equal ones the lowest index), found by a
+  search that starts from the last winner, goes through the 32-block cell's list in the order
+  of the least a segment can give, and passes any segment that cannot beat what it holds.
+  The search is exact: a test holds it to the search through every segment of the list, to
+  the bit.
+- A column is pulled by the winners at the four corners of its square, and, **where those
+  four are not all the same segment**, by the winner at the square's middle (a fifth point),
+  each with the same `pull` as the full rule (the rock world's layers included), and takes the
+  lowest. Nothing is interpolated, so a cliff stays a cliff.
+- The channel, the bank's lift and a dry bed are exact: read from the segments that reach the
+  square (`reads_of`), as before. No list is cut by the job's highest plane any more, so a
+  winner is the place's, not the job's.
+- Winners are kept per job (a 1,024-block patch has some 16,600 points), worked out when first
+  asked, so a patch, a tile and a lone column agree by construction; a lone column asks its
+  own points. The query for the lines covers the area and a square's width more on every
+  side for that.
+
+What the lattice changes, against the rule over every segment, on columns within 300 blocks
+of a line (`the_lattice_changes_the_ground_by_little`, printed and held to under 1% of columns
+in another surface block and none over 1.5 blocks): the game world, 203,401 columns: 19.1%
+differ at all, 0.051% by over a tenth of a block, 0.18% in the surface block, the largest 0.319
+blocks, the mean of those that differ 0.0104; the rock world, 40,401 columns: 15.7%, 1.4%,
+0.64%, 0.957 blocks, 0.039. With the four corners alone the rock world had 0.99% in another
+block and a largest of 1.66 blocks (over the allowed 1.5), the game world 0.49% and 0.395:
+hence the fifth point.
+
 **The water.** In sixteenths: the top block is `floor(level)` above the sea, its fill
 `floor(16 * frac(level)) + 1`; the bed's surface block is one under the top. The flow
 direction (1 to 8, counter-clockwise from east, by comparisons only) is carried for
