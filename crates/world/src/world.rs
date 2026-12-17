@@ -486,21 +486,32 @@ impl WorldSnapshot {
     /// everything the job reads -- the node's own columns, the ring the morph
     /// and the border faces look at (`morph::PAD` cells of the node's own
     /// width), the parent's cells those round down to -- instead of once a
-    /// column each. A column outside is answered as ever, so the area is a
-    /// speed and never a result; a job's inner readers that ask inside it
-    /// ([`WorldGen::tiled`]) reuse it.
+    /// column each, and each of its columns worked out once however many of
+    /// them ask ([`WorldGen::remembering`]). A column outside is answered as
+    /// ever, so the area is a speed and never a result; a job's inner readers
+    /// that ask inside it ([`WorldGen::tiled`]) reuse it.
     pub fn tiled_for(&self, node: crate::node::NodeKey) -> WorldSnapshot {
         let [x, _, z] = node.world_origin();
         let w = node.extent_chunks();
         let side = 16 * w;
         let around = (crate::morph::PAD + 3) * w + 16;
         WorldSnapshot {
-            worldgen: self.worldgen.tiled(
-                [x - around, z - around],
-                [x + side + around, z + side + around],
-            ),
+            worldgen: self
+                .worldgen
+                .tiled(
+                    [x - around, z - around],
+                    [x + side + around, z + side + around],
+                )
+                .remembering(),
             edits: Arc::clone(&self.edits),
         }
+    }
+
+    /// How many columns a job's snapshot ([`tiled_for`](Self::tiled_for)) has
+    /// worked out, `None` for a snapshot that remembers none.
+    #[cfg(test)]
+    pub(crate) fn columns_worked_out(&self) -> Option<usize> {
+        self.worldgen.columns_worked_out()
     }
 
     /// The seed this world's terrain is generated from.
@@ -700,19 +711,63 @@ impl WorldSnapshot {
     /// edit is inside it -- in which case it is air, and generating 4,096 cells
     /// to find that out is the cost of having no height limit on what is drawn.
     pub(crate) fn is_certainly_sky(&self, node: NodeKey, blocks: TerrainBlocks) -> bool {
+        let maps = self.worldgen.maps();
+        self.is_sky_under(node, blocks, |min, max| Some(maps.surface_bound(min, max)))
+    }
+
+    /// [`is_certainly_sky`](Self::is_certainly_sky) by what is made already:
+    /// `false` while a region it needs is not. It makes none and waits for
+    /// none, so the visibility search may ask it of every node it comes by
+    /// and walk on through the sky at once, where it used to stop at each
+    /// node of it until a mesh worker had said that it is empty.
+    pub fn is_known_sky(&self, node: NodeKey, blocks: TerrainBlocks) -> bool {
+        let maps = self.worldgen.maps();
+        self.is_sky_under(node, blocks, |min, max| maps.surface_bound_known(min, max))
+    }
+
+    /// **The lowest and the highest block the land may show over the columns of
+    /// `node`**, by what is made already: from as deep as a coarse cell is
+    /// carved under the lowest its ground can be, to the top of the tallest
+    /// tree on the highest. All there is where a region is not made yet.
+    pub fn known_land(&self, node: NodeKey, blocks: TerrainBlocks) -> (i32, i32) {
+        let maps = self.worldgen.maps();
+        self.land_under(node, blocks, |min, max| maps.surface_bound_known(min, max))
+            .unwrap_or((i32::MIN, i32::MAX))
+    }
+
+    /// [`known_land`](Self::known_land) where the ground over an area lies
+    /// within `bound`.
+    fn land_under(
+        &self,
+        node: NodeKey,
+        blocks: TerrainBlocks,
+        bound: impl FnOnce([i32; 2], [i32; 2]) -> Option<(i32, i32)>,
+    ) -> Option<(i32, i32)> {
         let o = node.world_origin();
         let size = Chunk::SIZE as i32 * node.extent_chunks();
-        // The highest the ground can be over the node's own columns, from the
-        // maps' bound for that area (#350 decision 7); cheap against the
-        // node's cells, and what a mountain's air above it is told apart by.
-        let ground = self
-            .worldgen
-            .maps()
-            .surface_bound([o[0], o[2]], [o[0] + size - 1, o[2] + size - 1])
-            .1;
-        let top =
-            WorldGen::highest_generated_over(crate::SEA_LEVEL + ground.div_euclid(256) + 1, blocks);
-        if o[1] <= top {
+        // The lowest and highest the ground can be over the node's own columns,
+        // from the maps' bound for that area (#350 decision 7); cheap against
+        // the node's cells, and what a mountain's air above it is told apart by.
+        let (low, high) = bound([o[0], o[2]], [o[0] + size - 1, o[2] + size - 1])?;
+        let surface = |ground: i32| crate::SEA_LEVEL + ground.div_euclid(256);
+        Some((
+            WorldGen::lowest_shown_under(surface(low)),
+            WorldGen::highest_generated_over(surface(high) + 1, blocks),
+        ))
+    }
+
+    /// Whether `node` is air for certain where the ground over an area lies
+    /// within `bound`; `false` where that is not known.
+    fn is_sky_under(
+        &self,
+        node: NodeKey,
+        blocks: TerrainBlocks,
+        bound: impl FnOnce([i32; 2], [i32; 2]) -> Option<(i32, i32)>,
+    ) -> bool {
+        let o = node.world_origin();
+        let size = Chunk::SIZE as i32 * node.extent_chunks();
+        let land = self.land_under(node, blocks, bound);
+        if land.is_none_or(|(_, top)| o[1] <= top) {
             return false;
         }
         !self
@@ -931,6 +986,123 @@ mod tests {
             world.node_at(beside, blocks).is_none(),
             "the empty chunk beside it"
         );
+    }
+
+    /// **Sky is known where the regions are made, and only there**: asked
+    /// before any is, the answer is no, and asking makes none -- the search
+    /// asks it of thousands of nodes and may not wait. Once they are, it is
+    /// [`WorldSnapshot::is_certainly_sky`], level for level, from the ground
+    /// up; and a block placed in a node ends it.
+    #[test]
+    fn sky_is_known_where_the_regions_are_made_and_only_there() {
+        let blocks = stone_blocks();
+        let mut world = World::new();
+        let (x, z) = (5, -3);
+        let high = {
+            // Another world of the same seed: this one has no region made.
+            let asked = World::new();
+            sky_over(&asked, x, z)
+        };
+        let at = |y: i32, level: u32| NodeKey::containing(ChunkCoord::from_block(x, y, z), level);
+        for level in 0..4 {
+            assert!(
+                !world.is_known_sky(at(high, level), blocks),
+                "level {level}"
+            );
+        }
+        assert_eq!(world.maps().made_by_others(), 0, "asking made a region");
+        let (mut sky, mut ground) = (0, 0);
+        for level in 0..4 {
+            for y in (-160..high + 400).step_by(16) {
+                let certain = world.is_certainly_sky(at(y, level), blocks);
+                assert_eq!(
+                    world.is_known_sky(at(y, level), blocks),
+                    certain,
+                    "level {level}, y {y}"
+                );
+                (sky, ground) = (sky + u32::from(certain), ground + u32::from(!certain));
+            }
+        }
+        assert!(sky > 20 && ground > 20, "{sky} of sky, {ground} of ground");
+        world.set_block(x, high, z, blocks.stone);
+        assert!(
+            !world.is_known_sky(at(high, 0), blocks),
+            "a block was placed"
+        );
+    }
+
+    /// **Known sky holds nothing**: no tree, nor a leaf hanging over from
+    /// higher ground beside it, nor a block a player put there. Every chunk
+    /// from under the ground to well over the trees, round the first trees of
+    /// the seed and round the steepest ground of a wide area: where it is
+    /// called sky, it is generated and found empty. The search draws such a
+    /// node without asking for it, so a block in one would never be seen.
+    #[test]
+    fn known_sky_holds_no_tree_and_no_tower() {
+        let blocks = crate::worldgen::tests::tree_blocks();
+        let mut world = World::new();
+        // The steepest 32 blocks of a wide area, and the chunks round the
+        // first trees.
+        let rise = |(x, z): (i32, i32)| {
+            let h = |dx: i32, dz: i32| world.surface_height(x + dx, z + dz);
+            (h(16, 0) - h(-16, 0))
+                .abs()
+                .max((h(0, 16) - h(0, -16)).abs())
+        };
+        let steep = (-2048..2048)
+            .step_by(32)
+            .flat_map(|x| (-2048..2048).step_by(32).map(move |z| (x, z)))
+            .max_by_key(|&at| (rise(at), at))
+            .expect("an area");
+        let grown = (0..64)
+            .flat_map(|cx| (-8..8).map(move |cz| (cx, cz)))
+            .find(|&(cx, cz)| !world.worldgen.trees_near(cx, cz, blocks).is_empty())
+            .expect("a tree within a kilometre");
+        let (mut sky, mut leaves) = (0, 0);
+        for (cx, cz) in [(steep.0 >> 4, steep.1 >> 4), grown] {
+            for (dx, dz) in (-3..=3).flat_map(|dx| (-3..=3).map(move |dz| (dx, dz))) {
+                let (cx, cz) = (cx + dx, cz + dz);
+                let ground = world.surface_height(cx * 16 + 8, cz * 16 + 8) >> 4;
+                for cy in ground - 2..ground + 12 {
+                    let coord = ChunkCoord::new(cx, cy, cz);
+                    let chunk = world.unedited_chunk(coord, blocks);
+                    if world.is_known_sky(NodeKey::containing(coord, 0), blocks) {
+                        sky += 1;
+                        assert!(chunk.is_empty(), "{coord:?} is not sky");
+                    } else if !chunk.is_empty() {
+                        leaves += usize::from(cy > ground);
+                    }
+                }
+            }
+        }
+        assert!(
+            sky > 100 && leaves > 5,
+            "{sky} of sky, {leaves} over ground"
+        );
+
+        // A tower of one block, in the lowest known sky over a column and as
+        // high as one may build: no node that holds it is sky, at any level,
+        // and one over it still is.
+        let (x, z) = (grown.0 * 16 + 5, grown.1 * 16 + 9);
+        let ground = world.surface_height(x, z);
+        let known = |y: i32| {
+            let at = ChunkCoord::from_block(x, y, z);
+            world.is_known_sky(NodeKey::containing(at, 0), blocks)
+        };
+        let lowest = (ground..ground + 400).step_by(16).find(|&y| known(y));
+        let lowest = lowest.expect("sky within 400 blocks of the ground");
+        for y in [lowest, ground + 1_500] {
+            let up = y - ground;
+            let at = ChunkCoord::from_block(x, y, z);
+            assert!(world.is_known_sky(NodeKey::containing(at, 0), blocks));
+            world.set_block(x, y, z, blocks.stone);
+            for level in 0..4 {
+                let node = NodeKey::containing(at, level);
+                assert!(!world.is_known_sky(node, blocks), "level {level}, {up} up");
+            }
+            let beside = ChunkCoord::new(at.x, at.y + 1, at.z);
+            assert!(world.is_known_sky(NodeKey::containing(beside, 0), blocks));
+        }
     }
 
     fn test_registry() -> BlockRegistry {

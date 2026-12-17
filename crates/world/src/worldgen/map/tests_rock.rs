@@ -234,14 +234,15 @@ fn the_folds_on_a_coarse_lattice_move_the_ground_by_less_than_a_block_and_a_tile
         let (x0, z0) = (rx as i32 * size + size / 4, rz as i32 * size + size / 4);
         let maps = super::maps::Maps::with_rock(seed);
         let view = maps.view(3, [x0, z0], [x0 + 300, z0 + 300]);
+        let exact = maps
+            .view(3, [x0, z0], [x0 + 300, z0 + 300])
+            .with_exact_fold();
         let tile = view.tile([x0, z0], [x0 + 300, z0 + 300]);
         for k in 0..2000i32 {
             let (x, z) = (x0 + (k % 50) * 6 + 1, z0 + (k / 50) * 7 + 2);
-            worst = worst.max(
-                (view.ground_fit(x - x.rem_euclid(4), z - z.rem_euclid(4))
-                    - view.ground_fit_exact_fold(x - x.rem_euclid(4), z - z.rem_euclid(4)))
-                .abs(),
-            );
+            let (on_x, on_z) = (x - x.rem_euclid(4), z - z.rem_euclid(4));
+            let off = view.ground_fit(on_x, on_z) - exact.ground_fit(on_x, on_z);
+            worst = worst.max(off.abs());
             tile_off += (tile.ground(x, z) != view.ground(x, z)) as u32;
         }
     }
