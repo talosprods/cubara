@@ -21,8 +21,8 @@
 //! **Heights out** are integers: the floor of 1/256 block above sea level, taken
 //! once, at the end.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use super::cache::{Cache, Lookup, MakerGuard, RegionKey, KEEP};
 use super::ground::{fit_plane, Ground, GroundNode, Made, BOUND_LEVELS};
@@ -69,6 +69,19 @@ pub struct Maps {
     steep: Steep,
     land: LandField,
     cache: Cache,
+    /// Regions made by a caller that was not [`make_next`](Maps::make_next)
+    /// (a tick, a mesh worker asking for a column): after the cold start none
+    /// in flight (#350 decision 6).
+    made_by_others: AtomicU64,
+    /// Columns read one at a time, each with a view of its own
+    /// ([`ground`](Maps::ground), [`ground_lod`](Maps::ground_lod)): what a tile
+    /// or a view over an area exists to avoid. A job over an area reads none.
+    single_reads: AtomicU64,
+    /// Views opened ([`view`](Maps::view)): each looks up the regions of its area.
+    views_opened: AtomicU64,
+    /// The list the workers make regions from, and the level-3 region of the
+    /// eye it was made for ([`follow`](Maps::follow)).
+    current: RwLock<Option<(RegionKey, Arc<Wanted>)>>,
     /// [`REACH`](super::steepness::REACH), unless a test measures it.
     reach: f64,
 }
@@ -81,55 +94,46 @@ impl Maps {
     /// With the cache keeping `keep` regions of each map level before it evicts
     /// (a test uses small numbers so that eviction happens).
     pub fn with_keep(seed: u64, keep: [usize; LEVELS]) -> Arc<Self> {
-        Arc::new(Self {
-            seed,
-            steep: Steep::new(seed),
-            land: LandField::new(seed),
-            cache: Cache::new(keep),
-            reach: REACH,
-        })
+        Self::build(seed, Steep::new(seed), keep, REACH)
     }
 
     /// With the share of a cell's spacing the finer levels may climb above a
     /// parent's line set to `reach` instead of [`REACH`]: `surface_bound_holds`
     /// measures how much is needed.
     pub fn with_reach(seed: u64, reach: f64) -> Arc<Self> {
-        Arc::new(Self {
-            seed,
-            steep: Steep::new(seed),
-            land: LandField::new(seed),
-            cache: Cache::new(KEEP),
-            reach,
-        })
+        Self::build(seed, Steep::new(seed), KEEP, reach)
     }
 
     /// The maps of a land with rock layers (§12.15), with the share of a cell's
     /// spacing the finer levels may climb set to `reach`.
     pub fn with_rock_reach(seed: u64, reach: f64) -> Arc<Self> {
-        Arc::new(Self {
-            seed,
-            steep: Steep::new(seed).with_rock(),
-            land: LandField::new(seed),
-            cache: Cache::new(KEEP),
-            reach,
-        })
+        Self::build(seed, Steep::new(seed).with_rock(), KEEP, reach)
     }
 
     /// The maps of a land whose rock has every layer of hardness 1: the proof that
     /// the rock's machinery adds nothing of its own.
     pub fn with_uniform_rock(seed: u64) -> Arc<Self> {
-        Arc::new(Self {
-            seed,
-            steep: Steep::new(seed).with_uniform_rock(),
-            land: LandField::new(seed),
-            cache: Cache::new(KEEP),
-            reach: REACH,
-        })
+        Self::build(seed, Steep::new(seed).with_uniform_rock(), KEEP, REACH)
     }
 
     /// The maps of a land with rock layers.
     pub fn with_rock(seed: u64) -> Arc<Self> {
         Self::with_rock_reach(seed, REACH)
+    }
+
+    /// The one place the maps of a seed are put together.
+    fn build(seed: u64, steep: Steep, keep: [usize; LEVELS], reach: f64) -> Arc<Self> {
+        Arc::new(Self {
+            seed,
+            steep,
+            land: LandField::new(seed),
+            cache: Cache::new(keep),
+            made_by_others: AtomicU64::new(0),
+            single_reads: AtomicU64::new(0),
+            views_opened: AtomicU64::new(0),
+            current: RwLock::new(None),
+            reach,
+        })
     }
 
     pub fn seed(&self) -> u64 {
@@ -155,6 +159,29 @@ impl Maps {
     /// Region `key`, made (and kept) if it is not there yet. Waits if another
     /// thread is making it.
     pub fn made(&self, key: RegionKey) -> Arc<Made> {
+        self.made_for(key, false)
+    }
+
+    /// How many views were opened.
+    pub fn views_opened(&self) -> u64 {
+        self.views_opened.load(Ordering::Relaxed)
+    }
+
+    /// How many columns were read one at a time ([`ground`](Self::ground),
+    /// [`ground_lod`](Self::ground_lod)), each with a view of its own.
+    pub fn single_reads(&self) -> u64 {
+        self.single_reads.load(Ordering::Relaxed)
+    }
+
+    /// How many regions were made by a caller that asked for a column rather
+    /// than by [`make_next`](Self::make_next) or a worker's
+    /// [`prepare`](Self::prepare). The tick must not add to it in a flight
+    /// (`the_tick_never_makes_a_region_in_flight`).
+    pub fn made_by_others(&self) -> u64 {
+        self.made_by_others.load(Ordering::Relaxed)
+    }
+
+    fn made_for(&self, key: RegionKey, by_make_next: bool) -> Arc<Made> {
         loop {
             match self.cache.lookup(key) {
                 Lookup::Made(m) => return m,
@@ -166,6 +193,9 @@ impl Maps {
                         pending,
                         finished: false,
                     };
+                    if !by_make_next {
+                        self.made_by_others.fetch_add(1, Ordering::Relaxed);
+                    }
                     let made = Arc::new(self.compute(key));
                     self.cache.finish(key, &guard.pending, made.clone());
                     guard.finished = true;
@@ -318,6 +348,7 @@ impl Maps {
         min: [i32; 2],
         max: [i32; 2],
     ) -> View<'a> {
+        self.views_opened.fetch_add(1, Ordering::Relaxed);
         let sp = SPACING[level];
         let reach = (LATTICE + 1) as f64;
         // The lattice a tile is made of reaches `LATTICE` blocks past the area.
@@ -352,12 +383,17 @@ impl Maps {
                 [min[0] as f64 - reach, min[1] as f64 - reach],
                 [max[0] as f64 + reach, max[1] as f64 + reach],
             ),
+            area: (min, max),
+            land: OnceLock::new(),
+            #[cfg(test)]
+            exact_land: false,
         }
     }
 
     /// The ground at one column on map level 3, in 1/256 block above sea level.
     /// For many columns take a [`view`](Self::view) once.
     pub fn ground(&self, x: i32, z: i32) -> i32 {
+        self.single_reads.fetch_add(1, Ordering::Relaxed);
         self.view(3, [x, z], [x, z]).ground(x, z)
     }
 
@@ -366,6 +402,7 @@ impl Maps {
     /// below 2,048 map level 2, from 2,048 map level 1, each with the rise that
     /// stands in for the levels it leaves out (§12.7).
     pub fn ground_lod(&self, x: i32, z: i32, q: i32) -> i32 {
+        self.single_reads.fetch_add(1, Ordering::Relaxed);
         self.view_lod(q, [x, z], [x, z]).ground_lod(x, z)
     }
 
@@ -404,7 +441,7 @@ impl Maps {
                 None => in_front = false,
             }
             if let Some(k) = self.first_makeable(key) {
-                self.made(k);
+                self.made_for(k, true);
                 return true;
             }
         }
@@ -425,6 +462,103 @@ impl Maps {
             .into_iter()
             .all(|p| self.cache.state(p) == Some(true));
         all_made.then_some(key)
+    }
+
+    /// Keep the list the workers make regions from for the eye: a new
+    /// [`wanted`] list only when the eye has crossed into another level-3
+    /// region (or the first time); otherwise one read lock and a comparison.
+    /// Cheap enough for every frame. `heading` is the direction of movement,
+    /// `reach` the view distance in blocks.
+    /// True when this made a new list: the idle workers are to be told
+    /// ([`pump`](Self::pump)).
+    pub fn follow(&self, eye: [f64; 2], heading: [f64; 2], reach: f64) -> bool {
+        let size = REGION_NODES as f64 * SPACING[LEVELS - 1];
+        let here = RegionKey::new(
+            LEVELS - 1,
+            (eye[0] / size).floor() as i64,
+            (eye[1] / size).floor() as i64,
+        );
+        if self
+            .current
+            .read()
+            .expect("wanted lock")
+            .as_ref()
+            .is_some_and(|(k, _)| *k == here)
+        {
+            return false;
+        }
+        let list = Arc::new(wanted(eye, heading, reach));
+        *self.current.write().expect("wanted lock") = Some((here, list));
+        true
+    }
+
+    /// Make the next region of the eye's list, if it has one left: what an
+    /// idle worker loops on. False when the list is done (or there is none).
+    pub fn pump(&self) -> bool {
+        let list = self
+            .current
+            .read()
+            .expect("wanted lock")
+            .as_ref()
+            .map(|(_, w)| Arc::clone(w));
+        list.is_some_and(|w| self.make_next(&w))
+    }
+
+    /// The list [`follow`](Self::follow) keeps (a test reads it).
+    #[cfg(test)]
+    pub(crate) fn current_list(&self) -> Option<Arc<Wanted>> {
+        self.current
+            .read()
+            .unwrap()
+            .as_ref()
+            .map(|(_, w)| Arc::clone(w))
+    }
+
+    /// **What a worker calls before it starts a node or a patch**: make the
+    /// regions the area at width `q` reads (its own, parents first), and one
+    /// more of the eye's list ([`follow`](Self::follow)), so the list moves on
+    /// at the pace the jobs come at. Nothing on the thread that draws or ticks
+    /// makes a region (#350 decision 5, 6): after this, the column reads of
+    /// the job find every region made.
+    pub fn prepare(&self, min: [i32; 2], max: [i32; 2], q: i32) {
+        self.prepare_ground(min, max, q);
+        // And what the bound of the area reads (`surface_bound`: the sky test
+        // of a node, the box of a patch), which may be another map level.
+        if self.surface_bound_known(min, max).is_none() {
+            let _ = self.node_range_in(min, max, &|k| Some(self.made_for(k, true)));
+        }
+    }
+
+    fn prepare_ground(&self, min: [i32; 2], max: [i32; 2], q: i32) {
+        // **The job's own regions first**, parents before children, nearest
+        // the job's eye by construction (the pools ask nearest first): going
+        // through the eye's list from its start made a job at the eye wait
+        // for every coarse region of the whole view before its own.
+        for k in regions_for_area(lod_level(q), min, max) {
+            while self.cache.state(k) != Some(true) {
+                match self.first_makeable(k) {
+                    Some(m) => {
+                        self.made_for(m, true);
+                    }
+                    // What it needs is being made by other threads: wait.
+                    None => {
+                        self.made_for(k, true);
+                    }
+                }
+            }
+        }
+        // Then, since a worker is here and the list is for whoever has the
+        // time, one more region of it: the list moves on at the pace the
+        // jobs come at, nearest first.
+        let list = self
+            .current
+            .read()
+            .expect("wanted lock")
+            .as_ref()
+            .map(|(_, w)| Arc::clone(w));
+        if let Some(w) = list {
+            self.make_next(&w);
+        }
     }
 
     /// Whether `ground_lod` at width `q` over the area needs nothing that is not
@@ -575,9 +709,25 @@ pub struct View<'a> {
     cells: Vec<Arc<Made>>,
     near: NearSeas,
     steep_near: <Steep as Steepness>::Near,
+    /// The area the view was taken for (blocks, inclusive).
+    area: ([i32; 2], [i32; 2]),
+    /// The corners of the land field's lattice over the area, made once, on
+    /// the first read of a coarse level ([`View::land_at`]).
+    land: OnceLock<LandCorners>,
+    /// A test reads the land field exactly, to measure the lattice against.
+    #[cfg(test)]
+    exact_land: bool,
 }
 
 impl View<'_> {
+    /// This view with the land field read exactly at every column: what the
+    /// lattice is compared with.
+    #[cfg(test)]
+    pub(crate) fn with_exact_land(mut self) -> Self {
+        self.exact_land = true;
+        self
+    }
+
     pub fn level(&self) -> usize {
         self.level
     }
@@ -604,6 +754,30 @@ impl View<'_> {
     /// the sea floor is the answer, whatever the nodes say.
     fn ground_parts(&self, x: f64, z: f64) -> (f64, Option<f64>) {
         self.ground_parts_with(x, z, &|x, z| self.fold_at(x, z))
+    }
+
+    /// The plane fitted through the 5 x 5 nodes round a column: they lie in one
+    /// region almost everywhere, so find it once and read them by index (the
+    /// same nodes in the same order, so the same bits) instead of working the
+    /// region out again for every one of the 25.
+    fn fit_nodes(&self, x: f64, z: f64) -> (f64, bool) {
+        let sp = SPACING[self.level];
+        let (i0, j0) = ((x / sp).floor() as i64 - 2, (z / sp).floor() as i64 - 2);
+        let r = REGION_NODES as i64;
+        let (rx, rz) = (i0.div_euclid(r) - self.rx0, j0.div_euclid(r) - self.rz0);
+        let (li, lj) = (i0.rem_euclid(r), j0.rem_euclid(r));
+        if li + 4 < r
+            && lj + 4 < r
+            && (0..self.nx as i64).contains(&rx)
+            && (0..self.nz as i64).contains(&rz)
+        {
+            let ground = &self.cells[rz as usize * self.nx + rx as usize].ground;
+            fit_plane(sp, x, z, &mut |i, j| {
+                ground.node((li + i - i0) as usize, (lj + j - j0) as usize)
+            })
+        } else {
+            fit_plane(sp, x, z, &mut |i, j| self.node(i, j))
+        }
     }
 
     /// The fold of the rock's tilt at a column of this view's fit. On map level 3
@@ -637,7 +811,7 @@ impl View<'_> {
         fold: &dyn Fn(f64, f64) -> f64,
     ) -> (f64, Option<f64>) {
         let (t, coast) = match self.maps.steep.rock().filter(|_| self.level >= 2) {
-            None => fit_plane(SPACING[self.level], x, z, &mut |i, j| self.node(i, j)),
+            None => self.fit_nodes(x, z),
             Some(stack) => {
                 // The plane is fitted through the nodes' R (the height within the
                 // stack) and turned back with the tilt of the column itself:
@@ -661,13 +835,85 @@ impl View<'_> {
         if !coast && self.level == 3 {
             return (t, None);
         }
-        let k = self.maps.land.sample_near(&self.near, x, z).0;
+        let k = self.land_at(x, z);
         if k < 0.0 {
             (k * SEA_FLOOR_PER_FIELD, Some(k))
         } else if coast {
             (t.max(0.3), Some(k))
         } else {
             (t, Some(k))
+        }
+    }
+
+    /// **The land field at a column** (§12.4): exact on map level 3, where a
+    /// coast needs it; on map levels 1 and 2 the bilinear mix of its exact
+    /// values at the corners of the world-aligned cells of [`LAND_CELL`]
+    /// blocks (one node spacing of level 1, level 2's own). The field's detail
+    /// narrower than that is what those levels leave out anyway, and the
+    /// corners are made once for a patch ([`LandCorners`]): one definition for
+    /// a single sample and for a patch, to the bit.
+    pub(crate) fn land_at(&self, x: f64, z: f64) -> f64 {
+        let Some(cell) = LAND_CELL[self.level] else {
+            return self.maps.land.sample_near(&self.near, x, z).0;
+        };
+        #[cfg(test)]
+        if self.exact_land {
+            return self.maps.land.sample_near(&self.near, x, z).0;
+        }
+        let k = self.land_mix(cell, x, z);
+        // Near a coast the field is slow (a few 1e-5 a block) and a mix that is
+        // out by 1e-4 puts the shore tens of blocks off: there it is read exactly.
+        if k.abs() < LAND_ZONE[self.level] {
+            return self.maps.land.sample_near(&self.near, x, z).0;
+        }
+        k
+    }
+
+    /// The mix of the corners alone, with no coast zone: what the bound test
+    /// measures.
+    #[cfg(test)]
+    pub(crate) fn land_mix_only(&self, x: f64, z: f64) -> f64 {
+        self.land_mix(LAND_CELL[self.level].expect("a level with a lattice"), x, z)
+    }
+
+    fn land_mix(&self, cell: i32, x: f64, z: f64) -> f64 {
+        let l = f64::from(cell);
+        let (cx, cz) = ((x / l).floor(), (z / l).floor());
+        let table = self.land.get_or_init(|| self.land_corners(cell));
+        let corner = |di: i64, dj: i64| {
+            let (i, j) = (cx as i64 + di, cz as i64 + dj);
+            let at = || {
+                self.maps
+                    .land
+                    .sample_near(&self.near, i as f64 * l, j as f64 * l)
+                    .0
+            };
+            table
+                .get(i, j)
+                .map_or_else(at, |slot| *slot.get_or_init(at))
+        };
+        fold_mix(
+            [corner(0, 0), corner(1, 0), corner(0, 1), corner(1, 1)],
+            (x - cx * l) / l,
+            (z - cz * l) / l,
+        )
+    }
+
+    /// The table of the land field's corners over the view's area, plus one
+    /// cell on every side (a column at the edge mixes the next corner). Empty:
+    /// each corner is made when first read, so an area far larger than the
+    /// columns read from it (the root patches') costs what is read.
+    fn land_corners(&self, cell: i32) -> LandCorners {
+        let (min, max) = self.area;
+        let c = |v: i32| v.div_euclid(cell) as i64;
+        let (i0, j0) = (c(min[0]), c(min[1]));
+        let (w, h) = ((c(max[0]) + 2 - i0) as usize, (c(max[1]) + 2 - j0) as usize);
+        LandCorners {
+            i0,
+            j0,
+            w,
+            h,
+            k: (0..w * h).map(|_| OnceLock::new()).collect(),
         }
     }
 
@@ -793,12 +1039,51 @@ impl View<'_> {
 /// Blocks between the points the ground is fitted at on map level 3.
 pub const LATTICE: i32 = 4;
 
+/// Blocks between the corners of the land field's lattice, per map level:
+/// `None` where the field is read exactly (level 3 and the voxels' own).
+/// **Chosen**, not derived: one node spacing of the level up to level 2's 256
+/// blocks and level 1's 2,048 (a patch then needs at most 129 x 129 corners),
+/// proven under a quarter pixel by `the_land_lattice_stays_under_a_quarter_pixel`.
+pub const LAND_CELL: [Option<i32>; LEVELS] = [None, Some(2048), Some(256), None];
+
+/// How far from zero the lattice's value must be for the lattice to answer, per
+/// map level: nearer than this to a coast the field is read exactly. It is
+/// more than twice the most the mix was ever found out by
+/// (`the_land_lattice_is_out_by_less_than_its_zone`), so the sign of the field,
+/// the shore, is always the exact one. **Chosen**, not derived.
+/// The zone is also wide enough that the sea floor is exact down to 64 blocks
+/// (64 blocks is 0.0123 of the field, and the mix is out by up to 0.0053 there): water shallower than that is seen
+/// through up close, and a floor the lattice moved would show
+/// (`the_sea_floor_error_of_the_lattice_is_known`); deeper, beyond the join the
+/// far terrain's water is opaque.
+pub const LAND_ZONE: [f64; LEVELS] = [0.0, 0.02, 0.015, 0.0];
+
+/// The land field at the corners of a lattice of cells, over an area, each
+/// made when first read.
+#[derive(Debug)]
+struct LandCorners {
+    i0: i64,
+    j0: i64,
+    w: usize,
+    h: usize,
+    k: Vec<OnceLock<f64>>,
+}
+
+impl LandCorners {
+    fn get(&self, i: i64, j: i64) -> Option<&OnceLock<f64>> {
+        let (di, dj) = (i - self.i0, j - self.j0);
+        ((0..self.w as i64).contains(&di) && (0..self.h as i64).contains(&dj))
+            .then(|| &self.k[dj as usize * self.w + di as usize])
+    }
+}
+
 /// Blocks between the points the rock's fold tilt is made at, on map level 3.
 const FOLD_LATTICE: i32 = 16;
 
 /// The bilinear mix of four corner values `[00, 10, 01, 11]` at `(u, v)`, both 0
-/// to 1: one function for the direct fit and for the tile, so they agree to the
-/// bit.
+/// to 1: one function for the rock's fold and for the land field's lattice
+/// (every read of a lattice goes through it), and for the direct fit and the
+/// tile, so they agree to the bit.
 #[inline]
 fn fold_mix(c: [f64; 4], u: f64, v: f64) -> f64 {
     (c[0] * (1.0 - u) + c[1] * u) * (1.0 - v) + (c[2] * (1.0 - u) + c[3] * u) * v
@@ -828,14 +1113,27 @@ pub struct Tile {
 }
 
 impl Tile {
+    /// How many fits the tile holds: what the tests count a chunk's ground by.
+    pub fn fits(&self) -> usize {
+        self.g.len()
+    }
+
     /// The ground at a column, or `None` outside the rectangle the tile was made for.
     pub fn get(&self, x: i32, z: i32) -> Option<i32> {
+        self.inside(x, z).then(|| self.ground(x, z))
+    }
+
+    fn inside(&self, x: i32, z: i32) -> bool {
         let (i, j) = (
             x.div_euclid(LATTICE) - self.i0,
             z.div_euclid(LATTICE) - self.j0,
         );
-        let inside = i >= 0 && j >= 0 && (i as usize) + 1 < self.w && (j as usize) + 1 < self.h;
-        inside.then(|| self.ground(x, z))
+        i >= 0 && j >= 0 && (i as usize) + 1 < self.w && (j as usize) + 1 < self.h
+    }
+
+    /// Whether every column of `[min, max]` (inclusive) is inside the tile.
+    pub fn covers(&self, min: [i32; 2], max: [i32; 2]) -> bool {
+        self.inside(min[0], min[1]) && self.inside(max[0], max[1])
     }
 
     /// The ground at a column, in 1/256 block: four reads.
@@ -991,4 +1289,4 @@ fn ceiling(level: usize, reach: f64) -> f64 {
     reach * sum
 }
 /// The deepest the sea floor goes, in blocks: the field reaches about -1.2.
-const SEA_FLOOR_MIN: f64 = -6500.0;
+pub const SEA_FLOOR_MIN: f64 = -6500.0;

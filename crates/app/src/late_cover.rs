@@ -35,11 +35,19 @@ mod tests {
     /// The gate's four flights: start, look, seconds (`flight`'s
     /// `gate_flight`).
     fn flights(gen: &WorldGen) -> Vec<(&'static str, [f32; 3], [f32; 3], f32)> {
+        flights_from(gen, [0.0; 3])
+    }
+
+    /// The same flights, their three starts moved by `by` (the game's land
+    /// has no ground at the origin worth flying over: the ground's own column,
+    /// found by rule, and its height).
+    fn flights_from(gen: &WorldGen, by: [f32; 3]) -> Vec<(&'static str, [f32; 3], [f32; 3], f32)> {
         let (peak_start, peak_look) = toward_peak(gen);
+        let at = |p: [f32; 3]| [p[0] + by[0], p[1] + by[1], p[2] + by[2]];
         vec![
-            ("low", [8.0, 120.0, 8.0], [1.0, -0.15, 0.3], 20.0),
-            ("high", [8.0, 400.0, 8.0], [1.0, -0.35, 0.3], 20.0),
-            ("down", [8.0, 450.0, 8.0], [0.4, -0.8, 0.2], 15.0),
+            ("low", at([8.0, 120.0, 8.0]), [1.0, -0.15, 0.3], 20.0),
+            ("high", at([8.0, 400.0, 8.0]), [1.0, -0.35, 0.3], 20.0),
+            ("down", at([8.0, 450.0, 8.0]), [0.4, -0.8, 0.2], 15.0),
             ("peak", peak_start, peak_look, 30.0),
         ]
     }
@@ -103,7 +111,7 @@ mod tests {
     /// would stand wholly late, at rest, on every frame.
     #[test]
     fn no_node_drawn_at_rest_stands_late() {
-        let gen = WorldGen::new(World::new().seed());
+        let gen = WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
         let (mut nodes, mut eyes) = (0usize, 0usize);
         let every = [
             ("the morph", morphing()),
@@ -218,8 +226,22 @@ mod tests {
     /// taken by the mean, and with the rise read at the node's far side.
     #[test]
     fn a_late_node_stands_over_all_that_replaces_it() {
-        let world = World::new();
-        let gen = WorldGen::new(world.seed());
+        let old = WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
+        late_node_stands_over("old land", &old, [0.0; 3]);
+    }
+
+    /// **The same, over the land the game makes**: the same flights, from dry
+    /// land found by rule (`places::dry_land`), as high over its ground, and
+    /// the same bound.
+    #[test]
+    fn a_late_node_stands_over_all_that_replaces_it_on_the_games_land() {
+        let maps = WorldGen::new(cubara_world::DEFAULT_SEED);
+        let (x, z) = cubara_world::places::dry_land(&maps);
+        let ground = maps.surface_height(x, z) as f32;
+        late_node_stands_over("maps", &maps, [x as f32, ground, z as f32]);
+    }
+
+    fn late_node_stands_over(land: &str, gen: &WorldGen, by: [f32; 3]) {
         let bands = morph_bands(DEFAULT_RING_SCHEDULE, VERTICAL_LOD_SQUASH);
         let mut ground = Ground {
             gen: gen.clone(),
@@ -241,7 +263,7 @@ mod tests {
         // Open: the node below drawn at rest (selected at both eyes), or
         // standing late but not as late as the finer ground needs.
         let (mut below_open_rest, mut below_open_short) = (0u64, 0u64);
-        for (name, start, look, seconds) in flights(&gen) {
+        for (name, start, look, seconds) in flights_from(gen, by) {
             let mut t = 6.0;
             while t <= seconds {
                 let eye = eye_at(start, look, t);
@@ -297,9 +319,15 @@ mod tests {
                                     let f = bands[level as usize].map_or(0.0, |band| {
                                         let at = [x as f32 + 0.5, (top + 1) as f32, z as f32 + 0.5];
                                         morph_factor(
+                                            // The row is the top block's, in the
+                                            // node that draws the face (its floor,
+                                            // as the shader passes it; `slab_gap`):
+                                            // `top + 1` is the next slab up when
+                                            // the top is its last row, and nearer
+                                            // an eye above. `at` keeps the vertex.
                                             morph_metric(
                                                 at,
-                                                (top + 1) as f32,
+                                                top as f32,
                                                 level,
                                                 eye.to_array(),
                                                 VERTICAL_LOD_SQUASH,
@@ -352,7 +380,7 @@ mod tests {
                                     worst = worst.min(cover - drawn);
                                     assert!(
                                         cover >= drawn - 1e-3,
-                                        "{name} at t {t} ({back} s late): {node:?} rises {r} to \
+                                        "{land}, {name} at t {t} ({back} s late): {node:?} rises {r} to \
                                          {cover} over ({x}, {z}), where level {level} draws {drawn}"
                                     );
                                 }
@@ -364,7 +392,7 @@ mod tests {
             }
         }
         eprintln!(
-            "late nodes {late_nodes}, columns {columns}, least headroom {worst:.2} blocks; \
+            "{land}: late nodes {late_nodes}, columns {columns}, least headroom {worst:.2} blocks; \
              from below {}: held by the late node below {below_held}, open {} (the node \
              below at rest {below_open_rest}, late too little {below_open_short}), under a \
              node of another level {below_other}",
@@ -373,7 +401,7 @@ mod tests {
         );
         assert!(
             late_nodes > 500 && columns > 100_000,
-            "{late_nodes} late nodes, {columns} columns"
+            "{land}: {late_nodes} late nodes, {columns} columns"
         );
     }
 
@@ -387,9 +415,9 @@ mod tests {
     #[test]
     #[ignore = "a measurement: what the cover pass draws while late"]
     fn print_cover_geometry() {
-        let world = World::new();
+        let world = World::over_test_land(cubara_world::DEFAULT_SEED);
         let snapshot = world.snapshot();
-        let gen = WorldGen::new(world.seed());
+        let gen = WorldGen::over_test_land(world.seed());
         let registry = cubara_render::load_registry();
         let blocks = cubara_world::TerrainBlocks::from_registry(&registry);
         let (_, start, look, _) = flights(&gen)[0];

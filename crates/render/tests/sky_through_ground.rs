@@ -123,7 +123,7 @@ fn to_meshed_node(built: &cubara_world::mesh::BuiltNode) -> Option<MeshedNode> {
 
 #[test]
 fn no_sky_shows_through_the_ground_at_the_owners_spot() {
-    let world = World::new();
+    let world = World::over_test_land(cubara_world::DEFAULT_SEED);
     let registry = real_registry();
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);

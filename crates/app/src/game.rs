@@ -387,9 +387,18 @@ impl Game {
         let mut link = host.attach();
         let me_id = welcome_id(&mut link).unwrap_or(PlayerId::LOCAL);
 
+        // One set of maps for the world: the client's replica reads the
+        // server's, it does not make its own.
+        let world = {
+            let server_world = &host.server.world;
+            Arc::new(World::with_maps(
+                server_world.seed(),
+                Arc::clone(server_world.maps()),
+            ))
+        };
         Self {
             paths,
-            world: Arc::new(World::new()),
+            world,
             me: Prediction::new(World::new().seed(), player),
             others: OtherPlayers::new(),
             host: Some(host),
@@ -912,7 +921,10 @@ impl Game {
             // A load replaces the server's world wholesale, so the replica is
             // rebuilt rather than patched: there is no edit stream that turns
             // one world into another. Over a socket this is a fresh join.
-            self.world = Arc::new(World::with_seed(self.server().world.seed()));
+            self.world = Arc::new(World::with_maps(
+                self.server().world.seed(),
+                Arc::clone(self.server().world.maps()),
+            ));
             self.resync();
             // A load replaces the player wholesale, so the previous pose the
             // client interpolates from is now a pose from a different world.
@@ -1805,7 +1817,10 @@ impl Game {
         self.server().save_to(dir);
         // The replica is rebuilt, the same way a load rebuilds it: terrain
         // from the seed, and nothing else, since a fresh world has no edits.
-        self.world = Arc::new(World::with_seed(seed));
+        self.world = Arc::new(World::with_maps(
+            seed,
+            Arc::clone(self.server().world.maps()),
+        ));
         self.others = OtherPlayers::new();
         self.resync();
         // One host tick, so the client hears where it now stands through
@@ -4513,6 +4528,38 @@ mod tests {
 
         for n in ["", "-unloaded-1", "-unloaded-2"] {
             let _ = std::fs::remove_dir_all(root.join(format!("cubara-unloadable-world{n}")));
+        }
+    }
+
+    /// **The owner's old world (worldgen version 4, before the maps) is set
+    /// aside untouched** (#350): the header says 4 literally, the game loads
+    /// nothing, and the old files are where `-unloaded-1` keeps them.
+    #[test]
+    fn a_save_of_worldgen_version_4_is_set_aside_untouched() {
+        let dir = std::env::temp_dir().join("cubara-version-4-world");
+        let root = dir.parent().unwrap().to_path_buf();
+        for n in ["", "-unloaded-1"] {
+            let _ = std::fs::remove_dir_all(root.join(format!("cubara-version-4-world{n}")));
+        }
+        game_with_assets().server().save_to(&dir);
+        let level = dir.join("level.ron");
+        let text = std::fs::read_to_string(&level).unwrap();
+        let version = format!("worldgen_version: {}", cubara_world::WORLDGEN_VERSION);
+        let old = text.replacen(&version, "worldgen_version: 4", 1);
+        assert_ne!(text, old, "the replace must have found something");
+        std::fs::write(&level, &old).unwrap();
+
+        let mut game = game_with_assets();
+        assert!(!game.load_from(&dir), "a version 4 save loaded");
+        assert_eq!(
+            std::fs::read_to_string(root.join("cubara-version-4-world-unloaded-1/level.ron"))
+                .ok()
+                .as_deref(),
+            Some(old.as_str()),
+            "the old save was not kept aside intact"
+        );
+        for n in ["", "-unloaded-1"] {
+            let _ = std::fs::remove_dir_all(root.join(format!("cubara-version-4-world{n}")));
         }
     }
 

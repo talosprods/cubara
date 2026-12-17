@@ -21,3 +21,13 @@ top-rule-max = []
 watertight-seal = []
 watertight-split-l3 = []
 watertight-split-all = []
+# The height formula the world had before the maps, frozen in
+# `worldgen/test_land.rs`: the land of the picture tests, so that the golden
+# pictures guard the drawing and not the land. Only ever switched on from a
+# `[dev-dependencies]` line, never by the game (`scripts/check-architecture.sh`).
+test-land = []
+
+[dev-dependencies]
+# The old land of the integration tests that look at a recorded place
+# (`worldgen/test_land.rs`); never in the game's own build.
+cubara-world = { path = ".", features = ["test-land"] }

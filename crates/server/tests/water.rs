@@ -14,63 +14,141 @@ fn world_with_seed(seed: u64) -> Server {
     s
 }
 
-/// Issue #340 decision 7, over 200 seeds: the spawn column holds no water,
-/// and neither do the cells the player stands in. Water is not solid, so a
-/// seabed is "a solid surface under open sky" by every older test here.
+/// Whether the sea covers a seed's origin: the land field alone says so, no
+/// region is made.
+fn origin_in_the_sea(seed: u64) -> bool {
+    cubara_world::map::maps::Maps::new(cubara_world::maps_seed(seed))
+        .land_field(0.0, 0.0)
+        .0
+        < 0.0
+}
+
+/// Issue #340 decision 7: the spawn column holds no water and no water
+/// stands in the cells the player stands in. Water is not solid, so a seabed
+/// is "a solid surface under open sky" by every older test here.
+///
+/// Over 200 seeds when a world was free; a world is 2.4 s of map making now
+/// (#350), so the worlds it is for, chosen by rule from the land field: the
+/// first 8 seeds whose origin is under the sea and the first 4 whose origin
+/// is land, over 4 threads.
 #[test]
 fn spawn_is_never_under_water() {
-    let mut beside_the_sea = 0;
-    for seed in 0..200u64 {
+    let sea: Vec<u64> = (0..).filter(|&s| origin_in_the_sea(s)).take(8).collect();
+    let land: Vec<u64> = (0..).filter(|&s| !origin_in_the_sea(s)).take(4).collect();
+    let seeds: Vec<u64> = sea.iter().chain(&land).copied().collect();
+    let beside_the_sea: u32 = std::thread::scope(|scope| {
+        let handles: Vec<_> = seeds
+            .chunks(3)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    let mut wet_origins = 0;
+                    for &seed in chunk {
+                        let s = world_with_seed(seed);
+                        let terrain = s.terrain.expect("assets are loaded");
+                        let spawn = s.world_spawn().expect("a spawn");
+                        let b = |f: cubara_voxel::Fixed| f.to_f32().floor() as i32;
+                        let (x, feet, z) = (b(spawn.x), b(spawn.y), b(spawn.z));
+                        let column = s.world.column(x, z);
+                        assert_eq!(
+                            column.water_top, None,
+                            "seed {seed}: spawn at ({x}, {feet}, {z}) is in a column of water"
+                        );
+                        for y in feet - 1..=feet + 1 {
+                            assert_ne!(
+                                s.world.block_at(x, y, z, terrain),
+                                terrain.water,
+                                "seed {seed}: water at the spawn, y = {y}"
+                            );
+                        }
+                        wet_origins += s.world.column(0, 0).water_top.is_some() as u32;
+                    }
+                    wet_origins
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).sum()
+    });
+    assert!(
+        beside_the_sea >= 8,
+        "the origin is under water in only {beside_the_sea} of 12 worlds: too few to tell"
+    );
+}
+
+/// #350 decision 8: spawn is on land. Not in the sea and not on a seabed: the
+/// column it stands in is dry and its surface at or above the sea, wherever the
+/// nearest land is (the walk goes out to 64 km).
+///
+/// The cases the rings exist for, chosen by rule: the default seed and the first
+/// eleven seeds whose origin is in the sea (the land field alone says so, no
+/// region is made to find them). The same check over seeds 0 to 199 passed once,
+/// and takes 140 s: it is in the PR text, not in the run.
+#[test]
+fn spawn_is_on_land() {
+    let in_the_sea = origin_in_the_sea;
+    let seeds: Vec<u64> = std::iter::once(cubara_world::DEFAULT_SEED)
+        .chain((0..).filter(|&s| in_the_sea(s)).take(11))
+        .collect();
+    for seed in seeds {
         let s = world_with_seed(seed);
-        let terrain = s.terrain.expect("assets are loaded");
         let spawn = s.world_spawn().expect("a spawn");
         let b = |f: cubara_voxel::Fixed| f.to_f32().floor() as i32;
-        let (x, feet, z) = (b(spawn.x), b(spawn.y), b(spawn.z));
+        let (x, z) = (b(spawn.x), b(spawn.z));
         let column = s.world.column(x, z);
         assert_eq!(
             column.water_top, None,
-            "seed {seed}: spawn at ({x}, {feet}, {z}) is in a column of water"
+            "seed {seed}: spawn at ({x}, {z}) is wet"
         );
-        for y in feet - 1..=feet + 1 {
-            assert_ne!(
-                s.world.block_at(x, y, z, terrain),
-                terrain.water,
-                "seed {seed}: water at the spawn, y = {y}"
-            );
-        }
-        // The origin column itself is under the sea in some of these worlds:
-        // the ones the rule is for.
-        beside_the_sea += s.world.column(0, 0).water_top.is_some() as u32;
+        assert!(
+            column.surface >= cubara_world::SEA_LEVEL,
+            "seed {seed}: spawn at ({x}, {z}) stands on a surface of {}",
+            column.surface
+        );
     }
-    assert!(
-        beside_the_sea >= 5,
-        "the origin is under water in only {beside_the_sea} of 200 worlds: too few to tell"
-    );
 }
 
 /// A column of water two or three blocks deep over a whole seabed, nearest
 /// the origin first, as `(x, surface, z)`.
+///
+/// The sea is far from the origin now (#350): walk square rings of 256 blocks
+/// out to the first wet column, then back toward the origin in steps of two
+/// blocks until the shore, and take the first shallow column on the way. Next
+/// wet column of the ring walk if that finds none.
 fn shallow_water(s: &Server) -> (i32, i32, i32) {
     let terrain = s.terrain.expect("assets are loaded");
-    for ring in 0..400i32 {
-        for dz in -ring..=ring {
-            for dx in -ring..=ring {
-                if dx.abs().max(dz.abs()) != ring {
+    let shallow = |x: i32, z: i32| {
+        let column = s.world.column(x, z);
+        let depth = SEA_LEVEL - column.surface;
+        (column.water_top == Some(SEA_LEVEL)
+            && (2..=3).contains(&depth)
+            && column.top == column.surface
+            && s.world.is_solid_at(x, column.surface, z, terrain))
+        .then_some((x, column.surface, z))
+    };
+    for ring in 0..=256i32 {
+        for lz in -ring..=ring {
+            for lx in -ring..=ring {
+                if lx.abs().max(lz.abs()) != ring {
                     continue;
                 }
-                let column = s.world.column(dx, dz);
-                let depth = SEA_LEVEL - column.surface;
-                if column.water_top == Some(SEA_LEVEL)
-                    && (2..=3).contains(&depth)
-                    && column.top == column.surface
-                    && s.world.is_solid_at(dx, column.surface, dz, terrain)
-                {
-                    return (dx, column.surface, dz);
+                let (wx, wz) = (lx * 256, lz * 256);
+                if s.world.column(wx, wz).water_top.is_none() {
+                    continue;
+                }
+                let len = ((wx as f64).hypot(wz as f64)).max(1.0);
+                for k in 0..256 {
+                    let t = k as f64 * 2.0;
+                    let (x, z) = (
+                        wx - (wx as f64 / len * t).round() as i32,
+                        wz - (wz as f64 / len * t).round() as i32,
+                    );
+                    if let Some(found) = shallow(x, z) {
+                        return found;
+                    }
                 }
             }
         }
     }
-    panic!("no shallow water within 400 blocks of the origin");
+    panic!("no shallow water within 65 km of the origin");
 }
 
 /// A player hovering over the water at `(x, z)`, looking straight down.

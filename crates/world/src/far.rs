@@ -28,6 +28,7 @@
 //! their steps fall on the same lines.
 
 use crate::far_trees::FarTree;
+use crate::worldgen::map::maps::lod_level;
 use crate::{TerrainBlocks, WorldGen};
 
 /// Quads along one side of a patch.
@@ -177,6 +178,38 @@ pub fn surface_bounds() -> (f64, f64) {
     (lo as f64, hi as f64 + 1.0)
 }
 
+/// The box bound of a patch from the maps, **never making a region**
+/// ([`crate::map::maps::Maps::surface_bound_known`]): the ground of its square
+/// at its lowest (a pit floor included, [`WorldGen::column_top_range`]'s own
+/// allowance) to its highest, in blocks, the top face one above. `None` for a
+/// patch whose regions are not all made: the selection then uses the whole
+/// range, as it does for an error it does not know. For
+/// [`select_walk_bounded`].
+pub fn maps_bound(gen: &WorldGen) -> impl Fn(PatchKey) -> Bound + '_ {
+    move |key| {
+        let [ox, oz] = key.origin();
+        let last = key.size() - 1;
+        let (lo, hi) = gen.surface_bound_known(
+            [ox as i32, oz as i32],
+            [(ox + last) as i32, (oz + last) as i32],
+        )?;
+        // How far under its surface a pit can take a column's top.
+        let pit = (WorldGen::surface_range().0 - WorldGen::column_top_range().0) as f64;
+        let blocks = |v: i32, up: i32| (crate::SEA_LEVEL + v.div_euclid(256) + up) as f64;
+        // **What the patch draws, not what lies under it.** A wet quad is
+        // drawn at its water and no ground of it at all ([`standing`]), so
+        // over the sea the lowest the patch draws is the water's surface,
+        // not the floor (down to `SEA_FLOOR_MIN`): with the floor in the
+        // box no patch over the sea ever lay inside the voxels' hole, and
+        // the far water was drawn twice under it, a dark rectangle. A dry
+        // column pitted under the sea is wet, so drawn at the water too.
+        // Every water today stands at the sea level; basins with their own
+        // level (#353) must feed this number.
+        let lowest_water = f64::from(crate::SEA_LEVEL - 1);
+        Some(((blocks(lo, 0) + pit).max(lowest_water), blocks(hi, 2)))
+    }
+}
+
 /// The patches drawn around `view.eye`, each covering ground no other one
 /// does.
 ///
@@ -217,6 +250,24 @@ pub struct Selection {
 /// [`select`], with what else the walk found ([`Selection`]). One walk: the
 /// patches it returns are `select`'s.
 pub fn select_walk(view: &FarView, error_of: impl Fn(PatchKey) -> Option<f32>) -> Selection {
+    select_walk_bounded(view, error_of, |_| None)
+}
+
+/// The lowest and highest a patch can draw, in blocks, from the maps' bound
+/// for its square ([`maps_bound`]), or `None` where it is not known.
+pub type Bound = Option<(f64, f64)>;
+
+/// [`select_walk`] with each patch's box as high and as deep as the ground
+/// under **it** can be (`bound_of`, [`maps_bound`]) instead of every height
+/// the world can have: a patch whose ground is known to lie within a few
+/// hundred blocks is inside the voxels' hole, a mountain's is not
+/// (#350 decision 7). `None` from `bound_of` is the whole range
+/// ([`surface_bounds`]).
+pub fn select_walk_bounded(
+    view: &FarView,
+    error_of: impl Fn(PatchKey) -> Option<f32>,
+    bound_of: impl Fn(PatchKey) -> Bound,
+) -> Selection {
     let root_level = root_level_for(view.radius);
     let root_size = ((PATCH_QUADS as i64) << root_level) as f64;
     let [ex, _, ez] = view.eye;
@@ -240,6 +291,7 @@ pub fn select_walk(view: &FarView, error_of: impl Fn(PatchKey) -> Option<f32>) -
             walk(
                 view,
                 &error_of,
+                &bound_of,
                 PatchKey::new(root_level, x as i32, z as i32),
                 &mut out,
             );
@@ -262,10 +314,11 @@ pub fn root_level_for(radius: f64) -> u32 {
 fn walk(
     view: &FarView,
     error_of: &impl Fn(PatchKey) -> Option<f32>,
+    bound_of: &impl Fn(PatchKey) -> Bound,
     key: PatchKey,
     out: &mut Selection,
 ) {
-    let (min, max) = patch_box(key);
+    let (min, max) = patch_box(key, bound_of(key));
     // Each threshold below is met by a distance from the eye, so the gap
     // between the two is how far the eye can move before that decision
     // flips: the walk's slack is the smallest of them. A decision the eye
@@ -300,7 +353,7 @@ fn walk(
     if splittable && (near || rough) {
         out.split.push(key);
         for child in key.children() {
-            walk(view, error_of, child, out);
+            walk(view, error_of, bound_of, child, out);
         }
     } else {
         out.patches.push(key);
@@ -309,10 +362,10 @@ fn walk(
 
 /// A patch's box: its square of ground, and every height the terrain can
 /// reach.
-fn patch_box(key: PatchKey) -> ([f64; 3], [f64; 3]) {
+fn patch_box(key: PatchKey, bound: Bound) -> ([f64; 3], [f64; 3]) {
     let [ox, oz] = key.origin();
     let size = key.size() as f64;
-    let (lo, hi) = surface_bounds();
+    let (lo, hi) = bound.unwrap_or_else(surface_bounds);
     (
         [ox as f64, lo, oz as f64],
         [ox as f64 + size, hi, oz as f64 + size],
@@ -550,6 +603,7 @@ pub fn quad_envelope(gen: &WorldGen, key: PatchKey, i: i32, j: i32) -> i32 {
 /// expensive part of standing in -- 256 column tops a quad at quads of 16 --
 /// kept out of [`generate`] and run by whoever finds a patch is to stand in.
 pub fn envelope_of(gen: &WorldGen, key: PatchKey) -> Vec<i32> {
+    let gen = &patch_gen(gen, key);
     let mut envelope = Vec::with_capacity(PATCH_QUADS * PATCH_QUADS);
     for j in 0..PATCH_QUADS as i32 {
         for i in 0..PATCH_QUADS as i32 {
@@ -712,10 +766,61 @@ pub struct WithTrees {
     pub up_to_level: u32,
 }
 
+/// How far beyond the quads a patch draws (and the tops of its neighbours'
+/// nearest quads) its columns are read, in blocks, besides half a quad: the
+/// footprint offsets, a face's neighbours, a tree's cell. **Chosen, not
+/// derived**; a column outside the view panics, so a test that is short of it
+/// fails loudly.
+const PATCH_READ_MARGIN: i64 = 160;
+
+/// `gen` for the one patch `key`: its surface is the ground the patch's quads
+/// are drawn from ([`WorldGen::lod`]), read from **one view** of the regions
+/// of its area -- a patch of quads of 512 reads map level 2, from 2,048 map
+/// level 1, a handful of regions instead of thousands. The tops, the
+/// envelope, the faces, the top layer and the water of a quad all read it.
+fn patch_gen(gen: &WorldGen, key: PatchKey) -> WorldGen {
+    patch_gen_for(gen, key, key.quad())
+}
+
+/// [`patch_gen`] over the area of `key`, for quads `read` blocks wide: the
+/// patch's own, or the next finer level's, which the error is measured against.
+fn patch_gen_for(gen: &WorldGen, key: PatchKey, read: i64) -> WorldGen {
+    let (min, max) = patch_area(key);
+    gen.lod(read as i32, min, max)
+}
+
+/// The columns a patch's generator is made for: its own, a quad's rim and
+/// [`PATCH_READ_MARGIN`] round them.
+fn patch_area(key: PatchKey) -> ([i32; 2], [i32; 2]) {
+    let q = key.quad();
+    let [ox, oz] = key.origin();
+    let m = q / 2 + PATCH_READ_MARGIN;
+    let (lo, hi) = (-q - m, (PATCH_QUADS as i64 + 2) * q + m);
+    (
+        [(ox + lo) as i32, (oz + lo) as i32],
+        [(ox + hi) as i32, (oz + hi) as i32],
+    )
+}
+
 /// The heights of `key`, from the generator: [`generate_with`] without
 /// trees -- a world drawn as bare ground beyond the voxels.
 pub fn generate(gen: &WorldGen, key: PatchKey) -> PatchHeights {
     generate_with(gen, key, None)
+}
+
+/// Make the regions the patch `key` reads before a worker starts it
+/// ([`WorldGen::prepare`]): its square, the margin its generator is made
+/// with, at its own quad width.
+pub fn prepare(gen: &WorldGen, key: PatchKey) {
+    let (min, max) = patch_area(key);
+    gen.prepare(min, max, key.quad() as i32);
+    // Where the next finer level reads another map level, the patch's error
+    // against it does too ([`finer_gap`]): made here, by the list, rather than
+    // on this worker in the middle of the job.
+    let half = (key.quad() / 2) as i32;
+    if half >= 1 && lod_level(half) != lod_level(key.quad() as i32) {
+        gen.prepare(min, max, half);
+    }
 }
 
 /// The heights of `key`, from the generator, with the world's trees when
@@ -728,6 +833,7 @@ pub fn generate(gen: &WorldGen, key: PatchKey) -> PatchHeights {
 /// the answer changes as the patch moves. At `level` 0 a vertex is one
 /// column, taken exactly.
 pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) -> PatchHeights {
+    let gen = &patch_gen(gen, key);
     let q = key.quad();
     let [ox, oz] = key.origin();
     let mut heights = Vec::with_capacity(PATCH_VERTS * PATCH_VERTS);
@@ -767,7 +873,13 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
     let (error_max, error) = if q < 2 {
         (0.0, 0.0)
     } else {
-        finer_gap(gen, &heights, ox, oz, q)
+        // What the finer patch draws there is read from the map level it
+        // reads, which at the two switches is not this patch's own.
+        if lod_level(q as i32 / 2) == lod_level(q as i32) {
+            finer_gap(gen, &heights, ox, oz, q)
+        } else {
+            finer_gap(&patch_gen_for(gen, key, q / 2), &heights, ox, oz, q)
+        }
     };
     let mut patch = PatchHeights {
         key,
@@ -793,7 +905,40 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
 /// The mean top of the ground in a `q`-block square centred on `(x, z)`,
 /// sampled on a grid of at most [`FOOTPRINT_SAMPLES`] a side.
 fn footprint_mean(gen: &WorldGen, x: i64, z: i64, q: i64) -> f32 {
-    let samples = q.clamp(1, FOOTPRINT_SAMPLES);
+    // The test land has no lattice to count by: it is sampled as it was, on a
+    // grid of up to [`FOOTPRINT_SAMPLES`] (the old land whole, frozen).
+    let samples = if gen.on_test_land() {
+        q.clamp(1, FOOTPRINT_SAMPLES)
+    } else {
+        footprint_samples(q)
+    };
+    footprint_mean_with(gen, x, z, q, samples)
+}
+
+/// Samples a side for a footprint of `q` blocks: **what the fitted ground can
+/// show, not what `q` could hold.** The ground has no shape narrower than its
+/// map level's node spacing, and the fit smooths over five nodes, so one
+/// sample per two spacings (a mean of a near-plane over a square is its value
+/// in the middle) -- at most [`FOOTPRINT_SAMPLES`], at least two up to a quad
+/// of 64, and the old `q` itself (every column of a quad up to
+/// [`EXACT_TOP_QUAD`], where the far terrain meets the voxels) below that. `footprint_samples_report`
+/// measures it against the old 4 x 4: at most 0.15 px at the far end of what a
+/// quad of that width is drawn at, a quarter of the one pixel the selection
+/// allows (0.25 px), for 16 fits a vertex becoming 1 to 4. **One definition**:
+/// the vertices, the gaps against the finer level and the test that measures
+/// both read it.
+fn footprint_samples(q: i64) -> i64 {
+    use crate::worldgen::map::maps::lod_level;
+    use crate::worldgen::map::SPACING;
+    if q <= EXACT_TOP_QUAD {
+        return q.clamp(1, FOOTPRINT_SAMPLES);
+    }
+    let cells = (q / SPACING[lod_level(q as i32)] as i64).clamp(1, FOOTPRINT_SAMPLES);
+    (cells / 2).max(if q <= 64 { 2 } else { 1 })
+}
+
+/// [`footprint_mean`] on a grid of `samples` a side.
+fn footprint_mean_with(gen: &WorldGen, x: i64, z: i64, q: i64, samples: i64) -> f32 {
     let step = q.max(1) / samples;
     let offset = |s: i64| s * step + step / 2 - q / 2;
     let mut sum = 0i64;
@@ -1356,34 +1501,51 @@ pub(crate) mod tests {
     /// somewhere (it differs from the selection by distance alone).
     #[test]
     fn building_a_part_of_the_view_selects_what_building_it_all_does() {
-        let gen = WorldGen::new(SEED);
-        // Wide quads, out to 2 km: few patches, some split for roughness.
-        let view = FarView {
-            split_ratio: split_ratio_for(32.0, 1080.0, std::f64::consts::FRAC_PI_3),
-            max_error: 4.0 * PIXEL,
-            min_quad: 8.0 * PIXEL,
-            ..view([8.0, 120.0, 8.0], 2_000.0)
-        };
-        let whole: Vec<PatchKey> = build(&gen, &view).iter().map(|p| p.key).collect();
-        let quarter = |k: PatchKey| {
-            let [x, z] = k.origin();
-            x + k.size() > 0 && z + k.size() > 0
-        };
-        let mut have = HashMap::new();
-        let part = build_where(&gen, &view, None, &mut have, quarter);
-        let expected: Vec<PatchKey> = whole.iter().copied().filter(|&k| quarter(k)).collect();
-        assert_eq!(part, expected);
+        let mut split_somewhere = false;
+        for (_, gen) in crate::worldgen::tests::worlds() {
+            for (mx, mz) in crate::worldgen::tests::ground_corners(&gen) {
+                // Wide quads, out to 2 km: few patches, some split for roughness. The
+                // eye is 90 over a corner of the ground, found by rule: where
+                // the ground is rough depends on the maps.
+                let eye = [
+                    mx as f64 + 8.0,
+                    gen.surface_height(mx, mz) as f64 + 90.0,
+                    mz as f64 + 8.0,
+                ];
+                let view = FarView {
+                    split_ratio: split_ratio_for(32.0, 1080.0, std::f64::consts::FRAC_PI_3),
+                    max_error: 4.0 * PIXEL,
+                    min_quad: 8.0 * PIXEL,
+                    ..view(eye, 2_000.0)
+                };
+                let whole: Vec<PatchKey> = build(&gen, &view).iter().map(|p| p.key).collect();
+                // The part is the quarter of the view beyond the mountain, +x +z.
+                let quarter = |k: PatchKey| {
+                    let [x, z] = k.origin();
+                    x + k.size() > mx as i64 && z + k.size() > mz as i64
+                };
+                let mut have = HashMap::new();
+                let part = build_where(&gen, &view, None, &mut have, quarter);
+                let expected: Vec<PatchKey> =
+                    whole.iter().copied().filter(|&k| quarter(k)).collect();
+                assert_eq!(part, expected);
+                assert!(
+                    have.keys().all(|&k| quarter(k)),
+                    "a patch outside the part was generated"
+                );
+                let by_distance: Vec<PatchKey> = select(&view, |_| None)
+                    .into_iter()
+                    .filter(|&k| quarter(k))
+                    .collect();
+                // Where the ground is rough: the ground's corners (cliffs, peaks,
+                // pits, steep places) are tried one by one; the game's smooth
+                // mountains may never be split for their roughness.
+                split_somewhere |= part != by_distance;
+            }
+        }
         assert!(
-            have.keys().all(|&k| quarter(k)),
-            "a patch outside the part was generated"
-        );
-        let by_distance: Vec<PatchKey> = select(&view, |_| None)
-            .into_iter()
-            .filter(|&k| quarter(k))
-            .collect();
-        assert_ne!(
-            part, by_distance,
-            "nothing here was split for its roughness"
+            split_somewhere,
+            "nothing at any of the ground's corners was split for its roughness"
         );
     }
 
@@ -1502,7 +1664,7 @@ pub(crate) mod tests {
                 if key.level <= FINEST_LEVEL {
                     continue;
                 }
-                let (min, max) = patch_box(key);
+                let (min, max) = patch_box(key, None);
                 let d = distance(eye, min, max);
                 let angle = key.quad() as f64 / d;
                 let limit = 1.0 / (v.split_ratio * PATCH_QUADS as f64);
@@ -1567,6 +1729,91 @@ pub(crate) mod tests {
         }
     }
 
+    /// **A far patch reads the ground in bulk**: where its quads sample the
+    /// lattice densely it is read from one tile of the patch's area, and at no
+    /// level does it read a column on its own or open more than one view for
+    /// its own width (two at a switch, the finer level's for the error).
+    #[test]
+    fn a_far_patch_reads_its_ground_in_bulk() {
+        let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
+        let maps = gen.maps().clone();
+        for level in [3u32, 4, 6, 9] {
+            let key = PatchKey::containing(level, 0, 0);
+            prepare(&gen, key);
+            let (s0, v0) = (maps.single_reads(), maps.views_opened());
+            let patch_gen = patch_gen(&gen, key);
+            if key.quad() <= 16 {
+                let fits = patch_gen
+                    .tile_fits()
+                    .expect("a dense patch is read from a tile");
+                let (min, max) = patch_area(key);
+                let side = ((max[0] - min[0]) / 4 + 4) as usize;
+                assert!(fits <= side * side, "level {level}: {fits} fits");
+            }
+            generate_with(&gen, key, None);
+            assert_eq!(maps.single_reads() - s0, 0, "level {level}: single reads");
+            assert!(maps.views_opened() - v0 <= 3, "level {level}: views");
+        }
+    }
+
+    /// How far a footprint mean on fewer samples lies from the one on the old 4 x 4,
+    /// per quad width, on mountains, a shore and plains (`--ignored --nocapture`).
+    #[test]
+    #[ignore = "a measurement; prints its table"]
+    fn footprint_samples_report() {
+        use crate::worldgen::map::maps::lod_level;
+        use crate::worldgen::map::SPACING;
+        let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
+        let places = [
+            ("mountains", -13_000i64, -11_250i64),
+            ("shore", 22_672, -22_672),
+            ("plains", 8_000, -4_000),
+        ];
+        for q in [32i64, 64, 128, 256, 512, 1024, 2048, 4096] {
+            let sp = SPACING[lod_level(q as i32)] as i64;
+            let cells = (q / sp).clamp(1, 4);
+            for (name, per) in [
+                ("one a cell", cells),
+                ("one a two cells", (cells / 2).max(1)),
+                ("the rule", footprint_samples(q)),
+            ] {
+                let mut errs: Vec<f64> = Vec::new();
+                for (_, px, pz) in places {
+                    let area = [px as i32 - 2048, pz as i32 - 2048];
+                    gen.maps().prepare(
+                        area,
+                        [area[0] + 4 * q as i32 + 4096, area[1] + 4 * q as i32 + 4096],
+                        q as i32,
+                    );
+                    let g = gen.lod(
+                        q as i32,
+                        [area[0], area[1]],
+                        [area[0] + 20 * q as i32, area[1] + 20 * q as i32],
+                    );
+                    for j in 0..12 {
+                        for i in 0..12 {
+                            let (x, z) = (
+                                area[0] as i64 + 4 * q + i * q,
+                                area[1] as i64 + 4 * q + j * q,
+                            );
+                            let a = footprint_mean_with(&g, x, z, q, q.clamp(1, FOOTPRINT_SAMPLES));
+                            let b = footprint_mean_with(&g, x, z, q, per);
+                            errs.push(f64::from((a - b).abs()));
+                        }
+                    }
+                }
+                errs.sort_by(f64::total_cmp);
+                let (p99, max) = (errs[errs.len() * 99 / 100], errs[errs.len() - 1]);
+                // At the farthest a quad of this width is still drawn: a pixel is q/4 blocks.
+                eprintln!(
+                    "SAMPLES q {q:5} {name}: {per} a side, p99 {p99:.2} max {max:.2} blocks = {:.3} / {:.3} px at the far end",
+                    p99 * 4.0 / q as f64,
+                    max * 4.0 / q as f64
+                );
+            }
+        }
+    }
+
     #[test]
     fn nothing_is_selected_inside_the_hole() {
         let hole = Hole {
@@ -1582,7 +1829,7 @@ pub(crate) mod tests {
         );
         assert!(!keys.is_empty());
         for k in &keys {
-            let (min, max) = patch_box(*k);
+            let (min, max) = patch_box(*k, None);
             assert!(
                 !hole.contains_box(min, max),
                 "{k:?} lies wholly in the hole"
@@ -1591,6 +1838,86 @@ pub(crate) mod tests {
         // And something still covers the hole's edge, where the rings end.
         let map = coverage(&keys, 64, 960, 1088);
         assert!(map.contains_key(&(1024, 1024)), "a gap where the rings end");
+    }
+
+    /// **A far patch over the sea is drawn at the water, not at the floor**
+    /// (it draws no ground, [`standing`]), so the box it is measured by to
+    /// the voxels' hole reaches down to the water, not to the deepest floor
+    /// the maps allow. With the floor in the box, no patch over the sea ever
+    /// lay inside the hole and the far water was drawn twice under the
+    /// voxels: a dark rectangle in the sea. An eye 60 blocks above the sea,
+    /// 500 blocks off a coast, with the voxels' box round it: no patch whose
+    /// square lies inside the hole's ground may be selected.
+    #[test]
+    fn far_water_inside_the_hole_is_not_drawn() {
+        let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
+        let (cx, cz) = gen.shore_chunk();
+        let shore = [cx * 16, cz * 16];
+        let sea = |x: i32, z: i32| gen.maps().land_field(x as f64, z as f64).0 < 0.0;
+        // Out to sea from the shore, away from the origin, until a square of
+        // 4,096 round the eye is sea on a 256 grid, and so lies 2,000 off any coast.
+        let (sx, sz) = (f64::from(shore[0]), f64::from(shore[1]));
+        let len = (sx * sx + sz * sz).sqrt().max(1.0);
+        let dir = [f64::from(shore[0]) / len, f64::from(shore[1]) / len];
+        let mut eye = None;
+        for step in 1..400 {
+            let d = 500.0 + 256.0 * f64::from(step);
+            let e = [
+                (f64::from(shore[0]) + dir[0] * d) as i32,
+                (f64::from(shore[1]) + dir[1] * d) as i32,
+            ];
+            if (-2048..=2048)
+                .step_by(256)
+                .all(|a| (-2048..=2048).step_by(256).all(|b| sea(e[0] + a, e[1] + b)))
+            {
+                eye = Some(e);
+                break;
+            }
+        }
+        let eye = eye.expect("open sea within 100 km of the shore");
+        let sea_y = f64::from(crate::SEA_LEVEL);
+        let hole = Hole {
+            min: [
+                f64::from(eye[0]) - 1024.0,
+                sea_y - 1024.0,
+                f64::from(eye[1]) - 1024.0,
+            ],
+            max: [
+                f64::from(eye[0]) + 1024.0,
+                sea_y + 1024.0,
+                f64::from(eye[1]) + 1024.0,
+            ],
+        };
+        // Make the regions the walk will look up, as the workers do.
+        for a in (-4096..4096).step_by(256) {
+            for b in (-4096..4096).step_by(256) {
+                let min = [eye[0] + a, eye[1] + b];
+                gen.maps().surface_bound(min, [min[0] + 255, min[1] + 255]);
+            }
+        }
+        let bound = maps_bound(&gen);
+        let sel = select_walk_bounded(
+            &FarView {
+                hole: Some(hole),
+                ..view(
+                    [f64::from(eye[0]), sea_y + 60.0, f64::from(eye[1])],
+                    20_000.0,
+                )
+            },
+            |_| None,
+            &bound,
+        );
+        let inside = |k: &PatchKey| {
+            let [ox, oz] = k.origin();
+            let s = k.size() as f64;
+            hole.min[0] <= ox as f64
+                && ox as f64 + s <= hole.max[0]
+                && hole.min[2] <= oz as f64
+                && oz as f64 + s <= hole.max[2]
+        };
+        assert!(!sel.patches.is_empty());
+        let bad: Vec<_> = sel.patches.iter().filter(|k| inside(k)).collect();
+        assert!(bad.is_empty(), "patches over the hole's ground: {bad:?}");
     }
 
     /// **The far terrain's finest quad is the voxel rings' coarsest cell**,
@@ -1748,7 +2075,7 @@ pub(crate) mod tests {
             flat.len()
         );
         for key in &rough {
-            let (min, max) = patch_box(*key);
+            let (min, max) = patch_box(*key, None);
             let d = distance(v.eye, min, max);
             // Its children would have been narrower than the floor.
             assert!(
@@ -1865,33 +2192,114 @@ pub(crate) mod tests {
     /// the test above could pass with the error never consulted.
     #[test]
     fn the_height_bound_is_what_keeps_the_error_down() {
-        let gen = WorldGen::new(SEED);
-        let base = FarView {
-            split_ratio: split_ratio_for(16.0, 1080.0, std::f64::consts::FRAC_PI_3),
-            ..view([8.0, 300.0, 8.0], 25_000.0)
+        // On one spot: the rock world's mountain. A patch over it that
+        // distance alone keeps whole, at a distance where its recorded
+        // error is more than `max_error` allows: with the bound it is split
+        // and its children are drawn; without, it stays. Each is measured
+        // against the ground over a 16 x 16 grid of columns inside it.
+        let (_, gen) = crate::worldgen::tests::worlds().remove(1);
+        let (mx, mz) = crate::worldgen::places::mountain(&gen);
+        let (max_error, min_quad) = (2.0 * PIXEL, 4.0 * PIXEL);
+        let split_ratio = split_ratio_for(16.0, 1080.0, std::f64::consts::FRAC_PI_3);
+        // The first level whose patch over the mountain can be judged by its
+        // error alone: far enough not to be split for being near, near enough
+        // to be split for its error, its children wide enough.
+        let (patch, coarse, d) = (6..=8)
+            .find_map(|level| {
+                let key = PatchKey::containing(level, mx as i64, mz as i64);
+                let p = generate(&gen, key);
+                let d = 0.8 * p.error as f64 / max_error;
+                let far_enough = d >= 1.2 * split_ratio * key.size() as f64;
+                let wide = key.quad() as f64 / 2.0 >= min_quad * d;
+                (far_enough && wide).then_some((key, p, d))
+            })
+            .expect("a level of patch whose error splits it");
+        let [ox, oz] = patch.origin();
+        let eye = [
+            ox as f64 - d,
+            gen.surface_height(mx, mz) as f64 + 50.0,
+            oz as f64 + patch.size() as f64 / 2.0,
+        ];
+        let view = |max_error: f64| FarView {
+            split_ratio,
+            max_error,
+            min_quad,
+            ..view(eye, d + 2.0 * patch.size() as f64)
         };
-        let bounded = height_error_px(
-            &gen,
-            &FarView {
-                max_error: 2.0 * PIXEL,
-                min_quad: 4.0 * PIXEL,
-                ..base
-            },
+        let kids = patch.children();
+        let mut have = HashMap::new();
+        have.insert(patch, coarse);
+        for k in kids {
+            have.insert(k, generate(&gen, k));
+        }
+        let inside = |k: &PatchKey| {
+            let [x, z] = k.origin();
+            x >= ox
+                && z >= oz
+                && x + k.size() <= ox + patch.size()
+                && z + k.size() <= oz + patch.size()
+        };
+        let known = |k: PatchKey| (k == patch).then(|| have[&patch].error);
+        let unbounded: Vec<PatchKey> = select(&view(f64::INFINITY), known)
+            .into_iter()
+            .filter(inside)
+            .collect();
+        let bounded: Vec<PatchKey> = select(&view(max_error), known)
+            .into_iter()
+            .filter(inside)
+            .collect();
+        assert_eq!(
+            unbounded,
+            vec![patch],
+            "without the bound the patch is kept"
         );
-        let unbounded = height_error_px(
-            &gen,
-            &FarView {
-                max_error: f64::INFINITY,
-                ..base
-            },
+        assert_eq!(
+            bounded,
+            kids.to_vec(),
+            "with the bound it is split into its children"
         );
-        let p90 = |e: &[f64]| e[e.len() * 9 / 10];
-        // Measured 1.05 px against 1.58.
+        let error_px = |keys: &[PatchKey]| {
+            let mut e = vec![];
+            for i in 0..16 {
+                for j in 0..16 {
+                    let x = ox as f64 + (i as f64 + 0.5) * patch.size() as f64 / 16.0;
+                    let z = oz as f64 + (j as f64 + 0.5) * patch.size() as f64 / 16.0;
+                    let k = keys
+                        .iter()
+                        .find(|k| {
+                            let [kx, kz] = k.origin();
+                            (kx as f64..(kx + k.size()) as f64).contains(&x)
+                                && (kz as f64..(kz + k.size()) as f64).contains(&z)
+                        })
+                        .unwrap();
+                    let dist = ((x - eye[0]).powi(2) + (z - eye[2]).powi(2)).sqrt();
+                    let foot = (dist * PIXEL).max(1.0) as i64;
+                    let n = foot.min(8);
+                    let step = (foot / n).max(1);
+                    let mut sum = 0.0;
+                    for a in 0..n {
+                        for b in 0..n {
+                            sum += gen.surface_height(
+                                (x as i64 + a * step) as i32,
+                                (z as i64 + b * step) as i32,
+                            ) as f64
+                                + 1.0;
+                        }
+                    }
+                    e.push((have[k].height_at(x, z) - sum / (n * n) as f64).abs() / (dist * PIXEL));
+                }
+            }
+            e.sort_by(f64::total_cmp);
+            e[e.len() * 9 / 10]
+        };
+        let (whole, split) = (error_px(&[patch]), error_px(&kids));
+        println!(
+            "level {} patch at distance {d:.0}: p90 {whole:.2} px whole, {split:.2} px split",
+            patch.level
+        );
         assert!(
-            p90(&unbounded) > p90(&bounded) * 1.4,
-            "bounded p90 {:.2} px, unbounded {:.2} px",
-            p90(&bounded),
-            p90(&unbounded)
+            whole > split * 1.4,
+            "whole p90 {whole:.2} px, split {split:.2} px"
         );
     }
 
@@ -2141,7 +2549,7 @@ pub(crate) mod tests {
             }
         }
         let dropped = |k: PatchKey| {
-            let (min, max) = patch_box(k);
+            let (min, max) = patch_box(k, None);
             ground_distance(v.eye, min, max) > v.radius
                 || v.hole.is_some_and(|h| h.contains_box(min, max))
         };
@@ -2171,16 +2579,25 @@ pub(crate) mod tests {
         assert_eq!(b.grown_across(-10.0), None, "z shrinks to nothing");
     }
 
+    /// **Four of the twelve moved with #350** (the eyes at y 400 and 450, at
+    /// both radii; the other eight are as they were): old (1351,
+    /// 0x5eb0a082c904d27f), (1342, 0xa5355f221dec017a), (2103,
+    /// 0x35464759fed1d207), (2094, 0x1cc170268a38e04a). A patch whose heights
+    /// are not known is judged as tall as the world can be
+    /// ([`surface_bounds`]): 10 to 258 before the maps, now the sea floor to
+    /// 4,096 over the sea. The eyes at y 120, 400 and 450 all lie inside that
+    /// height now and select alike (the first entry), where 400 and 450 lay
+    /// 140 and 190 above it.
     const PINNED: [(usize, u64); 12] = [
         (1354, 0x978e180d13ca8d0c),
-        (1351, 0x5eb0a082c904d27f),
-        (1342, 0xa5355f221dec017a),
+        (1354, 0x978e180d13ca8d0c),
+        (1354, 0x978e180d13ca8d0c),
         (1342, 0x51d201868e34f8b4),
         (1342, 0x51d201868e34f8b4),
         (1355, 0x515ee101814d02d6),
         (2106, 0xa6596bd608972c34),
-        (2103, 0x35464759fed1d207),
-        (2094, 0x1cc170268a38e04a),
+        (2106, 0xa6596bd608972c34),
+        (2106, 0xa6596bd608972c34),
         (2098, 0x8e80c3edccb13d74),
         (2094, 0x0edd665fec8c136c),
         (2097, 0x18b30fa785776798),
@@ -2837,38 +3254,49 @@ mod block_tests {
     #[test]
     fn a_wall_shows_what_level_0_shows_that_way() {
         use crate::worldgen::GroundLayer;
-        let gen = WorldGen::new(SEED);
-        let key = PatchKey::containing(3, -848, 4832);
-        let patch = generate(&gen, key);
-        let [ox, oz] = key.origin();
         let unit = |v: f32| (v * 255.0).round() as u8;
         let (mut below, mut differing) = (0, 0);
-        for f in &patch.faces {
-            // The quad the face belongs to.
-            let (i, j) = match f.dir {
-                FaceDir::Top | FaceDir::NegX | FaceDir::NegZ => (f.i0, f.j0),
-                FaceDir::PosX => (f.i0 - 1, f.j0),
-                FaceDir::PosZ => (f.i0, f.j0 - 1),
-            };
-            let g = patch.ground[j as usize * PATCH_QUADS + i as usize];
-            let level0 =
-                gen.ground_faces((ox + i as i64 * 8) as i32, (oz + j as i64 * 8) as i32, 8, 4);
-            if f.dir == FaceDir::Top {
-                assert_eq!((f.mix, f.open), (g.top, unit(level0.top_open)), "{f:?}");
-                continue;
-            }
-            let d = f.dir as usize - 1;
-            assert_eq!((f.mix, f.open), (g.sides[d], g.side_open[d]), "{f:?}");
-            assert_eq!(f.open, unit(level0.side_open[d]), "{f:?}");
-            if let Some(surface) = level0.share(d, GroundLayer::Surface) {
-                let soil = level0.share(d, GroundLayer::Soil).unwrap();
-                assert_eq!(f.mix, [unit(surface), unit(soil)], "{f:?}");
-                if f.mix[1] > 0 {
-                    below += 1;
+        // The mountain of each world (`places::mountain`): the game's slopes,
+        // and the rock world's cliffs. The exact comparison holds on both;
+        // the counts that tell the rules apart are of both together.
+        for (_, gen) in crate::worldgen::tests::worlds() {
+            let (mx, mz) = crate::worldgen::places::mountain(&gen);
+            let key = PatchKey::containing(3, mx as i64, mz as i64);
+            let patch = generate(&gen, key);
+            let [ox, oz] = key.origin();
+            for f in &patch.faces {
+                // A sheet of water shows the sea, not the ground under it: the
+                // quad's ground mix is of the seabed (the coast of the rock
+                // world is in this patch).
+                if f.water {
+                    continue;
                 }
-                // Its direction's own mix, not another's.
-                if g.sides.iter().any(|s| *s != g.sides[d]) {
-                    differing += 1;
+                // The quad the face belongs to.
+                let (i, j) = match f.dir {
+                    FaceDir::Top | FaceDir::NegX | FaceDir::NegZ => (f.i0, f.j0),
+                    FaceDir::PosX => (f.i0 - 1, f.j0),
+                    FaceDir::PosZ => (f.i0, f.j0 - 1),
+                };
+                let g = patch.ground[j as usize * PATCH_QUADS + i as usize];
+                let level0 =
+                    gen.ground_faces((ox + i as i64 * 8) as i32, (oz + j as i64 * 8) as i32, 8, 4);
+                if f.dir == FaceDir::Top {
+                    assert_eq!((f.mix, f.open), (g.top, unit(level0.top_open)), "{f:?}");
+                    continue;
+                }
+                let d = f.dir as usize - 1;
+                assert_eq!((f.mix, f.open), (g.sides[d], g.side_open[d]), "{f:?}");
+                assert_eq!(f.open, unit(level0.side_open[d]), "{f:?}");
+                if let Some(surface) = level0.share(d, GroundLayer::Surface) {
+                    let soil = level0.share(d, GroundLayer::Soil).unwrap();
+                    assert_eq!(f.mix, [unit(surface), unit(soil)], "{f:?}");
+                    if f.mix[1] > 0 {
+                        below += 1;
+                    }
+                    // Its direction's own mix, not another's.
+                    if g.sides.iter().any(|s| *s != g.sides[d]) {
+                        differing += 1;
+                    }
                 }
             }
         }
@@ -3409,10 +3837,14 @@ mod water_tests {
 
     const SEED: u64 = 0x005E_ED00_00C0_FFEE;
 
-    /// The largest body of water within eight kilometres of the origin on
-    /// this seed: some 350 by 400 blocks round this column, six blocks deep
-    /// at most. (The world has no sea yet, only ponds like it.)
-    const LAKE: (i64, i64) = (-2963, -5857);
+    /// A coast of the seed's sea, found by rule (`worldgen::places::coast`):
+    /// the nearest to the origin with open water 96 blocks off one side and
+    /// dry land 96 off the other. Where the sea is depends on the seed's
+    /// maps, so no coordinate is written down.
+    fn lake(gen: &WorldGen) -> (i64, i64) {
+        let (x, z) = crate::worldgen::places::coast(gen, 96);
+        (x as i64, z as i64)
+    }
 
     const PLAIN: [QuadGround; PATCH_QUADS * PATCH_QUADS] =
         [QuadGround::PLAIN; PATCH_QUADS * PATCH_QUADS];
@@ -3450,7 +3882,8 @@ mod water_tests {
 
     /// The patches of `level` over the lake and round it.
     fn lake_patches(gen: &WorldGen, level: u32) -> Vec<PatchHeights> {
-        let key = PatchKey::containing(level, LAKE.0, LAKE.1);
+        let lake = lake(gen);
+        let key = PatchKey::containing(level, lake.0, lake.1);
         let mut out = Vec::new();
         for dz in -1..=1 {
             for dx in -1..=1 {
@@ -3933,26 +4366,47 @@ mod join_tests {
             stone: BlockId(3),
             water: BlockId(u16::MAX),
         };
-        // An eye on the hill east of the lake, and the box the voxels
-        // draw round it (`node::covered_box_3d` of the game's schedule):
-        // its low x side, at -2944, runs through the lake.
-        let eye = [-1919.5, 131.0, -5675.5];
-        let (min, max) = crate::node::covered_box_3d(
-            cubara_voxel::ChunkCoord::from_world_pos(eye.map(|v| v as f32)),
-            crate::node::DEFAULT_RING_SCHEDULE,
-        );
-        let hole = Hole {
-            min: min.map(|c| (c * 16) as f64),
-            max: max.map(|c| (c * 16) as f64),
+        // The side of the voxels' box that crosses a coast, found by rule
+        // (`worldgen::places::coast_line`): the box is 63 chunks to the low
+        // side of the eye's chunk (`node::covered_box_3d` of the game's
+        // schedule), so the eye stands there; its height is above the
+        // ground, or the sea, under it.
+        let (side, z0) = crate::worldgen::places::coast_line(&gen, 1000);
+        let ez = z0 + 500;
+        let hole_for = |ex: i32| {
+            let eye = [
+                ex as f64 + 0.5,
+                (gen.surface_height(ex, ez).max(crate::worldgen::SEA_LEVEL) + 8) as f64,
+                ez as f64 + 0.5,
+            ];
+            let (min, max) = crate::node::covered_box_3d(
+                cubara_voxel::ChunkCoord::from_world_pos(eye.map(|v| v as f32)),
+                crate::node::DEFAULT_RING_SCHEDULE,
+            );
+            (
+                eye,
+                Hole {
+                    min: min.map(|c| (c * 16) as f64),
+                    max: max.map(|c| (c * 16) as f64),
+                },
+            )
         };
-        assert_eq!(hole.min[0], -2944.0);
+        // The box reaches some chunks to the low side of the eye's: found
+        // from where it stands, the eye moved till the side is on the line.
+        let mut ex = side + 1000;
+        for _ in 0..4 {
+            let (_, h) = hole_for(ex);
+            ex += side - h.min[0] as i32;
+        }
+        let (eye, hole) = hole_for(ex);
+        assert_eq!(hole.min[0], side as f64);
         let view = FarView {
             hole: Some(hole),
             ..tests::game_view(eye, 16_384.0)
         };
         // The far terrain's side of the line: the column just outside.
         let x = hole.min[0] as i64 - 1;
-        let (z0, columns) = (-6400i64, 1000i64);
+        let (z0, columns) = (z0 as i64, 1000i64);
         let beside = |key: PatchKey| {
             let ([ox, oz], size) = (key.origin(), key.size());
             ox <= x && x < ox + size && oz < z0 + columns && z0 < oz + size

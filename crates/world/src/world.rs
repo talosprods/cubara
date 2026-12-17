@@ -32,7 +32,7 @@ use crate::worldgen::{TerrainBlocks, TreeSite, WorldGen};
 /// do -- a future new-game flow, save/load (§7.2's `seed` header field), and
 /// tests that want a specific, named seed.
 #[allow(clippy::unusual_byte_groupings)] // grouped to spell "seed" / "coffee", not by nibble
-pub const DEFAULT_SEED: u64 = 0x5EED_0000_C0FF_EE;
+pub const DEFAULT_SEED: u64 = 0x005E_ED00_00C0_FFEE;
 
 /// How many chunk-layers above and below the player the simulation follows
 /// (`PHASE2_ARCHITECTURE.md` §11.4).
@@ -232,9 +232,26 @@ impl World {
 
     /// An unedited world with a specific seed.
     pub fn with_seed(seed: u64) -> Self {
+        Self::with_worldgen(WorldGen::new(seed))
+    }
+
+    /// An unedited world over the old land of the picture tests
+    /// ([`WorldGen::over_test_land`]).
+    #[cfg(feature = "test-land")]
+    pub fn over_test_land(seed: u64) -> Self {
+        Self::with_worldgen(WorldGen::over_test_land(seed))
+    }
+
+    /// An unedited world over `maps` of its seed, made elsewhere: the client's
+    /// world shares the server's maps instead of making its own.
+    pub fn with_maps(seed: u64, maps: Arc<crate::worldgen::map::maps::Maps>) -> Self {
+        Self::with_worldgen(WorldGen::with_maps(seed, maps))
+    }
+
+    fn with_worldgen(worldgen: WorldGen) -> Self {
         Self {
             terrain: WorldSnapshot {
-                worldgen: WorldGen::new(seed),
+                worldgen,
                 edits: Arc::new(EditMap::default()),
             },
             block_entities: BlockEntities::new(),
@@ -453,6 +470,46 @@ impl WorldSnapshot {
         self.worldgen.column(x, z)
     }
 
+    /// The maps of this world's seed, shared with every clone.
+    pub fn maps(&self) -> &Arc<crate::worldgen::map::maps::Maps> {
+        self.worldgen.maps()
+    }
+
+    /// Make the regions the generation of `node` reads (its square and the
+    /// trees' reach round it), so that a worker starting it never makes one
+    /// in the middle of its job: [`crate::worldgen::map::maps::Maps::prepare`].
+    pub fn prepare_node(&self, node: crate::node::NodeKey) {
+        const AROUND: i32 = 64;
+        let [x, _, z] = node.world_origin();
+        let w = 16 * node.extent_chunks();
+        self.worldgen.prepare(
+            [x - AROUND, z - AROUND],
+            [x + w + AROUND, z + w + AROUND],
+            8,
+        );
+    }
+
+    /// **This snapshot for one node's job**: its ground fitted once for
+    /// everything the job reads -- the node's own columns, the ring the morph
+    /// and the border faces look at (`morph::PAD` cells of the node's own
+    /// width), the parent's cells those round down to -- instead of once a
+    /// column each. A column outside is answered as ever, so the area is a
+    /// speed and never a result; a job's inner readers that ask inside it
+    /// ([`WorldGen::tiled`]) reuse it.
+    pub fn tiled_for(&self, node: crate::node::NodeKey) -> WorldSnapshot {
+        let [x, _, z] = node.world_origin();
+        let w = node.extent_chunks();
+        let side = 16 * w;
+        let around = (crate::morph::PAD + 3) * w + 16;
+        WorldSnapshot {
+            worldgen: self.worldgen.tiled(
+                [x - around, z - around],
+                [x + side + around, z + side + around],
+            ),
+            edits: Arc::clone(&self.edits),
+        }
+    }
+
     /// The seed this world's terrain is generated from.
     pub fn seed(&self) -> u64 {
         self.worldgen.seed()
@@ -649,12 +706,21 @@ impl WorldSnapshot {
     /// Whether `node` lies wholly above anything the generator places and no
     /// edit is inside it -- in which case it is air, and generating 4,096 cells
     /// to find that out is the cost of having no height limit on what is drawn.
-    fn is_certainly_sky(&self, node: NodeKey, blocks: TerrainBlocks) -> bool {
+    pub(crate) fn is_certainly_sky(&self, node: NodeKey, blocks: TerrainBlocks) -> bool {
         let o = node.world_origin();
-        if o[1] <= WorldGen::highest_generated_y(blocks) {
+        let size = Chunk::SIZE as i32 * node.extent_chunks();
+        // The highest the ground can be over the node's own columns, from the
+        // maps' bound for that area (#350 decision 7); cheap against the
+        // node's cells, and what a mountain's air above it is told apart by.
+        let ground = self
+            .worldgen
+            .surface_bound([o[0], o[2]], [o[0] + size - 1, o[2] + size - 1])
+            .1;
+        let top =
+            WorldGen::highest_generated_over(crate::SEA_LEVEL + ground.div_euclid(256) + 1, blocks);
+        if o[1] <= top {
             return false;
         }
-        let size = Chunk::SIZE as i32 * node.extent_chunks();
         !self
             .edits
             .any_in_box(o, [o[0] + size, o[1] + size, o[2] + size])
@@ -803,6 +869,38 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// #350 decisions 5 and 6: a node whose regions its worker prepared is
+    /// read by whoever draws or ticks (columns, the surface, the sky test)
+    /// without making a region in place.
+    #[test]
+    fn a_prepared_node_is_read_without_making_a_region() {
+        let world = World::with_seed(21);
+        let maps = world.maps();
+        let node = crate::node::NodeKey::new(2, [40, 0, -30]);
+        maps.follow([640.0, -480.0], [1.0, 0.0], 8_000.0);
+        world.prepare_node(node);
+        assert_eq!(maps.made_by_others(), 0, "the worker made them by the list");
+        let [x0, _, z0] = node.world_origin();
+        for k in 0..64 {
+            let (x, z) = (x0 + k, z0 + (k * 5) % 64);
+            world.surface_height(x, z);
+            world.column(x, z);
+            world.cell_surface_height(x, z, 4);
+        }
+        // The sky test's own read, of the node's square.
+        let w = 16 * node.extent_chunks();
+        maps.surface_bound([x0, z0], [x0 + w - 1, z0 + w - 1]);
+        assert_eq!(
+            maps.made_by_others(),
+            0,
+            "a read after the worker made a region"
+        );
+        // Not prepared, the same reads do make them: the check can fail.
+        let cold = World::with_seed(21);
+        cold.surface_height(x0, z0);
+        assert!(cold.maps().made_by_others() > 0);
+    }
+
     use crate::streaming;
     use crate::worldgen::OreSet;
     use cubara_voxel::{BlockRegistry, DropRule, Faces, Interact, Material, MeshContext, Shape};
@@ -818,7 +916,7 @@ mod tests {
     fn a_block_placed_high_in_the_sky_is_still_in_its_node() {
         let blocks = stone_blocks();
         let mut world = World::new();
-        let high = [5, 700, -3];
+        let high = [5, sky_over(&world, 5, -3), -3];
         let node =
             |level| NodeKey::containing(ChunkCoord::from_block(high[0], high[1], high[2]), level);
         assert!(
@@ -862,6 +960,14 @@ mod tests {
 
     /// `TerrainBlocks` for tests that only care whether a chunk is empty or
     /// not, not which material it renders as.
+    /// A block height in the sky over the column `(x, z)`: well above the
+    /// ground there and above anything the generator places (the default
+    /// world's ground at the origin is on a mountain's flank, so a fixed height
+    /// is not sky).
+    fn sky_over(world: &World, x: i32, z: i32) -> i32 {
+        (world.surface_height(x, z) + 400).div_euclid(16) * 16 + 4
+    }
+
     fn stone_blocks() -> TerrainBlocks {
         TerrainBlocks {
             oak: None,
@@ -922,6 +1028,14 @@ mod tests {
         // triangles are redundant geometry removed, not detail lost -- the
         // crack-hiding skirts are all still emitted, and
         // `no_crack_at_a_real_lod_boundary` still passes.
+        //
+        // **50 chunks / 13,590 triangles became 40 / 11,844** with the maps'
+        // world (#350), and the box moved up: it was y 0..48, now solid ground
+        // under a surface at 128 and pinning only caves; it is three chunk rows
+        // with the origin's surface in the middle one (`MIDDLE_LAYER`), so it
+        // holds chunks with sky (32 of ground under open air), solid chunks (8)
+        // and all-air ones (35, not counted). The fixture is one material, so
+        // grass against soil is `terrain_layers_by_depth`'s.
         let world = World::new();
         let registry = test_registry();
         let ctx = test_ctx(&registry);
@@ -939,16 +1053,45 @@ mod tests {
             stone,
             water: BlockId(u16::MAX),
         };
-        let coords = streaming::desired_chunks(ChunkCoord::new(0, 0, 0), 2, 0..=2);
+        // The box: 5 x 5 columns of chunks round the origin, three layers
+        // high with the surface at the origin in the middle one
+        // (`MIDDLE_LAYER`), so it holds chunks with sky, chunks with grass,
+        // soil and steps, and solid ones: a box wholly under the ground pins
+        // only caves.
+        // The chunk row the surface at the origin lies in.
+        const MIDDLE_LAYER: i32 = 8;
+        let ground = world.surface_height(0, 0);
+        assert_eq!(
+            ground.div_euclid(16),
+            MIDDLE_LAYER,
+            "the surface at the origin ({ground}) is not in the middle layer of the box"
+        );
+        let coords = streaming::desired_chunks(
+            ChunkCoord::new(0, MIDDLE_LAYER, 0),
+            2,
+            MIDDLE_LAYER - 1..=MIDDLE_LAYER + 1,
+        );
         let mut chunks = 0usize;
         let mut tris = 0usize;
+        let (mut with_sky, mut solid) = (0, 0);
         for coord in coords {
             if let Some(chunk) = world.chunk_at(coord, blocks) {
                 chunks += 1;
                 tris += chunk.build_mesh(&ctx).triangle_count();
+                let air = (0..4096)
+                    .filter(|&k| chunk.get(k % 16, k / 16 % 16, k / 256) == BlockId(0))
+                    .count();
+                with_sky += (air > 0) as u32;
+                solid += (air == 0) as u32;
             }
         }
-        assert_eq!((chunks, tris), (50, 13590));
+        println!(
+            "{chunks} chunks, {tris} tris; {with_sky} with air, {solid} solid, surface {ground}"
+        );
+        // 75 chunks in the box: 35 are all air (not counted), 32 hold ground
+        // under open sky and 8 are solid.
+        assert_eq!((with_sky, solid), (32, 8));
+        assert_eq!((chunks, tris), (40, 11844));
     }
 
     #[test]
@@ -1014,10 +1157,11 @@ mod tests {
         let seed = 0x5EA5;
         // Nodes of every level around the first columns under the sea.
         let probe = World::with_seed(seed);
+        let (cx, cz) = probe.worldgen.shore_chunk();
         let (x, z) = (0..4000)
-            .map(|k| (k % 64 * 8, k / 64 * 8))
+            .map(|k| (cx * 16 - 256 + k % 64 * 8, cz * 16 - 256 + k / 64 * 8))
             .find(|&(x, z)| probe.column(x, z).water_top.is_some())
-            .expect("the sea within 512 blocks");
+            .expect("the sea within 256 blocks of the shore");
         let at = ChunkCoord::from_block(x, crate::SEA_LEVEL, z);
         let mut keys = Vec::new();
         for level in 0..=3u32 {
@@ -1093,8 +1237,9 @@ mod tests {
         // Straight down from high above (0,0): the first solid block is the surface,
         // entered through its top face.
         let world = World::new();
+        let from = (world.surface_height(0, 0) + 100) as f32;
         let hit = world
-            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, stone_blocks())
+            .raycast([0.5, from, 0.5], [0.0, -1.0, 0.0], 400.0, stone_blocks())
             .expect("a downward ray must hit the ground");
         assert_eq!(hit.normal, [0, 1, 0], "entered through the top face");
         let [x, y, z] = hit.block;
@@ -1125,9 +1270,10 @@ mod tests {
         // region regression test above. Under the old global overlay these
         // coordinates had to be pushed 500_000 blocks out to stay clear of it.
         let mut world = World::new();
-        assert!(!world.is_solid_at(0, 120, 0, stone_blocks()));
-        world.set_block(0, 120, 0, BlockId::STONE);
-        assert!(world.is_solid_at(0, 120, 0, stone_blocks()));
+        let sky = sky_over(&world, 0, 0);
+        assert!(!world.is_solid_at(0, sky, 0, stone_blocks()));
+        world.set_block(0, sky, 0, BlockId::STONE);
+        assert!(world.is_solid_at(0, sky, 0, stone_blocks()));
 
         assert!(world.is_solid_at(16, 0, 16, stone_blocks()));
         world.set_block(16, 0, 16, BlockId::AIR);
@@ -1148,12 +1294,13 @@ mod tests {
     fn chunk_at_reflects_a_placed_block() {
         // A chunk high in the air is empty (None) until we place a block in it.
         let mut world = World::new();
-        let cc = ChunkCoord::new(0, 8, 0); // blocks y 128..143
+        let sky = sky_over(&world, 0, 0);
+        let cc = ChunkCoord::new(0, sky.div_euclid(16), 0);
         assert!(
             world.chunk_at(cc, stone_blocks()).is_none(),
             "air chunk starts empty"
         );
-        world.set_block(0, 130, 0, BlockId::STONE);
+        world.set_block(0, sky + 2, 0, BlockId::STONE);
         assert!(
             world.chunk_at(cc, stone_blocks()).is_some(),
             "placing a block makes the chunk non-empty"
@@ -1166,10 +1313,11 @@ mod tests {
         // process, neither seeing the other's edits.
         let mut a = World::new();
         let b = World::new();
-        a.set_block(0, 120, 0, BlockId::STONE);
-        assert!(a.is_solid_at(0, 120, 0, stone_blocks()));
+        let sky = sky_over(&a, 0, 0);
+        a.set_block(0, sky, 0, BlockId::STONE);
+        assert!(a.is_solid_at(0, sky, 0, stone_blocks()));
         assert!(
-            !b.is_solid_at(0, 120, 0, stone_blocks()),
+            !b.is_solid_at(0, sky, 0, stone_blocks()),
             "b must not see a's edit"
         );
     }
@@ -1223,10 +1371,11 @@ mod tests {
         // point being to distinguish "edited to empty" from "never touched"
         // on the next load.
         let mut world = World::new();
-        let cc = ChunkCoord::new(0, 8, 0); // high in the air, starts empty
-        world.set_block(0, 130, 0, BlockId::STONE);
+        let sky = sky_over(&world, 0, 0);
+        let cc = ChunkCoord::new(0, sky.div_euclid(16), 0); // high in the air, starts empty
+        world.set_block(0, sky + 2, 0, BlockId::STONE);
         assert!(world.chunk_at(cc, stone_blocks()).is_some());
-        world.set_block(0, 130, 0, BlockId::AIR); // undo it -- back to fully air
+        world.set_block(0, sky + 2, 0, BlockId::AIR); // undo it -- back to fully air
         assert!(
             world.chunk_at(cc, stone_blocks()).is_none(),
             "chunk_at reports empty as None"
@@ -1319,9 +1468,15 @@ mod tests {
     /// moment the terrain is retuned.
     fn find_a_log(world: &World, blocks: TerrainBlocks) -> (ChunkCoord, [i32; 3]) {
         let log = blocks.oak.unwrap().log;
-        for cz in -4..4 {
-            for cx in -4..4 {
-                for cy in 0..8 {
+        // Rings of chunks out from the origin: where the first tree is depends
+        // on the seed's land, so it is looked for, not assumed.
+        for (cx, cz) in crate::worldgen::places::rings(1, 48) {
+            {
+                // The chunks a tree can stand in: round the ground of this column.
+                let sy = world
+                    .surface_height(cx * 16 + 8, cz * 16 + 8)
+                    .div_euclid(16);
+                for cy in sy - 1..=sy + 2 {
                     let cc = ChunkCoord::new(cx, cy, cz);
                     let chunk = world.unedited_chunk(cc, blocks);
                     for lz in 0..Chunk::SIZE {
@@ -1351,14 +1506,14 @@ mod tests {
     fn a_broken_log_stays_broken_after_a_reload() {
         let blocks = tree_blocks();
         let log = blocks.oak.unwrap().log;
-        let mut original = World::with_seed(0x77EE_5EED);
+        let mut original = World::with_seed(crate::worldgen::tests::DEFAULT_TEST_SEED);
         let (cc, [x, y, z]) = find_a_log(&original, blocks);
         assert_eq!(original.block_at(x, y, z, blocks), log, "the tree is there");
 
         original.set_block(x, y, z, BlockId::AIR);
         let saved = original.edited_chunk_at(cc, blocks);
 
-        let mut loaded = World::with_seed(0x77EE_5EED);
+        let mut loaded = World::with_seed(crate::worldgen::tests::DEFAULT_TEST_SEED);
         loaded.load_chunk_edits(cc, &saved, blocks);
         assert_eq!(
             loaded.block_at(x, y, z, blocks),
@@ -1375,7 +1530,7 @@ mod tests {
     #[test]
     fn an_untouched_tree_in_a_dirty_chunk_is_not_an_edit() {
         let blocks = tree_blocks();
-        let mut original = World::with_seed(0x77EE_5EED);
+        let mut original = World::with_seed(crate::worldgen::tests::DEFAULT_TEST_SEED);
         let (cc, log_pos) = find_a_log(&original, blocks);
         // One genuine edit in the same chunk, somewhere that is not the tree:
         // the first air cell found that is air in the unedited chunk.
@@ -1398,7 +1553,7 @@ mod tests {
         assert_eq!(before.len(), 1);
 
         let saved = original.edited_chunk_at(cc, blocks);
-        let mut loaded = World::with_seed(0x77EE_5EED);
+        let mut loaded = World::with_seed(crate::worldgen::tests::DEFAULT_TEST_SEED);
         loaded.load_chunk_edits(cc, &saved, blocks);
 
         assert_eq!(
@@ -1491,6 +1646,17 @@ mod tests {
         }
     }
 
+    /// The node of this level over column `(nx, nz)` that the ground stands
+    /// in, found from the generator: where the land is depends on the seed,
+    /// so a test that wants ground in its node asks the world for it, not
+    /// for height 0.
+    fn node_over_ground(world: &World, level: u32, nx: i32, nz: i32) -> NodeKey {
+        let w = NodeKey::new(level, [0, 0, 0]).extent_chunks();
+        let (x, z) = (nx * w * 16 + w * 8, nz * w * 16 + w * 8);
+        let cy = world.surface_height(x, z).div_euclid(16);
+        NodeKey::containing(ChunkCoord::new(nx * w, cy, nz * w), level)
+    }
+
     /// **T2** `coarse_tops_are_the_surface` (issue #327's Done-when, and
     /// R1b's own scope: "T2 goes green"): a coarse column's drawn top is the
     /// surface block, **exactly at `surface + 1`**, over sampled columns in
@@ -1519,7 +1685,7 @@ mod tests {
             let (mut sampled, mut at_the_surface, mut tops_are_grass) = (0u32, 0u32, 0u32);
             for nx in -4..=4i32 {
                 for nz in -4..=4i32 {
-                    let node = NodeKey::new(level, [nx, 0, nz]);
+                    let node = node_over_ground(&world, level, nx, nz);
                     let Some(chunk @ NodeChunk::Aniso(_)) = world.node_at(node, blocks) else {
                         continue;
                     };
@@ -1600,8 +1766,10 @@ mod tests {
         for level in [1u32, 2, 3] {
             let (mut checked, mut above_the_top) = (0u32, 0u32);
             for (nx, nz) in [(0, 0), (-3, 2), (5, -4)] {
+                // The node the ground stands in, and the ones above and below.
+                let ground = node_over_ground(&world, level, nx, nz);
                 for ny in -1..=1 {
-                    let node = NodeKey::new(level, [nx, ny, nz]);
+                    let node = NodeKey::new(level, [nx, ground.pos[1] + ny, nz]);
                     let Some(chunk) = world.node_at(node, blocks) else {
                         continue;
                     };
@@ -1819,7 +1987,7 @@ mod tests {
     fn a_snapshot_does_not_see_edits_made_after_it_was_taken() {
         let blocks = stone_blocks();
         let mut world = World::new();
-        let node = NodeKey::new(0, [0, 40, 0]); // sky: y 640..655
+        let node = NodeKey::new(0, [0, sky_over(&world, 0, 0).div_euclid(16), 0]); // sky
         let o = node.world_origin();
         world.set_block(o[0], o[1], o[2], BlockId::STONE); // so neither side is "empty"
         let snapshot = Arc::new(world.snapshot());
