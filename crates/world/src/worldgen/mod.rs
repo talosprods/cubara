@@ -1138,6 +1138,7 @@ impl WorldGen {
     /// the ground there is the rivers' (`river_ground::PAD` round a line), so the plain
     /// ground wide far quads are drawn from until #355 differs from the carved one
     /// the columns give. What those quads' tests skip.
+    #[cfg(test)]
     pub(crate) fn has_a_river_in_reach(&self, min: [i32; 2], max: [i32; 2]) -> bool {
         !self
             .with_near(|near| river_ground::Rivers::over(&self.maps, near, min, max, f64::MAX))
@@ -1145,6 +1146,7 @@ impl WorldGen {
     }
 
     /// Whether any column of the cell of `w` x `w` at `(x0, z0)` is a river's.
+    #[cfg(test)]
     pub(crate) fn touches_a_river(&self, x0: i32, z0: i32, w: i32) -> bool {
         (0..w * w).any(|k| self.in_a_river(x0 + k % w, z0 + k / w))
     }

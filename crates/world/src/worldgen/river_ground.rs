@@ -257,6 +257,7 @@ impl Reach {
     /// does.
     ///
     /// A plane under the sea (`t < 0`) is the sea floor and no river is cut in it.
+    #[cfg(test)]
     pub fn column(
         &self,
         climb: &Climb,
