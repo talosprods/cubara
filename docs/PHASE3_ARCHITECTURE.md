@@ -8440,8 +8440,9 @@ edge, `e0` from the river's catchment, `steepness` taken at the middle of the 32
 cell), and the ground is the lowest of the maps' plane and that. On the water the bed is
 `water - 0.6 - 0.35 * sqrt(half width)`; within 10 blocks of a wet channel the bank is at
 least `water + 0.3`. The rock world takes the climb through `Stack::up`. A tile with no
-line in reach costs nothing and gives the maps' bits. Segments that cannot pull any column
-of a 32-block cell under the tile's highest ground are dropped per cell (the exact cull).
+line in reach costs nothing and gives the maps' bits. Which segments pull a column is the
+rule of the next paragraph but one (winners at the corners of an 8-block square), not every
+segment in reach.
 
 **Which segments pull a column: the winners at the corners of its 8-block square.** The
 rule as the prototype states it (every segment in reach pulls every column) costs 27 to 107
@@ -8511,15 +8512,31 @@ nearest point, whose line is lower.
 **Cost.** Release, 324 columns of an 18 x 18 tile before the changes below: wide river 2.8 ms,
 brook 0.25 ms, no river about 30 microseconds. Since then: a tile with no line in reach makes
 no memo, steepness or climbs; the column memo exists only for areas up to `MEMO_SIDE` (160)
-columns a side (a far patch's area is 512 or 1,024 and asks a column a few times, not once a
-row); a river's coarse cell reads its 32-block cell's own segment list; in the rock world the
-climb of every segment but the lowest line's is skipped when it cannot end lower (exact);
-`Covered` keeps its water as `i16` and its flow as `u8`. Measured, release, medians (to fill
-in): dry build_node L0 / L3 branch ___ / ___ ms against base ___ / ___ ms; far patch q4 / q8 /
-q16 dry ___ / ___ / ___ ms (base ___), beside a brook ___, over a wide river ___; wide tile
-___ ms (target 0.5). The 2,539 s of `building_a_part_of_the_view_selects_what_building_it_all_does`
-before the pruning: ___ s after, base ___ s. The prototype's small detail noise (27 and 11
-blocks) is not applied: the engine's ground has none anywhere. That is the owner's to judge.
+columns a side; the climbs of the 32-block cells are made when first asked, from a 128-block
+grid of the segments; a river's coarse cell reads its 32-block cell's own segment list;
+`Covered` keeps its water as `i16` and its flow as `u8`; and the rule above (winners at the
+corners of an 8-block square). Measured on the merged head (release, medians of 15 to 30
+runs, `river_cost` example, the same places each time):
+
+| | dry | beside a brook | times dry |
+|---|---|---|---|
+| far patch q4 | 5.07 ms | 20.9 ms | 4.1 |
+| far patch q8 | 9.76 ms | 50.3 ms | 5.1 |
+| far patch q16 | 18.03 ms | 71.0 ms | 3.9 |
+
+Before the rule above, with every segment pulling every column, the brook's patches took
+186 / 564 / 343 ms (of the same dry 5 / 10 / 18), and 100 / 232 / 307 ms after the exact
+passes over the list that came first (27 to 107 segments a column each); the first version
+of all took 933 / 3,963 / 2,459 ms. `build_node` dry on the merged head: L3 2.47 ms (200
+nodes of a list of dry ones), L0 0.016 ms; the base commit before the merge measured 5.14 and
+0.34 ms, but it is another head (it has not the far patches' column memo), so the two are not
+a delta of the rivers. A wide river's patch was not measured on the merged head (the place
+that held one before the merge has no line in reach now); the wide tile's 0.5 ms and the
+2,539 s test were not timed again. What is left of a brook patch is the winners at the lattice
+points (some 16,600 for a patch of 1,024, two searches each where the corners disagree) and
+the channel and bank reads; the target of three times a dry patch is not met at q8.
+The prototype's small detail noise (27 and 11 blocks) is not applied: the engine's ground
+has none anywhere. That is the owner's to judge.
 
 **Far quads wider than 16 still lack** (the list for #355): the bed and banks (they read the
 plain ground, no climb, no channel); the river's width and its water (a river is drawn at
@@ -8539,8 +8556,10 @@ river in reach until then: `a_wet_quad_carries_the_column_records_level`,
 `a_chunk_asks_the_river_lines_once`, `a_far_quad_up_to_16_is_the_column_beside_a_river`,
 `a_cave_cell_by_a_river_is_sealed_to_the_depth_and_no_further`,
 `a_tree_is_refused_on_a_river_column_that_would_otherwise_bear_one`,
-`no_trunk_stands_in_a_river_or_its_bed`, `no_cave_opens_into_a_river_or_beside_it` and the
-unit tests of `river_ground.rs`.
+`no_trunk_stands_in_a_river_or_its_bed`, `no_cave_opens_into_a_river_or_beside_it`,
+`the_winner_at_a_lattice_point_is_the_full_one_to_the_bit`,
+`the_lattice_changes_the_ground_by_little` (these two replace the pruned-climb test of the
+first version) and the unit tests of `river_ground.rs`.
 
 | Injected defect | Caught by |
 |---|---|
@@ -8551,3 +8570,5 @@ unit tests of `river_ground.rs`.
 | Tree check on water removed | `a_tree_is_refused_on_a_river_column...` (`no_trunk_stands...` did not notice) |
 | Tile path ignores the rivers (plane only) | `a_tile_and_a_single_column_agree_beside_a_river`, `every_level_draws_the_cell_tops...`, `a_far_quad_up_to_16...` |
 | One query per voxel again in `chunk_with` | not re-injected; the test was written after the minutes-long screenshot it explains |
+| Winner search passes segments it should not (the reach cut to a quarter) | `the_winner_at_a_lattice_point_is_the_full_one_to_the_bit` (3 of 3 differ: both tests red; the reach cut to a quarter) |
+| A column pulled by one corner's winner only | `the_lattice_changes_the_ground_by_little` (the winner test stayed green, as it should; this one: 3.2% of columns in another block, largest 2.8) |

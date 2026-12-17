@@ -711,7 +711,6 @@ impl std::fmt::Debug for Rivers {
 /// 25 MB of slots a job (1,024 x 1,024 of 24 bytes) for a river in reach somewhere.
 pub const MEMO_SIDE: usize = 160;
 
-
 /// Bucket side of [`Grid`], blocks.
 const BUCKET: f64 = 128.0;
 
