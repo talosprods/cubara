@@ -5513,6 +5513,14 @@ across x and across z on the eye's side, each only where it does.
   shows only the faces that face the eye; from inside it needs none: a ray
   from there meets the face the box stands on, which the main pass draws,
   or leaves the box where no finer ground stands over it.
+- *Its walls wear the block's side* (`cubara_voxel::WallLayers`, the upper
+  half of a cover vertex's word 3), as the risers of what replaces the node
+  do: soil under a rim of grass. Until 2026-12-17 they wore the top's
+  texture, and a hillside whose finer nodes had not landed turned a flat
+  bright green. In a flight at 125 blocks a second over steep land, a
+  hillside still loading had the mean colour (54, 90, 61) against the
+  finished frame's (57, 71, 49); with the side on the walls (60, 75, 51).
+  `what_a_late_node_raises_looks_like_the_block_standing_there` draws both.
 - *Its own copy of the corners* (`cubara_voxel::LateCover`, 16-byte
   `CoverVertex`): for every top face that rises the cover keeps the face's
   four corners and six indices -- **88 bytes a top that rises**, nothing for
