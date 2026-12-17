@@ -66,7 +66,7 @@ fn main() {
         .get(2)
         .and_then(|v| v.parse().ok())
         .unwrap_or((near_i as f64 * 40.0 - 300.0).max(0.0));
-    let side: f64 = a.get(3).and_then(|v| v.parse().ok()).unwrap_or(1.0);
+    let side: f64 = a.get(3).and_then(|v| v.parse().ok()).unwrap_or(-1.0);
 
     // The line as a smooth curve of `along` (blocks): Catmull-Rom over its samples.
     let at = |s: f64| -> [f64; 4] {
@@ -98,13 +98,17 @@ fn main() {
     // The eye begins 230 before the rim, 18 above the grass, nearly square to the
     // rim; the dive turns into the canyon; by the river 17 above the floor
     // (14 to 20 above the water); the climb ends 60 above the rim, held a second.
-    let top = |s: f64| land(s) + 18.0;
+    // 18 above the grass where the eye is, not above the line's land value.
+    let top = |s: f64, o: f64| {
+        let (x, z) = place(s, o);
+        f64::from(gen.surface_height(x.round() as i32, z.round() as i32)) + 1.0 + 18.0
+    };
     let by = |s: f64| floor(s) + 17.0;
     let k: Vec<(f64, f64, f64, f64)> = vec![
-        (0.0, s0, r + 230.0, top(s0)),
-        (2.0, s0 + 15.0, r + 120.0, top(s0 + 15.0)),
-        (4.0, s0 + 45.0, r + 10.0, top(s0 + 45.0)),
-        (6.0, s0 + 110.0, 0.5 * r, 0.5 * (top(s0 + 110.0) + by(s0 + 170.0))),
+        (0.0, s0, r + 230.0, top(s0, r + 230.0)),
+        (2.0, s0 + 15.0, r + 120.0, top(s0 + 15.0, r + 120.0)),
+        (4.0, s0 + 45.0, r + 10.0, top(s0 + 45.0, r + 10.0)),
+        (6.0, s0 + 110.0, 0.5 * r, 0.5 * (top(s0 + 110.0, 0.5 * r).max(land(s0 + 110.0) - 100.0) + by(s0 + 170.0))),
         (7.5, s0 + 170.0, 0.2 * r, by(s0 + 170.0) + 12.0),
         (9.0, s0 + 230.0, 0.05 * r, by(s0 + 230.0)),
         (11.0, s0 + 280.0, -0.1 * r, by(s0 + 280.0)),
@@ -116,6 +120,16 @@ fn main() {
     let spline = |col: &dyn Fn(&(f64, f64, f64, f64)) -> f64| natural_spline(&k.iter().map(|q| (q.0, col(q))).collect::<Vec<_>>());
     let (fs, fo, fy) = (spline(&|q| q.1), spline(&|q| q.2), spline(&|q| q.3));
 
+    for sd in [1.0, -1.0] {
+        let mut line = format!("side {sd}: ground over sea by across (land {:.0}):", land(s0) - 20.0);
+        for o in [0.0, 100.0, 200.0, 300.0, 348.0, 400.0, 500.0, 580.0, 700.0] {
+            let p = at(s0);
+            let h = heading(s0);
+            let (x, z) = (p[0] - sd * o * h.sin(), p[1] + sd * o * h.cos());
+            line += &format!(" {o:.0}:{}", gen.surface_height(x as i32, z as i32) - SEA_LEVEL);
+        }
+        println!("{line}");
+    }
     let rows = (SECONDS / DT).round() as usize + 1;
     let mut pos: Vec<[f64; 3]> = (0..rows)
         .map(|i| {
