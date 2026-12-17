@@ -46,6 +46,8 @@ pub mod basin;
 pub mod cache;
 pub mod check;
 pub mod climb;
+#[cfg(any(test, feature = "shared-test-maps"))]
+pub mod computed;
 pub mod edges;
 pub mod gradient;
 pub mod ground;

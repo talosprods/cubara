@@ -45,9 +45,12 @@
 //! exercised above ground, where covering it is honest, and
 //! [`every_station_of_the_loop_actually_ran`] asserts that it really was.
 
+use std::sync::Arc;
+
 use cubara_server::{Action, Effect, FurnaceSlot, Screen, Server};
 use cubara_sim::{InputFrame, Player, MAX_HEALTH, SLOT_COUNT};
 use cubara_voxel::{Angle, BlockId, Fixed, FixedVec3, ItemId, MAX_GRID};
+use cubara_world::World;
 
 /// A quarter turn. `Angle` is a turn split into 2³², so every cardinal
 /// direction is an exact constant and **no trigonometry happens in this file**.
@@ -192,6 +195,9 @@ impl Fixture {
     /// weaker claim about the game.
     fn new() -> Self {
         let mut server = Server::new();
+        // Its own maps, not what another run has computed: two runs are compared
+        // here, and one with a pinned hash.
+        server.world = Arc::new(World::unshared(server.world.seed()));
         // A path that cannot exist, so this is always a fresh world rather than
         // whatever the developer last played.
         server.open(std::path::Path::new("cubara-nonexistent-survival-fixture"));

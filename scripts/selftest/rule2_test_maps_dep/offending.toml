@@ -1,0 +1,4 @@
+# ARCHITECTURE.md Rule 2: the maps a test process shares stay out of the game.
+# Trips check-architecture.sh's awk scan of every crate's manifest: the feature
+# switched on by a [dependencies], which a build of the game follows.
+cubara-world = { path = "../world", features = ["shared-test-maps"] }

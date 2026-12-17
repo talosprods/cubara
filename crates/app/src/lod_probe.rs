@@ -1236,6 +1236,32 @@ mod m4 {
         pub skyline_rows: Vec<f32>,
     }
 
+    /// `gen` with the ground under a sweep fitted once ([`WorldGen::tiled`]):
+    /// the columns from `eye` out to `reach` blocks along each of `azimuths`.
+    /// Neighbouring azimuths ask for the same columns again and again, and a
+    /// fit for each, under the one lock of the maps, was most of a sweep's time.
+    fn under_sweep(
+        gen: &WorldGen,
+        eye: [f32; 3],
+        azimuths: impl Iterator<Item = f32>,
+        reach: f32,
+    ) -> WorldGen {
+        // A coarse cell and the cells round it reach past the ray itself.
+        const PAST: i32 = 32;
+        let eye = [eye[0], eye[2]];
+        let (mut lo, mut hi) = (eye, eye);
+        for a in azimuths {
+            for (k, d) in [a.cos(), a.sin()].into_iter().enumerate() {
+                lo[k] = lo[k].min(eye[k] + d * reach);
+                hi[k] = hi[k].max(eye[k] + d * reach);
+            }
+        }
+        gen.tiled(
+            lo.map(|v| v.floor() as i32 - PAST),
+            hi.map(|v| v.ceil() as i32 + PAST),
+        )
+    }
+
     pub fn render_eye(
         cam: Camera,
         variant: &Variant,
@@ -1244,6 +1270,9 @@ mod m4 {
         lighting: &Lighting,
         columns: usize,
     ) -> ColumnSet {
+        let azimuths = (0..columns).map(|c| cam.azimuth(columns, c));
+        let reach = variant.blocky_limit().min(MAX_DISTANCE);
+        let gen = &under_sweep(gen, cam.eye, azimuths, reach);
         let mut rows = Vec::with_capacity(columns);
         let mut skyline_rows = Vec::with_capacity(columns);
         for c in 0..columns {

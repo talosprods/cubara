@@ -9,7 +9,18 @@ authors.workspace = true
 [dependencies]
 cubara-voxel = { path = "../voxel" }
 
+[dev-dependencies]
+# Its own integration tests and examples read the maps other tests of the
+# process have computed, as its unit tests do (`src/worldgen/map/computed.rs`).
+cubara-world = { path = ".", features = ["shared-test-maps"] }
+
 [features]
+# **For tests only** (`src/worldgen/map/computed.rs`): a world reads the maps
+# the process has computed for another world of its seed. Switched on by the
+# `[dev-dependencies]` of the crates whose tests make worlds, never by a
+# `[dependencies]` (`scripts/check-architecture.sh`, Rule 2): the game is built
+# without it.
+shared-test-maps = []
 # Coarse tops by the highest column instead of the mean (`TopRule`, issue
 # #423): a measurement build, so the two rules can be flown against each
 # other. Off by default; the game draws by the mean.

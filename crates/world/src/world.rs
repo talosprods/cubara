@@ -235,6 +235,13 @@ impl World {
         Self::with_worldgen(WorldGen::new(seed))
     }
 
+    /// [`with_seed`](Self::with_seed) with every map worked out here, in a test
+    /// too: for a test of whether the land comes out the same every time
+    /// ([`WorldGen::unshared`]).
+    pub fn unshared(seed: u64) -> Self {
+        Self::with_worldgen(WorldGen::unshared(seed))
+    }
+
     /// An unedited world over `maps` of its seed, made elsewhere: the client's
     /// world shares the server's maps instead of making its own.
     pub fn with_maps(seed: u64, maps: Arc<crate::worldgen::map::maps::Maps>) -> Self {
@@ -1030,7 +1037,7 @@ mod tests {
         // holds chunks with sky (32 of ground under open air), solid chunks (8)
         // and all-air ones (35, not counted). The fixture is one material, so
         // grass against soil is `terrain_layers_by_depth`'s.
-        let world = World::new();
+        let world = World::unshared(DEFAULT_SEED);
         let registry = test_registry();
         let ctx = test_ctx(&registry);
         // A single-material fixture, so `TerrainBlocks` deliberately points
@@ -1150,7 +1157,7 @@ mod tests {
         let blocks = layered_blocks();
         let seed = 0x5EA5;
         // Nodes of every level around the first columns under the sea.
-        let probe = World::with_seed(seed);
+        let probe = World::unshared(seed);
         let (cx, cz) = probe.worldgen.shore_chunk();
         let (x, z) = (0..4000)
             .map(|k| (cx * 16 - 256 + k % 64 * 8, cz * 16 - 256 + k / 64 * 8))
@@ -1173,7 +1180,7 @@ mod tests {
             }
         }
         let build = |order: &[NodeKey]| -> std::collections::BTreeMap<NodeKey, Option<NodeChunk>> {
-            let world = World::with_seed(seed);
+            let world = World::unshared(seed);
             order
                 .iter()
                 .map(|&n| (n, world.node_at(n, blocks)))

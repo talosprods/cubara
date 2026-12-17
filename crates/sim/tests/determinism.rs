@@ -60,7 +60,7 @@ fn fixture_region() -> Vec<ChunkCoord> {
 /// placing or breaking a block; that stays a `cubara-app`-level action,
 /// `Game::edit_block`, deliberately out of this issue's scope).
 fn replay(seed: u64, script: &[InputFrame]) -> (Sim, World) {
-    let mut world = World::with_seed(seed);
+    let mut world = World::unshared(seed);
     let mut sim = Sim::new(
         seed,
         Player::new(
@@ -90,7 +90,7 @@ fn replay_with_edits(
     script: &[InputFrame],
     edits: &[(usize, [i32; 3], BlockId)],
 ) -> (Sim, World) {
-    let mut world = World::with_seed(seed);
+    let mut world = World::unshared(seed);
     let mut sim = Sim::new(
         seed,
         Player::new(

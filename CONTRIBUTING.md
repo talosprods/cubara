@@ -95,6 +95,18 @@ both do). Rule 1 is not weakened by this — the world still advances one tick a
 a time and no game state reads the clock. What is being waited for is the
 socket, which was never part of the simulation.
 
+### A test of sameness makes its world itself
+
+Every world needs the maps of its seed, and making them is most of what a short
+test costs. So the worlds of one test program read the regions an earlier one
+computed (`worldgen/map/computed.rs`; the game is built without it). A world
+still knows only what it has asked for itself, so a test cannot see which tests
+ran before it.
+
+A test that asks whether the land comes out **the same every time** -- a pinned
+hash, two runs compared -- would compare one computation with itself that way.
+It makes its world with `World::unshared` or `WorldGen::unshared`.
+
 ### One scene, one render path
 
 There is exactly **one** function that renders the scene. The window, `--bench`,

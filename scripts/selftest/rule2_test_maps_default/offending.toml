@@ -1,0 +1,5 @@
+# ARCHITECTURE.md Rule 2: the maps a test process shares stay out of the game.
+# Trips the same scan: the feature on by default.
+[features]
+default = ["shared-test-maps"]
+shared-test-maps = []

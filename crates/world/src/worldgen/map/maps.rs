@@ -32,7 +32,7 @@ use super::region::{assemble_patch, cut_region, Region};
 use super::river_line::LineEnv;
 use super::steepness::{RangeSteepness, Steepness, REACH, TOP};
 use super::water::{ground0_area, ClimateSource, WaterEnv};
-use super::{Window, LEVELS, MARGIN, REGION_NODES, SPACING};
+use super::{NodeGrid, Window, LEVELS, MARGIN, REGION_NODES, SPACING};
 
 /// The steepness of the land the maps are made with. #351 changes this one line
 /// (and `steepness.rs`) when ranges land.
@@ -84,6 +84,10 @@ pub struct Maps {
     current: RwLock<Option<(RegionKey, Arc<Wanted>)>>,
     /// [`REACH`](super::steepness::REACH), unless a test measures it.
     reach: f64,
+    /// What other worlds of this test process have computed
+    /// ([`for_a_world`](Maps::for_a_world)); `None` computes every region here.
+    #[cfg(any(test, feature = "shared-test-maps"))]
+    computed: Option<super::computed::Computed>,
 }
 
 impl Maps {
@@ -91,29 +95,43 @@ impl Maps {
         Self::with_keep(seed, KEEP)
     }
 
+    /// The maps a world is made with: [`new`](Self::new) in the game. In a test
+    /// a region that another test of the process has computed is copied instead
+    /// of worked out again ([`computed`](super::computed)).
+    pub fn for_a_world(seed: u64) -> Arc<Self> {
+        let maps = Self::build(seed, Steep::new(seed), KEEP, REACH);
+        #[cfg(any(test, feature = "shared-test-maps"))]
+        let maps = Self {
+            computed: Some(super::computed::Computed::of(seed)),
+            ..maps
+        };
+        Arc::new(maps)
+    }
+
     /// With the cache keeping `keep` regions of each map level before it evicts
     /// (a test uses small numbers so that eviction happens).
     pub fn with_keep(seed: u64, keep: [usize; LEVELS]) -> Arc<Self> {
-        Self::build(seed, Steep::new(seed), keep, REACH)
+        Arc::new(Self::build(seed, Steep::new(seed), keep, REACH))
     }
 
     /// With the share of a cell's spacing the finer levels may climb above a
     /// parent's line set to `reach` instead of [`REACH`]: `surface_bound_holds`
     /// measures how much is needed.
     pub fn with_reach(seed: u64, reach: f64) -> Arc<Self> {
-        Self::build(seed, Steep::new(seed), KEEP, reach)
+        Arc::new(Self::build(seed, Steep::new(seed), KEEP, reach))
     }
 
     /// The maps of a land with rock layers (§12.15), with the share of a cell's
     /// spacing the finer levels may climb set to `reach`.
     pub fn with_rock_reach(seed: u64, reach: f64) -> Arc<Self> {
-        Self::build(seed, Steep::new(seed).with_rock(), KEEP, reach)
+        Arc::new(Self::build(seed, Steep::new(seed).with_rock(), KEEP, reach))
     }
 
     /// The maps of a land whose rock has every layer of hardness 1: the proof that
     /// the rock's machinery adds nothing of its own.
     pub fn with_uniform_rock(seed: u64) -> Arc<Self> {
-        Self::build(seed, Steep::new(seed).with_uniform_rock(), KEEP, REACH)
+        let steep = Steep::new(seed).with_uniform_rock();
+        Arc::new(Self::build(seed, steep, KEEP, REACH))
     }
 
     /// The maps of a land with rock layers.
@@ -122,8 +140,8 @@ impl Maps {
     }
 
     /// The one place the maps of a seed are put together.
-    fn build(seed: u64, steep: Steep, keep: [usize; LEVELS], reach: f64) -> Arc<Self> {
-        Arc::new(Self {
+    fn build(seed: u64, steep: Steep, keep: [usize; LEVELS], reach: f64) -> Self {
+        Self {
             seed,
             steep,
             land: LandField::new(seed),
@@ -133,7 +151,9 @@ impl Maps {
             views_opened: AtomicU64::new(0),
             current: RwLock::new(None),
             reach,
-        })
+            #[cfg(any(test, feature = "shared-test-maps"))]
+            computed: None,
+        }
     }
 
     pub fn seed(&self) -> u64 {
@@ -214,7 +234,8 @@ impl Maps {
             .expect("map level 3 keeps the ground only")
     }
 
-    /// Make a region from its parents, no cache involved in the result.
+    /// Make a region from its parents, which are made here first. No cache is
+    /// involved in the result.
     fn compute(&self, key: RegionKey) -> Made {
         let level = key.level as usize;
         let margin = MARGIN[level];
@@ -227,6 +248,30 @@ impl Maps {
                 self.region(level - 1, rx, rz)
             }))
         };
+        // The ground of map level 0 round the window, for the rain shadow of the
+        // water's climate (map level 0 reads its own window).
+        let view0 = (level > 0).then(|| {
+            let (lo, hi) = ground0_area(level, window.blocks());
+            self.view(0, lo, hi)
+        });
+        let compute = || self.compute_from(key, &window, parent.as_ref(), view0.as_ref());
+        #[cfg(any(test, feature = "shared-test-maps"))]
+        if let Some(computed) = &self.computed {
+            return computed.region(key, compute);
+        }
+        compute()
+    }
+
+    /// The region itself, from its parents' nodes and the ground of map level 0:
+    /// a pure function of the key, the seed, the steepness and the reach.
+    fn compute_from(
+        &self,
+        key: RegionKey,
+        window: &Window,
+        parent: Option<&NodeGrid>,
+        view0: Option<&View<'_>>,
+    ) -> Made {
+        let level = key.level as usize;
         let (lo, hi) = window.blocks();
         let near = NearSeas::over(lo, hi);
         let sampler = LandSampler::new(&self.land, &near);
@@ -241,15 +286,7 @@ impl Maps {
                 (window.z0 + window.n as i64 + 2) as f64 * spacing,
             ],
         );
-        // The ground of map level 0 round the window, for the rain shadow of the
-        // water's climate (map level 0 reads its own window).
-        let view0 = (level > 0).then(|| {
-            let (lo, hi) = ground0_area(level, window.blocks());
-            self.view(0, lo, hi)
-        });
-        let ground0 = view0
-            .as_ref()
-            .map(|v| move |x: i32, z: i32| v.ground_lod(x, z));
+        let ground0 = view0.map(|v| move |x: i32, z: i32| v.ground_lod(x, z));
         let wenv = WaterEnv {
             ground0: ground0
                 .as_ref()
@@ -265,8 +302,8 @@ impl Maps {
             near: &steep_near,
             water: Some(&wenv),
         };
-        let g = compute_window(&env, &window, parent.as_ref());
-        let region = cut_region(level, key.rx, key.rz, margin, &g);
+        let g = compute_window(&env, window, parent);
+        let region = cut_region(level, key.rx, key.rz, MARGIN[level], &g);
         // What the finer levels can climb above each node, where a bound needs it
         // (map levels 1 and 2): worked out once, when the region is made.
         let up = if level == 1 || level == 2 {

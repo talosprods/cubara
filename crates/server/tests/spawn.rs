@@ -5,8 +5,11 @@
 //! because spawn raycast down the origin column and took the first solid block
 //! it met, which was a cave floor.
 
+use std::sync::Arc;
+
 use cubara_server::Server;
 use cubara_voxel::FixedVec3;
+use cubara_world::World;
 
 const CAVE_SEED: u64 = 1881928537856268101;
 
@@ -81,10 +84,14 @@ fn spawn_is_on_the_surface_for_many_seeds() {
 
 #[test]
 fn spawn_is_deterministic() {
+    // Each over maps it works out itself.
+    let spawn = |seed| {
+        let mut s = world_with_seed(seed);
+        s.world = Arc::new(World::unshared(seed));
+        s.world_spawn()
+    };
     for seed in [0, 7, CAVE_SEED] {
-        let a = world_with_seed(seed).world_spawn();
-        let b = world_with_seed(seed).world_spawn();
-        assert_eq!(a, b, "seed {seed}");
+        assert_eq!(spawn(seed), spawn(seed), "seed {seed}");
     }
 }
 

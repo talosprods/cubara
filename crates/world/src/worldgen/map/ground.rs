@@ -212,7 +212,7 @@ impl Ground {
 
 /// What the cache holds for one region: the ground always, the rivers (the full
 /// region) for map levels 0 to 2 only.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Made {
     pub ground: Ground,
     pub rivers: Option<Arc<Region>>,

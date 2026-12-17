@@ -17,3 +17,8 @@ log.workspace = true
 hecs.workspace = true
 serde.workspace = true
 ron.workspace = true
+
+[dev-dependencies]
+# The tests of a process compute each map of a seed once between them
+# (`crates/world/src/worldgen/map/computed.rs`); the game is built without it.
+cubara-world = { path = "../world", features = ["shared-test-maps"] }

@@ -641,7 +641,18 @@ pub const fn maps_seed(seed: u64) -> u64 {
 }
 
 impl WorldGen {
+    /// This seed's generator, with maps of its own. In a test those are made
+    /// from what the tests before it have computed
+    /// ([`Maps::for_a_world`](map::maps::Maps::for_a_world)).
     pub fn new(seed: u64) -> Self {
+        Self::with_maps(seed, map::maps::Maps::for_a_world(maps_seed(seed)))
+    }
+
+    /// [`new`](Self::new), and in a test too every map is worked out here: for a
+    /// test of whether the land comes out the same every time (a pinned hash,
+    /// two worlds compared), which a map computed by another test would spare the
+    /// work it judges. In the game the two are the same.
+    pub fn unshared(seed: u64) -> Self {
         Self::with_maps(seed, map::maps::Maps::new(maps_seed(seed)))
     }
 
@@ -2818,13 +2829,13 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            survey(&WorldGen::new(DEFAULT_TEST_SEED)),
-            survey(&WorldGen::new(DEFAULT_TEST_SEED)),
+            survey(&WorldGen::unshared(DEFAULT_TEST_SEED)),
+            survey(&WorldGen::unshared(DEFAULT_TEST_SEED)),
             "the same seed grows the same trees"
         );
         assert_ne!(
-            survey(&WorldGen::new(DEFAULT_TEST_SEED)),
-            survey(&WorldGen::new(0x77EE_5EEE)),
+            survey(&WorldGen::unshared(DEFAULT_TEST_SEED)),
+            survey(&WorldGen::unshared(0x77EE_5EEE)),
             "a different seed grows different ones -- otherwise the seed is not              reaching placement at all"
         );
     }
@@ -5026,7 +5037,7 @@ pub(crate) mod tests {
     /// below, which holds a chunk the sea does not reach.
     #[test]
     fn cross_platform_water_is_bit_identical() {
-        let gen = WorldGen::new(0xC0FFEE);
+        let gen = WorldGen::unshared(0xC0FFEE);
         let blocks = test_blocks();
         let mut hash: u64 = 0xcbf29ce484222325;
         let mut water = 0u32;
@@ -5060,7 +5071,7 @@ pub(crate) mod tests {
         // if it fails because worldgen intentionally changed, recompute and
         // update the constant only after confirming both platforms agree on
         // the new value.
-        let gen = WorldGen::new(0xC0FFEE);
+        let gen = WorldGen::unshared(0xC0FFEE);
         let blocks = test_blocks();
         let chunk = gen.generate([0, 0, 0], 1, blocks);
 
@@ -5182,7 +5193,7 @@ pub(crate) mod tests {
         // `with_ores` is opt-in precisely so that every caller that does not
         // ask for ore -- the save fixture, the determinism harness, every
         // terrain-shape test -- generates exactly what it generated before.
-        let gen = WorldGen::new(0x5EED);
+        let gen = WorldGen::unshared(0x5EED);
         let a = gen.generate([0, 0, 0], 1, test_blocks());
         let b = gen.generate(
             [0, 0, 0],

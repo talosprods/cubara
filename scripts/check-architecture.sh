@@ -79,7 +79,10 @@ done | report "Rule 1" "a non-portable float function (exp, ln, powf, ...) in a 
 # (issues #265 and #412), the same fix upstream used for the same class of
 # loader bug; every GPU test binary includes that one file (`#[path]`), so
 # there is one copy. A second `static` anywhere else still fails here.
-grep -rn --include='*.rs' --exclude='gpu_lifecycle.rs' -E "static +[A-Z_]+ *: *(OnceLock|Mutex|RwLock|LazyLock)|static mut |lazy_static" crates \
+# `crates/world/src/worldgen/map/computed.rs` is excluded by name too: what a
+# test process has computed of the maps, so its tests do not each compute them
+# again. The game is built without that file, which the next check holds.
+grep -rn --include='*.rs' --exclude='gpu_lifecycle.rs' --exclude='computed.rs' -E "static +[A-Z_]+ *: *(OnceLock|Mutex|RwLock|LazyLock)|static mut |lazy_static" crates \
     | report "Rule 2" "global mutable state — pass state in, do not reach for it"
 
 # An `AtomicU64`/`AtomicBool`/etc. held in a `static` is ambient mutable state
@@ -91,6 +94,26 @@ grep -rn --include='*.rs' --exclude='gpu_lifecycle.rs' -E "static +[A-Z_]+ *: *(
 # elsewhere in that file, still fails here).
 grep -rn --include='*.rs' --exclude='gpu_lifecycle.rs' -E "static +[A-Z_]+ *: *(std::sync::atomic::)?Atomic[A-Za-z0-9]+" crates \
     | report "Rule 2" "a static Atomic* — ambient mutable state, pass it in instead"
+
+# The tests' shared maps (`computed.rs`, above) are in no build of the game: the
+# module stands behind its feature, and only a `[dev-dependencies]` switches
+# that on. (Cargo's resolver 2 keeps a dev-dependency's features out of every
+# build without a test, example or bench target.)
+MAPS=crates/world/src/worldgen/map/mod.rs
+[ -f "$MAPS" ] && awk -v want='#[cfg(any(test, feature = "shared-test-maps"))]' '
+    /mod +computed *;/ && above != want { print FILENAME ":" FNR ":" $0 }
+    { above = $0 }
+' "$MAPS" | report "Rule 2" "the tests' shared maps compiled into the game — keep the module behind its feature"
+for manifest in Cargo.toml crates/*/Cargo.toml; do [ -f "$manifest" ] || continue
+    awk '
+        /^\[/ { table = $0 }
+        /^ *#/ { next }
+        /shared-test-maps/ && table != "[dev-dependencies]" \
+            && !(table == "[features]" && /^shared-test-maps = \[\]$/) {
+            print FILENAME ":" FNR ":" $0
+        }
+    ' "$manifest"
+done | report "Rule 2" "the tests' shared maps switched on outside the tests — [dev-dependencies] only"
 
 # ── Rule 3 / 4 — dependency direction, and the sim runs without a GPU ────────
 # Data and simulation crates must not know the GPU exists.
