@@ -3988,35 +3988,39 @@ pub(crate) mod tests {
         }
     }
 
-    /// The rock world's pruned climb gives the bits of the full one, over a river's
-    /// area, and skips a good share of the calls (so the test can tell).
+    /// The pruned climb (the segments in the order of the least they can pull a
+    /// column to, stopping where that reaches the ground it has, and only the
+    /// segments that reach for the channel and the bank) gives the bits of the full
+    /// walk over every segment, on both worlds, over a river's area, taking every
+    /// third column.
     #[test]
-    fn the_pruned_climb_in_the_rock_world_is_the_full_one_to_the_bit() {
+    fn the_pruned_climb_is_the_full_one_to_the_bit() {
         use super::hydro::Near;
-        let gen = worlds().remove(1).1;
-        let line = places::wide_river(&gen, 0.5, 12).expect("a river in the rock world");
-        let (cx, cz) = (line[0][0] as i32, line[0][1] as i32);
-        let mut near = Near::default();
-        let rivers = river_ground::Rivers::over(
-            gen.maps(),
-            &mut near,
-            [cx - 100, cz - 100],
-            [cx + 100, cz + 100],
-            f64::MAX,
-        );
-        let mut wet = 0;
-        for z in (cz - 100..=cz + 100).step_by(3) {
-            for x in (cx - 100..=cx + 100).step_by(3) {
-                let plane = gen.maps().ground(x, z);
-                let (a, b) = (
-                    rivers.column_pruned_or_not(x, z, plane, true),
-                    rivers.column_pruned_or_not(x, z, plane, false),
-                );
-                assert_eq!(a, b, "({x}, {z})");
-                wet += a.is_some_and(|c| c.water.is_some()) as u32;
+        for (name, gen) in worlds() {
+            let line = places::wide_river(&gen, 0.5, 12).expect("a river by rule");
+            let (cx, cz) = (line[0][0] as i32, line[0][1] as i32);
+            let mut near = Near::default();
+            let rivers = river_ground::Rivers::over(
+                gen.maps(),
+                &mut near,
+                [cx - 100, cz - 100],
+                [cx + 100, cz + 100],
+                f64::MAX,
+            );
+            let mut wet = 0;
+            for z in (cz - 100..=cz + 100).step_by(3) {
+                for x in (cx - 100..=cx + 100).step_by(3) {
+                    let plane = gen.maps().ground(x, z);
+                    let (a, b) = (
+                        rivers.column_pruned_or_not(x, z, plane, true),
+                        rivers.column_pruned_or_not(x, z, plane, false),
+                    );
+                    assert_eq!(a, b, "{name}: ({x}, {z})");
+                    wet += a.is_some_and(|c| c.water.is_some()) as u32;
+                }
             }
+            assert!(wet > 50, "{name}: only {wet} wet columns");
         }
-        assert!(wet > 50, "only {wet} wet columns");
     }
 
     #[test]
