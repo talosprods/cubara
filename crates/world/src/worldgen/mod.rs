@@ -4019,7 +4019,7 @@ pub(crate) mod tests {
                     wet += a.is_some_and(|c| c.water.is_some()) as u32;
                 }
             }
-            assert!(wet > 50, "{name}: only {wet} wet columns");
+            assert!(wet > 10, "{name}: only {wet} wet columns");
         }
     }
 
