@@ -206,6 +206,28 @@ impl Reach {
             h_least = h_least.min(s.h.min(s.h - s.g * s.len));
             e0_most = e0_most.max(s.e0);
         }
+        let ord = order
+            .iter()
+            .map(|&k| {
+                let s = &self.segs[idx[k as usize] as usize];
+                Near1 {
+                    x: s.x,
+                    z: s.z,
+                    dx: s.dx,
+                    dz: s.dz,
+                    len: s.len,
+                    hw: s.hw,
+                    low: low_of[k as usize],
+                    h: s.h,
+                    g: s.g,
+                    h_least: s.h.min(s.h - s.g * s.len),
+                    e0: s.e0,
+                    r2: slope[k as usize].0,
+                    ci: slope[k as usize].1,
+                    k,
+                }
+            })
+            .collect();
         Climb {
             sv,
             idx,
@@ -213,6 +235,7 @@ impl Reach {
             low: low_of,
             order,
             reads,
+            ord,
             h_least,
             e0_most,
             last: std::sync::atomic::AtomicU32::new(u32::MAX),
@@ -245,10 +268,32 @@ pub struct Climb {
     /// is bounded by ([`Climb::reach_for`]).
     h_least: f64,
     e0_most: f64,
+    /// What a column's pass over the list reads of each segment, in `order`, side by
+    /// side in memory.
+    ord: Vec<Near1>,
     /// The position in `idx` of the segment that gave the column asked last: where
     /// the next column starts (a speed, never a result: the minimum does not depend
     /// on the order).
     last: std::sync::atomic::AtomicU32,
+}
+
+/// A segment of a [`Climb`] as the pass over the list sees it.
+#[derive(Debug, Clone, Copy)]
+struct Near1 {
+    x: f64,
+    z: f64,
+    dx: f64,
+    dz: f64,
+    len: f64,
+    hw: f64,
+    low: f64,
+    h: f64,
+    g: f64,
+    h_least: f64,
+    e0: f64,
+    r2: f64,
+    ci: f64,
+    k: u32,
 }
 
 impl Climb {
@@ -361,7 +406,6 @@ impl Reach {
         // The height a segment pulls this column to.
         let pulled = |k: u32| -> Option<f64> {
             let (s, a, _, q2, n2, r2, ci) = terms(k);
-            prof(4, 1);
             if n2 > PAD * PAD {
                 return None;
             }
@@ -399,6 +443,7 @@ impl Reach {
                     up = p;
                     best = hint;
                 }
+                prof(4, 1);
             }
             // (In the rock world the climb goes through the layers: no bound here.)
             let reach_of = |up: f64| {
@@ -409,24 +454,53 @@ impl Reach {
                 }
             };
             let mut reach = reach_of(up);
-            for &k in &climb.order {
-                let ceiling = t.min(up);
-                if climb.low[k as usize] >= ceiling {
+            let mut visits = 0u64;
+            for o in &climb.ord {
+                if o.low >= t.min(up) {
                     break;
                 }
-                let (s, _, _, _, n2, _, _) = terms(k);
-                let lim = reach + s.hw;
+                visits += 1;
+                let (px, pz) = (x - o.x, z - o.z);
+                let a = px * o.dx + pz * o.dz;
+                let an = a.clamp(0.0, o.len);
+                let n2 = px * px + pz * pz - a * a + (a - an) * (a - an);
+                let lim = reach + o.hw;
                 if n2 > lim * lim {
                     continue;
                 }
-                if let Some(p) = pulled(k) {
-                    if p < up {
-                        up = p;
-                        best = k;
-                        reach = reach_of(up);
+                let p = if rock.is_none() {
+                    let q2 = (px * px + pz * pz - a * a).max(0.0);
+                    let n2 = q2 + (a - an) * (a - an);
+                    if n2 > PAD * PAD {
+                        continue;
                     }
+                    // What the segment gives at best here, from its lowest point
+                    // and its nearest: not under what is held, so no more of it.
+                    let en = (n2.sqrt() - o.hw).max(0.0);
+                    let rise = BANK_RISE * climb.sv;
+                    if o.h_least + BANK_LIFT + rise * en * en / (en + o.e0) - BOUND_SLACK
+                        >= t.min(up)
+                    {
+                        continue;
+                    }
+                    let b = (a + (o.r2 + q2 * (o.ci - 1.0)).sqrt()).clamp(0.0, o.len);
+                    let e = ((q2 + (a - b) * (a - b)).sqrt() - o.hw).max(0.0);
+                    let cost = BANK_LIFT + rise * e * e / (e + o.e0);
+                    o.h - o.g * b + cost
+                } else {
+                    match pulled(o.k) {
+                        Some(p) => p,
+                        None => continue,
+                    }
+                };
+                prof(4, 1);
+                if p < up {
+                    up = p;
+                    best = o.k;
+                    reach = reach_of(up);
                 }
             }
+            prof(6, visits);
             if best != u32::MAX {
                 climb.last.store(best, Relaxed);
             }
@@ -567,6 +641,8 @@ pub struct Rivers {
     cell0: [i32; 2],
     cells: [usize; 2],
     climbs: Vec<std::sync::OnceLock<Climb>>,
+    /// The same per [`SUB`]-block square, which a column's rule reads: a tighter list.
+    subs: Vec<std::sync::OnceLock<Climb>>,
     /// Segment indices by 128-block bucket of the area plus [`PAD`]: a cell asks the
     /// buckets round it, not every segment of the reach.
     grid: Grid,
@@ -691,6 +767,10 @@ impl Grid {
 /// Blocks per cell of the steepness the climb reads (map level 3's spacing).
 const CELL: i32 = 32;
 
+/// Blocks per square of the lists a column reads, and how many make a [`CELL`].
+const SUB: i32 = 8;
+const SUBS: usize = (CELL / SUB) as usize;
+
 impl Rivers {
     /// The rivers over the columns `[min, max]` (blocks, inclusive), asked of
     /// `near`, which the caller keeps from tile to tile.
@@ -723,6 +803,7 @@ impl Rivers {
                 cell0: [0, 0],
                 cells: [0, 0],
                 climbs: Vec::new(),
+                subs: Vec::new(),
                 grid: Grid::default(),
                 steep: None,
                 highest: 0,
@@ -764,6 +845,9 @@ impl Rivers {
             cell0: c0,
             cells,
             climbs,
+            subs: (0..cells[0] * cells[1] * SUBS * SUBS)
+                .map(|_| std::sync::OnceLock::new())
+                .collect(),
             grid,
             steep: Some(steep),
             plane_max,
@@ -825,20 +909,50 @@ impl Rivers {
     /// The climb of cell `(i, j)` of the area (made when first asked).
     fn climb_of(&self, i: usize, j: usize) -> &Climb {
         self.climbs[j * self.cells[0] + i].get_or_init(|| {
-            let steep = self.maps.steepness();
             let (cx, cz) = (i as i32 + self.cell0[0], j as i32 + self.cell0[1]);
-            let (mx, mz) = (
-                f64::from(cx * CELL) + f64::from(CELL) / 2.0,
-                f64::from(cz * CELL) + f64::from(CELL) / 2.0,
-            );
             let lo = [f64::from(cx * CELL), f64::from(cz * CELL)];
-            let hi = [lo[0] + f64::from(CELL), lo[1] + f64::from(CELL)];
-            let bound = steep.rock().is_none().then_some(self.plane_max);
-            let near = self.steep.as_ref().expect("lines are in reach");
-            let among = self.grid.near(lo, hi);
-            self.reach
-                .climb_among(&among, steep.steep(near, 3, mx, mz, 1.0), lo, hi, bound)
+            self.make_climb(
+                (cx, cz),
+                lo,
+                [lo[0] + f64::from(CELL), lo[1] + f64::from(CELL)],
+            )
         })
+    }
+
+    /// The climb of the [`SUB`]-block square `(i, j)` (counted from the area's first
+    /// cell): the steepness of the cell it stands in, the segments within reach of
+    /// the square alone.
+    fn sub_of(&self, i: usize, j: usize) -> &Climb {
+        self.subs[j * self.cells[0] * SUBS + i].get_or_init(|| {
+            let (cx, cz) = (
+                (i / SUBS) as i32 + self.cell0[0],
+                (j / SUBS) as i32 + self.cell0[1],
+            );
+            let lo = [
+                f64::from(self.cell0[0] * CELL) + (i as i32 * SUB) as f64,
+                f64::from(self.cell0[1] * CELL) + (j as i32 * SUB) as f64,
+            ];
+            self.make_climb(
+                (cx, cz),
+                lo,
+                [lo[0] + f64::from(SUB), lo[1] + f64::from(SUB)],
+            )
+        })
+    }
+
+    /// The climb over the rectangle `[lo, hi]` inside the cell `cell`, read at that
+    /// cell's steepness.
+    fn make_climb(&self, cell: (i32, i32), lo: [f64; 2], hi: [f64; 2]) -> Climb {
+        let steep = self.maps.steepness();
+        let (mx, mz) = (
+            f64::from(cell.0 * CELL) + f64::from(CELL) / 2.0,
+            f64::from(cell.1 * CELL) + f64::from(CELL) / 2.0,
+        );
+        let bound = steep.rock().is_none().then_some(self.plane_max);
+        let near = self.steep.as_ref().expect("lines are in reach");
+        let among = self.grid.near(lo, hi);
+        self.reach
+            .climb_among(&among, steep.steep(near, 3, mx, mz, 1.0), lo, hi, bound)
     }
 
     /// [`wet_cell`](Self::wet_cell) over every segment of the reach: the rule's
@@ -920,11 +1034,8 @@ impl Rivers {
     fn work_out(&self, x: i32, z: i32, plane: i32) -> Option<Blocks> {
         self.worked
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let t = std::time::Instant::now();
-        let r = self.work_out_with(x, z, plane, true);
-        prof(6, t.elapsed().as_nanos() as u64);
         prof(3, 1);
-        r
+        self.work_out_with(x, z, plane, true)
     }
 
     fn work_out_with(&self, x: i32, z: i32, plane: i32, prune: bool) -> Option<Blocks> {
@@ -936,7 +1047,11 @@ impl Rivers {
             i >= 0 && j >= 0 && (i as usize) < self.cells[0] && (j as usize) < self.cells[1],
             "a column outside the area the rivers were asked for"
         );
-        let climb = self.climb_of(i as usize, j as usize);
+        let (si, sj) = (
+            (x.div_euclid(SUB) - self.cell0[0] * SUBS as i32) as usize,
+            (z.div_euclid(SUB) - self.cell0[1] * SUBS as i32) as usize,
+        );
+        let climb = self.sub_of(si, sj);
         let steep = self.maps.steepness();
         let (fx, fz) = (f64::from(x), f64::from(z));
         let t = f64::from(plane) / 256.0;
