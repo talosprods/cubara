@@ -17,8 +17,10 @@
 // tile fields carry the face's extent at every corner, and the corner bits
 // say which side of **the face** the corner is on (read off where it stands
 // in the mesher's quad, so the watertight pass's seal directions and splits
-// of issue #469 never reach here) -- and word 3 is the rise in whole blocks,
-// nothing else. Only tops that rise have a copy; a face that does not, and a
+// of issue #469 never reach here) -- and word 3 is the rise in whole blocks
+// and, in its upper half, the texture layer the walls wear: the side of the
+// block whose top it is, as the risers of what replaces the node
+// (`cubara_voxel::WallLayers`). Only tops that rise have a copy; a face that does not, and a
 // face that is not a top, is drawn nowhere.
 //
 // Each top that rises is drawn three times, **once by each of three
@@ -122,8 +124,10 @@ fn cover_vertex(in: VsIn, part: u32) -> VsOut {
     out.shade = 1.0;
 
     let node_index = in.packed2 & 0xFFFFu;
-    // Word 3 of a cover vertex is its face's rise, in whole blocks.
-    let lift = f32(in.packed3) * node_late[node_index];
+    // Word 3 of a cover vertex: its face's rise, in whole blocks, and the
+    // layer of its walls.
+    let lift = f32(in.packed3 & 0xFFFFu) * node_late[node_index];
+    let wall_layer = in.packed3 >> 16u;
     if (lift <= 0.0) {
         return out;
     }
@@ -216,7 +220,7 @@ fn cover_vertex(in: VsIn, part: u32) -> VsOut {
     out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
     out.normal = n;
     out.uv = uv;
-    out.layer = tex_layer;
+    out.layer = select(wall_layer, tex_layer, part == 0u);
     out.world_pos = world_pos;
     out.shade = shade;
     return out;
