@@ -30,9 +30,9 @@ fn main() {
     println!("{} canyons touch the area", table.len());
     for (k, c) in table.iter().enumerate() {
         println!(
-            "{k}: {} start ({:.0}, {:.0}) end ({:.0}, {:.0}) length {:.0} depth {:.0} floor half {:.1} rim to rim {:.0} floor {:.0} land {:.0}",
+            "{k}: {} start ({:.0}, {:.0}) end ({:.0}, {:.0}) length {:.0} depth {:.0} floor half {:.1} rim to rim {:.0} floor {:.0} land {:.0} top {:.0}",
             if c.narrow { "narrow" } else { "wide" },
-            c.start[0], c.start[1], c.end[0], c.end[1], c.length, c.depth, c.half_floor, c.rim_to_rim, c.floor_mid, c.land_mid
+            c.start[0], c.start[1], c.end[0], c.end[1], c.length, c.depth, c.half_floor, c.rim_to_rim, c.floor_mid, c.land_mid, c.top
         );
     }
     if let Some(k) = std::env::var("CANYON")
@@ -177,6 +177,16 @@ fn main() {
             [(cx - 1200.0) as i32 - 8, (cz - 1200.0) as i32 - 8],
             [(cx + 1200.0) as i32 + 8, (cz + 1200.0) as i32 + 8],
         );
+        let zoom_top = maps
+            .canyon_table(lo, hi)
+            .iter()
+            .min_by(|a, b| {
+                let d = |c: &cubara_world::map::canyon::Summary| {
+                    (c.points[2][0] - cx).hypot(c.points[2][1] - cz)
+                };
+                d(a).total_cmp(&d(b))
+            })
+            .map_or(0.0, |c| c.top);
         let view = maps.view(3, lo, hi);
         let tile = view.tile(lo, hi);
         let h =
@@ -188,7 +198,7 @@ fn main() {
                 let shade = (0.62 + (h(i, j) - h(i + 1, j + 1)) / 5.0).clamp(0.25, 1.3);
                 let (x, z) = (f64::from(lo[0] + 8 + 2 * i), f64::from(lo[1] + 8 + 2 * j));
                 let col = if maps.canyon_bare(x, z, g) {
-                    cubara_world::map::canyon::layer_colour(g)
+                    cubara_world::map::canyon::layer_colour(zoom_top, g)
                 } else {
                     [0.36, 0.52, 0.28]
                 };

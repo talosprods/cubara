@@ -17,7 +17,6 @@
 use super::gradient::gradient_noise;
 use super::hashing::{hash, hi01, lo01};
 use super::maps::Maps;
-use super::rock::Stack;
 
 /// Blocks of a cell of the world the canyons are decided in.
 const CELL: f64 = 20_000.0;
@@ -31,33 +30,46 @@ const STEP: f64 = 256.0;
 const COAST: f64 = 1500.0;
 /// The land in the middle of a canyon must be at least this over the sea.
 const MIN_MIDDLE: f64 = 260.0;
-/// The rock of the world, from the sea up, repeating every [`PERIOD`] blocks:
-/// `(thickness, hard, sRGB colour)`. The wall climbs fast in a hard layer and
-/// slowly in a soft one, so cliffs and benches stand at the same heights on
-/// both walls and in every canyon; the pictures paint them in these colours.
-pub const LAYERS: [(f64, bool, [f32; 3]); 8] = [
-    (14.0, false, [0.60, 0.62, 0.52]),
-    (34.0, true, [0.78, 0.42, 0.30]),
-    (16.0, false, [0.58, 0.30, 0.24]),
-    (22.0, true, [0.88, 0.57, 0.36]),
-    (12.0, false, [0.55, 0.36, 0.30]),
-    (28.0, true, [0.93, 0.82, 0.64]),
-    (14.0, false, [0.76, 0.60, 0.43]),
-    (20.0, true, [0.86, 0.79, 0.68]),
+/// The rock of a canyon, counted from the top down (no repeat): `(thickness,
+/// sRGB colour)`, hard and soft by turns, hard first; everything under the
+/// last is one hard rock. The wall climbs fast in a hard layer and slowly in a
+/// soft one; the pictures paint the layers in these colours.
+pub const LAYERS: [(f64, [f32; 3]); 14] = [
+    (26.0, [0.83, 0.78, 0.68]),
+    (18.0, [0.72, 0.60, 0.45]),
+    (34.0, [0.90, 0.80, 0.62]),
+    (24.0, [0.55, 0.27, 0.20]),
+    (16.0, [0.68, 0.36, 0.25]),
+    (12.0, [0.58, 0.30, 0.22]),
+    (20.0, [0.70, 0.38, 0.26]),
+    (12.0, [0.56, 0.29, 0.22]),
+    (58.0, [0.74, 0.39, 0.27]),
+    (14.0, [0.62, 0.50, 0.40]),
+    (22.0, [0.64, 0.55, 0.44]),
+    (34.0, [0.57, 0.50, 0.40]),
+    (20.0, [0.50, 0.36, 0.27]),
+    (1e9, [0.32, 0.29, 0.30]),
 ];
-/// Blocks one turn of [`LAYERS`] is thick.
-pub const PERIOD: f64 = 160.0;
 
-/// The colour of the rock at a height over the sea.
-pub fn layer_colour(h: f64) -> [f32; 3] {
-    let mut at = h.rem_euclid(PERIOD);
-    for (t, _, c) in LAYERS {
-        if at < t {
-            return c;
+/// The layer at `depth` blocks under the canyon's top, and whether it is hard.
+fn layer_of(depth: f64) -> usize {
+    let mut acc = 0.0;
+    for (k, (t, _)) in LAYERS.iter().enumerate() {
+        acc += t;
+        if depth < acc {
+            return k;
         }
-        at -= t;
     }
-    LAYERS[0].2
+    LAYERS.len() - 1
+}
+
+fn is_hard(k: usize) -> bool {
+    k % 2 == 0 || k == LAYERS.len() - 1
+}
+
+/// The colour of the rock at a height over the sea under a canyon's `top`.
+pub fn layer_colour(top: f64, h: f64) -> [f32; 3] {
+    LAYERS[layer_of(top - h)].1
 }
 
 /// A floor stays this far over the sea.
@@ -82,6 +94,8 @@ pub struct Canyon {
     /// The smoothed land there, to take the floor's bumps against.
     land: Vec<f64>,
     key: u64,
+    /// The smoothed land at the middle, rounded: where the layers count from.
+    pub top: f64,
     min: [f64; 2],
     max: [f64; 2],
 }
@@ -240,6 +254,7 @@ pub(super) fn make(maps: &Maps, ci: i64, cj: i64) -> Option<Canyon> {
             };
             floor.push(cur.max(DRY));
         }
+        let land_top = land[n / 2].round();
         let c = Canyon {
             start: [sx, sz],
             dir: [ux, uz],
@@ -253,6 +268,7 @@ pub(super) fn make(maps: &Maps, ci: i64, cj: i64) -> Option<Canyon> {
             floor,
             land,
             key,
+            top: land_top,
             min: [0.0; 2],
             max: [0.0; 2],
         };
@@ -279,6 +295,7 @@ pub struct Summary {
     pub rim_to_rim: f64,
     pub floor_mid: f64,
     pub land_mid: f64,
+    pub top: f64,
     /// `(x, z, floor)` of the bent line at a fifth, a third, ... of its length.
     pub points: Vec<[f64; 4]>,
     pub wall_w: f64,
@@ -304,6 +321,7 @@ impl Canyon {
             wall_w: self.w,
             floor_mid: self.floor[self.floor.len() / 2],
             land_mid: self.land[self.land.len() / 2],
+            top: self.top,
             points: [0.2, 0.35, 0.5, 0.65, 0.8, 0.95]
                 .iter()
                 .map(|t| {
@@ -362,14 +380,8 @@ impl Canyon {
     /// sea at a column in it. It swings slowly inside the floor's width, 8 to 14
     /// blocks wide in the wide kind and 5 to 8 in the gorge; its surface is one
     /// block under the floor and falls with it.
-    pub fn river(&self, seed: u64, x: f64, z: f64) -> Option<(i32, i32)> {
-        if x < self.min[0] || x > self.max[0] || z < self.min[1] || z > self.max[1] {
-            return None;
-        }
-        let (along, d) = self.frame(seed, x, z);
-        if !(0.0..=self.len).contains(&along) || d.abs() > self.half {
-            return None;
-        }
+    /// Where the river swings to and how wide it is at `along`.
+    fn river_line(&self, seed: u64, along: f64) -> (f64, f64) {
         let s = seed.wrapping_add(self.key & 0xffff);
         let rw = if self.narrow {
             2.5 + 1.5 * lo01(self.key >> 8)
@@ -378,6 +390,18 @@ impl Canyon {
         };
         let swing =
             (self.half - rw - 1.0).max(0.0) * 0.8 * gradient_noise(s + 9221, along / 420.0, 3.3);
+        (swing, rw)
+    }
+
+    pub fn river(&self, seed: u64, x: f64, z: f64) -> Option<(i32, i32)> {
+        if x < self.min[0] || x > self.max[0] || z < self.min[1] || z > self.max[1] {
+            return None;
+        }
+        let (along, d) = self.frame(seed, x, z);
+        if !(0.0..=self.len).contains(&along) || d.abs() > self.half {
+            return None;
+        }
+        let (swing, rw) = self.river_line(seed, along);
         if (d - swing).abs() >= rw {
             return None;
         }
@@ -426,11 +450,65 @@ impl Canyon {
         self.land.iter().fold(f64::MIN, |a, &b| a.max(b))
     }
 
-    /// The ground at a column with this canyon in it, and whether it is bare
-    /// rock: `None` where the canyon changes nothing. The natural ground is
-    /// pulled toward the smoothed land (a flat top), then the lower of that
-    /// and the canyon's wall is the ground.
-    pub fn apply(&self, seed: u64, x: f64, z: f64, natural: f64) -> Option<(f64, bool)> {
+    /// The height boulders lift the ground by at a column: fallen rock at the
+    /// foot of the cliffs. Cells of 9 blocks, each with a hashed centre and a
+    /// radius of 1.5 to 4; the ground rises by `sqrt(r*r - dist*dist)`. A cell
+    /// holds one with chance 0.22 in the upper half of a soft layer right under
+    /// a hard one and on the outer 20 blocks of the floor, 0.05 in the rest of
+    /// the soft layers, never on a hard layer. A column looks at the 9 cells
+    /// round it.
+    fn boulders(&self, seed: u64, s: u64, x: f64, z: f64) -> f64 {
+        const CELL9: f64 = 9.0;
+        let (ci, cj) = ((x / CELL9).floor() as i64, (z / CELL9).floor() as i64);
+        let mut bump = 0.0f64;
+        for dj in -1..=1 {
+            for di in -1..=1 {
+                let (i, j) = (ci + di, cj + dj);
+                let h = hash(s + 9300, i, j);
+                let u = lo01(h);
+                if u >= 0.22 {
+                    continue;
+                }
+                let h2 = hash(s + 9301, i, j);
+                let r = 1.5 + 2.5 * hi01(h);
+                let cx = (i as f64 + 0.15 + 0.7 * lo01(h2)) * CELL9;
+                let cz = (j as f64 + 0.15 + 0.7 * hi01(h2)) * CELL9;
+                let d2 = (x - cx) * (x - cx) + (z - cz) * (z - cz);
+                if d2 >= r * r {
+                    continue;
+                }
+                let (along, d) = self.frame(seed, cx, cz);
+                if !(0.0..=self.len).contains(&along) {
+                    continue;
+                }
+                let a0 = d.abs() - self.half;
+                // None over the river, nor within 3 blocks of it.
+                let (swing, rw) = self.river_line(seed, along);
+                if (d - swing).abs() < rw + 3.0 + r {
+                    continue;
+                }
+                let ok = if a0 <= 0.0 {
+                    a0 > -20.0
+                } else if a0 < 2.9 * self.w + 50.0 {
+                    let floor = Self::at(&self.floor, along);
+                    let c = self.climb(floor, a0);
+                    !c.hard && (c.offset > c.thick / 2.0 || u < 0.05)
+                } else {
+                    false
+                };
+                if ok {
+                    bump = bump.max((r * r - d2).sqrt());
+                }
+            }
+        }
+        bump
+    }
+
+    /// The ground at a column with this canyon in it, and what covers it: `None`
+    /// where the canyon changes nothing. The natural ground is pulled toward the
+    /// smoothed land (a flat top), then the lower of that and the canyon's wall
+    /// is the ground.
+    pub fn apply(&self, seed: u64, x: f64, z: f64, natural: f64) -> Option<(f64, Cover)> {
         if x < self.min[0] || x > self.max[0] || z < self.min[1] || z > self.max[1] {
             return None;
         }
@@ -440,15 +518,7 @@ impl Canyon {
             return None;
         }
         let a0 = d.abs() - self.half;
-        // The flat top: 0.75 of the way to the smoothed land inside and up to the
-        // rim, fading over 600 blocks beyond it and over 300 past both ends.
-        let across = if a0 <= w {
-            1.0
-        } else {
-            1.0 - smooth((a0 - w) / 600.0)
-        };
-        let ends = smooth((along + 300.0) / 300.0).min(smooth((len + 300.0 - along) / 300.0));
-        let p = 0.75 * across * ends;
+        let p = self.pull(along, a0).0;
         let land = Self::at(&self.land, along);
         let top = natural + p * (land - natural);
         let s = seed.wrapping_add(self.key & 0xffff);
@@ -465,57 +535,104 @@ impl Canyon {
             let side = (1.0 - 3.0 * n.abs()).max(0.0);
             let n_wide = gradient_noise(s + 9211, x / 130.0, z / 130.0);
             let n_fine = gradient_noise(s + 9212, x / 27.0, z / 27.0);
-            let a = a0 * (1.0 - 0.65 * side * side)
+            let mut a = a0 * (1.0 - 0.65 * side * side)
                 + smooth(a0 / 40.0) * (0.16 * w * n_wide + 5.0 * n_fine);
+            // The edge of the flat top is notched, not one smooth line.
+            if a > 0.8 * w {
+                a += 4.0 * gradient_noise(s + 9251, x / 11.0, z / 11.0);
+            }
             if a <= 0.0 {
                 cut = floor + 0.05 * (natural - land);
+                // The floor is grass; rock beside the river and in patches.
+                let (swing, rw) = self.river_line(seed, along);
+                bare = ((d - swing).abs() - rw < 4.0)
+                    || gradient_noise(s + 9243, x / 29.0, z / 29.0) < -0.1;
             } else {
-                let (h, hard, offset) = climb(floor, a, self.hard, self.soft);
-                cut = h;
+                let c = self.climb(floor, a);
+                cut = c.height;
                 // Bare rock; soft layers wear a strip of green on the first 3
                 // blocks over a hard layer, and single tufts.
-                bare = hard
-                    || !((offset < 3.0 && gradient_noise(s + 9241, x / 37.0, z / 37.0) > -0.1)
+                bare = c.hard
+                    || !((c.offset < 3.0 && gradient_noise(s + 9241, x / 37.0, z / 37.0) > -0.1)
                         || gradient_noise(s + 9242, x / 9.0, z / 9.0) > 0.45);
+            }
+            let bump = self.boulders(seed, s, x, z);
+            if bump > 0.0 {
+                cut += bump;
+                bare = true;
             }
         }
         if cut >= top && p <= 0.0 {
             return None;
         }
-        Some((top.min(cut), bare && cut < top))
+        let cover = if cut >= top {
+            Cover::Natural
+        } else if bare {
+            Cover::Bare
+        } else {
+            Cover::Grass
+        };
+        Some((top.min(cut), cover))
     }
+
+    fn climb(&self, from: f64, run: f64) -> Climb {
+        climb(self.top, from, run, self.hard, self.soft)
+    }
+}
+
+/// What covers the ground of a column a canyon has a say in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cover {
+    /// The natural ground's own blocks (the flat top).
+    Natural,
+    /// One grass block straight on rock: no soil in a canyon.
+    Grass,
+    /// Rock from the top block down.
+    Bare,
+}
+
+/// Where a walk up a wall ended.
+struct Climb {
+    height: f64,
+    hard: bool,
+    /// Height over the bottom of the layer it ended in.
+    offset: f64,
+    thick: f64,
 }
 
 /// Walk outward over `run` blocks from the wall's foot at `from` (over the sea):
 /// in a hard layer the height rises `hard` blocks a block, in a soft one
-/// `soft`, layer after layer by absolute height. Returns the height and whether
-/// the walk ends in a hard layer.
-fn climb(from: f64, run: f64, hard: f64, soft: f64) -> (f64, bool, f64) {
+/// `soft`, layer after layer, the layers counted down from `top`.
+fn climb(top: f64, from: f64, run: f64, hard: f64, soft: f64) -> Climb {
     let (mut h, mut left) = (from, run);
-    for _ in 0..400 {
-        let base = (h / PERIOD).floor() * PERIOD;
-        let mut at = h - base;
-        let mut acc = 0.0;
-        let mut found = None;
-        for (k, (t, _, _)) in LAYERS.iter().enumerate() {
-            if at < acc + t {
-                found = Some((k, acc + t));
-                break;
-            }
-            acc += t;
-        }
-        let (k, top) = found.unwrap_or((0, PERIOD));
+    for _ in 0..40 {
+        let k = layer_of(top - h);
+        let upper = if k == 0 {
+            f64::INFINITY
+        } else {
+            top - LAYERS[..k].iter().map(|l| l.0).sum::<f64>()
+        };
         let thick = LAYERS[k].0;
-        at = base + top;
-        let is_hard = LAYERS[k].1;
-        let slope = if is_hard { hard } else { soft };
-        let need = (at - h) / slope;
+        let lower = upper - thick;
+        let hard_here = is_hard(k);
+        let slope = if hard_here { hard } else { soft };
+        let need = (upper - h) / slope;
         if left <= need {
             let end = h + left * slope;
-            return (end, is_hard, thick - (base + top - end));
+            return Climb {
+                height: end,
+                hard: hard_here,
+                offset: end - lower,
+                thick,
+            };
         }
         left -= need;
-        h = at + 1e-6;
+        h = upper + 1e-6;
     }
-    (h, false, 0.0)
+    Climb {
+        height: h,
+        hard: true,
+        offset: 0.0,
+        thick: 1.0,
+    }
 }

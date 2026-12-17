@@ -184,7 +184,10 @@ impl Maps {
     pub fn canyon_bare(&self, x: f64, z: f64, g: f64) -> bool {
         self.canyons_near([x as i32, z as i32], [x as i32, z as i32])
             .iter()
-            .any(|c| c.apply(self.seed, x, z, g).is_some_and(|(_, b)| b))
+            .any(|c| {
+                c.apply(self.seed, x, z, g)
+                    .is_some_and(|(_, b)| b == super::canyon::Cover::Bare)
+            })
     }
 
     pub fn seed(&self) -> u64 {
