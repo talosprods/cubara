@@ -80,7 +80,7 @@ const CANYON_RGB = array<vec3<f32>, 14>(
     vec3<f32>(0.74, 0.39, 0.27),
     vec3<f32>(0.62, 0.50, 0.40),
     vec3<f32>(0.64, 0.55, 0.44),
-    vec3<f32>(0.50, 0.52, 0.42),
+    vec3<f32>(0.57, 0.50, 0.40),
     vec3<f32>(0.50, 0.36, 0.27),
     vec3<f32>(0.32, 0.29, 0.30),
 );
@@ -100,5 +100,6 @@ fn canyon_paint(wy: f32, tex: vec3<f32>) -> vec3<f32> {
         }
     }
     let lin = pow(rgb[k], vec3<f32>(2.2));
-    return lin * tex / 0.22;
+    // The stone's speckle at half strength.
+    return lin * mix(vec3<f32>(0.22), tex, 0.5) / 0.22;
 }

@@ -46,7 +46,7 @@ pub const LAYERS: [(f64, [f32; 3]); 14] = [
     (58.0, [0.74, 0.39, 0.27]),
     (14.0, [0.62, 0.50, 0.40]),
     (22.0, [0.64, 0.55, 0.44]),
-    (34.0, [0.50, 0.52, 0.42]),
+    (34.0, [0.57, 0.50, 0.40]),
     (20.0, [0.50, 0.36, 0.27]),
     (1e9, [0.32, 0.29, 0.30]),
 ];
@@ -467,6 +467,11 @@ impl Canyon {
                     continue;
                 }
                 let a0 = d.abs() - self.half;
+                // None over the river, nor within 3 blocks of it.
+                let (swing, rw) = self.river_line(seed, along);
+                if (d - swing).abs() < rw + 3.0 + r {
+                    continue;
+                }
                 let ok = if a0 <= 0.0 {
                     a0 > -20.0
                 } else if a0 < 2.9 * self.w + 50.0 {
