@@ -96,7 +96,7 @@ fn smooth(x: f64) -> f64 {
 pub(super) fn make(maps: &Maps, ci: i64, cj: i64) -> Option<Canyon> {
     let seed = maps.seed();
     let h = hash(seed + SALT, ci, cj);
-    if lo01(h) >= 0.5 {
+    if lo01(h) >= 0.45 {
         return None;
     }
     let mut best: Option<(f64, Canyon)> = None;
@@ -124,6 +124,7 @@ pub(super) fn make(maps: &Maps, ci: i64, cj: i64) -> Option<Canyon> {
         let mut ground = Vec::with_capacity(n);
         let mut ok = true;
         let key = at(11);
+        let (mut rough, mut rough_n) = (0.0f64, 0.0f64);
         for s in 0..n {
             // The line as it runs: bent, so the land is read where the canyon is.
             let (x, z) = centre(seed, key, [sx, sz], [ux, uz], STEP * s as f64);
@@ -140,6 +141,12 @@ pub(super) fn make(maps: &Maps, ci: i64, cj: i64) -> Option<Canyon> {
                     if view.land_at(px, pz) <= 0.0 {
                         ok = false;
                     }
+                    // How rough the land is to both sides, 300 and 600 out.
+                    for off in [300.0, 600.0] {
+                        let (qx, qz) = (x - uz * off * sign, z + ux * off * sign);
+                        rough += (view.plain_parts(qx, qz).0 - g).abs();
+                        rough_n += 1.0;
+                    }
                 }
             }
         }
@@ -149,7 +156,8 @@ pub(super) fn make(maps: &Maps, ci: i64, cj: i64) -> Option<Canyon> {
         let mean = ground.iter().sum::<f64>() / n as f64;
         // A line whose land falls at its far end opens into the lower land.
         let fall = (ground[0] - ground[n - 1]).max(0.0);
-        let score = mean + 0.5 * fall;
+        // High land, flat to both sides: the rim has to read.
+        let score = mean + 0.5 * fall - 2.0 * rough / rough_n.max(1.0);
         if best.as_ref().is_some_and(|(b, _)| *b >= score) {
             continue;
         }
@@ -292,6 +300,44 @@ impl Canyon {
         table[i] * (1.0 - u) + table[j] * u
     }
 
+    /// The canyon's own river on its floor: `(bed, water top)` in blocks over the
+    /// sea at a column in it. It swings slowly inside the floor's width, 8 to 14
+    /// blocks wide in the wide kind and 5 to 8 in the gorge; its surface is one
+    /// block under the floor and falls with it.
+    pub fn river(&self, seed: u64, x: f64, z: f64) -> Option<(i32, i32)> {
+        if x < self.min[0] || x > self.max[0] || z < self.min[1] || z > self.max[1] {
+            return None;
+        }
+        let (along, d) = self.frame(seed, x, z);
+        if !(0.0..=self.len).contains(&along) || d.abs() > self.half {
+            return None;
+        }
+        let s = seed.wrapping_add(self.key & 0xffff);
+        let rw = if self.narrow {
+            2.5 + 1.5 * lo01(self.key >> 8)
+        } else {
+            4.0 + 3.0 * lo01(self.key >> 8)
+        };
+        let swing =
+            (self.half - rw - 1.0).max(0.0) * 0.8 * gradient_noise(s + 9221, along / 420.0, 3.3);
+        if (d - swing).abs() >= rw {
+            return None;
+        }
+        let f = Self::at(&self.floor, along).floor() as i32;
+        Some((f - 3, f - 1))
+    }
+
+    /// Whether the canyon lowers the ground at the column: between its rims
+    /// (the wall's whole reach, the floor and the rubble).
+    pub fn covers(&self, seed: u64, x: f64, z: f64) -> bool {
+        if x < self.min[0] || x > self.max[0] || z < self.min[1] || z > self.max[1] {
+            return false;
+        }
+        let (along, d) = self.frame(seed, x, z);
+        (-50.0..=self.len + 50.0).contains(&along)
+            && d.abs() < self.half + self.rubble + self.depth / (self.grade / 1.3)
+    }
+
     /// The canyon's height at a column (blocks over the sea), if the column is
     /// in its reach; the caller takes the lower of this and the natural ground.
     pub(super) fn ground(
@@ -346,26 +392,32 @@ impl Canyon {
     }
 }
 
-/// The climb of a wall in layers of 40 to 70 blocks, each of a hardness of its
-/// own (a hash of its number over absolute height, so the benches line up
-/// across the canyon and from one canyon to the next): a hard layer climbs
-/// steeply, a soft one is a bench. `cost` is the distance walked outward, the
-/// mean climb per block of it is `grade`. Where the rock layers are off.
+/// The climb of a wall in terraces, on the heights themselves so the benches
+/// stand at the same heights on both sides and from one canyon to the next:
+/// every `PITCH` blocks of height a cliff of 24 to 42 (the lowest steepest),
+/// then a gentle bench of the rest, 8 to 26 of height at the wall's own grade
+/// (13 to 45 blocks wide). Where the rock layers are off. `cost` is the
+/// distance walked outward; the result is the height gained.
 fn terraced(key: u64, from: f64, cost: f64, grade: f64) -> f64 {
-    const T: f64 = 48.0;
+    const PITCH: f64 = 50.0;
     let (mut h, mut c) = (from, cost);
-    for _ in 0..64 {
-        let n = (h / T).floor();
-        let u = lo01(hash(key >> 20, n as i64, 7));
-        let hard = grade * (0.12 + 2.2 * u) / 1.22;
-        let top = (n + 1.0) * T;
-        let need = (top - h) / hard;
+    for _ in 0..200 {
+        let n = (h / PITCH).floor();
+        let cliff = 24.0 + 18.0 * lo01(hash(key >> 20, n as i64, 7));
+        let u = h - n * PITCH;
+        let layers_up = ((h - from) / PITCH).floor();
+        let (end, slope) = if u < cliff {
+            (n * PITCH + cliff, (3.0 - 0.2 * layers_up).max(1.8))
+        } else {
+            ((n + 1.0) * PITCH, grade.max(0.3))
+        };
+        let need = (end - h) / slope;
         if c <= need {
-            h += c * hard;
+            h += c * slope;
             break;
         }
         c -= need;
-        h = top;
+        h = end;
     }
     h - from
 }

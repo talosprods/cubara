@@ -15,8 +15,8 @@ use cubara_voxel::{
 use crate::noise::{fbm2, fbm3, ridged2};
 
 mod caves;
-mod cracks;
 pub mod climate;
+mod cracks;
 pub mod eyes;
 pub mod hydro;
 pub mod map;
@@ -727,6 +727,9 @@ pub struct WorldGen {
     /// Set with `tile`: the cracks within reach of its area, asked once; empty
     /// where none runs, and then a column pays nothing for them.
     cracks: Option<std::sync::Arc<cracks::Cracks>>,
+    /// Set with `tile`: the canyons that touch its area (the map's rivers do
+    /// nothing between a canyon's rims, canyon trial).
+    canyons: Option<std::sync::Arc<Vec<std::sync::Arc<map::canyon::Canyon>>>>,
     /// The scratch the single-column path asks the river lines with: kept, so
     /// that a walk along a river costs a scan (a speed, never a result).
     scratch: std::sync::Arc<Scratch>,
@@ -784,6 +787,7 @@ impl WorldGen {
             tile: None,
             rivers: None,
             cracks: None,
+            canyons: None,
             scratch: Default::default(),
         }
     }
@@ -815,6 +819,7 @@ impl WorldGen {
             tile: None,
             rivers: None,
             cracks: None,
+            canyons: None,
             scratch: self.scratch.clone(),
         }
     }
@@ -845,7 +850,13 @@ impl WorldGen {
         );
         let tile = view.tile(min, max);
         let rivers = self.with_near(|near| {
-            river_ground::Rivers::over(&self.maps, near, min, max, f64::from(tile.max_ground()) / 256.0)
+            river_ground::Rivers::over(
+                &self.maps,
+                near,
+                min,
+                max,
+                f64::from(tile.max_ground()) / 256.0,
+            )
         });
         WorldGen {
             seed: self.seed,
@@ -853,7 +864,8 @@ impl WorldGen {
             lod: None,
             tile: Some(std::sync::Arc::new(tile)),
             rivers: Some(std::sync::Arc::new(rivers)),
-            cracks: Some(std::sync::Arc::new(cracks::Cracks::over(self.seed, min, max))),
+            cracks: None,
+            canyons: Some(std::sync::Arc::new(self.maps.canyons_near(min, max))),
             scratch: self.scratch.clone(),
         }
     }
@@ -893,19 +905,37 @@ impl WorldGen {
     /// under the sea. The tile and the single column both end here, so a column
     /// is the same whichever asked.
     pub(crate) fn ground_at(&self, x: i32, z: i32) -> Ground {
-        let ground = self.ground_before_cracks(x, z);
-        // The far quads wider than a tile's lattice leave cracks out, as they
-        // leave out the rivers; water is no crack's, and the sea is not
-        // cut.
-        if self.lod.is_some() || ground.water.is_some() || ground.surface < SEA_LEVEL + cracks::ABOVE_SEA {
-            return ground;
+        // (No small cracks in this branch: the canyons are the map's ground.)
+        self.ground_before_cracks(x, z)
+    }
+
+    /// A canyon's own river at `(x, z)`: `(bed, water top)` over the sea.
+    fn canyon_river(&self, x: i32, z: i32) -> Option<(i32, i32)> {
+        let (fx, fz) = (f64::from(x), f64::from(z));
+        match &self.canyons {
+            Some(list) => list.iter().find_map(|c| c.river(self.seed, fx, fz)),
+            None => self
+                .maps
+                .canyons_near([x, z], [x, z])
+                .iter()
+                .find_map(|c| c.river(self.seed, fx, fz)),
         }
-        let near = || self.river_near(x, z);
-        let floor = match self.cracks.as_ref().filter(|c| c.contains(x, z)) {
-            Some(c) => c.floor(x, z, ground.surface, &near),
-            None => cracks::Cracks::over(self.seed, [x, z], [x, z]).floor(x, z, ground.surface, &near),
-        };
-        Ground { floor, ..ground }
+    }
+
+    /// Whether a canyon lowers the ground at `(x, z)` (between its rims).
+    fn in_canyon(&self, x: i32, z: i32) -> bool {
+        if self.lod.is_some() {
+            return false;
+        }
+        let (fx, fz) = (f64::from(x), f64::from(z));
+        match &self.canyons {
+            Some(list) => list.iter().any(|c| c.covers(self.seed, fx, fz)),
+            None => self
+                .maps
+                .canyons_near([x, z], [x, z])
+                .iter()
+                .any(|c| c.covers(self.seed, fx, fz)),
+        }
     }
 
     /// Whether `(x, z)` lies in a crack or within `margin` blocks of one
@@ -915,9 +945,18 @@ impl WorldGen {
         if self.lod.is_some() {
             return false;
         }
-        match self.cracks.as_ref().filter(|c| c.contains(x - margin, z - margin) && c.contains(x + margin, z + margin)) {
+        match self
+            .cracks
+            .as_ref()
+            .filter(|c| c.contains(x - margin, z - margin) && c.contains(x + margin, z + margin))
+        {
             Some(c) => c.near(x, z, margin),
-            None => cracks::Cracks::over(self.seed, [x - margin, z - margin], [x + margin, z + margin]).near(x, z, margin),
+            None => cracks::Cracks::over(
+                self.seed,
+                [x - margin, z - margin],
+                [x + margin, z + margin],
+            )
+            .near(x, z, margin),
         }
     }
 
@@ -936,7 +975,15 @@ impl WorldGen {
         match self.rivers.as_ref().filter(|r| r.contains(x, z)) {
             Some(r) => r.near(x, z, plane),
             None => self
-                .with_near(|near| river_ground::Rivers::over(&self.maps, near, [x, z], [x, z], f64::from(plane) / 256.0))
+                .with_near(|near| {
+                    river_ground::Rivers::over(
+                        &self.maps,
+                        near,
+                        [x, z],
+                        [x, z],
+                        f64::from(plane) / 256.0,
+                    )
+                })
                 .near(x, z, plane),
         }
     }
@@ -952,7 +999,19 @@ impl WorldGen {
             },
             (None, None) => (self.maps.ground(x, z), false),
         };
-        let river = if self.lod.is_some() {
+        if self.lod.is_none() {
+            if let Some((bed, top)) = self.canyon_river(x, z) {
+                return Ground {
+                    surface: SEA_LEVEL + bed,
+                    floor: SEA_LEVEL + bed,
+                    water: Some(SEA_LEVEL + top),
+                    fill16: 16,
+                    flow: 0,
+                    dry_bed: false,
+                };
+            }
+        }
+        let river = if self.lod.is_some() || self.in_canyon(x, z) {
             // (The far quads wider than a tile's lattice: the river is theirs to
             // draw, #355; the join at q <= 16 is the tile's.)
             None
@@ -961,7 +1020,15 @@ impl WorldGen {
         } else if plane < 0 {
             None
         } else {
-            let rivers = self.with_near(|near| river_ground::Rivers::over(&self.maps, near, [x, z], [x, z], f64::from(plane) / 256.0));
+            let rivers = self.with_near(|near| {
+                river_ground::Rivers::over(
+                    &self.maps,
+                    near,
+                    [x, z],
+                    [x, z],
+                    f64::from(plane) / 256.0,
+                )
+            });
             rivers.column(x, z, plane)
         };
         if let Some(b) = river {
@@ -1164,16 +1231,16 @@ impl WorldGen {
             [x0, z0],
             step,
             move |i, j| {
-            let (a, b) = (i + step, j + step);
-            if !(0..side).contains(&a) || !(0..side).contains(&b) {
-                return gen.column(x0 + i, z0 + j);
-            }
-            let slot = &grid[(b * side + a) as usize];
-            if slot.get() == unasked {
-                slot.set(gen.column(x0 + i, z0 + j));
-            }
-            slot.get()
-        },
+                let (a, b) = (i + step, j + step);
+                if !(0..side).contains(&a) || !(0..side).contains(&b) {
+                    return gen.column(x0 + i, z0 + j);
+                }
+                let slot = &grid[(b * side + a) as usize];
+                if slot.get() == unasked {
+                    slot.set(gen.column(x0 + i, z0 + j));
+                }
+                slot.get()
+            },
             move |i, j, w| rivers.river_cell(x0 + i, z0 + j, w),
         );
         ground.bound = bound;
@@ -1328,7 +1395,14 @@ impl WorldGen {
                 for row in y..y + v {
                     let n = faces(c, row);
                     if pick < n {
-                        return Some(self.material_at(x, row, z, c.surface, c.water.is_some(), blocks));
+                        return Some(self.material_at(
+                            x,
+                            row,
+                            z,
+                            c.surface,
+                            c.water.is_some(),
+                            blocks,
+                        ));
                     }
                     pick -= n;
                 }
@@ -1356,7 +1430,14 @@ impl WorldGen {
                         let tall = (c.top - n).max(0) as u64;
                         if pick < tall {
                             let depth = pick as i32;
-                            return Some(self.material_at(x, c.top - depth, z, c.surface, c.water.is_some(), blocks));
+                            return Some(self.material_at(
+                                x,
+                                c.top - depth,
+                                z,
+                                c.surface,
+                                c.water.is_some(),
+                                blocks,
+                            ));
                         }
                         pick -= tall;
                     }
@@ -1372,7 +1453,14 @@ impl WorldGen {
         let at = covered
             .partition_point(|c| c.top < row)
             .min(covered.len() - 1);
-        Some(self.material_at(x, row, z, covered[at].surface, covered[at].water.is_some(), blocks))
+        Some(self.material_at(
+            x,
+            row,
+            z,
+            covered[at].surface,
+            covered[at].water.is_some(),
+            blocks,
+        ))
     }
 
     /// The block a coarse cell's top wears, its top face being most of what
@@ -1503,8 +1591,16 @@ impl WorldGen {
         column: Column,
         blocks: TerrainBlocks,
     ) -> Option<BlockId> {
-        (column.top < column.surface)
-            .then(|| self.material_at(x, column.top, z, column.surface, column.water_top.is_some(), blocks))
+        (column.top < column.surface).then(|| {
+            self.material_at(
+                x,
+                column.top,
+                z,
+                column.surface,
+                column.water_top.is_some(),
+                blocks,
+            )
+        })
     }
 
     /// The column at `(x, z)` as every level of detail reads it
@@ -1533,9 +1629,7 @@ impl WorldGen {
     fn column_over(&self, x: i32, z: i32, ground: Ground) -> Column {
         Column {
             surface: ground.surface,
-            top: self
-                .pit_floor_over(x, z, ground)
-                .unwrap_or(ground.surface),
+            top: self.pit_floor_over(x, z, ground).unwrap_or(ground.surface),
             water_top: ground.water,
             fill16: ground.fill16,
             flow: ground.flow,
@@ -1707,7 +1801,13 @@ impl WorldGen {
                                 row,
                                 cz,
                                 Ground::dry_or_sea(c.surface, c.water, c.flow),
-                                &|d| Ground::dry_or_sea(c.beside[d], c.beside_water[d], c.beside_flow[d]),
+                                &|d| {
+                                    Ground::dry_or_sea(
+                                        c.beside[d],
+                                        c.beside_water[d],
+                                        c.beside_flow[d],
+                                    )
+                                },
                             ) == Level0::Sealed
                     })
                 })
@@ -1722,7 +1822,14 @@ impl WorldGen {
                     .columns
                     .partition_point(|c| c.top < row)
                     .min(cell.columns.len() - 1);
-                self.material_at(x, row, z, cell.columns[under].surface, cell.columns[under].water.is_some(), blocks)
+                self.material_at(
+                    x,
+                    row,
+                    z,
+                    cell.columns[under].surface,
+                    cell.columns[under].water.is_some(),
+                    blocks,
+                )
             }
             Level0::Ground | Level0::Air => BlockId::AIR,
         }
@@ -1863,11 +1970,14 @@ impl WorldGen {
         }
         let row = y.div_euclid(v) * v;
         let w = cell.w;
-        let columns = cell
-            .tops
-            .iter()
-            .enumerate()
-            .map(|(k, &top)| (cell.x0 + k as i32 % w, cell.z0 + k as i32 / w, top, cell.surfaces[k]));
+        let columns = cell.tops.iter().enumerate().map(|(k, &top)| {
+            (
+                cell.x0 + k as i32 % w,
+                cell.z0 + k as i32 / w,
+                top,
+                cell.surfaces[k],
+            )
+        });
         if !self.row_is_cave(columns, cell.peak, cell.top, row, v) {
             return true;
         }
@@ -2333,7 +2443,9 @@ impl WorldGen {
                 for (d, [dx, dz]) in GROUND_DIRECTIONS.into_iter().enumerate() {
                     let below = near[(1 + dz) as usize][(1 + dx) as usize];
                     for y in below + 1..=h {
-                        out.sides[d][Self::layer_at(own.surface, own.water_top.is_some(), y) as usize] += 1.0;
+                        out.sides[d]
+                            [Self::layer_at(own.surface, own.water_top.is_some(), y) as usize] +=
+                            1.0;
                         let ao = if dx != 0 {
                             cubara_voxel::face_ao_of(&solid, 0, 1, 2, x + dx, y, z)
                         } else {
@@ -2448,7 +2560,9 @@ impl WorldGen {
         blocks: TerrainBlocks,
     ) -> Option<BlockId> {
         match cell {
-            Level0::Ground | Level0::Sealed => Some(self.material_at(x, y, z, surface, wet, blocks)),
+            Level0::Ground | Level0::Sealed => {
+                Some(self.material_at(x, y, z, surface, wet, blocks))
+            }
             Level0::Water => Some(blocks.water),
             Level0::Air => None,
         }
@@ -3503,7 +3617,11 @@ pub(crate) mod tests {
                     assert_eq!(&tile.ground_at(x0 + dx, z0 + dz), g, "{name}");
                 }
             }
-            assert!(rivers.worked() <= 18 * 18, "{name}: {} columns worked", rivers.worked());
+            assert!(
+                rivers.worked() <= 18 * 18,
+                "{name}: {} columns worked",
+                rivers.worked()
+            );
         }
     }
 
@@ -3518,7 +3636,10 @@ pub(crate) mod tests {
             let mut wet = 0;
             for dz in -4..=19 {
                 for dx in -4..=19 {
-                    let (a, b) = (tile.ground_at(x0 + dx, z0 + dz), gen.ground_at(x0 + dx, z0 + dz));
+                    let (a, b) = (
+                        tile.ground_at(x0 + dx, z0 + dz),
+                        gen.ground_at(x0 + dx, z0 + dz),
+                    );
                     assert_eq!(a, b, "{name} ({dx}, {dz})");
                     wet += a.water.is_some() as u32;
                 }
@@ -3547,7 +3668,10 @@ pub(crate) mod tests {
                         differ += (drawn != read) as u32;
                     }
                 }
-                assert_eq!(differ, 0, "{name}: step {step}: {differ} of 256 cells differ");
+                assert_eq!(
+                    differ, 0,
+                    "{name}: step {step}: {differ} of 256 cells differ"
+                );
             }
         }
     }
@@ -3579,7 +3703,8 @@ pub(crate) mod tests {
                             (a[0] + (b[0] - a[0]) * t).round() as i32,
                             (a[1] + (b[1] - a[1]) * t).round() as i32,
                         );
-                        if !(cx - 380..cx + 380).contains(&x) || !(cz - 380..cz + 380).contains(&z) {
+                        if !(cx - 380..cx + 380).contains(&x) || !(cz - 380..cz + 380).contains(&z)
+                        {
                             continue;
                         }
                         let cell = (x.div_euclid(w) * w, z.div_euclid(w) * w);
@@ -3588,12 +3713,16 @@ pub(crate) mod tests {
                         }
                         if let Some(l) = last {
                             let (dx, dz) = ((cell.0 - l.0).abs(), (cell.1 - l.1).abs());
-                            assert!(dx <= w && dz <= w, "{name}: w {w}: a jump from {l:?} to {cell:?}");
+                            assert!(
+                                dx <= w && dz <= w,
+                                "{name}: w {w}: a jump from {l:?} to {cell:?}"
+                            );
                             if dx == w && dz == w {
                                 // Through a corner: one of the two cells that
                                 // touch both by a side must be a river's too.
                                 let wet = |c: (i32, i32)| {
-                                    let (top, water) = tile.cell_top_and_water_sampled(c.0, c.1, w, w);
+                                    let (top, water) =
+                                        tile.cell_top_and_water_sampled(c.0, c.1, w, w);
                                     water.is_some_and(|y| y > top)
                                 };
                                 assert!(
@@ -3609,7 +3738,12 @@ pub(crate) mod tests {
                         }
                     }
                 }
-                assert!(dry.is_empty(), "{name}: w {w}: {} cells of the line show no water, e.g. {:?}", dry.len(), &dry[..dry.len().min(3)]);
+                assert!(
+                    dry.is_empty(),
+                    "{name}: w {w}: {} cells of the line show no water, e.g. {:?}",
+                    dry.len(),
+                    &dry[..dry.len().min(3)]
+                );
             }
         }
     }

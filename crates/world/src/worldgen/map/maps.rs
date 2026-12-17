@@ -146,7 +146,7 @@ impl Maps {
     }
 
     /// The canyons whose reach touches `[min, max]`: almost always none.
-    pub(super) fn canyons_near(
+    pub(crate) fn canyons_near(
         &self,
         min: [i32; 2],
         max: [i32; 2],

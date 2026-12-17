@@ -119,7 +119,11 @@ impl Reach {
                     h: h0,
                     g: (h0 - h1) / len,
                     // (A line that is neither wet nor a dry bed is 0.2 across.)
-                    hw: if wet || bed { f64::from(p1.half_width) } else { 0.2 },
+                    hw: if wet || bed {
+                        f64::from(p1.half_width)
+                    } else {
+                        0.2
+                    },
                     wet,
                     bed,
                     e0: if area > 0.15 {
@@ -267,8 +271,11 @@ impl Reach {
             let p = match rock {
                 None => line + cost,
                 Some((stack, tilt)) => {
-                    stack.up(tilt, (line * 256.0).floor() as i64, (cost * 256.0).floor() as i64)
-                        as f64
+                    stack.up(
+                        tilt,
+                        (line * 256.0).floor() as i64,
+                        (cost * 256.0).floor() as i64,
+                    ) as f64
                         / 256.0
                 }
             };
@@ -449,7 +456,10 @@ impl Rivers {
                         f64::from((c0[0] + cx) * CELL) + f64::from(CELL) / 2.0,
                         f64::from((c0[1] + cz) * CELL) + f64::from(CELL) / 2.0,
                     );
-                    let lo = [f64::from((c0[0] + cx) * CELL), f64::from((c0[1] + cz) * CELL)];
+                    let lo = [
+                        f64::from((c0[0] + cx) * CELL),
+                        f64::from((c0[1] + cz) * CELL),
+                    ];
                     let hi = [lo[0] + f64::from(CELL), lo[1] + f64::from(CELL)];
                     let bound = steep_s.rock().is_none().then_some(plane_max);
                     climbs.push(reach.climb(steep_s.steep(&steep, 3, mx, mz, 1.0), lo, hi, bound));
@@ -463,7 +473,10 @@ impl Rivers {
             .map(|s| s.h.ceil() as i32)
             .max()
             .unwrap_or(0);
-        let (w, h) = ((max[0] - min[0] + 1) as usize, (max[1] - min[1] + 1) as usize);
+        let (w, h) = (
+            (max[0] - min[0] + 1) as usize,
+            (max[1] - min[1] + 1) as usize,
+        );
         Self {
             maps: maps.clone(),
             reach,
@@ -505,12 +518,18 @@ impl Rivers {
             f64::from(z0) + f64::from(w - 1) / 2.0,
         );
         let mut best: Option<(f64, f64)> = None;
-        for s in self.reach.segs.iter().filter(|s| s.wet && 2.0 * s.hw >= half) {
+        for s in self
+            .reach
+            .segs
+            .iter()
+            .filter(|s| s.wet && 2.0 * s.hw >= half)
+        {
             let (px, pz) = (mx - s.x, mz - s.z);
             let a = (px * s.dx + pz * s.dz).clamp(0.0, s.len);
             let (ex, ez) = (px - a * s.dx, pz - a * s.dz);
             let d = (ex * ex + ez * ez).sqrt();
-            if d <= s.hw.max(half * std::f64::consts::SQRT_2) && best.map_or(true, |(bd, _)| d < bd) {
+            if d <= s.hw.max(half * std::f64::consts::SQRT_2) && best.map_or(true, |(bd, _)| d < bd)
+            {
                 best = Some((d, s.h - s.g * a));
             }
         }
@@ -584,12 +603,9 @@ impl Rivers {
         let steep = self.maps.steepness();
         let (fx, fz) = (f64::from(x), f64::from(z));
         let t = f64::from(plane) / 256.0;
-        let rock = steep.rock().map(|stack| {
-            (
-                stack,
-                i64::from(steep.tilt(&self.steep, 3, fx, fz)),
-            )
-        });
+        let rock = steep
+            .rock()
+            .map(|stack| (stack, i64::from(steep.tilt(&self.steep, 3, fx, fz))));
         self.reach.column(climb, fx, fz, t, rock)
     }
 }
@@ -687,7 +703,16 @@ mod tests {
 
     #[test]
     fn the_compass_has_eight_directions_by_comparison() {
-        let d = [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (-1.0, 1.0), (-1.0, 0.0), (-1.0, -1.0), (0.0, -1.0), (1.0, -1.0)];
+        let d = [
+            (1.0, 0.0),
+            (1.0, 1.0),
+            (0.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, 0.0),
+            (-1.0, -1.0),
+            (0.0, -1.0),
+            (1.0, -1.0),
+        ];
         for (i, (x, z)) in d.iter().enumerate() {
             assert_eq!(compass(*x, *z), i as u8 + 1);
         }
@@ -703,7 +728,12 @@ mod tests {
     /// the rule alone.)
     #[test]
     fn a_straight_river_has_banks_above_its_water() {
-        for (g, sv, hw) in [(0.0005, 0.05, 1.0), (0.01, 0.3, 4.0), (0.05, 0.3, 6.0), (0.2, 1.0, 2.0)] {
+        for (g, sv, hw) in [
+            (0.0005, 0.05, 1.0),
+            (0.01, 0.3, 4.0),
+            (0.05, 0.3, 6.0),
+            (0.2, 1.0, 2.0),
+        ] {
             let reach = river(40.0, g, hw, 20, 0.0);
             let climb = reach.climb(sv, [-1e4; 2], [1e4; 2], None);
             for xi in 0..600 {
