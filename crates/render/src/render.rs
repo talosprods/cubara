@@ -4169,7 +4169,7 @@ mod tests {
             tops: vec![10; 256],
             floors: vec![10; 256],
         };
-        let cover = cubara_voxel::LateCover::of(&mesh, &envelope);
+        let cover = cubara_voxel::LateCover::of(&mesh, &envelope, &Default::default());
         assert_eq!((cover.tops(), cover.max_rise()), (1, 30));
         let local = crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(128.0));
         let covered = NodeId {
