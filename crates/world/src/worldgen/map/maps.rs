@@ -84,10 +84,18 @@ pub struct Maps {
     current: RwLock<Option<(RegionKey, Arc<Wanted>)>>,
     /// [`REACH`](super::steepness::REACH), unless a test measures it.
     reach: f64,
+    /// The canyon of each 12 km cell, made once when first asked.
+    canyons: std::sync::Mutex<
+        std::collections::HashMap<(i64, i64), Arc<OnceLock<Option<Arc<super::canyon::Canyon>>>>>,
+    >,
 }
 
 impl Maps {
     pub fn new(seed: u64) -> Arc<Self> {
+        // TEMP (canyon pictures): the flight build's rock layers by environment.
+        if std::env::var_os("CUBARA_ROCK").is_some() {
+            return Self::with_rock(seed);
+        }
         Self::with_keep(seed, KEEP)
     }
 
@@ -133,7 +141,37 @@ impl Maps {
             views_opened: AtomicU64::new(0),
             current: RwLock::new(None),
             reach,
+            canyons: Default::default(),
         })
+    }
+
+    /// The canyons whose reach touches `[min, max]`: almost always none.
+    pub(super) fn canyons_near(
+        &self,
+        min: [i32; 2],
+        max: [i32; 2],
+    ) -> Vec<Arc<super::canyon::Canyon>> {
+        let (c0, c1) = (super::canyon::cells_of(min), super::canyon::cells_of(max));
+        let mut out = Vec::new();
+        for j in c0.1 - super::canyon::REACH_CELLS..=c1.1 + super::canyon::REACH_CELLS {
+            for i in c0.0 - super::canyon::REACH_CELLS..=c1.0 + super::canyon::REACH_CELLS {
+                let slot = Arc::clone(self.canyons.lock().unwrap().entry((i, j)).or_default());
+                let made = slot.get_or_init(|| super::canyon::make(self, i, j).map(Arc::new));
+                if let Some(c) = made.as_ref().filter(|c| c.touches(min, max)) {
+                    out.push(Arc::clone(c));
+                }
+            }
+        }
+        out
+    }
+
+    /// The canyons touching `[min, max]`, as a summary: start, end, kind,
+    /// length, depth in the middle, floor half width, rim to rim.
+    pub fn canyon_table(&self, min: [i32; 2], max: [i32; 2]) -> Vec<super::canyon::Summary> {
+        self.canyons_near(min, max)
+            .iter()
+            .map(|c| c.summary(self.seed))
+            .collect()
     }
 
     pub fn seed(&self) -> u64 {
@@ -245,7 +283,9 @@ impl Maps {
         // water's climate (map level 0 reads its own window).
         let view0 = (level > 0).then(|| {
             let (lo, hi) = ground0_area(level, window.blocks());
-            self.view(0, lo, hi)
+            // Without canyons: the regions are the map before them (a region
+            // asking the canyons would ask the regions it is made of).
+            self.view(0, lo, hi).without_canyons()
         });
         let ground0 = view0
             .as_ref()
@@ -385,6 +425,7 @@ impl Maps {
             ),
             area: (min, max),
             land: OnceLock::new(),
+            canyons: OnceLock::new(),
             #[cfg(test)]
             exact_land: false,
         }
@@ -714,12 +755,20 @@ pub struct View<'a> {
     /// The corners of the land field's lattice over the area, made once, on
     /// the first read of a coarse level ([`View::land_at`]).
     land: OnceLock<LandCorners>,
+    /// The canyons that touch the view's area, asked once.
+    canyons: OnceLock<Vec<Arc<super::canyon::Canyon>>>,
     /// A test reads the land field exactly, to measure the lattice against.
     #[cfg(test)]
     exact_land: bool,
 }
 
 impl View<'_> {
+    /// This view with no canyon: the ground the regions are made from.
+    pub(super) fn without_canyons(mut self) -> Self {
+        self.canyons = OnceLock::from(Vec::new());
+        self
+    }
+
     /// This view with the land field read exactly at every column: what the
     /// lattice is compared with.
     #[cfg(test)]
@@ -803,13 +852,47 @@ impl View<'_> {
         )
     }
 
-    /// [`ground_parts`](Self::ground_parts) with the fold given by `fold`.
+    /// [`ground_parts`](Self::ground_parts) with the fold given by `fold`: the
+    /// ground without canyons ([`plain_parts_with`](Self::plain_parts_with)),
+    /// lowered by the canyons that lie over the view's area (#535 canyons: the
+    /// land itself, so every level, the far quads and the trees follow).
     fn ground_parts_with(
         &self,
         x: f64,
         z: f64,
         fold: &dyn Fn(f64, f64) -> f64,
     ) -> (f64, Option<f64>) {
+        let ((g, k), tilt) = self.plain_parts_with(x, z, fold);
+        let canyons = self.canyons.get_or_init(|| {
+            let (min, max) = self.area;
+            self.maps.canyons_near(min, max)
+        });
+        if canyons.is_empty() || k.is_some_and(|k| k < 0.0) {
+            return (g, k);
+        }
+        let stack = self.maps.steep.rock();
+        let mut g = g;
+        for c in canyons.iter() {
+            if let Some(cut) = c.ground(self.maps.seed, x, z, g, tilt, stack) {
+                g = g.min(cut);
+            }
+        }
+        (g, k)
+    }
+
+    /// The ground **without canyons**: what a canyon reads the land from
+    /// (and what the map was before them), and the tilt the rock gave it.
+    pub(super) fn plain_parts(&self, x: f64, z: f64) -> (f64, Option<f64>) {
+        self.plain_parts_with(x, z, &|x, z| self.fold_at(x, z)).0
+    }
+
+    fn plain_parts_with(
+        &self,
+        x: f64,
+        z: f64,
+        fold: &dyn Fn(f64, f64) -> f64,
+    ) -> ((f64, Option<f64>), i64) {
+        let mut tilt_out = 0i64;
         let (t, coast) = match self.maps.steep.rock().filter(|_| self.level >= 2) {
             None => self.fit_nodes(x, z),
             Some(stack) => {
@@ -828,21 +911,23 @@ impl View<'_> {
                         .steep
                         .tilt_with_fold(&self.steep_near, self.level, x, z, fold(x, z))
                         as i64;
+                tilt_out = tilt;
                 let up = tilt + stack.rinv((r * R_UNIT).floor() as i64);
                 (up as f64 / 256.0, coast)
             }
         };
         if !coast && self.level == 3 {
-            return (t, None);
+            return ((t, None), tilt_out);
         }
         let k = self.land_at(x, z);
-        if k < 0.0 {
+        let parts = if k < 0.0 {
             (k * SEA_FLOOR_PER_FIELD, Some(k))
         } else if coast {
             (t.max(0.3), Some(k))
         } else {
             (t, Some(k))
-        }
+        };
+        (parts, tilt_out)
     }
 
     /// **The land field at a column** (§12.4): exact on map level 3, where a

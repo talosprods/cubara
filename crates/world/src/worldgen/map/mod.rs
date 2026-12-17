@@ -43,6 +43,7 @@
 //! frame.
 
 pub mod basin;
+pub mod canyon;
 pub mod cache;
 pub mod check;
 pub mod climb;
