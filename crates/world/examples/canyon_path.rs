@@ -95,18 +95,23 @@ fn main() {
     // Keyframes: (seconds, along, across, height over sea in blocks). Across is
     // measured from the line, the rim at `rim_half`.
     let r = rim_half;
-    let top = |s: f64| land(s) + 25.0;
+    // The eye begins 230 before the rim, 18 above the grass, nearly square to the
+    // rim; the dive turns into the canyon; by the river 17 above the floor
+    // (14 to 20 above the water); the climb ends 60 above the rim, held a second.
+    let top = |s: f64| land(s) + 18.0;
+    let by = |s: f64| floor(s) + 17.0;
     let k: Vec<(f64, f64, f64, f64)> = vec![
-        (0.0, s0, r + 170.0, top(s0)),
-        (2.0, s0 + 55.0, r + 95.0, top(s0 + 55.0)),
-        (4.0, s0 + 115.0, r + 15.0, top(s0 + 115.0)),
-        (6.0, s0 + 170.0, 0.5 * r, 0.5 * (top(s0 + 170.0) + floor(s0 + 235.0) + 45.0)),
-        (8.5, s0 + 235.0, 0.15 * r, floor(s0 + 235.0) + 45.0),
-        (10.5, s0 + 295.0, -0.12 * r, floor(s0 + 295.0) + 38.0),
-        (12.5, s0 + 355.0, 0.12 * r, floor(s0 + 355.0) + 36.0),
-        (14.5, s0 + 430.0, -0.35 * r, 0.5 * (floor(s0 + 430.0) + land(s0 + 430.0)) - 20.0),
-        (16.5, s0 + 520.0, -0.75 * r, land(s0 + 520.0) - 10.0),
-        (18.0, s0 + 600.0, -0.98 * r, land(s0 + 600.0) + 60.0),
+        (0.0, s0, r + 230.0, top(s0)),
+        (2.0, s0 + 15.0, r + 120.0, top(s0 + 15.0)),
+        (4.0, s0 + 45.0, r + 10.0, top(s0 + 45.0)),
+        (6.0, s0 + 110.0, 0.5 * r, 0.5 * (top(s0 + 110.0) + by(s0 + 170.0))),
+        (7.5, s0 + 170.0, 0.2 * r, by(s0 + 170.0) + 12.0),
+        (9.0, s0 + 230.0, 0.05 * r, by(s0 + 230.0)),
+        (11.0, s0 + 280.0, -0.1 * r, by(s0 + 280.0)),
+        (13.0, s0 + 330.0, 0.1 * r, by(s0 + 330.0)),
+        (15.0, s0 + 395.0, -0.45 * r, 0.5 * (by(s0 + 395.0) + land(s0 + 395.0)) - 20.0),
+        (17.0, s0 + 440.0, -0.95 * r, land(s0 + 440.0) + 60.0),
+        (18.0, s0 + 450.0, -0.98 * r, land(s0 + 450.0) + 62.0),
     ];
     let spline = |col: &dyn Fn(&(f64, f64, f64, f64)) -> f64| natural_spline(&k.iter().map(|q| (q.0, col(q))).collect::<Vec<_>>());
     let (fs, fo, fy) = (spline(&|q| q.1), spline(&|q| q.2), spline(&|q| q.3));
@@ -210,8 +215,10 @@ fn main() {
     let pitch: Vec<f64> = (0..rows)
         .map(|i| {
             let t = i as f64 * DT;
-            let deg = if t < 4.0 {
-                -10.0 - 3.0 * (t / 4.0)
+            let deg = if t < 3.0 {
+                -8.0
+            } else if t < 4.0 {
+                -8.0 - 5.0 * (t - 3.0)
             } else if t < 8.0 {
                 -13.0 - 6.0 * smoothstep((t - 4.0) / 2.0) * (1.0 - smoothstep((t - 6.0) / 2.0))
             } else if t < 13.0 {
