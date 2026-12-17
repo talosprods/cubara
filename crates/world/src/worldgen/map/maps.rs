@@ -174,6 +174,14 @@ impl Maps {
             .collect()
     }
 
+    /// Whether the column at ground height `g` (blocks over the sea) is bare
+    /// canyon rock: for the pictures.
+    pub fn canyon_bare(&self, x: f64, z: f64, g: f64) -> bool {
+        self.canyons_near([x as i32, z as i32], [x as i32, z as i32])
+            .iter()
+            .any(|c| c.apply(self.seed, x, z, g).is_some_and(|(_, b)| b))
+    }
+
     pub fn seed(&self) -> u64 {
         self.seed
     }
@@ -862,7 +870,7 @@ impl View<'_> {
         z: f64,
         fold: &dyn Fn(f64, f64) -> f64,
     ) -> (f64, Option<f64>) {
-        let ((g, k), tilt) = self.plain_parts_with(x, z, fold);
+        let ((g, k), _tilt) = self.plain_parts_with(x, z, fold);
         let canyons = self.canyons.get_or_init(|| {
             let (min, max) = self.area;
             self.maps.canyons_near(min, max)
@@ -870,11 +878,10 @@ impl View<'_> {
         if canyons.is_empty() || k.is_some_and(|k| k < 0.0) {
             return (g, k);
         }
-        let stack = self.maps.steep.rock();
         let mut g = g;
         for c in canyons.iter() {
-            if let Some(cut) = c.ground(self.maps.seed, x, z, g, tilt, stack) {
-                g = g.min(cut);
+            if let Some((cut, _)) = c.apply(self.maps.seed, x, z, g) {
+                g = cut;
             }
         }
         (g, k)
@@ -1277,7 +1284,19 @@ impl Maps {
     /// `surface_bound_holds` is the judge.
     pub fn surface_bound(&self, min: [i32; 2], max: [i32; 2]) -> (i32, i32) {
         let (lo, hi, wet) = self.node_range(min, max);
-        widen(bound_level(min, max), lo, hi, wet, self.reach)
+        let (lo, hi) = widen(bound_level(min, max), lo, hi, wet, self.reach);
+        self.with_canyons(min, max, lo, hi)
+    }
+
+    /// A bound widened by the canyons that touch the area: their floors reach
+    /// lower than the nodes, and their flat tops can lie higher.
+    fn with_canyons(&self, min: [i32; 2], max: [i32; 2], lo: i32, hi: i32) -> (i32, i32) {
+        let (mut lo, mut hi) = (lo, hi);
+        for c in self.canyons_near(min, max) {
+            lo = lo.min((c.lowest_floor() * 256.0).floor() as i32);
+            hi = hi.max((c.highest_land() * 256.0).ceil() as i32);
+        }
+        (lo, hi)
     }
 
     /// The lowest and highest node (1/256 block) of the squares of the bound's map
@@ -1293,7 +1312,8 @@ impl Maps {
     /// waits, so the render thread may call it.
     pub fn surface_bound_known(&self, min: [i32; 2], max: [i32; 2]) -> Option<(i32, i32)> {
         let (lo, hi, wet) = self.node_range_in(min, max, &|k| self.cache.peek(k))?;
-        Some(widen(bound_level(min, max), lo, hi, wet, self.reach))
+        let (lo, hi) = widen(bound_level(min, max), lo, hi, wet, self.reach);
+        Some(self.with_canyons(min, max, lo, hi))
     }
 
     fn node_range_in(

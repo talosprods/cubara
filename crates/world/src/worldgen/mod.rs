@@ -909,6 +909,22 @@ impl WorldGen {
         self.ground_before_cracks(x, z)
     }
 
+    /// Whether the column is bare rock: a canyon's wall in a hard layer.
+    fn canyon_bare(&self, x: i32, z: i32, surface: i32) -> bool {
+        if self.lod.is_some() {
+            return false;
+        }
+        let (fx, fz) = (f64::from(x), f64::from(z));
+        let h = f64::from(surface - SEA_LEVEL);
+        let test = |c: &std::sync::Arc<map::canyon::Canyon>| {
+            c.apply(self.seed, fx, fz, h).is_some_and(|(_, bare)| bare)
+        };
+        match &self.canyons {
+            Some(list) => list.iter().any(test),
+            None => self.maps.canyons_near([x, z], [x, z]).iter().any(test),
+        }
+    }
+
     /// A canyon's own river at `(x, z)`: `(bed, water top)` over the sea.
     fn canyon_river(&self, x: i32, z: i32) -> Option<(i32, i32)> {
         let (fx, fz) = (f64::from(x), f64::from(z));
@@ -2520,6 +2536,10 @@ impl WorldGen {
         wet: bool,
         blocks: TerrainBlocks,
     ) -> BlockId {
+        if self.canyon_bare(x, z, surface) {
+            // Bare rock where the wall of a canyon is hard (canyon trial).
+            return self.ore_or(x, y, z, blocks.stone, blocks.ores);
+        }
         match Self::layer_at(surface, wet, y) {
             GroundLayer::Surface => blocks.grass,
             GroundLayer::Soil => blocks.soil,
