@@ -1017,7 +1017,10 @@ impl View<'_> {
             let r = relief.get_or_init(|| self.maps.steep.relief_at(&self.steep_near, fx, fz));
             for l in self.level..3 {
                 g += RISE[l]
-                    * self.maps.steep.steep_from(&self.steep_near, r, l + 1, fx, fz, k)
+                    * self
+                        .maps
+                        .steep
+                        .steep_from(&self.steep_near, r, l + 1, fx, fz, k)
                     * SPACING[l];
             }
         }

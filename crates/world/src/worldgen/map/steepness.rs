@@ -549,8 +549,7 @@ impl RangeSteepness {
         first: f64,
     ) -> (f64, f64, f64, f64, f64) {
         let s = self.seed;
-        let m = first
-            * smooth((gradient_noise(s + 37, rx / 430.0, rz / 430.0) + 0.25) / 0.4);
+        let m = first * smooth((gradient_noise(s + 37, rx / 430.0, rz / 430.0) + 0.25) / 0.4);
         let (band, inside) = self.ring(near, x / 1000.0, z / 1000.0);
         // Inside a plateau the land is plain: a range does not cross it.
         let m = m * (1.0 - inside);

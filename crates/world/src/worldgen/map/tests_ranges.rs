@@ -618,7 +618,10 @@ fn a_remembered_area_never_changes_an_answer() {
 fn one_reading_of_the_land_gives_the_steepness_and_the_fold_of_two() {
     let (mut on, mut off) = (0, 0);
     for seed in SEEDS {
-        for s in [RangeSteepness::new(seed), RangeSteepness::new(seed).with_rock()] {
+        for s in [
+            RangeSteepness::new(seed),
+            RangeSteepness::new(seed).with_rock(),
+        ] {
             let n = near(&s);
             for k in 0..600 {
                 let (x, z) = (

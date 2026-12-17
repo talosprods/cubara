@@ -897,7 +897,10 @@ fn the_games_far_streaming_stands_in_on_the_envelope_and_rests_again() {
     far.update(&mut game.renderer, eye, moved);
     let at_once = far.standing_in();
     settle_far(&mut far, &mut game, at, moved);
-    println!("standing in on the frame of the move: {at_once}, settled: {}", far.standing_in());
+    println!(
+        "standing in on the frame of the move: {at_once}, settled: {}",
+        far.standing_in()
+    );
     assert!(at_once > 0, "no patch stands in on the frame the box moves");
     assert!(
         far.standing_in() > 0,

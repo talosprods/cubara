@@ -2706,6 +2706,18 @@ mod measure {
                     for i in 0..PATCH_QUADS as i32 {
                         let envelope = patch.envelope_top(i, j);
                         assert_eq!(envelope, quad_envelope(&own, key, i, j), "{key:?} {i} {j}");
+                        if envelope > patch.top(i, j) {
+                            // `+ 1`: the top face of the highest sampled column.
+                            let (q, [ox, oz]) = (key.quad(), key.origin());
+                            let (x0, z0) = (ox + i as i64 * q, oz + j as i64 * q);
+                            let highest = own.highest_top_sampled(
+                                x0 as i32,
+                                z0 as i32,
+                                q as i32,
+                                envelope_samples(key),
+                            );
+                            assert_eq!(envelope, highest + 1, "{key:?} {i} {j}");
+                        }
                         raised += (envelope > patch.top(i, j)) as u32;
                     }
                 }
