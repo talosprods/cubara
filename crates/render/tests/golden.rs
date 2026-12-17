@@ -6161,36 +6161,56 @@ fn maps_horizon() {
     maps_far_picture("maps_horizon", &gen, eye, look, 40_000.0);
 }
 
-/// **`maps_mountains`**: a range in view, from 700 blocks before the highest
-/// summit within 9.6 km (`places::peaks`), 60 over the ground there, looking
-/// at the summit.
+/// **`maps_mountains`**: a range in view. The highest summit within 9.6 km
+/// (`places::peaks`); of the dry columns 2,000 to 3,000 blocks from it, on a
+/// lattice of 64, the lowest; the eye 30 over the ground there, half a block
+/// off the lattice both ways (so it does not stand exactly on a patch
+/// boundary, which drew a straight line down the middle), looking at the summit.
 #[test]
 fn maps_mountains() {
     let gen = cubara_world::WorldGen::new(old_land().seed());
     let (px, pz) = cubara_world::places::peaks(&gen, 1)[0];
     let summit = f64::from(gen.surface_height(px, pz));
-    eprintln!("maps_mountains: the summit {summit} at ({px}, {pz})");
-    let ex = px - 700;
+    let (ex, ez) = {
+        let mut best: Option<(i32, i32, i32)> = None;
+        for gz in (-3000..=3000).step_by(64) {
+            for gx in (-3000..=3000).step_by(64) {
+                let d2 = i64::from(gx) * i64::from(gx) + i64::from(gz) * i64::from(gz);
+                if !(2000 * 2000..=3000 * 3000).contains(&d2) {
+                    continue;
+                }
+                let (x, z) = (px + gx, pz + gz);
+                let h = gen.surface_height(x, z);
+                if h > cubara_world::SEA_LEVEL && best.is_none_or(|b| h < b.0) {
+                    best = Some((h, x, z));
+                }
+            }
+        }
+        let (_, x, z) = best.expect("dry ground 2 to 3 km from the summit");
+        (x, z)
+    };
+    eprintln!("maps_mountains: the summit {summit} at ({px}, {pz}); the eye over ({ex}, {ez})");
     let eye = glam::DVec3::new(
-        f64::from(ex),
-        f64::from(gen.surface_height(ex, pz)) + 60.0,
-        f64::from(pz),
+        f64::from(ex) + 0.5,
+        f64::from(gen.surface_height(ex, ez)) + 30.0,
+        f64::from(ez) + 0.5,
     );
-    let rise = ((summit - eye.y) / 700.0) as f32;
-    maps_far_picture(
-        "maps_mountains",
-        &gen,
-        eye,
-        glam::Vec3::new(1.0, rise, 0.0),
-        20_000.0,
+    let look = glam::Vec3::new(
+        (f64::from(px) - eye.x) as f32,
+        (summit - eye.y) as f32,
+        (f64::from(pz) - eye.z) as f32,
     );
+    maps_far_picture("maps_mountains", &gen, eye, look, 20_000.0);
 }
 
 /// **`maps_coast`**: at a coast (`places::coast`: ground 0 to 3 over the sea,
 /// open sea 400 blocks off one way and dry land the other), at a player's eye
 /// height over the shore, looking out over the shallows -- the nodes within 480
 /// blocks of the eye, so the shallow seabed (soil, no grass: #350's placeholder)
-/// is in view through the water, as the game draws it.
+/// is in view through the water. **No far terrain behind the nodes** (this
+/// file has no helper that draws nodes with the far terrain round them
+/// somewhere but the origin), so the nodes' edge at 480 blocks shows as a
+/// one-pixel step in the horizon: not the game's whole frame.
 #[test]
 fn maps_coast() {
     let world = World::new();
@@ -6217,7 +6237,7 @@ fn maps_coast() {
     let frame = render_selection_within(
         &world,
         shot,
-        &cubara_world::node::DEFAULT_RING_SCHEDULE,
+        cubara_world::node::DEFAULT_RING_SCHEDULE,
         480.0,
     );
     assert_frame_golden("maps_coast", frame);
