@@ -6161,7 +6161,8 @@ fn maps_horizon() {
     maps_far_picture("maps_horizon", &gen, eye, look, 40_000.0);
 }
 
-/// **`maps_mountains`**: a range in view. The highest summit within 9.6 km
+/// **`maps_mountains`**: a valley between two slopes, with more ridges behind
+/// it, from low ground. The highest summit within 9.6 km
 /// (`places::peaks`); of the dry columns 2,000 to 3,000 blocks from it, on a
 /// lattice of 64, the lowest; the eye 30 over the ground there, half a block
 /// off the lattice both ways (so it does not stand exactly on a patch
