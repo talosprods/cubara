@@ -184,6 +184,30 @@ impl Maps {
         out
     }
 
+    /// The canyons whose reach touches `[min, max]` **if every cell they could
+    /// come from is already made**, else `None`. Never makes a cell and never
+    /// waits (making one reads map level 2 along 24 lines: seconds), so the
+    /// thread that draws may ask it. The workers make cells, once each:
+    /// [`canyons_near`](Self::canyons_near) holds a `OnceLock` per cell.
+    pub(crate) fn canyons_known(
+        &self,
+        min: [i32; 2],
+        max: [i32; 2],
+    ) -> Option<Vec<Arc<super::canyon::Canyon>>> {
+        let (c0, c1) = (super::canyon::cells_of(min), super::canyon::cells_of(max));
+        let mut out = Vec::new();
+        for j in c0.1 - super::canyon::REACH_CELLS..=c1.1 + super::canyon::REACH_CELLS {
+            for i in c0.0 - super::canyon::REACH_CELLS..=c1.0 + super::canyon::REACH_CELLS {
+                let slot = self.canyons.lock().unwrap().get(&(i, j)).cloned()?;
+                let made = slot.get()?;
+                if let Some(c) = made.as_ref().filter(|c| c.touches(min, max)) {
+                    out.push(Arc::clone(c));
+                }
+            }
+        }
+        Some(out)
+    }
+
     /// The canyons touching `[min, max]`, as a summary: start, end, kind,
     /// length, depth in the middle, floor half width, rim to rim.
     pub fn canyon_table(&self, min: [i32; 2], max: [i32; 2]) -> Vec<super::canyon::Summary> {
@@ -1436,8 +1460,12 @@ impl Maps {
     /// A bound widened by the canyons that touch the area: their floors reach
     /// lower than the nodes, and their flat tops can lie higher.
     fn with_canyons(&self, min: [i32; 2], max: [i32; 2], lo: i32, hi: i32) -> (i32, i32) {
+        Self::widen_by(self.canyons_near(min, max), lo, hi)
+    }
+
+    fn widen_by(canyons: Vec<Arc<super::canyon::Canyon>>, lo: i32, hi: i32) -> (i32, i32) {
         let (mut lo, mut hi) = (lo, hi);
-        for c in self.canyons_near(min, max) {
+        for c in canyons {
             lo = lo.min((c.lowest_floor() * 256.0).floor() as i32);
             hi = hi.max((c.highest_land() * 256.0).ceil() as i32);
         }
@@ -1458,7 +1486,14 @@ impl Maps {
     pub fn surface_bound_known(&self, min: [i32; 2], max: [i32; 2]) -> Option<(i32, i32)> {
         let (lo, hi, wet) = self.node_range_in(min, max, &|k| self.cache.peek(k))?;
         let (lo, hi) = widen(bound_level(min, max), lo, hi, wet, self.reach);
-        Some(self.with_canyons(min, max, lo, hi))
+        // The render thread never makes a canyon's cell: one not made yet is
+        // answered with the widest a canyon can do (the deepest floor, 450
+        // blocks under the nodes; a canyon only lowers the land), so nothing
+        // is culled wrongly.
+        Some(match self.canyons_known(min, max) {
+            Some(cs) => Self::widen_by(cs, lo, hi),
+            None => (lo - 450 * 256, hi),
+        })
     }
 
     fn node_range_in(
