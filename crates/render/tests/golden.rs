@@ -1021,8 +1021,22 @@ fn the_288_m_edge_matches_a_finer_ring_on_screen() {
 /// the morph) and the morph-on frame is the golden.
 #[test]
 fn the_level_one_ring_morphs_its_heights_on_screen() {
-    let world = old_land();
-    let eye = glam::Vec3::new(8.0, 90.0, 8.0);
+    // The old land at the origin, where the golden is; and the game's, 60
+    // over the ground of the place `places::mountain` finds (no golden).
+    morph_ring_over(
+        "old land",
+        &old_land(),
+        glam::Vec3::new(8.0, 90.0, 8.0),
+        true,
+    );
+    let world = World::new();
+    let gen = cubara_world::WorldGen::new(world.seed());
+    let (x, z) = cubara_world::places::mountain(&gen);
+    let eye = glam::Vec3::new(x as f32, gen.surface_height(x, z) as f32 + 60.0, z as f32);
+    morph_ring_over("the maps' land", &world, eye, false);
+}
+
+fn morph_ring_over(which: &str, world: &World, eye: glam::Vec3, golden: bool) {
     let squash = 2;
     let schedule = schedule_for_radius(32);
     let bands = cubara_world::morph::morph_bands(&schedule, squash);
@@ -1037,21 +1051,23 @@ fn the_level_one_ring_morphs_its_heights_on_screen() {
         morph,
         ..Shot::default()
     };
-    let Some(off) = render_frustum_nodes(&world, shot(None), &schedule) else {
+    let Some(off) = render_frustum_nodes(world, shot(None), &schedule) else {
         headless::skip_or_require_gpu("the_level_one_ring_morphs_its_heights_on_screen");
         return;
     };
-    let on = render_frustum_nodes(&world, shot(Some(params)), &schedule).expect("a GPU");
+    let on = render_frustum_nodes(world, shot(Some(params)), &schedule).expect("a GPU");
     let moved = differing_pixels(&on, &off)
         .iter()
         .filter(|p| p.delta > TOLERANCE)
         .count();
-    eprintln!("morph on against off: {moved} pixels over tolerance");
+    eprintln!("{which}: morph on against off: {moved} pixels over tolerance");
     assert!(
         moved >= MORPH_MIN_MOVED_PIXELS,
-        "the morph moved only {moved} pixels over tolerance"
+        "{which}: the morph moved only {moved} pixels over tolerance"
     );
-    assert_frame_golden("morph_level_1", Some(on));
+    if golden {
+        assert_frame_golden("morph_level_1", Some(on));
+    }
 }
 
 /// The least pixels the morph must change in that frame (chosen, not
@@ -1245,11 +1261,32 @@ fn the_near_field_is_level_0_in_every_direction() {
 /// path's culling blind to the morph again.
 #[test]
 fn the_morph_opens_no_crack_at_the_cliff() {
+    // On the old land, at the cliff the cracks were seen at; and on the
+    // game's, at the foot of the steepest face beside the nearest peak
+    // (`places::tour_eyes`), looking up it.
+    morph_cliff_over(
+        "old land",
+        &old_land(),
+        glam::dvec3(1752.5, 124.62, -551.5),
+        glam::vec3(1.0, -0.1, 0.0),
+    );
+    let world = World::new();
+    let gen = cubara_world::WorldGen::new(world.seed());
+    let [peak, foot] = cubara_world::places::tour_eyes(&gen);
+    let look =
+        glam::vec3(peak[0] - foot[0], 0.0, peak[2] - foot[2]).normalize() + glam::Vec3::Y * 0.1;
+    morph_cliff_over(
+        "the maps' land",
+        &world,
+        glam::dvec3(foot[0] as f64, foot[1] as f64 + 30.0, foot[2] as f64),
+        look,
+    );
+}
+
+fn morph_cliff_over(which: &str, world: &World, eye: glam::DVec3, look: glam::Vec3) {
     // Chosen, not derived: the cracks were at 99 to 106 blocks; what lies
     // past this is left out, and so cannot be told from a hole.
     const REACH: f32 = 160.0;
-    let eye = glam::dvec3(1752.5, 124.62, -551.5);
-    let look = glam::vec3(1.0, -0.1, 0.0);
     let (width, height) = (2560, 1664);
     let shot = Shot {
         width,
@@ -1262,16 +1299,15 @@ fn the_morph_opens_no_crack_at_the_cliff() {
         headless::skip_or_require_gpu("the_morph_opens_no_crack_at_the_cliff");
         return;
     };
-    let world = old_land();
     let schedule = cubara_world::node::DEFAULT_RING_SCHEDULE;
     let nodes = selection_within(eye.as_vec3(), schedule, REACH);
     let one_shot = {
-        let meshed = meshed(&world, nodes.clone());
+        let meshed = meshed(world, nodes.clone());
         let _gpu = gpu_lifecycle::lock();
         headless::render(meshed, shot).expect("the adapter that drew the sky")
     };
     let window = {
-        let meshed = meshed(&world, nodes);
+        let meshed = meshed(world, nodes);
         let (vertices, indices) = meshed.iter().fold((0u64, 0u64), |(v, i), n| {
             (
                 v + n.mesh.vertices.len() as u64,
@@ -1325,7 +1361,10 @@ fn the_morph_opens_no_crack_at_the_cliff() {
             .iter()
             .filter(|p| **p != sky)
             .count();
-        assert!(land > w * h / 3, "{path}: land on only {land} pixels");
+        assert!(
+            land > w * h / 3,
+            "{which}, {path}: land on only {land} pixels"
+        );
         let (mut enclosed, mut cracks) = (0, Vec::new());
         for y in 1..h - 1 {
             for x in 0..w {
@@ -1350,7 +1389,7 @@ fn the_morph_opens_no_crack_at_the_cliff() {
             }
         }
         eprintln!(
-            "{path}: {enclosed} pixels of sky between land above and below, {} on ground",
+            "{which}, {path}: {enclosed} pixels of sky between land above and below, {} on ground",
             cracks.len()
         );
         if !cracks.is_empty() {
@@ -1358,12 +1397,15 @@ fn the_morph_opens_no_crack_at_the_cliff() {
             for &(x, y) in &cracks {
                 marked[(y * w + x) * 4..][..4].copy_from_slice(&[255, 0, 255, 255]);
             }
-            let file = golden_dir().join(format!("cliff_cracks_{path}.actual.png"));
+            let file = golden_dir().join(format!(
+                "cliff_cracks_{}_{path}.actual.png",
+                which.replace(' ', "_")
+            ));
             save_png(&file, width, height, &marked);
         }
         assert!(
             cracks.is_empty(),
-            "{path}: {} pixels of sky where level 0 has ground, e.g. {:?}",
+            "{which}, {path}: {} pixels of sky where level 0 has ground, e.g. {:?}",
             cracks.len(),
             &cracks[..cracks.len().min(12)]
         );
@@ -3244,17 +3286,24 @@ fn approach_to_the_peak(gen: &cubara_world::WorldGen) -> (glam::Vec2, f32) {
 fn no_sky_shows_through_the_far_terrain() {
     // On the old land (the pictures' own), and on the game's: the maps' land
     // rises to kilometres, so its eyes are higher (the rule holds for an eye
-    // above everything it sees).
+    // above everything it sees). **The other two eyes run on the old land
+    // only**: all three on both lands took 227 s alone in release (the 40 km
+    // far build of twelve frames, twice), too long for a default run; the
+    // eye over the approach to the peak is the one kept for the maps' land,
+    // where the steepest joins of the far terrain are, and that is what is
+    // new.
     let world = old_land();
     no_sky_over(
         "old land",
         &cubara_world::WorldGen::over_test_land(world.seed()),
         (3000.0, 900.0, 0.0),
+        false,
     );
     no_sky_over(
         "the maps' land",
         &cubara_world::WorldGen::new(world.seed()),
         (5200.0, 4800.0, 5000.0),
+        true,
     );
 }
 
@@ -3262,6 +3311,7 @@ fn no_sky_over(
     which: &str,
     gen: &cubara_world::WorldGen,
     (flight_y, low_y, peak_floor): (f32, f32, f32),
+    only_the_peak: bool,
 ) {
     use cubara_render::far::FarParams;
     use cubara_world::far::{build, split_ratio_for, FarView};
@@ -3325,6 +3375,9 @@ fn no_sky_over(
     let fov = std::f64::consts::FRAC_PI_3;
     let pixel = fov / SIZE.1 as f64;
     for (name, eye, pitch) in eyes {
+        if only_the_peak && name != "over the approach to the peak" {
+            continue;
+        }
         // Quads of 16 pixels, an error bound of 2 and a floor of 4, as the
         // other far pictures here: more levels, and more joins between
         // them, than the game draws at once.
@@ -4454,13 +4507,23 @@ fn render_mountain(
     morph: Option<cubara_render::MorphParams>,
     colour: bool,
 ) -> Option<Frame> {
-    let world = old_land();
+    render_mountain_over(&old_land(), (-1024, 4736), level, morph, colour)
+}
+
+/// [`render_mountain`] over `world`'s ground at `(x0, z0)` (a multiple of 128).
+fn render_mountain_over(
+    world: &World,
+    (x0, z0): (i32, i32),
+    level: u32,
+    morph: Option<cubara_render::MorphParams>,
+    colour: bool,
+) -> Option<Frame> {
     let registry = real_registry();
     let blocks = TerrainBlocks::from_registry(&registry);
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);
     // Aligned to a level-3 node (128 blocks), so every level tiles it whole.
-    let (x0, z0, side) = (-1024i32, 4736i32, 256i32);
+    let side = 256i32;
     let (mut lo, mut hi) = (i32::MAX, i32::MIN);
     for z in (z0..z0 + side).step_by(4) {
         for x in (x0..x0 + side).step_by(4) {
@@ -4478,7 +4541,7 @@ fn render_mountain(
             }
         }
     }
-    let meshed = mesh_nodes(&world, &registry, &layer_of, nodes, blocks)
+    let meshed = mesh_nodes(world, &registry, &layer_of, nodes, blocks)
         .into_iter()
         .filter_map(to_meshed_node)
         .map(|mut node| {
@@ -4592,10 +4655,24 @@ fn a_mountain_is_the_same_mountain_at_every_level() {
 /// claim checked through the real renderer.
 #[test]
 fn the_mountains_mean_colour_holds_across_levels() {
+    // The old land's mountain, and the game's at the place `places::mountain`
+    // finds (rounded down to the 128 grid, a corner of the square it frames).
+    mean_colour_over("old land", &old_land(), (-1024, 4736));
+    let world = World::new();
+    let gen = cubara_world::WorldGen::new(world.seed());
+    let (x, z) = cubara_world::places::mountain(&gen);
+    mean_colour_over(
+        "the maps' land",
+        &world,
+        (x.div_euclid(128) * 128, z.div_euclid(128) * 128),
+    );
+}
+
+fn mean_colour_over(which: &str, world: &World, area: (i32, i32)) {
     const MOUNTAIN_COLOUR: f64 = 6.0;
     let mut means = Vec::new();
     for level in 0..=3u32 {
-        let Some(frame) = render_mountain_at_level(level) else {
+        let Some(frame) = render_mountain_over(world, area, level, None, true) else {
             headless::skip_or_require_gpu("the_mountains_mean_colour_holds_across_levels");
             return;
         };
@@ -4611,16 +4688,19 @@ fn the_mountains_mean_colour_holds_across_levels() {
                 n += 1.0;
             }
         }
-        assert!(n > 10_000.0, "level {level}: the mountain is not in view");
+        assert!(
+            n > 10_000.0,
+            "{which}, level {level}: the mountain is not in view"
+        );
         means.push(sum.map(|s| s / n));
     }
-    eprintln!("mountain mean colour per level: {means:?}");
+    eprintln!("{which}: mountain mean colour per level: {means:?}");
     for (level, mean) in means.iter().enumerate().skip(1) {
         for c in 0..3 {
             let delta = (mean[c] - means[0][c]).abs();
             assert!(
                 delta <= MOUNTAIN_COLOUR,
-                "level {level}: channel {c} is {delta:.1} off level 0's ({mean:?} against {:?})",
+                "{which}, level {level}: channel {c} is {delta:.1} off level 0's ({mean:?} against {:?})",
                 means[0]
             );
         }
@@ -5362,13 +5442,13 @@ const FADING_WOOD_COLOUR: f64 = 0.6;
 /// [`FAR_WOOD_LOOK`] looks into carrying their trees, up to quads of 512
 /// (all the far terrain within 24 km): the trees as their placements.
 fn far_wood_around(
+    gen: &cubara_world::WorldGen,
     eye: glam::DVec3,
 ) -> (
     Vec<cubara_world::far::PatchHeights>,
     Vec<cubara_render::FarTreePlacement>,
 ) {
     use cubara_world::far::{build_with, split_ratio_for, FarView, WithTrees};
-    let gen = cubara_world::WorldGen::over_test_land(old_land().seed());
     let blocks = real_blocks();
     let fov = std::f64::consts::FRAC_PI_3;
     let pixel = fov / 1080.0;
@@ -5383,7 +5463,7 @@ fn far_wood_around(
     };
     // Every patch wears its wooded share; none carries trees yet.
     let mut far = build_with(
-        &gen,
+        gen,
         &view,
         Some(WithTrees {
             blocks,
@@ -5393,7 +5473,7 @@ fn far_wood_around(
     for p in &mut far {
         let [ox, oz] = p.key.origin();
         if p.key.level <= 9 && (ox as f64) < eye.x + 2048.0 && (oz as f64) < eye.z + 2048.0 {
-            p.trees = cubara_world::far_trees::patch_trees(&gen, p.key, &p.tops, blocks);
+            p.trees = cubara_world::far_trees::patch_trees(gen, p.key, &p.tops, blocks);
         }
     }
     let placements = far_tree_placements(&far);
@@ -5524,13 +5604,37 @@ fn share_of_the_trees(whole: &Frame, bare: &Frame, tint: &Frame, band: &[bool]) 
 /// which is what this test is seen to fail by.
 #[test]
 fn a_fading_wood_keeps_its_colour_out_to_20_km() {
-    use cubara_render::far_trees::{Fade, TintArea, TintView};
+    // On the old land from over (8, 8), where the share was calibrated; and
+    // on the game's, from the same height over the dry land nearest the
+    // origin (`places::dry_land`), **out to 5 km**: at 20 km from that place
+    // the trees move the colour by only -0.49 (the test's own bar is 0.5, "this
+    // scene cannot tell a tint"), so the 20 km band is judged on the old land
+    // alone; the numbers at the maps' place are in the PR text.
     let (_, height) = FADING_EYES[2];
-    let eye = glam::DVec3::new(8.0, height, 8.0);
-    let (far, placements) = far_wood_around(eye);
+    let old = old_land();
+    wood_20km_over(
+        "old land",
+        &cubara_world::WorldGen::over_test_land(old.seed()),
+        glam::DVec3::new(8.0, height, 8.0),
+        3,
+    );
+    let gen = cubara_world::WorldGen::new(old.seed());
+    let (x, z) = cubara_world::places::dry_land(&gen);
+    let ground = f64::from(gen.surface_height(x, z));
+    wood_20km_over(
+        "the maps' land",
+        &gen,
+        glam::DVec3::new(f64::from(x), ground + height, f64::from(z)),
+        2,
+    );
+}
+
+fn wood_20km_over(which: &str, gen: &cubara_world::WorldGen, eye: glam::DVec3, kept: usize) {
+    use cubara_render::far_trees::{Fade, TintArea, TintView};
+    let (far, placements) = far_wood_around(gen, eye);
     assert!(
         placements.len() > 100_000,
-        "only {} trees",
+        "{which}: only {} trees",
         placements.len()
     );
     let density = cubara_world::far_trees::density(real_blocks());
@@ -5559,30 +5663,33 @@ fn a_fading_wood_keeps_its_colour_out_to_20_km() {
     let other = render(Fade::GONE, TintArea::Seen, false);
     assert_eq!(TintArea::default(), TintArea::FacesSummed);
     let (lo, hi) = FAR_WOOD_SHARE;
-    for ((name, _, _), band) in FAR_WOOD_BANDS.iter().zip(&bands) {
+    for ((name, _, _), band) in FAR_WOOD_BANDS.iter().zip(&bands).take(kept) {
         let n = band.iter().filter(|&&b| b).count();
         let (share, shift) = share_of_the_trees(&whole, &bare, &game, band);
         let (seen, _) = share_of_the_trees(&whole, &bare, &other, band);
         eprintln!(
-            "the fading wood {name} off, from the high eye: {n} pixels; the trees move \
+            "{which}: the fading wood {name} off, from the high eye: {n} pixels; the trees move \
              its colour {shift:+.2}, the tint {:.0}% of that with the faces summed, {:.0}% \
              with the area a stand-in shows",
             share * 100.0,
             seen * 100.0
         );
-        assert!(n > 10_000, "{name}: only {n} pixels of ground there");
+        assert!(
+            n > 10_000,
+            "{which}, {name}: only {n} pixels of ground there"
+        );
         assert!(
             shift.abs() > 0.5,
-            "{name}: the trees move the colour by {shift:.2}: this scene cannot tell a tint"
+            "{which}, {name}: the trees move the colour by {shift:.2}: this scene cannot tell a tint"
         );
         assert!(
             (lo..=hi).contains(&share),
-            "{name}: the tint shows {:.0}% of the trees' colour",
+            "{which}, {name}: the tint shows {:.0}% of the trees' colour",
             share * 100.0
         );
         assert!(
             seen < lo,
-            "{name}: the area a stand-in shows reaches {:.0}% of the trees' colour: the \
+            "{which}, {name}: the area a stand-in shows reaches {:.0}% of the trees' colour: the \
              calibration is no longer needed (§9.16)",
             seen * 100.0
         );
@@ -5609,7 +5716,10 @@ fn fading_wood_by_distance_report() {
     let density = cubara_world::far_trees::density(real_blocks());
     for (name, height) in FADING_EYES {
         let eye = glam::DVec3::new(8.0, height, 8.0);
-        let (far, placements) = far_wood_around(eye);
+        let (far, placements) = far_wood_around(
+            &cubara_world::WorldGen::over_test_land(old_land().seed()),
+            eye,
+        );
         let Some(bands) = distance_bands(&far, eye) else {
             headless::skip_or_require_gpu("fading_wood_by_distance_report");
             return;

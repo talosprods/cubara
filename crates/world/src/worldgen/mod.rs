@@ -4198,8 +4198,8 @@ pub(crate) mod tests {
                                 if top < y + v {
                                     if !gen.a_pit_under_shows(x0, z0, step, block, blocks) {
                                         // Grass, or soil where the top is under the
-                                        // sea (the owner's rule, #350: no grass on
-                                        // a seabed).
+                                        // sea (no grass under water, the owner's
+                                        // rule; soil is #350's placeholder).
                                         assert_eq!(
                                             wears,
                                             gen.layer_at(top, top),
@@ -4578,7 +4578,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// **Nothing grows under water** (the owner's rule, #350): 2,000 sea
+    /// **Nothing grows under water** (no grass under water, the owner's rule;
+    /// that the bed is soil is #350's placeholder, decision 7): 2,000 sea
     /// columns of each of three seeds, found at the shore, have soil on top and
     /// no tree may grow on them; the dry land beside them still has grass (the
     /// control: the rule is about water, not a world without grass).
