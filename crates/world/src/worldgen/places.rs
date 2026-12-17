@@ -317,40 +317,6 @@ pub(crate) fn pit_floor(gen: &WorldGen) -> Option<(i32, i32, i32)> {
 }
 
 #[cfg(test)]
-/// A stretch of river at least `2 * min_half_width` across, found by rule: the
-/// nearest to the origin on a lattice of 1,024 blocks (squares of 1,024 asked of
-/// the query), as the points of its line, every one a wet point of that width,
-/// in order along the line, `None` if no square within `rings` has one.
-pub(crate) fn wide_river(
-    gen: &WorldGen,
-    min_half_width: f32,
-    rings_out: i32,
-) -> Option<Vec<[f64; 2]>> {
-    use super::hydro::{Hydro, Near};
-    let hydro = Hydro::new(gen.maps().clone());
-    let mut near = Near::default();
-    for (x, z) in rings(1024, rings_out) {
-        hydro.near_area(
-            [f64::from(x), f64::from(z)],
-            [f64::from(x + 1024), f64::from(z + 1024)],
-            0,
-            &mut near,
-        );
-        for (_, pts) in near.pieces() {
-            let run: Vec<[f64; 2]> = pts
-                .iter()
-                .take_while(|p| p.state == 1 && p.half_width >= min_half_width)
-                .map(|p| [p.x, p.z])
-                .collect();
-            if run.len() >= 6 {
-                return Some(run);
-            }
-        }
-    }
-    None
-}
-
-#[cfg(test)]
 mod probe {
     use super::*;
     #[test]
