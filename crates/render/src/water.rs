@@ -830,7 +830,7 @@ pub(crate) fn build_water_shader_and_layout(
 ) -> (wgpu::ShaderModule, wgpu::PipelineLayout) {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("water-shader"),
-        source: wgpu::ShaderSource::Wgsl(crate::haze::WATER_WGSL.into()),
+        source: wgpu::ShaderSource::Wgsl(crate::haze::painted(crate::haze::WATER_WGSL).into()),
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("water-layout"),

@@ -2516,7 +2516,7 @@ pub fn build_cover_pipelines(
 ) -> [wgpu::RenderPipeline; 3] {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("cover-shader"),
-        source: wgpu::ShaderSource::Wgsl(crate::haze::COVER_WGSL.into()),
+        source: wgpu::ShaderSource::Wgsl(crate::haze::painted(crate::haze::COVER_WGSL).into()),
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("cover-layout"),
@@ -2959,7 +2959,7 @@ pub fn build_figure_pipeline(
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("figure-shader"),
-        source: wgpu::ShaderSource::Wgsl(crate::haze::FIGURE_WGSL.into()),
+        source: wgpu::ShaderSource::Wgsl(crate::haze::painted(crate::haze::FIGURE_WGSL).into()),
     });
 
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -3135,7 +3135,7 @@ pub fn build_tree_pipelines(
 ) -> TreePipelines {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("tree-shader"),
-        source: wgpu::ShaderSource::Wgsl(crate::haze::TREES_WGSL.into()),
+        source: wgpu::ShaderSource::Wgsl(crate::haze::painted(crate::haze::TREES_WGSL).into()),
     });
 
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -3233,7 +3233,7 @@ pub fn build_far_tree_pipeline(
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("far-trees-shader"),
-        source: wgpu::ShaderSource::Wgsl(crate::haze::FAR_TREES_WGSL.into()),
+        source: wgpu::ShaderSource::Wgsl(crate::haze::painted(crate::haze::FAR_TREES_WGSL).into()),
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("far-trees-layout"),
