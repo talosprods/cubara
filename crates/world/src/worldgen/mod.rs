@@ -819,7 +819,7 @@ impl WorldGen {
             tile: None,
             rivers: None,
             cracks: None,
-            canyons: None,
+            canyons: Some(std::sync::Arc::new(self.maps.canyons_near(min, max))),
             scratch: self.scratch.clone(),
         }
     }
@@ -910,10 +910,7 @@ impl WorldGen {
     }
 
     /// Whether the column is bare rock: a canyon's wall in a hard layer.
-    fn canyon_bare(&self, x: i32, z: i32, surface: i32) -> bool {
-        if self.lod.is_some() {
-            return false;
-        }
+    pub(super) fn canyon_bare(&self, x: i32, z: i32, surface: i32) -> bool {
         let (fx, fz) = (f64::from(x), f64::from(z));
         let h = f64::from(surface - SEA_LEVEL);
         let test = |c: &std::sync::Arc<map::canyon::Canyon>| {
@@ -1107,6 +1104,14 @@ impl WorldGen {
             return None;
         }
         let (x1, z1) = (x0 + w - 1, z0 + w - 1);
+        // Between a canyon's rims the map's rivers do nothing, whatever the width.
+        let (cx, cz) = (x0 + w / 2, z0 + w / 2);
+        if [(x0, z0), (x1, z0), (x0, z1), (x1, z1), (cx, cz)]
+            .into_iter()
+            .any(|(x, z)| self.in_canyon(x, z))
+        {
+            return None;
+        }
         let held = self
             .rivers
             .as_ref()
@@ -1513,6 +1518,10 @@ impl WorldGen {
         };
         match self.from_above(x + c.at[0] as i32, z + c.at[1] as i32, column, blocks) {
             Some(floor) => floor,
+            // Bare rock where the picked column is a canyon's hard wall.
+            None if self.canyon_bare(x + c.at[0] as i32, z + c.at[1] as i32, c.surface) => {
+                self.ore_or(x, top, z, blocks.stone, blocks.ores)
+            }
             None => self.material_at(x, top, z, top, c.water.is_some(), blocks),
         }
     }
@@ -1586,7 +1595,10 @@ impl WorldGen {
         });
         let share = grows as f32 / columns.len() as f32;
         columns.sort_unstable();
-        let (floor, _, _, surface, wet) = columns[self.top_pick(x0, z0, top, columns.len())];
+        let (floor, z, x, surface, wet) = columns[self.top_pick(x0, z0, top, columns.len())];
+        if self.canyon_bare(x, z, surface) {
+            return (GroundLayer::Stone, share);
+        }
         (Self::layer_at(surface, wet, floor), share)
     }
 
@@ -2448,6 +2460,8 @@ impl WorldGen {
                     }
                 }
                 let h = own.top;
+                // Bare rock: a canyon's wall in a hard layer (canyon trial).
+                let bare = self.canyon_bare(x, z, own.surface);
                 // The ground as blocks: solid at and under a column's top.
                 let solid = |bx: i32, by: i32, bz: i32| -> bool {
                     by <= near[(bz - z + 1) as usize][(bx - x + 1) as usize]
@@ -2459,9 +2473,12 @@ impl WorldGen {
                 for (d, [dx, dz]) in GROUND_DIRECTIONS.into_iter().enumerate() {
                     let below = near[(1 + dz) as usize][(1 + dx) as usize];
                     for y in below + 1..=h {
-                        out.sides[d]
-                            [Self::layer_at(own.surface, own.water_top.is_some(), y) as usize] +=
-                            1.0;
+                        let layer = if bare {
+                            GroundLayer::Stone
+                        } else {
+                            Self::layer_at(own.surface, own.water_top.is_some(), y)
+                        };
+                        out.sides[d][layer as usize] += 1.0;
                         let ao = if dx != 0 {
                             cubara_voxel::face_ao_of(&solid, 0, 1, 2, x + dx, y, z)
                         } else {
@@ -2935,6 +2952,8 @@ impl WorldGen {
     }
 }
 
+#[cfg(test)]
+mod canyon_tests;
 #[cfg(test)]
 mod climate_tests;
 #[cfg(test)]

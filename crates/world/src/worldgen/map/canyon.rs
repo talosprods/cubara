@@ -370,14 +370,35 @@ impl Canyon {
         Some((f - 3, f - 1))
     }
 
-    /// Whether the canyon lowers the ground at the column: between its rims
-    /// (the wall's whole reach).
+    /// Whether the canyon has any say at the column: it is the lower one, or the
+    /// pull of the flat top is over 0.02. Asked of the same arithmetic that
+    /// makes the height ([`apply`](Self::apply)): no map river and no lake water
+    /// stands where it is true.
     pub fn covers(&self, seed: u64, x: f64, z: f64) -> bool {
         if x < self.min[0] || x > self.max[0] || z < self.min[1] || z > self.max[1] {
             return false;
         }
         let (along, d) = self.frame(seed, x, z);
-        (-50.0..=self.len + 50.0).contains(&along) && d.abs() < self.half + 2.9 * self.w + 50.0
+        let (w, len) = (self.w, self.len);
+        if !(-300.0..=len + 300.0).contains(&along) {
+            return false;
+        }
+        let a0 = d.abs() - self.half;
+        let (p, cuts) = self.pull(along, a0);
+        p > 0.02 || (cuts && a0 < 2.9 * w + 50.0)
+    }
+
+    /// The pull of the flat top at `(along, a0)`, and whether the wall's reach
+    /// is in play (along the line).
+    fn pull(&self, along: f64, a0: f64) -> (f64, bool) {
+        let (w, len) = (self.w, self.len);
+        let across = if a0 <= w {
+            1.0
+        } else {
+            1.0 - smooth((a0 - w) / 600.0)
+        };
+        let ends = smooth((along + 300.0) / 300.0).min(smooth((len + 300.0 - along) / 300.0));
+        (0.75 * across * ends, (0.0..=len).contains(&along))
     }
 
     /// The lowest the canyon's floor goes.

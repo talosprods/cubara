@@ -117,37 +117,49 @@ fn main() {
         };
         let kind = if c.narrow { "narrow" } else { "wide" };
         let s = 1.0;
-        let o = rim(s) + 4.0;
-        let (rx, rz) = (p2[0] + s * n[0] * o, p2[1] + s * n[1] * o);
-        let ahead = [p2[0] + dir[0] * 700.0, p2[1] + dir[1] * 700.0];
-        let floor_ahead = [ahead[0], g(ahead[0], ahead[1]) - 1.0, ahead[1]];
-        let across = [-s * n[0], -s * n[1]];
+        let rim_h = p2[3] + 20.0;
+        let at = |o: f64| (p2[0] + s * n[0] * o, p2[1] + s * n[1] * o);
+        let aim = |along: f64| {
+            let (ax, az) = (p2[0] + dir[0] * along, p2[1] + dir[1] * along);
+            [ax, g(ax, az) - 1.0, az]
+        };
         let mut shots: Vec<(String, [f64; 3], String)> = Vec::new();
-        let up = if c.narrow { 8.0 } else { 12.0 };
-        let eye = [rx, g(rx, rz) + up, rz];
+        let o = half + 0.85 * w;
         if c.narrow {
-            shots.push(("narrow-rim-along".into(), eye, pitch(dir, -35.0)));
+            // Over the middle line, so both walls frame the picture.
+            let e = [p2[0], rim_h + 10.0, p2[1]];
+            shots.push(("5-narrow-over-line".into(), e, look(e, aim(260.0))));
             let fx = p2[0] + n[0] * (half * 0.6);
             let fz = p2[1] + n[1] * (half * 0.6);
             shots.push((
-                "narrow-floor-up".into(),
+                "6-narrow-floor-up".into(),
                 [fx, g(fx, fz) + 3.0, fz],
                 pitch(dir, 20.0),
             ));
-            let e = [rx, g(rx, rz) + 200.0, rz];
-            shots.push(("narrow-over-200".into(), e, pitch(dir, -40.0)));
+            let e = [p2[0], rim_h + 160.0, p2[1]];
+            shots.push(("7-narrow-over-160".into(), e, look(e, aim(500.0))));
         } else {
-            shots.push(("wide-rim-along".into(), eye, look(eye, floor_ahead)));
-            shots.push(("wide-rim-across".into(), eye, pitch(across, -22.0)));
+            let (rx, rz) = at(o);
+            let e = [rx, rim_h + 12.0, rz];
+            shots.push(("1-wide-rim-along".into(), e, look(e, aim(700.0))));
+            let (qx, qz) = at(half + 0.95 * w);
+            let e2 = [qx, rim_h + 12.0, qz];
+            let foot = [
+                p2[0] - s * n[0] * (half + 6.0),
+                0.0,
+                p2[1] - s * n[1] * (half + 6.0),
+            ];
+            let foot = [foot[0], g(foot[0], foot[2]), foot[2]];
+            shots.push(("2-wide-rim-across".into(), e2, look(e2, foot)));
             let bx = p2[0] + n[0] * (half * 0.5);
             let bz = p2[1] + n[1] * (half * 0.5);
             shots.push((
-                "wide-river-along".into(),
+                "3-wide-river-along".into(),
                 [bx, g(bx, bz) + 3.0, bz],
                 pitch(dir, 5.0),
             ));
-            let e = [rx, g(rx, rz) + 300.0, rz];
-            shots.push(("wide-over-300".into(), e, pitch(dir, -30.0)));
+            let e = [rx, rim_h + 300.0, rz];
+            shots.push(("4-wide-over-300".into(), e, pitch(dir, -30.0)));
         }
         for (name, e, l) in shots {
             let ground = g(e[0], e[2]);

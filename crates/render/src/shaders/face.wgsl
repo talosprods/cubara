@@ -60,3 +60,38 @@ fn face_brightness(
 // at any distance, and the far terrain takes the same one rather than a
 // second number with nothing measured behind it.
 const CRACK_SEAL: f32 = 0.00006;
+
+// TEMP (canyon trial pictures only, never in a PR): stone takes the colour of
+// the rock layer at its height over the sea (`worldgen::map::canyon::LAYERS`,
+// every 160 blocks). `wy` is the world height of the fragment, `tex` the
+// stone's texel in linear light; its mean is 0.22.
+const CANYON_TOPS = array<f32, 8>(14.0, 48.0, 64.0, 86.0, 98.0, 126.0, 140.0, 160.0);
+const CANYON_RGB = array<vec3<f32>, 8>(
+    vec3<f32>(0.60, 0.62, 0.52),
+    vec3<f32>(0.78, 0.42, 0.30),
+    vec3<f32>(0.58, 0.30, 0.24),
+    vec3<f32>(0.88, 0.57, 0.36),
+    vec3<f32>(0.55, 0.36, 0.30),
+    vec3<f32>(0.93, 0.82, 0.64),
+    vec3<f32>(0.76, 0.60, 0.43),
+    vec3<f32>(0.86, 0.79, 0.68),
+);
+
+fn is_stone_grey(c: vec3<f32>) -> bool {
+    return abs(c.r - c.g) < 0.045 && abs(c.g - c.b) < 0.06;
+}
+
+fn canyon_paint(wy: f32, tex: vec3<f32>) -> vec3<f32> {
+    let h = wy - 20.0;
+    let m = h - floor(h / 160.0) * 160.0;
+    var tops = CANYON_TOPS;
+    var rgb = CANYON_RGB;
+    var k = 0u;
+    for (var i = 0u; i < 7u; i = i + 1u) {
+        if (m >= tops[i]) {
+            k = i + 1u;
+        }
+    }
+    let lin = pow(rgb[k], vec3<f32>(2.2));
+    return lin * tex / 0.22;
+}

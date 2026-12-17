@@ -125,6 +125,8 @@ struct VsOut {
     // (high 16; the colour morph, the layer itself where there is none),
     // in one flat varying: the fragment stage reads one input fewer.
     @location(3) @interpolate(flat) layers: u32,
+    // TEMP (canyon trial): the world height of the fragment.
+    @location(4) wy: f32,
 };
 
 // `CRACK_SEAL`, how far a corner moves out of its quad, is `face.wgsl`'s:
@@ -289,6 +291,7 @@ fn vs_main(in: VsIn) -> VsOut {
     out.ao_haze = vec3<f32>(lit_ao, haze_or_depth, blend);
     out.uv = vertex_tile(in);
     out.layers = tex_layer | (parent_layer << 16u);
+    out.wy = world_pos.y + frame.anchor.y;
     return out;
 }
 
@@ -319,7 +322,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         tex = mix(tex, parent, in.ao_haze.z);
     }
     let sun_color = vec3<f32>(sun_color_r, sun_color_g, sun_color_b);
-    let lit = tex.rgb * sun_color * brightness * ao;
+    var base = tex.rgb;
+    if (is_stone_grey(base)) {
+        base = canyon_paint(in.wy, base);
+    }
+    let lit = base * sun_color * brightness * ao;
 
     // Radial distance fog, fading toward `fog_color` (the sky colour, by
     // default `Lighting::default`) rather than a hard render-radius edge.
