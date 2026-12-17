@@ -55,7 +55,11 @@ fn setup() -> (World, BlockRegistry, TerrainBlocks) {
     let blocks = TerrainBlocks::from_registry(&registry)
         .with_oak(&structures, &registry)
         .with_ores(&ores, &registry);
-    (World::new(), registry, blocks)
+    (
+        World::over_test_land(cubara_world::DEFAULT_SEED),
+        registry,
+        blocks,
+    )
 }
 
 /// SplitMix64.

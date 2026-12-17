@@ -1787,7 +1787,7 @@ mod tests {
     /// their tops.
     #[test]
     fn the_cover_is_the_whole_quads_whatever_the_watertight_pass_split() {
-        let world = World::new();
+        let world = World::over_test_land(crate::DEFAULT_SEED);
         let snapshot = world.snapshot();
         // Grass with a side of its own, and every texture a layer of its own:
         // a wall that wears its top's shows.
