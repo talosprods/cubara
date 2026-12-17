@@ -131,6 +131,7 @@ struct VertexOut {
     // TEMP (canyon trial): the world height, and whether the face is stone.
     @location(1) wy: f32,
     @location(2) @interpolate(flat) paint: f32,
+    @location(3) fog: f32,
 };
 
 @vertex
@@ -348,6 +349,7 @@ fn vs_main(
     out.color = shade(sealed, colour, FACE_NORMALS[dir], tint);
     out.wy = world.y + frame.anchor.y;
     out.paint = select(0.0, 1.0, !water && is_stone_grey(colour));
+    out.fog = fog_at(sealed);
     return out;
 }
 
@@ -508,17 +510,24 @@ fn shade(p: vec3<f32>, colour: vec3<f32>, n: vec3<f32>, tint: vec4<f32>) -> vec3
     );
     let lit = mix(colour * frame.sun_color.rgb * brightness, tint.rgb, tint.a);
 
+    return mix(lit, frame.fog_color.rgb, fog_at(p));
+}
+
+fn fog_at(p: vec3<f32>) -> f32 {
     let dist = distance(p, frame.eye.xyz);
     let edge = select(0.0, smoothstep(frame.fog.x, frame.fog.y, dist), frame.fog.y > frame.fog.x);
-    let fog_amount = max(edge, haze_amount(frame.eye.xyz, p, frame.haze, frame.anchor.y));
-    return mix(lit, frame.fog_color.rgb, fog_amount);
+    return max(edge, haze_amount(frame.eye.xyz, p, frame.haze, frame.anchor.y));
 }
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     var c = in.color;
     if (in.paint > 0.5) {
-        c = c * canyon_paint(in.wy, vec3<f32>(1.0));
+        // Paint the lit colour, not the fog over it. The paint halves the
+        // speckle: 1.78 makes its factor the mean's, 1 / 0.22, as near by.
+        let fog = min(in.fog, 0.99);
+        let lit = max((c - frame.fog_color.rgb * fog) / (1.0 - fog), vec3<f32>(0.0));
+        c = mix(lit * canyon_paint(in.wy, vec3<f32>(1.78)), frame.fog_color.rgb, fog);
     }
     return vec4<f32>(c, 1.0);
 }
