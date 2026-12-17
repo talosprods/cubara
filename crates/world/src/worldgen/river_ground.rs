@@ -347,7 +347,7 @@ pub(crate) enum Pulls<'a> {
     All,
     /// These (indices into the reach, [`NO_SEG`] for none): the winners at the
     /// corners of the column's [`SUB`]-block square.
-    Only(&'a [u32; 4]),
+    Only(&'a [u32; 5]),
 }
 
 impl Reach {
@@ -496,7 +496,7 @@ impl Reach {
         t: f64,
         rock: Option<(&Stack, i64)>,
     ) -> Raised {
-        self.column_with(climb, x, z, t, rock, Pulls::All)
+        self.column_with(climb, x, z, t, rock, Pulls::All, &climb.reads)
     }
 
     /// [`column`](Self::column) pulled by the segments `from` says.
@@ -508,6 +508,7 @@ impl Reach {
         t: f64,
         rock: Option<(&Stack, i64)>,
         from: Pulls,
+        reads: &[u32],
     ) -> Raised {
         let none = Raised {
             ground: t,
@@ -542,7 +543,7 @@ impl Reach {
             }
         }
         // The channel, the bank and a dry bed: from the segments that reach.
-        for &k in &climb.reads {
+        for &k in reads {
             let s = &self.segs[climb.idx[k as usize] as usize];
             let (px, pz) = (x - s.x, z - s.z);
             let a = px * s.dx + pz * s.dz;
@@ -672,6 +673,12 @@ pub struct Rivers {
     lat0: [i32; 2],
     lat: [usize; 2],
     winners: Vec<std::sync::OnceLock<u32>>,
+    /// The same for the middle of each square (`SUB / 2` on from the lattice point).
+    middles: Vec<std::sync::OnceLock<u32>>,
+    /// For each [`SUB`]-block square, the positions in its cell's climb of the segments
+    /// its columns read the channel, the bank and the dry bed from: those of the cell's
+    /// `reads` within reach of the square alone.
+    reads: Vec<std::sync::OnceLock<Vec<u32>>>,
     /// Segment indices by 128-block bucket of the area plus [`PAD`]: a cell asks the
     /// buckets round it, not every segment of the reach.
     grid: Grid,
@@ -835,6 +842,8 @@ impl Rivers {
                 lat0: [0, 0],
                 lat: [0, 0],
                 winners: Vec::new(),
+                middles: Vec::new(),
+                reads: Vec::new(),
                 grid: Grid::default(),
                 steep: None,
                 highest: 0,
@@ -889,6 +898,12 @@ impl Rivers {
             lat0,
             lat,
             winners: (0..lat[0] * lat[1])
+                .map(|_| std::sync::OnceLock::new())
+                .collect(),
+            middles: (0..lat[0] * lat[1])
+                .map(|_| std::sync::OnceLock::new())
+                .collect(),
+            reads: (0..lat[0] * lat[1])
                 .map(|_| std::sync::OnceLock::new())
                 .collect(),
             grid,
@@ -965,11 +980,39 @@ impl Rivers {
     /// out from the climb of the cell the point stands in, once.
     fn winner_at(&self, i: i32, j: i32) -> u32 {
         let slot = (j - self.lat0[1]) as usize * self.lat[0] + (i - self.lat0[0]) as usize;
-        *self.winners[slot].get_or_init(|| self.winner_of_point(i, j, true))
+        *self.winners[slot].get_or_init(|| self.winner_of_point(i * SUB, j * SUB, true))
     }
 
-    fn winner_of_point(&self, i: i32, j: i32, prune: bool) -> u32 {
-        let (px, pz) = (i * SUB, j * SUB);
+    /// The positions in `climb` (the cell's) the columns of the square `(i, j)` read
+    /// the channel, the bank and a dry bed from: the cell's own `reads` that reach the
+    /// square, a few of them.
+    fn reads_of(&self, climb: &Climb, i: i32, j: i32) -> &[u32] {
+        let slot = (j - self.lat0[1]) as usize * self.lat[0] + (i - self.lat0[0]) as usize;
+        self.reads[slot].get_or_init(|| {
+            let lo = [f64::from(i * SUB), f64::from(j * SUB)];
+            let hi = [lo[0] + f64::from(SUB), lo[1] + f64::from(SUB)];
+            climb
+                .reads
+                .iter()
+                .copied()
+                .filter(|&k| {
+                    let s = &self.reach.segs[climb.idx[k as usize] as usize];
+                    let e = (s.distance_at_least(lo, hi) - s.hw).max(0.0);
+                    (s.wet && e < NEAR_REACH) || (s.bed && e <= 0.0)
+                })
+                .collect()
+        })
+    }
+
+    /// The winner at the middle of the square whose first corner is `(i, j)`.
+    fn middle_at(&self, i: i32, j: i32) -> u32 {
+        let slot = (j - self.lat0[1]) as usize * self.lat[0] + (i - self.lat0[0]) as usize;
+        *self.middles[slot]
+            .get_or_init(|| self.winner_of_point(i * SUB + SUB / 2, j * SUB + SUB / 2, true))
+    }
+
+    /// The winner at the point `(px, pz)`, by the pruned search or the full one.
+    fn winner_of_point(&self, px: i32, pz: i32, prune: bool) -> u32 {
         let (ci, cj) = (
             px.div_euclid(CELL) - self.cell0[0],
             pz.div_euclid(CELL) - self.cell0[1],
@@ -1091,13 +1134,22 @@ impl Rivers {
             .rock()
             .map(|stack| (stack, i64::from(steep.tilt(near, 3, fx, fz))));
         let (si, sj) = (x.div_euclid(SUB), z.div_euclid(SUB));
-        let winners = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| self.winner_at(si + a, sj + b));
+        let w = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| self.winner_at(si + a, sj + b));
+        let winners = [w[0], w[1], w[2], w[3], self.middle_at(si, sj)];
         let from = match how {
             How::AllSegments => Pulls::All,
             _ => Pulls::Only(&winners),
         };
         self.reach
-            .column_with(climb, fx, fz, f64::from(plane) / 256.0, rock, from)
+            .column_with(
+                climb,
+                fx,
+                fz,
+                f64::from(plane) / 256.0,
+                rock,
+                from,
+                self.reads_of(climb, si, sj),
+            )
             .ground
     }
 
@@ -1126,15 +1178,30 @@ impl Rivers {
             .rock()
             .map(|stack| (stack, i64::from(steep.tilt(near, 3, fx, fz))));
         let (si, sj) = (x.div_euclid(SUB), z.div_euclid(SUB));
-        let winners = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| match how {
-            How::FullWinners => self.winner_of_point(si + a, sj + b, false),
+        let mut winners = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| match how {
+            How::FullWinners => self.winner_of_point((si + a) * SUB, (sj + b) * SUB, false),
             _ => self.winner_at(si + a, sj + b),
         });
+        let _ = &mut winners;
+        let winners = [
+            winners[0],
+            winners[1],
+            winners[2],
+            winners[3],
+            match how {
+                How::FullWinners => {
+                    self.winner_of_point(si * SUB + SUB / 2, sj * SUB + SUB / 2, false)
+                }
+                _ => self.middle_at(si, sj),
+            },
+        ];
         let from = match how {
             How::AllSegments => Pulls::All,
             _ => Pulls::Only(&winners),
         };
-        let r = self.reach.column_with(climb, fx, fz, t, rock, from);
+        let r = self
+            .reach
+            .column_with(climb, fx, fz, t, rock, from, self.reads_of(climb, si, sj));
         if r.water.is_none() && r.ground.to_bits() == t.to_bits() {
             return None;
         }
