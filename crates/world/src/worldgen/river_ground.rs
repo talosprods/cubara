@@ -157,24 +157,42 @@ impl Reach {
     /// bound does not cover.
     pub fn climb(&self, sv: f64, lo: [f64; 2], hi: [f64; 2], plane_max: Option<f64>) -> Climb {
         let (mut idx, mut slope) = (Vec::new(), Vec::new());
+        let (mut low_of, mut reads) = (Vec::new(), Vec::new());
         for (i, s) in self.segs.iter().enumerate() {
             let d = s.distance_at_least(lo, hi);
             if d > PAD {
                 continue;
             }
             let e = (d - s.hw).max(0.0);
-            let reads = (s.wet && e < LIFT_REACH) || (s.bed && e <= 0.0);
+            let reads_it = (s.wet && e < LIFT_REACH) || (s.bed && e <= 0.0);
             let low = s.h - s.g * s.len + BANK_LIFT + BANK_RISE * sv * e * e / (e + s.e0);
-            if !reads && plane_max.is_some_and(|t| low >= t) {
+            if !reads_it && plane_max.is_some_and(|t| low >= t) {
                 continue;
             }
+            if (s.wet && e < NEAR_REACH) || (s.bed && e <= 0.0) {
+                reads.push(idx.len() as u32);
+            }
+            low_of.push(if plane_max.is_some() {
+                low - BOUND_SLACK
+            } else {
+                s.h - s.g * s.len - 1.0 / 256.0 - BOUND_SLACK
+            });
             // How steep the line is against its sides.
             let k = (s.g / (BANK_RISE * sv)).clamp(0.0, 0.95);
             let r = s.hw + s.e0 * (1.0 / (1.0 - k).sqrt() - 1.0);
             idx.push(i as u32);
             slope.push((r * r, 1.0 / (1.0 - k * k)));
         }
-        Climb { sv, idx, slope }
+        let mut order: Vec<u32> = (0..idx.len() as u32).collect();
+        order.sort_by(|&a, &b| low_of[a as usize].total_cmp(&low_of[b as usize]));
+        Climb {
+            sv,
+            idx,
+            slope,
+            low: low_of,
+            order,
+            reads,
+        }
     }
 }
 
@@ -186,7 +204,27 @@ pub struct Climb {
     /// The segments of the reach this climb reads.
     idx: Vec<u32>,
     slope: Vec<(f64, f64)>,
+    /// For each of them, the least height it can pull any column of the cell up to:
+    /// its lowest point plus the lift and the rise at the nearest the cell comes to
+    /// it (in the rock world the lowest point alone, less a 256th: the climb through
+    /// the layers never ends under where it starts, floored to a 256th).
+    low: Vec<f64>,
+    /// Positions in `idx`, by `low` ascending: a column takes them in this order
+    /// and stops where `low` reaches the ground it already has.
+    order: Vec<u32>,
+    /// Positions in `idx` of the wet segments within [`NEAR_REACH`] of the cell and
+    /// the dry beds that reach it, in `idx` order: what the channel, the bank's lift
+    /// and a dry bed are read from.
+    reads: Vec<u32>,
 }
+
+/// How far from a wet channel's edge a column knows it (`Raised::near`), blocks:
+/// the lift reaches [`LIFT_REACH`], the bank test looks to 28.
+pub const NEAR_REACH: f64 = 28.0;
+
+/// Margin on a bound, blocks, so that float rounding in two ways of working out the
+/// same distance never makes a bound exceed the thing it bounds.
+const BOUND_SLACK: f64 = 1e-6;
 
 /// What the rule makes of a column.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -254,44 +292,24 @@ impl Reach {
         }
         let (mut up, mut near, mut rl, mut hw, mut dir, mut dry) =
             (f64::MAX, f64::MAX, 0.0, 0.0, 0u8, false);
-        // In the rock world every segment's climb goes through the layers, which
-        // costs far more than the rest of the loop. [`Stack::up`] never ends below
-        // where it starts, so once the climb of the segment with the lowest line
-        // is known, a segment whose line starts (in 1/256 block) at or above where
-        // that climb ended can offer nothing lower: **exact**, and nearly every
-        // segment is skipped.
-        let mut seed_q = i64::MAX;
-        if let (true, Some((stack, tilt))) = (prune, rock) {
-            let mut lowest: Option<(i64, f64)> = None;
-            for (&i, &(r2, ci)) in climb.idx.iter().zip(&climb.slope) {
-                let s = &self.segs[i as usize];
-                let (px, pz) = (x - s.x, z - s.z);
-                let a = px * s.dx + pz * s.dz;
-                let q2 = (px * px + pz * pz - a * a).max(0.0);
-                let b = (a + (r2 + q2 * (ci - 1.0)).sqrt()).clamp(0.0, s.len);
-                let e = ((q2 + (a - b) * (a - b)).sqrt() - s.hw).max(0.0);
-                let cost = BANK_LIFT + BANK_RISE * climb.sv * e * e / (e + s.e0);
-                let start = ((s.h - s.g * b) * 256.0).floor() as i64;
-                if lowest.is_none_or(|(l, _)| start < l) {
-                    lowest = Some((start, cost));
-                }
-            }
-            if let Some((start, cost)) = lowest {
-                let end = stack.up(tilt, start, (cost * 256.0).floor() as i64);
-                seed_q = end;
-                up = end as f64 / 256.0;
-            }
-        }
-        for (&i, &(r2, ci)) in climb.idx.iter().zip(&climb.slope) {
-            let s = &self.segs[i as usize];
+        // What a segment is to this column: where it stands, nearest and cheapest.
+        let terms = |k: u32| {
+            let i = climb.idx[k as usize] as usize;
+            let (r2, ci) = climb.slope[k as usize];
+            let s = &self.segs[i];
             let (px, pz) = (x - s.x, z - s.z);
             let a = px * s.dx + pz * s.dz;
             let q2 = (px * px + pz * pz - a * a).max(0.0);
             // The nearest point of the segment, and whether it is within reach.
             let an = a.clamp(0.0, s.len);
             let n2 = q2 + (a - an) * (a - an);
+            (s, a, an, q2, n2, r2, ci)
+        };
+        // The height a segment pulls this column to.
+        let pulled = |k: u32| -> Option<f64> {
+            let (s, a, _, q2, n2, r2, ci) = terms(k);
             if n2 > PAD * PAD {
-                continue;
+                return None;
             }
             // Not the nearest point of the line but the cheapest to climb from:
             // further down, the steeper the line.
@@ -299,19 +317,56 @@ impl Reach {
             let e = ((q2 + (a - b) * (a - b)).sqrt() - s.hw).max(0.0);
             let cost = BANK_LIFT + BANK_RISE * climb.sv * e * e / (e + s.e0);
             let line = s.h - s.g * b;
-            let p = match rock {
+            Some(match rock {
                 None => line + cost,
                 Some((stack, tilt)) => {
-                    let start = (line * 256.0).floor() as i64;
-                    if start >= seed_q {
-                        f64::MAX
-                    } else {
-                        stack.up(tilt, start, (cost * 256.0).floor() as i64) as f64 / 256.0
+                    stack.up(
+                        tilt,
+                        (line * 256.0).floor() as i64,
+                        (cost * 256.0).floor() as i64,
+                    ) as f64
+                        / 256.0
+                }
+            })
+        };
+        if prune {
+            // The segments in the order of the least they can pull a column to, and
+            // no more of them once that reaches the ground the column has: nothing
+            // after can bring it lower (**exact**: the bound is under every height
+            // the segment can give, [`Climb::low`]). A far patch asks a column from
+            // thousands of segments' worth of climbs and this is most of its cost.
+            for &k in &climb.order {
+                if climb.low[k as usize] >= t.min(up) {
+                    break;
+                }
+                if let Some(p) = pulled(k) {
+                    if p < up {
+                        up = p;
                     }
                 }
-            };
-            if p < up {
-                up = p;
+            }
+        } else {
+            for k in 0..climb.idx.len() as u32 {
+                if let Some(p) = pulled(k) {
+                    if p < up {
+                        up = p;
+                    }
+                }
+            }
+        }
+        // The channel, the bank and a dry bed: from the segments that reach (every
+        // one when the climb is not pruned: the same answer where it matters).
+        let reads_all: Vec<u32>;
+        let reads: &[u32] = if prune {
+            &climb.reads
+        } else {
+            reads_all = (0..climb.idx.len() as u32).collect();
+            &reads_all
+        };
+        for &k in reads {
+            let (s, _, an, _, n2, _, _) = terms(k);
+            if n2 > PAD * PAD {
+                continue;
             }
             if s.wet || s.bed {
                 let q = n2.sqrt() - s.hw;
