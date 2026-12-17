@@ -258,3 +258,15 @@ mod tests {
         assert!(!MESH_WGSL.contains("node_covers"));
     }
 }
+
+/// TEMP (canyon trial pictures only): the shader's `CANYON_TOP_VALUE`, from the
+/// environment variable `CANYON_TOP` (blocks over the sea), set per shot.
+pub(crate) fn painted(source: &str) -> String {
+    let top = std::env::var("CANYON_TOP").unwrap_or_else(|_| "1000.0".into());
+    let top = if top.contains('.') {
+        top
+    } else {
+        format!("{top}.0")
+    };
+    source.replace("CANYON_TOP_VALUE", &top)
+}

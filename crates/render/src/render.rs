@@ -2698,7 +2698,7 @@ pub fn mesh_pipeline_constants(
 pub fn build_mesh_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("mesh-shader"),
-        source: wgpu::ShaderSource::Wgsl(crate::haze::MESH_WGSL.into()),
+        source: wgpu::ShaderSource::Wgsl(crate::haze::painted(crate::haze::MESH_WGSL).into()),
     })
 }
 
@@ -2729,7 +2729,7 @@ pub(crate) fn build_dissolve_shader_and_layout(
 ) -> (wgpu::ShaderModule, wgpu::PipelineLayout) {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("dissolve-shader"),
-        source: wgpu::ShaderSource::Wgsl(crate::haze::dissolve_wgsl().into()),
+        source: wgpu::ShaderSource::Wgsl(crate::haze::painted(&crate::haze::dissolve_wgsl()).into()),
     });
     let camera_bgl = camera_bind_group_layout(device);
     let origins_bgl = origins_bind_group_layout(device);
@@ -3333,7 +3333,7 @@ pub fn build_far_pipeline(
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("far-shader"),
-        source: wgpu::ShaderSource::Wgsl(crate::haze::FAR_WGSL.into()),
+        source: wgpu::ShaderSource::Wgsl(crate::haze::painted(crate::haze::FAR_WGSL).into()),
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("far-layout"),

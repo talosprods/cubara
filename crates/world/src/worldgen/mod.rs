@@ -909,16 +909,44 @@ impl WorldGen {
         self.ground_before_cracks(x, z)
     }
 
-    /// Whether the column is bare rock: a canyon's wall in a hard layer.
-    pub(super) fn canyon_bare(&self, x: i32, z: i32, surface: i32) -> bool {
+    /// What covers the column where a canyon has cut it: `Natural` where none
+    /// has (the natural blocks), one grass block on rock, or bare rock.
+    pub(super) fn canyon_cover(&self, x: i32, z: i32, surface: i32) -> map::canyon::Cover {
         let (fx, fz) = (f64::from(x), f64::from(z));
         let h = f64::from(surface - SEA_LEVEL);
         let test = |c: &std::sync::Arc<map::canyon::Canyon>| {
-            c.apply(self.seed, fx, fz, h).is_some_and(|(_, bare)| bare)
+            c.apply(self.seed, fx, fz, h)
+                .map(|(_, cover)| cover)
+                .filter(|&cv| cv != map::canyon::Cover::Natural)
         };
-        match &self.canyons {
-            Some(list) => list.iter().any(test),
-            None => self.maps.canyons_near([x, z], [x, z]).iter().any(test),
+        let found = match &self.canyons {
+            Some(list) => list.iter().find_map(test),
+            None => self.maps.canyons_near([x, z], [x, z]).iter().find_map(test),
+        };
+        found.unwrap_or(map::canyon::Cover::Natural)
+    }
+
+    /// Whether the column is bare rock.
+    pub(super) fn canyon_bare(&self, x: i32, z: i32, surface: i32) -> bool {
+        self.canyon_cover(x, z, surface) == map::canyon::Cover::Bare
+    }
+
+    /// The layer of the block at `y` of a column a canyon has cut, `None` where
+    /// the natural layers hold: bare rock all the way down, or one grass block
+    /// straight on rock (no soil).
+    pub(super) fn canyon_layer(&self, x: i32, z: i32, surface: i32, y: i32) -> Option<GroundLayer> {
+        Self::cover_layer(self.canyon_cover(x, z, surface), surface, y)
+    }
+
+    fn cover_layer(cover: map::canyon::Cover, surface: i32, y: i32) -> Option<GroundLayer> {
+        match cover {
+            map::canyon::Cover::Natural => None,
+            map::canyon::Cover::Bare => Some(GroundLayer::Stone),
+            map::canyon::Cover::Grass => Some(if y >= surface {
+                GroundLayer::Surface
+            } else {
+                GroundLayer::Stone
+            }),
         }
     }
 
@@ -1519,10 +1547,12 @@ impl WorldGen {
         match self.from_above(x + c.at[0] as i32, z + c.at[1] as i32, column, blocks) {
             Some(floor) => floor,
             // Bare rock where the picked column is a canyon's hard wall.
-            None if self.canyon_bare(x + c.at[0] as i32, z + c.at[1] as i32, c.surface) => {
-                self.ore_or(x, top, z, blocks.stone, blocks.ores)
-            }
-            None => self.material_at(x, top, z, top, c.water.is_some(), blocks),
+            None => match self.canyon_layer(x + c.at[0] as i32, z + c.at[1] as i32, c.surface, top)
+            {
+                Some(GroundLayer::Stone) => self.ore_or(x, top, z, blocks.stone, blocks.ores),
+                Some(_) => blocks.grass,
+                None => self.material_at(x, top, z, top, c.water.is_some(), blocks),
+            },
         }
     }
 
@@ -1596,8 +1626,8 @@ impl WorldGen {
         let share = grows as f32 / columns.len() as f32;
         columns.sort_unstable();
         let (floor, z, x, surface, wet) = columns[self.top_pick(x0, z0, top, columns.len())];
-        if self.canyon_bare(x, z, surface) {
-            return (GroundLayer::Stone, share);
+        if let Some(layer) = self.canyon_layer(x, z, surface, floor) {
+            return (layer, share);
         }
         (Self::layer_at(surface, wet, floor), share)
     }
@@ -2460,8 +2490,8 @@ impl WorldGen {
                     }
                 }
                 let h = own.top;
-                // Bare rock: a canyon's wall in a hard layer (canyon trial).
-                let bare = self.canyon_bare(x, z, own.surface);
+                // A canyon's cut columns have their own layers (canyon trial).
+                let cover = self.canyon_cover(x, z, own.surface);
                 // The ground as blocks: solid at and under a column's top.
                 let solid = |bx: i32, by: i32, bz: i32| -> bool {
                     by <= near[(bz - z + 1) as usize][(bx - x + 1) as usize]
@@ -2473,11 +2503,9 @@ impl WorldGen {
                 for (d, [dx, dz]) in GROUND_DIRECTIONS.into_iter().enumerate() {
                     let below = near[(1 + dz) as usize][(1 + dx) as usize];
                     for y in below + 1..=h {
-                        let layer = if bare {
-                            GroundLayer::Stone
-                        } else {
+                        let layer = Self::cover_layer(cover, own.surface, y).unwrap_or_else(|| {
                             Self::layer_at(own.surface, own.water_top.is_some(), y)
-                        };
+                        });
                         out.sides[d][layer as usize] += 1.0;
                         let ao = if dx != 0 {
                             cubara_voxel::face_ao_of(&solid, 0, 1, 2, x + dx, y, z)
@@ -2553,11 +2581,12 @@ impl WorldGen {
         wet: bool,
         blocks: TerrainBlocks,
     ) -> BlockId {
-        if self.canyon_bare(x, z, surface) {
-            // Bare rock where the wall of a canyon is hard (canyon trial).
-            return self.ore_or(x, y, z, blocks.stone, blocks.ores);
-        }
-        match Self::layer_at(surface, wet, y) {
+        // A canyon's cut columns: rock, one grass block on it, no soil.
+        let layer = match self.canyon_layer(x, z, surface, y) {
+            Some(layer) => layer,
+            None => Self::layer_at(surface, wet, y),
+        };
+        match layer {
             GroundLayer::Surface => blocks.grass,
             GroundLayer::Soil => blocks.soil,
             GroundLayer::Stone => self.ore_or(x, y, z, blocks.stone, blocks.ores),

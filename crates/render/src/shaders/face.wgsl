@@ -65,16 +65,24 @@ const CRACK_SEAL: f32 = 0.00006;
 // the rock layer at its height over the sea (`worldgen::map::canyon::LAYERS`,
 // every 160 blocks). `wy` is the world height of the fragment, `tex` the
 // stone's texel in linear light; its mean is 0.22.
-const CANYON_TOPS = array<f32, 8>(14.0, 48.0, 64.0, 86.0, 98.0, 126.0, 140.0, 160.0);
-const CANYON_RGB = array<vec3<f32>, 8>(
-    vec3<f32>(0.60, 0.62, 0.52),
-    vec3<f32>(0.78, 0.42, 0.30),
-    vec3<f32>(0.58, 0.30, 0.24),
-    vec3<f32>(0.88, 0.57, 0.36),
-    vec3<f32>(0.55, 0.36, 0.30),
-    vec3<f32>(0.93, 0.82, 0.64),
-    vec3<f32>(0.76, 0.60, 0.43),
-    vec3<f32>(0.86, 0.79, 0.68),
+// Layers counted down from the canyon's top (`CANYON_TOP_VALUE`, set from the
+// environment when the shader is built), no repeat; the last is everything under.
+const CANYON_CUM = array<f32, 13>(26.0, 44.0, 78.0, 102.0, 118.0, 130.0, 150.0, 162.0, 220.0, 234.0, 256.0, 290.0, 310.0);
+const CANYON_RGB = array<vec3<f32>, 14>(
+    vec3<f32>(0.83, 0.78, 0.68),
+    vec3<f32>(0.72, 0.60, 0.45),
+    vec3<f32>(0.90, 0.80, 0.62),
+    vec3<f32>(0.55, 0.27, 0.20),
+    vec3<f32>(0.68, 0.36, 0.25),
+    vec3<f32>(0.58, 0.30, 0.22),
+    vec3<f32>(0.70, 0.38, 0.26),
+    vec3<f32>(0.56, 0.29, 0.22),
+    vec3<f32>(0.74, 0.39, 0.27),
+    vec3<f32>(0.62, 0.50, 0.40),
+    vec3<f32>(0.64, 0.55, 0.44),
+    vec3<f32>(0.50, 0.52, 0.42),
+    vec3<f32>(0.50, 0.36, 0.27),
+    vec3<f32>(0.32, 0.29, 0.30),
 );
 
 fn is_stone_grey(c: vec3<f32>) -> bool {
@@ -82,13 +90,12 @@ fn is_stone_grey(c: vec3<f32>) -> bool {
 }
 
 fn canyon_paint(wy: f32, tex: vec3<f32>) -> vec3<f32> {
-    let h = wy - 20.0;
-    let m = h - floor(h / 160.0) * 160.0;
-    var tops = CANYON_TOPS;
+    let depth = CANYON_TOP_VALUE - (wy - 20.0);
+    var cum = CANYON_CUM;
     var rgb = CANYON_RGB;
     var k = 0u;
-    for (var i = 0u; i < 7u; i = i + 1u) {
-        if (m >= tops[i]) {
+    for (var i = 0u; i < 13u; i = i + 1u) {
+        if (depth >= cum[i]) {
             k = i + 1u;
         }
     }
