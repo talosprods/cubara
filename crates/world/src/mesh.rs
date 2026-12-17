@@ -23,7 +23,7 @@ use std::thread::JoinHandle;
 
 use cubara_voxel::{
     build_node_bounded, Aabb, Beside, BlockRegistry, ChunkCoord, Envelope, LateCover, Mesh,
-    MeshContext, MorphColumns, NodeChunk, ParentFaces, ParentView,
+    MeshContext, MorphColumns, NodeChunk, ParentFaces, ParentView, WallLayers,
 };
 
 use crate::node::{desired_nodes, NodeKey, RingSchedule};
@@ -516,7 +516,8 @@ fn mesh_chunk_with(
         // `LateCover::of` reads neither, so the order is not what keeps it
         // right (`the_cover_is_the_whole_quads_whatever_the_watertight_pass_split`).
         if let Some(envelope) = chunk.envelope() {
-            geometry.late_cover = LateCover::of(&geometry.mesh, &envelope);
+            let walls = WallLayers::of(registry, layer_of);
+            geometry.late_cover = LateCover::of(&geometry.mesh, &envelope, &walls);
         }
         geometry.mesh = WATERTIGHT.drawn(node.level, geometry.mesh);
         geometry
@@ -1194,6 +1195,11 @@ mod tests {
     /// `All` materials, and there's no real texture layer mapping since these
     /// tests don't care about texturing either.
     fn test_registry() -> Arc<BlockRegistry> {
+        registry_with_grass(Faces::All("cubara:grass".to_string()))
+    }
+
+    /// [`test_registry`] with other faces on its grass.
+    fn registry_with_grass(faces: Faces) -> Arc<BlockRegistry> {
         let material = |name: &str| {
             (
                 std::path::PathBuf::from("test-fixture.ron"),
@@ -1212,7 +1218,11 @@ mod tests {
         };
         Arc::new(
             BlockRegistry::from_materials(vec![
-                material("cubara:grass"),
+                {
+                    let mut grass = material("cubara:grass");
+                    grass.1.faces = faces;
+                    grass
+                },
                 material("cubara:soil"),
                 material("cubara:stone"),
                 // Water: the one block that is not solid (issue #340).
@@ -1565,13 +1575,25 @@ mod tests {
     /// that splits most), tops that rise are among the quads the pass fans
     /// into more triangles and whose corner bits it turns into seal
     /// directions -- and the cover read off that drawn mesh is the one the
-    /// game hands over, read off the whole quads. Goes red if the cover is
-    /// read six indices at a time or a corner's side off its corner bits.
+    /// game hands over, read off the whole quads, its walls in the sides of
+    /// their blocks. Goes red if the cover is read six indices at a time or
+    /// a corner's side off its corner bits, or if the game's walls wear
+    /// their tops.
     #[test]
     fn the_cover_is_the_whole_quads_whatever_the_watertight_pass_split() {
         let world = World::new();
         let snapshot = world.snapshot();
-        let registry = test_registry();
+        // Grass with a side of its own, and every texture a layer of its own:
+        // a wall that wears its top's shows.
+        let registry = registry_with_grass(Faces::Sided {
+            top: "grass_top".to_string(),
+            side: "grass_side".to_string(),
+            bottom: "cubara:soil".to_string(),
+        });
+        let names = registry.texture_names();
+        let layer_of = |name: &str| names.iter().position(|n| *n == name).unwrap() as u32;
+        let walls = WallLayers::of(&registry, &layer_of);
+        let mut sided = 0;
         let blocks = TerrainBlocks::from_registry(&registry);
         let (px, pz) = (336 * 16, 213 * 16);
         let (mut turned, mut split, mut covered) = (0, 0, 0);
@@ -1592,30 +1614,35 @@ mod tests {
                 };
                 let (Some(envelope), Some(faces), Some(game)) = (
                     chunk.envelope(),
-                    mesh_node_faces(&snapshot, &registry, &|_| 0, node, blocks),
-                    mesh_node(&snapshot, &registry, &|_| 0, node, blocks),
+                    mesh_node_faces(&snapshot, &registry, &layer_of, node, blocks),
+                    mesh_node(&snapshot, &registry, &layer_of, node, blocks),
                 ) else {
                     continue;
                 };
-                let whole = LateCover::of(&faces.mesh, &envelope);
+                let whole = LateCover::of(&faces.mesh, &envelope, &walls);
                 assert_eq!(game.late_cover, whole, "{node:?}: the game's cover");
                 let drawn = Watertight::SplitAll.drawn(level, faces.mesh);
                 assert_eq!(
-                    LateCover::of(&drawn, &envelope),
+                    LateCover::of(&drawn, &envelope, &walls),
                     whole,
                     "{node:?}: read off the drawn mesh"
                 );
                 assert_eq!(
-                    LateCover::of(&game.mesh, &envelope),
+                    LateCover::of(&game.mesh, &envelope, &walls),
                     whole,
                     "{node:?}: read off the game's own drawn mesh"
                 );
                 covered += whole.tops();
+                sided += whole
+                    .vertices
+                    .iter()
+                    .filter(|v| v.wall_layer() != v.shading().2)
+                    .count();
                 // How much of the hazard this node shows: rising tops whose
                 // corner bits the pass turned, and whose edges it split.
                 let rises: std::collections::BTreeSet<(u32, u32, u32)> =
                     whole.vertices.chunks(4).map(|q| q[0].position()).collect();
-                let before = mesh_node_faces(&snapshot, &registry, &|_| 0, node, blocks)
+                let before = mesh_node_faces(&snapshot, &registry, &layer_of, node, blocks)
                     .expect("meshed a moment ago")
                     .mesh;
                 for (k, (a, b)) in before.quads().zip(drawn.quads()).enumerate() {
@@ -1639,6 +1666,7 @@ mod tests {
             }
         }
         println!("{covered} rising tops, {turned} with a corner the pass turned, {split} split");
+        assert!(sided > 0, "no top that rises here has a side of its own");
         assert!(
             covered > 100 && turned > 0 && split > 0,
             "of {covered} tops that rise, the pass turned the corner bits of {turned} and split {split}: \
