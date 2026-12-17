@@ -24,8 +24,32 @@ pub trait Steepness: Send + Sync {
     /// same answer, only slower).
     type Near: Send + Sync;
 
+    /// What the land is like at one place, read once: the steepness of every
+    /// level there ([`steep_from`](Self::steep_from)) and the fold
+    /// ([`fold_from`](Self::fold_from)) are made from it, so a column that
+    /// asks for both, or for two levels, reads the land once.
+    type Relief: Copy;
+
     /// The memory for the area `min..max` (blocks, `[x, z]`).
     fn near(&self, min: [f64; 2], max: [f64; 2]) -> Self::Near;
+
+    /// The land at `(x, z)` blocks, read once.
+    fn relief_at(&self, near: &Self::Near, x: f64, z: f64) -> Self::Relief;
+
+    /// [`steep`](Self::steep) from a relief read at the same `(x, z)`: the
+    /// same operations on the same numbers, so the same bits.
+    fn steep_from(
+        &self,
+        near: &Self::Near,
+        relief: &Self::Relief,
+        level: usize,
+        x: f64,
+        z: f64,
+        coast: f64,
+    ) -> f64;
+
+    /// [`fold`](Self::fold) from a relief read at the same `(x, z)`.
+    fn fold_from(&self, relief: &Self::Relief, level: usize, x: f64, z: f64) -> f64;
 
     /// Blocks climbed per block walked, at `(x, z)` blocks, on map level `level`,
     /// where `coast` is the land field there (positive on land).
@@ -181,8 +205,19 @@ impl PlainSteepness {
 
 impl Steepness for PlainSteepness {
     type Near = ();
+    type Relief = ();
 
     fn near(&self, _min: [f64; 2], _max: [f64; 2]) {}
+
+    fn relief_at(&self, _near: &(), _x: f64, _z: f64) {}
+
+    fn steep_from(&self, near: &(), _: &(), level: usize, x: f64, z: f64, coast: f64) -> f64 {
+        self.steep(near, level, x, z, coast)
+    }
+
+    fn fold_from(&self, _: &(), _level: usize, _x: f64, _z: f64) -> f64 {
+        0.0
+    }
 
     fn steep(&self, _near: &(), level: usize, x: f64, z: f64, coast: f64) -> f64 {
         let plain = PLAIN[level] * self.hill(x, z);
@@ -498,20 +533,38 @@ impl RangeSteepness {
     /// The prototype's `relief` at a place in blocks: `(range weight, age, ring
     /// weight, plain roughness, local variation)`.
     fn relief(&self, near: &RangeNear, x: f64, z: f64) -> (f64, f64, f64, f64, f64) {
+        let w = warped(self.seed, x, z);
+        let first = Self::ribbon(self.seed, w);
+        self.relief_after(near, x, z, w, first)
+    }
+
+    /// [`relief`](Self::relief) from the warped place and the range weight's
+    /// first factor, which a caller may have read already.
+    fn relief_after(
+        &self,
+        near: &RangeNear,
+        x: f64,
+        z: f64,
+        (wx, wz, rx, rz): (f64, f64, f64, f64),
+        first: f64,
+    ) -> (f64, f64, f64, f64, f64) {
         let s = self.seed;
-        let (wx, wz, rx, rz) = warped(s, x, z);
-        let r = gradient_noise(s + 33, rx / 190.0, rz / 190.0)
-            + 0.30 * gradient_noise(s + 34, wx / 62.0, wz / 62.0)
-            + 0.12 * gradient_noise(s + 35, rx / 21.0, rz / 21.0)
-            + 0.05 * gradient_noise(s + 36, wx / 8.0, wz / 8.0);
-        let m = smooth((1.0 - r.abs() / 0.27) * 1.25)
-            * smooth((gradient_noise(s + 37, rx / 430.0, rz / 430.0) + 0.25) / 0.4);
+        let m = first * smooth((gradient_noise(s + 37, rx / 430.0, rz / 430.0) + 0.25) / 0.4);
         let (band, inside) = self.ring(near, x / 1000.0, z / 1000.0);
         // Inside a plateau the land is plain: a range does not cross it.
         let m = m * (1.0 - inside);
         let age = smooth((gradient_noise(s + 38, rx / 520.0, rz / 520.0) + 0.28) / 0.5);
         let v = 0.72 + 0.56 * (0.5 + 0.5 * gradient_noise(s + 42, wx / 26.0, wz / 26.0));
         (m, age, band, roughness(s, rx, rz), v)
+    }
+
+    /// The range weight's first factor at a warped, turned place.
+    fn ribbon(s: u64, (wx, wz, rx, rz): (f64, f64, f64, f64)) -> f64 {
+        let r = gradient_noise(s + 33, rx / 190.0, rz / 190.0)
+            + 0.30 * gradient_noise(s + 34, wx / 62.0, wz / 62.0)
+            + 0.12 * gradient_noise(s + 35, rx / 21.0, rz / 21.0)
+            + 0.05 * gradient_noise(s + 36, wx / 8.0, wz / 8.0);
+        smooth((1.0 - r.abs() / 0.27) * 1.25)
     }
 
     /// The range weight and the age at a place (the comparison with the prototype
@@ -534,6 +587,33 @@ impl RangeSteepness {
 
 impl Steepness for RangeSteepness {
     type Near = RangeNear;
+    type Relief = (f64, f64, f64, f64, f64);
+
+    #[inline]
+    fn relief_at(&self, near: &RangeNear, x: f64, z: f64) -> Self::Relief {
+        self.relief(near, x, z)
+    }
+
+    #[inline]
+    fn steep_from(
+        &self,
+        _near: &RangeNear,
+        relief: &Self::Relief,
+        level: usize,
+        _x: f64,
+        _z: f64,
+        coast: f64,
+    ) -> f64 {
+        Self::steep_of(level, coast, *relief)
+    }
+
+    #[inline]
+    fn fold_from(&self, relief: &Self::Relief, level: usize, x: f64, z: f64) -> f64 {
+        match self.rock {
+            Some(_) if level >= ROCK_FROM => self.fold_of(x, z, *relief),
+            _ => 0.0,
+        }
+    }
 
     fn near(&self, min: [f64; 2], max: [f64; 2]) -> RangeNear {
         let cell = |v: f64| (v / 1000.0 / PLATEAU_CELL_KM).floor() as i64;
@@ -556,7 +636,7 @@ impl Steepness for RangeSteepness {
 
     fn steep(&self, near: &RangeNear, level: usize, x: f64, z: f64, coast: f64) -> f64 {
         let r = self.relief(near, x, z);
-        Self::steep_of(level, coast, r)
+        self.steep_from(near, &r, level, x, z, coast)
     }
 
     fn node(&self, near: &RangeNear, level: usize, x: f64, z: f64, coast: f64) -> (f64, i32) {
@@ -591,7 +671,17 @@ impl Steepness for RangeSteepness {
 
     fn fold(&self, near: &RangeNear, level: usize, x: f64, z: f64) -> f64 {
         match self.rock {
-            Some(_) if level >= ROCK_FROM => self.fold_of(x, z, self.relief(near, x, z)),
+            Some(_) if level >= ROCK_FROM => {
+                // Where the range weight's first factor is 0 the weight is 0
+                // and so is the fold ([`fold_tilt`]): no ring, no roughness,
+                // no variation is read for it.
+                let w = warped(self.seed, x, z);
+                let first = Self::ribbon(self.seed, w);
+                if self.parts.0 && first == 0.0 {
+                    return 0.0;
+                }
+                self.fold_of(x, z, self.relief_after(near, x, z, w, first))
+            }
             _ => 0.0,
         }
     }

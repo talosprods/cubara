@@ -92,6 +92,8 @@ pub struct Maps {
     canyons: std::sync::Mutex<
         std::collections::HashMap<(i64, i64), Arc<OnceLock<Option<Arc<super::canyon::Canyon>>>>>,
     >,
+    /// Whether lakes are made (§12.18); off by default.
+    lakes: bool,
 }
 
 impl Maps {
@@ -128,6 +130,17 @@ impl Maps {
         Self::build(seed, Steep::new(seed).with_uniform_rock(), KEEP, REACH)
     }
 
+    /// The maps of a land with lakes (#353 part 2): the same seed, with the climb
+    /// cheaper across them. Without them (every other constructor) not one bit
+    /// differs.
+    pub fn with_lakes(seed: u64) -> Arc<Self> {
+        let mut maps = Self::build(seed, Steep::new(seed), KEEP, REACH);
+        Arc::get_mut(&mut maps)
+            .expect("new maps are not shared")
+            .lakes = true;
+        maps
+    }
+
     /// The maps of a land with rock layers.
     pub fn with_rock(seed: u64) -> Arc<Self> {
         Self::with_rock_reach(seed, REACH)
@@ -147,6 +160,7 @@ impl Maps {
             current: RwLock::new(None),
             reach,
             canyons: Default::default(),
+            lakes: false,
         })
     }
 
@@ -196,6 +210,11 @@ impl Maps {
 
     pub fn steepness(&self) -> &Steep {
         &self.steep
+    }
+
+    /// Whether the windows make lakes (§12.18).
+    pub fn has_lakes(&self) -> bool {
+        self.lakes
     }
 
     pub fn land(&self) -> &LandField {
@@ -320,6 +339,7 @@ impl Maps {
             steep: &self.steep,
             near: &steep_near,
             water: Some(&wenv),
+            lakes: self.lakes,
         };
         let g = compute_window(&env, &window, parent.as_ref());
         let region = cut_region(level, key.rx, key.rz, margin, &g);
@@ -343,9 +363,11 @@ impl Maps {
         };
         let ground = Ground::from_region(&region, up, self.rock_of(level));
         let water = region.water.clone();
+        let lakes = Arc::new(region.grid.lakes.clone());
         Made {
             ground,
             water,
+            lakes,
             // Map level 3 keeps the ground only: nothing reads its rivers before
             // #353, and keeping them is the difference between 34 and 230 MB.
             rivers: (level < 3).then(|| Arc::new(region)),
@@ -884,8 +906,11 @@ impl View<'_> {
     /// spacings has no node at sea in the window and would be drawn as land,
     /// turning to water at the switch to map level 3. Where the field says sea
     /// the sea floor is the answer, whatever the nodes say.
-    fn ground_parts(&self, x: f64, z: f64) -> (f64, Option<f64>) {
-        self.ground_parts_with(x, z, &|x, z| self.fold_at(x, z))
+    ///
+    /// `relief` holds the land at this column once it is read: the fold here
+    /// and the rise of [`ground_lod`](Self::ground_lod) share one reading.
+    fn ground_parts(&self, x: f64, z: f64, relief: &Relief) -> (f64, Option<f64>) {
+        self.ground_parts_with(x, z, &|x, z| self.fold_at(x, z, relief))
     }
 
     /// [`ground_parts`](Self::ground_parts) with the fold given by `fold`: the
@@ -918,7 +943,7 @@ impl View<'_> {
     /// The ground **without canyons**: what a canyon reads the land from
     /// (and what the map was before them), and the tilt the rock gave it.
     pub(super) fn plain_parts(&self, x: f64, z: f64) -> (f64, Option<f64>) {
-        self.plain_parts_with(x, z, &|x, z| self.fold_at(x, z)).0
+        self.plain_parts_with(x, z, &|x, z| self.fold_at(x, z, &Relief::new())).0
     }
 
     fn plain_parts_with(
@@ -995,14 +1020,15 @@ impl View<'_> {
     /// vary over kilometres: the error is a few hundredths of a block), each made
     /// once for the view ([`Corners`]): a corner serves sixteen fits of a tile.
     /// Elsewhere it is exact.
-    fn fold_at(&self, x: f64, z: f64) -> f64 {
+    fn fold_at(&self, x: f64, z: f64, relief: &Relief) -> f64 {
         let fold = |x: f64, z: f64| self.maps.steep.fold(&self.steep_near, self.level, x, z);
         #[cfg(test)]
         if self.exact_fold {
             return fold(x, z);
         }
         if self.level != 3 {
-            return fold(x, z);
+            let r = relief.get_or_init(|| self.maps.steep.relief_at(&self.steep_near, x, z));
+            return self.maps.steep.fold_from(r, self.level, x, z);
         }
         let corners = self
             .folds
@@ -1047,7 +1073,7 @@ impl View<'_> {
     }
 
     fn ground_blocks(&self, x: f64, z: f64) -> f64 {
-        self.ground_parts(x, z).0
+        self.ground_parts(x, z, &Relief::new()).0
     }
 
     /// The ground of this view's map level at a column, in 1/256 block above sea
@@ -1107,18 +1133,28 @@ impl View<'_> {
             return self.ground(x, z);
         }
         let (fx, fz) = (x as f64, z as f64);
-        let (mut g, k) = self.ground_parts(fx, fz);
+        // One reading of the land for the column: the fold of the fit and the
+        // rise of every level it stands in for.
+        let relief = Relief::new();
+        let (mut g, k) = self.ground_parts(fx, fz, &relief);
         // The rise only where it is land: a sea floor is the field's.
         if let Some(k) = k.filter(|&k| k >= 0.0 && self.level < 3) {
+            let r = relief.get_or_init(|| self.maps.steep.relief_at(&self.steep_near, fx, fz));
             for l in self.level..3 {
                 g += RISE[l]
-                    * self.maps.steep.steep(&self.steep_near, l + 1, fx, fz, k)
+                    * self
+                        .maps
+                        .steep
+                        .steep_from(&self.steep_near, r, l + 1, fx, fz, k)
                     * SPACING[l];
             }
         }
         (g * 256.0).floor() as i32
     }
 }
+
+/// The land at one column, read once ([`Steepness::relief_at`]).
+type Relief = std::cell::OnceCell<<Steep as Steepness>::Relief>;
 
 /// Blocks between the points the ground is fitted at on map level 3.
 pub const LATTICE: i32 = 4;
@@ -1325,6 +1361,16 @@ impl Tile {
             z.div_euclid(LATTICE) - self.j0,
         );
         i >= 0 && j >= 0 && (i as usize) + 1 < self.w && (j as usize) + 1 < self.h
+    }
+
+    /// The columns the tile answers for, `(min, max)` in blocks, inclusive.
+    pub fn area(&self) -> ([i32; 2], [i32; 2]) {
+        let first = [self.i0, self.j0];
+        let cells = [self.w as i32 - 1, self.h as i32 - 1];
+        (
+            first.map(|i| i * LATTICE),
+            [0, 1].map(|k| (first[k] + cells[k]) * LATTICE - 1),
+        )
     }
 
     /// Whether every column of `[min, max]` (inclusive) is inside the tile.

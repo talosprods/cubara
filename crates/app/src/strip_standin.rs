@@ -23,6 +23,7 @@
 //! everything).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use cubara_render::{CameraPose, Frame, MeshedNode, Renderer};
 use cubara_voxel::{ChunkCoord, Mesh};
@@ -32,8 +33,8 @@ use cubara_world::node::{covered_box_3d, desired_nodes_3d, NodeKey, DEFAULT_RING
 use cubara_world::{TerrainBlocks, World, WorldGen};
 
 use crate::far_streaming::{
-    far_materials, far_stand, far_view_scaled, hole_in_blocks, standin_faces, to_far_faces,
-    to_far_params, to_far_patch, FarQuality, FarStreaming, VoxelBox, FAR_QUAD_SCALE,
+    far_materials, far_stand, far_view_scaled, hole_in_blocks, made_bound, standin_faces,
+    to_far_faces, to_far_params, to_far_patch, FarQuality, FarStreaming, VoxelBox, FAR_QUAD_SCALE,
     FAR_VIEW_RADIUS,
 };
 use crate::flight::{
@@ -63,14 +64,35 @@ const T0: f32 = 5.28;
 const T1: f32 = 5.80;
 const FPS: f32 = 60.0;
 
-/// The eye's chunk before the box moved, and after.
+/// The eye's chunk before the box moved, and after, on the low flight as it
+/// was made for (over ground of about 30).
 const BEFORE: [i32; 3] = [7, 6, 2];
 const AFTER: [i32; 3] = [8, 6, 2];
+
+/// **Where the flight is, moved by this many chunks** (#350): the flight, its
+/// two chunks and the strip's nodes are the old ones shifted by it -- whole
+/// 16 chunks in x and z (two coarsest nodes), whole rows in y -- so that the
+/// eye is over the ground and not in it. The ground under the eye at the
+/// start is 117 here; the old eye stood at 102, 15 under it, over ground of
+/// about 30. **Chosen by trying**, not derived: the rows tried (x and z
+/// kept) showed over the flight's 32 frames 302 pixels of skyline in the
+/// region at row 0, 2,032 at row 2 (the eye 17 over the ground), none at
+/// rows 3 to 6 and 8, so row 2. One GPU scene each, 16 s: a search in the
+/// test itself would cost that for every try.
+const OFFSET: [i32; 3] = [0, 2, 0];
+
+fn at_offset(c: [i32; 3]) -> ChunkCoord {
+    ChunkCoord::new(c[0] + OFFSET[0], c[1] + OFFSET[1], c[2] + OFFSET[2])
+}
 
 /// The gate's low flight, as `--bench flight` flies it.
 fn low_flight() -> Flight {
     Flight {
-        start: [8.0, 120.0, 8.0],
+        start: [
+            8.0 + 16.0 * OFFSET[0] as f32,
+            120.0 + 16.0 * OFFSET[1] as f32,
+            8.0 + 16.0 * OFFSET[2] as f32,
+        ],
         look: [1.0, -0.15, 0.3],
         speed: FLY_SPEED,
         seconds: 20.0,
@@ -290,7 +312,7 @@ impl Scene {
         let (finished, _) = View::new(&flight, eyes[0])?;
         let world = World::new();
         let gen = WorldGen::new(world.seed());
-        let [before, after] = [BEFORE, AFTER].map(|[x, y, z]| ChunkCoord::new(x, y, z));
+        let [before, after] = [BEFORE, AFTER].map(at_offset);
         for &e in &eyes {
             assert_eq!(ChunkCoord::from_world_pos(e), after, "the eye at {e:?}");
         }
@@ -391,7 +413,7 @@ impl Scene {
         // rule), every patch of it generated: the ring round the box had it
         // generated before the box moved
         // (`far_streaming`'s `the_live_selection_is_the_exact_one_on_every_frame`).
-        let (hole, standin) = far_stand(self.voxels, |_| true);
+        let (hole, standin) = far_stand(self.voxels, made_bound(&self.gen), |_| true);
         let standin: Vec<PatchKey> = standin
             .into_iter()
             .filter(|&k| !self.cut || reaches(&self.flight, &self.eyes, patch_reach(k)))
@@ -627,8 +649,8 @@ fn the_games_far_streaming_draws_the_strip_by_the_rule() {
         return;
     };
     let world = World::new();
-    let before = covered_box_3d(ChunkCoord::new(7, 6, 2), DEFAULT_RING_SCHEDULE);
-    let want = covered_box_3d(ChunkCoord::new(8, 6, 2), DEFAULT_RING_SCHEDULE);
+    let before = covered_box_3d(at_offset(BEFORE), DEFAULT_RING_SCHEDULE);
+    let want = covered_box_3d(at_offset(AFTER), DEFAULT_RING_SCHEDULE);
     let voxels = VoxelBox {
         wanted: hole_in_blocks(want),
         drawn: hole_in_blocks(next_far_hole(before, want, |_| false)),
@@ -637,6 +659,7 @@ fn the_games_far_streaming_draws_the_strip_by_the_rule() {
         .with_oak(&crate::game::load_structure_registry(), &assets.registry);
     let mut far = FarStreaming::new(
         world.seed(),
+        Arc::clone(world.maps()),
         flight.quality,
         crate::threads::ThreadBudget::of_this_machine(),
     )
@@ -684,7 +707,7 @@ fn the_games_far_streaming_draws_the_strip_by_the_rule() {
     let shown = game.frame(camera);
 
     let gen = WorldGen::new(world.seed());
-    let (hole, standin) = far_stand(voxels, |_| true);
+    let (hole, standin) = far_stand(voxels, made_bound(&gen), |_| true);
     assert!(
         !standin.is_empty(),
         "nothing stands in: the test tells nothing"
@@ -815,8 +838,8 @@ fn the_games_far_streaming_stands_in_on_the_envelope_and_rests_again() {
         return;
     };
     let world = World::new();
-    let before = covered_box_3d(ChunkCoord::new(7, 6, 2), DEFAULT_RING_SCHEDULE);
-    let want = covered_box_3d(ChunkCoord::new(8, 6, 2), DEFAULT_RING_SCHEDULE);
+    let before = covered_box_3d(at_offset(BEFORE), DEFAULT_RING_SCHEDULE);
+    let want = covered_box_3d(at_offset(AFTER), DEFAULT_RING_SCHEDULE);
     let moved = VoxelBox {
         wanted: hole_in_blocks(want),
         drawn: hole_in_blocks(next_far_hole(before, want, |_| false)),
@@ -827,6 +850,7 @@ fn the_games_far_streaming_stands_in_on_the_envelope_and_rests_again() {
     let new_far = || {
         FarStreaming::new(
             world.seed(),
+            Arc::clone(world.maps()),
             flight.quality,
             crate::threads::ThreadBudget::of_this_machine(),
         )
@@ -836,7 +860,11 @@ fn the_games_far_streaming_stands_in_on_the_envelope_and_rests_again() {
     let at = (eye, camera);
 
     let mut far = new_far();
-    far.withhold(crate::far_streaming::standin_keys(moved).expect("the low flight's box moves"));
+    let gen = WorldGen::new(world.seed());
+    far.withhold(
+        crate::far_streaming::standin_keys(moved, made_bound(&gen))
+            .expect("the low flight's box moves"),
+    );
     settle_far(
         &mut far,
         &mut game,
@@ -869,7 +897,10 @@ fn the_games_far_streaming_stands_in_on_the_envelope_and_rests_again() {
     far.update(&mut game.renderer, eye, moved);
     let at_once = far.standing_in();
     settle_far(&mut far, &mut game, at, moved);
-    println!("standing in on the frame of the move: {at_once}, settled: {}", far.standing_in());
+    println!(
+        "standing in on the frame of the move: {at_once}, settled: {}",
+        far.standing_in()
+    );
     assert!(at_once > 0, "no patch stands in on the frame the box moves");
     assert!(
         far.standing_in() > 0,
@@ -930,7 +961,7 @@ fn the_cut_draws_the_region_as_the_whole_scene_does() {
     let _gpu = crate::gpu_lifecycle::lock();
     let frames = |cut: bool| -> Option<Vec<(Frame, Frame)>> {
         let mut scene = Scene::new(cut)?;
-        let (hole, standin) = far_stand(scene.voxels, |_| true);
+        let (hole, standin) = far_stand(scene.voxels, made_bound(&scene.gen), |_| true);
         for &k in &standin {
             scene
                 .patches
@@ -986,13 +1017,13 @@ fn standin_cost_report() {
     use cubara_render::far::{runs_of_roles, FarCulling, FarRole};
     let flight = low_flight();
     let gen = WorldGen::new(World::new().seed());
-    let before = covered_box_3d(ChunkCoord::new(7, 6, 2), DEFAULT_RING_SCHEDULE);
-    let want = covered_box_3d(ChunkCoord::new(8, 6, 2), DEFAULT_RING_SCHEDULE);
+    let before = covered_box_3d(at_offset(BEFORE), DEFAULT_RING_SCHEDULE);
+    let want = covered_box_3d(at_offset(AFTER), DEFAULT_RING_SCHEDULE);
     let voxels = VoxelBox {
         wanted: hole_in_blocks(want),
         drawn: hole_in_blocks(next_far_hole(before, want, |_| false)),
     };
-    let (_, standin) = far_stand(voxels, |_| true);
+    let (_, standin) = far_stand(voxels, made_bound(&gen), |_| true);
     let aspect = SIZE.0 as f32 / SIZE.1 as f32;
     for scale in [FAR_QUAD_SCALE, 3.0] {
         let mut have = HashMap::new();
@@ -1078,16 +1109,18 @@ fn standin_cost_report() {
 }
 
 /// **The stand-in's trees draw the pixels the nodes' own trees do** (#459).
-/// The low flight at t 11.14 s, looking at the tree on node (10, 0, -1)
-/// that pixel (530, 369) shows, and that the stand-in left as nothing
-/// after the box's move at t 10.91 s while it drew no trees. The strip's
-/// column of coarsest nodes there is drawn by the game's renderer with its
-/// own trees; with both its own and the stand-in's, as while the stand-in
-/// hands over; and with only the stand-in's, the far terrain's
-/// (`patch_trees`, cut to the strip by `standin_trees`, drawn by
-/// `Renderer::set_standin_trees`). The three frames are the same, pixel
-/// for pixel. Not vacuous: with no trees at all the frame differs, at
-/// (530, 369) among others.
+/// The low flight (`OFFSET`) at t 11.14 s, looking at a tree of the strip
+/// the box's move at t 10.91 s gains: the first column of the strip's
+/// coarsest nodes, nearest the eye along z, that holds trees and is on the
+/// screen. (On the land it was made for it was node (10, 0, -1) and the
+/// tree at pixel (530, 369), which the owner's flicker report named: the
+/// stand-in left it as nothing for thirteen frames while it drew no trees.)
+/// The column is drawn by the game's renderer with its own trees; with both
+/// its own and the stand-in's, as while the stand-in hands over; and with
+/// only the stand-in's, the far terrain's (`patch_trees`, cut to the strip
+/// by `standin_trees`, drawn by `Renderer::set_standin_trees`). The three
+/// frames are the same, pixel for pixel. Not vacuous: with no trees at all
+/// the frame differs, in at least 20 pixels.
 #[test]
 fn the_stand_ins_trees_draw_the_pixels_the_nodes_trees_do() {
     // First, so it drops last -- after the device it protects (#475).
@@ -1110,26 +1143,43 @@ fn the_stand_ins_trees_draw_the_pixels_the_nodes_trees_do() {
     let blocks = TerrainBlocks::from_registry(&registry)
         .with_oak(&crate::game::load_structure_registry(), &registry)
         .with_ores(&crate::game::load_ore_registry(), &registry);
-    // The move: the eye crosses into chunk x 16 at t 10.91 s.
-    let (from, to) = (ChunkCoord::new(15, 5, 5), ChunkCoord::new(16, 5, 5));
+    // The move: the eye crosses into chunk x 16 (+ the offset) at t 10.91 s.
+    let (from, to) = (at_offset([15, 5, 5]), at_offset([16, 5, 5]));
     assert_eq!(ChunkCoord::from_world_pos(eye_at(&flight, 10.91)), to);
     assert_eq!(ChunkCoord::from_world_pos(eye_at(&flight, 10.89)), from);
     let want = covered_box_3d(to, DEFAULT_RING_SCHEDULE);
+    let drawn = next_far_hole(covered_box_3d(from, DEFAULT_RING_SCHEDULE), want, |_| false);
     let voxels = VoxelBox {
         wanted: hole_in_blocks(want),
-        drawn: hole_in_blocks(next_far_hole(
-            covered_box_3d(from, DEFAULT_RING_SCHEDULE),
-            want,
-            |_| false,
-        )),
+        drawn: hole_in_blocks(drawn),
     };
-    // The column of the strip's nodes at (10, -1), every height the box
-    // holds.
+    // The strip's nodes are the column of coarsest nodes just beyond what
+    // is drawn in x; of those along z the first that holds trees and is on
+    // the screen, nearest the eye, every height the box holds.
     let span = 1 << STANDIN_NODE_LEVEL;
-    let column: Vec<NodeKey> = (want.0[1].div_euclid(span)..want.1[1].div_euclid(span))
-        .map(|y| NodeKey::new(STANDIN_NODE_LEVEL, [10, y, -1]))
-        .collect();
-    let built = mesh_nodes(&world, &registry, &layer_of, column, blocks);
+    let nx = drawn.1[0].div_euclid(span);
+    let eye_z = ChunkCoord::from_world_pos(eye).z;
+    let mut zs: Vec<i32> = (want.0[2].div_euclid(span)..want.1[2].div_euclid(span)).collect();
+    zs.sort_by_key(|z| (z * span - eye_z).abs());
+    let aspect = SIZE.0 as f32 / SIZE.1 as f32;
+    let vp = camera.view_proj(aspect, cubara_render::anchor::ORIGIN);
+    let mut chosen = None;
+    for nz in zs {
+        let column: Vec<NodeKey> = (want.0[1].div_euclid(span)..want.1[1].div_euclid(span))
+            .map(|y| NodeKey::new(STANDIN_NODE_LEVEL, [nx, y, nz]))
+            .collect();
+        let built = mesh_nodes(&world, &registry, &layer_of, column, blocks);
+        let trees = built.iter().map(|b| b.trees.len()).max().unwrap_or(0);
+        let on_screen = built.iter().any(|b| {
+            let (min, max) = node_box(b.node);
+            screen_box(min, max, vp, SIZE.0, SIZE.1).is_some()
+        });
+        if trees > 0 && on_screen {
+            chosen = Some((nz, built));
+            break;
+        }
+    }
+    let (nz, built) = chosen.expect("no column of the strip holds trees on the screen");
     let nodes = |trees: bool| -> Vec<MeshedNode> {
         built
             .iter()
@@ -1145,11 +1195,15 @@ fn the_stand_ins_trees_draw_the_pixels_the_nodes_trees_do() {
     // The stand-in's trees of that column, as the far terrain grows and
     // cuts them.
     let footprint = 16i32 << STANDIN_NODE_LEVEL;
-    let patch = PatchKey::containing(far::FINEST_LEVEL, 10 * footprint as i64, -1);
+    let patch = PatchKey::containing(
+        far::FINEST_LEVEL,
+        i64::from(nx) * i64::from(footprint),
+        i64::from(nz) * i64::from(footprint),
+    );
     let sites = patch_trees(&gen, patch, blocks);
     let standin: Vec<cubara_render::TreePlacement> = standin_trees(voxels, &sites)
         .into_iter()
-        .filter(|t| t.base[0].div_euclid(footprint) == 10 && t.base[2].div_euclid(footprint) == -1)
+        .filter(|t| t.base[0].div_euclid(footprint) == nx && t.base[2].div_euclid(footprint) == nz)
         .collect();
     let own: usize = nodes(true).iter().map(|n| n.trees.len()).max().unwrap_or(0);
     assert!(own > 0, "no trees on the column: the test tells nothing");
@@ -1196,8 +1250,8 @@ fn the_stand_ins_trees_draw_the_pixels_the_nodes_trees_do() {
     );
     let off = differ(&theirs, &none);
     assert!(
-        off.contains(&(530, 369)),
-        "without trees the frame should lose the tree at (530, 369): {} px differ",
+        off.len() >= 20,
+        "without trees the frame should lose the column's trees: {} px differ",
         off.len()
     );
 }

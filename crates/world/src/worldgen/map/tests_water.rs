@@ -93,14 +93,23 @@ fn the_water_is_the_prototypes_on_the_prototypes_climate() {
     // land's loss, the hysteresis, the parent's water along its lines, the
     // order of the arms. (The climate is the prototype's own here, so that a
     // difference could only be the water's.)
+    let mut moved = Vec::new();
     for (seed, level, rx, rz, want) in PROTOTYPE_PINS {
         let mut b = ranges(seed).with_prototype_climate();
         let got = water_hash(&b.region(level, rx, rz));
-        assert_eq!(
-            got, want,
-            "seed {seed}, map level {level}, region {rx} {rz}: {got:#018x}"
-        );
+        if got != want {
+            moved.push(format!(
+                "seed {seed}, map level {level}, region {rx} {rz}: {want:#018x} is now {got:#018x}"
+            ));
+        }
     }
+    assert!(
+        moved.is_empty(),
+        "{} of {} pins moved:\n{}",
+        moved.len(),
+        PROTOTYPE_PINS.len(),
+        moved.join("\n")
+    );
 }
 
 fn is_river(g: &NodeGrid, v: usize) -> bool {

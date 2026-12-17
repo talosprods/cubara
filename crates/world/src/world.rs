@@ -32,7 +32,7 @@ use crate::worldgen::{TerrainBlocks, TreeSite, WorldGen};
 /// do -- a future new-game flow, save/load (§7.2's `seed` header field), and
 /// tests that want a specific, named seed.
 #[allow(clippy::unusual_byte_groupings)] // grouped to spell "seed" / "coffee", not by nibble
-pub const DEFAULT_SEED: u64 = 0x5EED_0000_C0FF_EE;
+pub const DEFAULT_SEED: u64 = 0x005E_ED00_00C0_FFEE;
 
 /// How many chunk-layers above and below the player the simulation follows
 /// (`PHASE2_ARCHITECTURE.md` §11.4).
@@ -492,21 +492,32 @@ impl WorldSnapshot {
     /// everything the job reads -- the node's own columns, the ring the morph
     /// and the border faces look at (`morph::PAD` cells of the node's own
     /// width), the parent's cells those round down to -- instead of once a
-    /// column each. A column outside is answered as ever, so the area is a
-    /// speed and never a result; a job's inner readers that ask inside it
-    /// ([`WorldGen::tiled`]) reuse it.
+    /// column each, and each of its columns worked out once however many of
+    /// them ask ([`WorldGen::remembering`]). A column outside is answered as
+    /// ever, so the area is a speed and never a result; a job's inner readers
+    /// that ask inside it ([`WorldGen::tiled`]) reuse it.
     pub fn tiled_for(&self, node: crate::node::NodeKey) -> WorldSnapshot {
         let [x, _, z] = node.world_origin();
         let w = node.extent_chunks();
         let side = 16 * w;
         let around = (crate::morph::PAD + 3) * w + 16;
         WorldSnapshot {
-            worldgen: self.worldgen.tiled(
-                [x - around, z - around],
-                [x + side + around, z + side + around],
-            ),
+            worldgen: self
+                .worldgen
+                .tiled(
+                    [x - around, z - around],
+                    [x + side + around, z + side + around],
+                )
+                .remembering(),
             edits: Arc::clone(&self.edits),
         }
+    }
+
+    /// How many columns a job's snapshot ([`tiled_for`](Self::tiled_for)) has
+    /// worked out, `None` for a snapshot that remembers none.
+    #[cfg(test)]
+    pub(crate) fn columns_worked_out(&self) -> Option<usize> {
+        self.worldgen.columns_worked_out()
     }
 
     /// The seed this world's terrain is generated from.
@@ -801,11 +812,9 @@ impl WorldSnapshot {
 
         // The terrain of the whole chunk at once: one tile, one river query for
         // its 16 x 16 columns (issue #354), not one per block.
-        let terrain = self.worldgen.generate(
-            [coord.x * size, coord.y * size, coord.z * size],
-            1,
-            blocks,
-        );
+        let terrain =
+            self.worldgen
+                .generate([coord.x * size, coord.y * size, coord.z * size], 1, blocks);
         Chunk::from_fn(|lx, ly, lz| {
             let wx = coord.x * size + lx as i32;
             let wy = coord.y * size + ly as i32;
@@ -1194,6 +1203,14 @@ mod tests {
         // triangles are redundant geometry removed, not detail lost -- the
         // crack-hiding skirts are all still emitted, and
         // `no_crack_at_a_real_lod_boundary` still passes.
+        //
+        // **50 chunks / 13,590 triangles became 40 / 11,844** with the maps'
+        // world (#350), and the box moved up: it was y 0..48, now solid ground
+        // under a surface at 128 and pinning only caves; it is three chunk rows
+        // with the origin's surface in the middle one (`MIDDLE_LAYER`), so it
+        // holds chunks with sky (32 of ground under open air), solid chunks (8)
+        // and all-air ones (35, not counted). The fixture is one material, so
+        // grass against soil is `terrain_layers_by_depth`'s.
         let world = World::new();
         let registry = test_registry();
         let ctx = test_ctx(&registry);
@@ -1211,16 +1228,45 @@ mod tests {
             stone,
             water: BlockId(u16::MAX),
         };
-        let coords = streaming::desired_chunks(ChunkCoord::new(0, 0, 0), 2, 0..=2);
+        // The box: 5 x 5 columns of chunks round the origin, three layers
+        // high with the surface at the origin in the middle one
+        // (`MIDDLE_LAYER`), so it holds chunks with sky, chunks with grass,
+        // soil and steps, and solid ones: a box wholly under the ground pins
+        // only caves.
+        // The chunk row the surface at the origin lies in.
+        const MIDDLE_LAYER: i32 = 8;
+        let ground = world.surface_height(0, 0);
+        assert_eq!(
+            ground.div_euclid(16),
+            MIDDLE_LAYER,
+            "the surface at the origin ({ground}) is not in the middle layer of the box"
+        );
+        let coords = streaming::desired_chunks(
+            ChunkCoord::new(0, MIDDLE_LAYER, 0),
+            2,
+            MIDDLE_LAYER - 1..=MIDDLE_LAYER + 1,
+        );
         let mut chunks = 0usize;
         let mut tris = 0usize;
+        let (mut with_sky, mut solid) = (0, 0);
         for coord in coords {
             if let Some(chunk) = world.chunk_at(coord, blocks) {
                 chunks += 1;
                 tris += chunk.build_mesh(&ctx).triangle_count();
+                let air = (0..4096)
+                    .filter(|&k| chunk.get(k % 16, k / 16 % 16, k / 256) == BlockId(0))
+                    .count();
+                with_sky += (air > 0) as u32;
+                solid += (air == 0) as u32;
             }
         }
-        assert_eq!((chunks, tris), (50, 13590));
+        println!(
+            "{chunks} chunks, {tris} tris; {with_sky} with air, {solid} solid, surface {ground}"
+        );
+        // 75 chunks in the box: 35 are all air (not counted), 32 hold ground
+        // under open sky and 8 are solid.
+        assert_eq!((with_sky, solid), (32, 8));
+        assert_eq!((chunks, tris), (40, 11844));
     }
 
     #[test]
@@ -1837,6 +1883,14 @@ mod tests {
                             let block = chunk.get(lx, ly, lz);
                             if !blocks.is_solid(block) {
                                 continue; // a cave carved the predicted top away
+                            }
+                            // A cell with a river's column in it may show the bed under
+                            // its water (soil), picked by the hash of the cell as any
+                            // column's top is, not grass.
+                            if world.worldgen.touches_a_river(x, z, step_h)
+                                || world.worldgen.river_cell(x, z, step_h).is_some()
+                            {
+                                continue;
                             }
                             sampled += 1;
                             // What is drawn of that cell: its block rows, on

@@ -48,6 +48,15 @@ opt-level = 3
 [profile.dev.package.cubara-world]
 opt-level = 3
 
+# The game and the renderer, for their tests alone: they select, stream, sweep
+# and compare whole frames in their own code, and unoptimised that was half an
+# hour of a CI run. Debug assertions and overflow checks stay on here too.
+[profile.dev.package.cubara]
+opt-level = 2
+
+[profile.dev.package.cubara-render]
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

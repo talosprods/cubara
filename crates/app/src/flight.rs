@@ -1707,9 +1707,14 @@ pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkR
         move |name: &str| layers.layer_of(name),
         threads,
     );
-    let mut far = FarStreaming::new(game.world().seed(), FarQuality::High, threads)
-        .with_trees(nodes.blocks())
-        .with_far_trees(nodes.blocks());
+    let mut far = FarStreaming::new(
+        game.world().seed(),
+        Arc::clone(game.world().maps()),
+        FarQuality::High,
+        threads,
+    )
+    .with_trees(nodes.blocks())
+    .with_far_trees(nodes.blocks());
     far.lend_helpers(nodes.help_offers());
     let budget = Duration::from_secs_f64(1.0 / fps.max(1) as f64);
     let mut frame = |game: &mut Game, dt: f32, renderer: &mut Renderer| {
@@ -1898,9 +1903,14 @@ impl Streamed {
         )
         .with_rings(flight.rings);
         let world = Arc::new(World::new());
-        let far = FarStreaming::new(world.seed(), flight.quality, threads)
-            .with_quad_scale(flight.far_quad_scale)
-            .with_trees(nodes.blocks());
+        let far = FarStreaming::new(
+            world.seed(),
+            Arc::clone(world.maps()),
+            flight.quality,
+            threads,
+        )
+        .with_quad_scale(flight.far_quad_scale)
+        .with_trees(nodes.blocks());
         let mut far = if flight.far_trees {
             far.with_far_trees(nodes.blocks())
         } else {

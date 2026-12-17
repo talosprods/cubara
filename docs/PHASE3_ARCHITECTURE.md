@@ -2960,13 +2960,27 @@ that moves twice before its first strip is drawn can outrun the ring: what
 is missing is asked for at once and stood in for when it comes
 (`a_strip_the_ring_does_not_hold_is_asked_for_at_once`).
 
-**Where it does not stand in.** Both boxes must hold every height of
-ground any level draws (`far::ground_range`: a column's top plus one, pit
-floors included, `WorldGen::column_top_range`). An eye some 900 blocks
-above the ground or 770 under it has the box's floor or ceiling through the
-hills, and a move up or down hands over a slab of ground under all of the
-box; there the far terrain stands in as it did
-(`a_box_whose_floor_cuts_the_ground_has_no_stand_in`).
+**Where it does not stand in.** By the ground of the strip itself, not by
+the range the generator can make anywhere (`far::ground_range` is the whole
+world's: a world with peaks over a kilometre and a deep sea floor never
+fits it in a box). The rule takes the maps' own bound of a patch
+(`far::maps_bound`, the one the far selection uses; it makes no region) and
+asks that, for every level-3 patch of the ground the stand-in speaks for, the
+bound is known and lies inside both boxes. That ground is the strip's own
+patches when the two boxes share a floor and a ceiling; when they do not, the
+box also moved up or down and a slab of ground anywhere under it is handed
+over, so it is every level-3 patch under the wanted box. A bound not known yet
+(a region not made) is a no: the far terrain stands in at its own quads until
+it is. An eye with the box's floor or ceiling through the strip's hills
+stands in no more than before
+(`a_box_whose_floor_cuts_the_ground_has_no_stand_in`,
+`a_strip_whose_ground_sticks_out_of_the_box_has_no_stand_in`), a mountain
+elsewhere under the box does not stop a strip over low ground
+(`a_strip_over_low_ground_stands_in_with_a_mountain_elsewhere_under_the_box`),
+boxes that differ in height judge the ground away from the strip
+(`boxes_that_differ_in_height_judge_the_ground_away_from_the_strip`), and
+asking makes no region
+(`a_strip_over_regions_not_made_has_no_stand_in_and_makes_none`).
 
 **Its trees (#459).** The stand-in draws the trees the strip's nodes will
 draw, as well as their ground. Until #459 it drew ground only, and the
@@ -8232,3 +8246,297 @@ text).
 | Shape: kinks, side cracks, forks, ledges, width, reach | `a_crack_turns_at_its_corners`, `a_set_has_side_cracks_and_forks`, `a_walls_outer_quarter_has_ledges`, `a_crack_is_at_most_290_blocks_long_and_never_narrower_than_a_path`, `cracks_stay_within_reach` |
 | No tree beside a crack; no crack in the far quads | `no_tree_beside_a_crack_and_no_crack_in_the_far_quads` |
 | Coarse caves nest | `coarse_caves_nest`, `a_coarse_cell_is_cave_only_where_all_its_ground_is`: unchanged |
+### 12.18 Lakes in the climb (#353, part 2, first stretch)
+
+Behind a switch (`Maps::with_lakes`, `RegionBuilder::with_lakes`, `LineEnv::lakes`), off
+everywhere else: switched off the maps are not one bit different (the region pins,
+`PROTOTYPE_PINS` and the rest of `worldgen::map` run unchanged with it off: 46 tests with
+the lake tests). Not in this stretch: the query's lakes, basin levels (`blevel`), the
+water of a lake. PROVISIONAL (the prototype's, owner question in #353): `LAKE_CHANCE`
+0.10 / 0.05 / 0.03 / 0, `LAKE_RADIUS` 0.09 to 0.22 of a spacing, the outline's wobble.
+
+1. **Where a lake is.** A node of map levels 0 to 2 has one by a hash, the area its first
+   climb found (at least 4 cells), the steepness and the distance to the coast
+   (`lakes::lake_radii`). The climb across it is cheaper (`1 - 2.6 r / length`).
+2. **The record.** `Lake { x, z, r, ux, uz, h, id, level }`: the water level `h` is the
+   height the climb gave its node, `id` a hash of where it was chosen, `sdf` the signed
+   distance to a wobbled ellipse. Every region lists the lakes of its own level by their
+   centre and those of the levels above by their reach (2.2 r), each once by id, and a
+   window takes the lakes of the patch of parent regions that touch it: found from either
+   side of a border, the same record on every level (`a_lake_is_one_lake`).
+3. **Handed down.** On a finer level the node inside a parent's lake is flagged (`LAKE`),
+   the stretch of an edge inside costs nothing, and no lake of its own starts there.
+   Two rules make it the same from every window (a window of level 3 is 120 nodes, a
+   level-0 lake up to 112 wide, so a window can lie inside one):
+   - a parent's line that crosses the lake is clamped to the water level inside it (the
+     climb takes the rest of its course down with it), so every node inside stands at the
+     water level or lower whatever lines cross the window;
+   - no area is passed on between two lake nodes: the way down on a flat plane is a tie
+     that depends on what the window holds far away, and only the areas differed (25 nodes,
+     by 49 cells). Nothing is lost by it: the parent's line already carries the water of
+     the whole catchment, so the runoff round the lake is not lost, only not counted a
+     second time.
+   Where the record decides instead of the climb (every node a seed at the lake's height,
+   the way down from the record) was not needed: the two windows agree at every site tried.
+4. **Evidence** (`tests_lakes.rs`, seeds 1000 and 2000, the usual sites and five on and
+   round the largest level-0 lake, radius about 2,100 blocks, where a level-3 window lies
+   inside it):
+   - the order stays strict: 121,841 receivers with lakes, none higher than its node
+     (heights; equal heights 17,090 against 650 without: the flat lakes), no cycle of
+     non-seeds;
+   - the same nodes from two windows (margin and margin + 8) on all four levels: `MARGIN`
+     needs no change;
+   - a lake is one lake: 13 records equal; on levels 2 and 3 every node inside stands at
+     the water level or lower (362 and 15,859 nodes, none over); on level 1 five isolated
+     nodes close to the shore stand up to 4.2 blocks over it (a lake covers two or three
+     nodes of 2,048 blocks; counted, not asserted);
+     they never show: #354 decision 6 sinks the ground inside the outline by the record
+     (0.12 per block from the shore, at most 40), so a level-1 node over the water is
+     not what is drawn; level 1 stays as it is;
+   - `lakes_take_the_height_of_their_outlet`: every river that leaves the lake on level 2
+     (5) and level 3 (7) leaves it at the water level; on level 1, one of two 1.2 blocks over.
+5. **What a lake moves** (nodes that change against the same world without lakes):
+
+   | Map level | Lakes met | Nodes that change | Up | Largest drop |
+   |---|---|---|---|---|
+   | 0 | 802 | 5.2% | 0 | 81 blocks |
+   | 1 | 487 | 14.1% | 886 | 190 blocks (largest rise 153) |
+   | 2 | 349 | 31.1% | 4,321 | 37 blocks |
+   | 3 | 11 | 56.5% | 6,125 | 30 blocks (largest rise 19) |
+
+   The largest changes lie 8 to 40 lake radii from the nearest lake: a cheaper climb through
+   a lake moves the land that drains through it, and a course that changes route changes the
+   parent's line the finer levels climb from. Level 3 has none of its own and rises where a
+   parent's line moved.
+6. **Cost** (`map_water time`, CPU time, load 2 to 3): water with lakes against water alone
+   312 ms against 312 at level 0, 37 / 37 at level 1, 15 / 16 at level 2, 19 / 20 at level 3
+   (the lakes add nothing measurable: the second climb runs anyway); against no water at
+   all level 0 is at the edge of its 40% (+33% idle, 41% under load), levels 1 to 3 well under 25%.
+
+Seen red (injected defect, the tests that caught it): costs dearer across a lake
+(`a_lake_only_lowers...`); the lake hash without the window's offset, no area rule (the
+two windows); negative costs (strict order, two windows); no clamp (`a_lake_is_one_lake`,
+the outlet test, two windows); no free stretch (`a_lake_is_one_lake`, the outlet test).
+
+### 12.19 Lakes in the query (#353, part 2, second stretch)
+
+Still behind the switch (`Maps::with_lakes`): off, the query is what §12.17 says, byte for
+byte (the 11 old tests of `hydro::`, run unchanged). Basin levels
+(`blevel`, the third part) are not here. PROVISIONAL, as in §12.18: the prototype's rules.
+
+1. **`Near::lakes()`.** The lakes of the one map level that answers (`lod_level(q)`), by
+   id, from the same call (`near_into`, `near_area`), no second lookup. Every region keeps
+   the lakes it lists (`Made::lakes`, all four levels), so a query reads the same lists
+   the climb did. A lake is listed if its extent (`LAKE_REACH` radii round its centre, which
+   holds the whole outline: the outline is an ellipse twice as long as wide, so the nearest
+   point of the area is no test) touches the area, or the square of the radius round the
+   place, and if its diameter is not under the footprint's thin rule (`q / 32`). A listed lake
+   may not reach the area itself: ask `Lake::sdf`. The record is the one the maps made: a
+   lake is the same record from every `q` (`a_lake_is_one_record_from_every_question`).
+2. **One rule for the ground inside a lake** (`hydro::lake_ground`, with `lake_top` and
+   `lake_floor_depth`; #354 decision 6 builds on it, the prototype's `h - min(0.12 d, 40) -
+   0.5`): inside the outline the ground lies `0.12` per block from the shore below the
+   water, at most 40 blocks, and half a block more; the water stands at `lake_top`, the
+   lake's height with decision 12 (under one block over the sea it is drawn at the sea). It
+   gives `None` outside the outline: the ground there is not the lake's to say. #354 then
+   sinks the ground by it, so a level-1 node 4 blocks over the water (§12.18) never shows.
+3. **The river at the lake.** A line is cut where it enters an outline: it ends on the
+   shore (found by halving the segment, 24 steps) at the lake's level, and the part
+   beyond the lake starts on the shore at that level. Nothing of a river lies inside a lake.
+   Where the climb has the line dip under the lake's level before the shore, the bed stands
+   at the lake's level there, so a river never rises into its lake and there is no step at
+   either end. Out of a lake the climb's beds never rose above the lake's level; that is
+   asserted, not forced (an injected clamp there never fired and was taken out). The cut
+   is in the line of the node, drawn once from the lakes the line's box touches, so a piece is
+   the same from every place that asks (`a_piece_cut_at_a_lake_is_the_same_from_any_place`).
+4. **A dry lake** (the prototype's rule): the river that feeds it is not wet, or less flows
+   in than the air takes off its surface: `q < 3 r^2 / 1024 x (evaporation - 0.3)` with the
+   evaporation of sea level in thousandths per cell (`NodeWater::evap`, in the padding of the
+   struct). The record says `dry`; a dry lake has no water top and its ground is bare, flat at
+   its height. A dry lake is fed by no wet river, so rivers meet it rarely or never.
+5. **Rivers that ended on dry land** (found on the picture of the biggest lake, and
+   present with the lakes off: 24 of 8,802 wet lines ended inside a 10 km square of seed
+   1000, 12 of 6,013 on seed 2000, 20 of 9,027 on seed 3000). The cause is in the water of
+   `make_water`: a node on a line of the level above has the parent's water, and where the
+   parent's line has none yet (it starts further down) the wet arm of this level that
+   runs into the node was dropped, so the river stopped at a node with no water. Two
+   things fix it, both in `water.rs`, no height moves:
+   - a node on the line with no parent water and a wet arm arriving is **carried**: its
+     water is worked out as off the line (what flows in, its own rain, the loss on dry
+     land) and goes on along the line until the line's own water begins;
+   - the order the nodes are worked in never puts a node before those that run into it
+     (two nodes of one height on a line could be in either order in the climb's keys,
+     and the water of the one had not arrived when the other was worked out: that left
+     the last ends, 3 of 8,939 with the first fix, and the end on level 2).
+   Where the line's own water begins a node carries at least what this level brings into
+   it, so that more rain never takes water off a node (`rain_makes_rivers`: 113 of 10,072
+   line nodes carried less without it, 1.1% against the 1% it allows; with it under).
+   **What a player sees coming closer**: a stretch of river that appears on the finer map
+   level where the level above has none yet. Measured over the windows of
+   `the_same_water_from_two_windows`: at most 1 node on level 2 (256 blocks), 1 to 2
+   on level 3 (up to 64 blocks, round the big lake), on level 1 up to 15 nodes (about 30 km;
+   3 of 22 windows have a stretch over 10 nodes, most stretches are 1 to 3 nodes).
+   The same water, level 3, ends on dry land inside the 10 km squares after the fix: 0 on
+   all three seeds with the lakes off and on, and 0 on level 2 round the biggest lake
+   (`a_wet_line_never_ends_on_dry_land_*`: sea level, a lake's shore (a block or less), the
+   next line's start, or dried up). Injected: no carrying (both tests), no flow order
+   (round the lake), no hand-over (`rain_makes_rivers`).
+   **The pin moves**: the water of 21 of the 23 regions of `PROTOTYPE_PINS` (the
+   prototype's water on the prototype's climate) is not the prototype's any more, by
+   design: it is not blessed here (old and new hashes in the pull request), the maps'
+   heights and the region pins are untouched. The test now lists every region that moved.
+6. **The outlet's water, the big lake of seed 1000** (radius 2,130 blocks, `lake_levels`
+   picture). On level 3, 31 rivers enter it with 45,065 together (the largest 10,403,
+   9,677, 6,995, 6,894), two leave: 50,330 and 1,207 (61,041 for the largest after the
+   water fix above). Nothing is lost: the evaporation of open water at the lake's node is
+   0.05 per cell, under the 0.3 that the prototype's rule needs before a lake loses
+   anything (`3 r^2 / 1024 x (0.05 - 0.3)` is negative), so the outlets carry in plus the
+   rain on the lake's nodes (`the_water_of_a_lake_goes_out_by_its_outlets`). The big outlet is
+   a river of its own width in the zoomed picture; the other one is a brook. The river
+   of the level above that passes the lake carries 1,003,372 at the lake's node of map
+   level 0 (1,225,856 one node on): on level 3 it runs 1,200 to 3,000 blocks (outline distance) west of the
+   lake and enters the lake's catchment only as a neighbour, because the lake sits at the
+   level-0 **node** and a level-0 line wobbles by thousands of blocks from its node. So
+   the lake takes the water of its own catchment, 5% of what the level above says passes
+   there. Two ways to change it, not done here (a gameplay look, the lead's call): put the
+   lake on the nearest point of the line instead of the node, or hand the parent's water of
+   the node to the lake's outlet from the record (the same from every window).
+7. **`water_is_never_far`** (8 seeds, 194,688 land columns, rivers and lakes that hold
+   water): 82.65% within 1,500 blocks with the lakes on, 82.61% with them off after the
+   water fix, 82.59% before it, against 82.6% in §12.17. The lakes add 0.04 points: they
+   are few (a lake per level-0 node in ten) and the dry land has dry lakes. The seeds that
+   miss are the same (2000: 32.6%, 4000: 47.3%).
+8. **Cost of the query** (`hydro_cost`, release): tile walk, medians per tile 0.07 / 0.12 /
+   0.17 / 0.15 us with the lakes off, 0.10 / 0.17 / 0.21 / 0.21 us on (+0.03 to 0.06 us:
+   the lists of the regions are read for the lakes); random points at radius 8 / 64 / 512,
+   0.34 / 0.38 / 16.8 us off, 0.42 / 0.47 / 18.2 us on. `map_water time` (CPU time, load
+   1.7 to 2.0 from other runs, never idle): level 0 water 299.6 ms, water and lakes
+   297.5 ms, no water 221.9 ms (+35% against the 40% budget); levels 1 to 3 within 10%.
+9. **Seen red** (injected defect, what caught it), the query's tests: the shore point not at
+   the lake's level (rivers stop at the shore); no rise clamp into a lake (same); lines not
+   cut at lakes (same); an extent of 0.3 r (same); no thin rule (`a_lake_thinner...`); a
+   dry lake with a water top (`some_lakes_are_dry...`, `the_ground_in_a_lake...`); the
+   floor not capped at 40 (`the_ground_in_a_lake...`); a dry lake's ground sunk (same); no
+   dry lakes, all dry (`some_lakes_are_dry...`); lakes not sorted (`a_lake_thinner...`);
+   the outlet with no water (`the_water_of_a_lake...`); carrying off, flow order off, no
+   hand-over (item 5). Survived and removed: a clamp of the river's bed out of a lake (the
+   climb's beds never rise there).
+10. **Switching on** (`Maps::with_lakes` in the game, not done here): the heights of the
+   maps move, by up to tens of blocks at 20 to 40 lake radii from a lake (§12.18, item 5),
+   so the switch needs a new `WORLDGEN_VERSION` and new pins. The water already moved
+   with the lakes off (item 5).
+11. **The water pinched after some joins** (found on the zoomed picture of the big lake's
+   outlet: the river is 8 pixels wide, joins a thin line, and was 3 to 4 pixels wide for
+   about 60 pixels before it widened again; now 8 along the whole stretch,
+   `the_outlet_of_the_biggest_lake_keeps_its_water_past_the_first_join`). The cause, by
+   the node data: two nodes on the line of the level above take the *parent's* water at
+   that place, 6,652, between nodes with 52,975 and 53,646: the parent's water at a
+   node of the line dips for a node or two (the node's water was read from a small river
+   beside the line). One rule in `make_water`, no height moves: **the dip.** A wet node
+   on a line has at least the lower of (the largest parent water on the line within
+   `DIP_REACH` = 8 nodes before it) and (the largest within 8 nodes after it, looked up in
+   the parent's water, which every node has before the climb's order reaches it). A line
+   that falls is not held up (its water after is lower), a head is not lifted (nothing
+   before it). The reach is bounded: 8 nodes either way, PROVISIONAL.
+   Tried and taken out again: handing on the excess of a river that joins a line, faded
+   over 8 nodes, and counting the water of a node's own way down (when it is not the line's)
+   as a tributary. No test went red without them (injected, then removed), so they are not
+   in.
+   Proof: `the_water_does_not_fall_at_a_join_*` (what leaves a node is at least what
+   enters it less the dry-land loss along an edge of level 1 and 1/`DIP_REACH`): 15 of 9,245
+   joins fell too far round the lake and 13 of 9,055 on seed 2000 before the dip rule
+   (the worst 37,093 to 75, 677,075 to 100, 896,431 to 260), none after. Red when injected: the dip
+   off (both join tests, the outlet test), no carrying (item 5), no flow order. The open level-2
+   end of item 5 is closed too (the test asks for none now).
+### 12.20 Rivers in the blocks, as built (#354, first part: rivers only)
+
+What a player walks on beside a river. The rule is the prototype's (`worldmap.rs`
+`ctx` and `column`) with its numbers unchanged, in one function
+(`worldgen/river_ground.rs`) that the single column, the tile and the coarse levels all
+read. Lakes are a later step of the same order and leave an empty place in it.
+
+**The rule.** One query per tile (`Hydro::near_area`, one kept `Near`), never per column.
+For each line segment within 256 blocks of a column the ground is
+`line - climb + 0.3 + 1.1 * steepness * e^2 / (e + e0)` (`e` the distance beyond the river's
+edge, `e0` from the river's catchment, `steepness` taken at the middle of the 32-block
+cell), and the ground is the lowest of the maps' plane and that. On the water the bed is
+`water - 0.6 - 0.35 * sqrt(half width)`; within 10 blocks of a wet channel the bank is at
+least `water + 0.3`. The rock world takes the climb through `Stack::up`. A tile with no
+line in reach costs nothing and gives the maps' bits. Segments that cannot pull any column
+of a 32-block cell under the tile's highest ground are dropped per cell (the exact cull).
+
+**The water.** In sixteenths: the top block is `floor(level)` above the sea, its fill
+`floor(16 * frac(level)) + 1`; the bed's surface block is one under the top. The flow
+direction (1 to 8, counter-clockwise from east, by comparisons only) is carried for
+generated top faces. A drop of two blocks or more between neighbouring columns is a
+waterfall and the one place water may face air. The sea never receives a river.
+
+**One ground for every level.** `WorldGen::ground_at` is the single place that gives a
+column's surface, water, fill, flow and dry bed; `column`, `surface_height`, the apron of
+`generate`, the node ground and the far quads up to 16 wide (the tile path) read it. At a
+cell of `w` columns a river is drawn whole or not at all: it is a river's cell when the
+river's full width is at least `w / 2` and the cell's middle is within `max(half width,
+w / 2 * sqrt 2)` of the line (the lead's rule used `w / 2`; the half diagonal is what lets a
+line that clips a corner count). Its water then stands at the line's level at the nearest
+point, its top a block under, whatever mean its columns have. A narrower river is neither
+drawn nor carved at that width. Far quads wider than 16 still read the uncarved ground
+(#355).
+
+**Bounds and the seal.** `HIGHEST_WATER` is gone: `water_bound()` is the sea, or the highest
+wet segment a tile keeps (`i32::MAX` for a generator with no tile). No cave opens into a
+wet column, its bed or a column beside it, from the bed down `RIVER_SEAL` (4) blocks;
+chunks with no river in their tile skip it. No tree grows on a wet or dry-bed column;
+canopy over water is allowed. Spawn is not yet moved off water (open).
+
+**The bank defect.** The prototype's 1 in 10,195 was looked for on the engine's own columns
+over the real lines of the game world, the rock world and two more seeds: 19,408 bank
+columns (every column from the water's edge out to the reach of the lift), none lower than
+its water. A first run at 28 blocks found two columns 10.1 and 10.3 blocks out in the rock
+world, behind a bank that held; that was the test reaching past the bank, now limited to
+`LIFT_REACH`. So the defect was not reproduced and the lift stays at its 10 blocks. If it
+turns up on other lines the cause is the cheapest-climb point lying downstream of the
+nearest point, whose line is lower.
+
+**Cost.** Release, 324 columns of an 18 x 18 tile before the changes below: wide river 2.8 ms,
+brook 0.25 ms, no river about 30 microseconds. Since then: a tile with no line in reach makes
+no memo, steepness or climbs; the column memo exists only for areas up to `MEMO_SIDE` (160)
+columns a side (a far patch's area is 512 or 1,024 and asks a column a few times, not once a
+row); a river's coarse cell reads its 32-block cell's own segment list; in the rock world the
+climb of every segment but the lowest line's is skipped when it cannot end lower (exact);
+`Covered` keeps its water as `i16` and its flow as `u8`. Measured, release, medians (to fill
+in): dry build_node L0 / L3 branch ___ / ___ ms against base ___ / ___ ms; far patch q4 / q8 /
+q16 dry ___ / ___ / ___ ms (base ___), beside a brook ___, over a wide river ___; wide tile
+___ ms (target 0.5). The 2,539 s of `building_a_part_of_the_view_selects_what_building_it_all_does`
+before the pruning: ___ s after, base ___ s. The prototype's small detail noise (27 and 11
+blocks) is not applied: the engine's ground has none anywhere. That is the owner's to judge.
+
+**Far quads wider than 16 still lack** (the list for #355): the bed and banks (they read the
+plain ground, no climb, no channel); the river's width and its water (a river is drawn at
+those widths only where the tile path reads it, so from about 2,060 blocks at 1080p High, a
+river of any width is gone; the cells of 4 to 16 draw one whole down to half their width);
+the trees' ground (their base stands on the plain quad top, a tree beside a river stands where
+the carved ground says another height); and the error measure (a patch of 32 measures its
+error against the carved 16 only through `WorldGen::far_quad_is_carved`, so the patch's own
+heights and its error disagree until the wide quads are carved). Three tests skip quads with a
+river in reach until then: `a_wet_quad_carries_the_column_records_level`,
+`a_far_tree_stands_on_its_quads_top`, `a_patch_holds_the_trees_of_its_children`.
+
+**Pinned by** (each seen red once, below): `no_land_beside_a_river_is_lower_than_its_water`,
+`a_wide_river_is_wet_in_every_cell_along_its_line_at_every_level`,
+`every_level_draws_the_cell_tops_the_morph_reads_beside_a_river`,
+`a_tile_and_a_single_column_agree_beside_a_river`, `a_tile_works_each_column_out_once`,
+`a_chunk_asks_the_river_lines_once`, `a_far_quad_up_to_16_is_the_column_beside_a_river`,
+`a_cave_cell_by_a_river_is_sealed_to_the_depth_and_no_further`,
+`a_tree_is_refused_on_a_river_column_that_would_otherwise_bear_one`,
+`no_trunk_stands_in_a_river_or_its_bed`, `no_cave_opens_into_a_river_or_beside_it` and the
+unit tests of `river_ground.rs`.
+
+| Injected defect | Caught by |
+|---|---|
+| Bank lift removed | `no_land_beside_a_river_is_lower_than_its_water` |
+| Coarse river cell never wet | `a_wide_river_is_wet_in_every_cell_along_its_line_at_every_level` |
+| Column memo removed | `a_tile_works_each_column_out_once` |
+| Cave seal switched off | `a_cave_cell_by_a_river_is_sealed...` (the first test, which scanned the real columns, did not notice: no cave cell lay in the band) |
+| Tree check on water removed | `a_tree_is_refused_on_a_river_column...` (`no_trunk_stands...` did not notice) |
+| Tile path ignores the rivers (plane only) | `a_tile_and_a_single_column_agree_beside_a_river`, `every_level_draws_the_cell_tops...`, `a_far_quad_up_to_16...` |
+| One query per voxel again in `chunk_with` | not re-injected; the test was written after the minutes-long screenshot it explains |

@@ -333,10 +333,20 @@ fn columns_for(
             tops[at(cx, cz)] = top_of(x, z, w);
         }
     }
+    // The parent cells under the node and its ring, each worked out once: the
+    // node stands on eight by eight whole ones, and the ring reaches into one
+    // more on every side.
+    let parent_cells = n / 2 + 2;
+    let parent_tops: Vec<i32> = (0..parent_cells * parent_cells)
+        .map(|k| {
+            let (px, pz) = (k % parent_cells - 1, k / parent_cells - 1);
+            let (x, z) = corner(2 * px, 2 * pz);
+            top_of(x, z, 2 * w)
+        })
+        .collect();
     let parent_top = |cx: i32, cz: i32| {
-        let (x, z) = corner(cx, cz);
-        let pw = 2 * w;
-        top_of(x.div_euclid(pw) * pw, z.div_euclid(pw) * pw, pw)
+        let (px, pz) = (cx.div_euclid(2) + 1, cz.div_euclid(2) + 1);
+        parent_tops[(pz * parent_cells + px) as usize]
     };
     // The lowest top a column may show the node as built: inside the node
     // its own; a neighbour outside the node may be drawn a level coarser
@@ -594,10 +604,13 @@ mod tests {
         })
     }
 
+    /// A world, the eyes of its tour, and a pit.
+    type Tour = (crate::World, [[f32; 3]; 2], (i32, i32));
+
     /// The worlds the morph tests run on (`worldgen::tests::worlds`): the
     /// game's, and the rock world's, each with the eyes of the tour and a pit,
     /// found by rule on its own ground.
-    fn worlds() -> Vec<(crate::World, [[f32; 3]; 2], (i32, i32))> {
+    fn worlds() -> Vec<Tour> {
         use crate::worldgen::{places, tests as ground};
         ground::world_pairs()
             .into_iter()
@@ -690,8 +703,11 @@ mod tests {
                     describe(other)
                 );
             }
+            // 90 and 180, only there so that the test cannot pass on nothing: they were
+            // 100 and 200 before rivers, whose beds and banks seal the caves (and so
+            // the pits) beside them (#354: 98 and 195 were checked).
             assert!(
-                pit_tops >= 100 && pit_risers >= 200,
+                pit_tops >= 90 && pit_risers >= 180,
                 "only {pit_tops} moving tops and {pit_risers} moving risers of pits were checked"
             );
             // Measured: 64, 51 and 71% of the cells that hold a pit morph at

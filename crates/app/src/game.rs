@@ -4555,6 +4555,38 @@ mod tests {
         }
     }
 
+    /// **The owner's old world (worldgen version 4, before the maps) is set
+    /// aside untouched** (#350): the header says 4 literally, the game loads
+    /// nothing, and the old files are where `-unloaded-1` keeps them.
+    #[test]
+    fn a_save_of_worldgen_version_4_is_set_aside_untouched() {
+        let dir = std::env::temp_dir().join("cubara-version-4-world");
+        let root = dir.parent().unwrap().to_path_buf();
+        for n in ["", "-unloaded-1"] {
+            let _ = std::fs::remove_dir_all(root.join(format!("cubara-version-4-world{n}")));
+        }
+        game_with_assets().server().save_to(&dir);
+        let level = dir.join("level.ron");
+        let text = std::fs::read_to_string(&level).unwrap();
+        let version = format!("worldgen_version: {}", cubara_world::WORLDGEN_VERSION);
+        let old = text.replacen(&version, "worldgen_version: 4", 1);
+        assert_ne!(text, old, "the replace must have found something");
+        std::fs::write(&level, &old).unwrap();
+
+        let mut game = game_with_assets();
+        assert!(!game.load_from(&dir), "a version 4 save loaded");
+        assert_eq!(
+            std::fs::read_to_string(root.join("cubara-version-4-world-unloaded-1/level.ron"))
+                .ok()
+                .as_deref(),
+            Some(old.as_str()),
+            "the old save was not kept aside intact"
+        );
+        for n in ["", "-unloaded-1"] {
+            let _ = std::fs::remove_dir_all(root.join(format!("cubara-version-4-world{n}")));
+        }
+    }
+
     #[test]
     fn a_missing_save_is_a_normal_first_run() {
         let mut game = game_with_assets();

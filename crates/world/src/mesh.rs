@@ -432,7 +432,10 @@ pub struct NeighbourBlocks<'a> {
     registry: &'a BlockRegistry,
     node: NodeKey,
     blocks: TerrainBlocks,
-    seen: std::cell::RefCell<HashMap<[i32; 3], Beside>>,
+    /// What was found at each cell a face of the node is shaded from
+    /// ([`slot`](Self::slot)), layer by layer (`y` outer, then `z`); `None`
+    /// for one not asked yet.
+    seen: Vec<std::cell::Cell<Option<Beside>>>,
     ground: std::cell::RefCell<BorderGround>,
 }
 
@@ -443,13 +446,14 @@ impl<'a> NeighbourBlocks<'a> {
         node: NodeKey,
         blocks: TerrainBlocks,
     ) -> Self {
+        let layers = (border_rows(node) + 2 * shade_rows(node)) as usize;
         Self {
             world,
             registry,
             node,
             blocks,
-            seen: Default::default(),
-            ground: Default::default(),
+            seen: vec![std::cell::Cell::new(None); layers * RING_CELLS * RING_CELLS],
+            ground: std::cell::RefCell::new(BorderGround::around(node)),
         }
     }
 
@@ -462,34 +466,49 @@ impl<'a> NeighbourBlocks<'a> {
     /// What the neighbour holds at lattice cell `(gx, gy, gz)` outside the
     /// node: a solid block, water, or neither.
     pub fn beside(&self, gx: i32, gy: i32, gz: i32) -> Beside {
-        *self
-            .seen
-            .borrow_mut()
-            .entry([gx, gy, gz])
-            .or_insert_with(|| {
-                let (level, origin) = (self.node.level, self.node.world_origin());
-                // The lattice's cells: `2^level` blocks wide and deep, one
-                // block tall at every level (`NodeChunk::mesh_dims`).
-                let w = self.node.extent_chunks();
-                let step = [w, self.node.drawn_row_blocks(), w];
-                let p = [
-                    origin[0] + gx * step[0],
-                    origin[1] + gy * step[1],
-                    origin[2] + gz * step[2],
-                ];
-                if level == 0 {
-                    let block = self.world.block_at(p[0], p[1], p[2], self.blocks);
-                    if self.registry.is_solid(block) {
-                        Beside::Solid
-                    } else if self.registry.is_water(block) {
-                        Beside::Water
-                    } else {
-                        Beside::Open
-                    }
-                } else {
-                    coarse_cell_beside(self.world, &self.ground, p, level)
-                }
-            })
+        let g = [gx, gy, gz];
+        let Some(slot) = self.slot(g) else {
+            debug_assert!(false, "no face of {:?} is shaded from {g:?}", self.node);
+            return self.look_up(g);
+        };
+        if let Some(beside) = self.seen[slot].get() {
+            return beside;
+        }
+        let beside = self.look_up(g);
+        self.seen[slot].set(Some(beside));
+        beside
+    }
+
+    /// Where [`seen`](Self::seen) keeps the cell `g`: across the ground one
+    /// step around the node, up and down as many rows as a shade reaches
+    /// ([`shade_rows`]). `None` beyond.
+    fn slot(&self, g: [i32; 3]) -> Option<usize> {
+        let below = shade_rows(self.node);
+        let layers = border_rows(self.node) + 2 * below;
+        let across = RING_CELLS as i32;
+        let (x, y, z) = (g[0] + 1, g[1] + below, g[2] + 1);
+        ((0..across).contains(&x) && (0..layers).contains(&y) && (0..across).contains(&z))
+            .then(|| ((y * across + z) * across + x) as usize)
+    }
+
+    fn look_up(&self, g: [i32; 3]) -> Beside {
+        let (level, origin) = (self.node.level, self.node.world_origin());
+        // The lattice's cells: `2^level` blocks wide and deep, one block tall
+        // at every level (`NodeChunk::mesh_dims`).
+        let w = self.node.extent_chunks();
+        let step = [w, self.node.drawn_row_blocks(), w];
+        let p: [i32; 3] = std::array::from_fn(|k| origin[k] + g[k] * step[k]);
+        if level > 0 {
+            return self.ground.borrow_mut().beside(self.world, p, level);
+        }
+        let block = self.world.block_at(p[0], p[1], p[2], self.blocks);
+        if self.registry.is_solid(block) {
+            Beside::Solid
+        } else if self.registry.is_water(block) {
+            Beside::Water
+        } else {
+            Beside::Open
+        }
     }
 }
 
@@ -802,13 +821,223 @@ pub fn chunks_affected_by_edit(pos: [i32; 3]) -> Vec<ChunkCoord> {
     out
 }
 
-/// The ground [`border_samples`] has asked about while one node is meshed:
-/// level 0's columns by `(x, z)`, and the cells of coarser neighbours by
-/// corner and width.
-#[derive(Default)]
+/// How many cells of a node's own level the node and the one step around it
+/// are, a side.
+const RING_CELLS: usize = cubara_voxel::Chunk::SIZE + 2;
+
+/// The rows of the lattice a node is drawn on: block rows at every level
+/// (`NodeChunk::mesh_dims`), so at most 128, at the coarsest.
+fn border_rows(node: NodeKey) -> i32 {
+    16 * node.extent_chunks() / node.drawn_row_blocks()
+}
+
+/// How many rows under a node and over it a face of it can be shaded from: a
+/// coarse wall or top looks along its riser for as many rows as its cell is
+/// wide, and no face for more (`cubara_voxel`'s `wall_ao` and `top_ao`).
+fn shade_rows(node: NodeKey) -> i32 {
+    node.extent_chunks()
+}
+
+/// **The ground beside a node, for the levels its neighbours may be drawn
+/// at** ([`border_samples`], [`NeighbourBlocks`]): each cell and each border
+/// column of it worked out once while the node is meshed.
 struct BorderGround {
-    columns: HashMap<(i32, i32), i32>,
-    cells: HashMap<(i32, i32, i32), crate::worldgen::CellGround>,
+    node: NodeKey,
+    /// The cells of the level one finer than the node's, of its own and of
+    /// one coarser, in that order. One of level 0 is a block, asked of the
+    /// world and not kept here.
+    cells: [CellRing; 3],
+    /// What the coarse neighbours draw of each border column, by side
+    /// ([`side_of`]) and place along it.
+    columns: [[Option<BorderRows>; cubara_voxel::Chunk::SIZE]; 4],
+}
+
+/// The cells of one level under a node and the one step around it, each
+/// worked out when it is first asked for, row by row (`z` outer).
+struct CellRing {
+    corner: [i32; 2],
+    /// A cell's width in blocks, and how many there are a side.
+    width: i32,
+    side: i32,
+    cells: Vec<Option<Box<RingCell>>>,
+}
+
+struct RingCell {
+    ground: crate::worldgen::CellGround,
+    /// The node's rows this cell is drawn solid in, once somebody asked for
+    /// all of them.
+    rows: Option<u128>,
+}
+
+/// The rows of one border column that the coarse neighbours beside it draw
+/// solid, a bit a row: all of them, and any of them.
+#[derive(Clone, Copy)]
+struct BorderRows {
+    all: u128,
+    any: u128,
+}
+
+impl CellRing {
+    /// The cell that holds the column `(x, z)`.
+    fn cell(&mut self, world: &WorldSnapshot, x: i32, z: i32) -> &mut RingCell {
+        let (i, j) = (
+            (x - self.corner[0]).div_euclid(self.width),
+            (z - self.corner[1]).div_euclid(self.width),
+        );
+        assert!(
+            (0..self.side).contains(&i) && (0..self.side).contains(&j),
+            "column ({x}, {z}) is not beside the node"
+        );
+        let (corner, width) = (self.corner, self.width);
+        self.cells[(j * self.side + i) as usize].get_or_insert_with(|| {
+            Box::new(RingCell {
+                ground: world.cell_ground(corner[0] + i * width, corner[1] + j * width, width),
+                rows: None,
+            })
+        })
+    }
+}
+
+impl BorderGround {
+    /// Nothing yet, for the ground around `node`.
+    fn around(node: NodeKey) -> Self {
+        debug_assert_eq!(node.drawn_row_blocks(), 1, "a row is a block");
+        let w = node.extent_chunks();
+        let [ox, _, oz] = node.world_origin();
+        let ring = |width: i32| {
+            // One of the node's own cells of margin, or one whole cell where
+            // that is wider: a node stands on whole cells of every level up to
+            // one coarser than its own.
+            let margin = width.max(w);
+            let side = if width >= 2 {
+                (16 * w + 2 * margin) / width
+            } else {
+                0 // Level 0, or no level at all.
+            };
+            CellRing {
+                corner: [ox - margin, oz - margin],
+                width: width.max(1),
+                side,
+                cells: (0..side * side).map(|_| None).collect(),
+            }
+        };
+        Self {
+            node,
+            cells: [ring(w / 2), ring(w), ring(2 * w)],
+            columns: [[None; cubara_voxel::Chunk::SIZE]; 4],
+        }
+    }
+
+    /// The cell of the coarse level `at` that holds the column `(x, z)`.
+    fn cell(&mut self, world: &WorldSnapshot, x: i32, z: i32, at: u32) -> &mut RingCell {
+        debug_assert!(at >= 1, "a cell of level 0 is a block");
+        self.cells[(at + 1 - self.node.level) as usize].cell(world, x, z)
+    }
+
+    /// Whether the node of the coarse level `at` that holds block `q` draws it
+    /// solid: its cell's top and rows (`World::certainly_solid_at_v`).
+    fn solid(&mut self, world: &WorldSnapshot, q: [i32; 3], at: u32) -> bool {
+        let cell = self.cell(world, q[0], q[2], at);
+        world.certainly_solid_at_v(q[1], at, &cell.ground)
+    }
+
+    /// What the node of the coarse level `at` that holds block `q` holds there
+    /// for the water beside it ([`Beside`]): solid where it draws the block
+    /// ([`solid`](Self::solid)), else water where its cell holds water at that
+    /// row (`World::water_at_v`), else open.
+    fn beside(&mut self, world: &WorldSnapshot, q: [i32; 3], at: u32) -> Beside {
+        let row = q[1] - self.node.world_origin()[1];
+        let solid = if (0..border_rows(self.node)).contains(&row) {
+            self.rows(world, q[0], q[2], at) >> row & 1 == 1
+        } else {
+            self.solid(world, q, at)
+        };
+        if solid {
+            Beside::Solid
+        } else if world.water_at_v(q[1], at, &self.cell(world, q[0], q[2], at).ground) {
+            Beside::Water
+        } else {
+            Beside::Open
+        }
+    }
+
+    /// The node's rows that the cell of the coarse level `at` over the column
+    /// `(x, z)` is drawn solid in, a bit a row: [`solid`](Self::solid) of
+    /// each, asked once for a whole stored row -- the cell is cut off at its
+    /// top and otherwise one answer for all of it.
+    fn rows(&mut self, world: &WorldSnapshot, x: i32, z: i32, at: u32) -> u128 {
+        let (from, rows) = (self.node.world_origin()[1], border_rows(self.node));
+        let stored = NodeKey::new(at, [0, 0, 0]).cell_height_blocks();
+        let cell = self.cell(world, x, z, at);
+        let ground = &cell.ground;
+        *cell.rows.get_or_insert_with(|| {
+            let end = (from + rows).min(ground.top + 1);
+            let mut solid = 0u128;
+            let mut y = from;
+            while y < end {
+                // A node stands on whole stored rows.
+                let next = (y + stored).min(end);
+                if world.certainly_solid_at_v(y, at, ground) {
+                    for row in y - from..next - from {
+                        solid |= 1 << row;
+                    }
+                }
+                y = next;
+            }
+            solid
+        })
+    }
+
+    /// What the coarse neighbours draw of the border column at the outside
+    /// cell `g` of a side ([`side_of`]): the cells [`border_samples`] looks at
+    /// there, all rows at once. A neighbour of level 0 is not among them.
+    fn column(&mut self, world: &WorldSnapshot, g: [i32; 3], side: usize) -> BorderRows {
+        let along = g[if side < 2 { 2 } else { 0 }] as usize;
+        if let Some(rows) = self.columns[side][along] {
+            return rows;
+        }
+        let (level, w) = (self.node.level, self.node.extent_chunks());
+        let [ox, _, oz] = self.node.world_origin();
+        let (x, z) = (ox + g[0] * w, oz + g[2] * w);
+        let own = (level >= 1).then_some((x, z, level));
+        let finer = (level >= 2)
+            .then(|| finer_halves(g, w / 2).map(|[dx, dz]| (x + dx, z + dz, level - 1)));
+        let mut found = BorderRows { all: !0, any: 0 };
+        for (x, z, at) in std::iter::once((x, z, level + 1))
+            .chain(own)
+            .chain(finer.into_iter().flatten())
+        {
+            let rows = self.rows(world, x, z, at);
+            found.all &= rows;
+            found.any |= rows;
+        }
+        self.columns[side][along] = Some(found);
+        found
+    }
+}
+
+/// Which side of its node the outside cell `g` lies beside: 0 and 1 west and
+/// east, 2 and 3 north and south; `None` for one under or over the node.
+fn side_of(g: [i32; 3]) -> Option<usize> {
+    let end = cubara_voxel::Chunk::SIZE as i32;
+    match (g[0], g[2]) {
+        (-1, _) => Some(0),
+        (x, _) if x == end => Some(1),
+        (_, -1) => Some(2),
+        (_, z) if z == end => Some(3),
+        _ => None,
+    }
+}
+
+/// The two half-width cells of the outside cell `g` of a side that touch the
+/// node, as steps from its corner: the near half across the border, both
+/// halves along it.
+fn finer_halves(g: [i32; 3], half: i32) -> [[i32; 2]; 2] {
+    let near = |g: i32| if g == -1 { half } else { 0 };
+    match side_of(g).expect("a cell beside a side") {
+        0 | 1 => [0, half].map(|along| [near(g[0]), along]),
+        _ => [0, half].map(|along| [along, near(g[2])]),
+    }
 }
 
 /// Which answer [`border_samples`] gives over the cells it looks at.
@@ -818,59 +1047,6 @@ enum Want {
     All,
     /// Solid for some neighbour: a skirt may be needed.
     Any,
-}
-
-/// Whether the node of the coarse level `at` that holds block `q` draws it
-/// solid: its cell's top and rows (`World::certainly_solid_at_v`), the cell's
-/// ground made once per node in `ground`. What a coarse neighbour draws, for
-/// [`border_samples`] and for [`NeighbourBlocks`] alike.
-fn coarse_cell_solid(
-    world: &WorldSnapshot,
-    ground: &std::cell::RefCell<BorderGround>,
-    q: [i32; 3],
-    at: u32,
-) -> bool {
-    let step_h = 1 << at;
-    let (x, z) = (
-        q[0].div_euclid(step_h) * step_h,
-        q[2].div_euclid(step_h) * step_h,
-    );
-    let mut ground = ground.borrow_mut();
-    let cell = ground
-        .cells
-        .entry((x, z, step_h))
-        .or_insert_with(|| world.cell_ground(x, z, step_h));
-    world.certainly_solid_at_v(q[1], at, cell)
-}
-
-/// What the node of the coarse level `at` that holds block `q` holds there
-/// for the water beside it ([`Beside`]): solid where
-/// [`coarse_cell_solid`] says it draws the block, else water where its cell
-/// holds water at that row (`World::water_at_v`), else open.
-fn coarse_cell_beside(
-    world: &WorldSnapshot,
-    ground: &std::cell::RefCell<BorderGround>,
-    q: [i32; 3],
-    at: u32,
-) -> Beside {
-    if coarse_cell_solid(world, ground, q, at) {
-        return Beside::Solid;
-    }
-    let step_h = 1 << at;
-    let (x, z) = (
-        q[0].div_euclid(step_h) * step_h,
-        q[2].div_euclid(step_h) * step_h,
-    );
-    let ground = ground.borrow();
-    let cell = ground
-        .cells
-        .get(&(x, z, step_h))
-        .expect("the cell `coarse_cell_solid` has just read");
-    if world.water_at_v(q[1], at, cell) {
-        Beside::Water
-    } else {
-        Beside::Open
-    }
 }
 
 /// What `node`'s neighbours draw at its outside cell `g` -- coordinates in
@@ -919,34 +1095,21 @@ fn border_samples(
     // by block too. `g` is a coordinate in that lattice (exactly one axis at
     // `-1` or that axis's own cell count).
     let w = node.extent_chunks();
-    let step = [w, node.drawn_row_blocks(), w];
-    let dims = [16, 16 * w / step[1], 16];
     let origin = node.world_origin();
     let p = [
-        origin[0] + g[0] * step[0],
-        origin[1] + g[1] * step[1],
-        origin[2] + g[2] * step[2],
+        origin[0] + g[0] * w,
+        origin[1] + g[1] * node.drawn_row_blocks(),
+        origin[2] + g[2] * w,
     ];
-    // Whether the cell of level `at` that holds block `q` is drawn solid
-    // there: its top and its own rows (`World::certainly_solid_at_v`).
-    // Surface heights are the expensive part of a sample, and one node's
-    // border touches few columns, so each cell's are computed once per node.
-    let solid = |q: [i32; 3], at: u32| {
-        if at == 0 {
-            if want == Want::Any {
-                // Trees count here: leaving one out could drop a skirt a
-                // trunk at the border needs, where for covering it can only
-                // keep a face.
-                return world.is_solid_at(q[0], q[1], q[2], blocks);
-            }
-            let surface = *ground
-                .borrow_mut()
-                .columns
-                .entry((q[0], q[2]))
-                .or_insert_with(|| world.surface_height(q[0], q[2]));
-            return world.certainly_solid_at(q[0], q[1], q[2], surface, blocks);
+    // What a neighbour of level 0 holds at block `q`.
+    let block = |q: [i32; 3]| match want {
+        // Trees count here: leaving one out could drop a skirt a trunk at the
+        // border needs, where for covering it can only keep a face.
+        Want::Any => world.is_solid_at(q[0], q[1], q[2], blocks),
+        Want::All => {
+            let surface = world.column(q[0], q[2]).surface;
+            world.certainly_solid_at(q[0], q[1], q[2], surface, blocks)
         }
-        coarse_cell_solid(world, ground, q, at)
     };
     // `All` stops at the first air, `Any` at the first solid.
     let decided = |is_solid: bool| match want {
@@ -955,6 +1118,41 @@ fn border_samples(
     };
     let answer_if_decided = want == Want::Any;
 
+    if let Some(side) = side_of(g) {
+        // Beside the node. The coarse neighbours' rows are worked out for the
+        // whole border column at once: one cell's ground is asked about at
+        // every row, up to 128 of them, and one row costs a lookup.
+        let rows = ground.borrow_mut().column(world, g, side);
+        let coarse = match want {
+            Want::All => rows.all,
+            Want::Any => rows.any,
+        };
+        if decided(coarse >> g[1] & 1 == 1) {
+            return answer_if_decided;
+        }
+        // And the blocks, where a neighbour may be drawn at level 0: the node's
+        // own level, or the one finer.
+        let found = match level {
+            0 => decided(block(p)),
+            1 => finer_halves(g, 1)
+                .into_iter()
+                .any(|[dx, dz]| decided(block([p[0] + dx, p[1], p[2] + dz]))),
+            _ => false,
+        };
+        return if found {
+            answer_if_decided
+        } else {
+            !answer_if_decided
+        };
+    }
+    // Under the node or over it: one row of every cell.
+    let solid = |q: [i32; 3], at: u32| {
+        if at == 0 {
+            block(q)
+        } else {
+            ground.borrow_mut().solid(world, q, at)
+        }
+    };
     if decided(solid(p, level)) {
         return answer_if_decided;
     }
@@ -962,28 +1160,12 @@ fn border_samples(
     if decided(solid(p, level + 1)) {
         return answer_if_decided;
     }
+    // The four finer cells that touch the face.
     if level > 0 {
-        // The finer layer that touches this face: the near half of the
-        // outside cell along the face's axis, and both halves across it --
-        // horizontally, that is; a row is one block at every level.
-        let half = [w / 2, step[1], w / 2];
-        let axis = (0..3)
-            .find(|&k| g[k] == -1 || g[k] == dims[k])
-            .expect("a border cell");
-        let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
-        let mut f = p;
-        if g[axis] == -1 {
-            f[axis] += step[axis] - half[axis];
-        }
-        let steps = |k: usize| (0..step[k]).step_by(half[k] as usize);
-        for da in steps(a) {
-            for db in steps(b) {
-                let mut r = f;
-                r[a] += da;
-                r[b] += db;
-                if decided(solid(r, level - 1)) {
-                    return answer_if_decided;
-                }
+        let half = w / 2;
+        for [dx, dz] in [[0, 0], [half, 0], [0, half], [half, half]] {
+            if decided(solid([p[0] + dx, p[1], p[2] + dz], level - 1)) {
+                return answer_if_decided;
             }
         }
     }
@@ -2144,7 +2326,12 @@ mod tests {
             for level in 1..=3u32 {
                 let node = NodeKey::new(level, [0, 0, 0]);
                 let (w, v) = (node.extent_chunks(), node.cell_height_blocks());
-                let flat = NodeGround::over([0, 0], w, |_, _| crate::worldgen::Column::whole(t), |_, _, _| None);
+                let flat = NodeGround::over(
+                    [0, 0],
+                    w,
+                    |_, _| crate::worldgen::Column::whole(t),
+                    |_, _, _| None,
+                );
                 // The node that holds the surface.
                 let oy = t.div_euclid(16 * w) * 16 * w;
                 let chunk = gen.generate_aniso_over([0, oy, 0], w, v, blocks, &flat);
@@ -2185,10 +2372,6 @@ mod tests {
         assert!(failures.is_empty(), "\n  {}", failures.join("\n  "));
     }
 
-    /// `NodeKey::drawn_row_blocks` is what a generated node says of itself:
-    /// the lattice its mesh is built on, and `border_samples` is asked
-    /// about, has rows that tall and fills the node -- at level 3 too, whose
-    /// stored rows are four blocks.
     /// **A node's job reads no column on its own** (the cold start of the
     /// maps' world): one tile covers everything `build_node` reads -- the
     /// node, its morph ring, its borders, its parent -- so the single-column
@@ -2234,6 +2417,216 @@ mod tests {
         assert!(built >= 2, "the nodes were drawn ground, not sky ({built})");
     }
 
+    /// **A node's job works each column out once** ([`WorldGen::remembering`]):
+    /// its own ground, its border and its morph are read from one memory,
+    /// the job's. It holds at least the node's own columns and the ring of
+    /// one around them -- the generator read them through it -- and what is
+    /// meshed after that finds most of what it asks already there.
+    ///
+    /// [`WorldGen::remembering`]: crate::worldgen::WorldGen::remembering
+    #[test]
+    fn a_node_job_remembers_its_columns() {
+        let registry = test_registry();
+        let layer_of = |_: &str| 0;
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let world = World::new();
+        let snap = world.snapshot();
+        let surface = snap.surface_height(40, -25);
+        for level in 1..=3u32 {
+            let node = NodeKey::containing(ChunkCoord::new(2, surface.div_euclid(16), -2), level);
+            let job = snap.tiled_for(node);
+            let remembered = || job.columns_worked_out().expect("a job remembers");
+            assert_eq!(remembered(), 0);
+            let chunk = job.node_at(node, blocks).expect("ground");
+            let own = (16 * node.extent_chunks() as usize + 2).pow(2);
+            let generated = remembered();
+            assert!(
+                generated >= own,
+                "level {level}: the generator read {generated} of its {own} columns from the job"
+            );
+            mesh_chunk_with(&job, &registry, &layer_of, node, blocks, &chunk, None);
+            let more = remembered() - generated;
+            assert!(
+                more < own,
+                "level {level}: the border worked out {more} columns beside the node's {own}"
+            );
+        }
+    }
+
+    /// **What a border is judged by, one cell at a time and nothing
+    /// remembered**: the definition [`border_samples`] and
+    /// [`NeighbourBlocks`] work out in whole columns.
+    fn border_by_definition(
+        world: &WorldSnapshot,
+        node: NodeKey,
+        blocks: TerrainBlocks,
+        g: [i32; 3],
+        want: Want,
+    ) -> bool {
+        let solid = |q: [i32; 3], at: u32| {
+            if at > 0 {
+                let w = 1 << at;
+                let cell = world.cell_ground(q[0].div_euclid(w) * w, q[2].div_euclid(w) * w, w);
+                return world.certainly_solid_at_v(q[1], at, &cell);
+            }
+            match want {
+                Want::Any => world.is_solid_at(q[0], q[1], q[2], blocks),
+                Want::All => {
+                    let surface = world.surface_height(q[0], q[2]);
+                    world.certainly_solid_at(q[0], q[1], q[2], surface, blocks)
+                }
+            }
+        };
+        let (level, w, o) = (node.level, node.extent_chunks(), node.world_origin());
+        let p = [o[0] + g[0] * w, o[1] + g[1], o[2] + g[2] * w];
+        let mut asked = vec![(p, level), (p, level + 1)];
+        if level > 0 {
+            // The finer cells of the outside cell that touch the node.
+            let touches = |g: i32, upper: bool| match g {
+                -1 => upper,
+                16 => !upper,
+                _ => true,
+            };
+            for (ux, uz) in [(false, false), (true, false), (false, true), (true, true)] {
+                if touches(g[0], ux) && touches(g[2], uz) {
+                    let half = |upper: bool| if upper { w / 2 } else { 0 };
+                    asked.push(([p[0] + half(ux), p[1], p[2] + half(uz)], level - 1));
+                }
+            }
+        }
+        let mut answers = asked.into_iter().map(|(q, at)| solid(q, at));
+        match want {
+            Want::All => answers.all(|s| s),
+            Want::Any => answers.any(|s| s),
+        }
+    }
+
+    /// **A border worked out in whole columns says what it says one cell at a
+    /// time** ([`border_by_definition`]): on every side of a node, at every
+    /// level, for covering and for skirts, and what the neighbour of the
+    /// node's own level holds there for shade and water. On steep ground, on
+    /// ground a cave has opened, and across a shore, with blocks placed and
+    /// broken along a border.
+    #[test]
+    fn a_border_is_what_its_cells_say_one_by_one() {
+        use crate::worldgen::places;
+        use cubara_voxel::BlockId;
+        let registry = test_registry();
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let mut world = World::new();
+        let gen = crate::worldgen::WorldGen::with_maps(world.seed(), world.maps().clone());
+        let (cx, cz) = places::coast(&gen, 96);
+        let mut at = vec![places::mountain(&gen), (cx, cz)];
+        at.extend(places::pits(&gen, 1));
+        // Blocks broken and placed along two borders of the node of level 0 at
+        // the first place, and of level 1's.
+        let (x, z) = at[0];
+        let (ox, oz) = (x.div_euclid(16) * 16, z.div_euclid(16) * 16);
+        for k in 0..16 {
+            let y = world.surface_height(ox - 1, oz + k);
+            world.set_block(ox - 1, y - k % 4, oz + k, BlockId::AIR);
+            let y = world.surface_height(ox + k, oz + 16);
+            world.set_block(ox + k, y + 1 + k % 3, oz + 16, BlockId::STONE);
+        }
+        let world = world.snapshot();
+        let ring = |g: i32| g == -1 || g == 16;
+        // Per level: how often each answer was given, beside the node and under
+        // or over it, so that no case is one the test never saw.
+        let mut seen = std::collections::BTreeMap::<(u32, bool, bool, bool), usize>::new();
+        let mut water = 0;
+        for (x, z) in at {
+            let cy = world.surface_height(x, z).div_euclid(16);
+            for level in 0..=3u32 {
+                let home = NodeKey::containing(
+                    ChunkCoord::new(x.div_euclid(16), cy, z.div_euclid(16)),
+                    level,
+                );
+                for dy in -1..=1 {
+                    let node = NodeKey::new(level, [home.pos[0], home.pos[1] + dy, home.pos[2]]);
+                    let job = world.tiled_for(node);
+                    let reads = NeighbourBlocks::new(&job, &registry, node, blocks);
+                    let rows = border_rows(node);
+                    // Every row at the fine levels; every fifth at the coarse
+                    // ones, whose rows are many and alike.
+                    let stride = if level < 2 { 1 } else { 5 };
+                    let cells = (-1..=16).flat_map(|gz| (-1..=16).map(move |gx| (gx, gz)));
+                    for (gx, gz) in cells {
+                        let shade = shade_rows(node);
+                        for gy in (-shade..rows + shade)
+                            .filter(|r| !(0..rows).contains(r) || r % stride == 0)
+                        {
+                            let g = [gx, gy, gz];
+                            let over = !(0..rows).contains(&gy);
+                            let outside = [ring(gx), over, ring(gz)];
+                            let axes = outside.iter().filter(|&&o| o).count();
+                            if axes == 0 {
+                                continue;
+                            }
+                            // A face is covered by a cell one step out on one
+                            // axis.
+                            for want in [Want::All, Want::Any] {
+                                if axes > 1 || !(-1..=rows).contains(&gy) {
+                                    continue;
+                                }
+                                let found =
+                                    border_samples(&job, node, blocks, &reads.ground, g, want);
+                                let is = border_by_definition(&world, node, blocks, g, want);
+                                let any = want == Want::Any;
+                                assert_eq!(found, is, "{node:?} at {g:?}, any: {any}");
+                                *seen.entry((level, over, any, is)).or_default() += 1;
+                            }
+                            // Shade and water look diagonally as well, and
+                            // shade as far up and down as a cell is wide.
+                            let w = node.extent_chunks();
+                            let o = node.world_origin();
+                            let p = [o[0] + gx * w, o[1] + gy, o[2] + gz * w];
+                            let is = if level == 0 {
+                                let block = world.block_at(p[0], p[1], p[2], blocks);
+                                if registry.is_solid(block) {
+                                    Beside::Solid
+                                } else if registry.is_water(block) {
+                                    Beside::Water
+                                } else {
+                                    Beside::Open
+                                }
+                            } else {
+                                let cell = world.cell_ground(
+                                    p[0].div_euclid(w) * w,
+                                    p[2].div_euclid(w) * w,
+                                    w,
+                                );
+                                if world.certainly_solid_at_v(p[1], level, &cell) {
+                                    Beside::Solid
+                                } else if world.water_at_v(p[1], level, &cell) {
+                                    Beside::Water
+                                } else {
+                                    Beside::Open
+                                }
+                            };
+                            // Twice: worked out, and remembered.
+                            assert_eq!(reads.beside(gx, gy, gz), is, "{node:?} beside {g:?}");
+                            assert_eq!(reads.beside(gx, gy, gz), is, "{node:?} again {g:?}");
+                            water += usize::from(is == Beside::Water);
+                        }
+                    }
+                }
+            }
+        }
+        for level in 0..=3u32 {
+            for (over, any, is) in [false, true].into_iter().flat_map(|a| {
+                [false, true]
+                    .into_iter()
+                    .flat_map(move |b| [(a, b, false), (a, b, true)])
+            }) {
+                assert!(
+                    seen.contains_key(&(level, over, any, is)),
+                    "level {level}: no case of over {over}, any {any}, answer {is}"
+                );
+            }
+        }
+        assert!(water > 100, "only {water} cells of water beside a node");
+    }
+
     /// **Idle workers make the eye's regions** (decision 5, without a timer):
     /// told once, the pool's workers make every region of the list and go back to
     /// waiting, and none of them is made by a caller in place.
@@ -2255,6 +2648,10 @@ mod tests {
         assert_eq!(maps.made_by_others(), 0);
     }
 
+    /// `NodeKey::drawn_row_blocks` is what a generated node says of itself:
+    /// the lattice its mesh is built on, and `border_samples` is asked
+    /// about, has rows that tall and fills the node -- at level 3 too, whose
+    /// stored rows are four blocks.
     #[test]
     fn a_node_is_drawn_in_block_rows() {
         let registry = test_registry();

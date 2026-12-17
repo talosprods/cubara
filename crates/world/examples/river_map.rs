@@ -8,6 +8,7 @@
 //! `<x km> <z km>` is the centre; `inland` as `<x km>` takes the first inland place.
 
 use cubara_world::hydro::{Hydro, Near};
+use cubara_world::map::cache::RegionKey;
 use cubara_world::map::maps::{wanted, Maps};
 use cubara_world::map::node::wet_state;
 
@@ -17,8 +18,62 @@ fn main() {
     let span = a[3].parse::<f64>().unwrap() * 1000.0;
     let w: usize = a.get(5).and_then(|s| s.parse().ok()).unwrap_or(1000);
     let h = w * 3 / 4;
-    let m = Maps::new(seed);
-    let (cx, cz) = if a[1] == "inland" {
+    // `LAKES=1`: the maps make lakes, and the picture shows those of the query.
+    let m = if std::env::var_os("LAKES").is_some() {
+        Maps::with_lakes(seed)
+    } else {
+        Maps::new(seed)
+    };
+    let (cx, cz) = if a[1] == "outlet" {
+        // Where the largest river that leaves the largest lake of map level 0
+        // starts on its shore.
+        let mut best: Option<cubara_world::map::lakes::Lake> = None;
+        for rz in -1..=1 {
+            for rx in -1..=1 {
+                for l in m.made(RegionKey::new(0, rx, rz)).lakes.iter() {
+                    if l.level == 0 && best.is_none_or(|b| l.r > b.r) {
+                        best = Some(*l);
+                    }
+                }
+            }
+        }
+        let l = best.expect("a lake of map level 0 (LAKES=1)");
+        let wn = wanted([l.x, l.z], [0.0, 0.0], 6.0 * l.r);
+        while m.make_next(&wn) {}
+        let mut near = Near::default();
+        let e = 4.0 * l.r;
+        Hydro::new(m.clone()).near_area([l.x - e, l.z - e], [l.x + e, l.z + e], 0, &mut near);
+        let mut at = (l.x, l.z, 0i64);
+        for (_, pts) in near.pieces() {
+            if l.sdf(pts[0].x, pts[0].z).abs() < 0.01 && pts[0].q > at.2 {
+                at = (pts[0].x, pts[0].z, pts[0].q);
+            }
+        }
+        println!(
+            "outlet of the lake: water {} at {:.0} {:.0}",
+            at.2, at.0, at.1
+        );
+        (at.0, at.1)
+    } else if a[1] == "lake" {
+        // The largest lake of map level 0 in the nine regions round the origin.
+        let mut best: Option<cubara_world::map::lakes::Lake> = None;
+        for rz in -1..=1 {
+            for rx in -1..=1 {
+                for l in m.made(RegionKey::new(0, rx, rz)).lakes.iter() {
+                    if l.level == 0 && best.is_none_or(|b| l.r > b.r) {
+                        best = Some(*l);
+                    }
+                }
+            }
+        }
+        let l = best.expect("a lake of map level 0 (LAKES=1)");
+        println!(
+            "lake r {:.0} blocks, {}",
+            l.r,
+            if l.dry { "dry" } else { "water" }
+        );
+        (l.x, l.z)
+    } else if a[1] == "inland" {
         m.land().find_place(0.25, 0.40, 16_000.0).expect("inland")
     } else {
         (
@@ -83,6 +138,22 @@ fn main() {
     let hy = Hydro::new(m.clone());
     let mut near = Near::default();
     hy.near_area([x0, z0], [x1, z1], q, &mut near);
+    // Lakes: water where the outline holds it, pale bare ground where it is dry.
+    for l in near.lakes() {
+        for j in 0..h {
+            for i in 0..w {
+                let (x, z) = (x0 + (i as f64 + 0.5) * mpp, z0 + (j as f64 + 0.5) * mpp);
+                if l.sdf(x, z) < 0.0 {
+                    let c = if l.dry {
+                        [225, 215, 190]
+                    } else {
+                        [20, 70, 190]
+                    };
+                    img[(j * w + i) * 3..][..3].copy_from_slice(&c);
+                }
+            }
+        }
+    }
     let mut stamp = |x: f64, z: f64, r: f64, c: [u8; 3]| {
         let (px, pz) = ((x - x0) / mpp, (z - z0) / mpp);
         let r = r.max(0.5);
@@ -134,6 +205,28 @@ fn main() {
                     dry += 1
                 }
             }
+        }
+    }
+    // The outlets: where a river starts on the shore of a lake, a red ring.
+    let mut ring = |x: f64, z: f64| {
+        let (px, pz) = ((x - x0) / mpp, (z - z0) / mpp);
+        let r = (w as f64 / 100.0).max(5.0);
+        for j in (pz - r - 1.0).floor() as i64..=(pz + r + 1.0).ceil() as i64 {
+            for i in (px - r - 1.0).floor() as i64..=(px + r + 1.0).ceil() as i64 {
+                let d = ((i as f64 + 0.5 - px).powi(2) + (j as f64 + 0.5 - pz).powi(2)).sqrt();
+                if i >= 0 && j >= 0 && (i as usize) < w && (j as usize) < h && (d - r).abs() < 1.5 {
+                    img[(j as usize * w + i as usize) * 3..][..3].copy_from_slice(&[230, 20, 20]);
+                }
+            }
+        }
+    };
+    for (_, pts) in near.pieces() {
+        if near
+            .lakes()
+            .iter()
+            .any(|l| l.sdf(pts[0].x, pts[0].z).abs() < 0.01)
+        {
+            ring(pts[0].x, pts[0].z);
         }
     }
     let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();

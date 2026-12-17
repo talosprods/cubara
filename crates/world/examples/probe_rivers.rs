@@ -18,7 +18,8 @@ fn main() {
                     let l = dx.hypot(dz).max(1e-9);
                     let kind = if q.state == 1 && q.half_width >= 3.0 && p.bed > 256 * 3 {
                         0
-                    } else if q.state == 1 && (1.0..=2.5).contains(&q.half_width) && p.bed > 256 * 3 {
+                    } else if q.state == 1 && (1.0..=2.5).contains(&q.half_width) && p.bed > 256 * 3
+                    {
                         1
                     } else if q.state == 2 && q.half_width >= 0.5 && p.bed > 256 * 3 {
                         2
@@ -27,14 +28,25 @@ fn main() {
                     };
                     // the point of the bank: 6 blocks beyond the edge, perpendicular
                     let hw = q.half_width as f64;
-                    if best[kind].is_some_and(|b| d >= b.0) { continue; }
+                    if best[kind].is_some_and(|b| d >= b.0) {
+                        continue;
+                    }
                     let (nx, nz) = (-dz / l, dx / l);
                     let (bx, bz) = (p.x + nx * (hw + 6.0), p.z + nz * (hw + 6.0));
-                    let clean = (-6..=6).step_by(3).all(|a| (-6..=6).step_by(3).all(|b| { let c = g.column(bx as i32 + a, bz as i32 + b); c.top == c.surface }));
-                    let ok = clean && g.column(bx as i32, bz as i32).water_top.is_none()
+                    let clean = (-6..=6).step_by(3).all(|a| {
+                        (-6..=6).step_by(3).all(|b| {
+                            let c = g.column(bx as i32 + a, bz as i32 + b);
+                            c.top == c.surface
+                        })
+                    });
+                    let ok = clean
+                        && g.column(bx as i32, bz as i32).water_top.is_none()
                         && g.surface_height(bx as i32, bz as i32) > SEA_LEVEL + 3;
                     if ok && best[kind].map_or(true, |b| d < b.0) {
-                        best[kind] = Some((d, [bx, bz, -nx, -nz, hw, p.bed as f64 / 256.0, dx / l, dz / l]));
+                        best[kind] = Some((
+                            d,
+                            [bx, bz, -nx, -nz, hw, p.bed as f64 / 256.0, dx / l, dz / l],
+                        ));
                     }
                 }
             }

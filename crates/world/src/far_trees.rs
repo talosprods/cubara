@@ -172,6 +172,7 @@ mod tests {
     fn a_far_tree_stands_on_its_quads_top() {
         let gen = WorldGen::new(crate::World::new().seed());
         let blocks = oak_blocks();
+        let mut looked = 0;
         for level in [4, 5, 6] {
             for key in some_keys(level).into_iter().take(4) {
                 let patch = generate_with(&gen, key, with_trees(8));
@@ -190,7 +191,17 @@ mod tests {
                         (0..PATCH_QUADS as i32).contains(&j),
                         "{t:?} outside {key:?}"
                     );
-                    assert_eq!(t.base, quad_top(&gen, key, i, j), "{t:?} in {key:?}");
+                    // Wide quads are drawn from the plain ground and `quad_top` here
+                    // reads the carved one: they differ where a river is in reach,
+                    // until #355 draws rivers on wide quads.
+                    let q = key.quad() as i32;
+                    let (qx, qz) = (ox as i32 + i * q, oz as i32 + j * q);
+                    if WorldGen::far_quad_is_carved(q)
+                        || !gen.has_a_river_in_reach([qx, qz], [qx + q - 1, qz + q - 1])
+                    {
+                        looked += 1;
+                        assert_eq!(t.base, quad_top(&gen, key, i, j), "{t:?} in {key:?}");
+                    }
                     let site = gen
                         .tree_site(t.x.div_euclid(16), t.z.div_euclid(16), blocks)
                         .expect("the world grows this tree");
@@ -198,6 +209,10 @@ mod tests {
                 }
             }
         }
+        assert!(
+            looked > 50,
+            "only {looked} trees compared with their quad's top"
+        );
     }
 
     /// **Every tree is in exactly one patch of a level**: a patch's trees
@@ -206,7 +221,26 @@ mod tests {
     #[test]
     fn a_patch_holds_the_trees_of_its_children() {
         let gen = WorldGen::new(crate::World::new().seed());
-        for key in some_keys(5).into_iter().take(3) {
+        // The children (quads of 16) are drawn from the carved ground and the patch (32)
+        // from the plain: the trees differ where a river is in reach, until #355 draws
+        // rivers on wide quads. Patches with none in reach are compared.
+        let keys: Vec<_> = some_keys(5)
+            .into_iter()
+            .filter(|k| {
+                let [ox, oz] = k.origin();
+                let s = k.size() as i32;
+                !gen.has_a_river_in_reach(
+                    [ox as i32, oz as i32],
+                    [ox as i32 + s - 1, oz as i32 + s - 1],
+                )
+            })
+            .take(3)
+            .collect();
+        assert!(
+            !keys.is_empty(),
+            "every patch of the sample has a river in reach"
+        );
+        for key in keys {
             let site = |t: &FarTree| (t.x, t.z, t.height);
             let mut parent: Vec<_> = generate_with(&gen, key, with_trees(8))
                 .trees
@@ -283,7 +317,7 @@ mod tests {
                         for dx in 0..8 {
                             let (x, z) = (x0 + dx, z0 + dz);
                             let surface = gen.surface_height(x, z);
-                            if gen.solid_on(x, surface, z, surface) {
+                            if gen.solid_on(x, surface, z, surface) && !gen.in_a_river(x, z) {
                                 grows += 1;
                             }
                         }

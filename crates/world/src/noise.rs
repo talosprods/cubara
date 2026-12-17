@@ -41,23 +41,6 @@ fn smooth(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// 2D value noise in roughly `[-1, 1]`: hash the 4 lattice corners around
-/// `(x, z)`, smoothstep-interpolate between them. The terrain height field
-/// is built from this (worldgen's `y` axis is height, so shape lives in the
-/// other two).
-pub fn value2(seed: u64, x: f32, z: f32) -> f32 {
-    let x0 = x.floor();
-    let z0 = z.floor();
-    let (ix0, iz0) = (x0 as i32, z0 as i32);
-    let tx = smooth(x - x0);
-    let tz = smooth(z - z0);
-    let c00 = lattice(seed, ix0, 0, iz0);
-    let c10 = lattice(seed, ix0 + 1, 0, iz0);
-    let c01 = lattice(seed, ix0, 0, iz0 + 1);
-    let c11 = lattice(seed, ix0 + 1, 0, iz0 + 1);
-    lerp(lerp(c00, c10, tx), lerp(c01, c11, tx), tz)
-}
-
 /// 3D value noise in roughly `[-1, 1]`: hash the 8 lattice corners around
 /// `(x, y, z)`, smoothstep-interpolate between them. Caves are built from
 /// this -- true 3D shape is the whole point (§8.3).
@@ -86,49 +69,10 @@ pub fn value3(seed: u64, x: f32, y: f32, z: f32) -> f32 {
     lerp(y0v, y1v, tz)
 }
 
-/// Fractal Brownian motion: `octaves` layers of [`value2`] at doubling
+/// Fractal Brownian motion: `octaves` layers of [`value3`] at doubling
 /// frequency and halving amplitude (by default), normalised back to roughly
-/// `[-1, 1]`. Each octave draws from its own seed offset so it isn't just
-/// the same pattern repeated at a different scale.
-pub fn fbm2(seed: u64, x: f32, z: f32, octaves: u32, lacunarity: f32, gain: f32) -> f32 {
-    let mut freq = 1.0;
-    let mut amp = 1.0;
-    let mut sum = 0.0;
-    let mut norm = 0.0;
-    for o in 0..octaves {
-        let octave_seed = seed.wrapping_add((o as u64).wrapping_mul(0x9E3779B97F4A7C15));
-        sum += value2(octave_seed, x * freq, z * freq) * amp;
-        norm += amp;
-        freq *= lacunarity;
-        amp *= gain;
-    }
-    sum / norm
-}
-
-/// Ridged multifractal noise in `[0, 1]`: sharp crests where [`value2`]
-/// crosses zero, each octave's detail weighted by how high the octaves above
-/// it already put the point -- so peaks and ridge lines are rough and valleys
-/// stay smooth, the shape of real ranges rather than of rolling hills.
-pub fn ridged2(seed: u64, x: f32, z: f32, octaves: u32, lacunarity: f32, gain: f32) -> f32 {
-    let mut freq = 1.0;
-    let mut amp = 1.0;
-    let mut weight = 1.0f32;
-    let mut sum = 0.0;
-    let mut norm = 0.0;
-    for o in 0..octaves {
-        let octave_seed = seed.wrapping_add((o as u64).wrapping_mul(0x9E3779B97F4A7C15));
-        let ridge = 1.0 - value2(octave_seed, x * freq, z * freq).abs();
-        let ridge = ridge * ridge * weight;
-        weight = (ridge * 2.0).clamp(0.0, 1.0);
-        sum += ridge * amp;
-        norm += amp;
-        freq *= lacunarity;
-        amp *= gain;
-    }
-    sum / norm
-}
-
-/// The 3D counterpart of [`fbm2`], layering [`value3`] instead.
+/// `[-1, 1]`. Each octave draws from its own seed offset so it isn't just the
+/// same pattern repeated at a different scale.
 pub fn fbm3(seed: u64, x: f32, y: f32, z: f32, octaves: u32, lacunarity: f32, gain: f32) -> f32 {
     let mut freq = 1.0;
     let mut amp = 1.0;
@@ -178,12 +122,6 @@ mod tests {
         // Sampling just below and just above an integer boundary should be
         // close, not a discontinuous jump -- proves interpolation (not just
         // the raw per-lattice-point hash) is what's actually sampled.
-        let a = value2(1, 4.999, 4.999);
-        let b = value2(1, 5.001, 5.001);
-        assert!(
-            (a - b).abs() < 0.05,
-            "discontinuity at lattice boundary: {a} vs {b}"
-        );
         let a3 = value3(1, 4.999, 4.999, 4.999);
         let b3 = value3(1, 5.001, 5.001, 5.001);
         assert!(
@@ -196,15 +134,12 @@ mod tests {
     fn value_noise_matches_lattice_hash_at_integer_coordinates() {
         // At an exact lattice point, interpolation's t=0 must reduce to
         // exactly the underlying corner hash.
-        assert_eq!(value2(9, 3.0, -2.0), lattice(9, 3, 0, -2));
         assert_eq!(value3(9, 3.0, 1.0, -2.0), lattice(9, 3, 1, -2));
     }
 
     #[test]
     fn fbm_stays_roughly_in_unit_range() {
         for i in 0..20 {
-            let v = fbm2(3, i as f32 * 1.3, -i as f32 * 0.7, 4, 2.0, 0.5);
-            assert!((-1.2..1.2).contains(&v), "{v} out of expected range");
             let v3 = fbm3(
                 3,
                 i as f32 * 1.3,

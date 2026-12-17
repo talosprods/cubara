@@ -21,6 +21,7 @@ use super::{Window, RANDOM_COST};
 pub type EdgeCosts = [Vec<[f32; 3]>; 3];
 
 /// Everything the climb needs about the edges.
+#[derive(Clone)]
 pub struct Costs {
     pub edges: EdgeCosts,
     /// For a land node next to the sea: the cost of the direct way to the shore,
@@ -39,6 +40,11 @@ pub struct NodeFacts<'a> {
     pub coast: &'a [f64],
     /// The steepness at each node.
     pub steep: &'a [f64],
+    /// The lake each node lies in or near (index + 1 into the window's inherited
+    /// lakes, 0 none) and its signed distance to that lake's shore, negative
+    /// inside (§12.18). Empty slices: no lakes.
+    pub lake: &'a [u16],
+    pub lake_sdf: &'a [f32],
 }
 
 #[allow(clippy::needless_range_loop)] // parallel arrays, one entry per node
@@ -168,8 +174,34 @@ pub fn edge_costs<S: Steepness>(
                 ha = 0.25 * (f.steep[a] + f.steep[b]) * r;
                 hb = ha;
             }
-            // (A stretch inside a lake would cost nothing: scale `ha` and `hb`
-            // here. Not built: #353.)
+            // A stretch inside a lake costs nothing: both halves if both ends are
+            // inside, else the half next to the inside end shrinks with the share
+            // of the edge that is wet.
+            let (mut ha, mut hb) = (ha, hb);
+            if !f.lake.is_empty()
+                && f.lake[a] != 0
+                && f.lake[a] == f.lake[b]
+                && (f.lake_sdf[a] < 0.0 || f.lake_sdf[b] < 0.0)
+            {
+                let (sa, sb) = (f.lake_sdf[a] as f64, f.lake_sdf[b] as f64);
+                if sa < 0.0 && sb < 0.0 {
+                    ha = 0.0;
+                    hb = 0.0;
+                } else {
+                    let wet = if sa < 0.0 {
+                        sa / (sa - sb)
+                    } else {
+                        sb / (sb - sa)
+                    };
+                    let (near, far) = if sa < 0.0 {
+                        (&mut ha, &mut hb)
+                    } else {
+                        (&mut hb, &mut ha)
+                    };
+                    *near *= (1.0 - 2.0 * wet).max(0.0);
+                    *far *= (2.0 - 2.0 * wet).min(1.0);
+                }
+            }
             e[kind][v] = [ha as f32, hb as f32, len as f32];
         }
     }
