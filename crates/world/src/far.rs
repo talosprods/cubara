@@ -2675,6 +2675,25 @@ mod measure {
     /// ridge stood at its mean, up to fourteen blocks low, until the finer
     /// patches came.
     #[test]
+    fn a_patch_of_narrow_quads_works_each_column_out_once() {
+        for (_, gen) in crate::worldgen::tests::worlds() {
+            for level in [FINEST_LEVEL, FINEST_LEVEL + 1, FINEST_LEVEL + 3] {
+                let key = PatchKey::containing(level, -848, 4832);
+                let own = patch_gen(&gen, key);
+                let tiled = key.quad() <= 16;
+                assert_eq!(own.columns_worked_out(), tiled.then_some(0), "{key:?}");
+                for j in 0..3 {
+                    for i in 0..3 {
+                        quad_top(&own, key, i, j);
+                    }
+                }
+                let worked = own.columns_worked_out();
+                assert_eq!(worked > Some(0), tiled, "{key:?}: {worked:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_patch_comes_with_its_envelope() {
         for (_, gen) in crate::worldgen::tests::worlds() {
             for level in [FINEST_LEVEL, FINEST_LEVEL + 1, FINEST_LEVEL + 3, 9] {
