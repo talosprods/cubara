@@ -107,6 +107,16 @@ pub fn compute_window<S: Steepness>(
         if (cc < 0.0 && seeds.ended[v] != 2) || seeds.ended[v] == 1 {
             flags[v] = flag::SEA | if inland { flag::INLAND } else { 0 };
             coast[v] = cc.min(-1e-9);
+            if env.steep.rock().is_some() {
+                // A node at sea stands in the same rock as the land beside it. The
+                // plane through the nodes of a coast is fitted in the layers
+                // (§12.15): with no tilt of its own a sea node reads as if the
+                // coast stood as high as the land's tilt.
+                tilt[v] = env
+                    .steep
+                    .node(env.near, lv, seeds.x[v], seeds.z[v], coast[v])
+                    .1;
+            }
             continue;
         }
         if seeds.key[v] != NO_KEY {
