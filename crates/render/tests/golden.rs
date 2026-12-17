@@ -6057,3 +6057,168 @@ fn the_lakes_from_the_hill_eye() {
 /// reach, in blocks: past what its frame looks at, but for its far corners.
 /// Chosen, not derived.
 const HILL_EYE_REACH: f32 = 640.0;
+
+// ── The game's land: four new pictures (#350) ─────────────────────────────
+//
+// Places are **found by rule** on the maps' land (`cubara_world::places`), so
+// they move with the land and never with a constant. These pictures are *new*:
+// no committed golden stands behind them until they are looked at and blessed
+// (`CUBARA_BLESS=1`), and the land they show is the game's -- it moves when the
+// land changes (rivers, cracks), and each such change is a reason to look at
+// them again, which is what they are for.
+
+/// The far terrain alone from `eye` along `look`, out to `radius` blocks, over
+/// the game's land: no voxel anywhere, so every pixel of land is the far
+/// terrain's.
+fn maps_far_picture(
+    name: &str,
+    gen: &cubara_world::WorldGen,
+    eye: glam::DVec3,
+    look: glam::Vec3,
+    radius: f64,
+) {
+    use cubara_render::far::FarParams;
+    use cubara_world::far::{build, split_ratio_for, FarView};
+    const SIZE: (u32, u32) = (1280, 720);
+    let fov = std::f64::consts::FRAC_PI_3;
+    let pixel = fov / f64::from(SIZE.1);
+    let view = FarView {
+        eye: eye.to_array(),
+        split_ratio: split_ratio_for(16.0, f64::from(SIZE.1), fov),
+        max_error: 2.0 * pixel,
+        min_quad: 4.0 * pixel,
+        radius,
+        hole: None,
+    };
+    let far = build(gen, &view);
+    assert!(far.len() > 100, "{name}: only {} patches", far.len());
+    let faces: Vec<_> = far.iter().map(|p| far_faces(&p.faces)).collect();
+    let patches = far_patches(&far, &faces);
+    let params = FarParams {
+        hole: None,
+        materials: far_materials(),
+    };
+    let shot = Shot {
+        width: SIZE.0,
+        height: SIZE.1,
+        camera: Some((eye, look)),
+        ..Shot::default()
+    };
+    let _gpu = gpu_lifecycle::lock();
+    let frame = headless::render_with_far(Vec::new(), &patches, Some(params), shot);
+    // A golden of an empty sky would pass against itself forever.
+    if let Some(frame) = frame.as_ref() {
+        let sky = frame.pixels[..4].to_vec();
+        let land = frame
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[..] != sky[..])
+            .count();
+        assert!(
+            land > (SIZE.0 * SIZE.1 / 8) as usize,
+            "{name}: land on only {land} pixels"
+        );
+    }
+    assert_frame_golden(name, frame);
+}
+
+/// **`maps_horizon`**: from high over the dry land nearest the origin
+/// (`places::dry_land`), 3,000 blocks up, looking out to the far terrain's edge
+/// at 40 km, along the one of the eight compass directions with the most dry
+/// land in 2 to 30 km.
+#[test]
+fn maps_horizon() {
+    let gen = cubara_world::WorldGen::new(old_land().seed());
+    let (x, z) = cubara_world::places::dry_land(&gen);
+    let eye = glam::DVec3::new(
+        f64::from(x),
+        f64::from(gen.surface_height(x, z)) + 3000.0,
+        f64::from(z),
+    );
+    let dry = |(dx, dz): (i32, i32)| {
+        (1..=15)
+            .filter(|k| {
+                gen.surface_height(x + dx * k * 2000, z + dz * k * 2000) > cubara_world::SEA_LEVEL
+            })
+            .count()
+    };
+    let way = [
+        (1, 0),
+        (1, 1),
+        (0, 1),
+        (-1, 1),
+        (-1, 0),
+        (-1, -1),
+        (0, -1),
+        (1, -1),
+    ]
+    .into_iter()
+    .max_by_key(|&d| dry(d))
+    .expect("eight directions");
+    let look = glam::Vec3::new(way.0 as f32, -0.12, way.1 as f32);
+    maps_far_picture("maps_horizon", &gen, eye, look, 40_000.0);
+}
+
+/// **`maps_mountains`**: a range in view, from 700 blocks before the highest
+/// summit within 9.6 km (`places::peaks`), 60 over the ground there, looking
+/// at the summit.
+#[test]
+fn maps_mountains() {
+    let gen = cubara_world::WorldGen::new(old_land().seed());
+    let (px, pz) = cubara_world::places::peaks(&gen, 1)[0];
+    let summit = f64::from(gen.surface_height(px, pz));
+    eprintln!("maps_mountains: the summit {summit} at ({px}, {pz})");
+    let ex = px - 700;
+    let eye = glam::DVec3::new(
+        f64::from(ex),
+        f64::from(gen.surface_height(ex, pz)) + 60.0,
+        f64::from(pz),
+    );
+    let rise = ((summit - eye.y) / 700.0) as f32;
+    maps_far_picture(
+        "maps_mountains",
+        &gen,
+        eye,
+        glam::Vec3::new(1.0, rise, 0.0),
+        20_000.0,
+    );
+}
+
+/// **`maps_coast`**: at a coast (`places::coast`: ground 0 to 3 over the sea,
+/// open sea 400 blocks off one way and dry land the other), at a player's eye
+/// height over the shore, looking out over the shallows -- the nodes within 480
+/// blocks of the eye, so the shallow seabed (soil, no grass: #350's placeholder)
+/// is in view through the water, as the game draws it.
+#[test]
+fn maps_coast() {
+    let world = World::new();
+    let gen = cubara_world::WorldGen::new(world.seed());
+    let (x, z) = cubara_world::places::coast(&gen, 400);
+    let sea = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+        .into_iter()
+        .find(|&(dx, dz)| {
+            gen.surface_height(x + dx * 400, z + dz * 400) < cubara_world::SEA_LEVEL - 2
+        })
+        .expect("a coast has sea one way");
+    let eye = glam::DVec3::new(
+        f64::from(x) + 0.5,
+        f64::from(gen.surface_height(x, z)) + 1.62,
+        f64::from(z) + 0.5,
+    );
+    let look = glam::Vec3::new(sea.0 as f32, -0.12, sea.1 as f32);
+    let shot = Shot {
+        width: 1280,
+        height: 720,
+        camera: Some((eye, look)),
+        ..Shot::default()
+    };
+    let frame = render_selection_within(
+        &world,
+        shot,
+        &cubara_world::node::DEFAULT_RING_SCHEDULE,
+        480.0,
+    );
+    assert_frame_golden("maps_coast", frame);
+}
