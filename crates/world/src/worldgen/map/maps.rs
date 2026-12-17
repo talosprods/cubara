@@ -824,7 +824,10 @@ impl View<'_> {
     /// spacings has no node at sea in the window and would be drawn as land,
     /// turning to water at the switch to map level 3. Where the field says sea
     /// the sea floor is the answer, whatever the nodes say.
-    fn ground_parts(&self, x: f64, z: f64) -> (f64, Option<f64>) {
+    ///
+    /// `relief` holds the land at this column once it is read: the fold here
+    /// and the rise of [`ground_lod`](Self::ground_lod) share one reading.
+    fn ground_parts(&self, x: f64, z: f64, relief: &Relief) -> (f64, Option<f64>) {
         let (t, coast) = match self.maps.rock_of(self.level) {
             None => self.fit_nodes(x, z, &|ground, i, j| ground.node(i, j)),
             Some(stack) => {
@@ -838,7 +841,7 @@ impl View<'_> {
                     self.level,
                     x,
                     z,
-                    self.fold_at(x, z),
+                    self.fold_at(x, z, relief),
                 ) as i64;
                 let up = tilt + stack.rinv((r * R_UNIT).floor() as i64);
                 (up as f64 / 256.0, coast)
@@ -892,14 +895,15 @@ impl View<'_> {
     /// vary over kilometres: the error is a few hundredths of a block), each made
     /// once for the view ([`Corners`]): a corner serves sixteen fits of a tile.
     /// Elsewhere it is exact.
-    fn fold_at(&self, x: f64, z: f64) -> f64 {
+    fn fold_at(&self, x: f64, z: f64, relief: &Relief) -> f64 {
         let fold = |x: f64, z: f64| self.maps.steep.fold(&self.steep_near, self.level, x, z);
         #[cfg(test)]
         if self.exact_fold {
             return fold(x, z);
         }
         if self.level != 3 {
-            return fold(x, z);
+            let r = relief.get_or_init(|| self.maps.steep.relief_at(&self.steep_near, x, z));
+            return self.maps.steep.fold_from(r, self.level, x, z);
         }
         let corners = self
             .folds
@@ -944,7 +948,7 @@ impl View<'_> {
     }
 
     fn ground_blocks(&self, x: f64, z: f64) -> f64 {
-        self.ground_parts(x, z).0
+        self.ground_parts(x, z, &Relief::new()).0
     }
 
     /// The ground of this view's map level at a column, in 1/256 block above sea
@@ -1004,18 +1008,25 @@ impl View<'_> {
             return self.ground(x, z);
         }
         let (fx, fz) = (x as f64, z as f64);
-        let (mut g, k) = self.ground_parts(fx, fz);
+        // One reading of the land for the column: the fold of the fit and the
+        // rise of every level it stands in for.
+        let relief = Relief::new();
+        let (mut g, k) = self.ground_parts(fx, fz, &relief);
         // The rise only where it is land: a sea floor is the field's.
         if let Some(k) = k.filter(|&k| k >= 0.0 && self.level < 3) {
+            let r = relief.get_or_init(|| self.maps.steep.relief_at(&self.steep_near, fx, fz));
             for l in self.level..3 {
                 g += RISE[l]
-                    * self.maps.steep.steep(&self.steep_near, l + 1, fx, fz, k)
+                    * self.maps.steep.steep_from(&self.steep_near, r, l + 1, fx, fz, k)
                     * SPACING[l];
             }
         }
         (g * 256.0).floor() as i32
     }
 }
+
+/// The land at one column, read once ([`Steepness::relief_at`]).
+type Relief = std::cell::OnceCell<<Steep as Steepness>::Relief>;
 
 /// Blocks between the points the ground is fitted at on map level 3.
 pub const LATTICE: i32 = 4;
