@@ -4103,38 +4103,94 @@ pub(crate) mod tests {
         }
     }
 
-    /// The pruned climb (the segments in the order of the least they can pull a
-    /// column to, stopping where that reaches the ground it has, and only the
-    /// segments that reach for the channel and the bank) gives the bits of the full
-    /// walk over every segment, on both worlds, over a river's area, taking every
-    /// third column.
-    #[test]
-    fn the_pruned_climb_is_the_full_one_to_the_bit() {
+    /// The rivers over the square `half` either side of the start of the river a
+    /// world's rule finds, and its plane there.
+    fn rivers_round_a_river(gen: &WorldGen, half: i32) -> (river_ground::Rivers, [i32; 2]) {
         use super::hydro::Near;
+        let line = places::wide_river(gen, 0.5, 12).expect("a river by rule");
+        let (cx, cz) = (line[0][0] as i32, line[0][1] as i32);
+        let mut near = Near::default();
+        let rivers = river_ground::Rivers::over(
+            gen.maps(),
+            &mut near,
+            [cx - half, cz - half],
+            [cx + half, cz + half],
+            f64::MAX,
+        );
+        (rivers, [cx, cz])
+    }
+
+    /// **The winner at a lattice point is the full search's, to the bit**: the pruned
+    /// search (start from the last winner, the segments in the order of the least
+    /// they can give, a segment out of reach passed) names the segment going through
+    /// every one of the cell's list names, and so every column comes out the same
+    /// whichever way its corners were found. Both worlds, every third column of a
+    /// river's area.
+    #[test]
+    fn the_winner_at_a_lattice_point_is_the_full_one_to_the_bit() {
+        use river_ground::How;
         for (name, gen) in worlds() {
-            let line = places::wide_river(&gen, 0.5, 12).expect("a river by rule");
-            let (cx, cz) = (line[0][0] as i32, line[0][1] as i32);
-            let mut near = Near::default();
-            let rivers = river_ground::Rivers::over(
-                gen.maps(),
-                &mut near,
-                [cx - 100, cz - 100],
-                [cx + 100, cz + 100],
-                f64::MAX,
-            );
+            let (rivers, [cx, cz]) = rivers_round_a_river(&gen, 100);
             let mut wet = 0;
             for z in (cz - 100..=cz + 100).step_by(3) {
                 for x in (cx - 100..=cx + 100).step_by(3) {
                     let plane = gen.maps().ground(x, z);
                     let (a, b) = (
-                        rivers.column_pruned_or_not(x, z, plane, true),
-                        rivers.column_pruned_or_not(x, z, plane, false),
+                        rivers.column_by(x, z, plane, How::Winners),
+                        rivers.column_by(x, z, plane, How::FullWinners),
                     );
                     assert_eq!(a, b, "{name}: ({x}, {z})");
                     wet += a.is_some_and(|c| c.water.is_some()) as u32;
                 }
             }
             assert!(wet > 10, "{name}: only {wet} wet columns");
+        }
+    }
+
+    /// What the lattice changes: the ground of a column pulled by the winners at its
+    /// square's corners against the one pulled by every segment in reach, over
+    /// columns within 300 blocks of a line, both worlds. Printed, and held to what
+    /// the lead allowed: under 1% differ, none by more than 1.5 blocks.
+    #[test]
+    fn the_lattice_changes_the_ground_by_little() {
+        use river_ground::How;
+        for (name, gen) in worlds() {
+            // (200,000 columns on the game's world; the rock world's climb goes
+            // through its layers a segment at a time, so a fifth of that.)
+            let half = if name == "game" { 225 } else { 100 };
+            let (rivers, [cx, cz]) = rivers_round_a_river(&gen, half);
+            let (mut n, mut differ, mut worst, mut sum) = (0u32, 0u32, 0.0f64, 0.0f64);
+            let (mut by_block, mut by_tenth) = (0u32, 0u32);
+            for z in cz - half..=cz + half {
+                for x in cx - half..=cx + half {
+                    let plane = gen.maps().ground(x, z);
+                    let (a, b) = (
+                        rivers.ground_by(x, z, plane, How::Winners),
+                        rivers.ground_by(x, z, plane, How::AllSegments),
+                    );
+                    n += 1;
+                    let d = (a - b).abs();
+                    by_block += (a.floor() != b.floor()) as u32;
+                    by_tenth += (d > 0.1) as u32;
+                    if d > 0.0 {
+                        differ += 1;
+                        sum += d;
+                        worst = worst.max(d);
+                    }
+                }
+            }
+            eprintln!(
+                "{name}: {n} columns, {differ} differ at all ({:.3}%), {by_tenth} by over a tenth of a block ({:.3}%), {by_block} in the surface block ({:.3}%), the largest {worst:.3} blocks, the mean of those {:.4}",
+                100.0 * f64::from(differ) / f64::from(n),
+                100.0 * f64::from(by_tenth) / f64::from(n),
+                100.0 * f64::from(by_block) / f64::from(n),
+                sum / f64::from(differ.max(1)),
+            );
+            assert!(
+                f64::from(by_block) < 0.01 * f64::from(n),
+                "{name}: {by_block} of {n} differ in the surface block"
+            );
+            assert!(worst <= 1.5, "{name}: one differs by {worst}");
         }
     }
 
