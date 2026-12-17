@@ -5127,12 +5127,14 @@ pub(crate) mod tests {
                                         || gen.river_cell(x0, z0, step).is_some();
                                     if !river && !gen.a_pit_under_shows(x0, z0, step, block, blocks)
                                     {
-                                        // Grass, or soil where the top is under the
-                                        // sea (the owner's rule, #350: no grass on
-                                        // a seabed).
+                                        // What level 0 shows from above over the column
+                                        // the cell's hash picks (`top_cover`, the rule the
+                                        // far terrain reads too): grass, or soil where
+                                        // that column is under water (the owner's rule,
+                                        // #350: no grass on a seabed).
                                         assert_eq!(
                                             wears,
-                                            WorldGen::layer_at(top, top < SEA_LEVEL, top),
+                                            gen.top_cover(x0, z0, step, step, top, None).0,
                                             "{at}: the top cell"
                                         );
                                     }

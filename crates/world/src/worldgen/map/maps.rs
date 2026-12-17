@@ -123,7 +123,9 @@ impl Maps {
     /// differs.
     pub fn with_lakes(seed: u64) -> Arc<Self> {
         let mut maps = Self::build(seed, Steep::new(seed), KEEP, REACH);
-        Arc::get_mut(&mut maps).expect("new maps are not shared").lakes = true;
+        Arc::get_mut(&mut maps)
+            .expect("new maps are not shared")
+            .lakes = true;
         maps
     }
 
