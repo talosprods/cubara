@@ -422,7 +422,7 @@ fn kind_name(kind: Terrain) -> &'static str {
 /// 128, over a window of each kind of terrain.
 #[test]
 fn the_chosen_far_rule_is_the_games() {
-    let gen = WorldGen::new(cubara_world::World::new().seed());
+    let gen = WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
     let footprints = draw_footprints(&gen, FOOTPRINT_SEED, 1);
     let (mut cells, mut apart) = (0, 0);
     for (_, fp) in footprints {
@@ -456,7 +456,7 @@ pub const CHOSEN: FarRule = FarRule::TopRule;
 #[test]
 #[ignore]
 fn far_height_rule_study_report() {
-    let gen = WorldGen::new(cubara_world::World::new().seed());
+    let gen = WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
     let footprints = draw_footprints(&gen, FOOTPRINT_SEED, PER_KIND);
     let studied = study(&gen, &footprints);
     println!("footprint seed {FOOTPRINT_SEED:#x}; region {REGION}, pad {PAD}; samples {SAMPLES}");
@@ -571,7 +571,7 @@ fn sampled_mean(height: &impl Fn(i32, i32) -> i32, x0: i32, z0: i32, w: i32, n: 
 #[ignore]
 fn summit_lift_report() {
     use std::collections::HashMap;
-    let gen = WorldGen::new(cubara_world::World::new().seed());
+    let gen = WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
     const SPAN: i32 = 1792;
     let (x_lo, z_lo) = (ZOOM_PEAK[0] - 1024, ZOOM_PEAK[1] - 1120);
     let height = |x: i32, z: i32| gen.column_top(x, z);
@@ -647,7 +647,7 @@ fn summit_lift_report() {
 #[test]
 #[ignore]
 fn pits_by_cell_width_report() {
-    let gen = WorldGen::new(cubara_world::World::new().seed());
+    let gen = WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
     const SPAN: i32 = 1024;
     let (x_lo, z_lo) = (ZOOM_PEAK[0] - 512, ZOOM_PEAK[1] - 512);
     // A column a cave opens: its surface block carved away; and how far

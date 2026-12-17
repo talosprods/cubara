@@ -45,7 +45,7 @@ fn id(node: NodeKey) -> NodeId {
 fn an_offscreen_renderer_draws_what_it_is_handed_and_nothing_it_dropped() {
     // First, so it drops last -- after the device and queue it protects.
     let _gpu = gpu_lifecycle::lock();
-    let world = World::new();
+    let world = World::over_test_land(cubara_world::DEFAULT_SEED);
     let surface = world.surface_height(8, 8) as f32;
     let camera = CameraPose {
         eye: glam::DVec3::new(8.0, surface as f64 + 24.0, 8.0),
@@ -111,7 +111,7 @@ fn an_offscreen_renderer_draws_what_it_is_handed_and_nothing_it_dropped() {
 /// its mesh, with a tree on the ground the camera looks at or without one.
 /// `None` without a GPU, said loudly under `test`'s name.
 fn veil_scene(test: &str) -> Option<(Renderer, CameraPose, NodeId, impl Fn(bool) -> MeshedNode)> {
-    let world = World::new();
+    let world = World::over_test_land(cubara_world::DEFAULT_SEED);
     let surface = world.surface_height(8, 8) as f32;
     let camera = CameraPose {
         eye: glam::DVec3::new(8.0, surface as f64 + 24.0, 8.0),
@@ -347,7 +347,7 @@ fn a_teleport_across_the_anchor_grid_leaves_the_frame_unchanged() {
     // First, so it drops last -- after the device and queue it protects.
     let _gpu = gpu_lifecycle::lock();
     const SHIFT: i32 = 1_048_576;
-    let world = World::new();
+    let world = World::over_test_land(cubara_world::DEFAULT_SEED);
     let surface = world.surface_height(8, 8);
     let camera = CameraPose {
         eye: glam::DVec3::new(8.3, surface as f64 + 24.0, 8.3),
@@ -451,7 +451,7 @@ fn rebase_cost_report() {
     use cubara_render::far::{FarParams, FarPatch};
     use cubara_render::{FarDir, FarFace};
     const SHIFT: i32 = 1_048_576;
-    let world = World::new();
+    let world = World::over_test_land(cubara_world::DEFAULT_SEED);
     let surface = world.surface_height(8, 8);
     let camera = CameraPose {
         eye: glam::DVec3::new(8.5, surface as f64 + 24.0, 8.5),

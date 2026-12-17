@@ -176,7 +176,7 @@ struct Through {
 /// that holds some of its ground, late and bare, against their level-1
 /// nodes.
 fn stand_late_at(name: &str, (px, pz): (i32, i32)) -> Option<Through> {
-    let world = World::new();
+    let world = World::over_test_land(cubara_world::DEFAULT_SEED);
     let snapshot = world.snapshot();
     let extent = 16 << 3;
     let (nx, nz) = (px.div_euclid(extent), pz.div_euclid(extent));
