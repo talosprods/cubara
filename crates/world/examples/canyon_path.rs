@@ -21,11 +21,18 @@ fn main() {
     let file = a.get(1).expect("the file to write");
     let gen = WorldGen::new(DEFAULT_SEED);
     let table = gen.maps().canyon_table([-6000, -6000], [6000, 24000]);
-    // The canyon of the pictures: the deepest wide one (as the canyon tests choose).
+    // The canyon of the pictures (v3/v4 `1-wide-rim-along`): the wide one whose
+    // line passes nearest the point (3097, 449).
+    let near = |c: &cubara_world::map::canyon::Summary| {
+        c.line
+            .iter()
+            .map(|p| ((p[0] - 3097.0).powi(2) + (p[1] - 449.0).powi(2)).sqrt())
+            .fold(f64::MAX, f64::min)
+    };
     let c = table
         .iter()
         .filter(|c| !c.narrow)
-        .max_by(|x, y| x.depth.total_cmp(&y.depth))
+        .min_by(|x, y| near(x).total_cmp(&near(y)))
         .expect("a wide canyon");
     let line = &c.line;
     let n = line.len();
@@ -48,7 +55,17 @@ fn main() {
         }
     }
     let rim_half = c.half_floor + c.wall_w;
-    let s0: f64 = a.get(2).and_then(|v| v.parse().ok()).unwrap_or(c.length * 0.3);
+    let (near_i, near_d) = line
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (i, ((p[0] - 3097.0).powi(2) + (p[1] - 449.0).powi(2)).sqrt()))
+        .min_by(|x, y| x.1.total_cmp(&y.1))
+        .unwrap();
+    println!("nearest to the picture's point: along {} at {near_d:.0}; land mid {:.0} (CANYON_TOP)", near_i * 40, c.land_mid);
+    let s0: f64 = a
+        .get(2)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or((near_i as f64 * 40.0 - 300.0).max(0.0));
     let side: f64 = a.get(3).and_then(|v| v.parse().ok()).unwrap_or(1.0);
 
     // The line as a smooth curve of `along` (blocks): Catmull-Rom over its samples.
