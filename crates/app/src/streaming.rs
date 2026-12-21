@@ -2686,7 +2686,7 @@ impl NodeStreaming {
                 self.drawn_within(uploading, center, want)
             }) {
                 hole if hole == want => hole,
-                kept => self.into_strip(uploading, center, kept, want),
+                kept => self.strip_toward(uploading, center, kept, want),
             }
         };
         self.far_hole = hole;
@@ -2916,7 +2916,7 @@ impl NodeStreaming {
     /// blocks a second one frame in three, and those seldom the ones with an
     /// answer from where the camera was. What is on its way is not drawn
     /// (`uploading`), and holds the hole where it is missing and nowhere else.
-    fn into_strip(
+    fn strip_toward(
         &self,
         uploading: &NodeSet,
         center: ChunkCoord,

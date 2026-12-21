@@ -6907,7 +6907,7 @@ second of what the streamer had, asked and drew.
    #451 because an answer's new ground was mostly air; that is point 2.
 4. *The hole waited for a moment that never came.* A strip was handed over
    once every node seen anywhere was drawn and no search was due. The hole
-   takes it a side at a time, a coarsest node at a time (`into_strip`,
+   takes it a side at a time, a coarsest node at a time (`strip_toward`,
    `grow_frontier` on that grid), as far as the voxels draw it.
 5. *An answer was out of date when it came.* A search held for the one chunk
    it was started from, and at 125 blocks a second the camera is in a chunk
