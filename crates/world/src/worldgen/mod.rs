@@ -717,7 +717,7 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 ///
 /// **6** (block 3.4, issue #354): the ground climbs from the river lines, a
 /// channel is cut in it with the river's water in it, and no cave opens under
-/// or beside a river. (5 is the game branch's; the numbers are the lead's.)
+/// or beside a river.
 pub const WORLDGEN_VERSION: u32 = 6;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
@@ -3753,6 +3753,103 @@ pub(crate) mod tests {
             }
             eprintln!("{name}: {wet} wet columns of 324 at ({x}, {z})");
         }
+    }
+
+    /// **A river's column is wet when it is asked alone** (issue #354): every
+    /// column the line of a river 2 or more across runs through holds the river's
+    /// water over its bed on the single-column path -- a generator with no tile,
+    /// what `World::column`, a block query and the spawn read -- as it does on the
+    /// tile. The two paths agreeing (the test above) would hold as well if neither
+    /// saw the river; this one asks for the water itself.
+    #[test]
+    fn a_river_column_is_wet_by_the_single_column_path() {
+        let blocks = test_blocks();
+        let mut checked = 0;
+        for (name, gen) in worlds() {
+            assert!(gen.tile.is_none(), "{name}: a generator with a tile");
+            let Some(line) = places::wide_river(&gen, 1.0, 12) else {
+                eprintln!("{name}: no river 2 across within reach: not checked");
+                continue;
+            };
+            // The columns the line runs through, a sample every quarter block.
+            let mut columns = std::collections::BTreeSet::new();
+            for pair in line.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                let steps = ((b[0] - a[0]).hypot(b[1] - a[1]) * 4.0).ceil().max(1.0) as i32;
+                for k in 0..=steps {
+                    let t = f64::from(k) / f64::from(steps);
+                    columns.insert((
+                        (a[0] + (b[0] - a[0]) * t).round() as i32,
+                        (a[1] + (b[1] - a[1]) * t).round() as i32,
+                    ));
+                }
+            }
+            for &(x, z) in &columns {
+                let c = gen.column(x, z);
+                let water = c.water_top.unwrap_or_else(|| {
+                    panic!("{name}: ({x}, {z}) on the river's line is dry, asked alone")
+                });
+                assert!(
+                    water > c.surface && c.flow != 0,
+                    "{name}: ({x}, {z}): water {water} over a surface at {}, flow {}",
+                    c.surface,
+                    c.flow
+                );
+                assert_eq!(gen.surface_height(x, z), c.surface, "{name}: ({x}, {z})");
+                assert_eq!(
+                    gen.block_at(x, water, z, blocks),
+                    Some(blocks.water),
+                    "{name}: ({x}, {water}, {z}): the block at the water's top"
+                );
+            }
+            eprintln!(
+                "{name}: {} columns on the line, every one wet",
+                columns.len()
+            );
+            checked += columns.len();
+        }
+        assert!(checked >= 50, "only {checked} river columns asked");
+    }
+
+    /// **The test land has no river**: the pictures on it guard the drawing and
+    /// not the land (`test_land.rs`). Along a river of the game's world, the same
+    /// seed's test land answers its own frozen height and the sea's water only, a
+    /// column and a cell of 2, 4 and 8, alone and on a tile.
+    #[cfg(feature = "test-land")]
+    #[test]
+    fn the_test_land_has_no_river() {
+        let gen = WorldGen::new(DEFAULT_TEST_SEED);
+        let old = WorldGen::over_test_land(DEFAULT_TEST_SEED);
+        let line = places::wide_river(&gen, 0.5, 12).expect("a river by rule");
+        let (cx, cz) = (line[0][0] as i32, line[0][1] as i32);
+        let tile = old.tiled([cx - 72, cz - 72], [cx + 72, cz + 72]);
+        let (mut asked, mut wet_in_the_game) = (0, 0);
+        for p in &line {
+            let (x, z) = (p[0].round() as i32, p[1].round() as i32);
+            if (x - cx).abs() > 64 || (z - cz).abs() > 64 {
+                continue;
+            }
+            // The control: the game's world has the river here.
+            wet_in_the_game += gen.column(x, z).water_top.is_some() as u32;
+            let h = test_land::surface_height(DEFAULT_TEST_SEED, x, z);
+            for (how, g) in [("alone", &old), ("on a tile", &tile)] {
+                let c = g.column(x, z);
+                assert_eq!(
+                    (c.surface, c.water_top, c.flow),
+                    (h, WorldGen::sea_water_top(h), 0),
+                    "({x}, {z}) {how}"
+                );
+                for w in [2, 4, 8] {
+                    let (x0, z0) = (x.div_euclid(w) * w, z.div_euclid(w) * w);
+                    assert_eq!(g.river_cell(x0, z0, w), None, "({x0}, {z0}) w {w} {how}");
+                }
+            }
+            asked += 1;
+        }
+        assert!(
+            asked >= 5 && wet_in_the_game > 0,
+            "{asked} columns of the line asked, {wet_in_the_game} wet in the game's world"
+        );
     }
 
     /// **Every level reads the one carved ground**: the top a level-k node draws

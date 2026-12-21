@@ -8500,7 +8500,9 @@ w / 2 * sqrt 2)` of the line (the lead's rule used `w / 2`; the half diagonal is
 line that clips a corner count). Its water then stands at the line's level at the nearest
 point, its top a block under, whatever mean its columns have. A narrower river is neither
 drawn nor carved at that width. Far quads wider than 16 still read the uncarved ground
-(#355).
+(#355). The test land of the picture tests (`WorldGen::over_test_land`, the old land
+frozen) has no river: its columns, its cells and its bounds are the old land's whole,
+so the pictures on it do not move with the rivers.
 
 **Bounds and the seal.** `HIGHEST_WATER` is gone: `water_bound()` is the sea, or the highest
 wet segment a tile keeps (`i32::MAX` for a generator with no tile). No cave opens into a
