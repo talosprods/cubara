@@ -8409,8 +8409,8 @@ byte (the 11 old tests of `hydro::`, run unchanged). Basin levels
 13. **How large the lakes are** (`the_lakes_sizes_measured`, ignored: a measurement for
    the owner's question in #353). The lakes of map level 0 in the nine regions of that
    level round the origin of seeds 1000, 2000 and the game's (226 to 267 a seed): the
-   longest chord through the middle 4.8 to 5.0 km at the median, 6.4 to 7.2 km at most,
-   38 to 50% longer than 5 km; the shortest 2.2 to 2.3 km at the median, 3.2 km at most.
+   longest chord through the middle 4.9 to 5.0 km at the median, 6.4 to 7.2 km at most,
+   39 to 49% longer than 5 km; the shortest 2.2 to 2.3 km at the median, 3.2 km at most.
    The outline is in units of the radius on every level (longest chord at most 3.5
    radii), so map level 1's lakes are an eighth of that and level 2's a 64th. Where a
    lake sits does not read humidity: 2 to 4% of the level-0 lakes are dry (10 of 267,
