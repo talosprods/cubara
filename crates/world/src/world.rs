@@ -1109,6 +1109,56 @@ mod tests {
         }
     }
 
+    /// **The test land is judged by its own ground**: on the old land of the
+    /// picture tests ([`World::over_test_land`]) the sky and the land a node
+    /// may show are read from that land's bound
+    /// ([`WorldGen::surface_bound`]), never from the maps it does not stand
+    /// on. Where the old land stands over all the maps' ground may be, a node
+    /// holding its surface is neither certain nor known sky, and its land
+    /// reaches the surface. Read from the maps it is sky, and the pictures
+    /// lose that ground.
+    #[test]
+    fn the_test_land_is_judged_by_its_own_ground() {
+        let blocks = stone_blocks();
+        let world = World::over_test_land(crate::DEFAULT_SEED);
+        // The highest columns of the old land within a kilometre or two.
+        let mut columns: Vec<(i32, i32)> = (-2048..2048)
+            .step_by(64)
+            .flat_map(|x| (-2048..2048).step_by(64).map(move |z| (x, z)))
+            .collect();
+        columns.sort_by_key(|&(x, z)| (std::cmp::Reverse(world.surface_height(x, z)), x, z));
+        let mut judged = 0;
+        for &(x, z) in &columns[..8] {
+            let surface = world.surface_height(x, z);
+            let node = NodeKey::containing(ChunkCoord::from_block(x, surface, z), 0);
+            let o = node.world_origin();
+            // What the maps' ground over the node's columns would make of it
+            // (and the regions made, so the known answers have them too).
+            let maps = world
+                .maps()
+                .surface_bound([o[0], o[2]], [o[0] + 15, o[2] + 15]);
+            let maps_top = WorldGen::highest_generated_over(
+                crate::SEA_LEVEL + maps.1.div_euclid(256) + 1,
+                blocks,
+            );
+            if o[1] <= maps_top {
+                continue;
+            }
+            judged += 1;
+            assert!(!world.is_certainly_sky(node, blocks), "{node:?} certain");
+            assert!(!world.is_known_sky(node, blocks), "{node:?} known");
+            let (low, high) = world.known_land(node, blocks);
+            assert!(
+                low <= surface && surface <= high,
+                "{node:?}: {low}..{high}, {surface}"
+            );
+        }
+        assert!(
+            judged > 0,
+            "no column of the old land over the maps' ground"
+        );
+    }
+
     fn test_registry() -> BlockRegistry {
         BlockRegistry::from_materials(vec![(
             std::path::PathBuf::from("test-fixture.ron"),
