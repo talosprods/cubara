@@ -1184,7 +1184,7 @@ impl WorldGen {
                 .lock()
                 .expect("the scratch is never held across a panic")
         };
-        if let Some(rivers) = kept(&mut *squares()) {
+        if let Some(rivers) = kept(&mut squares()) {
             return rivers;
         }
         // Worked out with the lock let go: two threads that miss the same square
@@ -1196,7 +1196,7 @@ impl WorldGen {
                 river_ground::Rivers::over(&self.maps, near, min, max, f64::MAX)
             }));
         let mut squares = squares();
-        if kept(&mut *squares).is_none() {
+        if kept(&mut squares).is_none() {
             if squares.len() == LONE_SQUARES {
                 squares.remove(0);
             }
@@ -3960,6 +3960,32 @@ pub(crate) mod tests {
                 u64::from(on_land > 0),
                 "{name}: the columns of one square ask the lines once ({on_land} on land)"
             );
+            // And no more than `LONE_SQUARES` are kept: a column in each of four
+            // more squares on land, along the row east of that one.
+            let mut squares = usize::from(on_land > 0);
+            let mut k = 0;
+            while squares < LONE_SQUARES + 4 && k < 400 {
+                k += 1;
+                let (x, z) = (sx + 2 + k * LONE_SQUARE, sz + 2);
+                if fresh.maps.ground(x, z) >= 0 {
+                    let _ = fresh.surface_height(x, z);
+                    squares += 1;
+                }
+            }
+            assert!(
+                squares > LONE_SQUARES,
+                "{name}: only {squares} squares on land"
+            );
+            let kept = fresh
+                .scratch
+                .squares
+                .lock()
+                .expect("the scratch is never held across a panic")
+                .len();
+            assert_eq!(
+                kept, LONE_SQUARES,
+                "{name}: {kept} squares kept of {squares} asked"
+            );
         }
         eprintln!("{asked} columns asked, {wet} of them wet");
         assert!(asked >= 300 && wet >= 20, "{asked} columns, {wet} wet");
@@ -5640,6 +5666,7 @@ pub(crate) mod tests {
             // layer the cell that stands for them wears.
             let (mut level0, mut coarse) = ([0u64; 3], [0u64; 3]);
             let (mut bare, mut reach, mut tops, mut walls) = (0u32, 0u32, 0u32, 0u32);
+            let mut seals = 0u32;
             for ((_, gen), &(mx, mz)) in worlds().into_iter().zip(&mountains) {
                 let (ox, oz) = (mx.div_euclid(size) * size, mz.div_euclid(size) * size);
                 // The node's columns and a cell round them from one tile, worked
@@ -5780,17 +5807,48 @@ pub(crate) mod tests {
                                         .unwrap();
                                     if row > foot && all.iter().sum::<u64>() > 0 {
                                         // Part of a riser: one of all the
-                                        // cell's faces. (Not where a river's
-                                        // column is in the cell: its channel
-                                        // is the lowest top, and so lowers the
-                                        // foot and the rows counted by its
-                                        // depth, rows no level-0 face reaches,
-                                        // where the cell wears what lies that
-                                        // deep, as at (1656, 20, -448) at 8.)
-                                        if gen.touches_a_river(x0, z0, step)
-                                            || gen.river_cell(x0, z0, step).is_some()
-                                        {
-                                            reach += 1;
+                                        // cell's faces -- unless level 0
+                                        // seals a block of these rows, a cave
+                                        // kept shut against the water beside
+                                        // it (the seal: under a river's bank,
+                                        // #354, a cave deeper than the river's
+                                        // own seal floods and the column
+                                        // beside it stays ground). That row is
+                                        // ground the cave did not carve and
+                                        // wears its inside at that depth, as
+                                        // level 0's sealed blocks do
+                                        // (`coarse_cell`): stone at
+                                        // (1656, 20, -448) at step 8.
+                                        let sealed =
+                                            columns.iter().enumerate().any(|(k, (c, around))| {
+                                                let (x, z) =
+                                                    (x0 + k as i32 % step, z0 + k as i32 / step);
+                                                (y..y + v).any(|row| {
+                                                    row <= c.top
+                                                        && gen.level0(
+                                                            x,
+                                                            row,
+                                                            z,
+                                                            Ground::dry_or_sea(
+                                                                c.surface,
+                                                                c.water_top,
+                                                                c.flow,
+                                                            ),
+                                                            &|d| {
+                                                                Ground::dry_or_sea(
+                                                                    around[d].surface,
+                                                                    around[d].water_top,
+                                                                    around[d].flow,
+                                                                )
+                                                            },
+                                                        ) == Level0::Sealed
+                                                })
+                                            });
+                                        if sealed {
+                                            if seals == 0 {
+                                                eprintln!("{at}: sealed, the riser rule not asked");
+                                            }
+                                            seals += 1;
                                             continue;
                                         }
                                         assert!(
@@ -5854,7 +5912,7 @@ pub(crate) mod tests {
             let total: u64 = level0.iter().sum();
             let share = |n: u64| n as f64 / total as f64;
             println!(
-                "step {step}: {total} faces, level 0 {:.3?}, the cells {:.3?}; {bare} cells with none, {reach} under their lowest column, {walls} on a pit's wall, {tops} top cells",
+                "step {step}: {total} faces, level 0 {:.3?}, the cells {:.3?}; {bare} cells with none, {reach} under their lowest column, {walls} on a pit's wall, {tops} top cells, {seals} sealed",
                 level0.map(share),
                 coarse.map(share)
             );
