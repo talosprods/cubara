@@ -23,7 +23,9 @@ fn arg<T: std::str::FromStr>(a: &[String], i: usize, default: T) -> T {
 }
 
 fn maps(seed: u64, rock: bool) -> Arc<Maps> {
-    if rock {
+    if std::env::var_os("LAKES").is_some() {
+        Maps::with_lakes(seed)
+    } else if rock {
         Maps::with_rock(seed)
     } else {
         Maps::new(seed)

@@ -709,6 +709,45 @@ pub fn eye_at(flight: &Flight, t: f32) -> [f32; 3] {
     (glam::Vec3::from(flight.start) + dir * flight.speed * t).to_array()
 }
 
+/// A flight of the gate: its name, where it starts, where it looks and
+/// flies, and for how many seconds.
+pub type GateFlight = (&'static str, [f32; 3], [f32; 3], f32);
+
+/// The column the gate's low, high and down flights start over.
+const GATE_COLUMN: [f32; 2] = [8.0, 8.0];
+
+/// **The gate's four flights** (`ROADMAP.md`'s gate item 0,
+/// `scripts/check-phase-gate.sh`): the one place that says where they start.
+/// `--bench flight --path NAME` flies them.
+///
+/// `low`, `high` and `down` start 104, 384 and 434 blocks over the ground of
+/// their column: what the fixed heights 120, 400 and 450 were over the land
+/// they were chosen on, whose ground is at 16 there. The game's land (#350)
+/// is at 125 there, and the low flight, still at 120, flew all of its 20
+/// seconds inside the rock. `peak` is [`toward_peak`].
+pub fn gate_flights(gen: &cubara_world::WorldGen) -> [GateFlight; 4] {
+    gate_flights_over(gen, GATE_COLUMN)
+}
+
+/// [`gate_flights`], the first three started over another column.
+pub fn gate_flights_over(gen: &cubara_world::WorldGen, [x, z]: [f32; 2]) -> [GateFlight; 4] {
+    let ground = gen.surface_height(x.floor() as i32, z.floor() as i32) as f32;
+    let over = |blocks: f32| [x, ground + blocks, z];
+    let (peak, toward) = toward_peak(gen);
+    [
+        ("low", over(104.0), [1.0, -0.15, 0.3], 20.0),
+        ("high", over(384.0), [1.0, -0.35, 0.3], 20.0),
+        ("down", over(434.0), [0.4, -0.8, 0.2], 15.0),
+        ("peak", peak, toward, 30.0),
+    ]
+}
+
+/// The gate's flight called `name` over the game's own land, or `None`.
+pub fn gate_flight_named(name: &str) -> Option<GateFlight> {
+    let gen = cubara_world::WorldGen::new(World::new().seed());
+    gate_flights(&gen).into_iter().find(|f| f.0 == name)
+}
+
 /// How far from spawn [`toward_peak`] looks for a mountain, in blocks.
 const PEAK_SEARCH: i32 = 4096;
 
@@ -3427,6 +3466,52 @@ fn pop_passes(on: &[u32], off: &[u32]) -> bool {
 mod tests {
     use super::*;
 
+    /// **On the land they were chosen on the gate's flights are what they
+    /// were**, to the bit: the fixed starts every row of `BENCHMARKS.md`
+    /// before #350 was flown from.
+    #[test]
+    fn the_gate_flights_start_where_they_did_on_the_old_land() {
+        let gen = cubara_world::WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
+        let (peak, toward) = toward_peak(&gen);
+        assert_eq!(
+            gate_flights(&gen),
+            [
+                ("low", [8.0, 120.0, 8.0], [1.0, -0.15, 0.3], 20.0),
+                ("high", [8.0, 400.0, 8.0], [1.0, -0.35, 0.3], 20.0),
+                ("down", [8.0, 450.0, 8.0], [0.4, -0.8, 0.2], 15.0),
+                ("peak", peak, toward, 30.0),
+            ]
+        );
+    }
+
+    /// **No gate flight enters the ground of the game's land**, nor the
+    /// trees on it: at every frame of its 60 a second the eye is at least
+    /// 20 blocks over the ground (chosen: over the tallest oak; the peak
+    /// flight, level with its summit, comes nearest). The low flight at its
+    /// old height was in the rock at every one of them, and read as holes
+    /// in 256 of 1,084 frames.
+    #[test]
+    fn no_gate_flight_enters_the_ground() {
+        let gen = cubara_world::WorldGen::new(World::new().seed());
+        for (name, start, look, seconds) in gate_flights(&gen) {
+            let flight = Flight {
+                start,
+                look,
+                seconds,
+                ..gate_flight(name)
+            };
+            let over = |i: u32| {
+                let eye = eye_at(&flight, i as f32 / 60.0);
+                eye[1] - gen.surface_height(eye[0].floor() as i32, eye[2].floor() as i32) as f32
+            };
+            let lowest = (0..=(seconds * 60.0) as u32)
+                .map(over)
+                .fold(f32::MAX, f32::min);
+            println!("{name}: at least {lowest:.0} blocks over the ground");
+            assert!(lowest >= 20.0, "{name}: {lowest} blocks over the ground");
+        }
+    }
+
     /// The `TRANSITION` line's numbers (#492): the frames with a fade under
     /// way are told from those without, the dissolving draws are taken over
     /// the frames that drew one, and the work of each kind is its own mean.
@@ -3599,18 +3684,8 @@ mod tests {
     /// ([`cubara_render::FADE`], 250; 0 swaps at once), for an A/B from one
     /// binary.
     fn gate_flight(name: &str) -> Flight {
-        let (start, look, seconds) = match name {
-            "low" => ([8.0, 120.0, 8.0], [1.0, -0.15, 0.3], 20.0),
-            "high" => ([8.0, 400.0, 8.0], [1.0, -0.35, 0.3], 20.0),
-            "down" => ([8.0, 450.0, 8.0], [0.4, -0.8, 0.2], 15.0),
-            "peak" => {
-                let (start, look) = toward_peak(&cubara_world::WorldGen::new(
-                    cubara_world::World::new().seed(),
-                ));
-                (start, look, 30.0)
-            }
-            _ => panic!("no gate flight {name:?}: low, high, down or peak"),
-        };
+        let (_, start, look, seconds) = gate_flight_named(name)
+            .unwrap_or_else(|| panic!("no gate flight {name:?}: low, high, down or peak"));
         Flight {
             start,
             look,
@@ -4324,9 +4399,10 @@ mod tests {
         // First, so it drops last -- after the device it protects (#475).
         let _gpu = crate::gpu_lifecycle::lock();
         let _ = env_logger::builder().is_test(true).try_init();
+        let (_, start, look, _) = gate_flight_named("low").expect("a gate flight");
         let flight = Flight {
-            start: [8.0, 120.0, 8.0],
-            look: [1.0, -0.15, 0.3],
+            start,
+            look,
             speed: FLY_SPEED,
             seconds: 20.0,
             fps: 60,

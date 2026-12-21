@@ -136,6 +136,12 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-08 | Gate eye: hill at #507, the same runs (main: 3,067 / 3,033 / 2,994 FPS, CPU 0.171 / 0.168 / 0.167 ms)¹²⁵ | 221 of 779 | 214,730 drawn | 3,019 / 3,117 (+1.2%) | 0.187 / 0.181 ms | 0.338 / 0.314 ms | *(this PR)* |
 | 2026-12-08 | Gate eye: flight at #507, the same runs; 0 draws (main: 6,498 / 6,700 / 6,679 FPS)¹²⁵ | 0 | far only | 6,754 / 6,810 (+1.5%) | 0.121 / 0.103 ms | 0.250 / 0.159 ms | *(this PR)* |
 | 2026-12-08 | **Generation** at #507: `radius_64_smoke` scan 4.20 / 4.02 s (main 3.46 / 3.57 s, +17%); cold start (`--bench walk`, no `--world`) far terrain drawn after 11.37 / 11.30 s (main 10.31 / 10.37 s, +9.5%), everything loaded after 14.59 / 14.53 s (main 13.34 / 13.41 s, +9.0%); low flight swap lag p90 226 / 225 ms (main 190 / 189 ms)¹²⁵ | -- | -- | -- | -- | -- | *(this PR)* |
+| 2026-12-21 | **Gate eye: valley** on the game's new land (#537, #538, #540), `--bench gate`, 2 runs, GPU 0.175 / 0.175 ms; no delta, the eye looks at other land than any row before¹³⁸ | 328 of 1300 | 174,673 drawn | 4,540 / 4,800 | 0.148 / 0.140 ms | 0.314 / 0.239 ms | `22ae428` |
+| 2026-12-21 | **Gate eye: pass** on the game's new land (#537, #538, #540), `--bench gate`, 2 runs, GPU 0.225 / 0.223 ms; no delta, the eye looks at other land than any row before¹³⁸ | 429 of 1267 | 238,376 drawn | 3,732 / 3,985 | 0.142 / 0.144 ms | 0.300 / 0.266 ms | `22ae428` |
+| 2026-12-21 | **Gate eye: peak** on the game's new land (#537, #538, #540), `--bench gate`, 2 runs, GPU 0.256 / 0.255 ms; no delta, the eye looks at other land than any row before¹³⁸ | 446 of 1536 | 241,641 drawn | 3,293 / 3,531 | 0.148 / 0.133 ms | 0.341 / 0.237 ms | `22ae428` |
+| 2026-12-21 | **Gate eye: flight** on the game's new land (#537, #538, #540), `--bench gate`, 2 runs, GPU 0.092 / 0.092 ms; no delta, the eye looks at other land than any row before¹³⁸ | 0 | far only | 7,936 / 8,410 | 0.096 / 0.095 ms | 0.245 / 0.193 ms | `22ae428` |
+| 2026-12-21 | `--bench 64` on the new land, 2 runs, GPU 0.655 / 0.651 ms (2026-12-08 on the old land: 1,447 / 1,445 FPS, GPU 0.627 / 0.632 ms)¹³⁸ | 1,713 | 1,099,393 drawn | 1,430 / 1,433 (−1.0%) | 0.090 / 0.095 ms | 0.158 / 0.183 ms | `22ae428` |
+| 2026-12-21 | **Cold start** on the new land (`--bench walk`, no `--world`), 2 runs: far terrain drawn after 5.16 / 5.18 s (at #507, on the old land: 11.37 / 11.30 s), everything loaded after 7.76 / 7.85 s (14.59 / 14.53 s); walk p99 5.5 / 6.2 ms, 3 and 1 frames over 16.7 ms¹³⁸ | -- | -- | -- | -- | -- | `22ae428` |
 
 ### macOS — Apple M3, 8 GB (integrated GPU, Metal)
 
@@ -1436,6 +1442,8 @@ baseline; each issue states its budget relative to it. The eyes are explained in
 | 2026-12-16 | macOS, Apple M3 | **The baseline again, on a quiet machine**: main before any terrain change, 2 runs in two windows¹³⁶ | 0.09 (0.11) / 0.08 (0.10) | 0.05 (0.08) / 0.05 (0.07) | 0.87 (1.42) / 0.81 (1.35) | 34.56 (41.34) / 32.04 (38.50) | 11.80 (23.98) / 10.99 (21.63) | 12.76 (13.55) / 11.68 (12.24) | 14.92 (15.57) / 13.75 (14.02) | `09e1f41` |
 | 2026-12-16 | macOS, Apple M3 | #526, the machinery round the maps, which nothing in the game calls yet: no change (medians within 2% of the row above in the same window); 4 runs in three windows¹³⁶ | 0.09 (0.11) / 0.08 (0.10) / 0.08 (0.10) / 0.09 (0.11) | 0.05 (0.08) / 0.05 (0.07) / 0.05 (0.07) / 0.05 (0.08) | 0.88 (1.42) / 0.81 (1.35) / 0.81 (1.35) / 0.87 (2.17) | 34.33 (47.57) / 32.03 (38.54) / 32.05 (38.60) / 33.08 (39.90) | 11.80 (13.47) / 10.97 (12.54) / 10.97 (18.14) / 11.32 (12.95) | 12.54 (13.11) / 11.71 (18.29) / 11.67 (12.26) / 12.02 (12.58) | 14.75 (14.99) / 13.75 (13.96) / 13.75 (13.97) / 14.12 (14.41) | `3e70d8d` |
 | 2026-12-16 | macOS, Apple M3 | #529 and #528, the ranges and the climate, not called by the game either: no change (the same as the last two runs above, which they alternate with); what a *map* costs rises by half, see¹³⁶; 2 runs | 0.08 (0.10) / 0.09 (0.11) | 0.05 (0.07) / 0.05 (0.08) | 0.82 (1.32) / 0.86 (1.43) | 32.26 (38.64) / 33.19 (39.66) | 10.98 (12.54) / 11.42 (12.96) | 11.73 (12.21) / 12.12 (12.63) | 13.76 (14.04) / 14.22 (16.06) | `f3783d1` |
+| 2026-12-21 | Windows, i7-12650H | The game's new land (#537, #540), 2 runs, quiet machine¹³⁸ | 1.22 / 1.24 (229.57 / 237.78) | 0.05 (0.08) / 0.06 (0.08) | 0.73 (1.13) / 0.74 (1.15) | 17.30 (19.95) / 16.63 (20.20) | 52.63 (103.40) / 52.43 (109.20) | 218.93 (993.05) / 223.74 (997.17) | 73.86 (298.44) / 74.10 (290.73) | `22ae428` |
+| 2026-12-21 | macOS, Apple M3 | #353 part 2: lakes behind a switch that is off in the game, and the water's rules of §12.19 items 5 and 11 (carrying, the flow order, the hand-over, the dip), which every region the game makes runs; **pending (lead)**: not measured while agents run | pending | pending | pending | pending | pending | pending | pending | *(this PR)* |
 
 ### Flight — how much of the screen is still loading (`--bench flight`)
 
@@ -1474,6 +1482,11 @@ the whole frame in the game's own loop (`--bench walk`) in ⁸³.
 | 2026-11-11 | **macOS, Apple M3**, the same 1080p flight after #379's parts 2 and 3 and #405, quiet machine⁸⁹ | low, 2 runs | 0.09% / 0.11% | 1.49% / 1.50% | 4% / 4% | 2.6 / 2.7 ms | `0ab0cc3` |
 | 2026-11-11 | **macOS, Apple M3**, the same 1080p flight at main (A of the A/B for #398 PR A), quiet machine⁹⁰ | low, 3 runs | 0.10% / 0.10% / 0.10% | 1.49% / 1.49% / 1.49% | 4% / 4% / 4% | 2.5 / 2.5 / 2.5 ms | `16d153f` |
 | 2026-11-11 | **macOS, Apple M3**, the same flight at PR A (B), quiet machine⁹⁰ | low, 3 runs | 0.11% / 0.10% / 0.10% | 1.49% / 1.49% / 1.49% | 4% / 4% / 4% | 2.6 / 2.6 / 2.6 ms | `cdc1d08` |
+| 2026-12-21 | **Windows, RTX 4060**, the low flight at its fixed height, **inside the rock of the new land: not a measurement of the game**¹³⁸ | low, 2 runs | 6.26% / 6.29% | 33.86% / 46.66% | 38% / 38% | 4.0 / 3.6 ms | `22ae428` |
+| 2026-12-21 | **Windows, RTX 4060**, the gate's flights over the ground of the new land (`--path low`); 0 holes, 0 flicker, 0 first load¹³⁸ | low, 2 runs | 0.03% / 0.03% | 0.22% / 0.22% | 0% / 0% | 3.7 / 4.5 ms | *(this PR)* |
+| 2026-12-21 | **Windows, RTX 4060**, the gate's flights over the ground of the new land (`--path high`); 0 holes, 0 flicker, 0 first load¹³⁸ | high, 2 runs | 0.02% / 0.02% | 0.36% / 0.36% | 0% / 0% | 4.5 / 5.6 ms | *(this PR)* |
+| 2026-12-21 | **Windows, RTX 4060**, the gate's flights over the ground of the new land (`--path down`); 0 holes, 0 flicker, 0 first load¹³⁸ | down, 2 runs | 0.08% / 0.08% | 0.95% / 0.94% | 0% / 0% | 3.5 / 3.5 ms | *(this PR)* |
+| 2026-12-21 | **Windows, RTX 4060**, the gate's flights over the ground of the new land (`--path peak`); 0 holes, 0 flicker, 0 first load¹³⁸ | toward the peak, 2 runs | 0.04% / 0.04% | 0.23% / 0.23% | 0% / 0% | 4.8 / 3.4 ms | *(this PR)* |
 
 ### Holes while flying — nothing drawn where land belongs (`--bench flight`)
 
@@ -4068,3 +4081,10 @@ What the maps cost (the `MAPS:` line; median of 20 regions a level; the 09:03 wi
 | flight | y = 3,000 | y = 3,000 |
 
 Every row before this footnote at the rule-found eyes (¹³³, ¹³⁵) measured the old land's points; rows with `--old-eyes` (the fixed eyes of before #349) are unaffected by the points but not by the new land they now look over.
+
+¹³⁸ **The new land on the Windows laptop, and the gate's flights over the ground again** (2026-12-21, i7-12650H / RTX 4060, Vulkan, on AC, nothing compiled for five minutes, no agents; thermal state not reported by the platform). Two runs of each, both in the rows.
+
+- **The gate's thresholds and items are as they were. Only where three flights start moved.** They started at fixed heights (120, 400, 450) chosen on the old land, whose ground is at 16 at their column. On the new land (¹³⁷) it is at 125. The low flight was under it at every one of its frames, by 5 to 22 blocks, and reported 256 of 1,084 and 255 of 1,085 frames with a hole, the worst 15.1% and 15.6% of the screen. They now start as far over the ground as they always did: 104, 384 and 434 blocks (`flight::gate_flights`; on the old land the same starts to the bit). Over the ground every flight shows 0 holes, 0 flicker and 0 first load, twice.
+- Low-flight numbers taken between #537 and this footnote do not count. High and down were over the ground, but nearer to it than on the old land.
+- **The gate's eyes hold no voxel water**: 0 nodes with water at all four. With the water left out of the frame (a throwaway build, two runs alternating) the GPU time is within 0.007 ms, which therefore says nothing of what water costs (#341). CPU/frame is 0.004, 0.014, 0.011 and 0.012 ms more with it at the four eyes: a second write of the camera uniform a frame, whether water is in view or not, is the likely cause, not yet shown.
+- The gate rows are from a build of `22ae428` with a switch for that comparison, left off.

@@ -1209,9 +1209,10 @@ mod tests {
     fn the_measure_reads_nothing_frozen_shifts_with_the_morph_and_jumps_without() {
         // First, so it drops last -- after the device it protects (#475).
         let _gpu = crate::gpu_lifecycle::lock();
+        let (_, start, look, _) = crate::flight::gate_flight_named("low").expect("a gate flight");
         let flight = |morph: bool| Flight {
-            start: [8.0, 120.0, 8.0],
-            look: [1.0, -0.15, 0.3],
+            start,
+            look,
             speed: crate::flight::FLY_SPEED,
             seconds: 2.0,
             fps: 60,

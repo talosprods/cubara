@@ -1492,7 +1492,7 @@ impl ChunkArena {
         self.visible_draws = self.visible.len() as u32;
         // The late nodes' covers after them, in the same buffer (issue
         // #423): none at rest.
-        self.prepare_late_covers(queue, frustum);
+        self.prepare_late_covers(queue, frustum, veil);
         if !self.visible.is_empty() {
             queue.write_buffer(
                 &self.indirect_buffer,
@@ -1540,7 +1540,18 @@ impl ChunkArena {
     /// (`crate::dissolve`). A cover -- drawn whole, not dithered -- would
     /// stand over the dissolve and go on one frame at its end. Under the
     /// morph no node dissolves, and this changes nothing.
-    fn prepare_late_covers(&mut self, queue: &wgpu::Queue, frustum: &Frustum) {
+    ///
+    /// **Nor does a node behind the veil** (issue #465, [`crate::veil`]):
+    /// nothing of it is drawn, its cover no more than its mesh. The cover
+    /// used to be: after a jump of 1.5 km the lids of the old box's coarse
+    /// nodes hung over ground the far terrain was drawing, until the hole
+    /// reached them.
+    fn prepare_late_covers(
+        &mut self,
+        queue: &wgpu::Queue,
+        frustum: &Frustum,
+        veil: &crate::veil::Veil,
+    ) {
         debug_assert_eq!(self.visible.len() as u32, self.visible_draws);
         // The slots the last frame set, back to 0, and the range written.
         let mut changed: Option<(u32, u32)> = None;
@@ -1581,7 +1592,7 @@ impl ChunkArena {
                     continue;
                 }
                 let rise = crate::late::late_rise(min, max, id.level, eye, &self.late_bands);
-                if rise <= 0.0 {
+                if rise <= 0.0 || veil.hides(*id) {
                     continue;
                 }
                 // Late wherever it is: its trees rise with it in view or not.
