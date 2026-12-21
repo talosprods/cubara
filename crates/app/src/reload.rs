@@ -59,7 +59,7 @@ use cubara_world::node::{self, NodeKey};
 
 use crate::flight::{pixel_ray, save, shows_nothing, surface_hit, Flight, Streamed, TOLERANCE};
 use crate::frame_work::FrameWork;
-use crate::streaming::VERTICAL_LOD_SQUASH;
+use crate::streaming::{BlockBox, VERTICAL_LOD_SQUASH};
 
 /// The bands a finished frame's land is split into: voxel levels 0 to 3,
 /// nearest first, then the far terrain.
@@ -399,6 +399,10 @@ pub struct Row {
     /// ([`changed_pixels`]); `None` for the first frame, and when not
     /// probed.
     pub changed: Option<u32>,
+    /// The far terrain's hole and the box the voxels want, in blocks
+    /// (`NodeStreaming::far_boxes`): what [`ReloadReport::hole_fell_back`]
+    /// holds from frame to frame.
+    pub boxes: (BlockBox, BlockBox),
 }
 
 /// What to measure: [`Flight`]'s eye, look, size, pace and quality, and how
@@ -437,7 +441,30 @@ pub struct ReloadReport {
 /// second is a freeze a player sees.
 pub const STALL: Duration = Duration::from_millis(100);
 
+/// Whether the box `hole` holds all of `before` that lies in `want` (boxes
+/// in blocks, `max` exclusive): none of the ground `before` held is let go
+/// of but what the box itself moved off.
+fn holds(hole: BlockBox, before: BlockBox, want: BlockBox) -> bool {
+    let lo = [0, 1, 2].map(|a| before.0[a].max(want.0[a]));
+    let hi = [0, 1, 2].map(|a| before.1[a].min(want.1[a]));
+    (0..3).any(|a| lo[a] >= hi[a]) || (0..3).all(|a| hole.0[a] <= lo[a] && hi[a] <= hole.1[a])
+}
+
 impl ReloadReport {
+    /// **The frames whose far hole let go of ground the frame before held**
+    /// but for ground the box moved off (#465, §9.30 rule 5: the hole is
+    /// never smaller than it was, and never starts over but on a jump):
+    /// each row's hole against the one before it, cut to the row's own box.
+    /// A run's rows begin after its jump, so in none may it. Their times, in
+    /// seconds after the jump.
+    pub fn hole_fell_back(&self) -> Vec<f32> {
+        self.rows
+            .windows(2)
+            .filter(|w| !holds(w[1].boxes.0, w[0].boxes.0, w[1].boxes.1))
+            .map(|w| w[1].t)
+            .collect()
+    }
+
     /// The frames showing the owner's symptom ([`outside_in`]).
     pub fn outside_in_frames(&self) -> usize {
         self.rows
@@ -870,6 +897,7 @@ fn row_of(t: f32, shares: [BandShare; BANDS], left: BandShare, s: &Streamed, eye
         near_veiled: s.nodes.veiled_near(eye, NEAR_CHUNKS),
         overlap: None,
         changed: None,
+        boxes: s.nodes.far_boxes(),
     }
 }
 
@@ -1384,6 +1412,7 @@ mod tests {
             near_veiled: 0,
             overlap: None,
             changed: None,
+            boxes: (([0.0; 3], [0.0; 3]), ([0.0; 3], [0.0; 3])),
         }
     }
 
@@ -1871,6 +1900,20 @@ mod tests {
              frame at {last_near:?} s, the box opening until {opened:?} s"
         );
         let (last_near, opened) = (last_near.unwrap_or(0.0), opened.expect("the box opened"));
+        let fell_back = report.hole_fell_back();
+        println!(
+            "PROBE gap {:.2} s; the hole let go of ground it held in {} frames {:?}",
+            opened - last_near,
+            fell_back.len(),
+            fell_back.iter().take(5).collect::<Vec<_>>()
+        );
+        assert!(
+            fell_back.is_empty(),
+            "the far hole let go of ground it held in {} frames, the first at {:.2} s: it \
+             started over round a camera that walked on",
+            fell_back.len(),
+            fell_back.first().copied().unwrap_or(0.0)
+        );
         assert!(
             last_near + 1.0 < opened,
             "nodes round the eye stayed veiled to {last_near} s, the box opened until {opened} s"

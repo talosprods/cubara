@@ -2517,6 +2517,16 @@ impl NodeStreaming {
         }
         let hole = if self.far_opening {
             let kept = intersect(self.far_hole, want);
+            // PROBE (not for main): a hole that starts over round a camera
+            // that has left it, the shape §9.30's variants A and B had.
+            let restart = cfg!(test)
+                && std::env::var_os("CUBARA_PROBE_RESTART").is_some()
+                && kept != EMPTY
+                && {
+                    let c = [center.x, center.y, center.z];
+                    !contains(kept, (c, c.map(|v| v + 1)))
+                };
+            let jumped = jumped || restart;
             let frontier = self.frontier(uploads, center, if jumped { EMPTY } else { kept }, want);
             // The hole is the camera's: what a jump keeps of the old one
             // does not hold it. (A camera that walks on while the box
@@ -3095,12 +3105,17 @@ impl NodeStreaming {
     /// frame is land still loading (issue #398 decision 1, share (b)),
     /// whichever list the node is or is not in yet.
     pub fn far_strip(&self) -> Option<(BlockBox, BlockBox)> {
-        (self.far_hole != self.far_want).then(|| {
-            let blocks = |(min, max): ([i32; 3], [i32; 3])| {
-                (min.map(|c| (c * 16) as f32), max.map(|c| (c * 16) as f32))
-            };
-            (blocks(self.far_hole), blocks(self.far_want))
-        })
+        (self.far_hole != self.far_want).then(|| self.far_boxes())
+    }
+
+    /// The far terrain's hole and the box the voxels want, in blocks
+    /// ([`voxel_box`](Self::voxel_box)), equal or not -- for a
+    /// measurement's log (`crate::reload`).
+    pub fn far_boxes(&self) -> (BlockBox, BlockBox) {
+        let blocks = |(min, max): ([i32; 3], [i32; 3])| {
+            (min.map(|c| (c * 16) as f32), max.map(|c| (c * 16) as f32))
+        };
+        (blocks(self.far_hole), blocks(self.far_want))
     }
 }
 
