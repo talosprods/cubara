@@ -1,7 +1,7 @@
 //! **The strip the far terrain stands in for, drawn by the game's renderer**
 //! (`docs/PHASE3_ARCHITECTURE.md` §9.11).
 //!
-//! The gate's low flight (`--bench flight --eye 8,120,8 --look 1,-0.15,0.3`)
+//! The gate's low flight (`--bench flight --path low`)
 //! crosses x = 128 at t 5.27 s: the voxels' box moves a coarsest node on in
 //! +x and gains the strip x 1,152 to 1,280, a kilometre ahead, whose nodes
 //! take frames to be searched for, meshed and drawn. Meanwhile the far
