@@ -1505,3 +1505,68 @@ fn the_lakes_need_no_more_reach_than_the_land_without_them() {
     }
     assert!(lakes >= 6, "{lakes} lakes looked at");
 }
+
+/// The longest and the shortest chord through a lake's middle, in blocks: the
+/// shore found along 180 rays, each walked out in steps of `r / 64`.
+fn lake_chords(l: &super::lakes::Lake) -> (f64, f64) {
+    let ray = |a: f64| {
+        let (c, s) = (a.cos(), a.sin());
+        let mut t = 0.0;
+        while t < 10.0 * l.r && l.sdf(l.x + c * t, l.z + s * t) < 0.0 {
+            t += l.r / 64.0;
+        }
+        t
+    };
+    let n = 90;
+    let rs: Vec<f64> = (0..2 * n)
+        .map(|k| ray(k as f64 * std::f64::consts::PI / n as f64))
+        .collect();
+    let chords: Vec<f64> = (0..n).map(|k| rs[k] + rs[k + n]).collect();
+    (
+        chords.iter().cloned().fold(0.0, f64::max),
+        chords.iter().cloned().fold(f64::MAX, f64::min),
+    )
+}
+
+/// How large the lakes are, for the owner's question of how large they may be
+/// (#353): the lakes of map level 0 in the nine regions of that level round the
+/// origin (3,146 km square) of the lakes' seeds, their longest and shortest chord
+/// through the middle, and how many are dry. A lake's outline is in units of its
+/// radius on every level, so the finer levels' lakes are these, scaled by the
+/// spacing (1/8 on map level 1, 1/64 on map level 2).
+#[test]
+#[ignore = "a measurement: prints how large the lakes are"]
+fn the_lakes_sizes_measured() {
+    for seed in lake_seeds() {
+        let maps = Maps::with_lakes(seed);
+        let mut seen = std::collections::HashSet::new();
+        let mut all = vec![];
+        for rz in -1..=1 {
+            for rx in -1..=1 {
+                for l in maps.made(RegionKey::new(0, rx, rz)).lakes.iter() {
+                    if l.level == 0 && seen.insert(l.id) {
+                        let (long, short) = lake_chords(l);
+                        all.push((long, short, l.r, l.dry));
+                    }
+                }
+            }
+        }
+        let n = all.len();
+        let dry = all.iter().filter(|a| a.3).count();
+        let mut long: Vec<f64> = all.iter().map(|a| a.0).collect();
+        long.sort_by(f64::total_cmp);
+        let mut short: Vec<f64> = all.iter().map(|a| a.1).collect();
+        short.sort_by(f64::total_cmp);
+        let per_r = all.iter().map(|a| a.0 / a.2).fold(0.0, f64::max);
+        let km = |v: f64| v / 1000.0;
+        eprintln!(
+            "seed {seed}: {n} lakes of map level 0, {dry} dry; longest chord median {:.1} km, 90th {:.1}, largest {:.1}; shortest chord median {:.1} km, largest {:.1}; longer than 5 km: {}; longest chord at most {per_r:.2} radii",
+            km(long[n / 2]),
+            km(long[n * 9 / 10]),
+            km(long[n - 1]),
+            km(short[n / 2]),
+            km(short[n - 1]),
+            long.iter().filter(|&&v| v > 5000.0).count()
+        );
+    }
+}

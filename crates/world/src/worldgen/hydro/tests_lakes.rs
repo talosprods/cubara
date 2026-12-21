@@ -500,3 +500,34 @@ fn the_outlet_of_the_biggest_lake_keeps_its_water_past_the_first_join() {
         "{worst} of the outlet's {q0} after {steps} pieces"
     );
 }
+
+/// No lake holds water under the sea. A lake's water is its height with decision
+/// 12 applied ([`lake_top`]): less than one block above the sea is the sea's level.
+/// The far selection relies on it: a patch's box reaches no lower than the water
+/// just under the sea (`far::maps_bound`'s `lowest_water`, `SEA_LEVEL - 1`), so a
+/// lake's water under that would be drawn outside its box.
+#[test]
+fn no_lake_holds_water_under_the_sea() {
+    let mut wet = vec![];
+    for seed in [1000u64, 2000] {
+        let maps = Maps::with_lakes(seed);
+        for level in 0..3 {
+            for l in lakes_of(&maps, level) {
+                if let Some(top) = lake_top(&l) {
+                    assert!(
+                        top >= 0,
+                        "seed {seed}: lake {} holds water {top}/256 blocks off the sea",
+                        l.id
+                    );
+                    wet.push(l);
+                }
+            }
+        }
+    }
+    assert!(wet.len() > 100, "{} lakes that hold water", wet.len());
+    // The rule itself, at and under the sea, whatever height a lake has.
+    for h in [-1_000_000, -257, -256, -1, 0, 255] {
+        assert_eq!(lake_top(&Lake { h, ..wet[0] }), Some(0), "a lake at {h}");
+    }
+    assert_eq!(lake_top(&Lake { h: 256, ..wet[0] }), Some(256));
+}

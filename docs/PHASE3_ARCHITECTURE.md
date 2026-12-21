@@ -8336,7 +8336,14 @@ byte (the 11 old tests of `hydro::`, run unchanged). Basin levels
    maps' ground, not a lake's floor: `lake_ground` lies up to 40.5 blocks under the
    water, and the nodes inside the largest lake of seed 1000 stand 2 blocks under it.
    When #354 draws the floor into the columns (its decision 6), the bound's low side
-   has to take the lakes in before the switch.
+   has to take the lakes in before the switch, and a far patch's box its top: on that
+   lake the nodes stand at 28.6 blocks over the sea and the water at 30.5, and the box's
+   top (the highest node's block and 2 more, `far::maps_bound`) is at 30, half a block
+   under the water. Its bottom needs nothing: no lake holds water
+   under the sea (`no_lake_holds_water_under_the_sea`; `lake_top` draws water less than
+   a block over the sea at the sea's level, decision 12), so the box's `lowest_water`
+   (`SEA_LEVEL - 1`) holds for lakes. Closed basins with a level of their own (part 3)
+   must feed it if one can stand under the sea.
 11. **The water pinched after some joins** (found on the zoomed picture of the big lake's
    outlet: the river is 8 pixels wide, joins a thin line, and was 3 to 4 pixels wide for
    about 60 pixels before it widened again; now 8 along the whole stretch,
@@ -8389,4 +8396,21 @@ byte (the 11 old tests of `hydro::`, run unchanged). Basin levels
      `REACH` (0.85) is 1.23 times what is needed, not the 1.25 that
      `reach_covers_the_climb_of_the_finer_levels` keeps over the places alone (0.68),
      and the bound still holds. `REACH` is not changed here.
-   - Seen red: the bound's low side as it was (the 19 areas above).
+   - Seen red (injected defect, what caught it): the bound's low side as it was (the
+     19 areas above); a stretch inside a lake 20 times dearer instead of free (both new
+     tests: the bound 133 blocks over lowland against 108 without the lakes, `REACH`
+     9.573 against 0.693); the switch off in `Maps::with_lakes`
+     (`a_lake_is_one_record_from_every_question`, and both new tests by their count of
+     lakes, which the reach test was given for this: with the same maps on both sides
+     it could not tell); the switch on in every `Maps`, the game's included
+     (`a_lake_is_one_record_from_every_question`).
+13. **How large the lakes are** (`the_lakes_sizes_measured`, ignored: a measurement for
+   the owner's question in #353). The lakes of map level 0 in the nine regions of that
+   level round the origin of seeds 1000, 2000 and the game's (226 to 267 a seed): the
+   longest chord through the middle 4.8 to 5.0 km at the median, 6.4 to 7.2 km at most,
+   38 to 50% longer than 5 km; the shortest 2.2 to 2.3 km at the median, 3.2 km at most.
+   The outline is in units of the radius on every level (longest chord at most 3.5
+   radii), so map level 1's lakes are an eighth of that and level 2's a 64th. Where a
+   lake sits does not read humidity: 2 to 4% of the level-0 lakes are dry (10 of 267,
+   9 of 226, 5 of 257), dry regions and wet ones have as many. `LAKE_RADIUS`, the shape
+   and the chances stay PROVISIONAL, the owner's.
