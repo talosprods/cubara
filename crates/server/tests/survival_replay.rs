@@ -132,7 +132,17 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // planks, bench, furnace and pick are made, the ore is smelted and the
 // damage is taken. Nothing more is claimed: whether it passes water or a
 // fall on the way is not what this script is about.
-const KNOWN_SURVIVAL_HASH: u64 = 0x4B80_FBFF_C031_454F;
+//
+// Updated for #354 (`WORLDGEN_VERSION` 6, `0x4B80_FBFF_C031_454F` before it):
+// **rivers in the blocks.** A river runs through the region the digest
+// folds: of its 144 x 144 columns, 650 are on a river's water and 9,087
+// stand under the maps' plane, by up to 8 blocks; none stands over it and
+// none is under the sea (counted on the branch, 2026-12-21). The spawn is
+// the same column a block lower: the script starts at (0.5, 51, 768.5) and
+// ends at (-36.5, 62.6, 749.5), on other trees and stone.
+// `every_station_of_the_loop_actually_ran` passes, the two worker counts
+// agree, and the value is the same on macOS, Windows and Linux.
+const KNOWN_SURVIVAL_HASH: u64 = 0xBDD6_8BB2_3AC2_A2FF;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so
