@@ -17,3 +17,8 @@ log.workspace = true
 hecs.workspace = true
 serde.workspace = true
 ron.workspace = true
+
+[dev-dependencies]
+# `places`, the rules that find a spot on the land the game makes; never in the
+# game's own build (`scripts/check-architecture.sh`).
+cubara-world = { path = "../world", features = ["test-land"] }

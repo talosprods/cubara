@@ -192,7 +192,7 @@ impl Scene {
     fn new() -> Self {
         let registry = cubara_render::load_registry();
         let blocks = TerrainBlocks::from_registry(&registry);
-        let world = World::new();
+        let world = World::over_test_land(cubara_world::DEFAULT_SEED);
         let textures = registry
             .texture_names()
             .into_iter()
@@ -200,7 +200,7 @@ impl Scene {
             .collect();
         Self {
             snapshot: world.snapshot(),
-            gen: WorldGen::new(world.seed()),
+            gen: WorldGen::over_test_land(world.seed()),
             registry,
             blocks,
             textures,
@@ -715,7 +715,7 @@ fn the_mountain_pixels_see_the_old_material_rule() {
 /// mountain's peak, and its top.
 #[test]
 fn the_peak_is_the_highest_column_around() {
-    let gen = WorldGen::new(World::new().seed());
+    let gen = WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
     let mut best = (i32::MIN, 0, 0);
     for z in -3232 - 128..-3232 + 128 {
         for x in -3072 - 128..-3072 + 128 {

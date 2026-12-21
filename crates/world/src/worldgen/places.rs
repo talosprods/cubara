@@ -8,7 +8,7 @@ use super::{WorldGen, SEA_LEVEL};
 
 /// Columns of the lattice `step` blocks apart, in rings out from the origin
 /// (up to `rings`), each ring in a fixed order.
-pub(crate) fn rings(step: i32, rings: i32) -> impl Iterator<Item = (i32, i32)> {
+pub fn rings(step: i32, rings: i32) -> impl Iterator<Item = (i32, i32)> {
     (0..=rings).flat_map(move |r| {
         (-r..=r).flat_map(move |k| {
             let cells = if r == 0 {
@@ -26,7 +26,7 @@ pub(crate) fn rings(step: i32, rings: i32) -> impl Iterator<Item = (i32, i32)> {
 
 /// How much the ground varies within 64 blocks of a column: the highest and
 /// lowest of a 5 x 5 lattice of 16, apart.
-pub(crate) fn relief(gen: &WorldGen, x: i32, z: i32) -> i32 {
+pub fn relief(gen: &WorldGen, x: i32, z: i32) -> i32 {
     let (mut lo, mut hi) = (i32::MAX, i32::MIN);
     for dz in (-32..=32).step_by(16) {
         for dx in (-32..=32).step_by(16) {
@@ -40,7 +40,7 @@ pub(crate) fn relief(gen: &WorldGen, x: i32, z: i32) -> i32 {
 
 /// Whether a column and the ground round it (a 64-block lattice of 9) is dry
 /// land, `margin` above the sea.
-pub(crate) fn is_inland(gen: &WorldGen, x: i32, z: i32, margin: i32) -> bool {
+pub fn is_inland(gen: &WorldGen, x: i32, z: i32, margin: i32) -> bool {
     (-64..=64).step_by(64).all(|dz| {
         (-64..=64)
             .step_by(64)
@@ -50,7 +50,7 @@ pub(crate) fn is_inland(gen: &WorldGen, x: i32, z: i32, margin: i32) -> bool {
 
 /// The dry land nearest the origin that lies inland (a lattice of 64 blocks):
 /// where a test that wants "ordinary ground" stands.
-pub(crate) fn dry_land(gen: &WorldGen) -> (i32, i32) {
+pub fn dry_land(gen: &WorldGen) -> (i32, i32) {
     rings(64, 4000)
         .find(|&(x, z)| is_inland(gen, x, z, 6))
         .expect("the seed has dry land")
@@ -58,8 +58,7 @@ pub(crate) fn dry_land(gen: &WorldGen) -> (i32, i32) {
 
 /// The first place, nearest the origin on a lattice of `step`, whose ground
 /// varies by at least `relief` within 64 blocks and which lies inland.
-#[allow(dead_code)]
-pub(crate) fn steep_place(gen: &WorldGen, step: i32, min_relief: i32) -> Option<(i32, i32)> {
+pub fn steep_place(gen: &WorldGen, step: i32, min_relief: i32) -> Option<(i32, i32)> {
     rings(step, 20_000 / step.max(1))
         .find(|&(x, z)| is_inland(gen, x, z, 6) && relief(gen, x, z) >= min_relief)
 }
@@ -68,7 +67,7 @@ pub(crate) fn steep_place(gen: &WorldGen, step: i32, min_relief: i32) -> Option<
 /// of 64, whose ground stands 0 to 3 blocks over the sea and which has open
 /// sea `reach` blocks off one way along an axis and dry land `reach` off the
 /// opposite way. What a test of water at the shore stands on.
-pub(crate) fn coast(gen: &WorldGen, reach: i32) -> (i32, i32) {
+pub fn coast(gen: &WorldGen, reach: i32) -> (i32, i32) {
     rings(64, 4000)
         .find(|&(x, z)| {
             let h = gen.surface_height(x, z);
@@ -85,7 +84,7 @@ pub(crate) fn coast(gen: &WorldGen, reach: i32) -> (i32, i32) {
 /// that crosses a coast: the nearest to the origin on a lattice of 128 where
 /// at least 100 of them are open sea (a body of water to tell the far water
 /// from the voxels' by) and at least 400 are dry land. Returns `(x, z0)`.
-pub(crate) fn coast_line(gen: &WorldGen, columns: i32) -> (i32, i32) {
+pub fn coast_line(gen: &WorldGen, columns: i32) -> (i32, i32) {
     rings(128, 200)
         .map(|(x, z)| (x.div_euclid(16) * 16, z - columns / 2))
         .find(|&(x, z0)| {
@@ -103,12 +102,7 @@ pub(crate) fn coast_line(gen: &WorldGen, columns: i32) -> (i32, i32) {
 /// The first column, nearest the origin on a lattice of `step`, with a step
 /// of at least `min_step` blocks to the column beside it: a cliff. `None`
 /// where the ground has none within `rings` rings (the game's, without rock).
-pub(crate) fn cliff(
-    gen: &WorldGen,
-    step: i32,
-    rings_out: i32,
-    min_step: i32,
-) -> Option<(i32, i32)> {
+pub fn cliff(gen: &WorldGen, step: i32, rings_out: i32, min_step: i32) -> Option<(i32, i32)> {
     rings(step, rings_out).find(|&(x, z)| {
         let h = gen.surface_height(x, z);
         // Dry round it for the 16-block windows the tests count in (a cliff
@@ -125,7 +119,7 @@ pub(crate) fn cliff(
 /// The `n` highest summits on a lattice of 64 within 9.6 km: columns higher
 /// than the eight round them at 64, inland, highest first. Where a cell
 /// holds a summit (a coarse cell's top rule) is found only on such ground.
-pub(crate) fn peaks(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
+pub fn peaks(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
     let h = |x: i32, z: i32| gen.surface_height(x, z);
     let mut found: Vec<(i32, i32, i32)> = rings(64, 150)
         .filter(|&(x, z)| {
@@ -142,7 +136,7 @@ pub(crate) fn peaks(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
 /// The first `n` wide pits, nearest the origin on a lattice of 16: a column
 /// whose sky sees a floor under its surface, with the eight round it at 4
 /// blocks the same. What the tests of a pit's walls and floors stand on.
-pub(crate) fn pits(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
+pub fn pits(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
     let pit = |x: i32, z: i32| {
         let c = gen.column(x, z);
         c.top < c.surface
@@ -164,9 +158,9 @@ pub(crate) fn pits(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
 /// The ground the tests of coarse risers stand on: a cliff where the world
 /// has one, else the steepest slope that has 40, 20 or 10 blocks of relief
 /// within 64.
-pub(crate) fn mountain(gen: &WorldGen) -> (i32, i32) {
+pub fn mountain(gen: &WorldGen) -> (i32, i32) {
     // Dry for 96 blocks each way: the windows of nodes the tests count in are
-    // up to 128 wide, and a seabed's top is soil by the owner's rule.
+    // up to 128 wide, and a seabed's top is soil (no grass under water, the owner's rule; soil is #350's placeholder).
     let dry = |x: i32, z: i32| {
         (-96..=96).step_by(32).all(|dz| {
             (-96..=96)
@@ -187,7 +181,7 @@ pub(crate) fn mountain(gen: &WorldGen) -> (i32, i32) {
 /// near the origin (`peaks`), and at the foot of the steepest face beside it
 /// (the lowest column within 40 blocks of the most uneven place within 800 of
 /// the peak, on a lattice of 32). Eye height is the ground's and 1.62.
-pub(crate) fn tour_eyes(gen: &WorldGen) -> [[f32; 3]; 2] {
+pub fn tour_eyes(gen: &WorldGen) -> [[f32; 3]; 2] {
     let (px, pz) = peaks(gen, 1)[0];
     let steepest = rings(32, 25)
         .map(|(dx, dz)| (px + dx, pz + dz))
@@ -219,7 +213,7 @@ pub(crate) fn tour_eyes(gen: &WorldGen) -> [[f32; 3]; 2] {
 /// with `y % 32 == 15` and whose sky sees that floor (a pit under an open
 /// sky). The nearest to the origin by `pits`' lattice. Returns
 /// `(x0, y, z)` for the columns `x0..x0 + 5`.
-pub(crate) fn pit_floor(gen: &WorldGen) -> Option<(i32, i32, i32)> {
+pub fn pit_floor(gen: &WorldGen) -> Option<(i32, i32, i32)> {
     for (px, pz) in pits(gen, 400) {
         for z in pz - 24..=pz + 24 {
             for x0 in px - 24..=px + 24 {
@@ -246,127 +240,4 @@ pub(crate) fn pit_floor(gen: &WorldGen) -> Option<(i32, i32, i32)> {
         }
     }
     None
-}
-
-#[cfg(test)]
-mod probe {
-    use super::*;
-    #[test]
-    #[ignore]
-    fn probe_continent() {
-        let seed = crate::worldgen::tests::DEFAULT_TEST_SEED;
-        let blocks = crate::worldgen::tests::tree_blocks();
-        let mut kept: Vec<(i32, u64, i32, i32, i32, i32, bool)> = vec![];
-        let (mut dry, mut gentle, mut nopit, mut high) = (0, 0, 0, 0);
-        let n: u64 = std::env::var("CONTINENTS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(100);
-        let first: u64 = std::env::var("FIRST")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0);
-        for k in first..first + n {
-            let mix = if k == 0 {
-                0
-            } else {
-                let mut z = k.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-                z ^ (z >> 31)
-            };
-            let maps = crate::worldgen::map::maps::Maps::new(seed ^ mix);
-            let gen = WorldGen::with_maps(seed ^ mix, maps);
-            let h0 = gen.surface_height(0, 0);
-            if h0 <= SEA_LEVEL + 2 {
-                continue;
-            }
-            dry += 1;
-            let (mut lo, mut hi) = (i32::MAX, i32::MIN);
-            for dz in (-128..=128).step_by(32) {
-                for dx in (-128..=128).step_by(32) {
-                    let h = gen.surface_height(dx, dz);
-                    lo = lo.min(h);
-                    hi = hi.max(h);
-                }
-            }
-            let nopit_here = (-32..=32).step_by(8).all(|dz| {
-                (-32..=32).step_by(8).all(|dx| {
-                    let c = gen.column(dx, dz);
-                    c.top == c.surface
-                })
-            });
-            gentle += (hi - lo <= 16) as i32;
-            nopit += nopit_here as i32;
-            if hi - lo > 40 {
-                continue;
-            }
-            let (mut sea, mut tall) = (f64::MAX, i32::MIN);
-            for (x, z) in rings(500, 50) {
-                let h = gen.surface_height(x, z);
-                let d = ((x as f64) * (x as f64) + (z as f64) * (z as f64)).sqrt();
-                if h < SEA_LEVEL {
-                    sea = sea.min(d);
-                }
-                tall = tall.max(h - h0);
-            }
-            high += (tall >= 600) as i32;
-            let trees = (-6..=6)
-                .flat_map(|cz| (-6..=6).map(move |cx| (cx, cz)))
-                .filter(|&(cx, cz)| gen.tree_site(cx, cz, blocks).is_some())
-                .count() as i32;
-            kept.push((hi - lo, mix, h0, sea as i32, tall, trees, nopit_here));
-        }
-        kept.sort();
-        eprintln!("of {n} mixes from {first}: dry {dry}, relief <= 16 {gentle}, no pit {nopit}; kept (relief <= 40) {}, with mountains {high}", kept.len());
-        for (relief, mix, h0, sea, tall, trees, nopit) in kept.iter().take(14) {
-            eprintln!("mix {mix:#018x}: relief in 256 {relief}, start {h0}, sea {sea}, highest {tall} over, trees in 169 chunks {trees}, no pit {nopit}");
-        }
-    }
-
-    #[test]
-    #[ignore]
-    fn probe_window() {
-        let gen = WorldGen::new(crate::worldgen::tests::DEFAULT_TEST_SEED);
-        let (mx, mz) = mountain(&gen);
-        let (ox, oz) = (mx.div_euclid(32) * 32, mz.div_euclid(32) * 32);
-        let (mut lo, mut hi, mut steps) = (i32::MAX, i32::MIN, 0);
-        for z in oz..oz + 32 {
-            for x in ox..ox + 32 {
-                let h = gen.surface_height(x, z);
-                lo = lo.min(h);
-                hi = hi.max(h);
-                steps += (gen.surface_height(x + 1, z) != h) as i32;
-            }
-        }
-        eprintln!("mountain {mx},{mz}; window {ox},{oz}: heights {lo}..{hi}, {steps} columns with a step along x; relief {}", relief(&gen, mx, mz));
-        let row: Vec<i32> = (0..40)
-            .map(|k| gen.surface_height(ox + k * 2, oz))
-            .collect();
-        eprintln!("a row every 2 blocks: {row:?}");
-    }
-
-    #[test]
-    #[ignore]
-    fn probe_cliffs() {
-        for seed in [42u64, 0x5EED, 7, 0x005E_ED00_00C0_FFEE] {
-            let gen = WorldGen::with_maps(seed, crate::worldgen::map::maps::Maps::with_rock(seed));
-            let (mut all, mut inland, mut dry, mut first) = (0, 0, 0, None);
-            for (x, z) in rings(16, 400) {
-                let h = gen.surface_height(x, z);
-                let d = (gen.surface_height(x + 1, z) - h).abs();
-                if d >= 5 {
-                    all += 1;
-                    if h > SEA_LEVEL + 6 {
-                        dry += 1;
-                        first.get_or_insert((x, z, d, h));
-                    }
-                    if is_inland(&gen, x, z, 6) {
-                        inland += 1;
-                    }
-                }
-            }
-            eprintln!("seed {seed:#x}: steps>=5 on lattice 16 within 6.4 km: {all}, on dry ground {dry}, inland-6 {inland}; first dry {first:?}");
-        }
-    }
 }

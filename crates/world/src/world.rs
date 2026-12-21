@@ -32,7 +32,7 @@ use crate::worldgen::{TerrainBlocks, TreeSite, WorldGen};
 /// do -- a future new-game flow, save/load (§7.2's `seed` header field), and
 /// tests that want a specific, named seed.
 #[allow(clippy::unusual_byte_groupings)] // grouped to spell "seed" / "coffee", not by nibble
-pub const DEFAULT_SEED: u64 = 0x5EED_0000_C0FF_EE;
+pub const DEFAULT_SEED: u64 = 0x005E_ED00_00C0_FFEE;
 
 /// How many chunk-layers above and below the player the simulation follows
 /// (`PHASE2_ARCHITECTURE.md` §11.4).
@@ -233,6 +233,13 @@ impl World {
     /// An unedited world with a specific seed.
     pub fn with_seed(seed: u64) -> Self {
         Self::with_worldgen(WorldGen::new(seed))
+    }
+
+    /// An unedited world over the old land of the picture tests
+    /// ([`WorldGen::over_test_land`]).
+    #[cfg(feature = "test-land")]
+    pub fn over_test_land(seed: u64) -> Self {
+        Self::with_worldgen(WorldGen::over_test_land(seed))
     }
 
     /// An unedited world over `maps` of its seed, made elsewhere: the client's
@@ -711,8 +718,8 @@ impl WorldSnapshot {
     /// edit is inside it -- in which case it is air, and generating 4,096 cells
     /// to find that out is the cost of having no height limit on what is drawn.
     pub(crate) fn is_certainly_sky(&self, node: NodeKey, blocks: TerrainBlocks) -> bool {
-        let maps = self.worldgen.maps();
-        self.is_sky_under(node, blocks, |min, max| Some(maps.surface_bound(min, max)))
+        let gen = &self.worldgen;
+        self.is_sky_under(node, blocks, |min, max| Some(gen.surface_bound(min, max)))
     }
 
     /// [`is_certainly_sky`](Self::is_certainly_sky) by what is made already:
@@ -721,8 +728,8 @@ impl WorldSnapshot {
     /// and walk on through the sky at once, where it used to stop at each
     /// node of it until a mesh worker had said that it is empty.
     pub fn is_known_sky(&self, node: NodeKey, blocks: TerrainBlocks) -> bool {
-        let maps = self.worldgen.maps();
-        self.is_sky_under(node, blocks, |min, max| maps.surface_bound_known(min, max))
+        let gen = &self.worldgen;
+        self.is_sky_under(node, blocks, |min, max| gen.surface_bound_known(min, max))
     }
 
     /// **The lowest and the highest block the land may show over the columns of
@@ -730,8 +737,8 @@ impl WorldSnapshot {
     /// carved under the lowest its ground can be, to the top of the tallest
     /// tree on the highest. All there is where a region is not made yet.
     pub fn known_land(&self, node: NodeKey, blocks: TerrainBlocks) -> (i32, i32) {
-        let maps = self.worldgen.maps();
-        self.land_under(node, blocks, |min, max| maps.surface_bound_known(min, max))
+        let gen = &self.worldgen;
+        self.land_under(node, blocks, |min, max| gen.surface_bound_known(min, max))
             .unwrap_or((i32::MIN, i32::MAX))
     }
 
@@ -1194,6 +1201,14 @@ mod tests {
         // triangles are redundant geometry removed, not detail lost -- the
         // crack-hiding skirts are all still emitted, and
         // `no_crack_at_a_real_lod_boundary` still passes.
+        //
+        // **50 chunks / 13,590 triangles became 40 / 11,844** with the maps'
+        // world (#350), and the box moved up: it was y 0..48, now solid ground
+        // under a surface at 128 and pinning only caves; it is three chunk rows
+        // with the origin's surface in the middle one (`MIDDLE_LAYER`), so it
+        // holds chunks with sky (32 of ground under open air), solid chunks (8)
+        // and all-air ones (35, not counted). The fixture is one material, so
+        // grass against soil is `terrain_layers_by_depth`'s.
         let world = World::new();
         let registry = test_registry();
         let ctx = test_ctx(&registry);
@@ -1211,16 +1226,45 @@ mod tests {
             stone,
             water: BlockId(u16::MAX),
         };
-        let coords = streaming::desired_chunks(ChunkCoord::new(0, 0, 0), 2, 0..=2);
+        // The box: 5 x 5 columns of chunks round the origin, three layers
+        // high with the surface at the origin in the middle one
+        // (`MIDDLE_LAYER`), so it holds chunks with sky, chunks with grass,
+        // soil and steps, and solid ones: a box wholly under the ground pins
+        // only caves.
+        // The chunk row the surface at the origin lies in.
+        const MIDDLE_LAYER: i32 = 8;
+        let ground = world.surface_height(0, 0);
+        assert_eq!(
+            ground.div_euclid(16),
+            MIDDLE_LAYER,
+            "the surface at the origin ({ground}) is not in the middle layer of the box"
+        );
+        let coords = streaming::desired_chunks(
+            ChunkCoord::new(0, MIDDLE_LAYER, 0),
+            2,
+            MIDDLE_LAYER - 1..=MIDDLE_LAYER + 1,
+        );
         let mut chunks = 0usize;
         let mut tris = 0usize;
+        let (mut with_sky, mut solid) = (0, 0);
         for coord in coords {
             if let Some(chunk) = world.chunk_at(coord, blocks) {
                 chunks += 1;
                 tris += chunk.build_mesh(&ctx).triangle_count();
+                let air = (0..4096)
+                    .filter(|&k| chunk.get(k % 16, k / 16 % 16, k / 256) == BlockId(0))
+                    .count();
+                with_sky += (air > 0) as u32;
+                solid += (air == 0) as u32;
             }
         }
-        assert_eq!((chunks, tris), (50, 13590));
+        println!(
+            "{chunks} chunks, {tris} tris; {with_sky} with air, {solid} solid, surface {ground}"
+        );
+        // 75 chunks in the box: 35 are all air (not counted), 32 hold ground
+        // under open sky and 8 are solid.
+        assert_eq!((with_sky, solid), (32, 8));
+        assert_eq!((chunks, tris), (40, 11844));
     }
 
     #[test]

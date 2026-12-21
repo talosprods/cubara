@@ -604,10 +604,13 @@ mod tests {
         })
     }
 
+    /// A world, the eyes of its tour, and a pit.
+    type Tour = (crate::World, [[f32; 3]; 2], (i32, i32));
+
     /// The worlds the morph tests run on (`worldgen::tests::worlds`): the
     /// game's, and the rock world's, each with the eyes of the tour and a pit,
     /// found by rule on its own ground.
-    fn worlds() -> Vec<(crate::World, [[f32; 3]; 2], (i32, i32))> {
+    fn worlds() -> Vec<Tour> {
         use crate::worldgen::{places, tests as ground};
         ground::world_pairs()
             .into_iter()
