@@ -4189,6 +4189,63 @@ pub(crate) mod tests {
         }
     }
 
+    /// **Under a river's water a coarse cell wears the bed** (decision 7's
+    /// seabed, and a river's bed at level 0): round a river 4 or more across,
+    /// every cell of 2, 4 and 8 columns that is a river's shows soil on top,
+    /// or a pit's floor, whichever of its columns the top picks. With the
+    /// top's wetness taken from the picked column, a bank column showed its
+    /// grass under the water; with the sea's alone, every such cell did.
+    #[test]
+    fn a_rivers_coarse_cell_wears_its_bed_under_its_water() {
+        let blocks = test_blocks();
+        for (name, gen) in worlds() {
+            let Some(line) = places::wide_river(&gen, 2.0, 12) else {
+                eprintln!("{name}: no river 4 across within reach: not checked");
+                continue;
+            };
+            let (cx, cz) = (line[0][0] as i32, line[0][1] as i32);
+            let tile = gen.tiled([cx - 200, cz - 200], [cx + 200, cz + 200]);
+            for step in [2, 4, 8] {
+                let (mut cells, mut bank_picked, mut grass) = (0, 0, Vec::new());
+                'cells: for k in 0..(320 / step) * (320 / step) {
+                    let (x, z) = (
+                        (cx - 160).div_euclid(step) * step + k % (320 / step) * step,
+                        (cz - 160).div_euclid(step) * step + k / (320 / step) * step,
+                    );
+                    if tile.river_cell(x, z, step).is_none() {
+                        continue;
+                    }
+                    // A node with the cell at its corner and its top in the
+                    // middle row.
+                    let top = gen.cell_top(x, z, step);
+                    let node = gen.generate([x, top - 8 * step, z], step, blocks);
+                    let block = node.get(0, 8, 0);
+                    if !blocks.is_solid(block) {
+                        continue; // a cave took the top
+                    }
+                    cells += 1;
+                    let dry = (0..step * step)
+                        .any(|c| gen.ground_at(x + c % step, z + c / step).water.is_none());
+                    bank_picked += dry as u32;
+                    if block != blocks.soil && !gen.a_pit_under_shows(x, z, step, block, blocks) {
+                        grass.push((x, z));
+                    }
+                    if cells >= 60 {
+                        break 'cells;
+                    }
+                }
+                println!("{name}: step {step}: {cells} river cells, {bank_picked} with a dry column");
+                assert!(cells >= 20, "{name}: step {step}: only {cells} river cells");
+                assert!(
+                    grass.is_empty(),
+                    "{name}: step {step}: {} of {cells} river cells wear no bed on top, e.g. {:?}",
+                    grass.len(),
+                    &grass[..grass.len().min(3)]
+                );
+            }
+        }
+    }
+
     /// The columns round the line of a river (a wide one where the world has it,
     /// else the nearest): every column within 8 blocks of a point of its line, over
     /// a tile of the generator that covers them.
