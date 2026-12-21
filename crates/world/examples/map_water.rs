@@ -105,6 +105,11 @@ fn main() {
             let seed = arg(&a, 2, 1000u64);
             println!("with water:");
             with_builder!(kind, "lattice", seed, |b| time(&mut b));
+            println!("with water and lakes:");
+            with_builder!(kind, "lattice", seed, |b| {
+                let mut b = b.with_lakes();
+                time(&mut b)
+            });
             println!("without water:");
             with_builder!(kind, "lattice", seed, |b| {
                 let mut b = b.without_water();
