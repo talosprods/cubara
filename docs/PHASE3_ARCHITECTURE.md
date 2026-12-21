@@ -8672,6 +8672,32 @@ wet column, its bed or a column beside it, from the bed down `RIVER_SEAL` (4) bl
 chunks with no river in their tile skip it. No tree grows on a wet or dry-bed column;
 canopy over water is allowed. Spawn is not yet moved off water (open).
 
+**Under water, soil.** A surface block under water is soil, not grass (decision 7's seabed),
+under a river's water as under the sea's: `layer_at` is told whether the column is wet
+instead of comparing the surface with the sea. Every caller passes the wetness of what it
+draws: level 0 its column's own water; a coarse cell's top **the cell's** water standing
+over its top (the sea's under the sea's level, as on main, or a river's cell's), not the
+column its top picks; the trees' rule (`tree_may_grow`) the column's own water. The first
+version passed the picked column for the coarse top (a cell at the sea's level wore soil
+where main and level 0 show grass, and a river's cell whose pick was a dry bank wore grass
+under its water) and "dry" for the trees (a tree could stand on the seabed).
+`nothing_grows_under_water`, `a_coarse_columns_top_is_the_surface_block` and
+`a_rivers_coarse_cell_wears_its_bed_under_its_water` hold the three.
+
+**What the older tests were told about rivers.** Five tests written for a world whose only
+water was the sea now know what a river is, and hold everything else as before:
+`water_fills_every_column_below_sea_level` (a column with a flow holds a river's water over
+its bed, above the sea; any other is held to the sea's rule), `no_generated_water_faces_air_below_its_top`
+(a river's surface lies in steps, decision 3: a river's top cell may face the air over the
+next column's water a block lower; a cell under its top, a step of two blocks or air over
+dry ground still fails), `a_tree_stands_on_the_top_of_the_cell_that_draws_its_ground` (a
+river's cell stands a block under its water: a bank tree whose cell that is stands on it, in
+the water the cell draws, as a shore tree does in a cell the sea covers; 4 of 251 at level 3),
+`water_is_the_same_in_any_chunk_order` (its place is the first column under the sea, as its
+comment says, not the first wet one, which had become a river's) and
+`a_far_tree_stands_on_its_quads_top` (below). The survival replay's hash moves: a river runs
+through the region it folds (650 of its 20,736 columns wet, 9,087 lower than the plane).
+
 **The bank defect.** The prototype's 1 in 10,195 was looked for on the engine's own columns
 over the real lines of the game world, the rock world and two more seeds: 19,408 bank
 columns (every column from the water's edge out to the reach of the lift), none lower than
@@ -8739,7 +8765,10 @@ plain ground, no climb, no channel); the river's width and its water (a river is
 those widths only where the tile path reads it, so from about 2,060 blocks at 1080p High, a
 river of any width is gone; the cells of 4 to 16 draw one whole down to half their width);
 the trees' ground (their base stands on the plain quad top, a tree beside a river stands where
-the carved ground says another height); and the error measure (a patch of 32 measures its
+the carved ground says another height) and the trees themselves (a wide quad grows the plain
+ground's, so where a river is in reach it can hold a tree the carved ground refuses: in the
+river, its dry bed, or where a cave opens at the carved surface: 14 trees of the wide quads
+`a_far_tree_stands_on_its_quads_top` walks, which compares 3,793 others); and the error measure (a patch of 32 measures its
 error against the carved 16 only through `WorldGen::far_quad_is_carved`, so the patch's own
 heights and its error disagree until the wide quads are carved). Three tests skip quads with a
 river in reach until then: `a_wet_quad_carries_the_column_records_level`,
@@ -8755,6 +8784,8 @@ river in reach until then: `a_wet_quad_carries_the_column_records_level`,
 `no_trunk_stands_in_a_river_or_its_bed`, `no_cave_opens_into_a_river_or_beside_it`,
 `a_river_column_is_wet_by_the_single_column_path`, `a_lone_column_is_the_one_its_own_lines_give`,
 `the_test_land_has_no_river`, `solid_on_takes_a_pits_top_for_its_surface`,
+`nothing_grows_under_water`, `a_coarse_columns_top_is_the_surface_block`,
+`a_rivers_coarse_cell_wears_its_bed_under_its_water`,
 `the_winner_at_a_lattice_point_is_the_full_one_to_the_bit`,
 `the_lattice_changes_the_ground_by_little` (these two replace the pruned-climb test of the
 first version) and the unit tests of `river_ground.rs`.
@@ -8778,3 +8809,7 @@ first version) and the unit tests of `river_ground.rs`.
 | A cell of the test land asks the maps' lines | `the_test_land_has_no_river` (a cell of 2 at (956, -2) holds water at 37) |
 | A column of the test land is the maps' | `the_test_land_has_no_river` ((956, -1): ground 35 under water at 37, for 32 and dry) |
 | `solid_on` holds a caller's height to the surface itself (the check as it was) | `solid_on_takes_a_pits_top_for_its_surface`; on the game's land four render tests too, in a debug build (`maps_coast` and three over the morph) |
+| `tree_may_grow` asks the material as dry (as it was) | `nothing_grows_under_water` (seed 1 (-5340, -6864): a tree may grow on the seabed); found by CI, not by injection |
+| A coarse top wet by the column it picks (as it was) | `a_coarse_columns_top_is_the_surface_block` (5 of 808 tops at step 4 soil at the sea's level) and `a_rivers_coarse_cell_wears_its_bed_under_its_water`; the first found by CI |
+| A coarse top wet by the sea alone | `a_rivers_coarse_cell_wears_its_bed_under_its_water` (every other test stayed green; it was written for this) |
+| A coarse top wet by its cell's water alone (the sea's term dropped) | nothing: the term is main's rule for a cell under the sea's level whose water no column gives (its columns all pits), which no test reaches; kept as main has it |
