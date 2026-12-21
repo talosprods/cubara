@@ -518,7 +518,7 @@ mod tests {
     /// building it leaves the mesh the main pass draws as the mesher made it.
     #[test]
     fn a_top_face_rises_to_the_highest_envelope_row_it_covers() {
-        use crate::late_cover::LateCover;
+        use crate::late_cover::{LateCover, WallLayers};
         let registry = registry();
         let ctx = MeshContext {
             registry: &registry,
@@ -559,7 +559,7 @@ mod tests {
         );
         let node = NodeChunk::Aniso(chunk);
         let built = node.build_mesh(&ctx);
-        let cover = LateCover::of(&built, &envelope);
+        let cover = LateCover::of(&built, &envelope, &WallLayers::default());
 
         // What rises, worked out here from the mesher's quads: per top its
         // quad, its low corner, its extent (along z, along x) and its rise.

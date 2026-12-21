@@ -569,7 +569,7 @@ fn kind_name(kind: Terrain) -> &'static str {
 /// game does not run.
 #[test]
 fn the_chosen_rule_is_the_games() {
-    let gen = WorldGen::new(cubara_world::World::new().seed());
+    let gen = WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
     let footprints = draw_footprints(&gen, FOOTPRINT_SEED, 1);
     assert_eq!(footprints.len(), TERRAINS.len());
     let (mut cells, mut summits) = (0, 0);
@@ -608,7 +608,7 @@ fn the_chosen_rule_is_the_games() {
 #[test]
 #[ignore]
 fn height_rule_study_report() {
-    let gen = WorldGen::new(cubara_world::World::new().seed());
+    let gen = WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
     let footprints = draw_footprints(&gen, FOOTPRINT_SEED, PER_KIND);
     let studied = study(&gen, &footprints);
     println!(

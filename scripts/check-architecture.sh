@@ -92,6 +92,27 @@ grep -rn --include='*.rs' --exclude='gpu_lifecycle.rs' -E "static +[A-Z_]+ *: *(
 grep -rn --include='*.rs' --exclude='gpu_lifecycle.rs' -E "static +[A-Z_]+ *: *(std::sync::atomic::)?Atomic[A-Za-z0-9]+" crates \
     | report "Rule 2" "a static Atomic* — ambient mutable state, pass it in instead"
 
+# The old land of the picture tests (`worldgen/test_land.rs`, frozen) is in no
+# build of the game: the module stands behind its feature, and only a
+# `[dev-dependencies]` switches that on. (Cargo's resolver 2 keeps a
+# dev-dependency's features out of every build without a test, example or
+# bench target.)
+WORLDGEN=crates/world/src/worldgen/mod.rs
+[ -f "$WORLDGEN" ] && awk -v want='#[cfg(feature = "test-land")]' '
+    /mod +test_land *;/ && above != want { print FILENAME ":" FNR ":" $0 }
+    { above = $0 }
+' "$WORLDGEN" | report "Rule 2" "the picture tests' old land compiled into the game — keep the module behind its feature"
+for manifest in Cargo.toml crates/*/Cargo.toml; do [ -f "$manifest" ] || continue
+    awk '
+        /^\[/ { table = $0 }
+        /^ *#/ { next }
+        /test-land/ && table != "[dev-dependencies]" \
+            && !(table == "[features]" && /^test-land = \[\]$/) {
+            print FILENAME ":" FNR ":" $0
+        }
+    ' "$manifest"
+done | report "Rule 2" "the picture tests' old land switched on outside the tests — [dev-dependencies] only"
+
 # ── Rule 3 / 4 — dependency direction, and the sim runs without a GPU ────────
 # Data and simulation crates must not know the GPU exists.
 # `server` is in this list for the reason Rule 4 exists: a dedicated server on a

@@ -536,7 +536,7 @@ fn game_tops(gen: &WorldGen, ground: &Ground, w: i32) -> Vec<i32> {
 /// two could agree on the surfaces alone.
 #[test]
 fn the_chosen_pit_rule_is_the_games() {
-    let gen = WorldGen::new(cubara_world::World::new().seed());
+    let gen = WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
     let ground = Ground::over(&gen, 0, 0, 256);
     for (k, &top) in ground.level_0().iter().enumerate() {
         let (x, z) = (k as i32 % 256, k as i32 / 256);
@@ -592,7 +592,7 @@ fn every_level_draws_level_0s_pits() {
     /// not derived**: measured 0.02 at most, and 0.02 and 0.17 at far
     /// quads of 16 and 32 (a tenth of a pixel where those are drawn).
     const LEAN: (f64, f64) = (0.04, 0.25);
-    let gen = WorldGen::new(cubara_world::World::new().seed());
+    let gen = WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
     let ground = Ground::over(&gen, -256, -256, 512);
     let (sky, surface) = (ground.level_0(), ground.level_0_whole());
     let level0 = Depression::of(&surface, &sky);

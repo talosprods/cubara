@@ -235,6 +235,13 @@ impl World {
         Self::with_worldgen(WorldGen::new(seed))
     }
 
+    /// An unedited world over the old land of the picture tests
+    /// ([`WorldGen::over_test_land`]).
+    #[cfg(feature = "test-land")]
+    pub fn over_test_land(seed: u64) -> Self {
+        Self::with_worldgen(WorldGen::over_test_land(seed))
+    }
+
     /// An unedited world over `maps` of its seed, made elsewhere: the client's
     /// world shares the server's maps instead of making its own.
     pub fn with_maps(seed: u64, maps: Arc<crate::worldgen::map::maps::Maps>) -> Self {
@@ -711,8 +718,8 @@ impl WorldSnapshot {
     /// edit is inside it -- in which case it is air, and generating 4,096 cells
     /// to find that out is the cost of having no height limit on what is drawn.
     pub(crate) fn is_certainly_sky(&self, node: NodeKey, blocks: TerrainBlocks) -> bool {
-        let maps = self.worldgen.maps();
-        self.is_sky_under(node, blocks, |min, max| Some(maps.surface_bound(min, max)))
+        let gen = &self.worldgen;
+        self.is_sky_under(node, blocks, |min, max| Some(gen.surface_bound(min, max)))
     }
 
     /// [`is_certainly_sky`](Self::is_certainly_sky) by what is made already:
@@ -721,8 +728,8 @@ impl WorldSnapshot {
     /// and walk on through the sky at once, where it used to stop at each
     /// node of it until a mesh worker had said that it is empty.
     pub fn is_known_sky(&self, node: NodeKey, blocks: TerrainBlocks) -> bool {
-        let maps = self.worldgen.maps();
-        self.is_sky_under(node, blocks, |min, max| maps.surface_bound_known(min, max))
+        let gen = &self.worldgen;
+        self.is_sky_under(node, blocks, |min, max| gen.surface_bound_known(min, max))
     }
 
     /// **The lowest and the highest block the land may show over the columns of
@@ -730,8 +737,8 @@ impl WorldSnapshot {
     /// carved under the lowest its ground can be, to the top of the tallest
     /// tree on the highest. All there is where a region is not made yet.
     pub fn known_land(&self, node: NodeKey, blocks: TerrainBlocks) -> (i32, i32) {
-        let maps = self.worldgen.maps();
-        self.land_under(node, blocks, |min, max| maps.surface_bound_known(min, max))
+        let gen = &self.worldgen;
+        self.land_under(node, blocks, |min, max| gen.surface_bound_known(min, max))
             .unwrap_or((i32::MIN, i32::MAX))
     }
 

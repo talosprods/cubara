@@ -89,11 +89,17 @@ fn standing(creative: bool, above: f32) -> (Sim, World, i32) {
 fn f4_round_trip_leaves_the_body_bit_identical_and_the_world_unchanged() {
     let blocks = blocks();
     let world = World::with_seed(7);
+    // Over dry land found by rule (`places::dry_land`): over the sea the body
+    // would fall into water and be held, and it is not mid-fall for the test.
+    let gen = cubara_world::WorldGen::new(7);
+    let (gx, gz) = cubara_world::places::dry_land(&gen);
+    let (fx, fz) = (gx as f32 + 0.5, gz as f32 + 0.5);
+    let above = (gen.surface_height(gx, gz) + 200) as f32;
     let ground = world
-        .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, blocks)
+        .raycast([fx, above, fz], [0.0, -1.0, 0.0], 600.0, blocks)
         .expect("ground below")
         .block[1];
-    let start = FixedVec3::from_f32([0.5, ground as f32 + 30.0, 0.5]);
+    let start = FixedVec3::from_f32([fx, ground as f32 + 30.0, fz]);
     let new_sim = || Sim::new(7, Player::new(start, Angle::from_radians(0.7), Angle::ZERO));
 
     // The control: the same ticks with F4 never pressed.

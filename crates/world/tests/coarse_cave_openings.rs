@@ -219,8 +219,8 @@ fn test_blocks() -> TerrainBlocks {
 /// which stand over both rows at level 0.
 #[test]
 fn the_owners_floating_block_is_rock_where_level_0_hides_it() {
-    let world = World::new();
-    let gen = WorldGen::new(world.seed());
+    let world = World::over_test_land(cubara_world::DEFAULT_SEED);
+    let gen = WorldGen::over_test_land(world.seed());
     let blocks = test_blocks();
     let mut g = Ground::new(gen.clone());
     let block = [5461.0, 138.0, 3072.0];
@@ -318,7 +318,7 @@ fn the_owners_floating_block_is_rock_where_level_0_hides_it() {
 /// rule would be "no caves".
 #[test]
 fn no_level_opens_a_cave_through_level_0s_ground() {
-    let gen = WorldGen::new(World::new().seed());
+    let gen = WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
     let mut g = Ground::new(gen.clone());
     // Two squares of 1,536 blocks: the owner's slopes and the spawn's hills
     // and the mountain north of them. Chosen, not derived: a few square

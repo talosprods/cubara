@@ -1,0 +1,5 @@
+# ARCHITECTURE.md Rule 2: the old land of the picture tests stays out of the game.
+# Trips the same scan: the feature on by default.
+[features]
+default = ["test-land"]
+test-land = []

@@ -100,7 +100,7 @@ fn sorted_batch_gives_the_same_arena_layout_regardless_of_arrival_order() {
         return;
     };
 
-    let world = World::new();
+    let world = World::over_test_land(cubara_world::DEFAULT_SEED);
     let registry = test_registry();
     let layer_of = |_: &str| 0;
     let schedule = [(0u32, 3i32)];
@@ -194,7 +194,7 @@ fn prepare_emits_at_most_two_draws_per_visible_node_from_outside() {
         return;
     };
 
-    let world = World::new();
+    let world = World::over_test_land(cubara_world::DEFAULT_SEED);
     let registry = test_registry();
     let layer_of = |_: &str| 0;
     let schedule = [(0u32, 3i32)];
@@ -455,7 +455,7 @@ fn the_sea_is_drawn_once_while_a_node_and_a_coarser_one_are_both_resident() {
 #[test]
 fn a_nodes_water_comes_and_goes_with_its_blocks() {
     let _gpu = gpu_lifecycle::lock();
-    let world = World::new();
+    let world = World::over_test_land(cubara_world::DEFAULT_SEED);
     let surface = world.surface_height(8, 8);
     let camera = cubara_render::CameraPose {
         eye: glam::DVec3::new(8.0, surface as f64 + 24.0, 8.0),
@@ -526,7 +526,7 @@ fn a_nodes_water_comes_and_goes_with_its_blocks() {
 #[test]
 fn the_ground_hides_the_water_behind_it() {
     let _gpu = gpu_lifecycle::lock();
-    let world = World::new();
+    let world = World::over_test_land(cubara_world::DEFAULT_SEED);
     let surface = world.surface_height(8, 8);
     let camera = cubara_render::CameraPose {
         eye: glam::DVec3::new(8.0, surface as f64 + 24.0, 8.0),
@@ -836,7 +836,7 @@ const JOIN_COLOUR: f64 = 2.0;
 #[test]
 fn the_water_is_opaque_by_the_join_on_screen() {
     let _gpu = gpu_lifecycle::lock();
-    let world = World::new();
+    let world = World::over_test_land(cubara_world::DEFAULT_SEED);
     let surface = world.surface_height(8, 8);
     let camera = cubara_render::CameraPose {
         eye: glam::DVec3::new(8.0, surface as f64 + 24.0, 8.0),
@@ -954,7 +954,7 @@ fn the_water_is_opaque_by_the_join_on_screen() {
 #[test]
 fn the_view_is_the_airs_again_once_the_eye_is_out_of_the_water() {
     let _gpu = gpu_lifecycle::lock();
-    let world = World::new();
+    let world = World::over_test_land(cubara_world::DEFAULT_SEED);
     let surface = world.surface_height(8, 8);
     let camera = cubara_render::CameraPose {
         eye: glam::DVec3::new(8.0, surface as f64 + 24.0, 8.0),

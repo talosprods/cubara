@@ -43,3 +43,8 @@ image.workspace = true
 # Per-PC settings (`settings.rs`), in the same format as the rest of the data.
 serde.workspace = true
 ron.workspace = true
+
+[dev-dependencies]
+# The old land of the two golden pictures (`worldgen/test_land.rs`); never in the
+# game's own build.
+cubara-world = { path = "../world", features = ["test-land"] }
