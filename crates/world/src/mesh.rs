@@ -2575,6 +2575,34 @@ mod tests {
         assert!(water > 100, "only {water} cells of water beside a node");
     }
 
+    /// **A cell a face is shaded from is looked up once**, then read from the
+    /// node's memory (`NeighbourBlocks::seen`): up to eight faces round it ask
+    /// for the same cell. What is kept is what is answered, so a cell kept as
+    /// something else is answered as that, at every level.
+    #[test]
+    fn a_shaded_cell_is_looked_up_once() {
+        let registry = test_registry();
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let world = World::new().snapshot();
+        let top = world.surface_height(5, 5);
+        for level in 0..=3u32 {
+            let node = NodeKey::containing(ChunkCoord::from_block(5, top, 5), level);
+            let reads = NeighbourBlocks::new(&world, &registry, node, blocks);
+            // Beside the node's west side, on one of its own rows.
+            let g = [-1, 3, 7];
+            let first = reads.beside(g[0], g[1], g[2]);
+            let slot = reads.slot(g).expect("a face is shaded from it");
+            assert_eq!(reads.seen[slot].get(), Some(first), "level {level}");
+            let other = if first == Beside::Solid {
+                Beside::Open
+            } else {
+                Beside::Solid
+            };
+            reads.seen[slot].set(Some(other));
+            assert_eq!(reads.beside(g[0], g[1], g[2]), other, "level {level}");
+        }
+    }
+
     /// **Idle workers make the eye's regions** (decision 5, without a timer):
     /// told once, the pool's workers make every region of the list and go back to
     /// waiting, and none of them is made by a caller in place.
