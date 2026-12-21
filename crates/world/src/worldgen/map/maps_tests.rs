@@ -1506,22 +1506,27 @@ fn the_lakes_need_no_more_reach_than_the_land_without_them() {
     assert!(lakes >= 6, "{lakes} lakes looked at");
 }
 
-/// The longest and the shortest chord through a lake's middle, in blocks: the
-/// shore found along 180 rays, each walked out in steps of `r / 64`.
+/// The longest and the shortest chord through a lake's middle, in blocks: 180
+/// directions over half a turn, toward the points of two sides of a square (no
+/// trigonometry in a simulation crate, rule 1), the shore walked out to both ways
+/// in steps of `r / 64`.
 fn lake_chords(l: &super::lakes::Lake) -> (f64, f64) {
-    let ray = |a: f64| {
-        let (c, s) = (a.cos(), a.sin());
+    let ray = |dx: f64, dz: f64| {
         let mut t = 0.0;
-        while t < 10.0 * l.r && l.sdf(l.x + c * t, l.z + s * t) < 0.0 {
+        while t < 10.0 * l.r && l.sdf(l.x + dx * t, l.z + dz * t) < 0.0 {
             t += l.r / 64.0;
         }
         t
     };
     let n = 90;
-    let rs: Vec<f64> = (0..2 * n)
-        .map(|k| ray(k as f64 * std::f64::consts::PI / n as f64))
+    let chords: Vec<f64> = (0..2 * n)
+        .map(|k| {
+            let s = -1.0 + 2.0 * (k % n) as f64 / n as f64;
+            let (dx, dz) = if k < n { (1.0, s) } else { (-s, 1.0) };
+            let len = (dx * dx + dz * dz).sqrt();
+            ray(dx / len, dz / len) + ray(-dx / len, -dz / len)
+        })
         .collect();
-    let chords: Vec<f64> = (0..n).map(|k| rs[k] + rs[k + n]).collect();
     (
         chords.iter().cloned().fold(0.0, f64::max),
         chords.iter().cloned().fold(f64::MAX, f64::min),

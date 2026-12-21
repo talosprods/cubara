@@ -8403,7 +8403,9 @@ byte (the 11 old tests of `hydro::`, run unchanged). Basin levels
      (`a_lake_is_one_record_from_every_question`, and both new tests by their count of
      lakes, which the reach test was given for this: with the same maps on both sides
      it could not tell); the switch on in every `Maps`, the game's included
-     (`a_lake_is_one_record_from_every_question`).
+     (`a_lake_is_one_record_from_every_question`); `lake_top` without decision 12's
+     snap (`no_lake_holds_water_under_the_sea`, by its cases of the rule: no real lake
+     of its two seeds is under the sea).
 13. **How large the lakes are** (`the_lakes_sizes_measured`, ignored: a measurement for
    the owner's question in #353). The lakes of map level 0 in the nine regions of that
    level round the origin of seeds 1000, 2000 and the game's (226 to 267 a seed): the
