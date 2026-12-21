@@ -23,7 +23,7 @@
 //! (§12.21.12).
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 use crate::worldgen::hydro::{segment_distance, Hydro, Near};
 use crate::worldgen::map::cache::RegionKey;
@@ -34,8 +34,14 @@ use crate::worldgen::map::node::{flag, wet_state, DX, DZ};
 use crate::worldgen::map::rivers::RiverNode;
 use crate::worldgen::map::{REGION_NODES, SPACING};
 
+pub mod ground;
+mod keep;
+pub mod walls;
+
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_walls;
 
 /// A cell, blocks a side: 64 km, a quarter of a map-level-1 region, so a cell's
 /// canyons are made from one region's nodes. Chosen, not derived.
@@ -215,6 +221,26 @@ impl Canyon {
                 f.z0 + (f.h as i32 - 1) * P_STEP,
             ],
         )
+    }
+
+    /// The most `P` lifts the land anywhere in `[a, b]` (blocks, inclusive),
+    /// 1/256 block: never under [`lift_at`](Self::lift_at) there.
+    pub fn max_lift_in(&self, a: [i32; 2], b: [i32; 2]) -> i32 {
+        let f = &self.field;
+        let cells = |lo: i32, hi: i32, o: i32, n: usize| {
+            let i0 = (lo - o).div_euclid(P_STEP).max(0);
+            let i1 = ((hi - o).div_euclid(P_STEP) + 1).min(n as i32 - 1);
+            (i0, i1)
+        };
+        let (i0, i1) = cells(a[0], b[0], f.x0, f.w);
+        let (j0, j1) = cells(a[1], b[1], f.z0, f.h);
+        let mut top = 0u16;
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                top = top.max(f.p[j as usize * f.w + i as usize]);
+            }
+        }
+        (i64::from(self.lift) * i64::from(top) / 65_535) as i32
     }
 
     /// How far from its line a wall can reach at the full lift, blocks: the
@@ -682,77 +708,79 @@ fn field(canyon: &Canyon) -> PField {
     }
 }
 
-/// The cells a [`Canyons`] keeps before it forgets the oldest. Chosen, not
-/// derived: the view's 262 km reach about 64 cells.
+/// The cells the maps keep before they forget the least recently asked.
+/// Chosen, not derived: the view's 262 km reach about 64 cells.
 const KEEP_CELLS: usize = 256;
 
-/// The canyons of one seed's maps, with the cells decided so far.
+/// The walls (part 3) the maps keep. Chosen, not derived: a view holds a canyon
+/// or two, and a record is 1 to 3 MB (§12.21.7).
+const KEEP_WALLS: usize = 8;
+
+/// What the maps of a world with canyons keep of them (§12.21.4): the cells
+/// decided (part 1) and the walls made (part 3).
 ///
-/// The cells are an accelerator behind a lock (§3): a cell is decided outside
-/// it, once, by the first that asks (the others wait for that one), and an
-/// answer is the same whether it was remembered or not.
-pub struct Canyons {
-    hydro: Hydro,
-    cells: Mutex<Cells>,
+/// An accelerator behind locks (§3): a part is made outside the lock, once, by
+/// the first that asks (the others wait for that one), and an answer is the
+/// same whether it was kept or not.
+pub struct Store {
+    cells: keep::Keep<(i64, i64), CellPlan>,
+    walls: keep::Keep<(i64, i64, usize), walls::Walls>,
 }
 
-/// A cell's decision, made once by whoever asks first.
-type Slot = Arc<OnceLock<Arc<CellPlan>>>;
-
-#[derive(Default)]
-struct Cells {
-    stamp: u64,
-    /// Each cell asked, with the stamp of when it was last asked.
-    map: BTreeMap<(i64, i64), (u64, Slot)>,
-}
-
-impl Canyons {
-    pub fn new(maps: Arc<Maps>) -> Self {
+impl Default for Store {
+    fn default() -> Self {
         Self {
-            hydro: Hydro::new(maps),
-            cells: Mutex::new(Cells::default()),
+            cells: keep::Keep::new(KEEP_CELLS),
+            walls: keep::Keep::new(KEEP_WALLS),
         }
     }
+}
 
-    pub fn maps(&self) -> &Arc<Maps> {
-        self.hydro.maps()
+impl Store {
+    /// The canyons of cell `(ci, cj)`, decided by `hydro`'s maps if they are
+    /// not yet; and whether this call decided them.
+    pub(crate) fn cell(
+        &self,
+        ci: i64,
+        cj: i64,
+        hydro: impl FnOnce() -> Hydro,
+    ) -> (Arc<CellPlan>, bool) {
+        self.cells.get((ci, cj), || plan_cell(&hydro(), ci, cj))
     }
 
-    /// The canyons of cell `(ci, cj)`, decided if they are not yet.
-    pub fn cell(&self, ci: i64, cj: i64) -> Arc<CellPlan> {
-        let slot = {
-            let mut cells = self.cells.lock().expect("canyon cells");
-            cells.stamp += 1;
-            let stamp = cells.stamp;
-            if !cells.map.contains_key(&(ci, cj)) && cells.map.len() >= KEEP_CELLS {
-                let oldest = cells
-                    .map
-                    .iter()
-                    .min_by_key(|(_, (s, _))| *s)
-                    .map(|(k, _)| *k)
-                    .expect("full");
-                cells.map.remove(&oldest);
-            }
-            let entry = cells
-                .map
-                .entry((ci, cj))
-                .or_insert_with(|| (stamp, Arc::new(OnceLock::new())));
-            entry.0 = stamp;
-            entry.1.clone()
-        };
-        slot.get_or_init(|| Arc::new(plan_cell(&self.hydro, ci, cj)))
-            .clone()
+    /// The canyons of cell `(ci, cj)` if they are decided.
+    pub(crate) fn peek_cell(&self, ci: i64, cj: i64) -> Option<Arc<CellPlan>> {
+        self.cells.peek((ci, cj))
     }
 
-    /// How far `P` alone lifts the land at a column, 1/256 block: the lift of
-    /// the canyon of its cell whose lattice holds it (no two overlap), else 0.
-    pub fn lift_at(&self, x: i32, z: i32) -> i32 {
-        let (ci, cj) = cell_of(i64::from(x), i64::from(z));
-        self.cell(ci, cj)
-            .canyons
-            .iter()
-            .map(|c| c.lift_at(x, z))
-            .max()
-            .unwrap_or(0)
+    /// The walls of canyon `k` of `plan`, made if they are not yet; and
+    /// whether this call made them.
+    pub(crate) fn walls(
+        &self,
+        plan: &CellPlan,
+        k: usize,
+        hydro: impl FnOnce() -> Hydro,
+    ) -> (Arc<walls::Walls>, bool) {
+        let (ci, cj) = plan.cell;
+        self.walls
+            .get((ci, cj, k), || walls::make(&hydro(), &plan.canyons[k]))
     }
+
+    /// The walls of canyon `k` of cell `(ci, cj)` if they are made.
+    pub(crate) fn peek_walls(&self, ci: i64, cj: i64, k: usize) -> Option<Arc<walls::Walls>> {
+        self.walls.peek((ci, cj, k))
+    }
+}
+
+/// The cells of [`CELL`] blocks that `[min, max]` (blocks, inclusive) meets.
+pub fn cells_meeting(min: [i32; 2], max: [i32; 2]) -> impl Iterator<Item = (i64, i64)> {
+    let (c0, d0) = cell_of(i64::from(min[0]), i64::from(min[1]));
+    let (c1, d1) = cell_of(i64::from(max[0]), i64::from(max[1]));
+    (d0..=d1).flat_map(move |cj| (c0..=c1).map(move |ci| (ci, cj)))
+}
+
+/// Whether the lifted land of `canyon` (where `P` is kept) meets `[min, max]`.
+pub fn lifts(canyon: &Canyon, min: [i32; 2], max: [i32; 2]) -> bool {
+    let (lo, hi) = canyon.lifted_area();
+    lo[0] <= max[0] && min[0] <= hi[0] && lo[1] <= max[1] && min[1] <= hi[1]
 }

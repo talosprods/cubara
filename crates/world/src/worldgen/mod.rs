@@ -604,6 +604,9 @@ pub struct WorldGen {
     /// Set on the value [`tiled`](Self::tiled) makes for one chunk or node: the
     /// fits of its columns, taken once.
     tile: Option<std::sync::Arc<map::maps::Tile>>,
+    /// Set with `tile` or `lod` when the maps have the giant canyons (§12.21):
+    /// what the job's area reads of them, the winners found once.
+    canyon: Option<std::sync::Arc<canyon::ground::Patch>>,
     /// Set by [`over_test_land`](Self::over_test_land): the height is the old
     /// land's frozen formula (`test_land.rs`), the maps are not asked.
     #[cfg(feature = "test-land")]
@@ -614,7 +617,7 @@ pub struct WorldGen {
 /// ([`WorldGen::lod`]). **Chosen**, from `what_a_far_patch_reads`: wider, a
 /// patch's samples are sparser than the lattice and a tile would fit more
 /// points than the samples read.
-const TILED_LOD_QUAD: i32 = 16;
+const TILED_LOD_QUAD: i32 = map::maps::TILED_QUAD;
 
 /// The ground of one far patch: `q` is its quad width, `view` the regions of
 /// the map level `q` reads, taken once for the patch's area (§12.7).
@@ -666,6 +669,7 @@ impl WorldGen {
             maps,
             lod: None,
             tile: None,
+            canyon: None,
             #[cfg(feature = "test-land")]
             test_land: false,
         }
@@ -755,6 +759,9 @@ impl WorldGen {
             maps: self.maps.clone(),
             lod: Some(std::sync::Arc::new(LodGround { q, view })),
             tile: None,
+            // Wider than a tile a far quad reads the canyons' lift alone until
+            // §12.21.11's last pull request brings their lines to it.
+            canyon: self.maps.canyon_patch(min, max, false),
             #[cfg(feature = "test-land")]
             test_land: false,
         }
@@ -793,6 +800,7 @@ impl WorldGen {
             maps: self.maps.clone(),
             lod: None,
             tile: Some(std::sync::Arc::new(tile)),
+            canyon: self.maps.canyon_patch(min, max, true),
             #[cfg(feature = "test-land")]
             test_land: false,
         }
@@ -834,7 +842,19 @@ impl WorldGen {
                 .and_then(|t| t.get(x, z))
                 .unwrap_or_else(|| self.maps.ground(x, z)),
         };
-        SEA_LEVEL + ground.div_euclid(256)
+        SEA_LEVEL + self.with_canyons(ground, x, z).div_euclid(256)
+    }
+
+    /// The ground at a column with the giant canyons (§12.21.2), `g` without
+    /// them (1/256 block above the sea): from the job's patch where it covers
+    /// the column, else for the column alone; `g` itself for maps without
+    /// canyons.
+    #[inline]
+    fn with_canyons(&self, g: i32, x: i32, z: i32) -> i32 {
+        match &self.canyon {
+            Some(p) if p.covers(x, z) => p.ground(g, x, z),
+            _ => self.maps.canyon_ground(g, x, z),
+        }
     }
 
     /// [`density`](Self::density), given an already-known `surface_height(x,

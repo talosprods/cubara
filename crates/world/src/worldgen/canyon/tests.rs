@@ -12,7 +12,7 @@ const SEEDS: [u64; 8] = [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000];
 
 /// The four cells of the map-level-1 region that holds the first inland place of
 /// `seed`: one region's work.
-fn cells_of(maps: &Maps) -> Vec<(i64, i64)> {
+pub(super) fn cells_of(maps: &Maps) -> Vec<(i64, i64)> {
     let (x, z) = maps
         .land()
         .find_place(0.25, 0.40, 16_000.0)
@@ -126,15 +126,18 @@ fn a_canyon_is_the_same_from_every_question() {
         first.iter().any(|p| !p.canyons.is_empty()),
         "no canyon in the cells of seed 1000: the test compares nothing"
     );
-    // And the remembered cells answer the same as a fresh decision, and lift
-    // the land on every stretch by the whole lift.
-    let canyons = Canyons::new(a.clone());
+    // And the cells the maps keep answer the same as a fresh decision, and
+    // lift the land on every stretch by the whole lift.
+    let kept = Maps::with_canyons(1000);
     for (plan, &(i, j)) in first.iter().zip(&cells) {
-        assert_eq!(*canyons.cell(i, j), *plan);
+        let remembered = kept.canyon_cell(i, j).expect("maps with canyons");
+        assert_eq!(*remembered, *plan);
+        assert!(Arc::ptr_eq(&remembered, &kept.canyon_cell(i, j).unwrap()));
         for c in &plan.canyons {
             for p in &c.stretch {
                 let (x, z) = (p[0].floor() as i32, p[1].floor() as i32);
-                assert_eq!(canyons.lift_at(x, z), c.lift, "the cache at {x} {z}");
+                let lift = remembered.canyons.iter().map(|c| c.lift_at(x, z)).max();
+                assert_eq!(lift, Some(c.lift), "the cache at {x} {z}");
             }
         }
     }
