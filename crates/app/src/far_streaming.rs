@@ -3963,7 +3963,7 @@ mod tests {
     /// flight's look, level, above the ground there -- where
     /// `reload::reload` puts them.
     fn jump_eyes(gen: &WorldGen, away: f64) -> ([f64; 3], [f64; 3]) {
-        let home = [8.0, 120.0, 8.0];
+        let home = crate::flight::gate_flights(gen)[0].1.map(f64::from);
         let n = (1.0f64 + 0.09).sqrt();
         let (x, z) = (home[0] + away / n, home[2] + 0.3 * away / n);
         let ground = gen.surface_height(x.floor() as i32, z.floor() as i32) as f64;
@@ -5663,7 +5663,7 @@ mod tests {
     #[test]
     #[ignore = "generates every patch four flights select at the game's radius: cargo test -p cubara --release far_burst_report -- --ignored --nocapture"]
     fn far_burst_report() {
-        use crate::flight::{eye_at, toward_peak, Flight, FLY_SPEED};
+        use crate::flight::{eye_at, gate_flights, Flight, FLY_SPEED};
         use std::time::Instant;
 
         /// The worst of one quantity, and when.
@@ -5686,13 +5686,7 @@ mod tests {
         }
 
         let seed = cubara_world::World::new().seed();
-        let (peak_start, peak_look) = toward_peak(&WorldGen::new(seed));
-        let flights = [
-            ("low", [8.0, 120.0, 8.0], [1.0, -0.15, 0.3], 20.0f32),
-            ("high", [8.0, 400.0, 8.0], [1.0, -0.35, 0.3], 20.0),
-            ("down", [8.0, 450.0, 8.0], [0.4, -0.8, 0.2], 15.0),
-            ("toward the peak", peak_start, peak_look, 30.0),
-        ];
+        let flights = gate_flights(&WorldGen::new(seed));
         for (name, start, look, seconds) in flights {
             let flight = Flight {
                 start,
@@ -5940,7 +5934,7 @@ mod tests {
     #[test]
     #[ignore = "generates every patch four flights select at the game's radius: cargo test -p cubara --release far_patch_latency_report -- --ignored --nocapture"]
     fn far_patch_latency_report() {
-        use crate::flight::{eye_at, toward_peak, Flight, FLY_SPEED};
+        use crate::flight::{eye_at, gate_flights, Flight, FLY_SPEED};
         use std::time::Instant;
         const FRAME_MS: f64 = 1000.0 / 60.0;
 
@@ -5955,13 +5949,7 @@ mod tests {
             ("the fewest", 1),
         ];
         let seed = cubara_world::World::new().seed();
-        let (peak_start, peak_look) = toward_peak(&WorldGen::new(seed));
-        let flights = [
-            ("low", [8.0, 120.0, 8.0], [1.0, -0.15, 0.3], 20.0f32),
-            ("high", [8.0, 400.0, 8.0], [1.0, -0.35, 0.3], 20.0),
-            ("down", [8.0, 450.0, 8.0], [0.4, -0.8, 0.2], 15.0),
-            ("toward the peak", peak_start, peak_look, 30.0),
-        ];
+        let flights = gate_flights(&WorldGen::new(seed));
         // Each patch's generation on this thread, measured once, and the
         // heights it made, handed from one replay's `Sim` to the next.
         let mut costs: HashMap<PatchKey, f64> = HashMap::new();
