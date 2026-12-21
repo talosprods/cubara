@@ -10,7 +10,7 @@
 //! pull requests of §12.21.11; nothing in the game asks for a canyon yet.
 //!
 //! **Pure.** A cell's canyons are a function of the seed and the cell alone: the
-//! map-level-1 lines and nodes in it, the land field and the ranges. What
+//! map-level-1 lines and nodes in it and the land field. What
 //! [`Canyons`] remembers is an accelerator (§3): with nothing remembered every
 //! answer is the same.
 //!
@@ -32,7 +32,6 @@ use crate::worldgen::map::hashing::{hash, hi01, lo01};
 use crate::worldgen::map::maps::Maps;
 use crate::worldgen::map::node::{flag, wet_state, DX, DZ};
 use crate::worldgen::map::rivers::RiverNode;
-use crate::worldgen::map::steepness::Steepness;
 use crate::worldgen::map::{REGION_NODES, SPACING};
 
 #[cfg(test)]
@@ -54,20 +53,24 @@ pub const FRONT: f64 = 1_500.0;
 /// Chosen, not derived.
 pub const COAST: f64 = 3_000.0;
 
-/// How far apart the land field, the ranges and the plateau rings are sampled
-/// when a candidate is checked, blocks. Chosen, not derived:
-/// `the_conditions_hold_between_the_samples_too` checks four times finer.
+/// How far apart the land field is sampled when a candidate is checked,
+/// blocks. Chosen, not derived: `the_conditions_hold_between_the_samples_too`
+/// checks four times finer.
 pub const CHECK_STEP: f64 = 1_000.0;
 
 /// The least area a river drains where its stretch starts, in cells of
-/// 32 x 32 blocks (976.5625 a square kilometre): the trunk rivers and the large
-/// main valleys. Chosen, not derived.
-pub const A_TRUNK: i64 = 2_000 * 977;
+/// 32 x 32 blocks (976.5625 a square kilometre): 250 km2, a river some 10
+/// blocks wide. Chosen, not derived, from `how_many_with_other_numbers`: at
+/// 2,000 km2 the cells held 0.37 canyons per cell of land, because in most cells
+/// of 64 km the largest river drains 700 to 1,800 km2. The score still takes
+/// the largest river that fits.
+pub const A_TRUNK: i64 = 250 * 977;
 
 /// The chances that a cell keeps its best candidate, and then the best one that
 /// does not overlap it. PROVISIONAL: how many canyons is the owner's; the aim is
-/// 1 to 2 per 64 x 64 km of land on average (`canyons_are_rare_and_large`).
-pub const KEEP: [f64; 2] = [0.9, 0.6];
+/// 1 to 2 per 64 x 64 km of land on average (`canyons_are_rare_and_large`), and
+/// these give 1.30 over its eight seeds.
+pub const KEEP: [f64; 2] = [0.9, 0.7];
 
 /// How much of a candidate's score each map-level-1 line that joins it from
 /// outside the lifted land costs: `score = area * JOIN / (JOIN + joins)`. Each
@@ -105,11 +108,13 @@ pub const NARROW: KindRange = KindRange {
     floor: (8.0, 20.0),
 };
 
-/// The wide kind.
+/// The wide kind. Its walls keep cliffs, so that it stays an obstacle (the
+/// owner, 2026-12-21): every hard face and most middling ones rise more than a
+/// block a block, and its floor is what makes it wide.
 pub const WIDE: KindRange = KindRange {
     lift: (200.0, 350.0),
-    steep: (0.5, 1.0),
-    floor: (40.0, 100.0),
+    steep: (1.5, 2.0),
+    floor: (150.0, 500.0),
 };
 
 /// How far from the stretch `P` stays 1, blocks: between these. PROVISIONAL.
@@ -347,12 +352,18 @@ struct Candidate {
 /// 2. **Score**: the area the river drains at the stretch's end, less a share
 ///    for every line that joins it from outside the lifted land ([`JOIN`]).
 /// 3. **The checks**, in the order of the score, until a cell has what it
-///    keeps: no range and no plateau ring under the lifted land (range and ring
-///    weight 0), land at least [`COAST`] round it, no closed basin's node in it.
+///    keeps: land at least [`COAST`] round the lifted land, and no closed
+///    basin's node in it. Ranges and plateaus may hold a canyon.
 /// 4. **At most two**: the best candidate that passes, kept with chance
 ///    `KEEP[0]`; then the best one that passes and does not overlap it, kept
 ///    with chance `KEEP[1]`.
 pub fn plan_cell(hydro: &Hydro, ci: i64, cj: i64) -> CellPlan {
+    plan_cell_with(hydro, ci, cj, A_TRUNK, &KEEP)
+}
+
+/// [`plan_cell`] with another least area and other chances: what the tests
+/// tune the two from.
+fn plan_cell_with(hydro: &Hydro, ci: i64, cj: i64, a_trunk: i64, keep: &[f64]) -> CellPlan {
     let maps = hydro.maps().as_ref();
     let seed = maps.seed();
     let cell_lo = [(ci * CELL) as f64, (cj * CELL) as f64];
@@ -387,7 +398,7 @@ pub fn plan_cell(hydro: &Hydro, ci: i64, cj: i64) -> CellPlan {
         let (gx, gz) = (rx * r + n.ix as i64, rz * r + n.iz as i64);
         let at = Nodes::position(n, gx, gz);
         if n.state != wet_state::WET
-            || n.area < A_TRUNK
+            || n.area < a_trunk
             || at[0] < qlo[0]
             || at[0] >= qhi[0]
             || at[1] < qlo[1]
@@ -411,7 +422,7 @@ pub fn plan_cell(hydro: &Hydro, ci: i64, cj: i64) -> CellPlan {
     });
     let mut canyons: Vec<Canyon> = Vec::new();
     let mut first: Option<([f64; 2], [f64; 2])> = None;
-    for (k, keep) in KEEP.iter().enumerate() {
+    for (k, keep) in keep.iter().enumerate() {
         let found = candidates.iter().position(|c| {
             let b = c.canyon.bounds();
             first.is_none_or(|f| !overlap(f, b)) && passes(maps, &c.canyon)
@@ -559,14 +570,25 @@ fn joins(nodes: &mut Nodes, canyon: &Canyon, path: &[((i64, i64), RiverNode)]) -
     count
 }
 
-/// The checks of a candidate that need the land itself (§12.21.3): no range and
-/// no plateau ring under the lifted land, land at least [`COAST`] round it, and
-/// no node of a closed basin or of the sea in it.
+/// The checks of a candidate that need the land itself (§12.21.3): no node of
+/// a closed basin or of the sea under the lifted land ([`basin_free`]), and
+/// land at least [`COAST`] round it ([`on_land`]). Any landscape may hold a
+/// canyon, ranges and plateaus included (the owner, 2026-12-21).
 fn passes(maps: &Maps, canyon: &Canyon) -> bool {
+    basin_free(maps, canyon) && on_land(maps, canyon)
+}
+
+/// `[min x, min z]` and `[max x, max z]` of the land `P` lifts, blocks.
+fn lifted_rect(canyon: &Canyon) -> ([f64; 2], [f64; 2]) {
     let (lo, hi) = aabb(&canyon.stretch);
     let r = canyon.half + FRONT;
-    let (plo, phi) = ([lo[0] - r, lo[1] - r], [hi[0] + r, hi[1] + r]);
-    // The map-level-1 nodes under the lifted land.
+    ([lo[0] - r, lo[1] - r], [hi[0] + r, hi[1] + r])
+}
+
+/// No map-level-1 node under the lifted land is the floor or part of a closed
+/// basin, or at sea: lifting a basin would move its floor and its lake.
+fn basin_free(maps: &Maps, canyon: &Canyon) -> bool {
+    let (plo, phi) = lifted_rect(canyon);
     let sp = SPACING[1];
     let rr = REGION_NODES as i64;
     for gz in (plo[1] / sp).floor() as i64 - 1..=(phi[1] / sp).floor() as i64 + 1 {
@@ -582,17 +604,15 @@ fn passes(maps: &Maps, canyon: &Canyon) -> bool {
             }
         }
     }
-    // The land, `COAST` round the lifted land.
+    true
+}
+
+/// The land field is land, every [`CHECK_STEP`], over the lifted land and
+/// [`COAST`] round it.
+fn on_land(maps: &Maps, canyon: &Canyon) -> bool {
+    let (plo, phi) = lifted_rect(canyon);
     let (llo, lhi) = ([plo[0] - COAST, plo[1] - COAST], [phi[0] + COAST, phi[1] + COAST]);
-    if !grid(llo, lhi).all(|[x, z]| maps.land_field(x, z).0 > 0.0) {
-        return false;
-    }
-    // No range and no plateau ring under it.
-    let steep = maps.steepness();
-    let near = steep.near(plo, phi);
-    grid(plo, phi).all(|[x, z]| {
-        steep.range_weight(&near, x, z) == 0.0 && steep.ring_weight(&near, x, z) == 0.0
-    })
+    grid(llo, lhi).all(|[x, z]| maps.land_field(x, z).0 > 0.0)
 }
 
 /// The places `CHECK_STEP` apart over `[lo, hi]`, both edges included.

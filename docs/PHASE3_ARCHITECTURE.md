@@ -8322,7 +8322,8 @@ side (as #535 allows a cliff to).
   and a column asks one cell.
 - **Candidates**: a stretch of 8 to 16 km (by hash) of a wet level-1 line, downstream from a
   node, where
-  - the river drains at least `A_TRUNK` (chosen: the trunk rivers and the large main valleys);
+  - the river drains at least `A_TRUNK` where the stretch starts: 250 km^2, a river some 10
+    blocks wide (chosen; the score below still takes the largest river that fits);
   - the box is on land, at least 3 km from every coast, and holds no lake or closed basin (a
     volcano's crater is one, §12.4): their water stands where the maps put it, and a lift
     under it would tip it.
@@ -8356,6 +8357,23 @@ side (as #535 allows a cliff to).
   overlap it, kept with another. **Aim: 1 to 2 canyons per 64 x 64 km of land on average.** The
   two chances set it, and the count over eight seeds is a test (12.21.10). PROVISIONAL: how
   many is the owner's. A map of 64 km with the canyons drawn on it goes with the first PR.
+- **How the count was set** (`how_many_with_other_numbers`, the four cells of one inland
+  map-level-1 region of each of eight seeds, 26.9 cells of land). With `A_TRUNK` at 2,000 km^2,
+  as first written, the cells held 0.37 canyons per cell of land even with both chances 1: in
+  most cells of 64 km the largest river drains 700 to 1,800 km^2, and the box must fit inside
+  the cell. Canyons per 64 x 64 km of land:
+
+  | `A_TRUNK`, km^2 | chances 1 and 1 | 1 and 0.8 | 0.9 and 0.7 | 0.9 and 0.6 |
+  |---|---|---|---|---|
+  | 150 | 1.56 | 1.52 | 1.41 | 1.30 |
+  | 250 | 1.45 | 1.41 | **1.30** | 1.23 |
+  | 400 | 1.11 | 1.08 | 1.00 | 0.93 |
+  | 1,000 | 0.52 | 0.52 | 0.52 | 0.48 |
+  | 2,000 | 0.37 | 0.37 | 0.37 | 0.37 |
+
+  250 km^2 with chances 0.9 and 0.7 lies inside the aim with room on both sides: 35 canyons
+  over the eight seeds, 18 of them wide, and 25 lie partly over a range (range weight above 0
+  somewhere under the lifted land), so nothing keeps ranges out.
 - **Two kinds, by hash, about one in two** (PROVISIONAL, the owner's: *"soms echt diep, maar
   soms ook erg breed"*):
 
@@ -8537,6 +8555,7 @@ so a colour band and a cliff or a bench always coincide.
 | The bounds hold, with and without part 1 | `the_bound_holds_over_a_canyon` |
 | A job waits for its part; the tick makes none in a flight | `a_job_over_a_canyon_waits_for_its_record`, and the existing count of regions made by others |
 | How many, which kind, where | `canyons_are_rare_and_large` (eight seeds: 1 to 2 per 64 x 64 km of land on average; both kinds; none near a coast, on a lake or a basin; some across a range, so nothing keeps ranges out) |
+| Where one goes: inside its cell, down a large wet river, on land, over no basin; `P` is 1 on the stretch, a smoothstep across the front and 0 beyond | `everything_of_a_canyon_lies_inside_its_cell`, `a_stretch_runs_down_a_large_wet_river`, `the_conditions_hold_between_the_samples_too` (the land four times finer than the planner looks; every level-1 node under the lifted land), `p_is_one_on_the_stretch_and_nothing_beyond_the_front` |
 | An obstacle: few ways down | `a_canyon_is_an_obstacle` (release; along the test canyons' walls, the places where a walk with no step up of more than one block leads from the floor to the rim: at most 2 per 10 km of wall, chosen and PROVISIONAL) |
 | The far terrain at the switches | the definition test (§9.2) at 512 and 2,048 over a canyon: §12.7's allowance |
 | Nothing see-through at any speed | the slow-machine flight of §9.13 along a canyon's wall |

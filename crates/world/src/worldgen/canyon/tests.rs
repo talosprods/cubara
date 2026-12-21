@@ -5,6 +5,7 @@ use std::sync::Arc;
 use super::*;
 use crate::worldgen::hydro::Hydro;
 use crate::worldgen::map::maps::Maps;
+use crate::worldgen::map::steepness::Steepness;
 
 /// The seeds the statistics are taken over.
 const SEEDS: [u64; 8] = [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000];
@@ -37,12 +38,12 @@ fn land_share(maps: &Maps, (ci, cj): (i64, i64)) -> f64 {
 }
 
 #[test]
-#[ignore = "release: eight seeds' map-level-1 regions; the numbers go in the PR"]
 fn canyons_are_rare_and_large() {
-    let (mut count, mut land, mut wide) = (0usize, 0.0f64, 0usize);
+    let (mut count, mut land, mut wide, mut ranged) = (0usize, 0.0f64, 0usize, 0usize);
     for seed in SEEDS {
         let maps = Maps::new(seed);
         let hydro = Hydro::new(maps.clone());
+        let steep = maps.steepness();
         for cell in cells_of(&maps) {
             let share = land_share(&maps, cell);
             let plan = plan_cell(&hydro, cell.0, cell.1);
@@ -50,8 +51,16 @@ fn canyons_are_rare_and_large() {
             count += plan.canyons.len();
             wide += plan.canyons.iter().filter(|c| c.kind == Kind::Wide).count();
             for c in &plan.canyons {
+                // Whether a range lies under the lifted land: nothing may keep
+                // ranges out (the owner, 2026-12-21).
+                let (plo, phi) = lifted_rect(c);
+                let near = steep.near(plo, phi);
+                let range = grid(plo, phi)
+                    .map(|[x, z]| steep.range_weight(&near, x, z))
+                    .fold(0.0f64, f64::max);
+                ranged += usize::from(range > 0.0);
                 println!(
-                    "seed {seed} cell {:?} land {share:.2}: {:?} lift {} steep {:.2} floor {:.0} half {:.0} nodes {} area {:.0} km2 joins {}",
+                    "seed {seed} cell {:?} land {share:.2}: {:?} lift {} steep {:.2} floor {:.0} half {:.0} nodes {} area {:.0} km2 joins {} range {range:.2}",
                     cell,
                     c.kind,
                     c.lift / 256,
@@ -69,12 +78,15 @@ fn canyons_are_rare_and_large() {
         }
     }
     let per_cell = count as f64 / land;
-    println!("{count} canyons ({wide} wide) over {land:.1} cells of land: {per_cell:.2} per 64 x 64 km");
+    println!(
+        "{count} canyons ({wide} wide, {ranged} over a range) over {land:.1} cells of land: {per_cell:.2} per 64 x 64 km"
+    );
     assert!(
         (1.0..=2.0).contains(&per_cell),
         "{per_cell:.2} canyons per 64 x 64 km of land"
     );
     assert!(wide > 0 && wide < count, "both kinds: {wide} of {count} wide");
+    assert!(ranged > 0, "no canyon over a range: something keeps them out");
 }
 
 /// The plans of the four cells of one region of `seed`.
@@ -89,7 +101,7 @@ fn plans(seed: u64) -> (Arc<Maps>, Vec<CellPlan>) {
 }
 
 #[test]
-fn a_cell_is_the_same_from_every_question() {
+fn a_canyon_is_the_same_from_every_question() {
     // Two maps of one seed asked in the opposite order, one of them keeping
     // almost nothing: the regions are made in another order and made again.
     let a = Maps::new(1000);
@@ -104,10 +116,17 @@ fn a_cell_is_the_same_from_every_question() {
         first.iter().any(|p| !p.canyons.is_empty()),
         "no canyon in the cells of seed 1000: the test compares nothing"
     );
-    // And the remembered cells answer the same as a fresh decision.
+    // And the remembered cells answer the same as a fresh decision, and lift
+    // the land on every stretch by the whole lift.
     let canyons = Canyons::new(a.clone());
     for (plan, &(i, j)) in first.iter().zip(&cells) {
         assert_eq!(*canyons.cell(i, j), *plan);
+        for c in &plan.canyons {
+            for p in &c.stretch {
+                let (x, z) = (p[0].floor() as i32, p[1].floor() as i32);
+                assert_eq!(canyons.lift_at(x, z), c.lift, "the cache at {x} {z}");
+            }
+        }
     }
 }
 
@@ -147,6 +166,46 @@ fn everything_of_a_canyon_lies_inside_its_cell() {
 }
 
 #[test]
+fn a_stretch_runs_down_a_large_wet_river() {
+    let mut seen = 0;
+    for seed in [1000, 2000, 3000, 4000] {
+        let (maps, plans) = plans(seed);
+        let hydro = Hydro::new(maps.clone());
+        let mut nodes = Nodes {
+            maps: &maps,
+            held: Vec::new(),
+        };
+        for c in plans.iter().flat_map(|p| &p.canyons) {
+            seen += 1;
+            // The river's own lines (§12.17), asked of the query again, edge by
+            // edge down from the start: the stretch is exactly them.
+            let (lo, hi) = aabb(&c.stretch);
+            let mut near = Near::default();
+            hydro.near_area_of_level(lo, hi, 1, &mut near);
+            let (mut at, mut n) = (c.start, nodes.get(c.start.0, c.start.1).expect("its start"));
+            assert!(n.area >= A_TRUNK, "a stretch starts at {} cells", n.area);
+            let mut want: Vec<[f64; 2]> = Vec::new();
+            for _ in 0..c.nodes {
+                assert_eq!(n.state, wet_state::WET, "a dry node on the stretch at {at:?}");
+                let next = (at.0 + DX[n.down as usize], at.1 + DZ[n.down as usize]);
+                let arm = (n.down + 4) & 7;
+                let (_, pts) = near
+                    .pieces()
+                    .find(|(p, _)| (p.gx, p.gz, p.arm) == (next.0, next.1, arm))
+                    .expect("the line of the edge");
+                let skip = usize::from(!want.is_empty());
+                want.extend(pts[skip..].iter().map(|p| [p.x, p.z]));
+                at = next;
+                n = nodes.get(at.0, at.1).expect("the next node");
+            }
+            assert_eq!(n.state, wet_state::WET, "a dry node at the stretch's end");
+            assert_eq!(c.stretch, want, "the stretch is not the river's line");
+        }
+    }
+    assert!(seen > 0, "no canyon to look at");
+}
+
+#[test]
 fn p_is_one_on_the_stretch_and_nothing_beyond_the_front() {
     let mut seen = 0;
     for seed in [1000, 2000, 3000] {
@@ -162,6 +221,7 @@ fn p_is_one_on_the_stretch_and_nothing_beyond_the_front() {
             // beyond the front and that diagonal.
             let (lo, hi) = c.lifted_area();
             let far = c.half + FRONT + f64::from(P_STEP) * 1.5;
+            let (mut off, mut n) = (0.0, 0usize);
             let mut z = lo[1];
             while z <= hi[1] {
                 let mut x = lo[0];
@@ -174,10 +234,22 @@ fn p_is_one_on_the_stretch_and_nothing_beyond_the_front() {
                     if d <= c.half - f64::from(P_STEP) * 1.5 {
                         assert_eq!(l, c.lift, "not fully lifted at {d:.0} blocks");
                     }
+                    if d > c.half && d < c.half + FRONT {
+                        // The smoothstep written out here, not the planner's.
+                        let t = (c.half + FRONT - d) / FRONT;
+                        let want = f64::from(c.lift) * t * t * (3.0 - 2.0 * t);
+                        off += (f64::from(l) - want).abs() / f64::from(c.lift);
+                        n += 1;
+                    }
                     x += 97;
                 }
                 z += 97;
             }
+            // Across the front the lift follows a smoothstep: on average within
+            // 2% of the lift (a straight fall is 6% off; the lattice's own error
+            // is large only where two bends of the river meet).
+            let mean = off / n as f64;
+            assert!(mean < 0.02, "the front is {:.1}% off a smoothstep", 100.0 * mean);
         }
     }
     assert!(seen > 0, "no canyon to look at");
@@ -185,27 +257,32 @@ fn p_is_one_on_the_stretch_and_nothing_beyond_the_front() {
 
 #[test]
 fn the_conditions_hold_between_the_samples_too() {
-    // The planner samples the land and the ranges every `CHECK_STEP`; here four
-    // times finer, with the coast's margin less one step.
+    // The planner samples the land every `CHECK_STEP`; here four times finer,
+    // with the coast's margin less one step.
     for seed in [1000, 2000, 3000, 4000] {
         let (maps, plans) = plans(seed);
-        let steep = maps.steepness();
         for c in plans.iter().flat_map(|p| &p.canyons) {
-            let (lo, hi) = aabb(&c.stretch);
-            let r = c.half + FRONT;
-            let (plo, phi) = ([lo[0] - r, lo[1] - r], [hi[0] + r, hi[1] + r]);
-            let near = steep.near(plo, phi);
-            let step = CHECK_STEP / 4.0;
-            let mut z = plo[1];
-            while z <= phi[1] {
-                let mut x = plo[0];
-                while x <= phi[0] {
-                    assert_eq!(steep.range_weight(&near, x, z), 0.0, "a range at {x} {z}");
-                    assert_eq!(steep.ring_weight(&near, x, z), 0.0, "a ring at {x} {z}");
-                    x += step;
+            let (plo, phi) = lifted_rect(c);
+            let r = REGION_NODES as i64;
+            let rsz = r as f64 * SPACING[1];
+            for rz in (plo[1] / rsz).floor() as i64..=(phi[1] / rsz).floor() as i64 {
+                for rx in (plo[0] / rsz).floor() as i64..=(phi[0] / rsz).floor() as i64 {
+                    let region = maps.region(1, rx, rz);
+                    for (gx, gz) in (0..r).flat_map(|j| (0..r).map(move |i| (rx * r + i, rz * r + j))) {
+                        let Some(n) = region.node(gx, gz) else {
+                            continue;
+                        };
+                        let inside = n.x >= plo[0] && n.x <= phi[0] && n.z >= plo[1] && n.z <= phi[1];
+                        assert!(
+                            !inside || (n.basin == 0 && n.flags & (flag::SINK | flag::SEA) == 0),
+                            "a basin, lake or sea node under the lifted land at {} {}",
+                            n.x,
+                            n.z
+                        );
+                    }
                 }
-                z += step;
             }
+            let step = CHECK_STEP / 4.0;
             let m = COAST - CHECK_STEP;
             let mut z = plo[1] - m;
             while z <= phi[1] + m {
@@ -217,5 +294,36 @@ fn the_conditions_hold_between_the_samples_too() {
                 z += step;
             }
         }
+    }
+}
+
+/// How many canyons the cells hold with another least area and other chances:
+/// what `A_TRUNK` and `KEEP` are tuned from.
+#[test]
+#[ignore = "a table for tuning, no assertion"]
+fn how_many_with_other_numbers() {
+    let km2 = [150, 200, 250, 300, 400, 500, 1_000, 2_000];
+    let keeps = [[1.0, 1.0], [1.0, 0.8], [0.9, 0.7], [0.9, 0.6]];
+    let mut found = vec![[0usize; 4]; km2.len()];
+    let mut land = 0.0;
+    for seed in SEEDS {
+        let maps = Maps::new(seed);
+        let hydro = Hydro::new(maps.clone());
+        for (ci, cj) in cells_of(&maps) {
+            land += land_share(&maps, (ci, cj));
+            for (i, a) in km2.iter().enumerate() {
+                let a_trunk = (*a as f64 * 976.5625) as i64;
+                for (j, keep) in keeps.iter().enumerate() {
+                    found[i][j] += plan_cell_with(&hydro, ci, cj, a_trunk, keep).canyons.len();
+                }
+            }
+        }
+    }
+    println!("canyons per 64 x 64 km over {land:.1} cells of land, by the least area and the chances");
+    println!("| least area, km2 | 1, 1 | 1, 0.8 | 0.9, 0.7 | 0.9, 0.6 |");
+    println!("|---|---|---|---|---|");
+    for (i, a) in km2.iter().enumerate() {
+        let f = found[i].map(|n| n as f64 / land);
+        println!("| {a} | {:.2} | {:.2} | {:.2} | {:.2} |", f[0], f[1], f[2], f[3]);
     }
 }
