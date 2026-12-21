@@ -1191,9 +1191,10 @@ impl WorldGen {
         // at once each work it out, and the same lines either way.
         let min = [key[0] * LONE_SQUARE, key[1] * LONE_SQUARE];
         let max = [min[0] + LONE_SQUARE - 1, min[1] + LONE_SQUARE - 1];
-        let rivers = std::sync::Arc::new(self.with_near(|near| {
-            river_ground::Rivers::over(&self.maps, near, min, max, f64::MAX)
-        }));
+        let rivers =
+            std::sync::Arc::new(self.with_near(|near| {
+                river_ground::Rivers::over(&self.maps, near, min, max, f64::MAX)
+            }));
         let mut squares = squares();
         if kept(&mut *squares).is_none() {
             if squares.len() == LONE_SQUARES {
@@ -1213,8 +1214,10 @@ impl WorldGen {
         if plane < 0 {
             return None;
         }
-        self.with_near(|near| river_ground::Rivers::over(&self.maps, near, [x, z], [x, z], f64::MAX))
-            .column(x, z, plane)
+        self.with_near(|near| {
+            river_ground::Rivers::over(&self.maps, near, [x, z], [x, z], f64::MAX)
+        })
+        .column(x, z, plane)
     }
 
     /// `f` over a scratch [`hydro::Near`] of the single-column path, taken from
@@ -3860,7 +3863,8 @@ pub(crate) mod tests {
             let mut columns = std::collections::BTreeSet::new();
             for pair in line.windows(2) {
                 let (a, b) = (pair[0], pair[1]);
-                let steps = ((b[0] - a[0]).hypot(b[1] - a[1]) * 4.0).ceil().max(1.0) as i32;
+                let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+                let steps = ((dx * dx + dz * dz).sqrt() * 4.0).ceil().max(1.0) as i32;
                 for k in 0..=steps {
                     let t = f64::from(k) / f64::from(steps);
                     columns.insert((
