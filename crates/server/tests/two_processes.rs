@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use cubara_server::net::connect;
 use cubara_server::wire::{ClientMessage, ServerMessage};
 use cubara_sim::InputFrame;
+use cubara_voxel::FixedVec3;
 
 /// Any colour will do here: what is being tested is the exchange, not the
 /// paint. A real client hard-codes its own (`cubara::game::MY_SHIRT`).
@@ -355,6 +356,27 @@ fn a_joining_client_is_told_who_is_already_here() {
     );
 }
 
+/// The newest `Effect::SelfState` among what `link` has received since the last
+/// call: the last input the server has applied for this client, and where that
+/// left its player. `None` when no state arrived.
+///
+/// The newest is the last one read: one connection carries the ticks in order.
+fn newest_self_state(
+    link: &mut cubara_server::net::Link<ClientMessage, ServerMessage>,
+) -> Option<(u64, FixedVec3)> {
+    let mut newest = None;
+    for msg in link.poll() {
+        if let ServerMessage::Effects(effects) = msg {
+            for e in effects {
+                if let cubara_server::Effect::SelfState { seq, state } = e {
+                    newest = Some((seq, state.pos));
+                }
+            }
+        }
+    }
+    newest
+}
+
 /// **Two people, one world, and each one sees the other move.**
 ///
 /// This is the owner's goal reduced to what a test can hold: two clients on one
@@ -369,6 +391,7 @@ fn a_joining_client_is_told_who_is_already_here() {
 /// proves they are told apart, and neither proves they can *see* each other.
 #[test]
 fn two_clients_see_each_other_move() {
+    use cubara_server::headless::MAX_QUEUED_INPUTS;
     use cubara_server::others::OtherPlayers;
     use cubara_server::Effect;
 
@@ -398,102 +421,137 @@ fn two_clients_see_each_other_move() {
     let watcher_id = id_of(&mut watcher);
     assert_ne!(walker_id, watcher_id, "both clients got the same player");
 
-    // One of them walks. Sent as numbered input, the way a real client does
-    // since block 2.13, and paced at the tick (`cubara_sim::TICK_DT`, 60/s):
-    // the server applies one input per client per tick and keeps at most
-    // `MAX_QUEUED_INPUTS = 8` queued, discarding the oldest past that
-    // (`headless.rs:606-620`). Sending faster than the tick turns this into a
-    // timing test -- whether a burst outruns the queue depends on how many
-    // ticks a loaded scheduler gives the server in a given wall-clock window.
-    // At the tick rate nothing is ever queued deep enough to be discarded: a
-    // stalled server thread only delays application, it never drops an input,
-    // so the deadlines below are what absorb a loaded runner.
-    // `jump: true` every tick, not just the one that clears a ledge: the
-    // deterministic seed-0 test world has incidental terrain (a tree, a
-    // one-block rise) within a few blocks of spawn in every direction, found
-    // by trying all four and the diagonal and measuring where the walker
-    // actually stopped. `step()` only reads `jump` while `on_ground`, so this
-    // is a continuous hop rather than a held key doing nothing after the
-    // first press, and it does not change the arithmetic below: horizontal
-    // velocity is set from `move_axes` every tick regardless of whether the
-    // player is airborne (`physics.rs` sets `velocity.x`/`velocity.z` before
-    // touching Y), so a hop costs no forward distance, only the chance to
-    // clear what would otherwise block it.
+    // Where the walker stands before its first step, in the server's own words:
+    // `Effect::SelfState` is sent to every client every tick (`headless.rs`,
+    // `flush_effects`), and a player with no input is not stepped at all.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let start = loop {
+        if let Some((_, pos)) = newest_self_state(&mut walker) {
+            break pos;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the server never told the walker where it stands"
+        );
+        assert!(
+            !walker.is_closed(),
+            "the server closed the walker's connection"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+
+    // One of them walks: `STEPS` numbered inputs, the way a real client sends
+    // them since block 2.13, paced at the tick (`cubara_sim::TICK_DT`, 60/s) and
+    // scheduled against the walk's own start rather than one `sleep(tick)` per
+    // input, so per-sleep drift cannot compound. Numbered from 1, as a real
+    // client numbers them: an ack of 0 means "nothing applied yet"
+    // (`Session::last_seq`).
+    //
+    // **And never more than `MAX_QUEUED_INPUTS` ahead of the server's ack**
+    // (#546). The server applies one input per client per tick and keeps at
+    // most that many waiting; past that it discards the oldest and acks them as
+    // passed, by design (`headless.rs`, `MAX_QUEUED_INPUTS`). Pacing alone does
+    // not keep a walk under it: a server process that is not scheduled for more
+    // than eight ticks finds nine or more inputs waiting at its next poll, and a
+    // client that wakes late sends its backlog at once. On macOS CI the walker
+    // ended where this walk is after 102 and after 99 of its 120 steps while the
+    // ack said 120, and the test blamed the relay; stopping either process for
+    // 450 ms mid-walk drops 19 to 21 inputs the same way. Within the window the
+    // queue can never hold more than it keeps, so here an acked input is an
+    // applied one however either process is scheduled: a stall only makes the
+    // walk take longer.
+    //
+    // `jump: true` every tick, not just the one that clears a ledge: the land at
+    // the start place is not flat (today a one-block rise stands half a block in
+    // front of spawn), and `step()` only reads `jump` while `on_ground`, so this
+    // is a continuous hop rather than a held key doing nothing after the first
+    // press. Horizontal velocity is set from `move_axes` every tick whether or
+    // not the player is airborne (`physics.rs`), so a hop costs no forward
+    // distance; walking into the face of a rise does, until a hop clears it.
+    const STEPS: u64 = 120;
     let forward = InputFrame {
         move_axes: [0.0, 0.0, 1.0],
         jump: true,
         ..InputFrame::default()
     };
+    let window = MAX_QUEUED_INPUTS as u64;
     let tick = Duration::from_secs_f64(f64::from(cubara_sim::TICK_DT));
-    // Scheduled against the burst's own start time rather than accumulated
-    // from one `sleep(tick)` per iteration: a sleep that overshoots by a
-    // fraction of a millisecond is unremarkable on its own, but 120 of them
-    // compound into whole extra ticks of drift, which is exactly the kind of
-    // timing dependence this test is being rewritten to remove.
-    let burst_start = Instant::now();
-    for seq in 0..120 {
-        walker.send(ClientMessage::Input {
-            seq,
-            frame: forward,
-        });
-        let target = burst_start + tick * (seq as u32 + 1);
-        let now = Instant::now();
-        if target > now {
-            std::thread::sleep(target - now);
+    let walk_start = Instant::now();
+    // Input `n` is due `n - 1` ticks into the walk.
+    let due = |n: u64| walk_start + tick * (n - 1) as u32;
+    let (mut sent, mut acked, mut walked_to) = (0u64, 0u64, start);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some((seq, pos)) = newest_self_state(&mut walker) {
+            (acked, walked_to) = (seq, pos);
         }
-    }
-
-    // Before measuring distance: wait for the server's own word that it
-    // applied every input. `Effect::SelfState.seq` is the last input id the
-    // server had applied when that state was produced
-    // (`headless.rs:656-658`), and it is sent to the walker every tick
-    // regardless of whether a new input arrived that tick. If it never
-    // reaches 119, the real defect is inputs lost on the way to the server --
-    // name that instead of reporting a short distance, which would look like
-    // the same failure for a different reason.
-    let mut last_acked_seq: Option<u64> = None;
-    let ack_deadline = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < ack_deadline && last_acked_seq != Some(119) {
-        for msg in walker.poll() {
-            if let ServerMessage::Effects(effects) = msg {
-                for e in effects {
-                    if let Effect::SelfState { seq, .. } = e {
-                        last_acked_seq = Some(last_acked_seq.map_or(seq, |s| s.max(seq)));
-                    }
-                }
-            }
-        }
-        if last_acked_seq == Some(119) {
+        if acked >= STEPS {
             break;
         }
+        while sent < STEPS && sent - acked < window && Instant::now() >= due(sent + 1) {
+            sent += 1;
+            walker.send(ClientMessage::Input {
+                seq: sent,
+                frame: forward,
+            });
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the server applied {acked} of {STEPS} inputs in 20 s ({sent} sent) -- \
+             inputs were lost on the way to the server, which is a different bug \
+             than the watcher not being told"
+        );
         assert!(
             !walker.is_closed(),
             "the server closed the walker's connection"
         );
-        std::thread::sleep(Duration::from_millis(20));
+        // Until the next input is due, or a moment while the ack is awaited.
+        let wait = if sent < STEPS {
+            due(sent + 1).saturating_duration_since(Instant::now())
+        } else {
+            Duration::ZERO
+        };
+        std::thread::sleep(wait.max(Duration::from_millis(1)));
     }
-    assert_eq!(
-        last_acked_seq,
-        Some(119),
-        "the server never acked all 120 inputs (last acked seq: {last_acked_seq:?}) -- \
-         inputs were lost, which is a different bug than the watcher not being told"
+
+    // The walk itself, before anything about the relay: 120 ticks at
+    // WALK_SPEED = 5 blocks/s and 60 ticks/s is 10 blocks of input, less the
+    // ticks the walker spends against the face of a rise (today eight, 0.63
+    // blocks). Every one of the 120 was applied (the window above), so a short
+    // walk here is the land or the simulation, and names itself rather than
+    // being read as a relay defect further down.
+    let walked = (walked_to.x.to_f64() - start.x.to_f64()).abs()
+        + (walked_to.z.to_f64() - start.z.to_f64()).abs();
+    assert!(
+        walked >= 8.0,
+        "the server acked all {STEPS} inputs, none of them can have been discarded \
+         (the walker never ran more than the queue ahead), and it moved the walker \
+         only {walked:.2} blocks, from {:?} to {:?}: the land at the start place \
+         stops it, or an applied input did not move it -- not a relay defect",
+        start.to_f64(),
+        walked_to.to_f64()
     );
 
-    // The distance follows from the inputs the server just told us it applied,
-    // not from a margin that happens to clear whatever a burst lets through:
-    // 120 ticks at WALK_SPEED = 5 blocks/s and 60 ticks/s is 120 / 60 * 5 = 10
-    // blocks. `moved >= 8.0` leaves slack only for the watcher's first
-    // `PlayerMoved` sighting arriving a few ticks into the walk, not for
-    // scheduler timing -- a result between 2 and 8 is a bug (inputs applied
-    // but the movement not relayed in full), not a pass.
-    //
-    // The watcher assembles what it was told, exactly as a real client does --
-    // through `OtherPlayers`, not by reading the messages by hand, so this
-    // covers the client-side half as well as the wire.
+    // **The relay.** The watcher assembles what it was told exactly as a real
+    // client does -- through `OtherPlayers`, not by reading the messages by
+    // hand, so this covers the client-side half as well as the wire -- and must
+    // end up drawing the walker at exactly the position the server reported to
+    // the walker after its last input: the same fixed-point position, not
+    // "somewhere far enough". That position was published to every watcher in
+    // the same tick it was reached (`tick_world` runs before `flush_effects`),
+    // so the deadline only covers the socket.
+    let want = walked_to.to_f64();
+    let walker_drawn = |others: &OtherPlayers| {
+        others
+            .drawn(1.0)
+            .into_iter()
+            .find(|(who, _)| *who == walker_id)
+            .map(|(_, p)| p.pos)
+    };
     let mut others = OtherPlayers::new();
     let mut first: Option<[f64; 3]> = None;
     let deadline = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < deadline {
+    let now = loop {
         for msg in watcher.poll() {
             if let ServerMessage::Effects(effects) = msg {
                 for e in effects {
@@ -510,7 +568,7 @@ fn two_clients_see_each_other_move() {
                             );
                             others.moved(who, pos, yaw, pitch);
                             if first.is_none() {
-                                first = others.drawn(1.0).first().map(|(_, p)| p.pos);
+                                first = walker_drawn(&others);
                             }
                         }
                         Effect::PlayerGone(who) => others.gone(who),
@@ -519,24 +577,34 @@ fn two_clients_see_each_other_move() {
                 }
             }
         }
-        // Enough movement to be sure it is the full walk, not a first sighting.
-        if let (Some(start), Some((_, now))) = (first, others.drawn(1.0).first().copied()) {
-            let moved = (now.pos[0] - start[0]).abs() + (now.pos[2] - start[2]).abs();
-            if moved >= 8.0 {
-                let _ = std::fs::remove_dir_all(&world);
-                return;
-            }
+        let now = walker_drawn(&others);
+        if now == Some(want) || Instant::now() >= deadline {
+            break now;
         }
+        assert!(
+            !watcher.is_closed(),
+            "the server closed the watcher's connection"
+        );
         std::thread::sleep(Duration::from_millis(20));
-    }
+    };
 
-    let seen = others.drawn(1.0);
+    let known = others.len();
     let _ = std::fs::remove_dir_all(&world);
-    panic!(
-        "the watcher never saw the walker move the full ~10 blocks (all 120 inputs \
-         were acked, so this is a movement-relay defect, not a lost input). \
-         Players it knows about: {}, first seen at {first:?}, now {:?}",
-        seen.len(),
-        seen.first().map(|(_, p)| p.pos)
+    assert_eq!(
+        now,
+        Some(want),
+        "the watcher was never told the walker is where the server says it walked \
+         to. Every input was applied, so this is a movement-relay defect. Players \
+         it knows about: {known}, walker first seen at {first:?}"
+    );
+    // And it saw the walk, not a figure appearing at its end: the first place it
+    // was told about is most of the walk away from the last. Not the full 10:
+    // the first sighting can come a few ticks into the walk.
+    let first = first.expect("seen at the end, so seen first");
+    let moved = (want[0] - first[0]).abs() + (want[2] - first[2]).abs();
+    assert!(
+        moved >= 8.0,
+        "the watcher only saw the last {moved:.2} blocks of the walk: first told \
+         about the walker at {first:?}, which ended at {want:?}"
     );
 }

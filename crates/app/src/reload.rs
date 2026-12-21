@@ -59,6 +59,8 @@ use cubara_world::node::{self, NodeKey};
 
 use crate::flight::{pixel_ray, save, shows_nothing, surface_hit, Flight, Streamed, TOLERANCE};
 use crate::frame_work::FrameWork;
+#[cfg(test)]
+use crate::streaming::BlockBox;
 use crate::streaming::VERTICAL_LOD_SQUASH;
 
 /// The bands a finished frame's land is split into: voxel levels 0 to 3,
@@ -399,6 +401,11 @@ pub struct Row {
     /// ([`changed_pixels`]); `None` for the first frame, and when not
     /// probed.
     pub changed: Option<u32>,
+    /// The far terrain's hole and the box the voxels want, in blocks
+    /// (`NodeStreaming::far_boxes`): what `ReloadReport::hole_fell_back`
+    /// holds from frame to frame.
+    #[cfg(test)]
+    pub boxes: (BlockBox, BlockBox),
 }
 
 /// What to measure: [`Flight`]'s eye, look, size, pace and quality, and how
@@ -437,7 +444,32 @@ pub struct ReloadReport {
 /// second is a freeze a player sees.
 pub const STALL: Duration = Duration::from_millis(100);
 
+/// Whether the box `hole` holds all of `before` that lies in `want` (boxes
+/// in blocks, `max` exclusive): none of the ground `before` held is let go
+/// of but what the box itself moved off.
+#[cfg(test)]
+fn holds(hole: BlockBox, before: BlockBox, want: BlockBox) -> bool {
+    let lo = [0, 1, 2].map(|a| before.0[a].max(want.0[a]));
+    let hi = [0, 1, 2].map(|a| before.1[a].min(want.1[a]));
+    (0..3).any(|a| lo[a] >= hi[a]) || (0..3).all(|a| hole.0[a] <= lo[a] && hi[a] <= hole.1[a])
+}
+
 impl ReloadReport {
+    /// **The frames whose far hole let go of ground the frame before held**
+    /// but for ground the box moved off (#465, §9.30 rule 5: the hole is
+    /// never smaller than it was, and never starts over but on a jump):
+    /// each row's hole against the one before it, cut to the row's own box.
+    /// A run's rows begin after its jump, so in none may it. Their times, in
+    /// seconds after the jump.
+    #[cfg(test)]
+    pub fn hole_fell_back(&self) -> Vec<f32> {
+        self.rows
+            .windows(2)
+            .filter(|w| !holds(w[1].boxes.0, w[0].boxes.0, w[1].boxes.1))
+            .map(|w| w[1].t)
+            .collect()
+    }
+
     /// The frames showing the owner's symptom ([`outside_in`]).
     pub fn outside_in_frames(&self) -> usize {
         self.rows
@@ -807,8 +839,9 @@ type EachFrame<'a> = dyn FnMut(f32, &Frame, &mut Streamed) + 'a;
 
 /// **The jump back**: draw `home` frame by frame, paced like a display, in
 /// real time -- the mesh workers get exactly the time a player's would --
-/// until nothing is left to load (or `patience` has gone by), and hand every
-/// frame to `each`. Returns whether it settled, and every frame's work.
+/// until nothing is left to load and the eye stands where it ends
+/// (`eye_at(f32::MAX)`), or `patience` has gone by, and hand every frame to
+/// `each`. Returns whether it settled, and every frame's work.
 /// `None` if a frame could not be read back.
 fn follow_jump(
     s: &mut Streamed,
@@ -822,6 +855,7 @@ fn follow_jump(
     let mut next_frame = start;
     let mut frame_work = Vec::new();
     let mut settled = false;
+    let end = eye_at(f32::MAX);
     // The real-time clock, as in the flight's live pass: a detail swap
     // slides by the time each frame really took (#380 decision 4).
     let mut last_t = 0.0f32;
@@ -838,7 +872,10 @@ fn follow_jump(
         if settled {
             break;
         }
-        settled = s.settled();
+        // An eye still on its way is not at rest, however little is left to
+        // load: the near blocks go in so early that a walk outlasts the
+        // loading, and a run that ended on it has no frame of its end.
+        settled = s.settled() && eye_at(t) == end;
         if start.elapsed() > patience {
             log::warn!("reload: nothing settled in {patience:?}");
             break;
@@ -870,6 +907,8 @@ fn row_of(t: f32, shares: [BandShare; BANDS], left: BandShare, s: &Streamed, eye
         near_veiled: s.nodes.veiled_near(eye, NEAR_CHUNKS),
         overlap: None,
         changed: None,
+        #[cfg(test)]
+        boxes: s.nodes.far_boxes(),
     }
 }
 
@@ -1377,6 +1416,7 @@ mod tests {
             near_veiled: 0,
             overlap: None,
             changed: None,
+            boxes: (([0.0; 3], [0.0; 3]), ([0.0; 3], [0.0; 3])),
         }
     }
 
@@ -1438,6 +1478,52 @@ mod tests {
         let now = [LAND, near, LAND, off].concat();
         assert_eq!(changed_pixels(&before, &now), 2);
         assert_eq!(changed_pixels(&before, &before), 0);
+    }
+
+    /// **A hole that starts over without a jump is found, and nothing
+    /// else is** ([`ReloadReport::hole_fell_back`], §9.30 rule 5): a hole
+    /// that grows, and one cut back with a box that moved on, let go of
+    /// nothing; a hole that starts over round a camera that walked out of
+    /// it -- the rule §9.30 measured and turned down -- does, in that frame.
+    #[test]
+    fn a_hole_that_starts_over_without_a_jump_is_found() {
+        let frame = |t: f32, hole: BlockBox, want: BlockBox| Row {
+            boxes: (hole, want),
+            ..row(t, [BandShare::default(); BANDS], 0)
+        };
+        let report = |rows: Vec<Row>| ReloadReport {
+            away: 1500.0,
+            rows,
+            settled: true,
+            end_differs: None,
+            frame_work: Vec::new(),
+        };
+        let want = ([-1024.0, -1024.0, -1024.0], [1024.0, 1024.0, 1024.0]);
+        // The box moves on by a coarsest node along x.
+        let moved = ([-896.0, -1024.0, -1024.0], [1152.0, 1024.0, 1024.0]);
+        let first = ([-32.0, -16.0, -32.0], [32.0, 16.0, 32.0]);
+        let grown = ([-96.0, -32.0, -64.0], [96.0, 48.0, 64.0]);
+        // Grown out to the box's side, then cut back with the box.
+        let wide = ([-1024.0, -32.0, -64.0], [96.0, 48.0, 64.0]);
+        let cut = ([-896.0, -32.0, -64.0], [96.0, 48.0, 64.0]);
+        let kept = report(vec![
+            frame(0.0, first, want),
+            frame(0.1, first, want),
+            frame(0.2, grown, want),
+            frame(0.3, wide, want),
+            frame(0.4, cut, moved),
+            frame(0.5, moved, moved),
+        ]);
+        assert_eq!(kept.hole_fell_back(), Vec::<f32>::new());
+        // Started over round the camera, 96 blocks on along x.
+        let over = ([64.0, -16.0, -32.0], [128.0, 16.0, 32.0]);
+        let restarted = report(vec![
+            frame(0.0, first, want),
+            frame(0.1, grown, want),
+            frame(0.2, over, want),
+            frame(0.3, over, want),
+        ]);
+        assert_eq!(restarted.hole_fell_back(), vec![0.2]);
     }
 
     /// **The report's overlap and last step** ([`ReloadReport::overlap_frames`],
@@ -1790,24 +1876,32 @@ mod tests {
         assert_overlap_no_worse_than_5km(&report);
     }
 
-    /// **A player who walks on while the box opens** (#465): the
-    /// jump back at 1,500 blocks, then the eye goes on along the look at
-    /// twice the flight's speed for six seconds (chosen, not derived:
-    /// 288 blocks, far past where the hole of a fresh opening reaches).
-    /// The hole is not moved to a camera that moves on: a rule that did so
-    /// (restarting it once the frontier's box showed more of the ground
-    /// round the camera) left nodes veiled within [`NEAR_CHUNKS`] chunks of
-    /// the eye for 8 to 9.6 s, to the end of the opening, where without it
-    /// the last was at 5.0 to 6.4 s (section 9.30). The last such frame is
-    /// printed and bound to end a second before the opening does. Needs a
-    /// GPU.
+    /// **A player who walks on while the box opens keeps the hole he has**
+    /// (#465): the jump back at 1,500 blocks, then the eye goes on along
+    /// the look at twice the flight's speed for six seconds (chosen, not
+    /// derived: 288 blocks, far past where the hole of a fresh opening
+    /// reaches). The hole is not moved to a camera that moves on: a rule
+    /// that did so (restarting it once the frontier's box showed more of
+    /// the ground round the camera) left nodes veiled within
+    /// [`NEAR_CHUNKS`] chunks of the eye for 8 to 9.6 s, to the end of the
+    /// opening (section 9.30).
+    ///
+    /// **Held to the rule, not to a time**: in no frame does the hole let
+    /// go of ground the frame before held but what the box moved off
+    /// ([`ReloadReport::hole_fell_back`]). Until 2026-12-21 this test held
+    /// the last frame with a node veiled near the eye to a second before
+    /// the opening ended. When they are drawn is a matter of which nodes
+    /// the search reaches last, on any rule and at any speed -- on the M3
+    /// the last veiled near the eye were drawn 0.28 s before the opening
+    /// ended without a restart, and 0.23 s with one -- so the times are
+    /// printed only. Needs a GPU.
     #[test]
-    fn a_camera_that_walks_on_after_a_jump_is_not_left_behind_a_veil() {
+    fn a_camera_that_walks_on_after_a_jump_keeps_the_hole_it_has() {
         // Seconds of walking: chosen, not derived.
         const WALK: f32 = 6.0;
         // First, so it drops last -- after the device it protects (#475).
         let _gpu = crate::gpu_lifecycle::lock();
-        let name = "a_camera_that_walks_on_after_a_jump_is_not_left_behind_a_veil";
+        let name = "a_camera_that_walks_on_after_a_jump_keeps_the_hole_it_has";
         let threads = crate::threads::ThreadBudget::of_this_machine();
         let reload = jump_back(1500.0);
         let (home, look) = (reload.flight.start, reload.flight.look);
@@ -1856,10 +1950,13 @@ mod tests {
             "nodes veiled within {NEAR_CHUNKS} chunks of the eye: at most {most:?}, the last \
              frame at {last_near:?} s, the box opening until {opened:?} s"
         );
-        let (last_near, opened) = (last_near.unwrap_or(0.0), opened.expect("the box opened"));
+        let fell_back = report.hole_fell_back();
         assert!(
-            last_near + 1.0 < opened,
-            "nodes round the eye stayed veiled to {last_near} s, the box opened until {opened} s"
+            fell_back.is_empty(),
+            "the far hole let go of ground it held in {} frames, the first at {:.2} s: it \
+             started over without a jump",
+            fell_back.len(),
+            fell_back.first().copied().unwrap_or_default()
         );
     }
 
@@ -1869,7 +1966,12 @@ mod tests {
     /// At this machine's own speed the far terrain has the old box's ground
     /// drawn before the voxels' first answer lets its nodes go, so only a
     /// slow far worker shows that the nodes must wait for it
-    /// (`NodeStreaming::hand_over`). Minutes.
+    /// (`NodeStreaming::hand_over`).
+    ///
+    /// Bounded in how often the far terrain stands in front of drawn voxels
+    /// as at normal speed: without that bound it passed with 2,012 of 3,488
+    /// frames wrong, the last 33.5 s after the jump, for the late covers of
+    /// veiled nodes (#465, 2026-12-21). Minutes.
     #[test]
     #[ignore = "a slow machine's short jump back, minutes: cargo test --release -p cubara a_slow_machine_short_jump -- --ignored --nocapture"]
     fn a_slow_machine_short_jump_back_leaves_no_hole_in_the_far_band() {
@@ -1883,6 +1985,7 @@ mod tests {
         };
         assert_no_hole_in_the_far_band(&report);
         assert_opened_from_the_camera(&report);
+        assert_overlap_no_worse_than_5km(&report);
     }
 
     /// **No worse than the 5 km jump's** (#465): the share of the frames

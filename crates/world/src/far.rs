@@ -179,12 +179,17 @@ pub fn surface_bounds() -> (f64, f64) {
 }
 
 /// The box bound of a patch from the maps, **never making a region**
-/// ([`crate::map::maps::Maps::surface_bound_known`]): the ground of its square
-/// at its lowest (a pit floor included, [`WorldGen::column_top_range`]'s own
-/// allowance) to its highest, in blocks, the top face one above. `None` for a
+/// ([`crate::map::maps::Maps::surface_bound_known`]): the lowest and the
+/// highest the patch draws, in blocks -- the ground of its square at its
+/// lowest, a pit's floor under it included ([`WorldGen::column_top_range`]'s
+/// own allowance), to its highest, the top face one above. `None` for a
 /// patch whose regions are not all made: the selection then uses the whole
 /// range, as it does for an error it does not know. For
 /// [`select_walk_bounded`].
+///
+/// **Never above what the patch draws**: the walk leaves a patch out when
+/// its box lies wholly inside the voxels' hole, and ground of it under the
+/// hole's floor is then drawn by nobody (`a_patchs_box_holds_all_it_draws`).
 pub fn maps_bound(gen: &WorldGen) -> impl Fn(PatchKey) -> Bound + '_ {
     move |key| {
         let [ox, oz] = key.origin();
@@ -193,20 +198,30 @@ pub fn maps_bound(gen: &WorldGen) -> impl Fn(PatchKey) -> Bound + '_ {
             [ox as i32, oz as i32],
             [(ox + last) as i32, (oz + last) as i32],
         )?;
-        // How far under its surface a pit can take a column's top.
-        let pit = (WorldGen::surface_range().0 - WorldGen::column_top_range().0) as f64;
-        let blocks = |v: i32, up: i32| (crate::SEA_LEVEL + v.div_euclid(256) + up) as f64;
+        let blocks = |v: i32| f64::from(crate::SEA_LEVEL + v.div_euclid(256));
         // **What the patch draws, not what lies under it.** A wet quad is
         // drawn at its water and no ground of it at all ([`standing`]), so
         // over the sea the lowest the patch draws is the water's surface,
         // not the floor (down to `SEA_FLOOR_MIN`): with the floor in the
         // box no patch over the sea ever lay inside the voxels' hole, and
-        // the far water was drawn twice under it, a dark rectangle. A dry
-        // column pitted under the sea is wet, so drawn at the water too.
+        // the far water was drawn twice under it, a dark rectangle.
         // Every water today stands at the sea level; basins with their own
         // level (#353) must feed this number.
-        let lowest_water = f64::from(crate::SEA_LEVEL - 1);
-        Some(((blocks(lo, 0) + pit).max(lowest_water), blocks(hi, 2)))
+        let water = f64::from(crate::SEA_LEVEL - 1);
+        // How far under its surface a pit can take a column's top. Taken off
+        // the lowest *dry* ground, which stands at the water or over it: a
+        // pit in it goes on down past the sea level, sealed and dry (its
+        // floor 57 blocks under the sea, 500 blocks from the start).
+        let pit = f64::from(WorldGen::surface_range().0 - WorldGen::column_top_range().0);
+        let highest = blocks(hi) + 2.0;
+        // No ground over the sea level anywhere (the maps' nodes stand at 0
+        // at sea): water, whatever is under it.
+        let lowest = if hi <= 0 {
+            water
+        } else {
+            blocks(lo).max(water) - pit
+        };
+        Some((lowest, highest))
     }
 }
 
@@ -1828,22 +1843,13 @@ pub(crate) mod tests {
         assert!(map.contains_key(&(1024, 1024)), "a gap where the rings end");
     }
 
-    /// **A far patch over the sea is drawn at the water, not at the floor**
-    /// (it draws no ground, [`standing`]), so the box it is measured by to
-    /// the voxels' hole reaches down to the water, not to the deepest floor
-    /// the maps allow. With the floor in the box, no patch over the sea ever
-    /// lay inside the hole and the far water was drawn twice under the
-    /// voxels: a dark rectangle in the sea. An eye 60 blocks above the sea,
-    /// 500 blocks off a coast, with the voxels' box round it: no patch whose
-    /// square lies inside the hole's ground may be selected.
-    #[test]
-    fn far_water_inside_the_hole_is_not_drawn() {
-        let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
+    /// Out to sea from the shore, away from the origin, until a square of
+    /// 4,096 round the place is sea on a 256 grid, and so lies 2,000 off any
+    /// coast.
+    fn open_sea(gen: &WorldGen) -> [i32; 2] {
         let (cx, cz) = gen.shore_chunk();
         let shore = [cx * 16, cz * 16];
         let sea = |x: i32, z: i32| gen.maps().land_field(x as f64, z as f64).0 < 0.0;
-        // Out to sea from the shore, away from the origin, until a square of
-        // 4,096 round the eye is sea on a 256 grid, and so lies 2,000 off any coast.
         let (sx, sz) = (f64::from(shore[0]), f64::from(shore[1]));
         let len = (sx * sx + sz * sz).sqrt().max(1.0);
         let dir = [f64::from(shore[0]) / len, f64::from(shore[1]) / len];
@@ -1862,7 +1868,21 @@ pub(crate) mod tests {
                 break;
             }
         }
-        let eye = eye.expect("open sea within 100 km of the shore");
+        eye.expect("open sea within 100 km of the shore")
+    }
+
+    /// **A far patch over the sea is drawn at the water, not at the floor**
+    /// (it draws no ground, [`standing`]), so the box it is measured by to
+    /// the voxels' hole reaches down to the water, not to the deepest floor
+    /// the maps allow. With the floor in the box, no patch over the sea ever
+    /// lay inside the hole and the far water was drawn twice under the
+    /// voxels: a dark rectangle in the sea. An eye 60 blocks above the sea,
+    /// 500 blocks off a coast, with the voxels' box round it: no patch whose
+    /// square lies inside the hole's ground may be selected.
+    #[test]
+    fn far_water_inside_the_hole_is_not_drawn() {
+        let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
+        let eye = open_sea(&gen);
         let sea_y = f64::from(crate::SEA_LEVEL);
         let hole = Hole {
             min: [
@@ -1906,6 +1926,154 @@ pub(crate) mod tests {
         assert!(!sel.patches.is_empty());
         let bad: Vec<_> = sel.patches.iter().filter(|k| inside(k)).collect();
         assert!(bad.is_empty(), "patches over the hole's ground: {bad:?}");
+    }
+
+    /// The bound of `key` ([`maps_bound`]) with the regions it reads made
+    /// first, as the far workers do.
+    fn made_bound(gen: &WorldGen, key: PatchKey) -> (f64, f64) {
+        let [ox, oz] = key.origin();
+        let last = key.size() - 1;
+        gen.maps().surface_bound(
+            [ox as i32, oz as i32],
+            [(ox + last) as i32, (oz + last) as i32],
+        );
+        maps_bound(gen)(key).expect("its regions are made")
+    }
+
+    /// The lowest foot and the highest top of what `patch` draws, skirts
+    /// left out.
+    fn drawn_range(patch: &PatchHeights) -> (i32, i32) {
+        patch
+            .faces
+            .iter()
+            .fold((i32::MAX, i32::MIN), |(lo, hi), f| {
+                (lo.min(f.top - f.rise as i32), hi.max(f.top))
+            })
+    }
+
+    /// **A patch's box holds all it draws** ([`maps_bound`]): what the walk
+    /// measures to the eye and to the voxels' hole. The pit allowance was
+    /// added to the lowest ground where it is to be taken off (#537), so a
+    /// box started 256 blocks *over* its lowest ground, often over its own
+    /// top; and a dry pit under the sea level was taken for water. The
+    /// patches of the finest level and the two above it round the default
+    /// world's start -- coast, lowland, hills -- with what [`generate`]
+    /// draws there, and the patches over six pits.
+    #[test]
+    fn a_patchs_box_holds_all_it_draws() {
+        let gen = WorldGen::new(crate::World::new().seed());
+        let mut lowest = f64::INFINITY;
+        for (level, side) in [(FINEST_LEVEL, 4), (4, 4), (5, 2)] {
+            for x in -side..side {
+                for z in -side..side {
+                    let key = PatchKey::new(level, x, z);
+                    let (lo, hi) = made_bound(&gen, key);
+                    let (foot, top) = drawn_range(&generate(&gen, key));
+                    assert!(
+                        lo <= f64::from(foot) && f64::from(top) <= hi,
+                        "{key:?} draws {foot} to {top}, its box is {lo} to {hi}"
+                    );
+                    lowest = lowest.min(lo);
+                }
+            }
+        }
+        // Over a pit: the floor its sky sees, the ground's own lowest.
+        let pits = crate::worldgen::places::pits(&gen, 6);
+        assert!(!pits.is_empty(), "no pits: vacuous");
+        for (x, z) in pits {
+            let c = gen.column(x, z);
+            assert!(c.top < c.surface, "({x}, {z}) is no pit");
+            let key = PatchKey::containing(FINEST_LEVEL, i64::from(x), i64::from(z));
+            let (lo, _) = made_bound(&gen, key);
+            assert!(
+                lo <= f64::from(c.top),
+                "the pit at ({x}, {z}) has its floor at {}, {key:?} its box from {lo}",
+                c.top
+            );
+            lowest = lowest.min(lo);
+        }
+        // Over the open sea: the water, and neither its floor nor less.
+        let [x, z] = open_sea(&gen).map(i64::from);
+        for key in [FINEST_LEVEL, 4].map(|level| PatchKey::containing(level, x, z)) {
+            let (lo, hi) = made_bound(&gen, key);
+            let (foot, top) = drawn_range(&generate(&gen, key));
+            assert!(
+                lo <= f64::from(foot) && f64::from(top) <= hi && hi - lo < 16.0,
+                "{key:?} draws {foot} to {top}, its box is {lo} to {hi}"
+            );
+        }
+        // Whatever lies under the sea, no box reaches down to its floor.
+        let water = f64::from(crate::SEA_LEVEL - 1);
+        assert!(lowest >= water - 256.0, "{lowest}");
+    }
+
+    /// **Ground under the floor of the voxels' box is the far terrain's**,
+    /// for an eye high over it: the voxels draw nothing there, and the walk
+    /// left the patch out as one wholly inside the box ([`maps_bound`]'s
+    /// sign, above). Seen as ground showing nothing while the box opened
+    /// after a jump -- its floor passes through the ground then at any
+    /// height -- and at rest for an eye a kilometre up, which is this test:
+    /// no patch of the finest level under the box draws anything below its
+    /// floor without a selected patch over it.
+    #[test]
+    fn ground_under_the_floor_of_the_voxels_box_is_selected() {
+        let gen = WorldGen::new(crate::World::new().seed());
+        let ground = f64::from(gen.surface_height(8, 8));
+        let (mut under, mut patches) = (0, 0);
+        for up in [1_040.0, 1_100.0, 1_200.0] {
+            let eye = [8.0, ground + up, 8.0];
+            let center = cubara_voxel::ChunkCoord::from_world_pos(eye.map(|v| v as f32));
+            let (min, max) =
+                crate::node::covered_box_3d(center, crate::node::DEFAULT_RING_SCHEDULE);
+            let hole = Hole {
+                min: min.map(|c| f64::from(c * 16)),
+                max: max.map(|c| f64::from(c * 16)),
+            };
+            let size = PatchKey::new(FINEST_LEVEL, 0, 0).size();
+            let squares = |a: usize| {
+                (hole.min[a] as i64).div_euclid(size)..(hole.max[a] as i64).div_euclid(size)
+            };
+            let keys: Vec<PatchKey> = squares(0)
+                .flat_map(|x| {
+                    squares(2).map(move |z| PatchKey::new(FINEST_LEVEL, x as i32, z as i32))
+                })
+                .collect();
+            for &k in &keys {
+                made_bound(&gen, k);
+            }
+            let selected: std::collections::HashSet<PatchKey> = select_walk_bounded(
+                &FarView {
+                    hole: Some(hole),
+                    ..view(eye, 20_000.0)
+                },
+                |_| None,
+                maps_bound(&gen),
+            )
+            .patches
+            .into_iter()
+            .collect();
+            for &k in &keys {
+                patches += 1;
+                let (foot, _) = drawn_range(&generate(&gen, k));
+                if f64::from(foot) >= hole.min[1] {
+                    continue;
+                }
+                under += 1;
+                let [ox, oz] = k.origin();
+                assert!(
+                    (FINEST_LEVEL..=root_level_for(20_000.0))
+                        .any(|l| selected.contains(&PatchKey::containing(l, ox, oz))),
+                    "an eye {up} up: {k:?} draws ground at {foot}, under the box's floor {}, \
+                     and no patch over it is selected",
+                    hole.min[1]
+                );
+            }
+        }
+        assert!(
+            under > 20 && under < patches,
+            "{under} of {patches} patches reach under the floor: the floors do not pass \
+             through the ground"
+        );
     }
 
     /// **The far terrain's finest quad is the voxel rings' coarsest cell**,

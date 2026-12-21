@@ -3347,12 +3347,17 @@ impl NodeStreaming {
     /// frame is land still loading (issue #398 decision 1, share (b)),
     /// whichever list the node is or is not in yet.
     pub fn far_strip(&self) -> Option<(BlockBox, BlockBox)> {
-        (self.far_hole != self.far_want).then(|| {
-            let blocks = |(min, max): ([i32; 3], [i32; 3])| {
-                (min.map(|c| (c * 16) as f32), max.map(|c| (c * 16) as f32))
-            };
-            (blocks(self.far_hole), blocks(self.far_want))
-        })
+        (self.far_hole != self.far_want).then(|| self.far_boxes())
+    }
+
+    /// The far terrain's hole and the box the voxels want, in blocks
+    /// ([`voxel_box`](Self::voxel_box)), equal or not -- for a
+    /// measurement's log (`crate::reload`).
+    pub fn far_boxes(&self) -> (BlockBox, BlockBox) {
+        let blocks = |(min, max): ([i32; 3], [i32; 3])| {
+            (min.map(|c| (c * 16) as f32), max.map(|c| (c * 16) as f32))
+        };
+        (blocks(self.far_hole), blocks(self.far_want))
     }
 }
 
