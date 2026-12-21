@@ -794,7 +794,22 @@ pub struct WorldGen {
 struct Scratch {
     pool: std::sync::Mutex<Vec<hydro::Near>>,
     queries: std::sync::atomic::AtomicU64,
+    /// The river lines of the last [`LONE_SQUARES`] squares a column was asked
+    /// alone in, the newest last ([`WorldGen::lone_rivers`]).
+    squares: std::sync::Mutex<Vec<([i32; 2], std::sync::Arc<river_ground::Rivers>)>>,
 }
+
+/// The side, in columns, of the square whose river lines a column asked alone
+/// is read from ([`WorldGen::lone_rivers`]). *Chosen:* a block the physics or a
+/// raycast asks reads its own column, its four neighbours and the trees of the
+/// nine chunk columns round it, some 48 blocks across: at most four squares of
+/// 64, wherever it falls.
+const LONE_SQUARE: i32 = 64;
+
+/// How many of those squares the scratch keeps. *Chosen:* the four round each
+/// of four players; a square with a river in reach keeps some 100 KB (its 4,096
+/// columns' memo), so 16 are under 2 MB.
+const LONE_SQUARES: usize = 16;
 
 /// The widest far quad whose patch is read from a tile of the lattice
 /// ([`WorldGen::lod`]). **Chosen**, from `what_a_far_patch_reads`: wider, a
@@ -1104,16 +1119,7 @@ impl WorldGen {
         } else if plane < 0 {
             None
         } else {
-            let rivers = self.with_near(|near| {
-                river_ground::Rivers::over(
-                    &self.maps,
-                    near,
-                    [x, z],
-                    [x, z],
-                    f64::from(plane) / 256.0,
-                )
-            });
-            rivers.column(x, z, plane)
+            self.lone_rivers(x, z).column(x, z, plane)
         };
         if let Some(b) = river {
             if let Some((top, fill)) = b.water {
@@ -1131,6 +1137,63 @@ impl WorldGen {
             };
         }
         Ground::of_surface(SEA_LEVEL + plane.div_euclid(256))
+    }
+
+    /// **The river lines a column asked alone is read from**: those of the
+    /// [`LONE_SQUARE`]-wide square that holds `(x, z)`, kept in the scratch for
+    /// the next column asked in it. The physics asks a few dozen columns round a
+    /// player each tick, and each would otherwise ask the lines over 529 blocks
+    /// across for itself (some 70 to 100 us beside a river, 2026-12-21). A
+    /// column is the same read from any area that holds it -- the lines are
+    /// asked a square's width and `PAD` round the area, and a tile is the same
+    /// rule over a larger one (`a_lone_column_is_the_one_its_own_lines_give`) --
+    /// so this is a speed, never a result.
+    fn lone_rivers(&self, x: i32, z: i32) -> std::sync::Arc<river_ground::Rivers> {
+        let key = [x.div_euclid(LONE_SQUARE), z.div_euclid(LONE_SQUARE)];
+        let kept = |squares: &mut Vec<([i32; 2], std::sync::Arc<river_ground::Rivers>)>| {
+            let i = squares.iter().rposition(|(k, _)| *k == key)?;
+            let hit = squares.remove(i);
+            let rivers = hit.1.clone();
+            squares.push(hit);
+            Some(rivers)
+        };
+        let squares = || {
+            self.scratch
+                .squares
+                .lock()
+                .expect("the scratch is never held across a panic")
+        };
+        if let Some(rivers) = kept(&mut *squares()) {
+            return rivers;
+        }
+        // Worked out with the lock let go: two threads that miss the same square
+        // at once each work it out, and the same lines either way.
+        let min = [key[0] * LONE_SQUARE, key[1] * LONE_SQUARE];
+        let max = [min[0] + LONE_SQUARE - 1, min[1] + LONE_SQUARE - 1];
+        let rivers = std::sync::Arc::new(self.with_near(|near| {
+            river_ground::Rivers::over(&self.maps, near, min, max, f64::MAX)
+        }));
+        let mut squares = squares();
+        if kept(&mut *squares).is_none() {
+            if squares.len() == LONE_SQUARES {
+                squares.remove(0);
+            }
+            squares.push((key, rivers.clone()));
+        }
+        rivers
+    }
+
+    /// The river column `(x, z)` of lines asked for that column alone, as the
+    /// single-column path asked them before [`lone_rivers`](Self::lone_rivers)
+    /// kept squares: what a test holds a square's column to.
+    #[cfg(test)]
+    fn rivers_of_the_column_alone(&self, x: i32, z: i32) -> Option<river_ground::Blocks> {
+        let plane = self.maps.ground(x, z);
+        if plane < 0 {
+            return None;
+        }
+        self.with_near(|near| river_ground::Rivers::over(&self.maps, near, [x, z], [x, z], f64::MAX))
+            .column(x, z, plane)
     }
 
     /// `f` over a scratch [`hydro::Near`] of the single-column path, taken from
@@ -5483,6 +5546,16 @@ pub(crate) mod tests {
                     places::relief(&gen, mx, mz)
                 );
                 let (ox, oz) = (mx.div_euclid(size) * size, mz.div_euclid(size) * size);
+                // The node's columns and a cell round them from one tile, worked
+                // out once: a column asked alone asks the river lines each time
+                // (a speed, never a result: the tile answers what the lone column
+                // does, `a_tile_and_a_single_column_agree_beside_a_river`).
+                let gen = gen
+                    .tiled(
+                        [ox - step - 1, oz - step - 1],
+                        [ox + size + step, oz + size + step],
+                    )
+                    .remembering();
                 let mut nodes = std::collections::BTreeMap::new();
                 for lz in 0..Chunk::SIZE as i32 {
                     for lx in 0..Chunk::SIZE as i32 {
