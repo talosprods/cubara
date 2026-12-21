@@ -3875,6 +3875,71 @@ pub(crate) mod tests {
         assert!(checked >= 50, "only {checked} river columns asked");
     }
 
+    /// **A lone column is the one its own lines give** (`lone_rivers`): a column
+    /// asked alone is read from the lines of the 64-block square that holds it,
+    /// kept for the next one. Beside a river, on the river's line and across the
+    /// edges of four squares, that column is to the bit the one the lines asked
+    /// for it alone give; and the columns of one square ask the lines once, so
+    /// the physics' blocks round a player do not each ask them.
+    #[test]
+    fn a_lone_column_is_the_one_its_own_lines_give() {
+        let (mut asked, mut wet) = (0, 0);
+        for (name, gen) in worlds() {
+            let Some(line) = places::wide_river(&gen, 1.0, 12) else {
+                eprintln!("{name}: no river 2 across within reach: not checked");
+                continue;
+            };
+            let [px, pz] = [line[0][0].round() as i32, line[0][1].round() as i32];
+            // The line's own columns near its first point, and every third column
+            // of the 49 x 49 round the squares' corner nearest it (within 46 blocks).
+            let mut columns: Vec<(i32, i32)> = line
+                .iter()
+                .map(|p| (p[0].round() as i32, p[1].round() as i32))
+                .filter(|&(x, z)| (x - px).abs() <= 64 && (z - pz).abs() <= 64)
+                .collect();
+            let corner = |v: i32| (v + LONE_SQUARE / 2).div_euclid(LONE_SQUARE) * LONE_SQUARE;
+            let (cx, cz) = (corner(px), corner(pz));
+            for dz in (-24..=24).step_by(3) {
+                for dx in (-24..=24).step_by(3) {
+                    columns.push((cx + dx, cz + dz));
+                }
+            }
+            for &(x, z) in &columns {
+                let plane = gen.maps.ground(x, z);
+                let square = (plane >= 0)
+                    .then(|| gen.lone_rivers(x, z).column(x, z, plane))
+                    .flatten();
+                let alone = gen.rivers_of_the_column_alone(x, z);
+                assert_eq!(square, alone, "{name}: ({x}, {z}), plane {plane}");
+                wet += usize::from(alone.is_some_and(|b| b.water.is_some()));
+            }
+            asked += columns.len();
+
+            // A generator of its own, with no square kept: 256 columns of the
+            // square that holds the line's first point ask the lines once (none
+            // if every one is under the sea, which asks no line).
+            let fresh = WorldGen::with_maps(gen.seed(), gen.maps().clone());
+            let (sx, sz) = (
+                px.div_euclid(LONE_SQUARE) * LONE_SQUARE,
+                pz.div_euclid(LONE_SQUARE) * LONE_SQUARE,
+            );
+            let before = fresh.river_queries();
+            let mut on_land = 0;
+            for k in 0..256 {
+                let (x, z) = (sx + 2 + (k % 16) * 4, sz + 2 + (k / 16) * 4);
+                let _ = fresh.surface_height(x, z);
+                on_land += u64::from(fresh.maps.ground(x, z) >= 0);
+            }
+            assert_eq!(
+                fresh.river_queries() - before,
+                u64::from(on_land > 0),
+                "{name}: the columns of one square ask the lines once ({on_land} on land)"
+            );
+        }
+        eprintln!("{asked} columns asked, {wet} of them wet");
+        assert!(asked >= 300 && wet >= 20, "{asked} columns, {wet} wet");
+    }
+
     /// **The test land has no river**: the pictures on it guard the drawing and
     /// not the land (`test_land.rs`). Along a river of the game's world, the same
     /// seed's test land answers its own frozen height and the sea's water only, a
