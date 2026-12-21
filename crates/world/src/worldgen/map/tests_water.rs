@@ -56,45 +56,53 @@ fn water_hash(region: &Region) -> u64 {
     h
 }
 
-/// `(seed, map level, rx, rz, hash)`: the prototype's water, region by region, on
-/// its own climate (`worldmap dumpw`, `ENGINE=ranges FIXES=1`; hashed as
-/// [`water_hash`] does). The same three places per seed as the pins of the maps
-/// themselves, every map level.
-const PROTOTYPE_PINS: [(u64, usize, i64, i64, u64); 23] = [
+/// `(seed, map level, rx, rz, hash)`: the water, region by region, on the
+/// prototype's climate (hashed as [`water_hash`] does). The same three places per
+/// seed as the pins of the maps themselves, every map level.
+///
+/// Until #353 part 2 all 23 were the prototype's own dump (`worldmap dumpw`,
+/// `ENGINE=ranges FIXES=1`). 21 moved with the water's rules of §12.19 items 5 and
+/// 11 (a wet arm is carried along a line with no water yet, the order of the flow,
+/// the hand-over, the dip), by design, and are the maps' own since: with
+/// `water.rs` as it was before those rules the 23 are the prototype's again. The
+/// two of map level 0 kept theirs: it has no line of a level above, which is where
+/// those rules act.
+const WATER_PINS: [(u64, usize, i64, i64, u64); 23] = [
     (1000, 0, 0, 0, 0x33eabbff4eef6744),
-    (1000, 1, 0, 0, 0xa56cb44eefc9fb3a),
-    (1000, 2, 0, 0, 0x9f18e6eac8c5b715),
-    (1000, 3, 0, 0, 0xc1931beaa10438dc),
+    (1000, 1, 0, 0, 0xd043fb9bf4f139e9),
+    (1000, 2, 0, 0, 0xfc4b5abb0de90e50),
+    (1000, 3, 0, 0, 0xe6a34a98189f05ac),
     (1000, 0, -1, 0, 0xaa7729cc89f870e8),
-    (1000, 1, -1, 0, 0x09f0180f97051fd0),
-    (1000, 2, -1, 1, 0xca470d28a0bd34a5),
-    (1000, 3, -8, 15, 0x0364f684defca485),
-    (1000, 1, 7, 1, 0xf913a07c534b72ce),
-    (1000, 2, 59, 9, 0x2857514b489b8a30),
-    (1000, 3, 473, 77, 0x56f5de791bb6360e),
-    (2000, 2, 0, 0, 0xc2f57d38ba895cce),
-    (2000, 3, 7, 0, 0xb42c159d338e7734),
-    (2000, 2, -2, 2, 0x55bdce6ac6358764),
-    (2000, 3, -16, 23, 0x9f224c02745c0e8d),
-    (2000, 2, 30, 3, 0x3be8f2e63c85021c),
-    (2000, 3, 244, 28, 0x07136123eb8483af),
-    (3000, 2, 0, 0, 0x3c04724aa876b99d),
-    (3000, 3, 0, 0, 0x3d2584367d0c6fe3),
-    (3000, 2, -3, -1, 0xf80695286c7b50db),
-    (3000, 3, -24, -8, 0xe3c7bb37d35b7eff),
-    (3000, 2, 7, 0, 0x2edb3621ffccdcba),
-    (3000, 3, 61, 3, 0xe53479fbcf68f836),
+    (1000, 1, -1, 0, 0x473dce657a1411a1),
+    (1000, 2, -1, 1, 0x8b7e6aca0b75ef7f),
+    (1000, 3, -8, 15, 0x354035d3a5921ee7),
+    (1000, 1, 7, 1, 0xeda9f8cf578574e9),
+    (1000, 2, 59, 9, 0xf246a0b2d2a1dd36),
+    (1000, 3, 473, 77, 0xc6491fe647ba5950),
+    (2000, 2, 0, 0, 0x89249a09dba3d183),
+    (2000, 3, 7, 0, 0xdddfcaf186e9e345),
+    (2000, 2, -2, 2, 0xf1d36a9c865d2248),
+    (2000, 3, -16, 23, 0x1c5dd90f59d695cf),
+    (2000, 2, 30, 3, 0xf6f81d838ca841c3),
+    (2000, 3, 244, 28, 0x60fe199111c32ace),
+    (3000, 2, 0, 0, 0x42a829dcd0b5bd1a),
+    (3000, 3, 0, 0, 0x62561d58c32cee87),
+    (3000, 2, -3, -1, 0x9088f13c4078a1f7),
+    (3000, 3, -24, -8, 0x1bc125e18775b6da),
+    (3000, 2, 7, 0, 0x3cc1e0ac096d5496),
+    (3000, 3, 61, 3, 0x155e094d022c3eaf),
 ];
 
 #[test]
-fn the_water_is_the_prototypes_on_the_prototypes_climate() {
-    // The same numbers as the prototype's, node for node, in 23 regions of three
-    // seeds and all four map levels (levels 0 and 1 of seed 1000 only, for the time), wet or dried up: the accumulation, the dry
-    // land's loss, the hysteresis, the parent's water along its lines, the
-    // order of the arms. (The climate is the prototype's own here, so that a
-    // difference could only be the water's.)
+fn the_water_on_the_prototypes_climate_is_pinned() {
+    // The same numbers, node for node, in 23 regions of three seeds and all four
+    // map levels (levels 0 and 1 of seed 1000 only, for the time), wet or dried
+    // up: the accumulation, the dry land's loss, the hysteresis (no other test
+    // sees it, §12.17), the parent's water along its lines, the order of the arms.
+    // (The climate is the prototype's own here, so that a difference could only
+    // be the water's.)
     let mut moved = Vec::new();
-    for (seed, level, rx, rz, want) in PROTOTYPE_PINS {
+    for (seed, level, rx, rz, want) in WATER_PINS {
         let mut b = ranges(seed).with_prototype_climate();
         let got = water_hash(&b.region(level, rx, rz));
         if got != want {
@@ -107,7 +115,7 @@ fn the_water_is_the_prototypes_on_the_prototypes_climate() {
         moved.is_empty(),
         "{} of {} pins moved:\n{}",
         moved.len(),
-        PROTOTYPE_PINS.len(),
+        WATER_PINS.len(),
         moved.join("\n")
     );
 }

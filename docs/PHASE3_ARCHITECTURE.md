@@ -8152,8 +8152,8 @@ its streams (the widths are the prototype's, PROVISIONAL).
 
 Behind a switch (`Maps::with_lakes`, `RegionBuilder::with_lakes`, `LineEnv::lakes`), off
 everywhere else: switched off the maps are not one bit different (the region pins,
-`PROTOTYPE_PINS` and the rest of `worldgen::map` run unchanged with it off: 46 tests with
-the lake tests). Not in this stretch: the query's lakes, basin levels (`blevel`), the
+the water pins (`WATER_PINS`) and the rest of `worldgen::map` run unchanged with it off:
+46 tests with the lake tests). Not in this stretch: the query's lakes, basin levels (`blevel`), the
 water of a lake. PROVISIONAL (the prototype's, owner question in #353): `LAKE_CHANCE`
 0.10 / 0.05 / 0.03 / 0, `LAKE_RADIUS` 0.09 to 0.22 of a spacing, the outline's wobble.
 
@@ -8283,10 +8283,15 @@ byte (the 11 old tests of `hydro::`, run unchanged). Basin levels
    (`a_wet_line_never_ends_on_dry_land_*`: sea level, a lake's shore (a block or less), the
    next line's start, or dried up). Injected: no carrying (both tests), no flow order
    (round the lake), no hand-over (`rain_makes_rivers`).
-   **The pin moves**: the water of 21 of the 23 regions of `PROTOTYPE_PINS` (the
+   **The pin moves**: the water of 21 of the 23 regions of the water pins (the
    prototype's water on the prototype's climate) is not the prototype's any more, by
-   design: it is not blessed here (old and new hashes in the pull request), the maps'
-   heights and the region pins are untouched. The test now lists every region that moved.
+   design; the maps' heights and the region pins are untouched. Blessed once, in the
+   pull request of this part, which lists the 21 old and new hashes: with `water.rs` as
+   it was before these rules (and nothing else changed) all 23 are the prototype's
+   again, so the rules are all that moved them; the two that kept theirs are of map
+   level 0, which has no line above it. The pins are `WATER_PINS` now
+   (`the_water_on_the_prototypes_climate_is_pinned`, the one test that sees the
+   hysteresis, §12.17), and the test lists every region that moved.
 6. **The outlet's water, the big lake of seed 1000** (radius 2,130 blocks, `lake_levels`
    picture). On level 3, 31 rivers enter it with 45,065 together (the largest 10,403,
    9,677, 6,995, 6,894), two leave: 50,330 and 1,207 (61,041 for the largest after the
