@@ -82,7 +82,10 @@ fn origin_t_sl(seed: u64) -> i32 {
 /// whose origin is polar at sea level (under 0 °C) and the first four whose
 /// origin is tropical (over 22 °C), chosen by rule from the noise, seeds 0 to 3
 /// as they come, and seed 639, the one of 1,000 whose nearest temperate land
-/// lies past the 64 km of land alone (75 km off, from a desert).
+/// lies past the 64 km of land alone (75 km off, from a desert). Seen red with
+/// the climate taken out of the search (the default world starts at humidity
+/// 317), with the reach back at 64 km (seed 639), and with the check of the
+/// column found round the candidate turned round.
 ///
 /// The 1,000 seeds of the issue's line are
 /// `every_spawn_is_temperate_on_1000_seeds` below, run once for the pull request

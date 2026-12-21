@@ -2699,7 +2699,9 @@ mod tests {
     /// default seed's old start was too dry, seed 0's too cold, and seed 677 is
     /// the first whose origin is polar), every point 256 apart within 6 km. Not
     /// vacuous: points of both answers, and land points each of the two early
-    /// questions turned down before the fine ground was asked.
+    /// questions turned down before the fine ground was asked. Seen red with the
+    /// margin at 0 (a temperate point is passed over) and with the last answer
+    /// read at the coarse ground instead of the fine one.
     #[test]
     fn the_candidate_test_gives_the_answer_of_the_fine_ground() {
         let mut counts = [0u32; 4];

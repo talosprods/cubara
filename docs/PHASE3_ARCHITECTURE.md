@@ -8055,9 +8055,9 @@ findings.
    turned land down there.
    **The rings reach 128 km** (`SPAWN_TEMPERATE_REACH`), twice the 64 km of land alone: a
    cold or dry zone can be wider than that. Measured: over 1,000 seeds the nearest
-   temperate land lay within 64 km of the origin for 999 of them and 75 km off for seed
-   639, whose origin is a desert (its start was the nearest land, humidity 16, before the
-   reach was raised).
+   temperate land lay within the rings of 64 km for 999 of them, and on the ring 75 km out
+   for seed 639, whose origin is a desert (its start was the nearest land, humidity 16,
+   before the reach was raised).
    **What it does.** Over 1,000 seeds (`every_spawn_is_temperate_on_1000_seeds`,
    `--ignored`, seven minutes) every start is temperate: annual means from 8.00 to 20.00
    °C (median 12.7), humidity from 350 (median 600). Half of the starts lie within 4.6 km
@@ -8068,9 +8068,10 @@ findings.
    from (0, 768) to (1792, 1792): the old one was too dry (humidity 317). The new one is
    still what #350's test asks of it (relief 60, at its bar; the sea 2,250 blocks off;
    ground 743 over the start within 25 km), and the survival replay runs every station
-   there, its hash re-pinned. Before this, 8 of the 25 starts measured (seeds 0 to 23 and
-   the default one) were not temperate: five too cold (two of them only by their height,
-   starts at 552 and 993 blocks), three too dry.
+   there, its hash re-pinned (with the climate taken out of the search it hashes to the
+   old value again). **Before this, 398 of the 1,000 starts were not temperate** (the
+   same run with the climate taken out of the search): 267 too cold, 57 too hot, 102 too
+   dry, some of them two at once; 23 stood below freezing.
    If no temperate land with open ground lies within the search's 128 km, the world
    starts on the nearest land as before, and the log says so; no seed of the 1,000 does.
    Moisture (decision 8) is #362's.
