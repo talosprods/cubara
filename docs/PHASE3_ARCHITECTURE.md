@@ -8702,7 +8702,12 @@ the riser's layers.
 wet segment a tile keeps (`i32::MAX` for a generator with no tile). No cave opens into a
 wet column, its bed or a column beside it, from the bed down `RIVER_SEAL` (4) blocks;
 chunks with no river in their tile skip it. No tree grows on a wet or dry-bed column;
-canopy over water is allowed. Spawn is not yet moved off water (open).
+canopy over water is allowed. Spawn is not yet moved off water (open). A far patch's box
+(`far::maps_bound`, as #542 left it) is the maps' ground and knows no river: it holds a
+river's water because that water never stands over the maps' plane at its own column
+(`a_patchs_box_holds_a_rivers_water`, which asserts that reason; the box itself has some
+200 blocks of room over the water). Water held over the plane -- by banks, or a lake's own
+level -- would need its own number in the box.
 
 **Under water, soil.** A surface block under water is soil, not grass (decision 7's seabed),
 under a river's water as under the sea's: `layer_at` is told whether the column is wet
@@ -8817,7 +8822,7 @@ river in reach until then: `a_wet_quad_carries_the_column_records_level`,
 `a_river_column_is_wet_by_the_single_column_path`, `a_lone_column_is_the_one_its_own_lines_give`,
 `the_test_land_has_no_river`, `solid_on_takes_a_pits_top_for_its_surface`,
 `nothing_grows_under_water`, `a_coarse_columns_top_is_the_surface_block`,
-`a_rivers_coarse_cell_wears_its_bed_under_its_water`,
+`a_rivers_coarse_cell_wears_its_bed_under_its_water`, `a_patchs_box_holds_a_rivers_water`,
 `the_winner_at_a_lattice_point_is_the_full_one_to_the_bit`,
 `the_lattice_changes_the_ground_by_little` (these two replace the pruned-climb test of the
 first version) and the unit tests of `river_ground.rs`.
@@ -8845,3 +8850,5 @@ first version) and the unit tests of `river_ground.rs`.
 | A coarse top wet by the column it picks (as it was) | `a_coarse_columns_top_is_the_surface_block` (5 of 808 tops at step 4 soil at the sea's level) and `a_rivers_coarse_cell_wears_its_bed_under_its_water`; the first found by CI |
 | A coarse top wet by the sea alone | `a_rivers_coarse_cell_wears_its_bed_under_its_water` (every other test stayed green; it was written for this) |
 | A coarse top wet by its cell's water alone (the sea's term dropped) | nothing: the term is main's rule for a cell under the sea's level whose water no column gives (its columns all pits), which no test reaches; kept as main has it |
+| Every river's water 8 blocks higher | `a_patchs_box_holds_a_rivers_water`, by its reason (65 over the plane's 59); the box alone has room for it |
+| `maps_bound`'s pit allowance added, not taken off (#547's sign error) | `a_patchs_box_holds_a_rivers_water` and #542's `a_patchs_box_holds_all_it_draws` |
