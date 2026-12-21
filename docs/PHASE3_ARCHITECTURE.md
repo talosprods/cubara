@@ -7762,7 +7762,8 @@ Still called by nothing in the game (part 3 switches `column` and the far terrai
    the fit reads, widened by `OVERSHOOT` (0.6) of their spread for the plane, and
    upward by what the finer levels can climb there (per node since the ranges,
    §12.14); a square with sea reaches down to -6,500. `OVERSHOOT` is chosen, not
-   derived to the worst case, and the test is the judge.
+   derived to the worst case, and the test is the judge. The low side is one 256th
+   lower still, for the floor of the fit over nodes of one height (§12.19, item 12).
 7. **Who makes regions.** No new thread pool (`threads.rs` shares the machine's
    threads): `wanted(eye, heading, reach)` lists the regions a view needs (coarse
    before fine, then nearest, then ahead), `make_next(&wanted)` makes the first one
@@ -8263,3 +8264,708 @@ The pictures (`river_map`, from the query): a 64 km and an 8 km view of seed 100
 runs on (the Nile case). Rivers are drawn at their width, at least a pixel; the network
 branches down the valleys and joins as it should; the trunk is only a little wider than
 its streams (the widths are the prototype's, PROVISIONAL).
+
+### 12.18 Lakes in the climb (#353, part 2, first stretch)
+
+Behind a switch (`Maps::with_lakes`, `RegionBuilder::with_lakes`, `LineEnv::lakes`), off
+everywhere else: switched off the maps are not one bit different (the region pins,
+the water pins (`WATER_PINS`) and the rest of `worldgen::map` run unchanged with it off:
+46 tests with the lake tests). Not in this stretch: the query's lakes, basin levels (`blevel`), the
+water of a lake. PROVISIONAL (the prototype's, owner question in #353): `LAKE_CHANCE`
+0.10 / 0.05 / 0.03 / 0, `LAKE_RADIUS` 0.09 to 0.22 of a spacing, the outline's wobble.
+
+1. **Where a lake is.** A node of map levels 0 to 2 has one by a hash, the area its first
+   climb found (at least 4 cells), the steepness and the distance to the coast
+   (`lakes::lake_radii`). The climb across it is cheaper (`1 - 2.6 r / length`).
+2. **The record.** `Lake { x, z, r, ux, uz, h, id, level }`: the water level `h` is the
+   height the climb gave its node, `id` a hash of where it was chosen, `sdf` the signed
+   distance to a wobbled ellipse. Every region lists the lakes of its own level by their
+   centre and those of the levels above by their reach (2.2 r), each once by id, and a
+   window takes the lakes of the patch of parent regions that touch it: found from either
+   side of a border, the same record on every level (`a_lake_is_one_lake`).
+3. **Handed down.** On a finer level the node inside a parent's lake is flagged (`LAKE`),
+   the stretch of an edge inside costs nothing, and no lake of its own starts there.
+   Two rules make it the same from every window (a window of level 3 is 120 nodes, a
+   level-0 lake up to 112 wide, so a window can lie inside one):
+   - a parent's line that crosses the lake is clamped to the water level inside it (the
+     climb takes the rest of its course down with it), so every node inside stands at the
+     water level or lower whatever lines cross the window;
+   - no area is passed on between two lake nodes: the way down on a flat plane is a tie
+     that depends on what the window holds far away, and only the areas differed (25 nodes,
+     by 49 cells). Nothing is lost by it: the parent's line already carries the water of
+     the whole catchment, so the runoff round the lake is not lost, only not counted a
+     second time.
+   Where the record decides instead of the climb (every node a seed at the lake's height,
+   the way down from the record) was not needed: the two windows agree at every site tried.
+4. **Evidence** (`tests_lakes.rs`, seeds 1000 and 2000, the usual sites and five on and
+   round the largest level-0 lake, radius about 2,100 blocks, where a level-3 window lies
+   inside it):
+   - the order stays strict: 121,841 receivers with lakes, none higher than its node
+     (heights; equal heights 17,090 against 650 without: the flat lakes), no cycle of
+     non-seeds;
+   - the same nodes from two windows (margin and margin + 8) on all four levels: `MARGIN`
+     needs no change;
+   - a lake is one lake: 13 records equal; on levels 2 and 3 every node inside stands at
+     the water level or lower (362 and 15,859 nodes, none over); on level 1 five isolated
+     nodes close to the shore stand up to 4.2 blocks over it (a lake covers two or three
+     nodes of 2,048 blocks; counted, not asserted);
+     they never show: #354 decision 6 sinks the ground inside the outline by the record
+     (0.12 per block from the shore, at most 40), so a level-1 node over the water is
+     not what is drawn; level 1 stays as it is;
+   - `lakes_take_the_height_of_their_outlet`: every river that leaves the lake on level 2
+     (5) and level 3 (7) leaves it at the water level; on level 1, one of two 1.2 blocks over.
+5. **What a lake moves** (nodes that change against the same world without lakes):
+
+   | Map level | Lakes met | Nodes that change | Up | Largest drop |
+   |---|---|---|---|---|
+   | 0 | 802 | 5.2% | 0 | 81 blocks |
+   | 1 | 487 | 14.1% | 886 | 190 blocks (largest rise 153) |
+   | 2 | 349 | 31.1% | 4,321 | 37 blocks |
+   | 3 | 11 | 56.5% | 6,125 | 30 blocks (largest rise 19) |
+
+   The largest changes lie 8 to 40 lake radii from the nearest lake: a cheaper climb through
+   a lake moves the land that drains through it, and a course that changes route changes the
+   parent's line the finer levels climb from. Level 3 has none of its own and rises where a
+   parent's line moved.
+6. **Cost** (`map_water time`, CPU time, load 2 to 3): water with lakes against water alone
+   312 ms against 312 at level 0, 37 / 37 at level 1, 15 / 16 at level 2, 19 / 20 at level 3
+   (the lakes add nothing measurable: the second climb runs anyway); against no water at
+   all level 0 is at the edge of its 40% (+33% idle, 41% under load), levels 1 to 3 well under 25%.
+
+Seen red (injected defect, the tests that caught it): costs dearer across a lake
+(`a_lake_only_lowers...`); the lake hash without the window's offset, no area rule (the
+two windows); negative costs (strict order, two windows); no clamp (`a_lake_is_one_lake`,
+the outlet test, two windows); no free stretch (`a_lake_is_one_lake`, the outlet test).
+
+### 12.19 Lakes in the query (#353, part 2, second stretch)
+
+Still behind the switch (`Maps::with_lakes`): off, the query is what §12.17 says, byte for
+byte (the 11 old tests of `hydro::`, run unchanged). Basin levels
+(`blevel`, the third part) are not here. PROVISIONAL, as in §12.18: the prototype's rules.
+
+1. **`Near::lakes()`.** The lakes of the one map level that answers (`lod_level(q)`), by
+   id, from the same call (`near_into`, `near_area`), no second lookup. Every region keeps
+   the lakes it lists (`Made::lakes`, all four levels), so a query reads the same lists
+   the climb did. A lake is listed if its extent (`LAKE_REACH` radii round its centre, which
+   holds the whole outline: the outline is an ellipse twice as long as wide, so the nearest
+   point of the area is no test) touches the area, or the square of the radius round the
+   place, and if its diameter is not under the footprint's thin rule (`q / 32`). A listed lake
+   may not reach the area itself: ask `Lake::sdf`. The record is the one the maps made: a
+   lake is the same record from every `q` (`a_lake_is_one_record_from_every_question`).
+2. **One rule for the ground inside a lake** (`hydro::lake_ground`, with `lake_top` and
+   `lake_floor_depth`; #354 decision 6 builds on it, the prototype's `h - min(0.12 d, 40) -
+   0.5`): inside the outline the ground lies `0.12` per block from the shore below the
+   water, at most 40 blocks, and half a block more; the water stands at `lake_top`, the
+   lake's height with decision 12 (under one block over the sea it is drawn at the sea). It
+   gives `None` outside the outline: the ground there is not the lake's to say. #354 then
+   sinks the ground by it, so a level-1 node 4 blocks over the water (§12.18) never shows.
+3. **The river at the lake.** A line is cut where it enters an outline: it ends on the
+   shore (found by halving the segment, 24 steps) at the lake's level, and the part
+   beyond the lake starts on the shore at that level. Nothing of a river lies inside a lake.
+   Where the climb has the line dip under the lake's level before the shore, the bed stands
+   at the lake's level there, so a river never rises into its lake and there is no step at
+   either end. Out of a lake the climb's beds never rose above the lake's level; that is
+   asserted, not forced (an injected clamp there never fired and was taken out). The cut
+   is in the line of the node, drawn once from the lakes the line's box touches, so a piece is
+   the same from every place that asks (`a_piece_cut_at_a_lake_is_the_same_from_any_place`).
+4. **A dry lake** (the prototype's rule): the river that feeds it is not wet, or less flows
+   in than the air takes off its surface: `q < 3 r^2 / 1024 x (evaporation - 0.3)` with the
+   evaporation of sea level in thousandths per cell (`NodeWater::evap`, in the padding of the
+   struct). The record says `dry`; a dry lake has no water top and its ground is bare, flat at
+   its height. A dry lake is fed by no wet river, so rivers meet it rarely or never.
+5. **Rivers that ended on dry land** (found on the picture of the biggest lake, and
+   present with the lakes off: 24 of 8,802 wet lines ended inside a 10 km square of seed
+   1000, 12 of 6,013 on seed 2000, 20 of 9,027 on seed 3000). The cause is in the water of
+   `make_water`: a node on a line of the level above has the parent's water, and where the
+   parent's line has none yet (it starts further down) the wet arm of this level that
+   runs into the node was dropped, so the river stopped at a node with no water. Two
+   things fix it, both in `water.rs`, no height moves:
+   - a node on the line with no parent water and a wet arm arriving is **carried**: its
+     water is worked out as off the line (what flows in, its own rain, the loss on dry
+     land) and goes on along the line until the line's own water begins;
+   - the order the nodes are worked in never puts a node before those that run into it
+     (two nodes of one height on a line could be in either order in the climb's keys,
+     and the water of the one had not arrived when the other was worked out: that left
+     the last ends, 3 of 8,939 with the first fix, and the end on level 2).
+   Where the line's own water begins a node carries at least what this level brings into
+   it, so that more rain never takes water off a node (`rain_makes_rivers`: 113 of 10,072
+   line nodes carried less without it, 1.1% against the 1% it allows; with it under).
+   **What a player sees coming closer**: a stretch of river that appears on the finer map
+   level where the level above has none yet. Measured over the windows of
+   `the_same_water_from_two_windows`: at most 1 node on level 2 (256 blocks), 1 to 2
+   on level 3 (up to 64 blocks, round the big lake), on level 1 up to 15 nodes (about 30 km;
+   3 of 22 windows have a stretch over 10 nodes, most stretches are 1 to 3 nodes).
+   The same water, level 3, ends on dry land inside the 10 km squares after the fix: 0 on
+   all three seeds with the lakes off and on, and 0 on level 2 round the biggest lake
+   (`a_wet_line_never_ends_on_dry_land_*`: sea level, a lake's shore (a block or less), the
+   next line's start, or dried up). Injected: no carrying (both tests), no flow order
+   (round the lake), no hand-over (`rain_makes_rivers`).
+   **The pin moves**: the water of 21 of the 23 regions of the water pins (the
+   prototype's water on the prototype's climate) is not the prototype's any more, by
+   design; the maps' heights and the region pins are untouched. Blessed once, in the
+   pull request of this part, which lists the 21 old and new hashes: with `water.rs` as
+   it was before these rules (and nothing else changed) all 23 are the prototype's
+   again, so the rules are all that moved them; the two that kept theirs are of map
+   level 0, which has no line above it. The pins are `WATER_PINS` now
+   (`the_water_on_the_prototypes_climate_is_pinned`, the one test that sees the
+   hysteresis, §12.17), and the test lists every region that moved.
+6. **The outlet's water, the big lake of seed 1000** (radius 2,130 blocks, `lake_levels`
+   picture). On level 3, 31 rivers enter it with 45,065 together (the largest 10,403,
+   9,677, 6,995, 6,894), two leave: 50,330 and 1,207 (61,041 for the largest after the
+   water fix above). Nothing is lost: the evaporation of open water at the lake's node is
+   0.05 per cell, under the 0.3 that the prototype's rule needs before a lake loses
+   anything (`3 r^2 / 1024 x (0.05 - 0.3)` is negative), so the outlets carry in plus the
+   rain on the lake's nodes (`the_water_of_a_lake_goes_out_by_its_outlets`). The big outlet is
+   a river of its own width in the zoomed picture; the other one is a brook. The river
+   of the level above that passes the lake carries 1,003,372 at the lake's node of map
+   level 0 (1,225,856 one node on): on level 3 it runs 1,200 to 3,000 blocks (outline distance) west of the
+   lake and enters the lake's catchment only as a neighbour, because the lake sits at the
+   level-0 **node** and a level-0 line wobbles by thousands of blocks from its node. So
+   the lake takes the water of its own catchment, 5% of what the level above says passes
+   there. Two ways to change it, not done here (a gameplay look, the lead's call): put the
+   lake on the nearest point of the line instead of the node, or hand the parent's water of
+   the node to the lake's outlet from the record (the same from every window).
+7. **`water_is_never_far`** (8 seeds, 194,688 land columns, rivers and lakes that hold
+   water): 82.65% within 1,500 blocks with the lakes on, 82.61% with them off after the
+   water fix, 82.59% before it, against 82.6% in §12.17. The lakes add 0.04 points: they
+   are few (a lake per level-0 node in ten) and the dry land has dry lakes. The seeds that
+   miss are the same (2000: 32.6%, 4000: 47.3%).
+8. **Cost of the query** (`hydro_cost`, release): tile walk, medians per tile 0.07 / 0.12 /
+   0.17 / 0.15 us with the lakes off, 0.10 / 0.17 / 0.21 / 0.21 us on (+0.03 to 0.06 us:
+   the lists of the regions are read for the lakes); random points at radius 8 / 64 / 512,
+   0.34 / 0.38 / 16.8 us off, 0.42 / 0.47 / 18.2 us on. `map_water time` (CPU time, load
+   1.7 to 2.0 from other runs, never idle): level 0 water 299.6 ms, water and lakes
+   297.5 ms, no water 221.9 ms (+35% against the 40% budget); levels 1 to 3 within 10%.
+9. **Seen red** (injected defect, what caught it), the query's tests: the shore point not at
+   the lake's level (rivers stop at the shore); no rise clamp into a lake (same); lines not
+   cut at lakes (same); an extent of 0.3 r (same); no thin rule (`a_lake_thinner...`); a
+   dry lake with a water top (`some_lakes_are_dry...`, `the_ground_in_a_lake...`); the
+   floor not capped at 40 (`the_ground_in_a_lake...`); a dry lake's ground sunk (same); no
+   dry lakes, all dry (`some_lakes_are_dry...`); lakes not sorted (`a_lake_thinner...`);
+   the outlet with no water (`the_water_of_a_lake...`); carrying off, flow order off, no
+   hand-over (item 5). Survived and removed: a clamp of the river's bed out of a lake (the
+   climb's beds never rise there).
+10. **Switching on** (`Maps::with_lakes` in the game, not done here): the heights of the
+   maps move, by up to tens of blocks at 20 to 40 lake radii from a lake (§12.18, item 5),
+   so the switch needs a new `WORLDGEN_VERSION` and new pins. The water already moved
+   with the lakes off (item 5). And the bound (`surface_bound`, item 12) covers the
+   maps' ground, not a lake's floor: `lake_ground` lies up to 40.5 blocks under the
+   water, and the nodes inside the largest lake of seed 1000 stand 2 blocks under it.
+   When #354 draws the floor into the columns (its decision 6), the bound's low side
+   has to take the lakes in before the switch, and a far patch's box its top: on that
+   lake the nodes stand at 28.6 blocks over the sea and the water at 30.5, and the box's
+   top (the highest node's block and 2 more, `far::maps_bound`) is at 30, half a block
+   under the water. Its bottom needs nothing: no lake holds water
+   under the sea (`no_lake_holds_water_under_the_sea`; `lake_top` draws water less than
+   a block over the sea at the sea's level, decision 12), so the box's `lowest_water`
+   (`SEA_LEVEL - 1`) holds for lakes. Closed basins with a level of their own (part 3)
+   must feed it if one can stand under the sea.
+11. **The water pinched after some joins** (found on the zoomed picture of the big lake's
+   outlet: the river is 8 pixels wide, joins a thin line, and was 3 to 4 pixels wide for
+   about 60 pixels before it widened again; now 8 along the whole stretch,
+   `the_outlet_of_the_biggest_lake_keeps_its_water_past_the_first_join`). The cause, by
+   the node data: two nodes on the line of the level above take the *parent's* water at
+   that place, 6,652, between nodes with 52,975 and 53,646: the parent's water at a
+   node of the line dips for a node or two (the node's water was read from a small river
+   beside the line). One rule in `make_water`, no height moves: **the dip.** A wet node
+   on a line has at least the lower of (the largest parent water on the line within
+   `DIP_REACH` = 8 nodes before it) and (the largest within 8 nodes after it, looked up in
+   the parent's water, which every node has before the climb's order reaches it). A line
+   that falls is not held up (its water after is lower), a head is not lifted (nothing
+   before it). The reach is bounded: 8 nodes either way, PROVISIONAL.
+   Tried and taken out again: handing on the excess of a river that joins a line, faded
+   over 8 nodes, and counting the water of a node's own way down (when it is not the line's)
+   as a tributary. No test went red without them (injected, then removed), so they are not
+   in.
+   Proof: `the_water_does_not_fall_at_a_join_*` (what leaves a node is at least what
+   enters it less the dry-land loss along an edge of level 1 and 1/`DIP_REACH`): 15 of 9,245
+   joins fell too far round the lake and 13 of 9,055 on seed 2000 before the dip rule
+   (the worst 37,093 to 75, 677,075 to 100, 896,431 to 260), none after. Red when injected: the dip
+   off (both join tests, the outlet test), no carrying (item 5), no flow order. The open level-2
+   end of item 5 is closed too (the test asks for none now).
+12. **In the maps' world the game plays in** (the merge with #537, whose far
+   selection, sky test and stand-ins read the maps' bound, `Maps::surface_bound`).
+   `Maps::with_lakes` is the game's maps (`Maps::build`: the cache, the views, the
+   workers) with the switch on. Measured with the lakes on, over seeds 1000, 2000 and
+   the game's own (`maps_seed` of the default seed), round the places and round the
+   largest lakes of map levels 0 to 2 (`places_and_lakes`):
+   - **The bound** (`the_bound_holds_with_the_lakes_too`): 19 of 3,000 areas of seed
+     1000 had a ground one 256th under their bound, all inside its largest lake (map
+     level 0, radius 2,071 blocks, 0.17 to 0.22 radii inside the shore). There a finer
+     level's nodes are all of one height (it climbs across a parent's lake for
+     nothing, §12.18), so the bound has no spread to widen by, and the ground, the
+     floor of a plane fitted through those nodes, lands a hair under them:
+     `fit_plane`'s weights start at `1e-12`. The same areas without the lakes: none
+     outside. Fixed in the bound, not in the ground: `widen` takes its low side one
+     256th lower. No height moves; every bound is one 256th lower at the bottom,
+     which only makes what reads it keep more. Over lowland the bound's top over the
+     sampled top is 118 / 118 / 134 blocks with the lakes and 108 / 120 / 134 without
+     them (seeds 1000, 2000, the game's); the test asks for the 128 of
+     `surface_bound_holds` or what the same land without the lakes reaches. The 134
+     of the game's seed round these places is the land's: `surface_bound_holds`
+     keeps 128 over seeds 1000 to 3000 round the places alone.
+   - **The reach** (`the_lakes_need_no_more_reach_than_the_land_without_them`): the
+     lakes need no more `REACH` than the same regions without them: the same at five
+     of the six (seed, map level), lower at the sixth (seed 1000, map level 1: 0.536
+     against 0.544). The worst, 0.693 at map level 2 of seed 1000 in the region of its
+     largest lake, is the land's: the same column needs it without the lake. There
+     `REACH` (0.85) is 1.23 times what is needed, not the 1.25 that
+     `reach_covers_the_climb_of_the_finer_levels` keeps over the places alone (0.68),
+     and the bound still holds. `REACH` is not changed here.
+   - Seen red (injected defect, what caught it): the bound's low side as it was (the
+     19 areas above); a stretch inside a lake 20 times dearer instead of free (both new
+     tests: the bound 133 blocks over lowland against 108 without the lakes, `REACH`
+     9.573 against 0.693); the switch off in `Maps::with_lakes`
+     (`a_lake_is_one_record_from_every_question`, and both new tests by their count of
+     lakes, which the reach test was given for this: with the same maps on both sides
+     it could not tell); the switch on in every `Maps`, the game's included
+     (`a_lake_is_one_record_from_every_question`); `lake_top` without decision 12's
+     snap (`no_lake_holds_water_under_the_sea`, by its cases of the rule: no real lake
+     of its two seeds is under the sea).
+13. **How large the lakes are** (`the_lakes_sizes_measured`, ignored: a measurement for
+   the owner's question in #353). The lakes of map level 0 in the nine regions of that
+   level round the origin of seeds 1000, 2000 and the game's (226 to 267 a seed): the
+   longest chord through the middle 4.9 to 5.0 km at the median, 6.4 to 7.2 km at most,
+   39 to 49% longer than 5 km; the shortest 2.2 to 2.3 km at the median, 3.2 km at most.
+   The outline is in units of the radius on every level (longest chord at most 3.5
+   radii), so map level 1's lakes are an eighth of that and level 2's a 64th. Where a
+   lake sits does not read humidity: 2 to 4% of the level-0 lakes are dry (10 of 267,
+   9 of 226, 5 of 257), dry regions and wet ones have as many. `LAKE_RADIUS`, the shape
+   and the chances stay PROVISIONAL, the owner's.
+
+### 12.21 Giant canyons: the land lifted round a river (designed, 2026-12-21)
+
+*Designed; nothing of it is built. It carries out the owner's decision of 2026-12-16 and
+replaces the cracks of #535 (its decisions 2 to 5). #535's first decision, caves stay under
+the ground, is what takes the random round pits away; it is its own work and not in this
+section. Every number here is chosen, not derived. The ones that decide the look (how many,
+how deep, how wide, the colours, bare rock or grass on a wall) are PROVISIONAL: the owner's,
+from pictures. §12.18 to §12.20 (the lakes, and the rivers in the blocks) come with their own
+pull requests; where this section names §12.20 it means that section as it stands on its
+branch.*
+
+The owner, 2026-12-16 23:38: *"Denk dat het beter is om zelden een gigantische scheur te
+hebben, die echt als een lang ravijn of grand canyon door het landschap gaat, dan dat je
+veel kleine hebt. Heb liever een paar grote, die soms echt diep zijn, maar soms ook erg
+breed bvb."* Rarely one gigantic split that runs through the land as a long ravine or a
+grand canyon, rather than many small ones: a few big ones, some really deep, some very wide.
+
+**The owner's answers of 2026-12-21**, each worked in below:
+
+- **Any landscape.** Canyons may run through any land, ranges included. On mountains he
+  said: *"ook dingen als een canyon mogen er mooi in. wellicht ongeacht het landschap kan dat
+  leuk zijn"*. No range and no plateau is kept out (12.21.3).
+- **An obstacle.** A canyon is there to make a player stop and think about how to go on: along
+  it, across it or round it. So the ways down and across stay few and natural. Nothing is
+  built for the player (no ramp, stair or bridge), and the rule must not make a way down every
+  few hundred blocks either (12.21.2, 12.21.3, `a_canyon_is_an_obstacle`).
+- **The rock layers in the game: yes** (12.21.8). When is still his; whether is not.
+
+**What the trial showed** (branch `feat/canyons`, not for a pull request; pictures in
+`lead/scratch/frames-1216/ravijnen/`, a film in `lead/scratch/film/`). It lowered the land
+along a hashed line, in the maps' fitted plane. The shape worked: a gorge 390 blocks deep and
+70 across reads as one from the rim, from the floor and from the air, and walls of layers with
+benches read as a canyon. Three things in it do not carry over:
+
+- **The rivers.** The map's rivers ran on at their own height over the lowered land and hung
+  on the walls. The trial switched them off inside the canyon and drew a river of its own; a
+  river that stops at a rim breaks §12.1.
+- **The cost.** The shape was worked out per column, with noise. In a flight through it the
+  noise, the canyon's own rule, its cover and its "am I in one" test together took over a third
+  of the workers' time, and the walls near the eye came 3.5 s late at p90.
+- **The colours** were paint in the shaders, by height. They were not blocks.
+
+#### 12.21.1 The idea: lift the land, and let the river keep its level
+
+A canyon is not cut into the land. **The land is lifted, and the river keeps its level**, as
+the Colorado kept its course while the plateau rose round it. From that:
+
+- **The maps do not change.** The climb, the rivers, the lakes and what the climate reads stay
+  the same to the bit, and no locality proof has to be done again. The lift is a known
+  function *added to the finished ground*, never put into the climb. (A long steady slope in
+  the climb's steepness breaks locality: that is why the volcano's first variant failed,
+  §12.4.)
+- **The lift is added after the rivers have carved** (§12.20), not to the maps' plane. Added to
+  the plane, the rivers' valley rule (the lower of the plane and the climb from the line) would
+  carve a valley kilometres wide through the lifted land at the land's own gentle slope, and no
+  wall would stand. It is added in the one place the ground is read: `WorldGen::surface_height`
+  today, §12.20's `ground_at` once that is in `main`.
+- **No river stops and none runs uphill.** The trunk runs in at one end and out at the other at
+  its own height. Every other line gets a lift of its own (`u`, below) that never makes its
+  water climb.
+- **Lifting never lowers.** The ground is never under the ground of the world without canyons,
+  so **the maps' lower bound stays right without asking the canyon**. Cutting would have needed
+  a new lower bound.
+
+#### 12.21.2 The rule
+
+**A canyon** has a stretch of one large river, `U` (how far the land is lifted), a kind (deep
+and narrow, or wide; 12.21.3), a wall steepness `s` and a floor half width `F`.
+
+**`P(x, z)`, from 0 to 1, says how far the land is lifted there.** It is 1 within `half`
+(2,500 to 4,000 blocks) of the stretch, and falls smoothly (smoothstep) to 0 over the next
+1,500 blocks: from outside, a long rise of `U` blocks. The stretch is 8 to 16 km of the river's
+**map-level-1 line**, so `P` is known at every distance the far terrain draws. The river's
+finest line (map level 3), which the blocks use, lies within about 300 blocks of it: by §12.17
+each level's line lies within 0.134 of the coarser spacing of the next coarser one (0.03 at
+p90), so 34 + 274 blocks at most, well inside `half`.
+
+**The ground.** For a column `x` whose ground without canyons is `G(x)` (the finished ground:
+the maps' ground, with the rivers' channels and banks of §12.20 once they are in):
+
+```
+ground(x) = min( G(x) + U * P(x),  min over the line pieces p near x of T_p(x) )
+T_p(x)    = G(x) + u(p)                                       where d <= f(p)
+          = max( G(x) + u(p),  L(p) + W_p(d - f(p)) )          where d >  f(p)
+```
+
+`d` is the distance from `x` to the piece, and what follows is taken at the piece's point
+nearest `x`. `f(p)` is the floor beside it: on the trunk, `F` and
+at least the channel's half width and bank; on any other line, its channel's half width and
+the 10-block bank of §12.20. `L(p)` is the line's water there (on a dry bed, the bed) plus
+`u(p)`. Every term is at least `G(x)`, so the ground never sinks. Where `P` is 0 the ground is
+`G(x)` to the bit.
+
+**The wall is a climb through the rock** (§12.5, §12.15), not a table of its own:
+`W_p(e) = up(tilt(x), L(p), s * e) - L(p)`, with the stack's `Stack::up` at **the column's own
+tilt** (§12.15: the folds where a range rose, the steps of the faults). In a hard layer it
+rises about `s * H` blocks a block (a cliff), in a soft one about `s * 0.45` to `s * 0.65` (a
+bench); over 600 blocks of height it rises `s` a block on average. Because `up` works in the
+stack's own heights at the column's tilt, **a layer's edge stands at one height above the tilt
+all along a wall**, whatever height the river has there, and every cliff and bench lies in the
+column's own layer. Where the folds are flat (plain land) the bands run level, as in the film;
+in a range they lean and bend with the folds, and at a fault they step. Along a folded wall the
+tilt moves the wall's height as well (a layer that dips towards the river brings its cliff
+nearer), so its ledges slope with the layers, as in tilted rock. The wall climbs from the line's
+water, not from `G(x)`: next to the floor the valley side of the world without canyons shows
+(lifted by `u`) until the wall rises above it. The rim is not smooth: the streams on the plateau
+notch it (below), and no noise is added.
+
+**The lift of each line, `u(p)`: the highest it can be without breaking a rule.** It is an
+integer (1/256 block). At every point `p` of every line of the canyon there are four upper
+bounds:
+
+1. **Never above the land's own lift**: `u(p)` is at most `U * P` at `p`, less what `U * P`
+   falls across the channel's width, so the whole channel lies under the lifted land.
+2. **The water falls**: a point is never lifted more than any point upstream of it (one that
+   drains into it).
+3. **It grows slowly upstream**: by at most `g` a block, `g` by the line's width: 0.02 for a
+   channel 16 blocks wide or more, the canyon's own `s` under 4, between by the logarithm of
+   the width. At a join a branch starts from the lift of the line it joins. (Under 4 it was
+   0.3 until 2026-12-21: a ramp a player walks down. PROVISIONAL, as the kinds are.)
+4. **No other line's wall passes under a channel**: the channel and banks of `p` stand at least
+   at its lifted water, or `p` is lifted less until they do.
+
+Each bound on a point is a rising function of another point's `u` and never below it. So one
+search over the line points in the order of rising `u` (as the climb's own search, §12.1 and
+§12.5: what is settled first stays settled; ties by the point's index) finds, for every point,
+the highest `u` that breaks none. That makes the lift of the lines exact. Without bound 2 (a
+lift that grows from the mouth and is capped by `U * P`) a line that enters the lifted land from
+outside would climb, because its cap rises with `P` along its course. Bound 2 carries every cap
+downstream, and what follows from it is the look of the canyon:
+
+- **The trunk, and every line that comes in from outside the lifted land, keeps its level**
+  (`u = 0` from where it enters). It runs through the plateau in a canyon as deep as the land is
+  lifted. These are the canyon itself and **its big side canyons**, open at the front.
+- **A line that rises on the lifted land and runs to the trunk is lifted** more the further up
+  it is. **A brook comes down the wall in a chute**: its bed may rise as fast as the wall does
+  on average (`g` = `s`), so it cuts a slot through each cliff and falls over it, and is no way
+  down. Only a larger stream, whose `g` comes nearer a river's 0.02, cuts **a side canyon that
+  grows shallower upstream** with a floor one can walk; the plateau is 5 to 8 km across, so it
+  feeds few of those, and they are the canyon's natural ways down.
+- **A line that runs off the lifted land** comes down the front: a brook on its surface (the
+  front rises at most `1.5 U / 1,500`, 0.45 a block, less than a brook's lift may grow), and a
+  larger stream or a river in a gully it cuts back into the plateau.
+
+**The water.** The lift is added to the water as to the ground: a column's water stands at its
+§12.20 level plus the lift there, and over a line's channel and banks that lift is `u` of that
+line, by bounds 1 and 4. So every line's water falls through the canyon and stays in its
+channel, and no water stands over its neighbour's ground. The trunk's water and floor are the
+world's own (`u = 0`). Nothing else in the canyon holds water. Until §12.20 is in `main` there
+is no river water in the blocks, and the water's part of this rule comes with it.
+
+**What covers it.** The plateau and the floor keep the world's own cover: grass and soil, and
+trees on the floor of the wide kind. `main` has no rule that bares a steep slope: a column's
+blocks go by depth alone (one surface block, three of soil, then stone), so a wall made of steps
+of 5 to 11 blocks would show a green and brown edge on every step. The canyon brings one rule,
+read where the column is made (as the river's wet flag is, §12.20), so that level 0's blocks, a
+coarse riser, a far quad's top and the trees all read it: **where the wall at a column rises
+`s * H >= 1` (45 degrees or more, a cliff) the column is bare rock from its surface down; where
+it rises less (a bench) grass lies straight on the rock; a wall has no soil; no tree grows on
+bare rock.** PROVISIONAL: the trial's walls were about 80% bare rock, and that is what the
+owner saw.
+
+**Caves** are carved under the lifted surface as under any other, so a wall may show one in its
+side (as #535 allows a cliff to).
+
+#### 12.21.3 Which rivers, and how many
+
+- **Cells of 64 km**, a quarter of a map-level-1 region (65,536 blocks a side). A cell decides
+  its canyons from its own map-level-1 nodes and lines alone, as a pure function of the seed and
+  the cell. **Every canyon's box** (where `P > 0`, plus its walls' reach, plus one level-1 node
+  spacing) **lies inside its cell.** So no canyon crosses a cell border, none overlaps another,
+  and a column asks one cell.
+- **Candidates**: a stretch of 8 to 16 km (by hash) of a wet level-1 line, downstream from a
+  node, where
+  - the river drains at least `A_TRUNK` (chosen: the trunk rivers and the large main valleys);
+  - the box is on land, at least 3 km from every coast, and holds no lake or closed basin (a
+    volcano's crater is one, §12.4): their water stands where the maps put it, and a lift
+    under it would tip it.
+
+  Any landscape may hold one: plain land, a range, a plateau and its ring (the owner,
+  2026-12-21; until then this rule kept ranges and rings out, so that the layers would lie
+  level).
+- **Through a range** the rule is the same. What follows from it:
+  - **`U` is neither capped nor made smaller** (PROVISIONAL, under 12.21.12). The world has no
+    height limit (`PROPOSAL_VERTICAL_WORLD.md`). In this rule the lift *is* the canyon: every
+    term is at least `G(x)`, so at no lift it changes nothing, and a lift that shrank with the
+    range weight would make the canyon shallower in a range and end it where the range is full.
+    With the full lift the walls rise from the river at `s` until they meet the range's own
+    slopes lifted by `U`: the gorge is `U` deep plus what the valley's sides rise across the
+    wall's width (for the narrow kind, with sides of 0.5 to 1 a block, some 75 to 180 blocks
+    more), and the range's peaks within `half` stand `U` higher, less over the front.
+  - **The walls show the folds** (12.21.2): the bands lean with the layers instead of lying
+    level, which is how the owner wants the rock anyway (12.21.8).
+  - **The test of the bands** measures a layer's edge above the column's tilt, not its height
+    (`a_walls_layer_edges_follow_the_tilt`, 12.21.10): one height holds only where the folds
+    are flat.
+  - **The cost**: the placement checks one thing fewer. A wall's column reads its tilt from the
+    record (12.21.4) and climbs at it. In folded land the first lever of 12.21.7 (a wall per
+    line point as a short table) does not hold, because that table is for one tilt; each term
+    is then a distance and a climb, as 12.21.7 counts already. The budget's test takes a canyon
+    across a range as well as one on plain land.
+- **The score** is the river's size, less a share for every level-1 line that joins the
+  stretch from outside the box (each one is a side canyon as deep as the canyon itself,
+  12.21.2).
+- **At most two a cell**: the best candidate, kept with one chance; then the best that does not
+  overlap it, kept with another. **Aim: 1 to 2 canyons per 64 x 64 km of land on average.** The
+  two chances set it, and the count over eight seeds is a test (12.21.10). PROVISIONAL: how
+  many is the owner's. A map of 64 km with the canyons drawn on it goes with the first PR.
+- **Two kinds, by hash, about one in two** (PROVISIONAL, the owner's: *"soms echt diep, maar
+  soms ook erg breed"*):
+
+  | | deep and narrow | wide |
+  |---|---|---|
+  | lift `U`, blocks | 300 to 450 | 200 to 350 |
+  | wall steepness `s` (rise a block, mean over the stack) | 3 to 4 | 1.5 to 2 |
+  | floor `F` each side of the trunk (at least the river's) | 8 to 20 | 150 to 500 |
+  | rim to rim at full lift (follows from the above) | about 170 to 380 | about 500 to 1,500 |
+  | a hard layer's face (`s * H`, `H` 1.6 to 2.8) | 5 to 11 a block: sheer | 2.4 to 5.6: cliffs |
+  | a middling layer's (`s * 0.8` to `s * 1.2`) | 2.4 to 4.8 | 1.2 to 2.4 |
+  | a soft layer's (`s * 0.45` to `s * 0.65`) | 1.4 to 2.6 | 0.7 to 1.3: benches |
+
+  Until 2026-12-21 the wide kind had `s` 0.5 to 1 and `F` 40 to 100: a wall one could walk up
+  almost anywhere, which is no obstacle. Now every hard and most middling faces are steeper
+  than a block a block, so a walk up needs a gap in the cliffs; `F` went up so that it stays as
+  wide. Its width is a wide floor (with trees, 12.21.2) between stepped walls of green benches
+  and bare cliffs.
+
+#### 12.21.4 The record, and who makes it
+
+**One record per canyon**, made on the background workers as a region is, and kept as regions
+are: a small cache of its own, the least recently used out, never one somebody holds. Nothing in
+a frame makes one. It has three parts, one for each map level that draws it:
+
+| Part | Made from | Holds | Read by |
+|---|---|---|---|
+| 1 | the cell's map-level-1 region | the cell's decision; per canyon its kind, `U`, `s`, `F`, the stretch, the box, `P` on a lattice of 128 blocks (a column mixes four points, in integers), the colours' reference height, the level-1 lines in the box with their `u` | every distance; the bounds |
+| 2 | the box's map-level-2 regions | the level-2 lines in the box with their `u` | far quads 512 to 2,047 wide |
+| 3 | the box's map-level-3 regions | the level-3 lines in the box with `u` at their nodes (linear between, every bound held at every point), `f`, the rock's tilt, each piece's wall reach, and per 32-block cell the pieces that can reach it | the blocks, and far quads up to 511 |
+
+- **Each level's lines get their `u` by the same search**, on that level's own network. The big
+  lines (the trunk, the side canyons from outside) are the same rivers on every level, within
+  the distances of 12.21.2.
+- **A line lifted all the way to the land's own lift is not kept**: it changes nothing.
+- **The rock's tilt** over the walls' reach is worked out once, into the record, whether or not
+  the maps climb with the rock (12.21.8): §12.15's folds on its 16-block lattice, mixed as the
+  level-3 fit mixes them, and each fault in the box as its line and throw. A wall's column reads
+  its tilt there; no column asks a noise. On plain land with no fault the tilt is 0, and the
+  record says so.
+- **A column reads the record; it never works it out.** As for the rivers (§12.20), the
+  **winners** are found per job (a tile, a node, a far patch): at each point of the lattice of
+  multiples of 8 blocks, the piece that gives the lowest term. A column takes the lowest term
+  of the winners at its square's four corners, and at the middle where those differ, each
+  worked out exactly (a distance and one climb through the stack). Nothing is interpolated, so
+  a cliff stays a cliff, and a tile, a node, a far patch and a lone column agree by
+  construction.
+- **No job starts before what it reads exists.** `Maps::prepare` makes the parts the job's area
+  and width need, after the regions they are made from, and `Maps::ready` says no until they
+  are made; meanwhile the coarser parent stays drawn (§12.3, item 6). The eye's list makes the
+  parts of the view as it makes its regions. A column asked on the thread that ticks before its
+  part exists makes it, and is counted as made by others, as a region is
+  (`a_prepared_node_is_read_without_making_a_region`).
+- **Deterministic** (Rule 1): integer heights and lifts, positions as the maps' (floats with
+  `+ - * /`, `sqrt` and `floor`), the search ordered by an integer key.
+
+#### 12.21.5 Every distance
+
+The far terrain draws the same ground. What each width reads (`lod_level`, §12.13):
+
+- **Quads up to 16 wide** read the tile, so the column rule itself.
+- **Quads 32 to 511 wide** (map level 3): the column rule at the quad's samples, keeping a
+  line's term only where its canyon is at least `q / 2` across, rim to rim (from part 3).
+  Narrower ones fall away, as a river narrower than half a cell does (§12.20).
+- **Quads 512 to 2,047** (map level 2): the same rule with part 2's lines. **From 2,048** (map
+  level 1): with part 1's.
+- `U * P` is the same lattice at every width.
+
+At the two switches a line moves by what its two levels' lines differ: at most 34 blocks at
+512 and 274 at 2,048 (8 and 61 at p90). §12.7's allowance, a 16th of the quad for 90% of the
+cells and an 8th for 99%, is the test (12.21.10). A brook's gully, which only map level 3 has,
+falls away by the width rule before 512.
+
+#### 12.21.6 The bounds
+
+- **Lower: the maps' own**, always right, because lifting never lowers.
+- **Upper: the maps' own plus `U` times the largest `P` over the area**, from part 1.
+  `surface_bound_known` answers `None` while a part 1 it needs is not made, as it does for a
+  region (the far selection then takes the whole range, as now). `surface_bound` and `prepare`
+  make it.
+- Everything that reads a bound (the sky test of a node, which chunks of a column stream, the
+  box of a far patch, a stand-in's floor) reads these two. None reads the canyon by itself.
+
+#### 12.21.7 Cost
+
+- **No noise per column.** The canyon adds no noise anywhere: its lines are the maps' lines, `P`
+  is a distance kept on a lattice, the walls are the stack.
+- **A column inside a box**: four reads of `P`, and four or five terms of the winners, each one
+  distance and one climb. **A column outside every box**: one comparison (does its cell have a
+  canyon whose box holds the job), and the ground to the bit.
+- **Budget: a node job inside a canyon costs at most 1.25 times the same job on plain land.**
+  Measured by a test in a release build (12.21.10), not by `--bench`: the whole `build_node`
+  (ground, blocks, mesh) of node keys of map levels 0 to 3 that meet a canyon's walls, against
+  the same keys with the canyons off, for a canyon on plain land and one across a range. The
+  same place, so the rivers and the relief under it are the same and only the canyon differs,
+  its walls' faces included.
+- **Levers, if the budget is not met**, both exact: where the tilt is flat, the wall of each
+  line point as a short table (the climb is linear inside a layer, so a wall is some ten
+  straight pieces; one search instead of two through the stack; in folded land every column
+  has its own tilt, so there it does not apply), and skipping the terms in a square where the
+  plateau or the floor wins at every corner by more than the steepest wall can close inside
+  the square.
+- **The record**: the time and bytes of its parts, and a cold start with a canyon in view against
+  one without, are measured when it is built and written here.
+
+#### 12.21.8 The rock layers in the game: yes, and when is open
+
+**The owner, 2026-12-21: the land gets the rock layers**, *"steenlagen met verschillende
+eigenschappen, die het landschap opbouwen"*: layers with properties of their own that build
+the landscape, each with one ore, so that a player knows where to dig for it, and running level,
+slanting and upright through the ground, so that ores lie deep as well. Switching them on is
+**its own pull request, with a new `WORLDGEN_VERSION`**: every world's land changes. Which
+properties and which ore each layer has is the rock's own design, not this section's. **What
+stays open is when, not whether.**
+
+**The canyons do not wait for it, and it changes nothing in them.** The walls need the *stack*
+(`Stack::new` of the maps' seed: which layer lies at which height, and how hard it is), not the
+rock in the climb (`Maps::with_rock`). The record takes the stack, and the rock's tilt over the
+walls, from the same functions the rock uses (12.21.4). So:
+
+- with the rock off (the game today), the land is as it is and only the canyons' walls show
+  layers: level on plain land, leaning with the folds in a range, and stepped by 50 to 300
+  blocks where a fault crosses;
+- with the rock on, the land's cliffs and the canyons' walls are the same layers at the same
+  heights (`a_walls_layer_edges_follow_the_tilt` holds the walls' tilt to the rock's), so
+  switching it on changes nothing in a canyon but the land round it, and a canyon's wall shows
+  a player which layers, and so which ores, lie at which height;
+- upright layers need steeper folds than §12.15 has today, which is the rock's design too. A
+  wall climbs at whatever tilt the stack has, so steeper folds show in the walls with no change
+  here.
+
+**What switching the rock on costs** (§12.8, §12.15): a tile column at map level 3 about twice
+the time (14.6 to 29 ns), a direct fit five times (0.2 to 1.0 µs); +16.4 kB a region of map
+levels 2 and 3, about +4.7 MB over a view of 17 x 17 level-3 regions (on 90.6 MB); a region of
+map levels 2 and 3 +40 to 75% in the prototype (the engine's bench rows are still to be taken).
+The margins it needs are already in, for every world. Every pin of the game's land moves. The
+pillars at rock coasts are mended (#540); one coast column of seed 2000, 38 blocks over its
+nodes, has not been looked at.
+
+#### 12.21.9 Colours
+
+The walls show the stack's layers as blocks: **stone in other colours**, the same as stone in
+everything else (drops, hardness, the tool it needs). Each layer of the stack wears one colour,
+so a colour band and a cliff or a bench always coincide.
+
+- **One table**, read by the world (which colour a layer wears) and by the textures (what each
+  colour looks like), holds both palettes and the one line that picks one:
+  - **A** (bright, the first trial pictures): eight colours repeating every 160 blocks of
+    height;
+  - **B** (calm, the film's): fourteen colours counted down from the canyon's rim, pale at the
+    top, red in the middle, grey at the foot.
+- **B is in use, PROVISIONAL**, until the owner answers; A is that one line.
+- A layer wears its palette's colour at its middle height: for A that height, for B its depth
+  under the canyon's reference height (one height per canyon, in part 1).
+- **The rock blocks are a fixed set**, one for each colour of the longer palette (fourteen),
+  always registered. Switching the palette changes colours and which colour a layer wears,
+  never a block id. Saves keep blocks by name (`PHASE2_ARCHITECTURE.md` §8.1); new names change
+  the registry's fingerprint, so a client needs the same assets, as with any new block. No
+  block has a tint today: the textures get one from the table.
+- Outside the boxes rock stays stone. Inside a box every block of the stack below the cover is
+  coloured, underground and in a cave's wall too: the rock is the rock.
+- Every level shows it as level 0 does (§9.3, §9.4): a coarse riser wears one of the faces level
+  0 shows there, and a far quad's rock carries the colour of the rock of its faces.
+
+#### 12.21.10 Pinned by tests (each one seen red before it lands)
+
+| Rule | Test |
+|---|---|
+| Outside a box the ground is the world's without canyons, to the bit | `outside_a_canyon_the_ground_is_unchanged` (both test worlds, many columns, along a box's edge) |
+| Lifting never lowers; the lower bound is the maps' | `a_canyon_never_lowers_the_ground` |
+| The water falls through the canyon | `every_lines_water_falls_through_the_canyon` (every line of the record, every level) |
+| No water over its neighbour's ground | §12.20's `no_land_beside_a_river_is_lower_than_its_water`, on the lifted world |
+| The trunk and every line from outside keep their level; lines from the plateau are lifted, by at most `g` a block | `lines_from_outside_keep_their_level_and_side_canyons_rise_upstream` |
+| The search's `u` is the highest that breaks no bound | `no_line_could_be_lifted_more` (raise any point's `u` by one: a bound breaks) |
+| A wall is the stack at the column's tilt: the bands follow the folds | `a_walls_layer_edges_follow_the_tilt` (the foot of a hard layer's cliff along a kilometre of wall stands at one height above the column's tilt: one height on plain land, leaning across a range; with the rock on, that tilt is the rock's) |
+| Bare on cliffs, grass on benches, no soil on a wall, no tree on rock | `a_cliff_is_bare_and_a_bench_is_green` |
+| A column, a tile, a node and a far quad up to 16 agree | `a_column_a_tile_and_a_quad_agree_in_a_canyon` |
+| The record is a pure function: two caches, any order, any part first | `a_canyon_is_the_same_from_every_question` |
+| The bounds hold, with and without part 1 | `the_bound_holds_over_a_canyon` |
+| A job waits for its part; the tick makes none in a flight | `a_job_over_a_canyon_waits_for_its_record`, and the existing count of regions made by others |
+| How many, which kind, where | `canyons_are_rare_and_large` (eight seeds: 1 to 2 per 64 x 64 km of land on average; both kinds; none near a coast, on a lake or a basin; some across a range, so nothing keeps ranges out) |
+| An obstacle: few ways down | `a_canyon_is_an_obstacle` (release; along the test canyons' walls, the places where a walk with no step up of more than one block leads from the floor to the rim: at most 2 per 10 km of wall, chosen and PROVISIONAL) |
+| The far terrain at the switches | the definition test (§9.2) at 512 and 2,048 over a canyon: §12.7's allowance |
+| Nothing see-through at any speed | the slow-machine flight of §9.13 along a canyon's wall |
+| No noise per column | `a_canyon_asks_no_noise` (a tile over a canyon asks the noise as often as the same tile with the canyons off; a count, in CI) |
+| At most five terms a column | `a_column_reads_at_most_five_winners` (a count, in CI) |
+| The budget | `a_node_job_in_a_canyon_costs_at_most_a_quarter_more` (release, ignored in CI; a canyon on plain land and one across a range; its numbers in the PR) |
+| The colours are one table | `every_rock_block_wears_its_layers_colour` (and switching the palette changes no block id) |
+
+#### 12.21.11 The pull requests, in order
+
+Behind a switch (`Maps::with_canyons`), off in the game, until the last one:
+
+1. **The record and the lift in the maps**, in two: (a) the cells, the candidates and `P`, with
+   the map of 64 km for the owner; (b) part 3 for the trunk and the lines from outside
+   (`u = 0`), the ground rule with a plain wall (`s` a block), the bounds, `prepare` and
+   `ready`.
+2. **The walls in rock**: `W` through the stack at the column's tilt (folds and faults), bare
+   rock and grass, and `a_canyon_is_an_obstacle`.
+3. **The side canyons**: `u` on every line by the search, and the water lifted with it; the
+   obstacle test stays green with them.
+4. **The far terrain and the near blocks**: part 2, the lines' terms in the far quads, the colours
+   as blocks, and the canyons on in the game: `WORLDGEN_VERSION` up by one, and every golden that
+   shows a canyon listed with what changed and why.
+
+§12.20 (the rivers in the blocks) is `G`. Until it is in `main`, the rule is added to the maps'
+ground and pinned there, and the water's test comes with §12.20.
+
+#### 12.21.12 Open, and the owner's
+
+- How many, how deep, how wide (the kinds above), from a map and pictures. The trial's gorge was
+  70 across at 390 deep, steeper than `s` 4 allows (about 230 across at that depth). What his
+  answer on obstacles asks of the numbers is my reading, not his: the wide kind's steeper walls
+  and wider floor (12.21.3), a brook's chute (`g` = `s`, 12.21.2), and at most 2 ways down per
+  10 km of wall (`a_canyon_is_an_obstacle`).
+- In a range: the full lift (proposed: a deeper gorge, and the peaks within `half` stand `U`
+  higher), or a lift that shrinks with the range weight (a shallower gorge there, and none where
+  the range is full) (12.21.3).
+- Colours: A or B (B is in use until he answers).
+- How cut up the plateau may be: every big line from outside is a side canyon as deep as the
+  canyon itself, a way in at the river's level rather than a way down. The score prefers few;
+  the pictures show how many.
+- Whether the canyons go on in the game before the colours are settled (the last PR).
+- When the land gets the rock layers (12.21.8); that it does is settled.
+
+Settled on 2026-12-21, and so off this list: whether more ways down are wanted (no: few and
+natural, nothing built for the player), whether a canyon may cross a range (yes), and whether
+the land gets the rock layers (yes).

@@ -56,6 +56,11 @@ pub const KAPPA: f64 = 2.0;
 /// Blocks per kilometre.
 const KM: f64 = 1000.0;
 
+/// How many nodes before and after a node of a line its water is held up by (the
+/// dip rule, §12.19 item 11, PROVISIONAL): the parent's water at a node of the line
+/// can dip for a node or two, and the river does not.
+pub const DIP_REACH: u32 = 8;
+
 /// How many nodes apart the corners of the climate lattice are, per map level.
 ///
 /// Map level 0: 1, that is one corner per node, mixed: a node's climate is the
@@ -108,6 +113,15 @@ pub fn runoff(hum: f64, t0: f64, h: f64) -> (f64, f64) {
         (1.1 * p - 0.42 * pet).max(0.02 * p),
         clamp01((0.45 * pet + 0.08 - p) / 0.3),
     )
+}
+
+/// What open water loses to the air at sea level, per 32 x 32 cell, in thousandths
+/// (the prototype's third value of `water`, at height 0: `max(1.3 pet - p, 0.05)`).
+/// A lake that gets less than it loses is dry (§12.18, PROVISIONAL).
+#[inline]
+pub fn evaporation(hum: f64, t0: f64) -> u16 {
+    let pet = clamp01((t0 + 4.0) / 34.0);
+    ((1.3 * pet - hum).max(0.05) * 1000.0) as u16
 }
 
 /// The water a node passes on: `water` (what flows in and what falls on the
@@ -397,17 +411,109 @@ pub fn make_water<S: Steepness>(
     };
 
     let (mut q, mut st) = (vec![0i64; nn], vec![wet_state::NEVER; nn]);
+    let mut evap = vec![0u16; nn];
     // What flows into a node: its water, and bits of how its arms arrived: 1 a wet
     // arm, 2 a dried-up arm, 4 a dried-up arm of the parent's river, 8 a dried-up
     // local arm, 16 a parent's arm without water.
     let (mut qi, mut si) = (vec![0i64; nn], vec![0u8; nn]);
+    // The water that runs into a node of a line along the line (`qi` is what the
+    // nodes off the line bring): a stretch that is carried on needs it (see `carried`).
+    let mut chain = vec![0i64; nn];
+    // The largest water the parent's line had on the nodes before a node (within
+    // `DIP_REACH` of them) and the steps that has left: a node of the line is not lower
+    // than the lower of that and what the line has within `DIP_REACH` nodes after it
+    // (the line above has a node where its water dips for a node or two, where it
+    // took the water of a small river beside it: a pinch, §12.19).
+    let (mut back, mut k_back) = (vec![0i64; nn], vec![0u32; nn]);
+    // The node `d` away from `v` if the window has it.
+    let step_in = |v: usize, d: u8| -> Option<usize> {
+        let (x, z) = (
+            (v % n) as i64 + DX[d as usize],
+            (v / n) as i64 + DZ[d as usize],
+        );
+        (0..n as i64)
+            .contains(&x)
+            .then_some(())
+            .and((0..n as i64).contains(&z).then_some(()))
+            .map(|_| (z * n as i64 + x) as usize)
+    };
     let seeds = inp.seeds;
-    for &v in inp.order.iter().rev() {
-        let v = v as usize;
+    // The climb's order, highest first, but never a node before the nodes that run
+    // into it: two nodes of one height on a line can be in either order in the
+    // climb's keys, and the water of the one must have arrived when the other is
+    // worked out.
+    let flow = {
+        let succ = |v: usize| -> [Option<usize>; 2] {
+            let on_line = inp.flags[v] & flag::SEED != 0;
+            let ways = if on_line {
+                [seeds.dir[v], g.nodes[v].down]
+            } else if inp.flags[v] & flag::SINK == 0 {
+                [inp.down[v] & 127, 8]
+            } else {
+                [8, 8]
+            };
+            let a = (ways[0] < 8).then(|| step(v, ways[0]));
+            let b = (ways[1] < 8 && ways[1] != ways[0]).then(|| step(v, ways[1]));
+            [a, b]
+        };
+        let mut rank = vec![0u32; nn];
+        for (k, &v) in inp.order.iter().rev().enumerate() {
+            rank[v as usize] = k as u32;
+        }
+        let mut indeg = vec![0u32; nn];
+        for &v in inp.order.iter() {
+            for u in succ(v as usize).into_iter().flatten() {
+                indeg[u] += 1;
+            }
+        }
+        let mut ready = std::collections::BinaryHeap::new();
+        for &v in inp.order.iter() {
+            if indeg[v as usize] == 0 {
+                ready.push(std::cmp::Reverse((rank[v as usize], v as usize)));
+            }
+        }
+        let mut done = vec![false; nn];
+        let mut flow = Vec::with_capacity(inp.order.len());
+        while let Some(std::cmp::Reverse((_, v))) = ready.pop() {
+            done[v] = true;
+            flow.push(v);
+            for u in succ(v).into_iter().flatten() {
+                indeg[u] -= 1;
+                if indeg[u] == 0 {
+                    ready.push(std::cmp::Reverse((rank[u], u)));
+                }
+            }
+        }
+        // A ring (the climb has none) keeps the climb's order.
+        for &v in inp.order.iter().rev() {
+            if !done[v as usize] {
+                flow.push(v as usize);
+            }
+        }
+        flow
+    };
+    for &v in flow.iter() {
         if inp.flags[v] & flag::SEA != 0 {
             continue;
         }
-        if inp.flags[v] & flag::SEED != 0 {
+        // A node on the parent's line has the parent's water, except where the
+        // parent's line has none yet (it starts further down) and a wet arm of
+        // this level arrives: that water goes on, as it does off the line. Without
+        // it a river of this level ends on dry land where it meets the line of the
+        // level above (§12.19: about 0.3% of the lines ended there).
+        // (A node on the line has no way down in the climb's array: its way is the
+        // line's, or the node's own if the line ends here.)
+        let on_line = inp.flags[v] & flag::SEED != 0;
+        let down_v = if !on_line {
+            inp.down[v]
+        } else if g.nodes[v].down < 8 {
+            g.nodes[v].down
+        } else {
+            seeds.dir[v]
+        };
+        let carried =
+            on_line && seeds.wet[v] == wet_state::NEVER && si[v] & 1 != 0 && down_v & 127 < 8;
+        if inp.flags[v] & flag::SEED != 0 && !carried {
             // The parent's water, unless only dried-up arms arrive here.
             let i = si[v];
             if seeds.wet[v] == wet_state::WET
@@ -418,24 +524,96 @@ pub fn make_water<S: Steepness>(
             } else {
                 q[v] = seeds.q[v];
                 st[v] = seeds.wet[v];
+                // A node of the line carries at least what the nodes of this level
+                // bring into it (a coarse line counts a tributary only at its own
+                // nodes, and its river starts with the least water that counts), and
+                // is not in a dip of the parent's water (§12.19).
+                if st[v] == wet_state::WET {
+                    let base = q[v];
+                    if qi[v] > 0 {
+                        let node = &g.nodes[v];
+                        let h =
+                            (node.key >> super::node::KEY_SHIFT) as f64 / 256.0 + inp.steep[v] * sp;
+                        let (hum, t0) = climate_at(node.x, node.z);
+                        let (f, arid) = runoff(hum, t0, h);
+                        let d = down_v & 127;
+                        let len = if d >= 8 || inp.flags[v] & flag::SINK != 0 {
+                            0.0
+                        } else {
+                            let u = &g.nodes[step(v, d)];
+                            ((u.x - node.x).powi(2) + (u.z - node.z).powi(2)).sqrt()
+                        };
+                        let local = downstream(qi[v] + (cell as f64 * f) as i64, arid, len);
+                        if local > q[v] {
+                            q[v] = local;
+                        }
+                    }
+                    // The dip.
+                    let before = if k_back[v] > 0 { back[v] } else { 0 };
+                    let mut after = 0;
+                    let mut at = v;
+                    for _ in 0..DIP_REACH {
+                        let Some(u) = (seeds.dir[at] < 8)
+                            .then(|| step_in(at, seeds.dir[at]))
+                            .flatten()
+                            .filter(|&u| inp.flags[u] & flag::SEED != 0)
+                        else {
+                            break;
+                        };
+                        if seeds.wet[u] == wet_state::WET {
+                            after = after.max(seeds.q[u]);
+                        }
+                        at = u;
+                    }
+                    let floor = before.min(after);
+                    if floor > q[v] {
+                        q[v] = floor;
+                    }
+                    let (carry, k) = if base >= before {
+                        (base, DIP_REACH)
+                    } else {
+                        (before, k_back[v])
+                    };
+                    if k > 1 {
+                        if let Some(u) = (seeds.dir[v] < 8)
+                            .then(|| step_in(v, seeds.dir[v]))
+                            .flatten()
+                        {
+                            back[u] = back[u].max(carry);
+                            k_back[u] = k_back[u].max(k - 1);
+                        }
+                    }
+                }
             }
             if seeds.dir[v] < 8 {
-                si[step(v, seeds.dir[v])] |= match st[v] {
+                let u = step(v, seeds.dir[v]);
+                si[u] |= match st[v] {
                     wet_state::DRY => 4,
                     wet_state::WET => 1,
                     _ => 16,
                 };
+                if st[v] == wet_state::WET {
+                    chain[u] += q[v];
+                }
+            }
+            // Where the node's own way down is another one than the line's (the line
+            // ends here, or was mended), the water goes that way too.
+            if st[v] == wet_state::WET && down_v < 8 && down_v != seeds.dir[v] {
+                let u = step(v, down_v);
+                si[u] |= 1;
+                chain[u] += q[v];
             }
             continue;
         }
         let node = &g.nodes[v];
-        if inp.down[v] == super::node::NO_DIR && node.key == NO_KEY {
+        if down_v == super::node::NO_DIR && node.key == NO_KEY {
             continue;
         }
         let h = (node.key >> super::node::KEY_SHIFT) as f64 / 256.0 + inp.steep[v] * sp;
         let (hum, t0) = climate_at(node.x, node.z);
         let (f, arid) = runoff(hum, t0, h);
-        let d = inp.down[v] & 127;
+        evap[v] = evaporation(hum, t0);
+        let d = down_v & 127;
         let sink = inp.flags[v] & flag::SINK != 0;
         let len = if sink || d >= 8 {
             0.0
@@ -446,7 +624,7 @@ pub fn make_water<S: Steepness>(
         if si[v] & 3 == 2 {
             st[v] = wet_state::DRY;
         } else {
-            let wq = downstream(qi[v] + (cell as f64 * f) as i64, arid, len);
+            let wq = downstream(qi[v] + chain[v] + (cell as f64 * f) as i64, arid, len);
             if si[v] & 1 != 0 {
                 if wq >= QEND {
                     q[v] = wq;
@@ -466,12 +644,19 @@ pub fn make_water<S: Steepness>(
         if sink {
             continue;
         }
-        if inp.down[v] < 8 {
+        if down_v < 8 {
             let u = step(v, d);
             if inp.flags[u] & (flag::SEED | flag::SEA) == 0 {
                 qi[u] += q[v];
                 si[u] |= st[v];
             } else if st[v] == wet_state::WET {
+                // (A node of the line takes the water along only where the parent's
+                // line has none; see `carried`.)
+                if on_line {
+                    chain[u] += q[v];
+                } else {
+                    qi[u] += q[v];
+                }
                 si[u] |= 1;
             } else if st[v] == wet_state::DRY {
                 si[u] |= 8;
@@ -482,6 +667,7 @@ pub fn make_water<S: Steepness>(
         .map(|v| NodeWater {
             q: q[v],
             state: st[v],
+            evap: evap[v],
         })
         .collect()
 }
