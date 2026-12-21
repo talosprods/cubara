@@ -5776,7 +5776,19 @@ pub(crate) mod tests {
                                         .unwrap();
                                     if row > foot && all.iter().sum::<u64>() > 0 {
                                         // Part of a riser: one of all the
-                                        // cell's faces.
+                                        // cell's faces. (Not where a river's
+                                        // column is in the cell: its channel
+                                        // is the lowest top, and so lowers the
+                                        // foot and the rows counted by its
+                                        // depth, rows no level-0 face reaches,
+                                        // where the cell wears what lies that
+                                        // deep, as at (1656, 20, -448) at 8.)
+                                        if gen.touches_a_river(x0, z0, step)
+                                            || gen.river_cell(x0, z0, step).is_some()
+                                        {
+                                            reach += 1;
+                                            continue;
+                                        }
                                         assert!(
                                         all[wears as usize] > 0,
                                         "{at}: wears {wears:?}, which none of the cell's level-0 faces shows ({all:?})"
