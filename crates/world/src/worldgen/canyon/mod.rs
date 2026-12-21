@@ -366,54 +366,7 @@ pub fn plan_cell(hydro: &Hydro, ci: i64, cj: i64) -> CellPlan {
 fn plan_cell_with(hydro: &Hydro, ci: i64, cj: i64, a_trunk: i64, keep: &[f64]) -> CellPlan {
     let maps = hydro.maps().as_ref();
     let seed = maps.seed();
-    let cell_lo = [(ci * CELL) as f64, (cj * CELL) as f64];
-    let cell_hi = [((ci + 1) * CELL) as f64, ((cj + 1) * CELL) as f64];
-    // The least any canyon keeps from the cell's edge: its lines lie this far in.
-    let inner = HALF.0 + FRONT + wall_reach(NARROW.lift.0, NARROW.steep.1, NARROW.floor.0)
-        + SPACING[1];
-    let (qlo, qhi) = (
-        [cell_lo[0] + inner, cell_lo[1] + inner],
-        [cell_hi[0] - inner, cell_hi[1] - inner],
-    );
-    let mut near = Near::default();
-    hydro.near_area_of_level(qlo, qhi, 1, &mut near);
-    // The lines of the query by the node they run into and the arm they come
-    // along.
-    let mut lines: BTreeMap<(i64, i64, u8), Vec<[f64; 2]>> = BTreeMap::new();
-    for (piece, pts) in near.pieces() {
-        lines.insert(
-            (piece.gx, piece.gz, piece.arm),
-            pts.iter().map(|p| [p.x, p.z]).collect(),
-        );
-    }
-    let mut nodes = Nodes {
-        maps,
-        held: Vec::new(),
-    };
-    let r = REGION_NODES as i64;
-    let (rx, rz) = (ci.div_euclid(2), cj.div_euclid(2));
-    let list = nodes.made(rx, rz).water.clone();
-    let mut candidates = Vec::new();
-    for n in &list.nodes {
-        let (gx, gz) = (rx * r + n.ix as i64, rz * r + n.iz as i64);
-        let at = Nodes::position(n, gx, gz);
-        if n.state != wet_state::WET
-            || n.area < a_trunk
-            || at[0] < qlo[0]
-            || at[0] >= qhi[0]
-            || at[1] < qlo[1]
-            || at[1] >= qhi[1]
-        {
-            continue;
-        }
-        if let Some(c) = candidate(seed, &mut nodes, &lines, (gx, gz), *n) {
-            let (lo, hi) = c.canyon.bounds();
-            if lo[0] >= cell_lo[0] && lo[1] >= cell_lo[1] && hi[0] < cell_hi[0] && hi[1] < cell_hi[1]
-            {
-                candidates.push(c);
-            }
-        }
-    }
+    let mut candidates = candidates(hydro, ci, cj, a_trunk);
     candidates.sort_by(|a, b| {
         b.score
             .cmp(&a.score)
@@ -444,6 +397,63 @@ fn plan_cell_with(hydro: &Hydro, ci: i64, cj: i64, a_trunk: i64, keep: &[f64]) -
         cell: (ci, cj),
         canyons,
     }
+}
+
+/// Every candidate of cell `(ci, cj)` (§12.21.3, step 1), in no order: the
+/// stretches down a wet river that drains at least `a_trunk` where they start,
+/// whose box lies inside the cell.
+fn candidates(hydro: &Hydro, ci: i64, cj: i64, a_trunk: i64) -> Vec<Candidate> {
+    let maps = hydro.maps().as_ref();
+    let seed = maps.seed();
+    let cell_lo = [(ci * CELL) as f64, (cj * CELL) as f64];
+    let cell_hi = [((ci + 1) * CELL) as f64, ((cj + 1) * CELL) as f64];
+    // The least any canyon keeps from the cell's edge: its lines lie this far in.
+    let inner = HALF.0 + FRONT + wall_reach(NARROW.lift.0, NARROW.steep.1, NARROW.floor.0)
+        + SPACING[1];
+    let (qlo, qhi) = (
+        [cell_lo[0] + inner, cell_lo[1] + inner],
+        [cell_hi[0] - inner, cell_hi[1] - inner],
+    );
+    let mut near = Near::default();
+    hydro.near_area_of_level(qlo, qhi, 1, &mut near);
+    // The lines of the query by the node they run into and the arm they come
+    // along.
+    let mut lines: BTreeMap<(i64, i64, u8), Vec<[f64; 2]>> = BTreeMap::new();
+    for (piece, pts) in near.pieces() {
+        lines.insert(
+            (piece.gx, piece.gz, piece.arm),
+            pts.iter().map(|p| [p.x, p.z]).collect(),
+        );
+    }
+    let mut nodes = Nodes {
+        maps,
+        held: Vec::new(),
+    };
+    let r = REGION_NODES as i64;
+    let (rx, rz) = (ci.div_euclid(2), cj.div_euclid(2));
+    let list = nodes.made(rx, rz).water.clone();
+    let mut out = Vec::new();
+    for n in &list.nodes {
+        let (gx, gz) = (rx * r + n.ix as i64, rz * r + n.iz as i64);
+        let at = Nodes::position(n, gx, gz);
+        if n.state != wet_state::WET
+            || n.area < a_trunk
+            || at[0] < qlo[0]
+            || at[0] >= qhi[0]
+            || at[1] < qlo[1]
+            || at[1] >= qhi[1]
+        {
+            continue;
+        }
+        if let Some(c) = candidate(seed, &mut nodes, &lines, (gx, gz), *n) {
+            let (lo, hi) = c.canyon.bounds();
+            if lo[0] >= cell_lo[0] && lo[1] >= cell_lo[1] && hi[0] < cell_hi[0] && hi[1] < cell_hi[1]
+            {
+                out.push(c);
+            }
+        }
+    }
+    out
 }
 
 /// Whether two rectangles overlap.

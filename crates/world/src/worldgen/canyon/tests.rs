@@ -158,7 +158,9 @@ fn everything_of_a_canyon_lies_inside_its_cell() {
             }
             for (k, a) in plan.canyons.iter().enumerate() {
                 for b in &plan.canyons[k + 1..] {
-                    assert!(!overlap(a.bounds(), b.bounds()), "two canyons overlap");
+                    let ((alo, ahi), (blo, bhi)) = (a.bounds(), b.bounds());
+                    let apart = ahi[0] < blo[0] || bhi[0] < alo[0] || ahi[1] < blo[1] || bhi[1] < alo[1];
+                    assert!(apart, "two canyons overlap");
                 }
             }
         }
@@ -175,7 +177,14 @@ fn a_stretch_runs_down_a_large_wet_river() {
             maps: &maps,
             held: Vec::new(),
         };
-        for c in plans.iter().flat_map(|p| &p.canyons) {
+        // Every candidate of the cells, not only the ones kept: a rule broken by
+        // a candidate that loses is broken all the same.
+        let all: Vec<Canyon> = plans
+            .iter()
+            .flat_map(|p| candidates(&hydro, p.cell.0, p.cell.1, A_TRUNK))
+            .map(|c| c.canyon)
+            .collect();
+        for c in &all {
             seen += 1;
             // The river's own lines (§12.17), asked of the query again, edge by
             // edge down from the start: the stretch is exactly them.
