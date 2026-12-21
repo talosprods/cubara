@@ -2010,6 +2010,10 @@ pub(crate) mod tests {
     /// **A river's water lies inside its patch's box** ([`maps_bound`]), on
     /// the game's land and the rock world's: the box is the maps' ground,
     /// and a river (#354) cuts into it with its water over the sea's level.
+    /// Why it holds: a river's water never stands over the land before the
+    /// rivers (the maps' plane) at its own column, and the box holds that
+    /// land. Water that did -- a river held up by its banks, a lake's level
+    /// (#353) -- would need its own number in the box.
     /// On the two levels that draw a river (quads of 8 and 16), round a
     /// river 4 or more across -- the nine patches of the finer level about
     /// a point of its line, and the coarser patch that holds the point --
@@ -2025,6 +2029,8 @@ pub(crate) mod tests {
                 .map(|k| PatchKey::new(FINEST_LEVEL, at.x + k % 3 - 1, at.z + k / 3 - 1))
                 .chain([PatchKey::containing(FINEST_LEVEL + 1, px, pz)]);
             let (mut columns, mut over_the_sea) = (0, 0);
+            // The least room between a river's water and its box, under and over.
+            let (mut under, mut over) = (f64::INFINITY, f64::INFINITY);
             for key in keys {
                 let (lo, hi) = made_bound(&gen, key);
                 let (foot, top) = drawn_range(&generate(&gen, key));
@@ -2044,6 +2050,14 @@ pub(crate) mod tests {
                     };
                     columns += 1;
                     over_the_sea += usize::from(water > crate::SEA_LEVEL);
+                    under = under.min(f64::from(water) - lo);
+                    over = over.min(hi - f64::from(water + 1));
+                    let plane = tile.plane_height(x, z);
+                    assert!(
+                        water <= plane,
+                        "{name}: a river's water at ({x}, {z}) stands at {water}, \
+                         over the land before the rivers at {plane}"
+                    );
                     assert!(
                         lo <= f64::from(water) && f64::from(water + 1) <= hi,
                         "{name}: a river's water at ({x}, {z}) stands at {water}, \
@@ -2051,7 +2065,10 @@ pub(crate) mod tests {
                     );
                 }
             }
-            println!("{name}: 10 patches, {columns} river columns, {over_the_sea} over the sea");
+            println!(
+                "{name}: 10 patches, {columns} river columns, {over_the_sea} over the sea; \
+                 the least room to the box's foot {under}, to its top {over}"
+            );
             assert!(
                 over_the_sea > 100,
                 "{name}: only {over_the_sea} river columns over the sea"
