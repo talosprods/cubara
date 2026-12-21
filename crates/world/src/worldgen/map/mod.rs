@@ -51,6 +51,7 @@ pub mod fits;
 pub mod gradient;
 pub mod ground;
 pub mod hashing;
+pub mod lakes;
 pub mod land;
 pub mod lattice;
 pub mod level;
@@ -69,6 +70,8 @@ pub mod water;
 mod maps_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_lakes;
 #[cfg(test)]
 mod tests_ranges;
 #[cfg(test)]

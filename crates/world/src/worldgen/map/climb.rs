@@ -240,7 +240,12 @@ pub fn climb<R: Rise>(
             continue;
         }
         let u = step(v, dn[v]);
-        if flags[u] & (flag::SEED | flag::SEA) == 0 {
+        // Inside a lake the way down from one node to the next is a tie on a flat
+        // plane, which can depend on what the window holds far away: no area is
+        // passed on inside it (the lake's inflow comes by the parent's line, a
+        // seed). §12.18.
+        let in_lake = flags[v] & flag::LAKE != 0 && flags[u] & flag::LAKE != 0;
+        if flags[u] & (flag::SEED | flag::SEA) == 0 && !in_lake {
             ar[u] += ar[v];
         }
     }

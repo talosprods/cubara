@@ -106,6 +106,9 @@ pub struct LineEnv<'a, S: Steepness> {
     pub near: &'a S::Near,
     /// Where the water's climate comes from; `None` makes the map without water.
     pub water: Option<&'a super::water::WaterEnv<'a>>,
+    /// Whether lakes are made (§12.18, #353 part 2); off keeps every bit of the maps
+    /// as they were.
+    pub lakes: bool,
 }
 
 /// The ends of a line: start, tangent at the start, tangent at the end, end.
