@@ -8591,8 +8591,10 @@ cliff (relief 32; the riser test counted 245 faces there against the 1,000 it ne
 the search took 294 s in release against 8.5 s over the plane, since every column it asks
 reads the lines of its own square. Over the plane the places are main's; a test reads the
 real ground at the place it is given. A pit, an eye's height and a river's place still read
-the real columns. On that land `a_coarse_riser_is_made_of_level_0s_faces` holds, with one
-row it no longer asks: a row level 0 seals (a cave kept shut against water beside it, as
+the real columns. `maps_mountains` is the one golden of the game's world the rivers move (21% of
+its pixels): the same summit and eye column as before, the eye's ground carved
+(43 pieces of line within 264 blocks), re-blessed with the rivers. On that land
+`a_coarse_riser_is_made_of_level_0s_faces` holds, with one row it no longer asks: a row level 0 seals (a cave kept shut against water beside it, as
 under a river's bank where a cave runs deeper than the river's own seal) is ground the cave
 did not carve and wears its inside at that depth, as level 0's sealed blocks do, not one of
 the riser's layers.
@@ -8650,14 +8652,16 @@ A column asked alone (the example's `LONE`: 1,024 columns of the 64 x 64 round e
 on a generator of its own): beside the brook 98 us a column when it asked the lines for
 itself, 1.8 us the first time and 0.40 after with the kept squares; over the wide river 70,
 1.7 and 0.35; at sea 0.7 either way. A block asked alone with the trees round it (`SOLID`,
-`World::is_solid_at`, the physics' own question, 512 blocks round the ground): with the
-kept squares, 3.95 us beside the brook, 0.65 over the wide river, 2.8 at sea.
+`World::is_solid_at`, the physics' own question, 512 blocks round the ground): 844 us
+beside the brook before the kept squares and 3.95 after, 138 and 0.65 over the wide river,
+2.8 at sea either way (the same example over the generator before them, 2026-12-21).
 
 **The issue's column budget is not met.** `--bench worldgen` times `WorldGen::column` at
 random over the 32 km square round the origin, and #354 allows four times the #349
 baseline (0.09 us on the quiet M3). A column on land with no tile reads the lines of its
 square, and random columns each fall in a square of their own: the bench's own draw in the
-example (`RANDOM`, 200 of its batches of 100) gives 35.8 us a column. The
+example (`RANDOM`, 200 of its batches of 100) gives 35.8 us a column, and 34.5 before the
+kept squares: a random column is a square of its own either way. The
 game asks a column alone only round a player, where the squares hold (above); every chunk,
 node and patch reads a tile. Levers not taken here: a coarse record of where lines run, so
 that a column out of every line's reach (256 blocks) skips the query; a cheaper query for a
@@ -8683,7 +8687,8 @@ river in reach until then: `a_wet_quad_carries_the_column_records_level`,
 `a_tree_is_refused_on_a_river_column_that_would_otherwise_bear_one`,
 `no_trunk_stands_in_a_river_or_its_bed`, `no_cave_opens_into_a_river_or_beside_it`,
 `a_river_column_is_wet_by_the_single_column_path`, `a_lone_column_is_the_one_its_own_lines_give`,
-`the_test_land_has_no_river`, `the_winner_at_a_lattice_point_is_the_full_one_to_the_bit`,
+`the_test_land_has_no_river`, `solid_on_takes_a_pits_top_for_its_surface`,
+`the_winner_at_a_lattice_point_is_the_full_one_to_the_bit`,
 `the_lattice_changes_the_ground_by_little` (these two replace the pruned-climb test of the
 first version) and the unit tests of `river_ground.rs`.
 
@@ -8698,3 +8703,11 @@ first version) and the unit tests of `river_ground.rs`.
 | One query per voxel again in `chunk_with` | not re-injected; the test was written after the minutes-long screenshot it explains |
 | Winner search passes segments it should not (the reach cut to a quarter) | `the_winner_at_a_lattice_point_is_the_full_one_to_the_bit` (3 of 3 differ: both tests red; the reach cut to a quarter) |
 | A column pulled by one corner's winner only | `the_lattice_changes_the_ground_by_little` (the winner test stayed green, as it should; this one: 3.2% of columns in another block, largest 2.8) |
+| The single-column path asks no river line | `a_river_column_is_wet_by_the_single_column_path` ((956, -1) on the line, dry), `a_tile_and_a_single_column_agree_beside_a_river` (79 for 82), `the_test_land_has_no_river` (its control: 0 of 49 wet in the game's world), `a_lone_column_is_the_one_its_own_lines_give` |
+| A lone column's square never found again | `a_lone_column_is_the_one_its_own_lines_give` (256 queries for one square, not 1); the rest green, as they should: a speed, not a result |
+| A lone column's square truncated toward zero (`x / 64`) | the three tests of the single-column path, on the lines' own guard ("a column outside the area the rivers were asked for") |
+| A square's lines asked over half of it | all four, on the same guard |
+| The kept squares never let go | `a_lone_column_is_the_one_its_own_lines_give` (20 kept of 20) |
+| A cell of the test land asks the maps' lines | `the_test_land_has_no_river` (a cell of 2 at (956, -2) holds water at 37) |
+| A column of the test land is the maps' | `the_test_land_has_no_river` ((956, -1): ground 35 under water at 37, for 32 and dry) |
+| `solid_on` holds a caller's height to the surface itself (the check as it was) | `solid_on_takes_a_pits_top_for_its_surface`; on the game's land four render tests too, in a debug build (`maps_coast` and three over the morph) |
