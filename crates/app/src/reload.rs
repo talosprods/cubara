@@ -1869,7 +1869,12 @@ mod tests {
     /// At this machine's own speed the far terrain has the old box's ground
     /// drawn before the voxels' first answer lets its nodes go, so only a
     /// slow far worker shows that the nodes must wait for it
-    /// (`NodeStreaming::hand_over`). Minutes.
+    /// (`NodeStreaming::hand_over`).
+    ///
+    /// Bounded in how often the far terrain stands in front of drawn voxels
+    /// as at normal speed: without that bound it passed with 2,012 of 3,488
+    /// frames wrong, the last 33.5 s after the jump, for the late covers of
+    /// veiled nodes (#465, 2026-12-21). Minutes.
     #[test]
     #[ignore = "a slow machine's short jump back, minutes: cargo test --release -p cubara a_slow_machine_short_jump -- --ignored --nocapture"]
     fn a_slow_machine_short_jump_back_leaves_no_hole_in_the_far_band() {
@@ -1883,6 +1888,7 @@ mod tests {
         };
         assert_no_hole_in_the_far_band(&report);
         assert_opened_from_the_camera(&report);
+        assert_overlap_no_worse_than_5km(&report);
     }
 
     /// **No worse than the 5 km jump's** (#465): the share of the frames

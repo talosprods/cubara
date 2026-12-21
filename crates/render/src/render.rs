@@ -4303,6 +4303,23 @@ mod tests {
             1.0,
             "whole again, late again"
         );
+        // Nor does a node behind the veil (#465): nothing of it is drawn,
+        // and that is its cover too.
+        r.veil_nodes([covered]);
+        frame(&mut r, MorphParams::OFF);
+        assert_eq!(
+            (r.arena.late_at(covered_slot), r.arena.late_covers()),
+            (0.0, 0),
+            "while the late node is veiled"
+        );
+        assert_eq!(r.arena.late_at(flat_slot), 1.0, "the node beside it, drawn");
+        r.unveil_nodes([covered]);
+        frame(&mut r, MorphParams::OFF);
+        assert_eq!(
+            (r.arena.late_at(covered_slot), r.arena.late_covers()),
+            (1.0, 1),
+            "drawn again, late again, with its cover"
+        );
         // And handing the bands in turned no morph on.
         assert_eq!(r.morph(), MorphParams::OFF);
         r.set_late_bands(MorphParams::OFF);
