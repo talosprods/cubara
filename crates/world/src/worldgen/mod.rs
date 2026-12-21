@@ -2557,7 +2557,8 @@ mod climate_tests;
 pub(crate) mod tests {
     /// **A cell asked for on its own fits its ground once**, a summit and the
     /// cells it is judged against too, and has the top, the envelope and the
-    /// floor its columns give one by one.
+    /// floor its columns give one by one. Its ground comes from the fits every
+    /// job shares: a view is opened only for a patch of them nobody has made.
     #[test]
     fn a_cell_asked_for_alone_looks_at_the_maps_once() {
         let gen = WorldGen::new(DEFAULT_TEST_SEED);
@@ -2578,16 +2579,25 @@ pub(crate) mod tests {
             let high = tops.iter().copied().max().unwrap();
             summits += i32::from(top.max(high) as i64 > div_round_half_even(mean, (w * w) as i64));
 
-            let before = (maps.views_opened(), maps.single_reads());
+            let fits = || maps.fits().made();
+            let before = (maps.views_opened(), maps.single_reads(), fits());
+            let cell_top = gen.cell_top(x0, z0, w);
+            // The patches of fits its top made: the envelope and the floor stand
+            // on the same ground, inside the cells round it.
+            let made = fits() - before.2;
             let ours = [
-                gen.cell_top(x0, z0, w),
+                cell_top,
                 gen.cell_envelope(x0, z0, w),
                 gen.cell_floor(x0, z0, w),
             ];
-            let after = (maps.views_opened(), maps.single_reads());
+            let after = (maps.views_opened(), maps.single_reads(), fits());
             let [high, low] = [tops.iter().max(), tops.iter().min()].map(|v| *v.unwrap());
             assert_eq!(ours, [top, high, low], "{w} wide at {x0}, {z0}");
-            assert_eq!(after, (before.0 + 3, before.1), "{w} wide at {x0}, {z0}");
+            // A view for each patch of the shared fits the cell's ground needed and
+            // no job had made yet ([`map::fits`]), none after its top, and no
+            // single column.
+            let want = (before.0 + made, before.1, before.2 + made);
+            assert_eq!(after, want, "{w} wide at {x0}, {z0}");
         }
         assert!(pits > 20, "only {pits} columns with a pit");
         assert!(summits > 20, "only {summits} summits");
