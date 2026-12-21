@@ -5916,6 +5916,10 @@ all in `streaming.rs` but the first:
    each have (`prepare_veiled`). The renderer keeps the set and knows no box
    (Rule 3); a node that leaves the arena leaves the set, and every mesh
    handed over says whether its node is veiled (below, "the two veils").
+   A veiled node's *late cover* (§9.25) is not drawn either. It was until
+   2026-12-21: the cover pass did not ask the veil, so after a jump of
+   1.5 km the lids of the old box's level-3 nodes, near enough to stand
+   late, hung over ground the far terrain was drawing.
 2. *The veil is lifted in the call that moves the hole*
    (`NodeStreaming::voxel_box` -> `unveil`): the nodes the new hole reaches
    are drawn from the same frame the far terrain is holed there. The two
