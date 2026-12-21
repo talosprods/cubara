@@ -1467,3 +1467,34 @@ fn reach_covers_the_climb_of_the_finer_levels_with_the_rock() {
     }
     assert!(worst * 1.25 <= REACH, "REACH {REACH} < 1.25 * {worst}");
 }
+
+/// What the coarse levels' ground with its rises is, hashed over a grid of
+/// columns, for the plain land and the rock: **pinned from the code before the
+/// land was read once a column** (the far patches' hashes of tops were the
+/// same before and after), so a rise or a fold taken from the wrong level or
+/// the wrong place goes red here.
+#[test]
+fn the_ground_with_its_rises_on_the_coarse_levels_is_pinned() {
+    let mut got = Vec::new();
+    for maps in [Maps::new(1000), Maps::with_rock(1000)] {
+        for level in [1, 2] {
+            let view = maps.view(level, [-3000, -3000], [3000, 3000]);
+            let mut hash = 0xcbf2_9ce4_8422_2325u64;
+            for z in (-3000..=3000).step_by(150) {
+                for x in (-3000..=3000).step_by(150) {
+                    hash =
+                        (hash ^ view.ground_lod(x, z) as u32 as u64).wrapping_mul(0x100_0000_01b3);
+                }
+            }
+            got.push(hash);
+        }
+    }
+    // Level 1 has no rock, so its two are one.
+    let want = [
+        5_771_257_969_676_874_882,
+        14_171_079_593_621_027_418,
+        5_771_257_969_676_874_882,
+        6_458_768_395_607_712_562u64,
+    ];
+    assert_eq!(got, want, "level 1 and 2, plain and rock");
+}
