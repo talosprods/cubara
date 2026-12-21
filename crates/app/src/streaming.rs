@@ -2420,6 +2420,79 @@ impl NodeStreaming {
         self.far_opening && !self.far_outrun && self.far_draws
     }
 
+    /// TEMP-PROBE: why the ground at `p` shows nothing.
+    #[cfg(test)]
+    pub fn explain(&self, p: [f32; 3], takes_over: &dyn Fn(NodeKey) -> bool) -> String {
+        let c = ChunkCoord::from_world_pos(p);
+        let cc = [c.x, c.y, c.z];
+        let h = self.far_hole;
+        let axis = |a: usize| {
+            if cc[a] < h.0[a] {
+                '-'
+            } else if cc[a] >= h.1[a] {
+                '+'
+            } else {
+                '0'
+            }
+        };
+        let place: String = [axis(0), axis(1), axis(2)].iter().collect();
+        let node = (0..4)
+            .map(|l| NodeKey::containing(c, l))
+            .find(|n| self.selection.contains(n));
+        let Some(n) = node else {
+            return format!("place {place} no node");
+        };
+        let held = (0..4)
+            .map(|l| NodeKey::containing(c, l))
+            .any(|m| m != n && self.resident.contains(&m));
+        format!(
+            "place {place} L{} {}{}{}{}{} reach {} cut {} far {}",
+            n.level,
+            if self.resident.contains(&n) { "resident" } else { "ABSENT" },
+            if self.veiled.contains(&n) { " VEILED" } else { "" },
+            if self.visible.contains(&n) { " seen" } else { " unseen" },
+            if self.unknown.contains(&n) { " unknown" } else { "" },
+            if held { " held-other" } else { "" },
+            reaches(h, n),
+            over_cut_quad(&self.far_cut, n),
+            takes_over(n),
+        )
+    }
+
+    /// TEMP-PROBE: the veiled nodes over or under the hole that hold the
+    /// ground's surface somewhere: (under, over).
+    #[cfg(test)]
+    pub fn veiled_off_floor(&self, height: &dyn Fn(i32, i32) -> i32) -> (usize, usize) {
+        let h = self.far_hole;
+        let (mut under, mut over) = (0, 0);
+        for &n in &self.veiled {
+            let b = node_box(n);
+            let across = |a: usize| b.0[a] < h.1[a] && h.0[a] < b.1[a];
+            if !across(0) || !across(2) {
+                continue;
+            }
+            let e = n.extent_chunks() * 16;
+            let holds = (0..5).any(|i| {
+                (0..5).any(|k| {
+                    let y = height(b.0[0] * 16 + i * (e - 1) / 4, b.0[2] * 16 + k * (e - 1) / 4);
+                    b.0[1] * 16 < y && y <= b.1[1] * 16
+                })
+            });
+            if holds && b.1[1] <= h.0[1] {
+                under += 1;
+            } else if holds && b.0[1] >= h.1[1] {
+                over += 1;
+            }
+        }
+        (under, over)
+    }
+
+    /// TEMP-PROBE: the hole and whether it is still opening.
+    #[cfg(test)]
+    pub fn hole_now(&self) -> (ChunkBox, bool, bool) {
+        (self.far_hole, self.far_opening, self.far_outrun)
+    }
+
     /// How many nodes are uploaded and not drawn, behind the veil (#465)
     /// -- for a measurement's log (`crate::reload`).
     pub fn veiled(&self) -> usize {

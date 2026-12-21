@@ -206,7 +206,7 @@ pub fn maps_bound(gen: &WorldGen) -> impl Fn(PatchKey) -> Bound + '_ {
         // Every water today stands at the sea level; basins with their own
         // level (#353) must feed this number.
         let lowest_water = f64::from(crate::SEA_LEVEL - 1);
-        Some(((blocks(lo, 0) + pit).max(lowest_water), blocks(hi, 2)))
+        Some(((blocks(lo, 0) - pit).max(lowest_water), blocks(hi, 2)))
     }
 }
 

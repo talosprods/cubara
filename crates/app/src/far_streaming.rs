@@ -2143,6 +2143,36 @@ impl FarStreaming {
         )
     }
 
+    /// TEMP-PROBE: what the far terrain has at `p`.
+    #[cfg(test)]
+    pub fn explain(&self, p: [f32; 3]) -> String {
+        let (x, z) = (p[0].floor() as i64, p[2].floor() as i64);
+        let mut out = format!("hole {:?}", self.plan.hole().map(|h| (h.min[1], h.max[1])));
+        for level in far::FINEST_LEVEL..=far::root_level_for(self.plan.radius) {
+            let k = PatchKey::containing(level, x, z);
+            let (drawn, wanted) = (self.slots.contains_key(&k), self.plan.wanted.contains(&k));
+            if !drawn && !wanted {
+                continue;
+            }
+            let o = k.origin();
+            let q = k.quad();
+            let (i, j) = ((x - o[0]) / q, (z - o[1]) / q);
+            let top = self
+                .plan
+                .heights
+                .get(&k)
+                .map(|h| h.tops[((j + 1) * far::TOPS_SIDE as i64 + i + 1) as usize]);
+            out += &format!(
+                " | L{level} {}{}top {top:?} env {} standing {:?}",
+                if drawn { "DRAWN " } else { "" },
+                if wanted { "wanted " } else { "" },
+                self.enveloping.contains(&k),
+                self.standing_in.get(&k).map(|s| matches!(s, StandsIn::Strip(_))),
+            );
+        }
+        out
+    }
+
     /// Whether there is a far terrain to draw at all: its quality is not
     /// off. What the voxels' veil asks (`NodeStreaming::voxel_box`, #465):
     /// ground no far terrain draws is not drawn twice.

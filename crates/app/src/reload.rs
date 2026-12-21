@@ -843,6 +843,10 @@ fn follow_jump(
             log::warn!("reload: nothing settled in {patience:?}");
             break;
         }
+        // TEMP-PROBE: a slow renderer.
+        if let Ok(ms) = std::env::var("FRAME_MS") {
+            std::thread::sleep(Duration::from_millis(ms.parse().unwrap()));
+        }
         next_frame += budget;
         let now = Instant::now();
         match next_frame.checked_duration_since(now) {
@@ -1139,6 +1143,9 @@ pub(crate) fn reload_walking_on(
     }
     let mut shown = Vec::new();
     let wait = patience(RELOAD_TIMEOUT) * slow;
+    let mut rays: Option<Vec<Hit>> = None;
+    let mut last_why = String::new();
+    let mut last_hole = None;
     let mut before: Option<Vec<u8>> = None;
     let (settled, frame_work) = follow_jump(&mut s, flight, eye_at, wait, &mut |t, frame, s| {
         let eye = eye_at(t);
@@ -1153,6 +1160,49 @@ pub(crate) fn reload_walking_on(
             row.overlap = probe_overlap(s, flight, eye);
             row.changed = before.as_ref().map(|b| changed_pixels(b, &frame.pixels));
             before = Some(frame.pixels.clone());
+        }
+        // TEMP-PROBE
+        let now = s.nodes.hole_now();
+        if Some(now) != last_hole {
+            println!(
+                "HOLE t {t:.2} eye {eye:.0?} {now:?} veiled ground under/over it {:?} of {} veiled",
+                s.nodes.veiled_off_floor(&|x, z| gen.surface_height(x, z)),
+                s.nodes.veiled(),
+            );
+            last_hole = Some(now);
+        }
+        if t >= 6.0 {
+            let rays = rays.get_or_insert_with(|| {
+                let full = Frame {
+                    width: frame.width,
+                    height: frame.height,
+                    pixels: vec![1; frame.pixels.len()],
+                };
+                hits(&full, eye, flight.look, 1500.0, |x, z| gen.surface_height(x, z))
+            });
+            let mut why: std::collections::BTreeMap<String, (u32, [f32; 3])> = Default::default();
+            for (first, count) in nothing_runs(frame) {
+                for i in first..first + count {
+                    if let Hit::Ground(p) = rays[i as usize] {
+                        let inner = [p[0], p[1] - 0.05, p[2]];
+                        let e = why
+                            .entry(s.nodes.explain(inner, &|n| s.far.takes_over(n)))
+                            .or_insert((0, p));
+                        e.0 += 1;
+                    }
+                }
+            }
+            why.retain(|_, v| v.0 >= 1);
+            let far: Vec<String> = why
+                .iter()
+                .map(|(_, v)| format!("{:.0?} {}", v.1, s.far.explain(v.1)))
+                .collect();
+            let line = format!("{why:?}");
+            if line != last_why {
+                println!("WHY t {t:.2} eye {eye:?} hole {:?}: {line}", s.nodes.hole_now());
+                println!("  FAR {far:#?}");
+                last_why = line;
+            }
         }
         shown.push(Shown {
             nothing: nothing_runs(frame),
@@ -1808,7 +1858,10 @@ mod tests {
         // First, so it drops last -- after the device it protects (#475).
         let _gpu = crate::gpu_lifecycle::lock();
         let name = "a_camera_that_walks_on_after_a_jump_is_not_left_behind_a_veil";
-        let threads = crate::threads::ThreadBudget::of_this_machine();
+        let threads = match std::env::var("SLOW") {
+            Ok(n) => crate::threads::ThreadBudget::slow_machine(n.parse().unwrap()),
+            Err(_) => crate::threads::ThreadBudget::of_this_machine(),
+        };
         let reload = jump_back(1500.0);
         let (home, look) = (reload.flight.start, reload.flight.look);
         let along = glam::vec3(look[0], 0.0, look[2]).normalize();
