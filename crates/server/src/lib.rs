@@ -130,6 +130,21 @@ const SPAWN_LAND_ABOVE_SEA: i32 = 2;
 const SPAWN_COARSE_QUAD: i32 = 2048;
 const SPAWN_COARSE_MARGIN: i32 = 16;
 
+/// **The climate is asked before the fine ground too** (#361 decision 5): a
+/// land point is a candidate only where it is temperate at the ground it
+/// stands on, and the walk across a desert or an ice field to the nearest
+/// temperate land must not make a level-3 region for every land point on the
+/// way. So a point is asked about on the fine ground only if it could be
+/// temperate at a height within `SPAWN_TEMPERATE_MARGIN` blocks of its coarse
+/// ground (`Climate::is_temperate_between`, exact for that range); the fine
+/// ground then decides. **Measured, not derived**: over 17 seeds and 206,000
+/// land points 256 apart out to 16 km, the fine ground stood between 200
+/// blocks under and 305 over the coarse one (p99.9: 205 over); 512 is room to
+/// spare. A margin too small would only pass over a temperate point the fine
+/// ground would have taken, never let a cold or hot one in: the fine ground
+/// is asked before anything is chosen.
+const SPAWN_TEMPERATE_MARGIN: i32 = 512;
+
 /// Blocks above the surface that must be free of solids for spawn to count it
 /// open: the tallest tree and then some.
 const SPAWN_CLEARANCE: i32 = 32;
@@ -623,14 +638,21 @@ impl Server {
         let Some(terrain) = self.terrain else {
             return Some(FixedVec3::from_blocks(0, 48, 0));
         };
-        // The gentlest of the nearest land (see `SPAWN_CANDIDATES`), then
-        // today's search for open surface around it; failing that, the nearest
-        // land of all, in order (today's rule, the fallback).
+        // The gentlest of the nearest temperate land (see `SPAWN_CANDIDATES`
+        // and `SPAWN_TEMPERATE_MARGIN`), then the search for open surface
+        // around it, where the column found must be temperate too; failing
+        // that, the nearest land of all, in order (#350's rule, the fallback).
         if let Some((cx, cz)) = self.gentlest_land() {
-            if let Some(at) = self.open_surface_near(cx, cz, terrain) {
+            if let Some(at) = self.open_surface_near(cx, cz, terrain, true) {
                 return Some(at);
             }
         }
+        // Not expected (MEASURE-ME): say so, because the start is then not
+        // temperate.
+        log::warn!(
+            "no temperate land with open ground within {SPAWN_LAND_REACH} blocks of the origin: \
+             the world starts on the nearest land"
+        );
         // The fallback: the nearest land to the origin, walked in square rings
         // of `SPAWN_LAND_STEP` blocks (a fixed order: z, then x, inside a
         // ring): the first column at least `SPAWN_LAND_ABOVE_SEA` above the
@@ -645,7 +667,7 @@ impl Server {
                     if !self.is_land(cx, cz) {
                         continue;
                     }
-                    if let Some(at) = self.open_surface_near(cx, cz, terrain) {
+                    if let Some(at) = self.open_surface_near(cx, cz, terrain, false) {
                         return Some(at);
                     }
                 }
@@ -664,18 +686,49 @@ impl Server {
         ))
     }
 
-    /// Whether the column `(cx, cz)` stands at least `SPAWN_LAND_ABOVE_SEA`
-    /// above the sea: the coarse ground first (`SPAWN_COARSE_QUAD`), the fine
-    /// only where the coarse one is not clearly under it.
-    fn is_land(&self, cx: i32, cz: i32) -> bool {
-        let coarse = SEA_LEVEL
+    /// The coarse ground at `(cx, cz)`, in blocks (`SPAWN_COARSE_QUAD`): what
+    /// the search reads before the fine ground, which makes a level-3 region.
+    fn coarse_ground(&self, cx: i32, cz: i32) -> i32 {
+        SEA_LEVEL
             + self
                 .world
                 .maps()
                 .ground_lod(cx, cz, SPAWN_COARSE_QUAD)
-                .div_euclid(256);
-        coarse >= SEA_LEVEL + SPAWN_LAND_ABOVE_SEA - SPAWN_COARSE_MARGIN
+                .div_euclid(256)
+    }
+
+    /// Whether the column `(cx, cz)` stands at least `SPAWN_LAND_ABOVE_SEA`
+    /// above the sea: the coarse ground first (`SPAWN_COARSE_QUAD`), the fine
+    /// only where the coarse one is not clearly under it.
+    fn is_land(&self, cx: i32, cz: i32) -> bool {
+        self.coarse_ground(cx, cz) >= SEA_LEVEL + SPAWN_LAND_ABOVE_SEA - SPAWN_COARSE_MARGIN
             && self.world.surface_height(cx, cz) >= SEA_LEVEL + SPAWN_LAND_ABOVE_SEA
+    }
+
+    /// **The candidate test** (#350 decision 8, #361 decision 5, #356 decision
+    /// 4): the column `(cx, cz)` is land, as [`is_land`](Self::is_land) says,
+    /// and temperate at the ground it stands on
+    /// ([`Climate::is_temperate`](cubara_world::climate::Climate::is_temperate)).
+    ///
+    /// The same answer as asking both on the fine ground, in the order that
+    /// makes the fewest regions: the coarse ground, then the climate (map level
+    /// 0 and the land field, made once for the whole search) at any height
+    /// within `SPAWN_TEMPERATE_MARGIN` of the coarse ground, and the fine ground
+    /// only for what is left.
+    fn is_temperate_land(&self, cx: i32, cz: i32) -> bool {
+        let coarse = self.coarse_ground(cx, cz);
+        if coarse < SEA_LEVEL + SPAWN_LAND_ABOVE_SEA - SPAWN_COARSE_MARGIN {
+            return false;
+        }
+        let climate = cubara_world::climate::climate(self.world.maps(), cx, cz);
+        if !climate.is_temperate_between(
+            coarse - SPAWN_TEMPERATE_MARGIN,
+            coarse + SPAWN_TEMPERATE_MARGIN,
+        ) {
+            return false;
+        }
+        let surface = self.world.surface_height(cx, cz);
+        surface >= SEA_LEVEL + SPAWN_LAND_ABOVE_SEA && climate.is_temperate(surface)
     }
 
     /// The pits test: whether a pit opens within `SPAWN_NO_PIT_REACH`.
@@ -706,11 +759,12 @@ impl Server {
         hi - lo
     }
 
-    /// The land point of the rings (`SPAWN_LAND_STEP`) with the lowest
-    /// relief among the first `SPAWN_CANDIDATES` land points; the first in
-    /// ring order on a tie; early at `SPAWN_GENTLE_ENOUGH`. A point that does
-    /// not beat the best so far is not asked about pits (it could not win),
-    /// and one that does must have none within `SPAWN_NO_PIT_REACH`.
+    /// The candidate of the rings (`SPAWN_LAND_STEP`) with the lowest relief
+    /// among the first `SPAWN_CANDIDATES` candidates (temperate land,
+    /// [`is_temperate_land`](Self::is_temperate_land)); the first in ring
+    /// order on a tie; early at `SPAWN_GENTLE_ENOUGH`. A point that does not
+    /// beat the best so far is not asked about pits (it could not win), and
+    /// one that does must have none within `SPAWN_NO_PIT_REACH`.
     fn gentlest_land(&self) -> Option<(i32, i32)> {
         let mut best: Option<(i32, (i32, i32))> = None;
         let mut seen = 0;
@@ -721,7 +775,7 @@ impl Server {
                         continue;
                     }
                     let (cx, cz) = (lx * SPAWN_LAND_STEP, lz * SPAWN_LAND_STEP);
-                    if !self.is_land(cx, cz) {
+                    if !self.is_temperate_land(cx, cz) {
                         continue;
                     }
                     seen += 1;
@@ -743,7 +797,26 @@ impl Server {
     /// The nearest column to `(cx, cz)` that is real surface under open sky,
     /// searched in square rings outward and, inside a ring, in a fixed
     /// z-then-x order: the same answer on every machine (Rule 1).
-    fn open_surface_near(&self, cx: i32, cz: i32, terrain: TerrainBlocks) -> Option<FixedVec3> {
+    ///
+    /// With `temperate`, the column must also be temperate at its own surface
+    /// (#361 decision 5): the candidate it starts from is, but a column up to
+    /// `SPAWN_SEARCH_RADIUS` away stands on other ground, so the spawn itself is
+    /// held to the rule and not only the point it was searched from.
+    fn open_surface_near(
+        &self,
+        cx: i32,
+        cz: i32,
+        terrain: TerrainBlocks,
+        temperate: bool,
+    ) -> Option<FixedVec3> {
+        let r = SPAWN_SEARCH_RADIUS;
+        let climate = temperate.then(|| {
+            cubara_world::climate::ClimateView::over(
+                self.world.maps(),
+                [cx - r, cz - r],
+                [cx + r, cz + r],
+            )
+        });
         for ring in 0..=SPAWN_SEARCH_RADIUS {
             for dz in -ring..=ring {
                 for dx in -ring..=ring {
@@ -751,7 +824,13 @@ impl Server {
                         continue;
                     }
                     let (x, z) = (cx + dx, cz + dz);
-                    if let Some(surface) = self.open_surface_at(x, z, terrain) {
+                    let Some(surface) = self.open_surface_at(x, z, terrain) else {
+                        continue;
+                    };
+                    if climate
+                        .as_ref()
+                        .is_none_or(|c| c.at(x, z).is_temperate(surface))
+                    {
                         return Some(FixedVec3::new(
                             cubara_voxel::Fixed::from_f32(x as f32 + 0.5),
                             cubara_voxel::Fixed::from_blocks(surface + 2),
@@ -2588,6 +2667,51 @@ mod tests {
                 "{coord:?} is simulating but is outside the hashed region"
             );
         }
+    }
+
+    /// **The spawn's candidate test gives the answer of the fine ground**
+    /// (#361 decision 5): `is_temperate_land` asks the climate with the coarse
+    /// ground and `SPAWN_TEMPERATE_MARGIN` before it asks the fine ground, and
+    /// must say what asking the fine ground alone says -- land, and temperate at
+    /// the surface -- at every point of the rings it walks. Two worlds whose
+    /// origins lie on the edge of the band (the default seed's old start was too
+    /// dry, seed 0's too cold), every land point 256 apart within 6 km.
+    /// Not vacuous: points of both answers, and points the climate turned down
+    /// before the fine ground was asked. Seen red with the margin at 0.
+    #[test]
+    fn the_candidate_test_gives_the_answer_of_the_fine_ground() {
+        let mut counts = [0u32; 3];
+        for seed in [cubara_world::DEFAULT_SEED, 0] {
+            let mut server = Server::new();
+            server.new_world(seed);
+            let maps = server.world.maps().clone();
+            for lz in -24..=24 {
+                for lx in -24..=24 {
+                    let (x, z) = (lx * SPAWN_LAND_STEP, lz * SPAWN_LAND_STEP);
+                    let surface = server.world.surface_height(x, z);
+                    let c = cubara_world::climate::climate(&maps, x, z);
+                    let fine = surface >= SEA_LEVEL + SPAWN_LAND_ABOVE_SEA && c.is_temperate(surface);
+                    assert_eq!(
+                        server.is_temperate_land(x, z),
+                        fine,
+                        "seed {seed} ({x}, {z}): surface {surface}, {c:?}"
+                    );
+                    counts[usize::from(fine)] += 1;
+                    let coarse = server.coarse_ground(x, z);
+                    counts[2] += u32::from(
+                        surface >= SEA_LEVEL + SPAWN_LAND_ABOVE_SEA
+                            && !c.is_temperate_between(
+                                coarse - SPAWN_TEMPERATE_MARGIN,
+                                coarse + SPAWN_TEMPERATE_MARGIN,
+                            ),
+                    );
+                }
+            }
+        }
+        assert!(
+            counts[0] > 100 && counts[1] > 100 && counts[2] > 100,
+            "not temperate / temperate / land turned down by the climate first: {counts:?}"
+        );
     }
 
     /// A fresh server has no assets, and must still be usable — `Game::new()`

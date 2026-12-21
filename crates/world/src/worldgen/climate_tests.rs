@@ -112,6 +112,43 @@ fn spawn_rule_is_temperate_only() {
     // Height cools it: a hot lowland is temperate on a hill, never on a peak.
     assert!(c(2300, 800).is_temperate(SEA_LEVEL + 1000));
     assert!(!c(2300, 800).is_temperate(SEA_LEVEL + 4000));
+    // The edges of the band, both in: 8 and 20 degrees, humidity 350.
+    assert!(c(800, 350).is_temperate(SEA_LEVEL));
+    assert!(c(2000, 350).is_temperate(SEA_LEVEL));
+    assert!(!c(799, 350).is_temperate(SEA_LEVEL));
+    assert!(!c(2001, 350).is_temperate(SEA_LEVEL));
+}
+
+#[test]
+fn temperate_between_is_temperate_at_some_height_between() {
+    // `is_temperate_between(lo, hi)` is what the spawn search asks before it
+    // knows the ground to the block: it must say yes exactly when some height in
+    // `lo..=hi` is temperate. Brute force over climates on both sides of every
+    // edge of the band, and ranges from one block to 600 wide, from under sea
+    // level to 1,800 blocks up.
+    let mut checked = [0u32; 2];
+    for k in 0..4000i64 {
+        let c = Climate {
+            t_sl: 1400 + pick(21, k, 1500) + pick(22, k, 500),
+            amp: 0,
+            wet: 350 + pick(23, k, 3),
+            wet_amp: 0,
+        };
+        let lo = SEA_LEVEL + 500 + pick(24, k, 700);
+        let hi = lo + pick(25, k, 300) + 300;
+        // The band written out again, not through the function under test.
+        let brute = (lo..=hi).any(|y| TEMPERATE_T.contains(&c.t_at(y)) && c.wet >= TEMPERATE_WET);
+        assert_eq!(
+            c.is_temperate_between(lo, hi),
+            brute,
+            "{c:?} over {lo}..={hi}"
+        );
+        checked[usize::from(brute)] += 1;
+        // A range of one height is the plain test.
+        assert_eq!(c.is_temperate_between(lo, lo), c.is_temperate(lo));
+    }
+    // Not vacuous: both answers came up many times.
+    assert!(checked[0] > 500 && checked[1] > 500, "{checked:?}");
 }
 
 /// The distance in km between consecutive crossings of `t_sl = 0` along lines.
