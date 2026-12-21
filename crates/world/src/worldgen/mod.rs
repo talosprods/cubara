@@ -2552,7 +2552,8 @@ impl WorldGen {
                 for (d, [dx, dz]) in GROUND_DIRECTIONS.into_iter().enumerate() {
                     let below = near[(1 + dz) as usize][(1 + dx) as usize];
                     for y in below + 1..=h {
-                        out.sides[d][self.layer_at(own.surface, own.water_top.is_some(), y) as usize] +=
+                        out.sides[d]
+                            [self.layer_at(own.surface, own.water_top.is_some(), y) as usize] +=
                             1.0;
                         let ao = if dx != 0 {
                             cubara_voxel::face_ao_of(&solid, 0, 1, 2, x + dx, y, z)
@@ -5503,7 +5504,8 @@ pub(crate) mod tests {
                         for (c, around) in &columns {
                             for n in around {
                                 for row in n.surface + 1..=c.top {
-                                    all[gen.layer_at(c.surface, c.water_top.is_some(), row) as usize] += 1;
+                                    all[gen.layer_at(c.surface, c.water_top.is_some(), row)
+                                        as usize] += 1;
                                 }
                             }
                         }
