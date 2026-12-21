@@ -475,6 +475,38 @@ fn a_tile_answers_only_inside_its_rectangle() {
     assert!(tile.get(16, 0).is_none() && tile.get(-1, 0).is_none() && tile.get(0, 100).is_none());
 }
 
+/// **A tile's area is the columns it answers for**, no more and no fewer:
+/// every corner of it has its ground, and the next column out on each side
+/// has none. A job's column memory is laid over that area
+/// (`WorldGen::remembering`): one column short and the last row is worked out
+/// again and again, one too many and a column is kept that the tile cannot
+/// give.
+#[test]
+fn a_tiles_area_is_the_columns_it_answers_for() {
+    let maps = Maps::new(1000);
+    for (min, max) in [
+        ([0, 0], [15, 15]),
+        ([-37, 100], [80, 131]),
+        ([-200, -9], [-185, 40]),
+    ] {
+        let tile = maps.tile(min, max);
+        let (lo, hi) = tile.area();
+        let within = lo[0] <= min[0] && lo[1] <= min[1] && max[0] <= hi[0] && max[1] <= hi[1];
+        assert!(within, "{min:?}..{max:?} is not in {lo:?}..{hi:?}");
+        for [x, z] in [lo, hi, [lo[0], hi[1]], [hi[0], lo[1]]] {
+            assert!(tile.get(x, z).is_some(), "({x}, {z}) of {lo:?}..{hi:?}");
+        }
+        for [x, z] in [
+            [lo[0] - 1, lo[1]],
+            [lo[0], lo[1] - 1],
+            [hi[0] + 1, hi[1]],
+            [hi[0], hi[1] + 1],
+        ] {
+            assert!(tile.get(x, z).is_none(), "({x}, {z}) beside {lo:?}..{hi:?}");
+        }
+    }
+}
+
 #[test]
 fn an_inland_sea_lies_where_the_rule_puts_one_in_the_maps_too() {
     // The cell of the first inland sea: its floor is below sea level and its rim is land.
@@ -504,22 +536,30 @@ struct BoundRun {
     lowland: u32,
     worst_small: i32,
     worst_wide: i32,
+    /// The first samples outside the bound, said in words.
+    seen: Vec<String>,
 }
 
 /// `count` random areas of 32 to 131,072 blocks round each of the places of
 /// `seed` (a coast, inland, further inland: plains, young and old ranges, rings),
 /// each sampled in six columns at the widths of far quads that would draw it.
 fn bound_run(maps: &Maps, count: i64) -> BoundRun {
+    let ps: Vec<_> = places(maps).into_iter().map(|p| (p, 8_000.0)).collect();
+    bound_run_at(maps, &ps, count)
+}
+
+/// [`bound_run`] round the places `ps`: `(place, spread)`, an area's corner
+/// within `spread / 2` blocks of its place either way.
+fn bound_run_at(maps: &Maps, ps: &[((f64, f64), f64)], count: i64) -> BoundRun {
     let seed = maps.seed();
     let mut run = BoundRun::default();
-    let ps = places(maps);
     for k in 0..count {
-        let p = ps[k as usize % ps.len()];
+        let (p, spread) = ps[k as usize % ps.len()];
         let h = hash(seed + 77, k, 0);
         // A power of two from 32 to 131,072, times a fraction between 1 and 2.
         let size = (((32i64 << (h % 13)) as f64 * (1.0 + hi01(h))) as i32).min(131_072);
-        let x0 = (p.0 + (lo01(hash(seed + 78, k, 0)) - 0.5) * 8_000.0) as i32;
-        let z0 = (p.1 + (lo01(hash(seed + 79, k, 0)) - 0.5) * 8_000.0) as i32;
+        let x0 = (p.0 + (lo01(hash(seed + 78, k, 0)) - 0.5) * spread) as i32;
+        let z0 = (p.1 + (lo01(hash(seed + 79, k, 0)) - 0.5) * spread) as i32;
         let (min, max) = ([x0, z0], [x0 + size, z0 + size]);
         let (lo, hi) = maps.surface_bound(min, max);
         let (nlo, nhi, wet) = maps.node_range(min, max);
@@ -540,6 +580,17 @@ fn bound_run(maps: &Maps, count: i64) -> BoundRun {
                 [2048, 4096][(hash(seed + 82, k, s) % 2) as usize]
             };
             let g = maps.ground_lod(sx, sz, q);
+            if !(lo <= g && g <= hi) && run.seen.len() < 12 {
+                run.seen.push(format!(
+                    "({sx}, {sz}) q {q} in an area of {size} (bound of map level {}): ground {:.1}, bound {:.1} to {:.1}, nodes {:.1} to {:.1}",
+                    super::maps::bound_level(min, max),
+                    g as f64 / 256.0,
+                    lo as f64 / 256.0,
+                    hi as f64 / 256.0,
+                    nlo as f64 / 256.0,
+                    nhi as f64 / 256.0
+                ));
+            }
             outside |= !(lo <= g && g <= hi);
             top = top.max(g);
             run.samples += 1;
@@ -843,6 +894,66 @@ fn a_tile_is_what_single_columns_are() {
     }
 }
 
+/// **A tile of the fits the jobs share is the one a view of its own makes**,
+/// to the bit: on plain land and on rock layers, over the borders of the
+/// patches they are kept in (every 64 blocks) and of the regions, at negative
+/// coordinates, for a chunk's area and for a coarse node's, and read a second
+/// time when every patch is there.
+#[test]
+fn a_tile_of_kept_fits_is_the_one_a_view_makes() {
+    for maps in [Maps::new(1000), Maps::with_rock(1000)] {
+        for (x0, z0) in [(0, 0), (-70, 61), (2030, 4090), (-30_001, -61_003)] {
+            for side in [0, 17, 55, 64, 223] {
+                let (min, max) = ([x0, z0], [x0 + side, z0 + side]);
+                let want = maps.view(3, min, max).tile(min, max);
+                for read in 0..2 {
+                    assert_eq!(maps.tile(min, max), want, "{min:?} {side} read {read}");
+                }
+            }
+        }
+    }
+}
+
+/// **A fit is made once**, whoever reads it and however many at the same
+/// time: the areas of a place's nodes of every level make the patches under
+/// the widest of them, and nothing more; past what is kept, the ones used
+/// longest ago are made again and the ones in use are not.
+#[test]
+fn the_jobs_share_their_fits() {
+    let maps = Maps::with_rock(1000);
+    // 224 blocks from -48 on: patches -1 to 2 each way (the last point is
+    // 176, in patch 2).
+    let widest = ([-48, -48], [175, 175]);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                for (min, max) in [widest, ([-20, -20], [35, 35]), ([-32, -32], [95, 95])] {
+                    maps.tile(min, max);
+                }
+            });
+        }
+    });
+    assert_eq!(maps.fits().made(), 16);
+
+    let fits = super::fits::Fits::new(8);
+    let read = |a: i32| {
+        // One patch: the points from 16 a on.
+        let g = fits.over((16 * a, 0), (16, 16), |min, _| vec![min[0]; 256]);
+        assert_eq!(g, [64 * a; 256]);
+    };
+    for a in 0..8 {
+        read(a);
+        read(0);
+    }
+    assert_eq!(fits.made(), 8);
+    // The ninth: the ones used longest ago go (1, 2 and 3), not 0.
+    read(8);
+    (4..=8).chain([0]).for_each(read);
+    assert_eq!(fits.made(), 9);
+    read(1);
+    assert_eq!(fits.made(), 10);
+}
+
 #[test]
 fn the_lattice_differs_little_from_the_fit_everywhere() {
     // 100,000 columns on land, mountains and at the coast: the difference of the
@@ -882,16 +993,19 @@ fn the_lattice_differs_little_from_the_fit_everywhere() {
 
 /// The smallest `REACH` for which the climb above the nodes of a cell covers the
 /// ground of the finest map level in it, over the steepest cells (largest
-/// spread of their four corners) of the regions round each place of the seed: for
-/// each column `g`, the least `r` with `g <= max over corners (h + r * unit)`,
-/// the unit being the climb at `REACH` 1. Returns the worst `r`, and how many
-/// columns were taken.
-fn reach_needed(seed: u64, level: usize, cells: usize, step: i32, rock: bool) -> (f64, usize) {
-    let maps = if rock {
-        Maps::with_rock_reach(seed, 1.0)
-    } else {
-        Maps::with_reach(seed, 1.0)
-    };
+/// spread of their four corners) of the regions of map level `level` that hold
+/// the places `ps`: for each column `g`, the least `r` with `g <= max over
+/// corners (h + r * unit)`, the unit being the climb at `REACH` 1. `maps` must be
+/// made with a reach of 1 (`Maps::with_reach(seed, 1.0)`, or the rock's or the
+/// lakes' constructor). Returns the worst `r`, how many columns were taken, and
+/// where the worst was.
+fn reach_needed(
+    maps: &Maps,
+    ps: &[(f64, f64)],
+    level: usize,
+    cells: usize,
+    step: i32,
+) -> (f64, usize, String) {
     let sp = SPACING[level];
     let side = REGION_NODES as f64 * sp;
     let node = |i: i64, j: i64| {
@@ -902,8 +1016,8 @@ fn reach_needed(seed: u64, level: usize, cells: usize, step: i32, rock: bool) ->
             .node_top(i.rem_euclid(r) as usize, j.rem_euclid(r) as usize);
         (h as f64 / 256.0, (top - h) as f64 / 256.0)
     };
-    let (mut worst, mut columns) = (0.0f64, 0);
-    for p in places(&maps) {
+    let (mut worst, mut columns, mut at) = (0.0f64, 0, String::new());
+    for &p in ps {
         let (i0, j0) = (
             (p.0 / side).floor() as i64 * REGION_NODES as i64,
             (p.1 / side).floor() as i64 * REGION_NODES as i64,
@@ -945,7 +1059,15 @@ fn reach_needed(seed: u64, level: usize, cells: usize, step: i32, rock: bool) ->
                             }
                         })
                         .fold(f64::INFINITY, f64::min);
-                    worst = worst.max(r);
+                    if r > worst {
+                        worst = r;
+                        at = format!(
+                            "column ({}, {}) at {g:.1}, corners (height, climb at reach 1) {:?}",
+                            x0 + dx,
+                            z0 + dz,
+                            corners.map(|((h, u), _, _)| (h, u))
+                        );
+                    }
                     columns += 1;
                     dx += step;
                 }
@@ -953,7 +1075,7 @@ fn reach_needed(seed: u64, level: usize, cells: usize, step: i32, rock: bool) ->
             }
         }
     }
-    (worst, columns)
+    (worst, columns, at)
 }
 
 #[test]
@@ -962,8 +1084,9 @@ fn reach_covers_the_climb_of_the_finer_levels() {
     // `REACH` is at least 1.25 times what they need.
     let mut worst = 0.0f64;
     for seed in [1000u64, 2000, 3000] {
+        let maps = Maps::with_reach(seed, 1.0);
         for (level, step) in [(1usize, 256), (2, 16)] {
-            let (r, columns) = reach_needed(seed, level, 24, step, false);
+            let (r, columns, _) = reach_needed(&maps, &places(&maps), level, 24, step);
             eprintln!("seed {seed} map level {level}: REACH needed {r:.3} over {columns} columns");
             worst = worst.max(r);
         }
@@ -1310,8 +1433,9 @@ fn the_bound_holds_with_the_rock_too() {
 fn reach_covers_the_climb_of_the_finer_levels_with_the_rock() {
     let mut worst = 0.0f64;
     for seed in [1000u64, 2000, 3000] {
+        let maps = Maps::with_rock_reach(seed, 1.0);
         for (level, step) in [(1usize, 256), (2, 16)] {
-            let (r, columns) = reach_needed(seed, level, 24, step, true);
+            let (r, columns, _) = reach_needed(&maps, &places(&maps), level, 24, step);
             eprintln!(
                 "rock, seed {seed} map level {level}: REACH needed {r:.3} over {columns} columns"
             );
@@ -1319,4 +1443,227 @@ fn reach_covers_the_climb_of_the_finer_levels_with_the_rock() {
         }
     }
     assert!(worst * 1.25 <= REACH, "REACH {REACH} < 1.25 * {worst}");
+}
+
+/// The places of `maps` with the spread [`bound_run`] gives them, and the middles
+/// of the largest lakes of map levels 0, 1 and 2 in the region of that level that
+/// holds each place, with a spread of four radii (§12.18): where a lake moves the
+/// land.
+fn places_and_lakes(maps: &Maps) -> Vec<((f64, f64), f64)> {
+    let mut out: Vec<_> = places(maps).into_iter().map(|p| (p, 8_000.0)).collect();
+    let mut ids = vec![];
+    for p in places(maps) {
+        for (level, sp) in SPACING.iter().enumerate().take(3) {
+            let size = REGION_NODES as f64 * sp;
+            let made = maps.made(RegionKey::new(
+                level,
+                (p.0 / size).floor() as i64,
+                (p.1 / size).floor() as i64,
+            ));
+            let largest = made
+                .lakes
+                .iter()
+                .filter(|l| l.level as usize == level && !ids.contains(&l.id))
+                .max_by(|a, b| a.r.total_cmp(&b.r));
+            if let Some(l) = largest {
+                ids.push(l.id);
+                out.push(((l.x, l.z), 4.0 * l.r));
+            }
+        }
+    }
+    out
+}
+
+/// For each sample said in `seen`, the nearest lake listed by the map level 3
+/// region that holds it: its level, radius, distance from the shore in radii.
+fn maps_lakes_near(maps: &Maps, seen: &[String]) -> Vec<String> {
+    let mut out = vec![];
+    for s in seen {
+        let inner = &s[1..s.find(')').unwrap()];
+        let mut it = inner.split(", ").map(|v| v.parse::<i32>().unwrap());
+        let (x, z) = (it.next().unwrap(), it.next().unwrap());
+        let made = maps.made(RegionKey::new(
+            3,
+            (x as i64).div_euclid(2048),
+            (z as i64).div_euclid(2048),
+        ));
+        let near = made
+            .lakes
+            .iter()
+            .map(|l| {
+                (
+                    l.sdf(x as f64, z as f64) / l.r,
+                    l.level,
+                    l.r,
+                    l.h as f64 / 256.0,
+                    l.dry,
+                )
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        out.push(format!(
+            "{s}; nearest lake (shore distance in radii, level, radius, height, dry) {near:?}"
+        ));
+    }
+    out
+}
+
+/// The seeds the lakes' variants run on: two of the tests' seeds, and the maps of
+/// the world the game plays in (`maps_seed` of the default seed, since #537).
+fn lake_seeds() -> [u64; 3] {
+    [1000, 2000, crate::worldgen::maps_seed(crate::DEFAULT_SEED)]
+}
+
+/// Measured over lowland, the bound's top over the sampled top: 118 / 118 / 134
+/// blocks with the lakes, 108 / 120 / 134 without them (seeds 1000, 2000, the
+/// game's). The 134 of the game's seed round these places is the land's.
+#[test]
+fn the_bound_holds_with_the_lakes_too() {
+    // A lake moves the land that drains through it (§12.18, item 5: down by up to
+    // 190 blocks, and on map level 1 up by up to 153 where a parent's line took
+    // another way): the bound the far selection reads must hold over that land
+    // before the game can switch the lakes on. Random areas round the places and
+    // round the largest lakes. It found the floor of a lake: nodes of one height,
+    // and a ground one 256th under them (19 of 3,000 areas of seed 1000, inside
+    // its largest lake), until `widen` took its low side one 256th lower.
+    let (mut lowland, mut lakes) = (0, 0);
+    for seed in lake_seeds() {
+        let maps = Maps::with_lakes(seed);
+        let ps = places_and_lakes(&maps);
+        let found = ps.len() - places(&maps).len();
+        let run = bound_run_at(&maps, &ps, 3000);
+        // The same areas without the lakes.
+        let plain = bound_run_at(&Maps::new(seed), &ps, 3000);
+        eprintln!(
+            "lakes, seed {seed}: {found} lakes, {run:?}\n  without the lakes: {} outside, the bound up to {} blocks over a lowland area",
+            plain.outside,
+            plain.worst_small / 256
+        );
+        if run.outside > 0 {
+            for l in maps_lakes_near(&maps, &run.seen) {
+                eprintln!("  {l}");
+            }
+        }
+        assert_eq!(run.outside, 0, "seed {seed}: a surface outside the bound");
+        // Over lowland up to 16 km wide the bound's top stays within the 128 blocks
+        // over the sampled top that `surface_bound_holds` keeps, or no further than
+        // the same land without the lakes reaches.
+        assert!(
+            run.worst_small <= plain.worst_small.max(128 * 256),
+            "seed {seed}: the bound reaches {} blocks over a lowland area, {} without the lakes",
+            run.worst_small / 256,
+            plain.worst_small / 256
+        );
+        lakes += found;
+        lowland += run.lowland;
+    }
+    assert!(lakes >= 6, "{lakes} lakes looked at");
+    assert!(lowland > 300);
+}
+
+/// The lakes need no more `REACH` than the land without them: the steepest cells
+/// of map levels 1 and 2 round the places and round the largest lakes, each
+/// region looked at with the lakes and without. Measured: the same at five of the
+/// six (seed, level) and lower with the lakes at the sixth (seed 1000, map level
+/// 1: 0.536 against 0.544). The worst, 0.693 at map level 2 of seed 1000, is in
+/// the region of its largest lake with or without it, and over the places alone
+/// `reach_covers_the_climb_of_the_finer_levels` sees 0.68: that one is the land's,
+/// not the lakes'.
+#[test]
+fn the_lakes_need_no_more_reach_than_the_land_without_them() {
+    // Chosen, not derived: a hundredth of a cell's climb at `REACH` 1, so that
+    // the float of an equal climb is not a failure.
+    const SLACK: f64 = 0.01;
+    let mut lakes = 0;
+    for seed in lake_seeds() {
+        let maps = Maps::with_lakes_reach(seed, 1.0);
+        let ps: Vec<_> = places_and_lakes(&maps)
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect();
+        // Without lakes the two would be the same maps, and agree.
+        lakes += ps.len() - places(&maps).len();
+        let plain = Maps::with_reach(seed, 1.0);
+        for (level, step) in [(1usize, 256), (2, 16)] {
+            let (r, columns, at) = reach_needed(&maps, &ps, level, 24, step);
+            let (r0, _, at0) = reach_needed(&plain, &ps, level, 24, step);
+            eprintln!(
+                "seed {seed} map level {level}: REACH needed {r:.3} with the lakes, {r0:.3} without, over {columns} columns"
+            );
+            assert!(
+                r <= r0 + SLACK,
+                "seed {seed} map level {level}: the lakes need REACH {r:.3}, the land without them {r0:.3}\n  with: {at}\n  without: {at0}"
+            );
+        }
+    }
+    assert!(lakes >= 6, "{lakes} lakes looked at");
+}
+
+/// The longest and the shortest chord through a lake's middle, in blocks: 180
+/// directions over half a turn, toward the points of two sides of a square (no
+/// trigonometry in a simulation crate, rule 1), the shore walked out to both ways
+/// in steps of `r / 64`.
+fn lake_chords(l: &super::lakes::Lake) -> (f64, f64) {
+    let ray = |dx: f64, dz: f64| {
+        let mut t = 0.0;
+        while t < 10.0 * l.r && l.sdf(l.x + dx * t, l.z + dz * t) < 0.0 {
+            t += l.r / 64.0;
+        }
+        t
+    };
+    let n = 90;
+    let chords: Vec<f64> = (0..2 * n)
+        .map(|k| {
+            let s = -1.0 + 2.0 * (k % n) as f64 / n as f64;
+            let (dx, dz) = if k < n { (1.0, s) } else { (-s, 1.0) };
+            let len = (dx * dx + dz * dz).sqrt();
+            ray(dx / len, dz / len) + ray(-dx / len, -dz / len)
+        })
+        .collect();
+    (
+        chords.iter().cloned().fold(0.0, f64::max),
+        chords.iter().cloned().fold(f64::MAX, f64::min),
+    )
+}
+
+/// How large the lakes are, for the owner's question of how large they may be
+/// (#353): the lakes of map level 0 in the nine regions of that level round the
+/// origin (3,146 km square) of the lakes' seeds, their longest and shortest chord
+/// through the middle, and how many are dry. A lake's outline is in units of its
+/// radius on every level, so the finer levels' lakes are these, scaled by the
+/// spacing (1/8 on map level 1, 1/64 on map level 2).
+#[test]
+#[ignore = "a measurement: prints how large the lakes are"]
+fn the_lakes_sizes_measured() {
+    for seed in lake_seeds() {
+        let maps = Maps::with_lakes(seed);
+        let mut seen = std::collections::HashSet::new();
+        let mut all = vec![];
+        for rz in -1..=1 {
+            for rx in -1..=1 {
+                for l in maps.made(RegionKey::new(0, rx, rz)).lakes.iter() {
+                    if l.level == 0 && seen.insert(l.id) {
+                        let (long, short) = lake_chords(l);
+                        all.push((long, short, l.r, l.dry));
+                    }
+                }
+            }
+        }
+        let n = all.len();
+        let dry = all.iter().filter(|a| a.3).count();
+        let mut long: Vec<f64> = all.iter().map(|a| a.0).collect();
+        long.sort_by(f64::total_cmp);
+        let mut short: Vec<f64> = all.iter().map(|a| a.1).collect();
+        short.sort_by(f64::total_cmp);
+        let per_r = all.iter().map(|a| a.0 / a.2).fold(0.0, f64::max);
+        let km = |v: f64| v / 1000.0;
+        eprintln!(
+            "seed {seed}: {n} lakes of map level 0, {dry} dry; longest chord median {:.1} km, 90th {:.1}, largest {:.1}; shortest chord median {:.1} km, largest {:.1}; longer than 5 km: {}; longest chord at most {per_r:.2} radii",
+            km(long[n / 2]),
+            km(long[n * 9 / 10]),
+            km(long[n - 1]),
+            km(short[n / 2]),
+            km(short[n - 1]),
+            long.iter().filter(|&&v| v > 5000.0).count()
+        );
+    }
 }

@@ -35,6 +35,7 @@ use std::sync::Arc;
 
 use crate::worldgen::map::cache::RegionKey;
 use crate::worldgen::map::ground::Made;
+use crate::worldgen::map::lakes::{Lake, LAKE_REACH};
 use crate::worldgen::map::land::{LandSampler, NearSeas};
 use crate::worldgen::map::maps::{lod_level, Maps};
 use crate::worldgen::map::node::{flag, wet_state, MapNode, NodeWater, DX, DZ};
@@ -68,6 +69,65 @@ pub fn bed_height(h: i64) -> i32 {
         0
     } else {
         h as i32
+    }
+}
+
+/// The height of a lake's water, 1/256 block above the sea, if it has any: the
+/// lake's height with decision 12 applied as for a river's bed, so that a river
+/// that ends at the shore and the lake say the same height. A dry lake has none.
+pub fn lake_top(l: &Lake) -> Option<i32> {
+    (!l.dry).then(|| bed_height(l.h))
+}
+
+/// The ground at `(x, z)` if it is inside the lake's outline, in blocks above the
+/// sea: one rule for every caller (#354 decision 6, the prototype's). A lake that
+/// holds water has its ground below the water, `0.12` per block from the shore, at
+/// most 40 and half a block more; a dry lake is a flat of bare ground at the lake's
+/// height. Outside the outline the lake says nothing (`None`).
+pub fn lake_ground(l: &Lake, x: f64, z: f64) -> Option<f64> {
+    let d = -l.sdf(x, z);
+    if d <= 0.0 {
+        return None;
+    }
+    let top = bed_height(l.h) as f64 / 256.0;
+    Some(if l.dry {
+        top
+    } else {
+        top - lake_floor_depth(d)
+    })
+}
+
+/// How far below its water a lake's ground lies `d` blocks inside the shore.
+pub fn lake_floor_depth(d: f64) -> f64 {
+    (0.12 * d).min(40.0) + 0.5
+}
+
+/// The point where the segment from `outside` to `inside` (a point in lake `l`)
+/// crosses the shore, as a point of the line: the outside point's own water and
+/// width, at the lake's level.
+fn shore(outside: &PiecePoint, l: &Lake, inside: &PiecePoint) -> PiecePoint {
+    let (mut lo, mut hi) = (0.0f64, 1.0f64);
+    let at = |t: f64| {
+        (
+            outside.x + t * (inside.x - outside.x),
+            outside.z + t * (inside.z - outside.z),
+        )
+    };
+    for _ in 0..24 {
+        let mid = 0.5 * (lo + hi);
+        let (x, z) = at(mid);
+        if l.sdf(x, z) < 0.0 {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    let (x, z) = at(lo);
+    PiecePoint {
+        x,
+        z,
+        bed: bed_height(l.h),
+        ..*outside
     }
 }
 
@@ -109,6 +169,10 @@ pub struct Piece {
 pub struct Near {
     points: Vec<PiecePoint>,
     pieces: Vec<Piece>,
+    /// The lakes the query found (see [`Near::lakes`]).
+    lakes: Vec<Lake>,
+    /// Room for the lakes a line is cut by.
+    scratch: Vec<Lake>,
     jobs: Vec<Job>,
     order: Vec<usize>,
     line: Vec<LinePoint>,
@@ -147,7 +211,7 @@ struct MemoNode {
 
 impl PartialEq for Near {
     fn eq(&self, o: &Self) -> bool {
-        self.points == o.points && self.pieces == o.pieces
+        self.points == o.points && self.pieces == o.pieces && self.lakes == o.lakes
     }
 }
 
@@ -166,6 +230,7 @@ impl Near {
     pub fn clear(&mut self) {
         self.points.clear();
         self.pieces.clear();
+        self.lakes.clear();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -174,6 +239,17 @@ impl Near {
 
     pub fn len(&self) -> usize {
         self.pieces.len()
+    }
+
+    /// The lakes the query found, by id: every lake of the one map level that
+    /// answers the question whose extent (`LAKE_REACH` radii round its centre,
+    /// which holds the whole outline) touches the area, or the square of the radius
+    /// round the place, and is not thinner than the footprint asks for. A lake may
+    /// be listed that does not reach the area itself: ask [`Lake::sdf`]. Each is
+    /// the record itself ([`Lake`]: the outline, the height, `dry`); its water top
+    /// is [`lake_top`] and the ground inside it [`lake_ground`].
+    pub fn lakes(&self) -> &[Lake] {
+        &self.lakes
     }
 
     /// The pieces with their points, in the fixed order.
@@ -420,6 +496,7 @@ impl Hydro {
                 steep,
                 near: &steep_near,
                 water: None,
+                lakes: false,
             };
             for j in &jobs {
                 river_line(
@@ -432,10 +509,23 @@ impl Hydro {
                     Some(j.water),
                     &mut out.line,
                 );
-                Self::remember(out, j);
+                self.remember(out, j);
             }
             out.jobs = jobs;
             out.jobs.clear();
+        }
+        // 2b. The lakes of the same level, by the same footprint.
+        if self.maps.has_lakes() {
+            let mut found = std::mem::take(&mut out.scratch);
+            found.clear();
+            self.gather_lakes(out, level, min, max, &mut found);
+            for l in &found {
+                if 2.0 * l.r >= thin {
+                    out.lakes.push(*l);
+                }
+            }
+            out.lakes.sort_by_key(|l| l.id);
+            out.scratch = found;
         }
         // 3. The pieces: every line of those nodes that the area and the footprint
         //    ask for.
@@ -473,31 +563,24 @@ impl Hydro {
     }
 
     /// Keep the line just drawn (in `out.line`) with the node it belongs to: cut
-    /// to the part that carries water, with the bed as decision 12 says.
-    fn remember(out: &mut Near, j: &Job) {
+    /// to the part that carries water, with the bed as decision 12 says, and
+    /// where lakes are on, cut at the shore of every lake it runs into (§12.18).
+    fn remember(&self, out: &mut Near, j: &Job) {
         let pts = &out.line;
         let first = pts.iter().position(|p| p.w != wet_state::NEVER);
         let last = pts.iter().rposition(|p| p.w != wet_state::NEVER);
         let (Some(a), Some(b)) = (first, last) else {
             return;
         };
-        let m = &mut out.memo[j.entry];
-        let start = m.points.len();
-        let (mut widest, mut bbox) = (0.0f64, [f64::MAX, f64::MAX, f64::MIN, f64::MIN]);
+        let (mut all, mut hws) = (Vec::with_capacity(b - a + 1), Vec::with_capacity(b - a + 1));
         for p in &pts[a..=b] {
             let hw = match p.w {
                 wet_state::WET => 0.5 * wet_width(p.q),
                 wet_state::DRY => dry_half_width(p.a),
                 _ => 0.0,
             };
-            widest = widest.max(2.0 * hw);
-            bbox = [
-                bbox[0].min(p.x - hw),
-                bbox[1].min(p.z - hw),
-                bbox[2].max(p.x + hw),
-                bbox[3].max(p.z + hw),
-            ];
-            m.points.push(PiecePoint {
+            hws.push(hw);
+            all.push(PiecePoint {
                 x: p.x,
                 z: p.z,
                 bed: bed_height(p.h),
@@ -506,13 +589,146 @@ impl Hydro {
                 half_width: hw as f32,
             });
         }
+        // The lakes the line could touch.
+        let mut lakes = std::mem::take(&mut out.scratch);
+        lakes.clear();
+        if self.maps.has_lakes() {
+            let mut bb = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+            for (p, hw) in all.iter().zip(&hws) {
+                bb = [
+                    bb[0].min(p.x - hw),
+                    bb[1].min(p.z - hw),
+                    bb[2].max(p.x + hw),
+                    bb[3].max(p.z + hw),
+                ];
+            }
+            self.gather_lakes(out, j.level, [bb[0], bb[1]], [bb[2], bb[3]], &mut lakes);
+        }
+        let m = &mut out.memo[j.entry];
+        let covered = |x: f64, z: f64| lakes.iter().find(|l| l.sdf(x, z) < 0.0);
+        if lakes.is_empty() || all.iter().all(|p| covered(p.x, p.z).is_none()) {
+            Self::keep_run(m, j.arm, &all, &hws);
+        } else {
+            // The runs outside the lakes, each ending (or starting) on the shore at
+            // the lake's own level: the line is the water on land, the lake is the
+            // water in the lake, and the two meet at one height.
+            let (mut run, mut run_hw): (Vec<PiecePoint>, Vec<f64>) = (Vec::new(), Vec::new());
+            // Where the climb has the line dip under the lake's level before the
+            // shore, the river stands at the lake's level there: it never rises into
+            // the lake. (Out of a lake it never rises either, as the climb has it:
+            // `rivers_stop_at_the_shore_at_the_lakes_level` looks.)
+            let mut prev: Option<(PiecePoint, f64, Option<&Lake>)> = None;
+            let keep = |m: &mut MemoNode,
+                        run: &mut Vec<PiecePoint>,
+                        hws: &mut Vec<f64>,
+                        into: Option<i32>| {
+                for p in run.iter_mut() {
+                    if let Some(t) = into {
+                        p.bed = p.bed.max(t);
+                    }
+                }
+                // A run of the shore alone is no line.
+                if run.len() >= 2 {
+                    Self::keep_run(m, j.arm, run, hws);
+                }
+                run.clear();
+                hws.clear();
+            };
+            for (p, &hw) in all.iter().zip(&hws) {
+                let here = covered(p.x, p.z);
+                match (prev, here) {
+                    (Some((q, qhw, None)), Some(l)) => {
+                        run.push(shore(&q, l, p));
+                        run_hw.push(qhw);
+                        keep(m, &mut run, &mut run_hw, Some(bed_height(l.h)));
+                    }
+                    (Some((q, _, Some(l))), None) => {
+                        run.push(shore(p, l, &q));
+                        run_hw.push(hw);
+                    }
+                    _ => {}
+                }
+                if here.is_none() {
+                    run.push(*p);
+                    run_hw.push(hw);
+                }
+                prev = Some((*p, hw, here));
+            }
+            keep(m, &mut run, &mut run_hw, None);
+        }
+        out.scratch = lakes;
+    }
+
+    /// Keep one run of points as a line of the node.
+    fn keep_run(m: &mut MemoNode, arm: u8, pts: &[PiecePoint], hws: &[f64]) {
+        if pts.is_empty() {
+            return;
+        }
+        let start = m.points.len();
+        let (mut widest, mut bbox) = (0.0f64, [f64::MAX, f64::MAX, f64::MIN, f64::MIN]);
+        for (p, &hw) in pts.iter().zip(hws) {
+            widest = widest.max(2.0 * hw);
+            bbox = [
+                bbox[0].min(p.x - hw),
+                bbox[1].min(p.z - hw),
+                bbox[2].max(p.x + hw),
+                bbox[3].max(p.z + hw),
+            ];
+            m.points.push(*p);
+        }
         m.lines.push(MemoLine {
-            arm: j.arm,
+            arm,
             first: start as u32,
             len: (m.points.len() - start) as u32,
             widest,
             bbox,
         });
+    }
+
+    /// The lakes of map level `level` (those it chose and those handed down to it)
+    /// that cover some of the rectangle `[min, max]`, each once, added to `into`.
+    /// A level lists its own lakes by their centre, so the regions a little beyond
+    /// the rectangle are read too.
+    fn gather_lakes(
+        &self,
+        out: &mut Near,
+        level: usize,
+        min: [f64; 2],
+        max: [f64; 2],
+        into: &mut Vec<Lake>,
+    ) {
+        let sp = SPACING[level];
+        let rsz = REGION_NODES as f64 * sp;
+        // An own lake's centre lies at most `LAKE_REACH x 0.22` spacings away from
+        // a block it covers.
+        let pad = 0.5 * sp;
+        let (rx0, rx1) = (
+            ((min[0] - pad) / rsz).floor() as i64,
+            ((max[0] + pad) / rsz).floor() as i64,
+        );
+        let (rz0, rz1) = (
+            ((min[1] - pad) / rsz).floor() as i64,
+            ((max[1] + pad) / rsz).floor() as i64,
+        );
+        for rz in rz0..=rz1 {
+            for rx in rx0..=rx1 {
+                let made = self.held(out, RegionKey::new(level, rx, rz));
+                for l in made.lakes.iter() {
+                    // The lake's extent (every point of its outline lies within
+                    // `LAKE_REACH` radii of its centre) touches the rectangle. The
+                    // nearest point of the rectangle is no test: the lake is an
+                    // ellipse twice as long as wide.
+                    let e = LAKE_REACH * l.r;
+                    let touches = l.x + e >= min[0]
+                        && l.x - e <= max[0]
+                        && l.z + e >= min[1]
+                        && l.z - e <= max[1];
+                    if touches && !into.iter().any(|m| m.id == l.id) {
+                        into.push(*l);
+                    }
+                }
+            }
+        }
     }
 
     /// The lines through node `n`: one for every arm that carries water (or a
@@ -534,6 +750,7 @@ impl Hydro {
         let node_water = NodeWater {
             q: n.q,
             state: n.state,
+            evap: 0,
         };
         let node = n.map_node(ox, oz);
         if n.main_dir >= 8 {
@@ -582,6 +799,7 @@ impl Hydro {
                     from: Some(NodeWater {
                         q: u.q,
                         state: u.state,
+                        evap: 0,
                     }),
                     node: node_water,
                     mode: line_mode(false, d == n.main_dir, wettest != 8, d == wettest),
@@ -606,3 +824,5 @@ fn segment_distance(c: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_lakes;

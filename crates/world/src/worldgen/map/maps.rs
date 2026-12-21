@@ -25,6 +25,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use super::cache::{Cache, Lookup, MakerGuard, RegionKey, KEEP};
+use super::fits::{self, Fits};
 use super::ground::{fit_plane, Ground, GroundNode, Made, BOUND_LEVELS};
 use super::land::{LandField, LandSampler, NearSeas};
 use super::level::compute_window;
@@ -79,11 +80,15 @@ pub struct Maps {
     single_reads: AtomicU64,
     /// Views opened ([`view`](Maps::view)): each looks up the regions of its area.
     views_opened: AtomicU64,
+    /// Map level 3's fits the jobs share ([`tile`](Maps::tile)).
+    fits: Fits,
     /// The list the workers make regions from, and the level-3 region of the
     /// eye it was made for ([`follow`](Maps::follow)).
     current: RwLock<Option<(RegionKey, Arc<Wanted>)>>,
     /// [`REACH`](super::steepness::REACH), unless a test measures it.
     reach: f64,
+    /// Whether lakes are made (§12.18); off by default.
+    lakes: bool,
 }
 
 impl Maps {
@@ -94,26 +99,46 @@ impl Maps {
     /// With the cache keeping `keep` regions of each map level before it evicts
     /// (a test uses small numbers so that eviction happens).
     pub fn with_keep(seed: u64, keep: [usize; LEVELS]) -> Arc<Self> {
-        Self::build(seed, Steep::new(seed), keep, REACH)
+        Self::build(seed, Steep::new(seed), keep, REACH, false)
     }
 
     /// With the share of a cell's spacing the finer levels may climb above a
     /// parent's line set to `reach` instead of [`REACH`]: `surface_bound_holds`
     /// measures how much is needed.
     pub fn with_reach(seed: u64, reach: f64) -> Arc<Self> {
-        Self::build(seed, Steep::new(seed), KEEP, reach)
+        Self::build(seed, Steep::new(seed), KEEP, reach, false)
     }
 
     /// The maps of a land with rock layers (§12.15), with the share of a cell's
     /// spacing the finer levels may climb set to `reach`.
     pub fn with_rock_reach(seed: u64, reach: f64) -> Arc<Self> {
-        Self::build(seed, Steep::new(seed).with_rock(), KEEP, reach)
+        Self::build(seed, Steep::new(seed).with_rock(), KEEP, reach, false)
     }
 
     /// The maps of a land whose rock has every layer of hardness 1: the proof that
     /// the rock's machinery adds nothing of its own.
     pub fn with_uniform_rock(seed: u64) -> Arc<Self> {
-        Self::build(seed, Steep::new(seed).with_uniform_rock(), KEEP, REACH)
+        Self::build(
+            seed,
+            Steep::new(seed).with_uniform_rock(),
+            KEEP,
+            REACH,
+            false,
+        )
+    }
+
+    /// The maps of a land with lakes (#353 part 2): the same seed, with the climb
+    /// cheaper across them. Without them (every other constructor) not one bit
+    /// differs.
+    pub fn with_lakes(seed: u64) -> Arc<Self> {
+        Self::with_lakes_reach(seed, REACH)
+    }
+
+    /// The maps of a land with lakes, with the share of a cell's spacing the finer
+    /// levels may climb set to `reach` (what `reach_covers_the_climb_of_the_finer_levels`
+    /// measures, with the lakes).
+    pub fn with_lakes_reach(seed: u64, reach: f64) -> Arc<Self> {
+        Self::build(seed, Steep::new(seed), KEEP, reach, true)
     }
 
     /// The maps of a land with rock layers.
@@ -122,7 +147,7 @@ impl Maps {
     }
 
     /// The one place the maps of a seed are put together.
-    fn build(seed: u64, steep: Steep, keep: [usize; LEVELS], reach: f64) -> Arc<Self> {
+    fn build(seed: u64, steep: Steep, keep: [usize; LEVELS], reach: f64, lakes: bool) -> Arc<Self> {
         Arc::new(Self {
             seed,
             steep,
@@ -131,8 +156,10 @@ impl Maps {
             made_by_others: AtomicU64::new(0),
             single_reads: AtomicU64::new(0),
             views_opened: AtomicU64::new(0),
+            fits: Fits::new(fits::KEEP),
             current: RwLock::new(None),
             reach,
+            lakes,
         })
     }
 
@@ -142,6 +169,11 @@ impl Maps {
 
     pub fn steepness(&self) -> &Steep {
         &self.steep
+    }
+
+    /// Whether the windows make lakes (§12.18).
+    pub fn has_lakes(&self) -> bool {
+        self.lakes
     }
 
     pub fn land(&self) -> &LandField {
@@ -264,6 +296,7 @@ impl Maps {
             steep: &self.steep,
             near: &steep_near,
             water: Some(&wenv),
+            lakes: self.lakes,
         };
         let g = compute_window(&env, &window, parent.as_ref());
         let region = cut_region(level, key.rx, key.rz, margin, &g);
@@ -287,9 +320,11 @@ impl Maps {
         };
         let ground = Ground::from_region(&region, up);
         let water = region.water.clone();
+        let lakes = Arc::new(region.grid.lakes.clone());
         Made {
             ground,
             water,
+            lakes,
             // Map level 3 keeps the ground only: nothing reads its rivers before
             // #353, and keeping them is the difference between 34 and 230 MB.
             rivers: (level < 3).then(|| Arc::new(region)),
@@ -388,6 +423,22 @@ impl Maps {
             #[cfg(test)]
             exact_land: false,
         }
+    }
+
+    /// The ground of every column of `[min, max]` on map level 3: what
+    /// [`View::tile`] makes of the area, from the fits every job shares, so
+    /// that only the ones no job has made yet are made ([`fits`](super::fits)).
+    pub fn tile(&self, min: [i32; 2], max: [i32; 2]) -> Tile {
+        let ((i0, j0), (w, h)) = lattice_over(min, max);
+        let g = self.fits.over((i0, j0), (w, h), |min, max| {
+            self.view(3, min, max).tile(min, max).g
+        });
+        Tile { i0, j0, w, h, g }
+    }
+
+    /// The fits the jobs share: what a test counts the made ones by.
+    pub fn fits(&self) -> &Fits {
+        &self.fits
     }
 
     /// The ground at one column on map level 3, in 1/256 block above sea level.
@@ -963,12 +1014,8 @@ impl View<'_> {
     /// [`ground`](Self::ground) at every column.
     pub fn tile(&self, min: [i32; 2], max: [i32; 2]) -> Tile {
         assert_eq!(self.level, 3, "a tile is of map level 3");
-        let (i0, j0) = (min[0].div_euclid(LATTICE), min[1].div_euclid(LATTICE));
-        let (i1, j1) = (
-            max[0].div_euclid(LATTICE) + 1,
-            max[1].div_euclid(LATTICE) + 1,
-        );
-        let (w, h) = ((i1 - i0 + 1) as usize, (j1 - j0 + 1) as usize);
+        let ((i0, j0), (w, h)) = lattice_over(min, max);
+        let (i1, j1) = (i0 + w as i32 - 1, j0 + h as i32 - 1);
         let mut g = Vec::with_capacity(w * h);
         if self.maps.steep.rock().is_some() {
             // The folds' corners, made once for the area.
@@ -1102,8 +1149,18 @@ fn mix(c: [i32; 4], u: i32, v: i32) -> i32 {
         >> 4) as i32
 }
 
+/// The lattice points a tile over `[min, max]` (blocks, inclusive) holds: its
+/// first, and how many each way -- the corners of every lattice cell the area
+/// touches.
+fn lattice_over(min: [i32; 2], max: [i32; 2]) -> ((i32, i32), (usize, usize)) {
+    let first = min.map(|v| v.div_euclid(LATTICE));
+    let last = max.map(|v| v.div_euclid(LATTICE) + 1);
+    let count = |k: usize| (last[k] - first[k] + 1) as usize;
+    ((first[0], first[1]), (count(0), count(1)))
+}
+
 /// The ground of an area of map level 3: the lattice, made once.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Tile {
     i0: i32,
     j0: i32,
@@ -1129,6 +1186,16 @@ impl Tile {
             z.div_euclid(LATTICE) - self.j0,
         );
         i >= 0 && j >= 0 && (i as usize) + 1 < self.w && (j as usize) + 1 < self.h
+    }
+
+    /// The columns the tile answers for, `(min, max)` in blocks, inclusive.
+    pub fn area(&self) -> ([i32; 2], [i32; 2]) {
+        let first = [self.i0, self.j0];
+        let cells = [self.w as i32 - 1, self.h as i32 - 1];
+        (
+            first.map(|i| i * LATTICE),
+            [0, 1].map(|k| (first[k] + cells[k]) * LATTICE - 1),
+        )
     }
 
     /// Whether every column of `[min, max]` (inclusive) is inside the tile.
@@ -1254,6 +1321,12 @@ impl Maps {
 }
 
 /// The bound from the nodes: widened for the plane and for the finer levels.
+///
+/// The low side is one 256th lower still. The ground is the floor of a plane
+/// fitted through the nodes ([`fit_plane`]), whose weights start at `1e-12`: over
+/// nodes of one height it lands a hair under them, and its floor one 256th under,
+/// where the spread is 0 and widens nothing. The land has no such area; the floor
+/// of a lake has (a finer level climbs across a parent's lake for nothing, §12.18).
 fn widen(level: usize, lo: i32, hi: i32, wet: bool, reach: f64) -> (i32, i32) {
     let spread = (hi - lo) as f64;
     let (low, high) = (
@@ -1265,7 +1338,7 @@ fn widen(level: usize, lo: i32, hi: i32, wet: bool, reach: f64) -> (i32, i32) {
     } else {
         low
     };
-    (low.floor() as i32, high.ceil() as i32)
+    (low.floor() as i32 - 1, high.ceil() as i32)
 }
 
 /// How far the fitted plane may lie outside the nodes it is fitted through, as a
