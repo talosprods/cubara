@@ -1537,9 +1537,13 @@ impl WorldGen {
         {
             return None;
         }
-        // The cell that holds the top.
+        // The cell that holds the top: under water where the water the cell
+        // draws stands over it (the sea's, or a river's cell's), as level 0's
+        // surface block is under its column's water.
         if top < y + v {
-            return Some(self.top_block(x, z, top, covered, blocks));
+            let wet = Self::sea_water_top(top).is_some()
+                || ground.waters[at].is_some_and(|water| water > top);
+            return Some(self.top_block(x, z, top, covered, wet, blocks));
         }
         // The level-0 side faces at this cell's rows: one for every
         // neighbour a column stands above, at each row it reaches --
@@ -1652,6 +1656,12 @@ impl WorldGen {
     /// 2026-11-21). A cell that is partly pit now wears the pit's floor in the
     /// share its columns are pit.
     ///
+    /// Where no pit shows, the surface block: soil where `wet`, the cell's
+    /// own water standing over its top (not the picked column's: a cell at
+    /// the sea's level whose pick is a seabed column is dry ground, as on
+    /// level 0 beside it, and a river's cell is under water whichever of its
+    /// columns is picked).
+    ///
     /// [`from_above`]: Self::from_above
     fn top_block(
         &self,
@@ -1659,6 +1669,7 @@ impl WorldGen {
         z: i32,
         top: i32,
         covered: &[Covered],
+        wet: bool,
         blocks: TerrainBlocks,
     ) -> BlockId {
         let c = covered[self.top_pick(x, z, top, covered.len())];
@@ -1671,7 +1682,7 @@ impl WorldGen {
         };
         match self.from_above(x + c.at[0] as i32, z + c.at[1] as i32, column, blocks) {
             Some(floor) => floor,
-            None => self.material_at(x, top, z, top, c.water().is_some(), blocks),
+            None => self.material_at(x, top, z, top, wet, blocks),
         }
     }
 

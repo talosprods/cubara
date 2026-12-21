@@ -302,6 +302,11 @@ impl WorldGen {
     /// picks ([`tree_in_column`](Self::tree_in_column)), and the far
     /// terrain of the columns a quad's top is judged on
     /// ([`top_cover`](Self::top_cover)). `false` in a world without trees.
+    ///
+    /// Under water the surface block is soil, not the block the oak grows
+    /// on: the material is asked with the column's own water, the sea's or a
+    /// river's. Asked as dry, every seabed was grass to this rule and a tree
+    /// could stand under the sea (`nothing_grows_under_water`).
     pub(super) fn tree_may_grow(
         &self,
         x: i32,
@@ -311,9 +316,11 @@ impl WorldGen {
         blocks: TerrainBlocks,
     ) -> bool {
         blocks.oak.is_some_and(|oak| {
+            let own = self.ground_at(x, z);
             !carved
-                && !self.in_a_river(x, z)
-                && self.material_at(x, surface, z, surface, false, blocks) == oak.grows_on
+                && !own.in_a_river()
+                && self.material_at(x, surface, z, surface, own.water.is_some(), blocks)
+                    == oak.grows_on
         })
     }
 }
