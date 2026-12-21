@@ -3,8 +3,24 @@
 //! cliffs wherever the seed says, so a test that wants dry land, a steep
 //! flank or a coast asks for one and gets the nearest to the origin, in a fixed
 //! order (rings of a lattice outward), the same on every machine.
+//!
+//! **Found on the land before the rivers** ([`WorldGen::plane_height`], #354):
+//! the heights a search compares are the maps' plane, not the ground a river
+//! climbs from and cuts. So a place is where it was before the rivers were in
+//! the blocks, a gorge's wall is not taken for the rock world's first cliff, and
+//! a search costs what it did: a column asked alone reads the river lines round
+//! it, which a ring search of thousands of columns cannot afford (the rock
+//! world's mountain took 294 s in release over the carved ground, 8.5 s over the
+//! plane). What needs the real columns still reads them: a pit (a cave under
+//! the surface), an eye's height, a river's place. A test then reads the real
+//! ground at the place it is given.
 
 use super::{WorldGen, SEA_LEVEL};
+
+/// The height a search compares at `(x, z)`: the land before the rivers.
+fn height(gen: &WorldGen, x: i32, z: i32) -> i32 {
+    gen.plane_height(x, z)
+}
 
 /// Columns of the lattice `step` blocks apart, in rings out from the origin
 /// (up to `rings`), each ring in a fixed order.
@@ -24,13 +40,13 @@ pub fn rings(step: i32, rings: i32) -> impl Iterator<Item = (i32, i32)> {
     })
 }
 
-/// How much the ground varies within 64 blocks of a column: the highest and
-/// lowest of a 5 x 5 lattice of 16, apart.
+/// How much the land varies within 64 blocks of a column: the highest and
+/// lowest of a 5 x 5 lattice of 16, apart (before the rivers, as every search).
 pub fn relief(gen: &WorldGen, x: i32, z: i32) -> i32 {
     let (mut lo, mut hi) = (i32::MAX, i32::MIN);
     for dz in (-32..=32).step_by(16) {
         for dx in (-32..=32).step_by(16) {
-            let h = gen.surface_height(x + dx, z + dz);
+            let h = height(gen, x + dx, z + dz);
             lo = lo.min(h);
             hi = hi.max(h);
         }
@@ -44,7 +60,7 @@ pub fn is_inland(gen: &WorldGen, x: i32, z: i32, margin: i32) -> bool {
     (-64..=64).step_by(64).all(|dz| {
         (-64..=64)
             .step_by(64)
-            .all(|dx| gen.surface_height(x + dx, z + dz) >= SEA_LEVEL + margin)
+            .all(|dx| height(gen, x + dx, z + dz) >= SEA_LEVEL + margin)
     })
 }
 
@@ -70,11 +86,11 @@ pub fn steep_place(gen: &WorldGen, step: i32, min_relief: i32) -> Option<(i32, i
 pub fn coast(gen: &WorldGen, reach: i32) -> (i32, i32) {
     rings(64, 4000)
         .find(|&(x, z)| {
-            let h = gen.surface_height(x, z);
+            let h = height(gen, x, z);
             (SEA_LEVEL..=SEA_LEVEL + 3).contains(&h)
                 && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dz)| {
-                    gen.surface_height(x + dx * reach, z + dz * reach) < SEA_LEVEL - 2
-                        && gen.surface_height(x - dx * reach, z - dz * reach) > SEA_LEVEL + 3
+                    height(gen, x + dx * reach, z + dz * reach) < SEA_LEVEL - 2
+                        && height(gen, x - dx * reach, z - dz * reach) > SEA_LEVEL + 3
                 })
         })
         .expect("the seed has a coast")
@@ -90,7 +106,7 @@ pub fn coast_line(gen: &WorldGen, columns: i32) -> (i32, i32) {
         .find(|&(x, z0)| {
             let (mut sea, mut dry) = (0, 0);
             for z in (z0..z0 + columns).step_by(4) {
-                let h = gen.surface_height(x, z);
+                let h = height(gen, x, z);
                 sea += (h < SEA_LEVEL - 3) as i32 * 4;
                 dry += (h > SEA_LEVEL + 3) as i32 * 4;
             }
@@ -104,15 +120,15 @@ pub fn coast_line(gen: &WorldGen, columns: i32) -> (i32, i32) {
 /// where the ground has none within `rings` rings (the game's, without rock).
 pub fn cliff(gen: &WorldGen, step: i32, rings_out: i32, min_step: i32) -> Option<(i32, i32)> {
     rings(step, rings_out).find(|&(x, z)| {
-        let h = gen.surface_height(x, z);
+        let h = height(gen, x, z);
         // Dry round it for the 16-block windows the tests count in (a cliff
         // on a coast is not inland, which a 64-block rule would ask).
         (-16..=16).step_by(8).all(|dz| {
             (-16..=16)
                 .step_by(8)
-                .all(|dx| gen.surface_height(x + dx, z + dz) > SEA_LEVEL + 6)
-        }) && ((gen.surface_height(x + 1, z) - h).abs() >= min_step
-            || (gen.surface_height(x, z + 1) - h).abs() >= min_step)
+                .all(|dx| height(gen, x + dx, z + dz) > SEA_LEVEL + 6)
+        }) && ((height(gen, x + 1, z) - h).abs() >= min_step
+            || (height(gen, x, z + 1) - h).abs() >= min_step)
     })
 }
 
@@ -120,7 +136,7 @@ pub fn cliff(gen: &WorldGen, step: i32, rings_out: i32, min_step: i32) -> Option
 /// than the eight round them at 64, inland, highest first. Where a cell
 /// holds a summit (a coarse cell's top rule) is found only on such ground.
 pub fn peaks(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
-    let h = |x: i32, z: i32| gen.surface_height(x, z);
+    let h = |x: i32, z: i32| height(gen, x, z);
     let mut found: Vec<(i32, i32, i32)> = rings(64, 150)
         .filter(|&(x, z)| {
             (-1..=1).all(|dz| {
@@ -165,7 +181,7 @@ pub fn mountain(gen: &WorldGen) -> (i32, i32) {
         (-96..=96).step_by(32).all(|dz| {
             (-96..=96)
                 .step_by(32)
-                .all(|dx| gen.surface_height(x + dx, z + dz) > SEA_LEVEL + 6)
+                .all(|dx| height(gen, x + dx, z + dz) > SEA_LEVEL + 6)
         })
     };
     cliff(gen, 32, 250, 5)
@@ -180,7 +196,8 @@ pub fn mountain(gen: &WorldGen) -> (i32, i32) {
 /// The two eyes of the acceptance tour, found by rule: on the highest peak
 /// near the origin (`peaks`), and at the foot of the steepest face beside it
 /// (the lowest column within 40 blocks of the most uneven place within 800 of
-/// the peak, on a lattice of 32). Eye height is the ground's and 1.62.
+/// the peak, on a lattice of 32). Eye height is the ground's and 1.62 (the
+/// real ground's, rivers and all).
 pub fn tour_eyes(gen: &WorldGen) -> [[f32; 3]; 2] {
     let (px, pz) = peaks(gen, 1)[0];
     let steepest = rings(32, 25)
@@ -195,7 +212,7 @@ pub fn tour_eyes(gen: &WorldGen) -> [[f32; 3]; 2] {
                 .step_by(8)
                 .map(move |dx| (steepest.0 + dx, steepest.1 + dz))
         })
-        .min_by_key(|&(x, z)| gen.surface_height(x, z))
+        .min_by_key(|&(x, z)| height(gen, x, z))
         .expect("a foot");
     let eye = |(x, z): (i32, i32)| {
         [

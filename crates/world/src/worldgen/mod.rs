@@ -1102,14 +1102,7 @@ impl WorldGen {
             // The old land whole: its frozen height and the sea's water, no river.
             return Ground::of_surface(test_land::surface_height(self.seed, x, z));
         }
-        let (plane, in_tile) = match (&self.lod, &self.tile) {
-            (Some(l), _) => (l.view.ground_lod(x, z), false),
-            (None, Some(t)) => match t.get(x, z) {
-                Some(g) => (g, true),
-                None => (self.maps.ground(x, z), false),
-            },
-            (None, None) => (self.maps.ground(x, z), false),
-        };
+        let (plane, in_tile) = self.plane_at(x, z);
         let river = if self.lod.is_some() {
             // (The far quads wider than a tile's lattice: the river is theirs to
             // draw, #355; the join at q <= 16 is the tile's.)
@@ -1137,6 +1130,34 @@ impl WorldGen {
             };
         }
         Ground::of_surface(SEA_LEVEL + plane.div_euclid(256))
+    }
+
+    /// The maps' plane at `(x, z)` in 1/256 block above the sea, and whether this
+    /// generator's tile gave it: the ground before any river climbs from it or
+    /// cuts it ([`ground_at`](Self::ground_at)'s first step).
+    fn plane_at(&self, x: i32, z: i32) -> (i32, bool) {
+        match (&self.lod, &self.tile) {
+            (Some(l), _) => (l.view.ground_lod(x, z), false),
+            (None, Some(t)) => match t.get(x, z) {
+                Some(g) => (g, true),
+                None => (self.maps.ground(x, z), false),
+            },
+            (None, None) => (self.maps.ground(x, z), false),
+        }
+    }
+
+    /// **The height of the land before the rivers**: the maps' plane in blocks
+    /// (the test land's own height on the test land). What the places of the
+    /// tests are found by ([`places`]): where main has them, at the plane's cost,
+    /// and not moved when the river rule is tuned; a test then reads the real
+    /// ground at the place.
+    #[cfg(any(test, feature = "test-land"))]
+    pub(crate) fn plane_height(&self, x: i32, z: i32) -> i32 {
+        #[cfg(feature = "test-land")]
+        if self.test_land {
+            return test_land::surface_height(self.seed, x, z);
+        }
+        SEA_LEVEL + self.plane_at(x, z).0.div_euclid(256)
     }
 
     /// **The river lines a column asked alone is read from**: those of the
@@ -5594,22 +5615,28 @@ pub(crate) mod tests {
             b if b == blocks.stone => GroundLayer::Stone,
             other => panic!("a coarse cell of {other:?}"),
         };
+        // Each world's mountain, found by rule, once: the exact comparison
+        // holds on both; the counts that tell the rules apart (steep faces,
+        // soil) are of both worlds together, the rock world's cliffs giving
+        // what the game's smooth slopes cannot.
+        let mountains: Vec<(i32, i32)> = worlds()
+            .iter()
+            .map(|(name, gen)| {
+                let (mx, mz) = places::mountain(gen);
+                eprintln!(
+                    "{name}: the mountain at ({mx}, {mz}), relief {}",
+                    places::relief(gen, mx, mz)
+                );
+                (mx, mz)
+            })
+            .collect();
         for ((step, v), allowed) in [(2, 1), (4, 1), (8, 4)].into_iter().zip(SHARE) {
             let size = 16 * step;
             // Level 0's faces per layer, and the same faces filed under the
             // layer the cell that stands for them wears.
             let (mut level0, mut coarse) = ([0u64; 3], [0u64; 3]);
             let (mut bare, mut reach, mut tops, mut walls) = (0u32, 0u32, 0u32, 0u32);
-            // Each world's mountain, found by rule: the exact comparison
-            // holds on both; the counts that tell the rules apart (steep
-            // faces, soil) are of both worlds together, the rock world's
-            // cliffs giving what the game's smooth slopes cannot.
-            for (name, gen) in worlds() {
-                let (mx, mz) = places::mountain(&gen);
-                eprintln!(
-                    "{name}: the mountain at ({mx}, {mz}), relief {}",
-                    places::relief(&gen, mx, mz)
-                );
+            for ((_, gen), &(mx, mz)) in worlds().into_iter().zip(&mountains) {
                 let (ox, oz) = (mx.div_euclid(size) * size, mz.div_euclid(size) * size);
                 // The node's columns and a cell round them from one tile, worked
                 // out once: a column asked alone asks the river lines each time
