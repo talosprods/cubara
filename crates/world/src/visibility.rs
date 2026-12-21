@@ -594,46 +594,51 @@ mod tests {
         use cubara_voxel::AnisoChunk;
         let registry = registry();
         let blocks = TerrainBlocks::from_registry(&registry);
-        let world = World::new();
         let (mut nodes, mut differ) = (0, 0);
-        // The mountain the golden images frame: chunk column (-56, 304).
-        for nx in -11..-3 {
-            for nz in 34..42 {
-                for ny in 0..3 {
-                    let node = NodeKey::new(3, [nx, ny, nz]);
-                    let Some(chunk) = world.node_at(node, blocks) else {
-                        continue;
-                    };
-                    let NodeChunk::Aniso(lattice) = &chunk else {
-                        panic!("a level-3 node is an anisotropic lattice");
-                    };
-                    assert_eq!(lattice.scale()[1], 4, "level 3 stores rows of four");
-                    let as_drawn = NodeChunk::Aniso(AnisoChunk::from_fn(
-                        chunk.mesh_dims(),
-                        chunk.mesh_scale(),
-                        |x, y, z| chunk.drawn(x, y, z),
-                    ));
-                    let as_stored = NodeChunk::Aniso(AnisoChunk::from_fn(
-                        lattice.dims(),
-                        lattice.scale(),
-                        |x, y, z| lattice.get(x, y, z),
-                    ));
-                    let links = node_links(Some(&chunk), &registry);
-                    let drawn = node_links(Some(&as_drawn), &registry);
-                    let stored = node_links(Some(&as_stored), &registry);
-                    assert_eq!(links, drawn, "{node:?}: the links are not what it draws");
-                    nodes += 1;
-                    if stored != drawn {
-                        differ += 1;
-                        // A stored row is solid wherever a drawn one is: it
-                        // can only join less.
-                        for (s, d) in stored.iter().zip(&drawn) {
-                            for a in FACES {
-                                for b in FACES {
-                                    assert!(
+        for (world, gen) in worlds() {
+            // The mountain of each world, found by rule (`places::mountain`):
+            // the level-3 nodes round it, and the rows the ground stands in.
+            let (mx, mz) = crate::worldgen::places::mountain(&gen);
+            let (bx, bz) = (mx.div_euclid(128), mz.div_euclid(128));
+            let by = gen.surface_height(mx, mz).div_euclid(128);
+            for nx in bx - 4..bx + 4 {
+                for nz in bz - 4..bz + 4 {
+                    for ny in by - 1..=by + 1 {
+                        let node = NodeKey::new(3, [nx, ny, nz]);
+                        let Some(chunk) = world.node_at(node, blocks) else {
+                            continue;
+                        };
+                        let NodeChunk::Aniso(lattice) = &chunk else {
+                            panic!("a level-3 node is an anisotropic lattice");
+                        };
+                        assert_eq!(lattice.scale()[1], 4, "level 3 stores rows of four");
+                        let as_drawn = NodeChunk::Aniso(AnisoChunk::from_fn(
+                            chunk.mesh_dims(),
+                            chunk.mesh_scale(),
+                            |x, y, z| chunk.drawn(x, y, z),
+                        ));
+                        let as_stored = NodeChunk::Aniso(AnisoChunk::from_fn(
+                            lattice.dims(),
+                            lattice.scale(),
+                            |x, y, z| lattice.get(x, y, z),
+                        ));
+                        let links = node_links(Some(&chunk), &registry);
+                        let drawn = node_links(Some(&as_drawn), &registry);
+                        let stored = node_links(Some(&as_stored), &registry);
+                        assert_eq!(links, drawn, "{node:?}: the links are not what it draws");
+                        nodes += 1;
+                        if stored != drawn {
+                            differ += 1;
+                            // A stored row is solid wherever a drawn one is: it
+                            // can only join less.
+                            for (s, d) in stored.iter().zip(&drawn) {
+                                for a in FACES {
+                                    for b in FACES {
+                                        assert!(
                                         !s.joins(a, b) || d.joins(a, b),
                                         "{node:?}: the stored rows join {a:?} to {b:?} and the drawn ones do not"
                                     );
+                                    }
                                 }
                             }
                         }
@@ -646,6 +651,10 @@ mod tests {
             nodes >= 60 && differ >= 3,
             "{nodes} nodes, {differ} of them told apart: not enough to say which lattice the links read"
         );
+    }
+
+    fn worlds() -> Vec<(World, crate::WorldGen)> {
+        crate::worldgen::tests::world_pairs()
     }
 
     fn registry() -> BlockRegistry {
@@ -1026,37 +1035,47 @@ mod tests {
     fn the_node_under_a_pits_floor_is_asked_for_when_its_parent_splits() {
         let registry = registry();
         let blocks = TerrainBlocks::from_registry(&registry);
-        let world = World::new();
-        let floor = NodeKey::new(0, [22, 0, 5]);
-        // The pit is there, in the default world: under an open sky the
-        // highest block of these five columns is the node's top row, and
-        // the node above them is air.
-        for x in 352..357 {
+        for (world, gen) in worlds() {
+            let (x0, y, z) = crate::worldgen::places::pit_floor(&gen)
+                .expect("a pit with a flat floor at the top row of a node");
+            let at = ChunkCoord::new(x0.div_euclid(16), y.div_euclid(16), z.div_euclid(16));
+            let floor = NodeKey::new(0, [at.x, at.y, at.z]);
+            // The pit is there: under an open sky the highest block of these
+            // five columns is the node's top row, and the node above them is air.
+            for x in x0..x0 + 5 {
+                assert!(
+                    world.is_solid_at(x, y, z, blocks) && !world.is_solid_at(x, y + 1, z, blocks),
+                    "the pit's floor is not at ({x}, {y}, {z})"
+                );
+            }
+            // The eye crosses from ten chunks west, five over and two short of
+            // the floor's chunk, one chunk along z (the low flight's, from
+            // (12, 5, 3) to (12, 5, 4) for the floor at (22, 0, 5)).
+            let (before_at, after_at) = (
+                ChunkCoord::new(at.x - 10, at.y + 5, at.z - 2),
+                ChunkCoord::new(at.x - 10, at.y + 5, at.z - 1),
+            );
+            let schedule = [(0u32, 10), (1, 12)];
+            let mut streamed = Streamed::new(&world, &registry, &schedule);
+            let before = streamed.settle(before_at);
             assert!(
-                world.is_solid_at(x, 15, 80, blocks) && !world.is_solid_at(x, 16, 80, blocks),
-                "the pit's floor is not at ({x}, 15, 80): the world changed, find the hole again"
+                before.contains(&floor.parent()) && !before.contains(&floor),
+                "the parent is not what is drawn before the crossing"
+            );
+            let first = streamed.search(after_at);
+            assert!(
+                !first.contains(&floor.parent()),
+                "the parent did not split at this crossing"
+            );
+            assert!(
+                first.contains(&floor),
+                "the node that holds the pit's floor is not asked for when its parent splits"
+            );
+            assert!(
+                streamed.settle(after_at).contains(&floor),
+                "the floor cannot be seen at all, so this proves nothing"
             );
         }
-        let schedule = [(0u32, 10), (1, 12)];
-        let mut streamed = Streamed::new(&world, &registry, &schedule);
-        let before = streamed.settle(ChunkCoord::new(12, 5, 3));
-        assert!(
-            before.contains(&floor.parent()) && !before.contains(&floor),
-            "the parent is not what is drawn before the crossing"
-        );
-        let first = streamed.search(ChunkCoord::new(12, 5, 4));
-        assert!(
-            !first.contains(&floor.parent()),
-            "the parent did not split at this crossing"
-        );
-        assert!(
-            first.contains(&floor),
-            "the node that holds the pit's floor is not asked for when its parent splits"
-        );
-        assert!(
-            streamed.settle(ChunkCoord::new(12, 5, 4)).contains(&floor),
-            "the floor cannot be seen at all, so this proves nothing"
-        );
     }
 
     /// **The first search after a crossing asks for everything that will be

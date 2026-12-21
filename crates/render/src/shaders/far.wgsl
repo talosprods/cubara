@@ -319,6 +319,11 @@ fn vs_main(
     var outward = vec3<f32>(su, 0.0, sv);
     if wall {
         outward = select(vec3<f32>(su, sv, 0.0), vec3<f32>(0.0, sv, su), faces_x);
+        if water {
+            // Not up or down: a wall of water's upper edge is the surface,
+            // and sealed upward it stands over the sheet (`FarVertex::outward`).
+            outward.y = 0.0;
+        }
     }
     let sealed = world + outward * (seal * distance(world, frame.eye.xyz));
     // A stand-in a hair further along the corner's line of sight: the same

@@ -12,7 +12,7 @@ use cubara_voxel::{
     AnisoChunk, BlockId, BlockRegistry, Chunk, OreRegistry, StructureRegistry, NO_WATER,
 };
 
-use crate::noise::{fbm2, fbm3, ridged2};
+use crate::noise::fbm3;
 
 mod caves;
 pub mod climate;
@@ -20,6 +20,13 @@ pub mod eyes;
 pub mod hydro;
 pub mod map;
 mod ores;
+/// Places to stand on, by rule: for this crate's tests, and -- with the
+/// `test-land` feature, which only a dev-dependency switches on -- for the
+/// picture tests of the crates above.
+#[cfg(any(test, feature = "test-land"))]
+pub mod places;
+#[cfg(feature = "test-land")]
+mod test_land;
 mod trees;
 
 pub use self::ores::{OreGen, OreSet, MAX_ORES};
@@ -159,42 +166,6 @@ impl GroundFaces {
 /// riser shows soil, then stone (`cubara_render::aggregate::riser_colour`).
 pub const SOIL_DEPTH: i32 = 3;
 
-// Terrain shape. Frequency is in noise-cycles-per-block; a smaller number is
-// broader, gentler hills. Tuned by eye against the old rolling-hills formula
-// (`terrain_height`, ~±11 blocks of relief over a ~20-30 block wavelength)
-// so the visible scene doesn't change wildly from block 1.4's golden images.
-const TERRAIN_FREQ: f32 = 0.02;
-const TERRAIN_OCTAVES: u32 = 4;
-const TERRAIN_LACUNARITY: f32 = 2.0;
-const TERRAIN_GAIN: f32 = 0.5;
-const TERRAIN_AMPLITUDE: f32 = 14.0;
-const TERRAIN_BASE_HEIGHT: i32 = 24;
-
-// Mountains: ranges rising out of the hills above. A broad, slow noise
-// decides *where* a range is (`MOUNTAIN_REGION_*`, hundreds of blocks
-// across); inside one, ridged noise decides the peaks and the valleys between
-// them. The edge of a range is a smooth ramp from nothing to full height, so
-// hills turn into foothills rather than meeting a wall.
-const MOUNTAIN_REGION_FREQ: f32 = 0.0012;
-const MOUNTAIN_REGION_OCTAVES: u32 = 3;
-/// Where the region noise starts and finishes raising a range.
-const MOUNTAIN_EDGE: (f32, f32) = (0.05, 0.35);
-const MOUNTAIN_RIDGE_FREQ: f32 = 0.005;
-const MOUNTAIN_RIDGE_OCTAVES: u32 = 5;
-/// How far a whole range is lifted, before any peak.
-const MOUNTAIN_UPLIFT: f32 = 30.0;
-/// The most a ridge adds on top of that.
-const MOUNTAIN_PEAK: f32 = 190.0;
-/// Arbitrary, as every mix constant is -- but picked, from 3,000 candidates,
-/// as one that keeps the origin in the hills for the default seed (nothing
-/// above y = 40 within 320 blocks) and for every seed a test or golden image
-/// frames the origin with (within 128). The default seed's nearest range then
-/// rises ~370 blocks from spawn, peaking ~220 up. So a new world starts where
-/// iron is within reach and mountains are in view, and every test built around
-/// the origin's terrain still shows the terrain it was built around.
-const MOUNTAIN_SEED_MIX: u64 = 0x74D8_B1DA_9810_93EC;
-const RIDGE_SEED_MIX: u64 = 0x5851_F42D_4C95_7F2D;
-
 /// Which of the level-0 side faces under a coarse cell speaks for it
 /// ([`WorldGen::coarse_block`]): its own hash stream, so retuning caves or
 /// trees cannot move it. Arbitrary, as every mix constant is.
@@ -223,6 +194,12 @@ const PIT_FLOOR_SEARCH: i32 = 256;
 /// climate, hydrology and biome calculation is `y - SEA_LEVEL`, never raw
 /// `y`: every later block refers to this constant and never to the number.
 pub const SEA_LEVEL: i32 = 20;
+
+/// The highest the ground rises above [`SEA_LEVEL`] anywhere, in blocks.
+/// **Provisional, chosen, not derived**: #351's ranges supply the real
+/// maximum (the highest steepness times the widest spacing); until then
+/// nothing in the maps reaches near it.
+pub const SURFACE_MAX: i32 = 4096;
 
 /// No generated water stands higher than this: what lets a cell above it
 /// skip the question. The sea's level today; a lake above the sea (3.4b)
@@ -565,7 +542,13 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 ///
 /// **4** (block 3.1, issue #340): water stands in every column below
 /// [`SEA_LEVEL`], and a cave cell beside it is sealed.
-pub const WORLDGEN_VERSION: u32 = 4;
+///
+/// **5** (issue #350): the ground is the maps' (coasts, ranges, rivers),
+/// not the noise of the old height field, and the maps of a world are made
+/// from its seed mixed with [`CONTINENT_SEED_MIX`]: every column of every
+/// seed changes. An old save would load into new land, its buildings in the
+/// air or under the ground, so the game sets it aside and starts afresh.
+pub const WORLDGEN_VERSION: u32 = 5;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
 /// ([`WorldGen::cell_top`]; issue #423). **A measurement switch, not a
@@ -614,6 +597,35 @@ pub const TOP_RULE: TopRule = if cfg!(feature = "top-rule-max") {
 pub struct WorldGen {
     seed: u64,
     maps: std::sync::Arc<map::maps::Maps>,
+    /// Set on the value [`lod`](Self::lod) makes for one far patch: the
+    /// surface is then the ground that patch's quads are drawn from.
+    lod: Option<std::sync::Arc<LodGround>>,
+    /// Set on the value [`tiled`](Self::tiled) makes for one chunk or node: the
+    /// fits of its columns, taken once.
+    tile: Option<std::sync::Arc<map::maps::Tile>>,
+    /// Set by [`over_test_land`](Self::over_test_land): the height is the old
+    /// land's frozen formula (`test_land.rs`), the maps are not asked.
+    #[cfg(feature = "test-land")]
+    test_land: bool,
+}
+
+/// The widest far quad whose patch is read from a tile of the lattice
+/// ([`WorldGen::lod`]). **Chosen**, from `what_a_far_patch_reads`: wider, a
+/// patch's samples are sparser than the lattice and a tile would fit more
+/// points than the samples read.
+const TILED_LOD_QUAD: i32 = 16;
+
+/// The ground of one far patch: `q` is its quad width, `view` the regions of
+/// the map level `q` reads, taken once for the patch's area (§12.7).
+struct LodGround {
+    q: i32,
+    view: map::maps::View<'static>,
+}
+
+impl std::fmt::Debug for LodGround {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LodGround(q {})", self.q)
+    }
 }
 
 impl PartialEq for WorldGen {
@@ -624,11 +636,164 @@ impl PartialEq for WorldGen {
 
 impl Eq for WorldGen {}
 
+/// **Provisional** (#350 decision 9, the owner's open question where the new
+/// world starts): the mix that puts the default seed's start on a coast with
+/// mountains in reach, applied where a `WorldGen` makes its maps (so the maps'
+/// own seeds, and everything pinned on them, do not move). Found by a search
+/// over mixes of the default seed (program in the PR text): dry origin, sea
+/// and 600 blocks of ground within reach of the start `world_spawn` picks.
+pub const CONTINENT_SEED_MIX: u64 = 0x4fa9_fa73_2485_1729;
+
+/// The seed the maps of a world with this `seed` are made from.
+pub const fn maps_seed(seed: u64) -> u64 {
+    seed ^ CONTINENT_SEED_MIX
+}
+
 impl WorldGen {
     pub fn new(seed: u64) -> Self {
+        Self::with_maps(seed, map::maps::Maps::new(maps_seed(seed)))
+    }
+
+    /// This seed's generator over `maps` made by someone else: **one set of
+    /// maps per world**, shared by the server's world, the client's, the far
+    /// terrain and every worker, so a region is made once and a cache is
+    /// kept once. `maps` must be the maps of `seed` (`maps_seed(seed)`).
+    pub fn with_maps(seed: u64, maps: std::sync::Arc<map::maps::Maps>) -> Self {
+        debug_assert_eq!(maps.seed(), maps_seed(seed), "the maps of another seed");
         Self {
             seed,
-            maps: map::maps::Maps::new(seed),
+            maps,
+            lod: None,
+            tile: None,
+            #[cfg(feature = "test-land")]
+            test_land: false,
+        }
+    }
+
+    /// This seed over **the old land**, the frozen formula of the picture
+    /// tests (`test_land.rs`): `surface_height`, the bounds of a square and
+    /// the lod and tile readers answer from it; the maps are never asked.
+    /// Caves, trees and ores go by the plain seed as ever. Only with the
+    /// `test-land` feature, which the game is never built with.
+    #[cfg(feature = "test-land")]
+    pub fn over_test_land(seed: u64) -> Self {
+        let mut gen = Self::new(seed);
+        gen.test_land = true;
+        gen
+    }
+
+    /// Whether this is the old land ([`over_test_land`](Self::over_test_land)):
+    /// always `false` without the `test-land` feature.
+    #[cfg(feature = "test-land")]
+    pub(crate) fn on_test_land(&self) -> bool {
+        self.test_land
+    }
+
+    #[cfg(not(feature = "test-land"))]
+    #[inline(always)]
+    pub(crate) fn on_test_land(&self) -> bool {
+        false
+    }
+
+    /// The lowest and highest ground (1/256 block, as the maps' own) over
+    /// `[min, max]` (blocks, inclusive): [`map::maps::Maps::surface_bound`],
+    /// or the old land's whole range on the test land.
+    pub fn surface_bound(&self, min: [i32; 2], max: [i32; 2]) -> (i32, i32) {
+        #[cfg(feature = "test-land")]
+        if self.test_land {
+            return self.test_land_bound();
+        }
+        self.maps.surface_bound(min, max)
+    }
+
+    /// [`surface_bound`](Self::surface_bound) without making a region
+    /// ([`map::maps::Maps::surface_bound_known`]); the test land's is always
+    /// known.
+    pub fn surface_bound_known(&self, min: [i32; 2], max: [i32; 2]) -> Option<(i32, i32)> {
+        #[cfg(feature = "test-land")]
+        if self.test_land {
+            return Some(self.test_land_bound());
+        }
+        self.maps.surface_bound_known(min, max)
+    }
+
+    #[cfg(feature = "test-land")]
+    fn test_land_bound(&self) -> (i32, i32) {
+        let (lo, hi) = test_land::surface_range();
+        ((lo - SEA_LEVEL) * 256, (hi - SEA_LEVEL) * 256)
+    }
+
+    /// Make what a job over `[min, max]` (blocks, inclusive) at cell width `q`
+    /// reads, before it starts: [`map::maps::Maps::prepare`].
+    pub fn prepare(&self, min: [i32; 2], max: [i32; 2], q: i32) {
+        if self.on_test_land() {
+            return;
+        }
+        self.maps.prepare(min, max, q);
+    }
+
+    /// This generator for the far quads of width `q` over `[min, max]` (blocks,
+    /// inclusive): its surface is the ground those quads are drawn from
+    /// ([`map::maps::Maps::ground_lod`]), read from one view of the regions
+    /// taken now -- no lock per column. Columns outside the area panic.
+    pub fn lod(&self, q: i32, min: [i32; 2], max: [i32; 2]) -> WorldGen {
+        if self.on_test_land() {
+            return self.clone();
+        }
+        // Where quads sample the ground more than once a lattice cell (every
+        // column of a quad of 8, a column in four of 16) the lattice is
+        // fitted once for the patch -- a tile -- not four fits a column. On
+        // map level 3 the lod ground *is* the ground, so a tile gives the
+        // same bits.
+        if map::maps::lod_level(q) == 3 && q <= TILED_LOD_QUAD {
+            return self.tiled(min, max);
+        }
+        let view = self.maps.view_shared(map::maps::lod_level(q), min, max);
+        WorldGen {
+            seed: self.seed,
+            maps: self.maps.clone(),
+            lod: Some(std::sync::Arc::new(LodGround { q, view })),
+            tile: None,
+            #[cfg(feature = "test-land")]
+            test_land: false,
+        }
+    }
+
+    /// How many fits this generator's tile holds, `None` without a tile: what
+    /// the tests count a chunk's or a node's ground by.
+    pub fn tile_fits(&self) -> Option<usize> {
+        self.tile.as_ref().map(|t| t.fits())
+    }
+
+    /// This generator for the columns of `[min, max]` (blocks, inclusive):
+    /// the ground is fitted once every [`map::maps::LATTICE`] blocks for the
+    /// whole area instead of once a column. A column outside the area is
+    /// answered as ever, by the same definition, so the area is a speed and
+    /// never a result.
+    ///
+    /// An area inside the tile this generator already has is read from it:
+    /// **one tile per job**, however many readers ask inside it.
+    pub fn tiled(&self, min: [i32; 2], max: [i32; 2]) -> WorldGen {
+        if self.on_test_land() {
+            return self.clone();
+        }
+        if self.tile.as_ref().is_some_and(|t| t.covers(min, max)) {
+            return self.clone();
+        }
+        let s = map::maps::LATTICE;
+        let view = self.maps.view(
+            3,
+            [min[0] - s, min[1] - s],
+            [max[0] + 2 * s, max[1] + 2 * s],
+        );
+        let tile = view.tile(min, max);
+        WorldGen {
+            seed: self.seed,
+            maps: self.maps.clone(),
+            lod: None,
+            tile: Some(std::sync::Arc::new(tile)),
+            #[cfg(feature = "test-land")]
+            test_land: false,
         }
     }
 
@@ -656,51 +821,24 @@ impl WorldGen {
     /// [`density`](Self::density)'s solid/air split (before caves) is
     /// measured against. A pure function of `(seed, x, z)` alone (§8.1).
     pub fn surface_height(&self, x: i32, z: i32) -> i32 {
-        let n = fbm2(
-            self.seed,
-            x as f32 * TERRAIN_FREQ,
-            z as f32 * TERRAIN_FREQ,
-            TERRAIN_OCTAVES,
-            TERRAIN_LACUNARITY,
-            TERRAIN_GAIN,
-        );
-        (TERRAIN_BASE_HEIGHT as f32 + n * TERRAIN_AMPLITUDE + self.mountains(x, z)).round() as i32
-    }
-
-    /// How much a mountain range raises the column at `(x, z)`: zero outside
-    /// every range, up to `MOUNTAIN_UPLIFT + MOUNTAIN_PEAK` on the highest
-    /// peak.
-    fn mountains(&self, x: i32, z: i32) -> f32 {
-        let region = fbm2(
-            self.seed ^ MOUNTAIN_SEED_MIX,
-            x as f32 * MOUNTAIN_REGION_FREQ,
-            z as f32 * MOUNTAIN_REGION_FREQ,
-            MOUNTAIN_REGION_OCTAVES,
-            2.0,
-            0.5,
-        );
-        let (low, high) = MOUNTAIN_EDGE;
-        let t = ((region - low) / (high - low)).clamp(0.0, 1.0);
-        if t == 0.0 {
-            // Most of the world: the ridged noise is not worth sampling.
-            return 0.0;
+        #[cfg(feature = "test-land")]
+        if self.test_land {
+            return test_land::surface_height(self.seed, x, z);
         }
-        let rise = t * t * (3.0 - 2.0 * t);
-        let ridges = ridged2(
-            self.seed ^ RIDGE_SEED_MIX,
-            x as f32 * MOUNTAIN_RIDGE_FREQ,
-            z as f32 * MOUNTAIN_RIDGE_FREQ,
-            MOUNTAIN_RIDGE_OCTAVES,
-            2.0,
-            0.5,
-        );
-        rise * (MOUNTAIN_UPLIFT + ridges * MOUNTAIN_PEAK)
+        let ground = match &self.lod {
+            Some(l) => l.view.ground_lod(x, z),
+            None => self
+                .tile
+                .as_ref()
+                .and_then(|t| t.get(x, z))
+                .unwrap_or_else(|| self.maps.ground(x, z)),
+        };
+        SEA_LEVEL + ground.div_euclid(256)
     }
 
     /// [`density`](Self::density), given an already-known `surface_height(x,
     /// z)` -- the shared body every per-block query below funnels through,
-    /// so the 2D height-field noise (expensive: [`TERRAIN_OCTAVES`] octaves
-    /// of hashing) is computed by the caller once per column and passed in,
+    /// so the 2D height field (expensive: fitted from the maps) is computed by the caller once per column and passed in,
     /// not recomputed per voxel. See [`generate`](Self::generate)'s doc
     /// comment for why that matters.
     ///
@@ -752,7 +890,7 @@ impl WorldGen {
         let side = (Chunk::SIZE as i32 + 2) * step;
         let unasked = Column::whole(i32::MIN);
         let grid = vec![std::cell::Cell::new(unasked); (side * side) as usize];
-        let gen = self.clone();
+        let gen = self.tiled([x0 - step, z0 - step], [x0 + side - step, z0 + side - step]);
         NodeGround::over([x0, z0], step, move |i, j| {
             let (a, b) = (i + step, j + step);
             if !(0..side).contains(&a) || !(0..side).contains(&b) {
@@ -1067,7 +1205,7 @@ impl WorldGen {
         let share = grows as f32 / columns.len() as f32;
         columns.sort_unstable();
         let (floor, _, _, surface) = columns[self.top_pick(x0, z0, top, columns.len())];
-        (Self::ground_layer(surface - floor), share)
+        (self.layer_at(surface, floor), share)
     }
 
     /// What level 0 shows from directly above `column`, the column at
@@ -1351,8 +1489,16 @@ impl WorldGen {
     /// for a cell that might hold a summit a look at the cells around it.
     pub fn cell_ground(&self, x0: i32, z0: i32, w: i32) -> CellGround {
         let w = w.max(1);
+        // A cell of a few columns is fitted as ever; a wider one from a tile.
+        let tiled;
+        let this = if w >= map::maps::LATTICE {
+            tiled = self.tiled([x0 - 1, z0 - 1], [x0 + w, z0 + w]);
+            &tiled
+        } else {
+            self
+        };
         let columns: Vec<Column> = (0..w * w)
-            .map(|k| self.column(x0 + k % w, z0 + k / w))
+            .map(|k| this.column(x0 + k % w, z0 + k / w))
             .collect();
         let tops: Vec<i32> = columns.iter().map(|c| c.top).collect();
         let top = Self::top_over(
@@ -1360,7 +1506,7 @@ impl WorldGen {
                 if (x0..x0 + w).contains(&x) && (z0..z0 + w).contains(&z) {
                     tops[((z - z0) * w + x - x0) as usize]
                 } else {
-                    self.column_top(x, z)
+                    this.column_top(x, z)
                 }
             },
             x0,
@@ -1473,6 +1619,10 @@ impl WorldGen {
     /// far wall all read it, each from the surface of the column the face
     /// stands for and never from the height of the face itself (issue #423
     /// decision 2).
+    ///
+    /// Ground under water has no surface block of its own: see
+    /// [`layer_at`](Self::layer_at), which every reader of a column's layers
+    /// asks.
     pub fn ground_layer(depth: i32) -> GroundLayer {
         if depth <= 0 {
             GroundLayer::Surface
@@ -1480,6 +1630,27 @@ impl WorldGen {
             GroundLayer::Soil
         } else {
             GroundLayer::Stone
+        }
+    }
+
+    /// **What the block at `y` of a column whose surface block is at `surface`
+    /// is made of**: [`ground_layer`](Self::ground_layer) of its depth, except
+    /// that **no grass grows under water** (the owner's rule, of 15 December
+    /// 2026): where the column holds water ([`water_top`](Self::water_top))
+    /// the surface block is soil. That it is *soil* is a placeholder of #350
+    /// (decision 7), until the sea floor's own materials (#362, #365) are
+    /// chosen. The one place that rule lives -- level 0's blocks
+    /// ([`material_at`](Self::material_at)), a coarse riser, a far quad's top
+    /// and the trees (which grow on the block the oak grows on,
+    /// [`tree_may_grow`](Self::tree_may_grow)) all read it. **The test land
+    /// ([`over_test_land`](Self::over_test_land)) is the old land whole, its
+    /// layers included: grass on its seabed.**
+    pub fn layer_at(&self, surface: i32, y: i32) -> GroundLayer {
+        match Self::ground_layer(surface - y) {
+            GroundLayer::Surface if !self.on_test_land() && Self::water_top(surface).is_some() => {
+                GroundLayer::Soil
+            }
+            layer => layer,
         }
     }
 
@@ -1835,7 +2006,7 @@ impl WorldGen {
                 for (d, [dx, dz]) in GROUND_DIRECTIONS.into_iter().enumerate() {
                     let below = near[(1 + dz) as usize][(1 + dx) as usize];
                     for y in below + 1..=h {
-                        out.sides[d][Self::ground_layer(own.surface - y) as usize] += 1.0;
+                        out.sides[d][self.layer_at(own.surface, y) as usize] += 1.0;
                         let ao = if dx != 0 {
                             cubara_voxel::face_ao_of(&solid, 0, 1, 2, x + dx, y, z)
                         } else {
@@ -1901,7 +2072,7 @@ impl WorldGen {
     /// breaches it, and a breach is exactly where grass at a cave wall
     /// would be correct anyway).
     fn material_at(&self, x: i32, y: i32, z: i32, surface: i32, blocks: TerrainBlocks) -> BlockId {
-        match Self::ground_layer(surface - y) {
+        match self.layer_at(surface, y) {
             GroundLayer::Surface => blocks.grass,
             GroundLayer::Soil => blocks.soil,
             GroundLayer::Stone => self.ore_or(x, y, z, blocks.stone, blocks.ores),
@@ -1965,15 +2136,15 @@ impl WorldGen {
     }
 
     /// The lowest and highest value [`surface_height`](Self::surface_height)
-    /// can return, from the constants that shape it: `base ± amplitude` for
-    /// the rolling land (fbm is normalised into [-1, 1]), and the mountains
-    /// only ever add, up to `uplift + peak`. What a far-terrain patch whose
-    /// heights are not generated yet is assumed to span (`crate::far`).
+    /// can return anywhere: the deepest the sea floor goes
+    /// ([`map::maps::SEA_FLOOR_MIN`]) to [`SURFACE_MAX`] above the sea. What
+    /// the far terrain's roots are drawn from; **a place is judged by the
+    /// maps' own bound for its area** ([`map::maps::Maps::surface_bound`]),
+    /// never by this (#350 decision 7).
     pub fn surface_range() -> (i32, i32) {
-        let amplitude = TERRAIN_AMPLITUDE.ceil() as i32;
         (
-            TERRAIN_BASE_HEIGHT - amplitude,
-            TERRAIN_BASE_HEIGHT + amplitude + (MOUNTAIN_UPLIFT + MOUNTAIN_PEAK).ceil() as i32,
+            SEA_LEVEL + map::maps::SEA_FLOOR_MIN as i32,
+            SEA_LEVEL + SURFACE_MAX,
         )
     }
 
@@ -1997,21 +2168,22 @@ impl WorldGen {
     /// written down, so tuning either moves it; `nothing_generates_above_the_highest_y`
     /// holds it to the truth.
     pub fn highest_generated_y(blocks: TerrainBlocks) -> i32 {
-        // The height field is `base + fbm * amplitude`, and fbm is normalised
-        // into [-1, 1].
-        let surface = TERRAIN_BASE_HEIGHT
-            + TERRAIN_AMPLITUDE.ceil() as i32
-            + (MOUNTAIN_UPLIFT + MOUNTAIN_PEAK).ceil() as i32
-            + 1;
+        Self::highest_generated_over(Self::surface_range().1, blocks)
+    }
+
+    /// [`highest_generated_y`](Self::highest_generated_y) over an area whose
+    /// surface is no higher than `surface`: the tallest block the generator
+    /// puts there. What lets a node wholly above its area's own bound skip the
+    /// sky ([`map::maps::Maps::surface_bound`]).
+    pub fn highest_generated_over(surface: i32, blocks: TerrainBlocks) -> i32 {
+        let surface = surface + 1;
         let highest = match blocks.oak {
             // A trunk starts one above the surface; the canopy reaches one
             // above the trunk's top. One more for good measure.
             Some(oak) => surface + 1 + oak.height.1 + oak.canopy_radius + 2,
             None => surface,
         };
-        // Water is generated too (issue #340 decision 8). Under today's
-        // terrain the land is always the higher; the rule does not lean on
-        // that.
+        // Water is generated too (issue #340 decision 8).
         highest.max(HIGHEST_WATER)
     }
 
@@ -2113,6 +2285,14 @@ impl WorldGen {
         // reaches down to the water asks, so one above it works out its own
         // 256 columns as before.
         const APRON: usize = Chunk::SIZE + 2;
+        let gen = self.tiled(
+            [origin[0] - 1, origin[2] - 1],
+            [
+                origin[0] + Chunk::SIZE as i32,
+                origin[2] + Chunk::SIZE as i32,
+            ],
+        );
+        let this = &gen;
         let reaches_water = origin[1] <= HIGHEST_WATER;
         let mut surfaces = [[i32::MAX; APRON]; APRON];
         for (az, row) in surfaces.iter_mut().enumerate() {
@@ -2120,7 +2300,7 @@ impl WorldGen {
             for (ax, cell) in row.iter_mut().enumerate() {
                 let inside = (1..=Chunk::SIZE).contains(&ax) && (1..=Chunk::SIZE).contains(&az);
                 if inside || reaches_water {
-                    *cell = self.surface_height(origin[0] + ax as i32 - 1, z);
+                    *cell = this.surface_height(origin[0] + ax as i32 - 1, z);
                 }
             }
         }
@@ -2133,8 +2313,8 @@ impl WorldGen {
                 surfaces[(lz as i32 + 1 + dz) as usize][(lx as i32 + 1 + dx) as usize]
             };
             let surface = surfaces[lz + 1][lx + 1];
-            let cell = self.level0(x, y, z, surface, &beside);
-            self.block_of(cell, [x, y, z], surface, blocks)
+            let cell = this.level0(x, y, z, surface, &beside);
+            this.block_of(cell, [x, y, z], surface, blocks)
                 .unwrap_or(BlockId::AIR)
         })
     }
@@ -2239,38 +2419,118 @@ impl WorldGen {
 }
 
 #[cfg(test)]
+impl WorldGen {
+    /// The chunk column of the nearest shore to the origin (#350: the sea may
+    /// be tens of kilometres away, or the origin itself under it; the land
+    /// field alone finds the shore, with no region made): the first place on
+    /// square rings of 512 blocks whose field has the other sign than the
+    /// origin's, then the boundary between the two found by bisection along
+    /// the segment.
+    pub(crate) fn shore_chunk(&self) -> (i32, i32) {
+        let sea = |x: i32, z: i32| self.maps().land_field(x as f64, z as f64).0 < 0.0;
+        let origin_is_sea = sea(0, 0);
+        for ring in 1..=160i32 {
+            for lz in -ring..=ring {
+                for lx in -ring..=ring {
+                    if lx.abs().max(lz.abs()) != ring {
+                        continue;
+                    }
+                    let (ox, oz) = (lx * 512, lz * 512);
+                    if sea(ox, oz) == origin_is_sea {
+                        continue;
+                    }
+                    // (0, 0) has the origin's sign, (ox, oz) the other: bisect.
+                    let (mut near, mut far) = ((0i32, 0i32), (ox, oz));
+                    for _ in 0..12 {
+                        let mid = ((near.0 + far.0) / 2, (near.1 + far.1) / 2);
+                        if sea(mid.0, mid.1) == origin_is_sea {
+                            near = mid;
+                        } else {
+                            far = mid;
+                        }
+                    }
+                    return (far.0.div_euclid(16), far.1.div_euclid(16));
+                }
+            }
+        }
+        panic!("no shore within 82 km of the origin");
+    }
+}
+
+#[cfg(test)]
 mod climate_tests;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    /// The area a generator is tiled for is a speed, never a result: the same
+    /// column has the same surface inside it, outside it and on no tile at all.
+    #[test]
+    fn a_tiled_generator_gives_the_surface_of_an_untiled_one() {
+        let gen = WorldGen::new(5);
+        let tiled = gen.tiled([100, -200], [180, -120]);
+        for z in (-230..-90).step_by(7) {
+            for x in (70..210).step_by(5) {
+                assert_eq!(
+                    tiled.surface_height(x, z),
+                    gen.surface_height(x, z),
+                    "{x},{z}"
+                );
+            }
+        }
+    }
+
+    /// A chunk's 18 x 18 apron, from a chunk origin (a multiple of 16), is 7 x 7
+    /// fits: 49 fits instead of 324.
+    #[test]
+    fn a_chunk_makes_at_most_49_fits_for_its_apron() {
+        let gen = WorldGen::new(5);
+        for origin in [(0, 0), (16, -32), (-48, 160), (1600, 3200)] {
+            let t = gen.tiled([origin.0 - 1, origin.1 - 1], [origin.0 + 16, origin.1 + 16]);
+            assert_eq!(t.tile_fits(), Some(49), "{origin:?}");
+        }
+    }
+
     use super::*;
 
     /// `World::new`'s seed: the one a player gets.
-    const DEFAULT_TEST_SEED: u64 = 0x005E_ED00_00C0_FFEE;
+    pub(crate) const DEFAULT_TEST_SEED: u64 = 0x005E_ED00_00C0_FFEE;
 
     /// `surface_range` is what the far terrain trusts before it has generated
     /// anything (`crate::far`), so a surface outside it would be a patch
     /// culled or split on the wrong distance.
     #[test]
     fn the_surface_stays_inside_its_range() {
-        let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let (lo, hi) = WorldGen::surface_range();
         let (mut seen_lo, mut seen_hi) = (i32::MAX, i32::MIN);
-        for x in (-20_000..20_000).step_by(97) {
-            for z in (-20_000..20_000).step_by(89) {
-                let h = gen.surface_height(x, z);
-                assert!(
-                    (lo..=hi).contains(&h),
-                    "{h} at ({x}, {z}) outside {lo}..={hi}"
-                );
-                seen_lo = seen_lo.min(h);
-                seen_hi = seen_hi.max(h);
+        // The default seed is all land; the second has seas, so the low end
+        // of the range is met as well.
+        for seed in [DEFAULT_TEST_SEED, 42] {
+            let gen = WorldGen::new(seed);
+            for x in (-20_000..20_000).step_by(97) {
+                for z in (-20_000..20_000).step_by(89) {
+                    let h = gen.surface_height(x, z);
+                    assert!(
+                        (lo..=hi).contains(&h),
+                        "{h} at ({x}, {z}) outside {lo}..={hi}"
+                    );
+                    seen_lo = seen_lo.min(h);
+                    seen_hi = seen_hi.max(h);
+                }
             }
         }
-        // And the range is not so loose it means nothing: the sample reaches
-        // well into both ends of it.
-        assert!(seen_hi > hi - 60, "highest seen {seen_hi}, range to {hi}");
-        assert!(seen_lo < lo + 10, "lowest seen {seen_lo}, range from {lo}");
+        // The range is a hard limit of the maps (`SEA_FLOOR_MIN`,
+        // `SURFACE_MAX`), no longer a tight bound of the sample (#350
+        // decision 7: a place is judged by its own area's bound, held tight
+        // by `nothing_generates_above_the_highest_y`): the sample holds both
+        // a sea floor and a mountain, or it tested nothing.
+        assert!(
+            seen_lo < SEA_LEVEL - 100,
+            "no sea floor seen: lowest {seen_lo}"
+        );
+        assert!(
+            seen_hi > SEA_LEVEL + 400,
+            "no mountain seen: highest {seen_hi}"
+        );
     }
 
     fn test_blocks() -> TerrainBlocks {
@@ -2306,22 +2566,25 @@ mod tests {
         // interfere by carving the probed cell to air.
         let gen = WorldGen::new(42);
         let blocks = test_blocks();
-        let surface = gen.surface_height(0, 0);
+        // On dry land (nothing grows under water: the top of a sea floor is
+        // soil), found by rule.
+        let (x, z) = places::dry_land(&gen);
+        let surface = gen.surface_height(x, z);
 
         assert_eq!(
-            gen.material_at(0, surface, 0, surface, blocks),
+            gen.material_at(x, surface, z, surface, blocks),
             blocks.grass,
             "surface"
         );
         for depth in 1..=SOIL_DEPTH {
             assert_eq!(
-                gen.material_at(0, surface - depth, 0, surface, blocks),
+                gen.material_at(x, surface - depth, z, surface, blocks),
                 blocks.soil,
                 "depth {depth}"
             );
         }
         assert_eq!(
-            gen.material_at(0, surface - SOIL_DEPTH - 1, 0, surface, blocks),
+            gen.material_at(x, surface - SOIL_DEPTH - 1, z, surface, blocks),
             blocks.stone,
             "below the soil layer"
         );
@@ -2332,53 +2595,88 @@ mod tests {
         // The density/is_solid boundary should land exactly where
         // surface_height says, not off by one in either direction.
         let gen = WorldGen::new(7);
-        let surface = gen.surface_height(3, -5);
-        assert!(gen.is_solid(3, surface, -5), "the surface block is solid");
-        assert!(
-            !gen.is_solid(3, surface + 1, -5),
-            "one block above the surface is air"
-        );
+        // Over dry land (a sea floor is under water), found by rule: nine
+        // columns round it.
+        let (ox, oz) = places::dry_land(&gen);
+        // Only where no cave has opened the surface (`column_top` is the
+        // surface itself): a mouth there is ground gone by design.
+        let mut checked = 0;
+        for dz in -12..=12 {
+            for dx in -12..=12 {
+                let (x, z) = (ox + dx * 3, oz + dz * 3);
+                let surface = gen.surface_height(x, z);
+                if gen.column_top(x, z) != surface {
+                    continue;
+                }
+                checked += 1;
+                assert!(
+                    gen.is_solid(x, surface, z),
+                    "the surface block is solid at ({x}, {z})"
+                );
+                assert!(
+                    !gen.is_solid(x, surface + 1, z),
+                    "one block above the surface is air at ({x}, {z})"
+                );
+            }
+        }
+        assert!(checked >= 300, "only {checked} columns checked");
     }
 
-    /// Surface heights over an 8,192-block square, every 32 blocks.
-    fn surface_sample(gen: WorldGen) -> Vec<i32> {
-        let gen = &gen;
-        (-4096..4096)
-            .step_by(32)
-            .flat_map(|x| {
-                (-4096..4096)
-                    .step_by(32)
-                    .map(move |z| gen.surface_height(x, z))
-            })
-            .collect()
-    }
-
+    /// **The land in a range is steeper than the land between** (§12.4): at
+    /// places with a high range weight the relief within 128 blocks (highest
+    /// minus lowest over 9 x 9 columns 32 apart) has a larger median than at
+    /// places with a low one. Dry places on a 512 lattice within 20 km.
     #[test]
-    fn mountains_rise_in_ranges_with_hills_between() {
-        // The owner asked for serious mountains, and to see them at scale:
-        // peaks far above the hills, but as ranges -- most of the world is
-        // still hills, and a range is a region, not noise on every column.
+    fn the_land_in_a_range_is_steeper_than_the_land_between() {
         for seed in [DEFAULT_TEST_SEED, 0x5EED, 119] {
-            let heights = surface_sample(WorldGen::new(seed));
-            let share = |f: &dyn Fn(i32) -> bool| {
-                heights.iter().filter(|&&h| f(h)).count() as f64 / heights.len() as f64
+            let gen = WorldGen::new(seed);
+            // The weights are the maps' own. (Mutation to see it red: XOR a
+            // constant into this seed, and the same relief is judged by the
+            // ranges of another world.)
+            let maps = map::maps::Maps::new(maps_seed(seed));
+            use map::steepness::Steepness as _;
+            let steep = maps.steepness();
+            let near = steep.near([-20_000.0, -20_000.0], [20_000.0, 20_000.0]);
+            let mut places: Vec<(f64, i32)> = vec![];
+            for (x, z) in (-40..=40).flat_map(|i| (-40..=40).map(move |k| (i * 512, k * 512))) {
+                let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+                for dz in (-128..=128).step_by(32) {
+                    for dx in (-128..=128).step_by(32) {
+                        let h = gen.surface_height(x + dx, z + dz);
+                        lo = lo.min(h);
+                        hi = hi.max(h);
+                    }
+                }
+                if lo >= SEA_LEVEL + 6 {
+                    places.push((steep.range_weight(&near, x as f64, z as f64), hi - lo));
+                }
+            }
+            places.sort_by(|a, b| a.0.total_cmp(&b.0));
+            // The tenth of the dry places with the highest weight against the
+            // tenth with the lowest: this world has ranges nearly everywhere,
+            // so "none" is not a place to find.
+            let third = places.len() / 10;
+            let median = |v: &[(f64, i32)]| {
+                let mut r: Vec<i32> = v.iter().map(|p| p.1).collect();
+                r.sort();
+                r[r.len() / 2]
             };
-            let tallest = *heights.iter().max().unwrap();
-            let hills = share(&|h| h <= TERRAIN_BASE_HEIGHT + TERRAIN_AMPLITUDE as i32);
-            let high = share(&|h| h > 100);
-            assert!(
-                tallest > 180,
-                "seed {seed}: the tallest peak is only {tallest}"
+            let (low, high) = (&places[..third], &places[places.len() - third..]);
+            println!(
+                "seed {seed:#x}: {} dry places; lowest tenth (weight up to {:.2}) median relief {}; highest tenth (weight from {:.2}) median relief {}",
+                places.len(),
+                low.last().unwrap().0,
+                median(low),
+                high[0].0,
+                median(high)
             );
+            // **Chosen, not derived**: the three seeds measure 1.20, 2.0 and
+            // 1.55 times; 1.1 leaves room.
             assert!(
-                hills > 0.5,
-                "seed {seed}: only {:.0}% is hills",
-                hills * 100.0
-            );
-            assert!(
-                (0.03..0.3).contains(&high),
-                "seed {seed}: {:.1}% of the world is above y = 100",
-                high * 100.0
+                median(high) * 10 >= median(low) * 11,
+                "seed {seed:#x}: the land in a range (median relief {}) is no steeper than between ({})",
+                median(high),
+                median(low)
             );
         }
     }
@@ -2386,47 +2684,14 @@ mod tests {
     #[test]
     fn mountains_have_cliffs() {
         // Ridged, not rolling: somewhere a single step sideways climbs several
-        // blocks at once.
-        let gen = WorldGen::new(DEFAULT_TEST_SEED);
-        let steepest = (-2048..2048)
-            .step_by(4)
-            .flat_map(|x| (-2048..2048).step_by(4).map(move |z| (x, z)))
-            .map(|(x, z)| (gen.surface_height(x + 1, z) - gen.surface_height(x, z)).abs())
-            .max()
-            .unwrap();
-        assert!(steepest >= 5, "the steepest step is {steepest} blocks");
-    }
-
-    #[test]
-    fn a_new_world_starts_in_the_hills_with_mountains_in_view() {
-        // What `MOUNTAIN_SEED_MIX` was picked for: the default seed's spawn is
-        // not on a peak (iron, which lies below y = 40, stays within reach, and
-        // the tests framed on the origin keep their terrain), and a range is
-        // close enough to see.
-        //
-        // This is about the *shape of the land* around the origin. That the
-        // spawn point itself stands on the surface under open sky (not in a
-        // cave pocket) is `crates/server/tests/spawn.rs`'s job, over 1000
-        // seeds, and the game's start-up path is checked by
-        // `the_game_does_not_start_by_killing_the_player` in the app.
-        let gen = WorldGen::new(DEFAULT_TEST_SEED);
-        let mut nearest_peak = f64::MAX;
-        for x in (-640..=640).step_by(8) {
-            for z in (-640..=640).step_by(8) {
-                let h = gen.surface_height(x, z);
-                let d = ((x * x + z * z) as f64).sqrt();
-                if d <= 320.0 {
-                    assert!(h <= 40, "a mountain at ({x}, {z}), {d:.0} from spawn: {h}");
-                }
-                if h > 120 {
-                    nearest_peak = nearest_peak.min(d);
-                }
-            }
-        }
-        assert!(
-            nearest_peak < 600.0,
-            "the nearest range is {nearest_peak:.0} blocks off"
-        );
+        // blocks at once. This is content, and the cliffs are the rock
+        // layers' (#531): the game's ground without rock is smooth by design
+        // (no step of two blocks in 90,000 columns round the origin), so the
+        // test runs on the rock world, and the game gets it when the rock is
+        // switched on (#519).
+        let (_, gen) = worlds().remove(1);
+        let steepest = places::cliff(&gen, 32, 250, 5);
+        assert!(steepest.is_some(), "no step of 5 blocks within 12 km");
     }
 
     #[test]
@@ -2439,57 +2704,78 @@ mod tests {
         );
     }
 
-    /// The sky shortcut skips generating anything above this, so it has to be
-    /// true: over a wide area with trees, nothing solid is ever above it --
-    /// and the tallest thing found is close to it, or the bound is so loose it
-    /// saves nothing.
+    /// The sky shortcut skips generating anything above its bound, so the bound
+    /// has to be true: over the tallest columns of a wide area, found by rule,
+    /// and the trees that may stand on them, nothing solid is ever above the
+    /// global bound ([`WorldGen::highest_generated_y`]) nor above the bound of
+    /// the area it stands in ([`map::maps::Maps::surface_bound`]: a place is
+    /// judged by that one, #350 decision 7) -- and the tallest thing found is
+    /// close to the area's, or the bound is so loose it saves nothing. The
+    /// global bound is the tallest the maps could ever make (a hard limit,
+    /// kilometres above any sample), so only the area's is held to be close.
     #[test]
     fn nothing_generates_above_the_highest_y() {
         let gen = WorldGen::new(0x5EED);
         let blocks = tree_blocks();
         let top = WorldGen::highest_generated_y(blocks);
-        let mut tallest = i32::MIN;
-        let check_column = |x: i32, z: i32, tallest: &mut i32| {
-            let surface = gen.surface_height(x, z);
-            for y in (surface - 2)..=(top + 4) {
-                if gen.block_at(x, y, z, blocks).is_some() {
-                    assert!(y <= top, "solid at ({x}, {y}, {z}), above {top}");
-                    *tallest = (*tallest).max(y);
+        // Each check reads every block from the surface up to what a tree on
+        // it can reach: above that is only air, and reading all the way up
+        // to the global bound is what made this test take minutes.
+        let check_area = |min: [i32; 2], max: [i32; 2], step: usize| -> (i32, i32) {
+            let (_, hi) = gen.maps().surface_bound(min, max);
+            let local =
+                WorldGen::highest_generated_over(SEA_LEVEL + hi.div_euclid(256) + 1, blocks);
+            let mut tallest = i32::MIN;
+            for x in (min[0]..=max[0]).step_by(step) {
+                for z in (min[1]..=max[1]).step_by(step) {
+                    let surface = gen.surface_height(x, z);
+                    // Worked out from the tree, not from the bound under test.
+                    let reach =
+                        surface + 1 + blocks.oak.map_or(0, |o| o.height.1 + o.canopy_radius) + 6;
+                    for y in (surface - 2)..=reach.min(top + 4) {
+                        if gen.block_at(x, y, z, blocks).is_some() {
+                            assert!(y <= top, "solid at ({x}, {y}, {z}), above {top}");
+                            assert!(
+                                y <= local,
+                                "solid at ({x}, {y}, {z}), above its area's bound {local}"
+                            );
+                            tallest = tallest.max(y);
+                        }
+                    }
                 }
             }
+            (tallest, local)
         };
-        for x in (-400..400).step_by(3) {
-            for z in (-400..400).step_by(3) {
-                check_column(x, z, &mut tallest);
-            }
-        }
-        // Mountains are hundreds of blocks apart, so the peaks have to be
-        // looked for over a wider area: the tallest columns of it, and the
-        // trees that may stand on them.
-        let mut peaks: Vec<(i32, i32, i32)> = (-4096..4096)
-            .step_by(16)
-            .flat_map(|x| (-4096..4096).step_by(16).map(move |z| (x, z)))
+        // Land round the origin, then the eight highest columns of a wide area:
+        // every 64 blocks over 16 km, then every column round each.
+        // Round dry land found by rule: the origin's 16 km may be all sea.
+        let (ox, oz) = places::dry_land(&gen);
+        check_area([ox - 400, oz - 400], [ox + 400, oz + 400], 31);
+        let mut peaks: Vec<(i32, i32, i32)> = (ox - 8192..ox + 8192)
+            .step_by(64)
+            .flat_map(|x| (oz - 8192..oz + 8192).step_by(64).map(move |z| (x, z)))
             .map(|(x, z)| (gen.surface_height(x, z), x, z))
             .collect();
         peaks.sort_unstable_by(|a, b| b.cmp(a));
+        let mut slack = vec![];
         for &(_, px, pz) in peaks.iter().take(8) {
-            for x in (px - 16)..=(px + 16) {
-                for z in (pz - 16)..=(pz + 16) {
-                    check_column(x, z, &mut tallest);
-                }
-            }
+            let (tallest, local) = check_area([px - 24, pz - 24], [px + 24, pz + 24], 1);
+            slack.push(local - tallest);
         }
-        // Looser than it was before mountains (12): the ridged noise reaches
-        // its maximum only where every octave crests at once, which a
-        // 8,192-block square measured 19 short of (239 against 258).
+        eprintln!("the area bounds are above the tallest block by {slack:?}");
+        // The area's bound also holds the finer levels' climb and a tree on it:
+        // 46 to 97 above the tallest block over these eight (measured, so
+        // 130 is **chosen, not derived**; the 40 it was is the old height
+        // field's, whose one global bound was tight). A bound that stopped
+        // being the area's own (the global one is 3,000 above) fails it.
         assert!(
-            top - tallest <= 40,
-            "tallest {tallest} but the bound is {top}: too loose"
+            slack.iter().all(|&s| s <= 130),
+            "an area's bound is more than 130 above what stands in it: {slack:?}"
         );
     }
 
     /// A terrain palette with trees, for the structure-pass tests.
-    fn tree_blocks() -> TerrainBlocks {
+    pub(crate) fn tree_blocks() -> TerrainBlocks {
         TerrainBlocks {
             oak: Some(Oak {
                 log: BlockId(10),
@@ -2512,8 +2798,8 @@ mod tests {
     /// the moment the terrain noise is retuned.
     fn find_a_trunk(gen: &WorldGen, blocks: TerrainBlocks) -> (i32, i32, i32) {
         let oak = blocks.oak.expect("this fixture has trees");
-        for cz in -4..4 {
-            for cx in -4..4 {
+        for (cx, cz) in places::rings(1, 48) {
+            {
                 let trees = gen.trees_near(cx, cz, blocks);
                 for x in cx * 16..(cx + 1) * 16 {
                     for z in cz * 16..(cz + 1) * 16 {
@@ -2535,7 +2821,7 @@ mod tests {
         // The walk-through-a-trunk bug. `is_solid` answers from the density
         // field, which knows nothing about trees, so the tree-aware query is
         // the one physics and raycasting have to use.
-        let gen = WorldGen::new(0x77EE_5EED);
+        let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let blocks = tree_blocks();
         let (x, y, z) = find_a_trunk(&gen, blocks);
 
@@ -2564,12 +2850,12 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            survey(&WorldGen::new(0x77EE_5EED)),
-            survey(&WorldGen::new(0x77EE_5EED)),
+            survey(&WorldGen::new(DEFAULT_TEST_SEED)),
+            survey(&WorldGen::new(DEFAULT_TEST_SEED)),
             "the same seed grows the same trees"
         );
         assert_ne!(
-            survey(&WorldGen::new(0x77EE_5EED)),
+            survey(&WorldGen::new(DEFAULT_TEST_SEED)),
             survey(&WorldGen::new(0x77EE_5EEE)),
             "a different seed grows different ones -- otherwise the seed is not              reaching placement at all"
         );
@@ -2579,7 +2865,7 @@ mod tests {
     fn trees_do_not_grow_on_stone_or_in_caves() {
         // `grows_on` is the whole rule. Point it at a block no surface ever
         // is, and nothing may grow anywhere.
-        let gen = WorldGen::new(0x77EE_5EED);
+        let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let mut blocks = tree_blocks();
         blocks.oak = Some(Oak {
             grows_on: BlockId(99),
@@ -2599,7 +2885,7 @@ mod tests {
     fn lod_nodes_contain_no_tree_blocks() {
         // §8.4: structures run at level 0 only, because a tree sampled every
         // eight blocks is one stray voxel. `generate` is the LOD path.
-        let gen = WorldGen::new(0x77EE_5EED);
+        let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let blocks = tree_blocks();
         let oak = blocks.oak.unwrap();
         let node = gen.generate([0, 0, 0], 8, blocks);
@@ -2618,7 +2904,7 @@ mod tests {
     fn node_trees_is_empty_at_level_zero() {
         // Level 0 already grows real voxel trees (`block_at`); `node_trees`
         // must not place a second, independent set on top of them.
-        let gen = WorldGen::new(0x77EE_5EED);
+        let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let blocks = tree_blocks();
         let node = crate::node::NodeKey::new(0, [0, 0, 0]);
         assert!(gen.node_trees(node, blocks).is_empty());
@@ -2626,7 +2912,7 @@ mod tests {
 
     #[test]
     fn node_trees_is_exactly_one_per_tree_bearing_column_in_the_footprint() {
-        let gen = WorldGen::new(0x77EE_5EED);
+        let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let blocks = tree_blocks();
         let node = crate::node::NodeKey::new(2, [1, 0, -1]); // level 2, extent 4
         let trees = gen.node_trees(node, blocks);
@@ -2673,12 +2959,17 @@ mod tests {
     /// which the two differ, or the test could not tell them apart.
     #[test]
     fn a_tree_stands_on_the_top_of_the_cell_that_draws_its_ground() {
-        let gen = WorldGen::new(0x77EE_5EED);
+        let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let blocks = tree_blocks();
         for level in 1..=3u32 {
             let (mut trees, mut lifted) = (0, 0);
-            for nx in -2..2 {
-                for nz in -2..2 {
+            // The nodes round the mountain found by rule (`places::mountain`):
+            // trees on slopes are the ones the two tops differ for.
+            let (mx, mz) = places::mountain(&gen);
+            let w = crate::node::NodeKey::new(level, [0, 0, 0]).extent_chunks();
+            let (bx, bz) = (mx.div_euclid(16 * w), mz.div_euclid(16 * w));
+            for nx in bx - 2..bx + 2 {
+                for nz in bz - 2..bz + 2 {
                     let node = crate::node::NodeKey::new(level, [nx, 0, nz]);
                     let w = node.extent_chunks();
                     for t in gen.node_trees(node, blocks) {
@@ -2717,7 +3008,7 @@ mod tests {
         use crate::node::NodeKey;
         use cubara_voxel::ChunkCoord;
 
-        let gen = WorldGen::new(0x77EE_5EED);
+        let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let blocks = tree_blocks();
         // `node::DEFAULT_RING_SCHEDULE`'s first ring ends at chunk-radius 10
         // (160 m): level 0 up to there, level 1 picks up past it. Trees are
@@ -2772,15 +3063,58 @@ mod tests {
 
     // ---- One ground for every level (issue #423) -------------------------
 
-    /// Seeds and corners the ground tests walk: hills, and the default
-    /// seed's mountains.
-    const GROUND_CORNERS: [(i32, i32); 5] = [
-        (0, 0),
-        (-300, 170),
-        (-848, 4832),
-        (1200, 900),
-        (-5000, 2040),
-    ];
+    /// **The worlds the engine's ground tests run on**: the game's own (the
+    /// default seed, smooth: no step of two blocks anywhere near the origin,
+    /// slopes and pits) and a world with the rock layers on, which has
+    /// cliffs (`Maps::with_rock`, off in the game until the owner has chosen
+    /// their look, #519). What the engine does with ground must hold on both;
+    /// a count that only a cliff can give comes from the second.
+    pub(crate) fn worlds() -> Vec<(&'static str, WorldGen)> {
+        const ROCK_SEED: u64 = 42;
+        vec![
+            ("game", WorldGen::new(DEFAULT_TEST_SEED)),
+            (
+                "rock",
+                WorldGen::with_maps(ROCK_SEED, map::maps::Maps::with_rock(maps_seed(ROCK_SEED))),
+            ),
+        ]
+    }
+
+    /// The corners the ground tests walk on `gen`, found by rule: the dry
+    /// land nearest the origin, three places of ground that varies by at
+    /// least 40, 20 and 10 blocks within 64 (nearest first), the first cliff
+    /// (a step of 5) where the world has one, three summits and four wide
+    /// pits. Each search stops at its first place, on a coarse lattice.
+    pub(crate) fn ground_corners(gen: &WorldGen) -> Vec<(i32, i32)> {
+        let mut corners = vec![places::dry_land(gen)];
+        for relief in [40, 20, 10] {
+            corners.extend(places::steep_place(gen, 128, relief));
+        }
+        corners.extend(places::cliff(gen, 32, 250, 5));
+        corners.extend(places::peaks(gen, 3));
+        corners.extend(places::pits(gen, 4));
+        corners.dedup();
+        corners
+    }
+
+    /// [`worlds`] as `World`s (the game's, and the rock world), each with
+    /// its generator: what the tests of the streaming and the morph run on.
+    pub(crate) fn world_pairs() -> Vec<(crate::World, WorldGen)> {
+        worlds()
+            .into_iter()
+            .map(|(name, gen)| {
+                let world = if name == "game" {
+                    crate::World::new()
+                } else {
+                    crate::World::with_maps(
+                        gen.seed(),
+                        map::maps::Maps::with_rock(maps_seed(gen.seed())),
+                    )
+                };
+                (world, gen)
+            })
+            .collect()
+    }
 
     #[test]
     fn ground_layer_is_the_depth_rule() {
@@ -2867,25 +3201,26 @@ mod tests {
     /// is red here on every one of them.
     #[test]
     fn a_cells_top_is_its_columns_mean_and_its_summit() {
-        let gen = WorldGen::new(DEFAULT_TEST_SEED);
-        let height = |x: i32, z: i32| gen.column_top(x, z);
-        let surface = |x: i32, z: i32| gen.surface_height(x, z);
         let (mut summits, mut lifted, mut means, mut under, mut sunk) = (0, 0, 0, 0, 0);
-        for (ox, oz) in GROUND_CORNERS {
-            assert_eq!(gen.cell_top(ox, oz, 1), gen.column_top(ox, oz));
-            for w in [2, 4, 8, 16] {
-                for cz in -4..4 {
-                    for cx in -4..4 {
-                        let (x0, z0) = (ox + cx * w, oz + cz * w);
-                        let (top, mean, highest, summit) = top_by_hand(&height, x0, z0, w);
-                        assert_eq!(gen.cell_top(x0, z0, w), top, "w {w} at ({x0}, {z0})");
-                        sunk += (top < top_by_hand(&surface, x0, z0, w).0) as u32;
-                        if summit {
-                            summits += 1;
-                            lifted += (highest > mean) as u32;
-                        } else {
-                            means += 1;
-                            under += (mean < highest) as u32;
+        for (_, gen) in worlds() {
+            let height = |x: i32, z: i32| gen.column_top(x, z);
+            let surface = |x: i32, z: i32| gen.surface_height(x, z);
+            for (ox, oz) in ground_corners(&gen) {
+                assert_eq!(gen.cell_top(ox, oz, 1), gen.column_top(ox, oz));
+                for w in [2, 4, 8, 16] {
+                    for cz in -4..4 {
+                        for cx in -4..4 {
+                            let (x0, z0) = (ox + cx * w, oz + cz * w);
+                            let (top, mean, highest, summit) = top_by_hand(&height, x0, z0, w);
+                            assert_eq!(gen.cell_top(x0, z0, w), top, "w {w} at ({x0}, {z0})");
+                            sunk += (top < top_by_hand(&surface, x0, z0, w).0) as u32;
+                            if summit {
+                                summits += 1;
+                                lifted += (highest > mean) as u32;
+                            } else {
+                                means += 1;
+                                under += (mean < highest) as u32;
+                            }
                         }
                     }
                 }
@@ -3017,13 +3352,20 @@ mod tests {
         let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let column = |x: i32, z: i32| gen.column_top(x, z);
         let mut differ = 0;
-        for (x0, z0, w) in [
-            (-3072, -3240, 8),
-            (-3080, -3240, 4),
-            (-3100, -3200, 2),
-            (-3136, -3264, 16),
-            (-3008, -3328, 8),
-        ] {
+        // Round the mountain found by rule (`places::mountain`): for each
+        // width, the first cell of the lattice outward from it where the two
+        // rules differ -- a cell holding columns of different heights.
+        let (mx, mz) = places::mountain(&gen);
+        for w in [8, 4, 2, 16, 8] {
+            let differs = |&(dx, dz): &(i32, i32)| {
+                let (x0, z0) = ((mx + dx).div_euclid(w) * w, (mz + dz).div_euclid(w) * w);
+                let by = |rule| WorldGen::top_over_by(rule, &column, x0, z0, w, w);
+                by(TopRule::Max) != by(TopRule::Mean)
+            };
+            let (dx, dz) = places::rings(w, 40)
+                .find(differs)
+                .expect("a cell where the two rules differ");
+            let (x0, z0) = ((mx + dx).div_euclid(w) * w, (mz + dz).div_euclid(w) * w);
             let by = |rule, n| WorldGen::top_over_by(rule, &column, x0, z0, w, n);
             assert_eq!(
                 gen.cell_top(x0, z0, w),
@@ -3341,25 +3683,27 @@ mod tests {
     /// is the column at the cell's middle.
     #[test]
     fn a_sampled_top_is_exact_at_full_count_and_the_rule_over_its_samples() {
-        let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let mut differs = 0;
-        for (ox, oz) in GROUND_CORNERS {
-            for w in [4, 8, 16, 32] {
-                let exact = gen.cell_top(ox, oz, w);
-                assert_eq!(gen.cell_top_sampled(ox, oz, w, w), exact);
-                assert_eq!(gen.cell_top_sampled(ox, oz, w, 4 * w), exact);
-                for n in [1, 2, 4] {
-                    let sampled = gen.cell_top_sampled(ox, oz, w, n);
-                    // The columns it says it visits, and no others: the
-                    // sample grid as a height field of its own, `n` wide.
-                    let step = w / n.min(w);
-                    let lead = (step - 1) / 2;
-                    let grid =
-                        |a: i32, b: i32| gen.column_top(ox + lead + a * step, oz + lead + b * step);
-                    let (by_hand, _, _, _) = top_by_hand(&grid, 0, 0, n.min(w));
-                    assert_eq!(sampled, by_hand, "w {w} n {n}");
-                    if sampled != exact {
-                        differs += 1;
+        for (_, gen) in worlds() {
+            for (ox, oz) in ground_corners(&gen) {
+                for w in [4, 8, 16, 32] {
+                    let exact = gen.cell_top(ox, oz, w);
+                    assert_eq!(gen.cell_top_sampled(ox, oz, w, w), exact);
+                    assert_eq!(gen.cell_top_sampled(ox, oz, w, 4 * w), exact);
+                    for n in [1, 2, 4] {
+                        let sampled = gen.cell_top_sampled(ox, oz, w, n);
+                        // The columns it says it visits, and no others: the
+                        // sample grid as a height field of its own, `n` wide.
+                        let step = w / n.min(w);
+                        let lead = (step - 1) / 2;
+                        let grid = |a: i32, b: i32| {
+                            gen.column_top(ox + lead + a * step, oz + lead + b * step)
+                        };
+                        let (by_hand, _, _, _) = top_by_hand(&grid, 0, 0, n.min(w));
+                        assert_eq!(sampled, by_hand, "w {w} n {n}");
+                        if sampled != exact {
+                            differs += 1;
+                        }
                     }
                 }
             }
@@ -3379,70 +3723,63 @@ mod tests {
     /// -- which must turn up here, or the count could be the surfaces'.
     #[test]
     fn ground_faces_are_level_0s_risers() {
-        let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let mut stone = 0.0;
         let (mut pit_walls, mut floor_risers) = (0, 0);
-        // And a cliff, found rather than assumed: the first column standing
-        // six blocks over its neighbour.
-        let cliff = (-2048..2048)
-            .step_by(4)
-            .flat_map(|x| (-2048..2048).step_by(4).map(move |z| (x, z)))
-            .find(|&(x, z)| gen.surface_height(x, z) - gen.surface_height(x + 1, z) >= 6)
-            .expect("a cliff within 2,048 blocks");
-        for (x0, z0) in GROUND_CORNERS
-            .into_iter()
-            .chain([(cliff.0 - 8, cliff.1 - 8)])
-        {
-            let w = 16;
-            let faces = gen.ground_faces(x0, z0, w, w);
-            assert_eq!(faces.columns, (w * w) as u32);
-            let mut expected = [[0f32; 3]; 4];
-            let mut any_step = false;
-            for z in z0..z0 + w {
-                for x in x0..x0 + w {
-                    let Column {
-                        surface, top: h, ..
-                    } = gen.column(x, z);
-                    for (d, [dx, dz]) in GROUND_DIRECTIONS.into_iter().enumerate() {
-                        let beside = gen.column(x + dx, z + dz);
-                        for y in (beside.top + 1)..=h {
-                            any_step = true;
-                            let layer = if y == surface {
-                                0
-                            } else if surface - y <= SOIL_DEPTH {
-                                1
-                            } else {
-                                2
-                            };
-                            expected[d][layer] += 1.0;
-                            // A face a whole column shows a pit beside it,
-                            // under where the neighbour's surface was...
-                            pit_walls += (h == surface && y <= beside.surface) as u32;
-                            // ...and one a pit's own floor shows.
-                            floor_risers += (h < surface) as u32;
+        // On both worlds, a cliff of the rock world's among the corners
+        // (`ground_corners`).
+        for (_, gen) in worlds() {
+            for (x0, z0) in ground_corners(&gen) {
+                let w = 16;
+                let faces = gen.ground_faces(x0, z0, w, w);
+                assert_eq!(faces.columns, (w * w) as u32);
+                let mut expected = [[0f32; 3]; 4];
+                let mut any_step = false;
+                for z in z0..z0 + w {
+                    for x in x0..x0 + w {
+                        let Column {
+                            surface, top: h, ..
+                        } = gen.column(x, z);
+                        for (d, [dx, dz]) in GROUND_DIRECTIONS.into_iter().enumerate() {
+                            let beside = gen.column(x + dx, z + dz);
+                            for y in (beside.top + 1)..=h {
+                                any_step = true;
+                                let layer = if y == surface {
+                                    0
+                                } else if surface - y <= SOIL_DEPTH {
+                                    1
+                                } else {
+                                    2
+                                };
+                                expected[d][layer] += 1.0;
+                                // A face a whole column shows a pit beside it,
+                                // under where the neighbour's surface was...
+                                pit_walls += (h == surface && y <= beside.surface) as u32;
+                                // ...and one a pit's own floor shows.
+                                floor_risers += (h < surface) as u32;
+                            }
                         }
                     }
                 }
+                assert_eq!(faces.sides, expected, "at ({x0}, {z0})");
+                stone += faces.sides.iter().map(|s| s[2]).sum::<f32>();
+                assert!((0.0..=1.0).contains(&faces.top_open));
+                for d in 0..4 {
+                    assert!((0.0..=1.0).contains(&faces.side_open[d]));
+                    let share: f32 = [GroundLayer::Surface, GroundLayer::Soil, GroundLayer::Stone]
+                        .iter()
+                        .filter_map(|&l| faces.share(d, l))
+                        .sum();
+                    let area: f32 = faces.sides[d].iter().sum();
+                    assert!(area == 0.0 || (share - 1.0).abs() < 1e-5);
+                }
+                // A step above a top face shades it.
+                assert_eq!(any_step, faces.top_open < 1.0, "at ({x0}, {z0})");
+                // Sampling every column is the exact count.
+                assert_eq!(gen.ground_faces(x0, z0, w, 4 * w), faces);
+                // Sampling fewer counts fewer columns, on the sampled grid.
+                let sampled = gen.ground_faces(x0, z0, w, 4);
+                assert_eq!(sampled.columns, 16);
             }
-            assert_eq!(faces.sides, expected, "at ({x0}, {z0})");
-            stone += faces.sides.iter().map(|s| s[2]).sum::<f32>();
-            assert!((0.0..=1.0).contains(&faces.top_open));
-            for d in 0..4 {
-                assert!((0.0..=1.0).contains(&faces.side_open[d]));
-                let share: f32 = [GroundLayer::Surface, GroundLayer::Soil, GroundLayer::Stone]
-                    .iter()
-                    .filter_map(|&l| faces.share(d, l))
-                    .sum();
-                let area: f32 = faces.sides[d].iter().sum();
-                assert!(area == 0.0 || (share - 1.0).abs() < 1e-5);
-            }
-            // A step above a top face shades it.
-            assert_eq!(any_step, faces.top_open < 1.0, "at ({x0}, {z0})");
-            // Sampling every column is the exact count.
-            assert_eq!(gen.ground_faces(x0, z0, w, 4 * w), faces);
-            // Sampling fewer counts fewer columns, on the sampled grid.
-            let sampled = gen.ground_faces(x0, z0, w, 4);
-            assert_eq!(sampled.columns, 16);
         }
         assert!(
             stone > 0.0,
@@ -3595,7 +3932,13 @@ mod tests {
         let blocks = test_blocks();
         for step in [2, 4, 8] {
             let (mut tops, mut soil) = (0u32, 0u32);
+            // On dry land found by rule (`places::dry_land`, snapped to the
+            // widest node): the seabed under the sea is soil, not grass (the
+            // owner's rule, decision 7), and these places were the sea's.
+            let (bx, bz) = places::dry_land(&gen);
+            let (bx, bz) = (bx.div_euclid(128) * 128, bz.div_euclid(128) * 128);
             for (ox, oz) in [(0, 0), (-300, 170), (500, 20), (-700, -640), (1200, 900)] {
+                let (ox, oz) = (bx + ox, bz + oz);
                 let x0 = ox;
                 let z0 = oz;
                 // A node whose middle holds the surface here.
@@ -3616,7 +3959,7 @@ mod tests {
                             continue;
                         };
                         let block = node.get(lx, ly, lz);
-                        if !blocks.is_solid(block) {
+                        if !blocks.is_solid(block) || surface < SEA_LEVEL {
                             continue;
                         }
                         tops += 1;
@@ -3801,7 +4144,6 @@ mod tests {
         /// some 150 cells stand for the faces and they land within three
         /// (all printed below).
         const SHARE: [f64; 3] = [0.03, 0.03, 0.06];
-        let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let blocks = test_blocks();
         let layer_of = |block: BlockId| match block {
             b if b == blocks.grass => GroundLayer::Surface,
@@ -3809,169 +4151,185 @@ mod tests {
             b if b == blocks.stone => GroundLayer::Stone,
             other => panic!("a coarse cell of {other:?}"),
         };
-        // The default seed's mountains (`far.rs` frames a patch here too).
-        let (mx, mz): (i32, i32) = (-848, 4832);
         for ((step, v), allowed) in [(2, 1), (4, 1), (8, 4)].into_iter().zip(SHARE) {
             let size = 16 * step;
-            let (ox, oz) = (mx.div_euclid(size) * size, mz.div_euclid(size) * size);
             // Level 0's faces per layer, and the same faces filed under the
             // layer the cell that stands for them wears.
             let (mut level0, mut coarse) = ([0u64; 3], [0u64; 3]);
             let (mut bare, mut reach, mut tops, mut walls) = (0u32, 0u32, 0u32, 0u32);
-            let mut nodes = std::collections::BTreeMap::new();
-            for lz in 0..Chunk::SIZE as i32 {
-                for lx in 0..Chunk::SIZE as i32 {
-                    let (x0, z0) = (ox + lx * step, oz + lz * step);
-                    // Each column (`z` outer), and its four neighbours.
-                    let columns: Vec<(Column, [Column; 4])> = (0..step)
-                        .flat_map(|dz| (0..step).map(move |dx| (x0 + dx, z0 + dz)))
-                        .map(|(x, z)| {
-                            let around = [(1, 0), (-1, 0), (0, 1), (0, -1)]
-                                .map(|(dx, dz)| gen.column(x + dx, z + dz));
-                            (gen.column(x, z), around)
-                        })
-                        .collect();
-                    let top = gen.cell_surface_height(x0, z0, step);
-                    // Every riser of the cell on the height field, at any
-                    // row, by layer: by its depth below its own column's
-                    // surface.
-                    let mut all = [0u64; 3];
-                    for (c, around) in &columns {
-                        for n in around {
-                            for row in n.surface + 1..=c.top {
-                                all[WorldGen::ground_layer(c.surface - row) as usize] += 1;
+            // Each world's mountain, found by rule: the exact comparison
+            // holds on both; the counts that tell the rules apart (steep
+            // faces, soil) are of both worlds together, the rock world's
+            // cliffs giving what the game's smooth slopes cannot.
+            for (name, gen) in worlds() {
+                let (mx, mz) = places::mountain(&gen);
+                eprintln!(
+                    "{name}: the mountain at ({mx}, {mz}), relief {}",
+                    places::relief(&gen, mx, mz)
+                );
+                let (ox, oz) = (mx.div_euclid(size) * size, mz.div_euclid(size) * size);
+                let mut nodes = std::collections::BTreeMap::new();
+                for lz in 0..Chunk::SIZE as i32 {
+                    for lx in 0..Chunk::SIZE as i32 {
+                        let (x0, z0) = (ox + lx * step, oz + lz * step);
+                        // Each column (`z` outer), and its four neighbours.
+                        let columns: Vec<(Column, [Column; 4])> = (0..step)
+                            .flat_map(|dz| (0..step).map(move |dx| (x0 + dx, z0 + dz)))
+                            .map(|(x, z)| {
+                                let around = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                                    .map(|(dx, dz)| gen.column(x + dx, z + dz));
+                                (gen.column(x, z), around)
+                            })
+                            .collect();
+                        let top = gen.cell_surface_height(x0, z0, step);
+                        // Every riser of the cell on the height field, at any
+                        // row, by layer: by its depth below its own column's
+                        // surface.
+                        let mut all = [0u64; 3];
+                        for (c, around) in &columns {
+                            for n in around {
+                                for row in n.surface + 1..=c.top {
+                                    all[gen.layer_at(c.surface, row) as usize] += 1;
+                                }
                             }
                         }
-                    }
-                    // From under every face of the cell up to its top.
-                    let low = columns
-                        .iter()
-                        .flat_map(|(c, around)| around.iter().map(|n| n.top).chain([c.top]))
-                        .min()
-                        .unwrap()
-                        - 2 * v;
-                    for oy in (low.div_euclid(size)..=top.div_euclid(size)).map(|n| n * size) {
-                        let node = nodes
-                            .entry(oy)
-                            .or_insert_with(|| gen.generate_aniso([ox, oy, oz], step, v, blocks));
-                        for ly in 0..node.dims()[1] {
-                            let y = oy + ly as i32 * v;
-                            if y + v <= low || y > top {
-                                continue;
-                            }
-                            let block = node.get(lx as usize, ly, lz as usize);
-                            if !blocks.is_solid(block) {
-                                continue; // above the top, or a cave
-                            }
-                            let wears = layer_of(block);
-                            let at = format!("step {step} cell ({x0}, {y}, {z0})");
-                            if top < y + v {
-                                if !gen.a_pit_under_shows(x0, z0, step, block, blocks) {
-                                    assert_eq!(wears, GroundLayer::Surface, "{at}: the top cell");
+                        // From under every face of the cell up to its top.
+                        let low = columns
+                            .iter()
+                            .flat_map(|(c, around)| around.iter().map(|n| n.top).chain([c.top]))
+                            .min()
+                            .unwrap()
+                            - 2 * v;
+                        for oy in (low.div_euclid(size)..=top.div_euclid(size)).map(|n| n * size) {
+                            let node = nodes.entry(oy).or_insert_with(|| {
+                                gen.generate_aniso([ox, oy, oz], step, v, blocks)
+                            });
+                            for ly in 0..node.dims()[1] {
+                                let y = oy + ly as i32 * v;
+                                if y + v <= low || y > top {
+                                    continue;
                                 }
-                                tops += 1;
-                                continue;
-                            }
-                            // The risers of the height field at these rows
-                            // (over a neighbour's surface), and the walls
-                            // of pits (over its top, under its surface).
-                            let (mut here, mut pit) = ([0u64; 3], [0u64; 3]);
-                            for row in y..y + v {
-                                for (c, around) in &columns {
-                                    if row <= c.top {
-                                        let layer = WorldGen::ground_layer(c.surface - row);
-                                        for n in around {
-                                            here[layer as usize] += (n.surface < row) as u64;
-                                            pit[layer as usize] +=
-                                                (n.top < row && row <= n.surface) as u64;
+                                let block = node.get(lx as usize, ly, lz as usize);
+                                if !blocks.is_solid(block) {
+                                    continue; // above the top, or a cave
+                                }
+                                let wears = layer_of(block);
+                                let at = format!("step {step} cell ({x0}, {y}, {z0})");
+                                if top < y + v {
+                                    if !gen.a_pit_under_shows(x0, z0, step, block, blocks) {
+                                        // Grass, or soil where the top is under the
+                                        // sea (no grass under water, the owner's
+                                        // rule; soil is #350's placeholder).
+                                        assert_eq!(
+                                            wears,
+                                            gen.layer_at(top, top),
+                                            "{at}: the top cell"
+                                        );
+                                    }
+                                    tops += 1;
+                                    continue;
+                                }
+                                // The risers of the height field at these rows
+                                // (over a neighbour's surface), and the walls
+                                // of pits (over its top, under its surface).
+                                let (mut here, mut pit) = ([0u64; 3], [0u64; 3]);
+                                for row in y..y + v {
+                                    for (c, around) in &columns {
+                                        if row <= c.top {
+                                            let layer = gen.layer_at(c.surface, row);
+                                            for n in around {
+                                                here[layer as usize] += (n.surface < row) as u64;
+                                                pit[layer as usize] +=
+                                                    (n.top < row && row <= n.surface) as u64;
+                                            }
                                         }
                                     }
                                 }
-                            }
-                            let faces: u64 = here.iter().sum();
-                            if faces == 0 {
-                                let row = y + v - 1;
-                                // Where the cell's risers end: the lowest
-                                // top beside it as it stands with no cave
-                                // in the ground, or -- across the node's
-                                // edge -- two cells' widths under the
-                                // lowest surface along that edge.
-                                let foot = [(1, 0), (-1, 0), (0, 1), (0, -1)]
-                                    .into_iter()
-                                    .enumerate()
-                                    .map(|(d, (dx, dz)): (usize, (i32, i32))| {
-                                        if (0..16).contains(&(lx + dx))
-                                            && (0..16).contains(&(lz + dz))
-                                        {
-                                            return WorldGen::top_over(
-                                                &|x, z| gen.surface_height(x, z),
-                                                x0 + dx * step,
-                                                z0 + dz * step,
-                                                step,
-                                                step,
-                                            );
-                                        }
-                                        (0..step)
-                                            .map(|k| {
-                                                let (ex, ez) = match (dx, dz) {
-                                                    (1, _) => (step - 1, k),
-                                                    (-1, _) => (0, k),
-                                                    (_, 1) => (k, step - 1),
-                                                    _ => (k, 0),
-                                                };
-                                                columns[(ez * step + ex) as usize].1[d].surface
-                                            })
-                                            .min()
-                                            .unwrap()
-                                            - 2 * step
-                                    })
-                                    .min()
-                                    .unwrap();
-                                if row > foot && all.iter().sum::<u64>() > 0 {
-                                    // Part of a riser: one of all the
-                                    // cell's faces.
-                                    assert!(
+                                let faces: u64 = here.iter().sum();
+                                if faces == 0 {
+                                    let row = y + v - 1;
+                                    // Where the cell's risers end: the lowest
+                                    // top beside it as it stands with no cave
+                                    // in the ground, or -- across the node's
+                                    // edge -- two cells' widths under the
+                                    // lowest surface along that edge.
+                                    let foot = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                                        .into_iter()
+                                        .enumerate()
+                                        .map(|(d, (dx, dz)): (usize, (i32, i32))| {
+                                            if (0..16).contains(&(lx + dx))
+                                                && (0..16).contains(&(lz + dz))
+                                            {
+                                                return WorldGen::top_over(
+                                                    &|x, z| gen.surface_height(x, z),
+                                                    x0 + dx * step,
+                                                    z0 + dz * step,
+                                                    step,
+                                                    step,
+                                                );
+                                            }
+                                            (0..step)
+                                                .map(|k| {
+                                                    let (ex, ez) = match (dx, dz) {
+                                                        (1, _) => (step - 1, k),
+                                                        (-1, _) => (0, k),
+                                                        (_, 1) => (k, step - 1),
+                                                        _ => (k, 0),
+                                                    };
+                                                    columns[(ez * step + ex) as usize].1[d].surface
+                                                })
+                                                .min()
+                                                .unwrap()
+                                                - 2 * step
+                                        })
+                                        .min()
+                                        .unwrap();
+                                    if row > foot && all.iter().sum::<u64>() > 0 {
+                                        // Part of a riser: one of all the
+                                        // cell's faces.
+                                        assert!(
                                         all[wears as usize] > 0,
                                         "{at}: wears {wears:?}, which none of the cell's level-0 faces shows ({all:?})"
                                     );
-                                    reach += 1;
-                                    continue;
-                                }
-                                if pit.iter().sum::<u64>() > 0 {
-                                    // Under the cell's own risers, and a
-                                    // pit's wall: one of its faces.
-                                    assert!(
+                                        reach += 1;
+                                        continue;
+                                    }
+                                    if pit.iter().sum::<u64>() > 0 {
+                                        // Under the cell's own risers, and a
+                                        // pit's wall: one of its faces.
+                                        assert!(
                                         pit[wears as usize] > 0,
                                         "{at}: wears {wears:?}, which none of the pit walls there shows ({pit:?})"
                                     );
-                                    walls += 1;
+                                        walls += 1;
+                                        continue;
+                                    }
+                                    // The lowest column that reaches the row (the
+                                    // first, `z` then `x`, of several as low).
+                                    let reaches = columns
+                                        .iter()
+                                        .map(|c| c.0)
+                                        .enumerate()
+                                        .filter(|(_, c)| c.top >= row)
+                                        .min_by_key(|&(k, c)| (c.top, k))
+                                        .map(|(_, c)| c.surface);
+                                    assert_eq!(
+                                        wears,
+                                        gen.layer_at(reaches.unwrap_or(top), row),
+                                        "{at}: no level-0 face at these rows"
+                                    );
+                                    bare += 1;
                                     continue;
                                 }
-                                // The lowest column that reaches the row (the
-                                // first, `z` then `x`, of several as low).
-                                let reaches = columns
-                                    .iter()
-                                    .map(|c| c.0)
-                                    .enumerate()
-                                    .filter(|(_, c)| c.top >= row)
-                                    .min_by_key(|&(k, c)| (c.top, k))
-                                    .map(|(_, c)| c.surface);
-                                assert_eq!(
-                                    wears,
-                                    WorldGen::ground_layer(reaches.unwrap_or(top) - row),
-                                    "{at}: no level-0 face at these rows"
-                                );
-                                bare += 1;
-                                continue;
-                            }
-                            assert!(
+                                assert!(
                                 here[wears as usize] > 0,
                                 "{at}: wears {wears:?}, which none of the {faces} level-0 faces there shows ({here:?})"
                             );
-                            for (sum, n) in level0.iter_mut().zip(here) {
-                                *sum += n;
+                                for (sum, n) in level0.iter_mut().zip(here) {
+                                    *sum += n;
+                                }
+                                coarse[wears as usize] += faces;
                             }
-                            coarse[wears as usize] += faces;
                         }
                     }
                 }
@@ -3988,7 +4346,11 @@ mod tests {
                 "step {step}: only {total} faces on this mountain"
             );
             assert!(
-                share(level0[GroundLayer::Soil as usize]) > 0.2,
+                // **Chosen, not derived**: a count, not the old share of 0.2
+                // -- the rock world's cliffs are tall and mostly stone, so a
+                // share depends on how tall; the soil faces there are still
+                // hundreds, and the share of each layer is held below.
+                level0[GroundLayer::Soil as usize] > 100,
                 "step {step}: this mountain's faces are not soil enough to tell the rules apart"
             );
             assert!(
@@ -4040,7 +4402,7 @@ mod tests {
     /// [`cave_opens_only_where_level_0_does`]: WorldGen::cave_opens_only_where_level_0_does
     #[test]
     fn a_coarse_cell_is_cave_only_where_all_its_ground_is() {
-        let gen = WorldGen::new(0xCAFE);
+        let worlds = worlds();
         let blocks = test_blocks();
         let mut kept_for_what_is_beside = 0u32;
         for (step, v) in [(2i32, 1i32), (4, 1), (8, 4)] {
@@ -4052,118 +4414,131 @@ mod tests {
             // there are fewer of them to a node. And one more since a
             // cave under the sea is sealed from a dry one, issue #340: a
             // carved row that level 0 seals a block of stays ground.)
-            for (ox, oz) in [
-                (1024, -128),
-                (-1024, 512),
-                (0, 0),
-                (-128, 64),
-                (256, -256),
-                (-768, -640),
-                (512, 128),
-                (128, 384),
-                (-384, 256),
-                (640, -512),
-                (-256, -384),
-                (384, 640),
-                (-640, 128),
-                (896, 256),
-            ] {
-                let (ox, oz): (i32, i32) = (ox / size * size, oz / size * size);
-                for oy in [-size, 0, size] {
-                    let node = gen.generate_aniso([ox, oy, oz], step, v, blocks);
-                    for lz in 0..Chunk::SIZE {
-                        for lx in 0..Chunk::SIZE {
-                            let (x0, z0) = (ox + lx as i32 * step, oz + lz as i32 * step);
-                            let top = gen.cell_top(x0, z0, step);
-                            let columns: Vec<(i32, i32, i32)> = (0..step * step)
-                                .map(|k| (x0 + k % step, z0 + k / step))
-                                .map(|(x, z)| (x, z, gen.column_top(x, z)))
-                                .collect();
-                            let peak = columns.iter().map(|c| c.2).max().unwrap();
-                            for ly in 0..node.dims()[1] {
-                                let y = oy + ly as i32 * v;
-                                let at = format!("step {step} cell ({x0}, {y}, {z0}), top {top}");
-                                let air = !blocks.is_solid(node.get(lx, ly, lz));
-                                if y > top {
-                                    assert!(air, "{at}: solid above its top");
-                                    continue;
-                                }
-                                // Its ground, block by block.
-                                let (mut ground, mut cave) = (0u32, 0u32);
-                                for &(x, z, column_top) in &columns {
-                                    for row in y..=(y + v - 1).min(top).min(column_top) {
-                                        ground += 1;
-                                        // Open at level 0: air, or the water that fills a
-                                        // cave under the sea. (A sealed cell is not.)
-                                        let block = gen.block_at(x, row, z, blocks);
-                                        cave += !block.is_some_and(|b| blocks.is_solid(b)) as u32;
+            for (_, gen) in &worlds {
+                let (bx, bz) = places::dry_land(gen);
+                let columns: &[(i32, i32)] =
+                    &[(0, 0), (-384, 256), (512, 128), (-768, -640), (1024, -128)];
+                for &(ox, oz) in columns {
+                    let (ox, oz): (i32, i32) = ((bx + ox) / size * size, (bz + oz) / size * size);
+                    let ground = gen.surface_height(ox, oz).div_euclid(size) * size;
+                    for oy in [ground - size, ground] {
+                        // The generator of this case reads a tile over the node
+                        // and a margin (as a node job does), and what it is
+                        // asked twice it answers from a map for the case.
+                        let gen = &gen.tiled(
+                            [ox - 4 * step, oz - 4 * step],
+                            [ox + size + 4 * step, oz + size + 4 * step],
+                        );
+                        let tops = std::cell::RefCell::new(std::collections::HashMap::new());
+                        let column_top = |x: i32, z: i32| {
+                            *tops
+                                .borrow_mut()
+                                .entry((x, z, 1))
+                                .or_insert_with(|| gen.column_top(x, z))
+                        };
+                        let cell_top = |x: i32, z: i32, w: i32| {
+                            *tops
+                                .borrow_mut()
+                                .entry((x, z, w))
+                                .or_insert_with(|| gen.cell_top(x, z, w))
+                        };
+                        let node = gen.generate_aniso([ox, oy, oz], step, v, blocks);
+                        for lz in 0..Chunk::SIZE {
+                            for lx in 0..Chunk::SIZE {
+                                let (x0, z0) = (ox + lx as i32 * step, oz + lz as i32 * step);
+                                let top = cell_top(x0, z0, step);
+                                let columns: Vec<(i32, i32, i32)> = (0..step * step)
+                                    .map(|k| (x0 + k % step, z0 + k / step))
+                                    .map(|(x, z)| (x, z, column_top(x, z)))
+                                    .collect();
+                                let peak = columns.iter().map(|c| c.2).max().unwrap();
+                                for ly in 0..node.dims()[1] {
+                                    let y = oy + ly as i32 * v;
+                                    let at =
+                                        format!("step {step} cell ({x0}, {y}, {z0}), top {top}");
+                                    let air = !blocks.is_solid(node.get(lx, ly, lz));
+                                    if y > top {
+                                        assert!(air, "{at}: solid above its top");
+                                        continue;
                                     }
-                                }
-                                assert!(ground > 0, "{at}: no ground at or under its top");
-                                if y <= peak - DISTANT_CAVE_DEPTH {
-                                    assert!(!air, "{at}: a distant cave below its depth");
-                                    deep += (cave == ground) as u32;
-                                    continue;
-                                }
-                                // Whether a cell some level may draw around
-                                // it would unroof it: drawn under the row
-                                // while one of its columns stands at or
-                                // over it -- beside it, inside it, or over it.
-                                let highest = (y + v - 1).min(top);
-                                let unroofs = |cx: i32, cz: i32, cw: i32, r: i32| {
-                                    gen.cell_top(cx, cz, cw) < r
-                                        && (0..cw * cw)
-                                            .any(|k| gen.column_top(cx + k % cw, cz + k / cw) >= r)
-                                };
-                                let holding = |x: i32, z: i32, cw: i32, r: i32| {
-                                    unroofs(x.div_euclid(cw) * cw, z.div_euclid(cw) * cw, cw, r)
-                                };
-                                let (i, j) = (
-                                    x0.div_euclid(step).rem_euclid(16),
-                                    z0.div_euclid(step).rem_euclid(16),
-                                );
-                                let line = |f: &dyn Fn(i32) -> (i32, i32)| -> Vec<(i32, i32)> {
-                                    (0..step).map(f).collect()
-                                };
-                                let sides = [
-                                    (i == 15, line(&|t| (x0 + step, z0 + t))),
-                                    (i == 0, line(&|t| (x0 - 1, z0 + t))),
-                                    (j == 15, line(&|t| (x0 + t, z0 + step))),
-                                    (j == 0, line(&|t| (x0 + t, z0 - 1))),
-                                ];
-                                let inside: Vec<(i32, i32)> =
-                                    columns.iter().map(|c| (c.0, c.1)).collect();
-                                let finer = |r: i32| {
-                                    (1..level).any(|k| {
-                                        inside.iter().any(|&(x, z)| holding(x, z, 1 << k, r))
-                                    })
-                                };
-                                let beside = (y..=highest).any(|r| {
-                                    finer(r)
-                                        || sides.iter().any(|(edge, across)| {
-                                            let last = level + (*edge && level < 3) as u32;
-                                            (1..=last).any(|k| {
-                                                across
-                                                    .iter()
-                                                    .any(|&(x, z)| holding(x, z, 1 << k, r))
-                                            })
+                                    // Its ground, block by block.
+                                    let (mut ground, mut cave) = (0u32, 0u32);
+                                    for &(x, z, column_top) in &columns {
+                                        for row in y..=(y + v - 1).min(top).min(column_top) {
+                                            ground += 1;
+                                            // Open at level 0: air, or the water that fills a
+                                            // cave under the sea. (A sealed cell is not.)
+                                            let block = gen.block_at(x, row, z, blocks);
+                                            cave +=
+                                                !block.is_some_and(|b| blocks.is_solid(b)) as u32;
+                                        }
+                                    }
+                                    assert!(ground > 0, "{at}: no ground at or under its top");
+                                    if y <= peak - DISTANT_CAVE_DEPTH {
+                                        assert!(!air, "{at}: a distant cave below its depth");
+                                        deep += (cave == ground) as u32;
+                                        continue;
+                                    }
+                                    // Whether a cell some level may draw around
+                                    // it would unroof it: drawn under the row
+                                    // while one of its columns stands at or
+                                    // over it -- beside it, inside it, or over it.
+                                    let highest = (y + v - 1).min(top);
+                                    let unroofs = |cx: i32, cz: i32, cw: i32, r: i32| {
+                                        cell_top(cx, cz, cw) < r
+                                            && (0..cw * cw)
+                                                .any(|k| column_top(cx + k % cw, cz + k / cw) >= r)
+                                    };
+                                    let holding = |x: i32, z: i32, cw: i32, r: i32| {
+                                        unroofs(x.div_euclid(cw) * cw, z.div_euclid(cw) * cw, cw, r)
+                                    };
+                                    let (i, j) = (
+                                        x0.div_euclid(step).rem_euclid(16),
+                                        z0.div_euclid(step).rem_euclid(16),
+                                    );
+                                    let line = |f: &dyn Fn(i32) -> (i32, i32)| -> Vec<(i32, i32)> {
+                                        (0..step).map(f).collect()
+                                    };
+                                    let sides = [
+                                        (i == 15, line(&|t| (x0 + step, z0 + t))),
+                                        (i == 0, line(&|t| (x0 - 1, z0 + t))),
+                                        (j == 15, line(&|t| (x0 + t, z0 + step))),
+                                        (j == 0, line(&|t| (x0 + t, z0 - 1))),
+                                    ];
+                                    let inside: Vec<(i32, i32)> =
+                                        columns.iter().map(|c| (c.0, c.1)).collect();
+                                    let finer = |r: i32| {
+                                        (1..level).any(|k| {
+                                            inside.iter().any(|&(x, z)| holding(x, z, 1 << k, r))
                                         })
-                                });
-                                let over = highest + 1;
-                                let parent = over.rem_euclid(size) == 0 && level < 3;
-                                let above = finer(over)
-                                    || unroofs(x0, z0, step, over)
-                                    || (parent && holding(x0, z0, 2 * step, over));
-                                let opens = beside || above;
-                                assert_eq!(
+                                    };
+                                    let beside = (y..=highest).any(|r| {
+                                        finer(r)
+                                            || sides.iter().any(|(edge, across)| {
+                                                let last = level + (*edge && level < 3) as u32;
+                                                (1..=last).any(|k| {
+                                                    across
+                                                        .iter()
+                                                        .any(|&(x, z)| holding(x, z, 1 << k, r))
+                                                })
+                                            })
+                                    });
+                                    let over = highest + 1;
+                                    let parent = over.rem_euclid(size) == 0 && level < 3;
+                                    let above = finer(over)
+                                        || unroofs(x0, z0, step, over)
+                                        || (parent && holding(x0, z0, 2 * step, over));
+                                    let opens = beside || above;
+                                    assert_eq!(
                                     air,
                                     cave == ground && !opens,
                                     "{at}: {cave} of its {ground} blocks of ground are cave; a level would open it through level 0's ground: {opens}"
                                 );
-                                kept_for_what_is_beside += (cave == ground && opens) as u32;
-                                carved += air as u32;
-                                // What a vote would have opened: most of it cave.
-                                whole_with_cave += (!air && 2 * cave >= ground) as u32;
+                                    kept_for_what_is_beside += (cave == ground && opens) as u32;
+                                    carved += air as u32;
+                                    // What a vote would have opened: most of it cave.
+                                    whole_with_cave += (!air && 2 * cave >= ground) as u32;
+                                }
                             }
                         }
                     }
@@ -4190,15 +4565,30 @@ mod tests {
 
     /// Chunk columns `(cx, cz)` in which the sea meets the land: some of
     /// nine sampled columns are below [`SEA_LEVEL`] and some are not. Walked
-    /// in a fixed order from the origin outward, so the same `n` every run.
+    /// in a fixed order from the nearest shore ([`WorldGen::shore_chunk`]) outward, so
+    /// the same `n` every run.
     fn coast_chunks(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
+        let found = all_coast_chunks(gen, 40);
+        assert!(
+            found.len() >= n,
+            "only {} coast chunks within 40 chunks of the shore",
+            found.len()
+        );
+        found.into_iter().take(n).collect()
+    }
+
+    /// Every coast chunk within `rings` chunks of the shore, in [`coast_chunks`]'s
+    /// order.
+    fn all_coast_chunks(gen: &WorldGen, rings: i32) -> Vec<(i32, i32)> {
+        let (bx, bz) = gen.shore_chunk();
         let mut found = Vec::new();
-        for ring in 0..200i32 {
-            for cz in -ring..=ring {
-                for cx in -ring..=ring {
-                    if cx.abs().max(cz.abs()) != ring {
+        for ring in 0..rings {
+            for dz in -ring..=ring {
+                for dx in -ring..=ring {
+                    if dx.abs().max(dz.abs()) != ring {
                         continue;
                     }
+                    let (cx, cz) = (bx + dx, bz + dz);
                     let wet = (0..9)
                         .filter(|k| {
                             let (x, z) = (cx * 16 + k % 3 * 7, cz * 16 + k / 3 * 7);
@@ -4207,14 +4597,56 @@ mod tests {
                         .count();
                     if (1..9).contains(&wet) {
                         found.push((cx, cz));
-                        if found.len() == n {
-                            return found;
-                        }
                     }
                 }
             }
         }
-        panic!("only {} coast chunks within 200 chunks", found.len());
+        found
+    }
+
+    /// **Nothing grows under water** (no grass under water, the owner's rule;
+    /// that the bed is soil is #350's placeholder, decision 7): 2,000 sea
+    /// columns of each of three seeds, found at the shore, have soil on top and
+    /// no tree may grow on them; the dry land beside them still has grass (the
+    /// control: the rule is about water, not a world without grass).
+    #[test]
+    fn nothing_grows_under_water() {
+        let blocks = tree_blocks();
+        for seed in WATER_SEEDS {
+            let gen = WorldGen::new(seed);
+            let (bx, bz) = gen.shore_chunk();
+            let (mut wet, mut dry_with_grass) = (0, 0);
+            for k in 0..400 * 400 {
+                let (x, z) = (bx * 16 - 800 + k % 400 * 4, bz * 16 - 800 + k / 400 * 4);
+                let column = gen.column(x, z);
+                if column.water_top.is_none() {
+                    if column.top == column.surface
+                        && gen.terrain_block_at(x, column.surface, z, blocks) == Some(blocks.grass)
+                    {
+                        dry_with_grass += 1;
+                    }
+                    continue;
+                }
+                if column.top != column.surface || wet >= 2000 {
+                    continue; // a pit: its floor is made of what the depth says
+                }
+                assert_eq!(
+                    gen.terrain_block_at(x, column.surface, z, blocks),
+                    Some(blocks.soil),
+                    "seed {seed:#x}: the seabed at ({x}, {z}) is not soil"
+                );
+                assert!(
+                    !gen.tree_may_grow(x, z, column.surface, false, blocks),
+                    "seed {seed:#x}: a tree may grow under water at ({x}, {z})"
+                );
+                wet += 1;
+            }
+            assert_eq!(wet, 2000, "seed {seed:#x}: too little sea near the shore");
+            assert!(
+                dry_with_grass > 50,
+                "seed {seed:#x}: no grass on the land beside"
+            );
+        }
     }
 
     /// Issue #340's first done-when: every column whose ground is below sea
@@ -4226,9 +4658,12 @@ mod tests {
         let (mut wet, mut dry) = (0u32, 0u32);
         for seed in WATER_SEEDS {
             let gen = WorldGen::new(seed);
+            // Round a coast, found by rule (the sea is a continent's, so the
+            // origin may be all sea or all land).
+            let (cx, cz) = places::coast(&gen, 96);
             // 58 x 58 columns, 23 blocks apart: 3,364 a seed, 10,092 in all.
             for k in 0..58 * 58 {
-                let (x, z) = ((k % 58 - 29) * 23, (k / 58 - 29) * 23);
+                let (x, z) = (cx + (k % 58 - 29) * 23, cz + (k / 58 - 29) * 23);
                 let column = gen.column(x, z);
                 let surface = gen.surface_height(x, z);
                 assert_eq!(column.surface, surface);
@@ -4502,14 +4937,15 @@ mod tests {
             let size = 16 * step;
             // Sixty coast chunks, and for each the node the sea's surface
             // is in and the one under it: a cave under the sea is flooded
-            // at any depth a coarse level draws caves to. A flooded cave
-            // row of level 3 is rare (every one of a cell's 64 columns
-            // carved, none of them sealed): three more node columns that
-            // hold some, found by walking 600 coast chunks of this seed.
-            let mut chunks = coast_chunks(&gen, 60);
-            if step == 8 {
-                chunks.extend([(40, 13), (-32, 40), (26, 40)]);
-            }
+            // at any depth a coarse level draws caves to.
+            // (Level 3's flooded and dry cave rows are rare, so there it takes
+            // every coast chunk within 120 of the shore, not sixty: the nodes
+            // are 128 wide and share them.)
+            let chunks = if step == 8 {
+                all_coast_chunks(&gen, 120)
+            } else {
+                coast_chunks(&gen, 60)
+            };
             let mut seen = std::collections::HashSet::new();
             for ((cx, cz), oy) in chunks.into_iter().flat_map(|at| [(at, 0), (at, -size)]) {
                 // Many coast chunks share a coarse node: each node once.
@@ -4627,9 +5063,13 @@ mod tests {
     #[test]
     fn the_flooded_fraction_of_a_4_km_square() {
         let gen = WorldGen::new(0);
+        // Round a coast, found by rule: the sea is a continent's, thousands
+        // of blocks across, so a square at the origin may be all land or
+        // all sea.
+        let (cx, cz) = places::coast(&gen, 96);
         let (mut wet, mut all) = (0u32, 0u32);
-        for z in (-2000..2000).step_by(8) {
-            for x in (-2000..2000).step_by(8) {
+        for z in (cz - 2000..cz + 2000).step_by(8) {
+            for x in (cx - 2000..cx + 2000).step_by(8) {
                 all += 1;
                 wet += WorldGen::water_top(gen.surface_height(x, z)).is_some() as u32;
             }
@@ -4665,7 +5105,8 @@ mod tests {
             }
         }
         assert!(water > 100, "only {water} water cells in the pinned chunks");
-        assert_eq!(hash, 0x5b74_8ea9_009c_a72d, "the water pin: {hash:#018x}");
+        // 0x5b74_8ea9_009c_a72d before #350: the maps' coast, and the mix's.
+        assert_eq!(hash, 0x80be_c620_ad93_3d8e, "the water pin: {hash:#018x}");
     }
 
     #[test]
@@ -4725,9 +5166,11 @@ mod tests {
         // past every other test here.
         let gen = WorldGen::new(0x5EED);
         let blocks = ore_blocks();
-        let found = (-40..40)
+        // On dry land found by rule: the rock under it is where ore is.
+        let (x0, z0) = places::dry_land(&gen);
+        let found = (x0 - 40..x0 + 40)
             .flat_map(|x| (0..40).map(move |y| (x, y)))
-            .any(|(x, y)| gen.block_at(x, y, 7, blocks) == Some(ORE));
+            .any(|(x, y)| gen.block_at(x, y, z0 + 7, blocks) == Some(ORE));
         assert!(found, "no ore anywhere in the probed volume");
     }
 
@@ -4842,7 +5285,13 @@ mod tests {
         // terrain and the LOD boundary would be visible as a seam.
         let gen = WorldGen::new(0x5EED);
         let blocks = ore_blocks();
-        let node = gen.generate([-64, 0, -64], 8, blocks);
+        // The node (a multiple of 128) round dry land found by rule.
+        let (x0, z0) = places::dry_land(&gen);
+        let node = gen.generate(
+            [x0.div_euclid(128) * 128, 0, z0.div_euclid(128) * 128],
+            8,
+            blocks,
+        );
         let mut any = false;
         for z in 0..Chunk::SIZE {
             for y in 0..Chunk::SIZE {

@@ -279,13 +279,15 @@ mod tests {
         let open = |x: i32, z: i32, from: i32, to: i32| {
             (from..=to).all(|y| !server.world.is_solid_at(x, y, z, terrain))
         };
-        let pit = (0..64 * 64)
-            .map(|k| (k % 64 - 32, k / 64 - 32))
+        // A pit by rule (`places::pits`: inland, wide), the first of them open
+        // to the sky: the game's land has none within 32 blocks of the origin.
+        let pit = cubara_world::places::pits(&gen, 16)
+            .into_iter()
             .find(|&(x, z)| {
                 let c = gen.column(x, z);
                 c.top < c.surface && open(x, z, c.top + 1, c.surface + 4)
             })
-            .expect("a pit open to the sky within 32 blocks of the origin");
+            .expect("a pit open to the sky");
 
         let eye = standing_eye(&gen, sx, sz);
         assert_eq!(

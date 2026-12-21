@@ -377,8 +377,8 @@ impl Setup {
         let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/blocks");
         let registry = BlockRegistry::load(&assets).expect("assets/blocks must be valid");
         let blocks = TerrainBlocks::from_registry(&registry);
-        let world = World::new();
-        let gen = WorldGen::new(world.seed());
+        let world = World::over_test_land(cubara_world::DEFAULT_SEED);
+        let gen = WorldGen::over_test_land(world.seed());
         let textures: Vec<String> = registry
             .texture_names()
             .into_iter()

@@ -748,6 +748,74 @@ fn a_bay_is_sea_from_afar() {
     assert!(differ * 100 <= total, "{differ} of {total} columns differ");
 }
 
+/// #350 decision 6: regions made by `make_next` are not counted against the
+/// callers that ask for a column; one a caller had to make is.
+#[test]
+fn a_column_over_made_regions_makes_none() {
+    let maps = Maps::new(11);
+    let eye = [100.0, -300.0];
+    let list = super::maps::wanted(eye, [1.0, 0.0], 3_000.0);
+    while maps.make_next(&list) {}
+    assert_eq!(maps.made_by_others(), 0, "make_next's own are not counted");
+    for k in 0..40 {
+        maps.ground(100 + k * 37, -300 + k * 11);
+    }
+    assert_eq!(maps.made_by_others(), 0, "columns over made regions");
+    // A column far outside what was wanted has to make its own.
+    maps.ground(900_000, 900_000);
+    assert!(
+        maps.made_by_others() > 0,
+        "the counter sees one made in place"
+    );
+}
+
+/// #350 decision 5: a worker calls `prepare` before it starts, and what it then
+/// reads is made: the columns of the job, read the way a tick or a frame
+/// would read them, make nothing in place. Without it they do.
+#[test]
+fn a_worker_prepares_what_its_job_reads() {
+    let maps = Maps::new(12);
+    let (min, max) = ([5_000, -3_000], [5_300, -2_700]);
+    maps.follow([5_100.0, -2_900.0], [1.0, 0.0], 6_000.0);
+    assert!(
+        !maps.ready(min, max, 8),
+        "nothing is made before the worker"
+    );
+    maps.prepare(min, max, 8);
+    assert!(maps.ready(min, max, 8));
+    assert_eq!(maps.made_by_others(), 0, "a worker's regions are its own");
+    for k in 0..30 {
+        maps.ground(min[0] + k * 9, min[1] + k * 7);
+        maps.ground_lod(min[0] + k * 9, min[1] + k * 7, 8);
+    }
+    maps.surface_bound(min, max);
+    maps.surface_bound([min[0] - 64, min[1] - 64], [max[0] + 64, max[1] + 64]);
+    assert_eq!(maps.made_by_others(), 0, "the job's reads made a region");
+    // Not prepared: the reader has to make one in place, and it is counted.
+    let cold = Maps::new(12);
+    cold.ground(min[0], min[1]);
+    assert!(cold.made_by_others() > 0);
+}
+
+/// `follow` keeps the list while the eye stays in its level-3 region and makes
+/// a new one when it leaves.
+#[test]
+fn the_list_follows_the_eye_by_level_3_regions() {
+    let maps = Maps::new(13);
+    maps.follow([10.0, 10.0], [0.0, 0.0], 3_000.0);
+    let first = maps.current_list().expect("a list");
+    maps.follow([900.0, 1_000.0], [0.0, 0.0], 3_000.0);
+    assert!(
+        Arc::ptr_eq(&first, &maps.current_list().unwrap()),
+        "same region: same list"
+    );
+    maps.follow([5_000.0, 10.0], [0.0, 0.0], 3_000.0);
+    assert!(
+        !Arc::ptr_eq(&first, &maps.current_list().unwrap()),
+        "left the region"
+    );
+}
+
 #[test]
 fn a_tile_is_what_single_columns_are() {
     // Tiles across region borders of map level 3 (every 2,048 blocks), at negative
@@ -985,6 +1053,234 @@ fn land_stands_at_most_1024_above_any_place_within_1152_blocks() {
         worst <= 1024.0,
         "land stands {worst:.0} blocks above a place within 1,152"
     );
+}
+
+/// **The land field on a lattice, for map levels 1 and 2** (#350, the cold
+/// start): the drawn height (the ground, or the sea's surface) and the place of
+/// the coast, against the exact field, in pixels at the nearest distance the
+/// quads of that level are drawn from (quads of 16 pixels at most: a pixel is
+/// `q / 32` blocks there). The lattice is a speed and may not be seen: under
+/// a quarter pixel, the share of one pixel the selection allows a patch.
+#[test]
+fn the_land_lattice_stays_under_a_quarter_pixel() {
+    use maps::LAND_CELL;
+    assert!(LAND_CELL[1].is_some() && LAND_CELL[2].is_some());
+    let (mut report, mut worst) = (String::new(), 0.0f64);
+    for q in [512i32, 1024, 2048, 4096] {
+        let pixel = f64::from(q) / 32.0;
+        let (mut height, mut shift) = (vec![], vec![]);
+        for seed in [1000u64, 2000, 3000] {
+            let maps = Maps::new(seed);
+            let mut spots = places(&maps);
+            spots.extend(maps.land().find_place(-0.08, -0.01, 4096.0));
+            spots.extend(maps.land().find_place(-0.01, 0.01, 2048.0));
+            for (px, pz) in spots {
+                let n = 24i32;
+                let min = [px as i32 - n / 2 * q, pz as i32 - n / 2 * q];
+                let max = [min[0] + n * q, min[1] + n * q];
+                maps.prepare(min, max, q);
+                let lattice = maps.view_lod(q, min, max);
+                let exact = maps.view_lod(q, min, max).with_exact_land();
+                let step = (q / 8).max(8);
+                for j in 0..(n * q / step) {
+                    let z = min[1] + j * step;
+                    let mut last = None::<(f64, f64, f64)>;
+                    for i in 0..(n * q / step) {
+                        let x = min[0] + i * step;
+                        let seen = |g: i32| f64::from(g.max(0)) / 256.0;
+                        let (a, b) = (lattice.ground_lod(x, z), exact.ground_lod(x, z));
+                        height.push((seen(a) - seen(b)).abs() / pixel);
+                        let (ka, kb) = (
+                            lattice.land_at(f64::from(x), f64::from(z)),
+                            exact.land_at(f64::from(x), f64::from(z)),
+                        );
+                        if let Some((pa, pb, x0)) = last {
+                            // A coast the exact field crosses between two samples:
+                            // found to half a block by bisection in each field.
+                            if (pb < 0.0) != (kb < 0.0) {
+                                let zf = f64::from(z);
+                                let bisect = |view: &View<'_>, p0: f64| {
+                                    let (mut lo, mut hi) = (x0, x0 + f64::from(step));
+                                    let side = p0 < 0.0;
+                                    for _ in 0..16 {
+                                        let mid = (lo + hi) / 2.0;
+                                        if (view.land_at(mid, zf) < 0.0) == side {
+                                            lo = mid;
+                                        } else {
+                                            hi = mid;
+                                        }
+                                    }
+                                    (lo + hi) / 2.0
+                                };
+                                let e = bisect(&exact, pb);
+                                // The lattice's field must cross there too, else the
+                                // coast has moved by at least the step.
+                                let d = if (pa < 0.0) != (ka < 0.0) {
+                                    (bisect(&lattice, pa) - e).abs()
+                                } else {
+                                    f64::from(step)
+                                };
+                                shift.push(d / pixel);
+                            }
+                        }
+                        last = Some((ka, kb, f64::from(x)));
+                    }
+                }
+            }
+        }
+        height.sort_by(f64::total_cmp);
+        shift.sort_by(f64::total_cmp);
+        let p = |v: &[f64], f: f64| {
+            v.get(((v.len() as f64 * f) as usize).min(v.len().saturating_sub(1)))
+                .copied()
+                .unwrap_or(0.0)
+        };
+        report += &format!(
+            "q {q}: height p99 {:.3} max {:.3} px over {}; coast shift p99 {:.3} max {:.3} px over {} crossings\n",
+            p(&height, 0.99), p(&height, 1.0), height.len(), p(&shift, 0.99), p(&shift, 1.0), shift.len()
+        );
+        assert!(!shift.is_empty(), "q {q}: no coast to measure on");
+        worst = worst.max(p(&height, 1.0)).max(p(&shift, 1.0));
+    }
+    eprintln!("{report}");
+    assert!(worst < 0.25, "{report}");
+}
+
+/// How far from zero the lattice's land field can be and still be on the wrong
+/// side of the coast, per map level: [`maps::LAND_ZONE`] keeps more than twice
+/// of it, so outside the zone the lattice never moves a shore.
+#[test]
+fn the_land_lattice_is_out_by_less_than_its_zone() {
+    let mut bad = false;
+    for (level, q) in [(2usize, 512i32), (1, 2048)] {
+        let mut worst = 0.0f64;
+        for seed in [1000u64, 2000, 3000, 4000] {
+            let maps = Maps::new(seed);
+            let mut spots = places(&maps);
+            spots.extend(maps.land().find_place(-0.08, -0.01, 4096.0));
+            spots.extend(maps.land().find_place(-0.01, 0.01, 2048.0));
+            for (px, pz) in spots {
+                let min = [px as i32 - 12 * q, pz as i32 - 12 * q];
+                let max = [min[0] + 24 * q, min[1] + 24 * q];
+                maps.prepare(min, max, q);
+                let view = maps.view_lod(q, min, max);
+                for j in 0..96 {
+                    for i in 0..96 {
+                        let (x, z) = (f64::from(min[0] + i * q / 4), f64::from(min[1] + j * q / 4));
+                        let lat = view.land_mix_only(x, z);
+                        let exact = maps.land().sample(x, z).0;
+                        // What the zone must cover: how far from zero the lattice
+                        // can be and still say the wrong side of the coast.
+                        if (lat < 0.0) != (exact < 0.0) {
+                            worst = worst.max(lat.abs());
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "level {level}: the lattice has the wrong side of the coast up to {worst:.5} from zero; the zone is {}",
+            maps::LAND_ZONE[level]
+        );
+        bad |= worst * 2.0 >= maps::LAND_ZONE[level];
+    }
+    assert!(!bad, "the lattice is out by more than half a zone");
+}
+
+/// One definition: a column read through a view over a whole patch's area (the
+/// corners made once) and through a view of its own (four corners) has the same
+/// land field, bit for bit, at map levels 1 and 2.
+#[test]
+fn a_single_column_and_a_patch_read_the_same_land_field() {
+    let maps = Maps::new(2000);
+    let (px, pz) = maps
+        .land()
+        .find_place(-0.02, 0.05, 2048.0)
+        .expect("a coast");
+    for (level, q) in [(2usize, 512i32), (1, 2048)] {
+        let min = [px as i32 - 6 * q, pz as i32 - 6 * q];
+        let max = [min[0] + 12 * q, min[1] + 12 * q];
+        maps.prepare(min, max, q);
+        let patch = maps.view(level, min, max);
+        for k in 0..200i32 {
+            let h = hash(77, i64::from(k), i64::from(level as i32));
+            let (x, z) = (
+                f64::from(min[0]) + (lo01(h) * 12.0 * f64::from(q)).floor(),
+                f64::from(min[1]) + (hi01(h) * 12.0 * f64::from(q)).floor(),
+            );
+            let own = maps.view(level, [x as i32, z as i32], [x as i32, z as i32]);
+            // The mix alone, so that the coast zone's exact reads (all of
+            // this area, near a coast) do not hide it.
+            assert_eq!(
+                patch.land_mix_only(x, z).to_bits(),
+                own.land_mix_only(x, z).to_bits(),
+                "level {level} at ({x}, {z})"
+            );
+            assert_eq!(patch.land_at(x, z).to_bits(), own.land_at(x, z).to_bits());
+        }
+    }
+}
+
+/// **The sea floor under the lattice**: outside the coast zone the lattice
+/// answers for the sea floor too (`k * SEA_FLOOR_PER_FIELD`), and there its
+/// error is not zero. Measured here against the exact field, with the depth it
+/// occurs at, in blocks and in pixels at the nearest distance the level is
+/// drawn from. The far terrain's water is opaque beyond the voxels' join
+/// (#342, `water.wgsl`'s `toward_join`) and a level 1 or 2 quad is drawn from
+/// 16 km, so the floor is never seen at these levels; the test asserts what
+/// the numbers are, so that a lattice made coarser shows here.
+#[test]
+fn the_sea_floor_error_of_the_lattice_is_known() {
+    // Where water is shallow enough to be seen through at all (the voxels' own
+    // water is opaque after 48 blocks of way through it, `water_sight`).
+    const SHALLOW: f64 = 64.0;
+    for (level, q) in [(2usize, 512i32), (1, 2048)] {
+        let pixel = f64::from(q) / 32.0;
+        let (mut worst, mut deep_at, mut shallow, mut samples) = (0.0f64, 0.0f64, 0.0f64, 0usize);
+        for seed in [1000u64, 2000, 3000, 4000] {
+            let maps = Maps::new(seed);
+            let mut spots = places(&maps);
+            spots.extend(maps.land().find_place(-0.08, -0.01, 4096.0));
+            spots.extend(maps.land().find_place(-0.01, 0.01, 2048.0));
+            for (px, pz) in spots {
+                let min = [px as i32 - 12 * q, pz as i32 - 12 * q];
+                let max = [min[0] + 24 * q, min[1] + 24 * q];
+                maps.prepare(min, max, q);
+                let view = maps.view_lod(q, min, max);
+                let exact = maps.view_lod(q, min, max).with_exact_land();
+                for j in 0..96 {
+                    for i in 0..96 {
+                        let (x, z) = (min[0] + i * q / 4, min[1] + j * q / 4);
+                        let (a, b) = (view.ground_lod(x, z), exact.ground_lod(x, z));
+                        // Under water in the exact field: the floor below sea level.
+                        if b < 0 {
+                            samples += 1;
+                            let err = (f64::from(a) - f64::from(b)).abs() / 256.0;
+                            let depth = -f64::from(b) / 256.0;
+                            if depth <= SHALLOW {
+                                shallow = shallow.max(err);
+                            }
+                            if err > worst {
+                                worst = err;
+                                deep_at = depth;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "level {level}: sea floor out by {worst:.2} blocks at most ({:.3} px), at {deep_at:.0} blocks deep; at most {shallow:.3} blocks ({:.4} px) in water up to {SHALLOW} deep; {samples} columns",
+            worst / pixel,
+            shallow / pixel
+        );
+        assert!(samples > 1000);
+        // What the floor can show through shallow water stays under the quarter pixel.
+        assert!(
+            shallow / pixel < 0.25,
+            "level {level}: {shallow} blocks in shallow water"
+        );
+    }
 }
 
 #[test]

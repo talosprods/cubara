@@ -424,7 +424,13 @@ mod tests {
             1,
             Player::new(cubara_voxel::FixedVec3::ZERO, Angle::ZERO, Angle::ZERO),
         );
-        let mut world = World::with_seed(1);
+        // A seed whose origin is dry land, so that (0, 0, 0) is under ground
+        // (#350: a seed's origin may be under the sea, with the seabed
+        // thousands of blocks down).
+        let seed = (1u64..)
+            .find(|&s| World::with_seed(s).surface_height(0, 0) > 8)
+            .expect("a seed with land at the origin");
+        let mut world = World::with_seed(seed);
         // (0, 0, 0) is deep underground -- already solid stone -- so
         // *placing* there (`true`) would be a no-op on content; break it
         // instead, which unconditionally turns solid stone into air.

@@ -1998,6 +1998,12 @@ impl NodeStreaming {
         self.update_lapped(renderer, world, eye, &mut ());
     }
 
+    /// How others offer the mesh workers background work when they have no
+    /// node to mesh ([`FarStreaming::lend_helpers`](crate::far_streaming::FarStreaming::lend_helpers)).
+    pub fn help_offers(&self) -> cubara_world::mesh::HelpOffers {
+        self.mesh_pool.help_offers()
+    }
+
     /// [`update`](Self::update), telling `laps` where its work went as it
     /// goes (issue #454): the search answers applied, the meshes taken, the
     /// held nodes let go -- and how many of each. Still no clock in here:
@@ -2013,6 +2019,17 @@ impl NodeStreaming {
         // The frame index `swap_lags` is measured in (decision 2, #378): no
         // clock in here, just this call's own count.
         self.frame += 1;
+        // The regions the workers make, for where the eye is: one read lock a
+        // frame, a new list (and the idle mesh workers told) only when the eye
+        // crosses a level-3 region. The frame makes none itself.
+        let maps = world.maps();
+        if maps.follow(
+            [f64::from(eye[0]), f64::from(eye[2])],
+            [0.0, 0.0],
+            crate::far_streaming::FAR_VIEW_RADIUS,
+        ) {
+            self.mesh_pool.pump_regions(maps);
+        }
         let center = ChunkCoord::from_world_pos(eye);
         self.frames_since_visibility += 1;
         if self.center != Some(center) {
