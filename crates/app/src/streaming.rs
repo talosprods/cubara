@@ -3744,7 +3744,7 @@ mod tests {
     #[test]
     #[ignore = "builds every node three flights ask for: cargo test -p cubara --release streaming_work_report -- --ignored --nocapture"]
     fn streaming_work_report() {
-        use crate::flight::{eye_at, toward_peak, Flight, FLY_SPEED};
+        use crate::flight::{eye_at, gate_flights, Flight, FLY_SPEED};
         use cubara_world::mesh::{build_node_shared, ParentCache};
         use std::time::Instant;
 
@@ -3760,12 +3760,8 @@ mod tests {
         let layer_of = |_: &str| 0u32;
         let world = World::new();
         let sky_from = cubara_world::WorldGen::highest_generated_y(blocks);
-        let (peak_start, peak_look) = toward_peak(&cubara_world::WorldGen::new(world.seed()));
-        let flights = [
-            ("low", [8.0, 120.0, 8.0], [1.0, -0.15, 0.3], 20.0f32),
-            ("toward the peak", peak_start, peak_look, 30.0),
-            ("down", [8.0, 450.0, 8.0], [0.4, -0.8, 0.2], 15.0),
-        ];
+        let [low, _, down, peak] = gate_flights(&cubara_world::WorldGen::new(world.seed()));
+        let flights = [low, peak, down];
         // When each job of `order` is done if it goes through the modelled
         // pool, each taking `cost` -- in milliseconds from the batch's start.
         let finish = |order: &[NodeKey], cost: &HashMap<NodeKey, f64>| -> HashMap<NodeKey, f64> {
@@ -7601,7 +7597,7 @@ mod tests {
     #[test]
     #[ignore = "builds every node four flights ask for: cargo test -p cubara --release node_burst_report -- --ignored --nocapture"]
     fn node_burst_report() {
-        use crate::flight::{eye_at, toward_peak, Flight, FLY_SPEED};
+        use crate::flight::{eye_at, gate_flights, Flight, FLY_SPEED};
         use cubara_world::mesh::{build_node_shared, ParentCache};
         use std::time::Instant;
 
@@ -7729,13 +7725,7 @@ mod tests {
         let world = World::new();
         let cache = ParentCache::default();
         let mut jobs: HashMap<NodeKey, Job> = HashMap::new();
-        let (peak_start, peak_look) = toward_peak(&cubara_world::WorldGen::new(world.seed()));
-        let flights = [
-            ("low", [8.0, 120.0, 8.0], [1.0, -0.15, 0.3], 20.0f32),
-            ("high", [8.0, 400.0, 8.0], [1.0, -0.35, 0.3], 20.0),
-            ("down", [8.0, 450.0, 8.0], [0.4, -0.8, 0.2], 15.0),
-            ("toward the peak", peak_start, peak_look, 30.0),
-        ];
+        let flights = gate_flights(&cubara_world::WorldGen::new(world.seed()));
         // Every flight once for each pool size.
         let runs = flights.iter().flat_map(|&(name, start, look, seconds)| {
             models.iter().map(move |&(model, pool_size, slow)| {
