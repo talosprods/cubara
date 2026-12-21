@@ -1815,7 +1815,14 @@ mod tests {
         // First, so it drops last -- after the device it protects (#475).
         let _gpu = crate::gpu_lifecycle::lock();
         let name = "a_camera_that_walks_on_after_a_jump_is_not_left_behind_a_veil";
-        let threads = crate::threads::ThreadBudget::of_this_machine();
+        // PROBE (not for main): a slow machine on demand.
+        let threads = match std::env::var("CUBARA_PROBE_SLOW")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+        {
+            Some(slow) => crate::threads::ThreadBudget::slow_machine(slow),
+            None => crate::threads::ThreadBudget::of_this_machine(),
+        };
         let reload = jump_back(1500.0);
         let (home, look) = (reload.flight.start, reload.flight.look);
         let along = glam::vec3(look[0], 0.0, look[2]).normalize();
