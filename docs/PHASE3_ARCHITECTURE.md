@@ -8150,7 +8150,9 @@ its streams (the widths are the prototype's, PROVISIONAL).
 
 ### 12.21 Giant canyons: the land lifted round a river (designed, 2026-12-21)
 
-*Designed; nothing of it is built. It carries out the owner's decision of 2026-12-16 and
+*Designed. Built so far, behind `Maps::with_canyons` and off in the game: where the canyons go
+and `P` (12.21.11, 1a), and part 3 of the record with the ground rule and a plain wall (1b).
+It carries out the owner's decision of 2026-12-16 and
 replaces the cracks of #535 (its decisions 2 to 5). #535's first decision, caves stay under
 the ground, is what takes the random round pits away; it is its own work and not in this
 section. Every number here is chosen, not derived. The ones that decide the look (how many,
@@ -8279,9 +8281,10 @@ lift that grows from the mouth and is capped by `U * P`) a line that enters the 
 outside would climb, because its cap rises with `P` along its course. Bound 2 carries every cap
 downstream, and what follows from it is the look of the canyon:
 
-- **The trunk, and every line that comes in from outside the lifted land, keeps its level**
-  (`u = 0` from where it enters). It runs through the plateau in a canyon as deep as the land is
-  lifted. These are the canyon itself and **its big side canyons**, open at the front.
+- **The trunk, and every line that comes in from outside the lifted land draining at least
+  `A_SIDE` (below), keeps its level** (`u = 0` from where it enters). It runs through the
+  plateau in a canyon as deep as the land is lifted. These are the canyon itself and **its big
+  side canyons**, open at the front.
 - **A line that rises on the lifted land and runs to the trunk is lifted** more the further up
   it is. **A brook comes down the wall in a chute**: its bed may rise as fast as the wall does
   on average (`g` = `s`), so it cuts a slot through each cliff and falls over it, and is no way
@@ -8291,6 +8294,27 @@ downstream, and what follows from it is the look of the canyon:
 - **A line that runs off the lifted land** comes down the front: a brook on its surface (the
   front rises at most `1.5 U / 1,500`, 0.45 a block, less than a brook's lift may grow), and a
   larger stream or a river in a gully it cuts back into the plateau.
+
+**Which lines from outside: those that drain at least `A_SIDE`, 30 km²** (added with 1b, from a
+measurement). That is a river 4 blocks wide where it is wet, the width under which bound 3
+calls a line a brook. With every line from outside kept, the plateau was a maze: on the 11
+canyons of seeds 4000 and 7000, 6 to 52 lines entered each one's lifted land, and every one of
+them would cut a canyon as deep as the trunk's. Counted by what a line drains where it enters
+(the trunk's own entry among them):
+
+| A line drains at least | Lines entering one canyon |
+|---|---|
+| anything | 6 to 52 |
+| 4 km² | 4 to 18 |
+| 16 km² | 2 to 15 |
+| 30 km² | 2 to 6 |
+| 64 km² | 2 to 4 |
+
+A smaller line from outside is lifted with the land, as a line of the plateau is: its bed climbs
+the front, by at most `1.5 U / 1,500` a block (0.45), so its water cannot follow it. Where that
+water goes is the owner's (12.21.12); proposed: it sinks at the foot of the front. Until §12.20
+there is no water in the blocks, so nothing is seen to climb. `A_SIDE` is how cut up the plateau
+is, and PROVISIONAL with it (12.21.12).
 
 **The water.** The lift is added to the water as to the ground: a column's water stands at its
 §12.20 level plus the lift there, and over a line's channel and banks that lift is `u` of that
@@ -8403,7 +8427,7 @@ a frame makes one. It has three parts, one for each map level that draws it:
 |---|---|---|---|
 | 1 | the cell's map-level-1 region | the cell's decision; per canyon its kind, `U`, `s`, `F`, the stretch, the box, `P` on a lattice of 128 blocks (a column mixes four points, in integers), the colours' reference height, the level-1 lines in the box with their `u` | every distance; the bounds |
 | 2 | the box's map-level-2 regions | the level-2 lines in the box with their `u` | far quads 512 to 2,047 wide |
-| 3 | the box's map-level-3 regions | the level-3 lines in the box with `u` at their nodes (linear between, every bound held at every point), `f`, the rock's tilt, each piece's wall reach, and per 32-block cell the pieces that can reach it | the blocks, and far quads up to 511 |
+| 3 | the box's map-level-3 regions | the level-3 lines in the box with `u` at their nodes (linear between, every bound held at every point), `f`, the rock's tilt, each piece's wall reach, and per 64-block cell the pieces that can reach it | the blocks, and far quads up to 511 |
 
 - **Each level's lines get their `u` by the same search**, on that level's own network. The big
   lines (the trunk, the side canyons from outside) are the same rivers on every level, within
@@ -8429,6 +8453,37 @@ a frame makes one. It has three parts, one for each map level that draws it:
   (`a_prepared_node_is_read_without_making_a_region`).
 - **Deterministic** (Rule 1): integer heights and lifts, positions as the maps' (floats with
   `+ - * /`, `sqrt` and `floor`), the search ordered by an integer key.
+
+**Part 3 as 1b builds it** (`canyon/walls.rs`). The lines are every map-level-3 line that drains
+at least `A_SIDE`, all at `u = 0`: the trunk, the side rivers from outside, and the few lines
+that grow that large on the lifted land itself, which the search of PR 3 will lift (telling
+them from the lines from outside needs the upstream order the search walks anyway).
+
+- **The trunk is told by its size**: a line that drains at least half `A_TRUNK`, and its floor is
+  `F`. At map level 3 a node's `down` does not follow the trunk: where the trunk is a seed line
+  of the map above, the next node down can be one the river list leaves out, and the line is
+  drawn on from a neighbour. So the search of PR 3 walks the lines' pieces, not the nodes'
+  `down`.
+- **A piece is one node's line**: every 12th of its drawn points (a block apart) and its last,
+  each with `L` (the bed) and `f` (the channel's half width and the 10-block bank). Every drawn
+  point lies within a block of its piece on the test canyons (1% more than half a block away),
+  which the bank takes.
+- **Its reach** is the farthest its wall can stand under the lifted land: over every square of
+  256 blocks it can reach, `f + (top - L_min) / (256 s) + 16` blocks, `top` being the maps' upper
+  bound of the square's ground plus the most `U * P` lifts there. Beyond it the wall stands above
+  every column (`no_piece_beyond_its_reach_could_cut`).
+- **The lists** are per cell of 64 blocks, not 32: on the wide test canyon the record holds
+  2.6 MB instead of 8.3, and a lattice point looks at 11.7 pieces instead of 11.1. Each list is
+  nearest first, a speed only: the winner is the lowest key, ties to the lower index.
+- **The lines are drawn** in the tiles of 1,024 blocks a kept node's line passes, from the
+  map-level-3 regions over the lifted land and a margin round it: the farthest a line can lie
+  whose wall still stands under the lifted land, from the maps' bound of the land within 4,096
+  blocks.
+- **The winners** leave a rare step: in the narrow test canyon 103 of 23.7 million pairs of
+  neighbouring columns step more than the wall, the land and the plateau allow, by at most 5.5
+  blocks (a column whose corners' winners miss a lower term, near where two lines meet); in the
+  wide one 6, by less than a block (`a_walls_steps_are_the_walls_slope`).
+- **The maps keep** 256 cells and 8 records of walls.
 
 #### 12.21.5 Every distance
 
@@ -8466,10 +8521,12 @@ falls away by the width rule before 512.
   canyon whose box holds the job), and the ground to the bit.
 - **Budget: a node job inside a canyon costs at most 1.25 times the same job on plain land.**
   Measured by a test in a release build (12.21.10), not by `--bench`: the whole `build_node`
-  (ground, blocks, mesh) of node keys of map levels 0 to 3 that meet a canyon's walls, against
-  the same keys with the canyons off, for a canyon on plain land and one across a range. The
-  same place, so the rivers and the relief under it are the same and only the canyon differs,
-  its walls' faces included.
+  (ground, blocks, mesh) of the nodes of map levels 0 to 3 the surface passes through over
+  squares on a canyon's walls, against the nodes it passes through over the same squares with
+  the canyons off, per node, for a canyon on plain land and one across a range. The same place,
+  so the rivers and the relief under it are the same and only the canyon differs, its walls'
+  faces included. (Not the same node keys: over a wall most of them would be sky with the
+  canyons off. A wall has more nodes than flat land; those count as jobs, not as cost.)
 - **Levers, if the budget is not met**, both exact: where the tilt is flat, the wall of each
   line point as a short table (the climb is linear inside a layer, so a wall is some ten
   straight pieces; one search instead of two through the stack; in folded land every column
@@ -8478,6 +8535,42 @@ falls away by the width rule before 512.
   the square.
 - **The record**: the time and bytes of its parts, and a cold start with a canyon in view against
   one without, are measured when it is built and written here.
+
+**Measured with 1b** (the plain wall; `crates/world/tests/canyon_cost.rs` in a release build on
+the M3, each world's fastest of five rounds, with other sessions' work on the machine). A node
+job over the walls, against the same squares with the canyons off:
+
+| Test canyon | Level 0 | Level 1 | Level 2 | Level 3 |
+|---|---|---|---|---|
+| wide, on plain land | 1.25 to 1.26x (4.3x the vertices a job) | 1.22x (4.1x) | 0.96x (1.7x) | 0.97x (1.2x) |
+| narrow, across a range | 1.08 to 1.09x (3.1x) | 1.16x (2.3x) | 1.04x (2.0x) | 1.01x (1.2x) |
+
+(Four runs of the code as built.)
+
+The first version cost 1.36 to 1.62x. Six exact levers brought it here: **a job keeps each
+column it has worked out** (a node job reads a column's ground three to six times); **each
+square's winners are found once for the job**, not read from its corners column by column; **a
+square whose four corners have one winner reads no term** where those corners alone show that
+every column of it is on that piece's floor, or that every column is off it and the lifted land
+stands under its wall, with half the square's diagonal allowed either way; **the distance to a
+piece has no division** (each segment keeps
+`1 / length²`); **each list is nearest first**, so the winner's search passes over the rest by
+their boxes; and **a piece keeps every 12th point** instead of every 6th (6.9 ns a distance
+instead of 12.4).
+
+Working a column out on a wall adds under 29 ns to it (measured before the winners were found
+once a square; a tile's column without the canyons costs 14.6 ns, §12.15), and 4.4 ns where the
+lift alone is read. Counted by the columns a job reads, that is at most 5 to 8% of a level-0
+job on a wall; the rest of the difference is what a wall's node holds, four times the vertices
+of one on flat land, and its parent's (the morph's) the same. **The wide canyon's level-0 jobs
+miss the budget by under a hundredth**: 1.25 to 1.26x, and the test fails there in every run.
+Making the rule free would give back the 5 to 8%; what is left is the mesher's, a wall job
+having four times the faces of a flat one. Whether the budget should count a wall's faces at
+all, or the mesher should carry them, is not this section's to settle; the budget stays 1.25.
+
+Part 3 takes 19 ms (narrow) and 46 ms (wide) once its regions are made, and holds 1.3 and
+2.5 MB; the maps keep 8. A cold start with a canyon in view is measured when the canyons go on
+in the game (PR 4).
 
 #### 12.21.8 The rock layers in the game: yes, and when is open
 
@@ -8546,12 +8639,17 @@ so a colour band and a cliff or a bench always coincide.
 | Lifting never lowers; the lower bound is the maps' | `a_canyon_never_lowers_the_ground` |
 | The water falls through the canyon | `every_lines_water_falls_through_the_canyon` (every line of the record, every level) |
 | No water over its neighbour's ground | §12.20's `no_land_beside_a_river_is_lower_than_its_water`, on the lifted world |
-| The trunk and every line from outside keep their level; lines from the plateau are lifted, by at most `g` a block | `lines_from_outside_keep_their_level_and_side_canyons_rise_upstream` |
+| The trunk and every line from outside keep their level; lines from the plateau are lifted, by at most `g` a block | `lines_from_outside_keep_their_level_and_side_canyons_rise_upstream`; its first half in 1b, `lines_from_outside_keep_their_level` (every point of every kept line, the trunk all along the stretch, and its floor `F` across) |
+| A river drawn in blocks lies on its floor: a piece's chord strays from its drawn line by less than the bank | `a_rivers_drawn_channel_lies_on_its_floor` (every drawn point of a kept line, and a half width round it; and the chord within a block and a half of every drawn point, what `THIN` was chosen by) |
+| Only a line of at least `A_SIDE` keeps its level; a smaller one is lifted with the land | `only_a_side_canyons_line_keeps_its_level` |
+| A plain wall (1b): the floor is the land's own ground, the wall climbs `s` a block, the lifted land caps it | `a_plain_wall_rises_s_a_block` (two lines, the land at their level and under it; the formula worked out without winners) |
+| A step between neighbours is the wall's, the land's or the lifted land's; the winners' own are rare and at most 8 blocks | `a_walls_steps_are_the_walls_slope` (and somewhere on the wall a step of `s`) |
+| A piece beyond its reach cannot cut; within it the piece is listed | `no_piece_beyond_its_reach_could_cut` |
 | The search's `u` is the highest that breaks no bound | `no_line_could_be_lifted_more` (raise any point's `u` by one: a bound breaks) |
 | A wall is the stack at the column's tilt: the bands follow the folds | `a_walls_layer_edges_follow_the_tilt` (the foot of a hard layer's cliff along a kilometre of wall stands at one height above the column's tilt: one height on plain land, leaning across a range; with the rock on, that tilt is the rock's) |
 | Bare on cliffs, grass on benches, no soil on a wall, no tree on rock | `a_cliff_is_bare_and_a_bench_is_green` |
 | A column, a tile, a node and a far quad up to 16 agree | `a_column_a_tile_and_a_quad_agree_in_a_canyon` |
-| The record is a pure function: two caches, any order, any part first | `a_canyon_is_the_same_from_every_question` |
+| The record is a pure function: two caches, any order, any part first | `a_canyon_is_the_same_from_every_question`; part 3 by `a_canyons_walls_are_the_same_from_every_question` (asked directly, by a lone column, by a job's `prepare`) |
 | The bounds hold, with and without part 1 | `the_bound_holds_over_a_canyon` |
 | A job waits for its part; the tick makes none in a flight | `a_job_over_a_canyon_waits_for_its_record`, and the existing count of regions made by others |
 | How many, which kind, where | `canyons_are_rare_and_large` (eight seeds: 1 to 2 per 64 x 64 km of land on average; both kinds; none near a coast, on a lake or a basin; some across a range, so nothing keeps ranges out) |
@@ -8561,7 +8659,11 @@ so a colour band and a cliff or a bench always coincide.
 | Nothing see-through at any speed | the slow-machine flight of §9.13 along a canyon's wall |
 | No noise per column | `a_canyon_asks_no_noise` (a tile over a canyon asks the noise as often as the same tile with the canyons off; a count, in CI) |
 | At most five terms a column | `a_column_reads_at_most_five_winners` (a count, in CI) |
-| The budget | `a_node_job_in_a_canyon_costs_at_most_a_quarter_more` (release, ignored in CI; a canyon on plain land and one across a range; its numbers in the PR) |
+| The budget | `a_node_job_in_a_canyon_costs_at_most_a_quarter_more` (release, ignored in CI; a canyon on plain land and one across a range; its numbers in the PR and in 12.21.7). It is an integration test, `crates/world/tests/canyon_cost.rs`: the architecture check keeps the wall clock out of the simulation crate's own source |
+| The record gives the rule over every line, but for the winners' rare steps | `the_record_is_the_rule_over_every_line` (every line of at least `A_SIDE` within a kilometre, worked out with no record, no reach, no lists and no winners) |
+| A square whose corners differ reads its middle's winner | `a_square_reads_its_middle_where_its_corners_differ` |
+| A square whose corners settle the floor or the lifted land holds it at every column | `a_squares_class_holds_for_every_column` (winding lines of every steepness and floor; every column of every such square) |
+| A tie goes to the lower index, whatever order a list is in | `a_tie_goes_to_the_lower_index` |
 | The colours are one table | `every_rock_block_wears_its_layers_colour` (and switching the palette changes no block id) |
 
 #### 12.21.11 The pull requests, in order
@@ -8571,7 +8673,8 @@ Behind a switch (`Maps::with_canyons`), off in the game, until the last one:
 1. **The record and the lift in the maps**, in two: (a) the cells, the candidates and `P`, with
    the map of 64 km for the owner; (b) part 3 for the trunk and the lines from outside
    (`u = 0`), the ground rule with a plain wall (`s` a block), the bounds, `prepare` and
-   `ready`.
+   `ready`. Built as 12.21.4 says, with `A_SIDE` (12.21.2); a far quad wider than 16 reads
+   the lift alone until 4.
 2. **The walls in rock**: `W` through the stack at the column's tilt (folds and faults), bare
    rock and grass, and `a_canyon_is_an_obstacle`.
 3. **The side canyons**: `u` on every line by the search, and the water lifted with it; the
@@ -8596,7 +8699,10 @@ ground and pinned there, and the water's test comes with §12.20.
 - Colours: A or B (B is in use until he answers).
 - How cut up the plateau may be: every big line from outside is a side canyon as deep as the
   canyon itself, a way in at the river's level rather than a way down. The score prefers few;
-  the pictures show how many.
+  the pictures show how many. `A_SIDE` (30 km², 12.21.2) is that number now: 2 to 6 lines enter
+  a test canyon.
+- Where the water of a smaller line from outside goes at the front, whose bed is lifted with the
+  land (12.21.2); proposed: it sinks at the foot of the front.
 - Whether the canyons go on in the game before the colours are settled (the last PR).
 - When the land gets the rock layers (12.21.8); that it does is settled.
 
