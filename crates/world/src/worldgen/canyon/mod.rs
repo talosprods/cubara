@@ -408,8 +408,8 @@ fn candidates(hydro: &Hydro, ci: i64, cj: i64, a_trunk: i64) -> Vec<Candidate> {
     let cell_lo = [(ci * CELL) as f64, (cj * CELL) as f64];
     let cell_hi = [((ci + 1) * CELL) as f64, ((cj + 1) * CELL) as f64];
     // The least any canyon keeps from the cell's edge: its lines lie this far in.
-    let inner = HALF.0 + FRONT + wall_reach(NARROW.lift.0, NARROW.steep.1, NARROW.floor.0)
-        + SPACING[1];
+    let inner =
+        HALF.0 + FRONT + wall_reach(NARROW.lift.0, NARROW.steep.1, NARROW.floor.0) + SPACING[1];
     let (qlo, qhi) = (
         [cell_lo[0] + inner, cell_lo[1] + inner],
         [cell_hi[0] - inner, cell_hi[1] - inner],
@@ -447,7 +447,10 @@ fn candidates(hydro: &Hydro, ci: i64, cj: i64, a_trunk: i64) -> Vec<Candidate> {
         }
         if let Some(c) = candidate(seed, &mut nodes, &lines, (gx, gz), *n) {
             let (lo, hi) = c.canyon.bounds();
-            if lo[0] >= cell_lo[0] && lo[1] >= cell_lo[1] && hi[0] < cell_hi[0] && hi[1] < cell_hi[1]
+            if lo[0] >= cell_lo[0]
+                && lo[1] >= cell_lo[1]
+                && hi[0] < cell_hi[0]
+                && hi[1] < cell_hi[1]
             {
                 out.push(c);
             }
@@ -569,7 +572,10 @@ fn joins(nodes: &mut Nodes, canyon: &Canyon, path: &[((i64, i64), RiverNode)]) -
                 if u.main_dir >= 8 {
                     break;
                 }
-                let up = (at.0 + DX[u.main_dir as usize], at.1 + DZ[u.main_dir as usize]);
+                let up = (
+                    at.0 + DX[u.main_dir as usize],
+                    at.1 + DZ[u.main_dir as usize],
+                );
                 match nodes.get(up.0, up.1) {
                     Some(v) => (at, u) = (up, v),
                     None => break,
@@ -621,7 +627,10 @@ fn basin_free(maps: &Maps, canyon: &Canyon) -> bool {
 /// [`COAST`] round it.
 fn on_land(maps: &Maps, canyon: &Canyon) -> bool {
     let (plo, phi) = lifted_rect(canyon);
-    let (llo, lhi) = ([plo[0] - COAST, plo[1] - COAST], [phi[0] + COAST, phi[1] + COAST]);
+    let (llo, lhi) = (
+        [plo[0] - COAST, plo[1] - COAST],
+        [phi[0] + COAST, phi[1] + COAST],
+    );
     grid(llo, lhi).all(|[x, z]| maps.land_field(x, z).0 > 0.0)
 }
 
@@ -687,10 +696,14 @@ pub struct Canyons {
     cells: Mutex<Cells>,
 }
 
+/// A cell's decision, made once by whoever asks first.
+type Slot = Arc<OnceLock<Arc<CellPlan>>>;
+
 #[derive(Default)]
 struct Cells {
     stamp: u64,
-    map: BTreeMap<(i64, i64), (u64, Arc<OnceLock<Arc<CellPlan>>>)>,
+    /// Each cell asked, with the stamp of when it was last asked.
+    map: BTreeMap<(i64, i64), (u64, Slot)>,
 }
 
 impl Canyons {

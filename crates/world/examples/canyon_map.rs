@@ -127,7 +127,9 @@ fn main() {
             x += mpp * 3.0;
         }
     }
-    println!("| cell | kind | lift | steep | floor | half | km | km2 drained | joins from outside |");
+    println!(
+        "| cell | kind | lift | steep | floor | half | km | km2 drained | joins from outside |"
+    );
     println!("|---|---|---|---|---|---|---|---|---|");
     let mut count = 0;
     for plan in &plans {
@@ -138,7 +140,9 @@ fn main() {
                 Kind::Wide => [240, 210, 40],
             };
             for p in c.stretch.windows(2) {
-                let n = (((p[1][0] - p[0][0]).powi(2) + (p[1][1] - p[0][1]).powi(2)).sqrt() / (mpp * 0.5)).ceil() as usize;
+                let n = (((p[1][0] - p[0][0]).powi(2) + (p[1][1] - p[0][1]).powi(2)).sqrt()
+                    / (mpp * 0.5))
+                    .ceil() as usize;
                 for k in 0..=n.max(1) {
                     let t = k as f64 / n.max(1) as f64;
                     dot(

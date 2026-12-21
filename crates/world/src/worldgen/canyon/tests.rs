@@ -85,8 +85,14 @@ fn canyons_are_rare_and_large() {
         (1.0..=2.0).contains(&per_cell),
         "{per_cell:.2} canyons per 64 x 64 km of land"
     );
-    assert!(wide > 0 && wide < count, "both kinds: {wide} of {count} wide");
-    assert!(ranged > 0, "no canyon over a range: something keeps them out");
+    assert!(
+        wide > 0 && wide < count,
+        "both kinds: {wide} of {count} wide"
+    );
+    assert!(
+        ranged > 0,
+        "no canyon over a range: something keeps them out"
+    );
 }
 
 /// The plans of the four cells of one region of `seed`.
@@ -109,7 +115,11 @@ fn a_canyon_is_the_same_from_every_question() {
     let cells = cells_of(&a);
     let (ha, hb) = (Hydro::new(a.clone()), Hydro::new(b.clone()));
     let first: Vec<CellPlan> = cells.iter().map(|&(i, j)| plan_cell(&ha, i, j)).collect();
-    let mut second: Vec<CellPlan> = cells.iter().rev().map(|&(i, j)| plan_cell(&hb, i, j)).collect();
+    let mut second: Vec<CellPlan> = cells
+        .iter()
+        .rev()
+        .map(|&(i, j)| plan_cell(&hb, i, j))
+        .collect();
     second.reverse();
     assert_eq!(first, second);
     assert!(
@@ -159,7 +169,8 @@ fn everything_of_a_canyon_lies_inside_its_cell() {
             for (k, a) in plan.canyons.iter().enumerate() {
                 for b in &plan.canyons[k + 1..] {
                     let ((alo, ahi), (blo, bhi)) = (a.bounds(), b.bounds());
-                    let apart = ahi[0] < blo[0] || bhi[0] < alo[0] || ahi[1] < blo[1] || bhi[1] < alo[1];
+                    let apart =
+                        ahi[0] < blo[0] || bhi[0] < alo[0] || ahi[1] < blo[1] || bhi[1] < alo[1];
                     assert!(apart, "two canyons overlap");
                 }
             }
@@ -195,7 +206,11 @@ fn a_stretch_runs_down_a_large_wet_river() {
             assert!(n.area >= A_TRUNK, "a stretch starts at {} cells", n.area);
             let mut want: Vec<[f64; 2]> = Vec::new();
             for _ in 0..c.nodes {
-                assert_eq!(n.state, wet_state::WET, "a dry node on the stretch at {at:?}");
+                assert_eq!(
+                    n.state,
+                    wet_state::WET,
+                    "a dry node on the stretch at {at:?}"
+                );
                 let next = (at.0 + DX[n.down as usize], at.1 + DZ[n.down as usize]);
                 let arm = (n.down + 4) & 7;
                 let (_, pts) = near
@@ -258,7 +273,11 @@ fn p_is_one_on_the_stretch_and_nothing_beyond_the_front() {
             // 2% of the lift (a straight fall is 6% off; the lattice's own error
             // is large only where two bends of the river meet).
             let mean = off / n as f64;
-            assert!(mean < 0.02, "the front is {:.1}% off a smoothstep", 100.0 * mean);
+            assert!(
+                mean < 0.02,
+                "the front is {:.1}% off a smoothstep",
+                100.0 * mean
+            );
         }
     }
     assert!(seen > 0, "no canyon to look at");
@@ -277,11 +296,14 @@ fn the_conditions_hold_between_the_samples_too() {
             for rz in (plo[1] / rsz).floor() as i64..=(phi[1] / rsz).floor() as i64 {
                 for rx in (plo[0] / rsz).floor() as i64..=(phi[0] / rsz).floor() as i64 {
                     let region = maps.region(1, rx, rz);
-                    for (gx, gz) in (0..r).flat_map(|j| (0..r).map(move |i| (rx * r + i, rz * r + j))) {
+                    for (gx, gz) in
+                        (0..r).flat_map(|j| (0..r).map(move |i| (rx * r + i, rz * r + j)))
+                    {
                         let Some(n) = region.node(gx, gz) else {
                             continue;
                         };
-                        let inside = n.x >= plo[0] && n.x <= phi[0] && n.z >= plo[1] && n.z <= phi[1];
+                        let inside =
+                            n.x >= plo[0] && n.x <= phi[0] && n.z >= plo[1] && n.z <= phi[1];
                         assert!(
                             !inside || (n.basin == 0 && n.flags & (flag::SINK | flag::SEA) == 0),
                             "a basin, lake or sea node under the lifted land at {} {}",
@@ -328,11 +350,16 @@ fn how_many_with_other_numbers() {
             }
         }
     }
-    println!("canyons per 64 x 64 km over {land:.1} cells of land, by the least area and the chances");
+    println!(
+        "canyons per 64 x 64 km over {land:.1} cells of land, by the least area and the chances"
+    );
     println!("| least area, km2 | 1, 1 | 1, 0.8 | 0.9, 0.7 | 0.9, 0.6 |");
     println!("|---|---|---|---|---|");
     for (i, a) in km2.iter().enumerate() {
         let f = found[i].map(|n| n as f64 / land);
-        println!("| {a} | {:.2} | {:.2} | {:.2} | {:.2} |", f[0], f[1], f[2], f[3]);
+        println!(
+            "| {a} | {:.2} | {:.2} | {:.2} | {:.2} |",
+            f[0], f[1], f[2], f[3]
+        );
     }
 }
