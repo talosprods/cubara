@@ -1,0 +1,715 @@
+//! Giant canyons (`docs/PHASE3_ARCHITECTURE.md` §12.21, the owner's decision of
+//! 2026-12-16): **where they go**, the first part of a canyon's record.
+//!
+//! A canyon is the land lifted round a stretch of a large river while the river
+//! keeps its level (§12.21.1). This module decides, for every cell of 64 km,
+//! which stretches get one ([`plan_cell`]), and how far the land is lifted round
+//! each: `P`, 1 within `half` of the stretch and falling smoothly to 0 over
+//! [`FRONT`] beyond, kept on a lattice of [`P_STEP`] blocks ([`Canyon::lift_at`]).
+//! The walls, the side canyons, the bounds and the far terrain are the later
+//! pull requests of §12.21.11; nothing in the game asks for a canyon yet.
+//!
+//! **Pure.** A cell's canyons are a function of the seed and the cell alone: the
+//! map-level-1 lines and nodes in it, the land field and the ranges. What
+//! [`Canyons`] remembers is an accelerator (§3): with nothing remembered every
+//! answer is the same.
+//!
+//! **Floats** with `+ - * /`, `sqrt` and `floor` only, as in the maps (Rule 1);
+//! every choice is the maps' hash of a salt and an integer place, and the lift
+//! is an integer (1/256 block).
+//!
+//! Every number below is chosen, not derived. The ones that decide the look are
+//! marked PROVISIONAL: how many canyons, how deep, how wide is the owner's
+//! (§12.21.12).
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use crate::worldgen::hydro::{segment_distance, Hydro, Near};
+use crate::worldgen::map::cache::RegionKey;
+use crate::worldgen::map::ground::Made;
+use crate::worldgen::map::hashing::{hash, hi01, lo01};
+use crate::worldgen::map::maps::Maps;
+use crate::worldgen::map::node::{flag, wet_state, DX, DZ};
+use crate::worldgen::map::rivers::RiverNode;
+use crate::worldgen::map::steepness::Steepness;
+use crate::worldgen::map::{REGION_NODES, SPACING};
+
+#[cfg(test)]
+mod tests;
+
+/// A cell, blocks a side: 64 km, a quarter of a map-level-1 region, so a cell's
+/// canyons are made from one region's nodes. Chosen, not derived.
+pub const CELL: i64 = 65_536;
+
+/// The lattice `P` is kept on, blocks. `P` changes over [`FRONT`] blocks, so
+/// twelve lattice cells cross the front. Chosen, not derived.
+pub const P_STEP: i32 = 128;
+
+/// How far beyond `half` the lifted land falls to the land round it, blocks: a
+/// long rise from outside. PROVISIONAL (a look).
+pub const FRONT: f64 = 1_500.0;
+
+/// The least distance from a canyon's lifted land to any coast, blocks.
+/// Chosen, not derived.
+pub const COAST: f64 = 3_000.0;
+
+/// How far apart the land field, the ranges and the plateau rings are sampled
+/// when a candidate is checked, blocks. Chosen, not derived:
+/// `the_conditions_hold_between_the_samples_too` checks four times finer.
+pub const CHECK_STEP: f64 = 1_000.0;
+
+/// The least area a river drains where its stretch starts, in cells of
+/// 32 x 32 blocks (976.5625 a square kilometre): the trunk rivers and the large
+/// main valleys. Chosen, not derived.
+pub const A_TRUNK: i64 = 2_000 * 977;
+
+/// The chances that a cell keeps its best candidate, and then the best one that
+/// does not overlap it. PROVISIONAL: how many canyons is the owner's; the aim is
+/// 1 to 2 per 64 x 64 km of land on average (`canyons_are_rare_and_large`).
+pub const KEEP: [f64; 2] = [0.9, 0.6];
+
+/// How much of a candidate's score each map-level-1 line that joins it from
+/// outside the lifted land costs: `score = area * JOIN / (JOIN + joins)`. Each
+/// such line is a side canyon as deep as the canyon itself (§12.21.2). Chosen,
+/// not derived.
+pub const JOIN: i64 = 4;
+
+/// The two kinds (§12.21.3): deep and narrow, or wide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Narrow,
+    Wide,
+}
+
+/// The share of the wide kind. PROVISIONAL (the owner's: "soms echt diep, maar
+/// soms ook erg breed").
+pub const WIDE_SHARE: f64 = 0.5;
+
+/// What a kind's numbers are drawn from, each evenly between its two ends.
+/// PROVISIONAL, all of them (§12.21.3).
+#[derive(Clone, Copy, Debug)]
+pub struct KindRange {
+    /// How far the land is lifted, blocks.
+    pub lift: (f64, f64),
+    /// The wall's mean rise a block, over the rock's stack.
+    pub steep: (f64, f64),
+    /// The floor's half width beside the trunk, blocks (at least the river's own).
+    pub floor: (f64, f64),
+}
+
+/// The deep and narrow kind.
+pub const NARROW: KindRange = KindRange {
+    lift: (300.0, 450.0),
+    steep: (3.0, 4.0),
+    floor: (8.0, 20.0),
+};
+
+/// The wide kind.
+pub const WIDE: KindRange = KindRange {
+    lift: (200.0, 350.0),
+    steep: (0.5, 1.0),
+    floor: (40.0, 100.0),
+};
+
+/// How far from the stretch `P` stays 1, blocks: between these. PROVISIONAL.
+pub const HALF: (f64, f64) = (2_500.0, 4_000.0);
+
+/// How many map-level-1 nodes a stretch runs down (2,048 blocks apart: 8 to 16 km).
+/// PROVISIONAL.
+pub const NODES: (usize, usize) = (4, 8);
+
+/// The least rise a block the rock's stack gives a wall of steepness 1: its
+/// softest layer (`H >= 0.45`, §12.15). How far a wall can reach follows from it.
+const SOFTEST: f64 = 0.45;
+
+/// The salts of a canyon's choices (the maps' hash, §12.12).
+const SALT_KIND: u64 = 2_101;
+const SALT_SIZE: u64 = 2_102;
+const SALT_SHAPE: u64 = 2_103;
+const SALT_KEEP: u64 = 2_104;
+
+/// One canyon, as far as part 1 of its record holds it (§12.21.4).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Canyon {
+    pub kind: Kind,
+    /// How far the land is lifted where `P` is 1, 1/256 block.
+    pub lift: i32,
+    /// The wall's mean rise a block, over the rock's stack.
+    pub steep: f64,
+    /// The floor's half width beside the trunk, blocks.
+    pub floor: f64,
+    /// `P` is 1 within this many blocks of the stretch.
+    pub half: f64,
+    /// The map-level-1 node the stretch starts at, in node indices.
+    pub start: (i64, i64),
+    /// How many nodes the stretch runs down from it.
+    pub nodes: usize,
+    /// The stretch: the river's map-level-1 line, upstream first.
+    pub stretch: Vec<[f64; 2]>,
+    /// The area the river drains where the stretch ends, in cells of 32 x 32
+    /// blocks.
+    pub area: i64,
+    /// The map-level-1 lines that join the stretch from outside the lifted land.
+    pub joins: u32,
+    /// `P` on its lattice.
+    field: PField,
+}
+
+/// `P` on the lattice of [`P_STEP`]: 0 to 65,535 for 0 to 1, from the corner
+/// `(x0, z0)` (a multiple of `P_STEP`), `w` across and `h` down.
+#[derive(Clone, Debug, PartialEq)]
+struct PField {
+    x0: i32,
+    z0: i32,
+    w: usize,
+    h: usize,
+    p: Vec<u16>,
+}
+
+/// The canyons of one cell: none, one or two.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CellPlan {
+    pub cell: (i64, i64),
+    pub canyons: Vec<Canyon>,
+}
+
+impl Canyon {
+    /// How far the land is lifted at a column by `P` alone, 1/256 block: the
+    /// lift times `P` mixed from the four lattice points round the column, in
+    /// integers (`floor`). Zero outside the lattice.
+    pub fn lift_at(&self, x: i32, z: i32) -> i32 {
+        let f = &self.field;
+        let (dx, dz) = (x - f.x0, z - f.z0);
+        if dx < 0 || dz < 0 {
+            return 0;
+        }
+        let (i, j) = ((dx / P_STEP) as usize, (dz / P_STEP) as usize);
+        if i + 1 >= f.w || j + 1 >= f.h {
+            return 0;
+        }
+        let (fx, fz) = (i64::from(dx % P_STEP), i64::from(dz % P_STEP));
+        let s = i64::from(P_STEP);
+        let k = j * f.w + i;
+        let p = |k: usize| i64::from(f.p[k]);
+        let mixed = p(k) * (s - fx) * (s - fz)
+            + p(k + 1) * fx * (s - fz)
+            + p(k + f.w) * (s - fx) * fz
+            + p(k + f.w + 1) * fx * fz;
+        (i64::from(self.lift) * mixed / (65_535 * s * s)) as i32
+    }
+
+    /// The rectangle `P` is kept over, `[min x, min z]` and `[max x, max z]`
+    /// (blocks, inclusive): outside it `P` is 0.
+    pub fn lifted_area(&self) -> ([i32; 2], [i32; 2]) {
+        let f = &self.field;
+        (
+            [f.x0, f.z0],
+            [
+                f.x0 + (f.w as i32 - 1) * P_STEP,
+                f.z0 + (f.h as i32 - 1) * P_STEP,
+            ],
+        )
+    }
+
+    /// How far from its line a wall can reach at the full lift, blocks: the
+    /// floor and the climb through the softest rock.
+    pub fn wall_reach(&self) -> f64 {
+        wall_reach(self.lift as f64 / 256.0, self.steep, self.floor)
+    }
+
+    /// The rectangle everything of the canyon lies in: where `P > 0`, its walls'
+    /// reach beyond that, and one map-level-1 node spacing more (§12.21.3).
+    pub fn bounds(&self) -> ([f64; 2], [f64; 2]) {
+        let (lo, hi) = aabb(&self.stretch);
+        let r = self.half + FRONT + self.wall_reach() + SPACING[1];
+        ([lo[0] - r, lo[1] - r], [hi[0] + r, hi[1] + r])
+    }
+
+    /// The distance from `(x, z)` to the stretch, blocks.
+    pub fn distance(&self, x: f64, z: f64) -> f64 {
+        polyline_distance(&self.stretch, [x, z], f64::MAX)
+    }
+}
+
+/// [`Canyon::wall_reach`] from the numbers.
+fn wall_reach(lift: f64, steep: f64, floor: f64) -> f64 {
+    floor + lift / (SOFTEST * steep)
+}
+
+/// `[min x, min z]` and `[max x, max z]` of points.
+fn aabb(pts: &[[f64; 2]]) -> ([f64; 2], [f64; 2]) {
+    pts.iter().fold(
+        ([f64::MAX, f64::MAX], [f64::MIN, f64::MIN]),
+        |(lo, hi), p| {
+            (
+                [lo[0].min(p[0]), lo[1].min(p[1])],
+                [hi[0].max(p[0]), hi[1].max(p[1])],
+            )
+        },
+    )
+}
+
+/// The distance from `c` to the polyline `pts`, or something at least `stop`
+/// once it is known to be at least that (the caller only asks whether it is
+/// under `stop`). The polyline is walked in runs of [`RUN`] segments, and a run
+/// whose box is farther than the best found so far is passed.
+fn polyline_distance(pts: &[[f64; 2]], c: [f64; 2], stop: f64) -> f64 {
+    const RUN: usize = 16;
+    let mut best = stop;
+    let mut i = 0;
+    while i + 1 < pts.len() {
+        let end = (i + RUN).min(pts.len() - 1);
+        let (lo, hi) = aabb(&pts[i..=end]);
+        let gx = (lo[0] - c[0]).max(c[0] - hi[0]).max(0.0);
+        let gz = (lo[1] - c[1]).max(c[1] - hi[1]).max(0.0);
+        if gx * gx + gz * gz < best * best {
+            for w in pts[i..=end].windows(2) {
+                best = best.min(segment_distance(c, w[0], w[1]));
+            }
+        }
+        i = end;
+    }
+    best
+}
+
+/// `t * t * (3 - 2 t)` for `t` clamped to `0..1`.
+fn smoothstep(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// `a + (b - a) * t`.
+fn lerp((a, b): (f64, f64), t: f64) -> f64 {
+    a + (b - a) * t
+}
+
+/// The cell `(x, z)` (blocks) lies in.
+pub fn cell_of(x: i64, z: i64) -> (i64, i64) {
+    (x.div_euclid(CELL), z.div_euclid(CELL))
+}
+
+/// The map-level-1 river nodes a decision reads: the lists of the regions it
+/// has met, kept for the decision.
+struct Nodes<'a> {
+    maps: &'a Maps,
+    held: Vec<(RegionKey, Arc<Made>)>,
+}
+
+impl Nodes<'_> {
+    fn made(&mut self, rx: i64, rz: i64) -> Arc<Made> {
+        let key = RegionKey::new(1, rx, rz);
+        if let Some((_, m)) = self.held.iter().find(|(k, _)| *k == key) {
+            return m.clone();
+        }
+        let m = self.maps.made(key);
+        self.held.push((key, m.clone()));
+        m
+    }
+
+    /// The river node at node indices `(gx, gz)` of map level 1, if it is listed
+    /// and carries water or a dry bed.
+    fn get(&mut self, gx: i64, gz: i64) -> Option<RiverNode> {
+        let r = REGION_NODES as i64;
+        let (rx, rz) = (gx.div_euclid(r), gz.div_euclid(r));
+        let made = self.made(rx, rz);
+        made.water
+            .get((gx - rx * r) as i16, (gz - rz * r) as i16)
+            .filter(|n| n.state != wet_state::NEVER)
+            .copied()
+    }
+
+    /// Where node `(gx, gz)` is, blocks.
+    fn position(n: &RiverNode, gx: i64, gz: i64) -> [f64; 2] {
+        let r = REGION_NODES as i64;
+        let rsz = r as f64 * SPACING[1];
+        [
+            gx.div_euclid(r) as f64 * rsz + n.x as f64 / 256.0,
+            gz.div_euclid(r) as f64 * rsz + n.z as f64 / 256.0,
+        ]
+    }
+}
+
+/// A candidate: a stretch with its numbers, before the expensive checks.
+struct Candidate {
+    canyon: Canyon,
+    score: i64,
+}
+
+/// The canyons of cell `(ci, cj)`: a pure function of the seed and the cell
+/// (§12.21.3).
+///
+/// 1. **Candidates**: every wet map-level-1 node of the cell that drains at
+///    least [`A_TRUNK`] starts one, with its numbers drawn from its own hash
+///    (kind, lift, steepness, floor, `half`, how many nodes the stretch runs
+///    down). Its stretch is the river's line down that many nodes, and
+///    everything of the canyon ([`Canyon::bounds`]) must lie inside the cell.
+/// 2. **Score**: the area the river drains at the stretch's end, less a share
+///    for every line that joins it from outside the lifted land ([`JOIN`]).
+/// 3. **The checks**, in the order of the score, until a cell has what it
+///    keeps: no range and no plateau ring under the lifted land (range and ring
+///    weight 0), land at least [`COAST`] round it, no closed basin's node in it.
+/// 4. **At most two**: the best candidate that passes, kept with chance
+///    `KEEP[0]`; then the best one that passes and does not overlap it, kept
+///    with chance `KEEP[1]`.
+pub fn plan_cell(hydro: &Hydro, ci: i64, cj: i64) -> CellPlan {
+    let maps = hydro.maps().as_ref();
+    let seed = maps.seed();
+    let cell_lo = [(ci * CELL) as f64, (cj * CELL) as f64];
+    let cell_hi = [((ci + 1) * CELL) as f64, ((cj + 1) * CELL) as f64];
+    // The least any canyon keeps from the cell's edge: its lines lie this far in.
+    let inner = HALF.0 + FRONT + wall_reach(NARROW.lift.0, NARROW.steep.1, NARROW.floor.0)
+        + SPACING[1];
+    let (qlo, qhi) = (
+        [cell_lo[0] + inner, cell_lo[1] + inner],
+        [cell_hi[0] - inner, cell_hi[1] - inner],
+    );
+    let mut near = Near::default();
+    hydro.near_area_of_level(qlo, qhi, 1, &mut near);
+    // The lines of the query by the node they run into and the arm they come
+    // along.
+    let mut lines: BTreeMap<(i64, i64, u8), Vec<[f64; 2]>> = BTreeMap::new();
+    for (piece, pts) in near.pieces() {
+        lines.insert(
+            (piece.gx, piece.gz, piece.arm),
+            pts.iter().map(|p| [p.x, p.z]).collect(),
+        );
+    }
+    let mut nodes = Nodes {
+        maps,
+        held: Vec::new(),
+    };
+    let r = REGION_NODES as i64;
+    let (rx, rz) = (ci.div_euclid(2), cj.div_euclid(2));
+    let list = nodes.made(rx, rz).water.clone();
+    let mut candidates = Vec::new();
+    for n in &list.nodes {
+        let (gx, gz) = (rx * r + n.ix as i64, rz * r + n.iz as i64);
+        let at = Nodes::position(n, gx, gz);
+        if n.state != wet_state::WET
+            || n.area < A_TRUNK
+            || at[0] < qlo[0]
+            || at[0] >= qhi[0]
+            || at[1] < qlo[1]
+            || at[1] >= qhi[1]
+        {
+            continue;
+        }
+        if let Some(c) = candidate(seed, &mut nodes, &lines, (gx, gz), *n) {
+            let (lo, hi) = c.canyon.bounds();
+            if lo[0] >= cell_lo[0] && lo[1] >= cell_lo[1] && hi[0] < cell_hi[0] && hi[1] < cell_hi[1]
+            {
+                candidates.push(c);
+            }
+        }
+    }
+    candidates.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then(a.canyon.start.1.cmp(&b.canyon.start.1))
+            .then(a.canyon.start.0.cmp(&b.canyon.start.0))
+    });
+    let mut canyons: Vec<Canyon> = Vec::new();
+    let mut first: Option<([f64; 2], [f64; 2])> = None;
+    for (k, keep) in KEEP.iter().enumerate() {
+        let found = candidates.iter().position(|c| {
+            let b = c.canyon.bounds();
+            first.is_none_or(|f| !overlap(f, b)) && passes(maps, &c.canyon)
+        });
+        let Some(i) = found else {
+            break;
+        };
+        let c = candidates.remove(i);
+        if first.is_none() {
+            first = Some(c.canyon.bounds());
+        }
+        if lo01(hash(seed + SALT_KEEP + k as u64, ci, cj)) < *keep {
+            let mut canyon = c.canyon;
+            canyon.field = field(&canyon);
+            canyons.push(canyon);
+        }
+    }
+    CellPlan {
+        cell: (ci, cj),
+        canyons,
+    }
+}
+
+/// Whether two rectangles overlap.
+fn overlap(a: ([f64; 2], [f64; 2]), b: ([f64; 2], [f64; 2])) -> bool {
+    a.0[0] <= b.1[0] && b.0[0] <= a.1[0] && a.0[1] <= b.1[1] && b.0[1] <= a.1[1]
+}
+
+/// The candidate that starts at node `(gx, gz)`, if its river runs on for the
+/// whole stretch: its numbers, its stretch and its score. `P`'s lattice is made
+/// only for a canyon that is kept.
+fn candidate(
+    seed: u64,
+    nodes: &mut Nodes,
+    lines: &BTreeMap<(i64, i64, u8), Vec<[f64; 2]>>,
+    (gx, gz): (i64, i64),
+    n0: RiverNode,
+) -> Option<Candidate> {
+    let h = hash(seed + SALT_KIND, gx, gz);
+    let kind = if lo01(h) < WIDE_SHARE {
+        Kind::Wide
+    } else {
+        Kind::Narrow
+    };
+    let range = match kind {
+        Kind::Narrow => NARROW,
+        Kind::Wide => WIDE,
+    };
+    let lift = lerp(range.lift, hi01(h));
+    let h = hash(seed + SALT_SIZE, gx, gz);
+    let (steep, floor) = (lerp(range.steep, lo01(h)), lerp(range.floor, hi01(h)));
+    let h = hash(seed + SALT_SHAPE, gx, gz);
+    let half = lerp(HALF, lo01(h));
+    let count = NODES.0 + ((h >> 40) % (NODES.1 - NODES.0 + 1) as u64) as usize;
+    // Down the river, node by node: the line of each edge is the line of the
+    // node it runs into, along the arm it comes from.
+    let mut stretch: Vec<[f64; 2]> = Vec::new();
+    let mut path = vec![((gx, gz), n0)];
+    let (mut at, mut n) = ((gx, gz), n0);
+    for _ in 0..count {
+        if n.down >= 8 || n.flags & (flag::END | flag::SEA | flag::BAD) != 0 {
+            return None;
+        }
+        let next = (at.0 + DX[n.down as usize], at.1 + DZ[n.down as usize]);
+        let m = nodes.get(next.0, next.1)?;
+        if m.state != wet_state::WET {
+            return None;
+        }
+        let line = lines.get(&(next.0, next.1, (n.down + 4) & 7))?;
+        let skip = usize::from(!stretch.is_empty());
+        stretch.extend_from_slice(&line[skip..]);
+        path.push((next, m));
+        (at, n) = (next, m);
+    }
+    if stretch.len() < 2 {
+        return None;
+    }
+    let mut canyon = Canyon {
+        kind,
+        lift: (lift * 256.0 + 0.5).floor() as i32,
+        steep,
+        floor,
+        half,
+        start: (gx, gz),
+        nodes: count,
+        stretch,
+        area: n.area,
+        joins: 0,
+        field: PField {
+            x0: 0,
+            z0: 0,
+            w: 0,
+            h: 0,
+            p: Vec::new(),
+        },
+    };
+    canyon.joins = joins(nodes, &canyon, &path);
+    let score = canyon.area * JOIN / (JOIN + i64::from(canyon.joins));
+    Some(Candidate { canyon, score })
+}
+
+/// How many map-level-1 lines join the stretch from outside the lifted land:
+/// every arm into a node of the stretch other than the stretch's own, whose
+/// main stem reaches a place where `P` is 0 (§12.21.3). The stem of the first
+/// node is the river itself and does not count.
+fn joins(nodes: &mut Nodes, canyon: &Canyon, path: &[((i64, i64), RiverNode)]) -> u32 {
+    let reach = canyon.half + FRONT;
+    let mut count = 0;
+    for (k, &((gx, gz), n)) in path.iter().enumerate() {
+        for d in 0..8u8 {
+            let own = if k == 0 {
+                d == n.main_dir
+            } else {
+                let (px, pz) = path[k - 1].0;
+                (px, pz) == (gx + DX[d as usize], gz + DZ[d as usize])
+            };
+            if own {
+                continue;
+            }
+            let mut at = (gx + DX[d as usize], gz + DZ[d as usize]);
+            let Some(mut u) = nodes.get(at.0, at.1) else {
+                continue;
+            };
+            if u.down != (d + 4) & 7 || u.state != wet_state::WET {
+                continue;
+            }
+            // Up its main stem until it leaves the lifted land or starts.
+            for _ in 0..64 {
+                let p = Nodes::position(&u, at.0, at.1);
+                if canyon.distance(p[0], p[1]) > reach {
+                    count += 1;
+                    break;
+                }
+                if u.main_dir >= 8 {
+                    break;
+                }
+                let up = (at.0 + DX[u.main_dir as usize], at.1 + DZ[u.main_dir as usize]);
+                match nodes.get(up.0, up.1) {
+                    Some(v) => (at, u) = (up, v),
+                    None => break,
+                }
+            }
+        }
+    }
+    count
+}
+
+/// The checks of a candidate that need the land itself (§12.21.3): no range and
+/// no plateau ring under the lifted land, land at least [`COAST`] round it, and
+/// no node of a closed basin or of the sea in it.
+fn passes(maps: &Maps, canyon: &Canyon) -> bool {
+    let (lo, hi) = aabb(&canyon.stretch);
+    let r = canyon.half + FRONT;
+    let (plo, phi) = ([lo[0] - r, lo[1] - r], [hi[0] + r, hi[1] + r]);
+    // The map-level-1 nodes under the lifted land.
+    let sp = SPACING[1];
+    let rr = REGION_NODES as i64;
+    for gz in (plo[1] / sp).floor() as i64 - 1..=(phi[1] / sp).floor() as i64 + 1 {
+        for gx in (plo[0] / sp).floor() as i64 - 1..=(phi[0] / sp).floor() as i64 + 1 {
+            let (rx, rz) = (gx.div_euclid(rr), gz.div_euclid(rr));
+            let region = maps.region(1, rx, rz);
+            let Some(n) = region.node(gx, gz) else {
+                continue;
+            };
+            let inside = n.x >= plo[0] && n.x <= phi[0] && n.z >= plo[1] && n.z <= phi[1];
+            if inside && (n.basin != 0 || n.flags & (flag::SINK | flag::SEA) != 0) {
+                return false;
+            }
+        }
+    }
+    // The land, `COAST` round the lifted land.
+    let (llo, lhi) = ([plo[0] - COAST, plo[1] - COAST], [phi[0] + COAST, phi[1] + COAST]);
+    if !grid(llo, lhi).all(|[x, z]| maps.land_field(x, z).0 > 0.0) {
+        return false;
+    }
+    // No range and no plateau ring under it.
+    let steep = maps.steepness();
+    let near = steep.near(plo, phi);
+    grid(plo, phi).all(|[x, z]| {
+        steep.range_weight(&near, x, z) == 0.0 && steep.ring_weight(&near, x, z) == 0.0
+    })
+}
+
+/// The places `CHECK_STEP` apart over `[lo, hi]`, both edges included.
+fn grid(lo: [f64; 2], hi: [f64; 2]) -> impl Iterator<Item = [f64; 2]> {
+    let n = |a: f64, b: f64| ((b - a) / CHECK_STEP).floor() as usize + 1;
+    let (nx, nz) = (n(lo[0], hi[0]), n(lo[1], hi[1]));
+    (0..=nz).flat_map(move |j| {
+        (0..=nx).map(move |i| {
+            [
+                (lo[0] + i as f64 * CHECK_STEP).min(hi[0]),
+                (lo[1] + j as f64 * CHECK_STEP).min(hi[1]),
+            ]
+        })
+    })
+}
+
+/// `P` of a canyon on its lattice: over the stretch's box and `half + FRONT`
+/// round it, the lattice points from a multiple of [`P_STEP`] on.
+fn field(canyon: &Canyon) -> PField {
+    let (lo, hi) = aabb(&canyon.stretch);
+    let r = canyon.half + FRONT;
+    let s = f64::from(P_STEP);
+    let x0 = ((lo[0] - r) / s).floor() as i32 - 1;
+    let z0 = ((lo[1] - r) / s).floor() as i32 - 1;
+    let x1 = ((hi[0] + r) / s).floor() as i32 + 2;
+    let z1 = ((hi[1] + r) / s).floor() as i32 + 2;
+    let (w, h) = ((x1 - x0 + 1) as usize, (z1 - z0 + 1) as usize);
+    let mut p = Vec::with_capacity(w * h);
+    for j in 0..h {
+        for i in 0..w {
+            let c = [
+                f64::from((x0 + i as i32) * P_STEP),
+                f64::from((z0 + j as i32) * P_STEP),
+            ];
+            // Past `half + FRONT` `P` is 0 and nearer than `half` it is 1, so
+            // the distance is only wanted between the two.
+            let d = polyline_distance(&canyon.stretch, c, r).max(canyon.half);
+            let v = smoothstep((r - d) / FRONT);
+            p.push((v * 65_535.0 + 0.5).floor() as u16);
+        }
+    }
+    PField {
+        x0: x0 * P_STEP,
+        z0: z0 * P_STEP,
+        w,
+        h,
+        p,
+    }
+}
+
+/// The cells a [`Canyons`] keeps before it forgets the oldest. Chosen, not
+/// derived: the view's 262 km reach about 64 cells.
+const KEEP_CELLS: usize = 256;
+
+/// The canyons of one seed's maps, with the cells decided so far.
+///
+/// The cells are an accelerator behind a lock (§3): a cell is decided outside
+/// it, once, by the first that asks (the others wait for that one), and an
+/// answer is the same whether it was remembered or not.
+pub struct Canyons {
+    hydro: Hydro,
+    cells: Mutex<Cells>,
+}
+
+#[derive(Default)]
+struct Cells {
+    stamp: u64,
+    map: BTreeMap<(i64, i64), (u64, Arc<OnceLock<Arc<CellPlan>>>)>,
+}
+
+impl Canyons {
+    pub fn new(maps: Arc<Maps>) -> Self {
+        Self {
+            hydro: Hydro::new(maps),
+            cells: Mutex::new(Cells::default()),
+        }
+    }
+
+    pub fn maps(&self) -> &Arc<Maps> {
+        self.hydro.maps()
+    }
+
+    /// The canyons of cell `(ci, cj)`, decided if they are not yet.
+    pub fn cell(&self, ci: i64, cj: i64) -> Arc<CellPlan> {
+        let slot = {
+            let mut cells = self.cells.lock().expect("canyon cells");
+            cells.stamp += 1;
+            let stamp = cells.stamp;
+            if !cells.map.contains_key(&(ci, cj)) && cells.map.len() >= KEEP_CELLS {
+                let oldest = cells
+                    .map
+                    .iter()
+                    .min_by_key(|(_, (s, _))| *s)
+                    .map(|(k, _)| *k)
+                    .expect("full");
+                cells.map.remove(&oldest);
+            }
+            let entry = cells
+                .map
+                .entry((ci, cj))
+                .or_insert_with(|| (stamp, Arc::new(OnceLock::new())));
+            entry.0 = stamp;
+            entry.1.clone()
+        };
+        slot.get_or_init(|| Arc::new(plan_cell(&self.hydro, ci, cj)))
+            .clone()
+    }
+
+    /// How far `P` alone lifts the land at a column, 1/256 block: the lift of
+    /// the canyon of its cell whose lattice holds it (no two overlap), else 0.
+    pub fn lift_at(&self, x: i32, z: i32) -> i32 {
+        let (ci, cj) = cell_of(i64::from(x), i64::from(z));
+        self.cell(ci, cj)
+            .canyons
+            .iter()
+            .map(|c| c.lift_at(x, z))
+            .max()
+            .unwrap_or(0)
+    }
+}

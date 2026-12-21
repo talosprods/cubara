@@ -14,6 +14,7 @@ use cubara_voxel::{
 
 use crate::noise::fbm3;
 
+pub mod canyon;
 mod caves;
 pub mod climate;
 pub mod eyes;

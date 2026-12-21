@@ -252,6 +252,14 @@ impl Hydro {
         self.collect(min, max, None, (lod_level(q), q as f64 / 32.0), out);
     }
 
+    /// Every river line of map level `level` that touches the rectangle `[min,
+    /// max]` (blocks), however narrow, into `out` (cleared first): what a canyon
+    /// reads of the network it is made from (§12.21), where a far quad's
+    /// footprint has nothing to say.
+    pub fn near_area_of_level(&self, min: [f64; 2], max: [f64; 2], level: usize, out: &mut Near) {
+        self.collect(min, max, None, (level, 0.0), out);
+    }
+
     /// How far the nearest wet river line of map level 3 (the finest, which holds
     /// every river) is from `(x, z)`, in blocks, if one lies within `limit`: the
     /// distance to the line's middle, so 0 on the line. Looks in rings of growing
@@ -592,7 +600,7 @@ impl Hydro {
 }
 
 /// The distance from `c` to the segment `a b`.
-fn segment_distance(c: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+pub fn segment_distance(c: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
     let l2 = dx * dx + dz * dz;
     let t = if l2 > 0.0 {
