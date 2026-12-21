@@ -46,7 +46,7 @@ pub struct Lake {
     pub z: f64,
     pub r: f64,
     /// The direction its river comes from, a unit vector (the lake is longer
-    /// across it than along).
+    /// along it than across: 1.52 radii from the middle against 0.77, `sdf`).
     pub ux: f64,
     pub uz: f64,
     /// The height of the water, in 1/256 block: that of the lake's outlet.

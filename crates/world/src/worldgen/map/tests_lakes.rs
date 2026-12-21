@@ -3,8 +3,8 @@
 //! order strict, must not depend on the window, and must only lower the land.
 //!
 //! Switched off, the maps are bit for bit the maps of before: every existing pin
-//! (`PROTOTYPE_PINS`, the region pins) runs with `lakes: false` and passes
-//! unchanged.
+//! (the water's `WATER_PINS`, the region pins) runs with `lakes: false` and
+//! passes unchanged.
 
 use super::check::sites;
 use super::lakes::Lake;

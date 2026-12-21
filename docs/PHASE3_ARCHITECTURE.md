@@ -7801,7 +7801,8 @@ Still called by nothing in the game (part 3 switches `column` and the far terrai
    the fit reads, widened by `OVERSHOOT` (0.6) of their spread for the plane, and
    upward by what the finer levels can climb there (per node since the ranges,
    §12.14); a square with sea reaches down to -6,500. `OVERSHOOT` is chosen, not
-   derived to the worst case, and the test is the judge.
+   derived to the worst case, and the test is the judge. The low side is one 256th
+   lower still, for the floor of the fit over nodes of one height (§12.19, item 12).
 7. **Who makes regions.** No new thread pool (`threads.rs` shares the machine's
    threads): `wanted(eye, heading, reach)` lists the regions a view needs (coarse
    before fine, then nearest, then ahead), `make_next(&wanted)` makes the first one
@@ -8307,8 +8308,8 @@ its streams (the widths are the prototype's, PROVISIONAL).
 
 Behind a switch (`Maps::with_lakes`, `RegionBuilder::with_lakes`, `LineEnv::lakes`), off
 everywhere else: switched off the maps are not one bit different (the region pins,
-`PROTOTYPE_PINS` and the rest of `worldgen::map` run unchanged with it off: 46 tests with
-the lake tests). Not in this stretch: the query's lakes, basin levels (`blevel`), the
+the water pins (`WATER_PINS`) and the rest of `worldgen::map` run unchanged with it off:
+46 tests with the lake tests). Not in this stretch: the query's lakes, basin levels (`blevel`), the
 water of a lake. PROVISIONAL (the prototype's, owner question in #353): `LAKE_CHANCE`
 0.10 / 0.05 / 0.03 / 0, `LAKE_RADIUS` 0.09 to 0.22 of a spacing, the outline's wobble.
 
@@ -8438,10 +8439,15 @@ byte (the 11 old tests of `hydro::`, run unchanged). Basin levels
    (`a_wet_line_never_ends_on_dry_land_*`: sea level, a lake's shore (a block or less), the
    next line's start, or dried up). Injected: no carrying (both tests), no flow order
    (round the lake), no hand-over (`rain_makes_rivers`).
-   **The pin moves**: the water of 21 of the 23 regions of `PROTOTYPE_PINS` (the
+   **The pin moves**: the water of 21 of the 23 regions of the water pins (the
    prototype's water on the prototype's climate) is not the prototype's any more, by
-   design: it is not blessed here (old and new hashes in the pull request), the maps'
-   heights and the region pins are untouched. The test now lists every region that moved.
+   design; the maps' heights and the region pins are untouched. Blessed once, in the
+   pull request of this part, which lists the 21 old and new hashes: with `water.rs` as
+   it was before these rules (and nothing else changed) all 23 are the prototype's
+   again, so the rules are all that moved them; the two that kept theirs are of map
+   level 0, which has no line above it. The pins are `WATER_PINS` now
+   (`the_water_on_the_prototypes_climate_is_pinned`, the one test that sees the
+   hysteresis, §12.17), and the test lists every region that moved.
 6. **The outlet's water, the big lake of seed 1000** (radius 2,130 blocks, `lake_levels`
    picture). On level 3, 31 rivers enter it with 45,065 together (the largest 10,403,
    9,677, 6,995, 6,894), two leave: 50,330 and 1,207 (61,041 for the largest after the
@@ -8481,7 +8487,18 @@ byte (the 11 old tests of `hydro::`, run unchanged). Basin levels
 10. **Switching on** (`Maps::with_lakes` in the game, not done here): the heights of the
    maps move, by up to tens of blocks at 20 to 40 lake radii from a lake (§12.18, item 5),
    so the switch needs a new `WORLDGEN_VERSION` and new pins. The water already moved
-   with the lakes off (item 5).
+   with the lakes off (item 5). And the bound (`surface_bound`, item 12) covers the
+   maps' ground, not a lake's floor: `lake_ground` lies up to 40.5 blocks under the
+   water, and the nodes inside the largest lake of seed 1000 stand 2 blocks under it.
+   When #354 draws the floor into the columns (its decision 6), the bound's low side
+   has to take the lakes in before the switch, and a far patch's box its top: on that
+   lake the nodes stand at 28.6 blocks over the sea and the water at 30.5, and the box's
+   top (the highest node's block and 2 more, `far::maps_bound`) is at 30, half a block
+   under the water. Its bottom needs nothing: no lake holds water
+   under the sea (`no_lake_holds_water_under_the_sea`; `lake_top` draws water less than
+   a block over the sea at the sea's level, decision 12), so the box's `lowest_water`
+   (`SEA_LEVEL - 1`) holds for lakes. Closed basins with a level of their own (part 3)
+   must feed it if one can stand under the sea.
 11. **The water pinched after some joins** (found on the zoomed picture of the big lake's
    outlet: the river is 8 pixels wide, joins a thin line, and was 3 to 4 pixels wide for
    about 60 pixels before it widened again; now 8 along the whole stretch,
@@ -8505,6 +8522,56 @@ byte (the 11 old tests of `hydro::`, run unchanged). Basin levels
    (the worst 37,093 to 75, 677,075 to 100, 896,431 to 260), none after. Red when injected: the dip
    off (both join tests, the outlet test), no carrying (item 5), no flow order. The open level-2
    end of item 5 is closed too (the test asks for none now).
+12. **In the maps' world the game plays in** (the merge with #537, whose far
+   selection, sky test and stand-ins read the maps' bound, `Maps::surface_bound`).
+   `Maps::with_lakes` is the game's maps (`Maps::build`: the cache, the views, the
+   workers) with the switch on. Measured with the lakes on, over seeds 1000, 2000 and
+   the game's own (`maps_seed` of the default seed), round the places and round the
+   largest lakes of map levels 0 to 2 (`places_and_lakes`):
+   - **The bound** (`the_bound_holds_with_the_lakes_too`): 19 of 3,000 areas of seed
+     1000 had a ground one 256th under their bound, all inside its largest lake (map
+     level 0, radius 2,071 blocks, 0.17 to 0.22 radii inside the shore). There a finer
+     level's nodes are all of one height (it climbs across a parent's lake for
+     nothing, §12.18), so the bound has no spread to widen by, and the ground, the
+     floor of a plane fitted through those nodes, lands a hair under them:
+     `fit_plane`'s weights start at `1e-12`. The same areas without the lakes: none
+     outside. Fixed in the bound, not in the ground: `widen` takes its low side one
+     256th lower. No height moves; every bound is one 256th lower at the bottom,
+     which only makes what reads it keep more. Over lowland the bound's top over the
+     sampled top is 118 / 118 / 134 blocks with the lakes and 108 / 120 / 134 without
+     them (seeds 1000, 2000, the game's); the test asks for the 128 of
+     `surface_bound_holds` or what the same land without the lakes reaches. The 134
+     of the game's seed round these places is the land's: `surface_bound_holds`
+     keeps 128 over seeds 1000 to 3000 round the places alone.
+   - **The reach** (`the_lakes_need_no_more_reach_than_the_land_without_them`): the
+     lakes need no more `REACH` than the same regions without them: the same at five
+     of the six (seed, map level), lower at the sixth (seed 1000, map level 1: 0.536
+     against 0.544). The worst, 0.693 at map level 2 of seed 1000 in the region of its
+     largest lake, is the land's: the same column needs it without the lake. There
+     `REACH` (0.85) is 1.23 times what is needed, not the 1.25 that
+     `reach_covers_the_climb_of_the_finer_levels` keeps over the places alone (0.68),
+     and the bound still holds. `REACH` is not changed here.
+   - Seen red (injected defect, what caught it): the bound's low side as it was (the
+     19 areas above); a stretch inside a lake 20 times dearer instead of free (both new
+     tests: the bound 133 blocks over lowland against 108 without the lakes, `REACH`
+     9.573 against 0.693); the switch off in `Maps::with_lakes`
+     (`a_lake_is_one_record_from_every_question`, and both new tests by their count of
+     lakes, which the reach test was given for this: with the same maps on both sides
+     it could not tell); the switch on in every `Maps`, the game's included
+     (`a_lake_is_one_record_from_every_question`); `lake_top` without decision 12's
+     snap (`no_lake_holds_water_under_the_sea`, by its cases of the rule: no real lake
+     of its two seeds is under the sea).
+13. **How large the lakes are** (`the_lakes_sizes_measured`, ignored: a measurement for
+   the owner's question in #353). The lakes of map level 0 in the nine regions of that
+   level round the origin of seeds 1000, 2000 and the game's (226 to 267 a seed): the
+   longest chord through the middle 4.9 to 5.0 km at the median, 6.4 to 7.2 km at most,
+   39 to 49% longer than 5 km; the shortest 2.2 to 2.3 km at the median, 3.2 km at most.
+   The outline is in units of the radius on every level (longest chord at most 3.5
+   radii), so map level 1's lakes are an eighth of that and level 2's a 64th. Where a
+   lake sits does not read humidity: 2 to 4% of the level-0 lakes are dry (10 of 267,
+   9 of 226, 5 of 257), dry regions and wet ones have as many. `LAKE_RADIUS`, the shape
+   and the chances stay PROVISIONAL, the owner's.
+
 ### 12.20 Rivers in the blocks, as built (#354, first part: rivers only)
 
 What a player walks on beside a river. The rule is the prototype's (`worldmap.rs`

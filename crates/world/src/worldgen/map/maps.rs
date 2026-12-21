@@ -100,37 +100,46 @@ impl Maps {
     /// With the cache keeping `keep` regions of each map level before it evicts
     /// (a test uses small numbers so that eviction happens).
     pub fn with_keep(seed: u64, keep: [usize; LEVELS]) -> Arc<Self> {
-        Self::build(seed, Steep::new(seed), keep, REACH)
+        Self::build(seed, Steep::new(seed), keep, REACH, false)
     }
 
     /// With the share of a cell's spacing the finer levels may climb above a
     /// parent's line set to `reach` instead of [`REACH`]: `surface_bound_holds`
     /// measures how much is needed.
     pub fn with_reach(seed: u64, reach: f64) -> Arc<Self> {
-        Self::build(seed, Steep::new(seed), KEEP, reach)
+        Self::build(seed, Steep::new(seed), KEEP, reach, false)
     }
 
     /// The maps of a land with rock layers (§12.15), with the share of a cell's
     /// spacing the finer levels may climb set to `reach`.
     pub fn with_rock_reach(seed: u64, reach: f64) -> Arc<Self> {
-        Self::build(seed, Steep::new(seed).with_rock(), KEEP, reach)
+        Self::build(seed, Steep::new(seed).with_rock(), KEEP, reach, false)
     }
 
     /// The maps of a land whose rock has every layer of hardness 1: the proof that
     /// the rock's machinery adds nothing of its own.
     pub fn with_uniform_rock(seed: u64) -> Arc<Self> {
-        Self::build(seed, Steep::new(seed).with_uniform_rock(), KEEP, REACH)
+        Self::build(
+            seed,
+            Steep::new(seed).with_uniform_rock(),
+            KEEP,
+            REACH,
+            false,
+        )
     }
 
     /// The maps of a land with lakes (#353 part 2): the same seed, with the climb
     /// cheaper across them. Without them (every other constructor) not one bit
     /// differs.
     pub fn with_lakes(seed: u64) -> Arc<Self> {
-        let mut maps = Self::build(seed, Steep::new(seed), KEEP, REACH);
-        Arc::get_mut(&mut maps)
-            .expect("new maps are not shared")
-            .lakes = true;
-        maps
+        Self::with_lakes_reach(seed, REACH)
+    }
+
+    /// The maps of a land with lakes, with the share of a cell's spacing the finer
+    /// levels may climb set to `reach` (what `reach_covers_the_climb_of_the_finer_levels`
+    /// measures, with the lakes).
+    pub fn with_lakes_reach(seed: u64, reach: f64) -> Arc<Self> {
+        Self::build(seed, Steep::new(seed), KEEP, reach, true)
     }
 
     /// The maps of a land with rock layers.
@@ -139,7 +148,7 @@ impl Maps {
     }
 
     /// The one place the maps of a seed are put together.
-    fn build(seed: u64, steep: Steep, keep: [usize; LEVELS], reach: f64) -> Arc<Self> {
+    fn build(seed: u64, steep: Steep, keep: [usize; LEVELS], reach: f64, lakes: bool) -> Arc<Self> {
         Arc::new(Self {
             seed,
             steep,
@@ -151,7 +160,7 @@ impl Maps {
             fits: Fits::new(fits::KEEP),
             current: RwLock::new(None),
             reach,
-            lakes: false,
+            lakes,
         })
     }
 
@@ -1393,6 +1402,12 @@ impl Maps {
 }
 
 /// The bound from the nodes: widened for the plane and for the finer levels.
+///
+/// The low side is one 256th lower still. The ground is the floor of a plane
+/// fitted through the nodes ([`fit_plane`]), whose weights start at `1e-12`: over
+/// nodes of one height it lands a hair under them, and its floor one 256th under,
+/// where the spread is 0 and widens nothing. The land has no such area; the floor
+/// of a lake has (a finer level climbs across a parent's lake for nothing, §12.18).
 fn widen(level: usize, lo: i32, hi: i32, wet: bool, reach: f64) -> (i32, i32) {
     let spread = (hi - lo) as f64;
     let (low, high) = (
@@ -1404,7 +1419,7 @@ fn widen(level: usize, lo: i32, hi: i32, wet: bool, reach: f64) -> (i32, i32) {
     } else {
         low
     };
-    (low.floor() as i32, high.ceil() as i32)
+    (low.floor() as i32 - 1, high.ceil() as i32)
 }
 
 /// How far the fitted plane may lie outside the nodes it is fitted through, as a
