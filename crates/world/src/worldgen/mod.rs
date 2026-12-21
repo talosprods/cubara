@@ -2518,6 +2518,70 @@ pub(crate) mod tests {
         assert!(summits > 20, "only {summits} summits");
     }
 
+    /// **A far patch's generator answers a cell from the ground its quads are
+    /// drawn from** ([`lod`](WorldGen::lod)), not from a tile of the maps:
+    /// [`for_cell`](WorldGen::for_cell) leaves it as it is. Nothing asks one
+    /// for a cell today; this keeps the answer right if something does.
+    #[test]
+    fn a_far_patch_answers_a_cell_from_its_own_ground() {
+        let gen = WorldGen::new(DEFAULT_TEST_SEED);
+        // Ground with relief: at sea the far ground and the maps' are one.
+        let (cx, cz) = places::steep_place(&gen, 128, 40).expect("the seed has relief");
+        let (min, max) = ([cx - 512, cz - 512], [cx + 511, cz + 511]);
+        let mut apart = 0;
+        // Quads of 512 and wider read the coarser map levels, with their rise
+        // (`map::maps::lod_level`): narrower ones read the maps' own ground.
+        for q in [512, 1024, 2048] {
+            let patch = gen.lod(q, min, max);
+            for k in 0..60 {
+                let w = [2, 4, 8][k as usize % 3];
+                let (x0, z0) = (cx + (k * 37 % 90 - 45) * 8, cz + (k * 101 % 90 - 45) * 8);
+                let of = |x: i32, z: i32| patch.column_top(x, z);
+                let tops: Vec<i32> = (0..w * w).map(|i| of(x0 + i % w, z0 + i / w)).collect();
+                let [high, low] = [tops.iter().max(), tops.iter().min()].map(|v| *v.unwrap());
+                let ours = [
+                    patch.cell_top(x0, z0, w),
+                    patch.cell_envelope(x0, z0, w),
+                    patch.cell_floor(x0, z0, w),
+                ];
+                let want = [WorldGen::top_over(&of, x0, z0, w, w), high, low];
+                assert_eq!(ours, want, "quads of {q}, {w} wide at {x0}, {z0}");
+                apart += usize::from(of(x0, z0) != gen.column_top(x0, z0));
+            }
+        }
+        // Else the maps' ground would give the same answers, and this could
+        // not tell them apart.
+        assert!(
+            apart > 20,
+            "only {apart} cells where the far ground is not the maps'"
+        );
+    }
+
+    /// **A generator with a tile asks for a cell outside it as one with none
+    /// does**: it fits the cell's ground once and reads no single column of
+    /// the maps, whether the cell is far from the tile or over its edge.
+    #[test]
+    fn a_cell_outside_the_tile_is_fitted_once_too() {
+        let gen = WorldGen::new(DEFAULT_TEST_SEED);
+        let maps = gen.maps();
+        let tiled = gen.tiled([0, 0], [63, 63]);
+        for (x0, z0, w) in [(1000, 1000, 8), (-640, 96, 4), (60, 60, 8)] {
+            let before = maps.single_reads();
+            let ours = [
+                tiled.cell_top(x0, z0, w),
+                tiled.cell_envelope(x0, z0, w),
+                tiled.cell_floor(x0, z0, w),
+            ];
+            assert_eq!(maps.single_reads(), before, "{w} wide at {x0}, {z0}");
+            let plain = [
+                gen.cell_top(x0, z0, w),
+                gen.cell_envelope(x0, z0, w),
+                gen.cell_floor(x0, z0, w),
+            ];
+            assert_eq!(ours, plain, "{w} wide at {x0}, {z0}");
+        }
+    }
+
     /// The area a generator is tiled for is a speed, never a result: the same
     /// column has the same surface inside it, outside it and on no tile at all.
     #[test]
