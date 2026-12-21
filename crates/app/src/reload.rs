@@ -1476,6 +1476,52 @@ mod tests {
         assert_eq!(changed_pixels(&before, &before), 0);
     }
 
+    /// **A hole that starts over without a jump is found, and nothing
+    /// else is** ([`ReloadReport::hole_fell_back`], §9.30 rule 5): a hole
+    /// that grows, and one cut back with a box that moved on, let go of
+    /// nothing; a hole that starts over round a camera that walked out of
+    /// it -- the rule §9.30 measured and turned down -- does, in that frame.
+    #[test]
+    fn a_hole_that_starts_over_without_a_jump_is_found() {
+        let frame = |t: f32, hole: BlockBox, want: BlockBox| Row {
+            boxes: (hole, want),
+            ..row(t, [BandShare::default(); BANDS], 0)
+        };
+        let report = |rows: Vec<Row>| ReloadReport {
+            away: 1500.0,
+            rows,
+            settled: true,
+            end_differs: None,
+            frame_work: Vec::new(),
+        };
+        let want = ([-1024.0, -1024.0, -1024.0], [1024.0, 1024.0, 1024.0]);
+        // The box moves on by a coarsest node along x.
+        let moved = ([-896.0, -1024.0, -1024.0], [1152.0, 1024.0, 1024.0]);
+        let first = ([-32.0, -16.0, -32.0], [32.0, 16.0, 32.0]);
+        let grown = ([-96.0, -32.0, -64.0], [96.0, 48.0, 64.0]);
+        // Grown out to the box's side, then cut back with the box.
+        let wide = ([-1024.0, -32.0, -64.0], [96.0, 48.0, 64.0]);
+        let cut = ([-896.0, -32.0, -64.0], [96.0, 48.0, 64.0]);
+        let kept = report(vec![
+            frame(0.0, first, want),
+            frame(0.1, first, want),
+            frame(0.2, grown, want),
+            frame(0.3, wide, want),
+            frame(0.4, cut, moved),
+            frame(0.5, moved, moved),
+        ]);
+        assert_eq!(kept.hole_fell_back(), Vec::<f32>::new());
+        // Started over round the camera, 96 blocks on along x.
+        let over = ([64.0, -16.0, -32.0], [128.0, 16.0, 32.0]);
+        let restarted = report(vec![
+            frame(0.0, first, want),
+            frame(0.1, grown, want),
+            frame(0.2, over, want),
+            frame(0.3, over, want),
+        ]);
+        assert_eq!(restarted.hole_fell_back(), vec![0.2]);
+    }
+
     /// **The report's overlap and last step** ([`ReloadReport::overlap_frames`],
     /// [`ReloadReport::last_step`]): the frames with any pixel of overlap,
     /// those of them after the box had opened, the most pixels and the
