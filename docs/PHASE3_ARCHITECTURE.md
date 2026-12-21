@@ -8575,6 +8575,28 @@ drawn nor carved at that width. Far quads wider than 16 still read the uncarved 
 frozen) has no river: its columns, its cells and its bounds are the old land's whole,
 so the pictures on it do not move with the rivers.
 
+**A column asked alone** (no tile: the physics' `World::is_solid_at`, a raycast, the trees
+round a block, `World::column`) reads the lines of the 64-block square that holds it, and
+the generator's scratch keeps the last 16 squares (`WorldGen::lone_rivers`), so the blocks
+round a player ask the lines once a square, not once a column. A column is the same read
+from any area that holds it (`a_lone_column_is_the_one_its_own_lines_give`: to the bit,
+against the lines asked for the column alone). Before, a lone column asked the lines over
+529 blocks across for itself, and one `is_solid_at` asks several (its own column, the four
+beside it, the trees of the nine chunk columns round it).
+
+**Where the tests stand** (`worldgen/places.rs`): the places are found on the land before
+the rivers (`WorldGen::plane_height`, the maps' plane), not on the carved ground. Over the
+carved ground a gorge's 5-block wall at (-7648, 6304) had become the rock world's first
+cliff (relief 32; the riser test counted 245 faces there against the 1,000 it needs), and
+the search took 294 s in release against 8.5 s over the plane, since every column it asks
+reads the lines of its own square. Over the plane the places are main's; a test reads the
+real ground at the place it is given. A pit, an eye's height and a river's place still read
+the real columns. On that land `a_coarse_riser_is_made_of_level_0s_faces` holds, with one
+row it no longer asks: a row level 0 seals (a cave kept shut against water beside it, as
+under a river's bank where a cave runs deeper than the river's own seal) is ground the cave
+did not carve and wears its inside at that depth, as level 0's sealed blocks do, not one of
+the riser's layers.
+
 **Bounds and the seal.** `HIGHEST_WATER` is gone: `water_bound()` is the sea, or the highest
 wet segment a tile keeps (`i32::MAX` for a generator with no tile). No cave opens into a
 wet column, its bed or a column beside it, from the bed down `RIVER_SEAL` (4) blocks;
@@ -8596,14 +8618,20 @@ no memo, steepness or climbs; the column memo exists only for areas up to `MEMO_
 columns a side; the climbs of the 32-block cells are made when first asked, from a 128-block
 grid of the segments; a river's coarse cell reads its 32-block cell's own segment list;
 `Covered` keeps its water as `i16` and its flow as `u8`; and the rule above (winners at the
-corners of an 8-block square). Measured on the merged head (release, medians of 15 to 30
-runs, `river_cost` example, the same places each time):
+corners of an 8-block square). Measured on the merged head, 2026-12-21 (release, the
+`river_cost` example, medians of 15 runs, the same places each time; a busy machine, other
+sessions were building):
 
-| | dry | beside a brook | times dry |
-|---|---|---|---|
-| far patch q4 | 5.07 ms | 20.9 ms | 4.1 |
-| far patch q8 | 9.76 ms | 50.3 ms | 5.1 |
-| far patch q16 | 18.03 ms | 71.0 ms | 3.9 |
+| | dry (the open sea) | beside a brook | over a wide river | brook / dry | wide / dry |
+|---|---|---|---|---|---|
+| far patch q4 | 5.07 ms | 21.2 ms | 23.3 ms | 4.2 | 4.6 |
+| far patch q8 | 9.91 ms | 50.6 ms | 44.2 ms | 5.1 | 4.5 |
+| far patch q16 | 18.1 ms | 71.3 ms | 77.5 ms | 3.9 | 4.3 |
+
+The places: (5440, 6080), the open sea, no line within 264 blocks; (924, 120), 39 line
+pieces within 264 blocks; (1862, -962), on the bank of the stretch of a river 6 blocks
+across nearest the origin, 24 pieces. The run before the merge of #537 gave 5.07 / 9.76 /
+18.03 and 20.9 / 50.3 / 71.0 ms at the first two.
 
 Before the rule above, with every segment pulling every column, the brook's patches took
 186 / 564 / 343 ms (of the same dry 5 / 10 / 18), and 100 / 232 / 307 ms after the exact
@@ -8611,13 +8639,29 @@ passes over the list that came first (27 to 107 segments a column each); the fir
 of all took 933 / 3,963 / 2,459 ms. `build_node` dry on the merged head: L3 2.47 ms (200
 nodes of a list of dry ones), L0 0.016 ms; the base commit before the merge measured 5.14 and
 0.34 ms, but it is another head (it has not the far patches' column memo), so the two are not
-a delta of the rivers. A wide river's patch was not measured on the merged head (the place
-that held one before the merge has no line in reach now); the wide tile's 0.5 ms and the
-2,539 s test were not timed again. What is left of a brook patch is the winners at the lattice
+a delta of the rivers. The wide tile's 0.5 ms and the 2,539 s test were not timed again.
+What is left of a brook patch is the winners at the lattice
 points (some 16,600 for a patch of 1,024, two searches each where the corners disagree) and
 the channel and bank reads; the target of three times a dry patch is not met at q8.
 The prototype's small detail noise (27 and 11 blocks) is not applied: the engine's ground
 has none anywhere. That is the owner's to judge.
+
+A column asked alone (the example's `LONE`: 1,024 columns of the 64 x 64 round each place,
+on a generator of its own): beside the brook 98 us a column when it asked the lines for
+itself, 1.8 us the first time and 0.40 after with the kept squares; over the wide river 70,
+1.7 and 0.35; at sea 0.7 either way. A block asked alone with the trees round it (`SOLID`,
+`World::is_solid_at`, the physics' own question, 512 blocks round the ground): with the
+kept squares, 3.95 us beside the brook, 0.65 over the wide river, 2.8 at sea.
+
+**The issue's column budget is not met.** `--bench worldgen` times `WorldGen::column` at
+random over the 32 km square round the origin, and #354 allows four times the #349
+baseline (0.09 us on the quiet M3). A column on land with no tile reads the lines of its
+square, and random columns each fall in a square of their own: the bench's own draw in the
+example (`RANDOM`, 200 of its batches of 100) gives 35.8 us a column. The
+game asks a column alone only round a player, where the squares hold (above); every chunk,
+node and patch reads a tile. Levers not taken here: a coarse record of where lines run, so
+that a column out of every line's reach (256 blocks) skips the query; a cheaper query for a
+single column. The `--bench worldgen` row is the lead's, pending.
 
 **Far quads wider than 16 still lack** (the list for #355): the bed and banks (they read the
 plain ground, no climb, no channel); the river's width and its water (a river is drawn at
@@ -8638,7 +8682,8 @@ river in reach until then: `a_wet_quad_carries_the_column_records_level`,
 `a_cave_cell_by_a_river_is_sealed_to_the_depth_and_no_further`,
 `a_tree_is_refused_on_a_river_column_that_would_otherwise_bear_one`,
 `no_trunk_stands_in_a_river_or_its_bed`, `no_cave_opens_into_a_river_or_beside_it`,
-`the_winner_at_a_lattice_point_is_the_full_one_to_the_bit`,
+`a_river_column_is_wet_by_the_single_column_path`, `a_lone_column_is_the_one_its_own_lines_give`,
+`the_test_land_has_no_river`, `the_winner_at_a_lattice_point_is_the_full_one_to_the_bit`,
 `the_lattice_changes_the_ground_by_little` (these two replace the pruned-climb test of the
 first version) and the unit tests of `river_ground.rs`.
 
