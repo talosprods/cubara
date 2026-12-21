@@ -8690,9 +8690,11 @@ cliff (relief 32; the riser test counted 245 faces there against the 1,000 it ne
 the search took 294 s in release against 8.5 s over the plane, since every column it asks
 reads the lines of its own square. Over the plane the places are main's; a test reads the
 real ground at the place it is given. A pit, an eye's height and a river's place still read
-the real columns. `maps_mountains` is the one golden of the game's world the rivers move (21% of
-its pixels): the same summit and eye column as before, the eye's ground carved
-(43 pieces of line within 264 blocks), re-blessed with the rivers. On that land
+the real columns. `maps_mountains` is the one golden of the game's world CI runs that the
+rivers move (21% of its pixels): the same summit and eye column as before, the eye's ground
+carved (43 pieces of line within 264 blocks), re-blessed with the rivers. The two `fog_edge`
+goldens, run by hand only, move too (1.29% and 1.28%, all at the far hill's foot, where a
+brook's water now shows and its banks stand lower), re-blessed with them. On that land
 `a_coarse_riser_is_made_of_level_0s_faces` holds, with one row it no longer asks: a row level 0 seals (a cave kept shut against water beside it, as
 under a river's bank where a cave runs deeper than the river's own seal) is ground the cave
 did not carve and wears its inside at that depth, as level 0's sealed blocks do, not one of
