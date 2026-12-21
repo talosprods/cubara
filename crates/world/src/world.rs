@@ -1331,12 +1331,13 @@ mod tests {
     fn water_is_the_same_in_any_chunk_order() {
         let blocks = layered_blocks();
         let seed = 0x5EA5;
-        // Nodes of every level around the first columns under the sea.
+        // Nodes of every level around the first columns under the sea (not a
+        // river's: its water stands over the sea, in a strip a few blocks wide).
         let probe = World::with_seed(seed);
         let (cx, cz) = probe.worldgen.shore_chunk();
         let (x, z) = (0..4000)
             .map(|k| (cx * 16 - 256 + k % 64 * 8, cz * 16 - 256 + k / 64 * 8))
-            .find(|&(x, z)| probe.column(x, z).water_top.is_some())
+            .find(|&(x, z)| probe.column(x, z).surface < crate::SEA_LEVEL)
             .expect("the sea within 256 blocks of the shore");
         let at = ChunkCoord::from_block(x, crate::SEA_LEVEL, z);
         let mut keys = Vec::new();

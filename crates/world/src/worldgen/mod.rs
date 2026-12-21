@@ -3638,12 +3638,17 @@ pub(crate) mod tests {
     /// the cell's top face can stand over or under. Held on every tree of
     /// sixteen node columns a level, and each level must show trees for
     /// which the two differ, or the test could not tell them apart.
+    ///
+    /// **A river's cell** stands a block under the river's water, whatever
+    /// mean its columns have (§12.20, `river_cell`): a tree on the bank
+    /// whose cell that is stands on it, in the water the cell draws, as a
+    /// tree on the shore does in a cell the sea covers.
     #[test]
     fn a_tree_stands_on_the_top_of_the_cell_that_draws_its_ground() {
         let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let blocks = tree_blocks();
         for level in 1..=3u32 {
-            let (mut trees, mut lifted) = (0, 0);
+            let (mut trees, mut lifted, mut in_a_rivers_cell) = (0, 0, 0);
             // The nodes round the mountain found by rule (`places::mountain`):
             // trees on slopes are the ones the two tops differ for.
             let (mx, mz) = places::mountain(&gen);
@@ -3656,6 +3661,13 @@ pub(crate) mod tests {
                     for t in gen.node_trees(node, blocks) {
                         let (cx, cz) = (t.x.div_euclid(w) * w, t.z.div_euclid(w) * w);
                         let (top, _, _, _) = top_by_hand(&|x, z| gen.column_top(x, z), cx, cz, w);
+                        let top = match gen.river_cell(cx, cz, w) {
+                            Some(water) => {
+                                in_a_rivers_cell += 1;
+                                top.min(water - 1)
+                            }
+                            None => top,
+                        };
                         assert_eq!(
                             t.base,
                             top + 1,
@@ -3670,6 +3682,7 @@ pub(crate) mod tests {
                     }
                 }
             }
+            println!("level {level}: {trees} trees, {lifted} lifted, {in_a_rivers_cell} in a river's cell");
             assert!(
                 trees >= 8 && lifted >= 2,
                 "level {level}: {trees} trees, {lifted} of them on a cell top that is not their own column's"
@@ -6270,11 +6283,16 @@ pub(crate) mod tests {
 
     /// Issue #340's first done-when: every column whose ground is below sea
     /// level holds water from its surface up to sea level and air above, and
-    /// no other column holds water above its surface.
+    /// no other column holds water above its surface -- **but a river's**
+    /// (#354): a column on a river's water (it has a flow) holds that water
+    /// over its bed, above the sea, water to its top and air over it. Where
+    /// a river is wet is the river tests' (`a_river_column_is_wet_by_the_single_column_path`
+    /// and the others of §12.20); here, that no column without a flow holds
+    /// water but the sea's.
     #[test]
     fn water_fills_every_column_below_sea_level() {
         let blocks = test_blocks();
-        let (mut wet, mut dry) = (0u32, 0u32);
+        let (mut wet, mut dry, mut rivers) = (0u32, 0u32, 0u32);
         for seed in WATER_SEEDS {
             let gen = WorldGen::new(seed);
             // Round a coast, found by rule (the sea is a continent's, so the
@@ -6286,12 +6304,31 @@ pub(crate) mod tests {
                 let column = gen.column(x, z);
                 let surface = gen.surface_height(x, z);
                 assert_eq!(column.surface, surface);
+                let at = |y: i32| gen.block_at(x, y, z, blocks);
+                if column.flow != 0 {
+                    let top = column
+                        .water_top
+                        .expect("a column with a flow holds a river's water");
+                    assert!(
+                        top > surface && top >= SEA_LEVEL,
+                        "seed {seed} ({x}, {z}): a river's water at {top} over its bed at {surface}"
+                    );
+                    for y in surface + 1..=top {
+                        assert_eq!(
+                            at(y),
+                            Some(blocks.water),
+                            "seed {seed} ({x}, {y}, {z}): no water in a river at {top}"
+                        );
+                    }
+                    assert_eq!(at(top + 1), None, "air over a river");
+                    rivers += 1;
+                    continue;
+                }
                 assert_eq!(
                     column.water_top,
                     (surface < SEA_LEVEL).then_some(SEA_LEVEL),
                     "seed {seed} ({x}, {z}), surface {surface}"
                 );
-                let at = |y: i32| gen.block_at(x, y, z, blocks);
                 if surface < SEA_LEVEL {
                     wet += 1;
                     for y in surface + 1..=SEA_LEVEL {
@@ -6315,7 +6352,8 @@ pub(crate) mod tests {
                 }
             }
         }
-        assert!(wet + dry >= 10_000);
+        println!("{wet} columns under the sea, {dry} dry, {rivers} on a river's water");
+        assert!(wet + dry + rivers >= 10_000);
         assert!(
             wet >= 300 && dry >= 300,
             "{wet} columns under water, {dry} dry: both must turn up"
@@ -6327,10 +6365,18 @@ pub(crate) mod tests {
     /// horizontal neighbours and the cell below are water or solid -- and
     /// the cell above is too, except over the water's top. A flooded cave
     /// and a sealed one must both have turned up, or nothing was tested.
+    ///
+    /// **A river's surface lies in steps** (#354 decision 3: a level
+    /// stretch, then a block down): where the next column's water top is a
+    /// block lower, a river's top cell faces the air over it, the riser of
+    /// the step, its own sixteenths high. That and nothing else: a cell
+    /// under its column's top, a step of two blocks (a fall, not built yet:
+    /// decision 5) or the air over dry ground stays a wall of water.
     #[test]
     fn no_generated_water_faces_air_below_its_top() {
         let blocks = test_blocks();
         let (mut chunks, mut water, mut flooded, mut sealed) = (0u32, 0u64, 0u64, 0u64);
+        let mut steps = 0u64;
         for seed in WATER_SEEDS {
             let gen = WorldGen::new(seed);
             for (cx, cz) in coast_chunks(&gen, 25) {
@@ -6353,7 +6399,14 @@ pub(crate) mod tests {
                             assert!(gen.is_solid(x, y, z), "a sealed cell is solid");
                             assert_eq!(
                                 block,
-                                gen.material_at(x, y, z, surface, false, blocks),
+                                gen.material_at(
+                                    x,
+                                    y,
+                                    z,
+                                    surface,
+                                    gen.ground_at(x, z).water.is_some(),
+                                    blocks
+                                ),
                                 "and made of what its column is at that depth"
                             );
                         }
@@ -6362,12 +6415,23 @@ pub(crate) mod tests {
                         }
                         water += 1;
                         flooded += (y <= surface) as u64;
-                        let top = gen.column(x, z).water_top.expect("water in a wet column");
+                        let own = gen.column(x, z);
+                        let top = own.water_top.expect("water in a wet column");
                         assert!(y <= top, "({x}, {y}, {z}): water over its column's top");
                         // Through the single-block path, so a neighbour in
                         // the next chunk is asked as readily.
                         let closed =
                             |p: [i32; 3]| gen.terrain_block_at(p[0], p[1], p[2], blocks).is_some();
+                        // The riser of a step in a river's surface: this is
+                        // a river's top cell and the column beside holds a
+                        // river's water a block lower.
+                        let a_step = |p: [i32; 3]| {
+                            let next = gen.column(p[0], p[2]);
+                            y == top
+                                && own.flow != 0
+                                && next.flow != 0
+                                && next.water_top == Some(top - 1)
+                        };
                         for (d, p) in [
                             [x + 1, y, z],
                             [x - 1, y, z],
@@ -6378,6 +6442,10 @@ pub(crate) mod tests {
                         .into_iter()
                         .enumerate()
                         {
+                            if !closed(p) && d < 4 && a_step(p) {
+                                steps += 1;
+                                continue;
+                            }
                             assert!(
                                 closed(p),
                                 "seed {seed}: water at ({x}, {y}, {z}) faces air at {p:?} (side {d})"
@@ -6391,7 +6459,10 @@ pub(crate) mod tests {
                 }
             }
         }
-        println!("{chunks} chunks: {water} water cells, {flooded} in flooded caves, {sealed} cave cells sealed");
+        println!(
+            "{chunks} chunks: {water} water cells, {flooded} in flooded caves, {sealed} cave cells \
+             sealed, {steps} faces of a river's top cell over the next column's step"
+        );
         assert_eq!(chunks, 300);
         assert!(
             flooded >= 100 && sealed >= 100,

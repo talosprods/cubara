@@ -168,11 +168,14 @@ mod tests {
     /// **A far tree stands on its quad's top** at every level -- the ground
     /// the far terrain draws under it, [`quad_top`] -- and is the world's
     /// tree there ([`WorldGen::tree_site`]): its own column and height.
+    /// Quads wider than 16 are drawn from the plain ground until #355, so
+    /// where a river is in reach their trees' ground is not compared, and a
+    /// tree of theirs may be one the world's carved ground refuses.
     #[test]
     fn a_far_tree_stands_on_its_quads_top() {
         let gen = WorldGen::new(crate::World::new().seed());
         let blocks = oak_blocks();
-        let mut looked = 0;
+        let (mut looked, mut refused) = (0, 0);
         for level in [4, 5, 6] {
             for key in some_keys(level).into_iter().take(4) {
                 let patch = generate_with(&gen, key, with_trees(8));
@@ -196,19 +199,32 @@ mod tests {
                     // until #355 draws rivers on wide quads.
                     let q = key.quad() as i32;
                     let (qx, qz) = (ox as i32 + i * q, oz as i32 + j * q);
-                    if WorldGen::far_quad_is_carved(q)
-                        || !gen.has_a_river_in_reach([qx, qz], [qx + q - 1, qz + q - 1])
-                    {
+                    let plain = !WorldGen::far_quad_is_carved(q)
+                        && gen.has_a_river_in_reach([qx, qz], [qx + q - 1, qz + q - 1]);
+                    if !plain {
                         looked += 1;
                         assert_eq!(t.base, quad_top(&gen, key, i, j), "{t:?} in {key:?}");
                     }
-                    let site = gen
-                        .tree_site(t.x.div_euclid(16), t.z.div_euclid(16), blocks)
-                        .expect("the world grows this tree");
-                    assert_eq!((site.x, site.z, site.height), (t.x, t.z, t.height));
+                    match gen.tree_site(t.x.div_euclid(16), t.z.div_euclid(16), blocks) {
+                        Some(site) => {
+                            assert_eq!((site.x, site.z, site.height), (t.x, t.z, t.height));
+                        }
+                        // The plain ground's tree, on a wide quad with a river in
+                        // reach, until #355: the world's stands on the carved
+                        // ground, which can refuse it (a river, its dry bed, or a
+                        // cave that opens at the carved surface).
+                        None => {
+                            assert!(plain, "the world grows no tree at {t:?} in {key:?}");
+                            refused += 1;
+                        }
+                    }
                 }
             }
         }
+        println!(
+            "{looked} trees compared with their quad's top; {refused} of the plain ground's, by a \
+             river, that the world does not grow"
+        );
         assert!(
             looked > 50,
             "only {looked} trees compared with their quad's top"
