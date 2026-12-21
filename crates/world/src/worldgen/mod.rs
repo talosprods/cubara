@@ -2776,10 +2776,19 @@ impl WorldGen {
     /// found.
     /// Whether the generated block at `(x, y, z)` is solid, given its
     /// column's `surface_height` -- [`is_solid`](Self::is_solid) for a
-    /// caller that has the height already.
+    /// caller that has the height already. Or its top: the morph's purity
+    /// check gives a column's top, which under a pit is the pit's floor, and at
+    /// or under the top the two give the same answer. The ground itself is
+    /// [`ground_at`](Self::ground_at)'s either way; what is checked is that a
+    /// caller's height is never over it -- the ground before the rivers cut it,
+    /// say (`solid_on_takes_a_pits_top_for_its_surface`).
     pub fn solid_on(&self, x: i32, y: i32, z: i32, surface: i32) -> bool {
         let own = self.ground_at(x, z);
-        debug_assert_eq!(own.surface, surface, "the surface of this column");
+        debug_assert!(
+            surface <= own.surface,
+            "({x}, {z}): a surface of {surface} over the column's own {}",
+            own.surface
+        );
         matches!(
             self.level0(x, y, z, own, &self.beside(x, z)),
             Level0::Ground | Level0::Sealed
@@ -3989,6 +3998,30 @@ pub(crate) mod tests {
         }
         eprintln!("{asked} columns asked, {wet} of them wet");
         assert!(asked >= 300 && wet >= 20, "{asked} columns, {wet} wet");
+    }
+
+    /// **`solid_on` takes a pit's top for its surface** (the morph's purity
+    /// check asks a column's blocks with the column's top): the same answer at
+    /// and under the top as with the surface, in the game's world, where the
+    /// ground is [`WorldGen::ground_at`]'s whatever height a caller gives.
+    #[test]
+    fn solid_on_takes_a_pits_top_for_its_surface() {
+        let gen = WorldGen::new(crate::World::new().seed());
+        let (x, z) = places::pits(&gen, 1)[0];
+        let c = gen.column(x, z);
+        assert!(
+            c.top < c.surface,
+            "({x}, {z}): no pit, top {} surface {}",
+            c.top,
+            c.surface
+        );
+        let mut solid = 0;
+        for y in c.top - 8..=c.top {
+            let by_top = gen.solid_on(x, y, z, c.top);
+            assert_eq!(by_top, gen.solid_on(x, y, z, c.surface), "({x}, {y}, {z})");
+            solid += usize::from(by_top);
+        }
+        assert!(solid > 0, "({x}, {z}): nothing solid under the pit's top");
     }
 
     /// **The test land has no river**: the pictures on it guard the drawing and
