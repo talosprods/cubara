@@ -8,7 +8,8 @@
 //!
 //! For each seed: a square of land round the first inland place the land field
 //! offers, columns every `step` blocks, the distance to the nearest wet river line
-//! of map level 3, which holds every river (rivers only: lakes come later, the sea is not counted).
+//! of map level 3, which holds every river (the sea is not counted). With `LAKES=1`
+//! the maps make lakes and a lake that holds water counts as water too.
 
 use cubara_world::climate::ClimateView;
 use cubara_world::hydro::{Hydro, Near};
@@ -27,7 +28,12 @@ fn main() {
     );
     for k in 0..seeds {
         let seed = 1000 + 1000 * k;
-        let m = Maps::new(seed);
+        let lakes = std::env::var_os("LAKES").is_some();
+        let m = if lakes {
+            Maps::with_lakes(seed)
+        } else {
+            Maps::new(seed)
+        };
         let (cx, cz) = m.land().find_place(0.25, 0.40, 16_000.0).expect("inland");
         let w = wanted([cx, cz], [0.0, 0.0], half + 4_000.0);
         while m.make_next(&w) {}
@@ -49,9 +55,20 @@ fn main() {
                 }
                 land += 1;
                 wetness.push(clim.at(x as i32, z as i32).wet);
-                match h.nearest_river(x, z, limit, &mut out) {
-                    Some(v) => d.push(v),
-                    None => none += 1,
+                // With lakes (`LAKES=1`) the water is the river or a lake that holds
+                // water, whichever is nearer (the lake's signed distance, which is
+                // approximate: an ellipse twice as long as wide).
+                let river = h.nearest_river(x, z, limit, &mut out);
+                let lake = out
+                    .lakes()
+                    .iter()
+                    .filter(|l| !l.dry)
+                    .map(|l| l.sdf(x, z).max(0.0))
+                    .fold(f64::MAX, f64::min);
+                match (river, lake < limit) {
+                    (Some(v), _) => d.push(v.min(lake)),
+                    (None, true) => d.push(lake),
+                    (None, false) => none += 1,
                 }
             }
         }
