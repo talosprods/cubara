@@ -3158,6 +3158,37 @@ mod tests {
         assert_eq!(all_of(&mut pool), [at(20), at(15), at(10), at(5), at(0)]);
     }
 
+    /// **A moved eye puts the waiting jobs in order again**, after a worker
+    /// has put them in order for where it was: what is left is worked from
+    /// where the eye is now. (The test above moves the eye before any job is
+    /// taken, so it holds even if a move left the old order standing.)
+    #[test]
+    fn a_moved_eye_puts_the_waiting_jobs_in_order_again() {
+        use std::sync::atomic::Ordering;
+        let world = Arc::new(World::new().snapshot());
+        let registry = test_registry();
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let at = |x: i32| NodeKey::new(0, [x, 300, 0]);
+        let (mut pool, go) = pool_at_rest();
+        pool.set_eye(ChunkCoord::new(0, 300, 0));
+        let row = [at(0), at(20), at(5), at(15), at(10)];
+        pool.request_all(
+            &world,
+            &registry,
+            &zero_layer(),
+            row.map(|n| (n, None)),
+            blocks,
+        );
+        // Taken as the worker takes one, with the eye still at the row's start:
+        // the queue is in order for there now.
+        let first = pool.waiting.lock().take().map(|job| job.node);
+        assert_eq!(first, Some(at(0)));
+        pool.cancel([at(0)]);
+        pool.set_eye(ChunkCoord::new(21, 300, 0));
+        go.store(true, Ordering::SeqCst);
+        assert_eq!(all_of(&mut pool), [at(20), at(15), at(10), at(5)]);
+    }
+
     /// Ground nothing is drawn of comes before what replaces a drawn node,
     /// however near that is: the one order there is ([`job_order`]).
     #[test]
