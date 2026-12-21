@@ -21,8 +21,11 @@ use super::climb::{climb, ClimbGraph, PlainRise, RockRise};
 use super::edges::{edge_costs, NodeFacts};
 use super::gradient::{clamp01, pow_m04};
 use super::hashing::{hash, hi01, lo01};
+use super::lakes::{cheaper, lake_radii, Lake, LakeFacts};
 use super::lattice::{edge, quad};
-use super::node::{flag, MapNode, NodeGrid, DX, DZ, KEY_MASK, KEY_SHIFT, NO_DIR, NO_KEY};
+use super::node::{
+    flag, wet_state, MapNode, NodeGrid, DX, DZ, KEY_MASK, KEY_SHIFT, NO_DIR, NO_KEY,
+};
 use super::provisional::BASIN_CHANCE;
 use super::river_line::LineEnv;
 use super::seeds::Seeds;
@@ -71,13 +74,29 @@ pub fn compute_window<S: Steepness>(
 
     // 1, 2: positions, and what the parent's lines seed.
     let mut basins: Vec<Basin> = Vec::new();
-    let seeds = match parent {
+    let mut seeds = match parent {
         Some(p) => {
             basins = p.basins.clone();
             Seeds::from_parent(env, window, p)
         }
         None => Seeds::none(env.seed, window),
     };
+
+    // The lakes of the levels above that can touch the window (§12.18).
+    let inherited: Vec<Lake> = match parent {
+        Some(p) if env.lakes => p
+            .lakes
+            .iter()
+            .filter(|l| l.reaches(x0 as f64 * sp, z0 as f64 * sp, n as f64 * sp, true))
+            .copied()
+            .collect(),
+        _ => Vec::new(),
+    };
+    let (mut lake_of, mut lake_sdf) = (Vec::new(), Vec::new());
+    if !inherited.is_empty() {
+        lake_of = vec![0u16; nn];
+        lake_sdf = vec![0f32; nn];
+    }
 
     // 3: land and steepness.
     let (mut flags, mut coast, mut steep) = (vec![0u8; nn], vec![0f64; nn], vec![0f64; nn]);
@@ -104,7 +123,38 @@ pub fn compute_window<S: Steepness>(
             flags[v] = flag::SEED | if seeds.ended[v] == 2 { flag::SINK } else { 0 };
         }
         (steep[v], tilt[v]) = env.steep.node(env.near, lv, seeds.x[v], seeds.z[v], cc);
-        // (A lake the parent drew over this node would set its flag here: #353.)
+        // A lake of a level above that covers this node sets its flag; the nearest
+        // shore wins (§12.18).
+        let mut best = 1e30;
+        for (i, l) in inherited.iter().enumerate() {
+            if (l.x - seeds.x[v]).abs() > 2.5 * l.r + sp
+                || (l.z - seeds.z[v]).abs() > 2.5 * l.r + sp
+            {
+                continue;
+            }
+            let d = l.sdf(seeds.x[v], seeds.z[v]);
+            if d < best {
+                best = d;
+                lake_of[v] = i as u16 + 1;
+                lake_sdf[v] = d as f32;
+            }
+        }
+        if best < 0.0 {
+            flags[v] |= flag::LAKE;
+        }
+    }
+    // A parent's line that crosses the lake stands at the lake's water level there,
+    // not above it, so that the climb from it keeps every node inside at the water
+    // level or lower, whatever lines cross the window. The climb takes the rest of
+    // a lowered line's course down with it (§12.12), so no cell downstream of it
+    // stands higher.
+    for v in 0..nn {
+        if flags[v] & flag::LAKE != 0 && seeds.key[v] != NO_KEY {
+            let h = inherited[lake_of[v] as usize - 1].h;
+            if seeds.key[v] >> KEY_SHIFT > h {
+                seeds.key[v] = (h << KEY_SHIFT) | (seeds.key[v] & KEY_MASK);
+            }
+        }
     }
 
     // 4: one diagonal per square, so no two rivers cross.
@@ -117,6 +167,8 @@ pub fn compute_window<S: Steepness>(
         flags: &flags,
         coast: &coast,
         steep: &steep,
+        lake: &lake_of,
+        lake_sdf: &lake_sdf,
     };
     let costs = edge_costs(env, window, &facts, &diagonal);
 
@@ -173,8 +225,30 @@ pub fn compute_window<S: Steepness>(
                 .min(1.0)
         })
         .collect();
-    // (Lakes of this level would scale the cost of their edges here, and climb
-    // again: #353.)
+    // Lakes of this level: the halves of the edges next to them cost less, and the
+    // climb is made with those costs (§12.18). Off, `costs` stay as they are.
+    let lake_radii = if env.lakes {
+        lake_radii(&LakeFacts {
+            seed: env.seed,
+            level: lv,
+            n,
+            x0,
+            z0,
+            cell_area: cell,
+            flags: &flags,
+            first_down: &first.down,
+            first_area: &first.area,
+            steep: &steep,
+            factor: &factor,
+            coast: &coast,
+        })
+    } else {
+        Vec::new()
+    };
+    let lake_costs = env
+        .lakes
+        .then(|| cheaper(&costs, &lake_radii, n, &diagonal));
+    let costs = lake_costs.as_ref().unwrap_or(&costs);
     let graph = ClimbGraph {
         seed: env.seed,
         n,
@@ -183,7 +257,7 @@ pub fn compute_window<S: Steepness>(
         x0,
         z0,
         diagonal: &diagonal,
-        costs: &costs,
+        costs,
         seed_dir: &seeds.dir,
         seed_area: &seeds.area,
     };
@@ -276,7 +350,7 @@ pub fn compute_window<S: Steepness>(
                     key,
                     dn,
                     diagonal: &diagonal,
-                    costs: &costs,
+                    costs,
                     factor: &factor,
                     rock: env.steep.rock().filter(|_| lv >= 2).map(|s| (s, &tilt[..])),
                 },
@@ -286,6 +360,37 @@ pub fn compute_window<S: Steepness>(
         }
         nodes.push(nd);
     }
+    let mut own_lakes: Vec<(u64, usize)> = Vec::new();
+    let lakes = {
+        // Those handed down, and the ones this level chose, each once by id.
+        let mut all = inherited.clone();
+        for (v, &r) in lake_radii.iter().enumerate() {
+            let nd = &nodes[v];
+            if r > 0.0 && nd.flags & flag::BAD == 0 {
+                let l = ((nd.tx * nd.tx + nd.tz * nd.tz) as f64).sqrt().max(1e-6);
+                let id = hash(
+                    env.seed + 850 + lv as u64,
+                    x0 + (v % n) as i64,
+                    z0 + (v / n) as i64,
+                );
+                own_lakes.push((id, v));
+                all.push(Lake {
+                    x: nd.x,
+                    z: nd.z,
+                    r,
+                    ux: nd.tx as f64 / l,
+                    uz: nd.tz as f64 / l,
+                    h: nd.key >> KEY_SHIFT,
+                    id,
+                    level: lv as u8,
+                    dry: false,
+                });
+            }
+        }
+        all.sort_by_key(|l| l.id);
+        all.dedup_by_key(|l| l.id);
+        all
+    };
     let mut grid = NodeGrid {
         x0,
         z0,
@@ -294,6 +399,7 @@ pub fn compute_window<S: Steepness>(
         nodes,
         basins,
         water: Vec::new(),
+        lakes,
     };
     if let Some(we) = env.water {
         let land = |x: f64, z: f64| env.land.sample(x, z).0;
@@ -312,6 +418,16 @@ pub fn compute_window<S: Steepness>(
             },
             we,
         );
+        // A lake is dry if the river that feeds it is not wet, or less flows in than
+        // the air takes off its surface (the prototype's rule, 3 r^2 / 1024 cells
+        // of open water at the evaporation of sea level less 0.3).
+        for &(id, v) in &own_lakes {
+            let w = &grid.water[v];
+            if let Some(l) = grid.lakes.iter_mut().find(|l| l.id == id) {
+                let open = 3.0 * l.r * l.r / 1024.0 * (w.evap as f64 / 1000.0 - 0.3);
+                l.dry = w.state != wet_state::WET || (w.q as f64) < open;
+            }
+        }
     }
     grid
 }

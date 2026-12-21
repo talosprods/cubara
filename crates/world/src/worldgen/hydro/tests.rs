@@ -193,6 +193,7 @@ fn one_land(seed: u64, rock: bool, compared: &std::sync::atomic::AtomicUsize) {
                     steep: b.steepness(),
                     near: &steep_near,
                     water: None,
+                    lakes: false,
                 };
                 for (v, arm) in some_rivers(&g, 4) {
                     let line = reference(&env, level, &g, v, arm);
@@ -731,6 +732,7 @@ fn a_nodes_box_holds_every_line_through_it() {
                 steep: b.steepness(),
                 near: &near,
                 water: None,
+                lakes: false,
             };
             let rsz = REGION_NODES as f64 * SPACING[level];
             let (ox, oz) = (rx as f64 * rsz, rz as f64 * rsz);
