@@ -8165,6 +8165,17 @@ veel kleine hebt. Heb liever een paar grote, die soms echt diep zijn, maar soms 
 breed bvb."* Rarely one gigantic split that runs through the land as a long ravine or a
 grand canyon, rather than many small ones: a few big ones, some really deep, some very wide.
 
+**The owner's answers of 2026-12-21**, each worked in below:
+
+- **Any landscape.** Canyons may run through any land, ranges included. On mountains he
+  said: *"ook dingen als een canyon mogen er mooi in. wellicht ongeacht het landschap kan dat
+  leuk zijn"*. No range and no plateau is kept out (12.21.3).
+- **An obstacle.** A canyon is there to make a player stop and think about how to go on: along
+  it, across it or round it. So the ways down and across stay few and natural. Nothing is
+  built for the player (no ramp, stair or bridge), and the rule must not make a way down every
+  few hundred blocks either (12.21.2, 12.21.3, `a_canyon_is_an_obstacle`).
+- **The rock layers in the game: yes** (12.21.8). When is still his; whether is not.
+
 **What the trial showed** (branch `feat/canyons`, not for a pull request; pictures in
 `lead/scratch/frames-1216/ravijnen/`, a film in `lead/scratch/film/`). It lowered the land
 along a hashed line, in the maps' fitted plane. The shape worked: a gorge 390 blocks deep and
@@ -8231,14 +8242,19 @@ the 10-block bank of §12.20. `L(p)` is the line's water there (on a dry bed, th
 `G(x)` to the bit.
 
 **The wall is a climb through the rock** (§12.5, §12.15), not a table of its own:
-`W_p(e) = up(tilt(p), L(p), s * e) - L(p)`, with the stack's `Stack::up`. In a hard layer it
+`W_p(e) = up(tilt(x), L(p), s * e) - L(p)`, with the stack's `Stack::up` at **the column's own
+tilt** (§12.15: the folds where a range rose, the steps of the faults). In a hard layer it
 rises about `s * H` blocks a block (a cliff), in a soft one about `s * 0.45` to `s * 0.65` (a
 bench); over 600 blocks of height it rises `s` a block on average. Because `up` works in the
-stack's own heights, **a layer's edge stands at the same height all along a wall**, whatever
-height the river has there: the bands run level, as in the film. The wall climbs from the
-line's water, not from `G(x)`: next to the floor the valley side of the world without canyons
-shows (lifted by `u`) until the wall rises above it. The rim is not smooth: every stream on
-the plateau notches it with its own gully (below), and no noise is added.
+stack's own heights at the column's tilt, **a layer's edge stands at one height above the tilt
+all along a wall**, whatever height the river has there, and every cliff and bench lies in the
+column's own layer. Where the folds are flat (plain land) the bands run level, as in the film;
+in a range they lean and bend with the folds, and at a fault they step. Along a folded wall the
+tilt moves the wall's height as well (a layer that dips towards the river brings its cliff
+nearer), so its ledges slope with the layers, as in tilted rock. The wall climbs from the line's
+water, not from `G(x)`: next to the floor the valley side of the world without canyons shows
+(lifted by `u`) until the wall rises above it. The rim is not smooth: the streams on the plateau
+notch it (below), and no noise is added.
 
 **The lift of each line, `u(p)`: the highest it can be without breaking a rule.** It is an
 integer (1/256 block). At every point `p` of every line of the canyon there are four upper
@@ -8249,8 +8265,9 @@ bounds:
 2. **The water falls**: a point is never lifted more than any point upstream of it (one that
    drains into it).
 3. **It grows slowly upstream**: by at most `g` a block, `g` by the line's width: 0.02 for a
-   channel 16 blocks wide or more, 0.3 under 4, between by the logarithm of the width. At a
-   join a branch starts from the lift of the line it joins.
+   channel 16 blocks wide or more, the canyon's own `s` under 4, between by the logarithm of
+   the width. At a join a branch starts from the lift of the line it joins. (Under 4 it was
+   0.3 until 2026-12-21: a ramp a player walks down. PROVISIONAL, as the kinds are.)
 4. **No other line's wall passes under a channel**: the channel and banks of `p` stand at least
    at its lifted water, or `p` is lifted less until they do.
 
@@ -8266,11 +8283,14 @@ downstream, and what follows from it is the look of the canyon:
   (`u = 0` from where it enters). It runs through the plateau in a canyon as deep as the land is
   lifted. These are the canyon itself and **its big side canyons**, open at the front.
 - **A line that rises on the lifted land and runs to the trunk is lifted** more the further up
-  it is: **a side canyon that grows shallower upstream** until it comes out on the plateau. A
-  brook (`g` 0.3) climbs out within about a kilometre; a river (`g` 0.02) cuts a long one.
-- **A line that runs off the lifted land** comes down the front: a brook on its surface, or in
-  a shallow gully where the front rises faster than a brook's lift may grow (`U` over 300: at
-  most some 35 blocks), and a river in a gully it cuts back into the plateau.
+  it is. **A brook comes down the wall in a chute**: its bed may rise as fast as the wall does
+  on average (`g` = `s`), so it cuts a slot through each cliff and falls over it, and is no way
+  down. Only a larger stream, whose `g` comes nearer a river's 0.02, cuts **a side canyon that
+  grows shallower upstream** with a floor one can walk; the plateau is 5 to 8 km across, so it
+  feeds few of those, and they are the canyon's natural ways down.
+- **A line that runs off the lifted land** comes down the front: a brook on its surface (the
+  front rises at most `1.5 U / 1,500`, 0.45 a block, less than a brook's lift may grow), and a
+  larger stream or a river in a gully it cuts back into the plateau.
 
 **The water.** The lift is added to the water as to the ground: a column's water stands at its
 §12.20 level plus the lift there, and over a line's channel and banks that lift is `u` of that
@@ -8303,10 +8323,32 @@ side (as #535 allows a cliff to).
 - **Candidates**: a stretch of 8 to 16 km (by hash) of a wet level-1 line, downstream from a
   node, where
   - the river drains at least `A_TRUNK` (chosen: the trunk rivers and the large main valleys);
-  - there is no range under the box (range weight 0, so §12.15's folds are flat there and the
-    layers lie level) and no plateau ring;
-  - the box is on land, at least 3 km from every coast, and holds no lake, closed basin or
-    volcano.
+  - the box is on land, at least 3 km from every coast, and holds no lake or closed basin (a
+    volcano's crater is one, §12.4): their water stands where the maps put it, and a lift
+    under it would tip it.
+
+  Any landscape may hold one: plain land, a range, a plateau and its ring (the owner,
+  2026-12-21; until then this rule kept ranges and rings out, so that the layers would lie
+  level).
+- **Through a range** the rule is the same. What follows from it:
+  - **`U` is neither capped nor made smaller** (PROVISIONAL, under 12.21.12). The world has no
+    height limit (`PROPOSAL_VERTICAL_WORLD.md`). In this rule the lift *is* the canyon: every
+    term is at least `G(x)`, so at no lift it changes nothing, and a lift that shrank with the
+    range weight would make the canyon shallower in a range and end it where the range is full.
+    With the full lift the walls rise from the river at `s` until they meet the range's own
+    slopes lifted by `U`: the gorge is `U` deep plus what the valley's sides rise across the
+    wall's width (for the narrow kind, with sides of 0.5 to 1 a block, some 75 to 180 blocks
+    more), and the range's peaks within `half` stand `U` higher, less over the front.
+  - **The walls show the folds** (12.21.2): the bands lean with the layers instead of lying
+    level, which is how the owner wants the rock anyway (12.21.8).
+  - **The test of the bands** measures a layer's edge above the column's tilt, not its height
+    (`a_walls_layer_edges_follow_the_tilt`, 12.21.10): one height holds only where the folds
+    are flat.
+  - **The cost**: the placement checks one thing fewer. A wall's column reads its tilt from the
+    record (12.21.4) and climbs at it. In folded land the first lever of 12.21.7 (a wall per
+    line point as a short table) does not hold, because that table is for one tilt; each term
+    is then a distance and a climb, as 12.21.7 counts already. The budget's test takes a canyon
+    across a range as well as one on plain land.
 - **The score** is the river's size, less a share for every level-1 line that joins the
   stretch from outside the box (each one is a side canyon as deep as the canyon itself,
   12.21.2).
@@ -8320,11 +8362,18 @@ side (as #535 allows a cliff to).
   | | deep and narrow | wide |
   |---|---|---|
   | lift `U`, blocks | 300 to 450 | 200 to 350 |
-  | wall steepness `s` (rise a block, mean over the stack) | 3 to 4 | 0.5 to 1 |
-  | floor `F` each side of the trunk (at least the river's) | 8 to 20 | 40 to 100 |
-  | rim to rim at full lift (follows from the above) | about 170 to 380 | about 500 to 1,600 |
-  | a hard layer's face (`s * H`, `H` 1.6 to 2.8) | 5 to 11 a block: sheer | 0.8 to 2.8 |
-  | a soft layer's (`s * 0.45` to `s * 0.65`) | 1.4 to 2.6 | 0.2 to 0.65: benches |
+  | wall steepness `s` (rise a block, mean over the stack) | 3 to 4 | 1.5 to 2 |
+  | floor `F` each side of the trunk (at least the river's) | 8 to 20 | 150 to 500 |
+  | rim to rim at full lift (follows from the above) | about 170 to 380 | about 500 to 1,500 |
+  | a hard layer's face (`s * H`, `H` 1.6 to 2.8) | 5 to 11 a block: sheer | 2.4 to 5.6: cliffs |
+  | a middling layer's (`s * 0.8` to `s * 1.2`) | 2.4 to 4.8 | 1.2 to 2.4 |
+  | a soft layer's (`s * 0.45` to `s * 0.65`) | 1.4 to 2.6 | 0.7 to 1.3: benches |
+
+  Until 2026-12-21 the wide kind had `s` 0.5 to 1 and `F` 40 to 100: a wall one could walk up
+  almost anywhere, which is no obstacle. Now every hard and most middling faces are steeper
+  than a block a block, so a walk up needs a gap in the cliffs; `F` went up so that it stays as
+  wide. Its width is a wide floor (with trees, 12.21.2) between stepped walls of green benches
+  and bare cliffs.
 
 #### 12.21.4 The record, and who makes it
 
@@ -8342,8 +8391,11 @@ a frame makes one. It has three parts, one for each map level that draws it:
   lines (the trunk, the side canyons from outside) are the same rivers on every level, within
   the distances of 12.21.2.
 - **A line lifted all the way to the land's own lift is not kept**: it changes nothing.
-- **The rock's tilt** at the walls (§12.15's folds and faults) is worked out once, into the
-  record, whether or not the maps climb with the rock (12.21.8). No column asks a noise.
+- **The rock's tilt** over the walls' reach is worked out once, into the record, whether or not
+  the maps climb with the rock (12.21.8): §12.15's folds on its 16-block lattice, mixed as the
+  level-3 fit mixes them, and each fault in the box as its line and throw. A wall's column reads
+  its tilt there; no column asks a noise. On plain land with no fault the tilt is 0, and the
+  record says so.
 - **A column reads the record; it never works it out.** As for the rivers (§12.20), the
   **winners** are found per job (a tile, a node, a far patch): at each point of the lattice of
   multiples of 8 blocks, the piece that gives the lowest term. A column takes the lowest term
@@ -8397,37 +8449,51 @@ falls away by the width rule before 512.
 - **Budget: a node job inside a canyon costs at most 1.25 times the same job on plain land.**
   Measured by a test in a release build (12.21.10), not by `--bench`: the whole `build_node`
   (ground, blocks, mesh) of node keys of map levels 0 to 3 that meet a canyon's walls, against
-  the same keys with the canyons off. The same place, so the rivers and the relief under it are
-  the same and only the canyon differs, its walls' faces included.
-- **Levers, if the budget is not met**, both exact: the wall of each line point as a short table
-  (the climb is linear inside a layer, so a wall is some ten straight pieces; one search instead
-  of two through the stack), and skipping the terms in a square where the plateau or the floor
-  wins at every corner by more than the steepest wall can close inside the square.
+  the same keys with the canyons off, for a canyon on plain land and one across a range. The
+  same place, so the rivers and the relief under it are the same and only the canyon differs,
+  its walls' faces included.
+- **Levers, if the budget is not met**, both exact: where the tilt is flat, the wall of each
+  line point as a short table (the climb is linear inside a layer, so a wall is some ten
+  straight pieces; one search instead of two through the stack; in folded land every column
+  has its own tilt, so there it does not apply), and skipping the terms in a square where the
+  plateau or the floor wins at every corner by more than the steepest wall can close inside
+  the square.
 - **The record**: the time and bytes of its parts, and a cold start with a canyon in view against
   one without, are measured when it is built and written here.
 
-#### 12.21.8 The rock layers in the game?
+#### 12.21.8 The rock layers in the game: yes, and when is open
 
-**The canyons do not need them.** The walls need the *stack* (`Stack::new` of the maps' seed:
-which layer lies at which height, and how hard it is), not the rock in the climb
-(`Maps::with_rock`). The record takes the stack, and the rock's tilt at its lines, from the same
-functions the rock uses. So:
+**The owner, 2026-12-21: the land gets the rock layers**, *"steenlagen met verschillende
+eigenschappen, die het landschap opbouwen"*: layers with properties of their own that build
+the landscape, each with one ore, so that a player knows where to dig for it, and running level,
+slanting and upright through the ground, so that ores lie deep as well. Switching them on is
+**its own pull request, with a new `WORLDGEN_VERSION`**: every world's land changes. Which
+properties and which ore each layer has is the rock's own design, not this section's. **What
+stays open is when, not whether.**
+
+**The canyons do not wait for it, and it changes nothing in them.** The walls need the *stack*
+(`Stack::new` of the maps' seed: which layer lies at which height, and how hard it is), not the
+rock in the climb (`Maps::with_rock`). The record takes the stack, and the rock's tilt over the
+walls, from the same functions the rock uses (12.21.4). So:
 
 - with the rock off (the game today), the land is as it is and only the canyons' walls show
-  layers. They lie level, because a canyon stands where there is no range; where a fault
-  crosses a canyon the layers step by 50 to 300 blocks;
+  layers: level on plain land, leaning with the folds in a range, and stepped by 50 to 300
+  blocks where a fault crosses;
 - with the rock on, the land's cliffs and the canyons' walls are the same layers at the same
-  heights, so switching it on later changes nothing in a canyon but the land round it.
+  heights (`a_walls_layer_edges_follow_the_tilt` holds the walls' tilt to the rock's), so
+  switching it on changes nothing in a canyon but the land round it, and a canyon's wall shows
+  a player which layers, and so which ores, lie at which height;
+- upright layers need steeper folds than §12.15 has today, which is the rock's design too. A
+  wall climbs at whatever tilt the stack has, so steeper folds show in the walls with no change
+  here.
 
-**What switching the rock on would cost** (§12.8, §12.15; its own decision and its own PR, with
-a new `WORLDGEN_VERSION`): a tile column at map level 3 about twice the time (14.6 to 29 ns), a
-direct fit five times (0.2 to 1.0 µs); +16.4 kB a region of map levels 2 and 3, about +4.7 MB
-over a view of 17 x 17 level-3 regions (on 90.6 MB); a region of map levels 2 and 3 +40 to 75%
-in the prototype (the engine's bench rows are still to be taken). The margins it needs are
-already in, for every world. Every pin of the game's land moves. The pillars at rock coasts are
-mended (#540); one coast column of seed 2000, 38 blocks over its nodes, has not been looked at.
-The owner called the layers in the flight very good (*"steenlagen is erg goed"*). That is a
-remark on the look, not yet the switch: whether the land itself gets the layers stays his.
+**What switching the rock on costs** (§12.8, §12.15): a tile column at map level 3 about twice
+the time (14.6 to 29 ns), a direct fit five times (0.2 to 1.0 µs); +16.4 kB a region of map
+levels 2 and 3, about +4.7 MB over a view of 17 x 17 level-3 regions (on 90.6 MB); a region of
+map levels 2 and 3 +40 to 75% in the prototype (the engine's bench rows are still to be taken).
+The margins it needs are already in, for every world. Every pin of the game's land moves. The
+pillars at rock coasts are mended (#540); one coast column of seed 2000, 38 blocks over its
+nodes, has not been looked at.
 
 #### 12.21.9 Colours
 
@@ -8464,29 +8530,33 @@ so a colour band and a cliff or a bench always coincide.
 | No water over its neighbour's ground | §12.20's `no_land_beside_a_river_is_lower_than_its_water`, on the lifted world |
 | The trunk and every line from outside keep their level; lines from the plateau are lifted, by at most `g` a block | `lines_from_outside_keep_their_level_and_side_canyons_rise_upstream` |
 | The search's `u` is the highest that breaks no bound | `no_line_could_be_lifted_more` (raise any point's `u` by one: a bound breaks) |
-| A wall is the stack: the bands run level | `a_walls_layer_edges_stand_at_one_height` (the foot of a hard layer's cliff along a kilometre of wall) |
+| A wall is the stack at the column's tilt: the bands follow the folds | `a_walls_layer_edges_follow_the_tilt` (the foot of a hard layer's cliff along a kilometre of wall stands at one height above the column's tilt: one height on plain land, leaning across a range; with the rock on, that tilt is the rock's) |
 | Bare on cliffs, grass on benches, no soil on a wall, no tree on rock | `a_cliff_is_bare_and_a_bench_is_green` |
 | A column, a tile, a node and a far quad up to 16 agree | `a_column_a_tile_and_a_quad_agree_in_a_canyon` |
 | The record is a pure function: two caches, any order, any part first | `a_canyon_is_the_same_from_every_question` |
 | The bounds hold, with and without part 1 | `the_bound_holds_over_a_canyon` |
 | A job waits for its part; the tick makes none in a flight | `a_job_over_a_canyon_waits_for_its_record`, and the existing count of regions made by others |
-| How many, which kind, where | `canyons_are_rare_and_large` (eight seeds: 1 to 2 per 64 x 64 km of land on average; both kinds; none on a range, near a coast, a lake or a basin) |
+| How many, which kind, where | `canyons_are_rare_and_large` (eight seeds: 1 to 2 per 64 x 64 km of land on average; both kinds; none near a coast, on a lake or a basin; some across a range, so nothing keeps ranges out) |
+| An obstacle: few ways down | `a_canyon_is_an_obstacle` (release; along the test canyons' walls, the places where a walk with no step up of more than one block leads from the floor to the rim: at most 2 per 10 km of wall, chosen and PROVISIONAL) |
 | The far terrain at the switches | the definition test (§9.2) at 512 and 2,048 over a canyon: §12.7's allowance |
 | Nothing see-through at any speed | the slow-machine flight of §9.13 along a canyon's wall |
 | No noise per column | `a_canyon_asks_no_noise` (a tile over a canyon asks the noise as often as the same tile with the canyons off; a count, in CI) |
 | At most five terms a column | `a_column_reads_at_most_five_winners` (a count, in CI) |
-| The budget | `a_node_job_in_a_canyon_costs_at_most_a_quarter_more` (release, ignored in CI; its numbers in the PR) |
+| The budget | `a_node_job_in_a_canyon_costs_at_most_a_quarter_more` (release, ignored in CI; a canyon on plain land and one across a range; its numbers in the PR) |
 | The colours are one table | `every_rock_block_wears_its_layers_colour` (and switching the palette changes no block id) |
 
 #### 12.21.11 The pull requests, in order
 
 Behind a switch (`Maps::with_canyons`), off in the game, until the last one:
 
-1. **The record and the lift in the maps**: the cells and the candidates, part 1, part 3 for the
-   trunk and the lines from outside (`u = 0`), the ground rule with a plain wall (`s` a block),
-   the bounds, `prepare` and `ready`. With it, the map of 64 km for the owner.
-2. **The walls in rock**: `W` through the stack, the tilt, bare rock and grass.
-3. **The side canyons**: `u` on every line by the search, and the water lifted with it.
+1. **The record and the lift in the maps**, in two: (a) the cells, the candidates and `P`, with
+   the map of 64 km for the owner; (b) part 3 for the trunk and the lines from outside
+   (`u = 0`), the ground rule with a plain wall (`s` a block), the bounds, `prepare` and
+   `ready`.
+2. **The walls in rock**: `W` through the stack at the column's tilt (folds and faults), bare
+   rock and grass, and `a_canyon_is_an_obstacle`.
+3. **The side canyons**: `u` on every line by the search, and the water lifted with it; the
+   obstacle test stays green with them.
 4. **The far terrain and the near blocks**: part 2, the lines' terms in the far quads, the colours
    as blocks, and the canyons on in the game: `WORLDGEN_VERSION` up by one, and every golden that
    shows a canyon listed with what changed and why.
@@ -8497,12 +8567,20 @@ ground and pinned there, and the water's test comes with §12.20.
 #### 12.21.12 Open, and the owner's
 
 - How many, how deep, how wide (the kinds above), from a map and pictures. The trial's gorge was
-  70 across at 390 deep, steeper than `s` 4 allows (about 230 across at that depth).
+  70 across at 390 deep, steeper than `s` 4 allows (about 230 across at that depth). What his
+  answer on obstacles asks of the numbers is my reading, not his: the wide kind's steeper walls
+  and wider floor (12.21.3), a brook's chute (`g` = `s`, 12.21.2), and at most 2 ways down per
+  10 km of wall (`a_canyon_is_an_obstacle`).
+- In a range: the full lift (proposed: a deeper gorge, and the peaks within `half` stand `U`
+  higher), or a lift that shrinks with the range weight (a shallower gorge there, and none where
+  the range is full) (12.21.3).
 - Colours: A or B (B is in use until he answers).
 - How cut up the plateau may be: every big line from outside is a side canyon as deep as the
-  canyon itself. The score prefers few; the pictures show how many.
-- Ways down: the walls are cliffs and benches, and a lifted side canyon is a way out where its
-  floor rises slowly (a brook's lift grows at most 0.3 a block beyond its own fall). Whether
-  more are wanted (ramps, bridges) is his.
+  canyon itself, a way in at the river's level rather than a way down. The score prefers few;
+  the pictures show how many.
 - Whether the canyons go on in the game before the colours are settled (the last PR).
-- Whether the land gets the rock layers (12.21.8).
+- When the land gets the rock layers (12.21.8); that it does is settled.
+
+Settled on 2026-12-21, and so off this list: whether more ways down are wanted (no: few and
+natural, nothing built for the player), whether a canyon may cross a range (yes), and whether
+the land gets the rock layers (yes).
