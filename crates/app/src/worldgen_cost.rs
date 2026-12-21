@@ -611,7 +611,7 @@ mod tests {
     #[test]
     #[ignore = "a measurement; prints its table"]
     fn what_a_far_patch_reads() {
-        let gen = WorldGen::new(0x5EED_0000_C0FF_EE);
+        let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
         let maps = gen.maps().clone();
         let eyes = [[0.0f32, 773.0, 0.0]];
         for level in [3u32, 6, 9, 12] {
@@ -646,7 +646,7 @@ mod tests {
     #[ignore = "a measurement; prints its table"]
     fn what_one_far_sample_costs() {
         use cubara_world::map::maps::{lod_level, Maps};
-        let maps = Maps::new(0x5EED_0000_C0FF_EE);
+        let maps = Maps::new(0x005E_ED00_00C0_FFEE);
         for q in [8i32, 64, 512, 4096] {
             let side = 256;
             let step = (q / 4).max(1);
@@ -691,7 +691,7 @@ mod tests {
     #[test]
     #[ignore = "a profiler target"]
     fn l6_patches_for_a_profiler() {
-        let gen = WorldGen::new(0x5EED_0000_C0FF_EE);
+        let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
         let key = patches_at(9, &[[0.0, 773.0, 0.0]])[0];
         far::prepare(&gen, key);
         let t = Instant::now();

@@ -4007,7 +4007,7 @@ The re-run was on 2026-12-02, 22:21-23:22, on a quiet machine with no agents run
 
 - **Why.** Coordinates written down today would stand in the air or inside rock once the land is reshaped. The rules (`crates/world/src/worldgen/eyes.rs`) find a valley floor, a pass, a peak and a flight eye on the default seed, over the 32 km square around the origin, and the points move with the terrain; every gate row records where they were.
 - **Today's terrain:** valley `[-14015.5, 22.62, 11136.5]` (a dry shore at sea level 20), pass `[-11775.5, 111.62, -4095.5]`, peak `[-9980.5, 242.62, 12480.5]`, flight `[0.5, 3000, 0.5]`.
-- **The old eyes** (ground `[8, 40, 8]`, hill `[8, 300, 8]`, flight `[8, 3000, 8]`) stay runnable: `--bench gate --old-eyes`. Every row before this footnote measured them; rows are comparable across the change only when taken with `--old-eyes`.
+- **The old eyes** (ground `[8, 40, 8]`, hill `[8, 300, 8]`, flight `[8, 3000, 8]`) stay runnable: `--bench gate --old-eyes`. Every row before this footnote measured them; rows are comparable across the change only when taken with `--old-eyes`. The points moved again with the maps (¹³⁷).
 - **Provisional:** whether the gate wants rules (this), coordinates fixed now, or rules until the Alpine forms land is the owner's open question on #349. Rules are used until he answers.
 - **Rows at the new eyes:** the M3's are in ¹³⁵ (the peak is under the gate); the Linux and the Windows laptop's are not yet taken.
 
@@ -4056,3 +4056,15 @@ What the maps cost (the `MAPS:` line; median of 20 regions a level; the 09:03 wi
 - **The design's estimate holds.** `PHASE3_ARCHITECTURE.md` §12.3 guessed 5.4 s of one thread for a cold start over the whole view; it is 5.6 s with the ranges in. Rock layers (#519) come on top of it.
 - **The climate** (`climate_map -- time`, two runs alike): 1.5 µs a lattice point over a 16 km region (6.4 ms for its 4,225 points), 17 µs for a lone chunk, 6 ns to read a column from a view. The first call of a seed makes its map level 0 regions: 0.33 and 0.36 s.
 - Not measured: the game's frame. Nothing in the game calls the maps yet.
+
+¹³⁷ **The gate's eyes moved when the game took its height from the maps (#350).** The rules that find them, and the gate's own numbers, are as they were; only the points they find on the gate's seed changed, because the land under them did. Rows taken before and after this change are **not comparable** at those eyes: a different peak, valley and pass are looked at, a different amount of land is in view.
+
+| Eye | Before (x, z, surface) | After (x, z, surface) |
+|---|---|---|
+| peak | -9,981, 12,480, 240 | -16,384, 448, 981 |
+| second peak | -11,712, -4,160, 235 | -16,256, -2,624, 929 |
+| valley | -14,016, 11,136, 20 | -12,416, -3,648, 413 |
+| pass | -11,776, -4,096, 109 | -16,320, 512, 955 |
+| flight | y = 3,000 | y = 3,000 |
+
+Every row before this footnote at the rule-found eyes (¹³³, ¹³⁵) measured the old land's points; rows with `--old-eyes` (the fixed eyes of before #349) are unaffected by the points but not by the new land they now look over.

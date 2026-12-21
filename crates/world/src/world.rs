@@ -32,7 +32,7 @@ use crate::worldgen::{TerrainBlocks, TreeSite, WorldGen};
 /// do -- a future new-game flow, save/load (§7.2's `seed` header field), and
 /// tests that want a specific, named seed.
 #[allow(clippy::unusual_byte_groupings)] // grouped to spell "seed" / "coffee", not by nibble
-pub const DEFAULT_SEED: u64 = 0x5EED_0000_C0FF_EE;
+pub const DEFAULT_SEED: u64 = 0x005E_ED00_00C0_FFEE;
 
 /// How many chunk-layers above and below the player the simulation follows
 /// (`PHASE2_ARCHITECTURE.md` §11.4).
@@ -233,6 +233,13 @@ impl World {
     /// An unedited world with a specific seed.
     pub fn with_seed(seed: u64) -> Self {
         Self::with_worldgen(WorldGen::new(seed))
+    }
+
+    /// An unedited world over the old land of the picture tests
+    /// ([`WorldGen::over_test_land`]).
+    #[cfg(feature = "test-land")]
+    pub fn over_test_land(seed: u64) -> Self {
+        Self::with_worldgen(WorldGen::over_test_land(seed))
     }
 
     /// An unedited world over `maps` of its seed, made elsewhere: the client's
@@ -700,8 +707,8 @@ impl WorldSnapshot {
     /// edit is inside it -- in which case it is air, and generating 4,096 cells
     /// to find that out is the cost of having no height limit on what is drawn.
     pub(crate) fn is_certainly_sky(&self, node: NodeKey, blocks: TerrainBlocks) -> bool {
-        let maps = self.worldgen.maps();
-        self.is_sky_under(node, blocks, |min, max| Some(maps.surface_bound(min, max)))
+        let gen = &self.worldgen;
+        self.is_sky_under(node, blocks, |min, max| Some(gen.surface_bound(min, max)))
     }
 
     /// [`is_certainly_sky`](Self::is_certainly_sky) by what is made already:
@@ -710,8 +717,8 @@ impl WorldSnapshot {
     /// and walk on through the sky at once, where it used to stop at each
     /// node of it until a mesh worker had said that it is empty.
     pub fn is_known_sky(&self, node: NodeKey, blocks: TerrainBlocks) -> bool {
-        let maps = self.worldgen.maps();
-        self.is_sky_under(node, blocks, |min, max| maps.surface_bound_known(min, max))
+        let gen = &self.worldgen;
+        self.is_sky_under(node, blocks, |min, max| gen.surface_bound_known(min, max))
     }
 
     /// **The lowest and the highest block the land may show over the columns of
@@ -719,8 +726,8 @@ impl WorldSnapshot {
     /// carved under the lowest its ground can be, to the top of the tallest
     /// tree on the highest. All there is where a region is not made yet.
     pub fn known_land(&self, node: NodeKey, blocks: TerrainBlocks) -> (i32, i32) {
-        let maps = self.worldgen.maps();
-        self.land_under(node, blocks, |min, max| maps.surface_bound_known(min, max))
+        let gen = &self.worldgen;
+        self.land_under(node, blocks, |min, max| gen.surface_bound_known(min, max))
             .unwrap_or((i32::MIN, i32::MAX))
     }
 

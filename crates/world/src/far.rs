@@ -189,7 +189,7 @@ pub fn maps_bound(gen: &WorldGen) -> impl Fn(PatchKey) -> Bound + '_ {
     move |key| {
         let [ox, oz] = key.origin();
         let last = key.size() - 1;
-        let (lo, hi) = gen.maps().surface_bound_known(
+        let (lo, hi) = gen.surface_bound_known(
             [ox as i32, oz as i32],
             [(ox + last) as i32, (oz + last) as i32],
         )?;
@@ -905,7 +905,14 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
 /// The mean top of the ground in a `q`-block square centred on `(x, z)`,
 /// sampled on a grid of at most [`FOOTPRINT_SAMPLES`] a side.
 fn footprint_mean(gen: &WorldGen, x: i64, z: i64, q: i64) -> f32 {
-    footprint_mean_with(gen, x, z, q, footprint_samples(q))
+    // The test land has no lattice to count by: it is sampled as it was, on a
+    // grid of up to [`FOOTPRINT_SAMPLES`] (the old land whole, frozen).
+    let samples = if gen.on_test_land() {
+        q.clamp(1, FOOTPRINT_SAMPLES)
+    } else {
+        footprint_samples(q)
+    };
+    footprint_mean_with(gen, x, z, q, samples)
 }
 
 /// Samples a side for a footprint of `q` blocks: **what the fitted ground can
@@ -1728,7 +1735,7 @@ pub(crate) mod tests {
     /// its own width (two at a switch, the finer level's for the error).
     #[test]
     fn a_far_patch_reads_its_ground_in_bulk() {
-        let gen = WorldGen::new(0x5EED_0000_C0FF_EE);
+        let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
         let maps = gen.maps().clone();
         for level in [3u32, 4, 6, 9] {
             let key = PatchKey::containing(level, 0, 0);
@@ -1756,7 +1763,7 @@ pub(crate) mod tests {
     fn footprint_samples_report() {
         use crate::worldgen::map::maps::lod_level;
         use crate::worldgen::map::SPACING;
-        let gen = WorldGen::new(0x5EED_0000_C0FF_EE);
+        let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
         let places = [
             ("mountains", -13_000i64, -11_250i64),
             ("shore", 22_672, -22_672),
@@ -1843,7 +1850,7 @@ pub(crate) mod tests {
     /// square lies inside the hole's ground may be selected.
     #[test]
     fn far_water_inside_the_hole_is_not_drawn() {
-        let gen = WorldGen::new(0x5EED_0000_C0FF_EE);
+        let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
         let (cx, cz) = gen.shore_chunk();
         let shore = [cx * 16, cz * 16];
         let sea = |x: i32, z: i32| gen.maps().land_field(x as f64, z as f64).0 < 0.0;
