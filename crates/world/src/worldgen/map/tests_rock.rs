@@ -213,11 +213,11 @@ fn rock_regions_are_the_same_on_every_system() {
         }
     }
     let want: [u64; 6] = [
-        0xce1939bdcf5077bb,
+        0x8c1fec72f924ccbd,
         0x948f683ef35ef03c,
         0x8b5f6d9eeef1adeb,
         0x026a8b9ae045b4c6,
-        0xd07a4615753c513e,
+        0xb417c162ace6c3d0,
         0x6ba54dfe1272394f,
     ];
     assert_eq!(got, want);
@@ -249,4 +249,47 @@ fn the_folds_on_a_coarse_lattice_move_the_ground_by_less_than_a_block_and_a_tile
     eprintln!("coarse fold: worst {worst} of 256 per block, tile off at {tile_off}");
     assert!(worst < 256, "the ground moved by {worst}/256 block");
     assert_eq!(tile_off, 0);
+}
+
+/// **A node at sea carries the tilt of its rock, as the land beside it does.** The
+/// plane through the nodes of a coast is fitted in the layers (§12.15): a node at sea
+/// without a tilt reads there as land as high as the tilt, and the coast stood up in
+/// pillars of 100 to 300 blocks (seen in a flight, 2026-12-17). So every node, at sea
+/// or not, has the tilt the rock has at its own place: in the regions of the
+/// mountains, where the folds are.
+#[test]
+fn a_node_at_sea_carries_the_tilt_of_its_rock() {
+    let mut places = vec![];
+    for seed in SEEDS {
+        places.extend(
+            mountain_regions(seed, 2, 6)
+                .into_iter()
+                .map(|r| (seed, 2, r)),
+        );
+    }
+    let (mut sea, mut tilted) = (vec![], vec![]);
+    for (seed, level, (rx, rz)) in places {
+        let s = RangeSteepness::new(seed).with_rock();
+        let region = rocky(seed).region(level, rx, rz);
+        let (mut at_sea, mut with_tilt) = (0, 0);
+        for n in &region.grid.nodes {
+            let near = s.near([n.x, n.z], [n.x, n.z]);
+            let rock = s.node(&near, level, n.x, n.z, 1.0).1;
+            let is_sea = n.is_sea();
+            assert_eq!(
+                n.tilt, rock,
+                "seed {seed}, level {level}, node {:.1} {:.1}, at sea {is_sea}",
+                n.x, n.z
+            );
+            at_sea += is_sea as usize;
+            with_tilt += (is_sea && rock.abs() > 8 * 256) as usize;
+        }
+        sea.push(at_sea);
+        tilted.push(with_tilt);
+    }
+    println!("nodes at sea per region {sea:?}, tilted by more than 8 blocks {tilted:?}");
+    assert!(
+        tilted.iter().sum::<usize>() > 1_000,
+        "too few nodes at sea with a tilt to lose: {tilted:?} of {sea:?}"
+    );
 }
