@@ -6847,7 +6847,7 @@ The far worker takes more hole moves for it: 78 and 88 frontier moves at
 38 at the bench's size; the overlap numbers say it keeps up. C's moves were
 not counted.
 
-The walk-on is `reload::tests::a_camera_that_walks_on_after_a_jump_is_not_left_behind_a_veil`
+The walk-on is `reload::tests::a_camera_that_walks_on_after_a_jump_keeps_the_hole_it_has`
 (1.5 km, then twice the flight's speed for six seconds; the bands are read
 from the frame the eye ends in, so only the frames after the walk are held to
 them). The 5 km jump's own overlap, for scale: 154 of 351 frames, 1,705 px.
@@ -6888,9 +6888,27 @@ the core, the cube and keeps every missing node out) and the hull case.
 `reload::tests` (GPU): the jump at 1.5 and 2 km, held to the 5 km jump's
 overlap (154 of 351 frames, as a share, and 14,650 px; chosen from runs, not
 derived), and one in
-which the camera walks on (`a_camera_that_walks_on_after_a_jump_is_not_left_behind_a_veil`,
-which went red under variants A and B); `Row::near_veiled` counts the veiled
-nodes within eight chunks of the eye.
+which the camera walks on (`a_camera_that_walks_on_after_a_jump_keeps_the_hole_it_has`);
+`Row::near_veiled` counts the veiled nodes within eight chunks of the eye.
+
+**The walk-on holds the rule, not a time** (2026-12-21). It held the last
+frame with a node veiled near the eye to a second before the opening ended,
+which went red under variants A and B. That second is not the rule's. A
+near node is unveiled once the hole has grown past it on every side, and a
+side waits for the nearest node still missing there -- one the search sees and
+has not drawn, or has drawn too late for the search that saw it to look
+through: on today's land the last level-0 nodes the search reaches, which come
+with the opening's last wave, restart or not. On the M3 (main, #547 and this;
+one run each) the last near node was unveiled 0.28 s before the opening ended
+(red), 0.23 s with a hole that starts over, and 5.50 s with one mesh worker
+and one far worker (green); the Windows laptop under load measured 0.08 to
+4.06 s, 4 runs of 8 under the second. (A veiled node's ground is the far
+terrain's meanwhile: nothing shows through.) So the test holds rule 5 itself,
+frame by frame: in no frame does the hole let go of ground the frame before
+held, but what the box moved off (`ReloadReport::hole_fell_back`, from
+`NodeStreaming::far_boxes`). With D, none; with a hole that starts over round
+a camera that has left it (A's and B's shape, injected), red, the first at
+3.31 s. The times are printed.
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
