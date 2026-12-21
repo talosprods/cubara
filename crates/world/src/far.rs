@@ -2019,6 +2019,76 @@ pub(crate) mod tests {
         assert!(lowest >= water - 256.0, "{lowest}");
     }
 
+    /// TEMP: what the taller boxes cost.
+    #[test]
+    #[ignore]
+    fn cost_of_the_boxes() {
+        let gen = WorldGen::new(crate::World::new().seed());
+        let ground = f64::from(gen.surface_height(8, 8));
+        let mut eyes: Vec<(String, [f64; 3])> = [2, 104, 384, 434, 700, 900, 1040, 1200]
+            .iter()
+            .map(|&up| (format!("start + {up}"), [8.0, ground + f64::from(up), 8.0]))
+            .collect();
+        eyes.push(("valley".into(), [-12415.5, 415.62, -3647.5]));
+        eyes.push(("pass".into(), [-16319.5, 957.62, 512.5]));
+        let old = |k: PatchKey| {
+            let [ox, oz] = k.origin();
+            let last = k.size() - 1;
+            let (lo, hi) = gen.surface_bound_known(
+                [ox as i32, oz as i32],
+                [(ox + last) as i32, (oz + last) as i32],
+            )?;
+            let blocks = |v: i32, up: i32| (crate::SEA_LEVEL + v.div_euclid(256) + up) as f64;
+            Some(((blocks(lo, 0) + 256.0).max(19.0), blocks(hi, 2)))
+        };
+        let pixel = PIXEL * 2.7;
+        let mut have: HashMap<PatchKey, PatchHeights> = HashMap::new();
+        for (name, eye) in eyes {
+            let center = cubara_voxel::ChunkCoord::from_world_pos(eye.map(|v| v as f32));
+            let (min, max) = crate::node::covered_box_3d(center, crate::node::DEFAULT_RING_SCHEDULE);
+            let hole = Hole {
+                min: min.map(|c| f64::from(c * 16)),
+                max: max.map(|c| f64::from(c * 16)),
+            };
+            let v = FarView {
+                eye,
+                split_ratio: split_ratio_for(16.0 * 2.7, 1080.0, 60f64.to_radians()),
+                max_error: 2.0 * pixel,
+                min_quad: 4.0 * pixel,
+                radius: 262_144.0,
+                hole: Some(hole),
+            };
+            let mut counts = Vec::new();
+            for new in [false, true] {
+                let sel = loop {
+                    let sel = select_walk_bounded(
+                        &v,
+                        |k| have.get(&k).map(|p| p.error),
+                        |k| if new { maps_bound(&gen)(k) } else { old(k) },
+                    )
+                    .patches;
+                    let missing: Vec<_> =
+                        sel.iter().copied().filter(|k| !have.contains_key(k)).collect();
+                    if missing.is_empty() {
+                        break sel;
+                    }
+                    for k in missing {
+                        made_bound(&gen, k);
+                        have.insert(k, generate(&gen, k));
+                    }
+                };
+                let faces: usize = sel.iter().map(|k| have[k].faces.len()).sum();
+                let over = sel.iter().filter(|k| {
+                    let [ox, oz] = k.origin().map(|o| o as f64);
+                    let s = k.size() as f64;
+                    hole.min[0] <= ox && ox + s <= hole.max[0] && hole.min[2] <= oz && oz + s <= hole.max[2]
+                });
+                counts.push((sel.len(), faces, over.count()));
+            }
+            println!("COST {name}: floor {} | old {:?} | new {:?}", hole.min[1], counts[0], counts[1]);
+        }
+    }
+
     /// **Ground under the floor of the voxels' box is the far terrain's**,
     /// for an eye high over it: the voxels draw nothing there, and the walk
     /// left the patch out as one wholly inside the box ([`maps_bound`]'s
