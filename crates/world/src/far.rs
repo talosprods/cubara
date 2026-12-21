@@ -2007,6 +2007,58 @@ pub(crate) mod tests {
         assert!(lowest >= water - 256.0, "{lowest}");
     }
 
+    /// **A river's water lies inside its patch's box** ([`maps_bound`]), on
+    /// the game's land and the rock world's: the box is the maps' ground,
+    /// and a river (#354) cuts into it with its water over the sea's level.
+    /// On the two levels that draw a river (quads of 8 and 16), round a
+    /// river 4 or more across -- the nine patches of the finer level about
+    /// a point of its line, and the coarser patch that holds the point --
+    /// each patch holds what it draws, and every river column's water in
+    /// it, its top block whole.
+    #[test]
+    fn a_patchs_box_holds_a_rivers_water() {
+        for (name, gen) in crate::worldgen::tests::worlds() {
+            let line = crate::worldgen::places::wide_river(&gen, 2.0, 12).expect("a river by rule");
+            let (px, pz) = (line[0][0] as i64, line[0][1] as i64);
+            let at = PatchKey::containing(FINEST_LEVEL, px, pz);
+            let keys = (0..9)
+                .map(|k| PatchKey::new(FINEST_LEVEL, at.x + k % 3 - 1, at.z + k / 3 - 1))
+                .chain([PatchKey::containing(FINEST_LEVEL + 1, px, pz)]);
+            let (mut columns, mut over_the_sea) = (0, 0);
+            for key in keys {
+                let (lo, hi) = made_bound(&gen, key);
+                let (foot, top) = drawn_range(&generate(&gen, key));
+                assert!(
+                    lo <= f64::from(foot) && f64::from(top) <= hi,
+                    "{name}: {key:?} draws {foot} to {top}, its box is {lo} to {hi}"
+                );
+                // Every other column of the patch, read from a tile of it.
+                let [ox, oz] = key.origin().map(|v| v as i32);
+                let half = key.size() as i32 / 2;
+                let tile = gen.tiled([ox, oz], [ox + 2 * half - 1, oz + 2 * half - 1]);
+                for k in 0..half * half {
+                    let (x, z) = (ox + k % half * 2, oz + k / half * 2);
+                    let ground = tile.ground_at(x, z);
+                    let Some(water) = ground.water.filter(|_| ground.flow != 0) else {
+                        continue;
+                    };
+                    columns += 1;
+                    over_the_sea += usize::from(water > crate::SEA_LEVEL);
+                    assert!(
+                        lo <= f64::from(water) && f64::from(water + 1) <= hi,
+                        "{name}: a river's water at ({x}, {z}) stands at {water}, \
+                         {key:?}'s box is {lo} to {hi}"
+                    );
+                }
+            }
+            println!("{name}: 10 patches, {columns} river columns, {over_the_sea} over the sea");
+            assert!(
+                over_the_sea > 100,
+                "{name}: only {over_the_sea} river columns over the sea"
+            );
+        }
+    }
+
     /// **Ground under the floor of the voxels' box is the far terrain's**,
     /// for an eye high over it: the voxels draw nothing there, and the walk
     /// left the patch out as one wholly inside the box ([`maps_bound`]'s

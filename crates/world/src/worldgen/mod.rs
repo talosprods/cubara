@@ -1323,7 +1323,9 @@ impl WorldGen {
     }
 
     /// Whether the column `(x, z)` is a river's (under its water or in its dry
-    /// bed): no tree grows there.
+    /// bed): no tree grows there. The tree's own rule reads the column's
+    /// [`Ground`] once for this and its water (`tree_may_grow`).
+    #[cfg(test)]
     pub(crate) fn in_a_river(&self, x: i32, z: i32) -> bool {
         self.ground_at(x, z).in_a_river()
     }
@@ -4234,7 +4236,9 @@ pub(crate) mod tests {
                         break 'cells;
                     }
                 }
-                println!("{name}: step {step}: {cells} river cells, {bank_picked} with a dry column");
+                println!(
+                    "{name}: step {step}: {cells} river cells, {bank_picked} with a dry column"
+                );
                 assert!(cells >= 20, "{name}: step {step}: only {cells} river cells");
                 assert!(
                     grass.is_empty(),
