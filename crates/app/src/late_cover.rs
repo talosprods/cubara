@@ -28,29 +28,9 @@ mod tests {
     use cubara_world::{World, WorldGen};
     use glam::Vec3;
 
-    use crate::flight::{toward_peak, FLY_SPEED};
+    use crate::flight::{gate_flights, gate_flights_over, FLY_SPEED};
     use crate::streaming::{lod_bands, VERTICAL_LOD_SQUASH};
     use cubara_render::late::LateBands;
-
-    /// The gate's four flights: start, look, seconds (`flight`'s
-    /// `gate_flight`).
-    fn flights(gen: &WorldGen) -> Vec<(&'static str, [f32; 3], [f32; 3], f32)> {
-        flights_from(gen, [0.0; 3])
-    }
-
-    /// The same flights, their three starts moved by `by` (the game's land
-    /// has no ground at the origin worth flying over: the ground's own column,
-    /// found by rule, and its height).
-    fn flights_from(gen: &WorldGen, by: [f32; 3]) -> Vec<(&'static str, [f32; 3], [f32; 3], f32)> {
-        let (peak_start, peak_look) = toward_peak(gen);
-        let at = |p: [f32; 3]| [p[0] + by[0], p[1] + by[1], p[2] + by[2]];
-        vec![
-            ("low", at([8.0, 120.0, 8.0]), [1.0, -0.15, 0.3], 20.0),
-            ("high", at([8.0, 400.0, 8.0]), [1.0, -0.35, 0.3], 20.0),
-            ("down", at([8.0, 450.0, 8.0]), [0.4, -0.8, 0.2], 15.0),
-            ("peak", peak_start, peak_look, 30.0),
-        ]
-    }
 
     fn eye_at(start: [f32; 3], look: [f32; 3], t: f32) -> Vec3 {
         Vec3::from(start) + Vec3::from(look).normalize() * FLY_SPEED * t
@@ -118,7 +98,7 @@ mod tests {
             ("dither", bands(true, cubara_render::Transition::Dither)),
             ("--no-morph", bands(false, cubara_render::Transition::Morph)),
         ];
-        for (name, start, look, seconds) in flights(&gen) {
+        for (name, start, look, seconds) in gate_flights(&gen) {
             let mut t = 0.0;
             while t <= seconds {
                 let eye = eye_at(start, look, t);
@@ -227,7 +207,7 @@ mod tests {
     #[test]
     fn a_late_node_stands_over_all_that_replaces_it() {
         let old = WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
-        late_node_stands_over("old land", &old, [0.0; 3]);
+        late_node_stands_over("old land", &old, [8.0; 2]);
     }
 
     /// **The same, over the land the game makes**: the same flights, from dry
@@ -237,11 +217,10 @@ mod tests {
     fn a_late_node_stands_over_all_that_replaces_it_on_the_games_land() {
         let maps = WorldGen::new(cubara_world::DEFAULT_SEED);
         let (x, z) = cubara_world::places::dry_land(&maps);
-        let ground = maps.surface_height(x, z) as f32;
-        late_node_stands_over("maps", &maps, [x as f32, ground, z as f32]);
+        late_node_stands_over("maps", &maps, [x as f32, z as f32]);
     }
 
-    fn late_node_stands_over(land: &str, gen: &WorldGen, by: [f32; 3]) {
+    fn late_node_stands_over(land: &str, gen: &WorldGen, column: [f32; 2]) {
         let bands = morph_bands(DEFAULT_RING_SCHEDULE, VERTICAL_LOD_SQUASH);
         let mut ground = Ground {
             gen: gen.clone(),
@@ -263,7 +242,7 @@ mod tests {
         // Open: the node below drawn at rest (selected at both eyes), or
         // standing late but not as late as the finer ground needs.
         let (mut below_open_rest, mut below_open_short) = (0u64, 0u64);
-        for (name, start, look, seconds) in flights_from(gen, by) {
+        for (name, start, look, seconds) in gate_flights_over(gen, column) {
             let mut t = 6.0;
             while t <= seconds {
                 let eye = eye_at(start, look, t);
@@ -420,7 +399,7 @@ mod tests {
         let gen = WorldGen::over_test_land(world.seed());
         let registry = cubara_render::load_registry();
         let blocks = cubara_world::TerrainBlocks::from_registry(&registry);
-        let (_, start, look, _) = flights(&gen)[0];
+        let (_, start, look, _) = gate_flights(&gen)[0];
         let mut seen = HashSet::new();
         // Per level: nodes, triangles, top triangles, rising top
         // triangles, of which not the sky's top, the mesh's bytes and the

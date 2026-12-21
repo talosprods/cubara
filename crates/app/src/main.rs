@@ -1593,7 +1593,7 @@ fn main() {
             // holds this PC's frame-rate target -- by default a 60 Hz monitor's
             // -- written to its settings. What the game runs on its own, with
             // its monitor's refresh rate and its window's size.
-            // `--bench flight [--eye X,Y,Z] [--look DX,DY,DZ] [--toward-peak] [--seconds S]
+            // `--bench flight [--path low|high|down|peak] [--eye X,Y,Z] [--look DX,DY,DZ] [--seconds S]
             // [--speed B] [--fps F] [--frames DIR [--frames-every N]]`: how much of the screen is
             // still loading while flying at the game's speed.
             // `--bench walk [--seconds S] [--fps F] [--fly]`: the whole frame's
@@ -1669,7 +1669,9 @@ fn main() {
                 });
                 let reload = reload::Reload {
                     flight: flight::Flight {
-                        start: eye.unwrap_or([8.0, 120.0, 8.0]),
+                        start: eye.unwrap_or_else(|| {
+                            flight::gate_flight_named("low").expect("a gate flight").1
+                        }),
                         look,
                         speed: flight::FLY_SPEED,
                         seconds: 0.0,
@@ -1711,26 +1713,31 @@ fn main() {
                         })
                     })
                 };
-                let look = flag("--look").map_or([1.0, -0.15, 0.3], |text| {
+                // `--path NAME`: one of the gate's four, start, direction and
+                // length found and not typed (`flight::gate_flights`); the
+                // low one unless told. `--toward-peak` is `--path peak`, the
+                // owner's flight toward a mountain, the one he sees holes
+                // on. `--eye`, `--look` and `--seconds` go before the path's.
+                let path = if args.iter().any(|a| a == "--toward-peak") {
+                    "peak"
+                } else {
+                    flag("--path").map_or("low", |s| s.as_str())
+                };
+                let Some((_, start, toward, seconds)) = flight::gate_flight_named(path) else {
+                    eprintln!("--path is low, high, down or peak, not {path}");
+                    std::process::exit(2);
+                };
+                let look = flag("--look").map_or(toward, |text| {
                     bench::parse_eye(text).unwrap_or_else(|| {
                         eprintln!("--look needs DX,DY,DZ, e.g. --look 1,-0.15,0.3");
                         std::process::exit(2);
                     })
                 });
-                // `--toward-peak`: the owner's flight toward a mountain, the one
-                // he sees holes on -- start and direction found, not typed.
-                let (start, look) = if args.iter().any(|a| a == "--toward-peak") {
-                    flight::toward_peak(&cubara_world::WorldGen::new(
-                        cubara_world::World::new().seed(),
-                    ))
-                } else {
-                    (eye.unwrap_or([8.0, 120.0, 8.0]), look)
-                };
                 let flight = flight::Flight {
-                    start,
+                    start: eye.unwrap_or(start),
                     look,
                     speed: number("--speed", flight::FLY_SPEED),
-                    seconds: number("--seconds", 20.0),
+                    seconds: number("--seconds", seconds),
                     fps: number("--fps", 60.0) as u32,
                     every: number("--every", 0.25),
                     size,
