@@ -1142,6 +1142,13 @@ pub(crate) fn reload_walking_on(
     let mut before: Option<Vec<u8>> = None;
     let (settled, frame_work) = follow_jump(&mut s, flight, eye_at, wait, &mut |t, frame, s| {
         let eye = eye_at(t);
+        if std::env::var_os("CUBARA_HOLE_PROBE").is_some() {
+            println!(
+                "PROBE t {t:.3} up {} {}",
+                s.renderer.uploads_pending(),
+                s.nodes.hole_probe(eye)
+            );
+        }
         let mut row = row_of(
             t,
             [BandShare::default(); BANDS],

@@ -2437,6 +2437,70 @@ impl NodeStreaming {
         self.veiled.iter().filter(|&&n| reaches(near, n)).count()
     }
 
+    /// PROBE (not for main): what the far hole is decided by, one line.
+    #[cfg(test)]
+    pub(crate) fn hole_probe(&self, eye: [f32; 3]) -> String {
+        let center = ChunkCoord::from_world_pos(eye);
+        let kept = self.far_hole;
+        let cam = self.sure.camera;
+        let cam_in = cam.map(|c| contains(kept, node_box(c)));
+        let undrawn: Vec<NodeKey> = self
+            .visible
+            .iter()
+            .filter(|n| !self.resident.contains(n))
+            .copied()
+            .collect();
+        let missing: Vec<NodeKey> = undrawn.iter().chain(&self.unknown).copied().collect();
+        let mut hull_levels = [0usize; 4];
+        let mut hull_far = 0i64;
+        let mut hull_box = EMPTY;
+        if let Some(c) = cam {
+            let cb = node_box(c);
+            if kept != EMPTY && !contains(kept, cb) {
+                let both = hull(kept, cb);
+                hull_box = both;
+                for n in &missing {
+                    let nb = node_box(*n);
+                    if intersect(nb, both) != EMPTY && intersect(nb, kept) == EMPTY {
+                        if let Some(l) = hull_levels.get_mut(n.level as usize) {
+                            *l += 1;
+                        }
+                        hull_far = hull_far.max(node::node_dist_sq(*n, center));
+                    }
+                }
+            }
+        }
+        let mut miss_levels = [0usize; 4];
+        for n in &missing {
+            if let Some(l) = miss_levels.get_mut(n.level as usize) {
+                *l += 1;
+            }
+        }
+        format!(
+            "c {:?} srch {} pend {} open {} outrun {} | hole {:?} want {:?} | cam {:?} in {:?} | \
+             missing {} (undrawn {}, unknown {}) by level {:?} | hull {:?} holds {:?} farthest {:.1} ch | \
+             veiled {} near {}",
+            [center.x, center.y, center.z],
+            self.searched == Some(center),
+            self.searching || self.visibility_stale,
+            self.far_opening,
+            self.far_outrun,
+            self.far_hole,
+            self.far_want,
+            cam.map(|c| (c.level, c.pos)),
+            cam_in,
+            missing.len(),
+            undrawn.len(),
+            self.unknown.len(),
+            miss_levels,
+            hull_box,
+            hull_levels,
+            (hull_far as f64).sqrt() / 2.0,
+            self.veiled.len(),
+            self.veiled_near(eye, 8),
+        )
+    }
+
     /// [`voxel_box`](Self::voxel_box), with `uploads` meshes still on their
     /// way to the renderer.
     fn voxel_box_after(&mut self, uploads: usize, eye: [f32; 3]) -> VoxelBox {
