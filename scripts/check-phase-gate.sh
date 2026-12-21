@@ -345,10 +345,10 @@ if [ "$phase" = "3" ]; then
     # amended); T4's one GPU golden (`golden.rs`,
     # `the_288_m_edge_matches_a_finer_ring_on_screen`) counts in the normal
     # test run, not here.
-    flight_gate "item 0: flight low" --eye 8,120,8 --look 1,-0.15,0.3 --seconds 20
-    flight_gate "item 0: flight high" --eye 8,400,8 --look 1,-0.35,0.3 --seconds 20
-    flight_gate "item 0: flight down" --eye 8,450,8 --look 0.4,-0.8,0.2 --seconds 15
-    flight_gate "item 0: flight toward a mountain" --toward-peak --seconds 30
+    flight_gate "item 0: flight low" --path low
+    flight_gate "item 0: flight high" --path high
+    flight_gate "item 0: flight down" --path down
+    flight_gate "item 0: flight toward a mountain" --path peak
     walk_gate "item 0: scripted walk" --seconds 30
     walk_gate "item 0: scripted flight (F4)" --fly --seconds 30
     run_n "item 0: T1 no ring edge doubles a step on screen" 1 \
