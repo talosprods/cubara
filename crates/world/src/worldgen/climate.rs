@@ -233,11 +233,40 @@ fn round(v: f64) -> i32 {
     (v + 0.5).floor() as i32
 }
 
+/// The most the coasts add to the humidity, per-mille: all of it over the sea and
+/// on the coast, nothing from a land field of 0.2 inland.
+const COAST_WET: f64 = 200.0;
+
+/// The humidity of a place from its noise alone, per-mille: before the coasts add
+/// to it and the rain shadow takes from it.
+fn wet_of_noise(seed: u64, x: f64, z: f64) -> i32 {
+    round(table(&W_TABLE, w_field(seed, x, z)))
+}
+
 /// The annual mean temperature at sea level at a place (centi-°C): the noise part
 /// of the climate and nothing else, so it needs no heights and no land field.
 /// What a lattice point stores in `t_sl`.
 pub fn t_sl_at(seed: u64, x: f64, z: f64) -> i32 {
     round(table(&T_TABLE, t_field(seed, x, z)))
+}
+
+/// Whether the lattice point at `(x, z)` blocks may be temperate
+/// ([`Climate::is_temperate`]) at some height at or above sea level, from its
+/// noise alone: no land field, no height, no region of the maps.
+///
+/// Exact as a no, never as a yes: at or above sea level the annual mean is at
+/// most `t_sl` (it only cools going up), and the humidity at most its noise's
+/// plus the most the coasts add (the rain shadow only takes away). What the
+/// spawn search asks first, so a walk across a desert or an ice field to the
+/// nearest temperate land costs a few noise samples a point.
+pub fn may_be_temperate_above_sea(seed: u64, x: i32, z: i32) -> bool {
+    debug_assert!(
+        x.rem_euclid(LATTICE) == 0 && z.rem_euclid(LATTICE) == 0,
+        "({x}, {z}) is not a lattice point: its climate is mixed from four"
+    );
+    let (fx, fz) = (x as f64, z as f64);
+    t_sl_at(seed, fx, fz) >= *TEMPERATE_T.start()
+        && wet_of_noise(seed, fx, fz) + round(COAST_WET) >= TEMPERATE_WET
 }
 
 /// The climate at the lattice point at `(x, z)` blocks.
@@ -250,9 +279,9 @@ pub fn at_point(seed: u64, x: i32, z: i32, c: f64, ground: i32, shadow: i32) -> 
     let (fx, fz) = (x as f64, z as f64);
     let t_sl = t_sl_at(seed, fx, fz);
 
-    let mut wet = round(table(&W_TABLE, w_field(seed, fx, fz)));
+    let mut wet = wet_of_noise(seed, fx, fz);
     // Near coasts, and over the sea, it is wetter.
-    wet += round(200.0 * (1.0 - smoothstep(0.0, 0.2, c)));
+    wet += round(COAST_WET * (1.0 - smoothstep(0.0, 0.2, c)));
     // The rain shadow: wind from -x, so a range dries the land behind it. Three
     // per-mille for every four blocks the range is higher, at most 600.
     wet -= (shadow * SHADOW_QUARTERS / (4 * 256)).min(600);

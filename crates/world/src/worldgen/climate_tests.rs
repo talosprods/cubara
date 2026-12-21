@@ -151,6 +151,51 @@ fn temperate_between_is_temperate_at_some_height_between() {
     assert!(checked[0] > 500 && checked[1] > 500, "{checked:?}");
 }
 
+#[test]
+fn a_lattice_point_turned_down_by_its_noise_is_never_temperate() {
+    // `may_be_temperate_above_sea` is the spawn search's first question, asked
+    // of the noise alone: where it says no, no land field, ground or shadow may
+    // make the point temperate at any height from sea level up. Lattice points
+    // of eight seeds over 20,000 km, each with land fields from sea to inland,
+    // grounds from the shore to 3,000 blocks and shadows from none to the cap.
+    let mut counts = [0u32; 3];
+    for seed in SEEDS {
+        for k in 0..400i64 {
+            let (x, z) = (
+                pick(31, k + seed as i64, 40_000) * LATTICE,
+                pick(32, k + seed as i64, 40_000) * LATTICE,
+            );
+            let may = may_be_temperate_above_sea(seed, x, z);
+            for m in 0..6 {
+                let c = (m as f64 - 2.0) * 0.1; // -0.2 to 0.3: sea, coast, inland
+                let ground = (m * 600) * 256;
+                let shadow = [0, 400, 1000][m as usize % 3] * 256;
+                let point = at_point(seed, x, z, c, ground, shadow);
+                let somewhere = point.is_temperate_between(SEA_LEVEL, SEA_LEVEL + 4000);
+                assert!(
+                    may || !somewhere,
+                    "seed {seed} ({x}, {z}) turned down, but {point:?} is temperate at some height"
+                );
+                counts[usize::from(may) + usize::from(somewhere)] += 1;
+            }
+        }
+    }
+    // Not vacuous: points turned down, points let through that are temperate
+    // somewhere, and points let through that the full climate turns down.
+    assert!(
+        counts.iter().all(|&n| n > 300),
+        "turned down / let through, not temperate / temperate: {counts:?}"
+    );
+    // Exact where it decides alone: the sea-level mean is the lattice point's.
+    for k in 0..200i64 {
+        let (x, z) = (pick(33, k, 40_000) * LATTICE, pick(34, k, 40_000) * LATTICE);
+        assert_eq!(
+            at_point(1000, x, z, 0.5, 0, 0).t_sl,
+            t_sl_at(1000, x as f64, z as f64)
+        );
+    }
+}
+
 /// The distance in km between consecutive crossings of `t_sl = 0` along lines.
 fn crossings(seeds: &[u64], lines: usize, step: f64, squeeze: f64) -> Vec<f64> {
     let mut gaps = Vec::new();

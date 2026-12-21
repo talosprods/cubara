@@ -1444,6 +1444,18 @@ baseline; each issue states its budget relative to it. The eyes are explained in
 | 2026-12-16 | macOS, Apple M3 | #529 and #528, the ranges and the climate, not called by the game either: no change (the same as the last two runs above, which they alternate with); what a *map* costs rises by half, see¹³⁶; 2 runs | 0.08 (0.10) / 0.09 (0.11) | 0.05 (0.07) / 0.05 (0.08) | 0.82 (1.32) / 0.86 (1.43) | 32.26 (38.64) / 33.19 (39.66) | 10.98 (12.54) / 11.42 (12.96) | 11.73 (12.21) / 12.12 (12.63) | 13.76 (14.04) / 14.22 (16.06) | `f3783d1` |
 | 2026-12-21 | Windows, i7-12650H | The game's new land (#537, #540), 2 runs, quiet machine¹³⁸ | 1.22 / 1.24 (229.57 / 237.78) | 0.05 (0.08) / 0.06 (0.08) | 0.73 (1.13) / 0.74 (1.15) | 17.30 (19.95) / 16.63 (20.20) | 52.63 (103.40) / 52.43 (109.20) | 218.93 (993.05) / 223.74 (997.17) | 73.86 (298.44) / 74.10 (290.73) | `22ae428` |
 
+#### The climate (`--bench worldgen`, its `CLIMATE:` line)
+
+Since #361 the worldgen bench prints a third line: what the climate costs, around the four gate eyes with the maps they
+stand on made first. A *region* is `ClimateView::over` of a 16 km square (65 x 65 lattice points), 20 distinct ones; a
+*column alone* is `climate(maps, x, z)`, which makes the four lattice points of one column (the spawn search's call),
+1,000 of them; a *column on a view* is `ClimateView::at` on a view taken once, 1,000 batches of 100. Nothing a frame
+draws reads the climate yet, so the frame benches and the `WORLDGEN:` line do not move with it.
+
+| Date | Machine | Change | region (ms) | column alone (µs) | column on a view (ns) | Commit |
+|---|---|---|---|---|---|---|
+| 2026-12-21 | macOS, Apple M3 | #361, the first row: **pending (lead)**, not measured, because other agents were running on the Mac | pending | pending | pending | *(this PR)* |
+
 ### Flight — how much of the screen is still loading (`--bench flight`)
 
 Not a frame rate. The game's own streaming and renderer fly a straight line at

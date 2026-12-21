@@ -17,9 +17,20 @@ fn world_with_seed(seed: u64) -> Server {
     s
 }
 
-/// What a seed's start is: the column, its ground, and the climate there as
-/// `(t_at(ground), wet, temperate)`.
-fn start(seed: u64) -> ((i32, i32), i32, (i32, i32, bool)) {
+/// Where a seed's world starts, and the climate there.
+struct Start {
+    /// The column, `(x, z)`.
+    at: (i32, i32),
+    /// The ground the player stands on.
+    ground: i32,
+    /// The annual mean at that ground, centi-°C: `t_at(ground)`.
+    t: i32,
+    /// The humidity, per-mille.
+    wet: i32,
+    temperate: bool,
+}
+
+fn start(seed: u64) -> Start {
     let s = world_with_seed(seed);
     let spawn = s.world_spawn().expect("a spawn");
     let b = |f: cubara_voxel::Fixed| f.to_f32().floor() as i32;
@@ -27,11 +38,17 @@ fn start(seed: u64) -> ((i32, i32), i32, (i32, i32, bool)) {
     let ground = s.world.surface_height(x, z);
     assert_eq!(feet, ground + 2, "seed {seed}: not standing on the ground");
     let c = climate(s.world.maps(), x, z);
-    ((x, z), ground, (c.t_at(ground), c.wet, c.is_temperate(ground)))
+    Start {
+        at: (x, z),
+        ground,
+        t: c.t_at(ground),
+        wet: c.wet,
+        temperate: c.is_temperate(ground),
+    }
 }
 
 /// The starts of `seeds`, over four threads, in the order given.
-fn starts(seeds: &[u64]) -> Vec<(u64, ((i32, i32), i32, (i32, i32, bool)))> {
+fn starts(seeds: &[u64]) -> Vec<(u64, Start)> {
     let mut out: Vec<_> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..4)
             .map(|t| {
@@ -63,9 +80,9 @@ fn origin_t_sl(seed: u64) -> i32 {
 /// **Every start is temperate**, on the worlds where that is work: the default
 /// world (its start before #361 was too dry, humidity 317), the first four seeds
 /// whose origin is polar at sea level (under 0 °C) and the first four whose
-/// origin is tropical (over 22 °C), chosen by rule from the noise, and seeds 0
-/// to 3 as they come. Seen red with the climate taken out of `world_spawn`'s
-/// candidate test (the default world, seed 0 and seed 2 start cold or dry).
+/// origin is tropical (over 22 °C), chosen by rule from the noise, seeds 0 to 3
+/// as they come, and seed 639, the one of 1,000 whose nearest temperate land
+/// lies past the 64 km of land alone (75 km off, from a desert).
 ///
 /// The 1,000 seeds of the issue's line are
 /// `every_spawn_is_temperate_on_1000_seeds` below, run once for the pull request
@@ -78,10 +95,21 @@ fn every_spawn_is_temperate() {
         .chain(polar)
         .chain(tropical)
         .chain(0..4)
+        .chain([639])
         .collect();
     let mut once = std::collections::BTreeSet::new();
     seeds.retain(|&s| once.insert(s));
-    for (seed, ((x, z), ground, (t, wet, temperate))) in starts(&seeds) {
+    for (
+        seed,
+        Start {
+            at: (x, z),
+            ground,
+            t,
+            wet,
+            temperate,
+        },
+    ) in starts(&seeds)
+    {
         println!("seed {seed}: start ({x}, {z}) ground {ground}, {t} centi-°C, humidity {wet}");
         assert!(
             temperate,
@@ -100,7 +128,17 @@ fn every_spawn_is_temperate_on_1000_seeds() {
     let all = starts(&seeds);
     let mut not = Vec::new();
     let (mut far, mut t_min, mut t_max, mut wet_min) = (0, i32::MAX, i32::MIN, i32::MAX);
-    for (seed, ((x, z), ground, (t, wet, temperate))) in &all {
+    for (
+        seed,
+        Start {
+            at: (x, z),
+            ground,
+            t,
+            wet,
+            temperate,
+        },
+    ) in &all
+    {
         println!("START seed {seed} ({x}, {z}) ground {ground} t {t} wet {wet}");
         if !temperate {
             not.push(*seed);
@@ -111,7 +149,7 @@ fn every_spawn_is_temperate_on_1000_seeds() {
         wet_min = wet_min.min(*wet);
     }
     println!(
-        "TEMPERATE {} of {}; farthest start {far} blocks from the origin; t {t_min} to {t_max}; humidity from {wet_min}",
+        "TEMPERATE {} of {}; farthest start {far} blocks out (the larger of |x| and |z|); t {t_min} to {t_max}; humidity from {wet_min}",
         all.len() - not.len(),
         all.len()
     );

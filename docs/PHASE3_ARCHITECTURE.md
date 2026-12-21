@@ -7941,7 +7941,8 @@ what a change in the line drop, the bytes or the steepness changes.
 
 ### 12.16 The climate as data (#361)
 
-Called by nothing in the game yet: no `WORLDGEN_VERSION` change, no cost in a frame.
+Read by the water of the maps (§12.17) and by the search for where a world starts (item
+7); nothing a frame draws reads it yet: no `WORLDGEN_VERSION` change, no cost in a frame.
 `worldgen/climate.rs`, as the issue's decisions 1 to 4 say, with these changes and
 findings.
 
@@ -7959,8 +7960,9 @@ findings.
    for `at(x, z)` on a view. The first call also makes the regions of map level 0 (0.35 s
    for the first one of a seed, 1,049 km wide, shared by every other reader of the maps).
    That is nothing a frame sees; **a cache is added when a bench row says it is needed, not
-   before.** The climate has no `--bench worldgen` row of its own yet: that comes with the
-   issue that calls it.
+   before.** `--bench worldgen` prints what it costs as a third line, `CLIMATE:` (a region
+   of 65 x 65 points, a column alone as the spawn search asks it, a column on a view;
+   `BENCHMARKS.md`, the climate's table).
 3. **The rain shadow reads map level 0 only**, as the fitted plane between its nodes
    (`View::ground` of map level 0, not the nearest node, which would show steps of 16
    km), and so does the ground height `amp` reads (the issue says `column_lod(x, z,
@@ -8023,8 +8025,54 @@ findings.
    prototype's are 3.6 times wider. If the pictures show the zones too small, the
    wavelengths are two constants (`T_WAVELENGTH`, `W_WAVELENGTH`) and the tables do not
    change; how large a zone is is a look of the world, the owner's.
-7. **Not here:** `every_spawn_is_temperate` needs the game's spawn and is left to #356;
-   `Climate::is_temperate(y)` is the rule it will call (decision 5, tested on its edges).
+7. **A world starts on temperate land** (decision 5; #356 decision 4; built after the
+   game took its land from the maps, #537). `Server::world_spawn`'s candidate test (#350
+   decisions 8 and 9: the gentlest of the first 64 land points of rings 256 apart) asks
+   for land *and* `Climate::is_temperate` at the ground the point stands on: an annual
+   mean of 8 to 20 °C there (`TEMPERATE_T`) and a humidity of at least 350
+   (`TEMPERATE_WET`). The open column the search then finds round the candidate, up to 64
+   blocks away and on other ground, is held to the same rule, so the claim is about where
+   a player stands and not only about where the search began.
+   **Order, for cost, not for the answer.** The walk from a cold or dry origin to the
+   nearest temperate land crosses land on the way, and asking the fine ground of every
+   point of it makes a level-3 region for each 2 km of it. So a point is asked, in turn:
+   - the climate's noise alone (`climate::may_be_temperate_above_sea`, no region): a no is
+     exact, because at or above sea level the annual mean is at most the sea-level one
+     (it only cools going up), and the humidity at most the noise's plus the 200 the
+     coasts add (the rain shadow only takes away);
+   - the coarse ground, as #350's land test asks it;
+   - the climate at any height within `SPAWN_TEMPERATE_MARGIN` (512 blocks) of the coarse
+     ground (`Climate::is_temperate_between`, exact for a range: the annual mean falls 0
+     or 1 centi-degree a block, so it takes every value in between);
+   - the fine ground.
+
+   The margin is measured, not derived: over 17 seeds and 206,000 land points 256 apart
+   out to 16 km the fine ground stood between 200 blocks under and 305 over the coarse
+   one. A margin too small would only pass over a temperate point, never let a cold or hot
+   one in; `the_candidate_test_gives_the_answer_of_the_fine_ground` checks every point of
+   the rings within 6 km of three worlds round the edge of the band (the default world,
+   seed 0, and seed 677, the first whose origin is polar), and that each early question
+   turned land down there.
+   **The rings reach 128 km** (`SPAWN_TEMPERATE_REACH`), twice the 64 km of land alone: a
+   cold or dry zone can be wider than that. Measured: over 1,000 seeds the nearest
+   temperate land lay within 64 km of the origin for 999 of them and 75 km off for seed
+   639, whose origin is a desert (its start was the nearest land, humidity 16, before the
+   reach was raised).
+   **What it does.** Over 1,000 seeds (`every_spawn_is_temperate_on_1000_seeds`,
+   `--ignored`, seven minutes) every start is temperate: annual means from 8.00 to 20.00
+   °C (median 12.7), humidity from 350 (median 600). Half of the starts lie within 4.6 km
+   of the origin, 90% within 24 km, the farthest 82 km out (seed 639). The run without the
+   noise question gave the same column for the other 999 seeds. A cold search makes a
+   median of 4 level-3 regions, as before, and 41 at most (seed 84; 13 before).
+   **The default world's start moved 2.1 km**,
+   from (0, 768) to (1792, 1792): the old one was too dry (humidity 317). The new one is
+   still what #350's test asks of it (relief 60, at its bar; the sea 2,250 blocks off;
+   ground 743 over the start within 25 km), and the survival replay runs every station
+   there, its hash re-pinned. Before this, 8 of the 25 starts measured (seeds 0 to 23 and
+   the default one) were not temperate: five too cold (two of them only by their height,
+   starts at 552 and 993 blocks), three too dry.
+   If no temperate land with open ground lies within the search's 128 km, the world
+   starts on the nearest land as before, and the log says so; no seed of the 1,000 does.
    Moisture (decision 8) is #362's.
 
 ### 12.17 The water of the rivers as data and a query (#353, part 1)
