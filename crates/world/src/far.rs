@@ -2036,7 +2036,7 @@ pub(crate) mod tests {
             let eye = [8.0, ground + up, 8.0];
             let center = cubara_voxel::ChunkCoord::from_world_pos(eye.map(|v| v as f32));
             let (min, max) =
-                crate::node::covered_box_3d(center, &crate::node::DEFAULT_RING_SCHEDULE);
+                crate::node::covered_box_3d(center, crate::node::DEFAULT_RING_SCHEDULE);
             let hole = Hole {
                 min: min.map(|c| f64::from(c * 16)),
                 max: max.map(|c| f64::from(c * 16)),
