@@ -23,6 +23,7 @@
 //! pass's vertices.
 
 use crate::mesh::{Face, Mesh, Vertex};
+use crate::registry::BlockRegistry;
 
 /// What a coarse node's top faces rise to when the node is drawn **late**
 /// (issue #423; `docs/PHASE3_ARCHITECTURE.md` §9.25): per lattice column,
@@ -97,7 +98,7 @@ pub const MAX_RISE: u32 = 1023;
 /// word 0:  x:10  y:10  z:10  ao:2                     the corner's own
 /// word 1:  tex_layer:12  face:3  extent_z:8  extent_x:8
 /// word 2:  node_index:16  high_z:1  high_x:1  ao_width_log2:2  morph_level:2  morph_delta:10
-/// word 3:  rise                                       in whole blocks
+/// word 3:  rise:16  wall_layer:16                      the rise in whole blocks
 /// ```
 ///
 /// Words 0 and 2 are the corner's as the mesher made it (its place, its
@@ -105,7 +106,9 @@ pub const MAX_RISE: u32 = 1023;
 /// the corner is on, along z and along x -- read off where it stands, so
 /// they are the quad's whatever the watertight pass made of the main pass's
 /// corner bits. Word 1 carries the face's extent at every corner, so the
-/// shader finds the whole face, and its walls, from any one of them.
+/// shader finds the whole face, and its walls, from any one of them. Word
+/// 3's upper half is the texture layer those walls wear ([`WallLayers`]):
+/// word 1's is the top's.
 #[repr(C)]
 #[derive(Copy, Clone, PartialEq, Eq, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct CoverVertex {
@@ -115,9 +118,10 @@ pub struct CoverVertex {
 impl CoverVertex {
     /// The corner `corner` of a top face spanning `extent_z` by `extent_x`
     /// blocks, on the high side of z (`high_z`) and of x (`high_x`), rising
-    /// `rise` blocks.
-    fn new(corner: Vertex, extent: (u32, u32), high: (bool, bool), rise: u32) -> Self {
+    /// `rise` blocks on walls that wear the texture layer `wall`.
+    fn new(corner: Vertex, extent: (u32, u32), high: (bool, bool), rise: u32, wall: u32) -> Self {
         debug_assert!(rise <= MAX_RISE, "a rise of {rise} blocks does not fit");
+        debug_assert!(wall <= 0xFFFF, "layer {wall} does not fit");
         // Through `Vertex`'s own constructors, so its layout is written in
         // one place; whatever the main pass keeps in word 3 is left behind.
         let own = Vertex::new(
@@ -134,7 +138,7 @@ impl CoverVertex {
         .with_ao_width(corner.ao_width_log2())
         .with_morph(corner.morph_level(), corner.morph_delta());
         let mut words: [u32; 4] = bytemuck::cast(own);
-        words[3] = rise.min(MAX_RISE);
+        words[3] = rise.min(MAX_RISE) | (wall << 16);
         Self { words }
     }
 
@@ -159,7 +163,12 @@ impl CoverVertex {
 
     /// How far the face rises when its node stands wholly late, in blocks.
     pub fn rise(self) -> u32 {
-        self.words[3]
+        self.words[3] & 0xFFFF
+    }
+
+    /// The texture layer the walls under the raised face wear.
+    pub fn wall_layer(self) -> u32 {
+        self.words[3] >> 16
     }
 
     /// The corner's node-local place: `(x, y, z)`.
@@ -190,6 +199,46 @@ impl CoverVertex {
             v.morph_level(),
             v.morph_delta(),
         )
+    }
+}
+
+/// **What a wall under each top wears**: the sides of the block whose top it
+/// is, as texture layers.
+///
+/// The cover raises a late node's tops on walls of its own. What replaces
+/// the node shows ground there that steps up in risers, and a riser wears
+/// its block's side -- soil under a rim of grass -- not its top. Walls that
+/// wore the top turned every hillside drawn late a flat bright green, until
+/// the finer nodes landed.
+///
+/// Read by the top's layer, which is all a mesh keeps of its block. Two
+/// blocks that share a top and not their sides would share the first one's
+/// wall; a top no block has is its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WallLayers(Vec<(u32, u32)>);
+
+impl WallLayers {
+    /// Every block of `registry` that has a top, in the layers the mesh is
+    /// built with.
+    pub fn of(registry: &BlockRegistry, layer_of: &dyn Fn(&str) -> u32) -> Self {
+        let mut layers: Vec<(u32, u32)> = Vec::new();
+        for id in registry.ids() {
+            let face = |face| registry.texture_for_face(id, face).map(layer_of);
+            if let (Some(top), Some(side)) = (face(Face::PosY), face(Face::PosX)) {
+                if layers.iter().all(|&(t, _)| t != top) {
+                    layers.push((top, side));
+                }
+            }
+        }
+        Self(layers)
+    }
+
+    /// The layer a wall under a top of layer `top` wears.
+    pub fn under(&self, top: u32) -> u32 {
+        self.0
+            .iter()
+            .find(|&&(t, _)| t == top)
+            .map_or(top, |&(_, side)| side)
     }
 }
 
@@ -229,7 +278,9 @@ impl LateCover {
     /// corner bits, which are a seal direction once the mesh is watertight.
     /// So the cover of a mesh and of the watertight mesh drawn of it are the
     /// same (`the_cover_of_a_split_quad_is_the_whole_quads`).
-    pub fn of(mesh: &Mesh, envelope: &Envelope) -> Self {
+    ///
+    /// The walls under a raised top wear `walls`' layer for it.
+    pub fn of(mesh: &Mesh, envelope: &Envelope, walls: &WallLayers) -> Self {
         let span = |lo: u32, hi: u32| {
             let first = lo as i32 / envelope.cell;
             let last = (hi as i32 + envelope.cell - 1) / envelope.cell;
@@ -269,6 +320,7 @@ impl LateCover {
                         (z1 - z0, x1 - x0),
                         (high_z, high_x),
                         rise,
+                        walls.under(corner.tex_layer()),
                     ));
                 }
             }
@@ -342,8 +394,9 @@ mod tests {
             .with_own_openness(0.5);
         for rise in [1, 8, 300, MAX_RISE] {
             for high in [(false, false), (true, false), (false, true), (true, true)] {
-                let v = CoverVertex::new(corner, (12, 20), high, rise);
+                let v = CoverVertex::new(corner, (12, 20), high, rise, 4000 + rise);
                 assert_eq!(v.rise(), rise);
+                assert_eq!(v.wall_layer(), 4000 + rise, "its walls', not the top's");
                 assert_eq!(v.position(), (16, 7, 32));
                 assert_eq!(v.extent(), (12, 20));
                 assert_eq!(v.high(), high, "its side, not the corner's bits");
@@ -357,14 +410,64 @@ mod tests {
                 assert_eq!(
                     (
                         stamped.rise(),
+                        stamped.wall_layer(),
                         stamped.position(),
                         stamped.extent(),
                         stamped.high()
                     ),
-                    (rise, (16, 7, 32), (12, 20), high),
+                    (rise, 4000 + rise, (16, 7, 32), (12, 20), high),
                     "the node index moves nothing else"
                 );
             }
+        }
+    }
+
+    /// **The walls under a raised top are the block's sides, not its top**:
+    /// with the game's own blocks, a grass top stands on grass sides (soil
+    /// under a rim of grass, what every riser of the finer nodes shows) and
+    /// a stone top on stone.
+    #[test]
+    fn a_raised_tops_walls_are_its_blocks_sides() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/blocks");
+        let registry = BlockRegistry::load(&root).expect("assets/blocks");
+        let names: Vec<String> = registry
+            .texture_names()
+            .iter()
+            .map(|n| n.to_string())
+            .collect();
+        let layer_of = |name: &str| names.iter().position(|n| n == name).unwrap() as u32;
+        let walls = WallLayers::of(&registry, &layer_of);
+        let grass = registry.id_of("cubara:grass").expect("grass");
+        let layer = |face| layer_of(registry.texture_for_face(grass, face).unwrap());
+        let (top, side) = (layer(Face::PosY), layer(Face::PosX));
+        assert_ne!(
+            top, side,
+            "grass has sides of its own: the case this is about"
+        );
+        assert_eq!(walls.under(top), side);
+        for id in registry.ids() {
+            let name = |face| registry.texture_for_face(id, face);
+            let (Some(top), Some(side)) = (name(Face::PosY), name(Face::NegZ)) else {
+                continue;
+            };
+            assert_eq!(
+                walls.under(layer_of(top)),
+                layer_of(side),
+                "a block with the top {top:?} shares it with one that has other sides"
+            );
+        }
+        assert_eq!(
+            walls.under(9_999),
+            9_999,
+            "a top no block has is its own wall"
+        );
+
+        // And it reaches every corner the cover keeps, beside the top's own.
+        let (m, envelope) = a_t_of_tops();
+        let cover = LateCover::of(&m, &envelope, &WallLayers(vec![(3, 7)]));
+        assert!(!cover.is_empty());
+        for v in &cover.vertices {
+            assert_eq!((v.shading().2, v.wall_layer()), (3, 7));
         }
     }
 
@@ -443,7 +546,7 @@ mod tests {
     #[test]
     fn a_cover_is_the_tops_that_rise_each_by_its_own_corners() {
         let (m, envelope) = a_t_of_tops();
-        let cover = LateCover::of(&m, &envelope);
+        let cover = LateCover::of(&m, &envelope, &WallLayers::default());
         assert_eq!(cover.tops(), 2, "A and C rise, B does not");
         assert_eq!(cover.max_rise(), 3);
         assert_eq!(cover.indices, [0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4]);
@@ -497,7 +600,7 @@ mod tests {
         envelope.rows[4 + 2] = 9;
         envelope.rows[4 + 3] = 9;
         envelope.rows[0] = 6;
-        let cover = LateCover::of(&m, &envelope);
+        let cover = LateCover::of(&m, &envelope, &WallLayers::default());
         assert_eq!(
             tops_of(&cover)
                 .iter()
@@ -512,7 +615,7 @@ mod tests {
             envelope.tops[at] = 3;
         }
         assert_eq!(
-            tops_of(&LateCover::of(&m, &envelope))
+            tops_of(&LateCover::of(&m, &envelope, &WallLayers::default()))
                 .iter()
                 .map(|t| (t.0, t.2))
                 .collect::<Vec<_>>(),
@@ -544,8 +647,8 @@ mod tests {
                 .any(|(a, b)| a.iter().zip(b).any(|(a, b)| a.corner() != b.corner())),
             "and a corner's bits are no longer its side of the quad"
         );
-        let whole = LateCover::of(&m, &envelope);
-        assert_eq!(LateCover::of(&w, &envelope), whole);
+        let whole = LateCover::of(&m, &envelope, &WallLayers::default());
+        assert_eq!(LateCover::of(&w, &envelope, &WallLayers::default()), whole);
         assert_eq!(whole.tops(), 2);
         // Every cover corner stands on a corner of its whole quad, never on
         // the point the split put on `A`'s edge.

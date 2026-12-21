@@ -21,6 +21,7 @@ use cubara_render::{
     ArenaCapacity, CameraPose, Hud, Leaving, MeshedNode, MorphParams, NodeId, Renderer, TreeModel,
     TreePlacement,
 };
+use cubara_voxel::{Aabb, AnisoChunk, BlockId, ColumnRows, LateCover, MeshContext, WallLayers};
 use cubara_world::mesh::{build_node, BuiltNode};
 use cubara_world::node::NodeKey;
 use cubara_world::{TerrainBlocks, World};
@@ -175,7 +176,7 @@ struct Through {
 /// that holds some of its ground, late and bare, against their level-1
 /// nodes.
 fn stand_late_at(name: &str, (px, pz): (i32, i32)) -> Option<Through> {
-    let world = World::new();
+    let world = World::over_test_land(cubara_world::DEFAULT_SEED);
     let snapshot = world.snapshot();
     let extent = 16 << 3;
     let (nx, nz) = (px.div_euclid(extent), pz.div_euclid(extent));
@@ -355,4 +356,110 @@ fn a_late_node_shows_no_sky_where_what_replaces_it_shows_land() {
         "with no morph drawn (--transition dither, --no-morph) a late node let the sky through \
          where what replaces it stands ({bare} without the cover)"
     );
+}
+
+/// The mean colour of a frame's land, `[r, g, b]` of 0 to 255, and how many
+/// pixels it is the mean of.
+fn mean_colour(frame: &[u8]) -> ([f64; 3], usize) {
+    let land: Vec<&[u8; 4]> = frame
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| !shows_nothing(&p[..]))
+        .collect();
+    let mean = [0, 1, 2]
+        .map(|c| land.iter().map(|p| f64::from(p[c])).sum::<f64>() / land.len().max(1) as f64);
+    (mean, land.len())
+}
+
+/// **What a late node raises looks like the block standing there.** A block
+/// of grass 10 high, drawn late under an envelope 40 high, against the same
+/// block 40 high at rest, both seen square from the side: the raised top's
+/// walls wear the block's side, soil under a rim of grass. While they wore
+/// its top, a hillside whose finer nodes had not landed turned a flat bright
+/// green until they did.
+#[test]
+fn what_a_late_node_raises_looks_like_the_block_standing_there() {
+    let _gpu = gpu_lifecycle::lock();
+    // Level with the wall and square to it: no top is in the frame.
+    let camera = CameraPose {
+        eye: glam::dvec3(-40.0, 25.0, 64.0),
+        look_dir: glam::Vec3::X,
+    };
+    let Some((mut renderer, assets)) =
+        Renderer::offscreen(SIZE.0, SIZE.1, camera, ArenaCapacity::FLOOR)
+    else {
+        cubara_render::headless::skip_or_require_gpu(
+            "what_a_late_node_raises_looks_like_the_block_standing_there",
+        );
+        return;
+    };
+    renderer.set_clear_color(NOTHING);
+    renderer.set_morph(late_morph());
+    let grass = assets.registry.id_of("cubara:grass").expect("grass");
+    let layer_of = |name: &str| assets.layers.layer_of(name);
+    let id = NodeId {
+        level: 3,
+        pos: [0, 0, 0],
+    };
+    const HIGH: usize = 40;
+    let mut stand = |rows: usize| {
+        let chunk = AnisoChunk::from_fn([16, 64, 16], [8, 1, 8], |_, y, _| {
+            if y < rows {
+                grass
+            } else {
+                BlockId::AIR
+            }
+        })
+        .with_envelope(vec![
+            ColumnRows {
+                top: rows as i16,
+                high: HIGH as i16,
+                low: rows as i16,
+            };
+            256
+        ]);
+        let mesh = chunk.build_mesh(&MeshContext {
+            registry: &assets.registry,
+            layer_of: &layer_of,
+        });
+        let envelope = chunk.envelope().expect("given above");
+        let walls = WallLayers::of(&assets.registry, &layer_of);
+        let late_cover = LateCover::of(&mesh, &envelope, &walls);
+        assert_eq!(late_cover.max_rise() as usize, HIGH - rows);
+        renderer.apply_node_updates([Leaving::from(id)], []);
+        settle(&mut renderer, camera);
+        renderer.apply_node_updates(
+            [],
+            [MeshedNode {
+                id,
+                origin: [0; 3],
+                scale: 1.0,
+                mesh,
+                late_cover,
+                water: None,
+                local_aabb: Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(128.0)),
+                trees: Vec::new(),
+                tree_model: TreeModel::Silhouette,
+                rise: 0.0,
+            }],
+        );
+        settle(&mut renderer, camera);
+        let frame = draw(&mut renderer, camera);
+        dump(&format!("grass {rows} high under {HIGH}"), &frame);
+        frame
+    };
+    let (raised, standing) = (stand(10), stand(HIGH));
+    let ((a, n), (b, m)) = (mean_colour(&raised), mean_colour(&standing));
+    println!("raised {a:.1?} over {n} pixels, standing {b:.1?} over {m}");
+    assert!(m > 100_000, "the wall does not fill the frame: {m} pixels");
+    assert!(n.abs_diff(m) <= SIZE.0 as usize, "{n} pixels against {m}");
+    // Chosen, between what it measures (at most 1.3, in the blue) and what
+    // the top's texture on the walls makes of it (25.6, in the green).
+    for c in 0..3 {
+        assert!(
+            (a[c] - b[c]).abs() <= 3.0,
+            "the raised walls' colour {a:.1?} is not the standing block's {b:.1?}"
+        );
+    }
 }

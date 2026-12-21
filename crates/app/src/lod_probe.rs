@@ -507,7 +507,7 @@ pub fn format_m6(name: &str, eye: [f32; 3], rows: &[TreeRow; LEVELS]) -> String 
 pub fn report(yaw_samples: usize) -> String {
     let view = ViewSpec::gate();
     let schedule = DEFAULT_RING_SCHEDULE;
-    let world = World::new();
+    let world = World::over_test_land(cubara_world::DEFAULT_SEED);
     let registry = cubara_render::load_registry();
     let blocks = TerrainBlocks::from_registry(&registry)
         .with_oak(&crate::game::load_structure_registry(), &registry)
@@ -542,7 +542,7 @@ pub fn report(yaw_samples: usize) -> String {
             .into_iter()
             .collect();
         let sites = tree_sites(
-            &WorldGen::new(world.seed()),
+            &WorldGen::over_test_land(world.seed()),
             blocks,
             center,
             &selected,
@@ -594,7 +594,7 @@ pub fn riser_counts(gen: &WorldGen, nodes: &[NodeKey], level: u32, v: i32) -> (u
 /// M2's table at `eye`: per level, risers and bands at `v` = today's cell
 /// height, 4, 2 and 1, and the multiplier R1 (`v` = 1) puts on today's.
 pub fn format_m2(name: &str, eye: [f32; 3]) -> String {
-    let gen = WorldGen::new(World::new().seed());
+    let gen = WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
     let nodes = desired_nodes_3d(
         ChunkCoord::from_world_pos(eye),
         VERTICAL_LOD_SQUASH,
@@ -1629,7 +1629,7 @@ mod m4 {
     /// since issue #423; the table M4 decided on was taken at candidate
     /// (i)'s rows of four).
     pub fn report() -> String {
-        let gen = WorldGen::new(World::new().seed());
+        let gen = WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
         let mut s = String::new();
         let _ = writeln!(
             s,
@@ -2129,7 +2129,7 @@ mod m4 {
         /// point so a wrong offset (`+2`, or none at all) is caught.
         #[test]
         fn ring_face_height_is_one_above_coarse_top() {
-            let gen = WorldGen::new(World::new().seed());
+            let gen = WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
             let (x, z) = (20, -5);
             let got = ring_face_height(
                 &gen,
@@ -2152,7 +2152,7 @@ mod m4 {
         /// the coarse path.
         #[test]
         fn exact_face_height_is_one_above_the_exact_surface() {
-            let gen = WorldGen::new(World::new().seed());
+            let gen = WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
             for (x, z) in [(0, 0), (37, -19), (128, 300), (-50, 12)] {
                 let want = gen.column_top(x, z) as f64 + 1.0;
                 assert_eq!(exact_face_height(&gen, x, z), want);
@@ -2163,7 +2163,7 @@ mod m4 {
         /// `sweep_column`'s `top_blocks`/`new_top` both rely on.
         #[test]
         fn block_below_face_is_the_exact_inverse_of_the_plus_one() {
-            let gen = WorldGen::new(World::new().seed());
+            let gen = WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
             for (x, z) in [(0, 0), (37, -19), (128, 300), (-50, 12)] {
                 let face = exact_face_height(&gen, x, z);
                 assert_eq!(block_below_face(face), gen.column_top(x, z));
@@ -2312,7 +2312,7 @@ mod m4 {
         /// that).
         #[test]
         fn band_window_is_the_full_band_wide_away_from_the_edges() {
-            let gen = WorldGen::new(World::new().seed());
+            let gen = WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
             // The ground eye's own 512 m point sits well short of the
             // screen's bottom edge (T1/§1.1: the 512 m edge is ~20-64 rows
             // below the horizon at the gate eyes, nowhere near row 1080).
@@ -2522,7 +2522,7 @@ mod m4 {
         /// the same exact surface a plain level-0 query would.
         #[test]
         fn coarse_top_at_v_one_is_the_cell_surface_height() {
-            let gen = WorldGen::new(World::new().seed());
+            let gen = WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
             for (x, z) in [(0, 0), (37, -12), (900, 450)] {
                 assert_eq!(
                     coarse_top(&gen, x, z, 1, 1),
@@ -2543,7 +2543,7 @@ mod m4 {
         /// `v`-aligned row.
         #[test]
         fn coarse_top_quantizes_to_a_v_aligned_row_within_half_a_cell() {
-            let gen = WorldGen::new(World::new().seed());
+            let gen = WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
             for v in [2, 4, 8] {
                 for (x, z) in [(10, 10), (-500, 300), (123, 456)] {
                     let top = coarse_top(&gen, x, z, 1, v);
@@ -2564,7 +2564,7 @@ mod m4 {
         /// nothing would be silent without this).
         #[test]
         fn one_reference_column_paints_something_and_finds_a_skyline() {
-            let gen = WorldGen::new(World::new().seed());
+            let gen = WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
             let materials = Materials {
                 top: glam::Vec3::new(0.3, 0.5, 0.2),
                 side: glam::Vec3::new(0.35, 0.4, 0.2),
@@ -2727,7 +2727,7 @@ mod m4 {
         /// 1 is 2 blocks tall, production's is 1.
         #[test]
         fn the_rings_variant_draws_the_schedule_at_the_rules_cell_height() {
-            let gen = WorldGen::new(World::new().seed());
+            let gen = WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
             let production = Variant::Rings {
                 schedule: DEFAULT_RING_SCHEDULE,
                 cell_height: production_cell_height,
@@ -2771,7 +2771,7 @@ mod m4 {
         /// footprint-mean, not a copy of the exact field.
         #[test]
         fn the_far_field_from_512_m_matches_the_production_far_terrain() {
-            let gen = WorldGen::new(World::new().seed());
+            let gen = WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
             let far = FarField::build(&gen, [8.0, 40.0, 8.0], 512.0, 2000.0);
             assert_eq!(far.height_at(8.0, 8.0), None, "inside the 512 m hole");
             let h = far.height_at(600.0, 8.0).expect("600 m out, past the hole");
@@ -3169,7 +3169,7 @@ mod r6 {
         use super::*;
 
         fn gen() -> WorldGen {
-            WorldGen::new(World::new().seed())
+            WorldGen::over_test_land(cubara_world::DEFAULT_SEED)
         }
 
         #[test]
@@ -3448,7 +3448,7 @@ mod tests {
     /// viewport sweep by passing another.
     #[test]
     fn ring_edges_match_a_finer_ring() {
-        let gen = WorldGen::new(World::new().seed());
+        let gen = WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
         let view = ViewSpec::gate();
         let aspect = DEFAULT_SIZE.0 as f32 / DEFAULT_SIZE.1 as f32;
         let rows = m4::t4_rows(&gen, view, aspect);
@@ -3667,7 +3667,7 @@ mod tests {
     /// add up, and each level that exists draws something.
     #[test]
     fn a_tiny_world_counts_every_level() {
-        let world = World::new();
+        let world = World::over_test_land(cubara_world::DEFAULT_SEED);
         let registry = cubara_render::load_registry();
         let blocks = TerrainBlocks::from_registry(&registry);
         let schedule: &RingSchedule = &[(0, 2), (1, 4)];
@@ -3729,7 +3729,7 @@ mod tests {
 
     #[test]
     fn real_trees_stand_in_the_nodes_they_are_tagged_with() {
-        let world = World::new();
+        let world = World::over_test_land(cubara_world::DEFAULT_SEED);
         let registry = cubara_render::load_registry();
         let blocks = TerrainBlocks::from_registry(&registry)
             .with_oak(&crate::game::load_structure_registry(), &registry);
@@ -3739,7 +3739,7 @@ mod tests {
             .into_iter()
             .collect();
         let sites = tree_sites(
-            &WorldGen::new(world.seed()),
+            &WorldGen::over_test_land(world.seed()),
             blocks,
             center,
             &selected,
@@ -3765,7 +3765,7 @@ mod tests {
         // A world without oaks has no tree sites.
         let bare = TerrainBlocks::from_registry(&registry);
         assert!(tree_sites(
-            &WorldGen::new(world.seed()),
+            &WorldGen::over_test_land(world.seed()),
             bare,
             center,
             &selected,
@@ -3809,7 +3809,7 @@ mod tests {
     /// not counted.
     #[test]
     fn finer_cells_find_more_risers_than_coarse_ones() {
-        let gen = WorldGen::new(World::new().seed());
+        let gen = WorldGen::over_test_land(cubara_world::DEFAULT_SEED);
         let nodes: Vec<NodeKey> = (0..3).map(|x| NodeKey::new(2, [x, 0, 0])).collect();
         let (_, coarse) = riser_counts(&gen, &nodes, 2, 4);
         let (fine_edges, fine) = riser_counts(&gen, &nodes, 2, 1);

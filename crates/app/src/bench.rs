@@ -1502,10 +1502,10 @@ mod tests {
         use cubara_world::eyes::{Landscape, Spot};
         let spot = |x, z, surface| Spot { x, z, surface };
         let recorded = Landscape {
-            peak: spot(-9981, 12480, 240),
-            second_peak: spot(-11712, -4160, 235),
-            valley: spot(-14016, 11136, 20),
-            pass: spot(-11776, -4096, 109),
+            peak: spot(-16384, 448, 981),
+            second_peak: spot(-16256, -2624, 929),
+            valley: spot(-12416, -3648, 413),
+            pass: spot(-16320, 512, 955),
             flight_y: 3000,
         };
         let (eyes, found) = landscape_eyes();

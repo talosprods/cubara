@@ -189,7 +189,7 @@ pub fn maps_bound(gen: &WorldGen) -> impl Fn(PatchKey) -> Bound + '_ {
     move |key| {
         let [ox, oz] = key.origin();
         let last = key.size() - 1;
-        let (lo, hi) = gen.maps().surface_bound_known(
+        let (lo, hi) = gen.surface_bound_known(
             [ox as i32, oz as i32],
             [(ox + last) as i32, (oz + last) as i32],
         )?;
@@ -889,7 +889,14 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
 /// The mean top of the ground in a `q`-block square centred on `(x, z)`,
 /// sampled on a grid of at most [`FOOTPRINT_SAMPLES`] a side.
 fn footprint_mean(gen: &WorldGen, x: i64, z: i64, q: i64) -> f32 {
-    footprint_mean_with(gen, x, z, q, footprint_samples(q))
+    // The test land has no lattice to count by: it is sampled as it was, on a
+    // grid of up to [`FOOTPRINT_SAMPLES`] (the old land whole, frozen).
+    let samples = if gen.on_test_land() {
+        q.clamp(1, FOOTPRINT_SAMPLES)
+    } else {
+        footprint_samples(q)
+    };
+    footprint_mean_with(gen, x, z, q, samples)
 }
 
 /// Samples a side for a footprint of `q` blocks: **what the fitted ground can
