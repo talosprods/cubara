@@ -2983,6 +2983,16 @@ boxes that differ in height judge the ground away from the strip
 asking makes no region
 (`a_strip_over_regions_not_made_has_no_stand_in_and_makes_none`).
 
+**The bound holds all a patch draws** (`a_patchs_box_holds_all_it_draws`).
+The selection leaves a patch out when its bound lies wholly in the hole, so a
+bound that starts over the patch's lowest ground is ground nobody draws: from
+#537 to 2026-12-21 the pit allowance was added where it is taken off, and an
+eye about a kilometre up, or one whose box was still opening after a jump,
+saw through the land. Lowest is the lowest ground less the deepest a pit goes,
+also under the sea level (a pit there is dry); the water's surface where the
+patch has no ground over the sea level. Too low a bound costs hidden patches,
+too high a one costs ground.
+
 **Its trees (#459).** The stand-in draws the trees the strip's nodes will
 draw, as well as their ground. Until #459 it drew ground only, and the
 gate's low flight showed why that is not enough. At t 10.91 s the box
@@ -5916,6 +5926,10 @@ all in `streaming.rs` but the first:
    each have (`prepare_veiled`). The renderer keeps the set and knows no box
    (Rule 3); a node that leaves the arena leaves the set, and every mesh
    handed over says whether its node is veiled (below, "the two veils").
+   A veiled node's *late cover* (§9.25) is not drawn either. It was until
+   2026-12-21: the cover pass did not ask the veil, so after a jump of
+   1.5 km the lids of the old box's level-3 nodes, near enough to stand
+   late, hung over ground the far terrain was drawing.
 2. *The veil is lifted in the call that moves the hole*
    (`NodeStreaming::voxel_box` -> `unveil`): the nodes the new hole reaches
    are drawn from the same frame the far terrain is holed there. The two
@@ -6835,7 +6849,7 @@ The far worker takes more hole moves for it: 78 and 88 frontier moves at
 38 at the bench's size; the overlap numbers say it keeps up. C's moves were
 not counted.
 
-The walk-on is `reload::tests::a_camera_that_walks_on_after_a_jump_is_not_left_behind_a_veil`
+The walk-on is `reload::tests::a_camera_that_walks_on_after_a_jump_keeps_the_hole_it_has`
 (1.5 km, then twice the flight's speed for six seconds; the bands are read
 from the frame the eye ends in, so only the frames after the walk are held to
 them). The 5 km jump's own overlap, for scale: 154 of 351 frames, 1,705 px.
@@ -6876,9 +6890,27 @@ the core, the cube and keeps every missing node out) and the hull case.
 `reload::tests` (GPU): the jump at 1.5 and 2 km, held to the 5 km jump's
 overlap (154 of 351 frames, as a share, and 14,650 px; chosen from runs, not
 derived), and one in
-which the camera walks on (`a_camera_that_walks_on_after_a_jump_is_not_left_behind_a_veil`,
-which went red under variants A and B); `Row::near_veiled` counts the veiled
-nodes within eight chunks of the eye.
+which the camera walks on (`a_camera_that_walks_on_after_a_jump_keeps_the_hole_it_has`);
+`Row::near_veiled` counts the veiled nodes within eight chunks of the eye.
+
+**The walk-on holds the rule, not a time** (2026-12-21). It held the last
+frame with a node veiled near the eye to a second before the opening ended,
+which went red under variants A and B. That second is not the rule's. A
+near node is unveiled once the hole has grown past it on every side, and a
+side waits for the nearest node still missing there -- one the search sees and
+has not drawn, or has drawn too late for the search that saw it to look
+through: on today's land the last level-0 nodes the search reaches, which come
+with the opening's last wave, restart or not. On the M3 (main, #547 and this;
+one run each) the last near node was unveiled 0.28 s before the opening ended
+(red), 0.23 s with a hole that starts over, and 5.50 s with one mesh worker
+and one far worker (green); the Windows laptop under load measured 0.08 to
+4.06 s, 4 runs of 8 under the second. (A veiled node's ground is the far
+terrain's meanwhile: nothing shows through.) So the test holds rule 5 itself,
+frame by frame: in no frame does the hole let go of ground the frame before
+held, but what the box moved off (`ReloadReport::hole_fell_back`, from
+`NodeStreaming::far_boxes`). With D, none; with a hole that starts over round
+a camera that has left it (A's and B's shape, injected), red, the first at
+3.31 s. The times are printed.
 
 ### 9.31 A fast flight keeps the blocks round it ([#465](../../issues/465), [#454](../../issues/454))
 
