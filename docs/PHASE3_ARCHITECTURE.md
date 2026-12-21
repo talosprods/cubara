@@ -2982,6 +2982,16 @@ boxes that differ in height judge the ground away from the strip
 asking makes no region
 (`a_strip_over_regions_not_made_has_no_stand_in_and_makes_none`).
 
+**The bound holds all a patch draws** (`a_patchs_box_holds_all_it_draws`).
+The selection leaves a patch out when its bound lies wholly in the hole, so a
+bound that starts over the patch's lowest ground is ground nobody draws: from
+#537 to 2026-12-21 the pit allowance was added where it is taken off, and an
+eye about a kilometre up, or one whose box was still opening after a jump,
+saw through the land. Lowest is the lowest ground less the deepest a pit goes,
+also under the sea level (a pit there is dry); the water's surface where the
+patch has no ground over the sea level. Too low a bound costs hidden patches,
+too high a one costs ground.
+
 **Its trees (#459).** The stand-in draws the trees the strip's nodes will
 draw, as well as their ground. Until #459 it drew ground only, and the
 gate's low flight showed why that is not enough. At t 10.91 s the box
