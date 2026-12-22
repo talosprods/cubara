@@ -27,6 +27,7 @@ use std::sync::{Arc, OnceLock};
 
 use super::walls::Walls;
 use super::{Canyon, CellPlan};
+use crate::worldgen::Cover;
 
 /// The lattice the winners are found on, blocks (§12.21.4).
 pub const WIN: i32 = 8;
@@ -39,7 +40,28 @@ const _: () = assert!(WIN >= 2 && WIN % 2 == 0);
 const NONE: u32 = u32::MAX;
 
 /// A column of a patch not yet worked out.
-const UNSET: i32 = i32::MIN;
+const UNSET: i64 = i64::MIN;
+
+/// A column's ground and cover, as a patch keeps them: the ground above the
+/// cover's byte.
+fn pack((ground, cover): (i32, Cover)) -> i64 {
+    (i64::from(ground) << 8) | cover as i64
+}
+
+fn unpack(v: i64) -> (i32, Cover) {
+    ((v >> 8) as i32, Cover::from_u8((v & 0xff) as u8))
+}
+
+/// What a column whose ground is `out` wears, `g` being its ground without
+/// canyons, `plateau` the lifted land and `t` its tilt: the land's own cover
+/// where it is either, else the wall's ([`Walls::cover`]).
+fn cover_of(walls: &Walls, out: i32, g: i32, plateau: i32, t: i64) -> Cover {
+    if out == g || out == plateau {
+        Cover::Land
+    } else {
+        walls.cover(out, t)
+    }
+}
 
 /// The most columns a patch keeps the ground of: a node job's area at map
 /// level 3 is 257 x 257. A wider area (a far patch's) reads a column once or
@@ -70,13 +92,13 @@ pub(crate) fn ground_in(
     g: i32,
     x: i32,
     z: i32,
-) -> i32 {
+) -> (i32, Cover) {
     if lift == 0 {
-        return g;
+        return (g, Cover::Land);
     }
     let plateau = g.saturating_add(lift);
     let Some(walls) = walls else {
-        return plateau;
+        return (plateau, Cover::Land);
     };
     let (x0, z0) = (x.div_euclid(WIN) * WIN, z.div_euclid(WIN) * WIN);
     let corners = [
@@ -102,14 +124,14 @@ pub(crate) fn ground_in(
         add(winner(x0 + WIN / 2, z0 + WIN / 2), &mut terms, &mut n);
     }
     if n == 0 {
-        return plateau;
+        return (plateau, Cover::Land);
     }
     let t = walls.tilt(x, z);
     let mut out = plateau;
     for &w in &terms[..n] {
         out = out.min(walls.term(w, g, x, z, t));
     }
-    out
+    (out, cover_of(walls, out, g, plateau, t))
 }
 
 /// What a job over an area reads of the canyons (§12.21.4): the canyons whose
@@ -120,11 +142,11 @@ pub struct Patch {
     min: [i32; 2],
     max: [i32; 2],
     parts: Vec<Part>,
-    /// The ground of every column worked out so far ([`UNSET`] before), when
-    /// a part has walls and the area is small enough: a column's ground is a
-    /// function of the column, so any thread may store it, and every one
-    /// stores the same.
-    done: Vec<std::sync::atomic::AtomicI32>,
+    /// The ground and cover of every column worked out so far ([`UNSET`]
+    /// before, [`pack`]ed), when a part has walls and the area is small
+    /// enough: a column's are a function of the column, so any thread may
+    /// store them, and every one stores the same.
+    done: Vec<std::sync::atomic::AtomicI64>,
 }
 
 /// What a square of [`WIN`] of a part says of its columns.
@@ -200,10 +222,10 @@ impl Part {
 
     /// The ground at a column of the patch that the canyon lifts by `lift`
     /// (not 0): what [`ground_in`] gives, from the square's winners.
-    fn ground(&self, lift: i32, g: i32, x: i32, z: i32) -> i32 {
+    fn ground(&self, lift: i32, g: i32, x: i32, z: i32) -> (i32, Cover) {
         let plateau = g.saturating_add(lift);
         let Some(walls) = self.walls.as_deref() else {
-            return plateau;
+            return (plateau, Cover::Land);
         };
         let (i, j) = (
             (x.div_euclid(WIN) - self.i0) as usize,
@@ -211,19 +233,19 @@ impl Part {
         );
         let sq = self.square(walls, i, j);
         match sq.class {
-            class::FLOOR => return g,
-            class::LIFTED if plateau <= sq.low => return plateau,
+            class::FLOOR => return (g, Cover::Land),
+            class::LIFTED if plateau <= sq.low => return (plateau, Cover::Land),
             _ => {}
         }
         if sq.wins[0] == NONE {
-            return plateau;
+            return (plateau, Cover::Land);
         }
         let t = walls.tilt(x, z);
         let mut out = plateau;
         for &p in sq.wins.iter().take_while(|p| **p != NONE) {
             out = out.min(walls.term(p, g, x, z, t));
         }
-        out
+        (out, cover_of(walls, out, g, plateau, t))
     }
 }
 
@@ -308,7 +330,7 @@ impl Patch {
         let keep = parts.iter().any(|p| p.walls.is_some()) && columns <= KEEP_COLUMNS as i64;
         let done = if keep {
             (0..columns)
-                .map(|_| std::sync::atomic::AtomicI32::new(UNSET))
+                .map(|_| std::sync::atomic::AtomicI64::new(UNSET))
                 .collect()
         } else {
             Vec::new()
@@ -333,15 +355,21 @@ impl Patch {
 
     /// The ground at a column the patch covers, `g` without canyons.
     pub fn ground(&self, g: i32, x: i32, z: i32) -> i32 {
+        self.column(g, x, z).0
+    }
+
+    /// The ground at a column the patch covers, `g` without canyons, and what
+    /// it wears.
+    pub fn column(&self, g: i32, x: i32, z: i32) -> (i32, Cover) {
         use std::sync::atomic::Ordering::Relaxed;
         let slot = (!self.done.is_empty()).then(|| {
             let w = (self.max[0] - self.min[0] + 1) as usize;
             &self.done[(z - self.min[1]) as usize * w + (x - self.min[0]) as usize]
         });
         if let Some(v) = slot.map(|s| s.load(Relaxed)).filter(|v| *v != UNSET) {
-            return v;
+            return unpack(v);
         }
-        let mut out = g;
+        let mut out = (g, Cover::Land);
         for part in &self.parts {
             let lift = part.canyon().lift_at(x, z);
             if lift != 0 {
@@ -350,15 +378,15 @@ impl Patch {
             }
         }
         if let Some(s) = slot {
-            s.store(out, Relaxed);
+            s.store(pack(out), Relaxed);
         }
         out
     }
 }
 
-/// The ground at one column with no patch: the winners found for it alone,
-/// which are the patch's at the same lattice points.
-pub(crate) fn ground_alone(canyon: &Canyon, walls: &Walls, g: i32, x: i32, z: i32) -> i32 {
+/// The ground at one column with no patch, and what it wears: the winners
+/// found for it alone, which are the patch's at the same lattice points.
+pub(crate) fn ground_alone(canyon: &Canyon, walls: &Walls, g: i32, x: i32, z: i32) -> (i32, Cover) {
     let lift = canyon.lift_at(x, z);
     ground_in(
         lift,

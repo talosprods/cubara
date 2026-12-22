@@ -8644,6 +8644,18 @@ it rises less (a bench) grass lies straight on the rock; a wall has no soil; no 
 bare rock.** PROVISIONAL: the trial's walls were about 80% bare rock, and that is what the
 owner saw.
 
+As built (PR 2b): the cover is a field of the column record (`Column::cover`: `Land`, `Bench`
+or `Bare`), worked out with the column's ground in the same pass (`Walls::cover`), and
+`WorldGen::layer_at` reads it, so every reader above does: level 0's blocks, a coarse cell's
+top and risers, a far quad's top, sides and trees. What the wall rises at a column is the slope
+of `R` at the column's height in the stack, `1/H` of the rock it climbs on from there
+(`Stack::wall_slope_at`). On a hard layer's top, where the cliff climb stands flat (a ledge),
+it rises nothing, so a ledge is a bench: grass on the rock, a green line along the lip of each
+hard layer's cliff. Measured on six nodes of 64 x 64 up each test canyon's walls: the narrow
+kind's wall columns are 91% bare rock, the wide kind's 49% (its soft layers climb at `s * H`
+under 1, so they are benches). The rule is not tuned to a share; 12.21.12 has the question. A
+far quad wider than 16 reads the lift alone until PR 4, and so wears the land's cover.
+
 **Caves** are carved under the lifted surface as under any other, so a wall may show one in its
 side (as #535 allows a cliff to).
 
@@ -8932,6 +8944,20 @@ level-0 jobs puts the canyon's rule at 7.7% of a job and the mesher at 63%, and 
 with a plain wall measured 1.28x (wide) and 1.14x (narrow): what is over is the walls' faces, as
 with 1b, not the rule, and the rule made free would give back some 0.03x.
 
+**Measured with PR 2b** (the cover: bare rock on the cliffs, grass straight on the rock on the
+benches; the same test and machine, two runs, both shown):
+
+| Test canyon | Level 0 | Level 1 | Level 2 | Level 3 |
+|---|---|---|---|---|
+| wide, on plain land | 1.23x, 1.23x (4.0x the vertices a job) | 1.13x, 1.14x (2.3x) | 0.99x, 0.99x (1.3x) | 1.00x, 0.99x (0.8x) |
+| narrow, across a range | 1.23x, 1.23x (3.4x) | 1.07x, 1.08x (2.2x) | 0.96x, 0.96x (1.2x) | 0.91x, 0.91x (0.9x) |
+
+The test passes in both runs: the budget is met, at 1.23x. Nothing was done for it. A bare
+wall is stone from its surface down, where it was grass, soil and stone in bands at every step,
+so the mesher merges its faces into fewer quads: the narrow kind's vertices a job fall from
+3.7x to 3.4x at level 0 and from 2.9x to 2.2x at level 1. The cover itself is one lookup in
+the stack a wall column, kept with the ground in the job's patch.
+
 #### 12.21.8 The rock layers in the game: yes, and when is open
 
 **The owner, 2026-12-21: the land gets the rock layers**, *"steenlagen met verschillende
@@ -9010,8 +9036,8 @@ so a colour band and a cliff or a bench always coincide.
 | A wall's tilt is the rock's | `the_walls_tilt_is_the_rocks` (every column round the test canyons' walls: to the unit where no fault throws, within 32 units where one does) |
 | A hard layer's face is vertical | `a_cliff_climb_never_stands_inside_a_hard_layer` (the climb is on a hard layer's top or below it, never inside it, and the plain climb wherever that ends outside one); in the walls, `a_walls_layer_edges_follow_the_tilt` (1,591 and 1,121 columns on a ledge) |
 | The climb's bounds hold and are reached | `the_least_rise_and_the_most_cost_bound_every_climb_and_are_reached` (the tables, and the least rise over a range of starts against a search of every start) |
-| Bare on cliffs, grass on benches, no soil on a wall, no tree on rock | `a_cliff_is_bare_and_a_bench_is_green` |
-| A column, a tile, a node and a far quad up to 16 agree | `a_column_a_tile_and_a_quad_agree_in_a_canyon` |
+| Bare on cliffs, grass on benches, no soil on a wall, no tree on rock | `a_cliff_is_bare_and_a_bench_is_green` (every column of six nodes of 64 x 64 up each test canyon's walls: the cover worked out from `R`'s slope at the column's height, against the record, level 0's blocks one at a time and a chunk at once, a pit's floor seen from above, a coarse node's cells at steps 2 and 4, the far terrain's tops, sides and tree share over quads of 8, where a tree may grow and where the trees stand; 23 of 24 injected defects caught, the 24th a sealed cell, which needs water no canyon column holds until §12.20); `a_wall_climbs_rs_slope_but_stands_flat_on_a_ledge` (the stack's slope at every boundary and 20,000 heights) |
+| A column, a tile, a node and a far quad up to 16 agree | `a_column_a_tile_and_a_quad_agree_in_a_canyon` (the ground and the cover) |
 | The record is a pure function: two caches, any order, any part first | `a_canyon_is_the_same_from_every_question`; part 3 by `a_canyons_walls_are_the_same_from_every_question` (asked directly, by a lone column, by a job's `prepare`) |
 | The bounds hold, with and without part 1 | `the_bound_holds_over_a_canyon` |
 | A job waits for its part; the tick makes none in a flight | `a_job_over_a_canyon_waits_for_its_record`, and the existing count of regions made by others |
@@ -9072,6 +9098,9 @@ ground and pinned there, and the water's test comes with §12.20.
   land (12.21.2); proposed: it sinks at the foot of the front.
 - Whether the canyons go on in the game before the colours are settled (the last PR).
 - When the land gets the rock layers (12.21.8); that it does is settled.
+- How bare a wall is (12.21.2): the rule gives the narrow kind 91% bare rock and the wide
+  kind 49%, half its wall green benches, where the trial showed him about 80%. Pictures of
+  the wide test canyon with the cover on.
 
 Settled on 2026-12-21, and so off this list: whether more ways down are wanted (no: few and
 natural, nothing built for the player), whether a canyon may cross a range (yes), and whether

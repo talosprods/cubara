@@ -728,13 +728,19 @@ impl Maps {
     /// column no canyon lifts. A job over an area takes a [`Patch`] instead.
     #[inline]
     pub fn canyon_ground(&self, g: i32, x: i32, z: i32) -> i32 {
+        self.canyon_column(g, x, z).0
+    }
+
+    /// [`canyon_ground`](Self::canyon_ground), and what the column wears
+    /// (§12.21.2): the land's own cover for maps without canyons.
+    pub fn canyon_column(&self, g: i32, x: i32, z: i32) -> (i32, crate::worldgen::Cover) {
         if self.canyons.is_none() {
-            return g;
+            return (g, crate::worldgen::Cover::Land);
         }
         self.canyon_ground_alone(g, x, z)
     }
 
-    fn canyon_ground_alone(&self, g: i32, x: i32, z: i32) -> i32 {
+    fn canyon_ground_alone(&self, g: i32, x: i32, z: i32) -> (i32, crate::worldgen::Cover) {
         let plan = self.canyon_cell_by(
             i64::from(x).div_euclid(crate::worldgen::canyon::CELL),
             i64::from(z).div_euclid(crate::worldgen::canyon::CELL),
@@ -747,7 +753,7 @@ impl Maps {
             let walls = self.canyon_walls_by(&plan, k, false);
             return ground_alone(canyon, &walls, g, x, z);
         }
-        g
+        (g, crate::worldgen::Cover::Land)
     }
 
     /// What a job over `[min, max]` (blocks, inclusive) reads of the canyons:
