@@ -132,7 +132,17 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // planks, bench, furnace and pick are made, the ore is smelted and the
 // damage is taken. Nothing more is claimed: whether it passes water or a
 // fall on the way is not what this script is about.
-const KNOWN_SURVIVAL_HASH: u64 = 0x4B80_FBFF_C031_454F;
+//
+// Updated for #361 (`0x4B80_FBFF_C031_454F` before it): **the world is the
+// same, its start moved, on purpose**: a world starts on temperate land now
+// (#361 decision 5: 8 to 20 degrees at the ground, humidity at least 350),
+// and the old start of the default seed was too dry (humidity 317). The
+// gentlest temperate land point is 2.1 km away: the script starts at
+// (1792.5, 287, 1792.5) and ends at (1786.5, 296.6, 1822.5), and
+// `every_station_of_the_loop_actually_ran` passes there. No block, item,
+// tick or damage rule changed: reverting the climate test in `world_spawn`
+// gives the old value back.
+const KNOWN_SURVIVAL_HASH: u64 = 0xB350_8255_9BA6_BB92;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so

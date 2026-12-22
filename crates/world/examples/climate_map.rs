@@ -7,6 +7,7 @@
 //! cargo run --release -p cubara-world --example climate_map -- shares
 //! cargo run --release -p cubara-world --example climate_map -- compare
 //! cargo run --release -p cubara-world --example climate_map -- map <seed> <x km> <z km> <km> <dir>
+//! cargo run --release -p cubara-world --example climate_map -- --seed <n> --km 512 [--out <dir>]
 //! ```
 //!
 //! `quantiles` prints the quantiles of the two raw fields (what the tables'
@@ -15,7 +16,10 @@
 //! `compare` sets the wavelengths of the issue beside the prototype's on the same
 //! seeds. `map` writes `temperature.png`, `humidity.png`, `land.png`,
 //! `seasons.png` and `preview.png` of an area into `<dir>`; the preview is a
-//! rough picture of the two together, no decision about biomes.
+//! rough picture of the two together, no decision about biomes. `map` takes the
+//! seed of the maps; `--seed <n> --km <km>` (the issue's form, decision 6) takes
+//! the seed of a *world*, as a player types it, and draws the `<km>` square round
+//! that world's origin into `--out` (default `.`).
 
 #[path = "map_regions/png.rs"]
 mod png;
@@ -516,6 +520,20 @@ fn map(seed: u64, x_km: f64, z_km: f64, km: f64, dir: &str) {
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
+    let flag = |name: &str| {
+        a.iter()
+            .position(|s| s == name)
+            .and_then(|i| a.get(i + 1))
+            .map(String::as_str)
+    };
+    if let Some(seed) = flag("--seed") {
+        // The issue's form: a world's seed, the square round its origin.
+        let seed: u64 = seed.parse().expect("--seed takes a whole number");
+        let km: f64 = flag("--km").map_or(512.0, |v| v.parse().expect("--km takes a number"));
+        let dir = flag("--out").unwrap_or(".");
+        map(cubara_world::maps_seed(seed), -km / 2.0, -km / 2.0, km, dir);
+        return;
+    }
     match a.first().map(String::as_str) {
         Some("quantiles") => quantiles(),
         Some("time") => time(arg(&a, 1, 1000u64)),
@@ -529,6 +547,9 @@ fn main() {
             arg(&a, 4, 1000.0),
             a.get(5).map_or(".", String::as_str),
         ),
-        _ => eprintln!("modes: quantiles | time [seed] | shares | compare | map <seed> <x km> <z km> <km> <dir>"),
+        _ => eprintln!(
+            "modes: quantiles | time [seed] | shares | compare | map <seed> <x km> <z km> <km> <dir> \
+             | --seed <world seed> --km <km> [--out <dir>]"
+        ),
     }
 }

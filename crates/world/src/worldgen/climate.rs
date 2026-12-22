@@ -16,8 +16,10 @@
 //! reads the climate, so the climate may read the height; reading level 0 alone
 //! means the water of every map level can be made from this one climate with no
 //! loop between levels). It reads no river, lake or network, and a check in
-//! `scripts/check-architecture.sh` fails if this file starts to. Called by
-//! nothing in the game yet.
+//! `scripts/check-architecture.sh` fails if this file starts to. Read by the
+//! water of the maps (#353) and by the search for where a world starts
+//! (`Server::world_spawn`: [`Climate::is_temperate`], decision 5); nothing a
+//! frame draws reads it yet.
 //!
 //! **No cache** in this version. A [`ClimateView`] makes the lattice points of an
 //! area once; a chunk needs four points, a map region of 16 km 65 x 65. What a point costs is measured by
@@ -112,6 +114,13 @@ pub struct Climate {
     pub wet_amp: i32,
 }
 
+/// The annual mean a world may start in, at the ground it stands on, centi-°C
+/// (#361 decision 5: 8 to 20 °C). Chosen, not derived: the issue's numbers.
+pub const TEMPERATE_T: std::ops::RangeInclusive<i32> = 800..=2000;
+/// The least humidity a world may start in, per-mille (#361 decision 5).
+/// Chosen, not derived: the issue's number.
+pub const TEMPERATE_WET: i32 = 350;
+
 impl Climate {
     /// Annual mean temperature at height `y`: 0.65 °C colder per 100 blocks
     /// above sea level (and warmer below).
@@ -120,11 +129,26 @@ impl Climate {
     }
 
     /// Whether a world may start here, standing at height `y` (#361 decision 5;
-    /// #356 adds "near water"): not cold, not hot, not dry.
-    ///
-    /// Chosen, not derived: 8 to 20 °C, humidity at least 350.
+    /// #356 adds "near water"): not cold, not hot, not dry ([`TEMPERATE_T`],
+    /// [`TEMPERATE_WET`]).
     pub fn is_temperate(&self, y: i32) -> bool {
-        (800..=2000).contains(&self.t_at(y)) && self.wet >= 350
+        self.is_temperate_between(y, y)
+    }
+
+    /// Whether [`is_temperate`](Self::is_temperate) holds at some height in
+    /// `lo..=hi`: what a search that knows the ground only to within a margin
+    /// can ask before it asks the ground itself, and be told no only where no
+    /// height in the margin would do.
+    ///
+    /// Exact, not an estimate: `t_at` falls by 0 or 1 centi-degree a block (65
+    /// in 100), so between `hi` and `lo` it takes every value from `t_at(hi)` to
+    /// `t_at(lo)`, and one of them is in the band exactly when the band reaches
+    /// both ends.
+    pub fn is_temperate_between(&self, lo: i32, hi: i32) -> bool {
+        debug_assert!(lo <= hi, "an empty range of heights: {lo} > {hi}");
+        self.wet >= TEMPERATE_WET
+            && self.t_at(lo) >= *TEMPERATE_T.start()
+            && self.t_at(hi) <= *TEMPERATE_T.end()
     }
 }
 
@@ -209,11 +233,40 @@ fn round(v: f64) -> i32 {
     (v + 0.5).floor() as i32
 }
 
+/// The most the coasts add to the humidity, per-mille: all of it over the sea and
+/// on the coast, nothing from a land field of 0.2 inland.
+const COAST_WET: f64 = 200.0;
+
+/// The humidity of a place from its noise alone, per-mille: before the coasts add
+/// to it and the rain shadow takes from it.
+fn wet_of_noise(seed: u64, x: f64, z: f64) -> i32 {
+    round(table(&W_TABLE, w_field(seed, x, z)))
+}
+
 /// The annual mean temperature at sea level at a place (centi-°C): the noise part
 /// of the climate and nothing else, so it needs no heights and no land field.
 /// What a lattice point stores in `t_sl`.
 pub fn t_sl_at(seed: u64, x: f64, z: f64) -> i32 {
     round(table(&T_TABLE, t_field(seed, x, z)))
+}
+
+/// Whether the lattice point at `(x, z)` blocks may be temperate
+/// ([`Climate::is_temperate`]) at some height at or above sea level, from its
+/// noise alone: no land field, no height, no region of the maps.
+///
+/// Exact as a no, never as a yes: at or above sea level the annual mean is at
+/// most `t_sl` (it only cools going up), and the humidity at most its noise's
+/// plus the most the coasts add (the rain shadow only takes away). What the
+/// spawn search asks first, so a walk across a desert or an ice field to the
+/// nearest temperate land costs a few noise samples a point.
+pub fn may_be_temperate_above_sea(seed: u64, x: i32, z: i32) -> bool {
+    debug_assert!(
+        x.rem_euclid(LATTICE) == 0 && z.rem_euclid(LATTICE) == 0,
+        "({x}, {z}) is not a lattice point: its climate is mixed from four"
+    );
+    let (fx, fz) = (x as f64, z as f64);
+    t_sl_at(seed, fx, fz) >= *TEMPERATE_T.start()
+        && wet_of_noise(seed, fx, fz) + round(COAST_WET) >= TEMPERATE_WET
 }
 
 /// The climate at the lattice point at `(x, z)` blocks.
@@ -226,9 +279,9 @@ pub fn at_point(seed: u64, x: i32, z: i32, c: f64, ground: i32, shadow: i32) -> 
     let (fx, fz) = (x as f64, z as f64);
     let t_sl = t_sl_at(seed, fx, fz);
 
-    let mut wet = round(table(&W_TABLE, w_field(seed, fx, fz)));
+    let mut wet = wet_of_noise(seed, fx, fz);
     // Near coasts, and over the sea, it is wetter.
-    wet += round(200.0 * (1.0 - smoothstep(0.0, 0.2, c)));
+    wet += round(COAST_WET * (1.0 - smoothstep(0.0, 0.2, c)));
     // The rain shadow: wind from -x, so a range dries the land behind it. Three
     // per-mille for every four blocks the range is higher, at most 600.
     wet -= (shadow * SHADOW_QUARTERS / (4 * 256)).min(600);
