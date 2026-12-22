@@ -1446,6 +1446,18 @@ baseline; each issue states its budget relative to it. The eyes are explained in
 | 2026-12-21 | macOS, Apple M3 | #353 part 2: lakes behind a switch that is off in the game, and the water's rules of §12.19 items 5 and 11 (carrying, the flow order, the hand-over, the dip), which every region the game makes runs; **pending (lead)**: not measured while agents run | pending | pending | pending | pending | pending | pending | pending | *(this PR)* |
 | 2026-12-21 | macOS, Apple M3 | #354, rivers in the blocks: **pending (lead)**, no `--bench worldgen` while agents run; what the crate's own example measured on a busy machine¹³⁹ | pending | pending | pending | pending | pending | pending | pending | *(this PR)* |
 
+#### The climate (`--bench worldgen`, its `CLIMATE:` line)
+
+Since #361 the worldgen bench prints a third line: what the climate costs, around the four gate eyes with the maps they
+stand on made first. A *region* is `ClimateView::over` of a 16 km square (65 x 65 lattice points), 20 distinct ones; a
+*column alone* is `climate(maps, x, z)`, which makes the four lattice points of one column (the spawn search's call),
+1,000 of them; a *column on a view* is `ClimateView::at` on a view taken once, 1,000 batches of 100. Nothing a frame
+draws reads the climate yet, so the frame benches and the `WORLDGEN:` line do not move with it.
+
+| Date | Machine | Change | region (ms) | column alone (µs) | column on a view (ns) | Commit |
+|---|---|---|---|---|---|---|
+| 2026-12-21 | macOS, Apple M3 | #361, the first row: **pending (lead)**, not measured, because other agents were running on the Mac | pending | pending | pending | *(this PR)* |
+
 ### Flight — how much of the screen is still loading (`--bench flight`)
 
 Not a frame rate. The game's own streaming and renderer fly a straight line at

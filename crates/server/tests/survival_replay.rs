@@ -133,16 +133,16 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // damage is taken. Nothing more is claimed: whether it passes water or a
 // fall on the way is not what this script is about.
 //
-// Updated for #354 (`WORLDGEN_VERSION` 6, `0x4B80_FBFF_C031_454F` before it):
-// **rivers in the blocks.** A river runs through the region the digest
-// folds: of its 144 x 144 columns, 650 are on a river's water and 9,087
-// stand under the maps' plane, by up to 8 blocks; none stands over it and
-// none is under the sea (counted on the branch, 2026-12-21). The spawn is
-// the same column a block lower: the script starts at (0.5, 51, 768.5) and
-// ends at (-36.5, 62.6, 749.5), on other trees and stone.
-// `every_station_of_the_loop_actually_ran` passes, the two worker counts
-// agree, and the value is the same on macOS, Windows and Linux.
-const KNOWN_SURVIVAL_HASH: u64 = 0xBDD6_8BB2_3AC2_A2FF;
+// Updated for #361 (`0x4B80_FBFF_C031_454F` before it): **the world is the
+// same, its start moved, on purpose**: a world starts on temperate land now
+// (#361 decision 5: 8 to 20 degrees at the ground, humidity at least 350),
+// and the old start of the default seed was too dry (humidity 317). The
+// gentlest temperate land point is 2.1 km away: the script starts at
+// (1792.5, 287, 1792.5) and ends at (1786.5, 296.6, 1822.5), and
+// `every_station_of_the_loop_actually_ran` passes there. No block, item,
+// tick or damage rule changed: reverting the climate test in `world_spawn`
+// gives the old value back.
+const KNOWN_SURVIVAL_HASH: u64 = 0xB350_8255_9BA6_BB92;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so

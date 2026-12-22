@@ -8026,7 +8026,8 @@ what a change in the line drop, the bytes or the steepness changes.
 
 ### 12.16 The climate as data (#361)
 
-Called by nothing in the game yet: no `WORLDGEN_VERSION` change, no cost in a frame.
+Read by the water of the maps (§12.17) and by the search for where a world starts (item
+7); nothing a frame draws reads it yet: no `WORLDGEN_VERSION` change, no cost in a frame.
 `worldgen/climate.rs`, as the issue's decisions 1 to 4 say, with these changes and
 findings.
 
@@ -8044,8 +8045,9 @@ findings.
    for `at(x, z)` on a view. The first call also makes the regions of map level 0 (0.35 s
    for the first one of a seed, 1,049 km wide, shared by every other reader of the maps).
    That is nothing a frame sees; **a cache is added when a bench row says it is needed, not
-   before.** The climate has no `--bench worldgen` row of its own yet: that comes with the
-   issue that calls it.
+   before.** `--bench worldgen` prints what it costs as a third line, `CLIMATE:` (a region
+   of 65 x 65 points, a column alone as the spawn search asks it, a column on a view;
+   `BENCHMARKS.md`, the climate's table).
 3. **The rain shadow reads map level 0 only**, as the fitted plane between its nodes
    (`View::ground` of map level 0, not the nearest node, which would show steps of 16
    km), and so does the ground height `amp` reads (the issue says `column_lod(x, z,
@@ -8108,8 +8110,55 @@ findings.
    prototype's are 3.6 times wider. If the pictures show the zones too small, the
    wavelengths are two constants (`T_WAVELENGTH`, `W_WAVELENGTH`) and the tables do not
    change; how large a zone is is a look of the world, the owner's.
-7. **Not here:** `every_spawn_is_temperate` needs the game's spawn and is left to #356;
-   `Climate::is_temperate(y)` is the rule it will call (decision 5, tested on its edges).
+7. **A world starts on temperate land** (decision 5; #356 decision 4; built after the
+   game took its land from the maps, #537). `Server::world_spawn`'s candidate test (#350
+   decisions 8 and 9: the gentlest of the first 64 land points of rings 256 apart) asks
+   for land *and* `Climate::is_temperate` at the ground the point stands on: an annual
+   mean of 8 to 20 °C there (`TEMPERATE_T`) and a humidity of at least 350
+   (`TEMPERATE_WET`). The open column the search then finds round the candidate, up to 64
+   blocks away and on other ground, is held to the same rule, so the claim is about where
+   a player stands and not only about where the search began.
+   **Order, for cost, not for the answer.** The walk from a cold or dry origin to the
+   nearest temperate land crosses land on the way, and asking the fine ground of every
+   point of it makes a level-3 region for each 2 km of it. So a point is asked, in turn:
+   - the climate's noise alone (`climate::may_be_temperate_above_sea`, no region): a no is
+     exact, because at or above sea level the annual mean is at most the sea-level one
+     (it only cools going up), and the humidity at most the noise's plus the 200 the
+     coasts add (the rain shadow only takes away);
+   - the coarse ground, as #350's land test asks it;
+   - the climate at any height within `SPAWN_TEMPERATE_MARGIN` (512 blocks) of the coarse
+     ground (`Climate::is_temperate_between`, exact for a range: the annual mean falls 0
+     or 1 centi-degree a block, so it takes every value in between);
+   - the fine ground.
+
+   The margin is measured, not derived: over 17 seeds and 206,000 land points 256 apart
+   out to 16 km the fine ground stood between 200 blocks under and 305 over the coarse
+   one. A margin too small would only pass over a temperate point, never let a cold or hot
+   one in; `the_candidate_test_gives_the_answer_of_the_fine_ground` checks every point of
+   the rings within 6 km of three worlds round the edge of the band (the default world,
+   seed 0, and seed 677, the first whose origin is polar), and that each early question
+   turned land down there.
+   **The rings reach 128 km** (`SPAWN_TEMPERATE_REACH`), twice the 64 km of land alone: a
+   cold or dry zone can be wider than that. Measured: over 1,000 seeds the nearest
+   temperate land lay within the rings of 64 km for 999 of them, and on the ring 75 km out
+   for seed 639, whose origin is a desert (its start was the nearest land, humidity 16,
+   before the reach was raised).
+   **What it does.** Over 1,000 seeds (`every_spawn_is_temperate_on_1000_seeds`,
+   `--ignored`, seven minutes) every start is temperate: annual means from 8.00 to 20.00
+   °C (median 12.7), humidity from 350 (median 600). Half of the starts lie within 4.6 km
+   of the origin, 90% within 24 km, the farthest 82 km out (seed 639). The run without the
+   noise question gave the same column for the other 999 seeds. A cold search makes a
+   median of 4 level-3 regions, as before, and 41 at most (seed 84; 13 before).
+   **The default world's start moved 2.1 km**,
+   from (0, 768) to (1792, 1792): the old one was too dry (humidity 317). The new one is
+   still what #350's test asks of it (relief 60, at its bar; the sea 2,250 blocks off;
+   ground 743 over the start within 25 km), and the survival replay runs every station
+   there, its hash re-pinned (with the climate taken out of the search it hashes to the
+   old value again). **Before this, 398 of the 1,000 starts were not temperate** (the
+   same run with the climate taken out of the search): 267 too cold, 57 too hot, 102 too
+   dry, some of them two at once; 23 stood below freezing.
+   If no temperate land with open ground lies within the search's 128 km, the world
+   starts on the nearest land as before, and the log says so; no seed of the 1,000 does.
    Moisture (decision 8) is #362's.
 
 ### 12.17 The water of the rivers as data and a query (#353, part 1)
@@ -8965,7 +9014,8 @@ side (as #535 allows a cliff to).
   and a column asks one cell.
 - **Candidates**: a stretch of 8 to 16 km (by hash) of a wet level-1 line, downstream from a
   node, where
-  - the river drains at least `A_TRUNK` (chosen: the trunk rivers and the large main valleys);
+  - the river drains at least `A_TRUNK` where the stretch starts: 250 km^2, a river some 10
+    blocks wide (chosen; the score below still takes the largest river that fits);
   - the box is on land, at least 3 km from every coast, and holds no lake or closed basin (a
     volcano's crater is one, §12.4): their water stands where the maps put it, and a lift
     under it would tip it.
@@ -8999,6 +9049,23 @@ side (as #535 allows a cliff to).
   overlap it, kept with another. **Aim: 1 to 2 canyons per 64 x 64 km of land on average.** The
   two chances set it, and the count over eight seeds is a test (12.21.10). PROVISIONAL: how
   many is the owner's. A map of 64 km with the canyons drawn on it goes with the first PR.
+- **How the count was set** (`how_many_with_other_numbers`, the four cells of one inland
+  map-level-1 region of each of eight seeds, 26.9 cells of land). With `A_TRUNK` at 2,000 km^2,
+  as first written, the cells held 0.37 canyons per cell of land even with both chances 1: in
+  most cells of 64 km the largest river drains 700 to 1,800 km^2, and the box must fit inside
+  the cell. Canyons per 64 x 64 km of land:
+
+  | `A_TRUNK`, km^2 | chances 1 and 1 | 1 and 0.8 | 0.9 and 0.7 | 0.9 and 0.6 |
+  |---|---|---|---|---|
+  | 150 | 1.56 | 1.52 | 1.41 | 1.30 |
+  | 250 | 1.45 | 1.41 | **1.30** | 1.23 |
+  | 400 | 1.11 | 1.08 | 1.00 | 0.93 |
+  | 1,000 | 0.52 | 0.52 | 0.52 | 0.48 |
+  | 2,000 | 0.37 | 0.37 | 0.37 | 0.37 |
+
+  250 km^2 with chances 0.9 and 0.7 lies inside the aim with room on both sides: 35 canyons
+  over the eight seeds, 18 of them wide, and 25 lie partly over a range (range weight above 0
+  somewhere under the lifted land), so nothing keeps ranges out.
 - **Two kinds, by hash, about one in two** (PROVISIONAL, the owner's: *"soms echt diep, maar
   soms ook erg breed"*):
 
@@ -9180,6 +9247,7 @@ so a colour band and a cliff or a bench always coincide.
 | The bounds hold, with and without part 1 | `the_bound_holds_over_a_canyon` |
 | A job waits for its part; the tick makes none in a flight | `a_job_over_a_canyon_waits_for_its_record`, and the existing count of regions made by others |
 | How many, which kind, where | `canyons_are_rare_and_large` (eight seeds: 1 to 2 per 64 x 64 km of land on average; both kinds; none near a coast, on a lake or a basin; some across a range, so nothing keeps ranges out) |
+| Where one goes: inside its cell, down a large wet river, on land, over no basin; `P` is 1 on the stretch, a smoothstep across the front and 0 beyond | `everything_of_a_canyon_lies_inside_its_cell`, `a_stretch_runs_down_a_large_wet_river`, `the_conditions_hold_between_the_samples_too` (the land four times finer than the planner looks; every level-1 node under the lifted land), `p_is_one_on_the_stretch_and_nothing_beyond_the_front` |
 | An obstacle: few ways down | `a_canyon_is_an_obstacle` (release; along the test canyons' walls, the places where a walk with no step up of more than one block leads from the floor to the rim: at most 2 per 10 km of wall, chosen and PROVISIONAL) |
 | The far terrain at the switches | the definition test (§9.2) at 512 and 2,048 over a canyon: §12.7's allowance |
 | Nothing see-through at any speed | the slow-machine flight of §9.13 along a canyon's wall |

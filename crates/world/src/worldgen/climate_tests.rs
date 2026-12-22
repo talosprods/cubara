@@ -112,6 +112,88 @@ fn spawn_rule_is_temperate_only() {
     // Height cools it: a hot lowland is temperate on a hill, never on a peak.
     assert!(c(2300, 800).is_temperate(SEA_LEVEL + 1000));
     assert!(!c(2300, 800).is_temperate(SEA_LEVEL + 4000));
+    // The edges of the band, both in: 8 and 20 degrees, humidity 350.
+    assert!(c(800, 350).is_temperate(SEA_LEVEL));
+    assert!(c(2000, 350).is_temperate(SEA_LEVEL));
+    assert!(!c(799, 350).is_temperate(SEA_LEVEL));
+    assert!(!c(2001, 350).is_temperate(SEA_LEVEL));
+}
+
+#[test]
+fn temperate_between_is_temperate_at_some_height_between() {
+    // `is_temperate_between(lo, hi)` is what the spawn search asks before it
+    // knows the ground to the block: it must say yes exactly when some height in
+    // `lo..=hi` is temperate. Brute force over climates on both sides of every
+    // edge of the band, and ranges from one block to 600 wide, from under sea
+    // level to 1,800 blocks up.
+    let mut checked = [0u32; 2];
+    for k in 0..4000i64 {
+        let c = Climate {
+            t_sl: 1400 + pick(21, k, 1500) + pick(22, k, 500),
+            amp: 0,
+            wet: 350 + pick(23, k, 3),
+            wet_amp: 0,
+        };
+        let lo = SEA_LEVEL + 500 + pick(24, k, 700);
+        let hi = lo + pick(25, k, 300) + 300;
+        // The band written out again, not through the function under test.
+        let brute = (lo..=hi).any(|y| TEMPERATE_T.contains(&c.t_at(y)) && c.wet >= TEMPERATE_WET);
+        assert_eq!(
+            c.is_temperate_between(lo, hi),
+            brute,
+            "{c:?} over {lo}..={hi}"
+        );
+        checked[usize::from(brute)] += 1;
+        // A range of one height is the plain test.
+        assert_eq!(c.is_temperate_between(lo, lo), c.is_temperate(lo));
+    }
+    // Not vacuous: both answers came up many times.
+    assert!(checked[0] > 500 && checked[1] > 500, "{checked:?}");
+}
+
+#[test]
+fn a_lattice_point_turned_down_by_its_noise_is_never_temperate() {
+    // `may_be_temperate_above_sea` is the spawn search's first question, asked
+    // of the noise alone: where it says no, no land field, ground or shadow may
+    // make the point temperate at any height from sea level up. Lattice points
+    // of eight seeds over 20,000 km, each with land fields from sea to inland,
+    // grounds from the shore to 3,000 blocks and shadows from none to the cap.
+    let mut counts = [0u32; 3];
+    for seed in SEEDS {
+        for k in 0..400i64 {
+            let (x, z) = (
+                pick(31, k + seed as i64, 40_000) * LATTICE,
+                pick(32, k + seed as i64, 40_000) * LATTICE,
+            );
+            let may = may_be_temperate_above_sea(seed, x, z);
+            for m in 0..6 {
+                let c = (m as f64 - 2.0) * 0.1; // -0.2 to 0.3: sea, coast, inland
+                let ground = (m * 600) * 256;
+                let shadow = [0, 400, 1000][m as usize % 3] * 256;
+                let point = at_point(seed, x, z, c, ground, shadow);
+                let somewhere = point.is_temperate_between(SEA_LEVEL, SEA_LEVEL + 4000);
+                assert!(
+                    may || !somewhere,
+                    "seed {seed} ({x}, {z}) turned down, but {point:?} is temperate at some height"
+                );
+                counts[usize::from(may) + usize::from(somewhere)] += 1;
+            }
+        }
+    }
+    // Not vacuous: points turned down, points let through that are temperate
+    // somewhere, and points let through that the full climate turns down.
+    assert!(
+        counts.iter().all(|&n| n > 300),
+        "turned down / let through, not temperate / temperate: {counts:?}"
+    );
+    // Exact where it decides alone: the sea-level mean is the lattice point's.
+    for k in 0..200i64 {
+        let (x, z) = (pick(33, k, 40_000) * LATTICE, pick(34, k, 40_000) * LATTICE);
+        assert_eq!(
+            at_point(1000, x, z, 0.5, 0, 0).t_sl,
+            t_sl_at(1000, x as f64, z as f64)
+        );
+    }
 }
 
 /// The distance in km between consecutive crossings of `t_sl = 0` along lines.
