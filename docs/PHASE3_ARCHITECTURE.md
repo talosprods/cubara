@@ -8805,8 +8805,10 @@ of `R` at the column's height in the stack, `1/H` of the rock it climbs on from 
 (`Stack::wall_slope_at`). On a hard layer's top, where the cliff climb stands flat (a ledge),
 it rises nothing, so a ledge is a bench: grass on the rock, a green line along the lip of each
 hard layer's cliff. Measured on six nodes of 64 x 64 up each test canyon's walls: the narrow
-kind's wall columns are 91% bare rock, the wide kind's 49% (its soft layers climb at `s * H`
-under 1, so they are benches). The rule is not tuned to a share; 12.21.12 has the question. A
+kind's wall columns are 91% bare rock, the wide kind's 85%. With C (2026-12-22) every layer
+that is not hard rises more than a block a block, so the green on a wall is its ledges. With
+B the wide kind's were 49% bare: its soft layers climbed at `s * H` under 1, and were benches.
+The rule is not tuned to a share; 12.21.12 has the question. A
 far quad wider than 16 reads the lift alone until PR 4, and so wears the land's cover.
 
 **Caves** are carved under the lifted surface as under any other, so a wall may show one in its
@@ -9293,9 +9295,9 @@ ground and pinned there, and the water's test comes with §12.20.
   land (12.21.2); proposed: it sinks at the foot of the front.
 - Whether the canyons go on in the game before the colours are settled (the last PR).
 - When the land gets the rock layers (12.21.8); that it does is settled.
-- How bare a wall is (12.21.2): the rule gives the narrow kind 91% bare rock and the wide
-  kind 49%, half its wall green benches, where the trial showed him about 80%. Pictures of
-  the wide test canyon with the cover on.
+- How bare a wall is (12.21.2): with C the rule gives the narrow kind 91% bare rock and the
+  wide kind 85%, the rest green ledges, where the trial showed him about 80%. The pictures of
+  C have the cover on.
 
 Settled on 2026-12-21, and so off this list: whether more ways down are wanted (no: few and
 natural, nothing built for the player), whether a canyon may cross a range (yes), and whether
