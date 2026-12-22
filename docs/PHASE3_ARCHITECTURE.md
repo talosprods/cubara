@@ -8681,28 +8681,32 @@ no memo, steepness or climbs; the column memo exists only for areas up to `MEMO_
 columns a side; the climbs of the 32-block cells are made when first asked, from a 128-block
 grid of the segments; a river's coarse cell reads its 32-block cell's own segment list;
 `Covered` keeps its water as `i16` and its flow as `u8`; and the rule above (winners at the
-corners of an 8-block square). Measured on the merged head, 2026-12-21 (release, the
-`river_cost` example, medians of 15 runs, the same places each time; a busy machine, other
-sessions were building):
+corners of an 8-block square). Measured on the head that merged main's speed train (#543,
+#553, #559), 2026-12-22 (release, the `river_cost` example, medians of 15 runs, the same
+places each time; one run, inside the build lock, with other sessions' agents at work):
 
 | | dry (the open sea) | beside a brook | over a wide river | brook / dry | wide / dry |
 |---|---|---|---|---|---|
-| far patch q4 | 5.07 ms | 21.2 ms | 23.3 ms | 4.2 | 4.6 |
-| far patch q8 | 9.91 ms | 50.6 ms | 44.2 ms | 5.1 | 4.5 |
-| far patch q16 | 18.1 ms | 71.3 ms | 77.5 ms | 3.9 | 4.3 |
+| far patch q4 | 6.18 ms | 29.5 ms | 33.4 ms | 4.8 | 5.4 |
+| far patch q8 | 14.3 ms | 84.1 ms | 71.3 ms | 5.9 | 5.0 |
+| far patch q16 | 16.4 ms | 51.8 ms | 55.1 ms | 3.2 | 3.4 |
 
 The places: (5440, 6080), the open sea, no line within 264 blocks; (924, 120), 39 line
 pieces within 264 blocks; (1862, -962), on the bank of the stretch of a river 6 blocks
-across nearest the origin, 24 pieces. The run before the merge of #537 gave 5.07 / 9.76 /
-18.03 and 20.9 / 50.3 / 71.0 ms at the first two.
+across nearest the origin, 24 pieces. The run of 2026-12-21, on a head that also held the
+far patches' column memo (`perf/far-patches`, which is not in main and was taken out of this
+branch), gave 5.07 / 9.91 / 18.1 ms dry, 21.2 / 50.6 / 71.3 beside the brook and 23.3 /
+44.2 / 77.5 over the wide river: quads of 4 and 8 take 22 to 66% longer here, quads of 16 10
+to 29% less. The run before the merge of #537 gave 5.07 / 9.76 / 18.03 and 20.9 / 50.3 /
+71.0 ms at the first two.
 
 Before the rule above, with every segment pulling every column, the brook's patches took
 186 / 564 / 343 ms (of the same dry 5 / 10 / 18), and 100 / 232 / 307 ms after the exact
 passes over the list that came first (27 to 107 segments a column each); the first version
 of all took 933 / 3,963 / 2,459 ms. `build_node` dry on the merged head: L3 2.47 ms (200
 nodes of a list of dry ones), L0 0.016 ms; the base commit before the merge measured 5.14 and
-0.34 ms, but it is another head (it has not the far patches' column memo), so the two are not
-a delta of the rivers. The wide tile's 0.5 ms and the 2,539 s test were not timed again.
+0.34 ms, but it is another head (it has not the node jobs' column memo, now #553's), so the
+two are not a delta of the rivers. The wide tile's 0.5 ms and the 2,539 s test were not timed again.
 What is left of a brook patch is the winners at the lattice
 points (some 16,600 for a patch of 1,024, two searches each where the corners disagree) and
 the channel and bank reads; the target of three times a dry patch is not met at q8.
@@ -8715,14 +8719,17 @@ itself, 1.8 us the first time and 0.40 after with the kept squares; over the wid
 1.7 and 0.35; at sea 0.7 either way. A block asked alone with the trees round it (`SOLID`,
 `World::is_solid_at`, the physics' own question, 512 blocks round the ground): 844 us
 beside the brook before the kept squares and 3.95 after, 138 and 0.65 over the wide river,
-2.8 at sea either way (the same example over the generator before them, 2026-12-21).
+2.8 at sea either way (the same example over the generator before them, 2026-12-21). On the
+head with the train, 2026-12-22: `LONE` 1.9 and 0.45 beside the brook, 1.5 and 0.41 over the
+wide river, 0.9 at sea; `SOLID` 4.4, 0.75 and 3.1.
 
 **The issue's column budget is not met.** `--bench worldgen` times `WorldGen::column` at
 random over the 32 km square round the origin, and #354 allows four times the #349
 baseline (0.09 us on the quiet M3). A column on land with no tile reads the lines of its
 square, and random columns each fall in a square of their own: the bench's own draw in the
 example (`RANDOM`, 200 of its batches of 100) gives 35.8 us a column, and 34.5 before the
-kept squares: a random column is a square of its own either way. The
+kept squares: a random column is a square of its own either way (36.1 on the head with the
+train). The
 game asks a column alone only round a player, where the squares hold (above); every chunk,
 node and patch reads a tile. Levers not taken here: a coarse record of where lines run, so
 that a column out of every line's reach (256 blocks) skips the query; a cheaper query for a
