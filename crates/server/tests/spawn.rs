@@ -94,6 +94,12 @@ fn spawn_is_deterministic() {
 /// what the gentlest of the first 64 land points gives (measured 50, room to
 /// 60), the sea is within 5 km, ground at least 600 above the start lies
 /// within 25 km, and trees grow within sight of it.
+///
+/// **Since #361 the start must be temperate** (decision 5), and the old one was
+/// too dry (humidity 317 against 350): the gentlest of the first 64 temperate
+/// land points is 2.1 km away, at (1792, 1792), with relief **60, at the bar**,
+/// the sea 2,250 blocks off and ground 743 over the start. Measured, and the
+/// bar not moved: where the default world starts is #350's open question.
 #[test]
 fn the_default_world_starts_gentle_by_a_coast_with_mountains_in_reach() {
     let mut s = Server::new();

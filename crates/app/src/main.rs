@@ -1605,7 +1605,8 @@ fn main() {
             // window for 60 s from process start, timed present to present.
             // `--bench worldgen`: what generating the world costs -- a column,
             // a chunk, a level-2 node, a far patch at four levels -- around
-            // the gate's four eyes. No GPU (issue #349).
+            // the gate's four eyes; then the maps and the climate (#361). No
+            // GPU (issue #349).
             bench::Target::Worldgen => {
                 let (eyes, landscape) = bench::landscape_eyes();
                 log::info!("{}", bench::eyes_line(&eyes));
@@ -1618,6 +1619,7 @@ fn main() {
                 let points = eyes.map(|e| e.eye);
                 log::info!("{}", worldgen_cost::run(&gen, blocks, &points).line());
                 log::info!("{}", worldgen_cost::maps_run(&gen).line());
+                log::info!("{}", worldgen_cost::climate_run(&gen, &points).line());
                 return;
             }
             // `--bench edits [--ticks N]`: the tick's CPU cost with 0 and
