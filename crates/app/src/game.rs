@@ -2150,6 +2150,12 @@ mod tests {
             .expect("ground below");
         let eye = cubara_voxel::FixedVec3::from_f32([0.5, ground.block[1] as f32 + 3.5, 0.5]);
         *game.host_player_mut() = Player::new(eye, Angle::ZERO, Angle::from_radians(-1.5));
+        // The server's view of this client follows the player on a tick; move
+        // it now, with the player. Otherwise it stays round where the world
+        // starts, and what reaches the client depends on how far that is from
+        // here: since #361 the default world starts 2.5 km from the origin,
+        // out of the view's reach (`VIEW_RADIUS`) of this column.
+        game.server_mut().refresh_views();
         (game, ground.block)
     }
 
@@ -4375,14 +4381,24 @@ mod tests {
         let carried;
         {
             let mut game = game_with_assets();
-            // Do something a player would: take a block, and move.
+            // Do something a player would: take a block, and move. Where the
+            // player stands, so the client's view holds it wherever the world
+            // starts (since #361 the default world starts 2.5 km from the
+            // origin, out of the view's reach of the origin's column).
+            let [px, py, pz] = game.host_player().pos.floor_block();
+            let (x, z) = (px as f32 + 0.5, pz as f32 + 0.5);
             let ground = game
                 .world()
-                .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, game.terrain())
+                .raycast(
+                    [x, py as f32 + 2.0, z],
+                    [0.0, -1.0, 0.0],
+                    400.0,
+                    game.terrain(),
+                )
                 .expect("ground");
             mined = ground.block;
             game.host_player_mut().pos =
-                cubara_voxel::FixedVec3::from_f32([0.5, mined[1] as f32 + 3.5, 0.5]);
+                cubara_voxel::FixedVec3::from_f32([x, mined[1] as f32 + 3.5, z]);
             game.break_at(mined);
             carried = game.host_player_mut().inventory;
 
@@ -4610,8 +4626,11 @@ mod tests {
         let mut game = game_with_assets();
         let old_seed = game.world().seed();
         let new_seed = old_seed ^ 0x9E37_79B9_7F4A_7C15;
-        // Two things of the old world's that must not come along.
-        let dug = [3, -30, 3];
+        // Two things of the old world's that must not come along. The edit is
+        // dug beside the player, so the client hears of it wherever the world
+        // starts (since #361 the default world starts 2.5 km from the origin).
+        let [px, py, pz] = game.host_player().pos.floor_block();
+        let dug = [px + 3, py - 30, pz + 3];
         game.server_mut().set_block(dug, cubara_voxel::BlockId::AIR);
         hold(&mut game, "cubara:stick");
         assert!(
