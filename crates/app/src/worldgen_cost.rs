@@ -472,6 +472,128 @@ pub fn maps_run(gen: &WorldGen) -> MapsReport {
     }
 }
 
+/// What the climate costs (#361): a third line, `CLIMATE:`, after the `MAPS:`
+/// one. The climate is not part of a column, a chunk or a patch yet (nothing a
+/// frame draws reads it); the water of the maps and the search for a world's
+/// start do. So what is timed is the climate itself, around the gate's eyes
+/// with the maps they stand on made first:
+/// - a lattice region: [`ClimateView::over`](cubara_world::climate::ClimateView::over)
+///   of a square the size of a map region of level 2 (16 km, 65 x 65 lattice
+///   points), [`CLIMATE_REGIONS`] distinct ones;
+/// - one column alone: [`climate`](cubara_world::climate::climate), the call
+///   that makes its four lattice points for it (the spawn search's way),
+///   [`CLIMATE_COLUMNS`] of them;
+/// - a column on a view taken once: [`ClimateView::at`](cubara_world::climate::ClimateView::at),
+///   [`BATCHES`] batches of [`BATCH`], each batch timed and divided by `BATCH`.
+#[derive(Clone, Debug)]
+pub struct ClimateReport {
+    pub region: Spread,
+    pub column: Spread,
+    pub at: Spread,
+}
+
+/// Distinct lattice regions timed (five round each eye).
+pub const CLIMATE_REGIONS: usize = 20;
+/// Columns timed alone.
+pub const CLIMATE_COLUMNS: usize = 1_000;
+/// The side of a lattice region, in blocks: a map region of level 2.
+pub const CLIMATE_REGION: i32 = 64 * cubara_world::climate::LATTICE;
+
+impl ClimateReport {
+    pub fn line(&self) -> String {
+        format!(
+            "CLIMATE: region (65 x 65 points) {:.2} ({:.2}) ms, column alone {:.2} ({:.2}) µs, \
+             column on a view {:.1} ({:.1}) ns | median (p99), {} regions, {} columns alone, {} columns on a view",
+            self.region.median * 1e3,
+            self.region.p99 * 1e3,
+            self.column.median * 1e6,
+            self.column.p99 * 1e6,
+            self.at.median * 1e9,
+            self.at.p99 * 1e9,
+            CLIMATE_REGIONS,
+            CLIMATE_COLUMNS,
+            COLUMNS,
+        )
+    }
+}
+
+/// The lattice regions timed round `eyes`: for each eye, the 16 km square it
+/// stands in and the four beside it, so no two are the same.
+pub fn climate_regions(eyes: &[[f32; 3]; 4]) -> Vec<[i32; 2]> {
+    let mut out: Vec<[i32; 2]> = Vec::new();
+    for eye in eyes {
+        let at = [eye[0], eye[2]].map(|v| (v.floor() as i32).div_euclid(CLIMATE_REGION));
+        for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let mut k = 0;
+            // Eyes near each other share squares: walk on along x until free.
+            loop {
+                let min = [
+                    (at[0] + dx + k) * CLIMATE_REGION,
+                    (at[1] + dz) * CLIMATE_REGION,
+                ];
+                if !out.contains(&min) {
+                    out.push(min);
+                    break;
+                }
+                k += 2;
+            }
+        }
+    }
+    out
+}
+
+/// Runs the climate bench on `gen`'s maps around `eyes` (the four gate eyes).
+pub fn climate_run(gen: &WorldGen, eyes: &[[f32; 3]; 4]) -> ClimateReport {
+    use cubara_world::climate::{climate, ClimateView};
+    let maps = gen.maps();
+    let regions = climate_regions(eyes);
+    let span = |min: [i32; 2]| [min[0] + CLIMATE_REGION - 1, min[1] + CLIMATE_REGION - 1];
+    // The maps first (map level 0 and the land field the climate reads): what
+    // is timed is the climate, not the regions it waits for.
+    for &min in &regions {
+        std::hint::black_box(ClimateView::over(maps, min, span(min)));
+    }
+    let region = time_each(&regions, |min| ClimateView::over(maps, min, span(min)));
+
+    let mut mix = Mix(0xC11A_7E00_0000_0361);
+    let columns: Vec<(i32, i32)> = (0..CLIMATE_COLUMNS)
+        .map(|k| {
+            let eye = eyes[k % 4];
+            (
+                eye[0] as i32 + mix.within(4096),
+                eye[2] as i32 + mix.within(4096),
+            )
+        })
+        .collect();
+    for &(x, z) in &columns {
+        std::hint::black_box(climate(maps, x, z));
+    }
+    let column = time_each(&columns, |(x, z)| climate(maps, x, z));
+
+    let min = regions[0];
+    let view = ClimateView::over(maps, min, span(min));
+    let batches: Vec<[(i32, i32); BATCH]> = (0..BATCHES)
+        .map(|_| {
+            std::array::from_fn(|_| {
+                let half = CLIMATE_REGION / 2 - 1;
+                (
+                    min[0] + half + mix.within(half),
+                    min[1] + half + mix.within(half),
+                )
+            })
+        })
+        .collect();
+    let per_batch = time_each(&batches, |batch| batch.map(|(x, z)| view.at(x, z)));
+    ClimateReport {
+        region,
+        column,
+        at: Spread {
+            median: per_batch.median / BATCH as f64,
+            p99: per_batch.p99 / BATCH as f64,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -530,6 +652,46 @@ mod tests {
                 assert!((y..y + 64).contains(&surface), "node at {x},{y},{z}");
             }
         }
+    }
+
+    #[test]
+    fn twenty_distinct_climate_regions_are_timed() {
+        let regions = climate_regions(&recorded_eyes());
+        let mut unique = regions.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), CLIMATE_REGIONS, "each region once");
+        assert_eq!(regions.len(), CLIMATE_REGIONS);
+        // Each is a whole region of map level 2, on its grid.
+        for [x, z] in regions {
+            assert_eq!([x, z].map(|v| v.rem_euclid(CLIMATE_REGION)), [0, 0]);
+        }
+    }
+
+    #[test]
+    fn the_climate_line_names_every_measure() {
+        let line = ClimateReport {
+            region: Spread {
+                median: 0.004,
+                p99: 0.005,
+            },
+            column: Spread {
+                median: 2e-5,
+                p99: 3e-5,
+            },
+            at: Spread {
+                median: 6e-9,
+                p99: 7e-9,
+            },
+        }
+        .line();
+        assert!(
+            line.starts_with(
+                "CLIMATE: region (65 x 65 points) 4.00 (5.00) ms, column alone 20.00 (30.00) µs, \
+                 column on a view 6.0 (7.0) ns"
+            ),
+            "{line}"
+        );
     }
 
     #[test]
