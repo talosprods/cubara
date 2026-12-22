@@ -725,6 +725,9 @@ const KEEP_WALLS: usize = 8;
 pub struct Store {
     cells: keep::Keep<(i64, i64), CellPlan>,
     walls: keep::Keep<(i64, i64, usize), walls::Walls>,
+    /// The climb every canyon's walls take: the stack of the maps' seed, made
+    /// with the first record.
+    climb: std::sync::OnceLock<Arc<walls::Climb>>,
 }
 
 impl Default for Store {
@@ -732,6 +735,7 @@ impl Default for Store {
         Self {
             cells: keep::Keep::new(KEEP_CELLS),
             walls: keep::Keep::new(KEEP_WALLS),
+            climb: std::sync::OnceLock::new(),
         }
     }
 }
@@ -762,8 +766,23 @@ impl Store {
         hydro: impl FnOnce() -> Hydro,
     ) -> (Arc<walls::Walls>, bool) {
         let (ci, cj) = plan.cell;
-        self.walls
-            .get((ci, cj, k), || walls::make(&hydro(), &plan.canyons[k]))
+        self.walls.get((ci, cj, k), || {
+            let hydro = hydro();
+            let climb = self.climb(hydro.maps().seed());
+            walls::make(&hydro, &plan.canyons[k], climb)
+        })
+    }
+
+    /// The climb the walls take: the stack of the maps' seed `seed` (the
+    /// rock's, §12.15), whether or not the maps climb with it.
+    pub(crate) fn climb(&self, seed: u64) -> Arc<walls::Climb> {
+        self.climb
+            .get_or_init(|| {
+                Arc::new(walls::Climb::new(crate::worldgen::map::rock::Stack::new(
+                    seed, false,
+                )))
+            })
+            .clone()
     }
 
     /// The walls of canyon `k` of cell `(ci, cj)` if they are made.

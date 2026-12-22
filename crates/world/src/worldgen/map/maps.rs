@@ -658,6 +658,12 @@ impl Maps {
         self.canyons.is_some()
     }
 
+    /// The steepness of the land: the canyons' walls read the rock's folds
+    /// from it (§12.21.4).
+    pub(crate) fn steep(&self) -> &Steep {
+        &self.steep
+    }
+
     pub(crate) fn store(&self) -> &Store {
         self.canyons.as_ref().expect("maps with canyons")
     }
@@ -784,7 +790,8 @@ impl Maps {
                 }
                 let (lo, hi) = canyon_walls::relief_area(canyon);
                 let _ = self.node_range_in(lo, hi, &|key| Some(self.made_for(key, true)));
-                let m = canyon_walls::margin(self, canyon);
+                let climb = self.store().climb(self.seed);
+                let m = canyon_walls::margin(self, canyon, &climb);
                 for key in canyon_walls::regions(canyon, m) {
                     self.make_with_parents(key);
                 }
@@ -1357,14 +1364,14 @@ impl LandCorners {
 }
 
 /// Blocks between the points the rock's fold tilt is made at, on map level 3.
-const FOLD_LATTICE: i32 = 16;
+pub(crate) const FOLD_LATTICE: i32 = 16;
 
 /// The bilinear mix of four corner values `[00, 10, 01, 11]` at `(u, v)`, both 0
 /// to 1: one function for the rock's fold and for the land field's lattice
 /// (every read of a lattice goes through it), and for the direct fit and the
 /// tile, so they agree to the bit.
 #[inline]
-fn fold_mix(c: [f64; 4], u: f64, v: f64) -> f64 {
+pub(crate) fn fold_mix(c: [f64; 4], u: f64, v: f64) -> f64 {
     (c[0] * (1.0 - u) + c[1] * u) * (1.0 - v) + (c[2] * (1.0 - u) + c[3] * u) * v
 }
 
