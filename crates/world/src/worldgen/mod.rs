@@ -16,6 +16,7 @@ use crate::noise::fbm3;
 
 mod caves;
 pub mod climate;
+mod columns;
 pub mod eyes;
 pub mod hydro;
 pub mod map;
@@ -254,7 +255,37 @@ impl Column {
             water_top: None,
         }
     }
+
+    /// The column in one word, never 0: what a job remembers of it
+    /// ([`columns::Columns`]).
+    fn packed(self) -> u64 {
+        let height = |y: i32| {
+            debug_assert!(i16::try_from(y).is_ok(), "a height of {y}");
+            u64::from(y as i16 as u16)
+        };
+        let water = match self.water_top {
+            Some(y) => 1 << 16 | height(y),
+            None => 0,
+        };
+        1 << 63 | water << 32 | height(self.top) << 16 | height(self.surface)
+    }
+
+    /// [`packed`](Self::packed), back.
+    fn unpacked(word: u64) -> Self {
+        let height = |at: u32| i32::from((word >> at) as u16 as i16);
+        Self {
+            surface: height(0),
+            top: height(16),
+            water_top: (word >> 48 & 1 == 1).then(|| height(32)),
+        }
+    }
 }
+
+// Every height a column can hold fits the 16 bits it is packed in.
+const _: () = assert!(
+    SEA_LEVEL + map::maps::SEA_FLOOR_MIN as i32 - PIT_FLOOR_SEARCH >= i16::MIN as i32
+        && SEA_LEVEL + SURFACE_MAX <= i16::MAX as i32
+);
 
 /// One level-0 column under a coarse cell ([`NodeGround`]): the `y` of its
 /// surface block (what it is made of is by depth below that), of its top
@@ -603,6 +634,9 @@ pub struct WorldGen {
     /// Set on the value [`tiled`](Self::tiled) makes for one chunk or node: the
     /// fits of its columns, taken once.
     tile: Option<std::sync::Arc<map::maps::Tile>>,
+    /// Set by [`remembering`](Self::remembering): the columns of the tile's
+    /// area that were asked for.
+    columns: Option<std::sync::Arc<columns::Columns>>,
     /// Set by [`over_test_land`](Self::over_test_land): the height is the old
     /// land's frozen formula (`test_land.rs`), the maps are not asked.
     #[cfg(feature = "test-land")]
@@ -665,6 +699,7 @@ impl WorldGen {
             maps,
             lod: None,
             tile: None,
+            columns: None,
             #[cfg(feature = "test-land")]
             test_land: false,
         }
@@ -744,9 +779,11 @@ impl WorldGen {
         // column of a quad of 8, a column in four of 16) the lattice is
         // fitted once for the patch -- a tile -- not four fits a column. On
         // map level 3 the lod ground *is* the ground, so a tile gives the
-        // same bits.
+        // same bits. (Fits of its own: the ones the jobs share are the
+        // voxels', a patch is as wide as their box, and nothing reads a
+        // place again for the next one.)
         if map::maps::lod_level(q) == 3 && q <= TILED_LOD_QUAD {
-            return self.tiled(min, max);
+            return self.over_tile(min, max, |maps| maps.view(3, min, max).tile(min, max));
         }
         let view = self.maps.view_shared(map::maps::lod_level(q), min, max);
         WorldGen {
@@ -754,6 +791,7 @@ impl WorldGen {
             maps: self.maps.clone(),
             lod: Some(std::sync::Arc::new(LodGround { q, view })),
             tile: None,
+            columns: None,
             #[cfg(feature = "test-land")]
             test_land: false,
         }
@@ -772,29 +810,59 @@ impl WorldGen {
     /// never a result.
     ///
     /// An area inside the tile this generator already has is read from it:
-    /// **one tile per job**, however many readers ask inside it.
+    /// **one tile per job**, however many readers ask inside it. The fits are
+    /// the ones every job of the world shares ([`map::fits`]).
     pub fn tiled(&self, min: [i32; 2], max: [i32; 2]) -> WorldGen {
+        self.over_tile(min, max, |maps| maps.tile(min, max))
+    }
+
+    /// This generator over the tile `make` makes for `[min, max]`, or over the
+    /// one it has where that covers the area; itself on the test land, which
+    /// has no tiles.
+    fn over_tile(
+        &self,
+        min: [i32; 2],
+        max: [i32; 2],
+        make: impl FnOnce(&map::maps::Maps) -> map::maps::Tile,
+    ) -> WorldGen {
         if self.on_test_land() {
             return self.clone();
         }
         if self.tile.as_ref().is_some_and(|t| t.covers(min, max)) {
             return self.clone();
         }
-        let s = map::maps::LATTICE;
-        let view = self.maps.view(
-            3,
-            [min[0] - s, min[1] - s],
-            [max[0] + 2 * s, max[1] + 2 * s],
-        );
-        let tile = view.tile(min, max);
         WorldGen {
             seed: self.seed,
             maps: self.maps.clone(),
             lod: None,
-            tile: Some(std::sync::Arc::new(tile)),
+            tile: Some(std::sync::Arc::new(make(&self.maps))),
+            columns: None,
             #[cfg(feature = "test-land")]
             test_land: false,
         }
+    }
+
+    /// This generator, **working each column of its tile out once**
+    /// ([`Columns`](columns::Columns)): for a job that asks for the same
+    /// columns again and again. Without a tile it has no area to remember and
+    /// is returned as it is; with one it remembers already, what is there is
+    /// kept, and every clone of it shares it ([`tiled`](Self::tiled) over an
+    /// area inside is one).
+    pub fn remembering(mut self) -> WorldGen {
+        if self.columns.is_none() {
+            self.columns = self.tile.as_ref().map(|tile| {
+                let (min, max) = tile.area();
+                std::sync::Arc::new(columns::Columns::over(min, max))
+            });
+        }
+        self
+    }
+
+    /// How many columns this generator has worked out and remembered, `None`
+    /// for one that remembers nothing: what the tests count a job's by.
+    #[cfg(test)]
+    pub(crate) fn columns_worked_out(&self) -> Option<usize> {
+        self.columns.as_ref().map(|c| c.worked_out())
     }
 
     pub fn seed(&self) -> u64 {
@@ -886,22 +954,13 @@ impl WorldGen {
         // The node's columns and a cell's width around them, each worked
         // out when it is first asked for; the few the cave rule asks
         // further out (`cave_opens_only_where_level_0_does`), whenever they
-        // are asked.
+        // are asked. In a job they are the job's own: what the node reads
+        // here its border and its morph find worked out.
         let side = (Chunk::SIZE as i32 + 2) * step;
-        let unasked = Column::whole(i32::MIN);
-        let grid = vec![std::cell::Cell::new(unasked); (side * side) as usize];
-        let gen = self.tiled([x0 - step, z0 - step], [x0 + side - step, z0 + side - step]);
-        NodeGround::over([x0, z0], step, move |i, j| {
-            let (a, b) = (i + step, j + step);
-            if !(0..side).contains(&a) || !(0..side).contains(&b) {
-                return gen.column(x0 + i, z0 + j);
-            }
-            let slot = &grid[(b * side + a) as usize];
-            if slot.get() == unasked {
-                slot.set(gen.column(x0 + i, z0 + j));
-            }
-            slot.get()
-        })
+        let gen = self
+            .tiled([x0 - step, z0 - step], [x0 + side - step, z0 + side - step])
+            .remembering();
+        NodeGround::over([x0, z0], step, move |i, j| gen.column(x0 + i, z0 + j))
     }
 
     /// The block a coarse cell at corner `(x, y, z)` draws, or `None` for
@@ -1246,8 +1305,16 @@ impl WorldGen {
     /// ground is cave, so a pit appeared out of flat grass on the way in.
     ///
     /// Costs one cave sample over the surface height, and a walk down the
-    /// pit where there is one (about one column in fifteen).
+    /// pit where there is one (about one column in fifteen) -- once, for a
+    /// generator that is [`remembering`](Self::remembering).
     pub fn column(&self, x: i32, z: i32) -> Column {
+        match &self.columns {
+            Some(columns) => columns.get(x, z, || self.work_out_column(x, z)),
+            None => self.work_out_column(x, z),
+        }
+    }
+
+    fn work_out_column(&self, x: i32, z: i32) -> Column {
         let surface = self.surface_height(x, z);
         Column {
             surface,
@@ -2185,6 +2252,14 @@ impl WorldGen {
         };
         // Water is generated too (issue #340 decision 8).
         highest.max(HIGHEST_WATER)
+    }
+
+    /// The lowest block of the land a coarse node shows over an area whose
+    /// surface is no lower than `surface`: as deep as its caves are carved
+    /// ([`DISTANT_CAVE_DEPTH`]). Under it there is rock, but for the caves of
+    /// level 0 and the deepest pits.
+    pub fn lowest_shown_under(surface: i32) -> i32 {
+        surface - DISTANT_CAVE_DEPTH
     }
 
     pub fn terrain_block_at(
