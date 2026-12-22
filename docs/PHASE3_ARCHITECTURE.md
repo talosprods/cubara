@@ -9042,6 +9042,27 @@ so the mesher merges its faces into fewer quads: the narrow kind's vertices a jo
 3.7x to 3.4x at level 0 and from 2.9x to 2.2x at level 1. The cover itself is one lookup in
 the stack a wall column, kept with the ground in the job's patch.
 
+**Measured again after `main`'s #553** (a job works each of its columns out once, on plain land
+too) **and #559**, merged into this stack on 2026-12-22 (the same test and machine, two runs, both
+shown):
+
+| Test canyon | Level 0 | Level 1 | Level 2 | Level 3 |
+|---|---|---|---|---|
+| wide, on plain land | 1.33x, 1.33x (4.0x the vertices a job) | 1.23x, 1.23x (2.3x) | 1.16x, 1.16x (1.3x) | 1.17x, 1.19x (0.8x) |
+| narrow, across a range | 1.29x, 1.29x (3.4x) | 1.21x, 1.21x (2.2x) | 1.20x, 1.20x (1.2x) | 1.11x, 1.11x (0.9x) |
+
+The test fails, at 1.33x, and the budget stays 1.25. Nothing of the canyon changed: the last
+commit before the merge, measured again the same night, gives the 1.23x of the table above (1.60
+ms a level-0 job against 1.30, wide). What changed is the part of a job both sides share. At
+level 0 it got faster by the same 0.41 ms on both sides (1.18 to 1.19 ms against 0.89), so the
+canyon's own 0.30 ms a job, the walls' faces and the rule, weighs more against it. At level 3
+plain land gained more than the canyon did: 3.9 ms a job against 3.1 (wide). One likely part of
+that, not profiled: the patch kept each column it had worked out before `main` did (the first
+lever above), and now that plain land keeps them too, that gains the canyon nothing over it, and
+the patch still pays for its own copy (an atomic a column, made for every job). Levers not yet
+tried, both exact: the patch's copy dropped where the job keeps its columns, and the lift read
+once a lattice cell for a row of columns instead of once a column.
+
 #### 12.21.8 The rock layers in the game: yes, and when is open
 
 **The owner, 2026-12-21: the land gets the rock layers**, *"steenlagen met verschillende
