@@ -9386,6 +9386,9 @@ Behind a switch (`Maps::with_canyons`), off in the game, until the last one:
 §12.20 (the rivers in the blocks) is `G`. Until it is in `main`, the rule is added to the maps'
 ground and pinned there, and the water's test comes with §12.20.
 
+The order changed on 2026-12-22: 4 comes before 3b. The far terrain is what a player sees of a
+canyon first, and 3b's water waits for §12.20 anyway.
+
 #### 12.21.12 Open, and the owner's
 
 - How many, how deep, how wide (the kinds above), from a map and pictures. The trial's gorge was
