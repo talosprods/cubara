@@ -1252,9 +1252,12 @@ impl WorldGen {
     /// cell of `w` x `w` columns at `(x0, z0)` if the cell is a river's at that
     /// width ([`river_ground::Rivers::wet_cell`]); `None` for a cell of one
     /// column, which is its column's own record, or none. A tile of this generator
-    /// answers if it covers the cell, else the lines are asked for the cell.
+    /// answers if it covers the cell, else the lines are asked for the cell. A far
+    /// patch's generator of quads wider than 16 ([`lod`](Self::lod)) has none: its
+    /// ground is the plain one until #355, its columns' too
+    /// ([`ground_at`](Self::ground_at)).
     pub(crate) fn river_cell(&self, x0: i32, z0: i32, w: i32) -> Option<i32> {
-        if w < 2 || self.on_test_land() {
+        if w < 2 || self.on_test_land() || self.lod.is_some() {
             return None;
         }
         let (x1, z1) = (x0 + w - 1, z0 + w - 1);
@@ -2339,7 +2342,10 @@ impl WorldGen {
     }
 
     /// This generator for the columns of one cell and `around` blocks round it
-    /// ([`tiled`](Self::tiled)): a cell asked for on its own -- by a probe, a
+    /// ([`tiled`](Self::tiled)), and one column more: a column's rule reads its
+    /// four neighbours' ground where a cave opens beside water or near a river
+    /// (the seal, [`level0`](Self::level0), #354), and the columns at the edge
+    /// have theirs outside. A cell asked for on its own -- by a probe, a
     /// test, the late cover of one node -- has its ground fitted once, not
     /// once a column under a lock all threads share. This one itself where it
     /// has a tile of the cell, or draws the ground of a far patch.
@@ -2349,6 +2355,7 @@ impl WorldGen {
         if w <= 1 || self.lod.is_some() || self.tile.as_ref().is_some_and(has) {
             return std::borrow::Cow::Borrowed(self);
         }
+        let around = around + 1;
         let area = (first.map(|v| v - around), last.map(|v| v + around));
         std::borrow::Cow::Owned(self.tiled(area.0, area.1))
     }
@@ -3164,6 +3171,13 @@ pub(crate) mod tests {
             summits += i32::from(top.max(high) as i64 > div_round_half_even(mean, (w * w) as i64));
 
             let fits = || maps.fits().made();
+            // The regions the cell's river lines are read from (#354), made before
+            // the count as the tops above made the land's: the cell's tile asks the
+            // lines over its own area, `river_ground::PAD` round it, which can reach
+            // a region of map level 1 or 2 the columns' squares did not, and making
+            // one opens a view (the water's climate reads map level 0). A region is
+            // made once a world, not once a cell.
+            gen.has_a_river_in_reach([x0 - w - 1, z0 - w - 1], [x0 + 2 * w, z0 + 2 * w]);
             let before = (maps.views_opened(), maps.single_reads(), fits());
             let cell_top = gen.cell_top(x0, z0, w);
             // The patches of fits its top made: the envelope and the floor stand
