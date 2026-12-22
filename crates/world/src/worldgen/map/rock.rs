@@ -328,11 +328,13 @@ impl Stack {
     /// **A canyon's wall** (§12.21.2): the climb of [`up`](Self::up), but a
     /// hard layer's face is vertical. A climb that comes into a hard layer
     /// stands at its top, so the layer is a cliff as tall as it is thick, and
-    /// the run it would have climbed is a ledge on its top. In blocks a face
-    /// of `s * H` (2.4 to 5.6 a block in the wide kind) is a stair along any
-    /// bearing near the grid's, which a walk climbs; a vertical one is not.
-    /// Never below `up`, so every bound of the plain climb holds for it; rises
-    /// with `h` and with `cost`; the same as `up` where no layer is hard.
+    /// the run it would have climbed is a ledge on its top: `T / (s * H)`
+    /// blocks wide, on every hard layer (PROVISIONAL, the owner's combination
+    /// of cliffs and ledges, 2026-12-22). A vertical face is also no stair: one
+    /// of `s * H` is, along bearings near the grid's, where it is under some 5
+    /// blocks a block. Never below `up`, so every bound of the plain climb
+    /// holds for it; rises with `h` and with `cost`; the same as `up` where no
+    /// layer is hard.
     pub fn up_cliff(&self, tilt: i64, h: i64, cost: i64) -> i64 {
         h.max(tilt + self.rinv_cliff(self.r(h - tilt) + (cost << 16)))
     }

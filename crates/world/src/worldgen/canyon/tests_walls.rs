@@ -959,6 +959,27 @@ fn a_square_reads_its_middle_where_its_corners_differ() {
 }
 
 #[test]
+fn a_wall_never_leans_back_above_a_ledge() {
+    // The owner, 2026-12-22 (§12.21.2): above its ledges a wall at `s` 1.5 to
+    // 2 leaned back until it read as a mountain standing on a plateau. A wall
+    // of either kind, at its gentlest `s`, rises at least a block for every
+    // block it runs anywhere in the stack but on a ledge: the plain climb's
+    // least rise, which the cliff climb never stands under.
+    for seed in (0..16u64).chain([SEED]) {
+        let stack = Stack::new(seed, false);
+        for (kind, range) in [(Kind::Narrow, NARROW), (Kind::Wide, WIDE)] {
+            let cost = (range.steep.0 * 256.0).floor() as i64;
+            let rise = stack.min_rise(cost);
+            assert!(
+                rise >= 256,
+                "seed {seed}, {kind:?} at s {}: a block's run rises {rise}/256",
+                range.steep.0
+            );
+        }
+    }
+}
+
+#[test]
 fn a_tie_goes_to_the_lower_index() {
     // Two lines from one point S = (-32, 0.5), just outside the 64-block cell
     // [-64, -1]² of the lattice point P = (-16, -24): the second runs into the
