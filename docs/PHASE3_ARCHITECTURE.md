@@ -9153,6 +9153,17 @@ canyon's walls are half as wide: a level-0 job holds 3.2x the vertices of plain 
 3.1 MB instead of 346 ms and 4.7 MB, because its margin is half as wide and far fewer regions
 are made for it.
 
+**Measured with C and the cover** (PR 2b's branch with C; the same test and machine, two runs,
+both shown):
+
+| Test canyon | Level 0 | Level 1 | Level 2 | Level 3 |
+|---|---|---|---|---|
+| wide, on plain land | 1.10x, 1.10x (3.0x the vertices a job) | 1.06x, 1.07x (2.0x) | 1.11x, 1.10x (0.9x) | 1.14x, 1.14x (0.8x) |
+| narrow, across a range | 1.29x, 1.29x (3.4x) | 1.20x, 1.20x (2.2x) | 1.20x, 1.20x (1.2x) | 1.11x, 1.11x (0.9x) |
+
+The test fails at 1.29x, at the narrow canyon, as it did before C. The wide canyon is within the
+budget at every level: its bare walls merge into fewer quads than its benches did.
+
 #### 12.21.8 The rock layers in the game: yes, and when is open
 
 **The owner, 2026-12-21: the land gets the rock layers**, *"steenlagen met verschillende
