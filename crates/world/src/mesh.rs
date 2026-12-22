@@ -17,9 +17,8 @@
 
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
 use cubara_voxel::{
@@ -27,7 +26,7 @@ use cubara_voxel::{
     MeshContext, MorphColumns, NodeChunk, ParentFaces, ParentView, WallLayers,
 };
 
-use crate::node::{desired_nodes, NodeKey, RingSchedule};
+use crate::node::{desired_nodes, node_dist_sq, NodeKey, RingSchedule};
 use crate::worldgen::TreeSite;
 use crate::{TerrainBlocks, WorldSnapshot};
 
@@ -432,7 +431,10 @@ pub struct NeighbourBlocks<'a> {
     registry: &'a BlockRegistry,
     node: NodeKey,
     blocks: TerrainBlocks,
-    seen: std::cell::RefCell<HashMap<[i32; 3], Beside>>,
+    /// What was found at each cell a face of the node is shaded from
+    /// ([`slot`](Self::slot)), layer by layer (`y` outer, then `z`); `None`
+    /// for one not asked yet.
+    seen: Vec<std::cell::Cell<Option<Beside>>>,
     ground: std::cell::RefCell<BorderGround>,
 }
 
@@ -443,13 +445,14 @@ impl<'a> NeighbourBlocks<'a> {
         node: NodeKey,
         blocks: TerrainBlocks,
     ) -> Self {
+        let layers = (border_rows(node) + 2 * shade_rows(node)) as usize;
         Self {
             world,
             registry,
             node,
             blocks,
-            seen: Default::default(),
-            ground: Default::default(),
+            seen: vec![std::cell::Cell::new(None); layers * RING_CELLS * RING_CELLS],
+            ground: std::cell::RefCell::new(BorderGround::around(node)),
         }
     }
 
@@ -462,34 +465,49 @@ impl<'a> NeighbourBlocks<'a> {
     /// What the neighbour holds at lattice cell `(gx, gy, gz)` outside the
     /// node: a solid block, water, or neither.
     pub fn beside(&self, gx: i32, gy: i32, gz: i32) -> Beside {
-        *self
-            .seen
-            .borrow_mut()
-            .entry([gx, gy, gz])
-            .or_insert_with(|| {
-                let (level, origin) = (self.node.level, self.node.world_origin());
-                // The lattice's cells: `2^level` blocks wide and deep, one
-                // block tall at every level (`NodeChunk::mesh_dims`).
-                let w = self.node.extent_chunks();
-                let step = [w, self.node.drawn_row_blocks(), w];
-                let p = [
-                    origin[0] + gx * step[0],
-                    origin[1] + gy * step[1],
-                    origin[2] + gz * step[2],
-                ];
-                if level == 0 {
-                    let block = self.world.block_at(p[0], p[1], p[2], self.blocks);
-                    if self.registry.is_solid(block) {
-                        Beside::Solid
-                    } else if self.registry.is_water(block) {
-                        Beside::Water
-                    } else {
-                        Beside::Open
-                    }
-                } else {
-                    coarse_cell_beside(self.world, &self.ground, p, level)
-                }
-            })
+        let g = [gx, gy, gz];
+        let Some(slot) = self.slot(g) else {
+            debug_assert!(false, "no face of {:?} is shaded from {g:?}", self.node);
+            return self.look_up(g);
+        };
+        if let Some(beside) = self.seen[slot].get() {
+            return beside;
+        }
+        let beside = self.look_up(g);
+        self.seen[slot].set(Some(beside));
+        beside
+    }
+
+    /// Where [`seen`](Self::seen) keeps the cell `g`: across the ground one
+    /// step around the node, up and down as many rows as a shade reaches
+    /// ([`shade_rows`]). `None` beyond.
+    fn slot(&self, g: [i32; 3]) -> Option<usize> {
+        let below = shade_rows(self.node);
+        let layers = border_rows(self.node) + 2 * below;
+        let across = RING_CELLS as i32;
+        let (x, y, z) = (g[0] + 1, g[1] + below, g[2] + 1);
+        ((0..across).contains(&x) && (0..layers).contains(&y) && (0..across).contains(&z))
+            .then(|| ((y * across + z) * across + x) as usize)
+    }
+
+    fn look_up(&self, g: [i32; 3]) -> Beside {
+        let (level, origin) = (self.node.level, self.node.world_origin());
+        // The lattice's cells: `2^level` blocks wide and deep, one block tall
+        // at every level (`NodeChunk::mesh_dims`).
+        let w = self.node.extent_chunks();
+        let step = [w, self.node.drawn_row_blocks(), w];
+        let p: [i32; 3] = std::array::from_fn(|k| origin[k] + g[k] * step[k]);
+        if level > 0 {
+            return self.ground.borrow_mut().beside(self.world, p, level);
+        }
+        let block = self.world.block_at(p[0], p[1], p[2], self.blocks);
+        if self.registry.is_solid(block) {
+            Beside::Solid
+        } else if self.registry.is_water(block) {
+            Beside::Water
+        } else {
+            Beside::Open
+        }
     }
 }
 
@@ -802,13 +820,223 @@ pub fn chunks_affected_by_edit(pos: [i32; 3]) -> Vec<ChunkCoord> {
     out
 }
 
-/// The ground [`border_samples`] has asked about while one node is meshed:
-/// level 0's columns by `(x, z)`, and the cells of coarser neighbours by
-/// corner and width.
-#[derive(Default)]
+/// How many cells of a node's own level the node and the one step around it
+/// are, a side.
+const RING_CELLS: usize = cubara_voxel::Chunk::SIZE + 2;
+
+/// The rows of the lattice a node is drawn on: block rows at every level
+/// (`NodeChunk::mesh_dims`), so at most 128, at the coarsest.
+fn border_rows(node: NodeKey) -> i32 {
+    16 * node.extent_chunks() / node.drawn_row_blocks()
+}
+
+/// How many rows under a node and over it a face of it can be shaded from: a
+/// coarse wall or top looks along its riser for as many rows as its cell is
+/// wide, and no face for more (`cubara_voxel`'s `wall_ao` and `top_ao`).
+fn shade_rows(node: NodeKey) -> i32 {
+    node.extent_chunks()
+}
+
+/// **The ground beside a node, for the levels its neighbours may be drawn
+/// at** ([`border_samples`], [`NeighbourBlocks`]): each cell and each border
+/// column of it worked out once while the node is meshed.
 struct BorderGround {
-    columns: HashMap<(i32, i32), i32>,
-    cells: HashMap<(i32, i32, i32), crate::worldgen::CellGround>,
+    node: NodeKey,
+    /// The cells of the level one finer than the node's, of its own and of
+    /// one coarser, in that order. One of level 0 is a block, asked of the
+    /// world and not kept here.
+    cells: [CellRing; 3],
+    /// What the coarse neighbours draw of each border column, by side
+    /// ([`side_of`]) and place along it.
+    columns: [[Option<BorderRows>; cubara_voxel::Chunk::SIZE]; 4],
+}
+
+/// The cells of one level under a node and the one step around it, each
+/// worked out when it is first asked for, row by row (`z` outer).
+struct CellRing {
+    corner: [i32; 2],
+    /// A cell's width in blocks, and how many there are a side.
+    width: i32,
+    side: i32,
+    cells: Vec<Option<Box<RingCell>>>,
+}
+
+struct RingCell {
+    ground: crate::worldgen::CellGround,
+    /// The node's rows this cell is drawn solid in, once somebody asked for
+    /// all of them.
+    rows: Option<u128>,
+}
+
+/// The rows of one border column that the coarse neighbours beside it draw
+/// solid, a bit a row: all of them, and any of them.
+#[derive(Clone, Copy)]
+struct BorderRows {
+    all: u128,
+    any: u128,
+}
+
+impl CellRing {
+    /// The cell that holds the column `(x, z)`.
+    fn cell(&mut self, world: &WorldSnapshot, x: i32, z: i32) -> &mut RingCell {
+        let (i, j) = (
+            (x - self.corner[0]).div_euclid(self.width),
+            (z - self.corner[1]).div_euclid(self.width),
+        );
+        assert!(
+            (0..self.side).contains(&i) && (0..self.side).contains(&j),
+            "column ({x}, {z}) is not beside the node"
+        );
+        let (corner, width) = (self.corner, self.width);
+        self.cells[(j * self.side + i) as usize].get_or_insert_with(|| {
+            Box::new(RingCell {
+                ground: world.cell_ground(corner[0] + i * width, corner[1] + j * width, width),
+                rows: None,
+            })
+        })
+    }
+}
+
+impl BorderGround {
+    /// Nothing yet, for the ground around `node`.
+    fn around(node: NodeKey) -> Self {
+        debug_assert_eq!(node.drawn_row_blocks(), 1, "a row is a block");
+        let w = node.extent_chunks();
+        let [ox, _, oz] = node.world_origin();
+        let ring = |width: i32| {
+            // One of the node's own cells of margin, or one whole cell where
+            // that is wider: a node stands on whole cells of every level up to
+            // one coarser than its own.
+            let margin = width.max(w);
+            let side = if width >= 2 {
+                (16 * w + 2 * margin) / width
+            } else {
+                0 // Level 0, or no level at all.
+            };
+            CellRing {
+                corner: [ox - margin, oz - margin],
+                width: width.max(1),
+                side,
+                cells: (0..side * side).map(|_| None).collect(),
+            }
+        };
+        Self {
+            node,
+            cells: [ring(w / 2), ring(w), ring(2 * w)],
+            columns: [[None; cubara_voxel::Chunk::SIZE]; 4],
+        }
+    }
+
+    /// The cell of the coarse level `at` that holds the column `(x, z)`.
+    fn cell(&mut self, world: &WorldSnapshot, x: i32, z: i32, at: u32) -> &mut RingCell {
+        debug_assert!(at >= 1, "a cell of level 0 is a block");
+        self.cells[(at + 1 - self.node.level) as usize].cell(world, x, z)
+    }
+
+    /// Whether the node of the coarse level `at` that holds block `q` draws it
+    /// solid: its cell's top and rows (`World::certainly_solid_at_v`).
+    fn solid(&mut self, world: &WorldSnapshot, q: [i32; 3], at: u32) -> bool {
+        let cell = self.cell(world, q[0], q[2], at);
+        world.certainly_solid_at_v(q[1], at, &cell.ground)
+    }
+
+    /// What the node of the coarse level `at` that holds block `q` holds there
+    /// for the water beside it ([`Beside`]): solid where it draws the block
+    /// ([`solid`](Self::solid)), else water where its cell holds water at that
+    /// row (`World::water_at_v`), else open.
+    fn beside(&mut self, world: &WorldSnapshot, q: [i32; 3], at: u32) -> Beside {
+        let row = q[1] - self.node.world_origin()[1];
+        let solid = if (0..border_rows(self.node)).contains(&row) {
+            self.rows(world, q[0], q[2], at) >> row & 1 == 1
+        } else {
+            self.solid(world, q, at)
+        };
+        if solid {
+            Beside::Solid
+        } else if world.water_at_v(q[1], at, &self.cell(world, q[0], q[2], at).ground) {
+            Beside::Water
+        } else {
+            Beside::Open
+        }
+    }
+
+    /// The node's rows that the cell of the coarse level `at` over the column
+    /// `(x, z)` is drawn solid in, a bit a row: [`solid`](Self::solid) of
+    /// each, asked once for a whole stored row -- the cell is cut off at its
+    /// top and otherwise one answer for all of it.
+    fn rows(&mut self, world: &WorldSnapshot, x: i32, z: i32, at: u32) -> u128 {
+        let (from, rows) = (self.node.world_origin()[1], border_rows(self.node));
+        let stored = NodeKey::new(at, [0, 0, 0]).cell_height_blocks();
+        let cell = self.cell(world, x, z, at);
+        let ground = &cell.ground;
+        *cell.rows.get_or_insert_with(|| {
+            let end = (from + rows).min(ground.top + 1);
+            let mut solid = 0u128;
+            let mut y = from;
+            while y < end {
+                // A node stands on whole stored rows.
+                let next = (y + stored).min(end);
+                if world.certainly_solid_at_v(y, at, ground) {
+                    for row in y - from..next - from {
+                        solid |= 1 << row;
+                    }
+                }
+                y = next;
+            }
+            solid
+        })
+    }
+
+    /// What the coarse neighbours draw of the border column at the outside
+    /// cell `g` of a side ([`side_of`]): the cells [`border_samples`] looks at
+    /// there, all rows at once. A neighbour of level 0 is not among them.
+    fn column(&mut self, world: &WorldSnapshot, g: [i32; 3], side: usize) -> BorderRows {
+        let along = g[if side < 2 { 2 } else { 0 }] as usize;
+        if let Some(rows) = self.columns[side][along] {
+            return rows;
+        }
+        let (level, w) = (self.node.level, self.node.extent_chunks());
+        let [ox, _, oz] = self.node.world_origin();
+        let (x, z) = (ox + g[0] * w, oz + g[2] * w);
+        let own = (level >= 1).then_some((x, z, level));
+        let finer = (level >= 2)
+            .then(|| finer_halves(g, w / 2).map(|[dx, dz]| (x + dx, z + dz, level - 1)));
+        let mut found = BorderRows { all: !0, any: 0 };
+        for (x, z, at) in std::iter::once((x, z, level + 1))
+            .chain(own)
+            .chain(finer.into_iter().flatten())
+        {
+            let rows = self.rows(world, x, z, at);
+            found.all &= rows;
+            found.any |= rows;
+        }
+        self.columns[side][along] = Some(found);
+        found
+    }
+}
+
+/// Which side of its node the outside cell `g` lies beside: 0 and 1 west and
+/// east, 2 and 3 north and south; `None` for one under or over the node.
+fn side_of(g: [i32; 3]) -> Option<usize> {
+    let end = cubara_voxel::Chunk::SIZE as i32;
+    match (g[0], g[2]) {
+        (-1, _) => Some(0),
+        (x, _) if x == end => Some(1),
+        (_, -1) => Some(2),
+        (_, z) if z == end => Some(3),
+        _ => None,
+    }
+}
+
+/// The two half-width cells of the outside cell `g` of a side that touch the
+/// node, as steps from its corner: the near half across the border, both
+/// halves along it.
+fn finer_halves(g: [i32; 3], half: i32) -> [[i32; 2]; 2] {
+    let near = |g: i32| if g == -1 { half } else { 0 };
+    match side_of(g).expect("a cell beside a side") {
+        0 | 1 => [0, half].map(|along| [near(g[0]), along]),
+        _ => [0, half].map(|along| [along, near(g[2])]),
+    }
 }
 
 /// Which answer [`border_samples`] gives over the cells it looks at.
@@ -818,59 +1046,6 @@ enum Want {
     All,
     /// Solid for some neighbour: a skirt may be needed.
     Any,
-}
-
-/// Whether the node of the coarse level `at` that holds block `q` draws it
-/// solid: its cell's top and rows (`World::certainly_solid_at_v`), the cell's
-/// ground made once per node in `ground`. What a coarse neighbour draws, for
-/// [`border_samples`] and for [`NeighbourBlocks`] alike.
-fn coarse_cell_solid(
-    world: &WorldSnapshot,
-    ground: &std::cell::RefCell<BorderGround>,
-    q: [i32; 3],
-    at: u32,
-) -> bool {
-    let step_h = 1 << at;
-    let (x, z) = (
-        q[0].div_euclid(step_h) * step_h,
-        q[2].div_euclid(step_h) * step_h,
-    );
-    let mut ground = ground.borrow_mut();
-    let cell = ground
-        .cells
-        .entry((x, z, step_h))
-        .or_insert_with(|| world.cell_ground(x, z, step_h));
-    world.certainly_solid_at_v(q[1], at, cell)
-}
-
-/// What the node of the coarse level `at` that holds block `q` holds there
-/// for the water beside it ([`Beside`]): solid where
-/// [`coarse_cell_solid`] says it draws the block, else water where its cell
-/// holds water at that row (`World::water_at_v`), else open.
-fn coarse_cell_beside(
-    world: &WorldSnapshot,
-    ground: &std::cell::RefCell<BorderGround>,
-    q: [i32; 3],
-    at: u32,
-) -> Beside {
-    if coarse_cell_solid(world, ground, q, at) {
-        return Beside::Solid;
-    }
-    let step_h = 1 << at;
-    let (x, z) = (
-        q[0].div_euclid(step_h) * step_h,
-        q[2].div_euclid(step_h) * step_h,
-    );
-    let ground = ground.borrow();
-    let cell = ground
-        .cells
-        .get(&(x, z, step_h))
-        .expect("the cell `coarse_cell_solid` has just read");
-    if world.water_at_v(q[1], at, cell) {
-        Beside::Water
-    } else {
-        Beside::Open
-    }
 }
 
 /// What `node`'s neighbours draw at its outside cell `g` -- coordinates in
@@ -919,34 +1094,21 @@ fn border_samples(
     // by block too. `g` is a coordinate in that lattice (exactly one axis at
     // `-1` or that axis's own cell count).
     let w = node.extent_chunks();
-    let step = [w, node.drawn_row_blocks(), w];
-    let dims = [16, 16 * w / step[1], 16];
     let origin = node.world_origin();
     let p = [
-        origin[0] + g[0] * step[0],
-        origin[1] + g[1] * step[1],
-        origin[2] + g[2] * step[2],
+        origin[0] + g[0] * w,
+        origin[1] + g[1] * node.drawn_row_blocks(),
+        origin[2] + g[2] * w,
     ];
-    // Whether the cell of level `at` that holds block `q` is drawn solid
-    // there: its top and its own rows (`World::certainly_solid_at_v`).
-    // Surface heights are the expensive part of a sample, and one node's
-    // border touches few columns, so each cell's are computed once per node.
-    let solid = |q: [i32; 3], at: u32| {
-        if at == 0 {
-            if want == Want::Any {
-                // Trees count here: leaving one out could drop a skirt a
-                // trunk at the border needs, where for covering it can only
-                // keep a face.
-                return world.is_solid_at(q[0], q[1], q[2], blocks);
-            }
-            let surface = *ground
-                .borrow_mut()
-                .columns
-                .entry((q[0], q[2]))
-                .or_insert_with(|| world.surface_height(q[0], q[2]));
-            return world.certainly_solid_at(q[0], q[1], q[2], surface, blocks);
+    // What a neighbour of level 0 holds at block `q`.
+    let block = |q: [i32; 3]| match want {
+        // Trees count here: leaving one out could drop a skirt a trunk at the
+        // border needs, where for covering it can only keep a face.
+        Want::Any => world.is_solid_at(q[0], q[1], q[2], blocks),
+        Want::All => {
+            let surface = world.column(q[0], q[2]).surface;
+            world.certainly_solid_at(q[0], q[1], q[2], surface, blocks)
         }
-        coarse_cell_solid(world, ground, q, at)
     };
     // `All` stops at the first air, `Any` at the first solid.
     let decided = |is_solid: bool| match want {
@@ -955,6 +1117,41 @@ fn border_samples(
     };
     let answer_if_decided = want == Want::Any;
 
+    if let Some(side) = side_of(g) {
+        // Beside the node. The coarse neighbours' rows are worked out for the
+        // whole border column at once: one cell's ground is asked about at
+        // every row, up to 128 of them, and one row costs a lookup.
+        let rows = ground.borrow_mut().column(world, g, side);
+        let coarse = match want {
+            Want::All => rows.all,
+            Want::Any => rows.any,
+        };
+        if decided(coarse >> g[1] & 1 == 1) {
+            return answer_if_decided;
+        }
+        // And the blocks, where a neighbour may be drawn at level 0: the node's
+        // own level, or the one finer.
+        let found = match level {
+            0 => decided(block(p)),
+            1 => finer_halves(g, 1)
+                .into_iter()
+                .any(|[dx, dz]| decided(block([p[0] + dx, p[1], p[2] + dz]))),
+            _ => false,
+        };
+        return if found {
+            answer_if_decided
+        } else {
+            !answer_if_decided
+        };
+    }
+    // Under the node or over it: one row of every cell.
+    let solid = |q: [i32; 3], at: u32| {
+        if at == 0 {
+            block(q)
+        } else {
+            ground.borrow_mut().solid(world, q, at)
+        }
+    };
     if decided(solid(p, level)) {
         return answer_if_decided;
     }
@@ -962,28 +1159,12 @@ fn border_samples(
     if decided(solid(p, level + 1)) {
         return answer_if_decided;
     }
+    // The four finer cells that touch the face.
     if level > 0 {
-        // The finer layer that touches this face: the near half of the
-        // outside cell along the face's axis, and both halves across it --
-        // horizontally, that is; a row is one block at every level.
-        let half = [w / 2, step[1], w / 2];
-        let axis = (0..3)
-            .find(|&k| g[k] == -1 || g[k] == dims[k])
-            .expect("a border cell");
-        let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
-        let mut f = p;
-        if g[axis] == -1 {
-            f[axis] += step[axis] - half[axis];
-        }
-        let steps = |k: usize| (0..step[k]).step_by(half[k] as usize);
-        for da in steps(a) {
-            for db in steps(b) {
-                let mut r = f;
-                r[a] += da;
-                r[b] += db;
-                if decided(solid(r, level - 1)) {
-                    return answer_if_decided;
-                }
+        let half = w / 2;
+        for [dx, dz] in [[0, 0], [half, 0], [0, half], [half, half]] {
+            if decided(solid([p[0] + dx, p[1], p[2] + dz], level - 1)) {
+                return answer_if_decided;
             }
         }
     }
@@ -1044,48 +1225,113 @@ pub fn mesh_nodes(
 /// `MeshContext`'s own convention) so this crate never has to name whatever
 /// GPU-side type actually owns the texture array — that stays the caller's
 /// business.
-type MeshJob = (
-    Arc<WorldSnapshot>,
-    Arc<BlockRegistry>,
-    Arc<dyn Fn(&str) -> u32 + Send + Sync>,
-    NodeKey,
-    // Resolved once by the caller and carried with the job, rather than each
-    // worker re-deriving it from the registry per node -- which is what this
-    // used to do, and which also had no way to know about structures.
-    TerrainBlocks,
-    // Which request this is -- see `MeshPool::in_flight`.
-    u64,
-);
-
-/// What a worker is asked: a node to mesh, or -- at a lower priority than any
-/// mesh job waiting -- to make the regions of the eye's list
-/// ([`MeshPool::pump_regions`]).
-enum Job {
-    Mesh(Box<MeshJob>),
-    /// Look at the [`Bulletin`]: new background work was offered.
-    Wake,
+struct MeshJob {
+    world: Arc<WorldSnapshot>,
+    registry: Arc<BlockRegistry>,
+    layer_of: Arc<dyn Fn(&str) -> u32 + Send + Sync>,
+    node: NodeKey,
+    /// Resolved once by the caller and carried with the job, rather than each
+    /// worker re-deriving it from the registry per node -- which is what this
+    /// used to do, and which also had no way to know about structures.
+    blocks: TerrainBlocks,
+    /// The drawn node that stays until this one is meshed, if there is one
+    /// ([`job_order`]).
+    waits: Option<NodeKey>,
+    /// Which request this is -- see `MeshPool::in_flight`.
+    ticket: u64,
 }
 
-/// The background work offered to the workers, kept in one place that all of
-/// them read -- and not sent to each through the job channel, where a worker
-/// that was helping already took the copies meant for the others (seen in the
-/// game: one helper at a time, however many workers were idle).
+/// **The order mesh jobs are worked in**, for an eye in chunk `eye`: ground
+/// nothing is drawn of first, nearest first; then what replaces a drawn node
+/// -- its parent or its own place, drawn at another level (`waits`) -- one
+/// such swap after another, the nearest first. The one place it is decided
+/// (Rule 5): the pool takes its jobs by it ([`MeshPool`]), and a measurement
+/// asks it what the game would do.
+///
+/// `waits` is the drawn node that cannot go before `node` is there: the one
+/// it replaces, or one beside it, which stays until there is ground to see
+/// past it. The latter is ground nothing is drawn of, as far off as the node
+/// that waits for it.
+///
+/// **Why new ground comes first**: a swap that is late is a moment of coarser
+/// or finer ground, and new ground that is late is a hole, or the far terrain
+/// standing in for it. The swaps used to come first, as an answer's new
+/// ground was mostly air to look through, and nearer than the swaps; the
+/// search looks through air by itself now (`WorldSnapshot::is_known_sky`).
+/// What is left is little -- in a flight at 125 blocks a second a fifth of
+/// the work -- and behind the swaps it did not come at all: the row of nodes
+/// ahead was still waiting when the eye flew over it (2026-12-16).
+pub fn job_order(node: NodeKey, waits: Option<NodeKey>, eye: ChunkCoord) -> impl Ord {
+    let swap = waits.unwrap_or(node);
+    let replaces = waits.is_some_and(|w| w == node || w == node.parent());
+    (
+        replaces,
+        node_dist_sq(swap, eye),
+        swap,
+        node_dist_sq(node, eye),
+        node,
+    )
+}
+
+/// **The mesh jobs no worker has taken yet, and the help offered for when
+/// there are none**, under one lock: a waiting worker is woken by either.
 #[derive(Default)]
-struct Bulletin {
-    /// Counts the offers: a worker looks again when it has changed.
-    version: AtomicU64,
-    /// The hook worked before all others, and the others.
-    hooks: Mutex<(Option<HelpHook>, Vec<HelpHook>)>,
-    /// Mesh jobs sent and not yet taken: a helping worker leaves its help for
-    /// the channel while this is not 0.
-    pending: AtomicUsize,
+struct Waiting {
+    state: Mutex<WaitingState>,
+    wake: Condvar,
 }
 
-impl Bulletin {
+#[derive(Default)]
+struct WaitingState {
+    /// While `sorted`, the next one is the last: [`take`](Self::take).
+    jobs: Vec<MeshJob>,
+    /// Whether `jobs` is in order for where the eye is now.
+    sorted: bool,
+    /// The chunk the eye is in, as [`MeshPool::set_eye`] last said.
+    eye: Option<ChunkCoord>,
+    /// The background work offered, kept in one place that all workers read:
+    /// the hook worked before all others, and the others.
+    hooks: (Option<HelpHook>, Vec<HelpHook>),
+    /// Counts the offers: a worker looks again when it has changed.
+    offers: u64,
+    /// The pool is gone: the workers stop.
+    closed: bool,
+}
+
+impl WaitingState {
+    /// **The next job in [`job_order`], from where the eye is now** -- not
+    /// from where it was when the job was asked for. The queue used to be
+    /// worked in the order asked: a flight faster than the workers had a tail
+    /// of nodes behind the eye in front of every node round it, and what was
+    /// near came once the eye had passed it (2026-12-16).
+    ///
+    /// Put in order by the worker that takes the first one after a change:
+    /// the frame only says where the eye is, and adds and takes away.
+    fn take(&mut self) -> Option<MeshJob> {
+        if !self.sorted {
+            let eye = self.eye.unwrap_or(ChunkCoord::new(0, 0, 0));
+            self.jobs
+                .sort_by_cached_key(|j| std::cmp::Reverse(job_order(j.node, j.waits, eye)));
+            self.sorted = true;
+        }
+        self.jobs.pop()
+    }
+
     /// The hooks in the order they are worked.
     fn list(&self) -> Vec<HelpHook> {
-        let hooks = self.hooks.lock().expect("bulletin");
-        hooks.0.iter().chain(&hooks.1).cloned().collect()
+        self.hooks.0.iter().chain(&self.hooks.1).cloned().collect()
+    }
+}
+
+impl Waiting {
+    fn lock(&self) -> std::sync::MutexGuard<'_, WaitingState> {
+        self.state.lock().expect("mesher jobs")
+    }
+
+    /// Change what waits, and wake the workers that wait for work.
+    fn change(&self, change: impl FnOnce(&mut WaitingState)) {
+        change(&mut self.lock());
+        self.wake.notify_all();
     }
 }
 
@@ -1099,8 +1345,7 @@ pub type HelpHook = Arc<dyn Fn() -> bool + Send + Sync>;
 /// elsewhere (the far terrain's pool).
 #[derive(Clone)]
 pub struct HelpOffers {
-    job_tx: Sender<Job>,
-    bulletin: Arc<Bulletin>,
+    waiting: Arc<Waiting>,
     workers: usize,
 }
 
@@ -1109,45 +1354,41 @@ impl HelpOffers {
     /// mesh, until it says it has nothing to do. Offering the same hook again
     /// (the same `Arc`) makes the workers that stopped try it again.
     pub fn offer(&self, hook: &HelpHook) {
-        {
-            let mut hooks = self.bulletin.hooks.lock().expect("bulletin");
-            if !hooks.1.iter().any(|h| Arc::ptr_eq(h, hook)) {
-                hooks.1.push(Arc::clone(hook));
+        self.waiting.change(|w| {
+            if !w.hooks.1.iter().any(|h| Arc::ptr_eq(h, hook)) {
+                w.hooks.1.push(Arc::clone(hook));
             }
-        }
-        self.wake();
+            w.offers += 1;
+        });
     }
 
     /// [`offer`](Self::offer), and a worker works this one before all the
     /// others: what must not wait for more background work (the regions of
     /// the eye's list). There is one such hook; a new one replaces the last.
     pub fn offer_first(&self, hook: &HelpHook) {
-        self.bulletin.hooks.lock().expect("bulletin").0 = Some(Arc::clone(hook));
-        self.wake();
+        self.waiting.change(|w| {
+            w.hooks.0 = Some(Arc::clone(hook));
+            w.offers += 1;
+        });
     }
 
-    /// Take `hook` back: no worker is offered it again, and a worker drops it
-    /// at its next look. For whoever offered it and is gone, so that the hook
-    /// does not keep what it holds alive.
+    /// Take `hook` back: no worker is offered it again, and a worker that
+    /// works it drops it at its next look, whatever the hook says. For whoever
+    /// offered it and is gone, so that the hook does not keep what it holds
+    /// alive.
     pub fn withdraw(&self, hook: &HelpHook) {
-        let mut hooks = self.bulletin.hooks.lock().expect("bulletin");
-        hooks.1.retain(|h| !Arc::ptr_eq(h, hook));
-        if hooks.0.as_ref().is_some_and(|h| Arc::ptr_eq(h, hook)) {
-            hooks.0 = None;
+        let mut w = self.waiting.lock();
+        w.hooks.1.retain(|h| !Arc::ptr_eq(h, hook));
+        if w.hooks.0.as_ref().is_some_and(|h| Arc::ptr_eq(h, hook)) {
+            w.hooks.0 = None;
         }
+        // Nobody is woken: a worker that waits works no hook.
+        w.offers += 1;
     }
 
-    /// How many hooks are on the bulletin (what a test counts).
+    /// How many hooks are offered (what a test counts).
     pub fn hooks_on_bulletin(&self) -> usize {
-        let hooks = self.bulletin.hooks.lock().expect("bulletin");
-        usize::from(hooks.0.is_some()) + hooks.1.len()
-    }
-
-    fn wake(&self) {
-        self.bulletin.version.fetch_add(1, Ordering::AcqRel);
-        for _ in 0..self.workers {
-            let _ = self.job_tx.send(Job::Wake);
-        }
+        self.waiting.lock().list().len()
     }
 
     /// How many workers there are to help.
@@ -1165,17 +1406,24 @@ impl HelpOffers {
 /// node's position *and* its detail level, so a change in desired detail is a
 /// different key entirely, not a re-request of the same one.
 pub struct MeshPool {
-    job_tx: Sender<Job>,
+    waiting: Arc<Waiting>,
     result_rx: Receiver<(u64, BuiltNode)>,
     /// Each wanted node, and the ticket of the one request whose result is
     /// wanted for it. **The ticket, not the node, is what a result is checked
-    /// against:** a cancelled job still runs to the end and sends a result
-    /// that names the same node, so after cancel-and-request-again the node
-    /// alone cannot tell the stale mesh from its replacement.
+    /// against:** a job cancelled after a worker took it still runs to the end
+    /// and sends a result that names the same node, so after
+    /// cancel-and-request-again the node alone cannot tell the stale mesh from
+    /// its replacement.
     in_flight: HashMap<NodeKey, u64>,
     next_ticket: u64,
     workers: Vec<JoinHandle<()>>,
-    bulletin: Arc<Bulletin>,
+}
+
+impl Drop for MeshPool {
+    fn drop(&mut self) {
+        // The workers stop after the node they are on; nobody waits for them.
+        self.waiting.change(|w| w.closed = true);
+    }
 }
 
 impl MeshPool {
@@ -1195,40 +1443,46 @@ impl MeshPool {
     /// clock this crate may not read (`ARCHITECTURE.md` Rule 1).
     pub fn new(workers: usize, slow: u32) -> Self {
         assert!(workers >= 1, "a mesh pool with no workers never meshes");
-        let (job_tx, job_rx) = std::sync::mpsc::channel::<Job>();
         let (result_tx, result_rx) = std::sync::mpsc::channel::<(u64, BuiltNode)>();
-        // One receiver shared by all workers: each grabs the next job under the lock,
-        // then releases it and meshes in parallel with the others.
-        let job_rx = Arc::new(Mutex::new(job_rx));
-        let bulletin = Arc::new(Bulletin::default());
+        let waiting = Arc::new(Waiting::default());
 
         let cache = Arc::new(ParentCache::default());
         let workers = (0..workers)
             .map(|_| {
-                let jobs = Arc::clone(&job_rx);
-                let bulletin = Arc::clone(&bulletin);
+                let waiting = Arc::clone(&waiting);
                 let cache = Arc::clone(&cache);
                 let results = result_tx.clone();
                 std::thread::Builder::new()
                     .name("cubara-mesher".into())
                     .spawn(move || {
-                        // The background work this worker was offered
-                        // (the bulletin as of `seen`); each hook is kept until it
-                        // says it has nothing to do.
+                        // The background work this worker was offered (as of
+                        // the `seen`th offer); each hook is kept until it says
+                        // it has nothing to do.
                         let mut seen = 0;
                         let mut helping: Vec<HelpHook> = Vec::new();
                         loop {
-                            let version = bulletin.version.load(Ordering::Acquire);
-                            if version != seen {
-                                seen = version;
-                                helping = bulletin.list();
-                            }
-                            // A mesh job waiting comes before the next piece of help:
-                            // it waits for one call.
-                            if !helping.is_empty() && bulletin.pending.load(Ordering::Acquire) == 0
-                            {
-                                // The first with work does one call; those before it
-                                // had none and are done.
+                            let job = {
+                                let mut w = waiting.lock();
+                                loop {
+                                    if w.closed {
+                                        return;
+                                    }
+                                    if w.offers != seen {
+                                        seen = w.offers;
+                                        helping = w.list();
+                                    }
+                                    // A mesh job comes before the next piece
+                                    // of help: it waits for one call.
+                                    let job = w.take();
+                                    if job.is_some() || !helping.is_empty() {
+                                        break job;
+                                    }
+                                    w = waiting.wake.wait(w).expect("mesher jobs");
+                                }
+                            };
+                            let Some(job) = job else {
+                                // The first with work does one call; those
+                                // before it had none and are done.
                                 match (0..helping.len()).find(|&i| helping[i]()) {
                                     Some(at) => {
                                         helping.drain(..at);
@@ -1236,36 +1490,16 @@ impl MeshPool {
                                     None => helping.clear(),
                                 }
                                 continue;
-                            }
-                            let job = if helping.is_empty() {
-                                let rx = jobs.lock().expect("mesher job lock");
-                                match rx.recv() {
-                                    Ok(job) => job,
-                                    // All senders dropped (pool dropped) -- exit.
-                                    Err(_) => return,
-                                }
-                            } else {
-                                // Help is left over and a mesh job waits: take it, or
-                                // let an idle worker have it. The yield cannot go on for
-                                // long: a worker with no help left waits for jobs in
-                                // `recv`, and the lock is held by it, so it gets the job
-                                // the moment it is sent; and when every worker has help
-                                // left, each one's `try_recv` finds it.
-                                match jobs.try_lock().ok().and_then(|rx| rx.try_recv().ok()) {
-                                    Some(job) => job,
-                                    None => {
-                                        std::thread::yield_now();
-                                        continue;
-                                    }
-                                }
                             };
-                            let (world, registry, layer_of, node, blocks, ticket) = match job {
-                                Job::Mesh(job) => {
-                                    bulletin.pending.fetch_sub(1, Ordering::AcqRel);
-                                    *job
-                                }
-                                Job::Wake => continue,
-                            };
+                            let MeshJob {
+                                world,
+                                registry,
+                                layer_of,
+                                node,
+                                blocks,
+                                ticket,
+                                waits: _,
+                            } = job;
                             // The regions this reads are made here, on a worker, from
                             // the node's own area (the eye's list goes on after).
                             world.prepare_node(node);
@@ -1287,18 +1521,25 @@ impl MeshPool {
             .collect();
 
         Self {
-            job_tx,
+            waiting,
             result_rx,
             in_flight: HashMap::new(),
             next_ticket: 0,
             workers,
-            bulletin,
         }
     }
 
     /// How many worker threads the pool runs: what it was made with.
     pub fn workers(&self) -> usize {
         self.workers.len()
+    }
+
+    /// The chunk the eye is in: the waiting jobs are worked from there
+    /// ([`job_order`]). It wakes nobody.
+    pub fn set_eye(&self, eye: ChunkCoord) {
+        let mut w = self.waiting.lock();
+        w.sorted &= w.eye == Some(eye);
+        w.eye = Some(eye);
     }
 
     /// Queue `node` for meshing against the `world` snapshot, `registry` and
@@ -1317,20 +1558,42 @@ impl MeshPool {
         node: NodeKey,
         blocks: TerrainBlocks,
     ) {
-        if let std::collections::hash_map::Entry::Vacant(slot) = self.in_flight.entry(node) {
-            let ticket = self.next_ticket;
-            self.next_ticket += 1;
-            slot.insert(ticket);
-            self.bulletin.pending.fetch_add(1, Ordering::AcqRel);
-            // Send can only fail if all workers died; nothing useful to do if so.
-            let _ = self.job_tx.send(Job::Mesh(Box::new((
-                Arc::clone(world),
-                Arc::clone(registry),
-                Arc::clone(layer_of),
-                node,
-                blocks,
-                ticket,
-            ))));
+        self.request_all(world, registry, layer_of, [(node, None)], blocks);
+    }
+
+    /// [`request`](Self::request) several at once, each with the drawn node
+    /// that stays until it is meshed, if there is one ([`job_order`]). One
+    /// lock and one wake for all of them: a search asks for a thousand.
+    pub fn request_all(
+        &mut self,
+        world: &Arc<WorldSnapshot>,
+        registry: &Arc<BlockRegistry>,
+        layer_of: &Arc<dyn Fn(&str) -> u32 + Send + Sync>,
+        nodes: impl IntoIterator<Item = (NodeKey, Option<NodeKey>)>,
+        blocks: TerrainBlocks,
+    ) {
+        let mut jobs = Vec::new();
+        for (node, waits) in nodes {
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.in_flight.entry(node) {
+                let ticket = self.next_ticket;
+                self.next_ticket += 1;
+                slot.insert(ticket);
+                jobs.push(MeshJob {
+                    world: Arc::clone(world),
+                    registry: Arc::clone(registry),
+                    layer_of: Arc::clone(layer_of),
+                    node,
+                    blocks,
+                    waits,
+                    ticket,
+                });
+            }
+        }
+        if !jobs.is_empty() {
+            self.waiting.change(|w| {
+                w.jobs.append(&mut jobs);
+                w.sorted = false;
+            });
         }
     }
 
@@ -1348,16 +1611,26 @@ impl MeshPool {
     /// A handle to offer [`HelpHook`]s with, for whoever has background work.
     pub fn help_offers(&self) -> HelpOffers {
         HelpOffers {
-            job_tx: self.job_tx.clone(),
-            bulletin: Arc::clone(&self.bulletin),
+            waiting: Arc::clone(&self.waiting),
             workers: self.workers.len(),
         }
     }
 
-    /// Forget an in-flight node: the worker still finishes it, but its result
-    /// will be dropped by [`poll`](Self::poll) instead of surfaced.
-    pub fn cancel(&mut self, node: NodeKey) {
-        self.in_flight.remove(&node);
+    /// Forget in-flight nodes. A job no worker has taken yet is never worked
+    /// (it used to be, and a fast flight's workers spent their time on ground
+    /// the eye had left); one that is being worked is finished, and its result
+    /// dropped by [`poll`](Self::poll) instead of surfaced.
+    pub fn cancel(&mut self, nodes: impl IntoIterator<Item = NodeKey>) {
+        let gone: std::collections::HashSet<u64> = nodes
+            .into_iter()
+            .filter_map(|n| self.in_flight.remove(&n))
+            .collect();
+        if !gone.is_empty() {
+            self.waiting
+                .lock()
+                .jobs
+                .retain(|j| !gone.contains(&j.ticket));
+        }
     }
 
     /// Whether `node` is currently being meshed.
@@ -2047,10 +2320,6 @@ mod tests {
         assert!(failures.is_empty(), "\n  {}", failures.join("\n  "));
     }
 
-    /// `NodeKey::drawn_row_blocks` is what a generated node says of itself:
-    /// the lattice its mesh is built on, and `border_samples` is asked
-    /// about, has rows that tall and fills the node -- at level 3 too, whose
-    /// stored rows are four blocks.
     /// **A node's job reads no column on its own** (the cold start of the
     /// maps' world): one tile covers everything `build_node` reads -- the
     /// node, its morph ring, its borders, its parent -- so the single-column
@@ -2096,6 +2365,244 @@ mod tests {
         assert!(built >= 2, "the nodes were drawn ground, not sky ({built})");
     }
 
+    /// **A node's job works each column out once** ([`WorldGen::remembering`]):
+    /// its own ground, its border and its morph are read from one memory,
+    /// the job's. It holds at least the node's own columns and the ring of
+    /// one around them -- the generator read them through it -- and what is
+    /// meshed after that finds most of what it asks already there.
+    ///
+    /// [`WorldGen::remembering`]: crate::worldgen::WorldGen::remembering
+    #[test]
+    fn a_node_job_remembers_its_columns() {
+        let registry = test_registry();
+        let layer_of = |_: &str| 0;
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let world = World::new();
+        let snap = world.snapshot();
+        let surface = snap.surface_height(40, -25);
+        for level in 1..=3u32 {
+            let node = NodeKey::containing(ChunkCoord::new(2, surface.div_euclid(16), -2), level);
+            let job = snap.tiled_for(node);
+            let remembered = || job.columns_worked_out().expect("a job remembers");
+            assert_eq!(remembered(), 0);
+            let chunk = job.node_at(node, blocks).expect("ground");
+            let own = (16 * node.extent_chunks() as usize + 2).pow(2);
+            let generated = remembered();
+            assert!(
+                generated >= own,
+                "level {level}: the generator read {generated} of its {own} columns from the job"
+            );
+            mesh_chunk_with(&job, &registry, &layer_of, node, blocks, &chunk, None);
+            let more = remembered() - generated;
+            assert!(
+                more < own,
+                "level {level}: the border worked out {more} columns beside the node's {own}"
+            );
+        }
+    }
+
+    /// **What a border is judged by, one cell at a time and nothing
+    /// remembered**: the definition [`border_samples`] and
+    /// [`NeighbourBlocks`] work out in whole columns.
+    fn border_by_definition(
+        world: &WorldSnapshot,
+        node: NodeKey,
+        blocks: TerrainBlocks,
+        g: [i32; 3],
+        want: Want,
+    ) -> bool {
+        let solid = |q: [i32; 3], at: u32| {
+            if at > 0 {
+                let w = 1 << at;
+                let cell = world.cell_ground(q[0].div_euclid(w) * w, q[2].div_euclid(w) * w, w);
+                return world.certainly_solid_at_v(q[1], at, &cell);
+            }
+            match want {
+                Want::Any => world.is_solid_at(q[0], q[1], q[2], blocks),
+                Want::All => {
+                    let surface = world.surface_height(q[0], q[2]);
+                    world.certainly_solid_at(q[0], q[1], q[2], surface, blocks)
+                }
+            }
+        };
+        let (level, w, o) = (node.level, node.extent_chunks(), node.world_origin());
+        let p = [o[0] + g[0] * w, o[1] + g[1], o[2] + g[2] * w];
+        let mut asked = vec![(p, level), (p, level + 1)];
+        if level > 0 {
+            // The finer cells of the outside cell that touch the node.
+            let touches = |g: i32, upper: bool| match g {
+                -1 => upper,
+                16 => !upper,
+                _ => true,
+            };
+            for (ux, uz) in [(false, false), (true, false), (false, true), (true, true)] {
+                if touches(g[0], ux) && touches(g[2], uz) {
+                    let half = |upper: bool| if upper { w / 2 } else { 0 };
+                    asked.push(([p[0] + half(ux), p[1], p[2] + half(uz)], level - 1));
+                }
+            }
+        }
+        let mut answers = asked.into_iter().map(|(q, at)| solid(q, at));
+        match want {
+            Want::All => answers.all(|s| s),
+            Want::Any => answers.any(|s| s),
+        }
+    }
+
+    /// **A border worked out in whole columns says what it says one cell at a
+    /// time** ([`border_by_definition`]): on every side of a node, at every
+    /// level, for covering and for skirts, and what the neighbour of the
+    /// node's own level holds there for shade and water. On steep ground, on
+    /// ground a cave has opened, and across a shore, with blocks placed and
+    /// broken along a border.
+    #[test]
+    fn a_border_is_what_its_cells_say_one_by_one() {
+        use crate::worldgen::places;
+        use cubara_voxel::BlockId;
+        let registry = test_registry();
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let mut world = World::new();
+        let gen = crate::worldgen::WorldGen::with_maps(world.seed(), world.maps().clone());
+        let (cx, cz) = places::coast(&gen, 96);
+        let mut at = vec![places::mountain(&gen), (cx, cz)];
+        at.extend(places::pits(&gen, 1));
+        // Blocks broken and placed along two borders of the node of level 0 at
+        // the first place, and of level 1's.
+        let (x, z) = at[0];
+        let (ox, oz) = (x.div_euclid(16) * 16, z.div_euclid(16) * 16);
+        for k in 0..16 {
+            let y = world.surface_height(ox - 1, oz + k);
+            world.set_block(ox - 1, y - k % 4, oz + k, BlockId::AIR);
+            let y = world.surface_height(ox + k, oz + 16);
+            world.set_block(ox + k, y + 1 + k % 3, oz + 16, BlockId::STONE);
+        }
+        let world = world.snapshot();
+        let ring = |g: i32| g == -1 || g == 16;
+        // Per level: how often each answer was given, beside the node and under
+        // or over it, so that no case is one the test never saw.
+        let mut seen = std::collections::BTreeMap::<(u32, bool, bool, bool), usize>::new();
+        let mut water = 0;
+        for (x, z) in at {
+            let cy = world.surface_height(x, z).div_euclid(16);
+            for level in 0..=3u32 {
+                let home = NodeKey::containing(
+                    ChunkCoord::new(x.div_euclid(16), cy, z.div_euclid(16)),
+                    level,
+                );
+                for dy in -1..=1 {
+                    let node = NodeKey::new(level, [home.pos[0], home.pos[1] + dy, home.pos[2]]);
+                    let job = world.tiled_for(node);
+                    let reads = NeighbourBlocks::new(&job, &registry, node, blocks);
+                    let rows = border_rows(node);
+                    // Every row at the fine levels; every fifth at the coarse
+                    // ones, whose rows are many and alike.
+                    let stride = if level < 2 { 1 } else { 5 };
+                    let cells = (-1..=16).flat_map(|gz| (-1..=16).map(move |gx| (gx, gz)));
+                    for (gx, gz) in cells {
+                        let shade = shade_rows(node);
+                        for gy in (-shade..rows + shade)
+                            .filter(|r| !(0..rows).contains(r) || r % stride == 0)
+                        {
+                            let g = [gx, gy, gz];
+                            let over = !(0..rows).contains(&gy);
+                            let outside = [ring(gx), over, ring(gz)];
+                            let axes = outside.iter().filter(|&&o| o).count();
+                            if axes == 0 {
+                                continue;
+                            }
+                            // A face is covered by a cell one step out on one
+                            // axis.
+                            for want in [Want::All, Want::Any] {
+                                if axes > 1 || !(-1..=rows).contains(&gy) {
+                                    continue;
+                                }
+                                let found =
+                                    border_samples(&job, node, blocks, &reads.ground, g, want);
+                                let is = border_by_definition(&world, node, blocks, g, want);
+                                let any = want == Want::Any;
+                                assert_eq!(found, is, "{node:?} at {g:?}, any: {any}");
+                                *seen.entry((level, over, any, is)).or_default() += 1;
+                            }
+                            // Shade and water look diagonally as well, and
+                            // shade as far up and down as a cell is wide.
+                            let w = node.extent_chunks();
+                            let o = node.world_origin();
+                            let p = [o[0] + gx * w, o[1] + gy, o[2] + gz * w];
+                            let is = if level == 0 {
+                                let block = world.block_at(p[0], p[1], p[2], blocks);
+                                if registry.is_solid(block) {
+                                    Beside::Solid
+                                } else if registry.is_water(block) {
+                                    Beside::Water
+                                } else {
+                                    Beside::Open
+                                }
+                            } else {
+                                let cell = world.cell_ground(
+                                    p[0].div_euclid(w) * w,
+                                    p[2].div_euclid(w) * w,
+                                    w,
+                                );
+                                if world.certainly_solid_at_v(p[1], level, &cell) {
+                                    Beside::Solid
+                                } else if world.water_at_v(p[1], level, &cell) {
+                                    Beside::Water
+                                } else {
+                                    Beside::Open
+                                }
+                            };
+                            // Twice: worked out, and remembered.
+                            assert_eq!(reads.beside(gx, gy, gz), is, "{node:?} beside {g:?}");
+                            assert_eq!(reads.beside(gx, gy, gz), is, "{node:?} again {g:?}");
+                            water += usize::from(is == Beside::Water);
+                        }
+                    }
+                }
+            }
+        }
+        for level in 0..=3u32 {
+            for (over, any, is) in [false, true].into_iter().flat_map(|a| {
+                [false, true]
+                    .into_iter()
+                    .flat_map(move |b| [(a, b, false), (a, b, true)])
+            }) {
+                assert!(
+                    seen.contains_key(&(level, over, any, is)),
+                    "level {level}: no case of over {over}, any {any}, answer {is}"
+                );
+            }
+        }
+        assert!(water > 100, "only {water} cells of water beside a node");
+    }
+
+    /// **A cell a face is shaded from is looked up once**, then read from the
+    /// node's memory (`NeighbourBlocks::seen`): up to eight faces round it ask
+    /// for the same cell. What is kept is what is answered, so a cell kept as
+    /// something else is answered as that, at every level.
+    #[test]
+    fn a_shaded_cell_is_looked_up_once() {
+        let registry = test_registry();
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let world = World::new().snapshot();
+        let top = world.surface_height(5, 5);
+        for level in 0..=3u32 {
+            let node = NodeKey::containing(ChunkCoord::from_block(5, top, 5), level);
+            let reads = NeighbourBlocks::new(&world, &registry, node, blocks);
+            // Beside the node's west side, on one of its own rows.
+            let g = [-1, 3, 7];
+            let first = reads.beside(g[0], g[1], g[2]);
+            let slot = reads.slot(g).expect("a face is shaded from it");
+            assert_eq!(reads.seen[slot].get(), Some(first), "level {level}");
+            let other = if first == Beside::Solid {
+                Beside::Open
+            } else {
+                Beside::Solid
+            };
+            reads.seen[slot].set(Some(other));
+            assert_eq!(reads.beside(g[0], g[1], g[2]), other, "level {level}");
+        }
+    }
+
     /// **Idle workers make the eye's regions** (decision 5, without a timer):
     /// told once, the pool's workers make every region of the list and go back to
     /// waiting, and none of them is made by a caller in place.
@@ -2117,6 +2624,10 @@ mod tests {
         assert_eq!(maps.made_by_others(), 0);
     }
 
+    /// `NodeKey::drawn_row_blocks` is what a generated node says of itself:
+    /// the lattice its mesh is built on, and `border_samples` is asked
+    /// about, has rows that tall and fills the node -- at level 3 too, whose
+    /// stored rows are four blocks.
     #[test]
     fn a_node_is_drawn_in_block_rows() {
         let registry = test_registry();
@@ -2819,6 +3330,110 @@ mod tests {
         stop.store(true, Ordering::SeqCst);
     }
 
+    /// Help that always says there is more, and how often it was called.
+    fn endless_help() -> (HelpHook, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let hook: HelpHook = Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            true
+        });
+        (hook, calls)
+    }
+
+    /// Wait until `met`, at most thirty seconds, in sleeps (Rule 1 keeps the
+    /// clock out of this crate).
+    fn wait_for(what: &str, met: impl Fn() -> bool) {
+        let mut waited_ms = 0;
+        while !met() {
+            assert!(waited_ms < 30_000, "{what}: not in 30 s");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            waited_ms += 1;
+        }
+    }
+
+    /// **Help that was taken back is worked no more**, though it says there
+    /// is more to do: every worker lets go of it, so what it holds is freed.
+    /// Help offered beside it goes on.
+    #[test]
+    fn help_taken_back_is_worked_no_more() {
+        use std::sync::atomic::Ordering;
+        let pool = MeshPool::new(3, 1);
+        let offers = pool.help_offers();
+        let ((gone, gone_calls), (stays, stays_calls)) = (endless_help(), endless_help());
+        for first in [false, true] {
+            let before = gone_calls.load(Ordering::SeqCst);
+            if first {
+                offers.offer_first(&gone);
+            } else {
+                offers.offer(&gone);
+            }
+            offers.offer(&stays);
+            wait_for("help", || gone_calls.load(Ordering::SeqCst) > before + 3);
+            offers.withdraw(&gone);
+            wait_for("a worker kept what was taken back", || {
+                Arc::strong_count(&gone) == 1
+            });
+            let then = stays_calls.load(Ordering::SeqCst);
+            wait_for("the other help", || {
+                stays_calls.load(Ordering::SeqCst) > then + 3
+            });
+        }
+        offers.withdraw(&stays);
+        wait_for("a worker kept the last of it", || {
+            Arc::strong_count(&stays) == 1
+        });
+    }
+
+    /// **A pool that is gone leaves no worker at work**: those that wait,
+    /// those that help with something endless, and those with jobs waiting
+    /// all stop, and the jobs are not worked. Whoever offered the help keeps
+    /// its handle, as the far terrain's pool does.
+    #[test]
+    fn a_pool_that_is_gone_leaves_no_worker_at_work() {
+        let ended = |mut pool: MeshPool, what: &str| {
+            let workers = std::mem::take(&mut pool.workers);
+            drop(pool);
+            wait_for(what, || workers.iter().all(|w| w.is_finished()));
+            for w in workers {
+                w.join().expect("no worker panicked");
+            }
+        };
+        ended(MeshPool::new(3, 1), "workers that wait");
+
+        let pool = MeshPool::new(3, 1);
+        let offers = pool.help_offers();
+        let (help, calls) = endless_help();
+        offers.offer(&help);
+        wait_for("help", || {
+            calls.load(std::sync::atomic::Ordering::SeqCst) > 3
+        });
+        ended(pool, "workers that help");
+        assert_eq!(offers.hooks_on_bulletin(), 1, "the offer itself stays");
+
+        // Forty jobs behind a worker at rest: let go, it works none of them.
+        let (mut pool, go) = pool_at_rest();
+        let world = Arc::new(World::new().snapshot());
+        let registry = test_registry();
+        let asked: Arc<dyn Fn(&str) -> u32 + Send + Sync> =
+            Arc::new(|_: &str| panic!("a job was worked for a pool that is gone"));
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let ground = world.surface_height(8, 8).div_euclid(16);
+        let jobs = (0..40).map(|x| (NodeKey::new(0, [x, ground, 0]), None));
+        pool.request_all(&world, &registry, &asked, jobs, blocks);
+        let workers = std::mem::take(&mut pool.workers);
+        drop(pool);
+        go.store(true, std::sync::atomic::Ordering::SeqCst);
+        wait_for("the worker with jobs waiting", || {
+            workers.iter().all(|w| w.is_finished())
+        });
+        for w in workers {
+            w.join().expect("it worked a job");
+        }
+    }
+
     /// The pool runs as many workers as its caller asked for, not a number
     /// of its own (issue #454: the game's pools share one budget of the
     /// machine's threads). Two sizes, so a pool that sized itself could not
@@ -2843,13 +3458,178 @@ mod tests {
             n,
             TerrainBlocks::from_registry(&registry),
         );
-        pool.cancel(n);
+        taken(&pool);
+        pool.cancel([n]);
         // Give the worker time to finish and enqueue its (now unwanted) result.
-        while pool.in_flight().next().is_some() {
-            std::thread::yield_now();
-        }
         std::thread::sleep(std::time::Duration::from_millis(20));
         assert!(pool.poll().is_empty(), "cancelled result must not surface");
+    }
+
+    /// Wait until no job waits: a worker has taken each. A bounded wait, in
+    /// sleeps (Rule 1 keeps the clock out of this crate).
+    fn taken(pool: &MeshPool) {
+        let mut waited_ms = 0;
+        while !pool.waiting.lock().jobs.is_empty() {
+            assert!(waited_ms < 30_000, "no worker took the job in 30 s");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            waited_ms += 1;
+        }
+    }
+
+    /// A pool of one worker that works nothing until the flag is set: what is
+    /// asked for meanwhile waits, all of it.
+    fn pool_at_rest() -> (MeshPool, Arc<std::sync::atomic::AtomicBool>) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (go, resting) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let hook: HelpHook = {
+            let (go, resting) = (Arc::clone(&go), Arc::clone(&resting));
+            Arc::new(move || {
+                resting.store(true, Ordering::SeqCst);
+                while !go.load(Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                false
+            })
+        };
+        let pool = MeshPool::new(1, 1);
+        pool.help_offers().offer(&hook);
+        let mut waited_ms = 0;
+        while !resting.load(Ordering::SeqCst) {
+            assert!(waited_ms < 30_000, "the worker never took the help");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            waited_ms += 1;
+        }
+        (pool, go)
+    }
+
+    /// Every result still wanted, in the order the one worker sent them.
+    fn all_of(pool: &mut MeshPool) -> Vec<NodeKey> {
+        let mut got = Vec::new();
+        let mut waited_ms = 0;
+        while pool.in_flight().next().is_some() {
+            assert!(waited_ms < 30_000, "no result in 30 s");
+            got.extend(pool.poll().into_iter().map(|b| b.node));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            waited_ms += 1;
+        }
+        got
+    }
+
+    /// **A cancelled job no worker has taken is never worked.** It used to be:
+    /// at 125 blocks a second 25,000 of them stood in front of the ground
+    /// round the eye, and nearly all the workers did was for nobody
+    /// (2026-12-16). Seen by the one thing a job asks its caller: the layer
+    /// of a texture.
+    #[test]
+    fn a_cancelled_job_no_worker_has_taken_is_never_worked() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let world = Arc::new(World::new().snapshot());
+        let registry = test_registry();
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let counted = || {
+            let n = Arc::new(AtomicUsize::new(0));
+            let asked = Arc::clone(&n);
+            let layer_of: Arc<dyn Fn(&str) -> u32 + Send + Sync> = Arc::new(move |_: &str| {
+                asked.fetch_add(1, Ordering::SeqCst);
+                0
+            });
+            (n, layer_of)
+        };
+        let ((gone, gone_layer), (kept, kept_layer)) = (counted(), counted());
+        // Two nodes of ground: each asks for a layer when it is meshed.
+        let top = world.surface_height(5, 5);
+        let node = NodeKey::containing(ChunkCoord::from_block(5, top, 5), 0);
+        let coarse = NodeKey::containing(ChunkCoord::from_block(5, top, 5), 1);
+        let (mut pool, go) = pool_at_rest();
+        pool.request(&world, &registry, &gone_layer, node, blocks);
+        pool.request(&world, &registry, &kept_layer, coarse, blocks);
+        pool.cancel([node]);
+        go.store(true, Ordering::SeqCst);
+        assert_eq!(all_of(&mut pool), [coarse]);
+        assert!(kept.load(Ordering::SeqCst) > 0, "a job asks for layers");
+        assert_eq!(gone.load(Ordering::SeqCst), 0, "a cancelled job was worked");
+    }
+
+    /// **The waiting jobs are worked from where the eye is now**, not in the
+    /// order they were asked for or from where it was then: the eye has flown
+    /// to the far end of the row before a worker is free.
+    #[test]
+    fn the_waiting_job_nearest_the_eye_is_worked_next() {
+        use std::sync::atomic::Ordering;
+        let world = Arc::new(World::new().snapshot());
+        let registry = test_registry();
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let at = |x: i32| NodeKey::new(0, [x, 300, 0]);
+        let (mut pool, go) = pool_at_rest();
+        pool.set_eye(ChunkCoord::new(0, 300, 0));
+        let row = [at(0), at(20), at(5), at(15), at(10)];
+        pool.request_all(
+            &world,
+            &registry,
+            &zero_layer(),
+            row.map(|n| (n, None)),
+            blocks,
+        );
+        pool.set_eye(ChunkCoord::new(21, 300, 0));
+        go.store(true, Ordering::SeqCst);
+        assert_eq!(all_of(&mut pool), [at(20), at(15), at(10), at(5), at(0)]);
+    }
+
+    /// **A moved eye puts the waiting jobs in order again**, after a worker
+    /// has put them in order for where it was: what is left is worked from
+    /// where the eye is now. (The test above moves the eye before any job is
+    /// taken, so it holds even if a move left the old order standing.)
+    #[test]
+    fn a_moved_eye_puts_the_waiting_jobs_in_order_again() {
+        use std::sync::atomic::Ordering;
+        let world = Arc::new(World::new().snapshot());
+        let registry = test_registry();
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let at = |x: i32| NodeKey::new(0, [x, 300, 0]);
+        let (mut pool, go) = pool_at_rest();
+        pool.set_eye(ChunkCoord::new(0, 300, 0));
+        let row = [at(0), at(20), at(5), at(15), at(10)];
+        pool.request_all(
+            &world,
+            &registry,
+            &zero_layer(),
+            row.map(|n| (n, None)),
+            blocks,
+        );
+        // Taken as the worker takes one, with the eye still at the row's start:
+        // the queue is in order for there now.
+        let first = pool.waiting.lock().take().map(|job| job.node);
+        assert_eq!(first, Some(at(0)));
+        pool.cancel([at(0)]);
+        pool.set_eye(ChunkCoord::new(21, 300, 0));
+        go.store(true, Ordering::SeqCst);
+        assert_eq!(all_of(&mut pool), [at(20), at(15), at(10), at(5)]);
+    }
+
+    /// Ground nothing is drawn of comes before what replaces a drawn node,
+    /// however near that is: the one order there is ([`job_order`]).
+    #[test]
+    fn new_ground_is_worked_before_what_replaces_a_drawn_node() {
+        use std::sync::atomic::Ordering;
+        let world = Arc::new(World::new().snapshot());
+        let registry = test_registry();
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let at = |x: i32| NodeKey::new(0, [x, 300, 0]);
+        let (mut pool, go) = pool_at_rest();
+        pool.set_eye(ChunkCoord::new(0, 300, 0));
+        let asked = [
+            (at(1), Some(at(1).parent())), // it split
+            (at(12), None),
+            (at(2), Some(at(2))), // its children merged
+            (at(9), Some(at(8))), // beside one that waits for it
+            (at(11), None),
+        ];
+        pool.request_all(&world, &registry, &zero_layer(), asked, blocks);
+        go.store(true, Ordering::SeqCst);
+        assert_eq!(all_of(&mut pool), [at(9), at(11), at(12), at(1), at(2)]);
     }
 
     /// Cancel a node, then ask for it again against a newer world: what comes
@@ -2883,11 +3663,12 @@ mod tests {
             "the two worlds must mesh differently"
         );
 
-        // One worker, so the jobs run in the order they were queued: the stale
-        // one always finishes first, which is the case that goes wrong.
+        // One worker, and cancelled once it has the job: the stale one always
+        // finishes first, which is the case that goes wrong.
         let mut pool = MeshPool::new(1, 1);
         pool.request(&old, &registry, &layer_of, node, blocks);
-        pool.cancel(node);
+        taken(&pool);
+        pool.cancel([node]);
         pool.request(&new, &registry, &layer_of, node, blocks);
         let mut got = Vec::new();
         // A bounded wait, so a pool that never answers fails here rather than

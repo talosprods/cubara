@@ -45,7 +45,7 @@ use cubara_render::{faces_facing, Aabb, CameraUniform, Frustum, Lighting};
 use cubara_voxel::ChunkCoord;
 use cubara_world::far::{self as far_world, FarView, Hole as FarHole, PatchHeights};
 use cubara_world::mesh::{build_node, BuiltNode};
-use cubara_world::node::{desired_nodes_3d, NodeKey, RingSchedule, DEFAULT_RING_SCHEDULE};
+use cubara_world::node::{desired_nodes_3d, NodeKey, NodeSet, RingSchedule, DEFAULT_RING_SCHEDULE};
 use cubara_world::{TerrainBlocks, TreeSite, World, WorldGen};
 
 use crate::bench::{DEFAULT_SIZE, GATE_EYES};
@@ -182,11 +182,7 @@ pub struct Drawn {
 /// visibility search reached, only those in the frustum, and of those only the
 /// face directions that can face the camera -- the same three tests
 /// `ChunkArena::prepare` makes -- per level.
-pub fn count_drawn(
-    built: &[BuiltNode],
-    visible: &HashSet<NodeKey>,
-    frustum: &Frustum,
-) -> [Drawn; LEVELS] {
+pub fn count_drawn(built: &[BuiltNode], visible: &NodeSet, frustum: &Frustum) -> [Drawn; LEVELS] {
     let eye = frustum.eye();
     let mut out = [Drawn::default(); LEVELS];
     for b in built {
@@ -3608,7 +3604,7 @@ mod tests {
                 [0, 30, 0, 0, 0, 0],
             ),
         ];
-        let visible: HashSet<_> = built[..3].iter().map(|b| b.node).collect();
+        let visible: NodeSet = built[..3].iter().map(|b| b.node).collect();
         let d = count_drawn(&built, &visible, &f);
         assert_eq!(
             d[0],
@@ -3644,7 +3640,7 @@ mod tests {
             [30.0, -2.0, 12.0],
             [3, 6, 12, 24, 48, 96],
         )];
-        let visible: HashSet<_> = built.iter().map(|b| b.node).collect();
+        let visible: NodeSet = built.iter().map(|b| b.node).collect();
         let d = count_drawn(&built, &visible, &f);
         assert_eq!(
             d[0],

@@ -339,6 +339,17 @@ impl<T> Uploads<T> {
         self.enqueue(ArenaOp::Insert(id, item), batch);
     }
 
+    /// The nodes with geometry still to be placed, in queue order: each
+    /// Insert that is the newest step queued for its node.
+    pub(crate) fn inserting(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.queue
+            .iter()
+            .filter_map(|(generation, _, op)| match op {
+                ArenaOp::Insert(id, _) if self.latest.get(id) == Some(generation) => Some(*id),
+                _ => None,
+            })
+    }
+
     /// Apply queued steps against `sink` -- the GPU arena, wrapped by the
     /// caller so `drain` can touch it through one value (two separate
     /// closures would each need their own exclusive borrow of the same
@@ -508,6 +519,27 @@ mod tests {
     /// pacing, which [`upload_budget`] already has its own tests for.
     fn drain_unbounded(q: &mut Uploads<i32>, arena: &mut FakeArena) {
         q.drain(usize::MAX, || false, arena);
+    }
+
+    /// **On its way is what will be drawn and is not yet** ([`inserting`]
+    /// (Uploads::inserting), which the far hole waits for): each node once
+    /// whose newest step is geometry -- one the arena refused too. Not one
+    /// whose drop was queued after its mesh, and no drop.
+    #[test]
+    fn a_node_is_on_its_way_until_its_newest_mesh_is_placed() {
+        let told = |q: &Uploads<i32>| q.inserting().collect::<Vec<_>>();
+        let mut q = Uploads::new();
+        q.push([], [(id(1), 10), (id(2), 20), (id(3), 30)]);
+        q.push([id(4).into()], [(id(2), 21)]);
+        q.push([id(3).into()], []);
+        assert_eq!(told(&q), [id(1), id(2)]);
+        // Room for one: the second is refused, and still on its way.
+        let mut arena = FakeArena::new(1);
+        drain_unbounded(&mut q, &mut arena);
+        assert_eq!(arena.inserted, [id(1)]);
+        assert_eq!(told(&q), [id(2)]);
+        drain_unbounded(&mut q, &mut FakeArena::new(1));
+        assert_eq!(told(&q), []);
     }
 
     #[test]

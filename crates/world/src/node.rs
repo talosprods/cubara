@@ -19,6 +19,68 @@ use std::ops::RangeInclusive;
 
 use cubara_voxel::{Chunk, ChunkCoord};
 
+/// A box in chunks, `(min, max)` with `max` exclusive.
+pub type ChunkBox = ([i32; 3], [i32; 3]);
+
+/// The chunks of `node`.
+pub fn node_box(node: NodeKey) -> ChunkBox {
+    let o = node.chunk_origin();
+    let e = node.extent_chunks();
+    ([o.x, o.y, o.z], [o.x + e, o.y + e, o.z + e])
+}
+
+/// A hasher for small integer keys -- a node's level and place: one multiply
+/// and rotate per word, where the standard library's is built to resist
+/// chosen keys, which a node is not. A collision costs a comparison, never a
+/// wrong answer.
+#[derive(Default)]
+pub struct MixHasher(u64);
+
+impl std::hash::Hasher for MixHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let (words, rest) = bytes.as_chunks::<8>();
+        for &word in words {
+            self.write_u64(u64::from_le_bytes(word));
+        }
+        for &b in rest {
+            self.write_u64(u64::from(b));
+        }
+    }
+
+    fn write_u8(&mut self, n: u8) {
+        self.write_u64(u64::from(n));
+    }
+
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(u64::from(n));
+    }
+
+    fn write_i32(&mut self, n: i32) {
+        self.write_u64(u64::from(n as u32));
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+}
+
+/// [`MixHasher`] as the standard collections take it.
+pub type FastHash = std::hash::BuildHasherDefault<MixHasher>;
+
+/// A set of nodes hashed with [`MixHasher`]: what the streamer's passes and
+/// the visibility search look up tens of thousands of times over a render
+/// distance, where the standard library's hasher was most of the cost (#454;
+/// a quarter of a search, 2026-12-16).
+pub type NodeSet = HashSet<NodeKey, FastHash>;
+
 /// The address of one LOD node: `level` (0 = one chunk, doubling in extent
 /// each level up) and `pos`, the node's own position on *that level's*
 /// grid — not a chunk coordinate. A level-`L` node's chunk-space footprint

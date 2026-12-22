@@ -17,6 +17,7 @@ use crate::noise::fbm3;
 pub mod canyon;
 mod caves;
 pub mod climate;
+mod columns;
 pub mod eyes;
 pub mod hydro;
 pub mod map;
@@ -288,7 +289,47 @@ impl Column {
             cover: Cover::Land,
         }
     }
+
+    /// The column in one word, never 0: what a job remembers of it
+    /// ([`columns::Columns`]). From the low bits: the surface, the top and
+    /// the water's height (16 bits each), whether there is water, the cover
+    /// (2 bits), and bit 63 always set.
+    fn packed(self) -> u64 {
+        let height = |y: i32| {
+            debug_assert!(i16::try_from(y).is_ok(), "a height of {y}");
+            u64::from(y as i16 as u16)
+        };
+        let water = match self.water_top {
+            Some(y) => 1 << 16 | height(y),
+            None => 0,
+        };
+        1 << 63
+            | (self.cover as u64) << 49
+            | water << 32
+            | height(self.top) << 16
+            | height(self.surface)
+    }
+
+    /// [`packed`](Self::packed), back.
+    fn unpacked(word: u64) -> Self {
+        let height = |at: u32| i32::from((word >> at) as u16 as i16);
+        Self {
+            surface: height(0),
+            top: height(16),
+            water_top: (word >> 48 & 1 == 1).then(|| height(32)),
+            cover: Cover::from_u8((word >> 49 & 3) as u8),
+        }
+    }
 }
+
+// Every cover fits the 2 bits a column packs it in.
+const _: () = assert!((Cover::Bare as u64) < 4);
+
+// Every height a column can hold fits the 16 bits it is packed in.
+const _: () = assert!(
+    SEA_LEVEL + map::maps::SEA_FLOOR_MIN as i32 - PIT_FLOOR_SEARCH >= i16::MIN as i32
+        && SEA_LEVEL + SURFACE_MAX <= i16::MAX as i32
+);
 
 /// One level-0 column under a coarse cell ([`NodeGround`]): the `y` of its
 /// surface block (what it is made of is by depth below that), of its top
@@ -643,6 +684,9 @@ pub struct WorldGen {
     /// Set with `tile` or `lod` when the maps have the giant canyons (§12.21):
     /// what the job's area reads of them, the winners found once.
     canyon: Option<std::sync::Arc<canyon::ground::Patch>>,
+    /// Set by [`remembering`](Self::remembering): the columns of the tile's
+    /// area that were asked for.
+    columns: Option<std::sync::Arc<columns::Columns>>,
     /// Set by [`over_test_land`](Self::over_test_land): the height is the old
     /// land's frozen formula (`test_land.rs`), the maps are not asked.
     #[cfg(feature = "test-land")]
@@ -706,6 +750,7 @@ impl WorldGen {
             lod: None,
             tile: None,
             canyon: None,
+            columns: None,
             #[cfg(feature = "test-land")]
             test_land: false,
         }
@@ -785,9 +830,11 @@ impl WorldGen {
         // column of a quad of 8, a column in four of 16) the lattice is
         // fitted once for the patch -- a tile -- not four fits a column. On
         // map level 3 the lod ground *is* the ground, so a tile gives the
-        // same bits.
+        // same bits. (Fits of its own: the ones the jobs share are the
+        // voxels', a patch is as wide as their box, and nothing reads a
+        // place again for the next one.)
         if map::maps::lod_level(q) == 3 && q <= TILED_LOD_QUAD {
-            return self.tiled(min, max);
+            return self.over_tile(min, max, |maps| maps.view(3, min, max).tile(min, max));
         }
         let view = self.maps.view_shared(map::maps::lod_level(q), min, max);
         WorldGen {
@@ -798,6 +845,7 @@ impl WorldGen {
             // Wider than a tile a far quad reads the canyons' lift alone until
             // §12.21.11's last pull request brings their lines to it.
             canyon: self.maps.canyon_patch(min, max, false),
+            columns: None,
             #[cfg(feature = "test-land")]
             test_land: false,
         }
@@ -816,30 +864,60 @@ impl WorldGen {
     /// never a result.
     ///
     /// An area inside the tile this generator already has is read from it:
-    /// **one tile per job**, however many readers ask inside it.
+    /// **one tile per job**, however many readers ask inside it. The fits are
+    /// the ones every job of the world shares ([`map::fits`]).
     pub fn tiled(&self, min: [i32; 2], max: [i32; 2]) -> WorldGen {
+        self.over_tile(min, max, |maps| maps.tile(min, max))
+    }
+
+    /// This generator over the tile `make` makes for `[min, max]`, or over the
+    /// one it has where that covers the area; itself on the test land, which
+    /// has no tiles.
+    fn over_tile(
+        &self,
+        min: [i32; 2],
+        max: [i32; 2],
+        make: impl FnOnce(&map::maps::Maps) -> map::maps::Tile,
+    ) -> WorldGen {
         if self.on_test_land() {
             return self.clone();
         }
         if self.tile.as_ref().is_some_and(|t| t.covers(min, max)) {
             return self.clone();
         }
-        let s = map::maps::LATTICE;
-        let view = self.maps.view(
-            3,
-            [min[0] - s, min[1] - s],
-            [max[0] + 2 * s, max[1] + 2 * s],
-        );
-        let tile = view.tile(min, max);
         WorldGen {
             seed: self.seed,
             maps: self.maps.clone(),
             lod: None,
-            tile: Some(std::sync::Arc::new(tile)),
+            tile: Some(std::sync::Arc::new(make(&self.maps))),
             canyon: self.maps.canyon_patch(min, max, true),
+            columns: None,
             #[cfg(feature = "test-land")]
             test_land: false,
         }
+    }
+
+    /// This generator, **working each column of its tile out once**
+    /// ([`Columns`](columns::Columns)): for a job that asks for the same
+    /// columns again and again. Without a tile it has no area to remember and
+    /// is returned as it is; with one it remembers already, what is there is
+    /// kept, and every clone of it shares it ([`tiled`](Self::tiled) over an
+    /// area inside is one).
+    pub fn remembering(mut self) -> WorldGen {
+        if self.columns.is_none() {
+            self.columns = self.tile.as_ref().map(|tile| {
+                let (min, max) = tile.area();
+                std::sync::Arc::new(columns::Columns::over(min, max))
+            });
+        }
+        self
+    }
+
+    /// How many columns this generator has worked out and remembered, `None`
+    /// for one that remembers nothing: what the tests count a job's by.
+    #[cfg(test)]
+    pub(crate) fn columns_worked_out(&self) -> Option<usize> {
+        self.columns.as_ref().map(|c| c.worked_out())
     }
 
     pub fn seed(&self) -> u64 {
@@ -950,22 +1028,13 @@ impl WorldGen {
         // The node's columns and a cell's width around them, each worked
         // out when it is first asked for; the few the cave rule asks
         // further out (`cave_opens_only_where_level_0_does`), whenever they
-        // are asked.
+        // are asked. In a job they are the job's own: what the node reads
+        // here its border and its morph find worked out.
         let side = (Chunk::SIZE as i32 + 2) * step;
-        let unasked = Column::whole(i32::MIN);
-        let grid = vec![std::cell::Cell::new(unasked); (side * side) as usize];
-        let gen = self.tiled([x0 - step, z0 - step], [x0 + side - step, z0 + side - step]);
-        NodeGround::over([x0, z0], step, move |i, j| {
-            let (a, b) = (i + step, j + step);
-            if !(0..side).contains(&a) || !(0..side).contains(&b) {
-                return gen.column(x0 + i, z0 + j);
-            }
-            let slot = &grid[(b * side + a) as usize];
-            if slot.get() == unasked {
-                slot.set(gen.column(x0 + i, z0 + j));
-            }
-            slot.get()
-        })
+        let gen = self
+            .tiled([x0 - step, z0 - step], [x0 + side - step, z0 + side - step])
+            .remembering();
+        NodeGround::over([x0, z0], step, move |i, j| gen.column(x0 + i, z0 + j))
     }
 
     /// The block a coarse cell at corner `(x, y, z)` draws, or `None` for
@@ -1318,8 +1387,16 @@ impl WorldGen {
     /// ground is cave, so a pit appeared out of flat grass on the way in.
     ///
     /// Costs one cave sample over the surface height, and a walk down the
-    /// pit where there is one (about one column in fifteen).
+    /// pit where there is one (about one column in fifteen) -- once, for a
+    /// generator that is [`remembering`](Self::remembering).
     pub fn column(&self, x: i32, z: i32) -> Column {
+        match &self.columns {
+            Some(columns) => columns.get(x, z, || self.work_out_column(x, z)),
+            None => self.work_out_column(x, z),
+        }
+    }
+
+    fn work_out_column(&self, x: i32, z: i32) -> Column {
         let (surface, cover) = self.surface_cover(x, z);
         Column {
             surface,
@@ -1806,7 +1883,23 @@ impl WorldGen {
     /// above its highest. [`cell_top_sampled`](Self::cell_top_sampled) is
     /// the cheaper form for a cell too wide to visit every column of.
     pub fn cell_top(&self, x0: i32, z0: i32, w: i32) -> i32 {
-        self.cell_top_sampled(x0, z0, w, w)
+        // (A summit is judged against the eight cells round it.)
+        self.for_cell(x0, z0, w, w).cell_top_sampled(x0, z0, w, w)
+    }
+
+    /// This generator for the columns of one cell and `around` blocks round it
+    /// ([`tiled`](Self::tiled)): a cell asked for on its own -- by a probe, a
+    /// test, the late cover of one node -- has its ground fitted once, not
+    /// once a column under a lock all threads share. This one itself where it
+    /// has a tile of the cell, or draws the ground of a far patch.
+    fn for_cell(&self, x0: i32, z0: i32, w: i32, around: i32) -> std::borrow::Cow<'_, Self> {
+        let (first, last) = ([x0, z0], [x0 + w - 1, z0 + w - 1]);
+        let has = |t: &std::sync::Arc<map::maps::Tile>| t.covers(first, last);
+        if w <= 1 || self.lod.is_some() || self.tile.as_ref().is_some_and(has) {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let area = (first.map(|v| v - around), last.map(|v| v + around));
+        std::borrow::Cow::Owned(self.tiled(area.0, area.1))
     }
 
     /// **A cell's envelope**: the y of the highest column top over the
@@ -1819,7 +1912,8 @@ impl WorldGen {
     /// coarse node drawn late rises to (issue #423;
     /// `docs/PHASE3_ARCHITECTURE.md` §9.25). Costs `w * w` column tops.
     pub fn cell_envelope(&self, x0: i32, z0: i32, w: i32) -> i32 {
-        Self::top_over_by(TopRule::Max, &|x, z| self.column_top(x, z), x0, z0, w, w)
+        let of = self.for_cell(x0, z0, w, 1);
+        Self::top_over_by(TopRule::Max, &|x, z| of.column_top(x, z), x0, z0, w, w)
     }
 
     /// **A cell's floor**: the y of the lowest column top over the columns
@@ -1834,9 +1928,10 @@ impl WorldGen {
     /// `w * w` column tops.
     pub fn cell_floor(&self, x0: i32, z0: i32, w: i32) -> i32 {
         let w = w.max(1);
+        let of = self.for_cell(x0, z0, w, 1);
         (0..w)
             .flat_map(|dz| (0..w).map(move |dx| (dx, dz)))
-            .map(|(dx, dz)| self.column_top(x0 + dx, z0 + dz))
+            .map(|(dx, dz)| of.column_top(x0 + dx, z0 + dz))
             .min()
             .expect("a cell covers a column")
     }
@@ -2280,6 +2375,14 @@ impl WorldGen {
         highest.max(HIGHEST_WATER)
     }
 
+    /// The lowest block of the land a coarse node shows over an area whose
+    /// surface is no lower than `surface`: as deep as its caves are carved
+    /// ([`DISTANT_CAVE_DEPTH`]). Under it there is rock, but for the caves of
+    /// level 0 and the deepest pits.
+    pub fn lowest_shown_under(surface: i32) -> i32 {
+        surface - DISTANT_CAVE_DEPTH
+    }
+
     pub fn terrain_block_at(
         &self,
         x: i32,
@@ -2562,6 +2665,118 @@ mod climate_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
+    /// **A cell asked for on its own fits its ground once**, a summit and the
+    /// cells it is judged against too, and has the top, the envelope and the
+    /// floor its columns give one by one. Its ground comes from the fits every
+    /// job shares: a view is opened only for a patch of them nobody has made.
+    #[test]
+    fn a_cell_asked_for_alone_looks_at_the_maps_once() {
+        let gen = WorldGen::new(DEFAULT_TEST_SEED);
+        let maps = gen.maps();
+        let (mut pits, mut summits) = (0, 0);
+        for k in 0..600 {
+            let w = [2, 4, 8][k as usize % 3];
+            let (x0, z0) = ((k * 37 % 900 - 450) * 8, (k * 101 % 900 - 450) * 8);
+            let of = |x: i32, z: i32| gen.column_top(x, z);
+            let columns = (0..w * w).map(|i| (x0 + i % w, z0 + i / w));
+            let tops: Vec<i32> = columns.clone().map(|(x, z)| of(x, z)).collect();
+            let pit = |&(x, z): &(i32, i32)| of(x, z) < gen.surface_height(x, z);
+            pits += columns.filter(pit).count();
+            let top = WorldGen::top_over(&of, x0, z0, w, w);
+            let mean = tops.iter().map(|&t| t as i64).sum::<i64>();
+            // (Under the mean rule `top` is the mean itself: a summit is a cell whose
+            // highest column stands above it, whichever rule the build draws by.)
+            let high = tops.iter().copied().max().unwrap();
+            summits += i32::from(top.max(high) as i64 > div_round_half_even(mean, (w * w) as i64));
+
+            let fits = || maps.fits().made();
+            let before = (maps.views_opened(), maps.single_reads(), fits());
+            let cell_top = gen.cell_top(x0, z0, w);
+            // The patches of fits its top made: the envelope and the floor stand
+            // on the same ground, inside the cells round it.
+            let made = fits() - before.2;
+            let ours = [
+                cell_top,
+                gen.cell_envelope(x0, z0, w),
+                gen.cell_floor(x0, z0, w),
+            ];
+            let after = (maps.views_opened(), maps.single_reads(), fits());
+            let [high, low] = [tops.iter().max(), tops.iter().min()].map(|v| *v.unwrap());
+            assert_eq!(ours, [top, high, low], "{w} wide at {x0}, {z0}");
+            // A view for each patch of the shared fits the cell's ground needed and
+            // no job had made yet ([`map::fits`]), none after its top, and no
+            // single column.
+            let want = (before.0 + made, before.1, before.2 + made);
+            assert_eq!(after, want, "{w} wide at {x0}, {z0}");
+        }
+        assert!(pits > 20, "only {pits} columns with a pit");
+        assert!(summits > 20, "only {summits} summits");
+    }
+
+    /// **A far patch's generator answers a cell from the ground its quads are
+    /// drawn from** ([`lod`](WorldGen::lod)), not from a tile of the maps:
+    /// [`for_cell`](WorldGen::for_cell) leaves it as it is. Nothing asks one
+    /// for a cell today; this keeps the answer right if something does.
+    #[test]
+    fn a_far_patch_answers_a_cell_from_its_own_ground() {
+        let gen = WorldGen::new(DEFAULT_TEST_SEED);
+        // Ground with relief: at sea the far ground and the maps' are one.
+        let (cx, cz) = places::steep_place(&gen, 128, 40).expect("the seed has relief");
+        let (min, max) = ([cx - 512, cz - 512], [cx + 511, cz + 511]);
+        let mut apart = 0;
+        // Quads of 512 and wider read the coarser map levels, with their rise
+        // (`map::maps::lod_level`): narrower ones read the maps' own ground.
+        for q in [512, 1024, 2048] {
+            let patch = gen.lod(q, min, max);
+            for k in 0..60 {
+                let w = [2, 4, 8][k as usize % 3];
+                let (x0, z0) = (cx + (k * 37 % 90 - 45) * 8, cz + (k * 101 % 90 - 45) * 8);
+                let of = |x: i32, z: i32| patch.column_top(x, z);
+                let tops: Vec<i32> = (0..w * w).map(|i| of(x0 + i % w, z0 + i / w)).collect();
+                let [high, low] = [tops.iter().max(), tops.iter().min()].map(|v| *v.unwrap());
+                let ours = [
+                    patch.cell_top(x0, z0, w),
+                    patch.cell_envelope(x0, z0, w),
+                    patch.cell_floor(x0, z0, w),
+                ];
+                let want = [WorldGen::top_over(&of, x0, z0, w, w), high, low];
+                assert_eq!(ours, want, "quads of {q}, {w} wide at {x0}, {z0}");
+                apart += usize::from(of(x0, z0) != gen.column_top(x0, z0));
+            }
+        }
+        // Else the maps' ground would give the same answers, and this could
+        // not tell them apart.
+        assert!(
+            apart > 20,
+            "only {apart} cells where the far ground is not the maps'"
+        );
+    }
+
+    /// **A generator with a tile asks for a cell outside it as one with none
+    /// does**: it fits the cell's ground once and reads no single column of
+    /// the maps, whether the cell is far from the tile or over its edge.
+    #[test]
+    fn a_cell_outside_the_tile_is_fitted_once_too() {
+        let gen = WorldGen::new(DEFAULT_TEST_SEED);
+        let maps = gen.maps();
+        let tiled = gen.tiled([0, 0], [63, 63]);
+        for (x0, z0, w) in [(1000, 1000, 8), (-640, 96, 4), (60, 60, 8)] {
+            let before = maps.single_reads();
+            let ours = [
+                tiled.cell_top(x0, z0, w),
+                tiled.cell_envelope(x0, z0, w),
+                tiled.cell_floor(x0, z0, w),
+            ];
+            assert_eq!(maps.single_reads(), before, "{w} wide at {x0}, {z0}");
+            let plain = [
+                gen.cell_top(x0, z0, w),
+                gen.cell_envelope(x0, z0, w),
+                gen.cell_floor(x0, z0, w),
+            ];
+            assert_eq!(ours, plain, "{w} wide at {x0}, {z0}");
+        }
+    }
+
     /// The area a generator is tiled for is a speed, never a result: the same
     /// column has the same surface inside it, outside it and on no tile at all.
     #[test]
