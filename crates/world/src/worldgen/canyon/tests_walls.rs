@@ -856,6 +856,16 @@ fn a_canyon_asks_no_noise() {
     let count = |maps: Arc<Maps>| {
         maps.prepare(min, max, 8);
         let gen = WorldGen::with_maps(SEED ^ CONTINENT_SEED_MIX, maps);
+        // The rivers' lines (§12.20) read regions round the tile that `prepare`
+        // does not make, and the fixture's maps have made them already: made
+        // here first, once, as a world makes a region once, so that what is
+        // counted is the tile's own asking.
+        let warm = gen.tiled(min, max);
+        for z in min[1]..=max[1] {
+            for x in min[0]..=max[0] {
+                warm.surface_height(x, z);
+            }
+        }
         ASKED.with(|c| c.set(0));
         let tile = gen.tiled(min, max);
         let mut sum = 0i64;
@@ -1672,7 +1682,7 @@ fn a_cliff_is_bare_and_a_bench_is_green() {
                         continue;
                     }
                     assert_eq!(
-                        tile.tree_may_grow(x, z, column.surface, column.cover, false, blocks),
+                        tile.tree_may_grow(x, z, column.surface, false, blocks),
                         expect != Cover::Bare,
                         "{kind:?}: a tree at {x} {z}, {expect:?}"
                     );
@@ -1735,6 +1745,13 @@ fn a_cliff_is_bare_and_a_bench_is_green() {
                         let Some(cover) = one_cover(&under) else {
                             continue;
                         };
+                        // A river's cell is drawn whole at its width (§12.20),
+                        // wet over the dry columns beside the river too: its
+                        // top is the bed under the water, whatever they wear.
+                        if tile.touches_a_river(x, z, step) || tile.river_cell(x, z, step).is_some()
+                        {
+                            continue;
+                        }
                         let top = ground.cell(at).top;
                         let low = under
                             .iter()
@@ -1892,4 +1909,62 @@ fn a_canyon_is_an_obstacle() {
             length / 1000.0
         );
     }
+}
+
+#[test]
+fn a_river_the_lift_raises_holds_no_water_at_any_level() {
+    // The lift comes after the rivers have carved (§12.21.1), and the water is
+    // not lifted with the land until §12.21.11's 3b: a river's column the lift
+    // raises is dry, and so is every coarse cell whose middle column it raises.
+    // A cell still drawn as the river's stood its water where the river was
+    // before the lift and cut the cell down to it: a trench as deep as the
+    // lift, at every distance but the nearest. Where the lift leaves the
+    // middle where it was, the cell is the river's exactly as without the
+    // canyons.
+    let plain = plain_gen();
+    let (mut raised, mut kept) = ([0usize; 2], [0usize; 2]);
+    for (n, kind) in [Kind::Narrow, Kind::Wide].into_iter().enumerate() {
+        let f = fixture(kind);
+        let gen = f.gen();
+        for [x, z] in f.wall_points(4) {
+            let (min, max) = ([x - 128, z - 128], [x + 127, z + 127]);
+            let (tile, bare) = (gen.tiled(min, max), plain.tiled(min, max));
+            for w in [2, 4, 8, 16] {
+                let cells = |a: i32, b: i32| {
+                    ((a + w - 1).div_euclid(w) * w..=b + 1 - w).step_by(w as usize)
+                };
+                for z0 in cells(min[1], max[1]) {
+                    for x0 in cells(min[0], max[0]) {
+                        let Some(y) = bare.river_cell(x0, z0, w) else {
+                            assert_eq!(tile.river_cell(x0, z0, w), None, "({x0}, {z0}) w {w}");
+                            continue;
+                        };
+                        let (mx, mz) = (x0 + w / 2, z0 + w / 2);
+                        let lifted =
+                            tile.ground_at(mx, mz).surface > bare.ground_at(mx, mz).surface;
+                        let at = format!("{kind:?}: the cell at ({x0}, {z0}) w {w}");
+                        if lifted {
+                            assert_eq!(tile.river_cell(x0, z0, w), None, "{at}: raised");
+                            assert_eq!(tile.ground_at(mx, mz).water, None, "{at}: its middle");
+                            raised[n] += 1;
+                        } else {
+                            assert_eq!(tile.river_cell(x0, z0, w), Some(y), "{at}: where it was");
+                            kept[n] += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // (Round the narrow canyon's wall points every river is one the lift
+    // leaves: the trunk and the side rivers on their floors.)
+    eprintln!("river cells over the walls: raised {raised:?}, kept {kept:?}");
+    assert!(
+        raised.iter().sum::<usize>() > 100,
+        "rivers the lift raises: {raised:?}"
+    );
+    assert!(
+        kept.iter().all(|n| *n > 0),
+        "rivers the lift leaves: {kept:?}"
+    );
 }

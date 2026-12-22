@@ -797,6 +797,17 @@ fn patch_gen(gen: &WorldGen, key: PatchKey) -> WorldGen {
     patch_gen_for(gen, key, key.quad())
 }
 
+/// Whether the patches' next finer level (half the quad) is drawn from other ground
+/// than the quad's own: another map level, or the carved ground of the rivers
+/// against the plain ([`WorldGen::far_quad_is_carved`]). The error against it is
+/// then measured in its own generator ([`patch_gen_for`]), and [`prepare`] makes
+/// what it reads.
+fn finer_reads_other_ground(q: i64) -> bool {
+    let (q, half) = (q as i32, q as i32 / 2);
+    lod_level(half) != lod_level(q)
+        || WorldGen::far_quad_is_carved(half) != WorldGen::far_quad_is_carved(q)
+}
+
 /// [`patch_gen`] over the area of `key`, for quads `read` blocks wide: the
 /// patch's own, or the next finer level's, which the error is measured against.
 fn patch_gen_for(gen: &WorldGen, key: PatchKey, read: i64) -> WorldGen {
@@ -833,7 +844,7 @@ pub fn prepare(gen: &WorldGen, key: PatchKey) {
     // against it does too ([`finer_gap`]): made here, by the list, rather than
     // on this worker in the middle of the job.
     let half = (key.quad() / 2) as i32;
-    if half >= 1 && lod_level(half) != lod_level(key.quad() as i32) {
+    if half >= 1 && finer_reads_other_ground(key.quad()) {
         gen.prepare(min, max, half);
     }
 }
@@ -890,10 +901,10 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
     } else {
         // What the finer patch draws there is read from the map level it
         // reads, which at the two switches is not this patch's own.
-        if lod_level(q as i32 / 2) == lod_level(q as i32) {
-            finer_gap(gen, &heights, ox, oz, q)
-        } else {
+        if finer_reads_other_ground(q) {
             finer_gap(&patch_gen_for(gen, key, q / 2), &heights, ox, oz, q)
+        } else {
+            finer_gap(gen, &heights, ox, oz, q)
         }
     };
     let mut patch = PatchHeights {
@@ -2017,6 +2028,75 @@ pub(crate) mod tests {
         // Whatever lies under the sea, no box reaches down to its floor.
         let water = f64::from(crate::SEA_LEVEL - 1);
         assert!(lowest >= water - 256.0, "{lowest}");
+    }
+
+    /// **A river's water lies inside its patch's box** ([`maps_bound`]), on
+    /// the game's land and the rock world's: the box is the maps' ground,
+    /// and a river (#354) cuts into it with its water over the sea's level.
+    /// Why it holds: a river's water never stands over the land before the
+    /// rivers (the maps' plane) at its own column, and the box holds that
+    /// land. Water that did -- a river held up by its banks, a lake's level
+    /// (#353) -- would need its own number in the box.
+    /// On the two levels that draw a river (quads of 8 and 16), round a
+    /// river 4 or more across -- the nine patches of the finer level about
+    /// a point of its line, and the coarser patch that holds the point --
+    /// each patch holds what it draws, and every river column's water in
+    /// it, its top block whole.
+    #[test]
+    fn a_patchs_box_holds_a_rivers_water() {
+        for (name, gen) in crate::worldgen::tests::worlds() {
+            let line = crate::worldgen::places::wide_river(&gen, 2.0, 12).expect("a river by rule");
+            let (px, pz) = (line[0][0] as i64, line[0][1] as i64);
+            let at = PatchKey::containing(FINEST_LEVEL, px, pz);
+            let keys = (0..9)
+                .map(|k| PatchKey::new(FINEST_LEVEL, at.x + k % 3 - 1, at.z + k / 3 - 1))
+                .chain([PatchKey::containing(FINEST_LEVEL + 1, px, pz)]);
+            let (mut columns, mut over_the_sea) = (0, 0);
+            // The least room between a river's water and its box, under and over.
+            let (mut under, mut over) = (f64::INFINITY, f64::INFINITY);
+            for key in keys {
+                let (lo, hi) = made_bound(&gen, key);
+                let (foot, top) = drawn_range(&generate(&gen, key));
+                assert!(
+                    lo <= f64::from(foot) && f64::from(top) <= hi,
+                    "{name}: {key:?} draws {foot} to {top}, its box is {lo} to {hi}"
+                );
+                // Every other column of the patch, read from a tile of it.
+                let [ox, oz] = key.origin().map(|v| v as i32);
+                let half = key.size() as i32 / 2;
+                let tile = gen.tiled([ox, oz], [ox + 2 * half - 1, oz + 2 * half - 1]);
+                for k in 0..half * half {
+                    let (x, z) = (ox + k % half * 2, oz + k / half * 2);
+                    let ground = tile.ground_at(x, z);
+                    let Some(water) = ground.water.filter(|_| ground.flow != 0) else {
+                        continue;
+                    };
+                    columns += 1;
+                    over_the_sea += usize::from(water > crate::SEA_LEVEL);
+                    under = under.min(f64::from(water) - lo);
+                    over = over.min(hi - f64::from(water + 1));
+                    let plane = tile.plane_height(x, z);
+                    assert!(
+                        water <= plane,
+                        "{name}: a river's water at ({x}, {z}) stands at {water}, \
+                         over the land before the rivers at {plane}"
+                    );
+                    assert!(
+                        lo <= f64::from(water) && f64::from(water + 1) <= hi,
+                        "{name}: a river's water at ({x}, {z}) stands at {water}, \
+                         {key:?}'s box is {lo} to {hi}"
+                    );
+                }
+            }
+            println!(
+                "{name}: 10 patches, {columns} river columns, {over_the_sea} over the sea; \
+                 the least room to the box's foot {under}, to its top {over}"
+            );
+            assert!(
+                over_the_sea > 100,
+                "{name}: only {over_the_sea} river columns over the sea"
+            );
+        }
     }
 
     /// **Ground under the floor of the voxels' box is the far terrain's**,
@@ -4093,7 +4173,7 @@ mod water_tests {
     fn a_wet_quad_carries_the_column_records_level() {
         let gen = WorldGen::new(SEED);
         for level in FINEST_LEVEL..FINEST_LEVEL + 3 {
-            let (mut wet, mut dry, mut shore) = (0, 0, 0);
+            let (mut wet, mut dry, mut shore, mut looked) = (0, 0, 0, 0);
             for patch in lake_patches(&gen, level) {
                 let (key, q) = (patch.key, patch.key.quad());
                 let [ox, oz] = key.origin();
@@ -4101,6 +4181,18 @@ mod water_tests {
                 for j in 0..PATCH_QUADS as i32 {
                     for i in 0..PATCH_QUADS as i32 {
                         let (x0, z0) = ((ox + i as i64 * q) as i32, (oz + j as i64 * q) as i32);
+                        // A wide quad is drawn from the plain ground, the columns are
+                        // the carved ground: they differ where a river is in reach, until
+                        // #355 draws rivers on wide quads.
+                        if !WorldGen::far_quad_is_carved(q as i32)
+                            && gen.has_a_river_in_reach(
+                                [x0, z0],
+                                [x0 + q as i32 - 1, z0 + q as i32 - 1],
+                            )
+                        {
+                            continue;
+                        }
+                        looked += 1;
                         let columns: Vec<_> =
                             WorldGen::sample_columns(x0, z0, q as i32, top_samples(key))
                                 .map(|(x, z)| gen.column(x, z))
@@ -4125,6 +4217,7 @@ mod water_tests {
                 }
             }
             println!("level {level}: {wet} quads of water, {dry} of ground, {shore} of them shore");
+            assert!(looked > 500, "level {level}: only {looked} quads looked at");
             assert!(
                 wet >= 8 && dry > 100 && shore > 0,
                 "level {level}: {wet} wet, {dry} dry, {shore} shore"

@@ -418,6 +418,9 @@ fn saving_the_same_world_twice_produces_byte_identical_files() {
 // 0x38af_bf85_1f2c_56a2 now. The player comes from the file; it stands at
 // the file's own place, whatever the land is under it, and this test is about
 // the format, so the file is left alone.
+// Issue #354, `WORLDGEN_VERSION` 6 (rivers in blocks): the same hand edit,
+// `worldgen_version: 5 -> 6`, for the same reason. The hash does not move:
+// the rivers change none of the blocks the fixture's region regenerates to.
 const FIXTURE_HASH: u64 = 0x38af_bf85_1f2c_56a2;
 
 fn fixture_dir() -> PathBuf {

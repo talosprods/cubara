@@ -258,7 +258,15 @@ fn fixture_edits() -> Vec<(usize, [i32; 3], BlockId)> {
 // the origin's ground. The player ends 524.5 up, 5 blocks along x and 19
 // along z from where it started; the script changes 2 blocks. Old value
 // 0x175b_413b_f137_4c4b.
-const KNOWN_FIXTURE_HASH: u64 = 0x6b0e_9a3f_ee8b_64a0;
+//
+// Updated for #354 (`WORLDGEN_VERSION` 6): rivers in blocks. A river line
+// runs 55 blocks from the fixture's region and the ground climbs to it: 489
+// of the region's 12,544 columns stand a block under the maps' plane, none
+// holds water (counted on the branch, 2026-12-21). The walk ends 524.6 up,
+// 4.9 blocks along x and 19.3 along z, which is where the note above has it
+// to its rounding, so it is the region's blocks that moved this number. Old
+// value 0x6b0e_9a3f_ee8b_64a0.
+const KNOWN_FIXTURE_HASH: u64 = 0x395f_8492_472b_8c3d;
 
 #[test]
 fn replay_of_the_same_seed_and_script_is_deterministic() {

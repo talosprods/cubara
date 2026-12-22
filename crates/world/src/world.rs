@@ -146,7 +146,7 @@ impl EditMap {
 /// requests the node again with a newer snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorldSnapshot {
-    worldgen: WorldGen,
+    pub(crate) worldgen: WorldGen,
     /// Shared with the world this was taken from until the next edit to a
     /// region copies that region (see [`EditMap`]).
     edits: Arc<EditMap>,
@@ -811,6 +811,11 @@ impl WorldSnapshot {
             .oak
             .map(|_| self.worldgen.trees_near(coord.x, coord.z, blocks));
 
+        // The terrain of the whole chunk at once: one tile, one river query for
+        // its 16 x 16 columns (issue #354), not one per block.
+        let terrain =
+            self.worldgen
+                .generate([coord.x * size, coord.y * size, coord.z * size], 1, blocks);
         Chunk::from_fn(|lx, ly, lz| {
             let wx = coord.x * size + lx as i32;
             let wy = coord.y * size + ly as i32;
@@ -825,9 +830,7 @@ impl WorldSnapshot {
                     return block;
                 }
             }
-            self.worldgen
-                .terrain_block_at(wx, wy, wz, blocks)
-                .unwrap_or(BlockId::AIR)
+            terrain.get(lx, ly, lz)
         })
     }
 
@@ -1378,12 +1381,13 @@ mod tests {
     fn water_is_the_same_in_any_chunk_order() {
         let blocks = layered_blocks();
         let seed = 0x5EA5;
-        // Nodes of every level around the first columns under the sea.
+        // Nodes of every level around the first columns under the sea (not a
+        // river's: its water stands over the sea, in a strip a few blocks wide).
         let probe = World::with_seed(seed);
         let (cx, cz) = probe.worldgen.shore_chunk();
         let (x, z) = (0..4000)
             .map(|k| (cx * 16 - 256 + k % 64 * 8, cz * 16 - 256 + k / 64 * 8))
-            .find(|&(x, z)| probe.column(x, z).water_top.is_some())
+            .find(|&(x, z)| probe.column(x, z).surface < crate::SEA_LEVEL)
             .expect("the sea within 256 blocks of the shore");
         let at = ChunkCoord::from_block(x, crate::SEA_LEVEL, z);
         let mut keys = Vec::new();
@@ -1931,6 +1935,14 @@ mod tests {
                             let block = chunk.get(lx, ly, lz);
                             if !blocks.is_solid(block) {
                                 continue; // a cave carved the predicted top away
+                            }
+                            // A cell with a river's column in it may show the bed under
+                            // its water (soil), picked by the hash of the cell as any
+                            // column's top is, not grass.
+                            if world.worldgen.touches_a_river(x, z, step_h)
+                                || world.worldgen.river_cell(x, z, step_h).is_some()
+                            {
+                                continue;
                             }
                             sampled += 1;
                             // What is drawn of that cell: its block rows, on

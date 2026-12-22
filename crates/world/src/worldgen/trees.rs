@@ -29,8 +29,8 @@ pub struct Oak {
 /// function of the seed and never depends on what has been generated (§8.1).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PlacedTree {
-    x: i32,
-    z: i32,
+    pub(super) x: i32,
+    pub(super) z: i32,
     base: i32,
     height: i32,
 }
@@ -88,7 +88,7 @@ impl TreeSet {
         self.len
     }
 
-    fn iter(&self) -> impl Iterator<Item = &PlacedTree> {
+    pub(super) fn iter(&self) -> impl Iterator<Item = &PlacedTree> {
         self.trees[..self.len].iter().flatten()
     }
 }
@@ -260,7 +260,7 @@ impl WorldGen {
         let x = chunk_x * size + margin + ((h >> 8) % span) as i32;
         let z = chunk_z * size + margin + ((h >> 24) % span) as i32;
 
-        let (surface, cover) = self.surface_cover(x, z);
+        let surface = self.surface_height(x, z);
         // Only on the block it grows on, which keeps trees off stone and out
         // of caves -- and only where that surface block is actually there,
         // since a cave can carve the ground out from under it.
@@ -277,7 +277,6 @@ impl WorldGen {
             x,
             z,
             surface,
-            cover,
             !self.solid_on(x, surface, z, surface),
             blocks,
         ) {
@@ -303,17 +302,34 @@ impl WorldGen {
     /// picks ([`tree_in_column`](Self::tree_in_column)), and the far
     /// terrain of the columns a quad's top is judged on
     /// ([`top_cover`](Self::top_cover)). `false` in a world without trees.
+    ///
+    /// Under water the surface block is soil, not the block the oak grows
+    /// on: the material is asked with the column's own water, the sea's or a
+    /// river's. Asked as dry, every seabed was grass to this rule and a tree
+    /// could stand under the sea (`nothing_grows_under_water`). On a giant
+    /// canyon's wall it is asked with what the column wears ([`Cover`]): no
+    /// tree grows on bare rock (§12.21.2).
     pub(super) fn tree_may_grow(
         &self,
         x: i32,
         z: i32,
         surface: i32,
-        cover: Cover,
         carved: bool,
         blocks: TerrainBlocks,
     ) -> bool {
         blocks.oak.is_some_and(|oak| {
-            !carved && self.material_at(x, surface, z, surface, cover, blocks) == oak.grows_on
+            let own = self.ground_at(x, z);
+            !carved
+                && !own.in_a_river()
+                && self.material_at(
+                    x,
+                    surface,
+                    z,
+                    surface,
+                    own.cover,
+                    own.water.is_some(),
+                    blocks,
+                ) == oak.grows_on
         })
     }
 }

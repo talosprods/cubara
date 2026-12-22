@@ -87,7 +87,7 @@ pub fn resolve_on(gen: &WorldGen, grid: &[i32]) -> Landscape {
     let at = |k: usize| spot_of(grid, k);
     let dry = |k: usize| {
         let (x, z) = column_of(k / SIDE, k % SIDE);
-        WorldGen::water_top(gen.surface_height(x, z)).is_none()
+        gen.column(x, z).water_top.is_none()
     };
 
     // The peak: the highest sample (the first of equals, `x` then `z`),
@@ -104,7 +104,7 @@ pub fn resolve_on(gen: &WorldGen, grid: &[i32]) -> Landscape {
         .or_else(|| lowest(grid, dry))
         .map_or(at(top), at);
     let valley = refine(gen, low, Pick::Lowest, |x, z| {
-        WorldGen::water_top(gen.surface_height(x, z)).is_none()
+        gen.column(x, z).water_top.is_none()
     });
 
     // The second peak, and the pass between the two.
@@ -394,13 +394,13 @@ mod tests {
     #[test]
     fn the_valley_floor_is_dry_near_the_peak_and_lower_than_every_dry_sample_there() {
         let (gen, grid, l) = world();
-        assert!(WorldGen::water_top(l.valley.surface).is_none(), "dry");
+        assert!(WorldGen::sea_water_top(l.valley.surface).is_none(), "dry");
         assert!((l.valley.x - l.peak.x).abs() <= VALLEY_REACH + STEP);
         assert!((l.valley.z - l.peak.z).abs() <= VALLEY_REACH + STEP);
         for (k, &h) in grid.iter().enumerate() {
             let (x, z) = column_of(k / SIDE, k % SIDE);
             let near = (x - l.peak.x).abs() <= VALLEY_REACH && (z - l.peak.z).abs() <= VALLEY_REACH;
-            if near && WorldGen::water_top(h).is_none() {
+            if near && WorldGen::sea_water_top(h).is_none() {
                 assert!(l.valley.surface <= h, "{h} at ({x}, {z})");
             }
         }

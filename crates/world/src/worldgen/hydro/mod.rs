@@ -45,7 +45,7 @@ use crate::worldgen::map::seeds::LINE_STEPS;
 use crate::worldgen::map::steepness::Steepness;
 use crate::worldgen::map::{REGION_NODES, SPACING};
 
-pub use crate::worldgen::map::rivers::{dry_half_width, river_width, wet_width};
+pub use crate::worldgen::map::rivers::{dry_half_width, river_width, wet_width, KM2};
 
 /// How far a node's box (and so every line through the node) reaches from the
 /// node's own position, in spacings of its map level. The nodes of a line lie at
@@ -146,6 +146,9 @@ pub struct PiecePoint {
     /// Half the width of the channel in blocks: a wet river's from its water, a
     /// dry bed's from the area it drains.
     pub half_width: f32,
+    /// The area the point drains, in cells of 32 x 32 blocks (the ground's bank
+    /// reach reads it).
+    pub area: i64,
 }
 
 /// A river line: a run of points of one map level.
@@ -595,6 +598,7 @@ impl Hydro {
                 q: p.q,
                 state: p.w,
                 half_width: hw as f32,
+                area: p.a,
             });
         }
         // The lakes the line could touch.

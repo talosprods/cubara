@@ -8582,6 +8582,286 @@ byte (the 11 old tests of `hydro::`, run unchanged). Basin levels
    9 of 226, 5 of 257), dry regions and wet ones have as many. `LAKE_RADIUS`, the shape
    and the chances stay PROVISIONAL, the owner's.
 
+### 12.20 Rivers in the blocks, as built (#354, first part: rivers only)
+
+What a player walks on beside a river. The rule is the prototype's (`worldmap.rs`
+`ctx` and `column`) with its numbers unchanged, in one function
+(`worldgen/river_ground.rs`) that the single column, the tile and the coarse levels all
+read. Lakes are a later step of the same order and leave an empty place in it.
+
+**The rule.** One query per tile (`Hydro::near_area`, one kept `Near`), never per column.
+For each line segment within 256 blocks of a column the ground is
+`line - climb + 0.3 + 1.1 * steepness * e^2 / (e + e0)` (`e` the distance beyond the river's
+edge, `e0` from the river's catchment, `steepness` taken at the middle of the 32-block
+cell), and the ground is the lowest of the maps' plane and that. On the water the bed is
+`water - 0.6 - 0.35 * sqrt(half width)`; within 10 blocks of a wet channel the bank is at
+least `water + 0.3`. The rock world takes the climb through `Stack::up`. A tile with no
+line in reach costs nothing and gives the maps' bits. Which segments pull a column is the
+rule of the next paragraph but one (winners at the corners of an 8-block square), not every
+segment in reach.
+
+**Which segments pull a column: the winners at the corners of its 8-block square.** The
+rule as the prototype states it (every segment in reach pulls every column) costs 27 to 107
+segments a column on a brook and put a far patch at 17 to 50 times a dry one. Version 6 has
+not shipped, so the definition is this instead, and it is a pure function of the place, the
+same at every level and for a lone column:
+
+- The lattice is the multiples of 8 blocks. At a lattice point the **winner** is the segment
+  that pulls the point lowest (`Reach::winner`; of equal ones the lowest index), found by a
+  search that starts from the last winner, goes through the 32-block cell's list in the order
+  of the least a segment can give, and passes any segment that cannot beat what it holds.
+  The search is exact: a test holds it to the search through every segment of the list, to
+  the bit.
+- A column is pulled by the winners at the four corners of its square, and, **where those
+  four are not all the same segment**, by the winner at the square's middle (a fifth point),
+  each with the same `pull` as the full rule (the rock world's layers included), and takes the
+  lowest. Nothing is interpolated, so a cliff stays a cliff.
+- The channel, the bank's lift and a dry bed are exact: read from the segments that reach the
+  square (`reads_of`), as before. No list is cut by the job's highest plane any more, so a
+  winner is the place's, not the job's.
+- Winners are kept per job (a 1,024-block patch has some 16,600 points), worked out when first
+  asked, so a patch, a tile and a lone column agree by construction; a lone column asks its
+  own points. The query for the lines covers the area and a square's width more on every
+  side for that.
+
+What the lattice changes, against the rule over every segment, on columns within 300 blocks
+of a line (`the_lattice_changes_the_ground_by_little`, printed and held to under 1% of columns
+in another surface block and none over 1.5 blocks): the game world, 203,401 columns: 19.1%
+differ at all, 0.051% by over a tenth of a block, 0.18% in the surface block, the largest 0.319
+blocks, the mean of those that differ 0.0104; the rock world, 40,401 columns: 15.7%, 1.4%,
+0.64%, 0.957 blocks, 0.039. With the four corners alone the rock world had 0.99% in another
+block and a largest of 1.66 blocks (over the allowed 1.5), the game world 0.49% and 0.395:
+hence the fifth point.
+
+**The water.** In sixteenths: the top block is `floor(level)` above the sea, its fill
+`floor(16 * frac(level)) + 1`; the bed's surface block is one under the top. The flow
+direction (1 to 8, counter-clockwise from east, by comparisons only) is carried for
+generated top faces. A drop of two blocks or more between neighbouring columns is a
+waterfall and the one place water may face air. The sea never receives a river.
+
+**One ground for every level.** `WorldGen::ground_at` is the single place that gives a
+column's surface, water, fill, flow and dry bed; `column`, `surface_height`, the apron of
+`generate`, the node ground and the far quads up to 16 wide (the tile path) read it. At a
+cell of `w` columns a river is drawn whole or not at all: it is a river's cell when the
+river's full width is at least `w / 2` and the cell's middle is within `max(half width,
+w / 2 * sqrt 2)` of the line (the lead's rule used `w / 2`; the half diagonal is what lets a
+line that clips a corner count). Its water then stands at the line's level at the nearest
+point, its top a block under, whatever mean its columns have. A narrower river is neither
+drawn nor carved at that width. Far quads wider than 16 still read the uncarved ground
+(#355). The test land of the picture tests (`WorldGen::over_test_land`, the old land
+frozen) has no river: its columns, its cells and its bounds are the old land's whole,
+so the pictures on it do not move with the rivers.
+
+**With the giant canyons** (§12.21; only maps made with `Maps::with_canyons` have them, and the
+game's have none until §12.21.11's 4). `ground_at` adds the canyons' lift after the rivers have
+carved, as §12.21.1 asks: the rivers' ground is the canyons' `G`. What the surface wears
+(`Cover`) comes with it into the column record, beside the water's fill and flow (the packed
+column: fill in bits 49 to 53, flow 54 to 57, cover 58 and 59), and `layer_at` reads both, a
+canyon's wall and the water's soil. A column whose surface block the lift raises holds no
+river's water: the water's own lift is §12.21.11's 3b. Until then a river is dry where the lift
+raises it, on a line the side canyons lift (`u > 0`) and on a brook of the lifted land. A line
+that keeps its level (`u = 0`: the trunk and the lines from outside) is not raised and keeps
+its water, and a column the lift leaves where it is keeps all the rivers gave it. No coarse
+cell draws the water of a raised river either: a cell whose middle column the lift raises
+(`WorldGen::lifted_at`) is not a river's cell. Drawn as one, it stood its water where the river
+was before the lift and was cut down to it, a trench as deep as the lift at every distance but
+the nearest (`a_river_the_lift_raises_holds_no_water_at_any_level`: 151 such cells round the
+wide test canyon's walls, and every other river cell there as it is without the canyons). The
+lift is asked with the carved ground (`WorldGen::carved_at`), the one `g` of a column: the
+canyons' patch keeps a column's first answer, whatever `g` it was asked with. Two canyon tests
+were told about rivers: `a_canyon_asks_no_noise` makes the regions the rivers' lines read round
+its tile before it counts (the canyon maps' fixture had made them, the plain maps had not: 360
+against 4,515,977), and `a_cliff_is_bare_and_a_bench_is_green` leaves out a river's cells,
+which are drawn whole at their width and stand wet over the dry columns beside the river.
+
+**A column asked alone** (no tile: the physics' `World::is_solid_at`, a raycast, the trees
+round a block, `World::column`) reads the lines of the 64-block square that holds it, and
+the generator's scratch keeps the last 16 squares (`WorldGen::lone_rivers`), so the blocks
+round a player ask the lines once a square, not once a column. A column is the same read
+from any area that holds it (`a_lone_column_is_the_one_its_own_lines_give`: to the bit,
+against the lines asked for the column alone). Before, a lone column asked the lines over
+529 blocks across for itself, and one `is_solid_at` asks several (its own column, the four
+beside it, the trees of the nine chunk columns round it).
+
+**Where the tests stand** (`worldgen/places.rs`): the places are found on the land before
+the rivers (`WorldGen::plane_height`, the maps' plane), not on the carved ground. Over the
+carved ground a gorge's 5-block wall at (-7648, 6304) had become the rock world's first
+cliff (relief 32; the riser test counted 245 faces there against the 1,000 it needs), and
+the search took 294 s in release against 8.5 s over the plane, since every column it asks
+reads the lines of its own square. Over the plane the places are main's; a test reads the
+real ground at the place it is given. A pit, an eye's height and a river's place still read
+the real columns. `maps_mountains` is the one golden of the game's world CI runs that the
+rivers move (21% of its pixels): the same summit and eye column as before, the eye's ground
+carved (43 pieces of line within 264 blocks), re-blessed with the rivers. The two `fog_edge`
+goldens, run by hand only, move too (1.29% and 1.28%, all at the far hill's foot, where a
+brook's water now shows and its banks stand lower), re-blessed with them. On that land
+`a_coarse_riser_is_made_of_level_0s_faces` holds, with one row it no longer asks: a row level 0 seals (a cave kept shut against water beside it, as
+under a river's bank where a cave runs deeper than the river's own seal) is ground the cave
+did not carve and wears its inside at that depth, as level 0's sealed blocks do, not one of
+the riser's layers.
+
+**Bounds and the seal.** `HIGHEST_WATER` is gone: `water_bound()` is the sea, or the highest
+wet segment a tile keeps (`i32::MAX` for a generator with no tile). No cave opens into a
+wet column, its bed or a column beside it, from the bed down `RIVER_SEAL` (4) blocks;
+chunks with no river in their tile skip it. No tree grows on a wet or dry-bed column;
+canopy over water is allowed. Spawn is not yet moved off water (open). A far patch's box
+(`far::maps_bound`, as #542 left it) is the maps' ground and knows no river: it holds a
+river's water because that water never stands over the maps' plane at its own column
+(`a_patchs_box_holds_a_rivers_water`, which asserts that reason; the box itself has some
+200 blocks of room over the water). Water held over the plane -- by banks, or a lake's own
+level -- would need its own number in the box.
+
+**Under water, soil.** A surface block under water is soil, not grass (decision 7's seabed),
+under a river's water as under the sea's: `layer_at` is told whether the column is wet
+instead of comparing the surface with the sea. Every caller passes the wetness of what it
+draws: level 0 its column's own water; a coarse cell's top **the cell's** water standing
+over its top (the sea's under the sea's level, as on main, or a river's cell's), not the
+column its top picks; the trees' rule (`tree_may_grow`) the column's own water. The first
+version passed the picked column for the coarse top (a cell at the sea's level wore soil
+where main and level 0 show grass, and a river's cell whose pick was a dry bank wore grass
+under its water) and "dry" for the trees (a tree could stand on the seabed).
+`nothing_grows_under_water`, `a_coarse_columns_top_is_the_surface_block` and
+`a_rivers_coarse_cell_wears_its_bed_under_its_water` hold the three.
+
+**What the older tests were told about rivers.** Five tests written for a world whose only
+water was the sea now know what a river is, and hold everything else as before:
+`water_fills_every_column_below_sea_level` (a column with a flow holds a river's water over
+its bed, above the sea; any other is held to the sea's rule), `no_generated_water_faces_air_below_its_top`
+(a river's surface lies in steps, decision 3: a river's top cell may face the air over the
+next column's water a block lower; a cell under its top, a step of two blocks or air over
+dry ground still fails), `a_tree_stands_on_the_top_of_the_cell_that_draws_its_ground` (a
+river's cell stands a block under its water: a bank tree whose cell that is stands on it, in
+the water the cell draws, as a shore tree does in a cell the sea covers; 4 of 251 at level 3),
+`water_is_the_same_in_any_chunk_order` (its place is the first column under the sea, as its
+comment says, not the first wet one, which had become a river's) and
+`a_far_tree_stands_on_its_quads_top` (below). The survival replay's hash moves: a river runs
+through the region it folds (650 of its 20,736 columns wet, 9,087 lower than the plane).
+
+**The bank defect.** The prototype's 1 in 10,195 was looked for on the engine's own columns
+over the real lines of the game world, the rock world and two more seeds: 19,408 bank
+columns (every column from the water's edge out to the reach of the lift), none lower than
+its water. A first run at 28 blocks found two columns 10.1 and 10.3 blocks out in the rock
+world, behind a bank that held; that was the test reaching past the bank, now limited to
+`LIFT_REACH`. So the defect was not reproduced and the lift stays at its 10 blocks. If it
+turns up on other lines the cause is the cheapest-climb point lying downstream of the
+nearest point, whose line is lower.
+
+**Cost.** Release, 324 columns of an 18 x 18 tile before the changes below: wide river 2.8 ms,
+brook 0.25 ms, no river about 30 microseconds. Since then: a tile with no line in reach makes
+no memo, steepness or climbs; the column memo exists only for areas up to `MEMO_SIDE` (160)
+columns a side; the climbs of the 32-block cells are made when first asked, from a 128-block
+grid of the segments; a river's coarse cell reads its 32-block cell's own segment list;
+`Covered` keeps its water as `i16` and its flow as `u8`; and the rule above (winners at the
+corners of an 8-block square). Measured on the head that merged main's speed train (#543,
+#553, #559), 2026-12-22 (release, the `river_cost` example, medians of 15 runs, the same
+places each time; one run, inside the build lock, with other sessions' agents at work):
+
+| | dry (the open sea) | beside a brook | over a wide river | brook / dry | wide / dry |
+|---|---|---|---|---|---|
+| far patch q4 | 6.18 ms | 29.5 ms | 33.4 ms | 4.8 | 5.4 |
+| far patch q8 | 14.3 ms | 84.1 ms | 71.3 ms | 5.9 | 5.0 |
+| far patch q16 | 16.4 ms | 51.8 ms | 55.1 ms | 3.2 | 3.4 |
+
+The places: (5440, 6080), the open sea, no line within 264 blocks; (924, 120), 39 line
+pieces within 264 blocks; (1862, -962), on the bank of the stretch of a river 6 blocks
+across nearest the origin, 24 pieces. The run of 2026-12-21, on a head that also held the
+far patches' column memo (`perf/far-patches`, which is not in main and was taken out of this
+branch), gave 5.07 / 9.91 / 18.1 ms dry, 21.2 / 50.6 / 71.3 beside the brook and 23.3 /
+44.2 / 77.5 over the wide river: quads of 4 and 8 take 22 to 66% longer here, quads of 16 10
+to 29% less. The run before the merge of #537 gave 5.07 / 9.76 / 18.03 and 20.9 / 50.3 /
+71.0 ms at the first two.
+
+Before the rule above, with every segment pulling every column, the brook's patches took
+186 / 564 / 343 ms (of the same dry 5 / 10 / 18), and 100 / 232 / 307 ms after the exact
+passes over the list that came first (27 to 107 segments a column each); the first version
+of all took 933 / 3,963 / 2,459 ms. `build_node` dry on the merged head: L3 2.47 ms (200
+nodes of a list of dry ones), L0 0.016 ms; the base commit before the merge measured 5.14 and
+0.34 ms, but it is another head (it has not the node jobs' column memo, now #553's), so the
+two are not a delta of the rivers. The wide tile's 0.5 ms and the 2,539 s test were not timed again.
+What is left of a brook patch is the winners at the lattice
+points (some 16,600 for a patch of 1,024, two searches each where the corners disagree) and
+the channel and bank reads; the target of three times a dry patch is not met at q8.
+The prototype's small detail noise (27 and 11 blocks) is not applied: the engine's ground
+has none anywhere. That is the owner's to judge.
+
+A column asked alone (the example's `LONE`: 1,024 columns of the 64 x 64 round each place,
+on a generator of its own): beside the brook 98 us a column when it asked the lines for
+itself, 1.8 us the first time and 0.40 after with the kept squares; over the wide river 70,
+1.7 and 0.35; at sea 0.7 either way. A block asked alone with the trees round it (`SOLID`,
+`World::is_solid_at`, the physics' own question, 512 blocks round the ground): 844 us
+beside the brook before the kept squares and 3.95 after, 138 and 0.65 over the wide river,
+2.8 at sea either way (the same example over the generator before them, 2026-12-21). On the
+head with the train, 2026-12-22: `LONE` 1.9 and 0.45 beside the brook, 1.5 and 0.41 over the
+wide river, 0.9 at sea; `SOLID` 4.4, 0.75 and 3.1.
+
+**The issue's column budget is not met.** `--bench worldgen` times `WorldGen::column` at
+random over the 32 km square round the origin, and #354 allows four times the #349
+baseline (0.09 us on the quiet M3). A column on land with no tile reads the lines of its
+square, and random columns each fall in a square of their own: the bench's own draw in the
+example (`RANDOM`, 200 of its batches of 100) gives 35.8 us a column, and 34.5 before the
+kept squares: a random column is a square of its own either way (36.1 on the head with the
+train). The
+game asks a column alone only round a player, where the squares hold (above); every chunk,
+node and patch reads a tile. Levers not taken here: a coarse record of where lines run, so
+that a column out of every line's reach (256 blocks) skips the query; a cheaper query for a
+single column. The `--bench worldgen` row is the lead's, pending.
+
+**Far quads wider than 16 still lack** (the list for #355): the bed and banks (they read the
+plain ground, no climb, no channel); the river's width and its water (a river is drawn at
+those widths only where the tile path reads it, so from about 2,060 blocks at 1080p High, a
+river of any width is gone; the cells of 4 to 16 draw one whole down to half their width);
+the trees' ground (their base stands on the plain quad top, a tree beside a river stands where
+the carved ground says another height) and the trees themselves (a wide quad grows the plain
+ground's, so where a river is in reach it can hold a tree the carved ground refuses: in the
+river, its dry bed, or where a cave opens at the carved surface: 14 trees of the wide quads
+`a_far_tree_stands_on_its_quads_top` walks, which compares 3,793 others); and the error measure (a patch of 32 measures its
+error against the carved 16 only through `WorldGen::far_quad_is_carved`, so the patch's own
+heights and its error disagree until the wide quads are carved). Three tests skip quads with a
+river in reach until then: `a_wet_quad_carries_the_column_records_level`,
+`a_far_tree_stands_on_its_quads_top`, `a_patch_holds_the_trees_of_its_children`.
+
+**Pinned by** (each seen red once, below): `no_land_beside_a_river_is_lower_than_its_water`,
+`a_wide_river_is_wet_in_every_cell_along_its_line_at_every_level`,
+`every_level_draws_the_cell_tops_the_morph_reads_beside_a_river`,
+`a_tile_and_a_single_column_agree_beside_a_river`, `a_tile_works_each_column_out_once`,
+`a_chunk_asks_the_river_lines_once`, `a_far_quad_up_to_16_is_the_column_beside_a_river`,
+`a_cave_cell_by_a_river_is_sealed_to_the_depth_and_no_further`,
+`a_tree_is_refused_on_a_river_column_that_would_otherwise_bear_one`,
+`no_trunk_stands_in_a_river_or_its_bed`, `no_cave_opens_into_a_river_or_beside_it`,
+`a_river_column_is_wet_by_the_single_column_path`, `a_lone_column_is_the_one_its_own_lines_give`,
+`the_test_land_has_no_river`, `solid_on_takes_a_pits_top_for_its_surface`,
+`nothing_grows_under_water`, `a_coarse_columns_top_is_the_surface_block`,
+`a_rivers_coarse_cell_wears_its_bed_under_its_water`, `a_patchs_box_holds_a_rivers_water`,
+`the_winner_at_a_lattice_point_is_the_full_one_to_the_bit`,
+`the_lattice_changes_the_ground_by_little` (these two replace the pruned-climb test of the
+first version) and the unit tests of `river_ground.rs`.
+
+| Injected defect | Caught by |
+|---|---|
+| Bank lift removed | `no_land_beside_a_river_is_lower_than_its_water` |
+| Coarse river cell never wet | `a_wide_river_is_wet_in_every_cell_along_its_line_at_every_level` |
+| Column memo removed | `a_tile_works_each_column_out_once` |
+| Cave seal switched off | `a_cave_cell_by_a_river_is_sealed...` (the first test, which scanned the real columns, did not notice: no cave cell lay in the band) |
+| Tree check on water removed | `a_tree_is_refused_on_a_river_column...` (`no_trunk_stands...` did not notice) |
+| Tile path ignores the rivers (plane only) | `a_tile_and_a_single_column_agree_beside_a_river`, `every_level_draws_the_cell_tops...`, `a_far_quad_up_to_16...` |
+| One query per voxel again in `chunk_with` | not re-injected; the test was written after the minutes-long screenshot it explains |
+| Winner search passes segments it should not (the reach cut to a quarter) | `the_winner_at_a_lattice_point_is_the_full_one_to_the_bit` (3 of 3 differ: both tests red; the reach cut to a quarter) |
+| A column pulled by one corner's winner only | `the_lattice_changes_the_ground_by_little` (the winner test stayed green, as it should; this one: 3.2% of columns in another block, largest 2.8) |
+| The single-column path asks no river line | `a_river_column_is_wet_by_the_single_column_path` ((956, -1) on the line, dry), `a_tile_and_a_single_column_agree_beside_a_river` (79 for 82), `the_test_land_has_no_river` (its control: 0 of 49 wet in the game's world), `a_lone_column_is_the_one_its_own_lines_give` |
+| A lone column's square never found again | `a_lone_column_is_the_one_its_own_lines_give` (256 queries for one square, not 1); the rest green, as they should: a speed, not a result |
+| A lone column's square truncated toward zero (`x / 64`) | the three tests of the single-column path, on the lines' own guard ("a column outside the area the rivers were asked for") |
+| A square's lines asked over half of it | all four, on the same guard |
+| The kept squares never let go | `a_lone_column_is_the_one_its_own_lines_give` (20 kept of 20) |
+| A cell of the test land asks the maps' lines | `the_test_land_has_no_river` (a cell of 2 at (956, -2) holds water at 37) |
+| A column of the test land is the maps' | `the_test_land_has_no_river` ((956, -1): ground 35 under water at 37, for 32 and dry) |
+| `solid_on` holds a caller's height to the surface itself (the check as it was) | `solid_on_takes_a_pits_top_for_its_surface`; on the game's land four render tests too, in a debug build (`maps_coast` and three over the morph) |
+| `tree_may_grow` asks the material as dry (as it was) | `nothing_grows_under_water` (seed 1 (-5340, -6864): a tree may grow on the seabed); found by CI, not by injection |
+| A coarse top wet by the column it picks (as it was) | `a_coarse_columns_top_is_the_surface_block` (5 of 808 tops at step 4 soil at the sea's level) and `a_rivers_coarse_cell_wears_its_bed_under_its_water`; the first found by CI |
+| A coarse top wet by the sea alone | `a_rivers_coarse_cell_wears_its_bed_under_its_water` (every other test stayed green; it was written for this) |
+| A coarse top wet by its cell's water alone (the sea's term dropped) | nothing: the term is main's rule for a cell under the sea's level whose water no column gives (its columns all pits), which no test reaches; kept as main has it |
+| Every river's water 8 blocks higher | `a_patchs_box_holds_a_rivers_water`, by its reason (65 over the plane's 59); the box alone has room for it |
+| `maps_bound`'s pit allowance added, not taken off (#547's sign error) | `a_patchs_box_holds_a_rivers_water` and #542's `a_patchs_box_holds_all_it_draws` |
+
 ### 12.21 Giant canyons: the land lifted round a river (designed, 2026-12-21)
 
 *Designed. Built so far, behind `Maps::with_canyons` and off in the game: where the canyons go
