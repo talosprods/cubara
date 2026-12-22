@@ -764,6 +764,11 @@ fn schedule_starts(keys: &[PatchKey], eye: [f64; 3], budget: usize) -> Vec<Patch
     order
 }
 
+/// How many levels above a patch asked for a drawn patch is looked for, to
+/// work its envelope out ahead of the standing in. **Chosen, not derived**:
+/// the patch's parent, and the levels a late merge skips.
+const ENVELOPE_AHEAD_LEVELS: u32 = 3;
+
 /// Every coarser patch holding `key`, up to `top_level`.
 fn ancestors(key: PatchKey, top_level: u32) -> impl Iterator<Item = PatchKey> {
     (key.level + 1..=top_level).map(move |level| {
@@ -910,7 +915,20 @@ type Job = (
 struct Queues {
     now: VecDeque<Job>,
     ahead: VecDeque<Job>,
+    /// Patches that are to stand in and need their envelope worked out
+    /// ([`far::envelope_of`]): before any patch, a stand-in is late already.
+    envelopes: VecDeque<EnvelopeJob>,
     closed: bool,
+}
+
+/// One patch's envelope to work out: the generation it was asked for in,
+/// the world, the patch.
+type EnvelopeJob = (u64, WorldGen, PatchKey);
+
+/// What a worker does next.
+enum Work {
+    Patch(Box<Job>),
+    Envelope(EnvelopeJob),
 }
 
 impl Queues {
@@ -957,19 +975,20 @@ impl Queues {
     fn clear(&mut self) {
         self.now.clear();
         self.ahead.clear();
+        self.envelopes.clear();
     }
 }
-
-/// What a worker hands over: the generation the job was asked for in, the
-/// patch, its upload made ready, and the trees the stand-in draws on it.
-type Generated = (u64, PatchHeights, PreparedPatch, Vec<TreeSite>);
 
 /// A pool of threads generating patches. Each job carries the generation it
 /// was asked for in, so a result from before a reset (a new world) is dropped.
 struct Pool {
     queues: Arc<(Mutex<Queues>, Condvar)>,
-    done: Receiver<Generated>,
-    done_tx: std::sync::mpsc::Sender<Generated>,
+    done: Receiver<(u64, PatchHeights, PreparedPatch, Vec<TreeSite>)>,
+    /// The envelopes worked out ([`Work::Envelope`]): generation, patch,
+    /// [`far::envelope_of`].
+    enveloped: Receiver<(u64, PatchKey, Vec<i32>)>,
+    done_tx: std::sync::mpsc::Sender<(u64, PatchHeights, PreparedPatch, Vec<TreeSite>)>,
+    enveloped_tx: std::sync::mpsc::Sender<(u64, PatchKey, Vec<i32>)>,
     _workers: Vec<std::thread::JoinHandle<()>>,
     /// What the mesh workers help with ([`Pool::with_helpers`]).
     help: Arc<HelpState>,
@@ -990,6 +1009,7 @@ impl Pool {
         assert!(workers >= 1, "a far pool with no workers never generates");
         let queues = Arc::new((Mutex::new(Queues::default()), Condvar::new()));
         let (done_tx, done) = std::sync::mpsc::channel();
+        let (enveloped_tx, enveloped) = std::sync::mpsc::channel();
         let help = Arc::new(HelpState {
             active: std::sync::atomic::AtomicUsize::new(0),
             max: std::sync::atomic::AtomicUsize::new(0),
@@ -1006,11 +1026,12 @@ impl Pool {
             .map(|_| {
                 let queues = Arc::clone(&queues);
                 let done = done_tx.clone();
+                let enveloped = enveloped_tx.clone();
                 std::thread::Builder::new()
                     .name("cubara-far".into())
                     .spawn(move || {
-                        while let Some(job) = next_job(&queues) {
-                            if !run_job(job, slow, &done) {
+                        while let Some(work) = next_job(&queues) {
+                            if !run_work(work, slow, &done, &enveloped) {
                                 break;
                             }
                         }
@@ -1021,7 +1042,9 @@ impl Pool {
         Self {
             queues,
             done,
+            enveloped,
             done_tx,
+            enveloped_tx,
             _workers,
             help,
             helpers: None,
@@ -1043,7 +1066,7 @@ impl Pool {
         }
         self.help.max.store(max, Ordering::Relaxed);
         let (queues, help, slow) = (Arc::clone(&self.queues), Arc::clone(&self.help), self.slow);
-        let done = self.done_tx.clone();
+        let (done, enveloped) = (self.done_tx.clone(), self.enveloped_tx.clone());
         let hook: cubara_world::mesh::HelpHook = Arc::new(move || {
             help.calls.fetch_add(1, Ordering::Relaxed);
             // A closed pool has nothing more to give, whatever is queued.
@@ -1059,8 +1082,8 @@ impl Pool {
             #[cfg(test)]
             help.hold_until_all_are_in();
             let did = match try_job(&queues) {
-                Some(job) => {
-                    run_job(job, slow, &done);
+                Some(work) => {
+                    run_work(work, slow, &done, &enveloped);
                     help.helped.fetch_add(1, Ordering::Relaxed);
                     true
                 }
@@ -1070,7 +1093,7 @@ impl Pool {
                     help.offered.store(false, Ordering::Release);
                     let waits = {
                         let q = queues.0.lock().expect("far queues");
-                        !q.now.is_empty() || !q.ahead.is_empty()
+                        !q.envelopes.is_empty() || !q.now.is_empty() || !q.ahead.is_empty()
                     };
                     waits && !help.offered.swap(true, Ordering::AcqRel)
                 }
@@ -1111,6 +1134,12 @@ impl Pool {
         self.with_queues(|q| q.promote(key));
     }
 
+    /// Work out `job`'s patch's envelope, before anything else queued.
+    fn ask_envelope(&self, job: EnvelopeJob) {
+        self.with_queues(|q| q.envelopes.push_back(job));
+        self.offer_help();
+    }
+
     /// [`Queues::cancel`]: the jobs for `keys` not taken yet, forgotten.
     fn cancel(&self, keys: &[PatchKey]) -> Vec<PatchKey> {
         if keys.is_empty() {
@@ -1137,10 +1166,26 @@ impl Drop for Pool {
     }
 }
 
-/// What a worker does with a job: the patch generated `slow` times, the
-/// result sent. False when the receiver is gone.
-fn run_job(job: Job, slow: u32, done: &std::sync::mpsc::Sender<Generated>) -> bool {
-    let (generation, gen, key, blocks, far_trees) = job;
+/// What a patch or envelope job is: generated `slow` times, the result sent.
+/// False when the receiver is gone.
+fn run_work(
+    work: Work,
+    slow: u32,
+    done: &std::sync::mpsc::Sender<(u64, PatchHeights, PreparedPatch, Vec<TreeSite>)>,
+    enveloped: &std::sync::mpsc::Sender<(u64, PatchKey, Vec<i32>)>,
+) -> bool {
+    let (generation, gen, key, blocks, far_trees) = match work {
+        Work::Patch(job) => *job,
+        Work::Envelope((generation, gen, key)) => {
+            far::prepare(&gen, key);
+            // As slow as the patch it belongs to.
+            let mut envelope = far::envelope_of(&gen, key);
+            for _ in 1..slow {
+                envelope = far::envelope_of(&gen, key);
+            }
+            return enveloped.send((generation, key, envelope)).is_ok();
+        }
+    };
     // The upload made ready here too: sorting and walking a patch's faces is a
     // worker's job, not the frame's (#454) -- and so are the trees the
     // stand-in draws on it (#459).
@@ -1158,12 +1203,15 @@ fn run_job(job: Job, slow: u32, done: &std::sync::mpsc::Sender<Generated>) -> bo
 }
 
 /// The next job if there is one now: [`next_job`] that does not wait.
-fn try_job(queues: &(Mutex<Queues>, Condvar)) -> Option<Job> {
+fn try_job(queues: &(Mutex<Queues>, Condvar)) -> Option<Work> {
     let mut q = queues.0.lock().expect("far queues");
     if q.closed {
         return None;
     }
-    q.take()
+    if let Some(job) = q.envelopes.pop_front() {
+        return Some(Work::Envelope(job));
+    }
+    q.take().map(|job| Work::Patch(Box::new(job)))
 }
 
 /// How the mesh workers help the far terrain ([`Pool::helper`]).
@@ -1203,17 +1251,21 @@ impl HelpState {
     }
 }
 
-/// A worker's next job: the oldest urgent patch, else the oldest prefetch,
+/// A worker's next job: an envelope to work out, else the oldest urgent
+/// patch, else the oldest prefetch,
 /// waiting for one; `None` once the pool is closed.
-fn next_job(queues: &(Mutex<Queues>, Condvar)) -> Option<Job> {
+fn next_job(queues: &(Mutex<Queues>, Condvar)) -> Option<Work> {
     let (lock, wake) = queues;
     let mut q = lock.lock().expect("far queues");
     loop {
         if q.closed {
             return None;
         }
+        if let Some(job) = q.envelopes.pop_front() {
+            return Some(Work::Envelope(job));
+        }
         if let Some(job) = q.take() {
-            return Some(job);
+            return Some(Work::Patch(Box::new(job)));
         }
         q = wake.wait(q).expect("far queues");
     }
@@ -1408,6 +1460,11 @@ impl FarPlan {
     /// The heights of a generated patch still held.
     fn patch(&self, key: PatchKey) -> Option<&PatchHeights> {
         self.heights.get(&key)
+    }
+
+    /// The heights of a generated patch still held, to fill in its envelope.
+    fn patch_mut(&mut self, key: PatchKey) -> Option<&mut PatchHeights> {
+        self.heights.get_mut(&key)
     }
 
     /// The hole the far terrain is drawn with now ([`step`](Self::step)).
@@ -1854,12 +1911,16 @@ pub struct FarStreaming {
     /// same again means the same answer, and the walk over the slots is not
     /// made -- at rest it costs nothing.
     restood: Option<(u64, Hole, VoxelBox, u64)>,
-    /// Counts what changes which patches are drawn: arrivals and departures.
+    /// Counts what changes which patches are drawn or have their envelope:
+    /// arrivals, departures, an envelope that came.
     revision: u64,
     /// How often [`stands_in`] was asked, for the test that a resting
     /// frame asks never.
     #[cfg(test)]
     stands_in_asked: u64,
+    /// Patches whose envelope a worker is working out ([`restand`](Self::restand)):
+    /// asked for once, when the patch is first to stand in.
+    enveloping: HashSet<PatchKey>,
     /// Patches no worker is asked for, so a test can hold a stand-in back
     /// (`strip_standin`): asked for and cancelled again on every frame.
     #[cfg(test)]
@@ -1946,6 +2007,7 @@ impl FarStreaming {
             slots: HashMap::new(),
             standin_slots: HashMap::new(),
             standing_in: HashMap::new(),
+            enveloping: HashSet::new(),
             restood: None,
             revision: 0,
             #[cfg(test)]
@@ -2035,6 +2097,7 @@ impl FarStreaming {
         renderer: &mut Renderer,
     ) {
         self.standing_in.clear();
+        self.enveloping.clear();
         self.restood = None;
         for (_, slot) in self.slots.drain().chain(self.standin_slots.drain()) {
             renderer.far_remove(slot);
@@ -2053,7 +2116,7 @@ impl FarStreaming {
     /// Nothing generating, and the selection up to date with what has
     /// arrived (`crate::flight`).
     pub fn settled(&self) -> bool {
-        self.plan.settled()
+        self.plan.settled() && self.enveloping.is_empty()
     }
 
     /// **Whether the far terrain takes over the ground of `node`**, a voxel
@@ -2151,6 +2214,16 @@ impl FarStreaming {
         self.stands_in_asked
     }
 
+    /// How many patches held have their envelope worked out: none at rest.
+    #[cfg(test)]
+    pub fn envelopes_held(&self) -> usize {
+        self.plan
+            .heights
+            .values()
+            .filter(|p| p.has_envelope())
+            .count()
+    }
+
     /// How many drawn patches stand in on their envelope now
     /// ([`stands_in`]).
     #[cfg(test)]
@@ -2188,6 +2261,17 @@ impl FarStreaming {
                 self.trees.insert(patch.key, trees);
             }
             self.plan.take(patch);
+        }
+        while let Ok((generation, key, envelope)) = self.pool.enveloped.try_recv() {
+            if generation != self.generation {
+                continue;
+            }
+            self.enveloping.remove(&key);
+            self.revision += 1;
+            // A patch that left meanwhile has no use for it.
+            if let Some(patch) = self.plan.patch_mut(key) {
+                patch.envelope = envelope;
+            }
         }
         laps.lap(Phase::FarArrivals);
         if !self.density_told {
@@ -2281,6 +2365,21 @@ impl FarStreaming {
         // generated (#465).
         let cancelled = self.pool.cancel(&step.cancel);
         self.plan.cancelled(&cancelled);
+        // **A drawn patch finer ones are asked for under is about to stand
+        // in** (#478): its envelope is worked out now, ahead of them, so
+        // that it is there when the selection stops wanting the patch.
+        // Only what is asked for this frame is looked at: nothing at rest.
+        for key in step.request.iter().chain(&step.prefetch) {
+            for above in ancestors(*key, key.level + ENVELOPE_AHEAD_LEVELS) {
+                if self.plan.patch(above).is_some_and(|p| !p.has_envelope())
+                    && self.slots.contains_key(&above)
+                    && self.enveloping.insert(above)
+                {
+                    self.pool
+                        .ask_envelope((self.generation, self.gen.clone(), above));
+                }
+            }
+        }
         for key in step.promote {
             self.pool.promote(key);
         }
@@ -2377,7 +2476,13 @@ impl FarStreaming {
         // patch, so the rest start on the frames after ([`starts`]).
         let starting: Vec<PatchKey> = changed
             .iter()
-            .filter(|(key, now)| starts(standing_in.get(key).copied(), *now))
+            .filter(|(key, now)| {
+                starts(standing_in.get(key).copied(), *now)
+                    && self
+                        .plan
+                        .patch(*key)
+                        .is_some_and(PatchHeights::has_envelope)
+            })
             .map(|(key, _)| *key)
             .collect();
         let allowed: HashSet<PatchKey> = schedule_starts(&starting, eye, STARTS_PER_FRAME)
@@ -2388,9 +2493,20 @@ impl FarStreaming {
                 continue;
             };
             let starts = starts(self.standing_in.get(&key).copied(), now);
-            if starts && !allowed.contains(&key) {
+            if starts && patch.has_envelope() && !allowed.contains(&key) {
                 // Next frame's, and until then not settled.
                 unresolved = true;
+                continue;
+            }
+            // A patch is first to stand in: its envelope is worked out by a
+            // worker, ahead of everything else, and it stands in on the
+            // frame after it arrives. Not at rest: nothing asks.
+            if now.is_some() && !patch.has_envelope() {
+                if self.enveloping.insert(key) {
+                    self.pool
+                        .ask_envelope((self.generation, self.gen.clone(), key));
+                }
+                // Its arrival bumps the revision.
                 continue;
             }
             let slot = match now {
@@ -5129,9 +5245,16 @@ mod tests {
         let open = (Mutex::new(Queues::default()), Condvar::new());
         open.0.lock().unwrap().push(job(6), Urgency::Ahead);
         assert!(
-            next_job(&open).is_some_and(|j| j.2.x == 6),
+            matches!(next_job(&open), Some(Work::Patch(j)) if j.2.x == 6),
             "the open pool's job"
         );
+        // An envelope to work out goes before any patch.
+        open.0
+            .lock()
+            .unwrap()
+            .envelopes
+            .push_back((0, gen, PatchKey::new(4, 7, 0)));
+        assert!(matches!(next_job(&open), Some(Work::Envelope(_))));
     }
 
     /// **A patch the prefetch asked for and the eye now wants is promoted**,
@@ -6358,5 +6481,49 @@ mod tests {
             raised_in_a_strip > 100,
             "only {raised_in_a_strip} in a strip"
         );
+    }
+
+    /// Measurement, not a check (#478): what a patch costs the far worker
+    /// to generate (`generate`: no envelope), and what its envelope costs
+    /// when the patch is to stand in (`envelope_of`: run once, by a worker,
+    /// only for a patch that stands in), in milliseconds, the median of
+    /// five over four patches. Before this issue's change `generate` was
+    /// the sum of the two. Release only; quiet machine:
+    ///
+    /// ```text
+    /// cargo test --release -p cubara --bin cubara envelope_cost_report -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "a measurement: prints the milliseconds a patch costs"]
+    fn envelope_cost_report() {
+        use std::time::Instant;
+        let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
+        let median = |mut v: Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        for level in far::FINEST_LEVEL..far::FINEST_LEVEL + 5 {
+            let (mut whole, mut env) = (Vec::new(), Vec::new());
+            for (x, z) in [(8, 8), (-848, 4832), (5000, -3000), (-20_000, 9000)] {
+                let key = PatchKey::containing(level, x, z);
+                for _ in 0..5 {
+                    let t = Instant::now();
+                    let patch = far::generate(&gen, key);
+                    whole.push(t.elapsed().as_secs_f64() * 1e3);
+                    std::hint::black_box(&patch);
+                    let t = Instant::now();
+                    let envelope = far::envelope_of(&gen, key);
+                    env.push(t.elapsed().as_secs_f64() * 1e3);
+                    std::hint::black_box(envelope);
+                }
+            }
+            let (w, e) = (median(whole), median(env));
+            println!(
+                "ENVELOPE_COST level {level} (quads of {}): generate {w:.2} ms, the envelope \
+                 of a patch that stands in {e:.2} ms ({:.0}% of what generate cost before)",
+                far::PatchKey::new(level, 0, 0).quad(),
+                100.0 * e / (w + e),
+            );
+        }
     }
 }

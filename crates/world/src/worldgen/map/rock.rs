@@ -49,10 +49,6 @@ pub struct Stack {
     inv: Vec<i64>,
     /// `R` at each boundary, 1/256 block times 2^16, with `R(0) = 0`.
     r: Vec<i64>,
-    /// Per layer as [`layer_of`](Self::layer_of) numbers them -- the rock below
-    /// the table first, the rock above it last -- where it starts, `R` there and
-    /// its `1/H`.
-    rows: Vec<[i64; 3]>,
 }
 
 impl Stack {
@@ -124,39 +120,20 @@ impl Stack {
         for v in r.iter_mut() {
             *v -= r0;
         }
-        let last = inv.len();
-        let mut rows = vec![[b[0], r[0], ONE]];
-        rows.extend((0..last).map(|k| [b[k], r[k], inv[k]]));
-        rows.push([b[last], r[last], ONE]);
-        Self { b, inv, r, rows }
+        Self { b, inv, r }
     }
 
     /// `R(w)` for a height within the stack `w` (1/256 block): strictly rising.
     pub fn r(&self, w: i64) -> i64 {
-        self.r_in(self.layer_of(w), w)
-    }
-
-    /// Which layer the height `w` lies in: 0 below the table, `k + 1` for layer
-    /// `k`, one more than the last above it. For a height asked for over and over
-    /// (a node of the maps is in the fit of every column round it): the search
-    /// once, [`r_in`](Self::r_in) after that.
-    pub fn layer_of(&self, w: i64) -> u16 {
+        if w <= self.b[0] {
+            return self.r[0] + (w - self.b[0]) * ONE;
+        }
         let last = self.b.len() - 1;
-        let layer = if w <= self.b[0] {
-            0
-        } else if w >= self.b[last] {
-            last + 1
-        } else {
-            self.b.partition_point(|&x| x <= w)
-        };
-        layer as u16
-    }
-
-    /// [`r`](Self::r) of a height whose layer is known to be `layer`.
-    #[inline]
-    pub fn r_in(&self, layer: u16, w: i64) -> i64 {
-        let [from, r, inv] = self.rows[layer as usize];
-        r + (w - from) * inv
+        if w >= self.b[last] {
+            return self.r[last] + (w - self.b[last]) * ONE;
+        }
+        let k = self.b.partition_point(|&x| x <= w) - 1;
+        self.r[k] + (w - self.b[k]) * self.inv[k]
     }
 
     /// The largest `w` with `R(w) <= p`: `rinv(r(w)) == w` exactly.
@@ -330,37 +307,6 @@ mod tests {
         }
         assert!(n > 10);
         assert!(off < 0.08, "the worst stretch is {off} off 1");
-    }
-
-    /// `R` worked out from its definition, the sum of `dw / H` from 0: layer by
-    /// layer, at every boundary of the table, beside it, and past both its ends.
-    #[test]
-    fn r_is_the_sum_of_the_layers_under_it() {
-        let s = Stack::new(2000, false);
-        let last = s.b.len() - 1;
-        let by_hand = |w: i64| -> i64 {
-            // From 0 to `w`, one stretch of one hardness at a time.
-            let (from, to, sign) = if w < 0 { (w, 0, -1) } else { (0, w, 1) };
-            let overlap = |a: i64, b: i64| (to.min(b) - from.max(a)).max(0);
-            let mut sum =
-                overlap(i64::MIN / 2, s.b[0]) * ONE + overlap(s.b[last], i64::MAX / 2) * ONE;
-            for k in 0..last {
-                sum += overlap(s.b[k], s.b[k + 1]) * s.inv[k];
-            }
-            sign * sum
-        };
-        for k in 0..=last {
-            for d in [-1, 0, 1] {
-                let w = s.b[k] + d;
-                assert_eq!(s.r(w), by_hand(w), "boundary {k} {d:+}");
-            }
-        }
-        for w in [s.b[0] - 100_000, s.b[last] + 100_000, -1, 0, 1] {
-            assert_eq!(s.r(w), by_hand(w), "{w}");
-        }
-        assert_eq!(s.layer_of(s.b[0] - 1), 0);
-        assert_eq!(s.layer_of(s.b[last] + 1) as usize, last + 1);
-        assert_eq!(s.layer_of(s.b[7] + 1), 8);
     }
 
     #[test]

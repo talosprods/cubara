@@ -445,9 +445,10 @@ pub struct PatchHeights {
     /// finer** ([`quad_envelope`]), in whole blocks like `tops`, row by row,
     /// [`PATCH_QUADS`] on a side -- the patch's own quads only: a
     /// neighbour's is its own to raise. Never under the quad's own top.
-    /// What the patch is drawn at while it stands in
-    /// ([`faces_standing_in`](Self::faces_standing_in)): **worked out with
-    /// the patch**, so that a patch that is there can stand in at once.
+    /// **Empty from [`generate`]**: a resting patch needs none, and worked
+    /// out for every patch it would cost the far worker 30% to 100% more
+    /// ([`envelope_of`]). Filled in, by whoever asks for it, when the patch
+    /// is to stand in ([`faces_standing_in`](Self::faces_standing_in)).
     pub envelope: Vec<i32>,
     /// The trees whose trunks stand in the patch, each on its quad's top
     /// ([`crate::far_trees::patch_trees`]): what the far terrain draws one
@@ -609,17 +610,39 @@ fn envelope_samples(key: PatchKey) -> i32 {
 /// the next finer far level -- the one that replaces it -- and not against
 /// a level two or more finer, which reads columns this does not.
 pub fn quad_envelope(gen: &WorldGen, key: PatchKey, i: i32, j: i32) -> i32 {
-    envelope_over(gen, key, i, j, quad_top(gen, key, i, j))
+    highest_sample(gen, key, i, j).max(quad_top(gen, key, i, j))
 }
 
-/// [`quad_envelope`] of a quad whose own top is known to be `top`.
-fn envelope_over(gen: &WorldGen, key: PatchKey, i: i32, j: i32, top: i32) -> i32 {
+/// **The envelope of every quad of the patch `key`** ([`quad_envelope`]),
+/// row by row: what [`PatchHeights::envelope`] holds once asked for. The
+/// expensive part of standing in -- 256 column tops a quad at quads of 16 --
+/// kept out of [`generate`] and run by whoever finds a patch is to stand in.
+pub fn envelope_of(gen: &WorldGen, key: PatchKey) -> Vec<i32> {
+    let gen = &patch_gen(gen, key);
+    let mut envelope = Vec::with_capacity(PATCH_QUADS * PATCH_QUADS);
+    for j in 0..PATCH_QUADS as i32 {
+        for i in 0..PATCH_QUADS as i32 {
+            envelope.push(quad_envelope(gen, key, i, j));
+        }
+    }
+    envelope
+}
+
+/// The highest column top among the quad's envelope samples
+/// ([`envelope_samples`]), plus one for the top face: [`quad_envelope`]
+/// before the quad's own top is held against it.
+fn highest_sample(gen: &WorldGen, key: PatchKey, i: i32, j: i32) -> i32 {
     let q = key.quad();
     let [ox, oz] = key.origin();
     let (x0, z0) = (ox + i as i64 * q, oz + j as i64 * q);
-    let n = envelope_samples(key);
-    // `+ 1`: the top face of the highest column.
-    top.max(gen.highest_top_sampled(x0 as i32, z0 as i32, q as i32, n) + 1)
+    WorldGen::top_over_by(
+        crate::worldgen::TopRule::Max,
+        &|x, z| gen.column_top(x, z),
+        x0 as i32,
+        z0 as i32,
+        q as i32,
+        envelope_samples(key),
+    ) + 1
 }
 
 /// What a quad's faces show besides their height, from what level 0 shows
@@ -789,12 +812,7 @@ fn finer_reads_other_ground(q: i64) -> bool {
 /// patch's own, or the next finer level's, which the error is measured against.
 fn patch_gen_for(gen: &WorldGen, key: PatchKey, read: i64) -> WorldGen {
     let (min, max) = patch_area(key);
-    // Quads of 8 and 16 read a tile, and ask it for the same columns again
-    // and again (tops, cover, faces, envelope): each is worked out once
-    // ([`WorldGen::remembering`], the memory of columns; not the view's
-    // memory of fits, [`WorldGen::lod`]). Wider quads have no tile, and this
-    // returns them as they are.
-    gen.lod(read as i32, min, max).remembering()
+    gen.lod(read as i32, min, max)
 }
 
 /// The columns a patch's generator is made for: its own, a quad's rim and
@@ -860,11 +878,9 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
         }
     }
     let mut ground = Vec::with_capacity(PATCH_QUADS * PATCH_QUADS);
-    let mut envelope = Vec::with_capacity(PATCH_QUADS * PATCH_QUADS);
     for j in 0..PATCH_QUADS as i32 {
         for i in 0..PATCH_QUADS as i32 {
             let at = (j + 1) as usize * TOPS_SIDE + (i + 1) as usize;
-            envelope.push(envelope_over(gen, key, i, j, tops[at]));
             // A wet quad's too: at rest none of it is drawn (`mesh` shows
             // water's, `QuadGround::WATER`), but a quad standing in on its
             // envelope may stand out of its water, and then wears it.
@@ -902,7 +918,7 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
         tops,
         water,
         faces: Vec::new(),
-        envelope,
+        envelope: Vec::new(),
         trees: Vec::new(),
     };
     patch.faces = mesh(key, &patch.tops, &patch.water, &patch.ground);
@@ -1403,9 +1419,16 @@ impl PatchHeights {
         standing(self.tops[at], self.water[at])
     }
 
+    /// Whether [`envelope`](Self::envelope) is filled in
+    /// ([`envelope_of`]): a patch cannot stand in without.
+    pub fn has_envelope(&self) -> bool {
+        self.envelope.len() == PATCH_QUADS * PATCH_QUADS
+    }
+
     /// The quad `(i, j)`'s top while the patch stands in
     /// ([`envelope`](Self::envelope)); the patch's own quads only.
     pub fn envelope_top(&self, i: i32, j: i32) -> i32 {
+        debug_assert!(self.has_envelope(), "the envelope was not asked for");
         self.envelope[j as usize * PATCH_QUADS + i as usize]
     }
 
@@ -2895,7 +2918,9 @@ mod measure {
         for level in FINEST_LEVEL + 1..FINEST_LEVEL + 5 {
             for (x, z) in [(8, 8), (-848, 4832), (5000, -3000), (-20_000, 9000)] {
                 let key = PatchKey::containing(level, x, z);
-                let patch = generate(&gen, key);
+                let mut patch = generate(&gen, key);
+                assert!(!patch.has_envelope(), "generate works the envelope out");
+                patch.envelope = envelope_of(&gen, key);
                 // A corner of the patch: 8 x 8 quads over 16 x 16 finer ones.
                 let child = key.children()[0];
                 for j in 0..8 {
@@ -2921,64 +2946,6 @@ mod measure {
             resting_below > 50,
             "the resting tops already stood over the finer ones ({resting_below} under)"
         );
-    }
-
-    /// **A patch comes with its envelope**: the one [`quad_envelope`] says, for
-    /// every quad, at the finest levels and at one read through a view that
-    /// keeps its fits and one of a coarser map level. Until it did, a patch
-    /// waited for a job of its own before it could stand in, and at speed a
-    /// ridge stood at its mean, up to fourteen blocks low, until the finer
-    /// patches came.
-    #[test]
-    fn a_patch_of_narrow_quads_works_each_column_out_once() {
-        for (_, gen) in crate::worldgen::tests::worlds() {
-            for level in [FINEST_LEVEL, FINEST_LEVEL + 1, FINEST_LEVEL + 3] {
-                let key = PatchKey::containing(level, -848, 4832);
-                let own = patch_gen(&gen, key);
-                let tiled = key.quad() <= 16;
-                assert_eq!(own.columns_worked_out(), tiled.then_some(0), "{key:?}");
-                for j in 0..3 {
-                    for i in 0..3 {
-                        quad_top(&own, key, i, j);
-                    }
-                }
-                let worked = own.columns_worked_out();
-                assert_eq!(worked > Some(0), tiled, "{key:?}: {worked:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_patch_comes_with_its_envelope() {
-        for (_, gen) in crate::worldgen::tests::worlds() {
-            for level in [FINEST_LEVEL, FINEST_LEVEL + 1, FINEST_LEVEL + 3, 9] {
-                let key = PatchKey::containing(level, -848, 4832);
-                let patch = generate(&gen, key);
-                assert_eq!(patch.envelope.len(), PATCH_QUADS * PATCH_QUADS);
-                let own = patch_gen(&gen, key);
-                let mut raised = 0;
-                for j in 0..PATCH_QUADS as i32 {
-                    for i in 0..PATCH_QUADS as i32 {
-                        let envelope = patch.envelope_top(i, j);
-                        assert_eq!(envelope, quad_envelope(&own, key, i, j), "{key:?} {i} {j}");
-                        if envelope > patch.top(i, j) {
-                            // `+ 1`: the top face of the highest sampled column.
-                            let (q, [ox, oz]) = (key.quad(), key.origin());
-                            let (x0, z0) = (ox + i as i64 * q, oz + j as i64 * q);
-                            let highest = own.highest_top_sampled(
-                                x0 as i32,
-                                z0 as i32,
-                                q as i32,
-                                envelope_samples(key),
-                            );
-                            assert_eq!(envelope, highest + 1, "{key:?} {i} {j}");
-                        }
-                        raised += (envelope > patch.top(i, j)) as u32;
-                    }
-                }
-                assert!(raised > 50, "{key:?}: {raised} quads stand over their top");
-            }
-        }
     }
 
     /// At quads of twice [`EXACT_TOP_QUAD`] the envelope reads every column:
@@ -3043,7 +3010,8 @@ mod measure {
     fn a_patch_standing_in_draws_the_raised_quads_on_their_envelope() {
         let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
         let key = PatchKey::containing(FINEST_LEVEL + 1, -848, 4832);
-        let patch = generate(&gen, key);
+        let mut patch = generate(&gen, key);
+        patch.envelope = envelope_of(&gen, key);
         assert_eq!(patch.faces_standing_in(|_, _| false), patch.faces);
         let strip = |i: i32, _j: i32| i >= 16;
         let faces = patch.faces_standing_in(strip);
