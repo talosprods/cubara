@@ -8865,7 +8865,8 @@ first version) and the unit tests of `river_ground.rs`.
 ### 12.21 Giant canyons: the land lifted round a river (designed, 2026-12-21)
 
 *Designed. Built so far, behind `Maps::with_canyons` and off in the game: where the canyons go
-and `P` (12.21.11, 1a), and part 3 of the record with the ground rule and a plain wall (1b).
+and `P` (12.21.11, 1a), part 3 of the record with the ground rule (1b), the walls in rock and
+their cover (2), the side canyons' lift (3a), and the far quads of map level 3 (4a).
 It carries out the owner's decision of 2026-12-16 and
 replaces the cracks of #535 (its decisions 2 to 5). #535's first decision, caves stay under
 the ground, is what takes the random round pits away; it is its own work and not in this
@@ -9142,7 +9143,9 @@ kind's wall columns are 91% bare rock, the wide kind's 85%. With C (2026-12-22) 
 that is not hard rises more than a block a block, so the green on a wall is its ledges. With
 B the wide kind's were 49% bare: its soft layers climbed at `s * H` under 1, and were benches.
 The rule is not tuned to a share; 12.21.12 has the question. A
-far quad wider than 16 reads the lift alone until PR 4, and so wears the land's cover.
+far quad of 32 to 511 reads the walls at its samples, cover included (4a, 12.21.5); one of 512
+or wider reads the lift alone until parts 1 and 2 hold their lines, and so wears the land's
+cover.
 
 **Caves** are carved under the lifted surface as under any other, so a wall may show one in its
 side (as #535 allows a cliff to).
@@ -9366,6 +9369,36 @@ At the two switches a line moves by what its two levels' lines differ: at most 3
 cells and an 8th for 99%, is the test (12.21.10). A brook's gully, which only map level 3 has,
 falls away by the width rule before 512.
 
+**As built (PR 4a, quads of 32 to 511).** `WorldGen::lod` hands a far patch of map level 3 the
+canyons' patch with the walls and the least width `q / 2` (`Maps::canyon_patch`;
+`maps::reads_walls` is the one place that says which widths read them). `prepare` makes part 3
+for such a patch and `ready` waits for it, as for a tile.
+
+- **How wide a canyon is at a point of the record** (`Walls::width_at`): its floor either
+  side, and on each a wall at the canyon's `s` from the line's level up to the highest the
+  lifted land can stand over the point's square of 256 blocks (the maps' upper bound of the
+  ground there and the most `U * P` lifts it): `2 * (f + depth / s)`. Kept per point with the
+  record, linear between two points, and per piece its widest. It is the upper bound's width,
+  so a line is never dropped where its real canyon is wide enough.
+- **A far quad's sample finds its winners alone** (`Walls::winner_wide`): the lowest key among
+  the pieces that reach the lattice point and whose canyon is at least `q / 2` across at their
+  point nearest it, ties to the lower index. A far patch's samples lie a lattice cell or more
+  apart, so nothing is kept on the lattice for it. The rule after that is the column's
+  (`ground_in`), over the far patch's own ground.
+- **What falls away, on the two test canyons**: a quad of 32 drops no line (a floor alone,
+  channel and banks, is 20 across); one of 64 only a brook's floor at the front, where the land
+  is hardly lifted; one of 128 lines whose canyon is up to 80 blocks deep; one of 256 up to 198
+  (narrow) and 82 (wide). The trunk is at least 254 (narrow) and 767 (wide) across where the
+  land is lifted in full, and every quad of map level 3 keeps it there.
+- **No hole where one patch keeps a line and its neighbour drops it.** A dropped line is under
+  `q / 2` across, so its canyon is under `s * q / 4` deep, at most `q` at `s` 4; a far patch's
+  skirt hangs `4 q` and its error below its edge (`far::PatchHeights::skirt`). The patch that
+  drops the line stands higher there, never lower (but for the winners' rare steps, 12.21.4:
+  11 and 12 of 143,650 columns round the test canyons' walls at quads of 128 and 256), so its
+  envelope still covers what the finer patch draws.
+- Quads of 512 and wider read the lift alone until parts 1 and 2 hold their lines (12.21.11):
+  from some 33 km at the game's 16 pixels a quad, a canyon is lifted land without its cut.
+
 #### 12.21.6 The bounds
 
 - **Lower: the maps' own**, always right, because lifting never lowers.
@@ -9540,6 +9573,48 @@ machine, two runs, both shown):
 The test fails at 1.30x, at the narrow canyon: the lift adds 0.01x to C and the cover, as it
 did to B. Part 3 takes 82 ms (narrow) and 99 to 100 ms (wide).
 
+**Measured with PR 4a, after `main`'s #548** (rivers in the blocks; the same test and machine,
+with other sessions' work on it; two runs, the first on `main` before 4a, the second with it;
+4a changes no node job):
+
+| Test canyon | Level 0 | Level 1 | Level 2 | Level 3 |
+|---|---|---|---|---|
+| wide, on plain land | 0.97x, 0.96x (3.0x the vertices a job) | 0.89x, 0.89x (2.0x) | 0.93x, 0.93x (0.9x) | 0.97x, 0.98x (0.8x) |
+| narrow, across a range | 0.95x, 0.95x (3.6x) | 0.86x, 0.86x (1.9x) | 0.91x, 0.90x (1.3x) | 0.84x, 0.84x (0.9x) |
+
+**The test passes in both runs: the budget is met, and by a margin.** Nothing of the canyon was
+made faster for it. The rivers in the blocks made the work both sides share dearer: a level-0
+job on plain land costs 2.9 ms (wide) where it cost 1.3 before #548, and one in the canyon 2.8
+where it cost 1.6. One likely part of why plain land lost more, not profiled: the same squares
+with the canyons off lie along the trunk river at its own level and carry its channel and its
+water, and the walls above it carry neither. So the comparison may now flatter the canyon;
+nothing of the canyon's own rule changed between the table above and this one.
+
+The two levers left untried above, measured now that nothing needs them:
+
+- **The patch's own copy of each column, dropped**: worse at level 0, 1.08x (wide) and 1.05x
+  (narrow) against 0.96 and 0.95x, and the same within 0.03x at levels 1 to 3. A level-0 job
+  still reads a column through the patch more than once; the copy stays.
+- **The lift read once a lattice cell for a row of columns**: reading it costs 2.3 ns a column
+  (`reading_the_lift_at_a_column`), so over the 257 x 257 columns of the widest node job that
+  is 0.15 ms of 10 to 25, under 1.5%, and under 0.1% of a level-0 job. Not built.
+
+**A far patch over the walls** (`a_far_patch_over_a_canyon`: `far::generate` for the patches of
+quads 32 to 256 that hold wall points, against the same patches with the canyons off; no budget
+of its own, §12.21.7's is the node job's):
+
+| Test canyon | Quads of 32 | 64 | 128 | 256 |
+|---|---|---|---|---|
+| wide, on plain land | 202 ms against 142: 1.42x | 93 against 47: 1.97x | 77 against 51: 1.49x | 72 against 61: 1.18x |
+| narrow, across a range | 138 against 95: 1.46x | 77 against 46: 1.67x | 94 against 70: 1.34x | 89 against 72: 1.23x |
+
+A far patch's samples lie a lattice cell or more apart, so each finds the winners at its own
+four lattice points with nothing shared between them: some 45 to 60 ms a patch over a wall.
+Only the patches that hold a canyon's walls pay it; a lever, not built, is to keep the winners
+of the lattice points two samples share (quads of 32, whose samples lie one cell apart). The
+widths add 8 bytes a point to part 3: 3,267 KB (wide) and 2,592 KB (narrow), from 3,194 and
+2,501.
+
 #### 12.21.8 The rock layers in the game: yes, and when is open
 
 **The owner, 2026-12-21: the land gets the rock layers**, *"steenlagen met verschillende
@@ -9632,6 +9707,9 @@ so a colour band and a cliff or a bench always coincide.
 | How many, which kind, where | `canyons_are_rare_and_large` (eight seeds: 1 to 2 per 64 x 64 km of land on average; both kinds; none near a coast, on a lake or a basin; some across a range, so nothing keeps ranges out) |
 | Where one goes: inside its cell, down a large wet river, on land, over no basin; `P` is 1 on the stretch, a smoothstep across the front and 0 beyond | `everything_of_a_canyon_lies_inside_its_cell`, `a_stretch_runs_down_a_large_wet_river`, `the_conditions_hold_between_the_samples_too` (the land four times finer than the planner looks; every level-1 node under the lifted land), `p_is_one_on_the_stretch_and_nothing_beyond_the_front` |
 | An obstacle: few ways down | `a_canyon_is_an_obstacle` (release; from the trunk's floor where the land is lifted in full, a walk with no step up of more than one block: the squares of 512 blocks in which it comes to the rim, at most 2 per 10 km of wall, chosen and PROVISIONAL. With PR 2 none in 68 km of the narrow canyon's wall and 54 of the wide one's; red at 18.9 with sloping hard faces at `s` 1.5 to 2; with C at `s` 3 to 4, none in either) |
+| How wide a canyon is at a point: its floor either side and a wall at `s` to the highest the lifted land can stand; linear between points; a piece's widest | `a_points_width_is_its_canyon_rim_to_rim` (every point of both records, 9,675 and 7,745; the trunk at least 128 across at the full lift; a line a quad drops is shallower than the patch's skirt of four quads) |
+| A far quad's winner is the lowest key among the lines wide enough | `a_wide_winner_is_the_lowest_key_of_the_lines_wide_enough` (lattice points round the walls and round the narrowest lines, against a look at every listed piece; a quad of 32 changes no winner, the wider ones 227, 1,076 and 6,389) |
+| A far quad of map level 3 reads the walls where its canyon is half a quad across | `a_far_quad_reads_the_walls_where_its_canyon_is_half_a_quad_across` (`WorldGen::lod` at 32 to 256 against the rule with the wide-enough winners, column by column, ground and cover; against the rule with every line the same, or higher where a line fell away, lower at under 1 in 500); `a_far_patch_stands_on_a_canyons_floor` (`far::generate`: the quad over the trunk stands well under the lifted land); a job waits for part 3, `a_job_over_a_canyon_waits_for_its_record` |
 | The far terrain at the switches | the definition test (§9.2) at 512 and 2,048 over a canyon: §12.7's allowance |
 | Nothing see-through at any speed | the slow-machine flight of §9.13 along a canyon's wall |
 | No noise per column | `a_canyon_asks_no_noise` (a tile over a canyon asks the noise as often as the same tile with the canyons off; a count, in CI) |
@@ -9659,9 +9737,12 @@ Behind a switch (`Maps::with_canyons`), off in the game, until the last one:
    and the obstacle test green with it; (b) the brooks, lines under `A_SIDE` that rise on the
    lifted land (`g = s`: chutes, no way down), and the water lifted with the lines, which comes
    with §12.20.
-4. **The far terrain and the near blocks**: part 2, the lines' terms in the far quads, the colours
-   as blocks, and the canyons on in the game: `WORLDGEN_VERSION` up by one, and every golden that
-   shows a canyon listed with what changed and why.
+4. **The far terrain and the near blocks**, in three: (a) the lines' terms in the far quads of
+   map level 3, 32 to 511 wide (12.21.5); (b) the colours as blocks (12.21.9); (c) the canyons on
+   in the game: `WORLDGEN_VERSION` up by one, and every golden that shows a canyon listed with
+   what changed and why. Parts 1 and 2 of the record, the lines of map levels 1 and 2 for the
+   quads of 512 and wider, come after (c): until then such a quad, from some 33 km, draws the
+   lifted land without its cut.
 
 §12.20 (the rivers in the blocks) is `G`. Until it is in `main`, the rule is added to the maps'
 ground and pinned there, and the water's test comes with §12.20.
