@@ -46,11 +46,23 @@ commit).
 
 ## Required checks
 
-Three checks gate every merge (GitHub Actions):
+Every check of a PR is green before it merges (GitHub Actions,
+`.github/workflows/ci.yml`):
 
-- `clippy + build + test (macos-latest)` — Metal backend
-- `clippy + build + test (windows-latest)` — DX12/Vulkan backend
-- `rustfmt`
+- `rustfmt` and `architecture rules`
+- the suite, on each of `macos-latest` (Metal backend), `windows-latest`
+  (DX12/Vulkan backend) and `ubuntu-latest` (lavapipe). One runner took two to
+  three hours over it, so it runs as four jobs on each:
+  - `clippy + build + test (<runner>)` — Clippy, the build of the whole
+    workspace, and the tests of every package but the two below
+  - `test, world (<runner>)` — the `cubara-world` package
+  - `test, game (<runner>)` and `test, game-alone (<runner>)` — the game's own
+    tests; the second runs the few the workflow's `GAME_ALONE` names, which
+    need a runner to themselves
+
+  Which tests a job runs is cargo's package selection and that one name, so the
+  four are the suite; `scripts/check-ci-test-parts.sh` holds the workflow's
+  lists to each other.
 
 Run them locally before pushing:
 

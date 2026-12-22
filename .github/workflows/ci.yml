@@ -14,6 +14,11 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
+  # The game's unit tests that get a runner to themselves (the `game-alone` part
+  # of the test jobs below), by a substring of their names: the `game` part skips
+  # exactly what the `game-alone` part runs, because both read this one line. More
+  # than one substring is allowed, separated by spaces.
+  GAME_ALONE: "arena_capacity::"
 
 jobs:
   fmt:
@@ -59,13 +64,45 @@ jobs:
       # job green forever (CLAUDE.md "GitHub workflow — Repo facts").
       - name: Architecture rules self-test (every grep still trips)
         run: ./scripts/check-architecture-selftest.sh
+      # The test jobs below are the suite in parts. This holds this file's own
+      # lists of them to each other, and its self-test shows each way of losing
+      # tests with every job green refused.
+      - name: The test jobs' parts add up to the suite
+        run: ./scripts/check-ci-test-parts.sh && ./scripts/check-ci-test-parts.sh --selftest
 
+  # One job for each part of the suite on each runner, since 2026-12-22. The
+  # suite on one runner took 78 to 103 minutes on macOS, 83 to 152 on Ubuntu and
+  # 138 to 200 on Windows after the rivers landed (#548; two runs of one tree,
+  # the runners differ that much), and a runner's cores were busy all that time:
+  # a handful of tests carry it (`arena_capacity`, which meshes every node of
+  # every setting on every core, the `reload` flights, and one far-terrain test
+  # of the world crate), all of it generation that is already built optimised
+  # (`Cargo.toml`). More cores are the one thing a workflow can give them.
+  #
+  # The parts, and why none of them can lose a test:
+  #
+  # - `rest`: Clippy and the build of the whole workspace, as before, and the
+  #   tests of every package but the two below. A new package lands here.
+  # - `world`: the `cubara-world` package, and the two steps that are its own
+  #   (the top-rule switch, the radius-64 smoke test).
+  # - `game` and `game-alone`: the `cubara` package, split by name: `game-alone`
+  #   runs the tests whose names hold a substring of `GAME_ALONE` (above),
+  #   `game` skips exactly those. A new test of the game lands in `game`.
+  #
+  # Packages are selected by cargo and the one split by name reads one variable,
+  # so the four parts are the suite by construction; what is left to get wrong
+  # is this file's own lists, and `scripts/check-ci-test-parts.sh` (the
+  # `architecture rules` job) holds the matrix, the `case` in the Test step and
+  # every `matrix.part == '...'` to each other. The `rest` part keeps the name
+  # the job had, so the three checks of that name still say what they said and
+  # the other nine stand beside them.
   check:
-    name: clippy + build + test (${{ matrix.os }})
+    name: ${{ matrix.part == 'rest' && 'clippy + build + test' || format('test, {0}', matrix.part) }} (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest, ubuntu-latest]
+        part: [rest, world, game, game-alone]
     runs-on: ${{ matrix.os }}
     # Test-quality audit #4 (2026-11-09, `handover/2026-11-09-windows`): every
     # GPU/golden test printed SKIP and returned `Ok` when `wgpu::Instance::
@@ -120,16 +157,27 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      # A cache for each build, not for each job: `game` and `game-alone` build
+      # the same thing and share one, `rest` keeps the key the job always had (no
+      # `key`), and `world` has its own small one.
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.part != 'rest' && (matrix.part == 'game-alone' && 'game' || matrix.part) || '' }}
       - name: Clippy
+        if: matrix.part == 'rest'
         run: cargo clippy --workspace --all-targets --all-features
       - name: Build
+        if: matrix.part == 'rest'
         run: cargo build --workspace --all-targets
-      # `--skip`: the radius-64 smoke test gets its own step below, which runs it
-      # with output shown. Without the skip it ran *twice* per job -- once here
-      # silently, once there -- doubling both its cost (the slowest single test
-      # in CI, ~79s on the macOS runner) and its exposure to a timing flake, for
-      # no extra coverage. See issue #138.
+      # What each part runs: see the comment on the job. Every arm is a part of
+      # the matrix and every part has an arm (`scripts/check-ci-test-parts.sh`);
+      # a part with no arm fails here.
+      #
+      # `--skip radius_64...`: the radius-64 smoke test gets its own step below,
+      # which runs it with output shown. Without the skip it ran *twice* per job
+      # -- once here silently, once there -- doubling both its cost (the slowest
+      # single test in CI then, ~79s on the macOS runner) and its exposure to a
+      # timing flake, for no extra coverage. See issue #138.
       #
       # `--no-fail-fast`: `cargo test` otherwise stops at the first *binary*
       # that fails, so one broken test crate (e.g. `cubara-app`'s unit tests)
@@ -142,11 +190,38 @@ jobs:
       # its binary's results. The next step reads the goldens' lines from there.
       # (`shell: bash` is what makes a failed `cargo test` fail the step through
       # the pipe, on every runner.)
+      #
+      # The greps after it: a part that ran no test at all is a defect, and so is
+      # a substring of `GAME_ALONE` that names no test any more (a rename would
+      # otherwise leave the `game-alone` job green with nothing in it, and its
+      # tests back in `game`).
       - name: Test
         shell: bash
         run: |
-          cargo test --all --no-fail-fast -- --show-output \
-            --skip radius_64_world_load_settles_within_budget 2>&1 | tee test.log
+          alone=()
+          skip_alone=()
+          for name in $GAME_ALONE; do
+            alone+=("$name")
+            skip_alone+=(--skip "$name")
+          done
+          case "${{ matrix.part }}" in
+            rest)  set -- --workspace --exclude cubara-world --exclude cubara -- ;;
+            world) set -- -p cubara-world -- --skip radius_64_world_load_settles_within_budget ;;
+            game)  set -- -p cubara -- "${skip_alone[@]}" ;;
+            game-alone) set -- -p cubara -- "${alone[@]}" ;;
+            *) echo "::error::the part '${{ matrix.part }}' has no tests named here"; exit 1 ;;
+          esac
+          cargo test --no-fail-fast "$@" --show-output 2>&1 | tee test.log
+          if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' test.log; then
+            echo "::error::the part '${{ matrix.part }}' ran no test"; exit 1
+          fi
+          if [ "${{ matrix.part }}" = game-alone ]; then
+            for name in $GAME_ALONE; do
+              if ! grep -Eq "^test .*${name}.* \.\.\. ok" test.log; then
+                echo "::error::GAME_ALONE names '${name}', and no test of that name ran"; exit 1
+              fi
+            done
+          fi
       # The measured image deltas, which a passing test shows nobody. The
       # reference is generated on one backend and checked on the others, so these
       # lines are how cross-backend drift becomes visible while there is still
@@ -154,7 +229,7 @@ jobs:
       # second time here until 2026-12-16, 5 to 10 minutes on every runner. No
       # such line at all fails the step.
       - name: Golden image deltas
-        if: success() || failure()
+        if: matrix.part == 'rest' && (success() || failure())
         shell: bash
         run: grep '^golden ' test.log
       # The top-rule switch's guard (#467, #475): `the_switch_reaches_every_cell_top`
@@ -167,7 +242,7 @@ jobs:
       # fails the step if the filter stops matching the test (a rename would
       # otherwise run nothing, green).
       - name: Top-rule switch reaches every coarse top (max build)
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.part == 'world' && matrix.os == 'ubuntu-latest'
         shell: bash
         run: |
           cargo test -p cubara-world --lib --features top-rule-max the_switch_reaches 2>&1 | tee switch.log
@@ -184,4 +259,5 @@ jobs:
       # answer in the log. That is how the current budget was derived (#138).
       # This is the only place this test runs -- see the skip above.
       - name: Radius-64 world-load smoke test
+        if: matrix.part == 'world'
         run: cargo test -p cubara-world --test radius_64_smoke -- --nocapture
