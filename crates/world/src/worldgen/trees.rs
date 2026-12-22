@@ -306,7 +306,9 @@ impl WorldGen {
     /// Under water the surface block is soil, not the block the oak grows
     /// on: the material is asked with the column's own water, the sea's or a
     /// river's. Asked as dry, every seabed was grass to this rule and a tree
-    /// could stand under the sea (`nothing_grows_under_water`).
+    /// could stand under the sea (`nothing_grows_under_water`). On a giant
+    /// canyon's wall it is asked with what the column wears ([`Cover`]): no
+    /// tree grows on bare rock (§12.21.2).
     pub(super) fn tree_may_grow(
         &self,
         x: i32,
@@ -319,8 +321,15 @@ impl WorldGen {
             let own = self.ground_at(x, z);
             !carved
                 && !own.in_a_river()
-                && self.material_at(x, surface, z, surface, own.water.is_some(), blocks)
-                    == oak.grows_on
+                && self.material_at(
+                    x,
+                    surface,
+                    z,
+                    surface,
+                    own.cover,
+                    own.water.is_some(),
+                    blocks,
+                ) == oak.grows_on
         })
     }
 }

@@ -41,21 +41,78 @@ const THICKNESS: [i64; 64] = [
 ];
 
 /// The layers of one seed.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Stack {
     /// Boundaries, 1/256 block, strictly rising; layer `k` lies in `[b[k], b[k+1])`.
     b: Vec<i64>,
     /// `1/H` of each layer, 16.16.
     inv: Vec<i64>,
+    /// Whether each layer is of the hard third: in a canyon's wall its face is
+    /// vertical ([`up_cliff`](Self::up_cliff), §12.21.2).
+    hard: Vec<bool>,
     /// `R` at each boundary, 1/256 block times 2^16, with `R(0) = 0`.
     r: Vec<i64>,
+    /// Where to start looking for the layer of a height ([`Layers`]): no
+    /// search, so a climb costs two lookups (the canyons' walls climb at every
+    /// column of a wall, §12.21.2).
+    by_w: Layers,
+    /// The same for a value of `R`.
+    by_r: Layers,
+}
+
+/// The layer holding a value, found without a search: per bucket of `2^shift`
+/// from `start`, the layer holding the bucket's first value. A bucket is no
+/// longer than the thinnest layer, so it holds at most one boundary: the layer
+/// is the bucket's, or the next one.
+#[derive(Debug, Clone, PartialEq)]
+struct Layers {
+    start: i64,
+    shift: u32,
+    first: Vec<u16>,
+}
+
+impl Layers {
+    /// For boundaries `at`, strictly rising: the largest `k` with `at[k] <= v`
+    /// is [`find`](Self::find)`(at, v)` for every `v` in `[at[0], at[last])`.
+    fn new(at: &[i64]) -> Self {
+        let thinnest = at.windows(2).map(|w| w[1] - w[0]).min().expect("layers");
+        // The largest power of two no longer than the thinnest layer.
+        let shift = 63 - thinnest.leading_zeros();
+        let start = at[0];
+        let buckets = ((at[at.len() - 1] - start) >> shift) as usize + 1;
+        let mut first = Vec::with_capacity(buckets);
+        let mut k = 0usize;
+        for i in 0..buckets {
+            let v = start + ((i as i64) << shift);
+            while k + 2 < at.len() && at[k + 1] <= v {
+                k += 1;
+            }
+            first.push(u16::try_from(k).expect("fewer than 65,536 layers"));
+        }
+        Self {
+            start,
+            shift,
+            first,
+        }
+    }
+
+    /// The largest `k` with `at[k] <= v`, for `v` in `[at[0], at[last])`.
+    #[inline]
+    fn find(&self, at: &[i64], v: i64) -> usize {
+        let k = self.first[((v - self.start) >> self.shift) as usize] as usize;
+        if v >= at[k + 1] {
+            k + 1
+        } else {
+            k
+        }
+    }
 }
 
 impl Stack {
     /// The stack of a seed. With `hardness_one` every layer has `H = 1`: the plain
     /// world (a test that proves the machinery adds nothing of its own).
     pub fn new(seed: u64, hardness_one: bool) -> Self {
-        let layer = |i: i64| -> (i64, i64) {
+        let layer = |i: i64| -> (i64, i64, bool) {
             let h = hash(seed + 620, i, 5);
             let t = THICKNESS[((h & 0xffff_ffff) >> 26) as usize];
             let class = h >> 32; // 0 .. 2^32
@@ -70,7 +127,7 @@ impl Stack {
             } else {
                 104_858 + ((78_643 * v) >> 32)
             };
-            (t, (ONE << 16) / hh)
+            (t, (ONE << 16) / hh, !hardness_one && class >= 0xAAAA_AAAA)
         };
         let (mut up, mut x, mut i) = (Vec::new(), 0i64, 0i64);
         while x < WHI {
@@ -109,9 +166,11 @@ impl Stack {
             }
         }
         let (mut b, mut inv, mut r) = (vec![b0], Vec::new(), vec![0i64]);
+        let mut hard = Vec::new();
         for l in &layers {
             b.push(b.last().unwrap() + l.0);
             inv.push(l.1);
+            hard.push(l.2);
             r.push(r.last().unwrap() + l.0 * l.1);
         }
         // R(0) = 0 by shifting.
@@ -120,7 +179,15 @@ impl Stack {
         for v in r.iter_mut() {
             *v -= r0;
         }
-        Self { b, inv, r }
+        let (by_w, by_r) = (Layers::new(&b), Layers::new(&r));
+        Self {
+            b,
+            inv,
+            hard,
+            r,
+            by_w,
+            by_r,
+        }
     }
 
     /// `R(w)` for a height within the stack `w` (1/256 block): strictly rising.
@@ -132,7 +199,7 @@ impl Stack {
         if w >= self.b[last] {
             return self.r[last] + (w - self.b[last]) * ONE;
         }
-        let k = self.b.partition_point(|&x| x <= w) - 1;
+        let k = self.by_w.find(&self.b, w);
         self.r[k] + (w - self.b[k]) * self.inv[k]
     }
 
@@ -146,8 +213,109 @@ impl Stack {
         if p >= self.r[last] {
             return self.b[last] + (p - self.r[last]).div_euclid(ONE);
         }
-        let k = self.r.partition_point(|&x| x <= p) - 1;
+        let k = self.by_r.find(&self.r, p);
         self.b[k] + (p - self.r[k]) / self.inv[k]
+    }
+
+    /// The real `w` at which `R(w) = p`, rounded up: what the least rise of a
+    /// climb ending on a boundary is worked out with ([`min_rise`](Self::min_rise)).
+    fn rinv_ceil(&self, p: i64) -> i64 {
+        let ceil_div = |a: i64, d: i64| -(-a).div_euclid(d);
+        if p <= self.r[0] {
+            return self.b[0] + ceil_div(p - self.r[0], ONE);
+        }
+        let last = self.r.len() - 1;
+        if p >= self.r[last] {
+            return self.b[last] + ceil_div(p - self.r[last], ONE);
+        }
+        let k = self.by_r.find(&self.r, p);
+        self.b[k] + ceil_div(p - self.r[k], self.inv[k])
+    }
+
+    /// **The least a climb of `cost` rises anywhere in the stack** (1/256
+    /// block): `up(tilt, h, cost) - h` is at least this for every `tilt` and
+    /// `h`. Exact: the rise is a piecewise linear function of where the climb
+    /// starts, least where it starts or ends on a boundary, and beyond the table
+    /// the rock is uniform (a rise of `cost`).
+    pub fn min_rise(&self, cost: i64) -> i64 {
+        let c = cost << 16;
+        let mut least = cost;
+        for k in 0..self.b.len() {
+            // Starting on a boundary.
+            least = least.min(self.rinv(self.r[k] + c) - self.b[k]);
+            // Ending on one: from the real `w` with `R(w) = R(b) - c`.
+            least = least.min(self.b[k] - self.rinv_ceil(self.r[k] - c));
+        }
+        least
+    }
+
+    /// **The least a climb of `cost` rises from any start `w` in `[lo, hi]`**
+    /// (heights within the stack, 1/256 block): exact. The rise is a floored
+    /// piecewise linear function of the start, so it is least at the ends of
+    /// the range or next to a corner inside it: where the climb starts on a
+    /// boundary, or ends on one.
+    pub fn min_rise_in(&self, lo: i64, hi: i64, cost: i64) -> i64 {
+        let c = cost << 16;
+        let rise = |w: i64| self.rinv(self.r(w) + c) - w;
+        let mut least = rise(lo).min(rise(hi));
+        let last = self.b.len() - 1;
+        // Starting on a boundary inside the range, and a unit either side.
+        let mut k = if lo < self.b[0] {
+            0
+        } else if lo >= self.b[last] {
+            last + 1
+        } else {
+            self.by_w.find(&self.b, lo) + 1
+        };
+        while k <= last && self.b[k] <= hi {
+            for w in [self.b[k] - 1, self.b[k], self.b[k] + 1] {
+                if (lo..=hi).contains(&w) {
+                    least = least.min(rise(w));
+                }
+            }
+            k += 1;
+        }
+        // Ending on one: the ends of the climbs from the range run from
+        // `rinv(r(lo) + c)` to `rinv(r(hi) + c)`.
+        let (elo, ehi) = (self.rinv(self.r(lo) + c), self.rinv(self.r(hi) + c));
+        let mut k = if elo < self.b[0] {
+            0
+        } else if elo >= self.b[last] {
+            last + 1
+        } else {
+            self.by_w.find(&self.b, elo) + 1
+        };
+        while k <= last && self.b[k] <= ehi {
+            let w = self.rinv(self.r[k] - c);
+            for w in [w - 1, w, w + 1] {
+                if (lo..=hi).contains(&w) {
+                    least = least.min(rise(w));
+                }
+            }
+            k += 1;
+        }
+        least
+    }
+
+    /// **The most cost a rise of `rise` needs anywhere in the stack** (1/256
+    /// block): `up(tilt, h, c) >= h + rise` for every `tilt` and `h` once `c` is
+    /// at least this. Exact: `R(w + rise) - R(w)` is piecewise linear in `w`
+    /// with its corners where `w` or `w + rise` is a boundary, and beyond the
+    /// table the rock is uniform (a cost of `rise`).
+    pub fn max_cost(&self, rise: i64) -> i64 {
+        let mut most = rise << 16;
+        for &b in &self.b {
+            most = most.max(self.r(b + rise) - self.r(b));
+            most = most.max(self.r(b) - self.r(b - rise));
+        }
+        // Rounded up: the climb reaches `w + rise` once `R(w) + c` does.
+        -(-most).div_euclid(ONE)
+    }
+
+    /// The softest any layer is: `1/H` at most this, 16.16. A climb of cost
+    /// `c` rises at least `c * 2^16 / max_inverse()` anywhere.
+    pub fn max_inverse(&self) -> i64 {
+        *self.inv.iter().max().expect("layers")
     }
 
     /// Where a climb of `cost` (1/256 block of the plain world) from height `h`
@@ -155,6 +323,66 @@ impl Stack {
     /// rises with `h` and with `cost`.
     pub fn up(&self, tilt: i64, h: i64, cost: i64) -> i64 {
         h.max(tilt + self.rinv(self.r(h - tilt) + (cost << 16)))
+    }
+
+    /// **A canyon's wall** (§12.21.2): the climb of [`up`](Self::up), but a
+    /// hard layer's face is vertical. A climb that comes into a hard layer
+    /// stands at its top, so the layer is a cliff as tall as it is thick, and
+    /// the run it would have climbed is a ledge on its top: `T / (s * H)`
+    /// blocks wide, on every hard layer (the owner's combination of cliffs
+    /// and ledges, approved on 2026-12-22). A vertical face is also no stair:
+    /// one of `s * H` is, along bearings near the grid's, where it is under
+    /// some 5 blocks a block. Never below `up`, so every bound of the plain
+    /// climb holds for it; rises with `h` and with `cost`; the same as `up`
+    /// where no layer is hard.
+    pub fn up_cliff(&self, tilt: i64, h: i64, cost: i64) -> i64 {
+        h.max(tilt + self.rinv_cliff(self.r(h - tilt) + (cost << 16)))
+    }
+
+    /// [`rinv`](Self::rinv), but a value of `R` inside a hard layer gives the
+    /// layer's top: one lookup, as `rinv`.
+    fn rinv_cliff(&self, p: i64) -> i64 {
+        let last = self.r.len() - 1;
+        if p <= self.r[0] || p >= self.r[last] {
+            return self.rinv(p);
+        }
+        let k = self.by_r.find(&self.r, p);
+        if self.hard[k] {
+            self.b[k + 1]
+        } else {
+            self.b[k] + (p - self.r[k]) / self.inv[k]
+        }
+    }
+
+    /// What a canyon's wall standing at `h` within the stack climbs there
+    /// (§12.21.2): `None` on a hard layer's top (a ledge: the cliff climb
+    /// stands there, never inside the layer), else `1/H` of the layer holding
+    /// `h` (16.16; beyond the table, hardness 1).
+    pub fn wall_slope_at(&self, h: i64) -> Option<i64> {
+        let last = self.b.len() - 1;
+        if h < self.b[0] || h > self.b[last] {
+            return Some(ONE);
+        }
+        let k = if h == self.b[last] {
+            last
+        } else {
+            self.by_w.find(&self.b, h)
+        };
+        if h == self.b[k] && k > 0 && self.hard[k - 1] {
+            return None;
+        }
+        Some(if k == last { ONE } else { self.inv[k] })
+    }
+
+    /// The hard layer holding the height `w` within the stack, as `[from, to)`
+    /// (1/256 block), if `w` lies in one.
+    pub fn hard_layer_at(&self, w: i64) -> Option<(i64, i64)> {
+        let last = self.b.len() - 1;
+        if w < self.b[0] || w >= self.b[last] {
+            return None;
+        }
+        let k = self.b.partition_point(|&x| x <= w) - 1;
+        self.hard[k].then(|| (self.b[k], self.b[k + 1]))
     }
 
     /// The most blocks a unit of cost buys in any layer: the hardest layer's `H`.
@@ -206,6 +434,141 @@ fn smooth(x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// The cells faults start in, blocks: a place reads the lines of its own cell
+/// and the eight round it.
+pub const FAULT_CELL: f64 = 30_000.0;
+
+/// The farthest the bend moves a fault from its straight line, blocks: the
+/// most [`fault_bend`] can be.
+pub const FAULT_BEND: f64 = 900.0 + 250.0;
+
+/// The farthest from its (bent) line a fault throws the stack, blocks.
+pub const FAULT_REACH: f64 = 1500.0;
+
+/// One fault line: a pure function of the [`FAULT_CELL`] it starts in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FaultLine {
+    seed: u64,
+    /// The cell it starts in.
+    pub cell: (i64, i64),
+    sx: f64,
+    sz: f64,
+    ux: f64,
+    uz: f64,
+    len: f64,
+}
+
+impl FaultLine {
+    /// The line that starts in cell `(i, j)`, if one does.
+    pub fn of_cell(seed: u64, i: i64, j: i64) -> Option<FaultLine> {
+        let h = hash(seed + 640, i, j);
+        if lo01(h) >= 0.6 {
+            return None;
+        }
+        let h2 = hash(seed + 641, i, j);
+        let (sx, sz) = (
+            (i as f64 + lo01(h2)) * FAULT_CELL,
+            (j as f64 + hi01(h2)) * FAULT_CELL,
+        );
+        let (vx, vz) = (
+            2.0 * hi01(h) - 1.0,
+            2.0 * lo01(hash(seed + 647, i, j)) - 1.0,
+        );
+        let norm = (vx * vx + vz * vz).sqrt().max(1e-9);
+        let (ux, uz) = (vx / norm, vz / norm);
+        let len = 12_000.0 + 33_000.0 * lo01(hash(seed + 642, i, j));
+        Some(FaultLine {
+            seed,
+            cell: (i, j),
+            sx,
+            sz,
+            ux,
+            uz,
+            len,
+        })
+    }
+
+    /// The throw across it, blocks, 50 to 300 (hashed when asked: most lines a
+    /// place reads do not reach it).
+    pub fn amp(&self) -> f64 {
+        50.0 + 250.0 * lo01(hash(self.seed + 644, self.cell.0, self.cell.1))
+    }
+
+    /// How far along the line a place lies (0 at its start, 1 at its end), if
+    /// the line reaches it there (from 0.05 before its start to 0.05 past its
+    /// end).
+    pub fn along(&self, x: f64, z: f64) -> Option<f64> {
+        let (px, pz) = (x - self.sx, z - self.sz);
+        let t = (px * self.ux + pz * self.uz) / self.len;
+        (-0.05..=1.05).contains(&t).then_some(t)
+    }
+
+    /// The signed distance from a place to the line, which bends by `bend`
+    /// ([`fault_bend`] at the place), blocks.
+    pub fn across(&self, x: f64, z: f64, bend: f64) -> f64 {
+        let (px, pz) = (x - self.sx, z - self.sz);
+        px * self.uz - pz * self.ux + bend
+    }
+
+    /// Whether the line can throw the stack anywhere in the box `[lo, hi]`
+    /// (blocks), with any bend: somewhere in it the line reaches along, and
+    /// its straight line passes within [`FAULT_REACH`] and [`FAULT_BEND`].
+    /// Both are linear in the place, so the box's corners decide.
+    pub fn may_reach(&self, lo: [f64; 2], hi: [f64; 2]) -> bool {
+        let corners = [
+            (lo[0], lo[1]),
+            (hi[0], lo[1]),
+            (lo[0], hi[1]),
+            (hi[0], hi[1]),
+        ];
+        let t =
+            corners.map(|(x, z)| ((x - self.sx) * self.ux + (z - self.sz) * self.uz) / self.len);
+        let sd = corners.map(|(x, z)| self.across(x, z, 0.0));
+        let (tlo, thi) = (
+            t.iter().copied().fold(f64::MAX, f64::min),
+            t.iter().copied().fold(f64::MIN, f64::max),
+        );
+        let (slo, shi) = (
+            sd.iter().copied().fold(f64::MAX, f64::min),
+            sd.iter().copied().fold(f64::MIN, f64::max),
+        );
+        let near = if slo <= 0.0 && shi >= 0.0 {
+            0.0
+        } else {
+            slo.abs().min(shi.abs())
+        };
+        tlo <= 1.05 && thi >= -0.05 && near <= FAULT_REACH + FAULT_BEND
+    }
+
+    /// How far the line tapers off at `t` along it ([`along`](Self::along)).
+    fn taper(t: f64) -> f64 {
+        smooth(t.min(1.0 - t) * 5.0)
+    }
+
+    /// The throw of the stack across the line at a place `t` along it and `sd`
+    /// across it, blocks, its [`amp`](Self::amp) being `amp`.
+    pub fn throw(amp: f64, t: f64, sd: f64) -> f64 {
+        let d = sd.abs();
+        amp * Self::taper(t) * (smooth((sd + 25.0) / 50.0) - 0.5) * smooth(1.0 - d / 1500.0)
+    }
+
+    /// The line's lowest factor on the steepness, at `t` along it and `sd`
+    /// across, with the node spacing of the level `node`, blocks.
+    fn factor(&self, t: f64, sd: f64, node: f64) -> f64 {
+        let d = sd.abs();
+        let wd = 220.0f64.max(0.6 * node);
+        let f = 0.3 + 0.2 * lo01(hash(self.seed + 643, self.cell.0, self.cell.1));
+        1.0 - (1.0 - f) * smooth(1.0 - d / wd) * Self::taper(t)
+    }
+}
+
+/// How far the faults bend from their straight lines at a place, blocks: one
+/// field for every line.
+pub fn fault_bend(seed: u64, x: f64, z: f64) -> f64 {
+    900.0 * gradient_noise(seed + 645, x / 4200.0, z / 4200.0)
+        + 250.0 * gradient_noise(seed + 646, x / 1300.0, z / 1300.0)
+}
+
 /// Faults: long thin lines, a pure function of the 30 km cell they start in (no
 /// state, no lock: nine cells of a few hashes each). At a place in blocks, with
 /// the node spacing of the level `node` (blocks), the factor on the steepness
@@ -215,45 +578,27 @@ fn smooth(x: f64) -> f64 {
 /// The direction of a line is a hashed vector made unit with a square root, not
 /// an angle: no trigonometry in the simulation (§3).
 pub fn fault(seed: u64, x: f64, z: f64, node: f64) -> (f64, f64) {
-    const CELL: f64 = 30_000.0;
-    let (ci, cj) = ((x / CELL).floor() as i64, (z / CELL).floor() as i64);
+    let (ci, cj) = (
+        (x / FAULT_CELL).floor() as i64,
+        (z / FAULT_CELL).floor() as i64,
+    );
     let (mut fac, mut throw) = (1.0f64, 0.0f64);
     let mut bend: Option<f64> = None;
     for j in cj - 1..=cj + 1 {
         for i in ci - 1..=ci + 1 {
-            let h = hash(seed + 640, i, j);
-            if lo01(h) >= 0.6 {
+            let Some(line) = FaultLine::of_cell(seed, i, j) else {
                 continue;
-            }
-            let h2 = hash(seed + 641, i, j);
-            let (sx, sz) = ((i as f64 + lo01(h2)) * CELL, (j as f64 + hi01(h2)) * CELL);
-            let (vx, vz) = (
-                2.0 * hi01(h) - 1.0,
-                2.0 * lo01(hash(seed + 647, i, j)) - 1.0,
-            );
-            let norm = (vx * vx + vz * vz).sqrt().max(1e-9);
-            let (ux, uz) = (vx / norm, vz / norm);
-            let len = 12_000.0 + 33_000.0 * lo01(hash(seed + 642, i, j));
-            let (px, pz) = (x - sx, z - sz);
-            let t = (px * ux + pz * uz) / len;
-            if !(-0.05..=1.05).contains(&t) {
+            };
+            let Some(t) = line.along(x, z) else {
                 continue;
-            }
+            };
             // Signed distance to the line, which bends.
             // The bend does not depend on the line: made once, when a line is first
             // in reach.
-            let bend = *bend.get_or_insert_with(|| {
-                900.0 * gradient_noise(seed + 645, x / 4200.0, z / 4200.0)
-                    + 250.0 * gradient_noise(seed + 646, x / 1300.0, z / 1300.0)
-            });
-            let sd = px * uz - pz * ux + bend;
-            let d = sd.abs();
-            let wd = 220.0f64.max(0.6 * node);
-            let taper = smooth(t.min(1.0 - t) * 5.0);
-            let f = 0.3 + 0.2 * lo01(hash(seed + 643, i, j));
-            fac = fac.min(1.0 - (1.0 - f) * smooth(1.0 - d / wd) * taper);
-            let amp = 50.0 + 250.0 * lo01(hash(seed + 644, i, j));
-            throw += amp * taper * (smooth((sd + 25.0) / 50.0) - 0.5) * smooth(1.0 - d / 1500.0);
+            let bend = *bend.get_or_insert_with(|| fault_bend(seed, x, z));
+            let sd = line.across(x, z, bend);
+            fac = fac.min(line.factor(t, sd, node));
+            throw += FaultLine::throw(line.amp(), t, sd);
         }
     }
     (fac, throw)
@@ -337,6 +682,102 @@ mod tests {
     }
 
     #[test]
+    fn a_cliff_climb_never_stands_inside_a_hard_layer() {
+        // §12.21.2: a canyon's wall stands below a hard layer or on its top,
+        // never inside it; it is never below the plain climb, and is the plain
+        // climb wherever that does not end in a hard layer.
+        let s = Stack::new(3000, false);
+        let (mut snapped, mut kept) = (0, 0);
+        for k in 0..100_000i64 {
+            let tilt = (hash(8, k, 0) % 600_000) as i64 - 300_000;
+            let h = (hash(8, k, 1) % 2_000_000) as i64 - 500_000;
+            let c = (hash(8, k, 2) % 500_000) as i64;
+            let (plain, cliff) = (s.up(tilt, h, c), s.up_cliff(tilt, h, c));
+            // On a hard layer's top, which may be the foot of another.
+            if let Some((from, _)) = s.hard_layer_at(cliff - tilt) {
+                assert_eq!(from, cliff - tilt, "{tilt} {h} {c}: inside a hard layer");
+            }
+            match s.hard_layer_at(plain - tilt) {
+                Some((_, top)) => {
+                    assert_eq!(cliff, tilt + top, "{tilt} {h} {c}: not the layer's top");
+                    snapped += 1;
+                }
+                None => {
+                    assert_eq!(cliff, plain, "{tilt} {h} {c}");
+                    kept += 1;
+                }
+            }
+            assert!(s.up_cliff(tilt, h + 37, c) >= cliff, "rises with h");
+            assert!(s.up_cliff(tilt, h, c + 29) >= cliff, "rises with the cost");
+        }
+        // Both happen often: a third of the layers are hard.
+        assert!(snapped > 10_000 && kept > 10_000, "{snapped} {kept}");
+        // The hard ones are the hard third: a third of the layers, and the
+        // hardest (the scaling moves `H`, so by the mean of `1/H`).
+        let n = s.hard.iter().filter(|&&h| h).count();
+        assert!(
+            n * 4 > s.layers() && n * 5 < s.layers() * 2,
+            "{n} hard of {}",
+            s.layers()
+        );
+        let mean = |hard: bool| {
+            let v: Vec<i64> = (0..s.layers())
+                .filter(|&k| s.hard[k] == hard)
+                .map(|k| s.inv[k])
+                .collect();
+            v.iter().sum::<i64>() / v.len() as i64
+        };
+        assert!(
+            mean(true) * 2 < mean(false),
+            "1/H {} against {}",
+            mean(true),
+            mean(false)
+        );
+        // And with no hard layer it is the plain climb.
+        let one = Stack::new(3000, true);
+        for k in 0..10_000i64 {
+            let (tilt, h, c) = (hash(9, k, 0) as i64 % 1000, hash(9, k, 1) as i64 % 1000, k);
+            assert_eq!(one.up_cliff(tilt, h, c), one.up(tilt, h, c));
+        }
+    }
+
+    #[test]
+    fn a_wall_climbs_rs_slope_but_stands_flat_on_a_ledge() {
+        // §12.21.2, what covers a wall: the slope a wall climbs at a height is
+        // `R`'s own there (1/H of the rock above the height), but on a hard
+        // layer's top, where the cliff climb stands flat (a ledge). Asked at
+        // every boundary and either side of it, and at heights spread over
+        // the table and beyond it.
+        let s = Stack::new(3000, false);
+        let mut at: Vec<i64> = s.b.iter().flat_map(|&b| [b - 1, b, b + 1]).collect();
+        at.extend((0..20_000i64).map(|k| (hash(10, k, 0) % 4_000_000) as i64 - 1_500_000));
+        let (mut ledges, mut slopes) = (0, 0);
+        for h in at {
+            let ledge = s.hard_layer_at(h - 1).is_some_and(|(_, top)| top == h);
+            match s.wall_slope_at(h) {
+                None => {
+                    assert!(ledge, "{h}: flat off a ledge");
+                    ledges += 1;
+                }
+                Some(inv) => {
+                    assert!(!ledge, "{h}: a ledge that climbs");
+                    assert_eq!(inv, s.r(h + 1) - s.r(h), "{h}: not R's slope");
+                    slopes += 1;
+                }
+            }
+        }
+        assert!(
+            ledges * 4 > s.layers() && slopes > 20_000,
+            "{ledges} {slopes}"
+        );
+        // With no hard layer there is no ledge, and the rock is of hardness 1.
+        let one = Stack::new(3000, true);
+        for h in (-1_500_000..2_500_000).step_by(997) {
+            assert_eq!(one.wall_slope_at(h), Some(ONE), "{h}");
+        }
+    }
+
+    #[test]
     fn with_every_hardness_one_a_climb_is_the_plain_one() {
         let s = Stack::new(1000, true);
         for k in 0..10_000i64 {
@@ -370,6 +811,164 @@ mod tests {
             worst_throw > 20.0,
             "no fault throws the stack: {worst_throw}"
         );
+    }
+
+    #[test]
+    fn the_lookup_finds_the_layer_the_search_finds() {
+        // The tables (`Layers`) against the binary search they replaced, on
+        // every boundary, one either side of it, and random heights.
+        for (seed, one) in [(1000u64, false), (2000, false), (3000, false), (4000, true)] {
+            let s = Stack::new(seed, one);
+            let r_searched = |w: i64| {
+                if w <= s.b[0] || w >= s.b[s.b.len() - 1] {
+                    return s.r(w);
+                }
+                let k = s.b.partition_point(|&x| x <= w) - 1;
+                s.r[k] + (w - s.b[k]) * s.inv[k]
+            };
+            let rinv_searched = |p: i64| {
+                if p <= s.r[0] || p >= s.r[s.r.len() - 1] {
+                    return s.rinv(p);
+                }
+                let k = s.r.partition_point(|&x| x <= p) - 1;
+                s.b[k] + (p - s.r[k]) / s.inv[k]
+            };
+            let mut probes: Vec<i64> = Vec::new();
+            for k in 0..s.b.len() {
+                probes.extend([s.b[k] - 1, s.b[k], s.b[k] + 1]);
+            }
+            for k in 0..20_000i64 {
+                probes.push((hash(9, k, seed as i64) % 4_000_000) as i64 - 1_400_000);
+            }
+            for &w in &probes {
+                assert_eq!(s.r(w), r_searched(w), "seed {seed}, w {w}");
+            }
+            let mut probes: Vec<i64> = Vec::new();
+            for k in 0..s.r.len() {
+                probes.extend([s.r[k] - 1, s.r[k], s.r[k] + 1]);
+            }
+            for k in 0..20_000i64 {
+                probes.push(s.r(0) + (hash(10, k, seed as i64) % (1 << 37)) as i64 - (1 << 36));
+            }
+            for &p in &probes {
+                assert_eq!(s.rinv(p), rinv_searched(p), "seed {seed}, p {p}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_least_rise_and_the_most_cost_bound_every_climb_and_are_reached() {
+        let s = Stack::new(2000, false);
+        // Every start, at a few costs and rises: the bounds hold, and some start
+        // comes within a sixteenth of a block of each (it is reached).
+        let (lo, hi) = (s.b[0] - 2560, s.b[s.b.len() - 1] + 2560);
+        for blocks in [1i64, 7, 40, 300] {
+            let c = blocks * 256;
+            let least = s.min_rise(c);
+            let most = s.max_cost(c);
+            let (mut seen_least, mut seen_most) = (i64::MAX, 0i64);
+            for w in lo..hi {
+                let rise = s.up(0, w, c) - w;
+                assert!(
+                    rise >= least,
+                    "a cost of {blocks} rose {rise} from {w}, least {least}"
+                );
+                seen_least = seen_least.min(rise);
+                // The cost a rise of `c` needs from `w`.
+                let need = -(-(s.r(w + c) - s.r(w))).div_euclid(ONE);
+                assert!(
+                    need <= most,
+                    "a rise of {blocks} cost {need} from {w}, most {most}"
+                );
+                seen_most = seen_most.max(need);
+                assert!(s.up(0, w, most) >= w + c);
+            }
+            assert!(
+                seen_least - least <= 16,
+                "least {least}, reached {seen_least}"
+            );
+            assert_eq!(seen_most, most);
+            // Soft rock rises less than the plain climb, hard rock costs more.
+            assert!(least < c && most > c, "{least} {most} for {c}");
+        }
+        // With every hardness one they are the plain climb's.
+        let one = Stack::new(2000, true);
+        assert_eq!((one.min_rise(777), one.max_cost(777)), (777, 777));
+        // Over a range of starts, the least is every start's least.
+        for k in 0..400i64 {
+            let lo = (hash(12, k, 0) % 3_000_000) as i64 - 1_200_000;
+            let hi = lo + (hash(12, k, 1) % 4_000) as i64;
+            let c = (hash(12, k, 2) % 200_000) as i64;
+            let want = (lo..=hi).map(|w| s.up(0, w, c) - w).min().unwrap();
+            assert_eq!(s.min_rise_in(lo, hi, c), want, "{lo}..={hi} at {c}");
+        }
+        assert_eq!(s.min_rise_in(1000, 1000, 5000), s.up(0, 1000, 5000) - 1000);
+    }
+
+    /// `fault` as it was before its lines were split out of it (#519): what
+    /// the split must leave to the bit.
+    fn fault_before_the_split(seed: u64, x: f64, z: f64, node: f64) -> (f64, f64) {
+        const CELL: f64 = 30_000.0;
+        let (ci, cj) = ((x / CELL).floor() as i64, (z / CELL).floor() as i64);
+        let (mut fac, mut throw) = (1.0f64, 0.0f64);
+        let mut bend: Option<f64> = None;
+        for j in cj - 1..=cj + 1 {
+            for i in ci - 1..=ci + 1 {
+                let h = hash(seed + 640, i, j);
+                if lo01(h) >= 0.6 {
+                    continue;
+                }
+                let h2 = hash(seed + 641, i, j);
+                let (sx, sz) = ((i as f64 + lo01(h2)) * CELL, (j as f64 + hi01(h2)) * CELL);
+                let (vx, vz) = (
+                    2.0 * hi01(h) - 1.0,
+                    2.0 * lo01(hash(seed + 647, i, j)) - 1.0,
+                );
+                let norm = (vx * vx + vz * vz).sqrt().max(1e-9);
+                let (ux, uz) = (vx / norm, vz / norm);
+                let len = 12_000.0 + 33_000.0 * lo01(hash(seed + 642, i, j));
+                let (px, pz) = (x - sx, z - sz);
+                let t = (px * ux + pz * uz) / len;
+                if !(-0.05..=1.05).contains(&t) {
+                    continue;
+                }
+                let bend = *bend.get_or_insert_with(|| {
+                    900.0 * gradient_noise(seed + 645, x / 4200.0, z / 4200.0)
+                        + 250.0 * gradient_noise(seed + 646, x / 1300.0, z / 1300.0)
+                });
+                let sd = px * uz - pz * ux + bend;
+                let d = sd.abs();
+                let wd = 220.0f64.max(0.6 * node);
+                let taper = smooth(t.min(1.0 - t) * 5.0);
+                let f = 0.3 + 0.2 * lo01(hash(seed + 643, i, j));
+                fac = fac.min(1.0 - (1.0 - f) * smooth(1.0 - d / wd) * taper);
+                let amp = 50.0 + 250.0 * lo01(hash(seed + 644, i, j));
+                throw +=
+                    amp * taper * (smooth((sd + 25.0) / 50.0) - 0.5) * smooth(1.0 - d / 1500.0);
+            }
+        }
+        (fac, throw)
+    }
+
+    #[test]
+    fn faults_split_into_lines_are_the_faults_to_the_bit() {
+        let mut thrown = 0;
+        for seed in [1000u64, 4000] {
+            for k in 0..40_000i64 {
+                let x = (hash(11, k, 0) % 400_000) as f64 - 200_000.0 + 0.25;
+                let z = (hash(11, k, 1) % 400_000) as f64 - 200_000.0;
+                let node = [32.0, 256.0, 2048.0][k as usize % 3];
+                let want = fault_before_the_split(seed, x, z, node);
+                let have = fault(seed, x, z, node);
+                assert_eq!(
+                    (have.0.to_bits(), have.1.to_bits()),
+                    (want.0.to_bits(), want.1.to_bits()),
+                    "seed {seed} at {x} {z}"
+                );
+                thrown += usize::from(want.1 != 0.0);
+            }
+        }
+        assert!(thrown > 1000, "only {thrown} places beside a fault");
     }
 
     #[test]

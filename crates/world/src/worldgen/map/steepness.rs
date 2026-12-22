@@ -510,6 +510,14 @@ impl RangeSteepness {
         (m, age, band, roughness(s, rx, rz), v)
     }
 
+    /// The folds' tilt at a place, blocks, whether or not this land climbs with
+    /// the rock: what [`fold`](Steepness::fold) gives with the rock on. The
+    /// canyons' walls show the layers either way (§12.21.8).
+    pub(crate) fn rock_fold(&self, near: &RangeNear, x: f64, z: f64) -> f64 {
+        let r = self.relief(near, x, z);
+        fold_tilt(self.seed, x, z, r.0, r.1)
+    }
+
     /// The range weight and the age at a place (the comparison with the prototype
     /// reads both).
     pub fn range_and_age(&self, near: &RangeNear, x: f64, z: f64) -> (f64, f64) {
