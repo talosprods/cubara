@@ -744,9 +744,11 @@ impl WorldGen {
         // column of a quad of 8, a column in four of 16) the lattice is
         // fitted once for the patch -- a tile -- not four fits a column. On
         // map level 3 the lod ground *is* the ground, so a tile gives the
-        // same bits.
+        // same bits. (Fits of its own: the ones the jobs share are the
+        // voxels', a patch is as wide as their box, and nothing reads a
+        // place again for the next one.)
         if map::maps::lod_level(q) == 3 && q <= TILED_LOD_QUAD {
-            return self.tiled(min, max);
+            return self.over_tile(min, max, |maps| maps.view(3, min, max).tile(min, max));
         }
         let view = self.maps.view_shared(map::maps::lod_level(q), min, max);
         WorldGen {
@@ -772,26 +774,32 @@ impl WorldGen {
     /// never a result.
     ///
     /// An area inside the tile this generator already has is read from it:
-    /// **one tile per job**, however many readers ask inside it.
+    /// **one tile per job**, however many readers ask inside it. The fits are
+    /// the ones every job of the world shares ([`map::fits`]).
     pub fn tiled(&self, min: [i32; 2], max: [i32; 2]) -> WorldGen {
+        self.over_tile(min, max, |maps| maps.tile(min, max))
+    }
+
+    /// This generator over the tile `make` makes for `[min, max]`, or over the
+    /// one it has where that covers the area; itself on the test land, which
+    /// has no tiles.
+    fn over_tile(
+        &self,
+        min: [i32; 2],
+        max: [i32; 2],
+        make: impl FnOnce(&map::maps::Maps) -> map::maps::Tile,
+    ) -> WorldGen {
         if self.on_test_land() {
             return self.clone();
         }
         if self.tile.as_ref().is_some_and(|t| t.covers(min, max)) {
             return self.clone();
         }
-        let s = map::maps::LATTICE;
-        let view = self.maps.view(
-            3,
-            [min[0] - s, min[1] - s],
-            [max[0] + 2 * s, max[1] + 2 * s],
-        );
-        let tile = view.tile(min, max);
         WorldGen {
             seed: self.seed,
             maps: self.maps.clone(),
             lod: None,
-            tile: Some(std::sync::Arc::new(tile)),
+            tile: Some(std::sync::Arc::new(make(&self.maps))),
             #[cfg(feature = "test-land")]
             test_land: false,
         }
@@ -2185,6 +2193,14 @@ impl WorldGen {
         };
         // Water is generated too (issue #340 decision 8).
         highest.max(HIGHEST_WATER)
+    }
+
+    /// The lowest block of the land a coarse node shows over an area whose
+    /// surface is no lower than `surface`: as deep as its caves are carved
+    /// ([`DISTANT_CAVE_DEPTH`]). Under it there is rock, but for the caves of
+    /// level 0 and the deepest pits.
+    pub fn lowest_shown_under(surface: i32) -> i32 {
+        surface - DISTANT_CAVE_DEPTH
     }
 
     pub fn terrain_block_at(

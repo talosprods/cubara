@@ -362,10 +362,13 @@ pub fn run(
     // drawn for, as in the game (issue #424).
     let mut open_to_sky = false;
     for eye in &eyes {
-        let sight =
-            cubara_world::visibility::search(ChunkCoord::from_world_pos(*eye), &desired, |n| {
-                links.get(&n).copied()
-            });
+        let sight = cubara_world::visibility::search(
+            &[ChunkCoord::from_world_pos(*eye)],
+            &desired,
+            |n| links.get(&n).copied(),
+            // Every node is meshed already: none is unknown.
+            |_| false,
+        );
         visible.extend(sight.nodes);
         open_to_sky |= sight.open_to_sky;
     }
@@ -510,11 +513,10 @@ pub fn run(
             // search that is always about this eye and never pending.
             terrain.set_shown(crate::streaming::far_in_sight(
                 crate::streaming::SearchState {
-                    searched: Some(center),
+                    here: true,
                     pending: false,
                     open_to_sky,
                 },
-                center,
             ));
             Some(terrain)
         }

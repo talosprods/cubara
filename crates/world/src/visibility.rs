@@ -33,10 +33,11 @@
 //! proof above is why it is safe here.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::BuildHasher;
 
 use cubara_voxel::{BlockRegistry, Chunk, ChunkCoord, Face, FaceLinks, NodeChunk};
 
-use crate::node::NodeKey;
+use crate::node::{node_box, ChunkBox, FastHash, NodeKey, NodeSet};
 
 /// Sub-blocks per node along each axis. The search runs over these rather
 /// than over whole nodes: a far node is 128 blocks wide, and one cave touching
@@ -116,10 +117,13 @@ fn step_of(face: Face) -> [i32; 3] {
 const MAX_LEVEL: u32 = 8;
 
 /// The nodes being searched, numbered, so per-sub-block state is a flat array.
-struct Index<'a> {
+struct Index {
     nodes: Vec<NodeKey>,
-    of: HashMap<NodeKey, u32>,
-    set: &'a HashSet<NodeKey>,
+    of: HashMap<NodeKey, u32, FastHash>,
+    /// What lies across each face of each node ([`Across`]), worked out when
+    /// it is first asked for: a node's four sub-blocks on a face share it, and
+    /// the search comes by each of them several times.
+    across: Vec<Option<Across>>,
     /// Whether a step may go into finer nodes. From a camera inside the
     /// region it never needs to: distance from the camera only grows along a
     /// line from it. From outside, a line enters through the coarse outer
@@ -127,36 +131,77 @@ struct Index<'a> {
     finer: bool,
 }
 
-impl<'a> Index<'a> {
-    fn new(set: &'a HashSet<NodeKey>, finer: bool) -> Self {
+/// What lies across a face of a node: the node of its own level there, or
+/// the one coarser -- the only neighbours a line of sight from inside the
+/// region can step into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Across {
+    /// This node of the same level: its sub-blocks stand against ours.
+    Same(u32),
+    /// This node of one level coarser, and which eighth of it (0 or 1 along
+    /// each axis) a node of our level there would be.
+    Coarser(u32, [usize; 3]),
+    /// Neither.
+    Neither,
+}
+
+/// A sub-block's number from its place in its node.
+fn sub_at(c: [usize; 3]) -> usize {
+    (c[2] * GRAIN + c[1]) * GRAIN + c[0]
+}
+
+/// A sub-block's place in its node.
+fn place_of(sub: usize) -> [usize; 3] {
+    [sub % GRAIN, sub / GRAIN % GRAIN, sub / GRAIN / GRAIN]
+}
+
+impl Index {
+    fn new<S: BuildHasher>(set: &HashSet<NodeKey, S>, finer: bool) -> Self {
         let mut nodes: Vec<NodeKey> = set.iter().copied().collect();
-        nodes.sort();
+        nodes.sort_unstable();
         let of = nodes
             .iter()
             .enumerate()
             .map(|(i, n)| (*n, i as u32))
             .collect();
         Self {
+            across: vec![None; nodes.len() * FACES.len()],
             nodes,
             of,
-            set,
             finer,
         }
     }
 
-    /// The sub-block containing world block `p`, looked for in a node of
-    /// `level` or the one coarser -- the only neighbours a line of sight can
-    /// step into.
-    fn locate(&self, p: [i32; 3], levels: &[u32]) -> Option<(u32, usize)> {
-        let chunk = ChunkCoord::from_block(p[0], p[1], p[2]);
-        let node = levels
-            .iter()
-            .map(|&l| NodeKey::containing(chunk, l))
-            .find(|n| self.set.contains(n))?;
+    /// What lies across `face` of node `n`.
+    fn across(&mut self, n: u32, face: Face) -> Across {
+        let at = n as usize * FACES.len() + face as usize;
+        if let Some(found) = self.across[at] {
+            return found;
+        }
+        let (node, d) = (self.nodes[n as usize], step_of(face));
+        let there = NodeKey::new(node.level, [0, 1, 2].map(|k| node.pos[k] + d[k]));
+        let found = if let Some(&m) = self.of.get(&there) {
+            Across::Same(m)
+        } else if let Some(&m) = self.of.get(&there.parent()) {
+            Across::Coarser(m, there.pos.map(|p| p.rem_euclid(2) as usize))
+        } else {
+            Across::Neither
+        };
+        self.across[at] = Some(found);
+        found
+    }
+
+    /// The finer sub-block containing world block `p`, in the node of `level`
+    /// there, if it is one of these.
+    fn finer_at(&self, p: [i32; 3], level: u32) -> Option<(u32, usize)> {
+        let node = NodeKey::containing(ChunkCoord::from_block(p[0], p[1], p[2]), level);
+        let &n = self.of.get(&node)?;
         let origin = node.world_origin();
         let size = (Chunk::SIZE / GRAIN) as i32 * node.extent_chunks();
-        let i = |k: usize| ((p[k] - origin[k]) / size) as usize;
-        Some((self.of[&node], (i(2) * GRAIN + i(1)) * GRAIN + i(0)))
+        Some((
+            n,
+            sub_at([0, 1, 2].map(|k| ((p[k] - origin[k]) / size) as usize)),
+        ))
     }
 
     /// A block just outside the face `d` of sub-block `c` of `node`, `along`
@@ -185,10 +230,9 @@ impl<'a> Index<'a> {
     /// from a camera inside the region it never looks into finer nodes.)
     fn leaves_region(&self, n: u32, sub: usize, face: Face) -> bool {
         let node = self.nodes[n as usize];
-        let c = [sub % GRAIN, sub / GRAIN % GRAIN, sub / GRAIN / GRAIN];
-        let p = self.beyond(node, c, step_of(face), [2, 2]);
+        let p = self.beyond(node, place_of(sub), step_of(face), [2, 2]);
         let chunk = ChunkCoord::from_block(p[0], p[1], p[2]);
-        !(0..=MAX_LEVEL).any(|l| self.set.contains(&NodeKey::containing(chunk, l)))
+        !(0..=MAX_LEVEL).any(|l| self.of.contains_key(&NodeKey::containing(chunk, l)))
     }
 
     /// The sub-blocks across `face` of sub-block `sub` of node `n`: its
@@ -198,30 +242,41 @@ impl<'a> Index<'a> {
     ///
     /// Kept in place, not on the heap: the search asks this once for every
     /// step it takes, a million times over a full render distance, and
-    /// allocating each answer was a fifth of what a search cost (#451).
-    fn neighbours(&self, n: u32, sub: usize, face: Face) -> Neighbours {
+    /// allocating each answer was a fifth of what a search cost (#451). And
+    /// what lies across a face is looked up once ([`across`](Self::across)):
+    /// looked up for every step, in tables with the standard library's
+    /// hasher, it was two thirds of it (2026-12-16).
+    fn neighbours(&mut self, n: u32, sub: usize, face: Face) -> Neighbours {
         let mut found = Neighbours::default();
-        let node = self.nodes[n as usize];
-        let c = [sub % GRAIN, sub / GRAIN % GRAIN, sub / GRAIN / GRAIN];
+        let c = place_of(sub);
         let d = step_of(face);
-        let inside = (0..3).all(|k| (0..GRAIN as i32).contains(&(c[k] as i32 + d[k])));
-        if inside {
-            let m = [0, 1, 2].map(|k| (c[k] as i32 + d[k]) as usize);
-            found.push((n, (m[2] * GRAIN + m[1]) * GRAIN + m[0]));
+        // Its place one step on, wrapped round to the side it enters by.
+        let wide = GRAIN as i32;
+        let on = [0, 1, 2].map(|k| c[k] as i32 + d[k]);
+        let entered = on.map(|v| v.rem_euclid(wide) as usize);
+        if on.iter().all(|v| (0..wide).contains(v)) {
+            found.push((n, sub_at(entered)));
             return found;
         }
-        let beyond = |along: [i32; 2]| self.beyond(node, c, d, along);
-        if let Some(v) = self.locate(beyond([2, 2]), &[node.level, node.level + 1]) {
-            found.push(v);
-            return found;
-        }
-        if !self.finer || node.level == 0 {
-            return found;
-        }
-        for along in [[1, 1], [3, 1], [1, 3], [3, 3]] {
-            if let Some(v) = self.locate(beyond(along), &[node.level - 1]) {
-                if !found.contains(v) {
-                    found.push(v);
+        match self.across(n, face) {
+            Across::Same(m) => found.push((m, sub_at(entered))),
+            // Its sub-blocks are twice as wide as ours.
+            Across::Coarser(m, eighth) => {
+                let at = [0, 1, 2].map(|k| (eighth[k] * GRAIN + entered[k]) / 2);
+                found.push((m, sub_at(at)));
+            }
+            Across::Neither => {
+                let node = self.nodes[n as usize];
+                if !self.finer || node.level == 0 {
+                    return found;
+                }
+                for along in [[1, 1], [3, 1], [1, 3], [3, 3]] {
+                    let p = self.beyond(node, c, d, along);
+                    if let Some(v) = self.finer_at(p, node.level - 1) {
+                        if !found.contains(v) {
+                            found.push(v);
+                        }
+                    }
                 }
             }
         }
@@ -335,9 +390,13 @@ fn stand_in(node: NodeKey, links: &impl Fn(NodeKey) -> Option<NodeLinks>) -> Opt
 /// What a search from the camera found: [`search`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sight {
-    /// Every node a line of sight from anywhere in the camera's node could
-    /// reach.
-    pub nodes: HashSet<NodeKey>,
+    /// Every node a line of sight from anywhere in the nodes the search
+    /// started from could reach.
+    pub nodes: NodeSet,
+    /// **Where the answer holds**: the chunks the search was asked for whose
+    /// nodes it started from -- all of them, when the camera is inside the
+    /// region -- or the camera's own alone.
+    pub holds_for: Vec<ChunkCoord>,
     /// Whether a line of sight could leave the region for the sky: out of
     /// its top or one of its sides, where the far terrain is drawn
     /// (`docs/PROPOSAL_FAR_VIEW.md` §3.4).
@@ -357,59 +416,77 @@ pub struct Sight {
     /// and under an overhang.
     pub open_to_sky: bool,
     /// **How far out the search is sure** (#454), in chunks: the least gap,
-    /// on any one axis, between the camera's node and a node the search
-    /// stopped at because nothing is known about it -- `None` when it
-    /// stopped at none. A node no part of which lies that far from the
-    /// camera's node and that the search did not reach is hidden for sure:
-    /// a line of sight never turns back on an axis, so its distance from the
-    /// camera's node on every axis only grows, and one that went through
+    /// on any one axis, between the box it started from ([`from`](Self::from))
+    /// and a node the search stopped at because nothing is known about it --
+    /// `None` when it stopped at none. A node no part of which lies that far
+    /// from that box and that the search did not reach is hidden for sure: a
+    /// line of sight never turns back on an axis, so its distance from a box
+    /// it starts in only grows, on every axis, and one that went through
     /// an unknown node is that far out before it gets anywhere behind it.
     /// Anything farther the search cannot tell from what it knows. `Some(0)`
     /// when the camera is outside the region (nothing is sure).
     pub sure_within: Option<i32>,
-    /// The camera's node the search started from: what
+    /// The nodes it came by that nothing was known about and that are empty
+    /// air for certain (`sky`): searched through as [`OPEN`], and there is
+    /// nothing in them to mesh. In the order it came by them.
+    pub sky: Vec<NodeKey>,
+    /// **The walls: the nodes it stopped at**, because nothing is known about
+    /// them nor about what drew their space before ([`stand_in`]). What lies
+    /// behind one is not known either: at least as far out as it on every
+    /// axis it lies off the box the search started from on, as a line of
+    /// sight never turns back on an axis. A node that split or merged is
+    /// none: it is searched through as [`OPEN`], and nothing behind it is
+    /// left out.
+    pub walls: Vec<NodeKey>,
+    /// The box round the nodes the search started from: what
     /// [`sure_within`](Self::sure_within) is measured from. `None` when the
     /// camera is outside the region.
-    pub camera_node: Option<NodeKey>,
+    pub from: Option<ChunkBox>,
 }
 
-/// The gap, in chunks, between the boxes of `a` and `b` on the axis where it
+/// The gap, in chunks, between the box `from` and `node` on the axis where it
 /// is largest -- 0 where they touch or overlap: [`Sight::sure_within`]'s
 /// measure.
-pub fn gap_chunks(a: NodeKey, b: NodeKey) -> i32 {
-    let (ao, bo) = (a.chunk_origin(), b.chunk_origin());
-    let (ae, be) = (a.extent_chunks(), b.extent_chunks());
-    let gap = |a0: i32, a1: i32, b0: i32, b1: i32| (b0 - a1).max(a0 - b1).max(0);
-    gap(ao.x, ao.x + ae, bo.x, bo.x + be)
-        .max(gap(ao.y, ao.y + ae, bo.y, bo.y + be))
-        .max(gap(ao.z, ao.z + ae, bo.z, bo.z + be))
+pub fn gap_chunks(from: ChunkBox, node: NodeKey) -> i32 {
+    let (min, max) = node_box(node);
+    let gap = |a: usize| (min[a] - from.1[a]).max(from.0[a] - max[a]).max(0);
+    gap(0).max(gap(1)).max(gap(2))
 }
 
-/// How far, in chunks, the farthest part of `b` lies from the box of `a` on
-/// the axis where it is farthest: no part of `b` is [`Sight::sure_within`] or
-/// more from the camera's node `a` exactly when this is less than it.
-pub fn reach_chunks(a: NodeKey, b: NodeKey) -> i32 {
-    let (ao, bo) = (a.chunk_origin(), b.chunk_origin());
-    let (ae, be) = (a.extent_chunks(), b.extent_chunks());
-    // The farthest a chunk of `b` (by its far edge) stands outside `a`'s
-    // span on one axis.
-    let far = |a0: i32, a1: i32, b0: i32, b1: i32| (b1 - a1).max(a0 - b0).max(0);
-    far(ao.x, ao.x + ae, bo.x, bo.x + be)
-        .max(far(ao.y, ao.y + ae, bo.y, bo.y + be))
-        .max(far(ao.z, ao.z + ae, bo.z, bo.z + be))
+/// **Whether `node` may be seen through `wall` and not be known of**
+/// ([`Sight::walls`]), for a search from the box `from`: whether some of it
+/// lies at least as far out as the wall on every axis the wall is off that
+/// box on. A line of sight never turns back on an axis, so what is
+/// not behind any wall the search has told for sure
+/// (`what_a_wall_hides_lies_behind_it`).
+pub fn may_lie_behind(from: ChunkBox, wall: NodeKey, node: NodeKey) -> bool {
+    let (w, n) = (node_box(wall), node_box(node));
+    (0..3)
+        .all(|a| (w.0[a] < from.1[a] || n.1[a] > w.0[a]) && (w.1[a] > from.0[a] || n.0[a] < w.1[a]))
+}
+
+/// How far, in chunks, the farthest part of `node` lies from the box `from` on
+/// the axis where it is farthest: no part of it is [`Sight::sure_within`] or
+/// more from where the search started exactly when this is less than it.
+pub fn reach_chunks(from: ChunkBox, node: NodeKey) -> i32 {
+    let (min, max) = node_box(node);
+    // The farthest a chunk of the node (by its far edge) stands outside the
+    // box's span on one axis.
+    let far = |a: usize| (max[a] - from.1[a]).max(from.0[a] - min[a]).max(0);
+    far(0).max(far(1)).max(far(2))
 }
 
 /// Every node in `nodes` a line of sight from anywhere in `camera`'s node could
 /// reach: [`search`]'s [`Sight::nodes`].
-pub fn visible_nodes(
+pub fn visible_nodes<S: BuildHasher>(
     camera: ChunkCoord,
-    nodes: &HashSet<NodeKey>,
+    nodes: &HashSet<NodeKey, S>,
     links: impl Fn(NodeKey) -> Option<NodeLinks>,
-) -> HashSet<NodeKey> {
-    search(camera, nodes, links).nodes
+) -> NodeSet {
+    search(&[camera], nodes, links, |_| false).nodes
 }
 
-/// Every node in `nodes` a line of sight from anywhere in `camera`'s node could
+/// Every node in `nodes` a line of sight from anywhere in `cameras`' nodes could
 /// reach, and whether one could reach the sky ([`Sight::open_to_sky`]).
 ///
 /// `links(node)` is what joins what inside each of a node's sub-blocks; `None`
@@ -420,104 +497,186 @@ pub fn visible_nodes(
 /// not searched through, which is what lets a caller generate outward along
 /// what can be seen instead of generating everything.
 ///
+/// **`sky(node)` is whether a node nothing is known about is empty air for
+/// certain** (`WorldSnapshot::is_known_sky`). Such a node is no wall: it is
+/// searched through at once, and reported ([`Sight::sky`]). Without it the
+/// search crossed the sky a node per search, each waiting for a mesh worker
+/// to say that a node of air has no mesh: some fifty searches from a first
+/// frame to the rings' edge, and the ground a fast flight came by was asked
+/// for after it was needed (2026-12-16). A caller with no world says `false`.
+///
 /// The search starts from **every** sub-block of the camera's node, not only
 /// the one the camera is in, so the result holds for any position in that
 /// node and only needs working out again when the camera changes node.
-pub fn search(
-    camera: ChunkCoord,
-    nodes: &HashSet<NodeKey>,
+///
+/// **And from every chunk of `cameras`** (2026-12-16): the camera's own, the
+/// first, and the ones it may be in before another search has answered. A
+/// search takes longer than a fast camera stays in a chunk, so an answer for
+/// one chunk alone was out of date when it came: at 125 blocks a second it
+/// held for one frame in six. One that holds for the next few chunks as well
+/// costs the nodes seen from there and not from here -- which the camera is
+/// about to see. Every line of sight from each is one of the paths followed,
+/// as from one; starting in more places only leaves more out that a path may
+/// not turn back on, so nothing is lost by merging them. Those outside the
+/// region are left out ([`Sight::holds_for`]).
+pub fn search<S: BuildHasher>(
+    cameras: &[ChunkCoord],
+    nodes: &HashSet<NodeKey, S>,
     links: impl Fn(NodeKey) -> Option<NodeLinks>,
+    sky: impl Fn(NodeKey) -> bool,
 ) -> Sight {
-    let mut visible = HashSet::new();
-    let start = (0..=MAX_LEVEL)
-        .map(|level| NodeKey::containing(camera, level))
-        .find(|n| nodes.contains(n));
+    let camera = *cameras.first().expect("a search from no chunk");
+    let start_of = |c: ChunkCoord| {
+        (0..=MAX_LEVEL)
+            .map(|level| NodeKey::containing(c, level))
+            .find(|n| nodes.contains(n))
+    };
+    let mut starts: Vec<NodeKey> = Vec::new();
+    let mut holds_for = vec![camera];
+    let mut from: Option<ChunkBox> = None;
+    if start_of(camera).is_some() {
+        holds_for.clear();
+        for &c in cameras {
+            let Some(start) = start_of(c) else { continue };
+            holds_for.push(c);
+            if starts.contains(&start) {
+                continue;
+            }
+            starts.push(start);
+            let b = node_box(start);
+            from = Some(from.map_or(b, |f| {
+                (
+                    [0, 1, 2].map(|a| f.0[a].min(b.0[a])),
+                    [0, 1, 2].map(|a| f.1[a].max(b.1[a])),
+                )
+            }));
+        }
+    }
     if nodes.is_empty() {
         return Sight {
-            nodes: visible,
+            nodes: NodeSet::default(),
+            holds_for,
             open_to_sky: true,
             sure_within: Some(0),
-            camera_node: None,
+            sky: Vec::new(),
+            walls: Vec::new(),
+            from,
         };
     }
-    // From outside the region the camera is already under the sky.
-    let mut open_to_sky = start.is_none();
+    // From outside the region the camera is already under the sky...
+    let outside = starts.is_empty();
+    let mut open_to_sky = outside;
     // ...and nothing is sure, as no path's distance from it is known.
-    let mut sure_within = start.is_none().then_some(0);
-    let index = Index::new(nodes, start.is_none());
+    let mut sure_within = outside.then_some(0);
+    let mut index = Index::new(nodes, outside);
     let subs = GRAIN * GRAIN * GRAIN;
-    let known: Vec<Option<NodeLinks>> = index
-        .nodes
-        .iter()
-        .map(|&n| links(n).or_else(|| stand_in(n, &links)))
-        .collect();
+    // What to search each node through, worked out when the search first
+    // comes by it: it comes by a part of them, and a node nothing is known
+    // about takes a dozen lookups.
+    let mut known: Vec<Option<Option<NodeLinks>>> = vec![None; index.nodes.len()];
+    let (mut in_sky, mut walls) = (Vec::new(), Vec::new());
+    let mut inside_of = |n: u32, node: NodeKey| {
+        *known[n as usize].get_or_insert_with(|| {
+            links(node).or_else(|| {
+                if sky(node) {
+                    in_sky.push(node);
+                    return Some(OPEN);
+                }
+                let before = stand_in(node, &links);
+                if before.is_none() {
+                    walls.push(node);
+                }
+                before
+            })
+        })
+    };
     let mut seen = vec![false; index.nodes.len()];
     // For each (node, sub-block, face entered by): the directions taken to get
-    // there, kept as the intersection over every path that has arrived.
-    // `NONE_YET` is a value no set of six directions can be.
+    // there, kept as the intersection over every path that has arrived, and
+    // what of it has been followed on from there. `NONE_YET` is a value no
+    // set of six directions can be.
     const NONE_YET: u8 = 0xFF;
-    let mut arrived = vec![NONE_YET; index.nodes.len() * subs * 6];
-    let mut queue: VecDeque<(u32, usize, Face, u8)> = VecDeque::new();
+    let mut arrived = vec![NONE_YET; index.nodes.len() * subs * FACES.len()];
+    let mut followed = vec![NONE_YET; arrived.len()];
+    let mut queue: VecDeque<(u32, u8, Face)> = VecDeque::new();
     let bit = |f: Face| 1u8 << f as u8;
+    let slot = |n: u32, sub: usize, by: Face| (n as usize * subs + sub) * FACES.len() + by as usize;
+    // A path has come to sub-block `sub` of node `n` through its face `by`,
+    // having taken the directions `taken`: to be followed, unless an earlier
+    // one forbids no more than it does.
+    let arrive = |arrived: &mut Vec<u8>,
+                  queue: &mut VecDeque<(u32, u8, Face)>,
+                  (n, sub, by, taken): (u32, usize, Face, u8)| {
+        let before = &mut arrived[slot(n, sub, by)];
+        let merged = match *before {
+            NONE_YET => taken,
+            before => before & taken,
+        };
+        if merged != *before {
+            *before = merged;
+            queue.push_back((n, sub as u8, by));
+        }
+    };
 
-    match start {
-        Some(start) => {
-            let start_n = index.of[&start];
-            seen[start_n as usize] = true;
-            for sub in 0..subs {
-                for face in FACES {
-                    for (n, s) in index.neighbours(start_n, sub, face) {
-                        queue.push_back((n, s, opposite(face), bit(face)));
-                    }
+    for start in &starts {
+        let start_n = index.of[start];
+        seen[start_n as usize] = true;
+        // Not searched through from here -- the camera may be anywhere in
+        // it -- but it is seen, so it is told with the rest.
+        inside_of(start_n, *start);
+        for sub in 0..subs {
+            for face in FACES {
+                for (n, s) in index.neighbours(start_n, sub, face) {
+                    let path = (n, s, opposite(face), bit(face));
+                    arrive(&mut arrived, &mut queue, path);
                 }
             }
         }
-        // **A camera outside the region altogether.** A line of sight from
-        // there enters through an outer face on the camera's side of it, moving
-        // inward; which other ways it is moving is unknown, so only inward is
-        // taken. Every such face is a place to start.
-        None => {
-            for (n, node) in index.nodes.iter().enumerate() {
-                let origin = node.chunk_origin();
-                let extent = node.extent_chunks();
-                let o = [origin.x, origin.y, origin.z];
-                let c = [camera.x, camera.y, camera.z];
-                for sub in 0..subs {
-                    for face in FACES {
-                        if !index.neighbours(n as u32, sub, face).is_empty() {
-                            continue;
-                        }
-                        let d = step_of(face);
-                        let k = (0..3).find(|&k| d[k] != 0).expect("an axis");
-                        let facing_camera = if d[k] > 0 {
-                            c[k] >= o[k] + extent
-                        } else {
-                            c[k] < o[k]
-                        };
-                        if facing_camera {
-                            queue.push_back((n as u32, sub, face, bit(opposite(face))));
-                        }
+    }
+    // **A camera outside the region altogether.** A line of sight from
+    // there enters through an outer face on the camera's side of it, moving
+    // inward; which other ways it is moving is unknown, so only inward is
+    // taken. Every such face is a place to start.
+    if outside {
+        for n in 0..index.nodes.len() {
+            let (min, max) = node_box(index.nodes[n]);
+            let c = [camera.x, camera.y, camera.z];
+            for sub in 0..subs {
+                for face in FACES {
+                    if !index.neighbours(n as u32, sub, face).is_empty() {
+                        continue;
+                    }
+                    let d = step_of(face);
+                    let k = (0..3).find(|&k| d[k] != 0).expect("an axis");
+                    let facing_camera = if d[k] > 0 {
+                        c[k] >= max[k]
+                    } else {
+                        c[k] < min[k]
+                    };
+                    if facing_camera {
+                        let path = (n as u32, sub, face, bit(opposite(face)));
+                        arrive(&mut arrived, &mut queue, path);
                     }
                 }
             }
         }
     }
 
-    while let Some((n, sub, entered_by, taken)) = queue.pop_front() {
+    while let Some((n, sub, entered_by)) = queue.pop_front() {
+        let sub = usize::from(sub);
+        let at = slot(n, sub, entered_by);
+        let taken = arrived[at];
+        if followed[at] == taken {
+            continue; // Followed since it was queued.
+        }
+        followed[at] = taken;
         seen[n as usize] = true;
-        let slot = &mut arrived[(n as usize * subs + sub) * 6 + entered_by as usize];
-        let taken = match *slot {
-            // Nothing new: an earlier path already forbids no more than this.
-            before if before != NONE_YET && before & !taken == 0 => continue,
-            before if before != NONE_YET => before & taken,
-            _ => taken,
-        };
-        *slot = taken;
-        let Some(inside) = known[n as usize] else {
+        let node = index.nodes[n as usize];
+        let Some(inside) = inside_of(n, node) else {
             // Nothing is known of it: it may be open air, and what lies
             // behind it may be seen.
             open_to_sky = true;
-            let gap = start.map_or(0, |s| gap_chunks(s, index.nodes[n as usize]));
+            let gap = from.map_or(0, |f| gap_chunks(f, node));
             sure_within = Some(sure_within.map_or(gap, |g: i32| g.min(gap)));
             continue;
         };
@@ -526,24 +685,32 @@ pub fn search(
                 continue;
             }
             let next = index.neighbours(n, sub, out);
-            if next.is_empty() && out != Face::NegY && index.leaves_region(n, sub, out) {
+            if !open_to_sky
+                && next.is_empty()
+                && out != Face::NegY
+                && index.leaves_region(n, sub, out)
+            {
                 open_to_sky = true;
             }
             for (m, s) in next {
-                queue.push_back((m, s, opposite(out), taken | bit(out)));
+                let path = (m, s, opposite(out), taken | bit(out));
+                arrive(&mut arrived, &mut queue, path);
             }
         }
     }
-    for (i, was) in seen.into_iter().enumerate() {
-        if was {
-            visible.insert(index.nodes[i]);
-        }
-    }
+    let visible = seen
+        .into_iter()
+        .zip(&index.nodes)
+        .filter_map(|(was, &n)| was.then_some(n))
+        .collect();
     Sight {
         nodes: visible,
+        holds_for,
         open_to_sky,
         sure_within,
-        camera_node: start,
+        sky: in_sky,
+        walls,
+        from,
     }
 }
 
@@ -816,29 +983,307 @@ mod tests {
         for wall in [3, 5] {
             // Only the row's own nodes are known: no ancestor stands in.
             let links = |n: NodeKey| (n.level == 0 && n.pos[0] < wall).then_some(OPEN);
-            let sight = search(camera, &row, links);
-            assert_eq!(sight.camera_node, Some(NodeKey::new(0, [0, 0, 0])));
+            let sight = search(&[camera], &row, links, |_| false);
+            assert_eq!(sight.from, Some(([0, 0, 0], [1, 1, 1])));
             // The wall is `wall - 1` chunks clear of the camera's node.
             assert_eq!(sight.sure_within, Some(wall - 1), "wall at {wall}");
             assert!(sight.nodes.contains(&NodeKey::new(0, [wall, 0, 0])));
             assert!(!sight.nodes.contains(&NodeKey::new(0, [wall + 1, 0, 0])));
         }
-        let all_known = search(camera, &row, |n: NodeKey| (n.level == 0).then_some(OPEN));
+        let all_known = search(
+            &[camera],
+            &row,
+            |n: NodeKey| (n.level == 0).then_some(OPEN),
+            |_| false,
+        );
         assert_eq!(all_known.sure_within, None);
         // Two unknown nodes, either side: it is sure only out to the nearer.
         let both: HashSet<NodeKey> = (-8..8).map(|x| NodeKey::new(0, [x, 0, 0])).collect();
         let links = |n: NodeKey| (n.level == 0 && (-6..3).contains(&n.pos[0])).then_some(OPEN);
-        assert_eq!(search(camera, &both, links).sure_within, Some(2));
-        let outside = search(ChunkCoord::new(0, 50, 0), &row, |_| Some(OPEN));
-        assert_eq!((outside.camera_node, outside.sure_within), (None, Some(0)));
+        let between = search(&[camera], &both, links, |_| false);
+        assert_eq!(between.sure_within, Some(2));
+        let outside = search(
+            &[ChunkCoord::new(0, 50, 0)],
+            &row,
+            |_| Some(OPEN),
+            |_| false,
+        );
+        assert_eq!((outside.from, outside.sure_within), (None, Some(0)));
         // The measures: a node two chunks out reaches 2, the wall 3 chunks out
         // is 2 clear -- so it is not sure of a node as far out as the wall.
-        let c = NodeKey::new(0, [0, 0, 0]);
+        let c = node_box(NodeKey::new(0, [0, 0, 0]));
         assert_eq!(gap_chunks(c, NodeKey::new(0, [3, 0, 0])), 2);
         assert_eq!(reach_chunks(c, NodeKey::new(0, [2, 0, 0])), 2);
         assert_eq!(reach_chunks(c, NodeKey::new(1, [1, 0, 0])), 3);
         assert_eq!(gap_chunks(c, NodeKey::new(0, [-1, 0, 0])), 0);
-        assert_eq!(reach_chunks(c, c), 0);
+        assert_eq!(reach_chunks(c, NodeKey::new(0, [0, 0, 0])), 0);
+    }
+
+    /// **The search goes through known sky at once**, to the ground it lies
+    /// on, with no link of anything known: every node of air is told as sky
+    /// and every one of ground as unknown -- those are what is left to mesh,
+    /// and walls still. Not told that it is sky, it stops at the first node.
+    #[test]
+    fn a_search_goes_through_known_sky_to_the_ground_under_it() {
+        // Six columns of four nodes; the ground is in the lowest of each,
+        // and in the one over it in the fourth column: a hill.
+        let ground = |n: NodeKey| n.pos[1] == 0 || (n.pos[0] == 3 && n.pos[1] == 1);
+        let nodes: HashSet<NodeKey> = (0..6)
+            .flat_map(|x| (0..4).map(move |y| NodeKey::new(0, [x, y, 0])))
+            .collect();
+        let camera = ChunkCoord::new(0, 2, 0);
+        let nothing = |_: NodeKey| None;
+        let sight = search(&[camera], &nodes, nothing, |n| !ground(n));
+        let told = |v: &[NodeKey]| v.iter().copied().collect::<HashSet<_>>();
+        let seen = |n: &NodeKey| *n != NodeKey::new(0, [3, 0, 0]);
+        assert_eq!(
+            sight.nodes,
+            nodes.iter().copied().filter(seen).collect(),
+            "all but the node inside the hill"
+        );
+        let (sky, unknown) = (told(&sight.sky), told(&sight.walls));
+        assert_eq!(
+            (sky.len(), unknown.len()),
+            (sight.sky.len(), sight.walls.len())
+        );
+        assert!(sky.iter().all(|&n| !ground(n)) && unknown.iter().all(|&n| ground(n)));
+        assert_eq!(
+            sky.union(&unknown).copied().collect::<NodeSet>(),
+            sight.nodes
+        );
+        // The camera's node looks down on ground it knows nothing of.
+        assert_eq!(sight.sure_within, Some(1));
+
+        let blind = search(&[camera], &nodes, nothing, |_| false);
+        assert_eq!(
+            blind.nodes.len(),
+            4,
+            "the camera's node and the three beside it"
+        );
+        assert!(blind.sky.is_empty());
+        // What is known by its links is neither.
+        let known = search(
+            &[camera],
+            &nodes,
+            |n| (!ground(n)).then_some(OPEN),
+            |_| true,
+        );
+        assert!(
+            known.sky.iter().all(|&n| ground(n)),
+            "asked of a node with links"
+        );
+    }
+
+    /// Nodes of two levels, fine ones beside a coarse slab, each closed or
+    /// open by chance -- what the searches below are tried on.
+    fn rooms(chance: &mut impl FnMut(u64) -> bool) -> HashMap<NodeKey, NodeLinks> {
+        let mut nodes = std::collections::BTreeSet::new();
+        for (x, y, z) in (0..64).map(|i| (i % 8 - 4, i / 32 - 1, i / 8 % 4 - 2)) {
+            nodes.insert(NodeKey::new(0, [x, y, z]));
+        }
+        for (x, z) in (0..8).map(|i| (i % 4 - 2, i / 4 + 1)) {
+            nodes.insert(NodeKey::new(1, [x, 0, z]));
+            nodes.insert(NodeKey::new(1, [x, -1, z]));
+        }
+        let closed = [FaceLinks::NONE; GRAIN * GRAIN * GRAIN];
+        nodes
+            .into_iter()
+            .map(|n| (n, if chance(3) { closed } else { OPEN }))
+            .collect()
+    }
+
+    /// A chance of one in `in_`, the same on every run.
+    fn chances(mut seed: u64) -> impl FnMut(u64) -> bool {
+        move |in_: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33).is_multiple_of(in_)
+        }
+    }
+
+    /// **What lies across a sub-block's face is what holds the block beyond
+    /// it** ([`Index::neighbours`]): the sub-block of the node of the same
+    /// level there, or of the one coarser, that holds the block beyond the
+    /// middle of the face -- and, from outside the region, where there is
+    /// neither, the finer ones that hold a block beyond each quarter of it.
+    /// Asked twice, the second time of what was kept of the first.
+    #[test]
+    fn what_lies_across_a_face_is_what_holds_the_block_beyond_it() {
+        let nodes: HashSet<NodeKey> = rooms(&mut chances(3)).into_keys().collect();
+        // The sub-block of the node of `level` that holds block `p`.
+        let holding = |p: [i32; 3], level: u32| {
+            let n = NodeKey::containing(ChunkCoord::from_block(p[0], p[1], p[2]), level);
+            let (o, size) = (n.world_origin(), 8 << level);
+            nodes.contains(&n).then(|| {
+                (
+                    n,
+                    sub_at([0, 1, 2].map(|k| ((p[k] - o[k]) / size) as usize)),
+                )
+            })
+        };
+        let mut kinds = [0; 4];
+        for finer in [false, true] {
+            let mut index = Index::new(&nodes, finer);
+            for n in 0..index.nodes.len() as u32 {
+                for (sub, face) in (0..8).flat_map(|s| FACES.map(|f| (s, f))) {
+                    let node = index.nodes[n as usize];
+                    let d = step_of(face);
+                    let beyond = |along| index.beyond(node, place_of(sub), d, along);
+                    let same = holding(beyond([2, 2]), node.level);
+                    let coarser = || holding(beyond([2, 2]), node.level + 1);
+                    let mut expected: Vec<(NodeKey, usize)> =
+                        same.or_else(coarser).into_iter().collect();
+                    if finer && expected.is_empty() && node.level > 0 {
+                        for along in [[1, 1], [3, 1], [1, 3], [3, 3]] {
+                            let found = holding(beyond(along), node.level - 1);
+                            expected.extend(found.filter(|f| !expected.contains(f)));
+                        }
+                    }
+                    for _ in 0..2 {
+                        let found: Vec<(NodeKey, usize)> = index
+                            .neighbours(n, sub, face)
+                            .into_iter()
+                            .map(|(m, s)| (index.nodes[m as usize], s))
+                            .collect();
+                        assert_eq!(found, expected, "{node:?} {sub} {face:?}");
+                    }
+                    kinds[match expected.first() {
+                        None => 0,
+                        Some((m, _)) if m.level == node.level => 1,
+                        Some((m, _)) if m.level > node.level => 2,
+                        Some(_) => 3,
+                    }] += 1;
+                }
+            }
+        }
+        assert!(kinds.iter().all(|&k| k > 10), "{kinds:?} of each kind");
+    }
+
+    /// **A search from several chunks holds for each of them**
+    /// ([`Sight::holds_for`]): it sees all that a search from any one of them
+    /// sees, is sure of nothing that one is not, finds the sky where one of
+    /// them does -- and little more than all of them together. A chunk
+    /// outside the region is left out, and does not make the whole search
+    /// one from outside; the camera's own outside does.
+    #[test]
+    fn a_search_from_several_chunks_holds_for_each_of_them() {
+        let mut chance = chances(11);
+        let (mut several, mut together, mut one) = (0, 0, 0);
+        for _ in 0..60 {
+            let links = rooms(&mut chance);
+            let nodes: HashSet<NodeKey> = links.keys().copied().collect();
+            let mut unknown: Vec<NodeKey> = nodes.iter().copied().collect();
+            unknown.sort_unstable();
+            unknown.retain(|_| chance(8));
+            let some = |n: NodeKey| links.get(&n).copied().filter(|_| !unknown.contains(&n));
+            let way: Vec<ChunkCoord> = (-2..2).map(|x| ChunkCoord::new(x, 0, 0)).collect();
+            let all = search(&way, &nodes, some, |_| false);
+            assert_eq!(all.holds_for, way);
+            assert_eq!(all.from, Some(([-2, 0, 0], [2, 1, 1])));
+            let mut union = HashSet::new();
+            for &c in &way {
+                let single = search(&[c], &nodes, some, |_| false);
+                assert!(single.nodes.iter().all(|n| all.nodes.contains(n)), "{c:?}");
+                assert!(all.open_to_sky || !single.open_to_sky);
+                // What it is sure is hidden, the one from here does not see.
+                for n in &single.nodes {
+                    let from = all.from.expect("inside");
+                    let near = all.sure_within.is_none_or(|w| reach_chunks(from, *n) < w);
+                    assert!(all.nodes.contains(n) || !near);
+                }
+                if c == way[0] {
+                    one += single.nodes.len();
+                }
+                union.extend(single.nodes);
+            }
+            several += all.nodes.len();
+            together += union.len();
+        }
+        assert!(several > one, "no more than from one chunk: {several}");
+        assert!(
+            several * 100 <= together * 105,
+            "{several} nodes, where {together} are seen from one of them"
+        );
+        // A chunk outside the region.
+        let links = rooms(&mut chance);
+        let nodes: HashSet<NodeKey> = links.keys().copied().collect();
+        let known = |n: NodeKey| links.get(&n).copied();
+        let (inside, out) = (ChunkCoord::new(0, 0, 0), ChunkCoord::new(0, 90, 0));
+        let alone = search(&[inside], &nodes, known, |_| false);
+        assert_eq!(search(&[inside, out], &nodes, known, |_| false), alone);
+        let outside = search(&[out, inside], &nodes, known, |_| false);
+        assert_eq!((outside.from, outside.holds_for), (None, vec![out]));
+    }
+
+    /// **Only a node the search stopped at is a wall**: of a row of nodes
+    /// none has links of its own, the one whose parent is known (it split)
+    /// and the one whose child is (it merged) are gone through, and what
+    /// lies behind them is seen; the next, of which nothing is known, is the
+    /// wall, and nothing behind it is. The far hole grows by this
+    /// (`cubara`'s streamer): a flight always has nodes that split or merge,
+    /// and as walls they held it still however fast the meshes came
+    /// (2026-12-16).
+    #[test]
+    fn a_node_that_split_or_merged_is_no_wall() {
+        let camera = ChunkCoord::new(0, 0, 0);
+        let fine = |x: i32| NodeKey::new(0, [x, 0, 0]);
+        let coarse = |x: i32| NodeKey::new(1, [x, 0, 0]);
+        let (split, merged, wall) = (fine(1), coarse(1), coarse(2));
+        let row: HashSet<NodeKey> = [fine(0), split, merged, wall, coarse(3)].into();
+        let known = [fine(0), split.parent(), merged.children()[3]];
+        let links = |n: NodeKey| known.contains(&n).then_some(OPEN);
+        let sight = search(&[camera], &row, links, |_| false);
+        assert_eq!(sight.walls, [wall]);
+        let seen: NodeSet = [fine(0), split, merged, wall].into_iter().collect();
+        assert_eq!(sight.nodes, seen, "behind what split and what merged");
+        assert_eq!(sight.sure_within, Some(3));
+    }
+
+    /// **What a wall hides lies behind it** ([`may_lie_behind`]): in rooms of
+    /// nodes that join their faces by chance, some of them unknown, every
+    /// node seen once all of them are known and not before lies behind one of
+    /// the walls the search had stopped at. The other way about it is not
+    /// told of every node there is, or it would say nothing.
+    #[test]
+    fn what_a_wall_hides_lies_behind_it() {
+        let mut chance = chances(7);
+        let (mut came, mut behind, mut spared) = (0, 0, 0);
+        for _ in 0..60 {
+            let links = rooms(&mut chance);
+            let nodes: HashSet<NodeKey> = links.keys().copied().collect();
+            let camera = ChunkCoord::new(0, 0, 0);
+            let start = NodeKey::containing(camera, 0);
+            let unknown: HashSet<NodeKey> = links
+                .keys()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .filter(|&n| n != start && chance(6))
+                .collect();
+            let all = |n: NodeKey| links.get(&n).copied();
+            let some = |n: NodeKey| all(n).filter(|_| !unknown.contains(&n));
+            let (before, after) = (
+                search(&[camera], &nodes, some, |_| false),
+                search(&[camera], &nodes, all, |_| false),
+            );
+            let hid = |n: NodeKey| {
+                let walls = &before.walls;
+                walls.iter().any(|&w| may_lie_behind(node_box(start), w, n))
+            };
+            for &n in after.nodes.difference(&before.nodes) {
+                assert!(hid(n), "{n:?} came from behind none of {:?}", before.walls);
+                came += 1;
+            }
+            let unseen = nodes.iter().copied().filter(|n| !before.nodes.contains(n));
+            let (b, s): (Vec<NodeKey>, Vec<NodeKey>) = unseen.partition(|&n| hid(n));
+            behind += b.len();
+            spared += s.len();
+        }
+        assert!(
+            came > 100 && spared > 100,
+            "{came} came, {behind} behind, {spared} not"
+        );
     }
 
     /// A split node is open whatever its ancestor drew in its place: the
@@ -958,9 +1403,9 @@ mod tests {
 
         /// One search from `camera` on what is known now: what the streamer
         /// asks for the moment the camera is there.
-        fn search(&self, camera: ChunkCoord) -> HashSet<NodeKey> {
+        fn search(&self, camera: ChunkCoord) -> NodeSet {
             // The game's own vertical squash (`VERTICAL_LOD_SQUASH`).
-            let desired: HashSet<NodeKey> = desired_nodes_3d(camera, 2, self.schedule)
+            let desired: NodeSet = desired_nodes_3d(camera, 2, self.schedule)
                 .into_iter()
                 .collect();
             visible_nodes(camera, &desired, |n| self.links.get(&n).copied())
@@ -969,7 +1414,7 @@ mod tests {
         /// Search, generate what is seen and not known yet, and search again
         /// until nothing new is seen: what is drawn once the camera has
         /// stood still at `camera`.
-        fn settle(&mut self, camera: ChunkCoord) -> HashSet<NodeKey> {
+        fn settle(&mut self, camera: ChunkCoord) -> NodeSet {
             let blocks = TerrainBlocks::from_registry(self.registry);
             loop {
                 let seen = self.search(camera);
@@ -1228,7 +1673,7 @@ mod tests {
             .into_iter()
             .collect();
         assert!(nodes.contains(&NodeKey::containing(camera, 0)));
-        search(camera, &nodes, links).open_to_sky
+        search(&[camera], &nodes, links, |_| false).open_to_sky
     }
 
     const ROCK: NodeLinks = [FaceLinks::NONE; GRAIN * GRAIN * GRAIN];
@@ -1301,8 +1746,8 @@ mod tests {
             .into_iter()
             .collect();
         let outside = ChunkCoord::new(camera.x + 40, camera.y, camera.z);
-        assert!(search(outside, &nodes, |_| Some(ROCK)).open_to_sky);
-        assert!(search(camera, &HashSet::new(), |_| Some(ROCK)).open_to_sky);
+        assert!(search(&[outside], &nodes, |_| Some(ROCK), |_| false).open_to_sky);
+        assert!(search(&[camera], &HashSet::new(), |_| Some(ROCK), |_| false).open_to_sky);
     }
 
     /// A cavern spanning two levels of detail, with rock all round it, is
@@ -1334,7 +1779,12 @@ mod tests {
             open.iter().any(|n| n.level == 0) && open.iter().any(|n| n.level == 1),
             "the cavern is all one level, so this proves nothing"
         );
-        let sight = search(camera, &nodes, |n| Some(if near(n) { OPEN } else { ROCK }));
+        let sight = search(
+            &[camera],
+            &nodes,
+            |n| Some(if near(n) { OPEN } else { ROCK }),
+            |_| false,
+        );
         assert!(open.iter().all(|n| sight.nodes.contains(n)));
         assert!(!sight.open_to_sky, "a cavern walled in by rock");
     }
@@ -1398,7 +1848,13 @@ mod tests {
         }
         let sky = |world: &World, camera: ChunkCoord| {
             let scene = Scene::of(world, camera, &registry, 1, &[(0u32, 4)]);
-            search(camera, &scene.nodes, |n| scene.links.get(&n).copied()).open_to_sky
+            search(
+                &[camera],
+                &scene.nodes,
+                |n| scene.links.get(&n).copied(),
+                |_| false,
+            )
+            .open_to_sky
         };
         assert!(!sky(&world, room), "a room in solid rock sees no sky");
         // Standing on the ground above it.
