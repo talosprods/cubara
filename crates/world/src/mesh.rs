@@ -2580,6 +2580,34 @@ mod tests {
         assert!(water > 100, "only {water} cells of water beside a node");
     }
 
+    /// **A cell a face is shaded from is looked up once**, then read from the
+    /// node's memory (`NeighbourBlocks::seen`): up to eight faces round it ask
+    /// for the same cell. What is kept is what is answered, so a cell kept as
+    /// something else is answered as that, at every level.
+    #[test]
+    fn a_shaded_cell_is_looked_up_once() {
+        let registry = test_registry();
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let world = World::new().snapshot();
+        let top = world.surface_height(5, 5);
+        for level in 0..=3u32 {
+            let node = NodeKey::containing(ChunkCoord::from_block(5, top, 5), level);
+            let reads = NeighbourBlocks::new(&world, &registry, node, blocks);
+            // Beside the node's west side, on one of its own rows.
+            let g = [-1, 3, 7];
+            let first = reads.beside(g[0], g[1], g[2]);
+            let slot = reads.slot(g).expect("a face is shaded from it");
+            assert_eq!(reads.seen[slot].get(), Some(first), "level {level}");
+            let other = if first == Beside::Solid {
+                Beside::Open
+            } else {
+                Beside::Solid
+            };
+            reads.seen[slot].set(Some(other));
+            assert_eq!(reads.beside(g[0], g[1], g[2]), other, "level {level}");
+        }
+    }
+
     /// **Idle workers make the eye's regions** (decision 5, without a timer):
     /// told once, the pool's workers make every region of the list and go back to
     /// waiting, and none of them is made by a caller in place.
@@ -3553,6 +3581,37 @@ mod tests {
         pool.set_eye(ChunkCoord::new(21, 300, 0));
         go.store(true, Ordering::SeqCst);
         assert_eq!(all_of(&mut pool), [at(20), at(15), at(10), at(5), at(0)]);
+    }
+
+    /// **A moved eye puts the waiting jobs in order again**, after a worker
+    /// has put them in order for where it was: what is left is worked from
+    /// where the eye is now. (The test above moves the eye before any job is
+    /// taken, so it holds even if a move left the old order standing.)
+    #[test]
+    fn a_moved_eye_puts_the_waiting_jobs_in_order_again() {
+        use std::sync::atomic::Ordering;
+        let world = Arc::new(World::new().snapshot());
+        let registry = test_registry();
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let at = |x: i32| NodeKey::new(0, [x, 300, 0]);
+        let (mut pool, go) = pool_at_rest();
+        pool.set_eye(ChunkCoord::new(0, 300, 0));
+        let row = [at(0), at(20), at(5), at(15), at(10)];
+        pool.request_all(
+            &world,
+            &registry,
+            &zero_layer(),
+            row.map(|n| (n, None)),
+            blocks,
+        );
+        // Taken as the worker takes one, with the eye still at the row's start:
+        // the queue is in order for there now.
+        let first = pool.waiting.lock().take().map(|job| job.node);
+        assert_eq!(first, Some(at(0)));
+        pool.cancel([at(0)]);
+        pool.set_eye(ChunkCoord::new(21, 300, 0));
+        go.store(true, Ordering::SeqCst);
+        assert_eq!(all_of(&mut pool), [at(20), at(15), at(10), at(5)]);
     }
 
     /// Ground nothing is drawn of comes before what replaces a drawn node,

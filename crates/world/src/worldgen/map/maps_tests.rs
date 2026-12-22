@@ -475,6 +475,38 @@ fn a_tile_answers_only_inside_its_rectangle() {
     assert!(tile.get(16, 0).is_none() && tile.get(-1, 0).is_none() && tile.get(0, 100).is_none());
 }
 
+/// **A tile's area is the columns it answers for**, no more and no fewer:
+/// every corner of it has its ground, and the next column out on each side
+/// has none. A job's column memory is laid over that area
+/// (`WorldGen::remembering`): one column short and the last row is worked out
+/// again and again, one too many and a column is kept that the tile cannot
+/// give.
+#[test]
+fn a_tiles_area_is_the_columns_it_answers_for() {
+    let maps = Maps::new(1000);
+    for (min, max) in [
+        ([0, 0], [15, 15]),
+        ([-37, 100], [80, 131]),
+        ([-200, -9], [-185, 40]),
+    ] {
+        let tile = maps.tile(min, max);
+        let (lo, hi) = tile.area();
+        let within = lo[0] <= min[0] && lo[1] <= min[1] && max[0] <= hi[0] && max[1] <= hi[1];
+        assert!(within, "{min:?}..{max:?} is not in {lo:?}..{hi:?}");
+        for [x, z] in [lo, hi, [lo[0], hi[1]], [hi[0], lo[1]]] {
+            assert!(tile.get(x, z).is_some(), "({x}, {z}) of {lo:?}..{hi:?}");
+        }
+        for [x, z] in [
+            [lo[0] - 1, lo[1]],
+            [lo[0], lo[1] - 1],
+            [hi[0] + 1, hi[1]],
+            [hi[0], hi[1] + 1],
+        ] {
+            assert!(tile.get(x, z).is_none(), "({x}, {z}) beside {lo:?}..{hi:?}");
+        }
+    }
+}
+
 #[test]
 fn an_inland_sea_lies_where_the_rule_puts_one_in_the_maps_too() {
     // The cell of the first inland sea: its floor is below sea level and its rim is land.
