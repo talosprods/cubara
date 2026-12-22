@@ -25,6 +25,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, RwLock, Weak};
 
 use super::cache::{Cache, Lookup, MakerGuard, RegionKey, KEEP};
+use super::fits::{self, Fits};
 use super::ground::{fit_plane, Ground, GroundNode, Made, BOUND_LEVELS};
 use super::land::{LandField, LandSampler, NearSeas};
 use super::level::compute_window;
@@ -83,6 +84,8 @@ pub struct Maps {
     single_reads: AtomicU64,
     /// Views opened ([`view`](Maps::view)): each looks up the regions of its area.
     views_opened: AtomicU64,
+    /// Map level 3's fits the jobs share ([`tile`](Maps::tile)).
+    fits: Fits,
     /// The list the workers make regions from, and the level-3 region of the
     /// eye it was made for ([`follow`](Maps::follow)).
     current: RwLock<Option<(RegionKey, Arc<Wanted>)>>,
@@ -183,6 +186,7 @@ impl Maps {
             made_by_others: AtomicU64::new(0),
             single_reads: AtomicU64::new(0),
             views_opened: AtomicU64::new(0),
+            fits: Fits::new(fits::KEEP),
             current: RwLock::new(None),
             reach,
             lakes,
@@ -451,6 +455,22 @@ impl Maps {
             #[cfg(test)]
             exact_land: false,
         }
+    }
+
+    /// The ground of every column of `[min, max]` on map level 3: what
+    /// [`View::tile`] makes of the area, from the fits every job shares, so
+    /// that only the ones no job has made yet are made ([`fits`](super::fits)).
+    pub fn tile(&self, min: [i32; 2], max: [i32; 2]) -> Tile {
+        let ((i0, j0), (w, h)) = lattice_over(min, max);
+        let g = self.fits.over((i0, j0), (w, h), |min, max| {
+            self.view(3, min, max).tile(min, max).g
+        });
+        Tile { i0, j0, w, h, g }
+    }
+
+    /// The fits the jobs share: what a test counts the made ones by.
+    pub fn fits(&self) -> &Fits {
+        &self.fits
     }
 
     /// The ground at one column on map level 3, in 1/256 block above sea level.
@@ -1242,12 +1262,8 @@ impl View<'_> {
     /// [`ground`](Self::ground) at every column.
     pub fn tile(&self, min: [i32; 2], max: [i32; 2]) -> Tile {
         assert_eq!(self.level, 3, "a tile is of map level 3");
-        let (i0, j0) = (min[0].div_euclid(LATTICE), min[1].div_euclid(LATTICE));
-        let (i1, j1) = (
-            max[0].div_euclid(LATTICE) + 1,
-            max[1].div_euclid(LATTICE) + 1,
-        );
-        let (w, h) = ((i1 - i0 + 1) as usize, (j1 - j0 + 1) as usize);
+        let ((i0, j0), (w, h)) = lattice_over(min, max);
+        let (i1, j1) = (i0 + w as i32 - 1, j0 + h as i32 - 1);
         let mut g = Vec::with_capacity(w * h);
         if self.maps.steep.rock().is_some() {
             // The folds' corners, made once for the area.
@@ -1381,8 +1397,18 @@ fn mix(c: [i32; 4], u: i32, v: i32) -> i32 {
         >> 4) as i32
 }
 
+/// The lattice points a tile over `[min, max]` (blocks, inclusive) holds: its
+/// first, and how many each way -- the corners of every lattice cell the area
+/// touches.
+fn lattice_over(min: [i32; 2], max: [i32; 2]) -> ((i32, i32), (usize, usize)) {
+    let first = min.map(|v| v.div_euclid(LATTICE));
+    let last = max.map(|v| v.div_euclid(LATTICE) + 1);
+    let count = |k: usize| (last[k] - first[k] + 1) as usize;
+    ((first[0], first[1]), (count(0), count(1)))
+}
+
 /// The ground of an area of map level 3: the lattice, made once.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Tile {
     i0: i32,
     j0: i32,
@@ -1408,6 +1434,16 @@ impl Tile {
             z.div_euclid(LATTICE) - self.j0,
         );
         i >= 0 && j >= 0 && (i as usize) + 1 < self.w && (j as usize) + 1 < self.h
+    }
+
+    /// The columns the tile answers for, `(min, max)` in blocks, inclusive.
+    pub fn area(&self) -> ([i32; 2], [i32; 2]) {
+        let first = [self.i0, self.j0];
+        let cells = [self.w as i32 - 1, self.h as i32 - 1];
+        (
+            first.map(|i| i * LATTICE),
+            [0, 1].map(|k| (first[k] + cells[k]) * LATTICE - 1),
+        )
     }
 
     /// Whether every column of `[min, max]` (inclusive) is inside the tile.
