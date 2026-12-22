@@ -5,15 +5,15 @@
 
 use std::sync::Arc;
 
-use super::ground::ground_in;
+use super::ground::{ground_in, lowest};
 use super::tests::cells_of;
-use super::walls::{Climb, WallPoint, Walls, A_SIDE, BANK, TERMS, THIN, TRUNK_AREA};
+use super::walls::{self, Climb, WallPoint, Walls, A_SIDE, BANK, TERMS, THIN, TRUNK_AREA};
 use super::*;
 use crate::worldgen::hydro::{Hydro, Near};
 use crate::worldgen::map::hashing::ASKED;
 use crate::worldgen::map::maps::Maps;
 use crate::worldgen::map::rock::Stack;
-use crate::worldgen::{WorldGen, CONTINENT_SEED_MIX};
+use crate::worldgen::{Cover, WorldGen, CONTINENT_SEED_MIX};
 
 /// The maps' seed of the test canyons. Its first cell, (0, -2), holds a narrow
 /// canyon across a range (range weight 0.87 under it) and a wide one on plain
@@ -21,18 +21,18 @@ use crate::worldgen::{WorldGen, CONTINENT_SEED_MIX};
 const SEED: u64 = 4000;
 
 /// One test canyon, in maps that have the canyons.
-struct Fixture {
-    maps: Arc<Maps>,
+pub(super) struct Fixture {
+    pub(super) maps: Arc<Maps>,
     plan: Arc<CellPlan>,
     k: usize,
 }
 
 impl Fixture {
-    fn canyon(&self) -> &Canyon {
+    pub(super) fn canyon(&self) -> &Canyon {
         &self.plan.canyons[self.k]
     }
 
-    fn walls(&self) -> Arc<Walls> {
+    pub(super) fn walls(&self) -> Arc<Walls> {
         self.maps.canyon_walls(&self.plan, self.k)
     }
 
@@ -42,17 +42,17 @@ impl Fixture {
     }
 
     /// The ground without the canyons, 1/256 block above the sea.
-    fn g(&self, x: i32, z: i32) -> i32 {
+    pub(super) fn g(&self, x: i32, z: i32) -> i32 {
         self.maps.ground(x, z)
     }
 
     /// The ground with them, for the column alone.
-    fn ground(&self, x: i32, z: i32) -> i32 {
+    pub(super) fn ground(&self, x: i32, z: i32) -> i32 {
         self.maps.canyon_ground(self.g(x, z), x, z)
     }
 
     /// The lifted land without the walls.
-    fn plateau(&self, x: i32, z: i32) -> i32 {
+    pub(super) fn plateau(&self, x: i32, z: i32) -> i32 {
         self.g(x, z) + self.canyon().lift_at(x, z)
     }
 
@@ -123,7 +123,7 @@ impl Fixture {
 
 /// The test canyon of `kind`: the narrow one lies across a range, the wide
 /// one on plain land.
-fn fixture(kind: Kind) -> Fixture {
+pub(super) fn fixture(kind: Kind) -> Fixture {
     let maps = Maps::with_canyons(SEED);
     let (ci, cj) = cells_of(&maps)[0];
     assert_eq!((ci, cj), (0, -2), "the test cell moved");
@@ -290,79 +290,6 @@ fn a_canyon_never_lowers_the_ground() {
 }
 
 #[test]
-fn lines_from_outside_keep_their_level() {
-    for kind in [Kind::Narrow, Kind::Wide] {
-        let f = fixture(kind);
-        let (walls, c) = (f.walls(), f.canyon());
-        let mut deep = 0;
-        for p in walls.pieces() {
-            for q in walls.points_of(p) {
-                let (x, z) = (q.x.floor() as i32, q.z.floor() as i32);
-                let lift = c.lift_at(x, z);
-                if lift == 0 {
-                    continue;
-                }
-                assert_eq!(
-                    f.ground(x, z),
-                    f.g(x, z),
-                    "{kind:?}: the line of node {:?} lifted at {x} {z}",
-                    p.node
-                );
-                deep += usize::from(lift >= c.lift / 2);
-            }
-        }
-        assert!(
-            deep > 500,
-            "{kind:?}: {deep} points deep in the lifted land"
-        );
-        // The trunk is among them, all along the stretch: the finest line lies
-        // within about 300 blocks of the stretch's (§12.21.2).
-        let trunk: Vec<WallPoint> = walls
-            .pieces()
-            .iter()
-            .filter(|p| p.trunk)
-            .flat_map(|p| walls.points_of(p).iter().copied())
-            .collect();
-        for s in &c.stretch {
-            let near = trunk
-                .iter()
-                .map(|q| ((q.x - s[0]).powi(2) + (q.z - s[1]).powi(2)).sqrt())
-                .fold(f64::MAX, f64::min);
-            assert!(
-                near <= 400.0,
-                "{kind:?}: the trunk {near:.0} from the stretch"
-            );
-        }
-        // Its floor is `F` across: nine tenths of it out on either side, the
-        // ground is the land's own.
-        let mut floor = 0;
-        for p in walls.pieces().iter().filter(|p| p.trunk) {
-            let pts = walls.points_of(p);
-            let (a, b) = (pts[0], pts[pts.len() - 1]);
-            let len = ((b.x - a.x).powi(2) + (b.z - a.z).powi(2)).sqrt();
-            if len < 1.0 {
-                continue;
-            }
-            let (nx, nz) = (-(b.z - a.z) / len, (b.x - a.x) / len);
-            for q in pts {
-                for side in [-0.9, 0.9] {
-                    let (x, z) = (
-                        (q.x + nx * side * c.floor).floor() as i32,
-                        (q.z + nz * side * c.floor).floor() as i32,
-                    );
-                    if c.lift_at(x, z) < c.lift / 2 {
-                        continue;
-                    }
-                    assert_eq!(f.ground(x, z), f.g(x, z), "{kind:?}: {x} {z} off the floor");
-                    floor += 1;
-                }
-            }
-        }
-        assert!(floor > 200, "{kind:?}: {floor} columns of the floor");
-    }
-}
-
-#[test]
 fn a_rivers_drawn_channel_lies_on_its_floor() {
     // A piece keeps every `THIN`th point of its drawn line, and its floor is
     // the channel's half width and `BANK` out: the river drawn in blocks
@@ -385,6 +312,7 @@ fn a_rivers_drawn_channel_lies_on_its_floor() {
         let (lo, hi) = c.lifted_area();
         let (mut checked, mut deep) = (0usize, 0usize);
         let (mut drawn, mut astray, mut farthest) = (0usize, 0usize, 0.0f64);
+        let (mut lifted_beside, mut lower_beside) = (0usize, 0usize);
         for tz in (lo[1]..=hi[1]).step_by(2048) {
             for tx in (lo[0]..=hi[0]).step_by(2048) {
                 let (a, b) = (f64::from(tx), f64::from(tz));
@@ -405,11 +333,20 @@ fn a_rivers_drawn_channel_lies_on_its_floor() {
                             if lift == 0 {
                                 continue;
                             }
-                            assert_eq!(
-                                f.ground(x, z),
-                                f.g(x, z),
-                                "{kind:?}: {x} {z} beside its river"
-                            );
+                            // Its own floor: the land lifted by its `u` there.
+                            let u = walls.near(i, f64::from(x), f64::from(z)).u;
+                            let own = f.g(x, z) + u.floor() as i32;
+                            let ground = f.ground(x, z);
+                            if walls.pieces()[i as usize].umax > 0.0 {
+                                // Beside a lifted line another line's floor may
+                                // lie lower where the two meet, between the
+                                // points bound 4 holds at.
+                                assert!(ground <= own, "{kind:?}: {x} {z} over its river");
+                                lifted_beside += 1;
+                                lower_beside += usize::from(ground < own);
+                                continue;
+                            }
+                            assert_eq!(ground, own, "{kind:?}: {x} {z} beside its river");
                             checked += 1;
                             deep += usize::from(lift >= c.lift / 2);
                         }
@@ -417,9 +354,16 @@ fn a_rivers_drawn_channel_lies_on_its_floor() {
                 }
             }
         }
+        eprintln!(
+            "{kind:?}: {lifted_beside} columns beside a lifted line, {lower_beside} of them lower"
+        );
         assert!(
             deep > 5_000,
             "{kind:?}: {checked} columns checked, {deep} deep"
+        );
+        assert!(
+            lower_beside * 50 <= lifted_beside,
+            "{kind:?}: {lower_beside} of {lifted_beside} columns beside a lifted line lower"
         );
         assert!(
             farthest <= 1.5 && astray * 50 <= drawn,
@@ -487,6 +431,7 @@ fn a_plain_wall_rises_s_a_block() {
                 z,
                 l: f64::from(l * 256),
                 f: 12.0,
+                u: 0.0,
             })
             .collect()
     };
@@ -938,7 +883,7 @@ fn a_square_reads_its_middle_where_its_corners_differ() {
     // own ground. Without the middle's winner the column would stand on the
     // other two's walls.
     let steep = 10.0;
-    let point = |x: f64, z: f64, l: f64, f: f64| WallPoint { x, z, l, f };
+    let point = |x: f64, z: f64, l: f64, f: f64| WallPoint { x, z, l, f, u: 0.0 };
     let walls = Walls::of_lines(
         steep,
         vec![
@@ -996,6 +941,7 @@ fn a_tie_goes_to_the_lower_index() {
         z,
         l: 0.0,
         f: 2.0,
+        u: 0.0,
     };
     let walls = Walls::of_lines(
         3.0,
@@ -1035,11 +981,58 @@ fn a_tie_goes_to_the_lower_index() {
 }
 
 #[test]
+fn a_tie_with_the_land_wears_the_lands_cover() {
+    // A line on the ground at z = 0, its floor a block either way, its wall
+    // at (50, 5) four blocks beyond it: 3,072 over the land at `s` 3. A
+    // second line, lifted by as much, runs through that column on its floor.
+    // Where the lowest term is a wall and the lifted land, or another line's
+    // floor, stands at the same height, the column stands on the land: it
+    // wears the land's cover (§12.21.2), whichever comes first.
+    const G0: i32 = 64 * 256;
+    let line = |z: f64, u: f64| {
+        (0..=10)
+            .map(|k| WallPoint {
+                x: 10.0 * f64::from(k),
+                z,
+                l: f64::from(G0),
+                f: 1.0,
+                u,
+            })
+            .collect::<Vec<_>>()
+    };
+    let walls = Walls::of_lines(
+        3.0,
+        vec![line(0.0, 0.0), line(5.0, 3_072.0)],
+        1_000.0,
+        ([-256, -256], [256, 256]),
+    );
+    let wall = G0 + 3_072;
+    assert_eq!(walls.term_of(0, G0, 50, 5, 0), (wall, false), "the wall");
+    assert_eq!(walls.term_of(1, G0, 50, 5, 0), (wall, true), "the floor");
+    let cover = walls.cover(wall, 0);
+    assert_ne!(cover, Cover::Land);
+    assert_eq!(lowest(&walls, &[0], G0, wall + 1, 50, 5, 0), (wall, cover));
+    assert_eq!(
+        lowest(&walls, &[0], G0, wall, 50, 5, 0),
+        (wall, Cover::Land)
+    );
+    for wins in [[0, 1], [1, 0]] {
+        assert_eq!(
+            lowest(&walls, &wins, G0, i32::MAX, 50, 5, 0),
+            (wall, Cover::Land),
+            "{wins:?}"
+        );
+    }
+}
+
+#[test]
 fn a_squares_class_holds_for_every_column() {
-    // Winding lines of every steepness and floor, and every square near them
-    // whose four corners have one winner: where its class says floor, every
-    // column of the square is on that winner's floor; where it says lifted
-    // land under `low`, no column is, and no column's wall stands under `low`.
+    // Winding lines of every steepness and floor, every third one lifted (a
+    // side canyon's), and every square near them whose four corners have one
+    // winner: where its class says floor, every column of the square is on
+    // that winner's floor and the winner keeps its level there (the land's
+    // own ground); where it says lifted land under `low`, no column is on the
+    // floor, and no column's wall stands under `low`.
     use super::ground::{class, square_class, WIN};
     let mut seen = [0usize; 3];
     for seed in 0..48u64 {
@@ -1056,11 +1049,17 @@ fn a_squares_class_holds_for_every_column() {
         let (mut dx, mut dz) = (2.0 * r(3) - 1.0, 2.0 * r(4) - 1.0);
         let mut pts = Vec::new();
         for k in 0..14 {
+            let u = if seed % 3 == 2 {
+                256.0 * (20.0 * r(130 + k)).floor()
+            } else {
+                0.0
+            };
             pts.push(WallPoint {
                 x,
                 z,
-                l: 256.0 * 40.0 * r(10 + k),
+                l: 256.0 * 40.0 * r(10 + k) + u,
                 f: f * (0.5 + r(40 + k)),
+                u,
             });
             // Each step turns by a random push across: a winding line.
             let (ax, az) = (
@@ -1083,6 +1082,7 @@ fn a_squares_class_holds_for_every_column() {
                     z: oz + z,
                     l: 0.0,
                     f,
+                    u: 0.0,
                 })
                 .to_vec();
         }
@@ -1124,7 +1124,10 @@ fn a_squares_class_holds_for_every_column() {
                     for x in x0..x0 + WIN {
                         let n = walls.near(w, f64::from(x), f64::from(z));
                         match k {
-                            class::FLOOR => assert!(n.d <= n.f, "{seed}: {x} {z} off the floor"),
+                            class::FLOOR => {
+                                assert!(n.d <= n.f, "{seed}: {x} {z} off the floor");
+                                assert_eq!(n.u, 0.0, "{seed}: {x} {z} on a lifted floor");
+                            }
                             class::LIFTED => {
                                 assert!(n.d > n.f, "{seed}: {x} {z} on the floor");
                                 let t = walls.tilt(x, z);
@@ -1146,9 +1149,10 @@ fn a_squares_class_holds_for_every_column() {
 #[test]
 fn the_record_is_the_rule_over_every_line() {
     // The rule of §12.21.2 worked out over every line of at least `A_SIDE`
-    // within a kilometre of the lifted land: no record, no reach, no lists, no
-    // winners. The record's ground is the same, but for the winners' rare
-    // steps (`a_walls_steps_are_the_walls_slope`).
+    // within a kilometre of the lifted land, each at the lift the search gave
+    // it (and 0 for a line it did not draw: one beyond the lifted land): no
+    // record, no reach, no lists, no winners. The record's ground is the
+    // same, but for the winners' rare steps (`a_walls_steps_are_the_walls_slope`).
     struct Line {
         bbox: [f64; 4],
         pts: Vec<WallPoint>,
@@ -1156,7 +1160,7 @@ fn the_record_is_the_rule_over_every_line() {
     // The term of a line at a column, its nearest point found segment by
     // segment.
     let term = |line: &Line, walls: &Walls, g: i32, x: f64, z: f64| -> i32 {
-        let (mut best, mut l, mut f) = (f64::MAX, 0.0, 0.0);
+        let (mut best, mut l, mut f, mut u) = (f64::MAX, 0.0, 0.0, 0.0);
         for w in line.pts.windows(2) {
             let (dx, dz) = (w[1].x - w[0].x, w[1].z - w[0].z);
             let len2 = dx * dx + dz * dz;
@@ -1170,16 +1174,18 @@ fn the_record_is_the_rule_over_every_line() {
                 best = d;
                 l = w[0].l + (w[1].l - w[0].l) * t;
                 f = w[0].f + (w[1].f - w[0].f) * t;
+                u = w[0].u + (w[1].u - w[0].u) * t;
             }
         }
+        let land = i64::from(g) + u.floor() as i64;
         if best <= f {
-            g
+            land as i32
         } else {
             // The climb through the stack at the column's tilt.
             let t = walls.tilt(x as i32, z as i32);
             let cost = (walls.steep * 256.0 * (best - f)).floor() as i64;
             let wall = walls.climb().stack().up_cliff(t, l.floor() as i64, cost);
-            i64::from(g).max(wall).min(i64::from(i32::MAX)) as i32
+            land.max(wall).min(i64::from(i32::MAX)) as i32
         }
     };
     for kind in [Kind::Narrow, Kind::Wide] {
@@ -1189,6 +1195,17 @@ fn the_record_is_the_rule_over_every_line() {
         let mut near = Near::default();
         let (lo, hi) = c.lifted_area();
         let pad = 1024;
+        let made = walls::made(
+            &hydro,
+            c,
+            Arc::new(Climb::new(Stack::new(f.maps.seed(), false))),
+        );
+        let lifted: std::collections::BTreeMap<(i64, i64, u8), &Vec<i64>> = made
+            .courses
+            .iter()
+            .zip(&made.lifts.u)
+            .map(|(co, u)| (co.key, u))
+            .collect();
         let mut seen = std::collections::BTreeSet::new();
         let mut lines = Vec::new();
         for tz in (lo[1] - pad..=hi[1] + pad).step_by(2048) {
@@ -1214,11 +1231,19 @@ fn the_record_is_the_rule_over_every_line() {
                             } else {
                                 fl
                             },
+                            u: 0.0,
                         }
                     };
                     let mut thin: Vec<WallPoint> = pts.iter().step_by(THIN).map(point).collect();
                     if (pts.len() - 1) % THIN != 0 {
                         thin.push(point(&pts[pts.len() - 1]));
+                    }
+                    if let Some(u) = lifted.get(&(piece.gx, piece.gz, piece.arm)) {
+                        assert_eq!(u.len(), thin.len(), "{kind:?}: a line drawn twice alike");
+                        for (p, &u) in thin.iter_mut().zip(u.iter()) {
+                            p.u = u as f64;
+                            p.l += u as f64;
+                        }
                     }
                     let mut bbox = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
                     for p in &thin {
@@ -1540,7 +1565,7 @@ fn a_cliff_is_bare_and_a_bench_is_green() {
     // reader of a column reads it: the column record, level 0's blocks (one
     // at a time and a chunk at once), a coarse node's cells, the far
     // terrain's tops and sides, and where a tree may grow.
-    use crate::worldgen::{Column, Cover, GroundLayer, SOIL_DEPTH};
+    use crate::worldgen::{Column, GroundLayer, SOIL_DEPTH};
     let blocks = crate::worldgen::tests::tree_blocks();
     // The layer a block of the ground is of (the test palette has no ores).
     let layer_of = |b: cubara_voxel::BlockId| -> GroundLayer {
@@ -1593,7 +1618,14 @@ fn a_cliff_is_bare_and_a_bench_is_green() {
                 for x in ox..ox + size {
                     let g = f.g(x, z);
                     let (ground, cover) = patch.column(g, x, z);
-                    let expect = if ground == g || ground == g + c.lift_at(x, z) {
+                    let tilt = walls.tilt(x, z);
+                    let land = ground == g + c.lift_at(x, z)
+                        || walls.listed(x, z).iter().any(|&p| {
+                            let n = walls.near(p, f64::from(x), f64::from(z));
+                            ground == g + n.u.floor() as i32
+                                && walls.term(p, g, x, z, tilt) == ground
+                        });
+                    let expect = if land {
                         Cover::Land
                     } else {
                         let h = i64::from(ground) - walls.tilt(x, z);

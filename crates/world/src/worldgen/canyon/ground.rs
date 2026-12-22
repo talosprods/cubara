@@ -52,15 +52,37 @@ fn unpack(v: i64) -> (i32, Cover) {
     ((v >> 8) as i32, Cover::from_u8((v & 0xff) as u8))
 }
 
-/// What a column whose ground is `out` wears, `g` being its ground without
-/// canyons, `plateau` the lifted land and `t` its tilt: the land's own cover
-/// where it is either, else the wall's ([`Walls::cover`]).
-fn cover_of(walls: &Walls, out: i32, g: i32, plateau: i32, t: i64) -> Cover {
-    if out == g || out == plateau {
-        Cover::Land
-    } else {
-        walls.cover(out, t)
+/// The ground and cover of a column of tilt `t` whose ground without canyons is
+/// `g` and whose lifted land is `plateau`, from the terms of pieces `wins`: the
+/// lowest, and the land's own cover where the lifted land or a term of the
+/// land (a floor, lifted by its `u`) gives it, else the wall's
+/// ([`Walls::cover`]).
+pub(super) fn lowest(
+    walls: &Walls,
+    wins: &[u32],
+    g: i32,
+    plateau: i32,
+    x: i32,
+    z: i32,
+    t: i64,
+) -> (i32, Cover) {
+    let (mut out, mut land) = (plateau, true);
+    for &w in wins {
+        let (v, l) = walls.term_of(w, g, x, z, t);
+        if v < out {
+            (out, land) = (v, l);
+        } else if v == out {
+            land |= l;
+        }
     }
+    (
+        out,
+        if land {
+            Cover::Land
+        } else {
+            walls.cover(out, t)
+        },
+    )
 }
 
 /// The most columns a patch keeps the ground of: a node job's area at map
@@ -73,7 +95,8 @@ const KEEP_COLUMNS: usize = 300 * 300;
 pub(crate) mod class {
     /// Every column needs the terms.
     pub const TERMS: u8 = 0;
-    /// Every column stands on the winner's floor: the land's own ground.
+    /// Every column stands on the winner's floor, and the winner keeps its
+    /// level: the land's own ground.
     pub const FLOOR: u8 = 1;
     /// Every column whose lifted land stands no higher than the square's
     /// `low` is the lifted land.
@@ -126,12 +149,7 @@ pub(crate) fn ground_in(
     if n == 0 {
         return (plateau, Cover::Land);
     }
-    let t = walls.tilt(x, z);
-    let mut out = plateau;
-    for &w in &terms[..n] {
-        out = out.min(walls.term(w, g, x, z, t));
-    }
-    (out, cover_of(walls, out, g, plateau, t))
+    lowest(walls, &terms[..n], g, plateau, x, z, walls.tilt(x, z))
 }
 
 /// What a job over an area reads of the canyons (§12.21.4): the canyons whose
@@ -240,12 +258,8 @@ impl Part {
         if sq.wins[0] == NONE {
             return (plateau, Cover::Land);
         }
-        let t = walls.tilt(x, z);
-        let mut out = plateau;
-        for &p in sq.wins.iter().take_while(|p| **p != NONE) {
-            out = out.min(walls.term(p, g, x, z, t));
-        }
-        (out, cover_of(walls, out, g, plateau, t))
+        let n = sq.wins.iter().take_while(|p| **p != NONE).count();
+        lowest(walls, &sq.wins[..n], g, plateau, x, z, walls.tilt(x, z))
     }
 }
 
@@ -276,7 +290,9 @@ pub(crate) fn square_class(
 ) -> (u8, i32) {
     let half_diagonal = f64::from(WIN / 2) * std::f64::consts::SQRT_2;
     let p = &walls.pieces()[w as usize];
-    if d.iter().all(|d| d + half_diagonal <= p.fmin) {
+    // On the floor of a line that keeps its level the term is the land's own
+    // ground, the lowest any term is; a lifted floor is not.
+    if p.umax == 0.0 && d.iter().all(|d| d + half_diagonal <= p.fmin) {
         return (class::FLOOR, 0);
     }
     // Off the floor at every column: a column on it is the land's own

@@ -3,12 +3,12 @@
 //! every point of them, and per cell of [`LIST`] blocks the pieces that can reach
 //! it.
 //!
-//! In this pull request (§12.21.11, 1b) the lines are **every map-level-3 line
-//! that drains at least [`A_SIDE`]**, all of them with `u = 0`: they keep their
-//! level. Those are the trunk and the side rivers from outside the lifted land,
-//! and the few that grow that large on it; a smaller line is lifted with the
-//! land. Which of the large ones rise on the lifted land, and so get a `u` of
-//! their own, is the side canyons' search (PR 3).
+//! The lines are **every map-level-3 line that drains at least [`A_SIDE`]**, each
+//! point with its lift `u` (PR 3, [`super::lift`]): the trunk and the side rivers
+//! from outside the lifted land keep their level (`u = 0`), and a line that rises
+//! on the lifted land is lifted, the more the further up it is, into a side
+//! canyon. A line lifted all the way to the land's lift is not kept; a smaller
+//! line is lifted with the land.
 //!
 //! **The walls are a climb through the rock** (§12.21.2, PR 2): the stack's
 //! [`Stack::up`] at the column's own tilt, which the record keeps over its
@@ -22,6 +22,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use super::lift::{self, Course, Lifts};
 use super::Canyon;
 use crate::worldgen::hydro::{Hydro, Near};
 use crate::worldgen::map::cache::RegionKey;
@@ -198,10 +199,13 @@ pub struct WallPoint {
     pub x: f64,
     pub z: f64,
     /// `L`: the line's level, 1/256 block above the sea. Its bed until §12.20's
-    /// water is in `main`, plus `u` (0 for every line of this record).
+    /// water is in `main`, plus `u`.
     pub l: f64,
     /// `f`: the floor's half width, blocks.
     pub f: f64,
+    /// `u`: how far the line is lifted here, 1/256 block, a whole number (the
+    /// search of [`super::lift`]): 0 where it keeps its level.
+    pub u: f64,
 }
 
 /// A run of points of one map-level-3 line: one node's line, thinned.
@@ -217,6 +221,8 @@ pub struct WallPiece {
     pub fmax: f64,
     /// The narrowest.
     pub fmin: f64,
+    /// The highest `u` of its points: 0 for a line that keeps its level.
+    pub umax: f64,
     /// How far from the piece its term can lie under the lifted land, blocks:
     /// beyond it the wall stands above every column the canyon lifts.
     pub reach: f64,
@@ -268,13 +274,14 @@ struct Seg {
     inv: f64,
 }
 
-/// What a piece gives at a column: the distance to it, and `L` and `f` at its
-/// point nearest the column.
+/// What a piece gives at a column: the distance to it, and `L`, `f` and `u` at
+/// its point nearest the column.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Near3 {
     pub d: f64,
     pub l: f64,
     pub f: f64,
+    pub u: f64,
 }
 
 impl Walls {
@@ -367,19 +374,29 @@ impl Walls {
         ((fold + throw) * 256.0).floor() as i64
     }
 
-    /// The distance from `(x, z)` to piece `i`, with `L` and `f` at its nearest
-    /// point (the first of equally near ones).
+    /// The distance from `(x, z)` to piece `i`, with `L`, `f` and `u` at its
+    /// nearest point (the first of equally near ones).
+    #[inline]
     pub fn near(&self, i: u32, x: f64, z: f64) -> Near3 {
+        self.near_at(i, x, z).0
+    }
+
+    /// [`near`](Self::near), and where its nearest point lies: on the segment
+    /// from the piece's point `k` (counted in the piece) to the next, `t` of
+    /// the way (`k` 0 and `t` 0 for a piece of one point).
+    pub fn near_at(&self, i: u32, x: f64, z: f64) -> (Near3, usize, f64) {
         let p = &self.pieces[i as usize];
         let (first, len) = (p.first as usize, p.len as usize);
         let pts = &self.points[first..first + len];
         if len == 1 {
             let (ex, ez) = (pts[0].x - x, pts[0].z - z);
-            return Near3 {
+            let n = Near3 {
                 d: (ex * ex + ez * ez).sqrt(),
                 l: pts[0].l,
                 f: pts[0].f,
+                u: pts[0].u,
             };
+            return (n, 0, 0.0);
         }
         let segs = &self.segs[first..first + len - 1];
         let (mut best, mut at, mut tt) = (f64::MAX, 0usize, 0.0f64);
@@ -393,11 +410,26 @@ impl Walls {
             }
         }
         let (a, b) = (&pts[at], &pts[at + 1]);
-        Near3 {
+        let n = Near3 {
             d: best.sqrt(),
             l: a.l + (b.l - a.l) * tt,
             f: a.f + (b.f - a.f) * tt,
-        }
+            u: a.u + (b.u - a.u) * tt,
+        };
+        (n, at, tt)
+    }
+
+    /// The least piece `i`'s wall can stand at column `(x, z)` whatever its
+    /// lift, 1/256 block above the sea: from its box, its lowest `L` and its
+    /// widest floor, at any tilt (a hard layer's face only stands higher).
+    /// `None` where the column may lie on its floor.
+    pub(crate) fn least_wall(&self, i: u32, x: i32, z: i32) -> Option<f64> {
+        let p = &self.pieces[i as usize];
+        let (fx, fz) = (f64::from(x), f64::from(z));
+        let gx = (p.bbox[0] - fx).max(fx - p.bbox[2]).max(0.0);
+        let gz = (p.bbox[1] - fz).max(fz - p.bbox[3]).max(0.0);
+        let e = (gx * gx + gz * gz).sqrt() - p.fmax;
+        (e > 0.0).then(|| least_key_any(self.steep, &self.climb, p.lmin, e))
     }
 
     /// The cost of a wall `e` blocks beyond the floor (`e > 0`), 1/256 block
@@ -574,14 +606,26 @@ impl Walls {
     /// canyons is `g` (1/256 block): `g + u` on the floor, else the higher of
     /// that and the wall (§12.21.2).
     pub fn term(&self, i: u32, g: i32, x: i32, z: i32, t: i64) -> i32 {
+        self.term_of(i, g, x, z, t).0
+    }
+
+    /// [`term`](Self::term), and whether it is the land's own ground lifted by
+    /// `u` (on the floor, or where the wall stands under it) rather than the
+    /// wall: what the column wears then (§12.21.2, "What covers it").
+    pub fn term_of(&self, i: u32, g: i32, x: i32, z: i32, t: i64) -> (i32, bool) {
         #[cfg(test)]
         TERMS.with(|c| c.set(c.get() + 1));
         let n = self.near(i, f64::from(x), f64::from(z));
+        let land = (i64::from(g) + n.u.floor() as i64).min(i64::from(i32::MAX));
         if n.d <= n.f {
-            return g;
+            return (land as i32, true);
         }
-        self.wall(t, n.l, n.d - n.f)
-            .clamp(i64::from(g), i64::from(i32::MAX)) as i32
+        let wall = self.wall(t, n.l, n.d - n.f);
+        if wall <= land {
+            (land as i32, true)
+        } else {
+            (wall.min(i64::from(i32::MAX)) as i32, false)
+        }
     }
 }
 
@@ -633,9 +677,26 @@ pub(crate) fn regions(canyon: &Canyon, m: f64) -> Vec<RegionKey> {
     out
 }
 
-/// Part 3 of `canyon` (§12.21.4): its lines, their reaches, the lists, and
-/// the rock's tilt over them; its walls climb `climb`.
+/// Part 3 of `canyon` (§12.21.4): its lines with their lift, their reaches,
+/// the lists, and the rock's tilt over them; its walls climb `climb`.
 pub(crate) fn make(hydro: &Hydro, canyon: &Canyon, climb: Arc<Climb>) -> Walls {
+    made(hydro, canyon, climb).walls
+}
+
+/// What [`made`] gives: the record; the record of every line drawn at `u = 0`,
+/// each a piece in the order of `courses` whatever its reach, which the search
+/// read; the lines; and the search's answer (for every line, those lifted all
+/// the way too). What the lift's tests read.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct Made {
+    pub walls: Walls,
+    pub every: Walls,
+    pub courses: Vec<Course>,
+    pub lifts: Lifts,
+}
+
+/// [`make`], and everything it found on the way ([`Made`]).
+pub(crate) fn made(hydro: &Hydro, canyon: &Canyon, climb: Arc<Climb>) -> Made {
     let maps = hydro.maps();
     let m = margin(maps, canyon, &climb);
     let (llo, lhi) = canyon.lifted_area();
@@ -689,7 +750,7 @@ pub(crate) fn make(hydro: &Hydro, canyon: &Canyon, climb: Arc<Climb>) -> Walls {
         [glo[0] - 2.0 * sp, glo[1] - 2.0 * sp],
         [ghi[0] + 2.0 * sp, ghi[1] + 2.0 * sp],
     );
-    let mut lines: Lines = BTreeMap::new();
+    let mut lines: BTreeMap<(i64, i64, u8), Course> = BTreeMap::new();
     let mut near = Near::default();
     for &(tx, tz) in &tiles {
         let lo = [
@@ -717,28 +778,131 @@ pub(crate) fn make(hydro: &Hydro, canyon: &Canyon, climb: Arc<Climb>) -> Walls {
                     z: p.z,
                     l: f64::from(p.bed),
                     f: if on_trunk { f.max(canyon.floor) } else { f },
+                    u: 0.0,
                 }
             };
-            let mut thin: Vec<WallPoint> = pts.iter().step_by(THIN).map(point).collect();
+            let mut kept: Vec<&crate::worldgen::hydro::PiecePoint> =
+                pts.iter().step_by(THIN).collect();
             if (pts.len() - 1) % THIN != 0 {
-                thin.push(point(&pts[pts.len() - 1]));
+                kept.push(&pts[pts.len() - 1]);
             }
-            lines.insert(key, (on_trunk, thin));
+            lines.insert(
+                key,
+                Course {
+                    key,
+                    trunk: on_trunk,
+                    pts: kept.iter().map(|p| point(p)).collect(),
+                    hw: kept.iter().map(|p| f64::from(p.half_width)).collect(),
+                },
+            );
         }
     }
+    let courses: Vec<Course> = lines.into_values().collect();
     let squares = Squares::over(maps, canyon);
+    // A line the search leaves at its level has the same reach in both records
+    // below: worked out once.
+    let reaches: std::cell::RefCell<BTreeMap<[u64; 6], f64>> = Default::default();
+    let reach = |bbox: [f64; 4], lmin: f64, fmax: f64| {
+        let key = [
+            bbox[0].to_bits(),
+            bbox[1].to_bits(),
+            bbox[2].to_bits(),
+            bbox[3].to_bits(),
+            lmin.to_bits(),
+            fmax.to_bits(),
+        ];
+        if let Some(r) = reaches.borrow().get(&key) {
+            return *r;
+        }
+        let r = squares.reach(bbox, lmin, fmax, canyon.steep, &climb);
+        reaches.borrow_mut().insert(key, r);
+        r
+    };
+    // 3. Their lift (§12.21.2): the search reads the other lines' terms from a
+    //    record of every line, each a piece whatever its reach (one that
+    //    reaches nothing still carries the bounds along its course).
+    let mut every = assemble(
+        canyon.steep,
+        climb.clone(),
+        courses.iter().map(|c| (c.key, c.trunk, c.pts.clone())),
+        |bbox, lmin, fmax| reach(bbox, lmin, fmax).max(lift::JOIN + 2.0),
+        canyon.lifted_area(),
+    );
+    every.make_tilt(maps);
+    let lifts = lift::search(
+        &courses,
+        canyon.steep,
+        |a, b| canyon.min_lift_in(a, b),
+        &every,
+        |x, z| maps.ground(x, z),
+    );
+    // 4. The record: every line at its lift, but one lifted all the way to
+    //    the land's (it changes nothing).
+    let full = i64::from(canyon.lift);
+    let kept = courses
+        .iter()
+        .zip(&lifts.u)
+        .filter(|(c, u)| c.trunk || u.iter().any(|&u| u < full))
+        .map(|(c, u)| {
+            let pts = c
+                .pts
+                .iter()
+                .zip(u)
+                .map(|(p, &u)| WallPoint {
+                    l: p.l + u as f64,
+                    u: u as f64,
+                    ..*p
+                })
+                .collect();
+            (c.key, c.trunk, pts)
+        });
     let mut walls = assemble(
         canyon.steep,
         climb.clone(),
-        lines,
-        |bbox, lmin, fmax| squares.reach(bbox, lmin, fmax, canyon.steep, &climb),
+        kept,
+        reach,
         canyon.lifted_area(),
     );
-    walls.make_tilt(maps);
-    walls
+    walls.tilt_from(&every);
+    Made {
+        walls,
+        every,
+        courses,
+        lifts,
+    }
 }
 
 impl Walls {
+    /// The rock's tilt over this record's lists taken from `other`'s, made
+    /// ([`make_tilt`](Self::make_tilt)) over the same lists' area for pieces
+    /// that list in every cell this record's do: one record of a canyon made
+    /// from the other's, the tilt worked out once for both.
+    fn tilt_from(&mut self, other: &Walls) {
+        debug_assert_eq!(
+            (self.x0, self.z0, self.w, self.h),
+            (other.x0, other.z0, other.w, other.h),
+            "the same lists' area"
+        );
+        self.faults.clone_from(&other.faults);
+        for c in 0..self.w * self.h {
+            if self.start[c] == self.start[c + 1] {
+                continue;
+            }
+            debug_assert!(
+                other.start[c] != other.start[c + 1],
+                "a cell the other did not list"
+            );
+            let at = other.tilt_at[c];
+            if at == FLAT {
+                continue;
+            }
+            let k = (at & !FAULTED) as usize;
+            let n = if at & FAULTED != 0 { 2 } else { 1 } * TILT_CORNERS;
+            self.tilt_at[c] = self.corners.len() as u32 | (at & FAULTED);
+            self.corners.extend_from_slice(&other.corners[k..k + n]);
+        }
+    }
+
     /// The rock's tilt over every cell with a list (§12.21.4): at the corners
     /// of its [`FOLD_LATTICE`] cells the folds, as the rock gives them whether
     /// or not the maps climb with it, and where a fault can reach the cell the
@@ -819,26 +983,23 @@ impl Walls {
     }
 }
 
-/// The lines of a record, by their node and arm: whether each is the trunk's,
-/// and its points.
-type Lines = BTreeMap<(i64, i64, u8), (bool, Vec<WallPoint>)>;
-
-/// A record from its lines: each one piece, with its reach (`reach` of its box,
-/// lowest `L` and widest floor; a piece that reaches nothing is dropped), and
-/// the lists over `lifted` (blocks, inclusive).
+/// A record from its lines, in the order given (by their node and arm): each
+/// one piece, with its reach (`reach` of its box, lowest `L` and widest floor;
+/// a piece that reaches nothing is dropped), and the lists over `lifted`
+/// (blocks, inclusive).
 fn assemble(
     steep: f64,
     climb: Arc<Climb>,
-    lines: Lines,
+    lines: impl IntoIterator<Item = ((i64, i64, u8), bool, Vec<WallPoint>)>,
     reach: impl Fn([f64; 4], f64, f64) -> f64,
     (llo, lhi): ([i32; 2], [i32; 2]),
 ) -> Walls {
     // The pieces with their reaches.
     let mut pieces = Vec::new();
     let mut points = Vec::new();
-    for ((gx, gz, arm), (trunk, pts)) in lines {
+    for ((gx, gz, arm), trunk, pts) in lines {
         let mut bbox = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
-        let (mut lmin, mut fmax, mut fmin) = (f64::MAX, 0.0f64, f64::MAX);
+        let (mut lmin, mut fmax, mut fmin, mut umax) = (f64::MAX, 0.0f64, f64::MAX, 0.0f64);
         for p in &pts {
             bbox = [
                 bbox[0].min(p.x),
@@ -849,6 +1010,7 @@ fn assemble(
             lmin = lmin.min(p.l);
             fmax = fmax.max(p.f);
             fmin = fmin.min(p.f);
+            umax = umax.max(p.u);
         }
         let reach = reach(bbox, lmin, fmax);
         if reach <= 0.0 {
@@ -863,6 +1025,7 @@ fn assemble(
             lmin,
             fmax,
             fmin,
+            umax,
             reach,
             trunk,
             node: (gx, gz),
@@ -1033,8 +1196,7 @@ impl Walls {
         let lines = lines
             .into_iter()
             .enumerate()
-            .map(|(k, pts)| ((k as i64, 0, 0), (false, pts)))
-            .collect();
+            .map(|(k, pts)| ((k as i64, 0, 0), false, pts));
         assemble(steep, climb, lines, |_, _, _| reach, lifted)
     }
 }
