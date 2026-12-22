@@ -117,12 +117,14 @@ pub const NARROW: KindRange = KindRange {
     floor: (8.0, 20.0),
 };
 
-/// The wide kind. Its walls keep cliffs, so that it stays an obstacle (the
-/// owner, 2026-12-21): every hard face and most middling ones rise more than a
-/// block a block, and its floor is what makes it wide.
+/// The wide kind: as steep as the narrow one, and wide by its floor. Its walls
+/// are cliffs with ledges and steep slopes between them (the owner's
+/// combination, 2026-12-22, §12.21.2): every layer that is not a hard one
+/// rises more than a block a block, so a wall does not lean back above a
+/// ledge. At `s` 1.5 to 2 it did, and read as a mountain on a plateau.
 pub const WIDE: KindRange = KindRange {
     lift: (200.0, 350.0),
-    steep: (1.5, 2.0),
+    steep: (3.0, 4.0),
     floor: (150.0, 500.0),
 };
 
