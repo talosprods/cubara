@@ -8688,7 +8688,7 @@ the wall still rises `s` a block on average. With `s` 3 to 4 in both kinds (12.2
 layer that is not hard rises more than a block a block, 1.35 at the least, so **a wall does not
 lean back above a ledge** (`a_wall_never_leans_back_above_a_ledge`). A ledge is `T / (s * H)`
 blocks wide, the hard layer's thickness over the slope it would have climbed at: about 1 to 30
-blocks at `s` 3 to 4. Every hard layer has one. Both are PROVISIONAL.
+blocks at `s` 3 to 4. Every hard layer has one. Both are the owner's, with C (below).
 
 **The owner's decision on the walls, 2026-12-22.** He was shown the wide test canyon from the
 rim and from the floor, with the cover of PR 2b on, built two ways: A, the wide kind at `s` 3
@@ -8704,7 +8704,13 @@ something for later that might be nice." And: "Just so you don't misunderstand: 
 well change in steepness. Above all it has to look realistic, with those ledges and so on."
 So the wall is a combination, C: B's cliffs and ledges at A's steepness. The wide kind's `s`
 went from 1.5 to 2 up to 3 to 4, so its ledges are half as wide as B's and the slopes above
-them twice as steep. PROVISIONAL until he has seen C from the same two places (12.21.12).
+them twice as steep.
+
+**The owner's approval of C, 2026-12-22.** He was then shown C from the same two places, with
+the cover on, beside A and B, and answered (translated): "Yes, C." So the wall is settled: each
+hard layer a vertical cliff as tall as it is thick, with a ledge on top `T / (s * H)` blocks
+wide (about 1 to 30), a ledge on every hard layer, and both kinds at `s` 3 to 4. The colours
+are not part of this decision and stay PROVISIONAL (12.21.9).
 
 Why vertical faces, besides the look: in blocks a face of `s * H` is a stair along any bearing
 near the grid's while it rises under some 5 blocks a block, and a walk with steps of one block
@@ -8896,7 +8902,9 @@ side (as #535 allows a cliff to).
   vertical (12.21.2), and the walk finds none. On 2026-12-22 `s` went to 3 to 4, the narrow
   kind's, at the owner's word (12.21.2): at 1.5 to 2 the soft layers above a ledge leaned back
   until the wall read as a mountain standing on a plateau. Its width is now its floor alone: a
-  wide floor (with trees, 12.21.2) between walls of cliffs, ledges and steep slopes.
+  wide floor (with trees, 12.21.2) between walls of cliffs, ledges and steep slopes. He approved
+  C from pictures the same day (12.21.2), so the steepness row and the three rows of the layers
+  are settled; the lift, the floor and the share stay PROVISIONAL.
 
 #### 12.21.4 The record, and who makes it
 
@@ -9294,10 +9302,6 @@ ground and pinned there, and the water's test comes with §12.20.
   higher), or a lift that shrinks with the range weight (a shallower gorge there, and none where
   the range is full) (12.21.3).
 - Colours: A or B (B is in use until he answers).
-- The walls: C, the combination of cliffs, ledges and steep slopes he asked for on 2026-12-22
-  (12.21.2), from the rim and the floor of the wide test canyon, beside A and B. How wide a
-  ledge is (the hard layer's run, `T / (s * H)`) and which layers have one (every hard one)
-  are PROVISIONAL.
 - How cut up the plateau may be: every big line from outside is a side canyon as deep as the
   canyon itself, a way in at the river's level rather than a way down. The score prefers few;
   the pictures show how many. `A_SIDE` (30 km², 12.21.2) is that number now: 2 to 6 lines enter
@@ -9312,5 +9316,7 @@ ground and pinned there, and the water's test comes with §12.20.
 
 Settled on 2026-12-21, and so off this list: whether more ways down are wanted (no: few and
 natural, nothing built for the player), whether a canyon may cross a range (yes), and whether
-the land gets the rock layers (yes). Settled on 2026-12-22: that the walls have ledges, and
-that neither A nor B is the wall (12.21.2).
+the land gets the rock layers (yes). Settled on 2026-12-22: the walls are C, cliffs and
+ledges at `s` 3 to 4 in both kinds, a ledge on every hard layer, `T / (s * H)` blocks wide. He
+asked for a combination of A and B, then approved C from the rim and the floor of the wide test
+canyon, beside A and B (12.21.2).

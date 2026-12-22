@@ -329,12 +329,12 @@ impl Stack {
     /// hard layer's face is vertical. A climb that comes into a hard layer
     /// stands at its top, so the layer is a cliff as tall as it is thick, and
     /// the run it would have climbed is a ledge on its top: `T / (s * H)`
-    /// blocks wide, on every hard layer (PROVISIONAL, the owner's combination
-    /// of cliffs and ledges, 2026-12-22). A vertical face is also no stair: one
-    /// of `s * H` is, along bearings near the grid's, where it is under some 5
-    /// blocks a block. Never below `up`, so every bound of the plain climb
-    /// holds for it; rises with `h` and with `cost`; the same as `up` where no
-    /// layer is hard.
+    /// blocks wide, on every hard layer (the owner's combination of cliffs
+    /// and ledges, approved on 2026-12-22). A vertical face is also no stair:
+    /// one of `s * H` is, along bearings near the grid's, where it is under
+    /// some 5 blocks a block. Never below `up`, so every bound of the plain
+    /// climb holds for it; rises with `h` and with `cost`; the same as `up`
+    /// where no layer is hard.
     pub fn up_cliff(&self, tilt: i64, h: i64, cost: i64) -> i64 {
         h.max(tilt + self.rinv_cliff(self.r(h - tilt) + (cost << 16)))
     }

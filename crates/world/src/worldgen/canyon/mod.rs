@@ -96,7 +96,8 @@ pub enum Kind {
 pub const WIDE_SHARE: f64 = 0.5;
 
 /// What a kind's numbers are drawn from, each evenly between its two ends.
-/// PROVISIONAL, all of them (§12.21.3).
+/// PROVISIONAL (§12.21.3), but for `steep`: 3 to 4 in both kinds is the
+/// owner's wall, C, approved on 2026-12-22 (§12.21.2).
 #[derive(Clone, Copy, Debug)]
 pub struct KindRange {
     /// How far the land is lifted, blocks.
