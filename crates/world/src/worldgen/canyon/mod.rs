@@ -96,7 +96,8 @@ pub enum Kind {
 pub const WIDE_SHARE: f64 = 0.5;
 
 /// What a kind's numbers are drawn from, each evenly between its two ends.
-/// PROVISIONAL, all of them (§12.21.3).
+/// PROVISIONAL (§12.21.3), but for `steep`: 3 to 4 in both kinds is the
+/// owner's wall, C, approved on 2026-12-22 (§12.21.2).
 #[derive(Clone, Copy, Debug)]
 pub struct KindRange {
     /// How far the land is lifted, blocks.
@@ -114,12 +115,14 @@ pub const NARROW: KindRange = KindRange {
     floor: (8.0, 20.0),
 };
 
-/// The wide kind. Its walls keep cliffs, so that it stays an obstacle (the
-/// owner, 2026-12-21): every hard face and most middling ones rise more than a
-/// block a block, and its floor is what makes it wide.
+/// The wide kind: as steep as the narrow one, and wide by its floor. Its walls
+/// are cliffs with ledges and steep slopes between them (the owner's
+/// combination, 2026-12-22, §12.21.2): every layer that is not a hard one
+/// rises more than a block a block, so a wall does not lean back above a
+/// ledge. At `s` 1.5 to 2 it did, and read as a mountain on a plateau.
 pub const WIDE: KindRange = KindRange {
     lift: (200.0, 350.0),
-    steep: (1.5, 2.0),
+    steep: (3.0, 4.0),
     floor: (150.0, 500.0),
 };
 
@@ -725,6 +728,9 @@ const KEEP_WALLS: usize = 8;
 pub struct Store {
     cells: keep::Keep<(i64, i64), CellPlan>,
     walls: keep::Keep<(i64, i64, usize), walls::Walls>,
+    /// The climb every canyon's walls take: the stack of the maps' seed, made
+    /// with the first record.
+    climb: std::sync::OnceLock<Arc<walls::Climb>>,
 }
 
 impl Default for Store {
@@ -732,6 +738,7 @@ impl Default for Store {
         Self {
             cells: keep::Keep::new(KEEP_CELLS),
             walls: keep::Keep::new(KEEP_WALLS),
+            climb: std::sync::OnceLock::new(),
         }
     }
 }
@@ -762,8 +769,23 @@ impl Store {
         hydro: impl FnOnce() -> Hydro,
     ) -> (Arc<walls::Walls>, bool) {
         let (ci, cj) = plan.cell;
-        self.walls
-            .get((ci, cj, k), || walls::make(&hydro(), &plan.canyons[k]))
+        self.walls.get((ci, cj, k), || {
+            let hydro = hydro();
+            let climb = self.climb(hydro.maps().seed());
+            walls::make(&hydro, &plan.canyons[k], climb)
+        })
+    }
+
+    /// The climb the walls take: the stack of the maps' seed `seed` (the
+    /// rock's, §12.15), whether or not the maps climb with it.
+    pub(crate) fn climb(&self, seed: u64) -> Arc<walls::Climb> {
+        self.climb
+            .get_or_init(|| {
+                Arc::new(walls::Climb::new(crate::worldgen::map::rock::Stack::new(
+                    seed, false,
+                )))
+            })
+            .clone()
     }
 
     /// The walls of canyon `k` of cell `(ci, cj)` if they are made.

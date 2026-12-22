@@ -1,16 +1,18 @@
 //! The walls and the ground of a canyon (§12.21.2, §12.21.4 to 12.21.7): part 3
-//! of the record, the rule with a plain wall, the bounds, `prepare` and `ready`
-//! (§12.21.11, 1b).
+//! of the record, the rule (with a plain wall where a test says so, and the
+//! climb through the rock otherwise), the bounds, `prepare` and `ready`
+//! (§12.21.11, 1b and 2).
 
 use std::sync::Arc;
 
 use super::ground::ground_in;
 use super::tests::cells_of;
-use super::walls::{WallPoint, Walls, A_SIDE, BANK, TERMS, THIN, TRUNK_AREA};
+use super::walls::{Climb, WallPoint, Walls, A_SIDE, BANK, TERMS, THIN, TRUNK_AREA};
 use super::*;
 use crate::worldgen::hydro::{Hydro, Near};
 use crate::worldgen::map::hashing::ASKED;
 use crate::worldgen::map::maps::Maps;
+use crate::worldgen::map::rock::Stack;
 use crate::worldgen::{WorldGen, CONTINENT_SEED_MIX};
 
 /// The maps' seed of the test canyons. Its first cell, (0, -2), holds a narrow
@@ -537,26 +539,45 @@ fn a_plain_wall_rises_s_a_block() {
 #[test]
 fn a_walls_steps_are_the_walls_slope() {
     // Between two neighbouring columns the ground steps no more than the wall
-    // (`s` a block), the land's own ground or the lifted land do, but where a
-    // column's winners miss a lower term: rare, and at most 8 blocks more.
+    // does there (`s * H` a block, `H` the hardness of the layer the lower of
+    // the two stands in, and what the tilt moves between them), the land's own
+    // ground or the lifted land do, but where a column's winners miss a lower
+    // term: rare, and at most 8 blocks more.
     let plain = plain_gen();
     for kind in [Kind::Narrow, Kind::Wide] {
         let f = fixture(kind);
-        let (gen, c) = (f.gen(), f.canyon());
-        let slope = c.steep.ceil() as i32 + 1;
+        let (gen, c, walls) = (f.gen(), f.canyon(), f.walls());
+        let stack = walls.climb().stack();
+        let cost = (c.steep * 256.0).ceil() as i64;
+        // What the wall climbs in a block from a column at `h` blocks (the
+        // world's, so `SEA_LEVEL` over the stack's) of tilt `t`, in blocks,
+        // rounded up, from anywhere in its block.
+        let wall_step = |h: i32, t: i64| {
+            [0, 128, 255]
+                .map(|d| {
+                    let from = i64::from(h - crate::worldgen::SEA_LEVEL) * 256 + d;
+                    stack.up_cliff(t, from, cost) - from
+                })
+                .into_iter()
+                .max()
+                .map_or(0, |r| ((r + 255) >> 8) as i32 + 1)
+        };
         let (mut steps, mut over, mut worst, mut steepest) = (0usize, 0usize, 0, 0);
         const N: usize = 256;
         for [x, z] in f.wall_points(4) {
             let (min, max) = ([x - 128, z - 128], [x + 127, z + 127]);
             let (tile, plain_tile) = (gen.tiled(min, max), plain.tiled(min, max));
-            // The ground, the land's own and the lifted land, in blocks.
+            // The ground, the land's own and the lifted land, in blocks, and
+            // the rock's tilt.
             let (mut h, mut g, mut top) = (vec![0; N * N], vec![0; N * N], vec![0; N * N]);
+            let mut tilt = vec![0i64; N * N];
             for j in 0..N {
                 for i in 0..N {
                     let (x, z) = (min[0] + i as i32, min[1] + j as i32);
                     h[j * N + i] = tile.surface_height(x, z);
                     g[j * N + i] = plain_tile.surface_height(x, z);
                     top[j * N + i] = (f.g(x, z) + c.lift_at(x, z)).div_euclid(256);
+                    tilt[j * N + i] = walls.tilt(x, z);
                 }
             }
             for j in 0..N - 1 {
@@ -564,7 +585,9 @@ fn a_walls_steps_are_the_walls_slope() {
                     let a = j * N + i;
                     for b in [a + 1, a + N] {
                         let step = (h[a] - h[b]).abs();
-                        let allowed = slope
+                        let low = if h[a] <= h[b] { a } else { b };
+                        let moved = ((tilt[a] - tilt[b]).abs() + 255) >> 8;
+                        let allowed = (wall_step(h[low], tilt[low]) + moved as i32)
                             .max((g[a] - g[b]).abs() + 1)
                             .max((top[a] - top[b]).abs() + 1);
                         steps += 1;
@@ -819,13 +842,18 @@ fn no_piece_beyond_its_reach_could_cut() {
                 }
                 let g = f.g(x, z);
                 let listed = walls.listed(x, z);
+                // The column's own tilt, and the stack shifted far either way:
+                // a reach holds at any tilt.
+                let t = walls.tilt(x, z);
                 for (i, p) in walls.pieces().iter().enumerate() {
                     let n = walls.near(i as u32, f64::from(x), f64::from(z));
                     if n.d >= p.reach {
-                        assert!(
-                            walls.term(i as u32, g, x, z) >= g + lift,
-                            "{kind:?}: piece {i} cuts {x} {z} from beyond its reach"
-                        );
+                        for t in [t, t - 97 * 256, t + 211 * 256] {
+                            assert!(
+                                walls.term(i as u32, g, x, z, t) >= g + lift,
+                                "{kind:?}: piece {i} cuts {x} {z} from beyond its reach"
+                            );
+                        }
                         beyond += 1;
                     } else {
                         assert!(
@@ -931,13 +959,35 @@ fn a_square_reads_its_middle_where_its_corners_differ() {
 }
 
 #[test]
+fn a_wall_never_leans_back_above_a_ledge() {
+    // The owner, 2026-12-22 (§12.21.2): above its ledges a wall at `s` 1.5 to
+    // 2 leaned back until it read as a mountain standing on a plateau. A wall
+    // of either kind, at its gentlest `s`, rises at least a block for every
+    // block it runs anywhere in the stack but on a ledge: the plain climb's
+    // least rise, which the cliff climb never stands under.
+    for seed in (0..16u64).chain([SEED]) {
+        let stack = Stack::new(seed, false);
+        for (kind, range) in [(Kind::Narrow, NARROW), (Kind::Wide, WIDE)] {
+            let cost = (range.steep.0 * 256.0).floor() as i64;
+            let rise = stack.min_rise(cost);
+            assert!(
+                rise >= 256,
+                "seed {seed}, {kind:?} at s {}: a block's run rises {rise}/256",
+                range.steep.0
+            );
+        }
+    }
+}
+
+#[test]
 fn a_tie_goes_to_the_lower_index() {
-    // Two lines from one point S = (-20.5, -20.5): the second runs towards the
-    // middle of the 64-block cell of the lattice point P = (-16, -24) and is
-    // listed first there, the first runs away from it. Both are nearest P at
-    // S, so their keys at P tie, and the bound by the box equals the key: the
-    // search must still look at the later-listed line and give P to it, the
-    // lower index, whatever order the list is in.
+    // Two lines from one point S = (-32, 0.5), just outside the 64-block cell
+    // [-64, -1]² of the lattice point P = (-16, -24): the second runs into the
+    // cell and is listed first there (the least key it can give in the cell is
+    // the lower), the first runs away from it. Both are nearest P at S, so
+    // their keys at P tie, and the bound by the box equals the key: the search
+    // must still look at the later-listed line and give P to it, the lower
+    // index, whatever order the list is in.
     let point = |x: f64, z: f64| WallPoint {
         x,
         z,
@@ -947,14 +997,38 @@ fn a_tie_goes_to_the_lower_index() {
     let walls = Walls::of_lines(
         3.0,
         vec![
-            vec![point(-20.5, -20.5), point(-20.5, -0.5)],
-            vec![point(-20.5, -20.5), point(-40.5, -20.5)],
+            vec![point(-32.0, 0.5), point(-32.0, 20.5)],
+            vec![point(-32.0, 0.5), point(-52.0, -3.5)],
         ],
         1_000.0,
         ([-256, -256], [256, 256]),
     );
     assert_eq!(walls.listed(-16, -24)[..2], [1, 0], "the list's order");
     assert_eq!(walls.winner(-16, -24), Some(0));
+    // And where every bound of the later-listed line equals the tie: the
+    // lattice point P = (-64, -32) is the point of its cell nearest the box
+    // of line 0 (a short line straight across from it), and the wall's cost
+    // there is a whole number of blocks (24 blocks beyond the floor at `s` 3),
+    // so the table's least rise is the rise itself. Line 1 runs inside the
+    // cell and is listed first. Neither the search's stop nor its prune by
+    // the box may pass over line 0 at a tie.
+    let walls = Walls::of_lines(
+        3.0,
+        vec![
+            vec![point(-90.0, -40.0), point(-90.0, -24.0)],
+            vec![point(-64.0, -6.0), point(-10.0, -6.0)],
+        ],
+        1_000.0,
+        ([-256, -256], [256, 256]),
+    );
+    assert_eq!(walls.listed(-64, -32)[..2], [1, 0], "the list's order");
+    let n = walls.near(0, -64.0, -32.0);
+    assert_eq!(
+        walls.least_key(0, 26.0, None),
+        walls.key(&n, 0),
+        "the bound by the box is the key"
+    );
+    assert_eq!(walls.winner(-64, -32), Some(0));
 }
 
 #[test]
@@ -1009,7 +1083,28 @@ fn a_squares_class_holds_for_every_column() {
                 })
                 .to_vec();
         }
-        let walls = Walls::of_lines(steep, vec![pts], 1_000.0, ([-512, -512], [512, 512]));
+        // Every other line's walls climb the rock: a plateau square's bound is
+        // the least the climb rises, at any tilt.
+        let lifted = ([-512, -512], [512, 512]);
+        // and every fourth line's rock leans: folds of up to 60 blocks, over
+        // a few hundred.
+        let walls = if seed % 2 == 0 {
+            Walls::of_lines(steep, vec![pts], 1_000.0, lifted)
+        } else {
+            let climb = Climb::new(Stack::new(seed, false));
+            let walls =
+                Walls::of_lines_climbing(steep, Arc::new(climb), vec![pts], 1_000.0, lifted);
+            if seed % 4 == 1 {
+                walls
+            } else {
+                // A ridge and a trough by turns, every 300 to 1,200 blocks.
+                let (a, b) = (60.0 * r(1), 1.0 + 3.0 * r(2));
+                walls.with_folds(move |x, z| {
+                    let p = ((x * b + z) / 300.0).rem_euclid(2.0);
+                    a * (1.0 - (p - 1.0).abs())
+                })
+            }
+        };
         for j in -40..40 {
             for i in -40..40 {
                 let (x0, z0) = (i * WIN, j * WIN);
@@ -1020,7 +1115,7 @@ fn a_squares_class_holds_for_every_column() {
                     continue;
                 }
                 let d = c.map(|n| n.expect("a winner").1.d);
-                let (k, low) = square_class(&walls, w, d);
+                let (k, low) = square_class(&walls, w, d, walls.tilts_in(x0, z0, WIN));
                 seen[k as usize] += 1;
                 for z in z0..z0 + WIN {
                     for x in x0..x0 + WIN {
@@ -1029,9 +1124,10 @@ fn a_squares_class_holds_for_every_column() {
                             class::FLOOR => assert!(n.d <= n.f, "{seed}: {x} {z} off the floor"),
                             class::LIFTED => {
                                 assert!(n.d > n.f, "{seed}: {x} {z} on the floor");
+                                let t = walls.tilt(x, z);
                                 assert!(
-                                    walls.key(&n) >= f64::from(low),
-                                    "{seed}: {x} {z} under {low}"
+                                    walls.key(&n, t) >= f64::from(low),
+                                    "{seed}: {x} {z} under {low} at its tilt {t}"
                                 );
                             }
                             _ => {}
@@ -1056,7 +1152,7 @@ fn the_record_is_the_rule_over_every_line() {
     }
     // The term of a line at a column, its nearest point found segment by
     // segment.
-    let term = |line: &Line, steep: f64, g: i32, x: f64, z: f64| -> i32 {
+    let term = |line: &Line, walls: &Walls, g: i32, x: f64, z: f64| -> i32 {
         let (mut best, mut l, mut f) = (f64::MAX, 0.0, 0.0);
         for w in line.pts.windows(2) {
             let (dx, dz) = (w[1].x - w[0].x, w[1].z - w[0].z);
@@ -1076,7 +1172,11 @@ fn the_record_is_the_rule_over_every_line() {
         if best <= f {
             g
         } else {
-            g.max((l + steep * 256.0 * (best - f)).floor() as i32)
+            // The climb through the stack at the column's tilt.
+            let t = walls.tilt(x as i32, z as i32);
+            let cost = (walls.steep * 256.0 * (best - f)).floor() as i64;
+            let wall = walls.climb().stack().up_cliff(t, l.floor() as i64, cost);
+            i64::from(g).max(wall).min(i64::from(i32::MAX)) as i32
         }
     };
     for kind in [Kind::Narrow, Kind::Wide] {
@@ -1133,12 +1233,8 @@ fn the_record_is_the_rule_over_every_line() {
         // The lines by cells of 512 blocks, each with every line within 1,200
         // blocks: farther than any wall reaches (`walls.rs`'s reach is the
         // farthest, under 600 on the test canyons).
-        let reach = f
-            .walls()
-            .pieces()
-            .iter()
-            .map(|p| p.reach)
-            .fold(0.0, f64::max);
+        let walls = f.walls();
+        let reach = walls.pieces().iter().map(|p| p.reach).fold(0.0, f64::max);
         assert!(reach < 1_200.0, "{kind:?}: a reach of {reach}");
         let cell = |v: i32| v.div_euclid(512);
         let mut by_cell: std::collections::BTreeMap<(i32, i32), Vec<usize>> = Default::default();
@@ -1172,7 +1268,7 @@ fn the_record_is_the_rule_over_every_line() {
             let g = f.g(x, z);
             let mut rule = g + lift;
             for &k in by_cell.get(&(cell(x), cell(z))).into_iter().flatten() {
-                rule = rule.min(term(&lines[k], c.steep, g, f64::from(x), f64::from(z)));
+                rule = rule.min(term(&lines[k], &walls, g, f64::from(x), f64::from(z)));
             }
             let ground = f.ground(x, z);
             assert!(
@@ -1193,5 +1289,311 @@ fn the_record_is_the_rule_over_every_line() {
             "{kind:?}: {higher} columns above the rule"
         );
         assert!(worst <= 8 * 256, "{kind:?}: {worst} above the rule");
+    }
+}
+
+/// The rock's tilt at a column as the maps' level-3 fit makes it with the rock
+/// on (§12.15): the folds mixed from the corners of their lattice of 16, made
+/// exactly there, and the faults' throw exact at the column.
+fn rock_tilt(steep: &crate::worldgen::map::maps::Steep, near: &RangeNear, x: i32, z: i32) -> i64 {
+    use crate::worldgen::map::maps::{fold_mix, FOLD_LATTICE};
+    use crate::worldgen::map::steepness::Steepness;
+    let l = f64::from(FOLD_LATTICE);
+    let (fx, fz) = (f64::from(x), f64::from(z));
+    let (cx, cz) = ((fx / l).floor(), (fz / l).floor());
+    let c = |dx: f64, dz: f64| steep.fold(near, 3, (cx + dx) * l, (cz + dz) * l);
+    let fold = fold_mix(
+        [c(0.0, 0.0), c(1.0, 0.0), c(0.0, 1.0), c(1.0, 1.0)],
+        (fx - cx * l) / l,
+        (fz - cz * l) / l,
+    );
+    i64::from(steep.tilt_with_fold(near, 3, fx, fz, fold))
+}
+
+use crate::worldgen::map::steepness::RangeNear;
+
+#[test]
+fn the_walls_tilt_is_the_rocks() {
+    // The record's tilt at a column is the rock's, as the maps make it with the
+    // rock on: to the bit where no fault reaches, and within the error of the
+    // faults' bend mixed on the folds' lattice where one does.
+    use crate::worldgen::map::steepness::Steepness;
+    let rock = Maps::with_rock(SEED);
+    let (mut folded, mut faulted) = (0usize, 0usize);
+    for kind in [Kind::Narrow, Kind::Wide] {
+        let f = fixture(kind);
+        let walls = f.walls();
+        let (lo, hi) = f.canyon().lifted_area();
+        let steep = rock.steep();
+        let near = steep.near(
+            [f64::from(lo[0]), f64::from(lo[1])],
+            [f64::from(hi[0]), f64::from(hi[1])],
+        );
+        let (mut columns, mut thrown, mut worst) = (0usize, 0usize, 0i64);
+        for z in (lo[1]..=hi[1]).step_by(23) {
+            for x in (lo[0]..=hi[0]).step_by(29) {
+                if walls.listed(x, z).is_empty() {
+                    continue;
+                }
+                let (have, want) = (walls.tilt(x, z), rock_tilt(steep, &near, x, z));
+                columns += 1;
+                folded += usize::from(want != 0);
+                let (fx, fz) = (f64::from(x), f64::from(z));
+                if crate::worldgen::map::rock::fault(SEED, fx, fz, 32.0).1 == 0.0 {
+                    assert_eq!(have, want, "{kind:?}: {x} {z}, where no fault throws");
+                } else {
+                    thrown += 1;
+                    worst = worst.max((have - want).abs());
+                }
+            }
+        }
+        eprintln!(
+            "{kind:?}: {columns} columns, {thrown} of them by a fault, off the rock's by at most {worst}"
+        );
+        assert!(columns > 10_000, "{kind:?}: {columns}");
+        // The bend mixed on the lattice of 16: 15 (a 17th of a block) on the
+        // wide test canyon, which a fault crosses.
+        assert!(
+            worst <= 32,
+            "{kind:?}: the faults' tilt is {worst} off the rock's"
+        );
+        faulted += thrown;
+    }
+    assert!(folded > 10_000, "the test canyons are not folded: {folded}");
+    assert!(
+        faulted > 100,
+        "no fault crosses the test canyons: {faulted}"
+    );
+}
+
+#[test]
+fn a_walls_layer_edges_follow_the_tilt() {
+    // A wall climbs the stack at the column's own tilt (§12.21.2): measured in
+    // the stack there, with the rock's own tilt, the climb from the line's
+    // level to the ground costs `s` a block beyond the floor, whatever height
+    // the river has and however the layers lean; where that climb ends inside
+    // a hard layer, the ground is the layer's top (its face is vertical). So
+    // each layer's edge stands at one height above the tilt all along a wall:
+    // level on plain land, leaning across a range.
+    use crate::worldgen::map::steepness::Steepness;
+    let rock = Maps::with_rock(SEED);
+    for kind in [Kind::Narrow, Kind::Wide] {
+        let f = fixture(kind);
+        let (walls, c) = (f.walls(), f.canyon());
+        let stack = walls.climb().stack();
+        let (lo, hi) = c.lifted_area();
+        let steep = rock.steep();
+        let near = steep.near(
+            [f64::from(lo[0]), f64::from(lo[1])],
+            [f64::from(hi[0]), f64::from(hi[1])],
+        );
+        let (mut checked, mut tilts, mut levels) = (0usize, Vec::new(), Vec::new());
+        let mut ledges = 0usize;
+        // Up the walls along the trunk (the wall points lie several hundred
+        // blocks apart on it).
+        for [x0, z0] in f.wall_points(12) {
+            for dz in -24..24 {
+                for dx in -24..24 {
+                    let (x, z) = (x0 + dx, z0 + dz);
+                    let (g, ground) = (f.g(x, z), f.ground(x, z));
+                    if ground <= g || ground >= f.plateau(x, z) {
+                        continue;
+                    }
+                    // The piece whose wall the column stands on.
+                    let t = walls.tilt(x, z);
+                    let Some(&p) = walls
+                        .listed(x, z)
+                        .iter()
+                        .find(|&&p| walls.term(p, g, x, z, t) == ground)
+                    else {
+                        panic!("{kind:?}: no piece gives {x} {z} its ground");
+                    };
+                    let n = walls.near(p, f64::from(x), f64::from(z));
+                    let level = n.l.floor() as i64;
+                    if i64::from(ground) <= level {
+                        continue;
+                    }
+                    let tilt = rock_tilt(steep, &near, x, z);
+                    let cost = (walls.steep * 256.0 * (n.d - n.f)).floor() as i64;
+                    // In the stack at the column: R from the level to the
+                    // ground is the cost, less what the ground's rounding down
+                    // to a 256th leaves (under one unit of height), or the
+                    // ground is the top of the hard layer the climb ends in.
+                    let end = stack.r(level - tilt) + (cost << 16);
+                    if let Some((_, top)) = stack.hard_layer_at(stack.rinv(end)) {
+                        assert_eq!(
+                            i64::from(ground) - tilt,
+                            top,
+                            "{kind:?}: {x} {z} is not on its hard layer's top"
+                        );
+                        ledges += 1;
+                    } else {
+                        let climbed = stack.r(i64::from(ground) - tilt) - end;
+                        assert!(
+                            climbed <= 0 && climbed > -stack.max_inverse(),
+                            "{kind:?}: {x} {z} climbed {climbed} off its cost"
+                        );
+                    }
+                    checked += 1;
+                    tilts.push(tilt);
+                    levels.push(level);
+                }
+            }
+        }
+        let spread = |v: &[i64]| v.iter().max().unwrap() - v.iter().min().unwrap();
+        eprintln!(
+            "{kind:?}: {checked} wall columns ({ledges} on a hard layer's top), tilts over {} blocks, levels over {}",
+            spread(&tilts) / 256,
+            spread(&levels) / 256
+        );
+        assert!(checked > 5_000, "{kind:?}: {checked}");
+        // The ledges are there (1,592 and 1,121 when written).
+        assert!(ledges > 500, "{kind:?}: {ledges} ledges");
+        // The river falls along the wall, so a wall made from its level up
+        // would put each edge at a height of its own.
+        assert!(spread(&levels) > 2 * 256, "{kind:?}: the river is level");
+        match kind {
+            Kind::Narrow => assert!(spread(&tilts) > 50 * 256, "the layers do not lean"),
+            Kind::Wide => assert_eq!(spread(&tilts), 0, "the plain's layers lean"),
+        }
+    }
+}
+
+/// The ground the obstacle test walks on, made a tile of 256 at a time where
+/// the walk first comes: per column its ground in blocks, doubled, plus one on
+/// the rim (the lifted land, uncut), and `i16::MIN` outside the full lift;
+/// and whether the walk has been there.
+struct WalkGround<'a> {
+    f: &'a Fixture,
+    tiles: std::collections::HashMap<(i32, i32), (Vec<i16>, Vec<bool>)>,
+}
+
+impl WalkGround<'_> {
+    const TILE: i32 = 256;
+
+    fn cell(&mut self, x: i32, z: i32) -> (&mut (Vec<i16>, Vec<bool>), usize) {
+        let t = Self::TILE;
+        let key = (x.div_euclid(t), z.div_euclid(t));
+        let f = self.f;
+        let tile = self.tiles.entry(key).or_insert_with(|| {
+            let c = f.canyon();
+            let (x0, z0) = (key.0 * t, key.1 * t);
+            let (min, max) = ([x0, z0], [x0 + t - 1, z0 + t - 1]);
+            let s = crate::worldgen::map::maps::LATTICE;
+            let view = f.maps.view(
+                3,
+                [min[0] - s, min[1] - s],
+                [max[0] + 2 * s, max[1] + 2 * s],
+            );
+            let tile = view.tile(min, max);
+            let patch = f
+                .maps
+                .canyon_patch(min, max, true)
+                .expect("maps with canyons");
+            let mut v = Vec::with_capacity((t * t) as usize);
+            for z in z0..z0 + t {
+                for x in x0..x0 + t {
+                    let lift = c.lift_at(x, z);
+                    if lift < c.lift {
+                        v.push(i16::MIN);
+                        continue;
+                    }
+                    let g = tile.ground(x, z);
+                    let ground = patch.ground(g, x, z);
+                    let blocks = i16::try_from(ground.div_euclid(256)).expect("a height");
+                    v.push(2 * blocks + i16::from(ground >= g + lift));
+                }
+            }
+            (v, vec![false; (t * t) as usize])
+        });
+        (tile, ((z - key.1 * t) * t + (x - key.0 * t)) as usize)
+    }
+
+    /// The column's ground in blocks and whether it is the rim; `None`
+    /// outside the full lift.
+    fn height(&mut self, x: i32, z: i32) -> Option<(i32, bool)> {
+        let (tile, k) = self.cell(x, z);
+        let v = tile.0[k];
+        (v != i16::MIN).then(|| (i32::from(v.div_euclid(2)), v.rem_euclid(2) == 1))
+    }
+
+    /// Whether the walk comes to the column for the first time (it has now).
+    fn first_time(&mut self, x: i32, z: i32) -> bool {
+        let (tile, k) = self.cell(x, z);
+        !std::mem::replace(&mut tile.1[k], true)
+    }
+}
+
+#[test]
+#[ignore = "a measurement over the test canyons' whole walls: release build"]
+fn a_canyon_is_an_obstacle() {
+    // From the floor, a walk that never steps up more than a block (down by
+    // any amount), inside the land the canyon lifts in full: the ways it finds
+    // up to the rim (the lifted land, uncut). A way is a square of 512 blocks
+    // that holds rim columns it came to, so a wall one can walk up all along
+    // counts once every 512 blocks, not once. At most 2 per 10 km of wall
+    // (§12.21.10; chosen, and PROVISIONAL: the owner's answer of 2026-12-21
+    // is "few ways down", and not one every few hundred blocks).
+    use std::collections::{BTreeSet, VecDeque};
+    const WAY: i32 = 512;
+    for kind in [Kind::Narrow, Kind::Wide] {
+        let f = fixture(kind);
+        let (walls, c) = (f.walls(), f.canyon());
+        let mut ground = WalkGround {
+            f: &f,
+            tiles: Default::default(),
+        };
+        // The walk starts on the trunk's line where the land is lifted in
+        // full; the wall is the trunk's length there, on either side.
+        let mut queue = VecDeque::new();
+        let mut length = 0.0;
+        for p in walls.pieces().iter().filter(|p| p.trunk) {
+            let pts = walls.points_of(p);
+            for (k, q) in pts.iter().enumerate() {
+                let (x, z) = (q.x.floor() as i32, q.z.floor() as i32);
+                if c.lift_at(x, z) < c.lift {
+                    continue;
+                }
+                if let Some(n) = pts.get(k + 1) {
+                    length += 2.0 * ((n.x - q.x).powi(2) + (n.z - q.z).powi(2)).sqrt();
+                }
+                if ground.height(x, z).is_some_and(|(_, rim)| !rim) && ground.first_time(x, z) {
+                    queue.push_back((x, z));
+                }
+            }
+        }
+        let (mut ways, mut rim, mut walked) = (BTreeSet::new(), 0usize, 0usize);
+        while let Some((x, z)) = queue.pop_front() {
+            walked += 1;
+            let (h, _) = ground.height(x, z).expect("a walk stays inside the lift");
+            for (nx, nz) in [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)] {
+                let Some((nh, on_rim)) = ground.height(nx, nz) else {
+                    continue;
+                };
+                if nh > h + 1 || !ground.first_time(nx, nz) {
+                    continue;
+                }
+                if on_rim {
+                    rim += 1;
+                    ways.insert((nx.div_euclid(WAY), nz.div_euclid(WAY)));
+                } else {
+                    queue.push_back((nx, nz));
+                }
+            }
+        }
+        let per_10km = ways.len() as f64 * 10_000.0 / length;
+        eprintln!(
+            "{kind:?}: walked {walked} columns over {:.1} km of wall, came to {rim} rim columns in {} squares of {WAY}: {per_10km:.2} ways per 10 km",
+            length / 1000.0,
+            ways.len()
+        );
+        assert!(length > 8_000.0, "{kind:?}: {length} blocks of wall");
+        assert!(walked > 50_000, "{kind:?}: the walk went nowhere: {walked}");
+        assert!(
+            per_10km <= 2.0,
+            "{kind:?}: {} ways up in {:.1} km of wall",
+            ways.len(),
+            length / 1000.0
+        );
     }
 }
