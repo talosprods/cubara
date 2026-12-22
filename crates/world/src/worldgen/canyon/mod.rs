@@ -36,10 +36,13 @@ use crate::worldgen::map::{REGION_NODES, SPACING};
 
 pub mod ground;
 mod keep;
+pub mod lift;
 pub mod walls;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_lift;
 #[cfg(test)]
 mod tests_walls;
 
@@ -241,6 +244,33 @@ impl Canyon {
             }
         }
         (i64::from(self.lift) * i64::from(top) / 65_535) as i32
+    }
+
+    /// The least `P` lifts the land anywhere in `[a, b]` (blocks, inclusive),
+    /// 1/256 block: [`lift_at`](Self::lift_at) at its lowest there. Along a
+    /// row or a column the mix is linear between the lattice's lines and runs
+    /// on across them (and `P` is 0 on the lattice's edge, as beyond it), and
+    /// it rounds down: so the least lies on the rectangle's edges or on a line
+    /// of the lattice, both ways.
+    pub fn min_lift_in(&self, a: [i32; 2], b: [i32; 2]) -> i32 {
+        let f = &self.field;
+        let at = |lo: i32, hi: i32, o: i32| {
+            let mut v = vec![lo, hi];
+            let mut c = o + ((lo - o).div_euclid(P_STEP) + 1) * P_STEP;
+            while c <= hi {
+                v.push(c);
+                c += P_STEP;
+            }
+            v
+        };
+        let (xs, zs) = (at(a[0], b[0], f.x0), at(a[1], b[1], f.z0));
+        let mut least = i32::MAX;
+        for &z in &zs {
+            for &x in &xs {
+                least = least.min(self.lift_at(x, z));
+            }
+        }
+        least
     }
 
     /// How far from its line a wall can reach at the full lift, blocks: the
