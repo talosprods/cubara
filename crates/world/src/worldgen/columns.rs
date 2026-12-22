@@ -73,11 +73,12 @@ impl std::fmt::Debug for Columns {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{tests::worlds, WorldGen, PIT_FLOOR_SEARCH, SEA_LEVEL, SURFACE_MAX};
+    use super::super::{tests::worlds, Cover, WorldGen, PIT_FLOOR_SEARCH, SEA_LEVEL, SURFACE_MAX};
     use super::*;
 
     /// A column comes out of its word as it went in: the deepest and the
-    /// highest the world makes, dry and under water, on both sides of zero.
+    /// highest the world makes, dry and under water, on both sides of zero,
+    /// in every cover.
     #[test]
     fn a_column_survives_its_packing() {
         let (lo, hi) = WorldGen::surface_range();
@@ -86,14 +87,17 @@ mod tests {
         for surface in [lo, -1, 0, 1, SEA_LEVEL, hi] {
             for top in [lo - PIT_FLOOR_SEARCH, -1, 0, surface] {
                 for water_top in [None, Some(lo), Some(-1), Some(0), Some(SEA_LEVEL), Some(hi)] {
-                    let column = Column {
-                        surface,
-                        top,
-                        water_top,
-                    };
-                    assert_ne!(column.packed(), 0, "{column:?} reads as not asked");
-                    assert_eq!(Column::unpacked(column.packed()), column);
-                    words.insert((column.packed(), (surface, top, water_top)));
+                    for cover in [Cover::Land, Cover::Bench, Cover::Bare] {
+                        let column = Column {
+                            surface,
+                            top,
+                            water_top,
+                            cover,
+                        };
+                        assert_ne!(column.packed(), 0, "{column:?} reads as not asked");
+                        assert_eq!(Column::unpacked(column.packed()), column);
+                        words.insert((column.packed(), (surface, top, water_top, cover)));
+                    }
                 }
             }
         }

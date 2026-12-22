@@ -8803,6 +8803,20 @@ it rises less (a bench) grass lies straight on the rock; a wall has no soil; no 
 bare rock.** PROVISIONAL: the trial's walls were about 80% bare rock, and that is what the
 owner saw.
 
+As built (PR 2b): the cover is a field of the column record (`Column::cover`: `Land`, `Bench`
+or `Bare`), worked out with the column's ground in the same pass (`Walls::cover`), and
+`WorldGen::layer_at` reads it, so every reader above does: level 0's blocks, a coarse cell's
+top and risers, a far quad's top, sides and trees. What the wall rises at a column is the slope
+of `R` at the column's height in the stack, `1/H` of the rock it climbs on from there
+(`Stack::wall_slope_at`). On a hard layer's top, where the cliff climb stands flat (a ledge),
+it rises nothing, so a ledge is a bench: grass on the rock, a green line along the lip of each
+hard layer's cliff. Measured on six nodes of 64 x 64 up each test canyon's walls: the narrow
+kind's wall columns are 91% bare rock, the wide kind's 85%. With C (2026-12-22) every layer
+that is not hard rises more than a block a block, so the green on a wall is its ledges. With
+B the wide kind's were 49% bare: its soft layers climbed at `s * H` under 1, and were benches.
+The rule is not tuned to a share; 12.21.12 has the question. A
+far quad wider than 16 reads the lift alone until PR 4, and so wears the land's cover.
+
 **Caves** are carved under the lifted surface as under any other, so a wall may show one in its
 side (as #535 allows a cliff to).
 
@@ -9095,6 +9109,41 @@ level-0 jobs puts the canyon's rule at 7.7% of a job and the mesher at 63%, and 
 with a plain wall measured 1.28x (wide) and 1.14x (narrow): what is over is the walls' faces, as
 with 1b, not the rule, and the rule made free would give back some 0.03x.
 
+**Measured with PR 2b** (the cover: bare rock on the cliffs, grass straight on the rock on the
+benches; the same test and machine, two runs, both shown):
+
+| Test canyon | Level 0 | Level 1 | Level 2 | Level 3 |
+|---|---|---|---|---|
+| wide, on plain land | 1.23x, 1.23x (4.0x the vertices a job) | 1.13x, 1.14x (2.3x) | 0.99x, 0.99x (1.3x) | 1.00x, 0.99x (0.8x) |
+| narrow, across a range | 1.23x, 1.23x (3.4x) | 1.07x, 1.08x (2.2x) | 0.96x, 0.96x (1.2x) | 0.91x, 0.91x (0.9x) |
+
+The test passes in both runs: the budget is met, at 1.23x. Nothing was done for it. A bare
+wall is stone from its surface down, where it was grass, soil and stone in bands at every step,
+so the mesher merges its faces into fewer quads: the narrow kind's vertices a job fall from
+3.7x to 3.4x at level 0 and from 2.9x to 2.2x at level 1. The cover itself is one lookup in
+the stack a wall column, kept with the ground in the job's patch.
+
+**Measured again after `main`'s #553** (a job works each of its columns out once, on plain land
+too) **and #559**, merged into this stack on 2026-12-22 (the same test and machine, two runs, both
+shown):
+
+| Test canyon | Level 0 | Level 1 | Level 2 | Level 3 |
+|---|---|---|---|---|
+| wide, on plain land | 1.33x, 1.33x (4.0x the vertices a job) | 1.23x, 1.23x (2.3x) | 1.16x, 1.16x (1.3x) | 1.17x, 1.19x (0.8x) |
+| narrow, across a range | 1.29x, 1.29x (3.4x) | 1.21x, 1.21x (2.2x) | 1.20x, 1.20x (1.2x) | 1.11x, 1.11x (0.9x) |
+
+The test fails, at 1.33x, and the budget stays 1.25. Nothing of the canyon changed: the last
+commit before the merge, measured again the same night, gives the 1.23x of the table above (1.60
+ms a level-0 job against 1.30, wide). What changed is the part of a job both sides share. At
+level 0 it got faster by the same 0.41 ms on both sides (1.18 to 1.19 ms against 0.89), so the
+canyon's own 0.30 ms a job, the walls' faces and the rule, weighs more against it. At level 3
+plain land gained more than the canyon did: 3.9 ms a job against 3.1 (wide). One likely part of
+that, not profiled: the patch kept each column it had worked out before `main` did (the first
+lever above), and now that plain land keeps them too, that gains the canyon nothing over it, and
+the patch still pays for its own copy (an atomic a column, made for every job). Levers not yet
+tried, both exact: the patch's copy dropped where the job keeps its columns, and the lift read
+once a lattice cell for a row of columns instead of once a column.
+
 **Measured with C** (the walls the owner asked for on 2026-12-22, 12.21.2: cliffs and ledges at
 `s` 3 to 4 in both kinds; the same test and machine, after `main`'s #553 and #559, two runs,
 both shown):
@@ -9106,10 +9155,22 @@ both shown):
 
 The test fails at 1.31x, at the narrow canyon, which C leaves as it was (its `s` was 3 to 4
 already): PR 2's 1.26x there, now that `main`'s #553 and #559 have made the work both sides
-share faster (a node job works each of its columns out once, on plain land too). The wide canyon's walls are half as wide: a level-0 job holds 3.2x the vertices
-of plain land instead of 4.0x, and every level costs 1.10 to 1.18x. Its part 3 takes 72 ms and
+share faster (a node job works each of its columns out once, on plain land too). The wide
+canyon's walls are half as wide: a level-0 job holds 3.2x the vertices of plain land instead of
+4.0x, and every level costs 1.10 to 1.18x. Its part 3 takes 72 ms and
 3.1 MB instead of 346 ms and 4.7 MB, because its margin is half as wide and far fewer regions
 are made for it.
+
+**Measured with C and the cover** (PR 2b's branch with C; the same test and machine, two runs,
+both shown):
+
+| Test canyon | Level 0 | Level 1 | Level 2 | Level 3 |
+|---|---|---|---|---|
+| wide, on plain land | 1.10x, 1.10x (3.0x the vertices a job) | 1.06x, 1.07x (2.0x) | 1.11x, 1.10x (0.9x) | 1.14x, 1.14x (0.8x) |
+| narrow, across a range | 1.29x, 1.29x (3.4x) | 1.20x, 1.20x (2.2x) | 1.20x, 1.20x (1.2x) | 1.11x, 1.11x (0.9x) |
+
+The test fails at 1.29x, at the narrow canyon, as it did before C. The wide canyon is within the
+budget at every level: its bare walls merge into fewer quads than its benches did.
 
 #### 12.21.8 The rock layers in the game: yes, and when is open
 
@@ -9190,8 +9251,8 @@ so a colour band and a cliff or a bench always coincide.
 | A wall does not lean back above a ledge (the owner, 2026-12-22) | `a_wall_never_leans_back_above_a_ledge` (both kinds at their gentlest `s`, in 17 stacks: anywhere but on a ledge a block's run rises at least a block) |
 | A hard layer's face is vertical | `a_cliff_climb_never_stands_inside_a_hard_layer` (the climb is on a hard layer's top or below it, never inside it, and the plain climb wherever that ends outside one); in the walls, `a_walls_layer_edges_follow_the_tilt` (1,591 and 1,121 columns on a ledge) |
 | The climb's bounds hold and are reached | `the_least_rise_and_the_most_cost_bound_every_climb_and_are_reached` (the tables, and the least rise over a range of starts against a search of every start) |
-| Bare on cliffs, grass on benches, no soil on a wall, no tree on rock | `a_cliff_is_bare_and_a_bench_is_green` |
-| A column, a tile, a node and a far quad up to 16 agree | `a_column_a_tile_and_a_quad_agree_in_a_canyon` |
+| Bare on cliffs, grass on benches, no soil on a wall, no tree on rock | `a_cliff_is_bare_and_a_bench_is_green` (every column of six nodes of 64 x 64 up each test canyon's walls: the cover worked out from `R`'s slope at the column's height, against the record, level 0's blocks one at a time and a chunk at once, a pit's floor seen from above, a coarse node's cells at steps 2 and 4, the far terrain's tops, sides and tree share over quads of 8, where a tree may grow and where the trees stand; 23 of 24 injected defects caught, the 24th a sealed cell, which needs water no canyon column holds until §12.20); `a_wall_climbs_rs_slope_but_stands_flat_on_a_ledge` (the stack's slope at every boundary and 20,000 heights) |
+| A column, a tile, a node and a far quad up to 16 agree | `a_column_a_tile_and_a_quad_agree_in_a_canyon` (the ground and the cover) |
 | The record is a pure function: two caches, any order, any part first | `a_canyon_is_the_same_from_every_question`; part 3 by `a_canyons_walls_are_the_same_from_every_question` (asked directly, by a lone column, by a job's `prepare`) |
 | The bounds hold, with and without part 1 | `the_bound_holds_over_a_canyon` |
 | A job waits for its part; the tick makes none in a flight | `a_job_over_a_canyon_waits_for_its_record`, and the existing count of regions made by others |
@@ -9249,6 +9310,9 @@ ground and pinned there, and the water's test comes with §12.20.
   land (12.21.2); proposed: it sinks at the foot of the front.
 - Whether the canyons go on in the game before the colours are settled (the last PR).
 - When the land gets the rock layers (12.21.8); that it does is settled.
+- How bare a wall is (12.21.2): with C the rule gives the narrow kind 91% bare rock and the
+  wide kind 85%, the rest green ledges, where the trial showed him about 80%. The pictures of
+  C have the cover on.
 
 Settled on 2026-12-21, and so off this list: whether more ways down are wanted (no: few and
 natural, nothing built for the player), whether a canyon may cross a range (yes), and whether

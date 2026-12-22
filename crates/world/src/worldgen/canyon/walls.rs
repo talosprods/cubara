@@ -31,6 +31,7 @@ use crate::worldgen::map::rivers::RiverNode;
 use crate::worldgen::map::rock::{fault_bend, FaultLine, Stack, FAULT_CELL};
 use crate::worldgen::map::steepness::Steepness;
 use crate::worldgen::map::{REGION_NODES, SPACING};
+use crate::worldgen::Cover;
 
 /// The bank beside a channel, blocks: the floor of a line is its channel's half
 /// width and this (§12.20's bank).
@@ -411,6 +412,17 @@ impl Walls {
     /// ([`Stack::up_cliff`], §12.21.2).
     pub fn wall(&self, t: i64, l: f64, e: f64) -> i64 {
         self.climb.stack.up_cliff(t, l.floor() as i64, self.cost(e))
+    }
+
+    /// What a column whose ground is a wall of this record at `w` wears, at
+    /// tilt `t` (both 1/256 block; §12.21.2): bare rock where the wall climbs
+    /// `s * H >= 1` a block (45 degrees or more), grass on the rock where it
+    /// climbs less (a bench) and on a hard layer's top (a ledge).
+    pub fn cover(&self, w: i32, t: i64) -> Cover {
+        match self.climb.stack.wall_slope_at(i64::from(w) - t) {
+            Some(inv) if self.steep * 65_536.0 >= inv as f64 => Cover::Bare,
+            _ => Cover::Bench,
+        }
     }
 
     /// The least a piece's key can be at `e` blocks beyond its widest floor,

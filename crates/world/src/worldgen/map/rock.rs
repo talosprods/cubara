@@ -354,6 +354,26 @@ impl Stack {
         }
     }
 
+    /// What a canyon's wall standing at `h` within the stack climbs there
+    /// (§12.21.2): `None` on a hard layer's top (a ledge: the cliff climb
+    /// stands there, never inside the layer), else `1/H` of the layer holding
+    /// `h` (16.16; beyond the table, hardness 1).
+    pub fn wall_slope_at(&self, h: i64) -> Option<i64> {
+        let last = self.b.len() - 1;
+        if h < self.b[0] || h > self.b[last] {
+            return Some(ONE);
+        }
+        let k = if h == self.b[last] {
+            last
+        } else {
+            self.by_w.find(&self.b, h)
+        };
+        if h == self.b[k] && k > 0 && self.hard[k - 1] {
+            return None;
+        }
+        Some(if k == last { ONE } else { self.inv[k] })
+    }
+
     /// The hard layer holding the height `w` within the stack, as `[from, to)`
     /// (1/256 block), if `w` lies in one.
     pub fn hard_layer_at(&self, w: i64) -> Option<(i64, i64)> {
@@ -718,6 +738,42 @@ mod tests {
         for k in 0..10_000i64 {
             let (tilt, h, c) = (hash(9, k, 0) as i64 % 1000, hash(9, k, 1) as i64 % 1000, k);
             assert_eq!(one.up_cliff(tilt, h, c), one.up(tilt, h, c));
+        }
+    }
+
+    #[test]
+    fn a_wall_climbs_rs_slope_but_stands_flat_on_a_ledge() {
+        // §12.21.2, what covers a wall: the slope a wall climbs at a height is
+        // `R`'s own there (1/H of the rock above the height), but on a hard
+        // layer's top, where the cliff climb stands flat (a ledge). Asked at
+        // every boundary and either side of it, and at heights spread over
+        // the table and beyond it.
+        let s = Stack::new(3000, false);
+        let mut at: Vec<i64> = s.b.iter().flat_map(|&b| [b - 1, b, b + 1]).collect();
+        at.extend((0..20_000i64).map(|k| (hash(10, k, 0) % 4_000_000) as i64 - 1_500_000));
+        let (mut ledges, mut slopes) = (0, 0);
+        for h in at {
+            let ledge = s.hard_layer_at(h - 1).is_some_and(|(_, top)| top == h);
+            match s.wall_slope_at(h) {
+                None => {
+                    assert!(ledge, "{h}: flat off a ledge");
+                    ledges += 1;
+                }
+                Some(inv) => {
+                    assert!(!ledge, "{h}: a ledge that climbs");
+                    assert_eq!(inv, s.r(h + 1) - s.r(h), "{h}: not R's slope");
+                    slopes += 1;
+                }
+            }
+        }
+        assert!(
+            ledges * 4 > s.layers() && slopes > 20_000,
+            "{ledges} {slopes}"
+        );
+        // With no hard layer there is no ledge, and the rock is of hardness 1.
+        let one = Stack::new(3000, true);
+        for h in (-1_500_000..2_500_000).step_by(997) {
+            assert_eq!(one.wall_slope_at(h), Some(ONE), "{h}");
         }
     }
 

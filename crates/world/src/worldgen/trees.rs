@@ -260,7 +260,7 @@ impl WorldGen {
         let x = chunk_x * size + margin + ((h >> 8) % span) as i32;
         let z = chunk_z * size + margin + ((h >> 24) % span) as i32;
 
-        let surface = self.surface_height(x, z);
+        let (surface, cover) = self.surface_cover(x, z);
         // Only on the block it grows on, which keeps trees off stone and out
         // of caves -- and only where that surface block is actually there,
         // since a cave can carve the ground out from under it.
@@ -277,6 +277,7 @@ impl WorldGen {
             x,
             z,
             surface,
+            cover,
             !self.solid_on(x, surface, z, surface),
             blocks,
         ) {
@@ -307,11 +308,12 @@ impl WorldGen {
         x: i32,
         z: i32,
         surface: i32,
+        cover: Cover,
         carved: bool,
         blocks: TerrainBlocks,
     ) -> bool {
         blocks.oak.is_some_and(|oak| {
-            !carved && self.material_at(x, surface, z, surface, blocks) == oak.grows_on
+            !carved && self.material_at(x, surface, z, surface, cover, blocks) == oak.grows_on
         })
     }
 }

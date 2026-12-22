@@ -500,8 +500,9 @@ fn a_plain_wall_rises_s_a_block() {
     // the floor is the land's own ground even where that lies under the line.
     for g in [100 * 256, 40 * 256] {
         let lift = 400 * 256;
-        let at =
-            |x: i32, z: i32| ground_in(lift, Some(&walls), &mut |x, z| walls.winner(x, z), g, x, z);
+        let at = |x: i32, z: i32| {
+            ground_in(lift, Some(&walls), &mut |x, z| walls.winner(x, z), g, x, z).0
+        };
         let formula = |z: i32| {
             let term = |line: f64, l: f64| {
                 let d = (f64::from(z) - line).abs();
@@ -532,6 +533,7 @@ fn a_plain_wall_rises_s_a_block() {
             0,
             z,
         )
+        .0
     };
     assert_eq!(at(14) - at(13), 640);
 }
@@ -648,15 +650,16 @@ fn a_column_a_tile_and_a_quad_agree_in_a_canyon() {
             }
             for z in min[1]..=max[1] {
                 for x in min[0]..=max[0] {
-                    let lone = gen.surface_height(x, z);
-                    assert_eq!(tile.surface_height(x, z), lone, "{kind:?}: tile at {x} {z}");
+                    // The ground and what covers it (§12.21.2).
+                    let lone = gen.surface_cover(x, z);
+                    assert_eq!(tile.surface_cover(x, z), lone, "{kind:?}: tile at {x} {z}");
                     assert_eq!(
-                        q8.surface_height(x, z),
+                        q8.surface_cover(x, z),
                         lone,
                         "{kind:?}: quad of 8 at {x} {z}"
                     );
                     assert_eq!(
-                        q16.surface_height(x, z),
+                        q16.surface_cover(x, z),
                         lone,
                         "{kind:?}: quad of 16 at {x} {z}"
                     );
@@ -953,7 +956,7 @@ fn a_square_reads_its_middle_where_its_corners_differ() {
     assert_eq!(corners, [Some(0), Some(0), Some(1), Some(1)]);
     assert_eq!(walls.winner(4, 4), Some(2));
     let (g, lift) = (0, 300 * 256);
-    let at = |x, z| ground_in(lift, Some(&walls), &mut |x, z| walls.winner(x, z), g, x, z);
+    let at = |x, z| ground_in(lift, Some(&walls), &mut |x, z| walls.winner(x, z), g, x, z).0;
     assert_eq!(at(4, 4), g, "the middle's floor");
     assert!(at(4, 1) > g, "beside it, the walls");
 }
@@ -1521,6 +1524,267 @@ impl WalkGround<'_> {
     fn first_time(&mut self, x: i32, z: i32) -> bool {
         let (tile, k) = self.cell(x, z);
         !std::mem::replace(&mut tile.1[k], true)
+    }
+}
+
+#[test]
+fn a_cliff_is_bare_and_a_bench_is_green() {
+    // What covers a wall (§12.21.2): where the wall at a column rises
+    // `s * H >= 1` a block (45 degrees or more: a cliff) the column is bare
+    // rock from its surface down; where it rises less (a bench) grass lies
+    // straight on the rock, as it does on a hard layer's top, where the wall
+    // does not rise at all (a ledge); a wall has no soil, and no tree grows on
+    // bare rock. The floor and the lifted land keep the land's own cover.
+    // Each column's cover is worked out here from the rock itself -- `R`'s
+    // slope at the column's height in the stack -- and checked where every
+    // reader of a column reads it: the column record, level 0's blocks (one
+    // at a time and a chunk at once), a coarse node's cells, the far
+    // terrain's tops and sides, and where a tree may grow.
+    use crate::worldgen::{Column, Cover, GroundLayer, SOIL_DEPTH};
+    let blocks = crate::worldgen::tests::tree_blocks();
+    // The layer a block of the ground is of (the test palette has no ores).
+    let layer_of = |b: cubara_voxel::BlockId| -> GroundLayer {
+        if b == blocks.grass {
+            GroundLayer::Surface
+        } else if b == blocks.soil {
+            GroundLayer::Soil
+        } else {
+            assert_eq!(b, blocks.stone, "a block of the ground");
+            GroundLayer::Stone
+        }
+    };
+    // What a dry column wearing `cover` is made of `depth` blocks under its
+    // surface: the rule in words.
+    let made_of = |cover: Cover, depth: i32| match (cover, depth) {
+        (Cover::Land | Cover::Bench, 0) => GroundLayer::Surface,
+        (Cover::Land, d) if d <= SOIL_DEPTH => GroundLayer::Soil,
+        _ => GroundLayer::Stone,
+    };
+    // Whether a stretch of columns wears one cover, dry, with no pit: what a
+    // coarser cell or a far quad over them is checked on.
+    let one_cover = |columns: &[Column]| -> Option<Cover> {
+        let first = columns[0].cover;
+        columns
+            .iter()
+            .all(|c| c.cover == first && c.top == c.surface && c.water_top.is_none())
+            .then_some(first)
+    };
+    // The cells a node is made of, by step.
+    const STEP: i32 = 4;
+    let size = 16 * STEP;
+    // By cover: columns, level 0's blocks, pits' floors, coarse cells, far
+    // quads and trees checked.
+    let (mut columns, mut level0, mut pits, mut cells, mut quads, mut trees) =
+        ([[0usize; 3]; 2], [0; 3], [0; 3], [0; 3], [0; 3], [0; 3]);
+    for (n, kind) in [Kind::Narrow, Kind::Wide].into_iter().enumerate() {
+        let f = fixture(kind);
+        let (gen, walls, c) = (f.gen(), f.walls(), f.canyon());
+        let stack = walls.climb().stack();
+        for [x0, z0] in f.wall_points(6) {
+            // The node of cells `STEP` wide that holds the point, and one job's
+            // patch over it and a ring around it.
+            let (ox, oz) = (x0.div_euclid(size) * size, z0.div_euclid(size) * size);
+            let tile = gen.tiled(
+                [ox - 2 * STEP, oz - 2 * STEP],
+                [ox + size + 2 * STEP, oz + size + 2 * STEP],
+            );
+            let patch = tile.canyon.as_ref().expect("the tile reads the canyons");
+            for z in oz..oz + size {
+                for x in ox..ox + size {
+                    let g = f.g(x, z);
+                    let (ground, cover) = patch.column(g, x, z);
+                    let expect = if ground == g || ground == g + c.lift_at(x, z) {
+                        Cover::Land
+                    } else {
+                        let h = i64::from(ground) - walls.tilt(x, z);
+                        if stack.hard_layer_at(h - 1).is_some_and(|(_, top)| top == h) {
+                            Cover::Bench // a ledge
+                        } else {
+                            // 1/H of the rock the wall climbs on from here, 16.16.
+                            let inv = stack.r(h + 1) - stack.r(h);
+                            if walls.steep * 65_536.0 >= inv as f64 {
+                                Cover::Bare
+                            } else {
+                                Cover::Bench
+                            }
+                        }
+                    };
+                    assert_eq!(cover, expect, "{kind:?}: the cover at {x} {z}");
+                    let column = tile.column(x, z);
+                    assert_eq!(column.cover, expect, "{kind:?}: the record at {x} {z}");
+                    columns[n][expect as usize] += 1;
+                    if column.water_top.is_some() {
+                        continue;
+                    }
+                    for depth in 0..=SOIL_DEPTH + 1 {
+                        let y = column.surface - depth;
+                        // `None` where a cave has opened the block.
+                        if let Some(b) = tile.terrain_block_at(x, y, z, blocks) {
+                            assert_eq!(
+                                layer_of(b),
+                                made_of(expect, depth),
+                                "{kind:?}: level 0 at {x} {y} {z}, {expect:?}"
+                            );
+                            level0[expect as usize] += 1;
+                        }
+                    }
+                    if column.top < column.surface {
+                        // A pit a cave has opened: its floor, seen from above.
+                        let floor = tile.from_above(x, z, column, blocks).expect("a pit");
+                        assert_eq!(
+                            layer_of(floor),
+                            made_of(expect, column.surface - column.top),
+                            "{kind:?}: the pit at {x} {z}, {expect:?}"
+                        );
+                        pits[expect as usize] += 1;
+                        continue;
+                    }
+                    assert_eq!(
+                        tile.tree_may_grow(x, z, column.surface, column.cover, false, blocks),
+                        expect != Cover::Bare,
+                        "{kind:?}: a tree at {x} {z}, {expect:?}"
+                    );
+                }
+            }
+            // The trees of the node's chunk columns stand on grass.
+            for k in 0..(size / 16) * (size / 16) {
+                let (cx, cz) = (ox / 16 + k % (size / 16), oz / 16 + k / (size / 16));
+                if let Some(t) = tile.tree_site(cx, cz, blocks) {
+                    let cover = tile.column(t.x, t.z).cover;
+                    assert_ne!(
+                        cover,
+                        Cover::Bare,
+                        "{kind:?}: a tree on bare rock at {} {}",
+                        t.x,
+                        t.z
+                    );
+                    trees[cover as usize] += 1;
+                }
+            }
+            // A chunk of level 0 at once: where the point stands.
+            let s0 = tile.surface_height(x0, z0);
+            let origin = [
+                x0.div_euclid(16) * 16,
+                s0.div_euclid(16) * 16,
+                z0.div_euclid(16) * 16,
+            ];
+            let chunk = gen.generate(origin, 1, blocks);
+            for (lz, lx, ly) in
+                (0..16).flat_map(|z| (0..16).flat_map(move |x| (0..16).map(move |y| (z, x, y))))
+            {
+                let (x, y, z) = (
+                    origin[0] + lx as i32,
+                    origin[1] + ly as i32,
+                    origin[2] + lz as i32,
+                );
+                let (b, column) = (chunk.get(lx, ly, lz), tile.column(x, z));
+                if y <= column.surface && blocks.is_solid(b) && column.water_top.is_none() {
+                    assert_eq!(
+                        layer_of(b),
+                        made_of(column.cover, column.surface - y),
+                        "{kind:?}: the chunk at {x} {y} {z}, {:?}",
+                        column.cover
+                    );
+                }
+            }
+            // A coarse node's cells, over cells of one cover: bare rock is
+            // stone in every row; on grass the top cell is grass, and a bench
+            // shows no soil.
+            for step in [2, STEP] {
+                let per = STEP / step;
+                for (i, j) in (0..per).flat_map(|i| (0..per).map(move |j| (i, j))) {
+                    let (nx, nz) = (ox + i * 16 * step, oz + j * 16 * step);
+                    let ground = tile.node_ground(nx, nz, step);
+                    for at in 0..256usize {
+                        let (x, z) = (nx + (at % 16) as i32 * step, nz + (at / 16) as i32 * step);
+                        let under: Vec<Column> = (0..step * step)
+                            .map(|k| tile.column(x + k % step, z + k / step))
+                            .collect();
+                        let Some(cover) = one_cover(&under) else {
+                            continue;
+                        };
+                        let top = ground.cell(at).top;
+                        let low = under
+                            .iter()
+                            .enumerate()
+                            .flat_map(|(k, c)| {
+                                let (cx, cz) = (x + k as i32 % step, z + k as i32 / step);
+                                [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                                    .map(|(dx, dz)| tile.column(cx + dx, cz + dz).top)
+                                    .into_iter()
+                                    .chain([c.top])
+                            })
+                            .min()
+                            .expect("a cell covers a column")
+                            - step;
+                        for y in (low.div_euclid(step)..=top.div_euclid(step)).map(|k| k * step) {
+                            let b = tile.coarse_cell([x, y, z], &ground, at, blocks, step);
+                            if !blocks.is_solid(b) {
+                                continue;
+                            }
+                            let wears = layer_of(b);
+                            let at =
+                                format!("{kind:?}: step {step} cell ({x}, {y}, {z}), {cover:?}");
+                            if top < y + step {
+                                let grass = wears == GroundLayer::Surface;
+                                assert_eq!(grass, cover != Cover::Bare, "{at}: the top cell");
+                            }
+                            match cover {
+                                Cover::Bare => assert_eq!(wears, GroundLayer::Stone, "{at}"),
+                                Cover::Bench => assert_ne!(wears, GroundLayer::Soil, "{at}"),
+                                Cover::Land => {}
+                            }
+                            cells[cover as usize] += 1;
+                        }
+                    }
+                }
+            }
+            // The far terrain's quads of 8 over columns of one cover: their
+            // top, the share a tree may grow on, and their sides.
+            for k in 0..(size / 8) * (size / 8) {
+                let (sx, sz) = (ox + 8 * (k % (size / 8)), oz + 8 * (k / (size / 8)));
+                let under: Vec<Column> = (0..64)
+                    .map(|k| tile.column(sx + k % 8, sz + k / 8))
+                    .collect();
+                let Some(cover) = one_cover(&under) else {
+                    continue;
+                };
+                let top = under.iter().map(|c| c.top).max().expect("columns");
+                let (layer, share) = tile.top_cover(sx, sz, 8, 8, top, Some(blocks));
+                let at = format!("{kind:?}: the quad at {sx} {sz}, {cover:?}");
+                let bare = cover == Cover::Bare;
+                assert_eq!(layer == GroundLayer::Surface, !bare, "{at}: its top");
+                assert_eq!(share, if bare { 0.0 } else { 1.0 }, "{at}: its trees");
+                let faces = tile.ground_faces(sx, sz, 8, 8);
+                for side in faces.sides {
+                    let soil = side[GroundLayer::Soil as usize];
+                    let grass = side[GroundLayer::Surface as usize];
+                    match cover {
+                        Cover::Bare => assert!(soil == 0.0 && grass == 0.0, "{at}: {side:?}"),
+                        Cover::Bench => assert!(soil == 0.0, "{at}: {side:?}"),
+                        Cover::Land => {}
+                    }
+                }
+                quads[cover as usize] += 1;
+            }
+        }
+        let [_, bench, bare] = columns[n];
+        eprintln!(
+            "{kind:?}: of {} wall columns {:.0}% bare rock",
+            bench + bare,
+            100.0 * bare as f64 / (bench + bare) as f64
+        );
+    }
+    eprintln!(
+        "columns {columns:?}, level 0 {level0:?}, pits {pits:?}, cells {cells:?}, \
+         quads {quads:?}, trees {trees:?}"
+    );
+    // Every cover on the walls of each kind, and every reader asked of each.
+    for by in columns {
+        assert!(by[1] > 100 && by[2] > 100, "wall columns by cover: {by:?}");
+    }
+    for (what, by) in [("level 0", level0), ("cells", cells), ("quads", quads)] {
+        assert!(by.iter().all(|n| *n > 0), "{what} by cover: {by:?}");
     }
 }
 
