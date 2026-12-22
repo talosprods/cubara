@@ -22,7 +22,7 @@
 //! once, at the end.
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock, Weak};
 
 use super::cache::{Cache, Lookup, MakerGuard, RegionKey, KEEP};
 use super::fits::{self, Fits};
@@ -34,6 +34,10 @@ use super::river_line::LineEnv;
 use super::steepness::{RangeSteepness, Steepness, REACH, TOP};
 use super::water::{ground0_area, ClimateSource, WaterEnv};
 use super::{Window, LEVELS, MARGIN, REGION_NODES, SPACING};
+use crate::worldgen::canyon::ground::{ground_alone, Patch};
+use crate::worldgen::canyon::walls::{self as canyon_walls, Walls};
+use crate::worldgen::canyon::{cells_meeting, lifts, CellPlan, Store};
+use crate::worldgen::hydro::Hydro;
 
 /// The steepness of the land the maps are made with. #351 changes this one line
 /// (and `steepness.rs`) when ranges land.
@@ -89,6 +93,13 @@ pub struct Maps {
     reach: f64,
     /// Whether lakes are made (§12.18); off by default.
     lakes: bool,
+    /// The giant canyons (§12.21), when these maps have them
+    /// ([`with_canyons`](Maps::with_canyons)); off in the game until §12.21.11's
+    /// last pull request.
+    canyons: Option<Store>,
+    /// These maps themselves, for what makes a canyon's record: the river query
+    /// takes a share of the maps. Weak, so the maps do not keep themselves.
+    me: Weak<Maps>,
 }
 
 impl Maps {
@@ -146,9 +157,28 @@ impl Maps {
         Self::with_rock_reach(seed, REACH)
     }
 
+    /// The maps of a land with the giant canyons (§12.21): the ground of every
+    /// column the canyons lift is lifted and cut by their walls
+    /// (`WorldGen::surface_height`), and the bounds, `prepare` and `ready` know
+    /// them. Off in the game until §12.21.11's last pull request.
+    pub fn with_canyons(seed: u64) -> Arc<Self> {
+        Self::build_with(seed, Steep::new(seed), KEEP, REACH, false, true)
+    }
+
     /// The one place the maps of a seed are put together.
     fn build(seed: u64, steep: Steep, keep: [usize; LEVELS], reach: f64, lakes: bool) -> Arc<Self> {
-        Arc::new(Self {
+        Self::build_with(seed, steep, keep, reach, lakes, false)
+    }
+
+    fn build_with(
+        seed: u64,
+        steep: Steep,
+        keep: [usize; LEVELS],
+        reach: f64,
+        lakes: bool,
+        canyons: bool,
+    ) -> Arc<Self> {
+        Arc::new_cyclic(|me| Self {
             seed,
             steep,
             land: LandField::new(seed),
@@ -160,6 +190,8 @@ impl Maps {
             current: RwLock::new(None),
             reach,
             lakes,
+            canyons: canyons.then(Store::default),
+            me: me.clone(),
         })
     }
 
@@ -573,10 +605,30 @@ impl Maps {
     /// the job find every region made.
     pub fn prepare(&self, min: [i32; 2], max: [i32; 2], q: i32) {
         self.prepare_ground(min, max, q);
+        // The canyons' parts the job reads (§12.21.4), before the bound, which
+        // reads part 1.
+        if self.canyons.is_some() {
+            self.prepare_canyons(min, max, q);
+        }
         // And what the bound of the area reads (`surface_bound`: the sky test
         // of a node, the box of a patch), which may be another map level.
         if self.surface_bound_known(min, max).is_none() {
             let _ = self.node_range_in(min, max, &|k| Some(self.made_for(k, true)));
+        }
+    }
+
+    /// Make region `k`, its parents first, as a worker does.
+    fn make_with_parents(&self, k: RegionKey) {
+        while self.cache.state(k) != Some(true) {
+            match self.first_makeable(k) {
+                Some(m) => {
+                    self.made_for(m, true);
+                }
+                // What it needs is being made by other threads: wait.
+                None => {
+                    self.made_for(k, true);
+                }
+            }
         }
     }
 
@@ -586,17 +638,7 @@ impl Maps {
         // through the eye's list from its start made a job at the eye wait
         // for every coarse region of the whole view before its own.
         for k in regions_for_area(lod_level(q), min, max) {
-            while self.cache.state(k) != Some(true) {
-                match self.first_makeable(k) {
-                    Some(m) => {
-                        self.made_for(m, true);
-                    }
-                    // What it needs is being made by other threads: wait.
-                    None => {
-                        self.made_for(k, true);
-                    }
-                }
-            }
+            self.make_with_parents(k);
         }
         // Then, since a worker is here and the list is for whoever has the
         // time, one more region of it: the list moves on at the pace the
@@ -619,7 +661,213 @@ impl Maps {
         regions_for_area(level, min, max)
             .into_iter()
             .all(|k| self.cache.state(k) == Some(true))
+            && self.canyons_ready(min, max, q)
     }
+}
+
+// ------------------------------------------------------------------ canyons
+
+/// The widest far quad whose ground is read column by column from a tile
+/// (`WorldGen::lod`): the quads that read a canyon's walls (§12.21.5; the wider
+/// ones read its lift alone until §12.21.11's last pull request).
+pub const TILED_QUAD: i32 = 16;
+
+impl Maps {
+    /// Whether these maps have the giant canyons ([`with_canyons`](Self::with_canyons)).
+    pub fn has_canyons(&self) -> bool {
+        self.canyons.is_some()
+    }
+
+    pub(crate) fn store(&self) -> &Store {
+        self.canyons.as_ref().expect("maps with canyons")
+    }
+
+    fn hydro(&self) -> Hydro {
+        Hydro::new(self.me.upgrade().expect("the maps are alive while asked"))
+    }
+
+    /// The canyons of cell `(ci, cj)` (§12.21.3), decided if they are not yet
+    /// (and then counted as made by others: a worker's `prepare` decides them
+    /// first). `None` for maps without canyons.
+    pub fn canyon_cell(&self, ci: i64, cj: i64) -> Option<Arc<CellPlan>> {
+        self.canyons
+            .is_some()
+            .then(|| self.canyon_cell_by(ci, cj, false))
+    }
+
+    fn canyon_cell_by(&self, ci: i64, cj: i64, worker: bool) -> Arc<CellPlan> {
+        let (plan, made) = self.store().cell(ci, cj, || self.hydro());
+        if made && !worker {
+            self.made_by_others.fetch_add(1, Ordering::Relaxed);
+        }
+        plan
+    }
+
+    /// The walls (part 3 of the record, §12.21.4) of canyon `k` of `plan`, made
+    /// if they are not yet (and then counted as made by others).
+    pub fn canyon_walls(&self, plan: &CellPlan, k: usize) -> Arc<Walls> {
+        self.canyon_walls_by(plan, k, false)
+    }
+
+    fn canyon_walls_by(&self, plan: &CellPlan, k: usize, worker: bool) -> Arc<Walls> {
+        let (walls, made) = self.store().walls(plan, k, || self.hydro());
+        if made && !worker {
+            self.made_by_others.fetch_add(1, Ordering::Relaxed);
+        }
+        walls
+    }
+
+    /// The canyons whose lifted land meets `[min, max]` (blocks, inclusive),
+    /// as their cell's plan and their index in it.
+    fn canyons_meeting(
+        &self,
+        min: [i32; 2],
+        max: [i32; 2],
+        worker: bool,
+    ) -> Vec<(Arc<CellPlan>, usize)> {
+        let mut out = Vec::new();
+        for (ci, cj) in cells_meeting(min, max) {
+            let plan = self.canyon_cell_by(ci, cj, worker);
+            for k in 0..plan.canyons.len() {
+                if lifts(&plan.canyons[k], min, max) {
+                    out.push((plan.clone(), k));
+                }
+            }
+        }
+        out
+    }
+
+    /// The ground at one column with the canyons, its ground without them `g`
+    /// (1/256 block above the sea): `g` itself for maps without canyons or a
+    /// column no canyon lifts. A job over an area takes a [`Patch`] instead.
+    #[inline]
+    pub fn canyon_ground(&self, g: i32, x: i32, z: i32) -> i32 {
+        if self.canyons.is_none() {
+            return g;
+        }
+        self.canyon_ground_alone(g, x, z)
+    }
+
+    fn canyon_ground_alone(&self, g: i32, x: i32, z: i32) -> i32 {
+        let plan = self.canyon_cell_by(
+            i64::from(x).div_euclid(crate::worldgen::canyon::CELL),
+            i64::from(z).div_euclid(crate::worldgen::canyon::CELL),
+            false,
+        );
+        for (k, canyon) in plan.canyons.iter().enumerate() {
+            if canyon.lift_at(x, z) == 0 {
+                continue;
+            }
+            let walls = self.canyon_walls_by(&plan, k, false);
+            return ground_alone(canyon, &walls, g, x, z);
+        }
+        g
+    }
+
+    /// What a job over `[min, max]` (blocks, inclusive) reads of the canyons:
+    /// with the walls for the columns a tile answers, the lift alone for the
+    /// wider far quads. `None` for maps without canyons.
+    pub fn canyon_patch(
+        &self,
+        min: [i32; 2],
+        max: [i32; 2],
+        with_walls: bool,
+    ) -> Option<Arc<Patch>> {
+        self.canyons.as_ref()?;
+        let parts = self
+            .canyons_meeting(min, max, false)
+            .into_iter()
+            .map(|(plan, k)| {
+                let walls = with_walls.then(|| self.canyon_walls_by(&plan, k, false));
+                (plan, k, walls)
+            })
+            .collect();
+        Some(Arc::new(Patch::new(min, max, parts)))
+    }
+
+    /// Make the canyons' parts a job over `[min, max]` at width `q` reads, the
+    /// regions they are made from first: part 1 of every cell it meets, and
+    /// part 3 of every canyon that lifts it when the job reads a tile.
+    fn prepare_canyons(&self, min: [i32; 2], max: [i32; 2], q: i32) {
+        for (ci, cj) in cells_meeting(min, max) {
+            for k in part1_regions(ci, cj) {
+                self.make_with_parents(k);
+            }
+            let plan = self.canyon_cell_by(ci, cj, true);
+            if q > TILED_QUAD {
+                continue;
+            }
+            for k in 0..plan.canyons.len() {
+                let canyon = &plan.canyons[k];
+                if !lifts(canyon, min, max) || self.store().peek_walls(ci, cj, k).is_some() {
+                    continue;
+                }
+                let (lo, hi) = canyon_walls::relief_area(canyon);
+                let _ = self.node_range_in(lo, hi, &|key| Some(self.made_for(key, true)));
+                let m = canyon_walls::margin(self, canyon);
+                for key in canyon_walls::regions(canyon, m) {
+                    self.make_with_parents(key);
+                }
+                self.canyon_walls_by(&plan, k, true);
+            }
+        }
+    }
+
+    /// Whether every canyon part a job over `[min, max]` at width `q` reads is
+    /// made: never makes one and never waits.
+    fn canyons_ready(&self, min: [i32; 2], max: [i32; 2], q: i32) -> bool {
+        let Some(store) = &self.canyons else {
+            return true;
+        };
+        cells_meeting(min, max).all(|(ci, cj)| {
+            let Some(plan) = store.peek_cell(ci, cj) else {
+                return false;
+            };
+            q > TILED_QUAD
+                || (0..plan.canyons.len()).all(|k| {
+                    !lifts(&plan.canyons[k], min, max) || store.peek_walls(ci, cj, k).is_some()
+                })
+        })
+    }
+
+    /// The most the canyons lift the land over `[min, max]`, 1/256 block, from
+    /// part 1 alone; `None` if a cell's part 1 is not made and `make` is false.
+    fn canyon_lift_bound(&self, min: [i32; 2], max: [i32; 2], make: bool) -> Option<i32> {
+        let Some(store) = &self.canyons else {
+            return Some(0);
+        };
+        let mut top = 0;
+        for (ci, cj) in cells_meeting(min, max) {
+            let plan = if make {
+                self.canyon_cell_by(ci, cj, false)
+            } else {
+                store.peek_cell(ci, cj)?
+            };
+            for c in &plan.canyons {
+                top = top.max(c.max_lift_in(min, max));
+            }
+        }
+        Some(top)
+    }
+}
+
+/// The map-level-1 regions part 1 of cell `(ci, cj)` reads: the cell and 32 km
+/// round it (its lines' query reaches three node spacings out, and a
+/// candidate's stretch is walked down up to eight nodes, some 23 km, from a
+/// node at least 6 km inside the cell before it is found to leave it).
+fn part1_regions(ci: i64, cj: i64) -> Vec<RegionKey> {
+    use crate::worldgen::canyon::CELL;
+    let pad = 32_768;
+    let lo = [ci * CELL - pad, cj * CELL - pad];
+    let hi = [(ci + 1) * CELL + pad, (cj + 1) * CELL + pad];
+    let rsz = REGION_NODES as i64 * SPACING[1] as i64;
+    let mut out = vec![];
+    for rz in lo[1].div_euclid(rsz)..=hi[1].div_euclid(rsz) {
+        for rx in lo[0].div_euclid(rsz)..=hi[0].div_euclid(rsz) {
+            out.push(RegionKey::new(1, rx, rz));
+        }
+    }
+    out
 }
 
 impl std::fmt::Debug for Maps {
@@ -1252,7 +1500,20 @@ impl Maps {
     /// their parent's river by at most `CLIMB[L]` inside a cell (never under it,
     /// so only upward); a square with sea in it reaches down to `SEA_FLOOR_MIN`.
     /// `surface_bound_holds` is the judge.
+    ///
+    /// With the canyons (§12.21.6) the lower bound is the maps' own (lifting
+    /// never lowers) and the upper one adds the most `P` lifts the area.
     pub fn surface_bound(&self, min: [i32; 2], max: [i32; 2]) -> (i32, i32) {
+        let (lo, hi) = self.ground_bound(min, max);
+        let lift = self
+            .canyon_lift_bound(min, max, true)
+            .expect("made on demand");
+        (lo, hi.saturating_add(lift))
+    }
+
+    /// [`surface_bound`](Self::surface_bound) of the ground without the
+    /// canyons: what a canyon's record reads of the land round it.
+    pub fn ground_bound(&self, min: [i32; 2], max: [i32; 2]) -> (i32, i32) {
         let (lo, hi, wet) = self.node_range(min, max);
         widen(bound_level(min, max), lo, hi, wet, self.reach)
     }
@@ -1270,7 +1531,9 @@ impl Maps {
     /// waits, so the render thread may call it.
     pub fn surface_bound_known(&self, min: [i32; 2], max: [i32; 2]) -> Option<(i32, i32)> {
         let (lo, hi, wet) = self.node_range_in(min, max, &|k| self.cache.peek(k))?;
-        Some(widen(bound_level(min, max), lo, hi, wet, self.reach))
+        let (lo, hi) = widen(bound_level(min, max), lo, hi, wet, self.reach);
+        let lift = self.canyon_lift_bound(min, max, false)?;
+        Some((lo, hi.saturating_add(lift)))
     }
 
     fn node_range_in(

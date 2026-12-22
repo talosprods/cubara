@@ -13,7 +13,7 @@
 
 use std::sync::Arc;
 
-use cubara_world::canyon::{cell_of, Canyons, Kind, CELL};
+use cubara_world::canyon::{cell_of, Kind, CELL};
 use cubara_world::map::maps::{wanted, Maps};
 
 fn main() {
@@ -22,7 +22,7 @@ fn main() {
     let span = a[3].parse::<f64>().unwrap() * 1000.0;
     let w: usize = a.get(5).and_then(|s| s.parse().ok()).unwrap_or(1000);
     let h = w;
-    let m: Arc<Maps> = Maps::new(seed);
+    let m: Arc<Maps> = Maps::with_canyons(seed);
     let (cx, cz) = if a[1] == "inland" {
         m.land().find_place(0.25, 0.40, 16_000.0).expect("inland")
     } else {
@@ -36,14 +36,13 @@ fn main() {
     let (x1, z1) = (x0 + span, z0 + span);
     let wn = wanted([cx, cz], [0.0, 0.0], span);
     while m.make_next(&wn) {}
-    let canyons = Canyons::new(m.clone());
     // The cells the picture shows, decided first.
     let (c0, d0) = cell_of(x0 as i64, z0 as i64);
     let (c1, d1) = cell_of(x1 as i64, z1 as i64);
     let mut plans = Vec::new();
     for cj in d0..=d1 {
         for ci in c0..=c1 {
-            plans.push(canyons.cell(ci, cj));
+            plans.push(m.canyon_cell(ci, cj).expect("maps with canyons"));
         }
     }
     let q = mpp.max(1.0) as i32;
@@ -63,7 +62,16 @@ fn main() {
         for i in 0..w {
             let (x, z) = place(i, j);
             let ground = view.ground_lod(x, z);
-            let lift = if ground > 0 { canyons.lift_at(x, z) } else { 0 };
+            let lift = if ground > 0 {
+                plans
+                    .iter()
+                    .flat_map(|p| p.canyons.iter())
+                    .map(|c| c.lift_at(x, z))
+                    .max()
+                    .unwrap_or(0)
+            } else {
+                0
+            };
             heights[j * w + i] = f64::from(ground + lift) / 256.0;
         }
     }

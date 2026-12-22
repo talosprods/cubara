@@ -14,6 +14,8 @@
 /// the same on every platform. This is the prototype's `hash`, kept bit for bit.
 #[inline]
 pub fn hash(salt: u64, x: i64, z: i64) -> u64 {
+    #[cfg(test)]
+    ASKED.with(|c| c.set(c.get() + 1));
     let mut h = salt.wrapping_mul(0x9E37_79B9_7F4A_7C15)
         ^ (x as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93)
         ^ (z as u64)
@@ -24,6 +26,14 @@ pub fn hash(salt: u64, x: i64, z: i64) -> u64 {
     h ^= h >> 32;
     h = h.wrapping_mul(0xD6E8_FEB8_6659_FD93);
     h ^ (h >> 32)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread asked the maps' hash, which every noise and every
+    /// random choice of the maps is made of: what `a_canyon_asks_no_noise`
+    /// counts.
+    pub(crate) static ASKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The low 32 bits of a hash as a fraction in `[0, 1)`.
