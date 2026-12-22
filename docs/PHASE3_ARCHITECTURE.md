@@ -9059,6 +9059,7 @@ them from the lines from outside needs the upstream order the search walks anywa
   clears what they allow.
 - **Part 3 takes** 82 ms (narrow) and 394 to 396 ms (wide), from 45 and 343 to 348: the second
   record, and on the narrow canyon the search's columns. It is made once a canyon, by a worker.
+  With C (12.21.2) the wide canyon's takes 99 to 100 ms: its margin is half as wide.
 
 #### 12.21.5 Every distance
 
@@ -9240,6 +9241,17 @@ both shown):
 The test fails at 1.29x, at the narrow canyon, as it did before C. The wide canyon is within the
 budget at every level: its bare walls merge into fewer quads than its benches did.
 
+**Measured with C and the side canyons' lift** (PR 3a's branch with C; the same test and
+machine, two runs, both shown):
+
+| Test canyon | Level 0 | Level 1 | Level 2 | Level 3 |
+|---|---|---|---|---|
+| wide, on plain land | 1.11x, 1.10x (3.0x the vertices a job) | 1.07x, 1.07x (2.0x) | 1.11x, 1.12x (0.9x) | 1.15x, 1.16x (0.8x) |
+| narrow, across a range | 1.30x, 1.30x (3.4x) | 1.21x, 1.22x (2.2x) | 1.21x, 1.22x (1.2x) | 1.12x, 1.13x (0.9x) |
+
+The test fails at 1.30x, at the narrow canyon: the lift adds 0.01x to C and the cover, as it
+did to B. Part 3 takes 82 ms (narrow) and 99 to 100 ms (wide).
+
 #### 12.21.8 The rock layers in the game: yes, and when is open
 
 **The owner, 2026-12-21: the land gets the rock layers**, *"steenlagen met verschillende
@@ -9318,7 +9330,7 @@ so a colour band and a cliff or a bench always coincide.
 | A plain wall (1b): the floor is the land's own ground, the wall climbs `s` a block, the lifted land caps it | `a_plain_wall_rises_s_a_block` (two lines, the land at their level and under it; the formula worked out without winners) |
 | A step between neighbours is the wall's, the land's or the lifted land's; the winners' own are rare and at most 8 blocks | `a_walls_steps_are_the_walls_slope` (and somewhere on the wall a step of `s`) |
 | A piece beyond its reach cannot cut; within it the piece is listed | `no_piece_beyond_its_reach_could_cut` |
-| The search's `u` is the highest that breaks no bound | `no_line_could_be_lifted_more` (every point of every line drawn, both test canyons: `u` is the least of its four bounds, each worked out again, bound 1 column by column, the joins by brute force; each bound holds some lifted point, 687, 1,089, 244 and 1,018 of them. Then the search again under a cap of a million blocks, which holds only a line that runs into none, so that bounds 2 to 4 hold 4,538, 1,701 and 1,977 points; and every least wall a line is skipped by, against its wall) |
+| The search's `u` is the highest that breaks no bound | `no_line_could_be_lifted_more` (every point of every line drawn, both test canyons: `u` is the least of its four bounds, each worked out again, bound 1 column by column, the joins by brute force; each bound holds some lifted point, 687, 1,089, 244 and 1,018 of them. Then the search again under a cap of a million blocks, which holds only a line that runs into none, so that bounds 2 to 4 hold 4,538, 1,701 and 1,977 points with wall B and 2,342, 1,130 and 1,978 with C; and every least wall a line is skipped by, against its wall. At least 500 points a kind: with C the wide canyon's record holds 810) |
 | A wall is the stack at the column's tilt: the bands follow the folds | `a_walls_layer_edges_follow_the_tilt` (the foot of a hard layer's cliff along a kilometre of wall stands at one height above the column's tilt: one height on plain land, leaning across a range; with the rock on, that tilt is the rock's; where the climb ends in a hard layer the column stands on its top) |
 | A wall's tilt is the rock's | `the_walls_tilt_is_the_rocks` (every column round the test canyons' walls: to the unit where no fault throws, within 32 units where one does) |
 | A wall does not lean back above a ledge (the owner, 2026-12-22) | `a_wall_never_leans_back_above_a_ledge` (both kinds at their gentlest `s`, in 17 stacks: anywhere but on a ledge a block's run rises at least a block) |
