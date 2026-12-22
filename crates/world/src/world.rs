@@ -493,21 +493,32 @@ impl WorldSnapshot {
     /// everything the job reads -- the node's own columns, the ring the morph
     /// and the border faces look at (`morph::PAD` cells of the node's own
     /// width), the parent's cells those round down to -- instead of once a
-    /// column each. A column outside is answered as ever, so the area is a
-    /// speed and never a result; a job's inner readers that ask inside it
-    /// ([`WorldGen::tiled`]) reuse it.
+    /// column each, and each of its columns worked out once however many of
+    /// them ask ([`WorldGen::remembering`]). A column outside is answered as
+    /// ever, so the area is a speed and never a result; a job's inner readers
+    /// that ask inside it ([`WorldGen::tiled`]) reuse it.
     pub fn tiled_for(&self, node: crate::node::NodeKey) -> WorldSnapshot {
         let [x, _, z] = node.world_origin();
         let w = node.extent_chunks();
         let side = 16 * w;
         let around = (crate::morph::PAD + 3) * w + 16;
         WorldSnapshot {
-            worldgen: self.worldgen.tiled(
-                [x - around, z - around],
-                [x + side + around, z + side + around],
-            ),
+            worldgen: self
+                .worldgen
+                .tiled(
+                    [x - around, z - around],
+                    [x + side + around, z + side + around],
+                )
+                .remembering(),
             edits: Arc::clone(&self.edits),
         }
+    }
+
+    /// How many columns a job's snapshot ([`tiled_for`](Self::tiled_for)) has
+    /// worked out, `None` for a snapshot that remembers none.
+    #[cfg(test)]
+    pub(crate) fn columns_worked_out(&self) -> Option<usize> {
+        self.worldgen.columns_worked_out()
     }
 
     /// The seed this world's terrain is generated from.
