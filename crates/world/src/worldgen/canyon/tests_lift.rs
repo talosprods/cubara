@@ -413,10 +413,12 @@ fn no_line_could_be_lifted_more() {
         let (checked, walls_checked) =
             check_bounds(kind, &f, &every, &courses, &lifts, least_lift, &mut by);
         eprintln!(
-            "{kind:?}: {checked} points; the bound that holds a lifted one (1 to 4), \
-             both kinds so far: {by:?}"
+            "{kind:?}: {checked} points and {walls_checked} least walls; the bound that holds \
+             a lifted one (1 to 4), both kinds so far: {by:?}"
         );
-        assert!(checked > 1_000, "{kind:?}: {checked} points");
+        // The wide test canyon holds 810 points since its walls became as steep
+        // as the narrow one's (§12.21.2, 2026-12-22): its margin is half as wide.
+        assert!(checked > 500, "{kind:?}: {checked} points");
         assert!(
             walls_checked > 10_000,
             "{kind:?}: {walls_checked} least walls"
