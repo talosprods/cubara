@@ -1801,16 +1801,16 @@ impl WorldGen {
                     for &n in &c.beside {
                         let tall = (c.top - n).max(0) as u64;
                         if pick < tall {
-                            let depth = pick as i32;
-                            return Some(self.material_at(
-                                x,
-                                c.top - depth,
-                                z,
-                                c.surface,
-                                c.cover,
-                                c.water().is_some(),
-                                blocks,
-                            ));
+                            let at = c.top - pick as i32;
+                            let wet = c.water().is_some();
+                            // What level 0 shows there; but a canyon's rock
+                            // in the colour of the cell's own row, not of a
+                            // block elsewhere on the riser.
+                            return Some(match self.layer_at(c.surface, c.cover, wet, at) {
+                                GroundLayer::Surface => blocks.grass,
+                                GroundLayer::Soil => blocks.soil,
+                                GroundLayer::Stone => self.stone_or_ore([x, at, z], row, blocks),
+                            });
                         }
                         pick -= tall;
                     }
@@ -2965,7 +2965,20 @@ impl WorldGen {
         match self.layer_at(surface, cover, wet, y) {
             GroundLayer::Surface => blocks.grass,
             GroundLayer::Soil => blocks.soil,
-            GroundLayer::Stone => self.ore_or(x, y, z, self.stone_at(x, y, z, blocks), blocks.ores),
+            GroundLayer::Stone => self.stone_or_ore([x, y, z], y, blocks),
+        }
+    }
+
+    /// Deep material: an ore where one replaces plain stone at the block, else
+    /// the stone of the height `rock_y` ([`stone_at`](Self::stone_at)), the
+    /// block's own for every block of level 0. The ore is asked of **plain
+    /// stone**: a canyon's rock is stone in another colour, so it holds the
+    /// ores stone holds.
+    #[inline]
+    fn stone_or_ore(&self, [x, y, z]: [i32; 3], rock_y: i32, blocks: TerrainBlocks) -> BlockId {
+        match self.ore_or(x, y, z, blocks.stone, blocks.ores) {
+            stone if stone == blocks.stone => self.stone_at(x, rock_y, z, blocks),
+            ore => ore,
         }
     }
 

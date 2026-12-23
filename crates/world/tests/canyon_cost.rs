@@ -21,8 +21,9 @@ use cubara_world::{TerrainBlocks, World, WorldGen, CONTINENT_SEED_MIX};
 const SEED: u64 = 4000;
 const CELL: (i64, i64) = (0, -2);
 
-/// A registry with the blocks the terrain is made of. Their faces are not what
-/// is measured.
+/// A registry with the blocks the terrain is made of, the canyons' rock among
+/// them: a wall in bands of colour has a face a band, which is part of what a
+/// node over it costs.
 fn registry() -> BlockRegistry {
     let material = |name: &str, solid: bool| {
         (
@@ -44,13 +45,14 @@ fn registry() -> BlockRegistry {
             },
         )
     };
-    BlockRegistry::from_materials(vec![
+    let mut materials = vec![
         material("cubara:grass", true),
         material("cubara:soil", true),
         material("cubara:stone", true),
         material("cubara:water", false),
-    ])
-    .expect("fixture registry is valid")
+    ];
+    materials.extend(cubara_voxel::rock::PALETTE.map(|colour| material(colour.block, true)));
+    BlockRegistry::from_materials(materials).expect("fixture registry is valid")
 }
 
 /// `n` columns half way up the trunk's walls of canyon `k`, where the land is
@@ -296,6 +298,86 @@ fn reading_the_lift_at_a_column() {
             "{:?}: the lift at a column in {:.1} ns ({read} columns)",
             canyon.kind,
             best.as_secs_f64() * 1e9 / read as f64,
+        );
+    }
+}
+
+/// **What a cell of the canyons' grid costs the first time it is asked for**
+/// (§12.21.7), in maps that hold nothing yet: deciding where its canyons go
+/// and `P` (parts 1 and 2), and the walls of each (part 3). The game's own
+/// seed, the nine cells round the start. The regions of land each part reads
+/// are made on the way, and counted: that is what a player's machine does. A
+/// measurement.
+#[test]
+#[ignore = "a measurement: release build"]
+fn a_cold_cell() {
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+    let (mut cells, mut walls) = (Vec::new(), Vec::new());
+    for (ci, cj) in (-1..=1).flat_map(|j| (-1..=1).map(move |i| (i, j))) {
+        let gen = WorldGen::new(cubara_world::DEFAULT_SEED);
+        let maps = gen.maps();
+        let t = Instant::now();
+        let plan = maps.canyon_cell(ci, cj).expect("maps with canyons");
+        cells.push(ms(t));
+        for (k, canyon) in plan.canyons.iter().enumerate() {
+            let t = Instant::now();
+            let made = maps.canyon_walls(&plan, k);
+            walls.push(ms(t));
+            eprintln!(
+                "cell ({ci}, {cj}), {:?}: walls in {:.0} ms, {} KB",
+                canyon.kind,
+                walls[walls.len() - 1],
+                made.bytes() / 1024
+            );
+        }
+    }
+    let line = |name: &str, took: &[f64]| {
+        let mean = took.iter().sum::<f64>() / took.len().max(1) as f64;
+        let most = took.iter().copied().fold(0.0, f64::max);
+        eprintln!(
+            "{} {name}: {mean:.0} ms each, at most {most:.0}",
+            took.len()
+        );
+    };
+    line("cold cells", &cells);
+    line("canyons' walls", &walls);
+    assert!(!walls.is_empty(), "no canyon in nine cells");
+}
+
+/// **What the rock's colours cost a chunk inside a wall** (§12.21.9): the
+/// colour of each of its 4,096 blocks, against the whole chunk. A tile keeps
+/// its columns' tilt, so each run has its own. A measurement.
+#[test]
+#[ignore = "a measurement: release build"]
+fn the_rocks_colours_in_a_chunk() {
+    let blocks = TerrainBlocks::from_registry(&registry());
+    let maps = Maps::with_canyons(SEED);
+    let plan = maps.canyon_cell(CELL.0, CELL.1).expect("maps with canyons");
+    for (k, canyon) in plan.canyons.iter().enumerate() {
+        let points = wall_points(&maps, &plan, k, 6);
+        let gen = WorldGen::with_maps(SEED ^ CONTINENT_SEED_MIX, maps.clone());
+        let (mut colours, mut chunk) = (Duration::MAX, Duration::MAX);
+        for [px, pz] in points {
+            let top = gen.surface_height(px, pz);
+            let [x0, y0, z0] = [px, top - 100, pz].map(|v| v.div_euclid(16) * 16);
+            for _ in 0..200 {
+                let tile = gen.tiled([x0, z0], [x0 + 15, z0 + 15]);
+                let t = Instant::now();
+                for at in 0..16 * 16 * 16 {
+                    let (x, y, z) = (x0 + at / 16 % 16, y0 + at % 16, z0 + at / 256);
+                    std::hint::black_box(tile.rock_colour(x, y, z));
+                }
+                colours = colours.min(t.elapsed());
+                let t = Instant::now();
+                std::hint::black_box(gen.generate([x0, y0, z0], 1, blocks));
+                chunk = chunk.min(t.elapsed());
+            }
+        }
+        eprintln!(
+            "{:?}: the colours of a chunk of rock in {:.0} us, the whole chunk in {:.0} us",
+            canyon.kind,
+            colours.as_secs_f64() * 1e6,
+            chunk.as_secs_f64() * 1e6,
         );
     }
 }

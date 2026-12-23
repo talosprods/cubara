@@ -291,7 +291,7 @@ It bit immediately. Block 2.1a shipped nine item files for the ladder to iron
 and none for `cubara:grass`, `cubara:soil` or `cubara:stone` — which is every
 block the world is currently made of. Breaking anything yielded nothing.
 
-`every_shipped_block_has_an_item_of_the_same_name` now keeps the two asset
+`every_shipped_block_drops_an_item_that_exists` now keeps the two asset
 directories in step, and names the offenders when they drift. Block 2.4 replaces
 the policy with real `drops:` tables; when it does, that test's failure message
 should point at the table instead.
