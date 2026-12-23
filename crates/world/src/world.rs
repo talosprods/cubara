@@ -130,6 +130,50 @@ impl EditMap {
                     .any(|(p, _)| (lo[1]..hi[1]).contains(&p[1]) && (lo[2]..hi[2]).contains(&p[2]))
             })
     }
+
+    /// The edits in the box `lo..hi` (exclusive on every axis, and not empty).
+    /// Every `x` of it is looked up at the rows of the box alone, so what
+    /// somebody built over or under it costs nothing.
+    pub(crate) fn in_box(
+        &self,
+        lo: [i32; 3],
+        hi: [i32; 3],
+    ) -> impl Iterator<Item = ([i32; 3], BlockId)> + '_ {
+        let first = Self::region_key(lo);
+        let last = Self::region_key(hi.map(|c| c - 1));
+        self.regions
+            .range((first.0, i32::MIN, i32::MIN)..=(last.0, i32::MAX, i32::MAX))
+            .filter(move |(k, _)| {
+                (first.1..=last.1).contains(&k.1) && (first.2..=last.2).contains(&k.2)
+            })
+            .flat_map(move |(_, region)| {
+                (lo[0]..hi[0])
+                    .flat_map(move |x| region.range([x, lo[1], i32::MIN]..[x, hi[1], i32::MIN]))
+            })
+            .filter(move |(p, _)| (lo[2]..hi[2]).contains(&p[2]))
+            .map(|(p, b)| (*p, *b))
+    }
+
+    /// The edits at `x` in the regions that hold the column `(x, z)`, the
+    /// highest first. Those of the columns beside it along z are among them:
+    /// whoever asks knows which it wants, and how far down.
+    pub(crate) fn from_above(
+        &self,
+        x: i32,
+        z: i32,
+    ) -> impl Iterator<Item = ([i32; 3], BlockId)> + '_ {
+        let (rx, _, rz) = Self::region_key([x, 0, z]);
+        self.regions
+            .range((rx, i32::MIN, i32::MIN)..=(rx, i32::MAX, i32::MAX))
+            .rev()
+            .filter(move |(k, _)| k.2 == rz)
+            .flat_map(move |(_, region)| {
+                region
+                    .range([x, i32::MIN, i32::MIN]..=[x, i32::MAX, i32::MAX])
+                    .rev()
+            })
+            .map(|(p, b)| (*p, *b))
+    }
 }
 
 /// What a reader of the world needs and nothing more: the terrain generator
@@ -529,6 +573,12 @@ impl WorldSnapshot {
     /// How many blocks the player has placed or broken.
     pub fn edit_count(&self) -> usize {
         self.edits.len()
+    }
+
+    /// The edit overlay itself, for a reader in this crate that asks a whole
+    /// box or column of it at once.
+    pub(crate) fn edit_map(&self) -> &EditMap {
+        &self.edits
     }
 
     /// Each region's edits, with its key, ascending (see [`EditMap::regions`]).

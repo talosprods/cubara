@@ -1,13 +1,18 @@
-//! What the maps keep of the canyons: a value per key, made once by the first
-//! that asks (the others wait for that one), and the least recently asked
-//! forgotten once there are too many. An accelerator (§3): an answer is the same
-//! whether it was kept or made again.
+//! What the maps keep of the canyons, and [`light`](crate::light) of the land: a
+//! value per key, made once by the first that asks (the others wait for that
+//! one), and the least recently asked forgotten once there are too many. An
+//! accelerator (§3): an answer is the same whether it was kept or made again.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// A value made once, by whoever asks first.
 type Slot<V> = Arc<OnceLock<Arc<V>>>;
+
+/// Of how many values one goes, once there are too many: a small store loses
+/// one at a time, and a large one a few, so that it does not look through all
+/// it has for every new one.
+const GO_TOGETHER: usize = 512;
 
 /// Up to `cap` values by key.
 pub(crate) struct Keep<K, V> {
@@ -37,17 +42,14 @@ impl<K: Ord + Copy, V> Keep<K, V> {
     /// made it.
     pub(crate) fn get(&self, key: K, make: impl FnOnce() -> V) -> (Arc<V>, bool) {
         let slot = {
-            let mut inner = self.inner.lock().expect("canyon keep");
+            let mut inner = self.inner.lock().expect("keep");
             inner.stamp += 1;
             let stamp = inner.stamp;
             if !inner.map.contains_key(&key) && inner.map.len() >= self.cap {
-                let oldest = inner
-                    .map
-                    .iter()
-                    .min_by_key(|(_, (s, _))| *s)
-                    .map(|(k, _)| *k)
-                    .expect("full");
-                inner.map.remove(&oldest);
+                // No two values were asked at one stamp.
+                let mut stamps: Vec<u64> = inner.map.values().map(|(s, _)| *s).collect();
+                let (_, &mut oldest, _) = stamps.select_nth_unstable(self.cap / GO_TOGETHER);
+                inner.map.retain(|_, (s, _)| *s > oldest);
             }
             let entry = inner
                 .map
@@ -68,7 +70,7 @@ impl<K: Ord + Copy, V> Keep<K, V> {
 
     /// The value of `key` if it is made: never makes one and never waits.
     pub(crate) fn peek(&self, key: K) -> Option<Arc<V>> {
-        let inner = self.inner.lock().expect("canyon keep");
+        let inner = self.inner.lock().expect("keep");
         inner.map.get(&key).and_then(|(_, s)| s.get().cloned())
     }
 }

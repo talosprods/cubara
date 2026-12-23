@@ -244,7 +244,7 @@ const COARSE_TOP_SEED_MIX: u64 = 0x7E0F_5A6B_2C19_D4E3;
 /// floor, a height that every level is held to may not. The search walks
 /// only while it is in the cave, so the room costs nothing where a pit is
 /// shallow.
-const PIT_FLOOR_SEARCH: i32 = 256;
+pub(crate) const PIT_FLOOR_SEARCH: i32 = 256;
 
 /// The `y` of the highest water block of the sea (block 3.1, issue #340
 /// decision 2; `docs/PHASE3_ARCHITECTURE.md` §1). Altitude for every
