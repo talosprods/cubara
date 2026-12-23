@@ -100,7 +100,15 @@ impl TerrainBlocks {
     /// block that asks "is something standing here" asks this, an edit and a
     /// generated cell alike.
     pub fn is_solid(self, block: BlockId) -> bool {
-        block != BlockId::AIR && block != self.water
+        block != BlockId::AIR && !self.is_water(block)
+    }
+
+    /// Whether `block` is water (issue #343 decision 1): the one id today.
+    /// What [`is_solid`](Self::is_solid) leaves out beside air, and what an
+    /// edit is asked by [`World::is_water_at`](crate::World::is_water_at) --
+    /// so 3.2a's flow states join both by joining this.
+    pub fn is_water(self, block: BlockId) -> bool {
+        block == self.water
     }
 }
 
@@ -3055,6 +3063,26 @@ impl WorldGen {
             }
         }
         self.is_solid(x, y, z)
+    }
+
+    /// Whether the generated block at `(x, y, z)` is water, **as
+    /// [`block_at`](Self::block_at) has it** (issue #343 decision 1): water
+    /// by the cell rule ([`level0`](Self::level0), the one rule every path
+    /// reads), where no tree stands in the cell -- a tree wins over what it
+    /// overlaps there too. The rule is asked first: nearly every cell a
+    /// player's box touches is not water, and only one that is pays for the
+    /// trees round it.
+    pub fn is_water_with_trees(&self, x: i32, y: i32, z: i32, blocks: TerrainBlocks) -> bool {
+        let own = self.ground_at(x, z);
+        if self.level0(x, y, z, own, &self.beside(x, z)) != Level0::Water {
+            return false;
+        }
+        let Some(oak) = blocks.oak else {
+            return true;
+        };
+        let size = Chunk::SIZE as i32;
+        let trees = self.trees_near(x.div_euclid(size), z.div_euclid(size), blocks);
+        trees.is_empty() || self.tree_block_at(&trees, x, y, z, oak).is_none()
     }
 
     /// Fill a `16³` lattice of samples, `step` world-blocks apart starting

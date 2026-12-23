@@ -21,8 +21,8 @@
 
 use cubara_server::predict::{Prediction, MAX_PENDING};
 use cubara_server::{Effect, Server};
-use cubara_sim::{InputFrame, Player, PlayerId, PlayerInputs, PlayerState};
-use cubara_voxel::{Angle, BlockId, FixedVec3};
+use cubara_sim::{InputFrame, Player, PlayerId, PlayerInputs, PlayerState, WorldHash, MAX_BREATH};
+use cubara_voxel::{Angle, BlockId, ChunkCoord, FixedVec3};
 use cubara_world::World;
 
 /// One-way delay, in ticks. Four each way is ~133 ms round trip at 60 Hz —
@@ -32,6 +32,12 @@ const LATENCY: u64 = 4;
 /// Walking forward, held.
 /// How far the walking lane runs ahead of the client, in blocks.
 const LANE_LENGTH: i32 = 90;
+
+/// The pool `Harness::with_pool` digs into the lane: the cells from
+/// `POOL_NEAR` to `POOL_FAR` blocks ahead of the client, `POOL_DEPTH` deep.
+const POOL_NEAR: i32 = 6;
+const POOL_FAR: i32 = 14;
+const POOL_DEPTH: i32 = 4;
 
 fn forward() -> InputFrame {
     InputFrame {
@@ -78,6 +84,9 @@ struct Harness {
     /// Corrections checked against a recorded prediction, so a test cannot pass
     /// by never having compared anything.
     checked: u32,
+    /// The cell the client's feet start in, at the near end of the lane: the
+    /// lane's floor is the block under it, and it runs toward `-z`.
+    lane: [i32; 3],
 }
 
 impl Harness {
@@ -148,7 +157,44 @@ impl Harness {
             predicted: std::collections::HashMap::new(),
             mispredictions: 0,
             checked: 0,
+            lane: [px, py, pz],
         }
+    }
+
+    /// The same, with **a pool in the lane** (issue #343): four blocks of
+    /// water, three wide and nine long, its top level with the lane's floor,
+    /// starting five blocks ahead of the client. Walled and floored in stone
+    /// on both sides, so nothing about it depends on what the terrain under
+    /// the lane happens to be.
+    ///
+    /// Placed by edits, on the server and on the replica alike: the way a
+    /// client learns of any block it did not generate.
+    fn with_pool() -> Self {
+        let mut h = Self::new();
+        let water = h.server.terrain().water;
+        let [px, py, pz] = h.lane;
+        let mut set = |pos: [i32; 3], block: BlockId| {
+            h.world.set_block(pos[0], pos[1], pos[2], block);
+            h.server.set_block(pos, block);
+        };
+        for z in (pz - POOL_FAR - 1)..=(pz - POOL_NEAR + 1) {
+            for x in (px - 2)..=(px + 2) {
+                for y in (py - POOL_DEPTH - 1)..=(py - 1) {
+                    let inside = (px - 1..=px + 1).contains(&x)
+                        && (pz - POOL_FAR..=pz - POOL_NEAR).contains(&z)
+                        && y >= py - POOL_DEPTH;
+                    set([x, y, z], if inside { water } else { BlockId::STONE });
+                }
+            }
+        }
+        h
+    }
+
+    /// The client's feet, in blocks above the lane's floor (negative in the
+    /// pool), as the client believes them.
+    fn depth_below_the_lane(&self) -> f32 {
+        // The eye is 1.62 over the feet.
+        self.lane[1] as f32 - (self.believed().pos.y.to_f32() - 1.62)
     }
 
     /// One tick of everything: the client acts, the wire delivers what is due,
@@ -427,6 +473,145 @@ fn entering_flying_and_leaving_spectator_is_predicted_exactly() {
         h.mispredictions, h.checked
     );
     assert_eq!(h.believed(), h.authoritative());
+}
+
+// ---------------------------------------------------------------------------
+// Through water (block 3.1e, issue #343)
+// ---------------------------------------------------------------------------
+
+/// A scripted swim: walk off the lane into the pool, sink to its bed and
+/// stand there with the eye under water, swim up and across holding jump,
+/// climb out at the far end and walk on.
+fn swim_script() -> Vec<InputFrame> {
+    let swim = InputFrame {
+        // The vertical axis is jump held: it is what swims up.
+        move_axes: [0.0, 1.0, 1.0],
+        ..InputFrame::default()
+    };
+    let mut script = Vec::new();
+    script.extend(std::iter::repeat_n(forward(), 150));
+    script.extend(std::iter::repeat_n(InputFrame::default(), 150));
+    script.extend(std::iter::repeat_n(swim, 200));
+    script.extend(std::iter::repeat_n(forward(), 60));
+    script
+}
+
+/// What a run of [`swim_script`] went through, as the client believed it.
+struct Swim {
+    harness: Harness,
+    deepest: f32,
+    least_breath: i16,
+    /// Ticks the client believed itself sinking faster than the water lets it.
+    too_fast: u32,
+}
+
+fn swim() -> Swim {
+    let mut h = Harness::with_pool();
+    let script = swim_script();
+    let (mut deepest, mut least_breath, mut too_fast) = (0.0f32, MAX_BREATH, 0);
+    for (i, frame) in script.iter().enumerate() {
+        if i == 40 {
+            // Settled, for the reasons `every_prediction_matches_...` gives.
+            h.mispredictions = 0;
+            h.checked = 0;
+        }
+        h.tick(*frame);
+        let depth = h.depth_below_the_lane();
+        deepest = deepest.max(depth);
+        least_breath = least_breath.min(h.believed().breath);
+        // In the pool with the whole box under the lane's floor, nothing
+        // sinks faster than 2 blocks/s.
+        if depth > 0.5 && h.believed().velocity.y < cubara_voxel::Fixed::from_blocks(-2) {
+            too_fast += 1;
+        }
+    }
+    h.settle();
+    Swim {
+        harness: h,
+        deepest,
+        least_breath,
+        too_fast,
+    }
+}
+
+/// **Prediction and the server agree through a swim, and a swim is
+/// deterministic** (issue #343's done-when).
+///
+/// The water's rules and the breath run inside `Sim::tick`, which is the
+/// server's tick and the client's prediction both -- so there is one
+/// implementation to disagree with itself, and this shows that it does not:
+/// every state the client guessed under four ticks of latency, into the
+/// water, under it and out again, is the state the server later reported
+/// for that input. Breath is part of that state.
+///
+/// Then the same script again, from nothing: the two servers' worlds hash
+/// alike, at one worker and at six.
+#[test]
+fn swimming_is_deterministic() {
+    let a = swim();
+    let h = &a.harness;
+
+    // The script did what it says, or everything below proves nothing.
+    assert!(
+        a.deepest > POOL_DEPTH as f32 - 0.1,
+        "never reached the bed: {} blocks down",
+        a.deepest
+    );
+    assert!(
+        a.least_breath < MAX_BREATH - 100,
+        "the eye was hardly under water: breath never below {}",
+        a.least_breath
+    );
+    assert_eq!(a.too_fast, 0, "sank faster than 2 blocks/s in the pool");
+    let end = h.believed();
+    let far_bank = h.lane[2] - POOL_FAR - 1;
+    assert!(
+        end.on_ground
+            && end.pos.z.floor_block() < far_bank
+            && a.harness.depth_below_the_lane().abs() < 0.01,
+        "did not climb out at the far end: at {:?}, {} under the lane",
+        end.pos,
+        a.harness.depth_below_the_lane()
+    );
+    assert_eq!(end.breath, MAX_BREATH, "and has its breath back");
+
+    // The claim: every guess was right.
+    assert!(
+        h.checked > 500,
+        "only {} predictions were checked against the server",
+        h.checked
+    );
+    assert_eq!(
+        h.mispredictions, 0,
+        "{} of {} predictions disagreed with the server through the swim",
+        h.mispredictions, h.checked
+    );
+    assert_eq!(h.believed(), h.authoritative());
+
+    // And the swim replayed reaches the same world, however it is hashed.
+    let b = swim();
+    let blocks = h.server.terrain();
+    let [px, py, pz] = h.lane;
+    let mid = ChunkCoord::from_block(px, py, pz - (POOL_NEAR + POOL_FAR) / 2);
+    let region: Vec<ChunkCoord> = (-1..=1)
+        .flat_map(|x| {
+            (-1..=1).flat_map(move |y| {
+                (-1..=1).map(move |z| ChunkCoord::new(mid.x + x, mid.y + y, mid.z + z))
+            })
+        })
+        .collect();
+    let hash = |s: &Swim, workers: usize| {
+        WorldHash::compute(
+            &s.harness.server.sim,
+            &s.harness.server.world,
+            &region,
+            blocks,
+            workers,
+        )
+    };
+    assert_eq!(hash(&a, 1), hash(&b, 1), "the same swim, twice");
+    assert_eq!(hash(&a, 1), hash(&a, 6), "one worker and six");
+    assert_eq!(hash(&b, 1), hash(&b, 6));
 }
 
 // ---------------------------------------------------------------------------

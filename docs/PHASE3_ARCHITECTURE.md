@@ -5268,7 +5268,8 @@ test that took "not air" for "solid" asks it too.
 
 **What is not decided here**, and is left as it was: a tree still grows
 on a seabed column (the placement rule is untouched), and a player in
-water falls as through air (#343). Both are the owner's.
+water falls as through air (#343). Both are the owner's. (He decided the
+second on 2026-12-22: §9.32.)
 
 **Pinned by** `water_fills_every_column_below_sea_level` (10,092 columns,
 3 seeds), `no_generated_water_faces_air_below_its_top` (300 coast chunks:
@@ -6993,6 +6994,121 @@ workers' time at 125 blocks a second, as neighbouring nodes, their parents
 and their trees read the same ground. The fits are kept in patches of 64 x 64
 blocks, the least recently used dropped, and made once, by whoever asks
 first.
+
+### 9.32 A player in water: swimming, drowning and the breath (block 3.1e, [#343](../../issues/343))
+
+**What the owner decided** (2026-12-22). Asked whether a player swims as in
+the classic voxel game, with drowning as there (15 s of breath, then damage,
+with bubbles on screen), he answered *"Ja, met verdrinken"*: option (c) of the
+issue. Until this block water was air to the physics (§9.23): a player walked
+the seabed at full speed and a fall into a lake hurt in full.
+
+**Two questions, one query.** A player is *in water* when its box overlaps a
+water cell, and *under water* when the cell its eye is in is water (decision
+1). Both ask `World::is_water_at(x, y, z, blocks)`: an edit decides if there
+is one, else the generator's cell rule (`level0`, §9.23), with a tree winning
+over the water it stands in, as in `block_at`. It is `block_at` being water,
+cell for cell (`is_water_at_is_block_at_being_water`: a shore's 92,160
+cells, 1,483 of them water, with no oak, with an oak on the grass, and with
+one that grows on the seabed, four of whose blocks stand in the sea), and it
+never makes a chunk.
+
+**In water** (`crates/sim/src/physics.rs`, judged once a tick on the box as
+the tick finds it):
+
+| Rule | Constant | Per tick, in `Fixed` |
+|---|---|---|
+| gravity is a quarter | `WATER_GRAVITY_PER_TICK` = `GRAVITY_PER_TICK / 4` | exact: gravity's raw value divides by four |
+| sinking is capped at 2 blocks a second | `SINK_SPEED` | the cap is on the speed, so a fall is slowed to it in the tick it meets the water |
+| holding jump rises at 2 blocks a second | `SWIM_UP_SPEED` | the speed is set, not added to |
+| horizontal speed is halved | `WADE_SPEED` = `WALK_SPEED / 2` | 2.5 blocks a second |
+
+*Holding jump* is the vertical axis held up (`InputFrame::move_axes[1] > 0`),
+not `InputFrame::jump`: that one is a rising edge, true for one tick, and
+cannot say "held". The axis is the held half of the same key, was already in
+every input frame and on the wire (it flies the Spectator camera), and is
+compared with zero, never calculated with. So no input field and no wire
+field was added for it. In water the key swims: there is no jump off the bed.
+A swimmer who keeps it held at the surface bobs with the feet at the water's
+top, since a box that has left the water falls as in air.
+
+**A fall into deep water does no damage.** Deep is `DEEP_WATER = 2` blocks:
+in the column under the middle of the feet, a water cell the box stands in
+with water over or under it. The fall banked so far is dropped at the end of
+the tick, on where the tick left the box, before landing spends it: so a fall
+fast enough to cross two blocks of water in one tick is cancelled too, and
+sinking on to the bed is no new fall. In water one block deep nothing is
+dropped and the landing hurts as on dry ground
+(`a_fall_into_shallow_water_still_hurts`). The question is asked only while a
+fall is banked.
+
+**The breath** (`crates/sim/src/player.rs`) is one signed number of ticks on
+the player, `Player::breath`:
+
+- full at `MAX_BREATH` = 900, fifteen seconds; a tick under water takes one;
+- below zero it counts the ticks under water since the breath ran out or
+  since the last point of damage, and every `DROWN_INTERVAL` = 60 of them
+  costs `DROWN_DAMAGE` = 1 health point, through `take_damage`: so drowning
+  kills and respawns as any other damage does, and holds off regeneration as
+  any other does. The first point falls one second after the breath is out,
+  sixteen seconds after going under;
+- out of the water it comes back at `BREATH_REFILL_PER_TICK` = 4, from empty
+  to full in 225 ticks (3.75 s), starting from empty for a player who was
+  drowning. **The owner was not asked this**; it is the classic voxel game's
+  rate, taken because the question he said yes to was "as in the classic
+  voxel game", and it is his to change;
+- a creative player does not lose breath, a Spectator runs no physics and so
+  none of this (decision 3), and a respawn starts with a full breath.
+
+One number rather than a breath and a separate drowning timer: there is one
+thing to save, hash, send and rewind, and no pair of them that can disagree.
+
+**Where the breath travels.** It is world state, so it is everywhere a
+player's state is: `WorldHash::write_player` folds it (two bytes), a save
+keeps it (`players/<id>.ron`, a defaulted field, so `FORMAT_VERSION` stays 6
+and an older save loads with a full breath), `PlayerState` carries it, and so
+does the correction a server sends (`wire.rs`). The last two are what make
+prediction right: a client rewinds to the server's state and replays its
+inputs through `Sim::tick`, the same code the server ran, and a breath that
+was not rewound would drown the predicted player at another tick than the
+real one. `swimming_is_deterministic` drives a client through a pool made
+of edits against a server: off the bank, down to the bed four blocks under
+it, standing there with the eye under water, up and across with jump held,
+and out at the far bank. No prediction over the script disagrees with the
+server, and the world it leaves hashes the same at 1 and 6 workers.
+
+**The three pinned hashes moved**, each by the breath joining the digest and
+by nothing else: with that one line taken out, and every water rule in, all
+three old values still came out (`KNOWN_FIXTURE_HASH`, the save fixture's
+`FIXTURE_HASH`, `KNOWN_SURVIVAL_HASH`; the notes beside each say so).
+
+**The indicator** (`Scene::queue_bubbles`, `ui::HudLayout`). Ten bubbles in a
+row over the hotbar's right end, at the hearts' height, drawn only while the
+breath is below full (`Player::breath_shown`): a bubble for every tenth of
+the breath that has begun, a dark socket for one that is gone. They are quads
+in the overlay's one pass, like the hearts; nothing new is drawn while the
+breath is full, which is every frame of every benchmark. The layout holds
+them clear of the hearts at every UI scale
+(`the_bubbles_end_at_the_hotbars_right_edge_clear_of_the_hearts`), the
+golden `bubbles` pins the picture, and
+`the_hud_is_told_the_breath_only_while_it_is_below_full` pins that the
+window is told a breath the host changed. **Where the row sits and its colours are
+chosen, not derived, and not the owner's yet.**
+
+**What a tick pays.** A walking player's box covers at most twelve cells, so
+at most twelve water queries a tick on dry land (none after the first that
+is water), and one for the eye. Each is a look-up in the edits and, where
+there is none, the column's ground (`WorldGen::ground_at`); a cave is asked
+only for a cell under the ground's surface. Not measured on this branch: the
+benchmark rows are the lead's, taken with no agent running.
+
+**Not built, and the owner's.** With the four rules as written a swimmer
+walks out onto a bank that is level with the water, and cannot climb one
+that stands a block over it: the feet come hardly higher than the water's
+top, and there is no jump in water. The classic voxel game lifts a swimmer who
+pushes against such a bank. The issue does not ask for it, so it is not
+here. Currents, boats, diving equipment and floating items are out of scope
+(the issue's list).
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 

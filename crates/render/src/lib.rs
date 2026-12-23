@@ -74,7 +74,7 @@ pub use render::{
     view_depth, CameraPose, CameraUniform, FogReach, FrameUniform, Lighting, MorphParams,
     Presented, RebaseReport, RenderWork, Renderer, FOV_Y_DEGREES,
 };
-pub use scene::HealthView;
+pub use scene::{BreathView, HealthView};
 pub use scene::{
     Encoded, FurnaceGauges, GpuTimestamps, HotbarSlot, HotbarView, Hud, PanelView, SceneFrame,
     SceneRenderer, TreeDraw, WaterFrame,

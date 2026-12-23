@@ -69,6 +69,7 @@ fn draw(renderer: &mut Renderer, camera: CameraPose, fog: impl Into<FogReach>) -
             hotbar: None,
             panel: None,
             health: None,
+            breath: None,
             crosshair: false,
             menu: None,
         },

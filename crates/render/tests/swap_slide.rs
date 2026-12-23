@@ -132,6 +132,7 @@ fn draw(renderer: &mut Renderer, camera: CameraPose) -> Vec<u8> {
             hotbar: None,
             panel: None,
             health: None,
+            breath: None,
             crosshair: false,
             menu: None,
         },

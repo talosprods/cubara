@@ -359,6 +359,7 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-16 | Gate eye: pass, the same 2 runs (High 1,211 / 1,204, Low 1,476 / 1,470)¹³⁵ | -- | -- | 1,292 / 1,291 | 0.291 / 0.293 ms | 0.740 / 0.734 ms | `09e1f41` |
 | 2026-12-16 | **Gate eye: peak, under the gate at every quality with the far terrain on**, the same 2 runs (High 735 / 731, Low 854 / 847; far terrain off 1,013 / 1,010)¹³⁵ | -- | -- | **757 / 760** | 0.677 / 0.678 ms | 1.533 / 1.507 ms | `09e1f41` |
 | 2026-12-16 | Gate eye: flight, the same 2 runs; 0 draws (High 3,227 / 3,207, Low 4,175 / 4,140)¹³⁵ | 0 | far only | 4,338 / 4,033 | 0.112 / 0.108 ms | 0.195 / 0.165 ms | `09e1f41` |
+| 2026-12-22 | #343, a player in water (swimming, drowning, the breath's bubbles): **pending (lead)**, not measured, because other agents were running on the Mac. What a tick gains per player: at most 12 water queries for the box and 1 for the eye; nothing more is drawn while the breath is full, which is every frame of this bench | pending | pending | pending | pending | pending | *(this PR)* |
 
 ### Linux — Intel i7-8750H / NVIDIA GTX 1060 Max-Q Design (Vulkan)
 
