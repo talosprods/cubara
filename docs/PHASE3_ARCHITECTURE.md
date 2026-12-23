@@ -9825,7 +9825,10 @@ use provisionally, is gone from the table.
   walls whole, each in the colour of its top block. Four classes of runs came with it (5,793 to
   16,384 faces); a class with nothing in it costs no draw.
 
-BANDS_MEASURED
+**How many bands a wall shows, measured** (`a_canyons_stone_is_the_rock_of_its_bands_colour`, 72
+columns of each test canyon's walls): 90 blocks of wall wear 4.65 bands on the wide one and 5.06
+on the narrow one. With one colour a layer that was three. The trial picture he chose from had
+eight to 160 blocks, which is 4.5 to 90.
 
 #### 12.21.10 Pinned by tests (each one seen red before it lands)
 
