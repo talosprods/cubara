@@ -414,3 +414,46 @@ fn a_canyons_patches_have_room_for_their_faces() {
     );
     assert!(2 * most.0 <= PATCH_MAX_FACES, "{most:?}");
 }
+
+/// **A far patch makes nothing the list did not, and the ring round it is what
+/// its neighbours draw**: with a canyon anywhere in or beside it, at every
+/// width of quad from 32 on. A column read outside the patch's area is answered
+/// alone, with the canyon's whole walls: for quads of 512 and wider, which read
+/// the lift alone, that is another height than the neighbour's, and each made
+/// a canyon's walls and a hundred regions of land, hundreds of kilometres off.
+#[test]
+fn a_far_patch_reads_nothing_outside_its_area() {
+    use crate::far::{self, PatchKey, PATCH_QUADS};
+    const N: i32 = PATCH_QUADS as i32;
+    let f = fixture(Kind::Wide);
+    let gen = f.gen();
+    let maps = gen.maps();
+    let (min, max) = f.canyon().lifted_area();
+    for level in [5, 8, 9, 10, 11, 12] {
+        let mut ring = 0;
+        let (lo, hi) = (
+            PatchKey::containing(level, i64::from(min[0]), i64::from(min[1])),
+            PatchKey::containing(level, i64::from(max[0]), i64::from(max[1])),
+        );
+        // The patches over the canyon's west and north edges and those beside
+        // them, where the canyon is in a patch's margin alone; for the fine
+        // levels a few of the many.
+        let xs = (lo.x - 1..=hi.x + 1).take(4);
+        for (x, z) in xs.flat_map(|x| (lo.z - 1..=hi.z + 1).take(3).map(move |z| (x, z))) {
+            let [key, east] = [x, x + 1].map(|x| PatchKey::new(level, x, z));
+            let [patch, beside] = [key, east].map(|key| {
+                far::prepare(&gen, key);
+                let before = maps.made_by_others();
+                let patch = far::generate(&gen, key);
+                assert_eq!(maps.made_by_others(), before, "{key:?} made land or walls");
+                patch
+            });
+            for j in 0..N {
+                assert_eq!(patch.top(N, j), beside.top(0, j), "{key:?}, row {j}");
+                assert_eq!(beside.top(-1, j), patch.top(N - 1, j), "{key:?}, row {j}");
+                ring += 2;
+            }
+        }
+        assert!(ring > 0, "level {level}");
+    }
+}

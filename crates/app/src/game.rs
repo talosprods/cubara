@@ -2535,32 +2535,37 @@ mod tests {
     }
 
     #[test]
-    fn every_shipped_block_has_an_item_of_the_same_name() {
-        // The drop policy is "block name -> item of the same name"
-        // (PHASE2_ARCHITECTURE.md 4.1), so a block with no matching item file
-        // silently drops nothing. That is not a crash, not a warning, and not
-        // visible until someone mines it and wonders why their inventory is
-        // empty -- which is exactly how this was found: three of the three
-        // blocks the world is made of had no items.
-        //
-        // Until 2.4 replaces the policy with real `drops:` tables, this is what
-        // keeps the two asset directories in step.
+    fn every_shipped_block_drops_an_item_that_exists() {
+        // A block file that says nothing drops the item of its own name
+        // (PHASE2_ARCHITECTURE.md 4.1), and one with a `drops:` the item it
+        // names. A name without an item file silently drops nothing: not a
+        // crash, not a warning, and not visible until someone mines it and
+        // wonders why their inventory is empty -- which is exactly how this was
+        // found: three of the three blocks the world is made of had no items.
+        // `Nothing`, written out, is meant (leaves, water).
+        use cubara_voxel::DropRule;
         let registry = cubara_render::load_registry();
         let items = load_item_registry();
 
-        let missing: Vec<&str> = registry
+        let missing: Vec<(&str, String)> = registry
             .ids()
             .filter(|&id| id != BlockId::AIR)
-            // Water has no item: it cannot be obtained or placed (no bucket;
-            // issue #340 decision 1). Exempt by what it is, not by its name.
-            .filter(|&id| !registry.is_water(id))
-            .filter_map(|id| registry.name_of(id))
-            .filter(|name| items.id_of(name).is_none())
+            .filter_map(|id| {
+                let name = registry.name_of(id)?;
+                let item = match registry.drops(id) {
+                    DropRule::Nothing => return None,
+                    DropRule::SameName => name.to_string(),
+                    DropRule::Item(d) => d.item,
+                };
+                items.id_of(&item).is_none().then_some((name, item))
+            })
             .collect();
 
         assert!(
             missing.is_empty(),
-            "these blocks would drop nothing when broken -- add assets/items/<name>.ron              for each, or give 2.4's drop table an entry: {missing:?}"
+            "these blocks name an item that does not exist, so they would drop \
+             nothing when broken -- add assets/items/<name>.ron, or a `drops:` \
+             to the block: {missing:?}"
         );
     }
 

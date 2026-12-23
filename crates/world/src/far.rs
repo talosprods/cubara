@@ -825,11 +825,16 @@ fn patch_gen_for(gen: &WorldGen, key: PatchKey, read: i64) -> WorldGen {
 }
 
 /// The columns a patch's generator is made for: its own, a quad's rim and
-/// [`PATCH_READ_MARGIN`] round them.
+/// [`PATCH_READ_MARGIN`] or another quad round them. **Every column a patch
+/// reads lies in here**: one outside is answered as a column by itself, by
+/// another rule than a wide quad's where a canyon lifts the land -- its whole
+/// walls, and the land under them made for it.
 fn patch_area(key: PatchKey) -> ([i32; 2], [i32; 2]) {
     let q = key.quad();
     let [ox, oz] = key.origin();
-    let m = q / 2 + PATCH_READ_MARGIN;
+    // The top of a quad of the ring reads the ring round *it* (a cell's top
+    // asks whether the cells beside it hold a higher column): two quads out.
+    let m = (q / 2 + PATCH_READ_MARGIN).max(q);
     let (lo, hi) = (-q - m, (PATCH_QUADS as i64 + 2) * q + m);
     (
         [(ox + lo) as i32, (oz + lo) as i32],
