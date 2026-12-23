@@ -3798,6 +3798,7 @@ mod tests {
         };
         for (name, start, look, seconds) in flights {
             let flight = Flight {
+                hour: None,
                 start,
                 look,
                 speed: FLY_SPEED,
@@ -7741,6 +7742,7 @@ mod tests {
         });
         for (name, start, look, seconds, model, pool_size, slow) in runs {
             let flight = Flight {
+                hour: None,
                 start,
                 look,
                 speed: FLY_SPEED,

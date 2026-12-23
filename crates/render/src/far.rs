@@ -2450,44 +2450,50 @@ mod tests {
         );
     }
 
-    /// **The far terrain's face light is the voxels'** (issue #422 decision
-    /// 2): `mesh.wgsl` and `far.wgsl` are both built with `face.wgsl` in
-    /// front, both call its `face_brightness`, and neither has a diffuse or
-    /// ambient term of its own left to drift.
+    /// **Every scene shader is lit by the one function** (issue #422
+    /// decision 2, and the hour): each is built with `frame.wgsl` and
+    /// `face.wgsl` in front, calls `face_light`, and has no sun or ambient
+    /// term of its own left to drift.
     #[test]
     fn the_far_terrain_and_the_voxels_are_lit_by_one_function() {
         let face = crate::haze::FACE_WGSL;
-        assert!(face.contains("fn face_brightness("));
-        assert!(face.contains("let diffuse = max(dot(n, sun_dir), 0.0) * diffuse_weight;"));
-        assert!(face.contains("let ambient = mix(ambient_low, ambient_high, n.y * 0.5 + 0.5);"));
-        assert!(face.contains("return ambient + diffuse;"));
-        let own = |wgsl: &str| wgsl.replacen(face, "", 1);
+        assert!(face.contains("fn face_light(n: vec3<f32>) -> vec3<f32> {"));
+        assert!(face.contains("max(dot(n, frame.sun_dir.xyz), 0.0) * frame.sun_color.w"));
+        assert!(face.contains("mix(frame.ambient.x, frame.ambient.y, n.y * 0.5 + 0.5)"));
+        assert!(face.contains("return frame.ambient_color.rgb * ambient"));
+        for (name, wgsl) in [
+            ("mesh.wgsl", crate::haze::MESH_WGSL),
+            ("water.wgsl", crate::haze::WATER_WGSL),
+            ("far.wgsl", crate::haze::FAR_WGSL),
+            ("trees.wgsl", crate::haze::TREES_WGSL),
+            ("far_trees.wgsl", crate::haze::FAR_TREES_WGSL),
+            ("cover.wgsl", crate::haze::COVER_WGSL),
+            ("figure.wgsl", crate::haze::FIGURE_WGSL),
+        ] {
+            assert!(wgsl.contains(face), "{name} is not built with face.wgsl");
+            assert_eq!(wgsl.matches("struct Frame").count(), 1, "{name}");
+            let own = wgsl.replacen(face, "", 1);
+            assert!(own.contains("face_light("), "{name} does not call it");
+            for term in [
+                "max(dot(n",
+                "n.y * 0.5 + 0.5",
+                "frame.sun_dir",
+                "frame.sun_color",
+                "frame.ambient.x",
+                "frame.ambient.y",
+                "CRACK_SEAL: f32",
+            ] {
+                assert!(!own.contains(term), "{name} has its own `{term}`");
+            }
+        }
         for (name, wgsl) in [
             ("mesh.wgsl", crate::haze::MESH_WGSL),
             ("far.wgsl", crate::haze::FAR_WGSL),
         ] {
-            assert!(wgsl.contains(face), "{name} is not built with face.wgsl");
-            let own = own(wgsl);
-            assert!(own.contains("face_brightness("), "{name} does not call it");
-            for term in ["max(dot(n", "n.y * 0.5 + 0.5", "CRACK_SEAL: f32"] {
-                assert!(!own.contains(term), "{name} has its own `{term}`");
-            }
             assert!(
-                own.contains("CRACK_SEAL"),
+                wgsl.replacen(face, "", 1).contains("CRACK_SEAL"),
                 "{name} does not seal its cracks"
             );
-        }
-        // The terms: the voxels' are pipeline constants, the far terrain's
-        // the frame's -- the same `Lighting` fields, in the same places.
-        assert!(crate::haze::MESH_WGSL
-            .contains("face_brightness(n, sun_dir, ambient_low, ambient_high, diffuse_weight)"));
-        for term in [
-            "frame.sun_dir.xyz,",
-            "frame.ambient.x,",
-            "frame.ambient.y,",
-            "frame.sun_color.w,",
-        ] {
-            assert!(crate::haze::FAR_WGSL.contains(term), "far.wgsl: {term}");
         }
     }
 
@@ -2689,7 +2695,7 @@ mod tests {
             "var y = top + select(0.0, WATER_SURFACE, water);",
             "y = top - rise - select(0.0, tile.skirt, border);",
             // `face_colour` and `face_open`.
-            "let colour = select(face_colour(dir, word2, kind) * face_open(word2), params.water_color.rgb, water);",
+            "let colour = select(face_colour(dir, word2, kind) * face_open(word2), params.water_color.rgb * frame.zenith.w, water);",
             "out.color = shade(sealed, colour, FACE_NORMALS[dir], tint);",
             "water_color: vec4<f32>,",
         ] {

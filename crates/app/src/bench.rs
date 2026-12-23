@@ -104,6 +104,8 @@ pub struct View {
     /// `--ring-schedule`'s (issue #492), cut off at the radius measured
     /// (`cubara_world::node::schedule_within`).
     pub rings: crate::ring_schedule::Rings,
+    /// `--time`: the hour measured, or `None` for `Lighting::default()`.
+    pub hour: Option<crate::day::Moment>,
 }
 
 /// `--gpu-timing off|auto|on`. Found necessary on Metal: attaching
@@ -640,6 +642,10 @@ pub fn run(
         // *different* commit, by which point run-to-run and cold-boost
         // noise (15-40% swings, already documented for this scene) buried
         // it. A same-commit flag flip has none of that noise.
+        // The hour measured (`--time`), or `Lighting::default()`.
+        let at_hour = view
+            .hour
+            .map_or_else(Default::default, crate::day::Moment::light);
         let lighting = if fog {
             // With the far terrain, fog belongs at its edge, as in the game.
             let fog_radius = if far.is_some() {
@@ -651,10 +657,10 @@ pub fn run(
             cubara_render::Lighting {
                 fog_start,
                 fog_end,
-                ..Default::default()
+                ..at_hour
             }
         } else {
-            cubara_render::Lighting::default()
+            at_hour
         };
         scene.set_camera(&device, &queue, vp, eye, anchor, lighting, None);
         // `lighting` is the same value every frame in one bench run, so
@@ -974,6 +980,7 @@ pub fn try_qualities(
     (far_quad_scale, far_trees): (f64, bool),
     rings: crate::ring_schedule::Rings,
     eyes: &[GateEye],
+    hour: Option<crate::day::Moment>,
 ) -> Vec<(crate::far_streaming::FarQuality, Vec<(GateEye, Outcome)>)> {
     let view_radius = rings.reach_chunks();
     let mut tries = Vec::new();
@@ -994,6 +1001,7 @@ pub fn try_qualities(
                     far_quad_scale,
                     far_trees,
                     rings,
+                    hour,
                 };
                 (
                     *gate_eye,

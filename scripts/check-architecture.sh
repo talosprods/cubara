@@ -69,6 +69,19 @@ for d in $SIM_CRATES; do [ -d "$d" ] || continue
     grep -rn --include='*.rs' --exclude='angle.rs' --exclude='morph.rs' -E "\.(exp|exp2|exp_m1|ln|ln_1p|log|log2|log10|powf|cbrt|hypot|sinh|cosh|tanh)\(" "$d"
 done | report "Rule 1" "a non-portable float function (exp, ln, powf, ...) in a simulation crate — IEEE + - * /, sqrt and floor only (PHASE1 §8.5)"
 
+# Every player's machine makes the land itself, so a recorded result of the world
+# is a promise about every system. Windows and the Mac run the tests of
+# `crates/world` that say so in their name (`.github/workflows/ci.yml`, "The
+# generated world, on this system"); the rest runs on Linux only. Held per file:
+# where a `PIN` constant stands, a test with such a name stands too.
+PIN_CONST='const ([A-Z0-9]+_)*(PIN|PINS|PINNED)(_[A-Z0-9]+)*:'
+for d in crates/world; do [ -d "$d" ] || continue
+    grep -rlE --include='*.rs' "$PIN_CONST" "$d" | while IFS= read -r f; do
+        grep -qE 'fn [a-z0-9_]*(every_system|pinned|bit_identical)[a-z0-9_]*\(\)' "$f" ||
+            grep -nE "$PIN_CONST" "$f" | sed "s|^|$f:|"
+    done
+done | report "Rule 1" "a recorded result of the world that only Linux checks — put every_system, pinned or bit_identical in its test's name"
+
 # ── Rule 2 — no ambient state ────────────────────────────────────────────────
 # A system that cannot be instantiated twice cannot be tested in isolation.
 # `tests/common/gpu_lifecycle.rs` is excluded by name: its `static
@@ -203,6 +216,43 @@ for shader in crates/render/src/shaders/mesh.wgsl crates/render/src/shaders/cove
         | sed "s|^|$shader:|" \
         | report "Rule 5" "an indirectly drawn shader reads vertex_index/instance_index -- wrong on D3D12 without indirect validation (instance.rs)"
 done
+
+# One light for every scene shader: a face's brightness is `face.wgsl`'s
+# `face_light`, of the sun and the ambient in the one `struct Frame`
+# (`frame.wgsl`). A shader that reads them itself is lit by a formula of its
+# own and drifts at the first hour that differs from noon; a second `struct
+# Frame` is a second layout of the same buffer.
+for shader in crates/render/src/shaders/*.wgsl; do
+    [ -f "$shader" ] || continue
+    case "$shader" in
+        */face.wgsl | */frame.wgsl) continue ;;
+    esac
+    # A comment starts at `//`: a single slash is a division, and may stand
+    # before the read.
+    sed 's|//.*||' "$shader" \
+        | grep -n -E "frame\.(sun_dir|sun_color|ambient_color|ambient\.([xyrg]|\[))" \
+        | sed "s|^|$shader:|" \
+        | report "Rule 5" "a scene shader works out a face's brightness without face_light"
+    # The haze is the sky's colour behind what it covers: one function for both.
+    case "$shader" in
+        */sky_colour.wgsl) ;;
+        *)
+            sed 's|//.*||' "$shader" \
+                | grep -n -E "frame\.(fog_color|zenith\.[xyrg]|sky_sun|glow)" \
+                | sed "s|^|$shader:|" \
+                | report "Rule 5" "a scene shader works out the sky's or the haze's colour without sky_colour"
+            ;;
+    esac
+    grep -n -E "^[^/]*struct +Frame\b" "$shader" \
+        | sed "s|^|$shader:|" \
+        | report "Rule 5" "a second struct Frame -- frame.wgsl declares it once"
+done
+
+# The hour's light is the renderer's: a simulation crate that names it would
+# make the world depend on how it is drawn.
+for d in $SIM_CRATES; do [ -d "$d" ] || continue
+    grep -rnw --include='*.rs' -E "Sky|Lighting" "$d" | grep -v -E '^[^:]+:[0-9]+:[[:space:]]*//'
+done | report "Rule 3" "a simulation crate names the renderer's Sky or Lighting"
 
 # ── Rule 5 — one budget of threads ──────────────────────────────────────────
 # The game's background pools -- the mesh pool, the far terrain's, the

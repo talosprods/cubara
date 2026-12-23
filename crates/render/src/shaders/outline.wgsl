@@ -15,6 +15,8 @@ struct Outline {
     // (issue #379), like every position the GPU sees; .w is unused, padding
     // for WGSL's 16-byte uniform alignment on a vec3.
     origin: vec4<f32>,
+    // .rgb the line's colour (`sky.rs`'s `outline_colour`): black by day.
+    color: vec4<f32>,
 };
 
 @group(1) @binding(0) var<uniform> outline: Outline;
@@ -27,5 +29,5 @@ fn vs_main(@location(0) local_pos: vec3<f32>) -> @builtin(position) vec4<f32> {
 
 @fragment
 fn fs_main() -> @location(0) vec4<f32> {
-    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    return vec4<f32>(outline.color.rgb, 1.0);
 }

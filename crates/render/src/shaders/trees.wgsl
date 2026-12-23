@@ -4,13 +4,10 @@
 // from `cubara-render`'s own `trees.rs`.
 //
 // Lit and hazed exactly like `mesh.wgsl` -- same sun, ambient, AO and haze
-// -- but from the plain `Frame` uniform `figure.wgsl` already reads, not
-// `mesh.wgsl`'s pipeline `override` constants (decision 4, "from the same
-// uniforms"). `mesh.wgsl` moved to overrides purely for the huge arena
-// draw's per-fragment cost on tile-based GPUs (its own doc comment); a tree
-// draw is a few hundred instances, so there is nothing to amortise an
-// override rebuild against, and reading the uniform directly means a
-// lighting change needs no second pipeline rebuild here.
+// -- the sun and the ambient through `face.wgsl`'s `face_light` from the
+// `Frame` uniform, read here in the fragment stage: a tree draw is a few
+// hundred instances, not the huge arena draw whose fragment stage must see no
+// uniform (`mesh.wgsl`).
 //
 // No discard, no alpha (decision 5): every fragment in each model is
 // opaque, so hidden-surface removal stays on exactly as the voxels'.
@@ -20,29 +17,6 @@
 // `mix(ao_floor, 1, open)` as `mesh.wgsl` lights a block. **Moved with the
 // ground under it** (#433): an instance's lift at full morph is the morph
 // of the cell its trunk stands on, by the same factor (`morph.wgsl`).
-
-struct Frame {
-    view_proj: mat4x4<f32>,
-    eye: vec4<f32>,
-    sun_dir: vec4<f32>,
-    // .w is diffuse_weight.
-    sun_color: vec4<f32>,
-    // .x ambient_low, .y ambient_high, .z ao_floor.
-    ambient: vec4<f32>,
-    fog_color: vec4<f32>,
-    // .x fog_start, .y fog_end, .z time_of_day (unused here).
-    fog: vec4<f32>,
-    haze: vec4<f32>,
-    // The render anchor (issue #379): every position in this shader, `eye`
-    // included, is relative to it; only the height haze wants it back.
-    anchor: vec4<f32>,
-    // The distance morph's bands and eyes, as `mesh.wgsl` reads them
-    // (`morph.wgsl`'s `morph_factor`).
-    morph_band: array<vec4<f32>, 2>,
-    morph_eye: array<vec4<f32>, 4>,
-};
-
-@group(0) @binding(0) var<uniform> frame: Frame;
 
 // The same per-node origins `mesh.wgsl` reads (`crates/render/src/arena.rs`):
 // an instance stands relative to its node (issue #379 decision 2, so a
@@ -164,8 +138,6 @@ fn vs_late(
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let n = in.normal;
-    let diffuse = max(dot(n, frame.sun_dir.xyz), 0.0) * frame.sun_color.w;
-    let ambient = mix(frame.ambient.x, frame.ambient.y, n.y * 0.5 + 0.5);
 
     // Negative `layer` (the silhouette) reads `color`; a non-negative one
     // (the oak model) samples the block texture array. `select` evaluates
@@ -175,13 +147,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let sampled = textureSample(tree_textures, tree_sampler, in.uv, safe_layer).rgb;
     let base = select(in.color, sampled, in.layer >= 0);
 
-    let lit = base * frame.sun_color.rgb * (ambient + diffuse) * in.shade;
+    let lit = base * face_light(n) * in.shade;
 
     // Same fog as the terrain and the figures: radial distance from the eye,
-    // fading into `fog_color`, plus the height haze.
+    // fading into the sky's colour behind it, plus the height haze.
     let dist = distance(in.world_pos, frame.eye.xyz);
     let edge = select(0.0, smoothstep(frame.fog.x, frame.fog.y, dist), frame.fog.y > frame.fog.x);
     let fog_amount = max(edge, haze_amount(frame.eye.xyz, in.world_pos, frame.haze, frame.anchor.y));
-    let color = mix(lit, frame.fog_color.rgb, fog_amount);
+    let color = mix(lit, haze_colour(frame.eye.xyz, in.world_pos), fog_amount);
     return vec4<f32>(color, 1.0);
 }

@@ -5,66 +5,25 @@
 // a per-node origin add (scaled by the node's own lattice step) here, not a
 // CPU-side translate.
 
-// Only the camera matrix -- vs_main is all this shader reads `frame` for.
-// Lighting and fog used to live in this same uniform (still true for
-// `figure.wgsl`, which shares the buffer), but moved to `override` pipeline
-// constants below: the fragment stage merely being *configured* to see a
-// uniform buffer measured as a real cost on Apple's tile-based GPU (an
-// occupancy cliff, not a gradual one -- see BENCHMARKS.md's package-4
-// footnote), and every value below changes far less often than once a frame
-// -- a lighting update, not a per-frame read. `render.rs`'s
-// `mesh_pipeline_constants` is the one place these are derived from
-// `Lighting`; `SceneRenderer::set_lighting` rebuilds this pipeline in the
-// background whenever they actually change, not every frame.
+// What moves with the hour -- the sun, the ambient and the haze's colour -- is
+// read from the frame in the vertex stage and handed on in flat words
+// (`light`, `haze_color`), so the fragment stage reads no uniform: one merely
+// configured to be seen there cost Apple's tile-based GPU an occupancy cliff
+// (BENCHMARKS.md's package-4 footnote), and a pipeline rebuilt for each hour
+// would stutter. What stays a constant changes rarely, not every frame:
+// `render.rs`'s `mesh_pipeline_constants` is the one place these are derived,
+// and `SceneRenderer::set_lighting` rebuilds this pipeline in the background
+// when the fog's range or the AO floor does change.
 //
 // The vertex stage also reads `eye`, `haze` (the height haze, `haze.wgsl`),
 // `fog` (only while the edge fog moves, issue #491: see `moving_fog` below)
-// and `anchor` (the render anchor, issue #379), per vertex; the haze reaches
-// the fragment stage packed with AO in `ao_haze`, so the fragment stage
-// still reads no uniform. The struct is the prefix of `FrameUniform`
-// through `anchor`.
-struct Frame {
-    view_proj: mat4x4<f32>,
-    eye: vec4<f32>,
-    sun_dir: vec4<f32>,
-    sun_color: vec4<f32>,
-    ambient: vec4<f32>,
-    fog_color: vec4<f32>,
-    fog: vec4<f32>,
-    haze: vec4<f32>,
-    // The render anchor (issue #379): every position in this shader, `eye`
-    // included, is relative to it; only the height haze wants it back.
-    anchor: vec4<f32>,
-    // The distance morph (issue #380's study; CDLOD geomorphing,
-    // `cubara_world::morph`): per level, the band of the morph metric over
-    // which that level's vertices move to their parent's height -- (start,
-    // end) of levels 0 and 1 in [0], of 2 and 3 in [1]; a level that does
-    // not morph has a band no metric reaches -- and the eye each level's
-    // metric is measured from (the camera's but in a measurement), relative
-    // to the anchor. morph_eye[0].w is the metric's vertical squash.
-    morph_band: array<vec4<f32>, 2>,
-    morph_eye: array<vec4<f32>, 4>,
-};
-
-@group(0) @binding(0) var<uniform> frame: Frame;
-
-override ambient_low: f32 = 0.28;
-override ambient_high: f32 = 0.42;
+// and `anchor` (the render anchor, issue #379), per vertex; the haze's amount
+// reaches the fragment stage packed with AO in `ao_haze`.
 override ao_floor: f32 = 0.4;
-override diffuse_weight: f32 = 0.75;
-override sun_dir_x: f32 = 0.37115407;
-override sun_dir_y: f32 = 0.92788516;
-override sun_dir_z: f32 = 0.27836555;
 // The haze of the eye in water per fragment (`haze.wgsl`): the density, or 0
 // for the vertex stage's haze as it always was. A constant of a second
 // pipeline, drawn only with the eye in water.
 override uw_haze: f32 = 0.0;
-override sun_color_r: f32 = 1.0;
-override sun_color_g: f32 = 1.0;
-override sun_color_b: f32 = 1.0;
-override fog_color_r: f32 = 0.45;
-override fog_color_g: f32 = 0.62;
-override fog_color_b: f32 = 0.80;
 // Real-distance units (blocks), same convention `Lighting` documents:
 // fog_end <= fog_start means fog is off.
 override fog_start: f32 = 0.0;
@@ -108,14 +67,12 @@ const TAN_HALF_FOV: f32 = 0.5773502691896257;
 
 struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
-    // The resolved unit normal, not the packed `face` index -- looked up
-    // from `FACE_NORMALS` once per *vertex* here instead of once per
-    // *fragment* in fs_main: greedy-meshed faces never bend across a
-    // triangle, so there is nothing to interpolate either way, but a
-    // per-fragment dynamic array index measurably costs more than a flat
-    // varying carrying the already-resolved vector (isolated A/B/C
-    // diagnostic in the package-4 research).
-    @location(0) @interpolate(flat) normal: vec3<f32>,
+    // The face's light (`face.wgsl`'s `face_light`), three half floats,
+    // resolved once per *vertex* rather than once per *fragment*:
+    // greedy-meshed faces never bend across a triangle, so there is nothing
+    // to interpolate, and the fragment stage reads no uniform for it.
+    // `fs_main` unpacks it.
+    @location(0) @interpolate(flat) light: vec2<u32>,
     // x: baked AO (0..1), y: height haze (0..1), z: how far the colour
     // has blended to the parent layer's (the colour morph, 0 where the two
     // layers are one), all per vertex.
@@ -125,6 +82,9 @@ struct VsOut {
     // (high 16; the colour morph, the layer itself where there is none),
     // in one flat varying: the fragment stage reads one input fewer.
     @location(3) @interpolate(flat) layers: u32,
+    // The haze's colour here (`sky_colour.wgsl`): it differs with the
+    // direction, so it is interpolated.
+    @location(5) haze_color: vec3<f32>,
 };
 
 // `CRACK_SEAL`, how far a corner moves out of its quad, is `face.wgsl`'s:
@@ -265,7 +225,6 @@ fn vs_main(in: VsIn) -> VsOut {
     );
     let haze = haze_amount(frame.eye.xyz, world_pos, frame.haze, frame.anchor.y);
     // Under water per fragment: the slot carries the eye's depth instead.
-    let haze_or_depth = select(max(haze, moving_fog), uw_depth_amount(frame.haze.z), uw_haze > 0.0);
 
     var out: VsOut;
     // A node drawn below its place loses every depth tie (issue #380
@@ -285,8 +244,10 @@ fn vs_main(in: VsIn) -> VsOut {
         select(clip.z, clip.z * LIFTED_DEPTH_SCALE, node_lifted(node_origin.y)),
         clip.w,
     );
-    out.normal = FACE_NORMALS[face];
-    out.ao_haze = vec3<f32>(lit_ao, haze_or_depth, blend);
+    let light = face_light(FACE_NORMALS[face]);
+    out.light = vec2<u32>(pack2x16float(light.rg), pack2x16float(vec2<f32>(light.b, 0.0)));
+    out.haze_color = haze_colour(frame.eye.xyz, world_pos);
+    out.ao_haze = vec3<f32>(lit_ao, max(haze, moving_fog), blend);
     out.uv = vertex_tile(in);
     out.layers = tex_layer | (parent_layer << 16u);
     return out;
@@ -294,13 +255,8 @@ fn vs_main(in: VsIn) -> VsOut {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let n = in.normal;
-
-    // Hemispheric ambient plus the directional sun's diffuse term:
-    // `face.wgsl`'s `face_brightness`, the one definition the far terrain's
-    // blocks are lit by too (issue #422).
-    let sun_dir = vec3<f32>(sun_dir_x, sun_dir_y, sun_dir_z);
-    let brightness = face_brightness(n, sun_dir, ambient_low, ambient_high, diffuse_weight);
+    // The face's light, as `vs_main` packed it.
+    let light = vec3<f32>(unpack2x16float(in.light.x), unpack2x16float(in.light.y).x);
 
     // Baked ambient occlusion darkens crevices; already resolved in vs_main
     // (R1c scales its floor by the corner's own cell width before this stage
@@ -318,11 +274,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let parent = textureSampleGrad(block_textures, block_sampler, in.uv, in.layers >> 16u, uv_dx, uv_dy);
         tex = mix(tex, parent, in.ao_haze.z);
     }
-    let sun_color = vec3<f32>(sun_color_r, sun_color_g, sun_color_b);
-    let lit = tex.rgb * sun_color * brightness * ao;
+    let lit = tex.rgb * light * ao;
 
-    // Radial distance fog, fading toward `fog_color` (the sky colour, by
-    // default `Lighting::default`) rather than a hard render-radius edge.
+    // Radial distance fog, fading toward the frame's haze colour (the sky's,
+    // and the water's under water) rather than a hard render-radius edge.
     // Radial (true distance from the eye), not planar (view-axis depth) --
     // planar fog shipped first because it was reachable with zero varyings,
     // but it has a real, player-visible artifact: the same mountain reads
@@ -364,8 +319,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let edge = select(0.0, smoothstep(fog_start, fog_end, radial), fog_end > fog_start);
     let uw = 1.0 - exp(-uw_haze * radial);
     let fog_amount = select(max(edge, in.ao_haze.y), max(edge, uw), uw_haze > 0.0);
-    let fog_color = vec3<f32>(fog_color_r, fog_color_g, fog_color_b);
-    let haze_color = select(fog_color, mix(UW_SURFACE_COLOUR, UW_DEEP_COLOUR, in.ao_haze.y), uw_haze > 0.0);
-    let color = mix(lit, haze_color, fog_amount);
+    let color = mix(lit, in.haze_color, fog_amount);
     return vec4<f32>(color, 1.0);
 }

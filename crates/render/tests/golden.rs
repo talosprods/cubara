@@ -5722,6 +5722,7 @@ fn distance_bands(
             eye,
             Lighting {
                 sun_color: glam::Vec3::ZERO,
+                ambient_color: glam::Vec3::ZERO,
                 fog_color: glam::Vec3::new(1.0, 0.0, 1.0),
                 fog_start: 0.0,
                 fog_end: FAR_WOOD_RAMP,
@@ -6273,6 +6274,40 @@ const HILL_EYE_REACH: f32 = 640.0;
 // land changes (rivers, cracks), and each such change is a reason to look at
 // them again, which is what they are for.
 
+/// The far terrain over `gen`'s land around `eye`, out to `radius` blocks, for
+/// a picture `height` pixels high, and what it is drawn with. `hole` is left to
+/// the voxels.
+fn far_around(
+    gen: &cubara_world::WorldGen,
+    eye: glam::DVec3,
+    height: u32,
+    radius: f64,
+    hole: Option<([i32; 3], [i32; 3])>,
+) -> (
+    Vec<cubara_world::far::PatchHeights>,
+    cubara_render::far::FarParams,
+) {
+    use cubara_world::far::{build, split_ratio_for, FarView, Hole};
+    let fov = std::f64::consts::FRAC_PI_3;
+    let pixel = fov / f64::from(height);
+    let view = FarView {
+        eye: eye.to_array(),
+        split_ratio: split_ratio_for(16.0, f64::from(height), fov),
+        max_error: 2.0 * pixel,
+        min_quad: 4.0 * pixel,
+        radius,
+        hole: hole.map(|(min, max)| Hole {
+            min: min.map(f64::from),
+            max: max.map(f64::from),
+        }),
+    };
+    let params = cubara_render::far::FarParams {
+        hole,
+        materials: far_materials(),
+    };
+    (build(gen, &view), params)
+}
+
 /// The far terrain alone from `eye` along `look`, out to `radius` blocks, over
 /// the game's land: no voxel anywhere, so every pixel of land is the far
 /// terrain's.
@@ -6283,27 +6318,11 @@ fn maps_far_picture(
     look: glam::Vec3,
     radius: f64,
 ) {
-    use cubara_render::far::FarParams;
-    use cubara_world::far::{build, split_ratio_for, FarView};
     const SIZE: (u32, u32) = (1280, 720);
-    let fov = std::f64::consts::FRAC_PI_3;
-    let pixel = fov / f64::from(SIZE.1);
-    let view = FarView {
-        eye: eye.to_array(),
-        split_ratio: split_ratio_for(16.0, f64::from(SIZE.1), fov),
-        max_error: 2.0 * pixel,
-        min_quad: 4.0 * pixel,
-        radius,
-        hole: None,
-    };
-    let far = build(gen, &view);
+    let (far, params) = far_around(gen, eye, SIZE.1, radius, None);
     assert!(far.len() > 100, "{name}: only {} patches", far.len());
     let faces: Vec<_> = far.iter().map(|p| far_faces(&p.faces)).collect();
     let patches = far_patches(&far, &faces);
-    let params = FarParams {
-        hole: None,
-        materials: far_materials(),
-    };
     let shot = Shot {
         width: SIZE.0,
         height: SIZE.1,
@@ -6410,6 +6429,53 @@ fn maps_mountains() {
     maps_far_picture("maps_mountains", &gen, eye, look, 20_000.0);
 }
 
+/// **`canyon_from_the_rim`**: a wide canyon by day, from just off its wall
+/// (light step 1's pull request, the canyons' from near): the wall with its
+/// coloured bands, a ledge with grass and a tree on it, the grass of the floor
+/// and the far wall. The eye is a fixed place of the old land's seed; that a
+/// canyon lies there is asserted.
+#[test]
+fn canyon_from_the_rim() {
+    let world = World::new();
+    let gen = cubara_world::WorldGen::new(world.seed());
+    let eye = glam::DVec3::new(109_006.5, 300.0, 29_699.5);
+    let rim = gen.surface_height(109_054, 29_685);
+    let floor = gen.surface_height(108_900, 29_760);
+    assert!(rim - floor > 100, "no canyon: {rim} beside {floor}");
+    let shot = Shot {
+        width: 1280,
+        height: 720,
+        camera: Some((eye, glam::Vec3::new(-0.52, -0.27, 0.6))),
+        lighting: cubara_render::Sky::at(cubara_render::Sky::REFERENCE),
+        ..Shot::default()
+    };
+    // Voxels in a square around the eye, the far terrain from there on: the
+    // far wall stands farther than a test has time to mesh.
+    let side = |at: f64, by: i32| (at as i32).div_euclid(256) * 256 + by;
+    let low = [side(eye.x, -256), side(eye.z, -256)];
+    let inside = |n: &NodeKey| {
+        let (o, wide) = (n.world_origin(), 16 * n.extent_chunks());
+        // Nothing under the floor shows.
+        let shows = o[1] + wide > floor - 64;
+        shows && (0..2).all(|a| o[2 * a] >= low[a] && o[2 * a] + wide <= low[a] + 768)
+    };
+    let nodes = selection_within(
+        eye.as_vec3(),
+        cubara_world::node::DEFAULT_RING_SCHEDULE,
+        800.0,
+    );
+    let nodes = nodes.into_iter().filter(inside).collect();
+    let hole = ([low[0], -1024, low[1]], [low[0] + 768, 2048, low[1] + 768]);
+    let (far, params) = far_around(&gen, eye, shot.height, 6_000.0, Some(hole));
+    let faces: Vec<_> = far.iter().map(|p| far_faces(&p.faces)).collect();
+    let patches = far_patches(&far, &faces);
+    let nodes = meshed(&world, nodes);
+    let _gpu = gpu_lifecycle::lock();
+    let frame = headless::render_with_far(nodes, &patches, Some(params), shot);
+    drop(_gpu);
+    assert_frame_golden("canyon_from_the_rim", frame);
+}
+
 /// **`maps_coast`**: at a coast (`places::coast`: ground 0 to 3 over the sea,
 /// open sea 400 blocks off one way and dry land the other), at a player's eye
 /// height over the shore, looking out over the shallows -- the nodes within 480
@@ -6448,4 +6514,816 @@ fn maps_coast() {
         480.0,
     );
     assert_frame_golden("maps_coast", frame);
+}
+
+// ---------------------------------------------------------------------
+// The hour (light step 1, design §10.3)
+// ---------------------------------------------------------------------
+
+/// The hours the scene shaders are asked about: noon, dusk (19:30) and
+/// midnight.
+const HOURS: [(&str, f32); 3] = [("noon", 0.5), ("dusk", 0.8125), ("midnight", 0.0)];
+
+/// The light of the hour `t` with no haze and no fog, so a surface shows its
+/// light and nothing else.
+fn clear_hour(t: Option<f32>) -> Lighting {
+    Lighting {
+        haze: cubara_render::haze::Haze {
+            density: 0.0,
+            ..Default::default()
+        },
+        ..t.map_or_else(Lighting::default, cubara_render::Sky::at)
+    }
+}
+
+/// A node of hand-made top faces at row 10, 16 blocks square: a floor, water
+/// a row over it, or trees on it.
+fn hour_node(floor: bool, water: bool, tree: bool) -> MeshedNode {
+    use cubara_voxel::{Face, Mesh, Vertex};
+    let quad = |y: u32| {
+        let at = |x: u32, z: u32, u_max, v_max| {
+            Vertex::new(x, y, z, 3, Face::PosY, 0, z, x).with_corner(u_max, v_max)
+        };
+        let mut mesh = Mesh {
+            vertices: vec![
+                at(0, 0, false, false),
+                at(0, 16, true, false),
+                at(16, 16, true, true),
+                at(16, 0, false, true),
+            ],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Default::default()
+        };
+        mesh.group_by_face();
+        mesh
+    };
+    MeshedNode {
+        id: NodeId {
+            level: 0,
+            pos: [0, 0, 0],
+        },
+        origin: [0, 0, 0],
+        scale: 1.0,
+        mesh: if floor { quad(10) } else { Mesh::default() },
+        late_cover: Default::default(),
+        local_aabb: cubara_render::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(16.0)),
+        trees: if tree {
+            vec![cubara_render::TreePlacement {
+                base: [8, 11, 8],
+                height: 5,
+                morph: 0,
+                rise: 0,
+                drop: 0,
+            }]
+        } else {
+            Vec::new()
+        },
+        tree_model: TreeModel::Oak,
+        rise: 0.0,
+        water: water.then(|| cubara_render::WaterMesh {
+            mesh: quad(12),
+            coarser: Vec::new(),
+        }),
+    }
+}
+
+/// A wall at the plane z = 0 that faces +z, 48 blocks wide and high.
+fn hour_wall() -> MeshedNode {
+    use cubara_voxel::{Face, Mesh, Vertex};
+    let at = |x: u32, y: u32, u_max, v_max| {
+        Vertex::new(x, y, 0, 3, Face::PosZ, 0, x, y).with_corner(u_max, v_max)
+    };
+    let mut mesh = Mesh {
+        vertices: vec![
+            at(0, 0, false, false),
+            at(16, 0, true, false),
+            at(16, 16, true, true),
+            at(0, 16, false, true),
+        ],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        ..Default::default()
+    };
+    mesh.group_by_face();
+    MeshedNode {
+        mesh,
+        origin: [-16, -8, 0],
+        scale: 3.0,
+        local_aabb: cubara_render::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(48.0)),
+        ..hour_node(false, false, false)
+    }
+}
+
+/// One of [`every_scene_shader_shows_one_hour`]'s pictures: `element` drawn
+/// (or left out, `with` false) looking straight down, in `lighting`.
+fn hour_picture(element: &str, with: bool, lighting: Lighting) -> Option<Frame> {
+    let shot = Shot {
+        width: 128,
+        height: 128,
+        camera: Some((
+            glam::DVec3::new(8.0, 40.0, 8.0),
+            glam::Vec3::new(0.0, -1.0, 0.001),
+        )),
+        lighting,
+        ..Shot::default()
+    };
+    let face = cubara_render::FarFace {
+        dir: cubara_render::FarDir::Top,
+        i0: 0,
+        j0: 0,
+        i1: 8,
+        j1: 8,
+        top: 10,
+        rise: 0,
+        border: false,
+        mix: [255, 0],
+        open: 255,
+        trees: 0,
+        water: false,
+        rock: 0,
+    };
+    let faces = [face];
+    let patches = [cubara_render::far::FarPatch {
+        origin: [0, 0],
+        quad: 2.0,
+        faces: &faces,
+        skirt: 0.0,
+    }];
+    let params = cubara_render::far::FarParams {
+        hole: None,
+        materials: far_materials(),
+    };
+    let far_tree = [cubara_render::FarTreePlacement {
+        base: [8, 11, 8],
+        height: 5,
+    }];
+    let _gpu = gpu_lifecycle::lock();
+    let nodes = |node: MeshedNode, shot: Shot| headless::render([node], shot);
+    match element {
+        "voxel" => nodes(hour_node(with, false, false), shot),
+        // With nothing behind it, so that it is whole and nothing shows through.
+        "water" => nodes(hour_node(false, with, false), shot),
+        "tree" => nodes(hour_node(true, false, with), shot),
+        "far face" => {
+            let patches: &[_] = if with { &patches } else { &[] };
+            headless::render_with_far(Vec::new(), patches, Some(params), shot)
+        }
+        "far tree" => {
+            let trees: &[_] = if with { &far_tree } else { &[] };
+            headless::render_with_far_trees(
+                [hour_node(true, false, false)],
+                &[],
+                Some(params),
+                headless::FarTreesShot::game(trees, &[]),
+                shot,
+            )
+        }
+        "figure" => nodes(
+            hour_node(true, false, false),
+            Shot {
+                players: if with {
+                    vec![cubara_render::PlayerView {
+                        eye: [8.0, 37.0, 8.0],
+                        yaw: 0.3,
+                        shirt: [0.8, 0.6, 0.4],
+                    }]
+                } else {
+                    Vec::new()
+                },
+                ..shot
+            },
+        ),
+        other => panic!("no element {other}"),
+    }
+}
+
+/// `c`, an sRGB byte, as linear light.
+fn linear_of(c: u8) -> f32 {
+    let v = f32::from(c) / 255.0;
+    if v <= 0.040_45 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Linear light as an sRGB byte.
+fn srgb_of(c: f32) -> f32 {
+    let v = if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    v.clamp(0.0, 1.0) * 255.0
+}
+
+/// How far, of 255, a face in full fog may be from the sky's colour in the
+/// direction it is seen in. Chosen, not derived: a voxel's corners know that
+/// colour and its middle has their mean (10 measured, on a face 30 degrees
+/// wide); hazed with the horizon's colour it is far more.
+const HAZE_OFF: u8 = 12;
+
+/// **Every scene shader shows one hour** (design §10.3): a voxel, water, a
+/// voxel tree, a far face, a far tree and a figure, seen from above, are each
+/// what they are in the default light times the hour's light on an up face --
+/// and in full fog each is the sky's colour behind it. A shader that keeps a
+/// formula or a colour of its own fails one of the two. The late cover is
+/// `render.rs`'s `the_late_cover_shows_the_hour`.
+#[test]
+fn every_scene_shader_shows_one_hour() {
+    let elements = ["voxel", "water", "tree", "far face", "far tree", "figure"];
+    for element in elements {
+        let Some(lit) = hour_picture(element, true, clear_hour(None)) else {
+            headless::skip_or_require_gpu("every_scene_shader_shows_one_hour");
+            return;
+        };
+        let without = hour_picture(element, false, clear_hour(None)).expect("a GPU");
+        let mask: Vec<usize> = (0..(lit.width * lit.height) as usize)
+            .filter(|i| {
+                (0..3)
+                    .any(|c| lit.pixels[i * 4 + c].abs_diff(without.pixels[i * 4 + c]) > TOLERANCE)
+            })
+            .collect();
+        assert!(mask.len() > 60, "{element}: only {} pixels", mask.len());
+        for (name, t) in HOURS {
+            let lighting = clear_hour(Some(t));
+            let mut over = cubara_render::Sky::over_daylight(&lighting);
+            if element == "water" {
+                let mean = cubara_render::materials::mean_color("water").expect("a texture");
+                over *= cubara_render::sky::water_share(&lighting, mean.into());
+            }
+            let frame = hour_picture(element, true, lighting).expect("a GPU");
+            for c in 0..3 {
+                let mut off: Vec<f32> = mask
+                    .iter()
+                    .map(|&i| {
+                        let want = srgb_of(linear_of(lit.pixels[i * 4 + c]) * over[c]);
+                        (f32::from(frame.pixels[i * 4 + c]) - want).abs()
+                    })
+                    .collect();
+                off.sort_by(f32::total_cmp);
+                let median = off[off.len() / 2];
+                assert!(
+                    median <= 3.0,
+                    "{element} at {name}, channel {c}: {median} of 255 from the hour's light"
+                );
+            }
+            // In full fog there is nothing but the haze's colour.
+            let mut fogged = Lighting {
+                fog_start: 0.0,
+                fog_end: 1.0,
+                ..lighting
+            };
+            // A glow half way down the picture's side: straight down the sky's
+            // colour is the horizon's all over, and a shader that hazes with
+            // that would pass.
+            let sky = fogged.heavens.as_mut().expect("an hour has a sky");
+            sky.sun = glam::Vec3::new(1.0, -1.0, 0.0).normalize();
+            sky.glow = 1.0;
+            let frame = hour_picture(element, true, fogged).expect("a GPU");
+            let mut worst = 0;
+            for &i in &mask {
+                let px = &frame.pixels[i * 4..i * 4 + 3];
+                let at = (i as u32 % 128, i as u32 / 128);
+                let ray = pixel_ray(glam::Vec3::new(0.0, -1.0, 0.001), (128, 128), at);
+                let haze = screen_colour(fogged.sky_in(ray));
+                worst = worst.max((0..3).map(|c| px[c].abs_diff(haze[c])).max().unwrap());
+                assert!(
+                    (0..3).all(|c| px[c].abs_diff(haze[c]) <= HAZE_OFF),
+                    "{element} at {name} in full fog is {px:?}, the haze is {haze:?}"
+                );
+            }
+            eprintln!("{element} at {name}: in full fog at most {worst} of 255 off");
+        }
+    }
+}
+
+/// Pixels whose brightness steps by more than [`RIDGE_STEP`] from the pixel
+/// under them: the lines a ridge draws against what is behind it.
+fn ridge_edges(frame: &Frame) -> u32 {
+    let w = frame.width as usize;
+    let lumas: Vec<u32> = frame
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| luma(p))
+        .collect();
+    (0..lumas.len() - w)
+        .filter(|&i| lumas[i].abs_diff(lumas[i + w]) > RIDGE_STEP)
+        .count() as u32
+}
+
+/// A step in brightness, of 255, that reads as a line.
+const RIDGE_STEP: u32 = 20;
+
+fn mean_luma(frame: &Frame) -> f64 {
+    let sum: u64 = frame
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| u64::from(luma(p)))
+        .sum();
+    sum as f64 / f64::from(frame.width * frame.height)
+}
+
+/// The mountain range of `a_far_mountain_range_is_made_of_blocks`, or the
+/// same from low in the land before it, at `lighting`.
+fn range_picture(eye: glam::Vec3, look: glam::Vec3, lighting: Lighting) -> Option<Frame> {
+    let world = old_land();
+    let shot = Shot {
+        region_radius: 4,
+        camera: Some((eye.as_dvec3(), look)),
+        lighting,
+        ..Shot::default()
+    };
+    let far = far_terrain(&world, eye, shot.region_radius, &shot, 12_000.0);
+    render_world_with_far(&world, shot, &far)
+}
+
+/// A golden of the range at the hour `t`, which must show its ridges: more
+/// than `edges` of [`ridge_edges`] with the moon or the low sun, and fewer
+/// with that light put out.
+fn assert_ridges(name: &str, eye: glam::Vec3, look: glam::Vec3, t: f32, edges: u32) -> Option<f64> {
+    let lighting = cubara_render::Sky::at(t);
+    let Some(frame) = range_picture(eye, look, lighting) else {
+        headless::skip_or_require_gpu(name);
+        return None;
+    };
+    let dark = Lighting {
+        diffuse_weight: 0.0,
+        ..lighting
+    };
+    let dark = range_picture(eye, look, dark).expect("a GPU");
+    let (lit, unlit) = (ridge_edges(&frame), ridge_edges(&dark));
+    let brightness = mean_luma(&frame);
+    eprintln!("{name}: {lit} edge pixels, {unlit} without the light; mean luma {brightness:.1}");
+    assert!(lit > edges, "{name}: {lit} edge pixels, not over {edges}");
+    assert!(
+        unlit < edges,
+        "{name}: {unlit} edge pixels without the light: the bound tells nothing"
+    );
+    assert_frame_golden(name, Some(frame));
+    Some(brightness)
+}
+
+/// **The night is dark blue, not black, and its ridges show in moonlight**
+/// (#368).
+#[test]
+fn night_is_dark_but_readable() {
+    let eye = glam::Vec3::new(-1748.0, 420.0, 3432.0);
+    let look = glam::Vec3::new(0.535, -0.143, 0.832);
+    let Some(brightness) = assert_ridges("night_far_range", eye, look, 0.0, NIGHT_RIDGES) else {
+        return;
+    };
+    assert!(
+        NIGHT_LUMA.0 < brightness && brightness < NIGHT_LUMA.1,
+        "the night's mean brightness is {brightness:.1}"
+    );
+}
+
+/// The night's mean brightness, of 255: neither black nor grey.
+const NIGHT_LUMA: (f64, f64) = (15.0, 70.0);
+
+/// **Dusk, from low in the land**: the ridges stand lit from the west.
+#[test]
+fn dusk_at_the_valley_eye() {
+    let eye = glam::Vec3::new(-1748.0, 200.0, 3432.0);
+    let look = glam::Vec3::new(0.535, 0.02, 0.832);
+    assert_ridges("dusk_valley", eye, look, 0.8125, DUSK_RIDGES);
+}
+
+/// Chosen, not derived: with the moon 66,630 pixels step (NVIDIA, Vulkan),
+/// without it none.
+const NIGHT_RIDGES: u32 = 30_000;
+
+/// Chosen, not derived: with the low sun 32,204 pixels step (NVIDIA,
+/// Vulkan), without it 9,496.
+const DUSK_RIDGES: u32 = 20_000;
+
+/// **The sea does not glow at night**: under water the haze takes the hour.
+#[test]
+fn the_sea_does_not_glow_at_night() {
+    let world = old_land();
+    let eye = (24.5, 20.3, 0.5);
+    let shot = |lighting| Shot {
+        lighting,
+        ..lake_shot(eye, (-1.0, 0.15, 0.1), UNDER_WATER)
+    };
+    let Some(day) = render_world(&world, shot(Lighting::default())) else {
+        headless::skip_or_require_gpu("the_sea_does_not_glow_at_night");
+        return;
+    };
+    let night = render_world(&world, shot(cubara_render::Sky::at(0.0))).expect("a GPU");
+    let (day, night_luma) = (mean_luma(&day), mean_luma(&night));
+    eprintln!("under water: mean luma {day:.1} by day, {night_luma:.1} at midnight");
+    assert!(
+        night_luma < day * NIGHT_SEA,
+        "the sea is {night_luma:.1} at midnight against {day:.1} by day"
+    );
+    assert_frame_golden("sea_at_night", Some(night));
+}
+
+/// The most of its daylight brightness the view under water keeps at
+/// midnight. Chosen, not derived: 0.30 measured, and 0.49 with the tint left
+/// at its daylight colour.
+const NIGHT_SEA: f64 = 0.35;
+
+// ---------------------------------------------------------------------
+// What stands in the sky (light step 11, design §7.3)
+// ---------------------------------------------------------------------
+
+/// The empty sky's eye, in the air over nothing.
+const SKY_EYE: glam::DVec3 = glam::DVec3::new(8.0, 40.0, 8.0);
+
+fn sky_picture(look: glam::Vec3, lighting: Lighting) -> Option<Frame> {
+    sky_picture_of((192, 128), look, lighting)
+}
+
+fn sky_picture_of(
+    (width, height): (u32, u32),
+    look: glam::Vec3,
+    lighting: Lighting,
+) -> Option<Frame> {
+    let shot = Shot {
+        width,
+        height,
+        camera: Some((SKY_EYE, look)),
+        lighting,
+        ..Shot::default()
+    };
+    let _gpu = gpu_lifecycle::lock();
+    headless::render(Vec::<MeshedNode>::new(), shot)
+}
+
+/// The hour `t` with one colour for the whole sky.
+fn flat_sky(t: f32) -> Lighting {
+    cubara_render::Sky::at(t).with_sky_gradient(false)
+}
+
+/// [`flat_sky`] without its stars, so what else differs from the haze is the
+/// sun or the moon.
+fn starless(t: f32) -> Lighting {
+    let mut light = flat_sky(t);
+    light.heavens.as_mut().expect("an hour has a sky").stars = 0.0;
+    light
+}
+
+fn screen_colour(c: glam::Vec3) -> [u8; 3] {
+    c.to_array().map(|c| srgb_of(c).round() as u8)
+}
+
+/// The pixels that are not `colour` (to 2 of 255).
+fn unlike(frame: &Frame, colour: [u8; 3]) -> Vec<(u32, u32)> {
+    let w = frame.width;
+    (0..w * frame.height)
+        .filter(|&i| {
+            let px = &frame.pixels[i as usize * 4..][..3];
+            (0..3).any(|c| px[c].abs_diff(colour[c]) > 2)
+        })
+        .map(|i| (i % w, i / w))
+        .collect()
+}
+
+/// **The sun and the moon stand where the light comes from**, one of them at
+/// any hour, and nothing stands where they do not.
+#[test]
+fn the_sun_and_the_moon_stand_where_the_light_comes_from() {
+    for t in [0.18, 0.25, 0.42, 0.6, 0.82, 0.9, 0.0, 0.1] {
+        let light = starless(t);
+        let haze = screen_colour(light.fog_color);
+        let Some(toward) = sky_picture(light.sun_dir, light) else {
+            headless::skip_or_require_gpu("the_sun_and_the_moon_stand_where_the_light_comes_from");
+            return;
+        };
+        let seen = unlike(&toward, haze);
+        assert!(seen.len() > 100, "{t}: {} pixels of a disc", seen.len());
+        for (x, y) in seen {
+            assert!(
+                x.abs_diff(96) < 14 && y.abs_diff(64) < 14,
+                "{t}: something at ({x}, {y}), away from the middle"
+            );
+        }
+        let away = glam::Vec3::new(-light.sun_dir.x, light.sun_dir.y, -light.sun_dir.z);
+        // Near the top of the path away is also toward.
+        if light.sun_dir.y < 0.7 {
+            let away = sky_picture(away, light).expect("a GPU");
+            assert_eq!(unlike(&away, haze), [], "{t}: something on the other side");
+        }
+    }
+}
+
+/// The direction through the middle of pixel `(x, y)` of a `w` x `h` picture
+/// with the eye at the origin, looking along `look`.
+fn pixel_ray(look: glam::Vec3, (w, h): (u32, u32), (x, y): (u32, u32)) -> glam::Vec3 {
+    let vp = sky_projection(look, (w, h));
+    let row = |i| vp.row(i).truncate();
+    let clip_of = glam::Mat3::from_cols(row(0), row(1), row(3)).transpose();
+    let at = glam::vec2(
+        (x as f32 + 0.5) / w as f32 * 2.0 - 1.0,
+        1.0 - (y as f32 + 0.5) / h as f32 * 2.0,
+    );
+    (clip_of.inverse() * at.extend(1.0)).normalize()
+}
+
+fn sky_projection(look: glam::Vec3, (w, h): (u32, u32)) -> glam::Mat4 {
+    cubara_render::CameraPose {
+        eye: glam::DVec3::ZERO,
+        look_dir: look.normalize(),
+    }
+    .view_proj(
+        w as f32 / h as f32,
+        cubara_render::anchor::Anchor::default(),
+    )
+}
+
+/// The pixel `dir` shows at, if it is in the picture.
+fn pixel_of(look: glam::Vec3, (w, h): (u32, u32), dir: glam::Vec3) -> Option<glam::Vec2> {
+    let clip = sky_projection(look, (w, h)) * dir.extend(0.0);
+    let at = clip.truncate().truncate() / clip.w;
+    (clip.w > 0.0 && at.abs().max_element() < 1.0)
+        .then(|| (at * glam::vec2(0.5, -0.5) + 0.5) * glam::vec2(w as f32, h as f32))
+}
+
+/// **The line round the aimed-at block** is darker than the ground by day and
+/// paler at night, on the screen.
+#[test]
+fn the_outline_shows_at_night() {
+    let picture = |t: f32, highlighted_block| {
+        let shot = Shot {
+            width: 128,
+            height: 128,
+            camera: Some((
+                glam::DVec3::new(8.0, 16.0, 8.0),
+                glam::Vec3::new(0.0, -1.0, 0.001),
+            )),
+            lighting: cubara_render::Sky::at(t),
+            highlighted_block,
+            ..Shot::default()
+        };
+        let _gpu = gpu_lifecycle::lock();
+        headless::render([hour_node(true, false, false)], shot)
+    };
+    for (t, paler) in [(0.5, false), (0.0, true)] {
+        let Some(line) = picture(t, Some([8, 10, 8])) else {
+            headless::skip_or_require_gpu("the_outline_shows_at_night");
+            return;
+        };
+        let bare = picture(t, None).expect("a GPU");
+        let mut steps: Vec<i32> = line
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(bare.pixels.as_chunks::<4>().0)
+            .filter(|(a, b)| a != b)
+            .map(|(a, b)| luma(a) as i32 - luma(b) as i32)
+            .collect();
+        steps.sort_unstable();
+        assert!(steps.len() > 20, "{t}: {} pixels of a line", steps.len());
+        let middle = steps[steps.len() / 2];
+        assert_eq!(
+            middle > 0,
+            paler,
+            "{t}: the line is {middle} off the ground"
+        );
+        assert!(
+            middle.abs() > 25,
+            "{t}: the line is {middle} off the ground"
+        );
+    }
+}
+
+/// **Stars show in the dark and at no other hour**, and go round with the
+/// night: from where the sun rises, over, to where it sets.
+#[test]
+fn stars_show_only_in_the_dark() {
+    let look = glam::Vec3::new(0.0, 0.6, -0.8);
+    // Big enough that no star falls between two pixels.
+    let size = (960, 640);
+    let stars = |t: f32| {
+        let light = flat_sky(t);
+        let frame = sky_picture_of(size, look, light)?;
+        Some(unlike(&frame, screen_colour(light.fog_color)))
+    };
+    let Some(midnight) = stars(0.0) else {
+        headless::skip_or_require_gpu("stars_show_only_in_the_dark");
+        return;
+    };
+    assert!(midnight.len() > 40, "{} pixels of stars", midnight.len());
+    assert_eq!(stars(0.0).unwrap(), midnight, "the stars are not the same");
+    // A twentieth of a day on, each star is a twentieth of a turn further the
+    // way the sun goes: worked out from two places of the sun, not from the
+    // stars' own turn.
+    let sun = |t| cubara_render::Sky::at(t).heavens.unwrap().sun;
+    let axis = sun(0.4).cross(sun(0.5)).normalize();
+    let later = stars(0.05).unwrap();
+    let found = |way: f32| {
+        let turn = glam::Quat::from_axis_angle(axis, way * 0.05 * std::f32::consts::TAU);
+        let places: Vec<_> = midnight
+            .iter()
+            .filter_map(|&at| pixel_of(look, size, turn * pixel_ray(look, size, at)))
+            .filter(|at| at.x > 3.0 && at.x < 957.0 && at.y > 3.0 && at.y < 637.0)
+            .collect();
+        let hit = places.iter().filter(|at| {
+            later
+                .iter()
+                .any(|&(x, y)| at.distance(glam::vec2(x as f32 + 0.5, y as f32 + 0.5)) < 2.0)
+        });
+        (hit.count(), places.len())
+    };
+    let ((on, of), (back, of_back)) = (found(1.0), found(-1.0));
+    eprintln!("stars: {on} of {of} where they should be, {back} of {of_back} the other way round");
+    assert!(
+        of > 100 && on * 10 >= of * 8,
+        "{on} of {of} stars went along"
+    );
+    assert!(back * 2 < of_back, "{back} of {of_back} went the other way");
+    for t in [0.1875, 0.25, 0.5, 0.8125] {
+        assert_eq!(stars(t).unwrap(), [], "stars at {t}");
+    }
+}
+
+/// **The sun goes down behind the horizon**, also where no land stands before
+/// it, and the land covers what is behind it.
+#[test]
+fn nothing_in_the_sky_shows_below_the_horizon_or_through_the_land() {
+    // The sun's middle on the horizon.
+    let light = starless(0.156_4);
+    let level = glam::Vec3::new(1.0, 0.0, 0.0);
+    let Some(rising) = sky_picture(level, light) else {
+        headless::skip_or_require_gpu("nothing_in_the_sky_shows_below_the_horizon");
+        return;
+    };
+    let seen = unlike(&rising, screen_colour(light.fog_color));
+    assert!(seen.len() > 50, "{} pixels of the sun", seen.len());
+    assert!(
+        seen.iter().all(|&(_, y)| y <= 64),
+        "the sun shows under the horizon"
+    );
+
+    // A wall before the eye covers the sun, the moon and the stars behind it.
+    let look = glam::Vec3::new(0.0, 0.5, -1.0).normalize();
+    let mut behind = flat_sky(0.0);
+    let heavens = behind.heavens.as_mut().unwrap();
+    heavens.sun = look;
+    heavens.moon = (look + glam::Vec3::X * 0.2).normalize();
+    let walled = |walls: Vec<MeshedNode>, light| {
+        let shot = Shot {
+            width: 128,
+            height: 128,
+            camera: Some((glam::DVec3::new(8.0, 1.0, 12.0), look)),
+            lighting: light,
+            ..Shot::default()
+        };
+        let _gpu = gpu_lifecycle::lock();
+        headless::render(walls, shot).expect("a GPU")
+    };
+    let open = walled(Vec::new(), behind);
+    assert!(
+        unlike(&open, screen_colour(behind.fog_color)).len() > 150,
+        "nothing stands behind the wall"
+    );
+    let empty = Lighting {
+        heavens: None,
+        ..behind
+    };
+    let (covered, bare) = (
+        walled(vec![hour_wall()], behind),
+        walled(vec![hour_wall()], empty),
+    );
+    assert!(
+        covered.pixels == bare.pixels,
+        "something in the sky shows through a wall"
+    );
+
+    // And the gradient: a floor under the eye.
+    let light = cubara_render::Sky::at(0.0);
+    let below = |light| {
+        let shot = Shot {
+            width: 128,
+            height: 128,
+            camera: Some((
+                glam::DVec3::new(8.0, 14.0, 8.0),
+                glam::Vec3::new(0.0, -1.0, 0.001),
+            )),
+            lighting: light,
+            ..Shot::default()
+        };
+        let _gpu = gpu_lifecycle::lock();
+        headless::render([hour_node(true, false, false)], shot).expect("a GPU")
+    };
+    let mut everywhere = light;
+    let heavens = everywhere.heavens.as_mut().unwrap();
+    heavens.gradient = true;
+    // A sky unlike anything else, so that one pixel of it over the floor tells.
+    heavens.zenith = glam::Vec3::X;
+    let (with, without) = (
+        below(everywhere),
+        below(Lighting {
+            heavens: None,
+            ..light
+        }),
+    );
+    let over_the_floor = |f: &Frame| -> Vec<u8> {
+        (40..88)
+            .flat_map(|y: usize| f.pixels[(y * 128 + 40) * 4..(y * 128 + 88) * 4].to_vec())
+            .collect()
+    };
+    assert_eq!(over_the_floor(&with), over_the_floor(&without));
+}
+
+/// **A frame without an hour has an empty sky**, as every picture had, and so
+/// has the view of an eye in water.
+#[test]
+fn without_an_hour_and_under_water_the_sky_is_empty() {
+    let light = Lighting::default();
+    let Some(frame) = sky_picture(glam::Vec3::new(0.4, 0.8, 0.3), light) else {
+        headless::skip_or_require_gpu("without_an_hour_and_under_water_the_sky_is_empty");
+        return;
+    };
+    assert_eq!(unlike(&frame, screen_colour(light.fog_color)), []);
+
+    let night = cubara_render::Sky::at(0.0);
+    let under = |lighting| {
+        let shot = Shot {
+            lighting,
+            ..lake_shot((8.0, 40.0, 8.0), (0.0, 0.9, 0.3), UNDER_WATER)
+        };
+        let _gpu = gpu_lifecycle::lock();
+        headless::render(Vec::<MeshedNode>::new(), shot).expect("a GPU")
+    };
+    let none = Lighting {
+        heavens: None,
+        ..night
+    };
+    assert!(
+        under(night).pixels == under(none).pixels,
+        "a sky under water"
+    );
+}
+
+/// **The gradient is the haze's colour at the horizon**, which is what far
+/// land fades to, and its own colour overhead.
+#[test]
+fn the_gradient_meets_the_haze_at_the_horizon() {
+    for t in [0.0, 0.17, 0.1875, 0.3, 0.5, 0.8125] {
+        let light = starless(t).with_sky_gradient(true);
+        // Away from the sun, whose glow and disc are something else.
+        let look = glam::Vec3::new(-light.sun_dir.x.signum(), 0.0, -0.6);
+        let Some(level) = sky_picture(look, light) else {
+            headless::skip_or_require_gpu("the_gradient_meets_the_haze_at_the_horizon");
+            return;
+        };
+        let haze = screen_colour(light.fog_color);
+        let rows = |f: &Frame, y: u32| {
+            (0..f.width)
+                .map(|x| {
+                    let i = ((y * f.width + x) * 4) as usize;
+                    (0..3)
+                        .map(|c| f.pixels[i + c].abs_diff(haze[c]))
+                        .max()
+                        .unwrap()
+                })
+                .max()
+                .unwrap()
+        };
+        assert!(rows(&level, 65) <= 1, "{t}: under the horizon");
+        assert!(rows(&level, 62) <= 6, "{t}: {} over it", rows(&level, 62));
+        let up = sky_picture(glam::Vec3::new(0.001, 1.0, 0.0), {
+            let mut light = light;
+            // The disc is not what is asked about.
+            light.heavens.as_mut().unwrap().sun = -glam::Vec3::Y;
+            light.heavens.as_mut().unwrap().moon = -glam::Vec3::Y;
+            light
+        })
+        .expect("a GPU");
+        let zenith = screen_colour(light.heavens.unwrap().zenith);
+        let middle = ((64 * up.width + 96) * 4) as usize;
+        for c in 0..3 {
+            assert!(
+                up.pixels[middle + c].abs_diff(zenith[c]) <= 2,
+                "{t}: overhead {:?}, not {zenith:?}",
+                &up.pixels[middle..middle + 3]
+            );
+        }
+    }
+}
+
+/// The night's sky over the far land: the moon, the stars, the horizon low.
+#[test]
+fn the_moon_and_the_stars_over_the_land() {
+    let eye = glam::Vec3::new(-1748.0, 420.0, 3432.0);
+    let look = glam::Vec3::new(0.6, 0.45, 0.35);
+    let frame = range_picture(eye, look, cubara_render::Sky::at(0.93));
+    assert_frame_golden("night_sky", frame);
+}
+
+/// The low sun over the far land, with the gradient and its glow.
+#[test]
+fn the_low_sun_with_the_gradient() {
+    let eye = glam::Vec3::new(-1748.0, 420.0, 3432.0);
+    let look = glam::Vec3::new(-1.0, 0.12, 0.04);
+    let light = cubara_render::Sky::at(0.8125).with_sky_gradient(true);
+    assert_frame_golden("dusk_sky", range_picture(eye, look, light));
 }
