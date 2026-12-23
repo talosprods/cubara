@@ -81,7 +81,7 @@ the noise's own quantiles, so they do not move with the scale: 15% of the land i
 | Half the difference between summer and winter | `Climate::amp` | the tree line, the seasons |
 | The tropics' wet and dry season | `Climate::wet_amp` | the seasons |
 | How far inland, in blocks | `Climate::inland`, new: the land field that `at_point` asks already, times 130,000 and at most 30,000 | beaches |
-| What the water beside it adds to the ground | `WorldGen::soak_at(x, z, surface)`, new (§5) | the biome, growth (#375) |
+| What the water beside it adds to the ground | `WorldGen::soak_at(x, z, surface)`, new (§5) | the biome. Growth (#375) does not read it: a sapling asks for warmth, ground and room (`SEASONS.md` §8) |
 | **What a column wears** | `WorldGen::surface_at(x, z)`, new (§7) | blocks, coarse cells, far quads, trees, the depth of the soil (#570) |
 
 All but the last two hang on `ClimateView::at(x, z) -> Climate`. **The order never turns round**: the land makes the climate, land and climate
@@ -260,7 +260,7 @@ Biome(
 | Giant forest | 13, 700 | grass | soil 4 | gravel | 650 | oak 5, giant 3, birch 2 |
 | Grassland | 12, 380 | grass | soil 4 | gravel | 12 | oak 3, birch 1 |
 | Steppe | 7, 130 | **dry grass** | soil 2 | gravel | 0 | |
-| Savanna | 26, 420 | dry grass | soil 3 | sand | 30 | acacia |
+| Savanna | 26, 420 | dry grass, green in the wet half of the year (`SEASONS.md` §5.3) | soil 3 | sand | 30 | acacia |
 | Desert | 22, 60 | **sand** | sand 4 | sand | 0 | |
 | Rainforest | 26, 850 | grass | soil 5 | gravel | 750 | jungle tree 4, giant 1 |
 | Swamp | 16, 1,500 | grass, half **mud** | mud 3 | mud | 180 | oak 3, birch 2 |
@@ -468,14 +468,14 @@ half, the levers of §8.3 go in, in their order. If all three are used up, the r
 | Design | How they meet |
 |---|---|
 | Rivers, lakes, delta (#569, #353 to #355) | They read `ClimateView::at` and `t_at`. **The climate at half scale has to be in before #569 measures its table of water**, or in the same version step. They give back the water's edge, `Lake::dry` and `delta_at` |
-| Seasons and growth (`SEASONS.md`) | Read `t_sl`, `amp`, `wet`, `wet_amp` and `t_at`. `LAPSE` moves numbers there, no formula (§4.2). A ground's file names its straw and snowed pictures: green grass turns to straw, and that straw is the top of `dry_grass`; sand, gravel, mud, podzol and dry grass get snow only. Its `places_on` is our `grows_on`, one list. A crown that stands as a square (§8.3) turns with the date as leaves do |
+| Seasons and growth (`SEASONS.md`) | Read `t_sl`, `amp`, `wet`, `wet_amp` and `t_at`. `LAPSE` moves numbers there, no formula (§4.2). A ground's file names its straw and snowed pictures: green grass turns to straw, and that straw is the top of `dry_grass`; the savanna's dry grass does the opposite and turns green in the wet half of the year; sand, gravel, mud, podzol and the steppe's dry grass get snow only. Its `places_on` is our `grows_on`, one list. A crown that stands as a square (§8.3) turns with the date as leaves do |
 | Light (`LIGHT.md`) | Every leaves file says `light: Some(Dim)`. Under a wood that stands up there is no floor, so nothing to light |
-| Rock layers and ores (#570) | Begin under `sub_depth`. Basalt is one more rock colour of the far face (kind 11) |
+| Rock layers and ores (#570) | Begin under `sub_depth`. Basalt is one more rock colour of the far face (kind 14; 2 to 12 are the rocks, 13 lava, 15 ash) |
 | Canyons (§12.21) | Coloured bands are rock, no biome. A bench wears the biome's top |
 | Caves (`CAVES.md`) | Under the ground nothing asks a biome. Ground is at most 6 blocks thick, a cave's roof is 8 |
 | Volcanoes (#351) | Rule 4 of §7.2 needs to know whether a column lies on a cone, and how far up |
 | Flowing water (#345) | Changes no ground. A field a player waters stays what it was |
-| Where a world starts (§12.16, item 7) | Its rule stays: 8 to 20 °C at its own height, humidity from 350. It finds other places |
+| Where a world starts (§12.16, item 7) | 8 to 20 °C at its own height and humidity from 350, as now, with one bound more: at midwinter 1 °C or colder (`SEASONS.md` §11.1), so that every start has a winter. It goes in with step 2, which moves every start already. The distances of §4.1 were worked out without that bound; step 2 measures them again |
 
 ## 13. What moves
 
