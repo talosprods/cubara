@@ -120,6 +120,15 @@ pub enum RecipeError {
         first: PathBuf,
         second: PathBuf,
     },
+    /// Two recipes with the same trimmed shape: the grid would make one or the
+    /// other depending on load order, which is the file system's order, so two
+    /// computers could make different things of one grid.
+    DuplicateShape {
+        first: String,
+        first_file: PathBuf,
+        second: String,
+        second_file: PathBuf,
+    },
 }
 
 impl fmt::Display for RecipeError {
@@ -174,11 +183,26 @@ impl fmt::Display for RecipeError {
                 first.display(),
                 second.display()
             ),
+            RecipeError::DuplicateShape {
+                first,
+                first_file,
+                second,
+                second_file,
+            } => write!(
+                f,
+                "recipes {first:?} ({}) and {second:?} ({}) have the same shape once trimmed, \
+                 so one grid would make either, by load order; change one of the two",
+                first_file.display(),
+                second_file.display()
+            ),
         }
     }
 }
 
 impl std::error::Error for RecipeError {}
+
+/// Width, height and cells of a trimmed pattern: what `find` compares.
+type TrimmedShape = (usize, usize, Vec<Option<ItemId>>);
 
 /// Every recipe that exists.
 #[derive(Debug, Default, Clone)]
@@ -226,6 +250,7 @@ impl RecipeBook {
         items: &ItemRegistry,
     ) -> Result<Self, RecipeError> {
         let mut seen: HashMap<String, PathBuf> = HashMap::new();
+        let mut shapes: HashMap<TrimmedShape, (String, PathBuf)> = HashMap::new();
         let mut recipes = Vec::with_capacity(defs.len());
 
         for (file, def) in defs {
@@ -237,7 +262,20 @@ impl RecipeBook {
                 });
             }
             seen.insert(def.name.clone(), file.clone());
-            recipes.push(Self::resolve(def, &file, items)?);
+            let recipe = Self::resolve(def, &file, items)?;
+            // The trimmed shape is what `find` compares, so it is what must be
+            // unique: "PP" and "PP " would be two files and one grid.
+            let key = (recipe.width, recipe.height, recipe.cells.clone());
+            if let Some((first, first_file)) = shapes.get(&key) {
+                return Err(RecipeError::DuplicateShape {
+                    first: first.clone(),
+                    first_file: first_file.clone(),
+                    second: recipe.name,
+                    second_file: file,
+                });
+            }
+            shapes.insert(key, (recipe.name.clone(), file));
+            recipes.push(recipe);
         }
         Ok(Self { recipes })
     }
@@ -323,10 +361,8 @@ impl RecipeBook {
     /// and each recipe are trimmed before comparing, which is what makes the
     /// position within the grid irrelevant.
     ///
-    /// Returns the first match in load order. Two recipes with the same trimmed
-    /// shape are a data bug — one would be unreachable — and this does not try
-    /// to be clever about it; if it becomes a real problem, it wants a load-time
-    /// check, not a tie-break rule at match time.
+    /// At most one recipe can match: [`from_defs`](Self::from_defs) refuses two
+    /// of the same trimmed shape, so load order never decides what a grid makes.
     pub fn find(&self, grid: &[Option<ItemId>], width: usize) -> Option<&Recipe> {
         if width == 0 || grid.is_empty() || !grid.len().is_multiple_of(width) {
             return None;
@@ -405,6 +441,7 @@ mod tests {
                     durability: None,
                     tier: 0,
                     speed: None,
+                    tool: None,
                     burn_ticks: None,
                     rarity: Rarity::Common,
                 },
@@ -629,7 +666,7 @@ mod tests {
         // Cobble, not stone: block 2.4a made mined stone drop `cubara:cobble`,
         // so cobble is what the ladder actually has in hand at this rung.
         let cb = Some(id("cubara:cobble"));
-        let ir = Some(id("cubara:iron_ingot"));
+        let steel = Some(id("cubara:steel_ingot"));
 
         // 1. A log makes four planks -- a 1x1 recipe, so it works in the
         //    inventory's 2x2 grid.
@@ -658,12 +695,128 @@ mod tests {
             "cubara:furnace",
             1,
         );
+        // The ladder ends in steel now: there is no iron pick to make
+        // (`nothing_makes_an_iron_tool`).
         makes(
-            &[ir, ir, ir, None, st, None, None, st, None],
+            &[steel, steel, steel, None, st, None, None, st, None],
             3,
-            "cubara:iron_pick",
+            "cubara:steel_pick",
             1,
         );
+    }
+
+    #[test]
+    fn nothing_makes_an_iron_tool() {
+        // Step 2 takes the iron pick's recipe away; its item stays for the worlds
+        // of before. A recipe left behind would keep making what the owner
+        // removed (`ORES_AND_TOOLS.md` §12.3).
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let items = ItemRegistry::load(&root.join("assets/items")).expect("assets/items");
+        let book = RecipeBook::load(&root.join("assets/recipes"), &items).expect("assets/recipes");
+        assert!(
+            items.id_of("cubara:iron_pick").is_some(),
+            "the item stays: a save of before keeps its pick"
+        );
+        for r in book.iter() {
+            let name = items.name_of(r.output.item).unwrap_or("?");
+            assert!(
+                !(name.contains("iron") && items.tool(r.output.item).is_some()),
+                "recipe {} makes the iron tool {name}",
+                r.name
+            );
+        }
+    }
+
+    #[test]
+    fn an_axe_is_made_with_either_hand() {
+        // The game does not mirror a pattern (PHASE2 §3), so an axe is two
+        // files. Both grids make it, for every metal; the second file forgotten
+        // would leave half the players unable to craft one.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let items = ItemRegistry::load(&root.join("assets/items")).expect("assets/items");
+        let book = RecipeBook::load(&root.join("assets/recipes"), &items).expect("assets/recipes");
+        let id = |n: &str| Some(items.id_of(n).unwrap_or_else(|| panic!("no item {n}")));
+        let st = id("cubara:stick");
+        for (metal, stuff) in [
+            ("wooden", "cubara:plank"),
+            ("stone", "cubara:cobble"),
+            ("steel", "cubara:steel_ingot"),
+        ] {
+            let m = id(stuff);
+            let want = items.id_of(&format!("cubara:{metal}_axe")).unwrap();
+            // Right: "MM","MS"," S"; left: "MM","SM","S ", each in a 3x3.
+            for (hand, grid) in [
+                ("right", vec![m, m, None, m, st, None, None, st, None]),
+                ("left", vec![m, m, None, st, m, None, st, None, None]),
+            ] {
+                let r = book
+                    .find(&grid, 3)
+                    .unwrap_or_else(|| panic!("the {hand}-handed {metal} axe cannot be made"));
+                assert_eq!(r.output.item, want, "{hand}-handed {metal}");
+            }
+        }
+    }
+
+    #[test]
+    fn two_recipes_of_one_shape_do_not_load() {
+        // Today's first-in-load-order winner is the file system's order: two
+        // computers could make different things of one grid. Compared on the
+        // *trimmed* shape, so a recipe written bigger than it needs to be
+        // collides too (a 2x2 "PP/PP" and a 3x3 with the same four planks).
+        let items = items();
+        let planks = |name: &str, pattern: &[&str], out: &str| {
+            recipe(name, pattern, &[('P', "cubara:plank")], (out, 1))
+        };
+        let err = RecipeBook::from_defs(
+            vec![
+                planks(
+                    "cubara:crafting_bench",
+                    &["PP", "PP"],
+                    "cubara:crafting_bench",
+                ),
+                planks("cubara:other", &["PP ", "PP ", "   "], "cubara:stick"),
+            ],
+            &items,
+        )
+        .expect_err("two recipes of one shape must not load");
+        match &err {
+            RecipeError::DuplicateShape {
+                first,
+                first_file,
+                second,
+                second_file,
+            } => {
+                assert_eq!(
+                    (first.as_str(), second.as_str()),
+                    ("cubara:crafting_bench", "cubara:other")
+                );
+                assert!(first_file.ends_with("cubara:crafting_bench.ron"));
+                assert!(second_file.ends_with("cubara:other.ron"));
+            }
+            other => panic!("wrong error: {other}"),
+        }
+        let text = err.to_string();
+        assert!(
+            text.contains("crafting_bench.ron") && text.contains("other.ron"),
+            "the error must name both files: {text}"
+        );
+
+        // The same shape in other items is another recipe, and a different
+        // trimmed shape of the same items is too.
+        RecipeBook::from_defs(
+            vec![
+                planks("cubara:a", &["PP", "PP"], "cubara:crafting_bench"),
+                recipe(
+                    "cubara:b",
+                    &["SS", "SS"],
+                    &[('S', "cubara:stick")],
+                    ("cubara:plank", 1),
+                ),
+                planks("cubara:c", &["PPP"], "cubara:stick"),
+            ],
+            &items,
+        )
+        .expect("different shapes load");
     }
 
     #[test]

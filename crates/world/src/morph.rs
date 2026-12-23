@@ -517,6 +517,7 @@ mod tests {
                     drops: DropRule::SameName,
                     requires_tier: 0,
                     hardness: Some(1),
+                    tool: None,
                     interact: Interact::None,
                 },
             )

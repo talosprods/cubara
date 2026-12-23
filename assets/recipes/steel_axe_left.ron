@@ -1,0 +1,11 @@
+// The axe for the other hand.
+Recipe(
+    name:    "cubara:steel_axe_left",
+    pattern: [
+        "MM",
+        "SM",
+        "S ",
+    ],
+    key: { 'M': "cubara:steel_ingot", 'S': "cubara:stick" },
+    output: (item: "cubara:steel_axe", count: 1),
+)

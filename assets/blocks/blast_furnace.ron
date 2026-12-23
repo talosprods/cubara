@@ -1,0 +1,11 @@
+// The special furnace (ORES_AND_TOOLS.md 6): beside the furnace and plainly
+// another block. Steel from a block of iron, and the raw metals in half the time.
+Material(
+    name:   "cubara:blast_furnace",
+    solid:  true,
+    faces:  Sided(top: "blast_furnace_top", side: "blast_furnace_side", bottom: "blast_furnace_top"),
+    shapes: [Full],
+    hardness: Some(135),
+    tool: Some(Pick),
+    interact: BlastFurnace,
+)

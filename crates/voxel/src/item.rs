@@ -135,6 +135,19 @@ impl ItemStack {
     }
 }
 
+/// Which kind of block a tool is for (`docs/ORES_AND_TOOLS.md` §4.2): a pick
+/// for rock, an axe for wood, a shovel for soil. Speed and tier of a tool count
+/// only on a block that names the same kind; anywhere else a tool is as good as
+/// a hand.
+///
+/// Kinds, not metals: a metal is never an enum, only a set of files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+pub enum ToolKind {
+    Pick,
+    Axe,
+    Shovel,
+}
+
 /// One item definition, as authored in `assets/items/*.ron`.
 ///
 /// ```ron
@@ -168,6 +181,11 @@ pub struct ItemDef {
     /// different numbers, rather than one being a special case.
     #[serde(default)]
     pub speed: Option<u32>,
+    /// What this is a tool for, if it is one. Absent: not a tool. A tool's
+    /// `speed` and `tier` count only on blocks that name the same kind
+    /// ([`ItemRegistry::work`]).
+    #[serde(default)]
+    pub tool: Option<ToolKind>,
     /// How long one of these burns in a furnace, in ticks
     /// (`PHASE2_ARCHITECTURE.md` §7). **Absent means this is not fuel.**
     ///
@@ -274,6 +292,7 @@ struct Entry {
     durability: Option<u16>,
     tier: u8,
     speed: Option<u32>,
+    tool: Option<ToolKind>,
     burn_ticks: Option<u32>,
     rarity: Rarity,
 }
@@ -360,6 +379,7 @@ impl ItemRegistry {
             durability: None,
             tier: 0,
             speed: None,
+            tool: None,
             burn_ticks: None,
             rarity: Rarity::Common,
         }];
@@ -375,6 +395,7 @@ impl ItemRegistry {
                 durability: def.durability,
                 tier: def.tier,
                 speed: def.speed,
+                tool: def.tool,
                 burn_ticks: def.burn_ticks,
                 rarity: def.rarity,
             });
@@ -438,6 +459,25 @@ impl ItemRegistry {
             .unwrap_or(1)
     }
 
+    /// What `id` is a tool for, if it is a tool.
+    pub fn tool(&self, id: ItemId) -> Option<ToolKind> {
+        self.entries.get(id.0 as usize).and_then(|e| e.tool)
+    }
+
+    /// Speed and tier of what is held, on a block that is for `block`
+    /// (`docs/ORES_AND_TOOLS.md` §4.2). **The one place that knows the rule:**
+    /// the held tool counts only where its kind is the block's; on any other
+    /// block, and for an empty hand or a thing that is no tool, it is a hand,
+    /// `(1, 0)`. A block that names no tool is for the hand.
+    pub fn work(&self, held: Option<ItemId>, block: Option<ToolKind>) -> (u32, u8) {
+        match (held, block) {
+            (Some(item), Some(kind)) if self.tool(item) == Some(kind) => {
+                (self.speed(item), self.tier(item))
+            }
+            _ => (1, 0),
+        }
+    }
+
     /// A number that changes exactly when the id table does (block 2.12b).
     ///
     /// Over the ids' own order, which `from_defs` already sorted by name -- so
@@ -476,6 +516,7 @@ mod tests {
                 durability,
                 tier: 0,
                 speed: None,
+                tool: None,
                 burn_ticks: None,
                 rarity: Rarity::Common,
             },
@@ -684,5 +725,58 @@ mod tests {
         let r = registry();
         assert_eq!(r.id_of("cubara:none"), Some(ItemId::NONE));
         assert_eq!(ItemId::NONE.0, 0);
+    }
+
+    #[test]
+    fn work_counts_only_where_the_tool_is_for_the_block() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let r = ItemRegistry::load(&root.join("assets/items")).expect("assets/items");
+        let id = |n: &str| r.id_of(n).unwrap_or_else(|| panic!("no item {n}"));
+        let steel_axe = Some(id("cubara:steel_axe"));
+        // On its own kind: its speed and tier.
+        assert_eq!(r.work(steel_axe, Some(ToolKind::Axe)), (8, 4));
+        // On another kind, or on a block for the hand: a hand.
+        assert_eq!(r.work(steel_axe, Some(ToolKind::Pick)), (1, 0));
+        assert_eq!(r.work(steel_axe, Some(ToolKind::Shovel)), (1, 0));
+        assert_eq!(r.work(steel_axe, None), (1, 0));
+        // A hand, and a thing that is no tool, are hands everywhere.
+        assert_eq!(r.work(None, Some(ToolKind::Pick)), (1, 0));
+        assert_eq!(
+            r.work(Some(id("cubara:plank")), Some(ToolKind::Axe)),
+            (1, 0)
+        );
+        // The pick of before keeps its numbers on rock.
+        assert_eq!(
+            r.work(Some(id("cubara:iron_pick")), Some(ToolKind::Pick)),
+            (6, 3)
+        );
+    }
+
+    #[test]
+    fn the_shipped_tools_are_the_ladder_of_the_design() {
+        // Uses, speed and tier of §4.1 and §7.2, as written in the files.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let r = ItemRegistry::load(&root.join("assets/items")).expect("assets/items");
+        for (metal, tier, speed, uses) in [
+            ("wooden", 1u8, 2u32, 50u16),
+            ("stone", 2, 4, 150),
+            ("steel", 4, 8, 2250),
+        ] {
+            let kinds = [
+                ("pick", ToolKind::Pick),
+                ("axe", ToolKind::Axe),
+                ("shovel", ToolKind::Shovel),
+            ];
+            for (name, kind) in kinds {
+                let full = format!("cubara:{metal}_{name}");
+                let id = r.id_of(&full).unwrap_or_else(|| panic!("no {full}"));
+                assert_eq!(r.tool(id), Some(kind), "{full}");
+                assert_eq!(
+                    (r.tier(id), r.speed(id), r.durability(id)),
+                    (tier, speed, Some(uses)),
+                    "{full}"
+                );
+            }
+        }
     }
 }

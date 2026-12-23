@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::block::BlockId;
+use crate::item::ToolKind;
 use crate::mesh::Face;
 
 /// The physical shape a material comes in. Phase 1 has only `Full`; a
@@ -114,6 +115,11 @@ pub struct Material {
     /// noticed and fixed.
     #[serde(default)]
     pub hardness: Option<u32>,
+    /// Which tool this block is for (`docs/ORES_AND_TOOLS.md` §4.2). Only a tool
+    /// of that kind works at its own speed and tier here; absent means the
+    /// block is for the hand, which no tool beats.
+    #[serde(default)]
+    pub tool: Option<ToolKind>,
     /// What right-clicking this block does, if anything.
     #[serde(default)]
     pub interact: Interact,
@@ -161,6 +167,9 @@ pub enum Interact {
     Bench,
     /// Opens the furnace's input/fuel/output screen.
     Furnace,
+    /// The same screen and the same entity, smelting what the blast furnace
+    /// knows (`docs/ORES_AND_TOOLS.md` §6).
+    BlastFurnace,
 }
 
 /// What a block yields when broken.
@@ -278,6 +287,7 @@ struct Entry {
     drops: DropRule,
     requires_tier: u8,
     hardness: Option<u32>,
+    tool: Option<ToolKind>,
     interact: Interact,
     pass: RenderPass,
 }
@@ -340,6 +350,7 @@ impl BlockRegistry {
             drops: DropRule,
             requires_tier: u8,
             hardness: Option<u32>,
+            tool: Option<ToolKind>,
             interact: Interact,
             pass: RenderPass,
         }
@@ -372,6 +383,7 @@ impl BlockRegistry {
                     drops: material.drops.clone(),
                     requires_tier: material.requires_tier,
                     hardness: material.hardness,
+                    tool: material.tool,
                     interact: material.interact,
                     pass: material.pass,
                 });
@@ -394,6 +406,7 @@ impl BlockRegistry {
             drops: DropRule::Nothing,
             requires_tier: 0,
             hardness: None,
+            tool: None,
             interact: Interact::None,
             pass: RenderPass::Opaque,
         }];
@@ -411,6 +424,7 @@ impl BlockRegistry {
                 drops: e.drops,
                 requires_tier: e.requires_tier,
                 hardness: e.hardness,
+                tool: e.tool,
                 interact: e.interact,
                 pass: e.pass,
             });
@@ -439,6 +453,11 @@ impl BlockRegistry {
             .get(id.0 as usize)
             .map(|e| e.requires_tier)
             .unwrap_or(u8::MAX)
+    }
+
+    /// Which tool `id` is for, if it names one (§4.2).
+    pub fn tool(&self, id: BlockId) -> Option<ToolKind> {
+        self.entries.get(id.0 as usize).and_then(|e| e.tool)
     }
 
     /// What right-clicking `id` does.
@@ -588,6 +607,7 @@ mod tests {
                 drops: DropRule::SameName,
                 requires_tier: 0,
                 hardness: Some(1),
+                tool: None,
                 interact: Interact::None,
             },
         )
@@ -641,6 +661,7 @@ mod tests {
                 drops: DropRule::SameName,
                 requires_tier: 0,
                 hardness: Some(1),
+                tool: None,
                 interact: Interact::None,
             },
         )
@@ -658,6 +679,7 @@ mod tests {
                 drops: DropRule::SameName,
                 requires_tier: 0,
                 hardness: Some(1),
+                tool: None,
                 interact: Interact::None,
             },
         )
@@ -783,6 +805,7 @@ mod tests {
                 drops: DropRule::SameName,
                 requires_tier: 0,
                 hardness: Some(1),
+                tool: None,
                 interact: Interact::None,
             },
         );
@@ -797,6 +820,7 @@ mod tests {
                 drops: DropRule::SameName,
                 requires_tier: 0,
                 hardness: Some(1),
+                tool: None,
                 interact: Interact::None,
             },
         );
@@ -824,6 +848,7 @@ mod tests {
                 drops: DropRule::Nothing,
                 requires_tier: 0,
                 hardness: None,
+                tool: None,
                 interact: Interact::None,
             },
         )])
@@ -846,6 +871,7 @@ mod tests {
                 drops: DropRule::SameName,
                 requires_tier: 0,
                 hardness: Some(1),
+                tool: None,
                 interact: Interact::None,
             },
         );
@@ -1015,6 +1041,59 @@ mod tests {
                 Some("grass_side"),
                 "all four horizontal directions use the side texture"
             );
+        }
+    }
+
+    /// Blocks that are for the hand, whatever one holds (`ORES_AND_TOOLS.md`
+    /// §4.2): leaves and torches. Water has no hardness and cannot be broken.
+    const FOR_THE_HAND: &[&str] = &["cubara:oak_leaves"];
+
+    #[test]
+    fn every_block_that_can_break_names_its_tool() {
+        // Over the shipped files: a new sand with no `tool` would be dug at hand
+        // speed by a shovel, and nobody would know why. A block either names
+        // the tool it is for or is on the short list for the hand.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let blocks = BlockRegistry::load(&root.join("assets/blocks")).expect("assets/blocks");
+        let mut checked = 0;
+        for id in blocks.ids() {
+            let name = blocks.name_of(id).unwrap();
+            if blocks.hardness(id).is_none() {
+                continue; // air and water cannot be broken
+            }
+            checked += 1;
+            assert!(
+                blocks.tool(id).is_some() || FOR_THE_HAND.contains(&name),
+                "{name} can be broken but names no tool, and is not for the hand"
+            );
+        }
+        assert!(checked >= 10, "the walk saw only {checked} blocks");
+        for name in FOR_THE_HAND {
+            let id = blocks.id_of(name).expect("a block of the short list");
+            assert_eq!(blocks.tool(id), None, "{name} is for the hand");
+        }
+    }
+
+    #[test]
+    fn rock_wood_and_soil_name_the_pick_the_axe_and_the_shovel() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let blocks = BlockRegistry::load(&root.join("assets/blocks")).expect("assets/blocks");
+        let tool = |n: &str| blocks.tool(blocks.id_of(n).unwrap_or_else(|| panic!("no {n}")));
+        for rock in [
+            "cubara:stone",
+            "cubara:cobble",
+            "cubara:iron_ore",
+            "cubara:iron_block",
+            "cubara:furnace",
+            "cubara:blast_furnace",
+        ] {
+            assert_eq!(tool(rock), Some(ToolKind::Pick), "{rock}");
+        }
+        for wood in ["cubara:oak_log", "cubara:plank", "cubara:crafting_bench"] {
+            assert_eq!(tool(wood), Some(ToolKind::Axe), "{wood}");
+        }
+        for soil in ["cubara:grass", "cubara:soil"] {
+            assert_eq!(tool(soil), Some(ToolKind::Shovel), "{soil}");
         }
     }
 }

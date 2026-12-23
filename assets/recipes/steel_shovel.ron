@@ -1,0 +1,10 @@
+Recipe(
+    name:    "cubara:steel_shovel",
+    pattern: [
+        "M",
+        "S",
+        "S",
+    ],
+    key: { 'M': "cubara:steel_ingot", 'S': "cubara:stick" },
+    output: (item: "cubara:steel_shovel", count: 1),
+)

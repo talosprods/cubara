@@ -157,7 +157,14 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // ids. None of the eight is in this world: it has no canyons. Taking the
 // eight block files away again gives the old value back, with every line of
 // code as it is now.
-const KNOWN_SURVIVAL_HASH: u64 = 0xAD94_2D58_9D39_44AD;
+// Updated for steps 1 and 2 of `docs/ORES_AND_TOOLS.md` (`0xAD94_2D58_9D39_44AD`
+// before it, #348's value; now `0xCB77_4ECA_F5E6_7630`): **new item and block names, nothing the script does.** Ids go by
+// sorted name, and the hash folds edited blocks and items by id, so the axes,
+// shovels, steel, the block of iron and the blast furnace move every id after
+// them. The script still passes every station
+// (`every_station_of_the_loop_actually_ran`); one thing in it did change in
+// play, and not in what it holds at the end: a pick is a hand on a log now.
+const KNOWN_SURVIVAL_HASH: u64 = 0xCB77_4ECA_F5E6_7630;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so
