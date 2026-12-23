@@ -173,6 +173,46 @@ fn stick() -> Vec<Rgba> {
     s.outlined()
 }
 
+/// The head of a pick as a closed crescent: three pixels thick in the middle
+/// and two at the points, drawn on one side of the handle and mirrored over it
+/// -- (x, y) goes to (15 - y, 15 - x) -- so that its two arms are the same
+/// shape (the light may differ by side; the shape may not).
+fn pick_head(s: &mut Sprite, head: [u8; 3], light: [u8; 3], dark: [u8; 3]) {
+    let spine: Vec<(i32, i32, i32)> = (0i32..=5)
+        .map(|t| {
+            let curl = ((t as f32 / 5.0).powi(2) * 2.5).round() as i32;
+            (10 + t - curl, 5 + t + curl, t)
+        })
+        .collect();
+    for (i, &(x, y, t)) in spine.iter().enumerate() {
+        let tip = t >= 4;
+        s.set(x, y, if tip { dark } else { light });
+        s.set(x, y + 1, if tip { dark } else { head });
+        if !tip {
+            s.set(x - 1, y + 1, head);
+            s.set(x - 1, y + 2, dark);
+        }
+        if let Some(&(nx, ny, _)) = spine.get(i + 1) {
+            // The corner between this step and the next.
+            s.set(nx, y, light);
+            s.set(x, ny, head);
+        }
+    }
+    // The other arm: the same pixels, mirrored over the handle's line.
+    let n = N as i32;
+    for y in 0..n {
+        for x in 0..n {
+            if s.opaque(x, y) {
+                let c = s.0[y as usize * N + x as usize];
+                let (mx, my) = (n - 1 - y, n - 1 - x);
+                if !s.opaque(mx, my) {
+                    s.set(mx, my, [c[0], c[1], c[2]]);
+                }
+            }
+        }
+    }
+}
+
 /// A pickaxe: the handle, and a curved head across it whose colour is the
 /// tier -- wood, stone or iron -- lit along its top edge.
 fn pick(head: [u8; 3], light: [u8; 3], dark: [u8; 3]) -> Vec<Rgba> {
@@ -181,29 +221,13 @@ fn pick(head: [u8; 3], light: [u8; 3], dark: [u8; 3]) -> Vec<Rgba> {
     // The head runs across the handle's top along (1, 1), and its two ends
     // curl back towards the handle -- along (-1, 1) -- which is what makes it
     // a crescent rather than a straight bar.
-    // A closed crescent: three pixels thick in the middle and two at the
-    // points, with no pixel of the spine left to the outline's dark. The spine
-    // steps diagonally, so each step also fills the corner it cuts.
-    let spine: Vec<(i32, i32, i32)> = (-5i32..=5)
-        .map(|t| {
-            let curl = ((t as f32 / 5.0).powi(2) * 2.5).round() as i32;
-            (10 + t - curl, 5 + t + curl, t)
-        })
-        .collect();
-    for (i, &(x, y, t)) in spine.iter().enumerate() {
-        let tip = t.abs() >= 4;
-        s.set(x, y, if tip { dark } else { light });
-        s.set(x, y + 1, head);
-        if !tip {
-            s.set(x - 1, y + 1, head);
-            s.set(x - 1, y + 2, dark);
-        } else {
-            s.set(x, y + 1, dark);
-        }
-        if let Some(&(nx, ny, _)) = spine.get(i + 1) {
-            // The corner between this step and the next.
-            s.set(nx, y, light);
-            s.set(x, ny, head);
+    // The head on a sprite of its own, so that mirroring it does not mirror the
+    // handle too, then laid over the handle.
+    let mut h = Sprite::new();
+    pick_head(&mut h, head, light, dark);
+    for (dst, src) in s.0.iter_mut().zip(h.0) {
+        if src[3] != 0 {
+            *dst = src;
         }
     }
     s.outlined()
@@ -756,4 +780,30 @@ fn main() {
         "item_emerald",
         &gem(true, [132, 236, 168], [36, 180, 92], [12, 112, 56]),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pick's head, as a shape, is its own mirror over the handle (the
+    /// regression: one arm was a checkerboard with holes in its outline).
+    #[test]
+    fn a_picks_head_is_its_own_mirror_over_the_handle() {
+        let mut s = Sprite::new();
+        pick_head(&mut s, [1, 2, 3], [4, 5, 6], [7, 8, 9]);
+        let n = N as i32;
+        let mut count = 0;
+        for y in 0..n {
+            for x in 0..n {
+                assert_eq!(
+                    s.opaque(x, y),
+                    s.opaque(n - 1 - y, n - 1 - x),
+                    "({x}, {y}) has no mirror"
+                );
+                count += s.opaque(x, y) as usize;
+            }
+        }
+        assert!(count > 20, "the head is drawn at all");
+    }
 }
