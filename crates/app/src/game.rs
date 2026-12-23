@@ -315,6 +315,26 @@ fn item_icon(name: &str, blocks: &BlockRegistry) -> Option<Vec<u8>> {
 /// What one slot of an open screen holds: an item and how many, or nothing.
 type SlotStack = Option<(cubara_voxel::ItemId, u8)>;
 
+/// What fire makes of `id` and where, for the line under its name in the bag
+/// (`ORES_AND_TOOLS.md` §6): *furnace: Iron Ingot*, *blast furnace: Steel Ingot*.
+/// Read from the same smelting files the furnaces run on, so it cannot disagree
+/// with them. The plain furnace first; one line, no list to learn.
+fn what_fire_makes(assets: &ClientAssets, id: cubara_voxel::ItemId) -> Option<String> {
+    use cubara_voxel::Station;
+    [
+        (Station::Furnace, "furnace"),
+        (Station::BlastFurnace, "blast furnace"),
+    ]
+    .into_iter()
+    .find_map(|(at, place)| {
+        let r = assets.smelting.for_input(at, id)?;
+        Some(format!(
+            "{place}: {}",
+            display_name(assets.items.name_of(r.output)?)
+        ))
+    })
+}
+
 /// What a player reads for an item id: `cubara:wooden_pick` is "Wooden Pick".
 ///
 /// Derived rather than declared, because no item file carries a display name
@@ -1542,9 +1562,19 @@ impl Game {
                 left as f32 / full as f32
             }
         };
+        // The arrow runs at the speed of the furnace that is there: the block
+        // under the screen says which one (`ORES_AND_TOOLS.md` §6).
+        let pos = self.open_furnace?;
+        let at = cubara_voxel::Station::of(assets.blocks.interact(self.world.block_at(
+            pos[0],
+            pos[1],
+            pos[2],
+            self.terrain(),
+        )))
+        .unwrap_or_default();
         let progress = f
             .input
-            .and_then(|(id, _)| assets.smelting.for_input(id))
+            .and_then(|(id, _)| assets.smelting.for_input(at, id))
             .map(|r| f.progress as f32 / r.ticks.max(1) as f32)
             .unwrap_or(0.0);
         Some(cubara_render::FurnaceGauges { burn, progress })
@@ -1564,8 +1594,12 @@ impl Game {
             .iter()
             .position(|s| s.kind == kind && s.index == index)?;
         let (id, _) = stacks[at]?;
-        let items = self.assets.as_ref().map(|a| &a.items)?;
-        items.name_of(id).map(display_name)
+        let assets = self.assets.as_ref()?;
+        let name = assets.items.name_of(id).map(display_name)?;
+        Some(match what_fire_makes(assets, id) {
+            Some(line) => format!("{name} - {line}"),
+            None => name,
+        })
     }
 
     /// The open screen's layout, and what each of its slots holds, in
@@ -3855,6 +3889,97 @@ mod tests {
         );
     }
 
+    /// A blast furnace holding eight blocks of iron and all the fuel they need,
+    /// opened in front of the player.
+    fn open_a_loaded_blast_furnace(game: &mut Game) -> [i32; 3] {
+        let pos = stand_over(game, "cubara:blast_furnace");
+        game.server_mut().add_furnace(pos);
+        game.settle();
+        game.open_furnace = Some(pos);
+        game.inventory_open = true;
+        let block = item(game, "cubara:iron_block");
+        let log = item(game, "cubara:oak_log");
+        edit_furnace(game, pos, |f| {
+            f.input = Some((block, 8));
+            f.fuel = Some((log, 64));
+        });
+        pos
+    }
+
+    #[test]
+    fn a_blast_furnace_catches_up_as_it_ticks() {
+        // `advance(n)` against n times `advance(1)`, through a sleep: the
+        // station is asked of the block at the position when the chunk wakes,
+        // not once and kept, and not of the wrong place. Were it asked of
+        // nothing the catch-up would smelt in the plain furnace's book and
+        // make no steel at all -- which the non-triviality check below sees.
+        for total in [50u64, 1599, 1601, 3300, 9000] {
+            let continuous = {
+                let (mut game, _) = game_looking_at_ground();
+                let pos = open_a_loaded_blast_furnace(&mut game);
+                for _ in 0..total {
+                    game.advance(TICK_DT);
+                }
+                game.world().furnace_at(pos).copied().expect("still there")
+            };
+            let slept = {
+                let (mut game, _) = game_looking_at_ground();
+                let pos = open_a_loaded_blast_furnace(&mut game);
+                let home = game.host_player_mut().pos;
+                game.advance(TICK_DT);
+                game.host_player_mut().pos = home + FixedVec3::from_f32([4000.0, 0.0, 0.0]);
+                game.advance(TICK_DT);
+                let coord = ChunkCoord::from_block(pos[0], pos[1], pos[2]);
+                assert!(
+                    matches!(
+                        game.server().world.chunk_states().get(coord),
+                        cubara_world::ChunkState::Dormant { .. }
+                    ),
+                    "the chunk never went dormant (total {total})"
+                );
+                for _ in 0..total - 3 {
+                    game.advance(TICK_DT);
+                }
+                game.host_player_mut().pos = home;
+                game.advance(TICK_DT);
+                game.world().furnace_at(pos).copied().expect("still there")
+            };
+            assert_eq!(continuous, slept, "the blast furnace diverged at {total}");
+            let steel = item(&game_looking_at_ground().0, "cubara:steel_ingot");
+            if total >= 1601 {
+                assert_eq!(
+                    continuous.output.map(|(id, _)| id),
+                    Some(steel),
+                    "no steel after {total} ticks: the comparison is empty"
+                );
+            } else if total == 50 {
+                assert!(continuous.progress > 0, "{continuous:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_bag_says_what_fire_makes_of_a_thing() {
+        // Read from the smelting files, so it cannot disagree with the furnaces.
+        let (game, _) = game_looking_at_ground();
+        let assets = game.assets.as_ref().expect("assets");
+        let says = |name: &str| what_fire_makes(assets, item(&game, name));
+        assert_eq!(
+            says("cubara:iron_block").as_deref(),
+            Some("blast furnace: Steel Ingot")
+        );
+        assert_eq!(
+            says("cubara:raw_iron").as_deref(),
+            Some("furnace: Iron Ingot")
+        );
+        assert_eq!(says("cubara:cobble").as_deref(), Some("furnace: Stone"));
+        assert_eq!(
+            says("cubara:plank"),
+            None,
+            "wood is fuel, not something fire melts"
+        );
+    }
+
     #[test]
     fn a_furnace_in_a_dormant_chunk_does_not_tick() {
         // Not "does nothing" -- deferred. The catch-up test above is the other
@@ -5407,6 +5532,7 @@ mod connect_tests {
                 durability: None,
                 tier: 0,
                 speed: None,
+                tool: None,
                 burn_ticks: None,
                 rarity: cubara_voxel::Rarity::Common,
             },

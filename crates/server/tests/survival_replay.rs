@@ -149,7 +149,15 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // the breath left out of the digest and the water rules in place the old
 // value still came out, so the script's player ends where it did, holding
 // what it held, as hurt as it was.
-const KNOWN_SURVIVAL_HASH: u64 = 0x10C6_9F2F_C6D0_6A71;
+//
+// Updated for steps 1 and 2 of `docs/ORES_AND_TOOLS.md` (`0x10C6_9F2F_C6D0_6A71`
+// before it): **new item and block names, nothing the script does.** Ids go by
+// sorted name, and the hash folds edited blocks and items by id, so the axes,
+// shovels, steel, the block of iron and the blast furnace move every id after
+// them. The script still passes every station
+// (`every_station_of_the_loop_actually_ran`); one thing in it did change in
+// play, and not in what it holds at the end: a pick is a hand on a log now.
+const KNOWN_SURVIVAL_HASH: u64 = 0xD305_8076_022B_E4F4;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so

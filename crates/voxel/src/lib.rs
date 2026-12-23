@@ -39,6 +39,7 @@ pub use coord::ChunkCoord;
 pub use fixed::{Fixed, FixedVec3, FRAC_BITS};
 pub use item::{
     ItemDef, ItemId, ItemRegistry, ItemRegistryError, ItemStack, ItemState, Rarity, StackError,
+    ToolKind,
 };
 pub use late_cover::{ColumnRows, CoverVertex, Envelope, LateCover, WallLayers, MAX_RISE};
 pub use mesh::{Face, Mesh, NodeMesh, Vertex, MAX_DROP_16THS, MAX_MORPH_DELTA, MORPH_DELTA_STEP};
@@ -48,7 +49,7 @@ pub use recipe::{Recipe, RecipeBook, RecipeDef, RecipeError, RecipeOutputDef, MA
 pub use registry::{
     BlockRegistry, DropRule, Faces, Interact, ItemDrop, Material, RegistryError, RenderPass, Shape,
 };
-pub use smelt::{SmeltBook, SmeltError, SmeltRecipe, SmeltRecipeDef};
+pub use smelt::{SmeltBook, SmeltError, SmeltRecipe, SmeltRecipeDef, Station};
 pub use storage::{ChunkPayloadError, ChunkStorage};
 pub use structure::{StructureDef, StructureError, StructureRegistry};
 pub use tree_shape::{tree_bounds, tree_part_at, TreePart};

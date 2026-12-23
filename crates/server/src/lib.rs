@@ -40,7 +40,9 @@ pub mod view;
 pub mod wire;
 
 use cubara_sim::{InputFrame, Player, PlayerId, PlayerInputs, PlayerState, Sim, SlotRef};
-use cubara_voxel::{Angle, BlockRegistry, ChunkCoord, ItemRegistry, RecipeBook, SmeltBook};
+use cubara_voxel::{
+    Angle, BlockRegistry, ChunkCoord, ItemRegistry, RecipeBook, SmeltBook, Station,
+};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -1069,10 +1071,12 @@ impl Server {
         let speed = if p.is_creative() {
             hardness
         } else {
-            match (held, self.items.as_ref()) {
-                (Some(item), Some(items)) => items.speed(item),
-                // An empty hand, or assets not yet wired: speed 1, §4.3's floor.
-                _ => 1,
+            match self.items.as_ref() {
+                // Speed counts only on a block that is for this kind of tool
+                // (`ORES_AND_TOOLS.md` §4.2); elsewhere a tool is a hand.
+                Some(items) => items.work(held, registry.tool(target)).0,
+                // Assets not yet wired: speed 1, §4.3's floor.
+                None => 1,
             }
         };
 
@@ -2133,7 +2137,7 @@ impl Server {
         ) {
             let broken = self.world.block_at(x, y, z, terrain);
             let held = self.sim.player_mut(who).inventory.selected_stack();
-            let held_tier = held.map(|s| items.tier(s.item())).unwrap_or(0);
+            let held_tier = items.work(held.map(|s| s.item()), registry.tool(broken)).1;
 
             let drop = if self.sim.get(who).is_some_and(Player::is_creative) {
                 // Creative already has unlimited access (the loadout granted
@@ -2247,7 +2251,7 @@ impl Server {
                 self.sim.player_mut(who).crafting.set_width(3);
                 Some(Screen::Bench)
             }
-            Interact::Furnace => {
+            Interact::Furnace | Interact::BlastFurnace => {
                 // A furnace placed before this block existed (or loaded from an
                 // older save) has no entity yet; give it one on first use rather
                 // than refusing to open.
@@ -2391,6 +2395,8 @@ impl Server {
         let caught_up: std::collections::BTreeMap<ChunkCoord, u64> =
             woken.into_iter().map(|w| (w.coord, w.elapsed)).collect();
 
+        let blocks = self.blocks_registry.as_deref();
+        let terrain = self.terrain();
         let world = Arc::make_mut(&mut self.world);
         let positions = world.block_entity_positions();
         if positions.is_empty() {
@@ -2415,7 +2421,17 @@ impl Server {
             // this one -- the same total the two-pass version produced, which is
             // what keeps the dormancy gate test passing.
             let ticks = caught_up.get(&coord).copied().unwrap_or(0) + 1;
-            if advance_furnace(world, pos, ticks, items, smelting) {
+            // Which furnace this is is asked of the block that stands there, on
+            // every tick: a burning twin answers the same (`interact`), and the
+            // entity, the save and the hash keep one form for both
+            // (`ORES_AND_TOOLS.md` §12.1). A position with no furnace block
+            // keeps the old answer, the plain furnace.
+            let at = blocks
+                .and_then(|r| {
+                    Station::of(r.interact(world.block_at(pos[0], pos[1], pos[2], terrain)))
+                })
+                .unwrap_or_default();
+            if advance_furnace(world, pos, ticks, at, items, smelting) {
                 changed.push(pos);
             }
         }
@@ -2526,7 +2542,12 @@ impl Server {
         let interactive = self
             .blocks_registry
             .as_deref()
-            .map(|r| r.interact(block) == Interact::Furnace)
+            .map(|r| {
+                matches!(
+                    r.interact(block),
+                    Interact::Furnace | Interact::BlastFurnace
+                )
+            })
             .unwrap_or(false);
         let cc = self.set_block(target, block);
         if interactive {
@@ -2559,6 +2580,7 @@ fn advance_furnace(
     world: &mut World,
     pos: [i32; 3],
     ticks: u64,
+    at: Station,
     items: &ItemRegistry,
     smelting: &SmeltBook,
 ) -> bool {
@@ -2568,7 +2590,7 @@ fn advance_furnace(
     // Resolved to plain numbers once, here: a furnace only ever asks about the
     // one item in its fuel slot and the one its recipe outputs, so nothing in
     // the catch-up needs a registry (§12.3).
-    let recipe = f.input.and_then(|(id, _)| smelting.for_input(id));
+    let recipe = f.input.and_then(|(id, _)| smelting.for_input(at, id));
     let ctx = SmeltCtx {
         recipe,
         fuel_burn: f.fuel.and_then(|(id, _)| items.burn_ticks(id)),

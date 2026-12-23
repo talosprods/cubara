@@ -194,6 +194,278 @@ fn pick(head: [u8; 3], light: [u8; 3], dark: [u8; 3]) -> Vec<Rgba> {
     s.outlined()
 }
 
+/// The three colours of a head: its body, the light along its top edge and its
+/// shadow.
+#[derive(Clone, Copy)]
+struct Metal {
+    head: [u8; 3],
+    light: [u8; 3],
+    dark: [u8; 3],
+}
+
+const WOODEN: Metal = Metal {
+    head: WOOD_LIGHT,
+    light: [196, 150, 96],
+    dark: WOOD_DARK,
+};
+const STONE: Metal = Metal {
+    head: [132, 135, 143],
+    light: [170, 173, 180],
+    dark: [88, 90, 98],
+};
+
+/// How steel is told from iron (`docs/ORES_AND_TOOLS.md` §14: nobody may take one
+/// for the other). Iron is pale and neutral; every variant of steel is darker and
+/// bluer, and differs in what else it has. Chosen with `STEEL_VARIANT=a|b|c`; the
+/// shipped art is [`Steel::DEFAULT`], and the others are for pictures that are
+/// judged side by side (`shots/tools`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Steel {
+    /// Colour alone: the same shapes as iron, dark and cool.
+    Colour,
+    /// Colour, and a head of its own: a heavier head with a point at each end.
+    Head,
+    /// Colour, and a bright edge along every lit side.
+    Edge,
+}
+
+impl Steel {
+    const DEFAULT: Steel = Steel::Edge;
+
+    fn from_env() -> Steel {
+        match std::env::var("STEEL_VARIANT").as_deref() {
+            Ok("a") => Steel::Colour,
+            Ok("b") => Steel::Head,
+            Ok("c") => Steel::Edge,
+            _ => Steel::DEFAULT,
+        }
+    }
+
+    fn metal(self) -> Metal {
+        Metal {
+            head: [88, 102, 128],
+            light: if self == Steel::Edge {
+                [214, 232, 252]
+            } else {
+                [150, 170, 198]
+            },
+            dark: [48, 58, 78],
+        }
+    }
+}
+
+/// An axe: the handle, and a blade on its upper side with a straight edge
+/// facing out and a lit top.
+fn axe(m: Metal) -> Vec<Rgba> {
+    let mut s = Sprite::new();
+    handle(&mut s, 2, 10);
+    // The blade: a wedge wider at its cutting edge (the right), three rows
+    // thick at the handle.
+    for (i, y) in (2..=8).enumerate() {
+        let reach = match i {
+            0 | 6 => 1,
+            1 | 5 => 3,
+            _ => 4,
+        };
+        for x in (10 - 1)..(10 - 1 + reach + 1) {
+            let edge = x == 10 - 1 + reach;
+            s.set(
+                x,
+                y,
+                if edge || i == 0 {
+                    m.light
+                } else if i >= 5 {
+                    m.dark
+                } else {
+                    m.head
+                },
+            );
+        }
+    }
+    s.outlined()
+}
+
+/// A shovel: the handle, and a rounded blade at its top end.
+fn shovel(m: Metal) -> Vec<Rgba> {
+    let mut s = Sprite::new();
+    handle(&mut s, 2, 9);
+    // The blade, a rounded spade whose axis is the handle's (1, -1).
+    for (dx, dy, c) in [
+        (0, 0, m.light),
+        (1, -1, m.light),
+        (-1, -1, m.head),
+        (0, -1, m.head),
+        (1, 0, m.head),
+        (2, -2, m.light),
+        (0, -2, m.head),
+        (-1, -2, m.dark),
+        (1, -2, m.head),
+        (2, -1, m.dark),
+        (-1, 0, m.dark),
+        (-2, -1, m.dark),
+        (3, -3, m.light),
+        (2, -3, m.head),
+        (1, -3, m.head),
+        (0, -3, m.dark),
+        (3, -2, m.dark),
+        (4, -4, m.light),
+        (3, -4, m.head),
+        (2, -4, m.dark),
+        (4, -3, m.dark),
+    ] {
+        s.set(10 + dx - 1, 5 + dy + 3, c);
+    }
+    s.outlined()
+}
+
+/// A steel pick of the `Head` variant: a heavier head with a point at each end.
+fn heavy_pick(m: Metal) -> Vec<Rgba> {
+    let mut s = Sprite::new();
+    handle(&mut s, 2, 9);
+    for t in -6i32..=6 {
+        let curl = ((t as f32 / 6.0).powi(2) * 3.0).round() as i32;
+        let (x, y) = (10 + t - curl, 5 + t + curl);
+        let tip = t.abs() >= 5;
+        s.set(x, y, if tip { m.light } else { m.head });
+        s.set(x - 1, y + 1, if tip { m.dark } else { m.head });
+        s.set(x - 1, y + 2, m.dark);
+        if t.abs() <= 3 {
+            s.set(x, y - 1, m.light);
+            s.set(x - 2, y + 2, m.dark);
+        }
+    }
+    s.outlined()
+}
+
+fn steel_pick(v: Steel) -> Vec<Rgba> {
+    match v {
+        Steel::Head => heavy_pick(v.metal()),
+        _ => {
+            let m = v.metal();
+            pick(m.head, m.light, m.dark)
+        }
+    }
+}
+
+fn steel_ingot(v: Steel) -> Vec<Rgba> {
+    let (top, face, shade) = match v {
+        Steel::Edge => ([196, 216, 238], [88, 102, 128], [48, 58, 78]),
+        _ => ([142, 160, 188], [88, 102, 128], [48, 58, 78]),
+    };
+    let mut s = Sprite::new();
+    for x in 3..=12 {
+        s.set(x, 6, top);
+    }
+    for x in 2..=13 {
+        s.set(x, 7, top);
+    }
+    for y in 8..=10 {
+        for x in 2..=13 {
+            s.set(x, y, face);
+        }
+    }
+    for x in 2..=13 {
+        s.set(x, 11, shade);
+    }
+    if v == Steel::Edge {
+        // The bright edge: down the left end and under the lit top.
+        for y in 8..=10 {
+            s.set(2, y, [214, 232, 252]);
+        }
+        s.set(4, 7, [250, 252, 255]);
+        s.set(5, 7, [250, 252, 255]);
+    } else if v == Steel::Head {
+        // A stamped bar: a notch in its face.
+        for x in 6..=9 {
+            s.set(x, 9, shade);
+        }
+    }
+    s.outlined()
+}
+
+/// Plates of iron, riveted at the corners and seamed at the edges.
+fn iron_block() -> Vec<Rgba> {
+    const SEED: u32 = 0x1809_B10C;
+    const PLATE: [u8; 3] = [188, 188, 198];
+    const SEAM: [u8; 3] = [96, 96, 108];
+    let mut out = Vec::with_capacity(N * N);
+    for y in 0..N {
+        for x in 0..N {
+            let edge = x == 0 || y == 0 || x == N - 1 || y == N - 1;
+            let rivet = [(2, 2), (13, 2), (2, 13), (13, 13)].contains(&(x, y));
+            let grain = 0.94 + unit(SEED, x as u32, y as u32) * 0.1;
+            out.push(if edge {
+                shade(SEAM, grain)
+            } else if rivet {
+                shade([236, 236, 244], 1.0)
+            } else {
+                // Lit from the top-left a little.
+                let lit = 1.05 - (x + y) as f32 * 0.005;
+                shade(PLATE, grain * lit)
+            });
+        }
+    }
+    out
+}
+
+/// The blast furnace, seen from above: dark stone with an iron rim round a
+/// round opening.
+fn blast_furnace_top() -> Vec<Rgba> {
+    const SEED: u32 = 0x0B1A_5701;
+    let mut out = Vec::with_capacity(N * N);
+    for y in 0..N {
+        for x in 0..N {
+            let (dx, dy) = (x as f32 + 0.5 - 8.0, y as f32 + 0.5 - 8.0);
+            let r = (dx * dx + dy * dy).sqrt();
+            let grain = 0.9 + unit(SEED, x as u32, y as u32) * 0.2;
+            out.push(if r < 3.6 {
+                shade([22, 20, 24], 1.0)
+            } else if r < 5.2 {
+                shade([150, 150, 162], grain)
+            } else if x == 0 || y == 0 || x == N - 1 || y == N - 1 {
+                shade([40, 40, 48], grain)
+            } else {
+                shade([62, 62, 72], grain)
+            });
+        }
+    }
+    out
+}
+
+/// The blast furnace's side: dark stone, an iron band top and bottom, and an
+/// opening that glows.
+fn blast_furnace_side() -> Vec<Rgba> {
+    const SEED: u32 = 0x0B1A_5702;
+    let mut out = Vec::with_capacity(N * N);
+    for y in 0..N {
+        for x in 0..N {
+            let grain = 0.9 + unit(SEED, x as u32, y as u32) * 0.2;
+            let band = y <= 1 || y >= 14;
+            let mouth = (4..=11).contains(&x) && (6..=12).contains(&y);
+            let arch = (5..=10).contains(&x) && y == 5;
+            out.push(if band {
+                shade(
+                    [150, 150, 162],
+                    grain * if y == 1 || y == 14 { 0.7 } else { 1.0 },
+                )
+            } else if mouth || arch {
+                // A dark frame round a fire: bright in the middle, red at the rim.
+                let inner = (5..=10).contains(&x) && (7..=11).contains(&y);
+                if arch || !inner {
+                    shade([30, 26, 28], 1.0)
+                } else if (6..=9).contains(&x) && (8..=10).contains(&y) {
+                    shade([255, 214, 96], grain)
+                } else {
+                    shade([226, 98, 32], grain)
+                }
+            } else {
+                shade([62, 62, 72], grain)
+            });
+        }
+    }
+    out
+}
+
 fn iron_ingot() -> Vec<Rgba> {
     const TOP: [u8; 3] = [226, 226, 232];
     const FACE: [u8; 3] = [182, 182, 192];
@@ -251,7 +523,10 @@ fn raw_iron() -> Vec<Rgba> {
 }
 
 fn main() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/textures");
+    // `TEXTURE_OUT` writes elsewhere, for the variants of `shots/tools`.
+    let dir = std::env::var_os("TEXTURE_OUT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/textures"));
     save(&dir, "cobble", &cobble());
 
     // Item icons: sprites on a transparent tile, named `item_<item>` so no
@@ -273,5 +548,20 @@ fn main() {
         &pick([200, 200, 208], [238, 238, 244], [140, 140, 150]),
     );
     save(&dir, "item_iron_ingot", &iron_ingot());
+    // Step 1 and 2 of ORES_AND_TOOLS.md: an axe and a shovel for wood and
+    // stone, steel (`STEEL_VARIANT=a|b|c` picks how it differs from iron), the
+    // block of iron and the blast furnace.
+    save(&dir, "item_wooden_axe", &axe(WOODEN));
+    save(&dir, "item_wooden_shovel", &shovel(WOODEN));
+    save(&dir, "item_stone_axe", &axe(STONE));
+    save(&dir, "item_stone_shovel", &shovel(STONE));
+    let steel = Steel::from_env();
+    save(&dir, "item_steel_ingot", &steel_ingot(steel));
+    save(&dir, "item_steel_pick", &steel_pick(steel));
+    save(&dir, "item_steel_axe", &axe(steel.metal()));
+    save(&dir, "item_steel_shovel", &shovel(steel.metal()));
+    save(&dir, "iron_block", &iron_block());
+    save(&dir, "blast_furnace_top", &blast_furnace_top());
+    save(&dir, "blast_furnace_side", &blast_furnace_side());
     save(&dir, "item_raw_iron", &raw_iron());
 }

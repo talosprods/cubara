@@ -1,0 +1,11 @@
+// Nine iron ingots, to build with. Put in the blast furnace it becomes steel.
+// Whatever somebody made comes back whatever breaks it: tier 0
+// (ORES_AND_TOOLS.md 7.4).
+Material(
+    name:   "cubara:iron_block",
+    solid:  true,
+    faces:  All("iron_block"),
+    shapes: [Full],
+    hardness: Some(300),
+    tool: Some(Pick),
+)

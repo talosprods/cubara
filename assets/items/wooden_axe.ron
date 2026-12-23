@@ -1,0 +1,10 @@
+// Tier 1. An axe is for wood (ORES_AND_TOOLS.md 4.2).
+ItemDef(
+    name:       "cubara:wooden_axe",
+    max_stack:  1,
+    durability: Some(50),
+    tier:       1,
+    speed:      Some(2),
+    tool:       Some(Axe),
+    rarity:     Uncommon,
+)
