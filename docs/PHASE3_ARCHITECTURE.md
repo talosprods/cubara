@@ -10083,6 +10083,7 @@ Each of these is the design to build from. Where one of them and an older sectio
 | [`LIGHT_MODERN.md`](LIGHT_MODERN.md) | The two modes above it. Its measurement comes after the torch | |
 | [`WATER_FLOW.md`](WATER_FLOW.md) | Rivers that visibly run, waterfalls, water a player lets loose, the bucket | #345 |
 | [`LAND.md`](LAND.md) | Winding seas, islands, passes, deltas | #569 |
+| [`MOUNTAINS.md`](MOUNTAINS.md) | Valleys with rock walls, lakes and a way up; where a river falls, anywhere (the record `Fall`) | #357 to #359 |
 | [`BIOMES.md`](BIOMES.md) | The real temperature, ten biomes, their grounds and trees | #360 to #365 |
 | [`SEASONS.md`](SEASONS.md) | Snow, ice, the year of the trees, saplings and growth | #370 to #375 |
 | [`ROCK_LAYERS.md`](ROCK_LAYERS.md) | Winding layers with an ore in each | #570 |
