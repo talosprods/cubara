@@ -20,6 +20,7 @@ pub mod coarse_light;
 pub mod durable;
 pub mod far;
 pub mod far_trees;
+mod keep;
 pub mod light;
 pub mod mesh;
 pub mod morph;

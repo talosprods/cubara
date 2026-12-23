@@ -14,15 +14,14 @@ use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use cubara_voxel::light::{ChunkRows, Work, BOX, CELLS};
+use cubara_voxel::light::{ChunkRows, Work, CELLS};
 use cubara_voxel::{
     BlockId, BlockRegistry, Channel, Chunk, ChunkCoord, ChunkLight, LightInput, LightPass,
     MAX_LIGHT,
 };
 
-use crate::region::REGION_SIZE;
-use crate::world::WorldSnapshot;
-use crate::worldgen::canyon::keep::Keep;
+use crate::keep::Keep;
+use crate::world::{ChunkEdits, WorldSnapshot};
 use crate::worldgen::{Column, TerrainBlocks, PIT_FLOOR_SEARCH};
 
 const SIZE: i32 = Chunk::SIZE as i32;
@@ -132,6 +131,18 @@ impl LightFacts {
         match self {
             LightFacts::Uniform(_, emits) => *emits == 0,
             LightFacts::Mixed { lamps, .. } => lamps.is_empty(),
+        }
+    }
+
+    /// The cells that end the fall of daylight.
+    fn not_clear(&self) -> ChunkRows {
+        match self {
+            LightFacts::Uniform(LightPass::Clear, _) => [0; Chunk::SIZE * Chunk::SIZE],
+            LightFacts::Uniform(..) => ALL,
+            LightFacts::Mixed { opaque, dim, .. } => match dim {
+                Some(dim) => std::array::from_fn(|row| opaque[row] | dim[row]),
+                None => **opaque,
+            },
         }
     }
 
@@ -279,126 +290,90 @@ impl FactsCache {
         self.facts.get(coord, make).0
     }
 
-    /// The highest block of the land in the column `(x, z)`, at `y` or under
-    /// it, that is not clear.
-    fn land_under(&self, world: &WorldSnapshot, [x, mut y, z]: [i32; 3]) -> i32 {
-        let (lx, lz) = (x.rem_euclid(SIZE) as usize, z.rem_euclid(SIZE) as usize);
-        loop {
-            let facts = self.facts(world, ChunkCoord::from_block(x, y, z));
-            let floor = y.div_euclid(SIZE) * SIZE;
-            while y >= floor {
-                let (pass, _) = facts.class([lx, (y - floor) as usize, lz]);
-                if pass != LightPass::Clear {
-                    return y;
-                }
-                y -= 1;
-            }
+    /// The highest block that is not clear in each column of a chunk column,
+    /// with what somebody has built over the land or dug out of it. `edited` are
+    /// the edits there, and can hold others' too.
+    ///
+    /// All its columns at once, a chunk at a time from the highest down, until
+    /// daylight has met something in each: so it is over at the surface, however
+    /// much was dug or built below, and goes down a shaft to its bottom.
+    fn tops_with(&self, world: &WorldSnapshot, column: [i32; 2], edited: &Edited) -> SkyTops {
+        let land = &self.land_tops(world, column).tops;
+        let here = edited.iter().rev().filter(|(c, _)| [c.x, c.z] == column);
+        let mut edited = here.peekable();
+        if edited.peek().is_none() {
+            return land.clone();
         }
-    }
+        let mut tops = SkyTops([0; Chunk::SIZE * Chunk::SIZE]);
+        // The columns daylight still falls in: a bit along x for each z.
+        let mut falling = [u16::MAX; Chunk::SIZE];
+        let mut above = i32::MAX;
+        while falling != [0; Chunk::SIZE] {
+            // The next chunk down that can end it: an edited one, the one the
+            // land begins in under such a column, or, where that land was dug
+            // away, simply the next.
+            let columns = (0..tops.0.len()).map(|i| (i % Chunk::SIZE, i / Chunk::SIZE));
+            let lands = columns
+                .filter(|&(x, z)| falling[z] >> x & 1 != 0)
+                .map(|(x, z)| land.at(x, z).div_euclid(SIZE).min(above - 1));
+            let built = edited.peek().map(|(chunk, _)| chunk.y);
+            let y = lands.chain(built).max().expect("it falls in a column");
+            above = y;
 
-    /// The highest block that is not clear in each column of `lo..hi`, `x`
-    /// fastest: the land's, and what somebody has built over it or dug out of
-    /// it.
-    fn tops_over(&self, world: &WorldSnapshot, lo: [i32; 2], hi: [i32; 2]) -> Vec<i32> {
-        let wide = (hi[0] - lo[0]) as usize;
-        let at = |x: i32, z: i32| (z - lo[1]) as usize * wide + (x - lo[0]) as usize;
-        let mut tops = vec![0; wide * (hi[1] - lo[1]) as usize];
-        for cz in lo[1].div_euclid(SIZE)..=(hi[1] - 1).div_euclid(SIZE) {
-            for cx in lo[0].div_euclid(SIZE)..=(hi[0] - 1).div_euclid(SIZE) {
-                let land = self.land_tops(world, [cx, cz]);
-                for z in lo[1].max(cz * SIZE)..hi[1].min((cz + 1) * SIZE) {
-                    for x in lo[0].max(cx * SIZE)..hi[0].min((cx + 1) * SIZE) {
-                        let (lx, lz) = (x - cx * SIZE, z - cz * SIZE);
-                        tops[at(x, z)] = land.tops.at(lx as usize, lz as usize);
+            let chunk = ChunkCoord::new(column[0], y, column[1]);
+            let mut ends = self.facts(world, chunk).not_clear();
+            if let Some((_, edits)) = edited.next_if(|(chunk, _)| chunk.y == y) {
+                for &(cell, block) in edits.iter() {
+                    let [x, y, z] = place(cell).map(|c| c as usize);
+                    let row = &mut ends[y * Chunk::SIZE + z];
+                    *row &= !(1 << x);
+                    if self.class(block).0 != LightPass::Clear {
+                        *row |= 1 << x;
                     }
                 }
             }
-        }
-        // The edits are kept a region apart, so a row of columns is asked for
-        // in the parts that lie in one.
-        let region = REGION_SIZE * SIZE;
-        let mut z = lo[1];
-        while z < hi[1] {
-            let end = hi[1].min((z.div_euclid(region) + 1) * region);
-            for x in lo[0]..hi[0] {
-                self.over_the_land(world, x, z..end, |z| at(x, z), &mut tops);
+            for (row, ends) in ends.iter().enumerate().rev() {
+                let (row, z) = (row / Chunk::SIZE, row % Chunk::SIZE);
+                let met = falling[z] & ends;
+                for x in (0..Chunk::SIZE).filter(|x| met >> x & 1 != 0) {
+                    tops.0[z * Chunk::SIZE + x] = y * SIZE + row as i32;
+                }
+                falling[z] &= !met;
             }
-            z = end;
         }
         tops
     }
-
-    /// Lay the edits at `x` over the tops of the columns `zs`, all in one region
-    /// of edits; `at` is where `tops` has a column.
-    ///
-    /// The edits come from the highest down, so for each column it is one walk:
-    /// a block over the top is the new top; the top itself dug away uncovers
-    /// what is under it, an edit too or the land; and the first edit under every
-    /// top ends it, however much was built or dug below.
-    fn over_the_land(
-        &self,
-        world: &WorldSnapshot,
-        x: i32,
-        zs: std::ops::Range<i32>,
-        at: impl Fn(i32) -> usize,
-        tops: &mut [i32],
-    ) {
-        let lowest = |tops: &[i32]| zs.clone().map(|z| tops[at(z)]).min();
-        let mut floor = i32::MIN;
-        // The columns whose top was dug away, and nothing seen yet of what is
-        // under it.
-        let mut uncovered: Vec<i32> = Vec::new();
-        for ([_, y, z], block) in world.edit_map().highest_first(x, zs.start) {
-            if floor == i32::MIN {
-                floor = lowest(tops).expect("a row of columns");
-            }
-            // No edit where they were uncovered: it is the land that is there.
-            uncovered.retain(|&z| {
-                let top = &mut tops[at(z)];
-                let passed = *top > y;
-                if passed {
-                    *top = self.land_under(world, [x, *top, z]);
-                    floor = floor.min(*top);
-                }
-                !passed
-            });
-            if y < floor {
-                break;
-            }
-            if !zs.contains(&z) || y < tops[at(z)] {
-                continue;
-            }
-            let was_uncovered = uncovered.iter().position(|&c| c == z);
-            if self.class(block).0 != LightPass::Clear {
-                tops[at(z)] = y;
-                if let Some(i) = was_uncovered {
-                    uncovered.swap_remove(i);
-                }
-            } else if y == tops[at(z)] {
-                tops[at(z)] = y - 1;
-                floor = floor.min(y - 1);
-                if was_uncovered.is_none() {
-                    uncovered.push(z);
-                }
-            }
-        }
-        for z in uncovered {
-            tops[at(z)] = self.land_under(world, [x, tops[at(z)], z]);
-        }
-    }
 }
 
-/// Where daylight falls to in the columns of a chunk column, `[x, z]`.
-pub fn sky_tops(world: &WorldSnapshot, land: &FactsCache, [cx, cz]: [i32; 2]) -> SkyTops {
-    let lo = [cx * SIZE, cz * SIZE];
-    let tops = land.tops_over(world, lo, lo.map(|c| c + SIZE));
-    SkyTops(tops.try_into().expect("a chunk column of tops"))
+/// What somebody built and dug, chunk by chunk, ascending.
+type Edited = Vec<(ChunkCoord, Arc<ChunkEdits>)>;
+
+/// The edits in the chunk columns `lo..hi`, `[x, z]`, however high and deep.
+fn edited_in(world: &WorldSnapshot, lo: [i32; 2], hi: [i32; 2]) -> Edited {
+    let lo = ChunkCoord::new(lo[0], i32::MIN, lo[1]);
+    let hi = ChunkCoord::new(hi[0], i32::MAX, hi[1]);
+    let chunks = world.edited_chunks_in(lo, hi);
+    chunks.map(|(c, edits)| (c, Arc::clone(&edits))).collect()
 }
 
-/// Where daylight falls to in one column: the highest block that is not
+/// Where in its chunk the cell with this number lies ([`ChunkEdits`]).
+fn place(cell: u16) -> [i32; 3] {
+    let cell = i32::from(cell);
+    [cell % SIZE, cell / SIZE % SIZE, cell / SIZE / SIZE]
+}
+
+/// Where daylight falls to in the columns of the chunk column `[x, z]`.
+pub fn sky_tops(world: &WorldSnapshot, land: &FactsCache, column: [i32; 2]) -> SkyTops {
+    let edited = edited_in(world, column, column.map(|c| c + 1));
+    land.tops_with(world, column, &edited)
+}
+
+/// Where daylight falls to in one column of blocks: the highest that is not
 /// [`LightPass::Clear`].
 pub fn sky_top(world: &WorldSnapshot, land: &FactsCache, x: i32, z: i32) -> i32 {
-    land.tops_over(world, [x, z], [x + 1, z + 1])[0]
+    let tops = sky_tops(world, land, [x, z].map(|c| c.div_euclid(SIZE)));
+    let [x, z] = [x, z].map(|c| c.rem_euclid(SIZE) as usize);
+    tops.at(x, z)
 }
 
 /// The room one thread works light out in: 80 KB, made once and used for every
@@ -430,32 +405,42 @@ pub fn chunk_light(
     room: &mut LightRoom,
 ) -> ChunkLight {
     let corner = coord.world_block();
-    let lo = corner.map(|c| c - SIZE);
-    let hi = corner.map(|c| c + 2 * SIZE);
-    let side = BOX as i32;
-    let tops = land.tops_over(world, [lo[0], lo[2]], [hi[0], hi[2]]);
-    let top = |x: i32, z: i32| tops[((z + SIZE) * side + x + SIZE) as usize];
+    let edited = edited_in(
+        world,
+        [coord.x - 1, coord.z - 1],
+        [coord.x + 2, coord.z + 2],
+    );
+    let tops: [SkyTops; 9] = std::array::from_fn(|i| {
+        let [dx, dz] = [i as i32 % 3 - 1, i as i32 / 3 - 1];
+        land.tops_with(world, [coord.x + dx, coord.z + dz], &edited)
+    });
+    // In blocks from the chunk's corner, over the 48 x 48 columns of the box.
+    let top = |x: i32, z: i32| {
+        let [x, z] = [x, z].map(|c| (c + SIZE) as usize);
+        let tops = &tops[z / Chunk::SIZE * 3 + x / Chunk::SIZE];
+        tops.at(x % Chunk::SIZE, z % Chunk::SIZE) - corner[1]
+    };
 
     let shown = || -1..CELLS as i32 - 1;
     let all = || -SIZE..2 * SIZE;
     // How far the nearest cell is that the sky itself lights in a column.
-    let daylight = |x: i32, z: i32| {
-        let lowest = top(x, z) + 1 - corner[1];
-        steps(x, x) + steps(z, z) + steps(lowest, i32::MAX)
-    };
-    let sky = if shown().all(|z| shown().all(|x| top(x, z) < corner[1] - 1)) {
+    let daylight = |x: i32, z: i32| steps(x, x) + steps(z, z) + steps(top(x, z) + 1, i32::MAX);
+    let sky = if shown().all(|z| shown().all(|x| top(x, z) < -1)) {
         Some(Channel::Uniform(MAX_LIGHT))
     } else if all().all(|z| all().all(|x| daylight(x, z) > REACH)) {
         Some(Channel::Uniform(0))
     } else {
         None
     };
-    let edits: Vec<_> = world
-        .edit_map()
-        .in_box(lo, hi)
-        .map(|(at, block)| {
-            let cell: [i32; 3] = std::array::from_fn(|i| at[i] - corner[i]);
-            (cell, land.class(block))
+    let near = edited.iter().filter(|(c, _)| (c.y - coord.y).abs() <= 1);
+    let edits: Vec<_> = near
+        .flat_map(|(chunk, edits)| {
+            let at = chunk.world_block();
+            edits.iter().map(move |&(cell, block)| {
+                let cell = place(cell);
+                let cell: [i32; 3] = std::array::from_fn(|i| at[i] - corner[i] + cell[i]);
+                (cell, land.class(block))
+            })
         })
         .collect();
     let out_of_reach = |&(cell, (_, emits)): &([i32; 3], (LightPass, u8))| {
@@ -495,7 +480,7 @@ pub fn chunk_light(
     for (cell, class) in edits {
         input.set_cell(cell, class);
     }
-    input.set_tops(|x, z| top(x, z) - corner[1]);
+    input.set_tops(top);
     ChunkLight {
         sky: sky.unwrap_or_else(|| input.sky(work)),
         block: block.unwrap_or_else(|| input.block(work)),
@@ -512,8 +497,14 @@ pub fn light_at(
 ) -> Light {
     let coord = ChunkCoord::from_block(pos[0], pos[1], pos[2]);
     let cell: [i32; 3] = pos.map(|c| c.rem_euclid(SIZE));
-    let (pass, emits) = match world.edit_map().get(&pos) {
-        Some(&block) => land.class(block),
+    let past = ChunkCoord::new(coord.x + 1, coord.y + 1, coord.z + 1);
+    let edits = world.edited_chunks_in(coord, past).next();
+    let edit = edits.and_then(|(_, edits)| {
+        let edit = edits.iter().find(|&&(number, _)| place(number) == cell);
+        edit.map(|&(_, block)| block)
+    });
+    let (pass, emits) = match edit {
+        Some(block) => land.class(block),
         None => land.facts(world, coord).class(cell.map(|c| c as usize)),
     };
     if pass == LightPass::Opaque {

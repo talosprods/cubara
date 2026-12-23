@@ -141,9 +141,10 @@ Torch 14 ([S: the classic game's wiki, page Torch]), burning furnace 13 ([S: the
 
 ```rust
 // crates/world/src/light.rs
-/// The tops of one chunk column, 1 KB. A pure function of the snapshot, worked out by whoever asks, cached.
+/// The tops of one chunk column, 1 KB. A pure function of the snapshot, worked out by whoever asks.
 pub struct SkyTops([i32; 256]);
-pub fn sky_tops(world: &WorldSnapshot, column: [i32; 2]) -> SkyTops;
+pub fn sky_tops(world: &WorldSnapshot, land: &FactsCache, column: [i32; 2]) -> SkyTops;
+pub fn sky_top(world: &WorldSnapshot, land: &FactsCache, x: i32, z: i32) -> i32;
 ```
 
 For each column of the 16 x 16:
@@ -156,7 +157,10 @@ while the block at y is Clear: y = y - 1        // only where an edit took the t
 
 - `land_top`: the highest of the ground the sky sees (`Column::top`, the pit's floor under an open pit), the water's top (under a generated fall the lip's row, `fall_top`: `WATER_FLOW.md` §6.8) and the leaves
   above it (`trees_near`). `pit_floor` gives up after 256 blocks (`worldgen/mod.rs:220` [R]); the last line goes on from there.
-- The walk is as long as the shaft somebody dug: 3,000 look-ups for a shaft of 3,000, under 1 ms [E], off the main thread.
+- `land_top` is kept a chunk column at a time, beside the facts of §5.2. The edits are read from the highest down, a row of columns at once, and the first one under every top ends it: what is built or
+  dug below costs nothing.
+- The walk under a top that was dug away reads those edits, and between them the land's facts, a chunk at a time: one block asked of the land costs 36 us, a chunk about 50. It is as long as the shaft
+  somebody dug, off the main thread.
 - A roof 500 blocks up shades the ground; light comes in from the sides. Deep down there is no source, so 0.
 - **`World::set_block` does not change.** It stays one map insert. Keeping tops up to date in it would ask the land for every block the server
   changes: 4,096 cold columns at 36 us are 148 ms in one fluid step, and a tick has 16.7 [C from `BENCHMARKS.md` ¹³⁹].
@@ -165,15 +169,17 @@ while the block at y is Clear: y = y - 1        // only where an edit took the t
 
 ```rust
 /// One *generated* chunk, without edits: a pure function of seed and place, so an entry is never stale.
-pub enum LightFacts {
-    Uniform(LightPass),
-    Mixed { opaque: Box<[u16; 256]>, emitters: Box<[(u16, u8)]> },   // 512 B + emitters
+enum LightFacts {
+    Uniform(LightPass, u8),
+    Mixed { opaque: Box<ChunkRows>, dim: Option<Box<ChunkRows>>, lamps: Vec<(u8 /* level */, ChunkRows)> },   // ChunkRows: 512 B
 }
-pub struct FactsCache { /* ChunkCoord -> Arc<OnceLock<LightFacts>>, at most 12,288, the farthest dropped first */ }
+/// Of one world: its blocks and what each does to light, the facts of at most 12,288 chunks, the tops of at most 1,024 chunk columns.
+pub struct FactsCache { /* private */ }
 ```
 
-Edits are laid on top at use, from the snapshot. A chunk wholly above every top, or certainly rock, is `Uniform` without being generated and is
-not stored. An accelerator by the cache rule (`PHASE3` §3): switched off, every result is the same.
+Edits are laid on top at use, from the snapshot. A chunk wholly above every top is `Uniform` without being generated and is not stored; one of rock is, since only generating it
+tells whether a cave runs through it. The least recently asked goes first: the cache knows no eye, so the server can have one too.
+An accelerator by the cache rule (`PHASE3` §3): switched off, every result is the same.
 
 Level 0 is up to 6,480 chunks, with the shell round it 9,040 [C from the selection's rules], so 1.40 times; the shell is generated only where a flood is needed.
 Without the cache one solve would generate 26 chunks, 1.3 ms at 0.05 ms each [C from ¹³⁶].
@@ -188,9 +194,11 @@ Light goes at most 14 steps. A face reads one cell past its chunk. So a chunk ne
 pub const BOX: usize = 48;
 pub type Rows = [u64; BOX * BOX];                 // row [y * 48 + z], bit x
 
-pub struct LightInput { pub open: Rows, pub sky: Rows, pub emitters: Vec<(u32 /* cell */, u8)> }
+/// The box one chunk is solved in: which cells are open, which the sky lights, and the lamps by level. Filled chunk by chunk (`add_opaque`, `add_lamps`),
+/// then edit by edit (`set_cell`), then `set_tops`.
+pub struct LightInput { /* open: Rows, sky: Rows, lamps: Vec<(u8, Rows)> */ }
 
-/// The chunk and one cell round it: 18^3, cells from -1 to 16. It speaks of open cells only.
+/// The chunk and one cell round it: 18^3, cells from -1 to 16. It speaks of open cells only, and holds 0 in the others.
 pub enum Channel { Uniform(u8), Cells(Box<[u8; 18 * 18 * 18]>) }
 pub struct ChunkLight { pub sky: Channel, pub block: Channel }
 
@@ -202,20 +210,23 @@ pub fn solve(open: &Rows, sources: impl Fn(u8) -> Option<&Rows>, work: &mut Work
 ```
 P = sources of 15 or more
 for l in 15, 14 .. 1:
-    add P into four bit planes            // how many rounds a cell is in = its light
+    the open cells of the 18^3 that are in P and were not before: their light is l
+    stop if all of them have their light, or if P stands still and no source is left
     S = P<<1 | P>>1 | P[z-1] | P[z+1] | P[y-1] | P[y+1]
     P = P | (S & open) | sources of l - 1
 ```
 
 `open` = not `Opaque`. An opaque lamp (the furnace) is a source although it is not open. A row at the box's `z` edge touches the next layer's
-first row by accident. That is 15 steps from what is read, so it adds 0.
+first row by accident. That is 15 steps from what is read, so it adds 0. A round only steps the rows from which light can still come to the 18^3 in the rounds that are left: 14,364 rows in all
+instead of 34,560 [C].
 
-**Skipped, decided before any neighbour is generated:**
-1. Every open cell of the 18^3 is above its `sky_top`: sky is `Uniform(15)`.
-2. No column of the 48 x 48 has its `sky_top` below the box's top: sky is `Uniform(0)`.
-3. No lamp in the 27 chunks: block is `Uniform(0)`.
+**Skipped, decided before any neighbour is generated.** Light is seen for 14 steps, so only sources that near count:
+1. Every cell of the 18^3 is above its `sky_top`: sky is `Uniform(15)`.
+2. The lowest cell the sky lights itself is more than 14 steps off in every column: sky is `Uniform(0)`.
+3. No block of the land is a lamp, and no lamp somebody put down is in reach: block is `Uniform(0)`.
 
-A `Uniform` says nothing about rock, where a solved channel holds 0. So tests compare open cells only.
+A channel is `Uniform` whenever all its open cells hold one level, solved or skipped, so equal light is an equal value (§5.5 compares it). It says nothing about rock, where a solved channel holds 0.
+So tests compare open cells only.
 
 | [M] | Result |
 |---|---|
@@ -638,9 +649,8 @@ So it fits in the likely case and takes most of the room. That is why step 7 cou
 | A level-0 mesh job | +0.11 ms a channel that needs a flood [M]; budget +20% on the mean job, measured in step 7 on the slowest laptop too |
 | A coarse mesh job | +10% at most, on a canyon with rivers (§5.4), a test counts the faces that ask |
 | Cold start | +10%, measured with `node_burst_report` and the flight's first load |
-| `FactsCache` | at most 12,288 entries: 6 MB [C] |
-| `SkyTops` | 1 KB a chunk column, 23 x 23: 0.5 MB [C] |
-| Solver's work space | 10 planes of 18 KB, 0.2 MB a worker [C], used again |
+| `FactsCache` | at most 12,288 chunks: 6 MB, and 1,024 chunk columns of tops: 1 MB [C] |
+| Solver's work space | the box and two planes of 18 KB, 80 KB a worker, and 18 KB for each level of lamp in reach [C], used again |
 | GPU memory | 0 extra bytes a vertex; mountains 1.2 MB [C] |
 | Saved for light | nothing. The date, a lit furnace and a torch are saved, as data and blocks |
 | Sent for light | `SkyTop`, 12 bytes an edited column |
@@ -664,10 +674,14 @@ Each is seen red once, with the defect beside it put in, in the PR that brings i
 | `the_solver_is_the_flood_fill` (a queue flood kept in the test) | the line and the solver share one mistake |
 | `light_forgets_history` (1,000 random edits; equal to a world given the end state) | a removed torch leaves light behind |
 | `neighbours_agree_on_shared_cells` (open cells) | the box is one cell too small |
+| `light_is_the_rule_whatever_is_dug_and_built` (the rule of §4.1 applied cell by cell until nothing changes; in the air and on the land) | an edit, a cave, a tree, a lamp or the water is left out of a chunk's light |
+| `what_is_skipped_is_decided_to_the_block` | a chunk is told dark or wholly lit a block too early, or solved for nothing |
 | `a_cold_and_a_warm_cache_give_one_light`, `one_thread_and_eight_give_one_mesh` | an edited chunk got into `FactsCache`; anything depends on order |
-| `a_roof_far_above_shades`, `a_hole_in_it_lights`, `tops_after_loading_are_the_tops_before` | `sky_tops` misses an edit, or never comes down |
-| `an_edit_names_every_chunk_whose_light_changed` (all chunks, before and after; a hole over a lake too) | the reach is short, above all along a column |
-| `water_under_a_roof_relights_nothing`, `stone_for_cobble_relights_nothing` | every flow relights 27 chunks |
+| `tops_are_the_highest_blocks_that_are_not_clear` (shafts through caves, what stands in them) | the walk down stops early, or misses an edit or the land between two |
+| `a_roof_far_above_shades_and_a_hole_in_it_lights`, `tops_after_loading_are_the_tops_before` | `sky_tops` misses an edit, or never comes down |
+| `an_edit_names_every_chunk_whose_light_changed`, `an_edit_of_the_land_...`, `a_hole_over_a_lake_names_the_chunks_under_its_water` (all chunks, before and after) | the reach is short, above all along a column |
+| `an_edit_names_no_more_than_its_light_can_reach` (every place in a chunk) | the reach is long: jobs for nothing |
+| `water_under_a_roof_and_stone_for_cobble_relight_nothing` | every flow relights 27 chunks |
 | `a_relight_that_changes_nothing_uploads_nothing` | the hash misses or is never compared |
 | `an_edit_survives_the_relight_that_replaces_its_job` | the block stays on the screen after it is broken |
 | `the_tile_is_the_tile_it_was` (derived against the old stored one, every vertex of nodes of four levels, latent risers and inserted vertices too) | a sign is wrong; a texture lies on its side |

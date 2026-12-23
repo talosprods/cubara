@@ -181,7 +181,7 @@ fn the_light_of_an_edit() {
     ] {
         let (mut named, mut reach, mut relight) = (0, Times::default(), Times::default());
         for i in 0..200 {
-            let (x, z) = (x0 + i * 7 % 48, z0 + i * 11 % 48);
+            let (x, z) = (x0 + i % 15 * 3, z0 + i / 15 * 3);
             // Every chunk it could reach is known: somebody stands there.
             let top = sky_top(&world, &land, x, z);
             let pos = [x, top + over, z];

@@ -55,6 +55,10 @@ pub type RegionKey = (i32, i32, i32);
 /// forbids results that depend on unordered iteration.
 pub type RegionEdits = BTreeMap<[i32; 3], BlockId>;
 
+/// One chunk's edits: the block placed at each edited cell, by the cell's number
+/// in its chunk (along x, then y, then z), ascending.
+pub type ChunkEdits = Vec<(u16, BlockId)>;
+
 /// Every edit in the world, filed by region, each region's map behind its own
 /// `Arc` -- **structural sharing** (issue #387 decision 3).
 ///
@@ -129,50 +133,6 @@ impl EditMap {
                     .range([lo[0], i32::MIN, i32::MIN]..[hi[0], i32::MIN, i32::MIN])
                     .any(|(p, _)| (lo[1]..hi[1]).contains(&p[1]) && (lo[2]..hi[2]).contains(&p[2]))
             })
-    }
-
-    /// The edits in the box `lo..hi` (exclusive on every axis, and not empty).
-    /// Every `x` of it is looked up at the rows of the box alone, so what
-    /// somebody built over or under it costs nothing.
-    pub(crate) fn in_box(
-        &self,
-        lo: [i32; 3],
-        hi: [i32; 3],
-    ) -> impl Iterator<Item = ([i32; 3], BlockId)> + '_ {
-        let first = Self::region_key(lo);
-        let last = Self::region_key(hi.map(|c| c - 1));
-        self.regions
-            .range((first.0, i32::MIN, i32::MIN)..=(last.0, i32::MAX, i32::MAX))
-            .filter(move |(k, _)| {
-                (first.1..=last.1).contains(&k.1) && (first.2..=last.2).contains(&k.2)
-            })
-            .flat_map(move |(_, region)| {
-                (lo[0]..hi[0])
-                    .flat_map(move |x| region.range([x, lo[1], i32::MIN]..[x, hi[1], i32::MIN]))
-            })
-            .filter(move |(p, _)| (lo[2]..hi[2]).contains(&p[2]))
-            .map(|(p, b)| (*p, *b))
-    }
-
-    /// The edits at `x` in the regions that hold the column `(x, z)`, the
-    /// highest first. Those of the columns beside it along z are among them:
-    /// whoever asks knows which it wants, and how far down.
-    pub(crate) fn highest_first(
-        &self,
-        x: i32,
-        z: i32,
-    ) -> impl Iterator<Item = ([i32; 3], BlockId)> + '_ {
-        let (rx, _, rz) = Self::region_key([x, 0, z]);
-        self.regions
-            .range((rx, i32::MIN, i32::MIN)..=(rx, i32::MAX, i32::MAX))
-            .rev()
-            .filter(move |(k, _)| k.2 == rz)
-            .flat_map(move |(_, region)| {
-                region
-                    .range([x, i32::MIN, i32::MIN]..=[x, i32::MAX, i32::MAX])
-                    .rev()
-            })
-            .map(|(p, b)| (*p, *b))
     }
 }
 
@@ -575,10 +535,32 @@ impl WorldSnapshot {
         self.edits.len()
     }
 
-    /// The edit overlay itself, for a reader in this crate that asks a whole
-    /// box or column of it at once.
-    pub(crate) fn edit_map(&self) -> &EditMap {
-        &self.edits
+    /// Every edited chunk in the box of chunks `lo..hi` (exclusive on every
+    /// axis), ascending, with its edits.
+    pub fn edited_chunks_in(
+        &self,
+        lo: ChunkCoord,
+        hi: ChunkCoord,
+    ) -> impl Iterator<Item = (ChunkCoord, Arc<ChunkEdits>)> {
+        let size = Chunk::SIZE as i32;
+        let [first, last] = [lo.x, hi.x - 1].map(|x| region_of(ChunkCoord::new(x, 0, 0)).0);
+        let [from, to] = [lo.x, hi.x].map(|x| [x * size, i32::MIN, i32::MIN]);
+        let mut chunks: BTreeMap<ChunkCoord, ChunkEdits> = BTreeMap::new();
+        let regions = (first, i32::MIN, i32::MIN)..=(last, i32::MAX, i32::MAX);
+        for region in self.edits.regions.range(regions).map(|(_, region)| region) {
+            for (&pos, &block) in region.range(from..to) {
+                let chunk = ChunkCoord::from_block(pos[0], pos[1], pos[2]);
+                if (lo.y..hi.y).contains(&chunk.y) && (lo.z..hi.z).contains(&chunk.z) {
+                    let [x, y, z] = pos.map(|c| c.rem_euclid(size));
+                    let cell = ((z * size + y) * size + x) as u16;
+                    chunks.entry(chunk).or_default().push((cell, block));
+                }
+            }
+        }
+        chunks.into_iter().map(|(chunk, mut edits)| {
+            edits.sort_unstable_by_key(|&(cell, _)| cell);
+            (chunk, Arc::new(edits))
+        })
     }
 
     /// Each region's edits, with its key, ascending (see [`EditMap::regions`]).
