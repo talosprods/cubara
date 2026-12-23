@@ -60,7 +60,7 @@ Where two lands meet the ground changes from one block to the next, along a line
 | What may a column wear? | One id, `SurfaceId`: a rule (bed, beach, steep rock, volcano) or a biome (§7) | One answer for blocks, coarse cells, far quads and trees (Rule 5) |
 | How does the far terrain know? | The same id, 5 bits, in bits the face has left over (§10) | The face stays three words |
 | How dense is a wood? | Up to four trees a chunk column, one a square of 8 x 8. Large crowns, not many (§8) | Today's one small oak a chunk column covers 8% of the ground at most [C] |
-| How is a wood paid for? | From 288 blocks outward a square with a tree stands up as one block of leaves (§8.4) | Drawn as now a forest all round is 2 million triangles; a whole frame at the gate's eyes is 175,000 to 240,000 [C, M] |
+| How is a wood paid for? | From 512 blocks outward a square with a tree stands up as one block of leaves (§8.4) | Drawn as now a forest all round is 2 million triangles [C]. The whole far terrain at the gate's hill eye draws 147,000 [R `PHASE3` §9.14] |
 | Oasis? | A dry lake that has a spring (§9.1) | The lakes already have a place, a shape and an id. Nothing new to draw |
 
 ## 4. The climate
@@ -371,37 +371,42 @@ stands every ten steps. Today's oak wood is one tree in 48 squares.
 That is the second line of the list above and nothing more: near a border some squares follow the other biome, fewer the further you go. A walk
 from a taiga into a giant forest shows spruces, spruces with an oak between, half and half, oaks with a spruce, over 6 km.
 
-### 8.3 Near, and open land: as now
+### 8.3 Near, and in open land: as now
 
 Blocks to 160 blocks, models to 1,024, three boxes beyond, a tint after that (`PHASE3` §9.7, §9.16). What changes: a model for each kind and
-height, a tint for each surface (§10) instead of a loop over at most eight trunk heights, and the coarsest quad that carries trees one by one
-stays 16, since a tree of 30 blocks would otherwise be drawn alone out to 9 km.
+height, and a tint for each surface (§10) instead of a loop over at most eight trunk heights. The coarsest patch that carries trees one by one stays
+today's (`far_trees::tree_level`), so a lone giant fades out at 2 to 4 km and not at 10.
 
-### 8.4 A wood: from 288 blocks the square stands up
+### 8.4 A wood: from 512 blocks the square stands up
 
 Drawn that way a wood cannot be paid for:
 
 | In view, a giant forest all round, 1920 x 1080 [C] | Trees | Triangles, as trees are drawn now | **with this rule** |
 |---|--:|--:|--:|
-| to 160 blocks (blocks) | 230 | 69,000 | 69,000 |
-| 160 to 288 (level 1) | 520 | 156,000 | 156,000 |
-| 288 to 1,024 (levels 2 and 3) | 8,700 | 1,770,000 | **44,000** |
-| Today, one tree in 48 squares, all of them together | 300 | 39,000 | |
+| to 160 blocks: blocks | 230 | 69,000 | 69,000 |
+| 160 to 288, level 1: models | 520 | 156,000 | 156,000 |
+| 288 to 512, level 2: models; **now three boxes** | 1,620 | 486,000 | **26,000** |
+| 512 to 1,024, level 3: silhouettes; **now squares** | 7,110 | 1,280,000 | **36,000** |
+| Today, one tree in 48 squares, all of it together | 300 | 39,000 | |
 
-**From level 2 outward, a square that holds a tree in a wood is drawn as ground that reaches to the top of its crown, made of its leaves.** A wood
-is a place whose share, grove counted in, is at least 200 in 1,000. That is one change in one function, the top of a column for coarse cells
-(`column_top` at level 2 and up), and everything that is made for hills works for a wood: the merging of faces, the morph, the late cover, the
-far terrain. The ground under it is not drawn at all.
+A wood is a place whose share, grove counted in, is at least 200 in 1,000. In a wood:
 
-- It is the same tree: the square's own, at its own height, in its own colour. A cell of level 3 is one square.
-- A side shows leaves as deep as the crown and bark below, so the edge of a wood is dark at its foot.
-- A far quad of 16 or more stands as high as the mean of its crowns where at least half of its sampled squares hold one, else as high as its ground.
-  **So beyond a kilometre a forest costs what a hill costs**, and no list of millions of trees is ever made.
-- Trees outside a wood stay trees.
+1. **Level 2 draws a tree as three boxes**, the ones the far trees are made of: 16 triangles, all facing the eye, and the same outline but for a block at
+   the corners.
+2. **From level 3 on, a square that holds a tree is drawn as ground that reaches to the top of its crown, made of its leaves.** A cell of level 3 is one
+   square. That is one change in one function, the top of a cell (`cell_top`), and everything that is made for hills then works for a wood: merging, morph, the
+   late cover, the far terrain. The ground under it is not drawn at all. Below the crown its sides are leaves in deep shade.
+3. **A far quad of 16 or more stands as high as the mean of that wood's trees**, where the share is 300 or more. The share and not the draws, or one quad
+   in eight would drop to the ground by chance. So beyond a kilometre a forest costs what a hill costs, and nobody ever lists millions of trees.
 
-In the middle of a forest a frame of 1.0 ms becomes 1.3 to 1.4 ms on the M3 [E: 140,000 more triangles that face the eye at 1.6 to 2.2 ns and
-95,000 that do not at 1.0 ns, its costs of `PHASE3` §9.8]. **This is the largest risk of this document, so it is built and measured first**
-(step 1), with oaks alone. The levers, in this order: the squares stand up from 160 blocks (that alone gives 1.15 ms [E]); fewer triangles a crown;
+It is the same tree everywhere: the square's own, with its own height and colour. Trees outside a wood stay trees.
+
+**No tree jumps.** Trees of levels 1 and 2 move with the ground under them already, by the morph's factor (`trees.wgsl`). The same factor now also takes every
+corner of a tree to its place in the next form: a round crown to its boxes, the boxes to the square. At a ring both forms are one.
+
+In the middle of a forest a frame of 1.0 ms becomes 1.3 to 1.4 ms on the M3 [E: 155,000 more triangles that face the eye at 1.6 to 2.2 ns and
+93,000 that do not at 1.0 ns, its costs of `PHASE3` §9.8]. **This is the largest risk of this document, so it is built and measured first**
+(step 1), with oaks alone. The levers, in this order: the three boxes from 160 blocks (that alone gives 1.15 to 1.2 ms [E]); fewer triangles a crown;
 fewer trees.
 
 ## 9. Special places
@@ -444,7 +449,7 @@ by the ordinary rule. Its lava and the light of it are the light engine's.
   4,096) and `rise` from 14 to 13 (8,191; a taller wall is two faces). That frees **5 bits: 32 surfaces**. In use: 25, namely ten biomes, two patches, three
   beds, two beaches, rock, volcano and the leaves of six trees. The registry refuses the 33rd.
 - **Colours.** `far.wgsl` has one set of four colours for the whole world (top, side, soil, stone). It becomes a table of 32 rows, 2 KB, read in the
-  vertex stage where the four are read now. The pixel stage reads no uniform: that cost the M3 a third of its frames once (`BENCHMARKS.md` ⁶⁰).
+  vertex stage where the four are read now. The pixel stage reads no uniform: that cost the M3 a quarter of its frames once (`BENCHMARKS.md` ⁶⁰).
 - **The climate of a patch** is one `ClimateView`. Its points lie 256 blocks apart, or a quad apart where quads are wider: at most 33 x 33 points, 1.6 ms.
 - **Trees that are no longer drawn one by one** tint the ground by the surface's own mix of kinds. A wood is not tinted: it stands there in its leaves (§8.4).
 
@@ -461,9 +466,9 @@ by the ordinary rule. Its lava and the light of it are the light engine's.
 | Memory | | 0.3 MB of climate, 2 KB of colours. No column keeps its surface: it is asked | step 2 |
 | A tick of the server | | nothing. The seasons ask `t_at` where something grows or freezes | |
 
-**Rules written before the numbers.** Step 1 benches one build with the wood off and on, three runs each in turns, on the M3, at a new eye: 40 blocks above a giant
-forest that fills the view. The gate's own eyes keep their bar. The wood eye has a floor of 750 FPS at Medium (chosen, not derived). Under it the levers of §8.4
-go in, in their order, before any other step. If all three are used up, the report says so with the numbers and nothing is hidden behind a lower quality.
+**Rules written before the numbers.** Step 1 benches one build with the wood off and on, three runs each in turns, on the M3, at an eye of its own: 40 blocks above a
+giant forest that fills the view. The gate's eyes keep their bar of 1,000. The wood eye is reported beside them with a floor of 750 FPS at Medium (chosen, not derived).
+Under it the levers of §8.4 go in, in their order, before any other step. If all three are used up, the report says so with the numbers.
 
 ## 12. The other designs
 
@@ -477,17 +482,98 @@ go in, in their order, before any other step. If all three are used up, the repo
 | Caves (`CAVES.md`) | Under the ground nothing asks a biome. Ground is at most 6 blocks thick, a cave's roof is 8 |
 | Volcanoes (#351) | Rule 4 of §7.2 needs to know whether a column lies on a cone, and how far up |
 | Flowing water (#345) | Changes no ground. A field a player waters stays what it was |
-| Where a world starts (§12.17) | Its rule stays: 8 to 20 °C at its own height, humidity from 350. It finds other places |
+| Where a world starts (§12.16, item 7) | Its rule stays: 8 to 20 °C at its own height, humidity from 350. It finds other places |
 
 ## 13. What moves
 
-- **Worlds that exist.** `WORLDGEN_VERSION` goes up once, in the last step; the lead gives the number. A world of an older version is set aside untouched and a new
-  one starts, as at every change of the land. Blocks are saved by name, so the new ones move nothing.
-- **Until then a switch**: `WorldGen::with_biomes`, off in the game, with `--biomes on` for `--screenshot`, `--bench` and `--world <test dir>`. Off, not one pin moves.
+- **Worlds that exist.** `WORLDGEN_VERSION` goes up twice: with the climate (step 2, because the rivers read it; in one go with #569 if that is still open) and when the
+  biomes go on (step 8). The lead gives the numbers. A world of an older version is set aside untouched and a new one starts, as at every change of the land.
+  Blocks are saved by name, so the new ones move nothing.
+- **Until step 8 a switch**: `WorldGen::with_biomes`, off in the game, with `--biomes on` for `--screenshot`, `--bench` and `--world <test dir>`. Off, no pin moves but step 2's.
 - **Golden pictures.** Those on the game's own land change: `maps_coast`, `maps_horizon`, `maps_mountains` in the renderer, `fresh_world_before_the_far_terrain` and
   `fresh_world_with_the_far_terrain` in the app. Each is in the PR with both pictures and the reason. All others stand on the test land, which keeps one ground
   and a frozen copy of today's small oak: the forest pictures read `oak.ron` now, and without that copy they would move for no reason.
-- **Pins.** The world hashes of `survival_replay`, `determinism` and `save_load`, in the last step. The climate's and the rivers' pins (`WATER_PINS`) with the scale, in step 2.
+- **Pins.** Step 2: the climate's, the rivers' (`WATER_PINS`) and the world hashes of `survival_replay`, `determinism` and `save_load`. Step 8: those hashes again.
 - **Tests that ask something else.** `zones_are_large`: 30 km instead of 50 (chosen, not derived; 37 expected). `altitude_cools_at_the_lapse_rate`: the new number.
   `the_lee_side_is_drier`: replaced (§4.4).
+
+## 14. Pictures before anything is built
+
+Separate pictures without a word in them, in `shots/biomes`, each from the ground and from the air. The lead shows them and asks the second opinion on looks.
+Until there is an answer the **bold** one is built. 1 and 8 come from the map tool, the others from a scene made for the question, through `--screenshot`.
+
+| | Question | Variants |
+|---|---|---|
+| 1 | How large a land is: one world, 200 x 200 km, the ten lands over the hills | A: as built; **B: half**; C: a third |
+| 2 | The six grounds beside grass and stone, flat and on a slope | **A: §7.4**; B: paler and quieter; C: louder |
+| 3 | A border between two grounds | **A: one bent edge**; B: the same with loose patches; C: mixed block by block over 6 blocks |
+| 4 | The six trees beside a player, and each as a wood | **A: §7.5**; B: half as high again; C: today's size |
+| 5 | How dense a wood is, from inside and from a hill | A: 30% under leaves; **B: 45%**; C: 60% |
+| 6 | The same wood at 500 to 3,000 blocks | A: single trees; **B: squares that stand up**; C: the squares at one height |
+| 7 | A river through a desert, an oasis | A: 30 blocks of green; **B: §5**; C: twice as wide |
+| 8 | A mountain in summer, from its foot to its top | A: 0.65; B: 1.0; **C: 1.5 degrees in 100 blocks** |
+
+4, 5 and 6 before step 1, 1 and 8 before step 2, 2 and 3 before step 4, 7 before step 6.
+
+## 15. Building it
+
+```
+1 a wood and what it costs ------------------------> 5 the other trees --.
+2 climate and map --> 3 one ground, near and far --> 4 the ten grounds --+--> 6 wet ground --> 8 on in the game
+                                                                         '--> 7 the dark volcano (after #351)
+```
+
+Each step is one PR and shows something. Every new test is seen red once, with a table "injected, caught by" in the PR. A step that touches the world's making ends
+with `--bench worldgen` against §11, two runs, by the lead.
+
+**Step 1. A wood, and what it costs** (#364). `--biomes wood`: one giant forest of oaks over the whole land; no climate is read. *Sees:* a wood from inside, from a hill
+and to the horizon. *Files:* `worldgen/trees.rs` (squares, grove), `worldgen/mod.rs` (`cell_top`), `world/src/far.rs`, `voxel/src/tree_shape.rs`, `assets/structures/oak.ron`,
+the renderer's `trees.rs` and `far_trees.rs`, the wood eye in `--bench gate`. *Ends with* the rule of §11.
+
+**Step 2. The climate and the map** (#361, #362). *Sees:* the ten lands of any seed as a map, and the lines on a mountain (`examples/climate_map.rs`). *Files:*
+`worldgen/climate.rs` (four constants, `LAPSE`, `inland`, the kept squares), `voxel/src/biome.rs` (the registry), `assets/biomes/*.ron`, `worldgen/biome.rs` (nearest point, bend).
+This step moves the rivers (§13).
+
+**Step 3. One ground, near and far** (#362, #363). *Sees:* beaches, beds of sand and gravel, bare steep rock, the same from near and from 100 km. *Files:*
+`assets/worldgen/surfaces.ron`, sand and gravel (block, item, picture), `worldgen/biome.rs` (`surface_at`), `worldgen/mod.rs` (`layer_at`, `material_at`, `top_cover`,
+`ground_faces`), `render/src/far.rs`, `far.wgsl`.
+
+**Step 4. The ten grounds** (#365). *Sees:* yellow steppe, needle floor, desert, mud, and borders with bays. *Files:* dry grass, podzol and mud, the `ground` of the ten files.
+
+**Step 5. The other five trees** (#364, #365). *Sees:* every land with its own trees, spruces that make way for oaks, bare heights. *Files:* five structures, ten blocks and
+items, five recipes, `tree_shape.rs` (`Tall`, `Cone`, `Flat`, 2 x 2), `worldgen/trees.rs` (kinds, belt, tree line).
+
+**Step 6. Wet ground.** After the lakes are in the blocks and #569 has set the water. *Sees:* the green strip in the desert, an oasis, a swamp, a delta's meadows. *Files:*
+`worldgen/biome.rs` (`soak_at`), `river_ground.rs` (which water wins a square), `map/lakes.rs` (the spring).
+
+**Step 7. The dark volcano.** After #351. *Sees:* a black cone over green land, near and far. *Files:* basalt, rule 4 of §7.2, the far face's rock colours.
+
+**Step 8. On in the game.** First commit: the switch on, and a list of every test that goes red, before one is touched. Then the pictures and pins of §13, the version. The switch
+goes. *Numbers in the PR:* `--bench gate` and `--bench worldgen` before and after.
+
+| Step | Test | Goes red when |
+|---|---|---|
+| 1 | `one_tree_from_every_question` (a chunk, its neighbours, one block, levels 1 to 3, a far patch) | a crown is cut off at a chunk's edge, or a level grows another tree |
+| 1 | `a_wood_stands_as_high_as_its_trees` (level 3 and quads of 8: to the block) | a wood sinks or jumps at 512 or 1,024 blocks |
+| 1 | `a_tree_ends_as_its_next_form` (the harness of `PHASE3` §9.7, at 288 and 512) | a tree jumps at a ring |
+| 1 | `a_far_wood_costs_what_its_hill_costs` (at most 1.1 times the faces) | trees are listed one by one again far away |
+| 2 | `biomes_are_large` (half of all ground lies in stretches of 18 km or more) | the scale changes, or height eats it up |
+| 2 | `every_biome_occurs` (0.5% of the land in each of 8 worlds; the swamp from step 6) | a point of the table is swallowed by its neighbours |
+| 2 | `the_lines_on_a_mountain` (the table of §4.3, to 10 blocks) | the fall is written down twice, or the swing grows with height again |
+| 2 | `a_range_dries_the_land_behind_it` (§4.4) | the shadow's term is lost |
+| 2 | `a_new_biome_is_one_file`, `the_nearest_biome_wins` | a name or an order stands in the code |
+| 3 | `the_world_is_unchanged_with_one_biome` (to the bit) | the new path changes what it should only carry |
+| 3 | `the_far_ground_is_the_near_ground_at_the_join` (95% the same surface, colour within 3 of 255) | the far terrain gets a rule of its own |
+| 3 | `a_far_face_keeps_its_fields` (32 ids at the lowest and the highest ground) | the 5 bits run into their neighbour |
+| 3 | `rules_come_before_biomes` | a bed or a beach is grass |
+| 4 | `a_border_is_bent_and_clean` (no column alone in another ground, no straight run over 64 blocks) | noise per column, or a border like a ruler's |
+| 4 | `a_chunk_that_asks_once_is_right` (4,000 chunks at borders, against every column asked) | the bend is left out of the bounds |
+| 5 | `species_change_gradually_across_a_border` (from a tenth to nine tenths over 2,000 blocks or more) | the belt shrinks to a line |
+| 5 | `no_tree_above_the_tree_line`, `a_giant_tree_stays_in_reach` (8 blocks out of its square) | a tree on a white top; a crown cut off |
+| 6 | `the_strip_stops_where_the_land_rises`, `a_dry_bed_wets_nothing` | the green climbs out of its valley, or follows a river without water |
+| 6 | `a_desert_has_water_within_ten_km_nine_times_in_ten` (8 worlds; it sets `SPRING`) | no oasis, or one round every corner (over 99%) |
+| 6 | `a_delta_is_open_land` (a fifth of the trees beside it, at most) | `delta_at` is not read |
+| 7 | `a_volcano_is_dark_from_afar` (near and far the same share of basalt) | the far cone is grey or green |
+
+New golden pictures: `wood_from_inside` and `wood_from_a_hill` (1), `beach` and `two_biomes_reach_the_horizon` (3), `ten_grounds` (4), `six_trees` (5), `desert_river` and `oasis` (6).
 
