@@ -2606,15 +2606,32 @@ impl WorldGen {
     ) -> (i32, Option<i32>) {
         let side = w.max(1);
         let water = std::cell::Cell::new(None);
+        // Inland water (over the sea) in a sampled cell: how many of the cell's samples
+        // hold it, of how many, and the highest. A cell wider than the voxels' own
+        // draws it only where it covers half of the samples: a lake 50 blocks across
+        // under a quad of 512 is not a square of water that size (the coordinator's
+        // review of #577, point 3). The sea keeps the rule of any sample.
+        let (inland, inland_top, inside) = (
+            std::cell::Cell::new(0u32),
+            std::cell::Cell::new(None),
+            std::cell::Cell::new(0u32),
+        );
         let top = Self::top_over(
             &|x, z| {
                 let column = self.column(x, z);
                 // The cells around are asked too, where this one may hold a
                 // summit: their water is theirs.
                 if (x0..x0 + side).contains(&x) && (z0..z0 + side).contains(&z) {
+                    inside.set(inside.get() + 1);
                     // A river's water is the cell's as a whole, below.
                     if side == 1 || column.flow == 0 || n < w {
-                        water.set(water.get().max(column.water_top));
+                        match column.water_top {
+                            Some(t) if n < w && t > SEA_WATER => {
+                                inland.set(inland.get() + 1);
+                                inland_top.set(inland_top.get().max(Some(t)));
+                            }
+                            t => water.set(water.get().max(t)),
+                        }
                     }
                 }
                 column.top
@@ -2624,6 +2641,9 @@ impl WorldGen {
             w,
             n,
         );
+        if inland.get() * 2 >= inside.get().max(1) {
+            water.set(water.get().max(inland_top.get()));
+        }
         if n >= w {
             return self.river_cell_top(x0, z0, w, top, water.get());
         }
@@ -3338,6 +3358,8 @@ mod climate_tests;
 mod basin_water_tests;
 #[cfg(test)]
 mod lake_block_tests;
+#[cfg(test)]
+mod lake_edges_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

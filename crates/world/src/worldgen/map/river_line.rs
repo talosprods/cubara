@@ -109,6 +109,11 @@ pub struct LineEnv<'a, S: Steepness> {
     /// Whether lakes are made (§12.18, #353 part 2); off keeps every bit of the maps
     /// as they were.
     pub lakes: bool,
+    /// The lakes the line may cross (those of the level and handed down to it): a
+    /// line **falls only outside its lakes** (the river the climb drew stands at the
+    /// lake's level inside it and leaves at its outlet, #353 decision 6, §12.27).
+    /// Empty without lakes.
+    pub lake_list: &'a [super::lakes::Lake],
 }
 
 /// The ends of a line: start, tangent at the start, tangent at the end, end.
@@ -260,7 +265,9 @@ pub fn river_line<S: Steepness>(
                     .steep(env.near, level, mx, mz, env.land.sample(mx, mz).0.max(0.0));
             }
             let l = ((p.x - q.x) * (p.x - q.x) + (p.z - q.z) * (p.z - q.z)).sqrt();
-            cum[i - i0 + 1] = cum[i - i0] + l * st;
+            // A stretch inside a lake costs nothing: the line does not fall there.
+            let inside = env.lake_list.iter().any(|k| k.sdf(mx, mz) < 0.0);
+            cum[i - i0 + 1] = cum[i - i0] + if inside { 0.0 } else { l * st };
         }
         let tot = cum[i1 - i0];
         // On map levels 2 and 3 with rock the drop is spread in R, not in blocks:

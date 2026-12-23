@@ -632,15 +632,23 @@ impl Hydro {
             let sampler = LandSampler::new(self.maps.land(), &seas);
             let steep = self.maps.steepness();
             let steep_near = steep.near([lo[0] as f64, lo[1] as f64], [hi[0] as f64, hi[1] as f64]);
-            let env = LineEnv {
-                seed: self.maps.seed(),
-                land: &sampler,
-                steep,
-                near: &steep_near,
-                water: None,
-                lakes: false,
-            };
             for j in &jobs {
+                // The lakes this node's line may cross: it falls only outside them.
+                let mut crossed = Vec::new();
+                if self.maps.has_lakes() {
+                    let r = REACH * SPACING[j.level];
+                    let (x, z) = (j.node.x, j.node.z);
+                    self.gather_lakes(out, j.level, [x - r, z - r], [x + r, z + r], &mut crossed);
+                }
+                let env = LineEnv {
+                    seed: self.maps.seed(),
+                    land: &sampler,
+                    steep,
+                    near: &steep_near,
+                    water: None,
+                    lakes: false,
+                    lake_list: &crossed,
+                };
                 river_line(
                     &env,
                     j.level,

@@ -394,6 +394,7 @@ impl Maps {
             near: &steep_near,
             water: Some(&wenv),
             lakes: self.lakes,
+            lake_list: &[],
         };
         let g = compute_window(&env, &window, parent.as_ref());
         let region = cut_region(level, key.rx, key.rz, margin, &g);

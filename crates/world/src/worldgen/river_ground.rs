@@ -47,6 +47,14 @@ pub const PAD: f64 = 256.0;
 /// What a climb costs on the spot: the prototype's `0.3`, which keeps the bank
 /// above the line's water. *Chosen, not derived* (all constants of this block).
 pub const BANK_LIFT: f64 = 0.3;
+
+/// The lowest steepness a column can have on map level 3 (blocks climbed per block
+/// walked): the cap of a lake's bank is never under the cap at this steepness. It is
+/// the plain roughness's least (0.45, `steepness::roughness`) times map level 3's
+/// plain steepness (0.055) with the coast's ramp (40 blocks) behind it: a lake lies
+/// 1.5 spacings from the coast at least, and every other part of the steepness only
+/// adds (`steep_of`). `the_least_steepness_is_the_plains` keeps the product.
+const LEAST_STEEPNESS: f64 = 0.02475;
 /// The prototype's `1.1`: the bank's rise per unit of steepness.
 pub const BANK_RISE: f64 = 1.1;
 /// How deep under its water a river's bed lies: `0.6 + 0.35 * sqrt(half width)`.
@@ -665,8 +673,19 @@ impl Reach {
                 if d < SHORE_LIFT_REACH {
                     g = g.max(top + BANK_LIFT);
                 }
-                let cap = top + 0.4 + 1.2 * sv() * d * d / (d + 8.0);
-                r.ground = g.min(cap).max(g.min(top + BANK_LIFT));
+                // Where a river's bank stands (within `NEAR_REACH` of its water) the
+                // river's own rule shaped the ground: the lake's cap would cut it away
+                // (the coordinator's review of #575, point 7).
+                // The steepness is asked only where the cap can bite: it is never under
+                // `LEAST_STEEPNESS`, so a ground at or under the cap of that steepness
+                // is the cap's answer to the bit (point 4 of the review: most columns).
+                let lowest_cap = top + 0.4 + 1.2 * LEAST_STEEPNESS * d * d / (d + 8.0);
+                if r.near < NEAR_REACH || g <= lowest_cap {
+                    r.ground = g;
+                } else {
+                    let cap = top + 0.4 + 1.2 * sv() * d * d / (d + 8.0);
+                    r.ground = g.min(cap).max(g.min(top + BANK_LIFT));
+                }
             }
         }
     }
@@ -1463,6 +1482,12 @@ pub(crate) enum How {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_least_steepness_is_the_plains() {
+        let plain = crate::worldgen::map::steepness::PLAIN[3];
+        assert!((LEAST_STEEPNESS - 0.45 * plain).abs() < 1e-12);
+    }
+
     /// A straight line of `n` segments of 32 blocks from the origin along +x,
     /// falling `g` per block from `h`, wet and `hw` across.
     fn river(h: f64, g: f64, hw: f64, n: usize, dz: f64) -> Reach {
@@ -1638,6 +1663,32 @@ mod tests {
             near: f64::MAX,
             nearest_level: 0.0,
         }
+    }
+
+    /// A river's bank beside a lake is not cut by the lake's cap (the review of #575,
+    /// point 7), and the steepness is not asked where the cap cannot bite (point 4).
+    #[test]
+    fn a_lake_leaves_a_river_bank_alone_and_asks_no_steepness_where_it_need_not() {
+        let l = a_lake(false);
+        let lake = l.lakes[0];
+        let out = (0..4000)
+            .map(f64::from)
+            .find(|&x| lake.sdf(x, 0.0) > 40.0)
+            .unwrap();
+        // Land 12 blocks over the water, 40 blocks from the shore: the cap cuts it
+        // down, unless a river's bank is there.
+        let mut r = plane(42.0);
+        l.lakes_step(&mut || 0.1, out, 0.0, &mut r);
+        assert!(r.ground < 42.0, "cut: {}", r.ground);
+        let mut r = plane(42.0);
+        r.near = 10.0;
+        r.nearest_level = 30.0;
+        l.lakes_step(&mut || 0.1, out, 0.0, &mut r);
+        assert_eq!(r.ground, 42.0, "a bank stays");
+        // Land at the water's height asks nothing.
+        let mut r = plane(30.2);
+        l.lakes_step(&mut || panic!("no steepness is asked"), out, 0.0, &mut r);
+        assert_eq!(r.ground, 30.2);
     }
 
     /// The prototype's rule at a lake, number by number: inside, the floor
