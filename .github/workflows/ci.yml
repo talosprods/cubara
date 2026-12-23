@@ -70,53 +70,56 @@ jobs:
       - name: The test jobs' parts add up to the suite
         run: ./scripts/check-ci-test-parts.sh && ./scripts/check-ci-test-parts.sh --selftest
 
-  # The suite in parts, one job for each, on the runners there are enough of
-  # (since 2026-12-22). The suite on one runner took 78 to 103 minutes on macOS,
-  # 83 to 152 on Ubuntu and 138 to 200 on Windows after the rivers landed (#548;
-  # two runs of one tree, the runners differ that much), and a runner's cores
-  # were busy all that time: a handful of tests carry it (`arena_capacity`,
-  # which meshes every node of every setting on every core, the `reload`
-  # flights, and one far-terrain test of the world crate), all of it generation
-  # that is already built optimised (`Cargo.toml`). More cores are the one thing
-  # a workflow can give them.
+  # What each system tests (since 2026-12-23).
   #
-  # The parts, and why none of them can lose a test:
+  # The code is one code: outside tests, two places ask which system they run on
+  # (the shirt's colour and one line of the benchmark), and the generator uses no
+  # function that every system has its own version of (`sin`, `exp`, `powf`). So
+  # the whole suite runs once, on Linux, where there are runners enough. Windows
+  # and the Mac run what can differ there: the build, the drawing (each has its
+  # own graphics backend), the files of a save, the network, and the simulation's
+  # pinned results.
   #
-  # - `rest`: Clippy and the build of the whole workspace, as before, and the
-  #   tests of every package but the two below. A new package lands here.
+  # Before this every test ran on all three. What that found in the five weeks up
+  # to it: three tests went red on the Mac alone (one a timing flake, mended in
+  # #551; one a flight that failed on Linux the same day; one a drawing test,
+  # which the Mac still runs), while about 120 times GitHub had no Mac to give,
+  # each of them a red check on a pull request with nothing wrong in it. The
+  # Mac's one job took 105 minutes, and every pull request waited for it.
+  #
+  # The parts:
+  #
+  # - `rest`: Clippy, the build of the whole workspace, and the tests of every
+  #   package but the two below. A new package lands here.
   # - `world`: the `cubara-world` package, and the two steps that are its own
   #   (the top-rule switch, the radius-64 smoke test).
   # - `game` and `game-alone`: the `cubara` package, split by name: `game-alone`
   #   runs the tests whose names hold a substring of `GAME_ALONE` (above),
   #   `game` skips exactly those. A new test of the game lands in `game`.
-  # - `all`: everything above in one job, which is what this job was. macOS
-  #   runs this one, see below.
+  # - `differs`: what Windows and the Mac run, in one job each: what `rest` runs,
+  #   and of the game's package its saves, its settings and its connection.
   #
   # Packages are selected by cargo and the one split by name reads one variable,
-  # so the four parts are the suite by construction; what is left to get wrong
-  # is this file's own lists, and `scripts/check-ci-test-parts.sh` (the
+  # so Linux's four parts are the suite by construction; what is left to get
+  # wrong is this file's own lists, and `scripts/check-ci-test-parts.sh` (the
   # `architecture rules` job) holds the matrix, the `case` in the Test step and
-  # every `matrix.part == '...'` to each other. The `rest` and `all` parts keep
-  # the name the job had, so the three checks of that name still say what they
-  # said and the other six stand beside them.
+  # every `matrix.part == '...'` to each other. The `rest` and `differs` parts
+  # keep the name the job had, so the three checks of that name still stand.
   check:
-    name: ${{ (matrix.part == 'rest' || matrix.part == 'all') && 'clippy + build + test' || format('test, {0}', matrix.part) }} (${{ matrix.os }})
+    name: ${{ (matrix.part == 'rest' || matrix.part == 'differs') && 'clippy + build + test' || format('test, {0}', matrix.part) }} (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        # The whole suite, in parts.
+        os: [ubuntu-latest]
         part: [rest, world, game, game-alone]
-        # macOS is one job, because there are not four macOS runners to be had:
-        # the first run of the four parts (#566) got two at once, and GitHub
-        # cancelled the other two jobs after fifteen minutes in the queue ("The
-        # job was not acquired by Runner of type hosted", "capacity constraints
-        # ... macOS arm64 runners"). That is the 2026-12-08 failure the `rustfmt`
-        # job's note records, and a cancelled job is a red check on a PR that
-        # has nothing wrong with it. So macOS stays the one job it was, and is
-        # now the job a PR waits for.
+        # What can differ on the other two. One job each: GitHub often has no
+        # Mac to give, let alone two at once (#566).
         include:
+          - os: windows-latest
+            part: differs
           - os: macos-latest
-            part: all
+            part: differs
     runs-on: ${{ matrix.os }}
     # Test-quality audit #4 (2026-11-09, `handover/2026-11-09-windows`): every
     # GPU/golden test printed SKIP and returned `Ok` when `wgpu::Instance::
@@ -172,16 +175,16 @@ jobs:
         with:
           components: clippy
       # A cache for each build, not for each job: `game` and `game-alone` build
-      # the same thing and share one, `rest` and `all` keep the key the job
+      # the same thing and share one, `rest` and `differs` keep the key the job
       # always had (no `key`), and `world` has its own small one.
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ (matrix.part != 'rest' && matrix.part != 'all') && (matrix.part == 'game-alone' && 'game' || matrix.part) || '' }}
+          key: ${{ (matrix.part != 'rest' && matrix.part != 'differs') && (matrix.part == 'game-alone' && 'game' || matrix.part) || '' }}
       - name: Clippy
-        if: matrix.part == 'rest' || matrix.part == 'all'
+        if: matrix.part == 'rest' || matrix.part == 'differs'
         run: cargo clippy --workspace --all-targets --all-features
       - name: Build
-        if: matrix.part == 'rest' || matrix.part == 'all'
+        if: matrix.part == 'rest' || matrix.part == 'differs'
         run: cargo build --workspace --all-targets
       # What each part runs: see the comment on the job. Every arm is a part of
       # the matrix and every part has an arm (`scripts/check-ci-test-parts.sh`);
@@ -219,8 +222,8 @@ jobs:
             skip_alone+=(--skip "$name")
           done
           case "${{ matrix.part }}" in
-            all)   set -- --workspace -- --skip radius_64_world_load_settles_within_budget ;;
             rest)  set -- --workspace --exclude cubara-world --exclude cubara -- ;;
+            differs) set -- --workspace --exclude cubara-world --exclude cubara -- ;;
             world) set -- -p cubara-world -- --skip radius_64_world_load_settles_within_budget ;;
             game)  set -- -p cubara -- "${skip_alone[@]}" ;;
             game-alone) set -- -p cubara -- "${alone[@]}" ;;
@@ -244,9 +247,21 @@ jobs:
       # second time here until 2026-12-16, 5 to 10 minutes on every runner. No
       # such line at all fails the step.
       - name: Golden image deltas
-        if: (matrix.part == 'rest' || matrix.part == 'all') && (success() || failure())
+        if: (matrix.part == 'rest' || matrix.part == 'differs') && (success() || failure())
         shell: bash
         run: grep '^golden ' test.log
+      # Of the game's own package, the part that touches the system: a world saved,
+      # closed, set aside and opened again, the settings' file, and the connection
+      # to a server. The rest of that package is the same code on the same numbers,
+      # and Linux runs it.
+      - name: The game's saves and connection, on this system
+        if: matrix.part == 'differs'
+        shell: bash
+        run: |
+          cargo test -p cubara -- game:: settings:: 2>&1 | tee saves.log
+          if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' saves.log; then
+            echo "::error::no test of the game's saves ran"; exit 1
+          fi
       # The top-rule switch's guard (#467, #475): `the_switch_reaches_every_cell_top`
       # can fail only in a `top-rule-max` build -- in the default build the rule
       # is the mean, so a coarse-top path that ignores the switch draws the mean
@@ -274,5 +289,5 @@ jobs:
       # answer in the log. That is how the current budget was derived (#138).
       # This is the only place this test runs -- see the skip above.
       - name: Radius-64 world-load smoke test
-        if: matrix.part == 'world' || matrix.part == 'all'
+        if: matrix.part == 'world'
         run: cargo test -p cubara-world --test radius_64_smoke -- --nocapture
