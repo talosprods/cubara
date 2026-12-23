@@ -153,6 +153,8 @@ In a busier hour, with everything about twice as slow, the layers took 62 to 68 
 
 A lone block takes 2.4 to 2.8 µs, and 3.8 to 4.1 with its ore.
 
+With the least room of 3 blocks (§1.3), run in turn with the code before it, in an hour when all was slower, machine shared [M]: a chunk with ore has a median of 39 to 42 µs (p99 61 to 64) against 39 to 42 (59 to 67) before, and its iron noise takes 119 to 134. So 3 blocks costs nothing that shows.
+
 **The ground heights are taken without the rivers' cut**, because with it they cost far too much. Places 32 blocks apart share nothing, so each works a river's banks out for itself, and the first chunk of rock in a new land waits for up to 25 squares. By `what_the_ground_of_a_square_costs` in world 1000, land whose maps are made and whose heights nobody has read, machine shared [M]:
 
 | | On plain land (679 squares) | By a river (345 squares) |
@@ -419,7 +421,7 @@ A test that holds a recorded value of the world has `every_system`, `pinned` or 
 
 - *Block ids move*, because they follow the sorted names: the pinned hash of the survival replay changes with them, its world does not. Saves keep blocks by name.
 - *Every one of the nine blocks is for the pick* (`tool: Some(Pick)`, `ORES_AND_TOOLS.md` §4.2): without it no pick gets anything out of them.
-- *Goldens*: `canyon_from_the_rim` is taken again, for the redder `rock_3`: 1.55% of its pixels change, by 19 of 255 at most, all in the dark red bands. The old picture would have passed: only 0.01% change by more than the tolerance of 12, so this golden does not guard a rock's colour. `every_rock_texture_averages_to_its_colour_of_the_table` does. No other golden shows a canyon, and `item_icons` shows nine items by name, not every one.
+- *Goldens*: `canyon_from_the_rim` is taken again, for the redder `rock_3`: 1.55% of its pixels change, by 19 of 255 at most, all in the dark red bands. The old picture would have passed: only 0.01% change by more than the tolerance of 12, so this golden does not guard a rock's colour. `every_rock_texture_averages_to_its_colour_of_the_table` does. No other golden is taken again. In `maps_horizon` one pixel of a far wall changes, by 6; the rest is as before. `item_icons` shows nine items by name, not every one.
 
 **PR 4. In the world, behind the switch.** §2 and levels 0 to 3 of §3.
 
