@@ -266,20 +266,21 @@ There is no suit of leather or iron.
 
 ### 7.4 Blocks and things
 
-| Thing | Made of | What it does | Ticks to break (its tool), tier |
+| Thing | Made of | What it does | Hardness, its tool |
 |---|---|---|---|
-| Stone | cobble, melted | Smooth grey stone to build with; three in a blast furnace | as today |
-| Blast furnace | 5 iron, 1 furnace, 3 stone | §6 | 135, pick, 1 |
-| Chest | 8 planks | Keeps 27 stacks | 90, axe, 0 |
-| Block of coal | 9 coal | Burns as nine | 210, pick, 1 |
-| Block of copper, of iron | 9 ingots | Building; the iron one becomes steel | 300, pick, 2 |
-| Block of gold | 9 ingots | Building | 300, pick, 3 |
-| Block of diamond, of emerald | 9 stones | Building | 300, pick, 4 |
+| Stone | cobble, melted | Smooth grey stone to build with; three in a blast furnace | as today, 135 |
+| Blast furnace | 5 iron, 1 furnace, 3 stone | §6 | 135, pick |
+| Chest | 8 planks | Keeps 27 stacks | 90, axe |
+| Block of coal | 9 coal | Burns as nine | 210, pick |
+| Block of copper, of iron | 9 ingots | Building; the iron one becomes steel | 300, pick |
+| Block of gold | 9 ingots | Building | 300, pick |
+| Block of diamond, of emerald | 9 stones | Building | 300, pick |
 | Compass | 4 iron, 1 dust | Its needle points to where the player wakes up | |
 | Clock | 4 copper, 1 dust | Shows the hour, under the ground too | |
-| Lantern | 8 iron nuggets, 1 torch | Level 15, stands or hangs; does not fall with the block beside it | 90, pick, 0 |
+| Lantern | 8 iron nuggets, 1 torch | Level 15 [S: its wiki, page Lantern], stands or hangs | 90, pick |
 | Bucket | 3 copper | Takes and pours water: `WATER_FLOW.md`, B1 | |
 
+- **What somebody made always comes back, whatever breaks it**: tier 0 for all of these. Only stone and cobble stay rock, tier 1, as today [R].
 - Nine to a block and back again without loss; nine nuggets to an iron ingot and back. No block of steel: 81 iron for one block of wall, and nobody misses it.
 - The dials are 16 small pictures each and the bag shows the right one: no new way of drawing. A compass without a day is useful in a world this wide, and both give the power ore something to do now.
 - Everything new lies 30 minutes on the floor, as ingots and tools do [R: `Rarity::Uncommon`]; cobble, stone and the chest five.
@@ -294,3 +295,98 @@ There is no suit of leather or iron.
 | a block of iron | steel | | 1,600 |
 
 What burns, in ticks: coal and charcoal 1,600, a block of coal 14,400, a log 800, a plank 200, a stick 100. The last three are today's [R].
+
+## 8. The recipes, as data
+
+Every new file of `assets/recipes/`, 49 of them, one recipe a file. The three lines of names say what stands for `{m}` and `{M}`; the amounts are the classic game's. A sum on paper with all of them, today's and `LIGHT.md`'s
+torch: no two have one shape, and starting with a bare hand every item of this document can be made, copper before steel before diamond [C].
+
+```ron
+// {m}, {M}:  copper, cubara:copper_ingot    steel, cubara:steel_ingot    diamond, cubara:diamond
+//            and for the axes and shovels also  wooden, cubara:plank    stone, cubara:cobble
+
+// Tools: 18 files. The pattern is not mirrored by the game (PHASE2 §3), so an axe has a second file for the other hand.
+Recipe(name: "cubara:{m}_pick",       pattern: ["MMM", " S ", " S "], key: {'M': "{M}", 'S': "cubara:stick"}, output: (item: "cubara:{m}_pick",       count: 1))
+Recipe(name: "cubara:{m}_axe",        pattern: ["MM", "MS", " S"],    key: {'M': "{M}", 'S': "cubara:stick"}, output: (item: "cubara:{m}_axe",        count: 1))
+Recipe(name: "cubara:{m}_axe_left",   pattern: ["MM", "SM", "S "],    key: {'M': "{M}", 'S': "cubara:stick"}, output: (item: "cubara:{m}_axe",        count: 1))
+Recipe(name: "cubara:{m}_shovel",     pattern: ["M", "S", "S"],       key: {'M': "{M}", 'S': "cubara:stick"}, output: (item: "cubara:{m}_shovel",     count: 1))
+// The suit: 12 files, copper, steel and diamond.
+Recipe(name: "cubara:{m}_helmet",     pattern: ["MMM", "M M"],        key: {'M': "{M}"},                      output: (item: "cubara:{m}_helmet",     count: 1))
+Recipe(name: "cubara:{m}_chestplate", pattern: ["M M", "MMM", "MMM"], key: {'M': "{M}"},                      output: (item: "cubara:{m}_chestplate", count: 1))
+Recipe(name: "cubara:{m}_leggings",   pattern: ["MMM", "M M", "M M"], key: {'M': "{M}"},                      output: (item: "cubara:{m}_leggings",   count: 1))
+Recipe(name: "cubara:{m}_boots",      pattern: ["M M", "M M"],        key: {'M': "{M}"},                      output: (item: "cubara:{m}_boots",      count: 1))
+// Blocks and back: 12 files.  {b}, {i}:  coal_block, coal   copper_block, copper_ingot   iron_block, iron_ingot
+//                                        gold_block, gold_ingot   diamond_block, diamond   emerald_block, emerald
+Recipe(name: "cubara:{b}",            pattern: ["MMM", "MMM", "MMM"], key: {'M': "cubara:{i}"},               output: (item: "cubara:{b}",            count: 1))
+Recipe(name: "cubara:{i}_from_block", pattern: ["B"],                 key: {'B': "cubara:{b}"},               output: (item: "cubara:{i}",            count: 9))
+// Seven alone.
+Recipe(name: "cubara:iron_nugget",             pattern: ["I"],                 key: {'I': "cubara:iron_ingot"},  output: (item: "cubara:iron_nugget", count: 9))
+Recipe(name: "cubara:iron_ingot_from_nuggets", pattern: ["NNN", "NNN", "NNN"], key: {'N': "cubara:iron_nugget"}, output: (item: "cubara:iron_ingot",  count: 1))
+Recipe(name: "cubara:blast_furnace", pattern: ["III", "IFI", "SSS"], key: {'I': "cubara:iron_ingot", 'F': "cubara:furnace", 'S': "cubara:stone"}, output: (item: "cubara:blast_furnace", count: 1))
+Recipe(name: "cubara:chest",         pattern: ["PPP", "P P", "PPP"], key: {'P': "cubara:plank"},                                  output: (item: "cubara:chest",   count: 1))
+Recipe(name: "cubara:compass",       pattern: [" I ", "IDI", " I "], key: {'I': "cubara:iron_ingot",   'D': "cubara:power_dust"}, output: (item: "cubara:compass", count: 1))
+Recipe(name: "cubara:clock",         pattern: [" C ", "CDC", " C "], key: {'C': "cubara:copper_ingot", 'D': "cubara:power_dust"}, output: (item: "cubara:clock",   count: 1))
+Recipe(name: "cubara:lantern",       pattern: ["NNN", "NTN", "NNN"], key: {'N': "cubara:iron_nugget",  'T': "cubara:torch"},      output: (item: "cubara:lantern", count: 1))
+// In WATER_FLOW.md's step B1.
+Recipe(name: "cubara:bucket",        pattern: ["C C", " C "],        key: {'C': "cubara:copper_ingot"},                           output: (item: "cubara:bucket",  count: 1))
+```
+
+`assets/smelting/`, eight new files. `at` is new and says which furnace; a file without it means the furnace, so today's `iron_ingot.ron` stands as it is:
+
+```ron
+SmeltRecipe(name: "cubara:steel_ingot", input: "cubara:iron_block", output: (item: "cubara:steel_ingot", count: 1), ticks: 1600, at: BlastFurnace)
+SmeltRecipe(name: "cubara:stone",       input: "cubara:cobble",     output: (item: "cubara:stone",       count: 1), ticks: 200)
+// {r}: copper, iron, gold.  The first line for copper and gold, the second for all three.
+SmeltRecipe(name: "cubara:{r}_ingot",       input: "cubara:raw_{r}", output: (item: "cubara:{r}_ingot", count: 1), ticks: 200)
+SmeltRecipe(name: "cubara:{r}_ingot_blast", input: "cubara:raw_{r}", output: (item: "cubara:{r}_ingot", count: 1), ticks: 100, at: BlastFurnace)
+```
+
+And how a tool, a piece of a suit and the blast furnace look in `assets/items/` and `assets/blocks/`:
+
+```ron
+ItemDef(name: "cubara:steel_pick",  max_stack: 1, durability: Some(2250), tool: Some(Pick), tier: 4, speed: Some(8), rarity: Uncommon)
+ItemDef(name: "cubara:steel_boots", max_stack: 1, durability: Some(1755), armour: Some((place: Feet, points: 2, colour: (96, 108, 124))), rarity: Uncommon)
+Material(name: "cubara:blast_furnace", solid: true, faces: Sided(top: "blast_furnace_top", side: "blast_furnace_side", bottom: "blast_furnace_top"),
+         shapes: [Full], hardness: Some(135), tool: Some(Pick), interact: BlastFurnace)
+```
+
+`BIOMES.md` step 5 brings the group `cubara:planks`. From then on the wooden tools and the chest name the group, and take every tree's planks.
+
+## 9. Copper, iron or steel, recipe by recipe
+
+What the classic game makes of iron, of copper, and of quartz or gold where those have another job here. Amounts stay that game's; the metal is what is settled. **Bold**: another metal than there.
+
+| Thing | There | Here | Why | When |
+|---|---|---|---|---|
+| Pick, axe, shovel | iron | **steel** | cuts | steps 2, 5, 6 |
+| Sword and spear; hoe | iron | **steel** | cuts | the first enemies; crops |
+| Helmet, chestplate, leggings, boots | iron | **steel** | stops a blow | step 4 |
+| Bucket | iron | **copper** | touches water | `WATER_FLOW.md` B1 |
+| Cauldron | iron | **copper** | holds water: a copper kettle | with magic |
+| Shears, saddle | iron | **copper** | light, and wanted early | with wool; with animals to ride |
+| Rail, powered, detector and activator rail | iron, gold | **copper with the power ore** | the owner's | automation |
+| Hopper, piston, crafter | iron | **copper** | parts of a machine | automation |
+| Comparator, observer, daylight sensor | quartz | **copper** | carry a signal; quartz is a stone to build with | automation |
+| Clock; light pressure plate | gold | **copper** | tick and signal; gold is for magic | step 7; automation |
+| Blast furnace; block and nugget of iron | iron | iron | heavy, holds heat | steps 2 and 8 |
+| Compass; lodestone | iron | iron | magnetic | step 7; later |
+| Lantern | iron | iron | holds | step 8 |
+| Bars, chain, door, trapdoor | iron | iron | hold and shut | when a block can have another shape than a cube |
+| Anvil | iron | iron | heavy; steel would cost 279 iron | with repair and magic |
+| Minecart, heavy pressure plate | iron | iron | heavy | automation |
+| Shield, crossbow; flint and steel | iron | iron | hold; strike a spark | the first enemies; fire |
+| Copper's tools, suit and block | copper | copper | | step 5 |
+| Brush, lightning rod, spyglass; copper's chest, torch, lantern, lamp, doors, bars, chain, grate, cut blocks, the golem that sorts | copper | copper | | each with what it needs: weather, shapes, automation |
+
+## 10. Later, each with its own design
+
+Only what the ore is for, so that its place is kept. No rules here.
+
+| | The ore | What is kept for it now |
+|---|---|---|
+| Automation | copper and the power ore: rails of the two, and whatever moves, counts or carries a signal | four dust an ore, and the list of §9 |
+| Magic | gold: potions and enchanting; diamond for enchanting | a tool and a piece of a suit are one item each with a state of its own, and one suit is enough (§4.4) |
+| Trade | emerald: money, rare | nothing asks for an emerald but its own block |
+| The nether | diamond: the gate | tier 5: no block asks for it yet |
+| The world after the end | an ore of its own, found only there, and tools above diamond's | tiers 6 and up; nothing here says how many worlds there are |
+| Quartz | none: a building block | no recipe here asks for it |
