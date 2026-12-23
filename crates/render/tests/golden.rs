@@ -3842,6 +3842,7 @@ fn far_shading_is_the_face_reference() {
                 open,
                 trees: 0,
                 water: false,
+                rock: 0,
             },
             FarDir::PosX | FarDir::NegX => FarFace {
                 dir,
@@ -3856,6 +3857,7 @@ fn far_shading_is_the_face_reference() {
                 open,
                 trees: 0,
                 water: false,
+                rock: 0,
             },
             FarDir::PosZ | FarDir::NegZ => FarFace {
                 dir,
@@ -3870,6 +3872,7 @@ fn far_shading_is_the_face_reference() {
                 open,
                 trees: 0,
                 water: false,
+                rock: 0,
             },
         };
         let patch = FarPatch {
@@ -3955,6 +3958,7 @@ fn a_far_runs_padding_draws_nothing() {
         open: 255,
         trees: 0,
         water: false,
+        rock: 0,
     };
     // One face in a corner; and fifteen that cover the middle, a hundred
     // kilometres away.
@@ -4033,6 +4037,7 @@ fn the_far_ground_under_water_ends_in_the_haze_colour() {
         open: 255,
         trees: 0,
         water: false,
+        rock: 0,
     };
     let faces = [face];
     let patches = [FarPatch {
@@ -4113,6 +4118,7 @@ fn far_faces_are_hazed_by_distance() {
         open: 255,
         trees: 0,
         water: false,
+        rock: 0,
     };
     let patch = FarPatch {
         origin: [0, 0],
