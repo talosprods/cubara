@@ -29,6 +29,7 @@
 
 use crate::far_trees::FarTree;
 use crate::worldgen::map::maps::lod_level;
+use crate::worldgen::map::rock::Stack;
 use crate::{TerrainBlocks, WorldGen};
 
 /// Quads along one side of a patch.
@@ -441,6 +442,11 @@ pub struct PatchHeights {
     pub water: Vec<i32>,
     /// The patch as blocks: what [`mesh`] makes of `tops` and `water`.
     pub faces: Vec<Face>,
+    /// The canyons' rock, whose layers colour the patch's stone where a canyon
+    /// lifts the land ([`QuadGround::rock`]); `None` in a world without
+    /// canyons. Kept for [`mesh_of`](Self::mesh_of): a patch standing in is
+    /// meshed again.
+    rock: Option<std::sync::Arc<crate::worldgen::canyon::walls::Climb>>,
     /// **Where every quad stands while the patch stands in for something
     /// finer** ([`quad_envelope`]), in whole blocks like `tops`, row by row,
     /// [`PATCH_QUADS`] on a side -- the patch's own quads only: a
@@ -668,6 +674,12 @@ pub struct QuadGround {
     /// far terrain tints a top by where its trees are no longer drawn one by
     /// one (issue #433 item 1). 0 in a world without trees.
     pub trees: u8,
+    /// **The tilt of a giant canyon's rock under the quad**, 1/256 block
+    /// (`docs/PHASE3_ARCHITECTURE.md` §12.21.9; `WorldGen::rock_tilt` at the
+    /// quad's middle column): where a canyon lifts the land the quad's stone
+    /// is the rock of its layers' colours, and [`mesh_rock`] cuts its walls
+    /// at the bands' edges. `None` where no canyon lifts it: stone.
+    pub rock: Option<i32>,
 }
 
 impl QuadGround {
@@ -679,6 +691,7 @@ impl QuadGround {
         sides: [[255, 0]; 4],
         side_open: [255; 4],
         trees: 0,
+        rock: None,
     };
 
     /// What a wet quad shows ([`standing`]): none of its ground is drawn.
@@ -690,6 +703,7 @@ impl QuadGround {
         sides: [[0, 0]; 4],
         side_open: [255; 4],
         trees: 0,
+        rock: None,
     };
 
     /// **The one place a face's material and occlusion are decided**, on
@@ -757,12 +771,16 @@ impl QuadGround {
                 _ => fallback,
             }
         });
+        let half = (q / 2) as i32;
         QuadGround {
             top: wears,
             top_open: unit(faces.top_open),
             sides,
             side_open: faces.side_open.map(unit),
             trees: unit(trees),
+            rock: gen
+                .rock_tilt(x0 as i32 + half, z0 as i32 + half)
+                .map(|tilt| tilt as i32),
         }
     }
 }
@@ -920,8 +938,9 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
         faces: Vec::new(),
         envelope: Vec::new(),
         trees: Vec::new(),
+        rock: gen.rock().cloned(),
     };
-    patch.faces = mesh(key, &patch.tops, &patch.water, &patch.ground);
+    patch.faces = patch.mesh_of(&patch.tops);
     if let Some(t) = trees.filter(|t| key.level <= t.up_to_level) {
         patch.trees = crate::far_trees::patch_trees(gen, key, &patch.tops, t.blocks);
     }
@@ -1118,6 +1137,13 @@ pub struct Face {
     /// drawn standing in it by the voxels, and tints the far water as it
     /// would the ground (`a_fading_wood_keeps_its_colour_out_to_20_km`).
     pub water: bool,
+    /// **The colour of the face's stone** (§12.21.9): 0 for plain stone, else
+    /// one more than the index into `cubara_voxel::rock::PALETTE` of the
+    /// canyon's rock the face shows -- the layer of its top block for a top,
+    /// and for a wall the one layer it lies in ([`mesh_rock`] cuts a wall at
+    /// the bands' edges). Always 0 for a face that shows no stone, and for
+    /// water.
+    pub rock: u8,
 }
 
 impl Face {
@@ -1227,6 +1253,67 @@ fn same_cell(key: PatchKey, patch: i32, k: usize) -> bool {
 /// Deterministic: the faces come out tops first, then the walls facing along
 /// x line by line, then those along z.
 pub fn mesh(key: PatchKey, tops: &[i32], water: &[i32], ground: &[QuadGround]) -> Vec<Face> {
+    mesh_rock(key, tops, water, ground, None)
+}
+
+/// The colour code ([`Face::rock`]) of the block at `y` in rock of tilt
+/// `tilt`, and the lowest block of its layer (never above `y`): one band of
+/// a wall, from its top block down.
+fn rock_band(stack: &Stack, tilt: i32, y: i32) -> (u8, i32) {
+    use crate::worldgen::rock_height;
+    let tilt = i64::from(tilt);
+    let (from, _, colour) = stack.band_at(rock_height(y) - tilt);
+    // The lowest block whose middle is in the layer: its `rock_height` is at
+    // least `from + tilt`.
+    let lowest = i64::from(crate::SEA_LEVEL) + (from + tilt - 128 + 255).div_euclid(256);
+    (colour as u8 + 1, lowest.min(i64::from(y)) as i32)
+}
+
+/// **The most faces one patch has.** A mesh without rock has at most 3,136: a
+/// top a quad, and a wall on every quad line beside every quad, both ways. A
+/// canyon's rock cuts a wall at its bands' edges ([`mesh_rock`]), so a patch
+/// over one has more; [`mesh_rock`] keeps it under this. Chosen, not derived:
+/// twice what the walls of the test canyons reach
+/// (`canyon::tests_far::a_canyons_patches_have_room_for_their_faces`), and the
+/// renderer's `FAR_MAX_FACES`.
+pub const PATCH_MAX_FACES: usize = 16_384;
+
+/// [`mesh`] in a world with the giant canyons' rock (§12.21.9): `rock` is
+/// the stack whose layers colour it. Where a quad lies on land a canyon lifts
+/// ([`QuadGround::rock`]) and shows stone, **a top wears its top block's
+/// colour, and a wall is cut at the bands' edges** into one face a band,
+/// each in that band's colour -- those level 0's blocks show there, at
+/// the quad's own tilt. Only the lowest of a cut wall's faces keeps
+/// `border`: the skirt hangs from the wall's foot. With `rock` `None`, or
+/// where no quad has rock, the faces are [`mesh`]'s to the bit.
+///
+/// **Never more than [`PATCH_MAX_FACES`]**: a patch whose cut walls would go
+/// over it draws each wall whole, in the colour of its top block. No land of
+/// the game comes near that; without the rule such a patch could not be drawn
+/// at all.
+pub fn mesh_rock(
+    key: PatchKey,
+    tops: &[i32],
+    water: &[i32],
+    ground: &[QuadGround],
+    rock: Option<&Stack>,
+) -> Vec<Face> {
+    let faces = mesh_walls(key, tops, water, ground, rock, true);
+    if faces.len() <= PATCH_MAX_FACES {
+        return faces;
+    }
+    mesh_walls(key, tops, water, ground, rock, false)
+}
+
+/// [`mesh_rock`], its walls of rock cut at the bands' edges (`cut`) or whole.
+fn mesh_walls(
+    key: PatchKey,
+    tops: &[i32],
+    water: &[i32],
+    ground: &[QuadGround],
+    rock: Option<&Stack>,
+    cut: bool,
+) -> Vec<Face> {
     assert_eq!(tops.len(), TOPS_SIDE * TOPS_SIDE, "a patch's tops");
     assert_eq!(water.len(), TOPS_SIDE * TOPS_SIDE, "a patch's water tops");
     assert_eq!(ground.len(), PATCH_QUADS * PATCH_QUADS, "a patch's ground");
@@ -1251,6 +1338,18 @@ pub fn mesh(key: PatchKey, tops: &[i32], water: &[i32], ground: &[QuadGround]) -
     };
     let groups = merge_groups(key);
     let mut faces = Vec::new();
+    // The rock a quad's stone is, if it shows any in the share `mix` and
+    // lies on a canyon's land: the stack and the quad's tilt.
+    let rock_of = |g: &QuadGround, mix: [u8; 2]| {
+        let stone = mix[0] as u32 + (mix[1] as u32) < 255;
+        rock.zip(g.rock).filter(|_| stone)
+    };
+    // What a quad's top shows of the rock: its top block's colour.
+    let top_rock = |i: usize, j: usize| {
+        let g = shows(i, j);
+        let (top, _) = stand(i as i32, j as i32);
+        rock_of(&g, g.top).map_or(0, |(stack, tilt)| rock_band(stack, tilt, top - 1).0)
+    };
 
     // Tops: the widest run of equal quads along x, then as many equal rows
     // of it along z as there are.
@@ -1262,6 +1361,7 @@ pub fn mesh(key: PatchKey, tops: &[i32], water: &[i32], ground: &[QuadGround]) -
             && ga.top == gb.top
             && ga.top_open == gb.top_open
             && ga.trees == gb.trees
+            && top_rock(a % N, a / N) == top_rock(b % N, b / N)
             && stand((a % N) as i32, (a / N) as i32) == stand((b % N) as i32, (b / N) as i32)
     };
     for j in 0..N {
@@ -1298,6 +1398,7 @@ pub fn mesh(key: PatchKey, tops: &[i32], water: &[i32], ground: &[QuadGround]) -
                 open: shown.top_open,
                 trees: shown.trees,
                 water,
+                rock: top_rock(i, j),
             });
         }
     }
@@ -1321,7 +1422,10 @@ pub fn mesh(key: PatchKey, tops: &[i32], water: &[i32], ground: &[QuadGround]) -
                 shows(k, across)
             };
             let d = dir as usize - 1;
-            (g.sides[d], g.side_open[d])
+            // The tilt only where the wall shows rock: two walls that show
+            // none merge as they did.
+            let tilt = rock_of(&g, g.sides[d]).map(|(_, tilt)| tilt);
+            (g.sides[d], g.side_open[d], tilt)
         };
         for line in 0..=N as i32 {
             // The wall on this line beside quad `k` of the run, if any:
@@ -1368,14 +1472,14 @@ pub fn mesh(key: PatchKey, tops: &[i32], water: &[i32], ground: &[QuadGround]) -
                 while end < N && same_cell(key, patch_run, end - 1) && wall(end) == Some(this) {
                     end += 1;
                 }
-                let (dir, top, rise, border, water, (mix, open)) = this;
+                let (dir, top, rise, border, water, (mix, open, tilt)) = this;
                 let (line, k0, k1) = (line as u8, k as u8, end as u8);
                 let (i0, j0, i1, j1) = if along_x {
                     (line, k0, line, k1)
                 } else {
                     (k0, line, k1, line)
                 };
-                faces.push(Face {
+                let face = |top: i32, rise: u32, border: bool, rock: u8| Face {
                     dir,
                     i0,
                     j0,
@@ -1388,7 +1492,37 @@ pub fn mesh(key: PatchKey, tops: &[i32], water: &[i32], ground: &[QuadGround]) -
                     open,
                     trees: 0,
                     water,
-                });
+                    rock,
+                };
+                match rock.zip(tilt).filter(|_| !water) {
+                    // A border's wall with no rise is there for its skirt
+                    // alone: the layer of the block under its foot. One that
+                    // is not cut wears its top block's.
+                    Some((stack, tilt)) if rise == 0 || !cut => {
+                        faces.push(face(top, rise, border, rock_band(stack, tilt, top - 1).0));
+                    }
+                    // Rock: one face a layer, from the top down.
+                    Some((stack, tilt)) => {
+                        let foot = top - rise as i32;
+                        let mut y = top - 1;
+                        loop {
+                            let (colour, lowest) = rock_band(stack, tilt, y);
+                            let lowest = lowest.max(foot);
+                            let last = lowest == foot;
+                            faces.push(face(
+                                y + 1,
+                                (y + 1 - lowest) as u32,
+                                border && last,
+                                colour,
+                            ));
+                            if last {
+                                break;
+                            }
+                            y = lowest - 1;
+                        }
+                    }
+                    None => faces.push(face(top, rise, border, 0)),
+                }
                 k = end;
             }
         }
@@ -1454,7 +1588,14 @@ impl PatchHeights {
                 }
             }
         }
-        mesh(self.key, &tops, &self.water, &self.ground)
+        self.mesh_of(&tops)
+    }
+
+    /// [`mesh_rock`] of this patch standing on `tops`: its own water, ground
+    /// and rock.
+    pub fn mesh_of(&self, tops: &[i32]) -> Vec<Face> {
+        let rock = self.rock.as_ref().map(|rock| rock.stack());
+        mesh_rock(self.key, tops, &self.water, &self.ground, rock)
     }
 
     /// [`skirt`](Self::skirt) in whole blocks, rounded up: how far a wall on
@@ -3216,6 +3357,181 @@ mod block_tests {
         [QuadGround::PLAIN; PATCH_QUADS * PATCH_QUADS];
 
     /// A patch's tops, apron and all, from a function of the quad.
+    /// **No patch has more faces than [`PATCH_MAX_FACES`]**, whatever its
+    /// land: towers of 3,000 blocks on every second quad, all bare rock, whose
+    /// cut walls go far over it, come out whole -- a top a quad and a wall a
+    /// line, in the colours of their top blocks, every wall its full height.
+    #[test]
+    fn a_patch_of_towers_draws_its_walls_whole() {
+        let key = PatchKey {
+            level: 0,
+            x: 0,
+            z: 0,
+        };
+        let stack = Stack::new(4000, false);
+        let tops: Vec<i32> = (0..TOPS_SIDE * TOPS_SIDE)
+            .map(|at| {
+                if (at % TOPS_SIDE + at / TOPS_SIDE) % 2 == 0 {
+                    3_000
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let bare = QuadGround {
+            top: [0, 0],
+            sides: [[0, 0]; 4],
+            rock: Some(0),
+            ..QuadGround::WATER
+        };
+        let ground = vec![bare; PATCH_QUADS * PATCH_QUADS];
+        let cut = mesh_walls(key, &tops, &NO_WATER, &ground, Some(&stack), true);
+        assert!(
+            cut.len() > PATCH_MAX_FACES,
+            "{} faces are no test",
+            cut.len()
+        );
+        let faces = mesh_rock(key, &tops, &NO_WATER, &ground, Some(&stack));
+        assert_eq!(
+            faces.len(),
+            PATCH_QUADS * PATCH_QUADS + 2 * (PATCH_QUADS + 1) * PATCH_QUADS
+        );
+        for f in &faces {
+            assert_eq!(f.rock, rock_band(&stack, 0, f.top - 1).0, "{f:?}");
+            assert!(f.rise == 0 || f.rise == 3_000, "{f:?}");
+        }
+        // The walls of both cover the same height.
+        let height = |faces: &[Face]| faces.iter().map(|f| u64::from(f.rise)).sum::<u64>();
+        assert_eq!(height(&faces), height(&cut));
+    }
+
+    /// **A wall of a canyon's rock is one face a band, in that band's
+    /// colour** (§12.21.9): every block of a 200-block cliff is covered by
+    /// exactly one face, which wears the colour level 0's block wears there
+    /// at the quad's own tilt; the faces of a wall are as many as the layers
+    /// it crosses; a top wears its top block's colour; and of a cut wall on
+    /// the patch's edge only the lowest face keeps the skirt. Two rows of
+    /// another tilt are cut at other heights.
+    #[test]
+    fn a_wall_of_rock_is_cut_at_its_layers_edges() {
+        use crate::worldgen::rock_height;
+        const N: i32 = PATCH_QUADS as i32;
+        let stack = Stack::new(4000, false);
+        let key = PatchKey::new(5, 0, 0);
+        // Bare rock: a cliff of 200 along quad line 16, and land outside the
+        // patch's west edge 50 below it. The rows from 16 on tilt otherwise.
+        let tilt_of = |j: i32| if j < 16 { 900 } else { -2_700 };
+        let ground: Vec<QuadGround> = (0..N * N)
+            .map(|at| QuadGround {
+                top: [0, 0],
+                sides: [[0, 0]; 4],
+                rock: Some(tilt_of(at / N)),
+                ..QuadGround::PLAIN
+            })
+            .collect();
+        let tops = tops_from(|i, _| match i {
+            i if i < 0 => 10,
+            i if i < 16 => 60,
+            _ => 260,
+        });
+        let wears =
+            |j: i32, y: i32| stack.colour_at(rock_height(y) - i64::from(tilt_of(j))) as u8 + 1;
+        let faces = mesh_rock(key, &tops, &NO_WATER, &ground, Some(&stack));
+        let on = |line: u8, j: i32| {
+            faces
+                .iter()
+                .filter(move |f| {
+                    f.dir == FaceDir::NegX
+                        && f.i0 == line
+                        && i32::from(f.j0) <= j
+                        && j < i32::from(f.j1)
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut cuts = Vec::new();
+        for j in [5, 20] {
+            for (line, foot, top) in [(16u8, 60, 260), (0, 10, 60)] {
+                let wall = on(line, j);
+                for y in foot..top {
+                    let over: Vec<_> = wall
+                        .iter()
+                        .filter(|f| f.top - f.rise as i32 <= y && y < f.top)
+                        .collect();
+                    assert_eq!(over.len(), 1, "row {j}, line {line}, block {y}: {over:?}");
+                    assert_eq!(over[0].rock, wears(j, y), "row {j}, line {line}, block {y}");
+                }
+                assert!(wall.iter().all(|f| f.rise > 0 && f.top <= top));
+                // As many faces as layers: a new one where the layer changes.
+                let layers = 1
+                    + (foot + 1..top)
+                        .filter(|&y| {
+                            let w = |y: i32| rock_height(y) - i64::from(tilt_of(j));
+                            stack.band_at(w(y)).0 != stack.band_at(w(y - 1)).0
+                        })
+                        .count();
+                assert_eq!(wall.len(), layers, "row {j}, line {line}");
+                // The skirt hangs from the foot alone, on the edge alone.
+                let skirts: Vec<_> = wall.iter().filter(|f| f.border).collect();
+                if line == 0 {
+                    assert_eq!(skirts.len(), 1);
+                    assert_eq!(skirts[0].top - skirts[0].rise as i32, foot);
+                } else {
+                    assert!(skirts.is_empty());
+                    cuts.push(wall.iter().map(|f| f.top).collect::<Vec<_>>());
+                }
+            }
+        }
+        assert!(
+            cuts[0].len() >= 3,
+            "a cliff of 200 in {} layers",
+            cuts[0].len()
+        );
+        assert_ne!(cuts[0], cuts[1], "another tilt, the same cuts");
+        // A top wears its top block's colour; a wall on the edge with no rise
+        // the layer under its foot.
+        for f in &faces {
+            let j = i32::from(f.j0);
+            if f.dir == FaceDir::Top {
+                assert_eq!(f.rock, wears(j, f.top - 1), "{f:?}");
+            } else if f.rise == 0 {
+                assert!(f.border);
+                assert_eq!(f.rock, wears(j, f.top - 1), "{f:?}");
+            }
+        }
+        // Nothing is lost in the cut, and without the rock the mesh is the
+        // plain one: no stack, no quad of rock, or no stone to show.
+        let plain = mesh(key, &tops, &NO_WATER, &ground);
+        let area = |faces: &[Face]| -> u32 {
+            faces
+                .iter()
+                .filter(|f| f.dir != FaceDir::Top)
+                .map(|f| f.rise * u32::from((f.i1 - f.i0).max(f.j1 - f.j0)))
+                .sum()
+        };
+        assert_eq!(area(&faces), area(&plain));
+        assert!(faces.len() > plain.len());
+        assert!(plain.iter().all(|f| f.rock == 0));
+        let no_rock: Vec<QuadGround> = ground
+            .iter()
+            .map(|g| QuadGround { rock: None, ..*g })
+            .collect();
+        assert_eq!(
+            mesh_rock(key, &tops, &NO_WATER, &no_rock, Some(&stack)),
+            plain
+        );
+        let grass: Vec<QuadGround> = ground
+            .iter()
+            .map(|g| QuadGround {
+                rock: g.rock,
+                ..QuadGround::PLAIN
+            })
+            .collect();
+        assert_eq!(
+            mesh_rock(key, &tops, &NO_WATER, &grass, Some(&stack)),
+            mesh(key, &tops, &NO_WATER, &grass)
+        );
+    }
+
     fn tops_from(f: impl Fn(i32, i32) -> i32) -> Vec<i32> {
         let mut tops = Vec::with_capacity(TOPS_SIDE * TOPS_SIDE);
         for j in -1..=PATCH_QUADS as i32 {
@@ -3413,6 +3729,7 @@ mod block_tests {
             grass: BlockId(1),
             soil: BlockId(2),
             stone: BlockId(3),
+            rock: TerrainBlocks::plain_rock(BlockId(3)),
             water: cubara_voxel::BlockId(u16::MAX),
         };
         let (step, v) = (8, 4);
@@ -3771,6 +4088,7 @@ mod block_tests {
                 open: 255,
                 trees: 0,
                 water: false,
+                rock: 0,
             }),
             "{flat:?}"
         );
@@ -3801,6 +4119,7 @@ mod block_tests {
             open: 255,
             trees: 0,
             water: false,
+            rock: 0,
         };
         assert_eq!(inner, vec![wall(0, 16), wall(16, 32)]);
         // Each of the two cells it crosses: the inside in two, and its two
@@ -3968,27 +4287,46 @@ mod block_tests {
                 let inside = if line == 0 { 0 } else { N - 1 };
                 let outside = if line == 0 { -1 } else { N * q };
                 for k in 0..N {
-                    let wall = p
+                    // One face, or in a canyon's rock one a band, from the
+                    // top down; only the lowest is the edge's and hangs a skirt.
+                    let mut wall: Vec<&Face> = p
                         .faces
                         .iter()
-                        .find(|f| {
-                            f.border && f.dir == dir && {
-                                let (at, run) = if along_x {
-                                    (f.i0, f.j0..f.j1)
-                                } else {
-                                    (f.j0, f.i0..f.i1)
-                                };
-                                at == line && run.contains(&(k as u8))
-                            }
+                        .filter(|f| {
+                            let (at, run) = if along_x {
+                                (f.i0, f.j0..f.j1)
+                            } else {
+                                (f.j0, f.i0..f.i1)
+                            };
+                            f.dir == dir && at == line && run.contains(&(k as u8))
                         })
-                        .unwrap_or_else(|| panic!("{:?}: no wall on edge {dir:?} at {k}", p.key));
+                        .collect();
+                    wall.sort_by_key(|f| -f.top);
+                    let (Some(highest), Some(lowest)) = (wall.first(), wall.last()) else {
+                        panic!("{:?}: no wall on edge {dir:?} at {k}", p.key);
+                    };
+                    for w in wall.windows(2) {
+                        let under = w[0].top - w[0].rise as i32;
+                        assert_eq!(
+                            (w[1].top, w[0].border),
+                            (under, false),
+                            "{:?}: {w:?}",
+                            p.key
+                        );
+                    }
+                    assert!(lowest.border, "{:?}: {lowest:?}", p.key);
                     let (mine, wet) = if along_x {
                         p.stands(inside as i32, k as i32)
                     } else {
                         p.stands(k as i32, inside as i32)
                     };
-                    assert_eq!((wall.top, wall.water), (mine, wet), "{:?}: {wall:?}", p.key);
-                    let foot = wall.bottom(skirt_of(p));
+                    assert_eq!(
+                        (highest.top, highest.water),
+                        (mine, wet),
+                        "{:?}: {wall:?}",
+                        p.key
+                    );
+                    let foot = lowest.bottom(skirt_of(p));
                     // Along this quad's edge, every neighbour beyond it.
                     let mut s = 0;
                     while s < q {
@@ -4427,6 +4765,7 @@ mod water_tests {
             sides: [[150, 40]; 4],
             side_open: [120; 4],
             trees: 77,
+            rock: None,
         };
         // Wooded ground west of quad line 16, bare ground east of it; a lake
         // at 20 over both, with one island at (20, 20).
@@ -4736,6 +5075,7 @@ mod join_tests {
             grass: BlockId(1),
             soil: BlockId(2),
             stone: BlockId(3),
+            rock: TerrainBlocks::plain_rock(BlockId(3)),
             water: BlockId(u16::MAX),
         };
         // The box is 63 chunks to the low side of the eye's chunk

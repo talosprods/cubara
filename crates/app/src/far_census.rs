@@ -695,7 +695,7 @@ fn far_census_water() {
                 .map(|p| {
                     let mut p = p.clone();
                     p.water.fill(far::DRY);
-                    p.faces = far::mesh(p.key, &p.tops, &p.water, &p.ground);
+                    p.faces = p.mesh_of(&p.tops);
                     p
                 })
                 .collect();

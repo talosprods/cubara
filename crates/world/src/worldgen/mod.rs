@@ -67,6 +67,13 @@ pub struct TerrainBlocks {
     /// first match winning. Empty when no ore data was supplied -- a world of
     /// plain stone, which every test that predates block 2.3b still expects.
     pub ores: OreSet,
+    /// **The rock of a giant canyon** (`docs/PHASE3_ARCHITECTURE.md`
+    /// §12.21.9): stone in other colours, one block for each colour of
+    /// `cubara_voxel::rock::PALETTE`. Where a canyon lifts the land, stone is
+    /// the block of its band's colour ([`WorldGen::stone_at`]); everywhere
+    /// else, and in a world without canyons, none of these is ever placed.
+    /// [`plain_rock`](Self::plain_rock) for a world whose rock is all stone.
+    pub rock: [BlockId; cubara_voxel::rock::COLOURS],
 }
 
 impl TerrainBlocks {
@@ -88,7 +95,19 @@ impl TerrainBlocks {
             soil: id("cubara:soil"),
             stone: id("cubara:stone"),
             water: id("cubara:water"),
+            // A registry without the rock's blocks (a test's, of a few
+            // materials) has plain stone in their place: a canyon's wall is
+            // stone there. The game's own has all eight
+            // (`the_real_assets_define_every_colour_of_the_rock`).
+            rock: cubara_voxel::rock::PALETTE
+                .map(|colour| registry.id_of(colour.block).unwrap_or(id("cubara:stone"))),
         }
+    }
+
+    /// Rock that is `stone` in every colour: for a set of blocks made without
+    /// the registry (a test's), in which a canyon's wall is plain stone.
+    pub const fn plain_rock(stone: BlockId) -> [BlockId; cubara_voxel::rock::COLOURS] {
+        [stone; cubara_voxel::rock::COLOURS]
     }
 
     /// Whether `block` is solid: anything but air and water.
@@ -779,7 +798,10 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 /// **6** (block 3.4, issue #354): the ground climbs from the river lines, a
 /// channel is cut in it with the river's water in it, and no cave opens under
 /// or beside a river.
-pub const WORLDGEN_VERSION: u32 = 6;
+///
+/// **7** (block 3.3, issue #348): the giant canyons. The land round a chosen
+/// river is lifted and cut by walls of rock, in its layers' colours.
+pub const WORLDGEN_VERSION: u32 = 7;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
 /// ([`WorldGen::cell_top`]; issue #423). **A measurement switch, not a
@@ -844,6 +866,9 @@ pub struct WorldGen {
     /// Set with `tile` or `lod` when the maps have the giant canyons (§12.21):
     /// what the job's area reads of them, the winners found once.
     canyon: Option<std::sync::Arc<canyon::ground::Patch>>,
+    /// The canyons' rock (§12.21.9): the stack whose layers colour their
+    /// walls. `None` in a world without canyons, where rock is stone.
+    rock: Option<std::sync::Arc<canyon::walls::Climb>>,
     /// Set by [`remembering`](Self::remembering): the columns of the tile's
     /// area that were asked for.
     columns: Option<std::sync::Arc<columns::Columns>>,
@@ -910,6 +935,13 @@ impl Eq for WorldGen {}
 /// and 600 blocks of ground within reach of the start `world_spawn` picks.
 pub const CONTINENT_SEED_MIX: u64 = 0x4fa9_fa73_2485_1729;
 
+/// The height the rock of the block at `y` is read at, 1/256 block above the
+/// sea: the block's middle (§12.21.9).
+#[inline]
+pub(crate) fn rock_height(y: i32) -> i64 {
+    i64::from(y - SEA_LEVEL) * 256 + 128
+}
+
 /// The seed the maps of a world with this `seed` are made from.
 pub const fn maps_seed(seed: u64) -> u64 {
     seed ^ CONTINENT_SEED_MIX
@@ -917,7 +949,7 @@ pub const fn maps_seed(seed: u64) -> u64 {
 
 impl WorldGen {
     pub fn new(seed: u64) -> Self {
-        Self::with_maps(seed, map::maps::Maps::new(maps_seed(seed)))
+        Self::with_maps(seed, map::maps::Maps::with_canyons(maps_seed(seed)))
     }
 
     /// This seed's generator over `maps` made by someone else: **one set of
@@ -926,6 +958,7 @@ impl WorldGen {
     /// kept once. `maps` must be the maps of `seed` (`maps_seed(seed)`).
     pub fn with_maps(seed: u64, maps: std::sync::Arc<map::maps::Maps>) -> Self {
         debug_assert_eq!(maps.seed(), maps_seed(seed), "the maps of another seed");
+        let rock = maps.canyon_rock();
         Self {
             seed,
             maps,
@@ -934,6 +967,7 @@ impl WorldGen {
             rivers: None,
             scratch: Default::default(),
             canyon: None,
+            rock,
             columns: None,
             #[cfg(feature = "test-land")]
             test_land: false,
@@ -1051,6 +1085,7 @@ impl WorldGen {
             canyon: self
                 .maps
                 .canyon_patch(min, max, map::maps::reads_walls(q), f64::from(q) / 2.0),
+            rock: self.rock.clone(),
             columns: None,
             #[cfg(feature = "test-land")]
             test_land: false,
@@ -1109,6 +1144,7 @@ impl WorldGen {
             rivers: Some(std::sync::Arc::new(rivers)),
             scratch: self.scratch.clone(),
             canyon: self.maps.canyon_patch(min, max, true, 0.0),
+            rock: self.rock.clone(),
             columns: None,
             #[cfg(feature = "test-land")]
             test_land: false,
@@ -2924,8 +2960,51 @@ impl WorldGen {
         match self.layer_at(surface, cover, wet, y) {
             GroundLayer::Surface => blocks.grass,
             GroundLayer::Soil => blocks.soil,
-            GroundLayer::Stone => self.ore_or(x, y, z, blocks.stone, blocks.ores),
+            GroundLayer::Stone => self.ore_or(x, y, z, self.stone_at(x, y, z, blocks), blocks.ores),
         }
+    }
+
+    /// **The stone of the block `(x, y, z)`** (§12.21.9): where a giant
+    /// canyon lifts the land, the rock of its band's colour -- stone in
+    /// another colour, the band read at the block's middle height under the
+    /// column's tilt, so a colour band is a cliff or a slope of the wall --
+    /// and plain stone everywhere else, and in a world without canyons. The
+    /// one place that says which block the rock is: every level of detail
+    /// reads it through [`material_at`](Self::material_at).
+    #[inline]
+    fn stone_at(&self, x: i32, y: i32, z: i32, blocks: TerrainBlocks) -> BlockId {
+        match self.rock_colour(x, y, z) {
+            Some(colour) => blocks.rock[colour],
+            None => blocks.stone,
+        }
+    }
+
+    /// The colour of the rock at the block `(x, y, z)`, an index into
+    /// `cubara_voxel::rock::PALETTE`; `None` where no canyon lifts the land.
+    #[inline]
+    pub fn rock_colour(&self, x: i32, y: i32, z: i32) -> Option<usize> {
+        let rock = self.rock.as_ref()?;
+        let tilt = self.rock_tilt(x, z)?;
+        Some(rock.stack().colour_at(rock_height(y) - tilt))
+    }
+
+    /// The tilt of a canyon's rock at a column, 1/256 block; `None` where no
+    /// canyon lifts the land. From the job's patch where it covers the
+    /// column, else for the column alone, as the ground is
+    /// ([`with_canyons`](Self::with_canyons)).
+    #[inline]
+    pub fn rock_tilt(&self, x: i32, z: i32) -> Option<i64> {
+        self.rock.as_ref()?;
+        match &self.canyon {
+            Some(p) if p.covers(x, z) => p.rock_tilt(x, z),
+            _ => self.maps.canyon_rock_tilt(x, z),
+        }
+    }
+
+    /// The canyons' rock, whose layers colour their walls; `None` in a world
+    /// without canyons.
+    pub(crate) fn rock(&self) -> Option<&std::sync::Arc<canyon::walls::Climb>> {
+        self.rock.as_ref()
     }
 
     /// The block at a world position given an already-known
@@ -3560,6 +3639,7 @@ pub(crate) mod tests {
             grass: BlockId(1),
             soil: BlockId(2),
             stone: BlockId(3),
+            rock: TerrainBlocks::plain_rock(BlockId(3)),
             water: cubara_voxel::BlockId(u16::MAX),
         }
     }
@@ -3817,6 +3897,7 @@ pub(crate) mod tests {
             grass: BlockId(1),
             soil: BlockId(2),
             stone: BlockId(3),
+            rock: TerrainBlocks::plain_rock(BlockId(3)),
             water: cubara_voxel::BlockId(u16::MAX),
         }
     }

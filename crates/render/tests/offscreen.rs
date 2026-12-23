@@ -526,6 +526,7 @@ fn rebase_cost_report() {
             open: 255,
             trees: 0,
             water: false,
+            rock: 0,
         })
         .collect();
     let mut far_patches = 0usize;

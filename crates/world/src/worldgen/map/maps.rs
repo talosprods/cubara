@@ -848,6 +848,27 @@ impl Maps {
         (g, crate::worldgen::Cover::Land)
     }
 
+    /// **The tilt of a canyon's rock at a column**, 1/256 block (§12.21.9),
+    /// for the column alone: `None` where no canyon lifts the land, and for
+    /// maps without canyons. What a job's patch answers for its own columns
+    /// (`canyon::ground::Patch::rock_tilt`).
+    pub fn canyon_rock_tilt(&self, x: i32, z: i32) -> Option<i64> {
+        self.canyons.as_ref()?;
+        let plan = self.canyon_cell_by(
+            i64::from(x).div_euclid(crate::worldgen::canyon::CELL),
+            i64::from(z).div_euclid(crate::worldgen::canyon::CELL),
+            false,
+        );
+        let k = plan.canyons.iter().position(|c| c.lift_at(x, z) != 0)?;
+        Some(self.canyon_walls_by(&plan, k, false).tilt(x, z))
+    }
+
+    /// **The canyons' rock**: the climb whose stack the walls climb and whose
+    /// layers colour them (§12.21.9). `None` for maps without canyons.
+    pub(crate) fn canyon_rock(&self) -> Option<std::sync::Arc<canyon_walls::Climb>> {
+        self.canyons.as_ref().map(|store| store.climb(self.seed))
+    }
+
     /// What a job over `[min, max]` (blocks, inclusive) reads of the canyons:
     /// with the walls for a tile's columns and the far quads of map level 3,
     /// these a line's term only where its canyon is at least `min_w` across
