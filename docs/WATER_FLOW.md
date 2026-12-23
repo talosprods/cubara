@@ -1215,10 +1215,10 @@ step's dependencies lie in its own stage before it, or in an earlier stage.
 
 | stage | steps, in order | what the player has at its end |
 |---|---|---|
-| 1 | L1, L2, L3, then L4 | rivers that visibly run: one sloping surface, streaks moving downstream |
+| 1 | L1, L2, L3, L4, then L5 | rivers that visibly run: one sloping surface, streaks moving downstream; breath and the walk read the drawn surface |
 | 2 | G0, S1, S2, then L6 | waterfalls: sheets of falling water with a white foot, a pale band from far |
 | 3 | S3, S4, S5, then L8 and B1 | water a player lets loose: it flows, is drawn as it flows, and he can carry it in a bucket |
-| 4 | L5, S6, S7, L7 | the breath and the walk by the drawn surface; gate item 4; water across a shard's edge; rivers and falls past the join |
+| 4 | S6, S7, L7 | gate item 4; water across a shard's edge; rivers and falls past the join |
 
 Within a stage, steps that do not depend on each other may be built at the same time on
 another machine (the table's last column); the stages say what is merged first.
@@ -1235,14 +1235,12 @@ Three notes on this order.
   sheet's edge and the scroll speeds (L-a, L-h). Each variant from the same eye at the
   same clock, the default beside it. The default stays unless the owner's word replaces
   it.
-- **L5 is in stage 4, and that leaves a gap to know about.** From L4 on, a river is
-  drawn at its `fill16`, while the simulation's "under water" still reads the cell
-  (7.1). Once swimming (#343) is merged, a player wading in a shallow river between L4
-  and L5 would lose breath with his head in the air. L5 depends on L4 alone, so it can
-  be built beside stages 2 and 3 on another machine; if #343 merges before L5, L5 moves
-  up to follow it at once.
+- - **L5 follows L4 at once, in stage 1.** From L4 on, a river is drawn at its `fill16`,
+  while the simulation's "under water" still reads the cell (7.1). Swimming (#343) is
+  already in main, so between L4 and L5 a player wading in a shallow river would lose
+  breath with his head in the air. L5 depends on L4 alone, so it closes stage 1.
 
-### 10.2 The steps
+# 10.2 The steps
 
 **G0. The generator makes falls** (#354 decision 5, with #353's `Drop` records).
 `crates/world/src/worldgen/hydro/`, `river_ground.rs`, `places.rs`. Where a river's
