@@ -7186,6 +7186,7 @@ down, how much land drains through it. Three things follow:
 - Maps are made in the background and never forced into one frame.
 - Rock lies in layers that may run diagonally, with ores per layer: following
   one layer gives one or two ores, digging straight gives a bit of everything.
+  *(2026-12-22: each ore has a layer of its own, §12.22.5.)*
 
 ### 12.3 Four maps, each made from the one above it
 
@@ -7606,19 +7607,18 @@ game uses them), #385, #351, #519, #361, #353, #354, then #355 and #356.
 
 ### 12.10 Open, and the owner's
 
-- How much of the world is sea (proposed: 45%), and how dense the rivers are.
+*Answered on 2026-12-21 and 22 (§12.22): the share of the sea and how dense the water is, which
+ores there are and in which rock, whether the rock may make this many cliffs, what a volcano
+is, and how common an inland sea is. Water that flows when somebody digs (block 3.2) he asked
+for on 2026-12-23.*
+
 - Where a world starts (proposed: on flat land, with the sea within a few km).
   On the default seed the origin is a mountain flank and the nearest sea is
   22.8 km away.
-- Which ores there are, and in which rock. Whether the rock layers (#519) may
-  make this many cliffs.
-- What a volcano is (#351: how large, how many, and whether its flanks are cut
-  by gullies, §12.4). How high the highest peaks may be.
-- How common an inland sea is (as built: about one per 1,100 km).
+- How large and how many volcanoes there are, and whether their flanks are cut by gullies
+  (#351, §12.4). How high the highest peaks may be.
 - How much of the land is cold or hot (as built: about 15% polar and 20%
   tropical, §12.16), and how strong the rain shadow is.
-- Whether water that flows when somebody digs (block 3.2) comes before or after
-  this (proposed: after).
 
 ### 12.11 Pinned by tests when it is built
 
@@ -9698,3 +9698,145 @@ the land gets the rock layers (yes). Settled on 2026-12-22: the walls are C, cli
 ledges at `s` 3 to 4 in both kinds, a ledge on every hard layer, `T / (s * H)` blocks wide. He
 asked for a combination of A and B, then approved C from the rim and the floor of the wide test
 canyon, beside A and B (12.21.2).
+
+### 12.22 What the owner decided on 21 and 22 December 2026
+
+His answers on the world, in his own words, with what follows for the land. Where an older
+line of this document says otherwise, this section holds. Where he named the classic voxel
+game, its name is left out of the quote. What he has not decided is in 12.22.9, as a question
+and not as a number. The sea, the water and the mountains are built in #569, the rock layers and
+their ores in #570.
+
+#### 12.22.1 Sea and water
+
+- **Open sea covers 25 to 30% of the world** (*"zou zeggen zon 25-30 procent echt open zee"*).
+  Built: 45%.
+- **Within three minutes of sailing you always see land**, a coast or an island: *"binnen 3
+  minuten varen, zie je altijd land. zo kan je wel het idee hebben van echt lost op zee zijn,
+  maar ben je nooit echt lang op zoek naar iets zonder een mogelijk doel te hebben."* Large
+  bare seas with nothing to do are what he wants to avoid.
+- **An island may lie in any water, and never blocks a river** (*"in elk stuk water kan weer
+  een eiland liggen, maar het kan geen rivier blokeren"*).
+- **The sea winds into the land**: *"zou het wel mooi vinden als de zee een beetje het land in
+  kronkelt, zoals bijvoorbeeld de middelandse zee en de noordzee. dat geeft juist variatie. dan
+  heb je die grote meren enzo ook niet per se nodig denk ik."* So gulfs, arms and shallow seas
+  deep inside the land, joined to the ocean. Inland seas stay as rare as they are, and giant
+  lakes are not needed.
+- **Inland water follows the humidity.** The dry end: *"af en toe een oase in de woestijn. of
+  een rivier zoals de nijl door een anders droog landschap. het mag best wel 10 kms zijn zonder
+  goed water soms."* The wet end: *"de max zon 30% water. anders wordt het wel te veel. met te
+  veel water kan je ook niet de hoogte in."*
+- **Waterfalls** matter: *"denk vooral ook aan watervallen."*
+
+Two things already built do not fit this yet. Where a lake lies does not read the humidity
+(§12.19). And the target of #353 that 95% of the land has water within 1,500 blocks is older
+than *"10 kms zonder goed water"*: the target has to follow the humidity too.
+
+#### 12.22.2 Climate
+
+*"een soort koud/hydratatie population map [...] met randomheid. dan kunnen we dat combineren
+met de hoogte en daar de biomes en echte temperatuur uit afleiden. bvb een gebied dat warm en
+vochtig gegeneereerd wordt, maar wel hoog, wordt dan opeens koud en daardoor een andere biome.
+dan heb je ook een wisselende ijshoogte denk ik."*
+
+That is what §12.16 builds: a temperature and a humidity with their own randomness, the real
+temperature from the height, the biome from the result, and a snow line that differs from
+place to place. Which biomes there are comes later.
+
+#### 12.22.3 Mountains and plains
+
+- **Most of the land is hills and mountains**, and now and then a flat delta: *"een soort
+  deltalandschap dat vlak is als nederland lijkt me wel mooi om er ook bij te hebben, maar denk
+  het merendeel best flinke bergen of heuvels."*
+- **The same heights, with fewer vertical walls, and with passes and slopes between them.** A
+  player can always find a way up, or make one by taking away a few blocks: *"dat lijkt me het
+  leukst voor speelbaarheid. dat je wel [...] een route omhoog kan vinden/maken door af en toe
+  wat blokken weg te halen."* This is the answer to whether the rock may make as many cliffs as
+  the prototype showed (§12.10, §12.15).
+- **Young and old ranges**: *"de nieuwe mogen lekker stijl zijn en de oude veel gematigder.
+  lekekr afwisseling."*
+- **Canyons**: §12.21.
+
+#### 12.22.4 Volcanoes
+
+What people recognise as one: *"gewoon vooral een donkere berg met lava denk ik. het hoeft niet
+opeens te onstaan."* It is part of the world from the start.
+
+Liked, and not planned: an eruption, or a level of lava that changes, *"zodat je hem soms kan
+gebruiken om diep de aarde in te reizen, maar soms ook niet."*
+
+#### 12.22.5 Rock layers you can follow, with an ore in each
+
+This replaces §12.2's *"following one layer gives one or two ores"*.
+
+1. **The ground is built of rock layers, and each ore has a layer of its own.** *"dan zou ik
+   graag een ore per laag zien, zodat je weet waar je moet gaan graven. Ores moeten ook diep in
+   de grond liggen, dus die steenlagen kunnen horizontaal, verticaal en diagonaal door de grond
+   slingeren."*
+2. **The layers wind, in both directions; they swell, thin out and end.** *"Steenlagen hoeven
+   niet consitent dik te zijn en mogen ook gewoon ophouden. [...] zowel horizontaal als
+   verticaal kan het zo golven."* The picture he sent with it is a polished section through
+   folded rock: wavy bands of black, white, orange, yellow and red, thick beside thin, some
+   ending against others.
+3. **No height bands.** *"ik wil niet dat ores echt wisselen per hoogte niveau. zou liever
+   hebben dat de grote van de clusters wisselt. [...] ik hoef niet te hebben dat bepaalde
+   steenlagen op bepaalde hoogtes niet voorkomen."* Any layer can lie at any height.
+4. **What shows at the surface is little; following the layer gives more.** *"wat je dan op het
+   oppervlakte ziet, kan je snel minen maar geeft ook niet zo veel. als je echt meer wilt, kan
+   je die steenlaag volgen en kom je steeds grotere clusters tegen."* How fast they grow:
+   *"denk niet al te snel."*
+5. **Diamond has a layer like the others**: *"diamenten zitten wel in een laag. vulkanen komen
+   niet vaak genoeg voor om diamanten alleen daar te plaatsen."*
+6. **The rock's colour matches its ore**: *"zou zeggen dat de kleur matcht aan de ore."*
+7. **Nothing is guaranteed.** *"je hebt steenlagen die random in de grond zitten. [...] je
+   graaft gewoon en komt het tegen. prima als dat een half uur graven duurt voordat je iets
+   specifieks hebt."* The game is under the ground, not walking about in search of the right
+   country: *"het idee is dat de speler de grond in verdwijnt en daar de steenlagen kan volgen
+   naar het specifieke erts."*
+8. **No tool that points at ore.** He turned down a prospecting hammer.
+9. **How rare each ore is comes later**: *"de zeldzaamheid komt later wel. even kijken wat
+   werkt."*
+
+#### 12.22.6 What each ore is for
+
+| Ore | Its role |
+|---|---|
+| Coal | Fuel |
+| Copper | The tools between stone and steel; automation, together with the power ore. Rails become copper and power ore |
+| Iron | Steel, and the other things iron is used for. **No iron tools** |
+| Steel (not an ore) | The tools after copper. An iron block, nine iron, melted in a special furnace: *"Daardoor is de stap naar staal tools groter, waardoor koperen tools echt een functie hebben."* The ratio leans to nine with iron easy to find, and is not final |
+| The power ore | Automation, together with copper |
+| Gold | Magic: potions and enchanting |
+| Diamond | The best tools of this world; the gate to the nether and to enchanting |
+| Emerald | A kind of currency, rare |
+| Quartz | A building block, not an ore |
+
+Not in the game: lapis and bronze. Later: the nether, and once, after the end, a further
+dimension with a higher tier of tools of its own. So the list of tiers keeps room above
+diamond, and neither the world code nor the save format may assume there is one world.
+
+What is made of copper, of iron or of steel is decided recipe by recipe, starting from what
+the classic voxel game has: *"Eigenlijk willen we de meeste van die features ook hebben."*
+
+#### 12.22.7 Caves
+
+Later (*"hier komen we later op terug"*), with a direction: *"een soort scheuren in het
+landschap te genereren en de grotten enzo op basis daarvan te maken. [...] Je wilt namelijk wel
+dat grotten ook door het gesteente heen gaan en juist door lagen gesteente heen werken."* So
+caves grow from a network of cracks that cuts through the layers, and do not depend on the kind
+of rock. Underground rivers are welcome (*"opzich ben ik niet tegen ondergrondse rivieren"*).
+
+#### 12.22.8 Asked for on 23 December 2026
+
+*"een light engine en goede fluid simulation voor het water zouden nice zijn. daar kan je denk
+veel agent kracht voor gebruiken om dat lekker door te werken"*, and *"Je kan ook alvast
+bedenken hoe structures zouden werken en in de wereld zouden zitten. hoe zouden dorpen
+werken?"* The designs are written now, each in a document of its own.
+
+#### 12.22.9 Still his to decide
+
+- Which biomes there are.
+- The steel ratio, and which recipes take copper, iron or steel.
+- What waits deep down, in a world without a bottom.
+- How caves look and what is in them.
+- Whether the later dimension's higher tier does something in this world too.

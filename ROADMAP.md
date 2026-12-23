@@ -542,7 +542,9 @@ the same day:
 
 - The underground (caves at scale) is a later, larger phase.
 - Boats, villages and routes along the rivers, climbing aids, shadows, light
-  sources, weather events, and the game-rules screen.
+  sources, weather events, and the game-rules screen. *(2026-12-23: the owner
+  asked for a light engine now, and for a design of structures and villages; see
+  "Recorded, 2026-12-23".)*
 - Crops, until the owner shapes them.
 - **2.9b (hunger, food, the first hostile mobs): later.** The owner decided
   this on 2026-11-09 (*"die kunnen later. we zijn toch nog bezig met de
@@ -771,6 +773,34 @@ the ranges in, and the first chunk can start after a third of a second.
   where the sea floor lies under the voxels' box. The opacity has to grow with the way through the water (#341).
 - *The rain shadow* dries the land behind 67% of the ranges; #361 asks for 80%.
 - What is his to choose about the world is in `PHASE3` §12.10.
+
+### Recorded, 2026-12-23 — what the owner decided about the world, and what he asked for next
+
+**The world, 21 and 22 December.** He went through the design question by question. All of it, in his words, is in
+[`docs/PHASE3_ARCHITECTURE.md`](docs/PHASE3_ARCHITECTURE.md) §12.22. In short:
+
+- Less sea (25 to 30%), winding deep into the land, with land always in sight within three minutes of sailing. Inland water
+  follows the humidity.
+- Mostly hills and mountains with fewer vertical walls, so a route up can be found or made; young ranges steep, old ones
+  gentle; now and then a flat delta.
+- Rock layers that wind through the ground, each with its own ore and a colour that matches it. There are no height bands, and
+  the clusters grow as you follow a layer.
+- What each ore is for, and steel instead of iron tools.
+- Swimming with drowning (#343), saplings and leaf decay as in the classic voxel game (#374), canyon walls and colours (§12.21).
+
+**What he asked for on 23 December.** *"dingen waar je aan kan denken zijn de world generation die we uitgewerkt hebben. Je kan
+ook alvast bedenken hoe structures zouden werken en in de wereld zouden zitten. hoe zouden dorpen werken? [...] ook het grootste
+ding, maar een light engine en goede fluid simulation voor het water zouden nice zijn. daar kan je denk veel agent kracht voor
+gebruiken om dat lekker door te werken."*
+
+| Asked for | What happens now | Where |
+|---|---|---|
+| The world as decided | Built: canyons, lakes, then the sea and the climate, then the rock layers with their ores | #348, #353, #569, #570 |
+| A good fluid simulation (block 3.2) | Designed again now that rivers, lakes and seas exist, then built | #344 to #347 |
+| A light engine | Designed, then built from its first visible step on; block 3.7's sun and night (#366 to #368) are part of it | a document of its own |
+| Structures and villages | Designed only. When they are built, and what they contain, is his | a document of its own |
+
+The exit gate does not change.
 
 ### Recorded, 2026-09-18 — the owner's starting shape for the pause menu
 
