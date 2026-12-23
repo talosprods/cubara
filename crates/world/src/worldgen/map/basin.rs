@@ -8,7 +8,9 @@
 //! everything above it alone (so the sea cannot run in).
 //!
 //! How deep a basin is, is a hash of the basin: **not** of any water balance, as
-//! the height never reads the climate. How full it is, is #353's.
+//! the height never reads the climate. How full it is, is #353's: the water level
+//! of a basin ([`Basin::level`], section 12.23) is the height at which a lake is just
+//! large enough to evaporate what flows in.
 
 use super::hashing::lo01;
 use super::node::KEY_SHIFT;
@@ -37,7 +39,29 @@ pub struct Basin {
     pub rim: i64,
     /// The height the starting node is lowered to, in 1/256 block.
     pub floor: i64,
+    /// The box of the nodes of map level 0 that drain into the basin, as node
+    /// indices `[x min, z min, x max, z max]` (inclusive; `[MAX, MAX, MIN, MIN]`
+    /// until a node is found). Where [`Basin::level`] looks for the basin on map
+    /// level 1.
+    pub bounds: [i64; 4],
+    /// (`inflow` and `evap_ppm` are set in one place, `level::compute_window`, from
+    /// `water::SinkWater`: #569 can feed them from the climate there.)
+    /// The water that flows into the basin's starting node (32 x 32 cells times
+    /// the runoff, as `NodeWater::q`), 0 where the maps were made without water.
+    pub inflow: i64,
+    /// What open water at the basin's starting node loses to the air per 32 x 32
+    /// cell, in millionths ([`evaporation_ppm`](super::water::evaporation_ppm)): 0
+    /// where the maps were made without water.
+    pub evap_ppm: i64,
 }
+
+/// The area of one node of map level 1 in 32 x 32 cells (the prototype's `CELLA[1]`).
+pub const LEVEL_1_CELLS: i64 = 4096;
+
+/// How far under the rim a basin's water stands at most, in 1/256 block (the
+/// prototype's `rim - 2 * 256`): a basin that is full has its water two blocks
+/// under its lowest pass, never over it.
+pub const LEVEL_UNDER_RIM: i64 = 2 * 256;
 
 impl Basin {
     /// A basin that has only been started: its rim and floor come after the climb.
@@ -47,9 +71,58 @@ impl Basin {
             base,
             rim: i64::MAX,
             floor: 0,
+            bounds: [i64::MAX, i64::MAX, i64::MIN, i64::MIN],
+            inflow: 0,
+            evap_ppm: 0,
         }
     }
 
+    /// Take the node `(x, z)` (indices of map level 0) into the box.
+    pub fn include(&mut self, x: i64, z: i64) {
+        self.bounds = [
+            self.bounds[0].min(x),
+            self.bounds[1].min(z),
+            self.bounds[2].max(x),
+            self.bounds[3].max(z),
+        ];
+    }
+
+    /// The box of map level 1's node indices to look at for [`Basin::level`]: the
+    /// level-0 box in level-1 nodes (8 to a level-0 node) and one level-0 node more
+    /// all round (the prototype's `bb * 8 - 8`, `(bb + 3) * 8` across). `None` for a
+    /// basin with no node.
+    pub fn level_1_box(&self) -> Option<([i64; 2], [i64; 2])> {
+        (self.bounds[0] <= self.bounds[2]).then(|| {
+            (
+                [self.bounds[0] * 8 - 8, self.bounds[1] * 8 - 8],
+                [self.bounds[2] * 8 + 15, self.bounds[3] * 8 + 15],
+            )
+        })
+    }
+
+    /// **The water level of the basin**, in 1/256 block above the sea, or `None`
+    /// for a dry salt flat (the prototype's `blevel`, section 12.23).
+    ///
+    /// `heights` are the deepened heights ([`deepen`](Self::deepen)) of the nodes of
+    /// map level 1 that drain into the basin. The lake is just large enough when its
+    /// surface (`need` nodes of map level 1, the inflow over what a cell loses over
+    /// the area of a node) evaporates what flows in; its level is the height of the
+    /// `need`th lowest node, never over `rim - 2` blocks. Less than one node of lake,
+    /// or no node at all, is a dry basin. Integers all through (the prototype's
+    /// float quotient, floored).
+    pub fn level(&self, heights: &mut [i64]) -> Option<i64> {
+        if self.evap_ppm <= 0 || self.inflow <= 0 || heights.is_empty() {
+            return None;
+        }
+        let need =
+            (self.inflow as i128 * 1_000_000) / (self.evap_ppm as i128 * LEVEL_1_CELLS as i128);
+        if need < 1 {
+            return None;
+        }
+        heights.sort_unstable();
+        let at = (need.min(heights.len() as i128 - 1)) as usize;
+        Some(heights[at].min(self.rim - LEVEL_UNDER_RIM))
+    }
     /// The height the land of this basin has after deepening, in 1/256 block.
     ///
     /// Monotone in `h` (a lower node stays lower), the identity from the rim up,

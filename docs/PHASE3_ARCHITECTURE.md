@@ -9698,3 +9698,42 @@ the land gets the rock layers (yes). Settled on 2026-12-22: the walls are C, cli
 ledges at `s` 3 to 4 in both kinds, a ledge on every hard layer, `T / (s * H)` blocks wide. He
 asked for a combination of A and B, then approved C from the rim and the floor of the wide test
 canyon, beside A and B (12.21.2).
+
+### 12.23 The water level of a closed basin (#353, part 3)
+
+Behind the same switch as the lakes (`Maps::with_lakes`) in what it draws; the level itself is
+data and is made with every maps. Nothing is in the blocks yet (that is §12.20's empty place, the
+next pull request); the pins are not touched (`Region::to_bytes` hashes the four fields it
+always did).
+
+1. **The rule is the prototype's `blevel`**: the height at which a lake is just large enough to
+   evaporate what flows in. `Basin::level` takes the deepened heights of the nodes of map level 1
+   that drain into the basin, sorts them, and gives the `need`th lowest, never over `rim - 2`
+   blocks, with `need = inflow / (evaporation x 4096)` (the area of a node of map level 1 in cells
+   of 32 x 32). `need` under one node, no inflow or no node is a **dry basin**: `None`, a salt
+   flat. What a salt flat is made of is #365's: nothing is drawn for it yet (PROVISIONAL: a
+   dry basin is the maps' ground, bare). Integers all through (the quotient in `i128`, floored:
+   the prototype's float quotient floored), so every platform agrees.
+2. **The inputs.** Three fields came to `Basin` (not hashed): `bounds`, the box of the nodes of map
+   level 0 that drain into it (found where the rim is, `level::compute_window`), `inflow`, the
+   water that arrives at its starting node, and `evap_ppm`, what open water there loses per cell,
+   in millionths, at the starting node's height (`water::evaporation_ppm`: the prototype's third
+   value of `water` at that height, not at the sea's like `NodeWater::evap`). The last two are
+   set in one place, from `water::SinkWater` (#569 may feed them from the climate there); maps
+   made with no water give 0 and every basin is dry.
+3. **One level from every region.** `Maps::basin_level(&Basin)` reads the box on map level 1
+   (`Basin::level_1_box`: the level-0 box in level-1 nodes and one level-0 node more all round)
+   and keeps the answer by the basin's id (a cache, never the decider: `basin_level_uncached` is
+   the same value). The record is one record on every level and from two windows
+   (`a_basin_is_the_same_record_from_two_windows`, `the_level_is_the_same_from_every_region_that_sees_the_basin`).
+4. **What the data says** (`the_basins_measured`, the nine regions of map level 0 round the
+   origin): seed 1000 316 basins, 42 dry, 274 with water, none under the sea; seed 2000 275, 43,
+   232, 3 under the sea; seed 3000 307, 45, 262, 3 under the sea. So about one in seven basins is a
+   salt flat and a basin lake can stand under the sea (down to its floor, up to 400 blocks): the far
+   box's `lowest_water` (`SEA_LEVEL - 1`) has to take it in when the basins' water is drawn.
+   A shallow basin can have its rim under its floor; its level is then under every node and
+   nothing of it is wet.
+5. **`lake_chance`** (`lakes.rs`) is now the one place that says how many lakes there are, with
+   the prototype's chance unchanged and marked PROVISIONAL: the owner decided that inland
+   water follows humidity (#569). The climb never reads the climate, so that is not a change of
+   this function alone; #569 settles it.

@@ -108,6 +108,21 @@ pub struct LakeFacts<'a> {
     pub coast: &'a [f64],
 }
 
+/// **The chance that a node has a lake: the one place that says how many lakes there
+/// are.** `lv` is the map level, `steep` the node's steepness scaled by the area it
+/// drains (blocks per block): a lake needs gentle land, so the steeper the node the
+/// smaller the chance.
+///
+/// PROVISIONAL: the prototype's chance, which does not read the climate. The owner
+/// decided (21 and 22 December) that inland water follows humidity, from one river
+/// through dry land to about a third water in the wettest regions; that is the
+/// coming issue #569 (section 12.22) and it changes only this function (and where it is
+/// called from, if the climb has to learn the humidity first: the heights never
+/// read the climate today, section 12.4). Do not tune the numbers here.
+pub fn lake_chance(lv: usize, steep: f64) -> f64 {
+    LAKE_CHANCE[lv] * (1.0 - steep / (0.35 * YOUNG[lv])).max(0.0)
+}
+
 /// See [`LakeFacts`].
 pub fn lake_radii(f: &LakeFacts) -> Vec<f64> {
     let nn = f.n * f.n;
@@ -123,8 +138,7 @@ pub fn lake_radii(f: &LakeFacts) -> Vec<f64> {
         if f.flags[v] & (flag::SEED | flag::SEA | flag::LAKE | flag::SINK) != 0
             || f.first_down[v] >= 8
             || f.first_area[v] < LAKE_MIN_CELLS * f.cell_area
-            || lo01(h)
-                >= LAKE_CHANCE[lv] * (1.0 - f.steep[v] * f.factor[v] / (0.35 * YOUNG[lv])).max(0.0)
+            || lo01(h) >= lake_chance(lv, f.steep[v] * f.factor[v])
             || f.coast[v] * 130.0 * 1000.0 < LAKE_MIN_COAST * sp
         {
             continue;

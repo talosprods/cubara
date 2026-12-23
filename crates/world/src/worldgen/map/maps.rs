@@ -24,11 +24,13 @@
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, RwLock, Weak};
 
+use super::basin::Basin;
 use super::cache::{Cache, Lookup, MakerGuard, RegionKey, KEEP};
 use super::fits::{self, Fits};
 use super::ground::{fit_plane, Ground, GroundNode, Made, BOUND_LEVELS};
 use super::land::{LandField, LandSampler, NearSeas};
 use super::level::compute_window;
+use super::node::KEY_SHIFT;
 use super::region::{assemble_patch, cut_region, Region};
 use super::river_line::LineEnv;
 use super::steepness::{RangeSteepness, Steepness, REACH, TOP};
@@ -97,6 +99,10 @@ pub struct Maps {
     /// ([`with_canyons`](Maps::with_canyons)); off in the game until §12.21.11's
     /// last pull request.
     canyons: Option<Store>,
+    /// The water level of each closed basin worked out, by the basin's id
+    /// ([`Maps::basin_level`]): an accelerator, the level is a pure function of the
+    /// basin and the maps.
+    basin_levels: std::sync::Mutex<std::collections::HashMap<u64, Option<i64>>>,
     /// These maps themselves, for what makes a canyon's record: the river query
     /// takes a share of the maps. Weak, so the maps do not keep themselves.
     me: Weak<Maps>,
@@ -191,6 +197,7 @@ impl Maps {
             reach,
             lakes,
             canyons: canyons.then(Store::default),
+            basin_levels: Default::default(),
             me: me.clone(),
         })
     }
@@ -276,6 +283,52 @@ impl Maps {
             .rivers
             .clone()
             .expect("map level 3 keeps the ground only")
+    }
+
+    /// **The water level of a closed basin**, in 1/256 block above the sea, or
+    /// `None` where it is a dry salt flat (section 12.23): the height at which a lake is
+    /// just large enough to evaporate what flows in, found among the nodes of map
+    /// level 1 that drain into the basin ([`Basin::level`]). The same from every
+    /// region that holds the basin, since the basin record is the same one and the
+    /// level reads only regions of map level 1. A basin with no node of map level 1
+    /// found (the regions of the box hold none) is dry.
+    pub fn basin_level(&self, basin: &Basin) -> Option<i64> {
+        if let Some(l) = self
+            .basin_levels
+            .lock()
+            .expect("the level cache is never held across a panic")
+            .get(&basin.id)
+        {
+            return *l;
+        }
+        let level = self.basin_level_uncached(basin);
+        self.basin_levels
+            .lock()
+            .expect("the level cache is never held across a panic")
+            .insert(basin.id, level);
+        level
+    }
+
+    /// [`basin_level`](Self::basin_level) without the cache.
+    pub fn basin_level_uncached(&self, basin: &Basin) -> Option<i64> {
+        let ([x0, z0], [x1, z1]) = basin.level_1_box()?;
+        let r = REGION_NODES as i64;
+        let mut heights = Vec::new();
+        for rz in z0.div_euclid(r)..=z1.div_euclid(r) {
+            for rx in x0.div_euclid(r)..=x1.div_euclid(r) {
+                let region = self.region(1, rx, rz);
+                let grid = &region.grid;
+                for z in z0.max(rz * r)..=z1.min(rz * r + r - 1) {
+                    for x in x0.max(rx * r)..=x1.min(rx * r + r - 1) {
+                        let Some(n) = grid.get(x, z) else { continue };
+                        if n.basin > 0 && grid.basins[n.basin as usize - 1].id == basin.id {
+                            heights.push(basin.deepen(n.key >> KEY_SHIFT));
+                        }
+                    }
+                }
+            }
+        }
+        basin.level(&mut heights)
     }
 
     /// Make a region from its parents, no cache involved in the result.
