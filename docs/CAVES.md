@@ -420,7 +420,8 @@ What the caves need from it:
 3. **Water in a bowl stays in the bowl.** Under #345's rules it does: a source stays, and flow needs an open neighbour. Lakes and channels
    have none (`cave_water_is_held`). If the water design makes water that can run out, it says what feeds a lake, and the caves mark their pools as springs.
 4. **A direction for a generated water cell that is not its column's** is in that same answer: under a bed `generated_water` gives a
-   stream its own `flow`, the eight directions of #347 decision 2, and a pool or a drowned cave 0. The mesher reads it for a top face of
+   stream its own `flow`, the eight directions of #347 decision 2, and a pool or a drowned cave 0. How full a stream's top block stands
+   (`fill16`) is in the same answer, and step 6 sets it with the stream's look. The mesher reads it for a top face of
    generated water under the ground, the flow rule for the cell's class. Without it a stream looks still. It is still right.
 5. **What happens when a player digs through the seal's one block** is the flow rules' own, within their budget. The caves ask nothing more.
 
@@ -568,7 +569,7 @@ Each step is one PR. Steps 1 to 4 are behind a switch, `WorldGen::with_cracks`, 
   on its four sides rock or water of the same top, air only above) catches a ring with a gap, a ramp that leaves through the floor, and a
   gallery that opens in a hillside under a high lake. `a_drowned_cell_is_the_same_from_every_question` (its own chunks, the chunks across
   each border, a lone block, a coarse node) catches a rule that reads the cave beside it. `a_drowned_mouth_opens_in_the_bed` (water from
-  the bed down to the floor, `Column::top` is that floor) and `a_drowned_mouth_is_water_at_every_level`. `most_caves_under_water_are_dry`
+  the bed down to the floor, and `Column::top` is the lowest water block under the mouth: the floor, a bowl's bottom, or the plug's row in a shaft) and `a_drowned_mouth_is_water_at_every_level`. `most_caves_under_water_are_dry`
   (drowned cells among the cells under still water, between bounds set from the count) catches a draw that drowns them all.
   Step 2's `no_cave_under_a_bed`, `no_water_stands_beside_a_cave` and `a_cave_under_the_sea_is_air` learn the drowned cells, and nothing else.
   After #345: `a_fluid_step_leaves_cave_water_alone`. Goldens `cave_lake` and `drowned_mouth`.
