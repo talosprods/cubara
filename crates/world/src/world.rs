@@ -1705,7 +1705,7 @@ mod tests {
     /// so what it answers of a block is held to the registry's own answer,
     /// for every block the game has.
     #[test]
-    fn the_world_and_the_registry_agree_on_what_is_water_and_what_is_solid() {
+    fn a_world_and_the_registry_agree_on_what_is_water_and_what_is_solid() {
         let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
         let registry =
             cubara_voxel::BlockRegistry::load(&assets.join("blocks")).expect("assets/blocks");

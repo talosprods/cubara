@@ -1229,14 +1229,14 @@ fn each_rule_beyond_the_core_can_be_left_out() {
 
 // ── Any order, and rest ─────────────────────────────────────────────────────
 
-/// Every random volume, over all the machine's cores.
+/// Every random volume, over a few threads.
 fn on_every_volume(check: impl Fn(String, &Tank, &Edits, &mut Rng) + Sync) {
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
+    const WORKERS: u64 = 4;
     std::thread::scope(|scope| {
-        for first in 0..workers as u64 {
+        for first in 0..WORKERS {
             let check = &check;
             scope.spawn(move || {
-                for seed in (first..how_many()).step_by(workers) {
+                for seed in (first..how_many()).step_by(WORKERS as usize) {
                     let (tank, edits, mut rng) = volume(seed);
                     check(format!("volume {seed}"), &tank, &edits, &mut rng);
                 }
