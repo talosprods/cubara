@@ -45,10 +45,17 @@ a rule's regex adds or changes the fixture that trips it.** CI runs them as
 ## Who decides
 
 **The owner decides what the game is**: what it contains, which mechanics it
-uses, what a release includes and in what order. Ask, and design it *as a system*
-rather than one feature at a time. Do not invent a roadmap, a feature list or a
-mechanic and write it into the repo as though it were settled: a plausible
-invention is worse than a question, because it looks decided.
+uses, what a release includes and in what order. Design it *as a system* rather
+than one feature at a time. Do not invent a roadmap, a feature list or a mechanic
+and write it into the repo as though it were settled: it looks decided.
+
+**A gap in what he described is yours to fill, and he is not asked about it**
+(2026-12-23: *"wordt helemaal gek van die losse vragen steeds die autonoom werk
+stoppen"*, and *"heb genoeg dingen omschreven om helemaal uit te werken. alle gaten
+die nog open zijn lijken me logisch te vullen"*). Take what follows from what he did
+decide, else the design doc's own advice, else how the classic game does it. Write
+it in the design doc as filled in by us, keep the value in one place so that it is
+easy to change, and go on. He sees it in the result, and his word replaces it.
 
 **You decide how it is built**: crate layout, refactors, test strategy, CI. Act
 on that without asking.
@@ -74,8 +81,8 @@ active phase block by block, until it ends or a stop condition holds:
 1. `./scripts/next-block.sh` prints the next block and its issues. That is the
    order; do not derive your own.
 2. Read the issue. Its **Design decisions** are binding. A decision it lacks is a
-   defect in the issue: fix the issue first, or stop and ask if it is a gameplay
-   decision.
+   defect in the issue: fix the issue first, also when the gap is in the gameplay
+   ("Who decides").
 3. Branch, implement, test, `cargo fmt`, clippy, the check scripts above, PR, wait
    for CI, merge, delete the branch, close the issue.
 4. Does the block matter for speed? `cargo run --release -- --bench 64`, and the
@@ -85,8 +92,8 @@ active phase block by block, until it ends or a stop condition holds:
 
 **Stop and report, rather than pushing through, when:**
 
-- a gameplay or content decision is needed that the roadmap and the design docs do
-  not settle;
+- no work is left that can go on without the owner. A gap in the design is not
+  that: fill it ("Who decides");
 - the exit gate is out of reach and the design doc's levers are used up;
 - a block needs a decision that contradicts the phase's design doc. Say so in the
   PR and change the doc in that PR, with the reasoning; never diverge silently;

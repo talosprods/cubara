@@ -9703,8 +9703,8 @@ canyon, beside A and B (12.21.2).
 
 His answers on the world, in his own words, with what follows for the land. Where an older
 line of this document says otherwise, this section holds. Where he named the classic voxel
-game, its name is left out of the quote. What he has not decided is in 12.22.9, as a question
-and not as a number. The sea, the water and the mountains are built in #569, the rock layers and
+game, its name is left out of the quote. What he left open is filled in by us in 12.22.9.
+The sea, the water and the mountains are built in #569, the rock layers and
 their ores in #570.
 
 #### 12.22.1 Sea and water
@@ -9833,10 +9833,28 @@ veel agent kracht voor gebruiken om dat lekker door te werken"*, and *"Je kan oo
 bedenken hoe structures zouden werken en in de wereld zouden zitten. hoe zouden dorpen
 werken?"* The designs are written now, each in a document of its own.
 
-#### 12.22.9 Still his to decide
+#### 12.22.9 The gaps, filled in
 
-- Which biomes there are.
-- The steel ratio, and which recipes take copper, iron or steel.
-- What waits deep down, in a world without a bottom.
-- How caves look and what is in them.
-- Whether the later dimension's higher tier does something in this world too.
+*"heb genoeg dingen omschreven om helemaal uit te werken. alle gaten die nog open zijn lijken me
+logisch te vullen"* (23 December). So nobody asks him about these: they are filled in here, by
+us, from what he did decide. Each value stands in one place in the code, so that it is easy to
+change. He sees it in the result, and his word replaces ours.
+
+| What he left open | What we build |
+|---|---|
+| Which biomes there are | The two maps, the height and the real temperature of §12.22.2 come first. Biomes only as the open issues of their block name them |
+| The steel ratio | One steel from one iron block. He leans to it: *"ijzer makkelijk te krijgen is, maar dan wel de 9 ratio"* |
+| Which recipes take copper, iron or steel | Tools: copper, then steel, then diamond. Rails: copper with the power ore. The rest keeps iron until the recipes are gone through |
+| How fast clusters grow along a layer | *"niet al te snel"*: fast at first and slower with the distance, no step a player would notice |
+| A bottom to the world | None |
+| What else changes with depth | Nothing but the size of the clusters |
+| How wide a crack becomes in each rock layer | A number of its own per layer: how well it dissolves |
+| How many caves | A middle amount, one constant |
+| At what height caves have their levels | At the height of the river nearby, if the cost allows; else fixed heights above the sea |
+| Where caves open to the air | In walls, and a few open sinkholes as a deliberate exception to the roof rule (#535) |
+| Special caves (lava tubes, sea caves, ice caves) | Not yet |
+| How deep caves go | A few hundred blocks under the lowest level |
+| Volcanoes: how large and how many | A steep dark cone, as on earth. Rare, one constant |
+| How the breath's bubbles look | As in #568 |
+| Whether the later dimension's higher tier does something in this world | Tiers and worlds stay open lists in the code |
+
