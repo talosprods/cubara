@@ -50,11 +50,12 @@ times as many beds. The density was set by measuring straight down through 3 x 4
 | | Rocks met per 100 blocks | Thickness p10 / median / p90 | Beds that are gone at a place |
 |---|---|---|---|
 | The settled look (layers whole, 1 per 24) | 5.0 to 5.7 | 3 / 10 to 11 / 34 to 40 | 33 to 35% |
-| **Bands, 1 per 60 (this design)** | 5.1 to 5.6 | 3 / 10 to 11 / 35 to 38 | 31 to 35% |
+| **Bands, 1 per 60 (this design)** | 5.0 to 5.4 | 3 / 11 / 36 to 39 | 32 to 37% |
+| The same, beds from 2 blocks (§1.3) | 5.1 to 5.6 | 3 / 10 to 11 / 35 to 38 | 30 to 35% |
 | Bands, 1 per 40 | 5.7 to 6.1 | 2 to 3 / 9 to 10 / 32 to 34 | 36 to 39% |
 | Bands, no lenses | 4.4 to 4.6 | 4 / 13 to 14 / 41 to 43 | 14% |
 
-Side by side in pictures the first two rows look like the same rock. The thickest rock met was 505 blocks [M].
+The last two rows were measured with beds from 2 blocks too. Side by side in pictures the first and the third row look like the same rock. The thickest rock met was 505 blocks [M].
 
 ### 1.2 The winding: values at the corners of a lattice of 8
 
@@ -83,12 +84,23 @@ Over 500 blocks of height a rock has 0.64 to 1.62 times its mean share, down to 
 Boundary `k` lies at a corner at `edge = b + (o*f >> 8) + ((w · F >> 10) * 40*256 >> 10)`: at most 40 blocks from its place, a lens's opening `o` closing with `f`.
 At a corner `e = s - edge`, with `s = rock_height(y) - D`. Inside the cell `e` is the trilinear mix of its eight corner values **as an integer times 512**. No rounding, so no order of work can change it.
 
-> Go down from the highest boundary. The block belongs to the first boundary that lies at or below it, and that has at least 2 blocks of room up to the lowest of the boundaries above it.
+> Go down from the highest boundary. The block belongs to the first boundary that lies at or below it, and that has at least 3 blocks of room up to the lowest of the boundaries above it.
 
-A bed under 2 blocks is so left out whole, and layers that cross end cleanly.
+A bed under 3 blocks is so left out whole, and layers that cross end cleanly.
 
-**A chunk.** For each of its 8 cells: the candidates' eight corner values, highest first. If one boundary is under all eight corners, all others are above all eight, and the room is 2 blocks at every corner, the
-whole cell is one bed: 31 to 36% of cells [M]. Otherwise 64 rows of 8 blocks, where every `e` changes by a constant step. A boundary more than 2 blocks above all eight corners neither holds a block nor takes room from one, so the rows skip it: they go by 2.5 boundaries instead of 7.3 [M]. **A single block** makes its 8 corners and takes the same sums for one place.
+**Why 3 and not 2.** The room is measured across the stack. Where the rock is steep and squeezed, a bed of 2 is thinner than a block of the world, and shows as loose blocks: blocks with none of their own rock at any of their six sides.
+Counted in 1,200 cubes of 30 x 30 x 30, 400 in each world, and going down through the columns of §1.1 [M]:
+
+| Least room | Cubes with a loose block | Loose blocks | The three worst cubes | Rocks met per 100 blocks |
+|---|---|---|---|---|
+| 2 blocks | 126 | 1,632 | 167, 134, 127 | 5.38 |
+| **3 blocks** | 116 | 897 | 163, 65, 57 | 5.22 |
+| 4 blocks | 107 | 896 | 101, 83, 69 | 5.05 |
+
+So 3 takes away nearly half of them for 3% of the rocks met, and 4 takes away no more. The worst place hardly changes: one cube keeps 163.
+
+**A chunk.** For each of its 8 cells: the candidates' eight corner values, highest first. If one boundary is under all eight corners, all others are above all eight, and the room is 3 blocks at every corner, the
+whole cell is one bed: 28 to 32% of cells [M]. Otherwise 64 rows of 8 blocks, where every `e` changes by a constant step. A boundary more than 3 blocks above all eight corners neither holds a block nor takes room from one, so the rows skip it: they go by 2.5 boundaries instead of 7.3 [M]. **A single block** makes its 8 corners and takes the same sums for one place.
 The two agreed on 491,520 blocks in 120 chunks [M]. **A calm cell** (all eight `f` and `g` zero) takes `tilt` of each column, not of the corners: the canyons' rule of today, to the bit.
 
 ### 1.4 The clusters
@@ -204,7 +216,7 @@ The lever is to keep corners per node; they are asked along the surface only.
 
 1. Levels 0 to 3 show the same rule at the same places. A swap makes bed edges coarser, never another rock.
 2. Straight beds at a canyon are long and level. Far walls keep them at every distance, as they do now.
-3. Winding beds are 10 or 11 blocks thick in the middle [M], thinner than a far quad (16 blocks and more). There a quad's one colour is a lottery, and each swap draws again.
+3. Winding beds are 11 blocks thick in the middle [M], thinner than a far quad (16 blocks and more). There a quad's one colour is a lottery, and each swap draws again.
    So winding rock **fades to the mean colour of all rock** by its distance to the camera, whole at 300 blocks and gone at 1,200 [E, set by eye].
    Two levels of the same place are at the same distance and get the same share of the mean, so the step at a swap shrinks as quads grow.
    The mean, weighted by the cards in linear light, is (189, 148, 120) for the bright look [C].
@@ -335,7 +347,8 @@ Every PR: the tests are seen red with the mistake named here, and the PR says so
 - *`f`, `g` and `tilt` are not in the code yet*: a corner holds `D` and `F` alone, and the edge of a boundary is `b + o` and its shift. PR 4 brings them in with the canyons, the only place they are not 256, 256 and 0.
 - *`ROCKS` takes the first eight colours from `PALETTE`* until PR 3 turns that round, so `rock_3` is not redder before it. Its three new blocks and the ores are names only until then.
 - *What `bed_at` gives*: a `Bed` (the boundary the block lies on, `n` of §1.1, which is not yet the bed: §1.4; and its rock) and the block's height in the stack. `fill` gives the same `Bed` for all blocks of a chunk.
-- *Values to meet*: world 1000 has 723 beds in the table, world 2000 has 716; a page is 383,901 units; the table of §1.1. In world 1000 the corner (96, 64, -200) has `D` 17117 and `F` (-476, 950, -577); the block (100, 64, -200) is `rock_8`, (-4096, -500, 12345) `rock_3`, (77777, -3000, -1234) `rock_9`, (5, -20000, 5) `rock_8` [M]. If one differs, the rule was read differently.
+- *Values to meet*: world 1000 has 723 beds in the table, world 2000 has 716; a page is 383,901 units; the table of §1.1. In world 1000 the corner (96, 64, -200) has `D` 17117 and `F` (-34, -551, 517); the block (100, 64, -200) is `rock_1`, (-4096, -500, 12345) `rock_4`, (77777, -3000, -1234) `rock_2`, (5, -20000, 5) `rock_6` [M]. If one differs, the rule was read differently.
+  The code met the prototype's own values first (`F` (-476, 950, -577) and `rock_8`, `rock_3`, `rock_9`, `rock_8`). These were recorded after the salt of `F` went from 700 to 680 and the least room from 2 to 3 blocks.
 
 | Test | The mistake it catches |
 |---|---|
@@ -343,17 +356,18 @@ Every PR: the tests are seen red with the mistake named here, and the PR says so
 | `the_beds_keep_the_canyons_band_edges` | The table is rebuilt instead of read |
 | `three_beds_in_a_row_differ` (also across decks and pages) | A deck mended against itself only |
 | `layers_run_every_way` (each third at least 20%, overturned 3 to 12%) | A step of the winding left out |
-| `layers_thin_out_and_end` (25 to 42% gone, and the row of §1.1) | The rule of 2 blocks tested against the nearest instead of the lowest boundary above |
+| `layers_thin_out_and_end` (25 to 42% gone, and the row of §1.1) | The rule of 3 blocks tested against the nearest instead of the lowest boundary above |
 | `no_rock_prefers_a_height` (0.5 to 1.8 per 500 blocks) | No roll |
 | `there_is_no_bottom` (y -20,000, and a page's edge) | The table's end bed used beyond it |
 | `a_table_of_1000_places` (pinned) | Another system, or a later change, moves one block |
+| `a_chunk_goes_by_few_boundaries` (28 to 32% of the cells whole; 2.4 to 2.5 boundaries a row) | The whole-cell test gone, or a row that goes by every boundary that could be near |
 | `a_chunk_makes_few_corners` (27 without ore) | The lattice asked per block, or per cell |
 | `the_places_the_design_names_are_where_it_says` | One of the values above read differently |
-| `a_bed_has_two_blocks_of_room_under_every_boundary_above_it` (the rule asked again at 60,000 corners of every boundary within 120 blocks) | The nearest boundary above instead of the lowest; a list of boundaries cut too short |
+| `a_bed_has_three_blocks_of_room_under_every_boundary_above_it` (the rule asked again at 60,000 corners of every boundary within 120 blocks) | The nearest boundary above instead of the lowest; a list of boundaries cut too short |
 | `a_bed_is_one_bed_above_and_below_a_lens_that_ends` | Beds compared by boundary |
 | `mending_goes_on_for_as_long_as_it_helps` (a deck that begins with iron and coal in turn, four times over) | A fixed number of rounds |
 | `a_boundary_reaches_as_far_as_the_list_is_read` (14,356 of 14,367 units) | A list of near boundaries read less far than a boundary moves |
-| `a_cell_of_one_bed_is_one_bed_at_every_corner` (cells made by hand: too rare in the world to meet) | A whole cell taken without asking for the 2 blocks |
+| `a_cell_of_one_bed_is_one_bed_at_every_corner` (cells made by hand: too rare in the world to meet) | A whole cell taken without asking for the 3 blocks |
 
 - *Goldens*: none. *Measured*: `layers_cost`, against §1.5.
 

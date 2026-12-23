@@ -56,12 +56,12 @@ const PAGE: i64 = 383_901;
 fn the_places_the_design_names_are_where_it_says() {
     let l = layers(1000);
     let corner = Corner::at(1000, [96, 64, -200]);
-    assert_eq!((corner.drop, corner.shifts), (17_117, [-476, 950, -577]));
+    assert_eq!((corner.drop, corner.shifts), (17_117, [-34, -551, 517]));
     for (block, rock) in [
-        ([100, 64, -200], "cubara:rock_8"),
-        ([-4096, -500, 12_345], "cubara:rock_3"),
-        ([77_777, -3000, -1234], "cubara:rock_9"),
-        ([5, -20_000, 5], "cubara:rock_8"),
+        ([100, 64, -200], "cubara:rock_1"),
+        ([-4096, -500, 12_345], "cubara:rock_4"),
+        ([77_777, -3000, -1234], "cubara:rock_2"),
+        ([5, -20_000, 5], "cubara:rock_6"),
     ] {
         let [x, y, z] = block;
         assert_eq!(ROCKS[l.rock_at(x, y, z)].block, rock, "{block:?}");
@@ -72,7 +72,7 @@ fn the_places_the_design_names_are_where_it_says() {
 /// in the table, in the pages and across their edges.
 #[test]
 fn a_block_is_in_the_same_layer_from_every_question() {
-    let (mut whole, mut chunks, mut looked_at) = (0, 0, 0);
+    let (mut whole, mut chunks) = (0, 0);
     for seed in [1000u64, 2000] {
         let l = layers(seed);
         let mut origins: Vec<[i32; 3]> = (0..40)
@@ -100,7 +100,6 @@ fn a_block_is_in_the_same_layer_from_every_question() {
             let mut chunk = Corners::new(&l, origin, highest);
             chunk.fill_chunk(origin, &mut beds);
             whole += chunk.whole;
-            looked_at += chunk.looked_at;
             chunks += 1;
             let mut asked = [Bed::default(); Chunk::VOLUME];
             l.fill(origin, &mut asked);
@@ -116,12 +115,33 @@ fn a_block_is_in_the_same_layer_from_every_question() {
         }
     }
     // Both ways through a cell were taken: whole, and block by block.
-    let share = whole as f64 / (8 * chunks) as f64;
-    assert!((0.25..0.45).contains(&share), "{share} of the cells whole");
-    // A row goes by the few boundaries near its cell, not by all that could be.
-    let rows = 64 * (8 * chunks - whole);
-    let each = looked_at as f64 / rows as f64;
-    assert!((1.0..3.0).contains(&each), "{each} boundaries a row");
+    let rows = 8 * chunks - whole;
+    assert!(whole > 100 && rows > 100, "{whole} whole, {rows} by rows");
+}
+
+/// Three cells in ten are one bed and taken whole, and a row of the others goes by
+/// the few boundaries near its cell, not by all that could be: what a chunk costs.
+#[test]
+fn a_chunk_goes_by_few_boundaries() {
+    const CHUNKS: usize = 600;
+    for seed in SEEDS {
+        let l = layers(seed);
+        let (mut whole, mut looked_at) = (0, 0);
+        let mut beds = [Bed::default(); Chunk::VOLUME];
+        for i in 0..CHUNKS as i64 {
+            let h = hash(seed, i, 77);
+            let (x, z) = columns(h);
+            let origin = [x & !15, -((h >> 16 & 0x7ff) as i32) & !15, z & !15];
+            let mut chunk = Corners::new(&l, origin, origin.map(|v| v + 15));
+            chunk.fill_chunk(origin, &mut beds);
+            whole += chunk.whole;
+            looked_at += chunk.looked_at;
+        }
+        let share = whole as f64 / (8 * CHUNKS) as f64;
+        assert!((0.25..0.45).contains(&share), "{seed}: {share} whole");
+        let each = looked_at as f64 / (64 * (8 * CHUNKS - whole)) as f64;
+        assert!((1.0..3.0).contains(&each), "{seed}: {each} a row");
+    }
 }
 
 /// The table is the stack it was given, to the bit: the edges of a canyon's
@@ -285,9 +305,9 @@ fn layers_run_every_way() {
 #[test]
 fn layers_thin_out_and_end() {
     for (seed, per_100, median, p90, gone) in [
-        (1000u64, 5.1, 11, 38, 33.0),
-        (2000, 5.6, 10, 35, 35.0),
-        (3000, 5.4, 11, 37, 31.0),
+        (1000u64, 5.0, 11, 39, 35.0),
+        (2000, 5.4, 11, 36, 37.0),
+        (3000, 5.3, 11, 37, 32.0),
     ] {
         let l = layers(seed);
         let all = boundaries(&l, -8000 * 256, 8000 * 256);
@@ -327,11 +347,11 @@ fn layers_thin_out_and_end() {
     }
 }
 
-/// **No bed is under 2 blocks where the lattice says how thick it is**, and none
+/// **No bed is under 3 blocks where the lattice says how thick it is**, and none
 /// that has the room is left out: at a cell's corner the rule is asked again of
 /// every boundary far above and below, without the shortcuts.
 #[test]
-fn a_bed_has_two_blocks_of_room_under_every_boundary_above_it() {
+fn a_bed_has_three_blocks_of_room_under_every_boundary_above_it() {
     let far = 120 * 256;
     let (mut thin, mut crossed) = (0, 0);
     for seed in SEEDS {
@@ -354,7 +374,7 @@ fn a_bed_has_two_blocks_of_room_under_every_boundary_above_it() {
                 .collect();
             let mut first = None;
             for (k, &(boundary, own)) in over.iter().enumerate() {
-                let room = |above: &&(i32, i64)| own - above.1 >= 512;
+                let room = |above: &&(i32, i64)| own - above.1 >= 3 * 256;
                 let above = || over[..k].iter().filter(|a| a.1 < 0);
                 if own >= 0 && above().all(|a| room(&a)) {
                     first = Some(boundary);
@@ -484,13 +504,13 @@ fn a_table_of_1000_places() {
             (1113, 4, -593_083),
             (-1991, 10, -2_507_788),
             (904, 5, -733_518),
-            (-1176, 1, -2_004_561),
+            (-1168, 8, -2_004_561),
         ]
     );
     let all = table.iter().fold(0, |sum, &(boundary, rock, height)| {
         hash(sum, i64::from(boundary) << 8 | i64::from(rock), height)
     });
-    assert_eq!(all, 0x8e06_f0f5_3316_b875, "{all:#x}");
+    assert_eq!(all, 0x44b2_e38f_7ffe_c80f, "{all:#x}");
 }
 
 /// A chunk reads 27 corners and makes each once: never one a block, nor eight a

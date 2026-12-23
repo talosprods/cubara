@@ -719,5 +719,5 @@ fn the_ore_of_100_chunks() {
             }
         }
     }
-    assert_eq!((blocks, sum), (3076, 0x43db_8c00_09ac_7c9b), "{sum:#x}");
+    assert_eq!((blocks, sum), (3692, 0x83b7_2eff_dada_9d28), "{sum:#x}");
 }

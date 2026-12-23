@@ -6,7 +6,7 @@
 //! chunk and a block alone cannot come to two answers.
 //!
 //! > Go down from the highest boundary. The block belongs to the first boundary
-//! > that lies at or below it, and that has at least 2 blocks of room up to the
+//! > that lies at or below it, and that has at least 3 blocks of room up to the
 //! > lowest of the boundaries above it.
 
 use cubara_voxel::Chunk;
@@ -20,8 +20,10 @@ use crate::worldgen::rock_height;
 const CELL: i32 = 8;
 /// What the mix of eight corners is a multiple of.
 const PARTS: i32 = CELL * CELL * CELL;
-/// A bed with less room than this at a place is not there, 1/256 block.
-const THIN: i32 = 2 * 256;
+/// A bed with less room than this at a place is not there, 1/256 block. The room
+/// is measured across the stack; in steep rock a bed is thinner than that along
+/// every axis, and a bed near one block thick shows as loose blocks.
+const THIN: i32 = 3 * 256;
 
 /// What the rule remembers on its way down at one place. `ONE` is how many parts
 /// of 1/256 block the heights it is given count: 1 at a corner, [`PARTS`] inside
@@ -224,7 +226,7 @@ impl<'a> Corners<'a> {
                 }
                 clear = over.iter().all(|&v| v < 0);
             }
-            // Over 2 blocks above the whole cell, it holds none of it and takes
+            // More than `THIN` above the whole cell, it holds none of it and takes
             // no room from the beds under it.
             if over.iter().any(|&v| v > -THIN) {
                 self.near.push((boundary.bed, over));
