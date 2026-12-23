@@ -356,7 +356,7 @@ fn the_open_is_looked_for_at_72_places_and_straight_up() {
         let rare = 2 << (way % 8);
         let ground = |x: i32, z: i32| {
             let h = hash(2000 + way as u64, i64::from(x), i64::from(z));
-            if h % rare == 0 {
+            if h.is_multiple_of(rare) {
                 y + (h >> 40) as i32 % 40 - 20
             } else {
                 y + 2000
