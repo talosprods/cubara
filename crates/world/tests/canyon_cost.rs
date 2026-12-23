@@ -343,3 +343,41 @@ fn a_cold_cell() {
     line("canyons' walls", &walls);
     assert!(!walls.is_empty(), "no canyon in nine cells");
 }
+
+/// **What the rock's colours cost a chunk inside a wall** (§12.21.9): the
+/// colour of each of its 4,096 blocks, against the whole chunk. A tile keeps
+/// its columns' tilt, so each run has its own. A measurement.
+#[test]
+#[ignore = "a measurement: release build"]
+fn the_rocks_colours_in_a_chunk() {
+    let blocks = TerrainBlocks::from_registry(&registry());
+    let maps = Maps::with_canyons(SEED);
+    let plan = maps.canyon_cell(CELL.0, CELL.1).expect("maps with canyons");
+    for (k, canyon) in plan.canyons.iter().enumerate() {
+        let points = wall_points(&maps, &plan, k, 6);
+        let gen = WorldGen::with_maps(SEED ^ CONTINENT_SEED_MIX, maps.clone());
+        let (mut colours, mut chunk) = (Duration::MAX, Duration::MAX);
+        for [px, pz] in points {
+            let top = gen.surface_height(px, pz);
+            let [x0, y0, z0] = [px, top - 100, pz].map(|v| v.div_euclid(16) * 16);
+            for _ in 0..200 {
+                let tile = gen.tiled([x0, z0], [x0 + 15, z0 + 15]);
+                let t = Instant::now();
+                for at in 0..16 * 16 * 16 {
+                    let (x, y, z) = (x0 + at / 16 % 16, y0 + at % 16, z0 + at / 256);
+                    std::hint::black_box(tile.rock_colour(x, y, z));
+                }
+                colours = colours.min(t.elapsed());
+                let t = Instant::now();
+                std::hint::black_box(gen.generate([x0, y0, z0], 1, blocks));
+                chunk = chunk.min(t.elapsed());
+            }
+        }
+        eprintln!(
+            "{:?}: the colours of a chunk of rock in {:.0} us, the whole chunk in {:.0} us",
+            canyon.kind,
+            colours.as_secs_f64() * 1e6,
+            chunk.as_secs_f64() * 1e6,
+        );
+    }
+}
