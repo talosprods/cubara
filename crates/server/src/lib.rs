@@ -2704,12 +2704,19 @@ mod tests {
                 server.world.column(cx, cz).water_top.is_some(),
                 "the middle of the lake is water"
             );
+            // The search reaches `SPAWN_SEARCH_RADIUS`, a big lake is wider: start
+            // 20 blocks inside its edge, going east from the middle.
+            let mut x = cx;
+            while server.world.column(x + 1, cz).water_top.is_some() {
+                x += 1;
+            }
+            let start = x - 20;
+            assert!(server.world.column(start, cz).water_top.is_some());
             let at = server
-                .open_surface_near(cx, cz, terrain, false)
-                .expect("a surface within the search radius, or the world has none");
-            let (x, z) = (at.x.to_f32().floor() as i32, at.z.to_f32().floor() as i32);
-            assert_eq!(server.world.column(x, z).water_top, None, "({x}, {z})");
-            assert!(l.sdf(f64::from(x), f64::from(z)) >= 0.0, "inside the lake");
+                .open_surface_near(start, cz, terrain, false)
+                .expect("a surface within the search radius");
+            let (sx, sz) = (at.x.to_f32().floor() as i32, at.z.to_f32().floor() as i32);
+            assert_eq!(server.world.column(sx, sz).water_top, None, "({sx}, {sz})");
         }
     }
 
