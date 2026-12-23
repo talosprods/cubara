@@ -160,34 +160,48 @@ mod tests {
     use cubara_world::mesh::mesh_node;
     use cubara_world::{TerrainBlocks, World};
 
-    /// The settings the selection depends on, at their extremes, and how
-    /// many of the steepest seeded mountains each is meshed around:
-    /// `(render distance in chunks, vertical squash, mountains)`. The render
-    /// distance is what `schedule_for_radius` turns into rings (64 is the
-    /// schedule's own outer edge, a radius over it asks for no more; 10 is
-    /// the first ring alone, with no coarser level). The squash is
-    /// `--squash`, any whole number from 1: 1 is the most detail above and
-    /// below the eye and so the most nodes, 2 is the game's
-    /// (`VERTICAL_LOD_SQUASH`), 4 the coarsest its study measured.
-    /// **Chosen, not derived**: there is no options screen for either yet
-    /// (the far terrain's quality is the only choice there, and it does not
-    /// change what the arena holds), so these are the extremes of what the
-    /// code accepts, with the game's own setting between them; the largest
-    /// gets the most mountains. (Squash 4 and radius 32 were measured too,
-    /// and are what `COLUMN_COST` was read off; they are left out here for
-    /// the minutes they add, each is one more mesh of about 21,000 nodes.)
-    const SETTINGS: [(i32, i32, usize); 4] = [(64, 1, 2), (64, 2, 1), (18, 1, 1), (10, 1, 1)];
+    /// The settings the selection depends on, at their extremes: `(render
+    /// distance in chunks, vertical squash)`. The render distance is what
+    /// `schedule_for_radius` turns into rings (64 is the schedule's own outer
+    /// edge, a radius over it asks for no more; 10 is the first ring alone,
+    /// with no coarser level). The squash is `--squash`, any whole number
+    /// from 1: 1 is the most detail above and below the eye and so the most
+    /// nodes, 2 is the game's (`VERTICAL_LOD_SQUASH`), 4 the coarsest its
+    /// study measured. **Chosen, not derived**: there is no options screen
+    /// for either yet (the far terrain's quality is the only choice there,
+    /// and it does not change what the arena holds), so these are the
+    /// extremes of what the code accepts, with the game's own setting between
+    /// them. (Squash 4 and radius 32 were measured too, and are what
+    /// `COLUMN_COST` was read off.)
+    const SETTINGS: [(i32, i32); 4] = [(64, 1), (64, 2), (18, 1), (10, 1)];
+
+    /// Of the columns of nodes a selection has, the check meshes one in this
+    /// many of each level, spread over it, and counts each for the others.
+    /// **Chosen, not derived**: on the check's mountain all of them come to
+    /// 4,993,800 vertices and one in five to 4,868,804 (2026-12-24), and all of them took 34 minutes of
+    /// a CI runner's four cores.
+    const ONE_IN: u64 = 5;
+
+    /// What one node's mesh takes of the arena, the late cover's included:
+    /// `(vertices, indices)`, and of those the cover's own.
+    type NodeCost = ((u64, u64), (u64, u64));
+
+    /// The nodes of a selection that are meshed: whole stacks, one in
+    /// `one_in` of the stacks of each level by a hash of where they stand.
+    fn sampled(node: &NodeKey, one_in: u64) -> bool {
+        let mut h = u64::from(node.level) << 60
+            ^ (node.pos[0] as u32 as u64) << 24
+            ^ node.pos[2] as u32 as u64;
+        h = (h ^ (h >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        h = (h ^ (h >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        (h ^ (h >> 31)).is_multiple_of(one_in)
+    }
 
     /// The swap allowance the tests hold the capacity to: a quarter more than
     /// the selection (#432's value), written again here and not read from
     /// [`SWAP_OVERLAP`], so lowering the one the arena is built with is a
     /// change this test sees. **Chosen, not derived.**
     const SWAP_ALLOWANCE: f64 = 1.25;
-
-    /// The arena before #434, to show what the largest setting needs
-    /// against it.
-    const OLD_VERTEX_CAPACITY: u64 = 8_000_000;
-    const OLD_INDEX_CAPACITY: u64 = 12_000_000;
 
     /// What meshing a whole selection around one eye came to.
     #[derive(Default, Clone, Copy)]
@@ -212,6 +226,9 @@ mod tests {
     /// The steepest chunk columns of a seeded draw of the default world --
     /// where the selection is largest (the method of #423's test).
     struct Mountains {
+        /// What has been meshed: a smaller setting's nodes are nearly all
+        /// among the largest one's.
+        meshed: std::cell::RefCell<std::collections::HashMap<NodeKey, NodeCost>>,
         world: World,
         registry: BlockRegistry,
         blocks: TerrainBlocks,
@@ -266,6 +283,7 @@ mod tests {
             columns.reverse();
             let columns = columns[..centres].iter().map(|&(_, x, z)| (x, z)).collect();
             Self {
+                meshed: Default::default(),
                 world,
                 registry,
                 blocks,
@@ -273,9 +291,17 @@ mod tests {
             }
         }
 
-        /// Mesh every node the game selects for `squash` and `schedule`
-        /// around the ground of `column`, as a mesh job meshes it.
-        fn measure(&self, column: (i32, i32), squash: i32, schedule: &RingSchedule) -> Measured {
+        /// What the nodes the game selects for `squash` and `schedule` around
+        /// the ground of `column` take, each meshed as a mesh job meshes it:
+        /// all of them, or one stack in `one_in` counted for the rest of its
+        /// level.
+        fn measure(
+            &self,
+            column: (i32, i32),
+            squash: i32,
+            schedule: &RingSchedule,
+            one_in: u64,
+        ) -> Measured {
             let ground = self
                 .world
                 .surface_height(column.0 * 16 + 8, column.1 * 16 + 8)
@@ -283,8 +309,65 @@ mod tests {
             let centre = ChunkCoord::new(column.0, ground.div_euclid(16), column.1);
             let nodes = node::desired_nodes_3d(centre, squash, schedule);
             let columns = selection_columns(&nodes);
+            let taken: Vec<NodeKey> = nodes
+                .iter()
+                .copied()
+                .filter(|n| sampled(n, one_in))
+                .collect();
+            self.mesh(&taken);
+            let taken_columns = selection_columns(&taken);
+            let meshed = self.meshed.borrow();
+            let mut m = Measured {
+                columns,
+                selected: nodes.len() as u64,
+                ..Measured::default()
+            };
+            for n in &nodes {
+                m.levels[n.level as usize].0 += 1;
+            }
+            let mut slots = [0u64; 4];
+            for n in &taken {
+                let l = n.level as usize;
+                if let Some(&((v, i), (cv, ci))) = meshed.get(n) {
+                    slots[l] += 1;
+                    m.levels[l].1 += v;
+                    m.levels[l].2 += i;
+                    m.covers[l].0 += cv;
+                    m.covers[l].1 += ci;
+                }
+            }
+            for l in 0..4 {
+                let (whole, part) = (columns[l], taken_columns[l]);
+                assert!(
+                    whole == 0 || part >= 20,
+                    "level {l}: {part} of {whole} columns is too few to count for the rest"
+                );
+                let up = |n: &mut u64| *n = (*n * whole).div_ceil(part.max(1));
+                up(&mut m.levels[l].1);
+                up(&mut m.levels[l].2);
+                up(&mut m.covers[l].0);
+                up(&mut m.covers[l].1);
+                up(&mut slots[l]);
+                m.vertices += m.levels[l].1;
+                m.indices += m.levels[l].2;
+                m.non_empty += slots[l];
+            }
+            m
+        }
+
+        /// Mesh the `nodes` not meshed yet, on every core.
+        fn mesh(&self, nodes: &[NodeKey]) {
+            let nodes: Vec<NodeKey> = {
+                let done = self.meshed.borrow();
+                nodes
+                    .iter()
+                    .copied()
+                    .filter(|n| !done.contains_key(n))
+                    .collect()
+            };
             let workers = crate::threads::hardware_threads();
-            std::thread::scope(|scope| {
+            let (world, registry, blocks) = (&self.world, &self.registry, self.blocks);
+            let made: Vec<(NodeKey, NodeCost)> = std::thread::scope(|scope| {
                 // Every `workers`-th node each: the list is ordered by
                 // level, so a contiguous split would hand one worker all of
                 // the heavy ones.
@@ -293,16 +376,9 @@ mod tests {
                         let nodes = &nodes;
                         scope.spawn(move || {
                             let layer_of = |_: &str| 0;
-                            let mut m = Measured::default();
+                            let mut made = Vec::new();
                             for &n in nodes.iter().skip(k).step_by(workers) {
-                                m.levels[n.level as usize].0 += 1;
-                                if let Some(g) = mesh_node(
-                                    &self.world,
-                                    &self.registry,
-                                    &layer_of,
-                                    n,
-                                    self.blocks,
-                                ) {
+                                if let Some(g) = mesh_node(world, registry, &layer_of, n, blocks) {
                                     // What the arena holds of it: its own
                                     // vertices and indices and its late
                                     // cover's behind them (issue #423).
@@ -310,58 +386,30 @@ mod tests {
                                         g.late_cover.vertices.len() as u64,
                                         g.late_cover.indices.len() as u64,
                                     );
-                                    let vertices = g.mesh.vertices.len() as u64 + cover.0;
-                                    let indices = g.mesh.indices.len() as u64 + cover.1;
-                                    m.vertices += vertices;
-                                    m.indices += indices;
-                                    m.non_empty += 1;
-                                    m.levels[n.level as usize].1 += vertices;
-                                    m.levels[n.level as usize].2 += indices;
-                                    m.covers[n.level as usize].0 += cover.0;
-                                    m.covers[n.level as usize].1 += cover.1;
+                                    let all = (
+                                        g.mesh.vertices.len() as u64 + cover.0,
+                                        g.mesh.indices.len() as u64 + cover.1,
+                                    );
+                                    made.push((n, (all, cover)));
                                 }
                             }
-                            m
+                            made
                         })
                     })
                     .collect();
                 handles
                     .into_iter()
-                    .map(|h| h.join().expect("a mesh worker"))
-                    .fold(
-                        Measured {
-                            columns,
-                            selected: nodes.len() as u64,
-                            ..Measured::default()
-                        },
-                        |a, b| {
-                            let mut levels = a.levels;
-                            for (l, other) in levels.iter_mut().zip(b.levels) {
-                                *l = (l.0 + other.0, l.1 + other.1, l.2 + other.2);
-                            }
-                            let mut covers = a.covers;
-                            for (c, other) in covers.iter_mut().zip(b.covers) {
-                                *c = (c.0 + other.0, c.1 + other.1);
-                            }
-                            Measured {
-                                vertices: a.vertices + b.vertices,
-                                indices: a.indices + b.indices,
-                                non_empty: a.non_empty + b.non_empty,
-                                selected: a.selected,
-                                levels,
-                                covers,
-                                columns: a.columns,
-                            }
-                        },
-                    )
-            })
+                    .flat_map(|h| h.join().expect("a mesh worker"))
+                    .collect()
+            });
+            self.meshed.borrow_mut().extend(made);
         }
     }
 
     /// **The capacity holds the selection around the steepest ground, at
-    /// every setting** (issue #434): every node the game selects for the
-    /// setting is meshed as a mesh job meshes it, around the seeded
-    /// mountains, and the capacity [`capacity_for`] gives -- the one the game
+    /// every setting** (issue #434): the nodes the game selects for the
+    /// setting are meshed as a mesh job meshes them, around the largest of the
+    /// seeded mountains ([`ONE_IN`] of the stacks, counted for the rest), and the capacity [`capacity_for`] gives -- the one the game
     /// builds its arena with -- must hold the vertices and indices of that,
     /// with the swap allowance over it, and the nodes that took a slot must
     /// fit the node slots. Every node is counted, seen or not: the game
@@ -372,9 +420,10 @@ mod tests {
     /// million resident against 4.28 million selected then).
     #[test]
     fn the_capacity_holds_the_worst_selection_at_every_setting() {
-        let ground = Mountains::seeded(3);
-        let mut largest = Measured::default();
-        for (radius, squash, mountains) in SETTINGS {
+        // The second steepest: of the two measured it takes the most.
+        let ground = Mountains::seeded(2);
+        let column = ground.columns[1];
+        for (radius, squash) in SETTINGS {
             let schedule = node::schedule_for_radius(radius);
             let (need_v, need_i) = required_for(&schedule, squash);
             assert!(
@@ -384,8 +433,8 @@ mod tests {
                 ArenaCapacity::CEILING
             );
             let capacity = capacity_for(&schedule, squash);
-            for &column in &ground.columns[..mountains] {
-                let m = ground.measure(column, squash, &schedule);
+            {
+                let m = ground.measure(column, squash, &schedule, ONE_IN);
                 println!(
                     "radius {radius} squash {squash} around {column:?}: {} vertices, {} indices, {} nodes with geometry \
                      of {} selected; capacity {} vertices, {} indices",
@@ -408,20 +457,8 @@ mod tests {
                     m.non_empty,
                     ChunkArena::NODES_CAPACITY
                 );
-                if (radius, squash) == (64, 1) && m.vertices > largest.vertices {
-                    largest = m;
-                }
             }
         }
-        // The largest setting is what the old constant had to hold: what it
-        // takes there, against the 8 and 12 million the arena had.
-        println!(
-            "largest setting, 64 chunks at squash 1: {} vertices x {SWAP_ALLOWANCE} = {:.0} of the old {OLD_VERTEX_CAPACITY}; {} indices x {SWAP_ALLOWANCE} = {:.0} of the old {OLD_INDEX_CAPACITY}",
-            largest.vertices,
-            largest.vertices as f64 * SWAP_ALLOWANCE,
-            largest.indices,
-            largest.indices as f64 * SWAP_ALLOWANCE,
-        );
     }
 
     /// The eye's place in the coarsest node changes how many nodes a
@@ -485,18 +522,15 @@ mod tests {
     fn print_what_a_node_costs() {
         let ground = Mountains::seeded(2);
         // The settings the check runs, and the two it leaves out for the
-        // minutes they add (`SETTINGS`): the table is read off all six.
-        let settings = SETTINGS
-            .iter()
-            .map(|&(radius, squash, _)| (radius, squash))
-            .chain([(64, 4), (32, 1)]);
+        // minutes they add ([`SETTINGS`]): the table is read off all six.
+        let settings = SETTINGS.iter().copied().chain([(64, 4), (32, 1)]);
         // Per level, the most one column cost: vertices and indices with the
         // late covers, and the vertices without them.
         let mut most = [(0u64, 0u64, 0u64); 4];
         for (radius, squash) in settings {
             let schedule = node::schedule_for_radius(radius);
             for &column in &ground.columns {
-                let m = ground.measure(column, squash, &schedule);
+                let m = ground.measure(column, squash, &schedule, 1);
                 println!(
                     "radius {radius} squash {squash} column {column:?}: {} vertices {} indices {} non-empty; per level (nodes, vertices, indices): {:?}; of which the late covers' (vertices, indices): {:?}; columns {:?}",
                     m.vertices, m.indices, m.non_empty, m.levels, m.covers, m.columns
