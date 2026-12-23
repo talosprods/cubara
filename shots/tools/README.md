@@ -15,3 +15,4 @@ in all three; only the steel changes.
 
 - `picks_before.png`: the wooden, stone, iron and steel picks (left to right) as they were: two rows along the diagonal, every second pixel empty and taking the outline's dark colour, so the head reads as a checkerboard.
 - `picks_after.png`: the same four picks with a closed crescent, three pixels thick in the middle and two at the points. Same order, same 10x scale, no text.
+- `picks_after_mirrored.png`: the final heads. One arm is drawn and mirrored over the handle, so both arms are the same shape and the outline is closed on both sides; the first crescent (`picks_after.png`) still had a checkerboard on the upper-left arm. Same order and scale, no text.
