@@ -272,7 +272,8 @@ state to the next shows nothing: at the moment it happens all three give the sam
   single tree, the bands are wider by the 1 °C the trees differ.
 - **Water**: `water.wgsl` turns the water's picture into the ice's the same way, alpha to 1, and lifts each corner to the top of its block
   (`drop_16ths` to 0). A river's streaks stand still from the moment its ice begins, so the ice does not slide. Far water does it with the mean colours;
-  water that is not the sea gets a far kind of its own (12: the canyons use 2 to 9, lava 10, basalt 11), since the sea freezes later.
+  a far water face says which water it is in the two `ice` bits of its word 2 (0 the sea, 1 a lake or a slow river, 2 never freezes:
+  `PHASE3_ARCHITECTURE.md` §12.27.2), since the sea freezes later. Its kind stays 1: the sixteen kinds are used up.
 - **The covers and the dissolve** (`cover.wgsl`, the edited copy of `mesh.wgsl`) go through the same lines.
 
 ### 5.6 Rejected
