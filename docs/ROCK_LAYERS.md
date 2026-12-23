@@ -443,7 +443,7 @@ A test that holds a recorded value of the world has `every_system`, `pinned` or 
 
 **PR 6. Looking.** The game with the switch on, in a world of its own: a canyon, a bare mountain, a tunnel along a bed, a shaft. Bright beside calmer. What is wrong becomes a test first. Numbers of §8 may change here.
 
-**PR 7. On.** Waits for steps 1, 2, 5 and 6 of `ORES_AND_TOOLS.md` (§4.2). The game calls `with_layers`; `WORLDGEN_VERSION` + 1; `iron.ron`, `OreSet` and `with_ores` go; so do the iron pick's item and picture; `iron_ore.png` is drawn anew.
+**PR 7. On.** Waits for steps 1, 2, 5 and 6 of `ORES_AND_TOOLS.md` (§4.2). The game calls `with_layers`, which by then takes every switch the game's maps have (`the_layers_come_with_all_that_the_game_has`: the lakes are the first it lacks); `WORLDGEN_VERSION` + 1; `iron.ron`, `OreSet` and `with_ores` go; so do the iron pick's item and picture; `iron_ore.png` is drawn anew.
 
 - *Tests*: `a_save_of_the_version_before_is_set_aside_untouched` (the number was not raised); the simulation's pinned hash moves, and the PR says why.
 - *Goldens*: every picture with bare stone: `iron_ore`, `cave_mouth`, `terrain`, `materials`, the `mountain_*`, `maps_mountains`, `far_mountain_range`, `far_terrain_to_the_horizon`, `lod_boundary`, `morph_level_1`, `ring_edge_288m`. Each is looked at, and the PR explains what changed.

@@ -466,6 +466,17 @@ fn a_job_asks_no_ground_beyond_what_it_prepares() {
     }
 }
 
+/// **The layers are the only thing `with_layers` switches**: its maps have what the
+/// game's own have, and the layers. A switch the game gets must come here as well.
+#[test]
+fn the_layers_come_with_all_that_the_game_has() {
+    let game = WorldGen::new(1000).maps;
+    let layered = Maps::with_layers(maps_seed(1000));
+    let switches = |m: &Maps| (m.seed(), m.has_canyons(), m.has_lakes());
+    assert_eq!(switches(&layered), switches(&game));
+    assert!(layered.layers().is_some() && game.layers().is_none());
+}
+
 /// **The ore is the same from every question**: a generator with a tile, one of
 /// far quads, one of neither, each in maps nobody asked before.
 #[test]
