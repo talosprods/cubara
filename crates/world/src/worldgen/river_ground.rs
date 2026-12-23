@@ -641,6 +641,7 @@ impl Reach {
                 best = Some((d2, p.level));
             }
         }
+        // (A node with no water has level -infinity: the nearest node decides.)
         if let Some((_, level)) = best {
             if r.water.is_none() && r.ground < level {
                 r.water = Some(level);
@@ -996,7 +997,13 @@ impl Rivers {
                 .iter()
                 .filter(|l| !l.dry)
                 .map(|l| (f64::from(bed_height(l.h)) / 256.0).ceil() as i32)
-                .chain(reach.pools.iter().map(|p| p.level.ceil() as i32))
+                .chain(
+                    reach
+                        .pools
+                        .iter()
+                        .filter(|p| p.level.is_finite())
+                        .map(|p| p.level.ceil() as i32),
+                )
                 .max()
                 .unwrap_or(0);
             return Self {
@@ -1061,7 +1068,13 @@ impl Rivers {
                     .filter(|l| !l.dry)
                     .map(|l| (f64::from(bed_height(l.h)) / 256.0).ceil() as i32),
             )
-            .chain(reach.pools.iter().map(|p| p.level.ceil() as i32))
+            .chain(
+                reach
+                    .pools
+                    .iter()
+                    .filter(|p| p.level.is_finite())
+                    .map(|p| p.level.ceil() as i32),
+            )
             .max()
             .unwrap_or(0);
         Self {

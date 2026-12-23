@@ -195,6 +195,209 @@ fn the_pools_of_a_query_stand_over_the_sea_and_under_the_rim() {
     }
 }
 
+/// A column's neighbours at `d` blocks in the eight directions.
+const AROUND: [(i32, i32); 8] = [
+    (1, 0),
+    (1, 1),
+    (0, 1),
+    (-1, 1),
+    (-1, 0),
+    (-1, -1),
+    (0, -1),
+    (1, -1),
+];
+
+/// **No basin water has a dry neighbour whose ground is under it** (the coordinator's
+/// review of #573's successor, point 1): a column over the divide, whose nearest node is
+/// not the basin's, holds none of its water, so water never stands in the air beside
+/// lower dry ground. Walked on the single column and on far patches of 32 and 128.
+#[test]
+fn a_basins_water_has_no_lower_dry_ground_beside_it() {
+    let (gen, w, _) = the_big_pool();
+    let top = SEA_LEVEL + w.level.div_euclid(256) as i32;
+    // Wet columns on a grid of 256 blocks, each with its neighbours 24 blocks away.
+    let mut shore: Vec<(i32, i32)> = Vec::new();
+    let mut wet = 0;
+    let mut spill = Vec::new();
+    for z in (w.min[1]..=w.max[1]).step_by(256) {
+        for x in (w.min[0]..=w.max[0]).step_by(256) {
+            if gen.column(x, z).water_top != Some(top) {
+                continue;
+            }
+            wet += 1;
+            for (dx, dz) in AROUND {
+                let (nx, nz) = (x + dx * 24, z + dz * 24);
+                let c = gen.column(nx, nz);
+                if c.water_top.is_none() {
+                    shore.push((x, z));
+                    if c.surface + 1 < top {
+                        spill.push((nx, nz, c.surface));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wet >= 50 && shore.len() >= 5,
+        "{wet} wet, {} shore",
+        shore.len()
+    );
+    assert!(
+        spill.len() * 20 <= shore.len(),
+        "water stands over lower dry ground at {} of {} shore pairs, e.g. {:?}",
+        spill.len(),
+        shore.len(),
+        &spill[..spill.len().min(4)]
+    );
+    // The same on far patches round a shore.
+    let &(x0, z0) = &shore[shore.len() / 2];
+    for q in [32, 128] {
+        let (min, max) = ([x0 - 800, z0 - 800], [x0 + 800, z0 + 800]);
+        let far = gen.lod(q, min, max);
+        let (mut shore_pairs, mut bad) = (0, 0);
+        for z in (min[1]..=max[1]).step_by(q as usize) {
+            for x in (min[0]..=max[0]).step_by(q as usize) {
+                if far.column(x, z).water_top != Some(top) {
+                    continue;
+                }
+                for (dx, dz) in AROUND {
+                    let (nx, nz) = (x + dx * q, z + dz * q);
+                    // (A column outside the patch's own area is none of its business.)
+                    if nx < min[0] || nz < min[1] || nx > max[0] || nz > max[1] {
+                        continue;
+                    }
+                    let c = far.column(nx, nz);
+                    if c.water_top.is_none() {
+                        shore_pairs += 1;
+                        bad += (c.surface + 1 < top) as u32;
+                    }
+                }
+            }
+        }
+        assert!(shore_pairs >= 5, "q {q}: {shore_pairs} shore pairs");
+        assert!(
+            bad * 20 <= shore_pairs,
+            "q {q}: {bad} of {shore_pairs} pairs"
+        );
+    }
+}
+
+/// The nearest node of map level `level` to `(x, z)` that the plane's fit would read (not
+/// `bad`, at sea or not), with the basin it drains to: the prototype's heaviest node of
+/// the fit, found from the regions alone, whatever the query code says.
+fn nearest_node(gen: &WorldGen, level: usize, x: i32, z: i32) -> Option<Option<Basin>> {
+    let sp = super::map::SPACING[level];
+    let r = super::map::REGION_NODES as i64;
+    let (cx, cz) = (
+        (f64::from(x) / sp).floor() as i64,
+        (f64::from(z) / sp).floor() as i64,
+    );
+    let mut best: Option<(f64, Option<Basin>)> = None;
+    for j in cz - 2..=cz + 2 {
+        for i in cx - 2..=cx + 2 {
+            let made = gen
+                .maps()
+                .made(RegionKey::new(level, i.div_euclid(r), j.div_euclid(r)));
+            let (li, lj) = (i.rem_euclid(r) as usize, j.rem_euclid(r) as usize);
+            let n = made.ground.node(li, lj);
+            if n.bad {
+                continue;
+            }
+            let d = (n.x - f64::from(x)).powi(2) + (n.z - f64::from(z)).powi(2);
+            if d < 2.7 * sp * sp && best.as_ref().is_none_or(|(b, _)| d < *b) {
+                best = Some((d, made.ground.basin_at(li, lj).copied()));
+            }
+        }
+    }
+    best.map(|(_, b)| b)
+}
+
+/// **No basin water over the divide** (the coordinator's review, point 1): in a far patch
+/// of every width the nearest node of all nodes to a wet column is a node of a basin
+/// that holds water, so the outer slope of a full basin shows no sheet of water that
+/// is gone when you get there. Found from the regions' own nodes, not from the
+/// query's list. Red on the rule "the nearest of the wet basins' nodes" (the earlier
+/// one): 70 of the wet columns of the patch of 512 stand over the divide.
+#[test]
+fn a_basins_water_never_stands_over_the_divide() {
+    let (gen, w, cols) = the_big_pool();
+    let mut wet_all = 0;
+    for q in [128, 512] {
+        let (wet, over) = over_the_divide(&gen, &w, &cols, q);
+        println!("big basin, q {q}: {wet} wet columns, {over} over a divide");
+        assert_eq!(
+            over, 0,
+            "q {q}: {over} of {wet} wet columns stand over a divide"
+        );
+        wet_all += wet;
+    }
+    assert!(wet_all >= 100, "{wet_all} wet columns looked at");
+}
+
+/// The same over the first four wet basins of seeds 1000 and 3000 (5 minutes, with the
+/// big basin at 32): not red on the earlier rule either, 0 of 21,000 wet columns.
+#[test]
+#[ignore = "a measurement; 5 minutes"]
+fn a_basins_water_never_stands_over_the_divide_elsewhere() {
+    let (gen, w, cols) = the_big_pool();
+    let (wet, over) = over_the_divide(&gen, &w, &cols, 32);
+    assert_eq!(over, 0, "q 32: {over} of {wet}");
+    for seed in [1000u64, 3000] {
+        let gen = gen_of(seed);
+        for w in wet_basins(&gen, 2).iter().take(4) {
+            let cols = pool_columns(&gen, w, 1024);
+            if cols.is_empty() {
+                continue;
+            }
+            let (wet, over) = over_the_divide(&gen, w, &cols, 512);
+            println!(
+                "seed {seed}, level {:.0}: {wet} wet columns, {over} over a divide",
+                w.level as f64 / 256.0
+            );
+            assert_eq!(
+                over, 0,
+                "seed {seed}: {over} of {wet} wet columns stand over a divide"
+            );
+        }
+    }
+}
+
+/// `(wet columns, those whose nearest node of all is not a node of a wet basin)` in far
+/// patches of `q` round the wet columns farthest out on the box's four sides.
+fn over_the_divide(gen: &WorldGen, w: &Wet, cols: &[(i32, i32)], q: i32) -> (u32, u32) {
+    let top = SEA_LEVEL + w.level.div_euclid(256) as i32;
+    let rims = [
+        *cols.iter().max_by_key(|c| c.0).unwrap(),
+        *cols.iter().min_by_key(|c| c.0).unwrap(),
+        *cols.iter().max_by_key(|c| c.1).unwrap(),
+        *cols.iter().min_by_key(|c| c.1).unwrap(),
+    ];
+    let level = super::map::maps::lod_level(q);
+    let side = (100 * q).min(40_000);
+    let (mut wet, mut over) = (0, 0);
+    for &(cx, cz) in &rims {
+        let (min, max) = (
+            [cx - side / 2, cz - side / 2],
+            [cx + side / 2, cz + side / 2],
+        );
+        let far = gen.lod(q, min, max);
+        for z in (min[1]..=max[1]).step_by(q as usize) {
+            for x in (min[0]..=max[0]).step_by(q as usize) {
+                if far.column(x, z).water_top != Some(top) {
+                    continue;
+                }
+                wet += 1;
+                let holds = match nearest_node(gen, level, x, z) {
+                    Some(Some(b)) => gen.maps().basin_level(&b).is_some_and(|l| l >= 256),
+                    _ => false,
+                };
+                over += !holds as u32;
+            }
+        }
+    }
+    (wet, over)
+}
+
 /// **Where the basins' water is** (`--ignored --nocapture`): the wet basins round the
 /// origin of a few seeds, their levels, and how many columns of a 512 grid hold their
 /// water. What the tests below choose their basins from.

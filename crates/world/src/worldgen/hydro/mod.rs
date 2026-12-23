@@ -33,6 +33,7 @@
 
 use std::sync::Arc;
 
+use crate::worldgen::map::basin::Basin;
 use crate::worldgen::map::cache::RegionKey;
 use crate::worldgen::map::ground::Made;
 use crate::worldgen::map::lakes::{Lake, LAKE_REACH};
@@ -494,6 +495,11 @@ impl Hydro {
             ((min[1] - reach - sp) / rsz).floor() as i64,
             ((max[1] + reach + sp) / rsz).floor() as i64,
         );
+        // Every node of the box, with the basin it drains to. Only when a node of it is a
+        // wet basin's are they listed: the nearest of ALL nodes decides a column (the
+        // prototype's heaviest node of the fit), so a column over the rim, whose nearest
+        // node is not the basin's, holds none of its water (§12.26).
+        let mut all: Vec<(Option<Basin>, f64, f64)> = Vec::new();
         for rz in rz0..=rz1 {
             for rx in rx0..=rx1 {
                 let made = self.held(out, RegionKey::new(level, rx, rz));
@@ -507,9 +513,6 @@ impl Hydro {
                 );
                 for j in gz0..=gz1 {
                     for i in gx0..=gx1 {
-                        let Some(basin) = made.ground.basin_at(i as usize, j as usize) else {
-                            continue;
-                        };
                         let n = made.ground.node(i as usize, j as usize);
                         if n.bad
                             || n.x < min[0] - reach
@@ -519,24 +522,35 @@ impl Hydro {
                         {
                             continue;
                         }
-                        let Some(l) = self.maps.basin_level(basin) else {
-                            continue;
-                        };
-                        // A basin whose water stands less than a block over the sea is
-                        // the sea's (§12.26, decision 12): the sea's rule draws it.
-                        if l < SEA_SNAP {
-                            continue;
-                        }
-                        out.pools.push(Pool {
-                            x: n.x,
-                            z: n.z,
-                            level: l as f64 / 256.0,
-                            reach2,
-                        });
+                        let basin = made.ground.basin_at(i as usize, j as usize).copied();
+                        all.push((basin, n.x, n.z));
                     }
                 }
             }
         }
+        let first = out.pools.len();
+        let mut levels = Vec::with_capacity(all.len());
+        for (basin, _, _) in &all {
+            // A basin whose water stands less than a block over the sea is the sea's
+            // (§12.26, decision 12): the sea's rule draws it.
+            let l = basin
+                .and_then(|b| self.maps.basin_level(&b))
+                .filter(|&l| l >= SEA_SNAP)
+                .map_or(f64::NEG_INFINITY, |l| l as f64 / 256.0);
+            levels.push(l);
+        }
+        if levels.iter().all(|l| *l == f64::NEG_INFINITY) {
+            return;
+        }
+        for ((_, x, z), level) in all.into_iter().zip(levels) {
+            out.pools.push(Pool {
+                x,
+                z,
+                level,
+                reach2,
+            });
+        }
+        debug_assert!(out.pools.len() > first);
     }
 
     /// **The lakes alone** that touch the rectangle `[min, max]` (blocks) for a

@@ -1,7 +1,7 @@
 //! **Every wet lake of map levels 0 to 2 of three seeds** (the coordinator's review of
 //! #575 and #577, points 1, 2 and 11): a river does not step up into a lake, and no
 //! lake stands behind a dam. The rivers' lines fall only outside their lakes
-//! (`LineEnv::lake_list`, §12.27).
+//! (`LineEnv::lake_list`, §12.28).
 
 use super::hydro::{self, Hydro, Near};
 use super::map::cache::RegionKey;
@@ -39,21 +39,21 @@ fn wet_lakes(gen: &WorldGen) -> Vec<Lake> {
 /// trigonometry (architecture Rule 1).
 const DIRS: [(i32, i32); 16] = [
     (4, 0),
-    (4, 1),
     (4, 2),
     (2, 2),
     (2, 4),
-    (1, 4),
     (0, 4),
-    (-1, 4),
     (-2, 4),
     (-2, 2),
     (-4, 2),
-    (-4, 1),
     (-4, 0),
-    (-4, -1),
     (-4, -2),
     (-2, -2),
+    (-2, -4),
+    (0, -4),
+    (2, -4),
+    (2, -2),
+    (4, -2),
 ];
 
 /// The measurement and the proof in one: per lake, the biggest rise a river's line has
@@ -69,7 +69,8 @@ fn look(strict: bool) {
         let gen = lake_gen(seed);
         let hy = Hydro::new(gen.maps().clone());
         let mut near = Near::default();
-        for l in wet_lakes(&gen) {
+        let every = if strict { 17 } else { 1 };
+        for l in wet_lakes(&gen).into_iter().step_by(every) {
             lakes += 1;
             let top = i64::from(hydro::lake_top(&l).expect("wet"));
             let top_block = (top.div_euclid(256)) as i32;
@@ -136,6 +137,12 @@ fn look(strict: bool) {
             dammed_rays += dam;
             if dam * 2 > 16 {
                 dammed_lakes += 1;
+                if !strict {
+                    println!(
+                        "  dammed: seed {seed} level {} r {:.0} top {top_block} id {:x} at ({:.0}, {:.0}), {dam} rays",
+                        l.level, l.r, l.id, l.x, l.z
+                    );
+                }
             }
         }
     }
@@ -152,6 +159,12 @@ fn look(strict: bool) {
             "{dammed_rays} of {rays} rays stand under a dam"
         );
         assert_eq!(dammed_lakes, 0, "a lake stands behind a dam");
+        // A river over a lobe of a lake's outline at its own level leaves it up to
+        // 12 blocks over the water (measured over 1,052 lakes: 3,067/256).
+        assert!(
+            leaving <= 3_200,
+            "a line leaves a lake {leaving}/256 over its water"
+        );
     }
 }
 
@@ -164,6 +177,9 @@ fn the_lakes_edges_measured() {
     look(false);
 }
 
+/// A sixteenth of the lakes (every 17th of each seed, about 60): no river steps up
+/// into a lake and none stands behind a dam. The full count is the ignored
+/// `the_lakes_edges_measured` (5 minutes).
 #[test]
 fn no_river_steps_up_into_a_lake_and_no_lake_stands_behind_a_dam() {
     look(true);

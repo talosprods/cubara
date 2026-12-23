@@ -111,7 +111,7 @@ pub struct LineEnv<'a, S: Steepness> {
     pub lakes: bool,
     /// The lakes the line may cross (those of the level and handed down to it): a
     /// line **falls only outside its lakes** (the river the climb drew stands at the
-    /// lake's level inside it and leaves at its outlet, #353 decision 6, §12.27).
+    /// lake's level inside it and leaves at its outlet, #353 decision 6, §12.28).
     /// Empty without lakes.
     pub lake_list: &'a [super::lakes::Lake],
 }

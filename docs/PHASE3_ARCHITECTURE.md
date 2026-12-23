@@ -10195,12 +10195,17 @@ the lakes), so the single column, the tile and the far patch are one function.
    one block over the sea is dropped: decision 12 draws it at the sea, and the sea's rule
    draws a basin whose water would stand under the sea (§12.23 item 4: 3 basins of seeds 2000 and
    3000). So `lowest_water` of a far box (`SEA_LEVEL - 1`) holds.
-2. **The step** (`Reach::pools_step`): the nearest pool node within `2.7` spacings squared; if the
-   column holds no river water and its ground is under the node's level, the water is the level.
-   The ground is the maps' deepened one: no floor is shaped and no bank lifted (the prototype
-   draws none). PROVISIONAL, as the prototype's: the nearest node of a basin stands for the
-   heaviest node of all; the two differ only where a basin node and a non-basin node are both
-   in reach, at a rim, where the ground is over the level anyway.
+2. **The step** (`Reach::pools_step`): the nearest node of ALL nodes within `2.7` spacings squared
+   (the prototype's heaviest node of the fit; `Near::pools` lists the nodes with no water too,
+   with level minus infinity, but only where a node of it holds water); if that node is a pool,
+   the column holds no river water and its ground is under the node's level, the water is the
+   level. So a column over the divide, whose nearest node drains elsewhere, holds none (the
+   coordinator's review, point 1). The ground is the maps' deepened one: no floor is shaped and
+   no bank lifted (the prototype draws none). `a_basins_water_never_stands_over_the_divide`
+   looks, from the regions' own nodes: 0 of 21,000 wet columns (11 basins, far patches of 32,
+   128 and 512) stand over a divide, **with the earlier rule too** (the nearest of the wet nodes
+   only): the fault the review read in the code does not show on these samples, the rule is
+   kept because it is the prototype's and costs nothing.
 3. **The bound.** The top takes in `rim - 2 blocks` of every basin whose box of level-0 nodes
    (one node more all round) touches the area (`Maps::lakes_widen`). The cap, not the level: the
    level reads regions that a bound never makes, and the bound is one rule made or not
@@ -10208,8 +10213,36 @@ the lakes), so the single column, the tile and the far patch are one function.
    full ones (nearly all: the measured basins stand at `rim - 2`). The low side needs nothing: no
    water is drawn under the ground. `highest_water` takes in the levels too (the water bound of a
    tile).
-4. **Measured** (`the_basin_water_measured`): wet basins over 2 blocks in the nine regions round
-   the origin: 272 (seed 1000), 227 (2000), 259 (3000); the largest of seed 2000 stands at 392.9
+4. **Measured** (`the_basin_water_measured`; after review point 1 of #573, a level that is not
+   over the lowest node is a salt flat): basins in the nine regions round the origin: 316 (seed
+   1000, 183 dry, 133 wet, none under the sea), 275 (158 dry, 117 wet, 1 under the sea), 307
+   (177 dry, 130 wet, 1 under the sea); almost every level stands at `rim - 2` (the rule
+   itself; #569 changes it); the largest of seed 2000 stands at 392.9 blocks (before the recount) the largest of seed 2000 stands at 392.9
    blocks (rim 394.9), 837 of the 512-block grid's columns are water, about 220 square km.
    Proofs: `a_wet_basin_is_water_at_its_level_and_never_over_its_rim`, the tile and the far patch
    agree, `the_bound_holds_a_basins_water`, `the_pools_of_a_query_stand_over_the_sea_and_under_the_rim`.
+
+### 12.28 A river line falls only outside its lakes (#353 and #354 decision 6; behind the switch)
+
+Review of #575 and #577 (points 1 and 2): a river line fell inside its own lake (its heights are
+spread over the cost of the climb along every segment), and the lake took its node's height, so
+the nodes round a lake stood up to 2 blocks under its water: a side river stepped up into it
+near the shore, and the lake stood behind a dam past the first 14 blocks of shore.
+
+1. **The rule.** A stretch of a line whose middle lies inside a lake of the level costs nothing
+   when the drop is spread (`river_line`, `LineEnv::lake_list`): inside the lake the line stands
+   at the lake's level and the whole drop is outside. The climb's seeds read the parent's lakes
+   (`Seeds::from_parent`, `parent.lakes`), the query reads the lakes that touch the node's box
+   (`Hydro::gather_lakes`); the two are the same records (§12.18 item 2). Without lakes the list is
+   empty and no bit moves.
+2. **Measured** (`the_lakes_edges_measured`, ignored, 5 minutes; 1,052 wet lakes of map levels 0 to
+   2 of seeds 1000, 2000, 3000): no line rises on its way into a lake by more than a quarter
+   block (0 of 1,052); one lake has more than half of its sixteen rays dammed (50 of 16,832
+   rays 40 blocks out of the shore stand 2 blocks under the water or more); a line leaves a lake
+   up to 12 blocks over its water (3,067/256: a river that crosses a lobe of the outline at its
+   own level; bounded in the test). Before: the review's estimate was three lakes in ten.
+   Strict version over every 17th lake: `no_river_steps_up_into_a_lake_and_no_lake_stands_behind_a_dam`.
+3. **Also** (from the same review): the lake's cap leaves a river's bank alone (within
+   `NEAR_REACH` of its water) and asks the steepness only where the cap can bite
+   (`LEAST_STEEPNESS`); a far quad wider than 16 draws inland water only where it covers half of
+   its samples (`WorldGen::cell_top_and_water_sampled`).
