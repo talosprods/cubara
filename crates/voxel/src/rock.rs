@@ -2,18 +2,18 @@
 //! §12.21.9): **stone in other colours**, the same as stone in everything
 //! else (what it drops, how hard it is, the tool it needs).
 //!
-//! **One table.** The world reads which colour a layer of rock wears
-//! ([`colour_at`]) and which block that is ([`RockColour::block`]); the
-//! textures read what each colour looks like ([`RockColour::srgb`]:
-//! `texture_art` draws `assets/textures/rock_N.png` in it, a calm grain whose
-//! mean is that colour). Changing a colour here and running the
-//! generator again changes the look and no block id.
+//! **One table.** The world reads which colours a layer of rock is cut into
+//! (`cubara_world`'s `Stack::colour_at`) and which block each is
+//! ([`RockColour::block`]); the textures read what each colour looks like
+//! ([`RockColour::srgb`]: `texture_art` draws `assets/textures/rock_N.png` in
+//! it, a calm grain whose mean is that colour). Changing a colour here and
+//! running the generator again changes the look and no block id.
 //!
 //! **The palette is the owner's choice of 2026-12-22**: the bright one of the
-//! first trial pictures, in clean bands. Eight colours, repeating every
-//! [`PERIOD`] blocks of height; a layer of the rock wears the colour at its
-//! middle height, whole, so a colour band is a cliff or a slope of the wall
-//! and never cuts through one.
+//! first trial pictures, in clean bands. Eight colours, one after the other
+//! from the bottom up, [`PERIOD`] blocks for all eight; each layer of the rock
+//! is filled with whole bands of them, so the edge of a cliff or a bench is
+//! always the edge of a band.
 
 /// One colour of the rock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,7 +24,8 @@ pub struct RockColour {
     pub texture: &'static str,
     /// What the texture averages to, sRGB.
     pub srgb: [u8; 3],
-    /// How many blocks of every [`PERIOD`] of height wear it.
+    /// How thick its band is, blocks, before the bands of a layer are stretched
+    /// or squeezed together to fill it.
     pub thick: i64,
 }
 
@@ -84,7 +85,7 @@ pub const PALETTE: [RockColour; 8] = [
 /// How many colours the rock has.
 pub const COLOURS: usize = PALETTE.len();
 
-/// The height the palette repeats over, blocks.
+/// How thick the palette's bands are together, blocks.
 pub const PERIOD: i64 = 160;
 
 const _: () = {
@@ -96,38 +97,9 @@ const _: () = {
     assert!(sum == PERIOD);
 };
 
-/// Which colour of [`PALETTE`] the rock wears at `height` blocks above the
-/// sea (any height, below the sea too): the palette's band there.
-pub fn colour_at(height: i64) -> usize {
-    let mut at = height.rem_euclid(PERIOD);
-    for (k, c) in PALETTE.iter().enumerate() {
-        if at < c.thick {
-            return k;
-        }
-        at -= c.thick;
-    }
-    unreachable!("the bands fill the period")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Every colour has its share of a period, in the palette's order, and the
-    /// period repeats above it and below the sea.
-    #[test]
-    fn a_height_wears_its_band() {
-        let mut from = 0;
-        for (k, c) in PALETTE.iter().enumerate() {
-            for h in from..from + c.thick {
-                for turn in [-3, -1, 0, 1, 40] {
-                    assert_eq!(colour_at(h + turn * PERIOD), k, "{h} in turn {turn}");
-                }
-            }
-            from += c.thick;
-        }
-        assert_eq!(from, PERIOD);
-    }
 
     /// No two colours share a block, a texture or a look.
     #[test]
