@@ -109,6 +109,10 @@ pub struct Maps {
     me: Weak<Maps>,
 }
 
+/// How many basin levels [`Maps::basin_level`] keeps before it starts over (chosen: far
+/// more than a walk meets, about 64 KiB at most).
+const BASIN_LEVELS_KEPT: usize = 4096;
+
 impl Maps {
     pub fn new(seed: u64) -> Arc<Self> {
         Self::with_keep(seed, KEEP)
@@ -303,10 +307,17 @@ impl Maps {
             return *l;
         }
         let level = self.basin_level_uncached(basin);
-        self.basin_levels
+        let mut cache = self
+            .basin_levels
             .lock()
-            .expect("the level cache is never held across a panic")
-            .insert(basin.id, level);
+            .expect("the level cache is never held across a panic");
+        // An entry is 16 bytes and a player meets few basins, but the map may not
+        // grow without end: past the cap it starts over (a level is worked out
+        // again from the regions, so a clear costs time only).
+        if cache.len() >= BASIN_LEVELS_KEPT {
+            cache.clear();
+        }
+        cache.insert(basin.id, level);
         level
     }
 
