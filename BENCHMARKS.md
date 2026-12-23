@@ -1468,7 +1468,7 @@ before they do is what they are held against.
 
 | Date | Machine | Change | chunk of rock (µs) | Commit |
 |---|---|---|---|---|
-| 2026-12-23 | Windows, i7-12650H | #570 PR 1, the first row: the layers exist and nothing in the game asks them. Two runs, **machine shared** with other builds and tests, beside which the design's own program ran 1.7 to 2 times as slow as when the design was measured, and more still in the second run: to be taken again on a quiet machine before the layers go on | 166.6 (586.1) / 261.3 (1136.2) | *(this PR)* |
+| 2026-12-23 | Windows, i7-12650H | #570 PR 1, the first row: the layers exist and nothing in the game asks them. Two runs, **machine shared** with other builds and tests: to be taken again on a quiet machine before the layers go on | 166.6 (586.1) / 261.3 (1136.2) | *(this PR)* |
 
 ### Flight — how much of the screen is still loading (`--bench flight`)
 

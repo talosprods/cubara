@@ -9,11 +9,11 @@
 //! > that lies at or below it, and that has at least 2 blocks of room up to the
 //! > lowest of the boundaries above it.
 
+use cubara_voxel::Chunk;
+
 use super::beds::{Boundary, REACH};
 use super::winding::Corner;
 use super::{Bed, Layers};
-use cubara_voxel::Chunk;
-
 use crate::worldgen::rock_height;
 
 /// Blocks between two corners of the lattice.
@@ -36,7 +36,7 @@ struct Above<const ONE: i32> {
 impl<const ONE: i32> Above<ONE> {
     /// Before the first boundary: nothing above. Far enough from the end of an
     /// `i32` to take a height from it. (The heights in a cell are far smaller:
-    /// even rock that wound 100 blocks a block would reach a twentieth of it.)
+    /// even rock that wound 100 blocks a block would reach a third of it.)
     const NOTHING: Self = Self {
         lowest: i32::MIN / 2,
     };
