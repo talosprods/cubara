@@ -41,7 +41,7 @@ Where two lands meet the ground changes from one block to the next, along a line
 | *"het hoeft ook niet consistent te zijn. wellicht kan je met de humidity meter wisselen tussen echt geen riveieren en veel breden wateren"* | The rivers and lakes (#569) read the same humidity, by name (§4.1). No rule asks for water everywhere |
 | *"af en toe een oase in de woestijn. of een rivier zoals de nijl door een anders droog landschap. het mag best wel 10 kms zijn zonder goed water soms"* | An oasis so often that nine desert places in ten have one within 10 km (§9.1), and ground that is wetter beside water (§5) |
 | *"een soort deltalandschap dat vlak is als nederland [...], maar denk het merendeel best flinke bergen of heuvels"* | #569 makes the flat land. Here it gets meadow, mud and few trees (§9.3) |
-| *"een overdreven karikatuur versie van de huidige wereld biomes [...] grote bossen en bomen [...] geleidelijk van boomsoort wisselen naarmate je door het land gaat"* | Few kinds, each unmistakable. Large trees. The mix of trees changes over a belt (§8.2) |
+| *"een overdreven karikatuur versie van de huidige wereld biomes [...] grote bossen en bomen [...] geleidelijk van boomsoort wisselen naarmate je door het land gaat"* | Few kinds, each unmistakable. Large trees. The mix of trees changes over a belt (§6.3) |
 | *"uitgestrekte hoogvlaktes met bergmeren enzo, wellicht zelfs boven een bomengrens"* | A tree line, and meadow above it (§6.2) |
 | *"halfronden zie ik niet echt zitten"* | Nothing reads x or z except through noise (`there_are_no_hemispheres` holds it) |
 | on the canyons' grass: *"het hoeft niet rommelig, maar vind die kleurlagen juist wel leuk staan"* | Clean fields of one colour with a clear edge (§6.3) |
@@ -51,7 +51,7 @@ Where two lands meet the ground changes from one block to the next, along a line
 | Question | Decision | What settled it |
 |---|---|---|
 | Where do warmth and humidity come from? | `ClimateView::at(x, z)`, as built. One function, everyone reads it (§4.1) | It exists, in integers, on a lattice of 256 blocks [R] |
-| How large is a climate zone? | Half of what is built: 20 to 23 km in one biome (over an hour) instead of 33 | From the start the jungle lies 20 km away instead of 29, the cold plain 23 instead of 50 [C] |
+| How large is a climate zone? | Half of what is built: 20 km in one biome (over an hour) instead of 35 | From the start the cold plain lies 24 km away instead of 46, the desert 27 instead of 36 [C] |
 | How cold does height make it? | One and a half degrees in 100 blocks, one constant (§4.2) | Of the land over 1,500 blocks 87% then lies above the trees and 51% is white in summer. With 0.65 it is 22% and 11% [C] |
 | Summer and winter high up? | The same swing at every height. The term that lets it grow with height goes out | Every line on a mountain is then one division, and the seasons' formula stays as `SEASONS.md` §4.2 has it |
 | Which biome? | The nearest of eight points in (temperature, wetness), and two rules at the tree line (§6) | A new biome is one file, as #362 asks |
@@ -60,7 +60,7 @@ Where two lands meet the ground changes from one block to the next, along a line
 | What may a column wear? | One id, `SurfaceId`: a rule (bed, beach, steep rock, volcano) or a biome (§7) | One answer for blocks, coarse cells, far quads and trees (Rule 5) |
 | How does the far terrain know? | The same id, 5 bits, in bits the face has left over (§10) | The face stays three words |
 | How dense is a wood? | Up to four trees a chunk column, one a square of 8 x 8. Large crowns, not many (§8) | Today's one small oak a chunk column covers 8% of the ground at most [C] |
-| How is a wood paid for? | From 512 blocks outward a square with a tree stands up as one block of leaves (§8.4) | Drawn as now a forest all round is 2 million triangles [C]. The whole far terrain at the gate's hill eye draws 147,000 [R `PHASE3` §9.14] |
+| How is a wood paid for? | From 512 blocks outward a square with a tree stands up as one block of leaves (§8.3) | Drawn as now a forest all round is 2 million triangles [C]. The whole far terrain at the gate's hill eye draws 147,000 [R `PHASE3` §9.14] |
 | Oasis? | A dry lake that has a spring (§9.1) | The lakes already have a place, a shape and an id. Nothing new to draw |
 
 ## 4. The climate
@@ -80,26 +80,26 @@ the noise's own quantiles, so they do not move with the scale: 15% of the land i
 | **The real temperature**: the year's mean at height `y` | `Climate::t_at(y)` | the biome, the start of a world, the seasons (#370) |
 | Half the difference between summer and winter | `Climate::amp` | the tree line, the seasons |
 | The tropics' wet and dry season | `Climate::wet_amp` | the seasons |
-| How far inland, in blocks | `Climate::inland`, new: the land field that `at_point` already asks, times 130,000, 0 to 30,000 | beaches |
+| How far inland, in blocks | `Climate::inland`, new: the land field that `at_point` asks already, times 130,000 and at most 30,000 | beaches |
 | What the water beside it adds to the ground | `WorldGen::soak_at(x, z, surface)`, new (§5) | the biome, growth (#375) |
 | **What a column wears** | `WorldGen::surface_at(x, z)`, new (§7) | blocks, coarse cells, far quads, trees, the depth of the soil (#570) |
 
 All but the last two hang on `ClimateView::at(x, z) -> Climate`. **The order never turns round**: the land makes the climate, land and climate
-make the water, all three make the biome. So the climb never reads the climate, the rivers never read `soak_at`, and nothing under `map/`
-reads a biome. `scripts/check-architecture.sh` holds the first today; it gains a block for the other two.
+make the water, all three make the biome. So the climate reads no water, and nothing under `map/` reads `soak_at` or a biome.
+`scripts/check-architecture.sh` holds the first today; it gains a block for the second, with its fixture.
 
 **The scale is halved.** Four constants: `T_WAVELENGTH` 196,608 to **98,304**, `W_WAVELENGTH` 163,840 to **81,920**, `T_WARP_WAVELENGTH`
 98,304 to **49,152**, `T_WARP_AMPLITUDE` 40,000 to **20,000**. PROVISIONAL.
 
-| [C] | as built | **half** |
+| [C] | as built | **half, with §4.2** |
 |---|--:|--:|
 | Freezing line to freezing line, median | 74 km, 4 hours [M] | 37 km, 2 hours |
-| Middle of all stretches walked in one biome (half of all ground lies in a longer one) | 33 km, 1 h 50 | **20 to 23 km, 1 h 10** |
-| From a temperate start to the nearest jungle / desert / cold plain, median | 29 / 34 / 50 km | **20 / 29 / 23 km** |
-| Kinds of land within 40 km of the start, of ten | 6.6 | **8.0** |
+| Middle of all stretches walked in one biome (half of all ground lies in a longer one) | 35 km, 1 h 55 | **20 km, 1 h 10** |
+| From a temperate start to the nearest jungle / desert / cold plain, median | 25 / 36 / 46 km | **22 / 27 / 24 km** |
+| Kinds of land within 40 km of the start, of ten | 6.2 | **8.0** |
 
 Why: *"10 kms"* is what the owner calls long. At the scale as built somebody who plays two hours sees two climates.
-A stretch stays at the 20 km #365 asks. A cold and a tropical land can come within 7 km of each other, in one place in thousands.
+A stretch is still the 20 km #365 asks. A cold and a tropical land can come within 7 km of each other, in one place in thousands.
 
 ### 4.2 The real temperature
 
@@ -115,7 +115,7 @@ pub fn t_at(&self, y: i32) -> i32 { self.t_sl - (LAPSE * (y - SEA_LEVEL)).div_eu
 - **The swing is one map.** `at_point` adds `0.15 x height` to `amp` today. That goes out: `amp` is about 5 °C on a coast, 18 far inland,
   2 to 7 in the tropics, at every height.
 - `map/water.rs` has a copy of the lapse rate of its own (`0.0065`, in `runoff`). It becomes `LAPSE` in #569's step, where the rivers move
-  anyway. In `SEASONS.md` the numbers of its §2 move and nothing else: it asks for `t_at` and `amp` by name.
+  anyway. In `SEASONS.md` numbers move (its §2, §4.2 and §6) and no formula: it asks for `t_at` and `amp` by name.
 
 ### 4.3 The tree line and the snow line
 
@@ -218,8 +218,8 @@ nearest points and `L` the distance between them. A square that could hold a tre
 from one half at the border to nothing at `margin = 240`. So its density and its kinds change together, over about 3 km on either side: twenty
 minutes of walking from the last spruce to the first oak without one. Below a tree line the squares thin out over the last 160 blocks.
 
-**A chunk asks once.** The cells round the points are convex. So if the four extremes of a chunk (coldest and warmest, driest and wettest, with
-the bend's bounds added) have one nearest point, every column in it has. One chunk column in 700 holds a border of the lowland [C], and only
+**A chunk asks once.** The cells round the points are convex. So if the four extremes of a chunk (coldest and warmest over its highest and
+lowest ground, driest and wettest, with the bend's bounds added) have one nearest point, every column in it has. One chunk column in 700 holds a border of the lowland [C], and only
 that one asks per column.
 
 ### 6.4 How much there is of each
@@ -266,7 +266,7 @@ Biome(
 | Swamp | 16, 1,500 | grass, half **mud** | mud 3 | mud | 180 | oak 3, birch 2 |
 | Alpine meadow | above the trees | grass | soil 1 | gravel | 0 | |
 
-All numbers PROVISIONAL. Under `sub` comes the rock, which is not the biome's: `stone_at` and the ores (#570).
+All numbers PROVISIONAL. Under `sub` comes the rock, which is not the biome's: `stone_at`, that comes with the canyons (#348), and the ores (#570).
 `patch` has no noise of its own: it stands where the 64-block octave of the bend (§6.3) is over the value that gives its share. So patches are
 20 to 50 blocks, with an edge like a border's. Two biomes use it, no more: clean fields are what the owner likes.
 
@@ -278,8 +278,8 @@ All numbers PROVISIONAL. Under `sub` comes the rock, which is not the biome's: `
 2. **Beach**: the ground stands at the sea's level or one block above it, `inland < 1,500`, no step of 3 beside it, and it is no swamp.
    Sand, 3 deep; gravel where the year is colder than 2 °C.
 3. **Rock**: the ground steps 3 blocks or more to one of its four neighbours (#359). Bare `stone_at`.
-4. **Volcano**: on the cone of #351. The rock is `basalt`, and bare where no tree could grow or the ground steps 2 or more; lower down the biome's
-   ground lies on it.
+4. **Volcano**: on the cone of #351. The rock is `basalt`, and bare where no tree could grow or the ground steps 2 or more; lower down the ground of its
+   climate's biome lies on it (#365), so a black top can stand on a foot of jungle. Snow lies on it as anywhere. Its lava's light is `LIGHT.md`'s.
 5. The biome. A canyon's bench (`Cover::Bench`) wears the biome's top on bare rock, as §12.21.2 has it with grass.
 
 ### 7.3 What a column wears
@@ -346,7 +346,6 @@ Structure(
 - **Three heights a kind**, not a range: every height is a model, and a model is a draw.
 - `density` goes out of the structure: how many there are is the biome's.
 - The registry refuses a crown radius over 5, a trunk wider than 2, and a tree that reaches more than 8 blocks out of its own square.
-- Crooked trunks and hanging branches are left out: the shape rule is one function of two distances and a height.
 
 ## 8. Trees
 
@@ -357,7 +356,8 @@ squares that can reach it (it asks 3 x 3 chunk columns now).
 
 1. One hash of the seed and the square gives everything: the place of the trunk in the middle 6 x 6 of the square, the draw, the kind, the height.
    Trunks are at least 3 apart.
-2. The square follows the biome of its trunk's column, or the one across the border (§6.3).
+2. The square follows the biome of its trunk's column, or near a border now and then the one across it (§6.3). So a walk from a taiga into a giant forest
+   shows spruces, spruces with an oak between, half and half, oaks with a spruce, over 6 km.
 3. It holds a tree if the draw is under `share * grove / 1000`. `grove` is a slow noise from 0 to 2,000, of 256 and 64 blocks: a forest has
    clearings, and the grassland has small woods.
 4. The kind goes by the weights, the height is one of its three.
@@ -366,18 +366,13 @@ squares that can reach it (it asks 3 x 3 chunk columns now).
 Seen from above the crowns cover about 45% of the giant forest, 55% of the jungle, 30% of the taiga, 3% of the savanna [C]. From inside a trunk
 stands every ten steps. Today's oak wood is one tree in 48 squares.
 
-### 8.2 One kind makes way for another
-
-That is the second line of the list above and nothing more: near a border some squares follow the other biome, fewer the further you go. A walk
-from a taiga into a giant forest shows spruces, spruces with an oak between, half and half, oaks with a spruce, over 6 km.
-
-### 8.3 Near, and in open land: as now
+### 8.2 Near, and in open land: as now
 
 Blocks to 160 blocks, models to 1,024, three boxes beyond, a tint after that (`PHASE3` §9.7, §9.16). What changes: a model for each kind and
 height, and a tint for each surface (§10) instead of a loop over at most eight trunk heights. The coarsest patch that carries trees one by one stays
 today's (`far_trees::tree_level`), so a lone giant fades out at 2 to 4 km and not at 10.
 
-### 8.4 A wood: from 512 blocks the square stands up
+### 8.3 A wood: from 512 blocks the square stands up
 
 Drawn that way a wood cannot be paid for:
 
@@ -420,7 +415,6 @@ a ring of dry grass with acacias, sand. In a cold dry land it is a pond with a f
 
 How many: *"10 kms zonder goed water soms"* is read as nine desert places in ten with an oasis or a river within 10 km. That is one oasis for
 136 km², the nearest at 5 to 6 km in the middle [C]. `SPRING` starts at 20 and is set once, by the test that measures it. PROVISIONAL.
-Nothing else is new: near and far draw a lake already.
 
 ### 9.2 The river through dry land
 
@@ -432,11 +426,6 @@ half scale (§4.1) a river of 200 km meets a dry land more often than before.
 #569 makes the plain flat within some kilometres of a large mouth in wet land. It gives that as one number of the place, 0 to 1,000 (`delta_at`).
 Here it does one thing: the share of trees is lowered by nine tenths of it. The ground follows by itself: low, wet, so grass with mud at the
 water. That gives the wide wet meadow. A delta is no biome (#365), it has no block of its own.
-
-### 9.4 The volcano
-
-It takes the climate biome of its place (#365), so its foot can be jungle. Its rock is basalt (§7.2, rule 4), so the top is black. Snow lies on it
-by the ordinary rule. Its lava and the light of it are the light engine's.
 
 ## 10. The far terrain wears the same
 
@@ -451,31 +440,31 @@ by the ordinary rule. Its lava and the light of it are the light engine's.
 - **Colours.** `far.wgsl` has one set of four colours for the whole world (top, side, soil, stone). It becomes a table of 32 rows, 2 KB, read in the
   vertex stage where the four are read now. The pixel stage reads no uniform: that cost the M3 a quarter of its frames once (`BENCHMARKS.md` ⁶⁰).
 - **The climate of a patch** is one `ClimateView`. Its points lie 256 blocks apart, or a quad apart where quads are wider: at most 33 x 33 points, 1.6 ms.
-- **Trees that are no longer drawn one by one** tint the ground by the surface's own mix of kinds. A wood is not tinted: it stands there in its leaves (§8.4).
+- **Trees that are no longer drawn one by one** tint the ground by the surface's own mix of kinds. A wood is not tinted: it stands there in its leaves (§8.3).
 
 ## 11. Cost
 
 | What | Today, on the M3 | It may cost | First measured in |
 |---|---|---|---|
-| A chunk that holds the surface | 0.05 ms [M] | 5 µs more for its ground, 5 for its trees | steps 3 and 1, `--bench worldgen` |
+| A chunk that holds the surface | 0.05 ms [M] | 5 µs more for its ground (one question; 256 columns at 20 ns where a border runs), 5 for its trees (16 squares at 0.3 µs) [E] | steps 3 and 1, `--bench worldgen` |
 | The climate under a chunk | 17 µs if a lone chunk makes its own [M, §12.16] | nearly nothing: squares of 4,096 blocks are kept, 17 x 17 points, 0.43 ms once, 4.6 KB each, 64 at most. An accelerator, never a source (`PHASE3` §3) | step 2 |
 | A node of level 2 | 0.73 to 0.87 ms [M] | 2% more | step 3 |
 | A far patch | 17 to 220 ms on the Windows laptop [M] | 1.7 ms more | step 3 |
 | The far terrain on the GPU | | 0.03 ms at the flight eye (#363) | step 3 |
-| A forest all round | | 0.3 to 0.4 ms [E, §8.4] | step 1 |
+| A forest all round | | 0.3 to 0.4 ms [E, §8.3] | step 1 |
 | Memory | | 0.3 MB of climate, 2 KB of colours. No column keeps its surface: it is asked | step 2 |
 | A tick of the server | | nothing. The seasons ask `t_at` where something grows or freezes | |
 
 **Rules written before the numbers.** Step 1 benches one build with the wood off and on, three runs each in turns, on the M3, at an eye of its own: 40 blocks above a
 giant forest that fills the view. The gate's eyes keep their bar of 1,000. The wood eye is reported beside them with a floor of 750 FPS at Medium (chosen, not derived).
-Under it the levers of §8.4 go in, in their order, before any other step. If all three are used up, the report says so with the numbers.
+Under it the levers of §8.3 go in, in their order, before any other step. If all three are used up, the report says so with the numbers.
 
 ## 12. The other designs
 
 | Design | How they meet |
 |---|---|
 | Rivers, lakes, delta (#569, #353 to #355) | They read `ClimateView::at` and `t_at`. **The climate at half scale has to be in before #569 measures its table of water**, or in the same version step. They give back the water's edge, `Lake::dry` and `delta_at` |
-| Seasons and growth (`SEASONS.md`) | Read `t_sl`, `amp`, `wet`, `wet_amp` and `t_at`. `LAPSE` moves the numbers of its §2, no formula. A ground's file names its straw and snowed pictures: green grass turns to straw, and that straw is the top of `dry_grass`; sand, gravel, mud, podzol and dry grass get snow only. Its `places_on` is our `grows_on`, one list. A crown that stands as a square (§8.4) turns with the date as leaves do |
+| Seasons and growth (`SEASONS.md`) | Read `t_sl`, `amp`, `wet`, `wet_amp` and `t_at`. `LAPSE` moves numbers there, no formula (§4.2). A ground's file names its straw and snowed pictures: green grass turns to straw, and that straw is the top of `dry_grass`; sand, gravel, mud, podzol and dry grass get snow only. Its `places_on` is our `grows_on`, one list. A crown that stands as a square (§8.3) turns with the date as leaves do |
 | Light (`LIGHT.md`) | Every leaves file says `light: Some(Dim)`. Under a wood that stands up there is no floor, so nothing to light |
 | Rock layers and ores (#570) | Begin under `sub_depth`. Basalt is one more rock colour of the far face (kind 11) |
 | Canyons (§12.21) | Coloured bands are rock, no biome. A bench wears the biome's top |
@@ -499,8 +488,8 @@ Under it the levers of §8.4 go in, in their order, before any other step. If al
 
 ## 14. Pictures before anything is built
 
-Separate pictures without a word in them, in `shots/biomes`, each from the ground and from the air. The lead shows them and asks the second opinion on looks.
-Until there is an answer the **bold** one is built. 1 and 8 come from the map tool, the others from a scene made for the question, through `--screenshot`.
+Separate pictures without a word in them, in `shots/biomes`, each from the ground and from the air; the lead shows them. Until there is an answer the **bold** one
+is built. 1 and 8 come from the map tool, the others from a scene made for the question, through `--screenshot`.
 
 | | Question | Variants |
 |---|---|---|
@@ -523,33 +512,19 @@ Until there is an answer the **bold** one is built. 1 and 8 come from the map to
                                                                          '--> 7 the dark volcano (after #351)
 ```
 
-Each step is one PR and shows something. Every new test is seen red once, with a table "injected, caught by" in the PR. A step that touches the world's making ends
-with `--bench worldgen` against §11, two runs, by the lead.
+Each step is one PR. Every new test is seen red once, with a table "injected, caught by" in the PR. A step that touches the world's making ends with
+`--bench worldgen` against §11, two runs, by the lead.
 
-**Step 1. A wood, and what it costs** (#364). `--biomes wood`: one giant forest of oaks over the whole land; no climate is read. *Sees:* a wood from inside, from a hill
-and to the horizon. *Files:* `worldgen/trees.rs` (squares, grove), `worldgen/mod.rs` (`cell_top`), `world/src/far.rs`, `voxel/src/tree_shape.rs`, `assets/structures/oak.ron`,
-the renderer's `trees.rs` and `far_trees.rs`, the wood eye in `--bench gate`. *Ends with* the rule of §11.
-
-**Step 2. The climate and the map** (#361, #362). *Sees:* the ten lands of any seed as a map, and the lines on a mountain (`examples/climate_map.rs`). *Files:*
-`worldgen/climate.rs` (four constants, `LAPSE`, `inland`, the kept squares), `voxel/src/biome.rs` (the registry), `assets/biomes/*.ron`, `worldgen/biome.rs` (nearest point, bend).
-This step moves the rivers (§13).
-
-**Step 3. One ground, near and far** (#362, #363). *Sees:* beaches, beds of sand and gravel, bare steep rock, the same from near and from 100 km. *Files:*
-`assets/worldgen/surfaces.ron`, sand and gravel (block, item, picture), `worldgen/biome.rs` (`surface_at`), `worldgen/mod.rs` (`layer_at`, `material_at`, `top_cover`,
-`ground_faces`), `render/src/far.rs`, `far.wgsl`.
-
-**Step 4. The ten grounds** (#365). *Sees:* yellow steppe, needle floor, desert, mud, and borders with bays. *Files:* dry grass, podzol and mud, the `ground` of the ten files.
-
-**Step 5. The other five trees** (#364, #365). *Sees:* every land with its own trees, spruces that make way for oaks, bare heights. *Files:* five structures, ten blocks and
-items, five recipes, `tree_shape.rs` (`Tall`, `Cone`, `Flat`, 2 x 2), `worldgen/trees.rs` (kinds, belt, tree line).
-
-**Step 6. Wet ground.** After the lakes are in the blocks and #569 has set the water. *Sees:* the green strip in the desert, an oasis, a swamp, a delta's meadows. *Files:*
-`worldgen/biome.rs` (`soak_at`), `river_ground.rs` (which water wins a square), `map/lakes.rs` (the spring).
-
-**Step 7. The dark volcano.** After #351. *Sees:* a black cone over green land, near and far. *Files:* basalt, rule 4 of §7.2, the far face's rock colours.
-
-**Step 8. On in the game.** First commit: the switch on, and a list of every test that goes red, before one is touched. Then the pictures and pins of §13, the version. The switch
-goes. *Numbers in the PR:* `--bench gate` and `--bench worldgen` before and after.
+| Step | He sees | Files |
+|---|---|---|
+| **1. A wood, and what it costs** (#364). `--biomes wood`: one giant forest of oaks over the whole land, no climate is read. Ends with the rule of §11 | a wood from inside, from a hill and to the horizon | `worldgen/trees.rs` (squares, grove), `worldgen/mod.rs` (`cell_top`), `world/src/far.rs`, `voxel/src/tree_shape.rs`, `oak.ron`, the renderer's `trees.rs`, `far_trees.rs`, `trees.wgsl`; the wood eye in `--bench gate` |
+| **2. The climate and the map** (#361, #362). Moves the rivers (§13) | the ten lands of any seed as a map, the lines on a mountain (`examples/climate_map.rs`) | `worldgen/climate.rs` (four constants, `LAPSE`, `inland`, the kept squares), `voxel/src/biome.rs` (the registry), `assets/biomes/*.ron`, `worldgen/biome.rs` (nearest point, bend) |
+| **3. One ground, near and far** (#362, #363) | beaches, beds of sand and gravel, bare steep rock, the same from near and from 100 km | `surfaces.ron`, sand and gravel (block, item, picture), `worldgen/biome.rs` (`surface_at`), `worldgen/mod.rs` (`layer_at`, `material_at`, `top_cover`, `ground_faces`), `render/src/far.rs`, `far.wgsl` |
+| **4. The ten grounds** (#365) | yellow steppe, needle floor, desert, mud, borders with bays | dry grass, podzol, mud, the `ground` and `patch` of the ten files |
+| **5. The other five trees** (#364, #365) | every land with its own trees, spruces that make way for oaks, bare heights | five structures, ten blocks and items, five recipes, `tree_shape.rs` (`Tall`, `Cone`, `Flat`, 2 x 2), `worldgen/trees.rs` (kinds, belt, tree line) |
+| **6. Wet ground.** After the lakes are in the blocks and #569 has set the water | the green strip in the desert, an oasis, a swamp, a delta's meadows | `worldgen/biome.rs` (`soak_at`), `river_ground.rs` (which water wins a square), `map/lakes.rs` (the spring) |
+| **7. The dark volcano.** After #351 | a black cone over green land, near and far | basalt, rule 4 of §7.2, the far face's rock colours |
+| **8. On in the game.** First commit: the switch on and a list of every test that goes red, before one is touched | the world | the pictures, pins and version of §13; the switch goes; `--bench gate` and `--bench worldgen` before and after in the PR |
 
 | Step | Test | Goes red when |
 |---|---|---|
@@ -557,7 +532,7 @@ goes. *Numbers in the PR:* `--bench gate` and `--bench worldgen` before and afte
 | 1 | `a_wood_stands_as_high_as_its_trees` (level 3 and quads of 8: to the block) | a wood sinks or jumps at 512 or 1,024 blocks |
 | 1 | `a_tree_ends_as_its_next_form` (the harness of `PHASE3` §9.7, at 288 and 512) | a tree jumps at a ring |
 | 1 | `a_far_wood_costs_what_its_hill_costs` (at most 1.1 times the faces) | trees are listed one by one again far away |
-| 2 | `biomes_are_large` (half of all ground lies in stretches of 18 km or more) | the scale changes, or height eats it up |
+| 2 | `biomes_are_large` (half of all ground lies in stretches of 15 km or more; 20 expected) | the scale changes, or height eats it up |
 | 2 | `every_biome_occurs` (0.5% of the land in each of 8 worlds; the swamp from step 6) | a point of the table is swallowed by its neighbours |
 | 2 | `the_lines_on_a_mountain` (the table of §4.3, to 10 blocks) | the fall is written down twice, or the swing grows with height again |
 | 2 | `a_range_dries_the_land_behind_it` (§4.4) | the shadow's term is lost |
@@ -601,8 +576,7 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 | A delta is wet meadow with few trees, without a block of its own | reeds, a ground of its own | `delta_at` |
 | A beach is a narrow strip just above the sea; in the cold it is gravel | wide beaches of dunes | `surfaces.ron` |
 | The wind always blows from the same side, so all ranges are dry on the same side | it turns from region to region | the shadow in `climate.rs`, as built |
-| Sand, gravel and mud are dug by hand, volcanic rock needs a pick | | the block files |
-| Sand and gravel stay where they are when he digs under them | they fall, as in the classic game: see §17 | |
+| Sand, gravel and mud are dug by hand and stay where they are when he digs under them. Volcanic rock needs a pick | they fall, as in the classic game (§17) | the block files |
 
 ## 17. Left out on purpose
 
@@ -610,7 +584,8 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 - **Falling sand and gravel.** They should fall in the end, as in the classic game. It is a change to the simulation, not to the land; the list of things that will
   happen (`SEASONS.md` §8.1) is its home.
 - **Snow, ice, autumn, rain.** The seasons'. **Animals and villages** by biome: later blocks, that read the biome from `surface_at`.
-- **A colour of grass that slides from place to place.** #365 chose a block for each climate instead.
+- **A colour of grass that slides from place to place.** #365 chose a block for each climate instead. **Crooked trunks and hanging branches**: a tree is one rule of two
+  distances and a height.
 - **Cold and heat for the player**: *"geen kou en warmte effecten"*.
 
 **Where this differs from the issues**, for whoever builds from them:
@@ -621,5 +596,5 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 | #362 | ±40 centi-°C of noise per column; the ground's depth is 3 | a slow bend (§6.3); 1 to 5 by the biome |
 | #363 | the ground's kinds in every vertex | 5 bits a face: the far terrain is made of faces since #422 |
 | #364 | one tree a chunk column at most; kinds mix over the whole way between two climates; `places_on` | squares of 8 x 8, or no wood can be (§8.1); 3 km on either side, since that whole way is 28 km in the middle and all grassland would be half wooded [C]; `grows_on`, one list |
-| #365 | patches of 20 km or more; nine files | stretches of 18 km, the measure of somebody who walks; ten files, the steppe is one |
+| #365 | patches of 20 km or more; nine files | stretches along a walk, 15 km at least (chosen, not derived); ten files, the steppe is one |
 | `PHASE3` §12.6 | the larger of the humidity and the nearness of water | the sum (§5) |
