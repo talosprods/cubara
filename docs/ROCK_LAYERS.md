@@ -125,6 +125,21 @@ Not in it: the ground heights of a square, 64 columns at 1.2 to 36 µs each [R],
 **As built (PR 1, the beds without ore)**, by `layers_cost`, two runs in worlds 1000 and 2000 on the same laptop, machine shared [M]: a chunk of the layers 28 to 34 µs (median 27 to 33, p99 46 to 54, each chunk at its fastest of 7), its iron noise 73 to 93 µs, a lone block 2.7 to 3.4 µs, 27 corners a chunk.
 In a busier hour, with everything about twice as slow, the layers took 62 to 68 µs against 169 to 184 for the noise: 0.30 to 0.43 of the noise in every run.
 
+**As built (PR 2, with the ore)**, by the same program, two runs in both worlds, machine shared [M]:
+
+| Per chunk of rock | Fastest round | Median | p99 |
+|---|---|---|---|
+| The beds alone, now that a row skips the boundaries out of its reach | 17 to 20 µs | 17 to 19 | 28 to 34 |
+| With the ore, under level ground | 26 to 30 µs | 25 to 29 | 45 to 46 |
+| With the ore, under the land, by a job that has its tile | 26 to 29 µs | 26 to 27 | 41 to 43 |
+| Its iron noise in the same runs | 53 to 80 µs | | |
+
+A lone block takes 2.4 to 2.8 µs, and 3.8 to 4.1 with its ore.
+
+**The ground heights of a square cost more than was thought**: a median of 0.5 ms on plain land (679 squares, p99 7.8 ms, where a river is in reach but not in sight) and 6.2 ms by a river (345 squares, p99 14 ms) [M], not 0.08 to 2.3 ms.
+Places 32 blocks apart share nothing: each works a river's bank out for itself. Over a square's 256 columns of chunks that is 2 µs a column of chunks, 24 by a river. Seen from one job it is a wait: the first chunk in a new land reads up to 25 squares, 12 ms, and over 100 ms by rivers, once, on a worker.
+If PR 4 finds that too much, the lever is the height of the land without its rivers' beds (0.03 ms a square), which moves some clusters by the depth of a valley. That is another rule, so it is not taken here.
+
 - **Target: a chunk of rock costs no more than today**, at most 60 µs median on that laptop. Step 1 expected 45 to 95.
 - **How it is measured**: `--bench worldgen` times surface chunks only [R]. It gets one more line, a chunk wholly in rock at y -64, *before* the first PR changes anything.
   An ignored release test `crates/world/tests/layers_cost.rs`, made like `canyon_cost.rs`, compares old and new in one run. A test in CI counts corners made per chunk, because clocks do not belong in CI: 27 for the beds, and with the ore 42.5 on average, as in the prototype. One chunk in 400 made 65, so the budget of 64 is not one for every chunk: the test asks for under 48 on average and 80 at most.
@@ -397,5 +412,5 @@ Every PR: the tests are seen red with the mistake named here, and the PR says so
 2. **A shaft beats a layer for "any ore".** The owner wants players to follow layers. The reward for that is choice, and coloured rock that shows the way. If play shows that everyone digs straight down, cluster size could count distance *along* the bed only. That is another rule, not another number.
 3. **Levels 1 to 3 and the far fade are estimates.** Nothing of §3 was drawn. Winding beds are thinner than far quads, and 300 and 1,200 blocks are guesses.
 4. **The cost was measured outside the game**, on flat land, without the ground heights, caves or storage. The comparison with the iron noise is of the same kind on both sides, but the noise was copied by hand.
-5. **Waiting for canyon walls 648 blocks away** makes more jobs wait than today, and reading land 560 blocks round needs more of the maps. Neither was counted.
+5. **Waiting for canyon walls 648 blocks away** makes more jobs wait than today, and reading land 560 blocks round needs more of the maps. The waiting was not counted; the heights of the land were (§1.5): 0.5 to 6 ms a square, once.
 6. **Mountains.** Until #569 their layers and their ledges have nothing to do with each other. On a bare mountain that will be seen.
