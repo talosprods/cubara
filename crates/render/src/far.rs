@@ -18,9 +18,9 @@ use glam::Vec3;
 /// `cubara_world::far::PATCH_QUADS`; the app asserts the second.
 pub const FAR_QUADS: usize = 32;
 
-/// The most faces one patch can have: a top for every quad, and a wall on
-/// every quad line beside every quad, both ways.
-pub const FAR_MAX_FACES: usize = FAR_QUADS * FAR_QUADS + 2 * (FAR_QUADS + 1) * FAR_QUADS;
+/// The most faces one patch can have. Must match
+/// `cubara_world::far::PATCH_MAX_FACES`, which says why; the app asserts it.
+pub const FAR_MAX_FACES: usize = 8_192;
 
 /// Quads along one side of a **tile**: the piece of a patch the far terrain
 /// is culled by, frame by frame ([`cull_runs`]) -- against the frustum, and
@@ -1038,8 +1038,9 @@ pub fn runs_of_roles(
 /// differ in length; one draw needs one vertex count. A draw per run is
 /// hundreds of draws a frame, and draws are what the M3 is bound by
 /// (`PHASE1_ARCHITECTURE.md` §2) -- Metal has no multi-draw, so an indirect
-/// list would be the same hundreds of draws issued in a loop. Twenty-one
-/// classes are at most twenty-one draws, whatever is in view.
+/// list would be the same hundreds of draws issued in a loop. Twenty-three
+/// classes are at most twenty-three draws, whatever is in view (a class with
+/// no run in it is not drawn).
 ///
 /// Each is `sqrt 2` times the last, rounded up, from 4 to the first one that
 /// holds a whole patch ([`FAR_MAX_FACES`]), so a run is padded by 41% at
@@ -1047,8 +1048,9 @@ pub fn runs_of_roles(
 /// 4 since runs are some tiles of a patch ([`cull_runs`]), not a patch's
 /// whole groups: a tile's group is a few faces. **Chosen, not derived**: a
 /// finer ladder pads less and draws more often.
-pub const CLASS_FACES: [u32; 21] = [
-    4, 6, 8, 11, 16, 23, 32, 46, 64, 91, 128, 182, 256, 363, 512, 725, 1024, 1449, 2048, 2897, 4096,
+pub const CLASS_FACES: [u32; 23] = [
+    4, 6, 8, 11, 16, 23, 32, 46, 64, 91, 128, 182, 256, 363, 512, 725, 1024, 1449, 2048, 2897,
+    4096, 5793, 8192,
 ];
 
 /// The class a run of `faces` faces is drawn in: the smallest that holds it.

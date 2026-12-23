@@ -359,3 +359,44 @@ fn a_far_patch_wears_the_rocks_colours() {
         assert!(colours >= 4, "{kind:?}: {colours} colours in the far walls");
     }
 }
+
+#[test]
+fn a_canyons_patches_have_room_for_their_faces() {
+    // A wall of rock is one face a layer (`far::mesh_rock`), so a patch over a
+    // canyon has more faces than one of a top a quad and a wall a line. The
+    // renderer refuses a patch over `far::PATCH_MAX_FACES`: the game would
+    // stop. Every width of a far quad, over the walls and the floor of both
+    // test canyons, stays under half of it, and some patch goes over the most
+    // a patch without rock can have (or this looks at the wrong land).
+    use crate::far::{self, PATCH_MAX_FACES, PATCH_QUADS};
+    let plain = PATCH_QUADS * PATCH_QUADS + 2 * (PATCH_QUADS + 1) * PATCH_QUADS;
+    let mut most = (0usize, String::new());
+    for kind in [Kind::Narrow, Kind::Wide] {
+        let f = fixture(kind);
+        let gen = f.gen();
+        let mut points = f.wall_points(12);
+        points.extend(f.floor_points(4));
+        for level in 2..=8u32 {
+            let size = (PATCH_QUADS as i32) << level;
+            let mut keys: Vec<_> = points
+                .iter()
+                .map(|p| (p[0].div_euclid(size), p[1].div_euclid(size)))
+                .collect();
+            keys.sort_unstable();
+            keys.dedup();
+            for (x, z) in keys {
+                let key = far::PatchKey { level, x, z };
+                let faces = far::generate(&gen, key).faces.len();
+                if faces > most.0 {
+                    most = (faces, format!("{kind:?} {key:?}"));
+                }
+            }
+        }
+    }
+    println!("the most faces of a patch: {} at {}", most.0, most.1);
+    assert!(
+        most.0 > plain,
+        "no patch over a wall has more than {plain}: {most:?}"
+    );
+    assert!(2 * most.0 <= PATCH_MAX_FACES, "{most:?}");
+}
