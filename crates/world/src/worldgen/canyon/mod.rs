@@ -48,7 +48,7 @@ mod tests_lift;
 #[cfg(test)]
 mod tests_rock;
 #[cfg(test)]
-mod tests_walls;
+pub(crate) mod tests_walls;
 
 /// A cell, blocks a side: 64 km, a quarter of a map-level-1 region, so a cell's
 /// canyons are made from one region's nodes. Chosen, not derived.

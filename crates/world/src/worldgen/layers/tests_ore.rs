@@ -5,19 +5,21 @@ use cubara_voxel::Chunk;
 
 use super::cell::{Corners, MADE};
 use super::clusters::{kept, place, radius, Cluster, REACH};
-use super::open::{Ground, Open, Squares, FAR};
+use super::open::{Open, Squares, FAR};
 use super::tests::{columns, layers};
 use super::{Bed, Layers};
+use crate::worldgen::canyon::tests_walls::fixture_with_layers;
+use crate::worldgen::canyon::Kind;
 use crate::worldgen::map::hashing::hash;
 use crate::worldgen::map::maps::Maps;
-use crate::worldgen::{maps_seed, WorldGen};
+use crate::worldgen::{maps_seed, WorldGen, SEA_LEVEL};
 
 const SEEDS: [u64; 3] = [1000, 2000, 3000];
 
 /// A chunk's beds and its ore.
 type Filled = (Box<[Bed; Chunk::VOLUME]>, Box<[bool; Chunk::VOLUME]>);
 
-fn fill<G: Ground>(l: &Layers, origin: [i32; 3], open: &mut Open<G>) -> Filled {
+fn fill<G: Fn(i32, i32) -> i32>(l: &Layers, origin: [i32; 3], open: &mut Open<G>) -> Filled {
     let mut beds = Box::new([Bed::default(); Chunk::VOLUME]);
     // What was in it is gone.
     let mut ore = Box::new([true; Chunk::VOLUME]);
@@ -56,7 +58,11 @@ fn blocks(l: &Layers, cluster: &Cluster) -> Vec<[i32; 3]> {
 }
 
 /// The cluster of `cell`, if it has one.
-fn cluster<G: Ground>(l: &Layers, open: &mut Open<G>, cell: [i32; 3]) -> Option<Cluster> {
+fn cluster<G: Fn(i32, i32) -> i32>(
+    l: &Layers,
+    open: &mut Open<G>,
+    cell: [i32; 3],
+) -> Option<Cluster> {
     let place = place(l.seed, cell);
     Cluster::at(&mut Corners::new(l, place.0, place.0), open, place)
 }
@@ -485,7 +491,10 @@ fn the_open_is_the_same_from_every_question() {
     let kept = far.open().expect("a world with layers").heights([-320, 64]);
     for (k, &height) in kept.iter().enumerate() {
         let [i, j] = [k % 8, k / 8].map(|v| 32 * v as i32);
-        assert_eq!(height, plain.surface_height(i - 320, j + 64), "{i}, {j}");
+        let (x, z) = (i - 320, j + 64);
+        let maps = plain.maps();
+        let ground = maps.canyon_ground(maps.ground(x, z), x, z);
+        assert_eq!(height, SEA_LEVEL + ground.div_euclid(256), "{x}, {z}");
     }
     let ways: [(&str, WorldGen); 3] = [
         ("a tile", world().tiled(area.0, area.1).remembering()),
@@ -575,6 +584,120 @@ fn a_chunk_with_ore_makes_few_corners() {
     );
     assert!((1.0..4.0).contains(&each[1]), "{} columns a chunk", each[1]);
     assert!(most <= 80, "{most} corners");
+}
+
+/// The most a river's bed or its banks lie under the ground without the rivers,
+/// which the ore measures from (`docs/ROCK_LAYERS.md` §1.5), blocks.
+const RIVERS_CUT: i32 = 16;
+
+/// **The ground lies nowhere more than [`RIVERS_CUT`] below the height the ore goes
+/// by**: beside the deepest cut that was found, in rivers all over three worlds,
+/// and in two canyons.
+#[test]
+fn no_river_lies_far_under_the_height_the_ore_goes_by() {
+    let (mut deepest, mut cut) = (0, 0);
+    let mut look = |gen: &WorldGen, [x0, z0]: [i32; 2], step: i32| {
+        let tile = gen.tiled([x0, z0], [x0 + 255, z0 + 255]);
+        let side = 256 / step;
+        for i in 0..side * side {
+            let (x, z) = (x0 + i % side * step, z0 + i / side * step);
+            let under = tile.height_without_rivers(x, z) - tile.surface_height(x, z);
+            assert!(under <= RIVERS_CUT, "{under} blocks at {x}, {z}");
+            deepest = deepest.max(under);
+            cut += usize::from(under > 0);
+        }
+    };
+    let world = |seed: u64| WorldGen::with_maps(seed, Maps::with_layers(maps_seed(seed)));
+    let gen = world(42);
+    for k in 0..9 {
+        let square = [76_867 + 256 * (k % 3 - 1), 105_553 + 256 * (k / 3 - 1)];
+        look(&gen, square.map(|v| v - 128), 1);
+    }
+    for seed in SEEDS {
+        let gen = world(seed);
+        for i in 0..150 {
+            let h = hash(seed, i / 15, 3);
+            let at = |h: u64| (h & 0x7_ffff) as i32 - 262_144;
+            let [i, j] = [i % 15 % 4, i % 15 / 4].map(|v| 256 * v as i32);
+            look(&gen, [at(h) + i, at(h >> 32) + j], 4);
+        }
+    }
+    for kind in [Kind::Wide, Kind::Narrow] {
+        let f = fixture_with_layers(kind);
+        for [x, z] in f.wall_points(20) {
+            look(&f.gen(), [x - 128, z - 128], 4);
+        }
+    }
+    assert!(cut > 50_000, "{cut} columns cut by a river");
+    assert!((12..=RIVERS_CUT).contains(&deepest), "{deepest} at most");
+}
+
+/// **A canyon is open**: rock beside its walls is as near the open as the wall
+/// is, hundreds of blocks under the land's top or not, so the clusters that show
+/// in a wall are small ones.
+#[test]
+fn the_rock_beside_a_canyons_wall_is_near_the_open() {
+    for kind in [Kind::Wide, Kind::Narrow] {
+        let f = fixture_with_layers(kind);
+        let gen = f.gen();
+        let mut open = gen.open().expect("a world with layers");
+        let (mut beside, mut far_down, mut most) = (0, 0, 0);
+        for [px, pz] in f.wall_points(40) {
+            // At the height of the wall here, in the rock round it.
+            let y = gen.surface_height(px, pz);
+            for k in 0..12 {
+                let h = hash(4000, k, i64::from(px));
+                let [x, z] = [px + (h & 63) as i32 - 32, pz + (h >> 32 & 63) as i32 - 32];
+                let ground = open.ground(x, z);
+                if ground <= y {
+                    continue;
+                }
+                let found = open.distance([x, y, z], ground);
+                // The nearest column this low, looked for block by block; the
+                // lattice finds one a step farther at most.
+                let away = |dx: i32, dz: i32| dx * dx + dz * dz;
+                let nearest = (0..101 * 101)
+                    .map(|i| [i % 101 - 50, i / 101 - 50])
+                    .filter(|[dx, dz]| gen.height_without_rivers(x + dx, z + dz) <= y)
+                    .map(|[dx, dz]| away(dx, dz))
+                    .min()
+                    .expect("the wall");
+                let nearest = i64::from(nearest).isqrt();
+                assert!(found <= nearest + 40, "{kind:?}: {found} of {nearest}");
+                most = most.max(found - nearest);
+                beside += 1;
+                far_down += usize::from(i64::from(ground - y) > 2 * found);
+            }
+        }
+        eprintln!("{kind:?}: {beside} places, {far_down} far under the top, {most} farther");
+        assert!(beside > 150, "{kind:?}: {beside} places");
+        assert!(far_down > 20, "{kind:?}: {far_down} far under the top");
+    }
+}
+
+/// **Asking for the ore does not move the ground**: a job's own reading of the
+/// canyons keeps the first ground a column is asked with, so the ground without
+/// rivers may not go through it.
+#[test]
+fn a_job_that_asked_for_its_ore_has_the_same_ground() {
+    let mut differ = 0;
+    for kind in [Kind::Wide, Kind::Narrow] {
+        let f = fixture_with_layers(kind);
+        for [px, pz] in f.floor_points(12) {
+            let (lo, hi) = ([px - 24, pz - 24], [px + 24, pz + 24]);
+            let (job, untouched) = (f.gen().tiled(lo, hi), f.gen().tiled(lo, hi));
+            let columns = || (lo[0]..=hi[0]).flat_map(|x| (lo[1]..=hi[1]).map(move |z| (x, z)));
+            let without: Vec<i32> = columns()
+                .map(|(x, z)| job.height_without_rivers(x, z))
+                .collect();
+            for ((x, z), without) in columns().zip(without) {
+                let ground = job.surface_height(x, z);
+                assert_eq!(ground, untouched.surface_height(x, z), "{x}, {z}");
+                differ += usize::from(ground != without);
+            }
+        }
+    }
+    assert!(differ > 1000, "{differ} columns cut by a river");
 }
 
 /// Pinned: a change here moves the ore of every world with layers.

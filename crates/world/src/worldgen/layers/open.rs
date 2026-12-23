@@ -76,30 +76,9 @@ impl Squares {
     }
 }
 
-/// The world's ground: the height of the highest block of ground of a column. The
-/// world's own and never a far quad's, or the ore would differ from one job to
-/// the next.
-pub trait Ground {
-    /// Of one column.
-    fn column(&self, x: i32, z: i32) -> i32;
-
-    /// Of the places `low` to `low` and 7 steps of `step` blocks along each axis, x
-    /// first: [`column`](Self::column) of each.
-    fn square(&self, low: [i32; 2], step: i32) -> [i32; 64] {
-        from_fn(|k| {
-            let [i, j] = [k % PLACES, k / PLACES].map(|v| v as i32);
-            self.column(low[0] + i * step, low[1] + j * step)
-        })
-    }
-}
-
-impl<F: Fn(i32, i32) -> i32> Ground for F {
-    fn column(&self, x: i32, z: i32) -> i32 {
-        self(x, z)
-    }
-}
-
-/// The way to the open for one job.
+/// The way to the open for one job. `ground` is the height of the highest block of
+/// ground of a column: one answer in the whole world, never a far quad's, or the
+/// ore would differ from one job to the next.
 pub struct Open<'a, G> {
     squares: &'a Squares,
     ground: G,
@@ -108,7 +87,7 @@ pub struct Open<'a, G> {
     asked: [Option<([i32; 2], Arc<Heights>)>; 64],
 }
 
-impl<'a, G: Ground> Open<'a, G> {
+impl<'a, G: Fn(i32, i32) -> i32> Open<'a, G> {
     pub fn new(squares: &'a Squares, ground: G) -> Self {
         Self {
             squares,
@@ -119,13 +98,21 @@ impl<'a, G: Ground> Open<'a, G> {
 
     /// The height of the ground at a column.
     pub(super) fn ground(&self, x: i32, z: i32) -> i32 {
-        self.ground.column(x, z)
+        (self.ground)(x, z)
     }
 
     /// The heights that are kept from the column `low` on.
     #[cfg(test)]
     pub(super) fn heights(&self, low: [i32; 2]) -> Heights {
-        self.ground.square(low, STEP)
+        Self::made(&self.ground, low)
+    }
+
+    /// The heights kept from the column `low` on.
+    fn made(ground: &G, low: [i32; 2]) -> Heights {
+        from_fn(|k| {
+            let [i, j] = [k % PLACES, k / PLACES].map(|v| STEP * v as i32);
+            ground(low[0] + i, low[1] + j)
+        })
     }
 
     /// The ground at place `(i, j)` of the lattice.
@@ -135,7 +122,7 @@ impl<'a, G: Ground> Open<'a, G> {
         let kept = &mut self.asked[(square[0] & 7 | (square[1] & 7) << 3) as usize];
         if kept.as_ref().is_none_or(|(of, _)| *of != square) {
             let low = square.map(|v| v * SQUARE);
-            let make = || self.ground.square(low, STEP);
+            let make = || Self::made(&self.ground, low);
             let (heights, _) = self.squares.0.get(square, make);
             *kept = Some((square, heights));
         }

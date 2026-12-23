@@ -920,29 +920,6 @@ impl std::fmt::Debug for LodGround {
     }
 }
 
-/// The ground as the ore of a job asks it ([`WorldGen::open`]).
-pub struct OpenGround<'a>(&'a WorldGen);
-
-impl layers::Ground for OpenGround<'_> {
-    /// From the job's tile where it has one, which gives the column's own ground to
-    /// the bit; the ground of a far quad is another.
-    fn column(&self, x: i32, z: i32) -> i32 {
-        if self.0.lod.is_some() {
-            return self.0.alone().surface_height(x, z);
-        }
-        self.0.surface_height(x, z)
-    }
-
-    /// Never from the job's area: the heights are kept for every job after it.
-    fn square(&self, low: [i32; 2], step: i32) -> [i32; 64] {
-        let alone = self.0.alone();
-        std::array::from_fn(|k| {
-            let k = k as i32;
-            alone.surface_height(low[0] + k % 8 * step, low[1] + k / 8 * step)
-        })
-    }
-}
-
 impl PartialEq for WorldGen {
     fn eq(&self, other: &Self) -> bool {
         self.seed == other.seed
@@ -1113,27 +1090,33 @@ impl WorldGen {
     /// **The way to the open** for the ore of a job (`docs/ROCK_LAYERS.md` §1.4):
     /// `None` in a world whose rock does not lie in layers. Every generator of the
     /// world gives the same ore.
-    pub fn open(&self) -> Option<layers::Open<'_, OpenGround<'_>>> {
+    pub fn open(&self) -> Option<layers::Open<'_, impl Fn(i32, i32) -> i32 + '_>> {
         let squares = self.maps.layers()?;
-        Some(layers::Open::new(squares, OpenGround(self)))
+        let ground = |x, z| self.height_without_rivers(x, z);
+        Some(layers::Open::new(squares, ground))
     }
 
-    /// This seed's generator without an area, nor the squares of river lines that
-    /// others ask their columns alone from.
-    fn alone(&self) -> WorldGen {
-        WorldGen {
-            seed: self.seed,
-            maps: self.maps.clone(),
-            lod: None,
-            tile: None,
-            rivers: None,
-            scratch: Default::default(),
-            canyon: None,
-            rock: None,
-            columns: None,
-            #[cfg(feature = "test-land")]
-            test_land: self.test_land,
+    /// The height of the highest block of a column's ground **as if no river had
+    /// cut it**: the maps' plane and the giant canyons, walls and floor. What the
+    /// ore measures its distance to the open from. Beside a river the ground lies
+    /// lower than this, by as much as rivers cut; working their banks out for land
+    /// far round a job took a hundred times as long as the rest of it.
+    ///
+    /// The job's tile gives a column to the bit; the ground of a far quad is
+    /// another, and never read here.
+    pub(crate) fn height_without_rivers(&self, x: i32, z: i32) -> i32 {
+        #[cfg(feature = "test-land")]
+        if self.test_land {
+            return test_land::surface_height(self.seed, x, z);
         }
+        let plane = match self.lod {
+            Some(_) => self.maps.ground(x, z),
+            None => self.plane_at(x, z).0,
+        };
+        // Not from the job's patch of the canyons: that keeps the first ground a
+        // column is asked with, which must be the one the rivers have cut.
+        let ground = self.maps.canyon_ground(plane, x, z);
+        SEA_LEVEL + ground.div_euclid(256)
     }
 
     /// How many fits this generator's tile holds, `None` without a tile: what

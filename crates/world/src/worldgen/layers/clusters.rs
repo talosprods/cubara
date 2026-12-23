@@ -8,7 +8,7 @@ use cubara_voxel::rock::ROCKS;
 use cubara_voxel::Chunk;
 
 use super::cell::Corners;
-use super::open::{Ground, Open, FAR};
+use super::open::{Open, FAR};
 use super::{Bed, Layers};
 use crate::worldgen::map::hashing::hash3;
 
@@ -55,7 +55,7 @@ pub(super) struct Cluster {
 impl Cluster {
     /// The cluster at a cell's [`place`], if there is one: none in rock without
     /// ore, none above the ground, and only so many of the others.
-    pub(super) fn at<G: Ground>(
+    pub(super) fn at<G: Fn(i32, i32) -> i32>(
         corners: &mut Corners,
         open: &mut Open<G>,
         (middle, h): ([i32; 3], u64),
@@ -132,7 +132,7 @@ pub(super) fn place(seed: u64, cell: [i32; 3]) -> ([i32; 3], u64) {
 
 /// The clusters that can hold a block of `lo` to `hi`, handed to `put` one by one.
 /// `corners` are those of these blocks and [`REACH`] round them.
-fn near<G: Ground>(
+fn near<G: Fn(i32, i32) -> i32>(
     corners: &mut Corners,
     open: &mut Open<G>,
     lo: [i32; 3],
@@ -159,7 +159,11 @@ fn near<G: Ground>(
 impl Layers {
     /// The bed that holds the block, and whether the block is of a cluster of that
     /// rock's ore.
-    pub fn block_at<G: Ground>(&self, block: [i32; 3], open: &mut Open<G>) -> (Bed, bool) {
+    pub fn block_at<G: Fn(i32, i32) -> i32>(
+        &self,
+        block: [i32; 3],
+        open: &mut Open<G>,
+    ) -> (Bed, bool) {
         let mut corners = Corners::round(self, block, block, REACH);
         let (bed, height) = corners.bed_at(block);
         let mut ore = false;
@@ -178,7 +182,7 @@ impl Layers {
     /// # Panics
     ///
     /// If `origin` is not on the lattice of 8 blocks, as every chunk's is.
-    pub fn fill_with_ore<G: Ground>(
+    pub fn fill_with_ore<G: Fn(i32, i32) -> i32>(
         &self,
         origin: [i32; 3],
         open: &mut Open<G>,

@@ -185,16 +185,20 @@ fn the_layers_of_a_chunk_and_their_ore_cost_no_more_than_its_iron_noise() {
 }
 
 /// What it costs to read the ground's heights of a square of 256 blocks, once for
-/// all the ore round it: 64 columns, each asked alone. On plain land, and where a
-/// river's water stands in the square.
+/// all the ore round it: 64 columns without the rivers' cut, and with it for
+/// comparison. On plain land, and where a river's water stands in the square. And
+/// what a job waits for them: the first chunk of rock in a land whose maps are made
+/// and whose heights nobody has read, less the same chunk asked again.
 #[test]
 #[ignore = "a measurement: release build"]
 fn what_the_ground_of_a_square_costs() {
     let (blocks, _) = blocks();
     let seed = 1000;
     let gen = WorldGen::new(seed);
+    let layers = Layers::new(&Stack::new(seed, false), seed);
+    let world = gen.clone();
     let (mut plain, mut river) = (Vec::new(), Vec::new());
-    gen.prepare([-4400; 2], [4400; 2], 1);
+    gen.prepare([-5200; 2], [5200; 2], 1);
     for k in 0..32 * 32 {
         let [x0, z0] = [k % 32 - 16, k / 32 - 16].map(|v| v * 256);
         let (mut wet, mut land) = (false, true);
@@ -213,17 +217,66 @@ fn what_the_ground_of_a_square_costs() {
         for i in 0..64 {
             black_box(lone.surface_height(x0 + i % 8 * 32, z0 + i / 8 * 32));
         }
-        let took = started.elapsed().as_secs_f64() * 1e6;
-        if wet { &mut river } else { &mut plain }.push(took);
+        let with_rivers = started.elapsed().as_secs_f64() * 1e6;
+        let maps = gen.maps();
+        let started = Instant::now();
+        for i in 0..64 {
+            let (x, z) = (x0 + i % 8 * 32, z0 + i / 8 * 32);
+            black_box(maps.canyon_ground(maps.ground(x, z), x, z));
+        }
+        let without = started.elapsed().as_secs_f64() * 1e6;
+        let first = first_chunk(&world, &layers, [x0 + 112, z0 + 112]);
+        let all = if wet { &mut river } else { &mut plain };
+        all.push([with_rivers, without, first[0], first[1]]);
     }
-    for (name, mut all) in [("on plain land", plain), ("by a river", river)] {
-        all.sort_by(f64::total_cmp);
+    for (name, all) in [("on plain land", plain), ("by a river", river)] {
         assert!(all.len() > 10, "{} squares {name}", all.len());
-        eprintln!(
-            "the heights of a square {name}: median {:.0} µs, p99 {:.0} ({} squares)",
-            all[all.len() / 2],
-            all[all.len() * 99 / 100],
-            all.len(),
-        );
+        eprintln!("{name}, {} squares, µs:", all.len());
+        for (k, what) in [
+            "the heights of a square with the rivers' cut",
+            "the heights of a square without, as the ore reads them",
+            "what the first chunk waits with the rivers' cut",
+            "what the first chunk waits",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut took: Vec<f64> = all.iter().map(|all| all[k]).collect();
+            took.sort_by(f64::total_cmp);
+            let at = |part: usize| took[(took.len() - 1) * part / 100];
+            eprintln!(
+                "  {what}: median {:.0}, p99 {:.0}, most {:.0}",
+                at(50),
+                at(99),
+                at(100)
+            );
+        }
     }
+}
+
+/// What a chunk 600 blocks under the ground of a column takes longer the first time
+/// than the second, µs: with heights as the rivers cut them, and without.
+fn first_chunk(world: &WorldGen, layers: &Layers, [x, z]: [i32; 2]) -> [f64; 2] {
+    let origin = [x, (world.surface_height(x, z) - 600) & !15, z];
+    let mut beds = [Bed::default(); Chunk::VOLUME];
+    let mut ore = [false; Chunk::VOLUME];
+    let mut twice = |squares: &Squares, ground: &dyn Fn(i32, i32) -> i32| {
+        let [first, again] = [(); 2].map(|()| {
+            let mut open = Open::new(squares, ground);
+            let started = Instant::now();
+            layers.fill_with_ore(origin, &mut open, &mut beds, &mut ore);
+            black_box((&beds, &ore));
+            started.elapsed().as_secs_f64() * 1e6
+        });
+        first - again
+    };
+    // Nothing kept from the chunk before.
+    let lone = WorldGen::with_maps(world.seed(), world.maps().clone());
+    let maps = world.maps();
+    let cut = |x, z| lone.surface_height(x, z);
+    let uncut = |x, z| 20 + maps.canyon_ground(maps.ground(x, z), x, z).div_euclid(256);
+    [
+        twice(&Squares::default(), &cut),
+        twice(&Squares::default(), &uncut),
+    ]
 }
