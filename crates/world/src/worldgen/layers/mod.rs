@@ -1,0 +1,77 @@
+//! The rock layers: which bed of rock holds a block (`docs/ROCK_LAYERS.md`).
+//!
+//! The world's stack of rock is the canyons' [`Stack`], going on above and below
+//! it without end ([`beds`]). It winds ([`winding`]): a block's height in the
+//! stack is its own height, moved. [`cell`] says which bed a block then lies in.
+//!
+//! **Here the rock winds in full everywhere.** Level rock at a canyon, and the
+//! tilt of the canyon's own stack, are not in it yet, and nothing in the game
+//! asks these layers.
+//!
+//! [`Stack`]: crate::map::rock::Stack
+
+mod beds;
+mod cell;
+#[cfg(test)]
+mod tests;
+mod winding;
+
+use cubara_voxel::Chunk;
+
+use self::beds::Beds;
+use self::cell::Corners;
+use crate::worldgen::map::rock::Stack;
+
+/// The bed a block lies in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Bed {
+    /// The boundary the bed begins on, which is one bed's alone: 8 times the
+    /// number of the bed, 0 for the lowest of the canyons' stack; in a bed with
+    /// lenses, 1 and 2 more for the first lens and the rest of the bed above it,
+    /// and so on.
+    pub boundary: i32,
+    /// Its rock, an index into [`ROCKS`](cubara_voxel::rock::ROCKS).
+    pub rock: u8,
+}
+
+/// The rock layers of one seed.
+pub struct Layers {
+    seed: u64,
+    beds: Beds,
+}
+
+impl Layers {
+    /// The layers round `stack`, whose bands are the beds in the middle; `seed`
+    /// says the rest.
+    pub fn new(stack: &Stack, seed: u64) -> Self {
+        Self {
+            seed,
+            beds: Beds::new(stack, seed),
+        }
+    }
+
+    /// The bed that holds the block, and the height of the block's middle in the
+    /// stack, 1/256 block.
+    pub fn bed_at(&self, x: i32, y: i32, z: i32) -> (Bed, i64) {
+        let block = [x, y, z];
+        Corners::new(self, block, block).bed_at(block)
+    }
+
+    /// The rock of the block, an index into
+    /// [`ROCKS`](cubara_voxel::rock::ROCKS).
+    pub fn rock_at(&self, x: i32, y: i32, z: i32) -> usize {
+        usize::from(self.bed_at(x, y, z).0.rock)
+    }
+
+    /// The bed of every block of the chunk whose lowest block is `origin`, in a
+    /// chunk's order (x, then y, then z): what [`bed_at`](Self::bed_at) says of
+    /// each, at a small part of the cost.
+    ///
+    /// # Panics
+    ///
+    /// If `origin` is not on the lattice of 8 blocks, as every chunk's is.
+    pub fn fill(&self, origin: [i32; 3], beds: &mut [Bed; Chunk::VOLUME]) {
+        let highest = origin.map(|v| v + Chunk::SIZE as i32 - 1);
+        Corners::new(self, origin, highest).fill_chunk(origin, beds);
+    }
+}

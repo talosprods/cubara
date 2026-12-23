@@ -20,6 +20,7 @@ pub mod climate;
 mod columns;
 pub mod eyes;
 pub mod hydro;
+pub mod layers;
 pub mod map;
 mod ores;
 /// Places to stand on, by rule: for this crate's tests, and -- with the

@@ -97,9 +97,106 @@ const _: () = {
     assert!(sum == PERIOD);
 };
 
+/// One rock of the world's layers (`docs/ROCK_LAYERS.md` §4.1): the block a bed
+/// is made of, and the ore whose clusters lie in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rock {
+    /// The block it is.
+    pub block: &'static str,
+    /// Its texture, `assets/textures/<texture>.png`.
+    pub texture: &'static str,
+    /// What the texture averages to, sRGB.
+    pub srgb: [u8; 3],
+    /// The one ore found in it, if any.
+    pub ore: Option<&'static str>,
+    /// How many of a deck of [`DECK`] beds are of this rock.
+    pub cards: usize,
+}
+
+/// The rocks. **The canyons' colours are eight of them**: a band of a canyon's
+/// wall is a bed. The blocks of the last three, and the ores, are not in the
+/// registry yet, and nothing in the game reads this table.
+///
+/// The name of the power ore is provisional.
+pub const ROCKS: [Rock; 11] = [
+    of_palette(0, Some("cubara:emerald_ore"), 1),
+    of_palette(1, Some("cubara:iron_ore"), 4),
+    of_palette(2, Some("cubara:power_ore"), 2),
+    of_palette(3, Some("cubara:copper_ore"), 3),
+    of_palette(4, None, 2),
+    of_palette(5, None, 2),
+    of_palette(6, None, 2),
+    of_palette(7, None, 2),
+    Rock {
+        block: "cubara:rock_9",
+        texture: "rock_9",
+        srgb: [72, 70, 76],
+        ore: Some("cubara:coal_ore"),
+        cards: 4,
+    },
+    Rock {
+        block: "cubara:rock_10",
+        texture: "rock_10",
+        srgb: [226, 178, 62],
+        ore: Some("cubara:gold_ore"),
+        cards: 2,
+    },
+    Rock {
+        block: "cubara:rock_11",
+        texture: "rock_11",
+        srgb: [206, 222, 230],
+        ore: Some("cubara:diamond_ore"),
+        cards: 2,
+    },
+];
+
+/// How many beds one shuffled deck of the rocks fills.
+pub const DECK: usize = 26;
+
+/// The rock that wears colour `k` of the [`PALETTE`].
+const fn of_palette(k: usize, ore: Option<&'static str>, cards: usize) -> Rock {
+    let RockColour {
+        block,
+        texture,
+        srgb,
+        ..
+    } = PALETTE[k];
+    Rock {
+        block,
+        texture,
+        srgb,
+        ore,
+        cards,
+    }
+}
+
+const _: () = {
+    let (mut sum, mut k) = (0, 0);
+    while k < ROCKS.len() {
+        sum += ROCKS[k].cards;
+        k += 1;
+    }
+    assert!(sum == DECK);
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No two rocks share a block, a texture, a look or an ore, and a block's
+    /// name is its place in the table.
+    #[test]
+    fn every_rock_is_its_own() {
+        for (i, a) in ROCKS.iter().enumerate() {
+            assert_eq!(a.block, format!("cubara:rock_{}", i + 1));
+            assert_eq!(a.texture, format!("rock_{}", i + 1));
+            for b in &ROCKS[..i] {
+                assert_ne!(a.srgb, b.srgb);
+                assert!(a.ore.is_none() || a.ore != b.ore, "{:?}", a.ore);
+            }
+        }
+        assert_eq!(ROCKS.iter().filter(|r| r.ore.is_some()).count(), 7);
+    }
 
     /// No two colours share a block, a texture or a look.
     #[test]
