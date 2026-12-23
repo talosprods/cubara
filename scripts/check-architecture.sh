@@ -69,6 +69,19 @@ for d in $SIM_CRATES; do [ -d "$d" ] || continue
     grep -rn --include='*.rs' --exclude='angle.rs' --exclude='morph.rs' -E "\.(exp|exp2|exp_m1|ln|ln_1p|log|log2|log10|powf|cbrt|hypot|sinh|cosh|tanh)\(" "$d"
 done | report "Rule 1" "a non-portable float function (exp, ln, powf, ...) in a simulation crate — IEEE + - * /, sqrt and floor only (PHASE1 §8.5)"
 
+# Every player's machine makes the land itself, so a recorded result of the world
+# is a promise about every system. Windows and the Mac run the tests of
+# `crates/world` that say so in their name (`.github/workflows/ci.yml`, "The
+# generated world, on this system"); the rest runs on Linux only. Held per file:
+# where a `PIN` constant stands, a test with such a name stands too.
+PIN_CONST='const ([A-Z0-9]+_)*(PIN|PINS|PINNED)(_[A-Z0-9]+)*:'
+for d in crates/world; do [ -d "$d" ] || continue
+    grep -rlE --include='*.rs' "$PIN_CONST" "$d" | while IFS= read -r f; do
+        grep -qE 'fn [a-z0-9_]*(every_system|pinned|bit_identical)[a-z0-9_]*\(\)' "$f" ||
+            grep -nE "$PIN_CONST" "$f" | sed "s|^|$f:|"
+    done
+done | report "Rule 1" "a recorded result of the world that only Linux checks — put every_system, pinned or bit_identical in its test's name"
+
 # ── Rule 2 — no ambient state ────────────────────────────────────────────────
 # A system that cannot be instantiated twice cannot be tested in isolation.
 # `tests/common/gpu_lifecycle.rs` is excluded by name: its `static
