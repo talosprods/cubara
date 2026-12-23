@@ -331,7 +331,7 @@ Recipe(name: "cubara:lantern",       pattern: ["NNN", "NTN", "NNN"], key: {'N': 
 Recipe(name: "cubara:bucket",        pattern: ["C C", " C "],        key: {'C': "cubara:copper_ingot"},                           output: (item: "cubara:bucket",  count: 1))
 ```
 
-`assets/smelting/`, eight new files. `at` is new and says which furnace; a file without it means the furnace, so today's `iron_ingot.ron` stands as it is:
+`assets/smelting/`, seven new files. `at` is new and says which furnace; a file without it means the furnace, so today's `iron_ingot.ron` stands as it is:
 
 ```ron
 SmeltRecipe(name: "cubara:steel_ingot", input: "cubara:iron_block", output: (item: "cubara:steel_ingot", count: 1), ticks: 1600, at: BlastFurnace)
@@ -390,3 +390,162 @@ Only what the ore is for, so that its place is kept. No rules here.
 | The nether | diamond: the gate | tier 5: no block asks for it yet |
 | The world after the end | an ore of its own, found only there, and tools above diamond's | tiers 6 and up; nothing here says how many worlds there are |
 | Quartz | none: a building block | no recipe here asks for it |
+
+## 11. How it meets the other designs
+
+| Design | What they share |
+|---|---|
+| [`ROCK_LAYERS.md`](ROCK_LAYERS.md) | The tiers of §7.1, `size` (§5.4), and the order: steps 1, 2, 5 and 6 are in **before RL 7** turns the ores on, so no ore lies in the ground that nobody can use. The iron pick's last file goes in RL 7 |
+| [`LIGHT.md`](LIGHT.md) | A dug tunnel is dark, so coal and torches (its step 10) come first in the story. Both furnaces glow when they burn (step 9). The lantern is a small model like the torch |
+| [`WATER_FLOW.md`](WATER_FLOW.md) | The bucket is three copper. Its step B1 needs the copper ingot (step 5) and copper in the ground (RL 7) |
+| Canyons, `PHASE3` §12.21 | A canyon's wall is a map: its bands are the beds, 0.02 to 0.12% of it is ore [M]. And it is where a suit earns its price |
+| Rivers and lakes | Only the bucket |
+| [`LAND.md`](LAND.md) | Nothing in the generator. Steep land makes §4.4 matter |
+| [`CAVES.md`](CAVES.md) | A gallery 200 blocks in shows the clusters of 200 blocks in. A straight tunnel meets one about every 120 blocks: the shortest way to a large cluster |
+| [`VOLCANOES.md`](VOLCANOES.md) | No ore in the cone. Basalt is for the pick. No suit helps against lava, and there is no bucket of it |
+| [`BIOMES.md`](BIOMES.md) | Sand, gravel, mud and podzol name the shovel, the new logs the axe; planks of every tree through its group |
+| [`SEASONS.md`](SEASONS.md) | Nothing changes: a hole in the ice stays work for the hand. Ten hours of play end with the first snow |
+| Structures (own branch) | The chest of step 3 is the chest of its step 11, block entity and all. A forge there sells steel tools and has a blast furnace to look at |
+| Far land | Nothing: a block somebody places is never drawn beyond the nearest level [R] |
+
+## 12. In the code
+
+### 12.1 The new fields
+
+```rust
+// crates/voxel/src/item.rs.  Both new fields of ItemDef are #[serde(default)].
+pub enum ToolKind { Pick, Axe, Shovel }
+pub enum Place { Head, Chest, Legs, Feet }
+pub struct Armour { pub place: Place, pub points: u8, pub colour: [u8; 3] }   // the colour the figure wears
+// ItemDef { .., tool: Option<ToolKind>, armour: Option<Armour> }
+impl ItemRegistry {
+    /// Speed and tier of what is held, on a block that is for `block`. Not the block's tool: a hand, (1, 0).
+    pub fn work(&self, held: Option<ItemId>, block: Option<ToolKind>) -> (u32, u8);
+}
+// crates/voxel/src/registry.rs:  Material { .., tool: Option<ToolKind> };  Interact gains BlastFurnace and Chest
+// crates/voxel/src/smelt.rs
+pub enum Station { #[default] Furnace, BlastFurnace }        // SmeltRecipeDef { .., at: Station }
+// SmeltBook: keyed by (Station, ItemId);  for_input(at, input)
+```
+
+- `work` is the only place that knows the rule of §4.2. `tick_mining_for` takes the speed from it, `break_at_as` the tier (`crates/server/src/lib.rs`).
+- **The blast furnace is today's `Furnace` entity.** Which book it reads is asked of the block at its position, in `advance_furnace`. So the save, the hash and the wire keep their form, and a chunk that slept catches up as now.
+- A metal is never an enum. Tier, speed, points and colour are data, and the only list of metals is the file names.
+
+### 12.2 Save, hash, wire
+
+| Step | Save | World hash | Wire |
+|---|---|---|---|
+| 1, 2, 5, 6, 8 | same form | same form; the pinned numbers move, because ids go by sorted name | names differ, so an older build is refused at the door, as built [R: `fingerprint.rs`] |
+| 3 chest | `FORMAT_VERSION` + 1: a list of chests in the header | every chest's places, in the order of the positions | `Effect::BlockEntity` carries a furnace or a chest; a chest is at most 170 bytes [C] |
+| 4 suit | `FORMAT_VERSION` + 1: four places a player | the four places | what others wear, sent as the shirt's colour is: on a change and when somebody comes into view |
+
+The number is the next one free when the pull request goes on. A new field reads as empty from an older save; the number goes up so that an **older build refuses a world with a chest** instead of opening it and losing what is in it.
+
+### 12.3 Worlds that exist, and the iron pick
+
+- **Steps 1 to 6 change no block of any world.** Every world of today opens after them, with everything in it.
+- **Step 2 takes the iron pick away: no recipe makes one any more.** Who has one keeps it: the same speed 6, tier 3 and uses left, until it is used up. That is why the item's file stays; a save drops an item it does not know [R: `from_saved`].
+- **RL 7 deletes that file.** It raises `WORLDGEN_VERSION`, so every world of before is set aside untouched, as at each version before [R]. No world that build can open holds an iron pick, so nobody loses one.
+- `size` changes the ground, so it belongs in the version of RL 7 and must be there before it.
+
+### 12.4 What it costs
+
+| What | Budget | How known | Measured first |
+|---|---|---|---|
+| `size` in the generator | one multiplication a cluster; smaller clusters ask fewer blocks. No difference in `layers_cost` (28 to 34 µs a chunk [M]) | [C] | the PR that adds it |
+| A furnace a tick | one look at the block under it more: 0.2 µs, so 20 µs for a hundred, of a tick's 16,700 | [E] | step 2 |
+| A chest a tick | nothing: the loop walks furnaces only | by construction | step 3, by a count |
+| A suit on a player | at most 6 boxes more in the figures' one draw | [E] | step 4 |
+| Pictures | 11 block faces of 1.4 KB; icons as today's | [C] | |
+| A frame | no new pass, no pipeline | by construction | the goldens |
+
+## 13. Building it
+
+One pull request a step. The player gets something new after each.
+
+```
+in the world of today:    1 tools ---> 2 steel ---> 4 suit --.          3 chest (any time)
+rock layers (RL):         RL 3 ------> 5 copper ---> 6 gems --+--> RL 7: the ores go on, the iron pick's file goes
+                          `size` in ROCKS, with RL 2 or 3 ----'
+after RL 7:               7 compass and clock (the clock after LIGHT 2)    8 lantern (after LIGHT 10)    bucket: WATER_FLOW B1
+```
+
+**1 to 4 wait for nothing and can start now.** 5 and 6 are built beside RL 4 to 6. **RL 7 waits for 1, 2, 5 and 6 and for `size`.** So copper, its tools and the steel furnace are there before the first new ore is, no
+tool of iron can be made from step 2 on, and there is no day on which a metal lies in the ground without a use. Every pull request shows its tests red with the mistake named here. Every step that adds names moves the pinned
+hash of `crates/server/tests/survival_replay.rs`, since ids go by sorted name; the PR says so.
+
+**Step 1. Every tool its own work.** *Sees: an axe that fells a tree and a shovel that opens the ground, of wood and of stone. A pick is for rock now.*
+- §4.2 and §12.1: `ToolKind`, `tool` in every block file and tool file, `ItemRegistry::work`, read in `tick_mining_for` and `break_at_as`. Four items (axe and shovel, wood and stone), six recipes, four pictures in `texture_art.rs`.
+- `RecipeBook::from_defs` refuses two recipes with one trimmed shape and names both files. Today the first in load order wins, and load order is the file system's [R]: two computers could make different things of one grid. With 50 recipes that will happen.
+- Waits for: nothing. Files: `crates/voxel/src/{item,registry,recipe}.rs`, `crates/server/src/lib.rs`, `assets/`.
+
+| Test | The mistake it catches |
+|---|---|
+| `the_ladder_in_ticks` (§4.1's whole table, from the shipped files) | a number typed wrong; the next one who changes a file sees what it does |
+| `a_tool_is_a_hand_on_another_tools_block` (a pick on a log 90 ticks, a stone axe 23) | speed read without the kind |
+| `a_high_axe_wins_no_ore` | tier read without the kind |
+| `every_block_that_can_break_names_its_tool` or is on the short list for the hand | a new sand forgotten, and a shovel that does nothing on it |
+| `two_recipes_of_one_shape_do_not_load`; `an_axe_is_made_with_either_hand` | the check compares untrimmed patterns; the second file forgotten |
+
+**Step 2. Steel.** *Sees: a new furnace beside the old one, a block of iron going in, a bar of steel coming out, and a pick that goes through rock like nothing before. No iron pick can be made any more.*
+- §6: `Station`, `at`, `Interact::BlastFurnace`; `advance_furnace` asks the block at the position; `place_held_as` and `interact_as` treat both furnaces alike. The line in the bag that says what fire makes of a thing.
+- Items: stone from cobble, block of iron and back, blast furnace, steel, its pick, axe and shovel (tier 4). `assets/recipes/iron_pick.ron` goes; its item stays (§12.3). In today's world a stone pick wins iron, so the way is open: 32 iron, about eight minutes [C: 1% of
+  all stone below y 40].
+- Waits for: 1. If `LIGHT.md` 9 is there, `cubara:blast_furnace_lit` comes with it; otherwise that step makes both. Files: `crates/voxel/src/{smelt,registry}.rs`, `crates/server/src/lib.rs`, `crates/app/src/main.rs` (the tooltip), `assets/`. Goldens: `item_icons`, a new `two_furnaces`.
+
+| Test | The mistake it catches |
+|---|---|
+| `iron_becomes_steel_only_in_the_blast_furnace`, and cobble only in the other | one book for both |
+| `one_block_one_coal_one_steel` (nothing left burning after 1,600 ticks) | a price changed in one file of two |
+| `a_blast_furnace_catches_up_as_it_ticks` (`advance(n)` against n times `advance(1)`, over 40,000 ticks and through a sleep) | the station asked once and kept, or asked of the wrong place |
+| `a_placed_blast_furnace_burns` (placed, filled, never opened) | `place_held_as` knows one furnace only |
+| `nothing_makes_an_iron_tool`; `an_iron_pick_of_before_still_digs` (a save with one at 217 uses) | the recipe left; the item deleted too early, so the save drops it |
+| `from_a_bare_hand_to_a_steel_pick` (the script of `survival_replay` goes on: 32 ore, 6 coal or its worth in logs, through real actions) | a step that cannot be made in the game, however right the files are |
+
+**Step 3. A chest.** *Sees: the bag can be emptied at home.*
+- `BlockEntity { Furnace, Chest }` in `crates/world/src/block_entity.rs`, 27 places that keep a tool's wear; `Action::ClickChest { pos, slot, right }` with the click rules of `Crafting::exchange` and the reach check of `click_furnace_as`; a panel of three rows; broken, it spills what is in it, as a furnace does.
+- Waits for: nothing. `docs/STRUCTURES.md` step 11 fills it with loot later. Files: those, `crates/sim/src/{save,hash}.rs`, `crates/server/src/{lib,wire}.rs`, `crates/render/src/panel.rs`, `crates/app/src/main.rs`.
+
+| Test | The mistake it catches |
+|---|---|
+| `a_chest_comes_back_as_it_was` (saved, loaded, one hash; a worn pick in it still worn) | only furnaces written; wear lost |
+| `an_older_build_refuses_a_world_with_a_chest` | the format's number not raised |
+| `two_players_never_double_a_stack` (one place, one tick) | the client's word taken for what lay there |
+| `a_click_from_afar_is_refused`; `breaking_a_chest_spills_it_once` | the new action skips the check; contents lost, or twice there |
+
+**Step 4. The suit.** *Sees: himself and the others in steel, four places beside the bag, and a fall he walks away from.*
+- §4.4: `armour` in the item files; `Player::worn`, four places; `Player::take_blow` for falls, which calls `take_damage`; drowning keeps calling that directly. `points` stands on the player as a number, since `physics::step` has no item list, and is in `PlayerState`, so the client foretells the same fall.
+- Put on by a click in its place, or by using it from the hand (it changes places with what is worn). Ten small shields above the hearts, only when something is worn. On the figure at most 1/16 block outside the body; `a_figure_fits_the_body` gets exactly that allowance.
+- Waits for: 2. Files: `crates/sim/src/{player,physics,save,hash}.rs`, `crates/server/src/{lib,wire,others}.rs`, `crates/render/src/{figure,panel,scene}.rs`, `assets/`. Goldens: `three_players` in three suits, the bag's.
+
+| Test | The mistake it catches |
+|---|---|
+| `a_suit_takes_its_share_of_a_fall` (§4.4's table) | rounded down: small falls cost nothing |
+| `no_suit_helps_against_drowning` | the share put in `take_damage` |
+| `a_better_suit_is_better_at_everything` (every piece, points and uses; and a piece has no other field) | a set with a gift of its own, and with it a second set in the bag |
+| `the_client_foretells_a_fall_in_steel` | points not in `PlayerState`: the hearts jump back |
+| `a_worn_suit_survives_a_save_and_a_death`; `boots_do_not_go_on_a_head` | a list not written; cleared at a respawn; a place not checked |
+
+**Step 5. Copper.** *Sees (with RL 7): the first metal is orange, and it makes the first hour.*
+- Copper ingot from both furnaces, block, pick, axe, shovel, suit: data and pictures only. The pick has tier 3, speed 6, 400 uses.
+- Waits for: RL 3 (`raw_copper`), 1, 4 for the suit. In before RL 7.
+- Test: `every_pick_opens_what_the_table_says`: five picks on seven ores, and one tier lower gets nothing (a tier off by one).
+
+**Step 6. Gold, gems and coal.** *Sees (with RL 7): the best tools of the world, and walls of gold.*
+- Gold ingot; blocks of coal, gold, diamond, emerald; diamond pick, axe, shovel, suit. `requires_tier` in the ore files as §7.1 has it: gold and the power ore 3, diamond and emerald 4. Waits for: RL 3, 2, 4. In before RL 7.
+
+| Test | The mistake it catches |
+|---|---|
+| `everything_can_be_made_from_nothing` (starting with a hand and what lies in the ground, over recipes, smelting and tiers: every item is reached, copper before steel before diamond) | an ingot nobody can melt, an ore whose own tool needs it |
+| `a_block_gives_back_what_it_took` (every pair of §8); `a_block_of_coal_burns_as_nine` | nine in and eight out, or ten |
+| `a_tier_above_diamond_needs_no_code` (a made-up metal of tier 6 with a tool, a suit and an ore, from files alone) | a list of metals in the code |
+
+**`size`, in RL 2 or RL 3** (§5.4). Test: `a_gem_lies_in_small_clusters`: 2,000 clusters 500 blocks in hold in the mean 146 blocks of iron [M], about 62 of gold and 18 of diamond [C], within 20% (read twice, or not at all).
+
+**RL 7 takes in addition**: `iron_pick.ron` and its picture out, with the tests that name it; `everything_can_be_made_from_nothing` starts from the ores of `ROCKS`; and somebody plays the first hour with a clock beside it (§16, 1).
+
+**Step 7. Compass and clock.** *Sees: the way home, and whether it is still night up there.* Waits for: 5, RL 7; the clock for `LIGHT.md` 2.
+- Two pure functions in `crates/app/src/dials.rs` (new): `needle(from, yaw, home) -> 0..16` and `hour(share_of_day) -> 0..16`; 16 pictures each. Test: `the_needle_points_home` (16 places round home, 16 looks: the sign of the yaw); `the_clock_reads_the_servers_hour`.
+
+**Step 8. The lantern.** *Sees: a light worth hanging over a door.* Waits for: 2, `LIGHT.md` 10 (torch, `props.rs`). `emits: 15`, two ids: it stands or hangs. Nugget and lantern, three recipes. Test: `a_lantern_needs_a_floor_or_a_ceiling`; golden: a room with one.
