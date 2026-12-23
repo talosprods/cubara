@@ -8437,7 +8437,7 @@ everywhere else: switched off the maps are not one bit different (the region pin
 the water pins (`WATER_PINS`) and the rest of `worldgen::map` run unchanged with it off:
 46 tests with the lake tests). Not in this stretch: the query's lakes, basin levels (`blevel`), the
 water of a lake. PROVISIONAL (the prototype's, owner question in #353): `LAKE_CHANCE`
-0.10 / 0.05 / 0.03 / 0, `LAKE_RADIUS` 0.09 to 0.13 of a spacing (least and greatest; the prototype's formula reads 0.09 to 0.22, see 12.18.1 below), the outline's wobble.
+0.10 / 0.05 / 0.03 / 0, `LAKE_RADIUS` 0.09 to 0.13 of a spacing (least and greatest; the prototype's formula reads 0.09 to 0.22, see §12.29), the outline's wobble.
 
 1. **Where a lake is.** A node of map levels 0 to 2 has one by a hash, the area its first
    climb found (at least 4 cells), the steepness and the distance to the coast
@@ -10333,6 +10333,30 @@ near the shore, and the lake stood behind a dam past the first 14 blocks of shor
    `NEAR_REACH` of its water) and asks the steepness only where the cap can bite
    (`LEAST_STEEPNESS`); a far quad wider than 16 draws inland water only where it covers half of
    its samples (`WorldGen::cell_top_and_water_sampled`).
+
+### 12.29 The lakes' size, the outlet and overlapping lakes (#353, review of #575; in the game with world version 8)
+
+1. **`LAKE_RADIUS` is 0.09 to 0.13 of a spacing** (least and greatest: `sp * (.0 + (.1 - .0) * hash)`). The
+   prototype's own formula is `0.09 + 0.13 x hash`, which reads 0.09 to 0.22; the port first took the
+   pair as the two ends and the comment said the other. Both were tried: at 0.09 to 0.22, over 1,051 wet
+   lakes of map levels 0 to 2 (seeds 1000, 2000, 3000, counted by `the_lakes_edges_measured`), 136 lakes had
+   a river line over their water within 60 blocks of the outline (worst 17 blocks), and two stood behind a
+   dam on more than half of their 16 rays, one of them on all 16. The owner does not need giant lakes, so
+   the 0.13 stays and #569 chooses the size (`docs/LAND.md` section 5.2 carries the note).
+2. **A line leaves a lake held at the lake's level** until its own bed is at or under the water
+   (`Hydro`, the run that starts at the shore). Over 1,052 wet lakes at 0.09 to 0.13 the worst rise of a line on
+   the way out of a lake was 3,067/256 (12 blocks, a river over a lobe at its own level) without the rule and is
+   0 with it. The count of lakes with any line within 60 blocks of the outline more than a block over their water
+   (passing rivers included) is 67 without and 48 with the rule; those that remain are rivers that pass.
+   `no_river_steps_up_into_a_lake_and_no_lake_stands_behind_a_dam` asserts the rise is 0.
+3. **Dams**, at 0.09 to 0.13: 1 of 1,052 lakes of the three seeds has all 16 rays dammed (seed 1000, level 1,
+   radius 188, water 35 blocks over the sea); on the game's seed 2 of 468 (both level 0, radius about 1,800). Not
+   looked into one by one; #569 asks for a rule that no lake stands behind a dam on most of its rim.
+4. **Where lakes overlap** one lake answers for a point: the one with the highest water, a tie the lower id
+   (`hydro::lake_over`). The column (`lakes_step`), the coarse cell (`lake_cell`) and the end of a river's
+   line (`covered`) used the last, the highest and the first found.
+5. **A lake's floor is written once**, `hydro::lake_ground`; `lakes_step` calls it. A far quad over a
+   lake counts inland water only where half of its samples hold it (section 12.25).
 
 ### 12.27 The designs of 23 December 2026, and what they share
 
