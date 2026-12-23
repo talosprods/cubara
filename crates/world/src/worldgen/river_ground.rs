@@ -204,7 +204,12 @@ impl Reach {
             idx.push(i as u32);
         }
         let mut order: Vec<u32> = (0..idx.len() as u32).collect();
-        order.sort_by(|&a, &b| low_of[a as usize].total_cmp(&low_of[b as usize]));
+        // (Of equal lows the first in the list first: what a stable sort gives.)
+        order.sort_unstable_by(|&a, &b| {
+            low_of[a as usize]
+                .total_cmp(&low_of[b as usize])
+                .then(a.cmp(&b))
+        });
         let (mut h_least, mut e0_most) = (f64::MAX, 0.0f64);
         for &i in &idx {
             let s = &self.segs[i as usize];
@@ -215,6 +220,7 @@ impl Reach {
             .iter()
             .map(|&k| {
                 let s = &self.segs[idx[k as usize] as usize];
+                let (r2, ci) = s.slope(sv);
                 Near1 {
                     x: s.x,
                     z: s.z,
@@ -227,8 +233,8 @@ impl Reach {
                     g: s.g,
                     h_least: s.h.min(s.h - s.g * s.len),
                     e0: s.e0,
-                    r2: s.slope(sv).0,
-                    ci: s.slope(sv).1,
+                    r2,
+                    ci,
                     k,
                 }
             })
@@ -341,6 +347,7 @@ pub struct Raised {
 pub const NO_SEG: u32 = u32::MAX;
 
 /// Which segments a column is pulled by.
+#[cfg(test)]
 #[derive(Clone, Copy)]
 pub(crate) enum Pulls<'a> {
     /// Every segment of the climb: the rule's own statement.
@@ -355,7 +362,20 @@ impl Reach {
     /// line's height at the cheapest point of its climb plus the climb's cost
     /// ([`Stack::up`] through the rock world's layers); `None` out of [`PAD`].
     fn pull(&self, s: &Seg, sv: f64, x: f64, z: f64, rock: Option<(&Stack, i64)>) -> Option<f64> {
-        let (r2, ci) = s.slope(sv);
+        self.pull_sloped(s, s.slope(sv), sv, x, z, rock)
+    }
+
+    /// [`pull`](Self::pull) with the segment's [`slope`](Seg::slope) at `sv` given.
+    #[inline]
+    fn pull_sloped(
+        &self,
+        s: &Seg,
+        (r2, ci): (f64, f64),
+        sv: f64,
+        x: f64,
+        z: f64,
+        rock: Option<(&Stack, i64)>,
+    ) -> Option<f64> {
         let (px, pz) = (x - s.x, z - s.z);
         let a = px * s.dx + pz * s.dz;
         let q2 = (px * px + pz * pz - a * a).max(0.0);
@@ -499,7 +519,9 @@ impl Reach {
         self.column_with(climb, x, z, t, rock, Pulls::All, &climb.reads)
     }
 
-    /// [`column`](Self::column) pulled by the segments `from` says.
+    /// [`column`](Self::column) pulled by the segments `from` says: the rule's
+    /// statement. The game works it out in [`Rivers::column`].
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn column_with(
         &self,
@@ -676,10 +698,9 @@ pub struct Rivers {
     winners: Vec<std::sync::OnceLock<u32>>,
     /// The same for the middle of each square (`SUB / 2` on from the lattice point).
     middles: Vec<std::sync::OnceLock<u32>>,
-    /// For each [`SUB`]-block square, the positions in its cell's climb of the segments
-    /// its columns read the channel, the bank and the dry bed from: those of the cell's
-    /// `reads` within reach of the square alone.
-    reads: Vec<std::sync::OnceLock<Vec<u32>>>,
+    /// What the columns of each [`SUB`]-block square share, worked out when the first
+    /// of them asks.
+    squares: Vec<std::sync::OnceLock<Square>>,
     /// Segment indices by 128-block bucket of the area plus [`PAD`]: a cell asks the
     /// buckets round it, not every segment of the reach.
     grid: Grid,
@@ -723,6 +744,8 @@ struct Grid {
     z0: i64,
     w: usize,
     h: usize,
+    /// How many segments the reach has.
+    segs: usize,
     buckets: Vec<Vec<u32>>,
 }
 
@@ -758,6 +781,7 @@ impl Grid {
             z0,
             w,
             h,
+            segs: reach.segs.len(),
             buckets,
         }
     }
@@ -779,14 +803,23 @@ impl Grid {
             cl(lo[1] - pad, self.z0, self.h),
             cl(hi[1] + pad, self.z0, self.h),
         );
-        let mut out = Vec::new();
+        // One bit a segment: each once, and read back in ascending order.
+        let mut held = vec![0u64; self.segs.div_ceil(64)];
         for bz in bz0..=bz1 {
             for bx in bx0..=bx1 {
-                out.extend_from_slice(&self.buckets[bz as usize * self.w + bx as usize]);
+                for &i in &self.buckets[bz as usize * self.w + bx as usize] {
+                    held[i as usize / 64] |= 1 << (i % 64);
+                }
             }
         }
-        out.sort_unstable();
-        out.dedup();
+        let mut out = Vec::with_capacity(held.iter().map(|w| w.count_ones() as usize).sum());
+        for (n, &word) in held.iter().enumerate() {
+            let mut left = word;
+            while left != 0 {
+                out.push(n as u32 * 64 + left.trailing_zeros());
+                left &= left - 1;
+            }
+        }
         out
     }
 }
@@ -835,7 +868,7 @@ impl Rivers {
                 lat: [0, 0],
                 winners: Vec::new(),
                 middles: Vec::new(),
-                reads: Vec::new(),
+                squares: Vec::new(),
                 grid: Grid::default(),
                 steep: None,
                 highest: 0,
@@ -892,7 +925,7 @@ impl Rivers {
             middles: (0..lat[0] * lat[1])
                 .map(|_| std::sync::OnceLock::new())
                 .collect(),
-            reads: (0..lat[0] * lat[1])
+            squares: (0..lat[0] * lat[1])
                 .map(|_| std::sync::OnceLock::new())
                 .collect(),
             grid,
@@ -972,24 +1005,62 @@ impl Rivers {
         *self.winners[slot].get_or_init(|| self.winner_of_point(i * SUB, j * SUB, true))
     }
 
-    /// The positions in `climb` (the cell's) the columns of the square `(i, j)` read
-    /// the channel, the bank and a dry bed from: the cell's own `reads` that reach the
-    /// square, a few of them.
-    fn reads_of(&self, climb: &Climb, i: i32, j: i32) -> &[u32] {
+    /// The positions in `climb` (the cell's) of the segments within `reach` of the
+    /// square `(i, j)`: of the cell's own `reads`, a few.
+    fn reads_of<'a>(
+        &'a self,
+        climb: &'a Climb,
+        i: i32,
+        j: i32,
+        reach: f64,
+    ) -> impl Iterator<Item = u32> + 'a {
+        let (lo, hi) = square_of(i, j);
+        climb.reads.iter().copied().filter(move |&k| {
+            let s = &self.reach.segs[climb.idx[k as usize] as usize];
+            let e = (s.distance_at_least(lo, hi) - s.hw).max(0.0);
+            (s.wet && e < reach) || (s.bed && e <= 0.0)
+        })
+    }
+
+    /// What the columns of the square `(i, j)` share.
+    fn square(&self, climb: &Climb, i: i32, j: i32) -> &Square {
         let slot = (j - self.lat0[1]) as usize * self.lat[0] + (i - self.lat0[0]) as usize;
-        self.reads[slot].get_or_init(|| {
-            let lo = [f64::from(i * SUB), f64::from(j * SUB)];
-            let hi = [lo[0] + f64::from(SUB), lo[1] + f64::from(SUB)];
-            climb
-                .reads
-                .iter()
-                .copied()
-                .filter(|&k| {
-                    let s = &self.reach.segs[climb.idx[k as usize] as usize];
-                    let e = (s.distance_at_least(lo, hi) - s.hw).max(0.0);
-                    (s.wet && e < NEAR_REACH) || (s.bed && e <= 0.0)
-                })
-                .collect()
+        self.squares[slot].get_or_init(|| {
+            let (lo, hi) = square_of(i, j);
+            let layers = self.maps.steepness().rock().is_some();
+            let winners = self.winners_for(i, j, false);
+            let mut out = Square {
+                pulls: [Pull::NONE; 5],
+                n: 0,
+                // (A wet channel out of the lift's reach of every column changes none.)
+                reads: self
+                    .reads_of(climb, i, j, LIFT_REACH + BOUND_SLACK)
+                    .map(|k| climb.idx[k as usize])
+                    .collect(),
+            };
+            for (k, &seg) in winners.iter().enumerate() {
+                if seg == NO_SEG || winners[..k].contains(&seg) {
+                    continue;
+                }
+                let s = &self.reach.segs[seg as usize];
+                let e = (s.distance_at_least(lo, hi) - s.hw).max(0.0);
+                let least = s.h.min(s.h - s.g * s.len);
+                let (r2, ci) = s.slope(climb.sv);
+                out.pulls[usize::from(out.n)] = Pull {
+                    // (Through the rock's layers the climb has no such bound.)
+                    low: if layers {
+                        f64::MIN
+                    } else {
+                        least + BANK_LIFT + BANK_RISE * climb.sv * e * e / (e + s.e0) - BOUND_SLACK
+                    },
+                    r2,
+                    ci,
+                    seg,
+                };
+                out.n += 1;
+            }
+            out.pulls[..usize::from(out.n)].sort_unstable_by(|a, b| a.low.total_cmp(&b.low));
+            out
         })
     }
 
@@ -1158,27 +1229,90 @@ impl Rivers {
                 f64::from(plane) / 256.0,
                 rock,
                 from,
-                self.reads_of(climb, si, sj),
+                &self.reads_of(climb, si, sj, NEAR_REACH).collect::<Vec<_>>(),
             )
             .ground
     }
 
+    /// The column by the rule: [`Reach::column_with`] pulled by the winners of the
+    /// column's square, **to the bit**, from what the square's columns share
+    /// ([`Square`]) and without what no caller is given (`near` past the lift's
+    /// reach). `the_rule_from_a_square_is_the_rule_to_the_block` holds it to that.
     fn work_out(&self, x: i32, z: i32, plane: i32) -> Option<Blocks> {
         self.worked
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.work_out_with(x, z, plane, How::Winners)
+        if plane < 0 {
+            // The sea floor: no river is cut in it.
+            return None;
+        }
+        let climb = self.climb_of(
+            (x.div_euclid(CELL) - self.cell0[0]) as usize,
+            (z.div_euclid(CELL) - self.cell0[1]) as usize,
+        );
+        let square = self.square(climb, x.div_euclid(SUB), z.div_euclid(SUB));
+        let (fx, fz) = (f64::from(x), f64::from(z));
+        let t = f64::from(plane) / 256.0;
+        let steep = self.maps.steepness();
+        let rock = steep.rock().filter(|_| square.n > 0).map(|stack| {
+            let near = self.steep.as_ref().expect("lines are in reach");
+            (stack, i64::from(steep.tilt(near, 3, fx, fz)))
+        });
+        let mut ground = t;
+        for p in &square.pulls[..usize::from(square.n)] {
+            if p.low >= ground {
+                break;
+            }
+            let s = &self.reach.segs[p.seg as usize];
+            if let Some(up) = self
+                .reach
+                .pull_sloped(s, (p.r2, p.ci), climb.sv, fx, fz, rock)
+            {
+                ground = ground.min(up);
+            }
+        }
+        let (mut near, mut level, mut hw, mut dir, mut dry_bed) = (f64::MAX, 0.0, 0.0, 0u8, false);
+        for &seg in &square.reads {
+            let s = &self.reach.segs[seg as usize];
+            let (px, pz) = (fx - s.x, fz - s.z);
+            let a = px * s.dx + pz * s.dz;
+            let q2 = (px * px + pz * pz - a * a).max(0.0);
+            let an = a.clamp(0.0, s.len);
+            let q = (q2 + (a - an) * (a - an)).sqrt() - s.hw;
+            if s.wet && q < near {
+                (near, level, hw, dir) = (q, s.h - s.g * an, s.hw, s.dir);
+            }
+            dry_bed |= s.bed && q < 0.0;
+        }
+        let mut water = None;
+        if near <= 0.0 {
+            ground = level - BED_DEPTH - BED_ROOT * hw.sqrt();
+            water = Some(level);
+        } else if near < LIFT_REACH {
+            ground = ground.max(level + BANK_LIFT);
+        }
+        if water.is_none() && ground.to_bits() == t.to_bits() {
+            return None;
+        }
+        Some(blocks(&Raised {
+            ground,
+            water,
+            dir: if water.is_some() { dir } else { 0 },
+            dry_bed,
+            near,
+            nearest_level: level,
+        }))
     }
 
+    /// The column by [`Reach::column_with`], the rule's own statement.
+    #[cfg(test)]
     fn work_out_with(&self, x: i32, z: i32, plane: i32, how: How) -> Option<Blocks> {
-        let (i, j) = (
-            x.div_euclid(CELL) - self.cell0[0],
-            z.div_euclid(CELL) - self.cell0[1],
+        if matches!(how, How::Square) {
+            return self.work_out(x, z, plane);
+        }
+        let climb = self.climb_of(
+            (x.div_euclid(CELL) - self.cell0[0]) as usize,
+            (z.div_euclid(CELL) - self.cell0[1]) as usize,
         );
-        assert!(
-            i >= 0 && j >= 0 && (i as usize) < self.cells[0] && (j as usize) < self.cells[1],
-            "a column outside the area the rivers were asked for"
-        );
-        let climb = self.climb_of(i as usize, j as usize);
         let steep = self.maps.steepness();
         let (fx, fz) = (f64::from(x), f64::from(z));
         let t = f64::from(plane) / 256.0;
@@ -1192,9 +1326,8 @@ impl Rivers {
             How::AllSegments => Pulls::All,
             _ => Pulls::Only(&winners),
         };
-        let r = self
-            .reach
-            .column_with(climb, fx, fz, t, rock, from, self.reads_of(climb, si, sj));
+        let reads: Vec<u32> = self.reads_of(climb, si, sj, NEAR_REACH).collect();
+        let r = self.reach.column_with(climb, fx, fz, t, rock, from, &reads);
         if r.water.is_none() && r.ground.to_bits() == t.to_bits() {
             return None;
         }
@@ -1202,10 +1335,49 @@ impl Rivers {
     }
 }
 
+/// The columns of the square `(i, j)` (in multiples of [`SUB`]) lie in this rectangle.
+fn square_of(i: i32, j: i32) -> ([f64; 2], [f64; 2]) {
+    let lo = [f64::from(i * SUB), f64::from(j * SUB)];
+    (lo, [lo[0] + f64::from(SUB), lo[1] + f64::from(SUB)])
+}
+
+/// What the columns of one [`SUB`]-block square share.
+#[derive(Debug)]
+struct Square {
+    /// Its winners ([`Rivers::winners_for`]), each once, by `low`: the first `n`.
+    pulls: [Pull; 5],
+    n: u8,
+    /// The segments (indices into the reach, in its order) a channel, its bank's
+    /// lift or a dry bed is read from.
+    reads: Box<[u32]>,
+}
+
+/// A segment that pulls the columns of a [`Square`].
+#[derive(Clone, Copy, Debug)]
+struct Pull {
+    /// No column of the square is pulled lower than this by it.
+    low: f64,
+    /// [`Seg::slope`] at the cell's steepness.
+    r2: f64,
+    ci: f64,
+    seg: u32,
+}
+
+impl Pull {
+    const NONE: Pull = Pull {
+        low: f64::MAX,
+        r2: 0.0,
+        ci: 0.0,
+        seg: NO_SEG,
+    };
+}
+
 /// How a column is worked out.
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) enum How {
+    /// As the game does: from what the square's columns share.
+    Square,
     /// The rule: pulled by the winners at the corners of its square, which were
     /// found by the pruned search.
     Winners,

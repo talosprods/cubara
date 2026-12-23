@@ -4904,6 +4904,44 @@ pub(crate) mod tests {
         }
     }
 
+    /// **What the game works out of a square is the rule, to the block**
+    /// (`Rivers::column` against `Reach::column_with`): every column of a river's
+    /// area, both worlds, and with the plane as it is, lowered to where the climb
+    /// and the plane meet, and at the sea, so that each way out early is taken.
+    #[test]
+    fn the_rule_from_a_square_is_the_rule_to_the_block() {
+        use river_ground::How;
+        for (name, gen) in worlds() {
+            let half = if name == "game" { 220 } else { 90 };
+            let (rivers, [cx, cz]) = rivers_round_a_river(&gen, half);
+            let (mut wet, mut pulled, mut plain) = (0u32, 0u32, 0u32);
+            for z in cz - half..=cz + half {
+                for x in cx - half..=cx + half {
+                    let own = gen.maps().ground(x, z);
+                    // One of the four by the column: each square sees them all.
+                    let plane = match (x + 2 * z).rem_euclid(5) {
+                        0 => own - 3 * 256,
+                        1 => own + 9 * 256 + 77,
+                        2 => own.min(40) - 20,
+                        _ => own,
+                    };
+                    let (a, b) = (
+                        rivers.column_by(x, z, plane, How::Square),
+                        rivers.column_by(x, z, plane, How::Winners),
+                    );
+                    assert_eq!(a, b, "{name}: ({x}, {z}), plane {plane}");
+                    match a {
+                        None => plain += 1,
+                        Some(c) if c.water.is_some() => wet += 1,
+                        Some(_) => pulled += 1,
+                    }
+                }
+            }
+            eprintln!("{name}: {wet} wet, {pulled} pulled, {plain} plain");
+            assert!(wet > 100 && pulled > 1000 && plain > 1000, "{name}");
+        }
+    }
+
     /// What the lattice changes: the ground of a column pulled by the winners at its
     /// square's corners against the one pulled by every segment in reach, over
     /// columns within 300 blocks of a line, both worlds. Printed, and held to what
