@@ -678,7 +678,7 @@ pub struct QuadGround {
     /// (`docs/PHASE3_ARCHITECTURE.md` §12.21.9; `WorldGen::rock_tilt` at the
     /// quad's middle column): where a canyon lifts the land the quad's stone
     /// is the rock of its layers' colours, and [`mesh_rock`] cuts its walls
-    /// at the layers' edges. `None` where no canyon lifts it: stone.
+    /// at the bands' edges. `None` where no canyon lifts it: stone.
     pub rock: Option<i32>,
 }
 
@@ -1141,7 +1141,7 @@ pub struct Face {
     /// one more than the index into `cubara_voxel::rock::PALETTE` of the
     /// canyon's rock the face shows -- the layer of its top block for a top,
     /// and for a wall the one layer it lies in ([`mesh_rock`] cuts a wall at
-    /// the layers' edges). Always 0 for a face that shows no stone, and for
+    /// the bands' edges). Always 0 for a face that shows no stone, and for
     /// water.
     pub rock: u8,
 }
@@ -1271,18 +1271,18 @@ fn rock_band(stack: &Stack, tilt: i32, y: i32) -> (u8, i32) {
 
 /// **The most faces one patch has.** A mesh without rock has at most 3,136: a
 /// top a quad, and a wall on every quad line beside every quad, both ways. A
-/// canyon's rock cuts a wall at its layers' edges ([`mesh_rock`]), so a patch
+/// canyon's rock cuts a wall at its bands' edges ([`mesh_rock`]), so a patch
 /// over one has more; [`mesh_rock`] keeps it under this. Chosen, not derived:
 /// twice what the walls of the test canyons reach
 /// (`canyon::tests_far::a_canyons_patches_have_room_for_their_faces`), and the
 /// renderer's `FAR_MAX_FACES`.
-pub const PATCH_MAX_FACES: usize = 8_192;
+pub const PATCH_MAX_FACES: usize = 16_384;
 
 /// [`mesh`] in a world with the giant canyons' rock (§12.21.9): `rock` is
 /// the stack whose layers colour it. Where a quad lies on land a canyon lifts
 /// ([`QuadGround::rock`]) and shows stone, **a top wears its top block's
-/// colour, and a wall is cut at the layers' edges** into one face a layer,
-/// each in that layer's colour -- the bands level 0's blocks show there, at
+/// colour, and a wall is cut at the bands' edges** into one face a band,
+/// each in that band's colour -- those level 0's blocks show there, at
 /// the quad's own tilt. Only the lowest of a cut wall's faces keeps
 /// `border`: the skirt hangs from the wall's foot. With `rock` `None`, or
 /// where no quad has rock, the faces are [`mesh`]'s to the bit.
@@ -1305,7 +1305,7 @@ pub fn mesh_rock(
     mesh_walls(key, tops, water, ground, rock, false)
 }
 
-/// [`mesh_rock`], its walls of rock cut at the layers' edges (`cut`) or whole.
+/// [`mesh_rock`], its walls of rock cut at the bands' edges (`cut`) or whole.
 fn mesh_walls(
     key: PatchKey,
     tops: &[i32],
@@ -3346,7 +3346,7 @@ mod block_tests {
         assert_eq!(height(&faces), height(&cut));
     }
 
-    /// **A wall of a canyon's rock is one face a layer, in that layer's
+    /// **A wall of a canyon's rock is one face a band, in that band's
     /// colour** (§12.21.9): every block of a 200-block cliff is covered by
     /// exactly one face, which wears the colour level 0's block wears there
     /// at the quad's own tilt; the faces of a wall are as many as the layers

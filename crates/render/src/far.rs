@@ -20,7 +20,7 @@ pub const FAR_QUADS: usize = 32;
 
 /// The most faces one patch can have. Must match
 /// `cubara_world::far::PATCH_MAX_FACES`, which says why; the app asserts it.
-pub const FAR_MAX_FACES: usize = 8_192;
+pub const FAR_MAX_FACES: usize = 16_384;
 
 /// Quads along one side of a **tile**: the piece of a patch the far terrain
 /// is culled by, frame by frame ([`cull_runs`]) -- against the frustum, and
@@ -1048,9 +1048,9 @@ pub fn runs_of_roles(
 /// 4 since runs are some tiles of a patch ([`cull_runs`]), not a patch's
 /// whole groups: a tile's group is a few faces. **Chosen, not derived**: a
 /// finer ladder pads less and draws more often.
-pub const CLASS_FACES: [u32; 23] = [
+pub const CLASS_FACES: [u32; 25] = [
     4, 6, 8, 11, 16, 23, 32, 46, 64, 91, 128, 182, 256, 363, 512, 725, 1024, 1449, 2048, 2897,
-    4096, 5793, 8192,
+    4096, 5793, 8192, 11_585, 16_384,
 ];
 
 /// The class a run of `faces` faces is drawn in: the smallest that holds it.

@@ -2275,7 +2275,7 @@ buffer to being drawn; and `no_sky_shows_through_the_far_terrain` (from the
 shared-corner branch, where it was seen red) that the far terrain drawn so
 is still watertight from above. Runs are now some tiles of a group -- up to
 580 a frame at x2.7, where whole patches made about 100 -- so the size
-classes start at 4 faces (`far::CLASS_FACES`, 23 classes), and the far
+classes start at 4 faces (`far::CLASS_FACES`, 25 classes), and the far
 terrain is 17 to 19 draws a frame where it was 4 to 5. The cull costs the
 main thread about 0.035 ms a frame at x2.7 (census timing, not a quiet
 machine).
@@ -9769,8 +9769,8 @@ nodes, has not been looked at.
 #### 12.21.9 Colours
 
 The walls show the stack's layers as blocks: **stone in other colours**, the same as stone in
-everything else (drops, hardness, the tool it needs). Each layer of the stack wears one colour,
-so a colour band and a cliff or a bench always coincide.
+everything else (drops, hardness, the tool it needs). Each layer of the stack is filled with
+whole bands of colour, so the edge of a cliff or a bench is always the edge of a band.
 
 **The owner chose the colours on 2026-12-22**, from one picture of the two palettes, A above
 B: *"ik vind b iets te flats. meer kleurvariatie van a mag wel. tbh vind ik het gras erdoorheen
@@ -9780,10 +9780,17 @@ not a jumble; and no grass scattered over the walls, grass on the ledges only, w
 of 12.21.2 already gives (bare cliffs, grass on the benches). B, the calm palette that was in
 use provisionally, is gone from the table.
 
-- **One table** (`cubara_voxel::rock`), read by the world (which colour a layer wears), by the
+- **One table** (`cubara_voxel::rock`), read by the world (which colours a layer wears), by the
   textures (`texture_art` draws each colour's texture from it) and, through the textures'
   means, by the far terrain: eight colours repeating every 160 blocks of height.
-- **A layer wears the palette's colour at its middle height** (`Stack::colour_at`), whole.
+- **A layer is cut into bands of the palette** (`Stack::colour_at`, built by `rock::bands`).
+  From the bottom of the stack up, each layer is laid with the palette's colours in their order,
+  going on where the layer under it stopped: as many as come nearest its thickness, stretched or
+  squeezed together to fill it. Thick bands lie beside thin ones as in the palette, two that touch
+  never look alike, and there are about eight to 160 blocks. The cut runs along the layer, so the
+  bands follow the tilt. Hardness and the climb know nothing of it. (4b gave each layer one
+  colour. That made three to five bands on a wall, as many as palette B, of which he said *"iets te
+  flats"*.)
 - **The rock blocks are a fixed set, one for each colour**: `cubara:rock_1` to `cubara:rock_8`,
   always registered, each `stone.ron` under another name and texture. (Fourteen while B, the
   longer palette, was in the table.) Changing a colour in the table changes a texture and no
@@ -9811,18 +9818,14 @@ use provisionally, is gone from the table.
   the stone's share of its mix in the mean of that colour's texture. A face that shows no
   stone, grass on the plateau, carries none and merges as it did.
 - **A patch over a wall has more faces than one of a top a quad and a wall a line** (3,136).
-  The most measured over the walls and floors of the test canyons is 3,711 (quads of 64 across
-  the narrow one). The renderer refused more than 3,136, so the first picture with canyons on
-  stopped the game. Now the limit is `far::PATCH_MAX_FACES`, 8,192, and a patch that would still
-  go over it draws its walls whole, each in the colour of its top block. Two classes of runs came
-  with it (5,793 and 8,192 faces); a class with nothing in it costs no draw.
+  The most measured over the walls and floors of the test canyons is 5,694 (quads of 32 across
+  the narrow one; 3,711 while each layer had one colour). The renderer refused more than 3,136, so
+  the first picture with canyons on stopped the game. Now the limit is `far::PATCH_MAX_FACES`,
+  16,384, the most that 16-bit indices reach, and a patch that would still go over it draws its
+  walls whole, each in the colour of its top block. Four classes of runs came with it (5,793 to
+  16,384 faces); a class with nothing in it costs no draw.
 
-**How many bands a wall shows, measured** (the narrow and the wide test canyon): the layers
-are 12 to 150 blocks thick, half of them under 43, so 90 blocks of wall half way up wear three
-colours (and slivers of two more in the narrow one), and the faces of a whole far patch over the walls four (wide) and five (narrow). The
-trial picture he chose from painted the palette's own bands by height, eight to every 160
-blocks, about ten on such a wall. Whether one colour a layer is variety enough is his to say
-from pictures of the game (12.21.12).
+BANDS_MEASURED
 
 #### 12.21.10 Pinned by tests (each one seen red before it lands)
 
@@ -9869,9 +9872,9 @@ from pictures of the game (12.21.12).
 | A square whose corners differ reads its middle's winner | `a_square_reads_its_middle_where_its_corners_differ` |
 | A square whose corners settle the floor or the lifted land holds it at every column | `a_squares_class_holds_for_every_column` (winding lines of every steepness and floor, every third one lifted; every column of every such square; a lifted floor is never the floor's class) |
 | A tie goes to the lower index, whatever order a list is in | `a_tie_goes_to_the_lower_index` |
-| The colours are one table | `a_layer_wears_the_palettes_colour_at_its_middle_height` (the stack: every layer, every colour worn); `a_height_wears_its_band` (the table); `every_rock_texture_averages_to_its_colour_of_the_table` (the textures, and so the far terrain's colours) |
-| Where a canyon lifts the land, stone is the rock of its layer's colour; elsewhere it is stone | `a_canyons_stone_is_the_rock_of_its_layers_colour` (6,069 and 6,111 blocks on the walls, from a job's patch and for the block alone, at the column's tilt: 1,957 blocks of the narrow canyon wear another colour than level rock would give); `a_chunk_over_a_wall_holds_the_rock` (level 0's chunk and a coarse one); `outside_a_canyon_rock_is_stone` (round the lifted land, and the same columns without canyons) |
-| A far wall is cut at the layers' edges, each face in its layer's colour | `a_wall_of_rock_is_cut_at_its_layers_edges` (the mesher: every block of a cliff under one face of its colour, as many faces as layers, the skirt on the lowest only, nothing lost, and the plain mesh where no stone shows); `a_far_patch_wears_the_rocks_colours` (`far::generate` over both canyons: 2,656 and 3,352 faces of rock, every block of each in the face's colour at its quad's tilt); `a_face_wears_the_mix_it_carries` (the colour in the face's words and in `far.wgsl`'s lines) |
+| The colours are one table | `a_layer_is_cut_into_bands_of_the_palette` (the stack: every edge of a layer ends a band, no two alike touch, all colours, thick beside thin, seven to nine to 160 blocks); `every_rock_texture_averages_to_its_colour_of_the_table` (the textures, and so the far terrain's colours) |
+| Where a canyon lifts the land, stone is the rock of its band's colour; elsewhere it is stone | `a_canyons_stone_is_the_rock_of_its_bands_colour` (6,069 and 6,111 blocks on the walls, from a job's patch and for the block alone, at the column's tilt: 1,957 blocks of the narrow canyon wear another colour than level rock would give); `a_chunk_over_a_wall_holds_the_rock` (level 0's chunk and a coarse one); `outside_a_canyon_rock_is_stone` (round the lifted land, and the same columns without canyons) |
+| A far wall is cut at the bands' edges, each face in its band's colour | `a_wall_of_rock_is_cut_at_its_layers_edges` (the mesher: every block of a cliff under one face of its colour, as many faces as layers, the skirt on the lowest only, nothing lost, and the plain mesh where no stone shows); `a_far_patch_wears_the_rocks_colours` (`far::generate` over both canyons: 2,656 and 3,352 faces of rock, every block of each in the face's colour at its quad's tilt); `a_face_wears_the_mix_it_carries` (the colour in the face's words and in `far.wgsl`'s lines) |
 | No patch has more faces than the renderer takes | `a_canyons_patches_have_room_for_their_faces` (every width of a far quad over the walls and floors of both test canyons: at most half the limit); `a_patch_of_towers_draws_its_walls_whole` (land that would go over it); `the_renderer_and_the_world_agree_on_the_patch_size` (one limit in both crates) |
 
 #### 12.21.11 The pull requests, in order
@@ -9914,9 +9917,6 @@ canyon first, and 3b's water waits for §12.20 anyway.
 - In a range: the full lift (proposed: a deeper gorge, and the peaks within `half` stand `U`
   higher), or a lift that shrinks with the range weight (a shallower gorge there, and none where
   the range is full) (12.21.3).
-- Colours: A is chosen (12.21.9). Open from it: one colour a rock layer, as built, shows three
-  to five bands on a wall where the picture he chose from showed about ten (the palette's own
-  bands by height, which would cut through cliffs and benches). Pictures of both decide.
 - How cut up the plateau may be: every big line from outside is a side canyon as deep as the
   canyon itself, a way in at the river's level rather than a way down. The score prefers few;
   the pictures show how many. `A_SIDE` (30 km², 12.21.2) is that number now: 2 to 6 lines enter
@@ -10093,7 +10093,7 @@ change. He sees it in the result, and his word replaces ours.
 | How deep caves go | A few hundred blocks under the lowest level |
 | Volcanoes: how large and how many | A steep dark cone, as on earth. Rare, one constant |
 | How the breath's bubbles look | As in #568 |
-| How a canyon's wall wears the colours | One whole colour a rock layer, so a band is a cliff or a slope: three to five bands on a wall. The other choice, the palette's own bands by height, shows about ten and cuts through cliffs (`Stack::colour_at`, 12.21.9) |
+| How a canyon's wall wears the colours | In bands of 8 to 52 blocks, thick beside thin, about eight to 160 blocks of rock, every edge of a cliff or bench the edge of a band (`rock::bands`, 12.21.9). The other choice: one colour a rock layer, three to five bands on a wall |
 | Where a canyon's wall is green | On the ledges only; a cliff is bare. His *"gras erdoorheen ook een beetje vaag"* (12.21.9) |
 | Whether the later dimension's higher tier does something in this world | Tiers and worlds stay open lists in the code |
 
