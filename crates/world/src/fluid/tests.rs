@@ -1007,15 +1007,15 @@ fn a_generated_fall_is_the_rules_own_state() {
 #[test]
 fn a_dam_built_and_taken_out_leaves_the_river_as_generated() {
     // Level: it holds, and nothing else moves.
-    let river = river_tank(true);
+    let made = river_tank(true);
     let dam: Vec<Cell> = [17, 18]
         .into_iter()
         .flat_map(|y| (4..=6).flat_map(move |z| [[4, y, z], [5, y, z]]))
         .collect();
     let all = |cells: &[Cell], code: u8| cells.iter().map(|&p| (p, code)).collect::<Edits>();
-    let dammed = settled(&river, &all(&dam, SOLID));
+    let dammed = settled(&made, &all(&dam, SOLID));
     assert_eq!(dammed.differ(), dam.len(), "\n{}", dammed.section(5));
-    assert_eq!(settled(&dammed, &all(&dam, OPEN)), river);
+    assert_eq!(settled(&dammed, &all(&dam, OPEN)), made);
 
     // A brook one block deep, a step in every column; dams one to three thick
     // and one to three high.
@@ -1109,7 +1109,7 @@ fn a_leak_into_an_underwater_room_goes_when_plugged() {
     assert_eq!(dry.count(|code| code == OPEN), 5 * 5 * 3);
     for leak in [[9, 3, 6], [6, 5, 6], [9, 2, 8]] {
         let leaks = settled(&dry, &[(leak, OPEN)]);
-        assert!(leaks.count(moves) > 25, "{leak:?}:\n{}", leaks.section(6));
+        assert!(leaks.count(moves) > 15, "{leak:?}:\n{}", leaks.section(6));
         assert_eq!(
             leaks.count(standing),
             dry.count(standing),

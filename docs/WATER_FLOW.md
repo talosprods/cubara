@@ -1,8 +1,9 @@
 # Flowing water
 
-Status: design, 2026-12-23, on main `09861ae`. Nothing in this document is built. It is
-the design of block 3.2 (#344 to #347) and of what the generated rivers, lakes and falls
-need so that they take part. It was merged from three designs written apart from each
+Status: design, 2026-12-23, on main `09861ae`. Steps S1 to S3 of section 10 are built
+(2026-12-24); where the code came out differently, the text below says what is built.
+The rest is not. It is the design of block 3.2 (#344 to #347) and of what the generated
+rivers, lakes and falls need so that they take part. It was merged from three designs written apart from each
 other (the classic rules; whether a better fluid is worth it; what the player sees), each
 with a prototype, and then read by two critics who ran the prototypes again and counted
 the real world's rivers. Section 14 lists where the three designs disagreed and how each
@@ -233,7 +234,7 @@ would hang in mid-air below the player who made it).
 
 **D12. After a change, the cells asked are the reach of the rule.** A moving cell that
 changed asks 5 cells; a change of solid or standing water, and every edit from outside,
-asks 175 for moving water and 9 for standing water (section 4.5). *Rejected:* "itself
+asks 171 for moving water and 10 for standing water (section 4.5). *Rejected:* "itself
 and its 6 neighbours" (#345 decision 4): measured, it leaves stale water in 210 of
 1,000 random worlds under the core rule alone, and with rule (b) a pit dug beside a
 source leaves 25 cells in a state the rule itself would change.
@@ -456,24 +457,24 @@ changed.
 - Not structural (a moving cell appeared, changed level or went): the 4 horizontal
   neighbours and the cell below, for `moving_next`. 5 cells.
 - Structural, and every edit from outside the rule:
-  - for `moving_next`: the cell below with its 4 horizontal neighbours, and every cell
-    within 6 horizontal steps (the diamond `|dx| + |dz| <= 6`, 85 cells) in the cell's
-    own layer and the layer above. 175 cells. The same loop forgets the kept `spreads`
-    answers of those cells;
-  - for `standing_next`: the 4 horizontal neighbours, the cell above, and the 4
-    horizontal neighbours of the cell below (they read this cell as the river one step
-    up). 9 cells.
+  - for `moving_next`: the cell below, and every cell within 6 horizontal steps (the
+    diamond `|dx| + |dz| <= 6`, 85 cells) in the cell's own layer and the layer above.
+    171 cells. The same loop forgets the kept `spreads` answers of those cells;
+  - for `standing_next`: the cell itself, the cell above, the 4 horizontal neighbours,
+    and the 4 horizontal neighbours of the cell below (they read this cell as the river
+    one step up). 10 cells. The cell itself, because nobody else asks a cell that a
+    player takes out of the sea: without it the hole stays (T13).
 
 Why 6: a cell reads a neighbour (1), the neighbour reads the cell it would spread into
 (1), and the search goes 4 further; the floor of each is one layer down, so the readers
 are in the same layer and the one above. The first critic derived the same set by hand
-from every read path. Measured for this document (the classic prototype with the radius
-as a switch, all shapes and 1,000 random volumes): radii 6, 5 and 4 all pass, radius 3
-leaves 9 stale cells in the pit case, and the random volumes pass even at 3. So that
-harness cannot tell 4 from 6; the radius is 6 because that is what the rule reads, and
-test T10 is what holds it there. Asking a cell with no water near it costs about 30 ns
-(measured, the classic prototype) and changes nothing. The standing rule for every
-later change: the set asked is derived from what the rule reads, and two tests are the
+from every read path, and T10 derives it from the reads themselves: these cells and no
+others. All six are needed: a source sees a pit five blocks away, and when one is dug
+there the cells beside the source on its other side, six from the pit, are the ones that
+dry up. With 5 they never hear of it (T4 digs a pit in every place within 7 blocks of a
+source). The random volumes cannot tell: they pass at 3. Asking a cell with no water
+near it costs about 30 ns (measured, the classic prototype) and changes nothing. The
+standing rule for every later change: the set asked is derived from what the rule reads, and two tests are the
 judge (T9 and T10).
 
 ## 5. Why any order gives the same water, and why it settles
@@ -551,18 +552,22 @@ pub const STANDING_CAP: usize = 4096;    // standing cells asked per tick; a gua
 pub const PARK_CAP: usize = 4096;        // entries moved to or from `parked` per tick
 pub const FLUID_RADIUS_H: i32 = 12;      // chunks round a player, x and z
 pub const FLUID_RADIUS_V: i32 = 10;      // chunks round a player, y
-pub const HEAL_STILL: u8 = 2;
-pub const HEAL_RIVER: u8 = 1;
+pub const HEAL_STILL: usize = 2;
+pub const HEAL_RIVER: usize = 1;
 pub const REACH: [u8; 17] = [6, 6, 6, 6, 6, 5, 5, 4, 4, 3, 2, 2, 1, 1, 0, 0, 0];  // by fill16; [0] unused
 
 pub trait FluidView {
     fn cell(&self, p: [i32; 3]) -> u8;   // 4.1
     fn gen(&self, p: [i32; 3]) -> u8;
+    fn spread(&self, n: [i32; 3]) -> u8 { spread_mask(self, n) }   // a view may keep the answers (6.4)
+    fn rules(&self) -> Rules { Rules::GAME }                       // rules (b) and (c), each a flag
 }
 pub fn standing_next(view: &impl FluidView, p: [i32; 3]) -> Option<u8>;
 pub fn moving_next(view: &impl FluidView, p: [i32; 3]) -> u8;
 pub fn spread_mask(view: &impl FluidView, n: [i32; 3]) -> u8;          // 4 bits
 pub fn dependents(p: [i32; 3], structural: bool, moving: impl FnMut([i32; 3]), standing: impl FnMut([i32; 3]));
+
+pub enum Stratum { Standing, Moving }
 
 pub struct FluidQueue {
     /// Cells to ask `moving_next`, by the tick they are due.
@@ -570,9 +575,22 @@ pub struct FluidQueue {
     /// Cells to ask `standing_next`, by the tick they are due.
     standing: BTreeSet<(u64, [i32; 3])>,
     /// Cells of either kind due in chunks outside the fluid region.
-    parked: BTreeSet<(ChunkCoord, bool /* standing */, [i32; 3])>,
+    parked: BTreeSet<(ChunkCoord, Stratum, [i32; 3])>,
 }
+
+/// What a step works on: the server's world behind its cache (6.4), or a test's box.
+pub trait FluidWorld {
+    fn work_out(&mut self, stratum: Stratum, cells: &[(ChunkCoord, [i32; 3])]) -> Vec<Change>;
+    fn set(&mut self, p: [i32; 3], code: u8);
+}
+/// 6.3 steps 2 to 5, the one implementation of them.
+pub fn step(world: &mut impl FluidWorld, queue: &mut FluidQueue, now: u64, budget: usize,
+            awake: impl Fn(ChunkCoord) -> bool) -> Stepped;
 ```
+
+`spread_mask` is the rule of 4.3 worked out in one search from `n` instead of four: each
+cell it reaches carries the directions its shortest ways begin with, so the nearest
+drops name theirs. A test holds it to the four searches as 4.3 writes them.
 
 `World` holds one `FluidQueue` behind its own `Arc`, as it holds the overlay
 (repository: `world.rs:190-199`: a clone of `World` copies everything else in full, and
@@ -1133,7 +1151,7 @@ labelled so; the engine's own price is measured in the step named.
 | Cells asked, a cave breach | 2,242 in all over 77 steps | measured: 8 breaches in a cave world of 471,650 open cells |
 | An ordinary disturbance | 64 to 1,160 cells asked, 7 to 187 changed | measured: the fluid prototype's 8 scenes, core rule |
 | An edit where nothing can be wet | the pre-test: up to 169 column records and one `any_in_box` | records at 0.35 to 1.9 microseconds each cold, cached per tile after (repository: P3 §12.20); **not measured**, S5 |
-| An edit near water | 175 + 9 cells scheduled; the codes of up to 8 chunks built if not cached | arithmetic; the build **not measured**, S5 |
+| An edit near water | 171 + 10 cells scheduled; the codes of up to 8 chunks built if not cached | arithmetic; the build **not measured**, S5 |
 | Cache build | one `chunk_at`, one `unedited_chunk`, 256 column records a chunk | **not measured**; S5's bench row "cache builds a tick, worst", with a limit |
 | Settle, worst seen | 52 steps (13 s) without a budget | measured, a lake down a staircase slope |
 | Settle, bound | `S' + 9 L + 1` steps and `ceil(asked / 256)` ticks more, `L <= 336` in one region | section 5 |
@@ -1306,18 +1324,21 @@ is what `no_generated_water_faces_air_below_its_top` already allows for: a wall 
 water.
 *The player sees:* rivers that drop over an edge as a wall of water.
 
-**S1. The nine ids** (#345). `crates/voxel/src/registry.rs`, `assets/blocks/water.ron`:
-`fluid: Some(Fluid { reach: 7 })` on the water material, the ids, `fluid_state(id)`,
-`fluid_block(state)`; `TerrainBlocks::is_solid` false and `is_water` true for all nine;
-one `light` class for all nine (6.8). Tests: T38; the ids round-trip; an older save
-reads `cubara:water` as before.
+**S1. The nine ids** (#345), *built*. `crates/voxel/src/registry.rs`,
+`assets/blocks/water.ron`: `shapes: [Fluid]`, a shape beside `Full` that makes one block
+for each state of a fluid (`FluidState`), named for it; `fluid_state(id)`,
+`fluid_block(material, state)`; `TerrainBlocks::is_solid` false and `is_water` true for
+all nine; one entry but for its name for all nine, light included (6.8). The first draft
+had `fluid: Some(Fluid { reach: 7 })` on the material; a state is a form of a block, as
+`PHASE1_ARCHITECTURE.md` §3.5 has it, and a reach that is not 7 would contradict the
+codes of 4.1. Tests: T38; the ids round-trip; an older save reads `cubara:water` as
+before.
 *The player sees:* nothing.
 
-**S2. The rule** (#345). `crates/world/src/fluid.rs`: everything of section 4 and 6.1,
-a dense test view, `step(view, queue, now, awake) -> Vec<([i32; 3], u8)>`. Tests T2 to
-T17, T40, T42; T6 and T8 on the eight shapes and 1,000 seeded volumes. The classic
-prototype's `rule.rs` and `sim.rs` are the reference; they hold neither the two queues,
-nor the reach table as built, nor the step-up heal.
+**S2. The rule** (#345), *built*. `crates/world/src/fluid.rs`: everything of section 4
+and 6.1. `step` takes the world and writes, for what stands must be written before what
+moves is asked (6.3). Tests T2 to T17, T40, T42; T6, T8, T9 and T11 on nine shapes and
+1,000 seeded volumes, a hundred times as many by hand (`CUBARA_FLUID_VOLUMES`).
 *The player sees:* nothing.
 
 **S3. The overlay and the one road** (#346). `crates/world/src/world.rs`:
@@ -1524,7 +1545,7 @@ wait.
 - Rule (c): river cells never count; no source in a cell the generator filled with
   water. Its text "a trench dug from the sea fills and stays full" is true of a dug
   corner of the shore, not of a straight trench (T42).
-- Decision 4: "itself and its 6 neighbours" becomes 5, or 175 and 9 cells (4.5).
+- Decision 4: "itself and its 6 neighbours" becomes 5, or 171 and 10 cells (4.5).
 - Decision 5: `FLUID_BUDGET` 256 for moving water; standing water has its own queue
   outside the budget; the queue is `ready`, `standing` and `parked`.
 - Decision 6: one thread; the snapshot stays (D9).
@@ -1652,8 +1673,8 @@ judged after step G0's census, on falls that exist.
 - The classic prototype is a dense array with a made-up river and a made-up lake. It
   holds one queue, not two; the first critic measured why two are needed, and T40 is
   the test. The reach table was run in a copy of the prototype with the table as a
-  switch (one line in `river_code`), not in the prototype as kept. The step-up heal is
-  specified from the first critic's failing case and has not been run.
+  switch (one line in `river_code`), not in the prototype as kept. The step-up heal was
+  specified from the first critic's failing case; S2 built and ran it (T12).
 - **Water beside a volcano's lava is not asked when the level moves.** The lava's level
   rises and falls with the tick and makes no edit, and the rule asks a cell only after
   an edit beside it. So water a player poured into a crater keeps the shape it had while
@@ -1672,7 +1693,7 @@ judged after step G0's census, on falls that exist.
 
 | # | the point | settled as | how |
 |---|---|---|---|
-| 1 | Which cells are asked after a change: 171 against "6 + 4", or about 122 with rule (b) | 175 for a structural change (171, and 4 more for the step-up heal), 5 otherwise | derived from what the rule reads (1 + 1 + 4 steps), and derived again by the first critic. Measured as well, and the measurement did not decide: the classic prototype passes at radii 6, 5 and 4 and fails at 3 only in the pit case; hence test T10, which records the reads. The "6 + 4" set is the right answer for the core rule alone (210 of 1,000 worlds stale without it) |
+| 1 | Which cells are asked after a change: 171 against "6 + 4", or about 122 with rule (b) | 171 for what moves and 10 for what stands (4 of them for the step-up heal) after a structural change, 5 otherwise | derived from what the rule reads (1 + 1 + 4 steps), and derived again by the first critic. The classic prototype's measurement did not decide (it passes at radii 6, 5 and 4 and fails at 3); T4 with a pit five blocks off does, and T10 records the reads. The "6 + 4" set is the right answer for the core rule alone (210 of 1,000 worlds stale without it) |
 | 2 | Healing: two horizontal neighbours for still water and one for a river, against one neighbour on any of six faces | the first, with the upstream column one step up counted for a river | the brief's rule (the classic game fills the gaps: two is its two-source rule) and a case worked through both: a one-block leak into an underwater room. The step-up count from the first critic's run (a dam at a step left 2 cells for good) |
 | 3 | A generated fall: the rule made blind to generated water beside cells the generator left open; or the generator emits a curtain; or a full falling column up to the upper water's top | the generator emits what `next` gives: a flowing lip over falling cells | derived from the rule (4.4); the blind rule leaves a fall with no cells, which the picture needs |
 | 4 | A river top's reach: `min(6, (16 - fill16) / 2)` against a table from the drawn heights | the table, capped at 6 | arithmetic over all 16 fills against "never higher beside the brook"; the cap from `river_ground.rs` and the count that 85% of river columns are one block deep. Run in a copy of the classic prototype with the table as a switch: at rest, the same bytes in every order, a trench from a top block of 6 gives levels 6 and 7. The prototype as kept still holds the formula |
@@ -1698,7 +1719,7 @@ Found by the two critics, not blocking, each with what would be done.
 | W4 | A fluid batch for a chunk whose level-0 node is not selected asks for a mesh nobody draws, and each batch cancels the chunk's mesh job in flight (`crates/app/src/streaming.rs:2187-2213`): a chunk touched four times a second whose job waits longer than 0.25 s shows no new mesh until the flood stops | 6.3 skips unselected chunks; S5 also takes one snapshot a batch, not a chunk, and does not cancel a job whose snapshot is at most one batch old; L8's bench row records the longest wait |
 | W5 | Every client whose view holds a chunk is sent its water, 64 chunks across, though it is drawn to 10 | an interest radius for water. It would be a second rule for who is told what, so it waits until the ceiling of 62 kB/s is seen to matter |
 | W6 | A drained flood's cells stay in the overlay as air until the next load (D13) | the autosave drops entries equal to the generator in chunks no client has in view; when a long session's overlay is measured to grow |
-| W7 | The settle bound the prototype asserts (`8 * (h + 1) + made`) is not the one stated, and neither was checked with the budget on | T11 asserts the stated bound in ticks with the budget on, in S2 |
+| W7 | The settle bound the prototype asserts (`8 * (h + 1) + made`) is not the one stated, and neither was checked with the budget on | done in S2: T11 asserts the stated bound in ticks, at budgets of 256 and 16 |
 | W8 | `PARK_CAP` and the unpark order by distance are specified, not measured | S5's bench: a player leaving and re-entering a large flood |
 | W9 | A spectating camera sees parked water (the region follows bodies) | the region follows the camera too, when spectating is a mode players use |
 | W10 | `--ring-schedule` (a diagnostic) can draw level 0 past the fluid region | T44 runs with the game's schedule; the flag's help says so |
