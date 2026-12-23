@@ -1716,49 +1716,55 @@ pub(crate) mod tests {
     /// hold its ground and so are let through too -- and generates nothing
     /// else. Not vacuous: the quarter's selection is split for roughness
     /// somewhere (it differs from the selection by distance alone).
+    ///
+    /// At the ground's corners in the game's world, the pits first, until one
+    /// is split for its roughness, and at least [`CORNERS`]. The selection
+    /// reads a patch's error and nothing else of its world, so more worlds
+    /// show it nothing new: until 2026-12-23 this walked every corner of two
+    /// worlds, 36 minutes of a CI run, most of it making the second's land.
     #[test]
     fn building_a_part_of_the_view_selects_what_building_it_all_does() {
+        const CORNERS: usize = 3;
+        let gen = WorldGen::new(SEED);
+        let corners = crate::worldgen::tests::ground_corners(&gen);
         let mut split_somewhere = false;
-        for (_, gen) in crate::worldgen::tests::worlds() {
-            for (mx, mz) in crate::worldgen::tests::ground_corners(&gen) {
-                // Wide quads, out to 2 km: few patches, some split for roughness. The
-                // eye is 90 over a corner of the ground, found by rule: where
-                // the ground is rough depends on the maps.
-                let eye = [
-                    mx as f64 + 8.0,
-                    gen.surface_height(mx, mz) as f64 + 90.0,
-                    mz as f64 + 8.0,
-                ];
-                let view = FarView {
-                    split_ratio: split_ratio_for(32.0, 1080.0, std::f64::consts::FRAC_PI_3),
-                    max_error: 4.0 * PIXEL,
-                    min_quad: 8.0 * PIXEL,
-                    ..view(eye, 2_000.0)
-                };
-                let whole: Vec<PatchKey> = build(&gen, &view).iter().map(|p| p.key).collect();
-                // The part is the quarter of the view beyond the mountain, +x +z.
-                let quarter = |k: PatchKey| {
-                    let [x, z] = k.origin();
-                    x + k.size() > mx as i64 && z + k.size() > mz as i64
-                };
-                let mut have = HashMap::new();
-                let part = build_where(&gen, &view, None, &mut have, quarter);
-                let expected: Vec<PatchKey> =
-                    whole.iter().copied().filter(|&k| quarter(k)).collect();
-                assert_eq!(part, expected);
-                assert!(
-                    have.keys().all(|&k| quarter(k)),
-                    "a patch outside the part was generated"
-                );
-                let by_distance: Vec<PatchKey> = select(&view, |_| None)
-                    .into_iter()
-                    .filter(|&k| quarter(k))
-                    .collect();
-                // Where the ground is rough: the ground's corners (cliffs, peaks,
-                // pits, steep places) are tried one by one; the game's smooth
-                // mountains may never be split for their roughness.
-                split_somewhere |= part != by_distance;
+        for (tried, &(mx, mz)) in corners.iter().rev().enumerate() {
+            if split_somewhere && tried >= CORNERS {
+                break;
             }
+            // Wide quads, out to 2 km: few patches, some split for roughness. The
+            // eye is 90 over a corner of the ground, found by rule: where
+            // the ground is rough depends on the maps.
+            let eye = [
+                mx as f64 + 8.0,
+                gen.surface_height(mx, mz) as f64 + 90.0,
+                mz as f64 + 8.0,
+            ];
+            let view = FarView {
+                split_ratio: split_ratio_for(32.0, 1080.0, std::f64::consts::FRAC_PI_3),
+                max_error: 4.0 * PIXEL,
+                min_quad: 8.0 * PIXEL,
+                ..view(eye, 2_000.0)
+            };
+            let whole: Vec<PatchKey> = build(&gen, &view).iter().map(|p| p.key).collect();
+            // The part is the quarter of the view beyond the corner, +x +z.
+            let quarter = |k: PatchKey| {
+                let [x, z] = k.origin();
+                x + k.size() > mx as i64 && z + k.size() > mz as i64
+            };
+            let mut have = HashMap::new();
+            let part = build_where(&gen, &view, None, &mut have, quarter);
+            let expected: Vec<PatchKey> = whole.iter().copied().filter(|&k| quarter(k)).collect();
+            assert_eq!(part, expected);
+            assert!(
+                have.keys().all(|&k| quarter(k)),
+                "a patch outside the part was generated"
+            );
+            let by_distance: Vec<PatchKey> = select(&view, |_| None)
+                .into_iter()
+                .filter(|&k| quarter(k))
+                .collect();
+            split_somewhere |= part != by_distance;
         }
         assert!(
             split_somewhere,

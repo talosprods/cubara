@@ -1368,80 +1368,97 @@ mod tests {
     /// generation and mesh (the colour morph) a streamed flight paid for
     /// every such node it reached (#451's bench: air over the ground and rock
     /// under it, the job three times its own generation and mesh). For the
-    /// game's selection around the tour's peak and the foot of its face,
-    /// every node of levels 0-2 over a 128-block square around the eye, at
-    /// every height: where `node_columns` spares a node, its full columns
-    /// key nothing in it -- no column inside it has its top on one of its
-    /// rows, and no riser toward any of its four neighbours (`riser_map`,
-    /// the mesher's own rule, latent risers included) has a row in it. Seen
-    /// spared over the ground and under it, and kept where the ground
-    /// crosses. Goes red when the rule leaves out a neighbour's floor, or
-    /// takes a top on the node's ceiling for one above it.
+    /// morphing levels over a square round the tour's peak: where
+    /// `node_columns` spares a node, its full columns key nothing in it -- no
+    /// column inside it has its top on one of its rows, and no riser toward
+    /// any of its four neighbours (`riser_map`, the mesher's own rule, latent
+    /// risers included) has a row in it.
+    ///
+    /// **Only the nodes where the rule decides**: of each stack of nodes the
+    /// one the lowest ground stands in and the one under it, the one the
+    /// highest stands in and the one over it. Farther up is air and farther
+    /// down is rock, whatever the rule says. Until 2026-12-23 this took every
+    /// node the game selects round four eyes: 12 minutes of a CI run, and it
+    /// no longer saw a neighbour's floor left out. Goes red when the rule
+    /// leaves out a neighbour's floor, or takes a top on the node's ceiling
+    /// for one above it.
     #[test]
     fn a_node_the_ground_does_not_reach_into_has_nothing_to_morph() {
+        // Blocks from the peak, each way. Chosen, not derived.
+        const REACH: i32 = 160;
         let blocks = blocks();
+        let (world, gen) = crate::worldgen::tests::world_pairs().remove(0);
+        let snapshot = world.snapshot();
+        let (px, pz) = crate::worldgen::places::peaks(&gen, 1)[0];
         let (mut over, mut under, mut kept) = (0, 0, 0);
-        for (world, eyes, _) in worlds() {
-            let snapshot = world.snapshot();
-            for eye in eyes {
-                let at = ChunkCoord::from_world_pos(eye);
-                for node in desired_nodes_3d(at, SQUASH, DEFAULT_RING_SCHEDULE) {
-                    let o = node.world_origin();
-                    let size = (16 * node.extent_chunks()) as f32;
-                    let near = |k: usize| (o[k] as f32 - eye[k]).max(eye[k] - o[k] as f32 - size);
-                    if !MORPH_LEVELS.contains(&node.level) || near(0) > 64.0 || near(2) > 64.0 {
-                        continue;
-                    }
-                    let full =
-                        columns_for(&snapshot, node, blocks, false).expect("a morphing level");
-                    if node_columns(&snapshot, node, blocks).is_some() {
-                        kept += 1;
-                        continue;
-                    }
-                    let height = 16 * node.extent_chunks();
-                    for z in 0..16 {
-                        for x in 0..16 {
-                            let own = full.at(x, z);
-                            assert!(
-                                !(1..=height).contains(&own[0]),
-                                "{node:?} spared, but column ({x},{z}) has its top on row {}",
-                                own[0]
-                            );
-                            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                                if let Some([s_bot, s_top, _, _]) =
-                                    riser_map(own, full.at(x + dx, z + dz))
-                                {
-                                    // The mesher keys rows `s_bot..s_top`, lays a
-                                    // growing riser's foot on `s_bot` and a riser
-                                    // with no rows on row `s_top`: none of them
-                                    // the node's.
-                                    assert!(
-                                        s_top <= 0
-                                            || s_bot > height
-                                            || (s_bot == height && s_top > height),
-                                        "{node:?} spared, but the riser of ({x},{z}) toward \
-                                     ({},{}) has rows {s_bot}..{s_top} of its {height}",
-                                        x + dx,
-                                        z + dz
-                                    );
-                                }
-                            }
+        for level in MORPH_LEVELS {
+            let w = 1 << level;
+            let size = 16 * w;
+            for pos_z in (pz - REACH).div_euclid(size)..=(pz + REACH).div_euclid(size) {
+                for pos_x in (px - REACH).div_euclid(size)..=(px + REACH).div_euclid(size) {
+                    let tops: Vec<i32> = (-1..=16)
+                        .flat_map(|cz| (-1..=16).map(move |cx| (cx, cz)))
+                        .map(|(cx, cz)| {
+                            let (x, z) = (pos_x * size + cx * w, pos_z * size + cz * w);
+                            snapshot.cell_surface_height(x, z, w).div_euclid(size)
+                        })
+                        .collect();
+                    let (low, high) = (*tops.iter().min().unwrap(), *tops.iter().max().unwrap());
+                    let heights = std::collections::BTreeSet::from([low - 1, low, high, high + 1]);
+                    for pos_y in heights {
+                        let node = NodeKey::new(level, [pos_x, pos_y, pos_z]);
+                        if node_columns(&snapshot, node, blocks).is_some() {
+                            kept += 1;
+                            continue;
                         }
-                    }
-                    if full.at(0, 0)[0] <= 0 {
-                        over += 1;
-                    } else {
-                        under += 1;
+                        let full =
+                            columns_for(&snapshot, node, blocks, false).expect("a morphing level");
+                        nothing_of_the_ground_in(node, &full);
+                        if full.at(0, 0)[0] <= 0 {
+                            over += 1;
+                        } else {
+                            under += 1;
+                        }
                     }
                 }
             }
         }
-        // Chosen, not derived: measured 1,793 spared over the ground, 1,036
-        // under it and 409 kept.
+        println!("spared {over} over the ground and {under} under it, kept {kept}");
+        // Chosen, not derived: measured 598, 591 and 966.
         assert!(
-            over > 500 && under > 500 && kept > 100,
+            over > 300 && under > 300 && kept > 300,
             "spared {over} over the ground and {under} under it, kept {kept}: too few to tell"
         );
+    }
+
+    /// No column of `node` has its top on one of its rows, and no riser
+    /// toward a neighbour has a row in it.
+    fn nothing_of_the_ground_in(node: NodeKey, full: &MorphColumns) {
+        let height = 16 * node.extent_chunks();
+        for z in 0..16 {
+            for x in 0..16 {
+                let own = full.at(x, z);
+                assert!(
+                    !(1..=height).contains(&own[0]),
+                    "{node:?} spared, but column ({x},{z}) has its top on row {}",
+                    own[0]
+                );
+                for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    if let Some([s_bot, s_top, _, _]) = riser_map(own, full.at(x + dx, z + dz)) {
+                        // The mesher keys rows `s_bot..s_top`, lays a growing
+                        // riser's foot on `s_bot` and a riser with no rows on
+                        // row `s_top`: none of them the node's.
+                        assert!(
+                            s_top <= 0 || s_bot > height || (s_bot == height && s_top > height),
+                            "{node:?} spared, but the riser of ({x},{z}) toward ({},{}) has \
+                             rows {s_bot}..{s_top} of its {height}",
+                            x + dx,
+                            z + dz
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
