@@ -42,6 +42,8 @@ pub mod walls;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_far;
+#[cfg(test)]
 mod tests_lift;
 #[cfg(test)]
 mod tests_walls;

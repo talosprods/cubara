@@ -1038,9 +1038,13 @@ impl WorldGen {
             tile: None,
             rivers: None,
             scratch: self.scratch.clone(),
-            // Wider than a tile a far quad reads the canyons' lift alone until
-            // §12.21.11's last pull request brings their lines to it.
-            canyon: self.maps.canyon_patch(min, max, false),
+            // A far quad of map level 3 reads the canyons' walls at its
+            // samples, a line's term only where its canyon is at least half a
+            // quad across (§12.21.5); a wider one their lift alone, until
+            // parts 1 and 2 hold their lines (§12.21.11).
+            canyon: self
+                .maps
+                .canyon_patch(min, max, map::maps::reads_walls(q), f64::from(q) / 2.0),
             columns: None,
             #[cfg(feature = "test-land")]
             test_land: false,
@@ -1098,7 +1102,7 @@ impl WorldGen {
             tile: Some(std::sync::Arc::new(tile)),
             rivers: Some(std::sync::Arc::new(rivers)),
             scratch: self.scratch.clone(),
-            canyon: self.maps.canyon_patch(min, max, true),
+            canyon: self.maps.canyon_patch(min, max, true, 0.0),
             columns: None,
             #[cfg(feature = "test-land")]
             test_land: false,
