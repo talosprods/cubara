@@ -9603,6 +9603,25 @@ level-0 jobs puts the canyon's rule at 7.7% of a job and the mesher at 63%, and 
 with a plain wall measured 1.28x (wide) and 1.14x (narrow): what is over is the walls' faces, as
 with 1b, not the rule, and the rule made free would give back some 0.03x.
 
+**Measured with the canyons in the game** (the rock in its coloured bands; the same test, on the
+Windows laptop, 2026-12-23, with other work on the machine):
+
+| Test canyon | Level 0 | Level 1 | Level 2 | Level 3 |
+|---|---|---|---|---|
+| wide, on plain land | 1.10x (3.0x the vertices a job) | 0.97x (2.0x) | 1.04x (0.9x) | 1.02x (0.9x) |
+| narrow, across a range | 0.93x (3.6x) | 0.80x (2.0x) | 0.77x (1.5x) | 0.98x (1.0x) |
+
+Another machine than the tables above, so these are read against 1.25 and not against those.
+A far patch over a canyon costs 1.1 to 2.1 times the same patch without it (quads of 32 to 256).
+
+**The far terrain settles as fast as without canyons: 35 s** (`far_trees::tests::
+a_patchs_trees_come_and_go_with_it`, the whole far selection from a cold start on the same
+laptop). First it took 194 s. The top of a quad in the ring round a patch reads the ring round
+*that* quad, two quads out, and a patch's area ended half a quad out; a column outside it is
+answered alone, and beside a canyon that is by the canyon's whole walls, made with the hundred
+regions of land under them, for patches of canyons hundreds of kilometres away. The area now
+holds every column a patch reads, and `a_far_patch_reads_nothing_outside_its_area` keeps it so.
+
 **Measured with PR 2b** (the cover: bare rock on the cliffs, grass straight on the rock on the
 benches; the same test and machine, two runs, both shown):
 
@@ -10121,9 +10140,9 @@ change. He sees it in the result, and his word replaces ours.
 | Where a canyon's wall is green | On the ledges only; a cliff is bare. His *"gras erdoorheen ook een beetje vaag"* (12.21.9) |
 | Whether the later dimension's higher tier does something in this world | Tiers and worlds stay open lists in the code |
 
-### 12.23 The designs of 23 December 2026, and what they share
+### 12.27 The designs of 23 December 2026, and what they share
 
-#### 12.23.1 Where each design is
+#### 12.27.1 Where each design is
 
 Each of these is the design to build from. Where one of them and an older section here differ, the newer document holds.
 
@@ -10142,7 +10161,7 @@ Each of these is the design to build from. Where one of them and an older sectio
 **World versions**, one step each: the canyons 7, the lakes 8, the land with its climate and the start that has a winter 9, the biomes 10. Whoever comes after that takes the next number when
 the pull request goes on, not when the work starts.
 
-#### 12.23.2 The three words of a far face
+#### 12.27.2 The three words of a far face
 
 Five of these designs wanted the same spare bits of `FarFace`. This table is the one place that hands them out. **Who needs a bit changes this table in the same pull request.**
 

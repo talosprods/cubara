@@ -153,7 +153,7 @@ ores go on as if there were no volcano, cut only by the neck. The question is as
 **What the surface wears** (`Cover`): `Bare` for `t < 0.55`; to 0.70 `Bare` or `Land` in patches of 32 blocks, turning over evenly; beyond that the land's own cover,
 so grass and trees climb the foot. The snow and the biomes of #360 come on top later, from the height.
 
-**From afar.** `FarFace` has 4 bits for its kind: 0 ground, 1 water, 2 to 12 the rocks of #570, 13 lava. **Basalt takes 14, ash 15** (`PHASE3_ARCHITECTURE.md` §12.23.2). A bare cone is
+**From afar.** `FarFace` has 4 bits for its kind: 0 ground, 1 water, 2 to 12 the rocks of #570, 13 lava. **Basalt takes 14, ash 15** (`PHASE3_ARCHITECTURE.md` §12.27.2). A bare cone is
 dark to the edge of the far terrain. A quad takes the kind at its middle; where it is wider than 40 blocks the bands would flicker, so there it is always basalt.
 
 ### 5.2 The pipe

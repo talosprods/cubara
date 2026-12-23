@@ -167,7 +167,7 @@ The lever is to keep corners per node; they are asked along the surface only.
    The mean, weighted by the cards in linear light, is (189, 148, 120) for the bright look [C].
 
 **In the data.** `FarFace` carries the kind in 4 bits: 0 ground, 1 water, 2 to 12 the eleven rocks. Lava takes 13 (`LIGHT.md`), and a volcano's basalt and ash take 14 and 15 (`VOLCANOES.md`), which fills the four bits.
-How much a face winds goes in 5 bits of the `trees` byte of walls, which is always 0 there (the other 3 are a waterfall's), and for tops in the `border` bit, which tops never use. The one table of a far face's bits is `PHASE3_ARCHITECTURE.md` §12.23.2. `rock_color` grows from 8 to 11 entries. No face gets larger.
+How much a face winds goes in 5 bits of the `trees` byte of walls, which is always 0 there (the other 3 are a waterfall's), and for tops in the `border` bit, which tops never use. The one table of a far face's bits is `PHASE3_ARCHITECTURE.md` §12.27.2. `rock_color` grows from 8 to 11 entries. No face gets larger.
 
 ## 4. Blocks
 
