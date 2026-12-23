@@ -460,12 +460,12 @@ mod tests {
                 let at = [i % 3 - 1, i / 9 - 1, i / 3 % 3 - 1];
                 let mut opaque: ChunkRows = [0; Chunk::SIZE * Chunk::SIZE];
                 let mut lamps = Vec::new();
-                for row in 0..opaque.len() {
+                for (row, opaque) in opaque.iter_mut().enumerate() {
                     for x in 0..size {
                         let (y, z) = (row as i32 / size, row as i32 % size);
                         let cell = [at[0] * size + x, at[1] * size + y, at[2] * size + z];
                         let (pass, emits) = self.kind(shift(cell));
-                        opaque[row] |= u16::from(pass == Opaque) << x;
+                        *opaque |= u16::from(pass == Opaque) << x;
                         if emits > 0 {
                             lamps.push((row, 1u16 << x, emits));
                         }
