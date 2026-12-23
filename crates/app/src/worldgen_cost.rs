@@ -594,6 +594,59 @@ pub fn climate_run(gen: &WorldGen, eyes: &[[f32; 3]; 4]) -> ClimateReport {
     }
 }
 
+/// What a chunk wholly in rock costs: a fourth line, `ROCK:`. The chunks of the
+/// `WORLDGEN:` line hold the surface, so they say little about what a block of
+/// deep rock costs (its ore noise), and most chunks a player digs through are
+/// nothing else.
+#[derive(Clone, Debug)]
+pub struct RockReport {
+    pub chunk: Spread,
+}
+
+/// The height of the bottom of the chunks of rock timed.
+pub const ROCK_Y: i32 = -64;
+/// Chunks of rock timed around each eye.
+pub const ROCK_CHUNKS_PER_EYE: usize = 100;
+
+impl RockReport {
+    pub fn line(&self) -> String {
+        format!(
+            "ROCK: chunk wholly in rock at y {ROCK_Y} {:.1} ({:.1}) µs | median (p99), {} chunks",
+            self.chunk.median * 1e6,
+            self.chunk.p99 * 1e6,
+            4 * ROCK_CHUNKS_PER_EYE,
+        )
+    }
+}
+
+/// The [`ROCK_CHUNKS_PER_EYE`] chunks at [`ROCK_Y`] nearest `eye` that hold
+/// nothing but rock and its ore: no cave, no soil, no water.
+pub fn rock_chunks_around(gen: &WorldGen, blocks: TerrainBlocks, eye: [f32; 3]) -> Vec<[i32; 3]> {
+    let c = [eye[0], eye[2]].map(|v| (v.floor() as i32).div_euclid(16));
+    let rock = |b| blocks.is_solid(b) && ![blocks.grass, blocks.soil].contains(&b);
+    nearest_offsets(17 * 17)
+        .into_iter()
+        .map(|[dx, dz]| [(c[0] + dx) * 16, ROCK_Y, (c[1] + dz) * 16])
+        .filter(|&origin| {
+            let chunk = gen.generate(origin, 1, blocks);
+            (0..16 * 16 * 16).all(|i| rock(chunk.get(i % 16, i / 16 % 16, i / 256)))
+        })
+        .take(ROCK_CHUNKS_PER_EYE)
+        .collect()
+}
+
+/// Runs the bench of the rock on `gen` around `eyes` (the four gate eyes).
+pub fn rock_run(gen: &WorldGen, blocks: TerrainBlocks, eyes: &[[f32; 3]; 4]) -> RockReport {
+    let chunks: Vec<[i32; 3]> = eyes
+        .iter()
+        .flat_map(|e| rock_chunks_around(gen, blocks, *e))
+        .collect();
+    assert_eq!(chunks.len(), 4 * ROCK_CHUNKS_PER_EYE, "chunks of rock");
+    RockReport {
+        chunk: time_each(&chunks, |origin| gen.generate(origin, 1, blocks)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -692,6 +745,44 @@ mod tests {
             ),
             "{line}"
         );
+    }
+
+    #[test]
+    fn the_rock_line_names_its_measure() {
+        let chunk = Spread {
+            median: 8e-5,
+            p99: 9e-5,
+        };
+        assert_eq!(
+            RockReport { chunk }.line(),
+            "ROCK: chunk wholly in rock at y -64 80.0 (90.0) µs | median (p99), 400 chunks"
+        );
+    }
+
+    /// Every chunk of rock timed is there once, and holds rock alone.
+    #[test]
+    fn what_is_timed_as_rock_is_rock() {
+        let registry = cubara_render::load_registry();
+        let blocks = TerrainBlocks::from_registry(&registry)
+            .with_ores(&crate::game::load_ore_registry(), &registry);
+        let gen = WorldGen::new(crate::bench::GATE_SEED);
+        let mut ore = 0;
+        for eye in recorded_eyes() {
+            let mut chunks = rock_chunks_around(&gen, blocks, eye);
+            for &origin in &chunks {
+                let chunk = gen.generate(origin, 1, blocks);
+                for i in 0..16 * 16 * 16 {
+                    let block = chunk.get(i % 16, i / 16 % 16, i / 256);
+                    assert!(blocks.is_solid(block), "{origin:?}");
+                    assert!(![blocks.grass, blocks.soil].contains(&block), "{origin:?}");
+                    ore += usize::from(block != blocks.stone);
+                }
+            }
+            chunks.sort_unstable();
+            chunks.dedup();
+            assert_eq!(chunks.len(), ROCK_CHUNKS_PER_EYE);
+        }
+        assert!(ore > 0, "no ore: its noise is what the line is for");
     }
 
     #[test]
