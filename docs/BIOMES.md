@@ -14,10 +14,10 @@ stand-in for the heights. Good for shares and sizes, not for a pin. [E] estimate
 
 1. **Warm and cold, wet and dry lie scattered over the world.** There is no north and no equator. You walk a good hour through one
    kind of land, and within two and a quarter hours of the start you can have met eight of the ten [C].
-2. **Height changes the land.** Every 100 blocks up it is one degree colder. A valley full of jungle can have a mountain beside it
-   with forest, then spruces, then meadow, then snow.
-3. **The snow starts at another height everywhere.** In summer from about 1,600 blocks in a cool land, 2,250 in a mild one, 2,900 in
-   the tropics, and lower by the sea than inland [C]. In winter it comes down.
+2. **Height changes the land.** Every 100 blocks up it is a degree and a half colder. A valley full of jungle can have a mountain beside
+   it with forest, then spruces, then meadow, then snow.
+3. **The snow starts at another height everywhere.** In summer from about 500 blocks on a cool coast, 1,150 on a mild one, 2,000 far
+   inland [C]. In winter it comes down.
 4. **Behind a mountain range it is drier** than in front of it.
 5. **You know the land by its ground**: grass, yellow dry grass, sand, the dark needle floor of the cold forest, mud, bare rock.
    A beach is sand, a river bed is gravel, a volcano is nearly black.
@@ -36,8 +36,8 @@ Where two lands meet the ground changes from one block to the next, along a line
 |---|---|
 | *"een soort koud/hydratatie population map moeten maken met randomheid"* | Two maps with their own randomness, warmth and humidity (§4.1). They exist |
 | *"dan kunnen we dat combineren met de hoogte en daar de biomes en echte temperatuur uit afleiden"* | The real temperature is the warmth less the height (§4.2). The biome is read from the real temperature and the wetness, and from nothing else (§6) |
-| *"warm en vochtig [...], maar wel hoog, wordt dan opeens koud en daardoor een andere biome"* | Height must count for much in this world, not for a little: one degree in 100 blocks instead of 0.65 (§4.2) |
-| *"dan heb je ook een wisselende ijshoogte denk ik"* | A snow line from the same sum, 900 to 2,900 blocks (§4.3) |
+| *"warm en vochtig [...], maar wel hoog, wordt dan opeens koud en daardoor een andere biome"* | Height must count for much in this world, not for a little: 1.5 degrees in 100 blocks instead of 0.65 (§4.2) |
+| *"dan heb je ook een wisselende ijshoogte denk ik"* | A snow line from the same sum, from the sea to 2,250 blocks (§4.3) |
 | *"het hoeft ook niet consistent te zijn. wellicht kan je met de humidity meter wisselen tussen echt geen riveieren en veel breden wateren"* | The rivers and lakes (#569) read the same humidity, by name (§4.1). No rule asks for water everywhere |
 | *"af en toe een oase in de woestijn. of een rivier zoals de nijl door een anders droog landschap. het mag best wel 10 kms zijn zonder goed water soms"* | An oasis so often that nine desert places in ten have one within 10 km (§9.1), and ground that is wetter beside water (§5) |
 | *"een soort deltalandschap dat vlak is als nederland [...], maar denk het merendeel best flinke bergen of heuvels"* | #569 makes the flat land. Here it gets meadow, mud and few trees (§9.3) |
@@ -51,9 +51,9 @@ Where two lands meet the ground changes from one block to the next, along a line
 | Question | Decision | What settled it |
 |---|---|---|
 | Where do warmth and humidity come from? | `ClimateView::at(x, z)`, as built. One function, everyone reads it (§4.1) | It exists, in integers, on a lattice of 256 blocks [R] |
-| How large is a climate zone? | Half of what is built: 23 km in one biome (77 minutes) instead of 33 | From the start the jungle lies 20 km away instead of 29, the cold plain 23 instead of 50 [C] |
-| How cold does height make it? | One degree in 100 blocks | With 0.65 only 43% of the land over 1,500 blocks lies above the trees, with 1.0 it is 69% [C] |
-| Summer and winter high up? | The swing shrinks with height and is gone at 4,000 blocks: `Climate::amp_at(y)` | As built it *grows* with height. Then the trees of a mild land would stop at 4,600 blocks, above every top, and no snow would last a summer [C] |
+| How large is a climate zone? | Half of what is built: 20 to 23 km in one biome (over an hour) instead of 33 | From the start the jungle lies 20 km away instead of 29, the cold plain 23 instead of 50 [C] |
+| How cold does height make it? | One and a half degrees in 100 blocks, one constant (§4.2) | Of the land over 1,500 blocks 87% then lies above the trees and 51% is white in summer. With 0.65 it is 22% and 11% [C] |
+| Summer and winter high up? | The same swing at every height. The term that lets it grow with height goes out | Every line on a mountain is then one division, and the seasons' formula stays as `SEASONS.md` §4.2 has it |
 | Which biome? | The nearest of eight points in (temperature, wetness), and two rules at the tree line (§6) | A new biome is one file, as #362 asks |
 | What makes ground wet? | The humidity **plus** what the water beside it gives (§5) | One sum gives the desert river's green strip, the oasis' ring, woods along a steppe river, and swamps |
 | How do two biomes meet? | One line, bent by a slow noise. Only the trees mix (§6.3) | #362's jitter per column would speckle a belt of 1.5 km, not of 6 blocks [C] |
@@ -78,7 +78,7 @@ the noise's own quantiles, so they do not move with the scale: 15% of the land i
 | Warmth: the year's mean at sea level, centi-°C | `Climate::t_sl` | evaporation of rivers and lakes (#569), everything below |
 | Humidity of the air, per-mille | `Climate::wet` | rivers, lakes and basins (#569), snow (#371), the biome |
 | **The real temperature**: the year's mean at height `y` | `Climate::t_at(y)` | the biome, the start of a world, the seasons (#370) |
-| **Half the difference between summer and winter** at height `y` | `Climate::amp_at(y)`, new | the tree line, the seasons |
+| Half the difference between summer and winter | `Climate::amp` | the tree line, the seasons |
 | The tropics' wet and dry season | `Climate::wet_amp` | the seasons |
 | How far inland, in blocks | `Climate::inland`, new: the land field that `at_point` already asks, times 130,000, 0 to 30,000 | beaches |
 | What the water beside it adds to the ground | `WorldGen::soak_at(x, z, surface)`, new (§5) | the biome, growth (#375) |
@@ -94,55 +94,50 @@ reads a biome. `scripts/check-architecture.sh` holds the first today; it gains a
 | [C] | as built | **half** |
 |---|--:|--:|
 | Freezing line to freezing line, median | 74 km, 4 hours [M] | 37 km, 2 hours |
-| Middle of all stretches walked in one biome (half of all ground lies in a longer one) | 33 km, 1 h 50 | **23 km, 1 h 15** |
+| Middle of all stretches walked in one biome (half of all ground lies in a longer one) | 33 km, 1 h 50 | **20 to 23 km, 1 h 10** |
 | From a temperate start to the nearest jungle / desert / cold plain, median | 29 / 34 / 50 km | **20 / 29 / 23 km** |
 | Kinds of land within 40 km of the start, of ten | 6.6 | **8.0** |
 
 Why: *"10 kms"* is what the owner calls long. At the scale as built somebody who plays two hours sees two climates.
-A stretch stays over the 20 km #365 asks. A cold and a tropical land can come within 7 km of each other, in one place in thousands.
+A stretch stays at the 20 km #365 asks. A cold and a tropical land can come within 7 km of each other, in one place in thousands.
 
 ### 4.2 The real temperature
 
 ```rust
-/// One centi-degree colder for every block above the sea.
-pub fn t_at(&self, y: i32) -> i32 { self.t_sl - (y - SEA_LEVEL) }
+/// Centi-degrees colder for every 100 blocks above the sea. The only copy of this number.
+pub const LAPSE: i32 = 150;                                    // was 65
 
-/// Summer and winter grow alike with height; at SWING_ENDS there is no difference left.
-pub fn amp_at(&self, y: i32) -> i32 {
-    let h = (y - SEA_LEVEL).clamp(0, SWING_ENDS);          // SWING_ENDS = 4_000
-    self.amp * (SWING_ENDS - h) / SWING_ENDS
-}
+pub fn t_at(&self, y: i32) -> i32 { self.t_sl - (LAPSE * (y - SEA_LEVEL)).div_euclid(100) }
 ```
 
-- **One degree in 100 blocks** (was 0.65). PROVISIONAL. The real figure is 0.65 in 100 m, for mountains three times as high as ours.
-  The owner wants height to turn a jungle *"opeens"* cold, so the whole range of climates has to fit in 3,300 blocks.
-- **The swing.** `at_point` adds `0.15 x height` to `amp` today. That goes out, and `amp` is the swing at sea level: about 5 °C on a coast,
-  18 inland, 7 in the tropics. PROVISIONAL.
-- Both are straight lines on purpose. Every line on a mountain then has a height that is one division (§4.3), and a shader can do the
-  same sum for the snow of any day (#371).
-- `map/water.rs` has its own copy of the lapse rate (`0.0065`, in `runoff`). It becomes `t_at` in #569's step, where the rivers move anyway.
+- **One and a half degrees in 100 blocks.** PROVISIONAL. The real figure is 0.65 in 100 m, but our mountains are a third as high as the real
+  ones. The owner wants height to turn a jungle *"opeens"* cold, so the whole range of climates has to fit in 3,300 blocks.
+- **The swing is one map.** `at_point` adds `0.15 x height` to `amp` today. That goes out: `amp` is about 5 °C on a coast, 18 far inland,
+  2 to 7 in the tropics, at every height.
+- `map/water.rs` has a copy of the lapse rate of its own (`0.0065`, in `runoff`). It becomes `LAPSE` in #569's step, where the rivers move
+  anyway. In `SEASONS.md` the numbers of its §2 move and nothing else: it asks for `t_at` and `amp` by name.
 
 ### 4.3 The tree line and the snow line
 
 The height above the sea where the warmest or the coldest time of the year crosses a limit `L`:
 
 ```
-warmest:  h = (t_sl + amp - L) * 4000 / (4000 + amp)        L = 1,000: trees stop      L = 0: white all summer
-coldest:  h = (t_sl - amp - L) * 4000 / (4000 - amp)        L = 0: white in winter
+warmest:  h = (t_sl + amp - L) * 100 / LAPSE        L = 1,000: trees stop      L = 250: white all summer (SEASONS.md §4.3)
+coldest:  h = (t_sl - amp - L) * 100 / LAPSE        L = 250: white in winter
 ```
 
 | Warmth at sea level | Inland: trees to | white all summer from | white in winter from | On a coast: trees to | white all summer from | white in winter from |
 |--:|--:|--:|--:|--:|--:|--:|
-| -5 °C | 230 | 920 | the sea | no trees | 20 | the sea |
-| 0 °C | 580 | 1,260 | the sea | no trees | 460 | the sea |
-| 5 °C | 920 | 1,600 | the sea | 20 | 900 | the sea |
-| 10 °C | 1,260 | 1,950 | the sea | 460 | 1,350 | 550 |
-| 14.5 °C | 1,570 | 2,250 | the sea | 860 | 1,740 | 1,070 |
-| 20 °C | 1,870 | 2,580 | 640 | 1,310 | 2,210 | 1,740 |
-| 27 °C | 2,060 | 2,900 | 2,410 | 1,810 | 2,760 | 2,630 |
+| -5 °C | 230 | 730 | the sea | no trees | the sea | the sea |
+| 0 °C | 560 | 1,060 | the sea | no trees | 180 | the sea |
+| 5 °C | 890 | 1,390 | the sea | 10 | 510 | the sea |
+| 10 °C | 1,230 | 1,730 | the sea | 350 | 850 | 150 |
+| 14.5 °C | 1,530 | 2,030 | the sea | 650 | 1,150 | 450 |
+| 20 °C | 1,750 | 2,250 | 90 | 970 | 1,470 | 860 |
+| 27 °C | 1,620 | 2,120 | 1,140 | 1,270 | 1,770 | 1,500 |
 
-Blocks above the sea [C]; tops reach 2,000 to 3,300 (`PHASE3` §12.14). So a mild range shows forest, a band of meadow some 700 blocks high,
-and white. Snow itself is the seasons' (#371): this table is where its rule puts it.
+Blocks above the sea [C]; tops reach 2,000 to 3,300 (`PHASE3` §12.14). A mountain has forest, 500 blocks of meadow and rock, and white. One
+degree warmer at its foot moves both lines 67 blocks. The snow itself is the seasons' (#371): this table is where its rule puts it.
 
 ### 4.4 The dry side of a range
 
@@ -198,7 +193,7 @@ the steppe. The points are in §7.1. No range, no table of cases, no order betwe
 
 ### 6.2 Two rules where trees end
 
-Trees need ten degrees in the warmest time of the year. Where `t_at(y) + amp_at(y) < 1,000` there are none, and the column is
+Trees need ten degrees in the warmest time of the year. Where `t_at(y) + amp < 1,000` there are none, and the column is
 
 - **alpine meadow**, if trees would grow at this place at sea level: `t_sl + amp >= 1,000`;
 - **tundra**, if they would not even there.
@@ -221,7 +216,7 @@ the one before, so all are equally steep. PROVISIONAL.
 **The trees mix over a belt.** How far a column is from the border, in centi-°C: `margin = (D2 - D1) / (2 * L)`, with `D1` and `D2` of the two
 nearest points and `L` the distance between them. A square that could hold a tree (§8.1) follows the *second* biome with a chance that falls
 from one half at the border to nothing at `margin = 240`. So its density and its kinds change together, over about 3 km on either side: twenty
-minutes of walking from the last spruce to the first oak without one. Below a tree line the squares thin out over the last 165 blocks.
+minutes of walking from the last spruce to the first oak without one. Below a tree line the squares thin out over the last 160 blocks.
 
 **A chunk asks once.** The cells round the points are convex. So if the four extremes of a chunk (coldest and warmest, driest and wettest, with
 the bend's bounds added) have one nearest point, every column in it has. One chunk column in 700 holds a border of the lowland [C], and only
@@ -231,13 +226,13 @@ that one asks per column.
 
 | [C] | Of the land | The least in one of eight worlds | | Of the land | The least |
 |---|--:|--:|---|--:|--:|
-| Giant forest | 20% | 14% | Savanna | 9% | 6% |
-| Grassland | 16% | 12% | Desert | 9% | 7% |
-| Steppe | 12% | 8% | Rainforest | 7% | 5% |
-| Taiga | 10% | 7% | Alpine meadow | 6% | 2% |
+| Giant forest | 20% | 13% | Savanna | 8% | 5% |
+| Grassland | 15% | 12% | Desert | 8% | 5% |
+| Steppe | 13% | 10% | Rainforest | 7% | 4% |
+| Taiga | 12% | 8% | Alpine meadow | 6% | 2% |
 | Tundra | 10% | 6% | Swamp | 1% | 1% |
 
-4% of the land is white all summer. The swamp's share hangs on the rivers and is a guess until step 6.
+7% of the land is white all summer. The swamp's share hangs on the rivers and is a guess until step 6.
 
 ## 7. The data
 
@@ -404,7 +399,7 @@ far terrain. The ground under it is not drawn at all.
   **So beyond a kilometre a forest costs what a hill costs**, and no list of millions of trees is ever made.
 - Trees outside a wood stay trees.
 
-A frame of 1.0 ms becomes 1.25 to 1.35 ms in the middle of a forest [E: 156,000 triangles more that face the eye, at the 1.6 to 2.2 ns of
+A frame of 1.0 ms becomes 1.2 to 1.3 ms in the middle of a forest [E: some 140,000 triangles more that face the eye, at the 1.6 to 2.2 ns of
 `PHASE3` §9.11]. **This is the largest risk of this document, so it is built and measured first** (step 1), with today's oak. The levers, in this
 order: the squares stand up from 160 blocks; fewer triangles a crown; fewer trees.
 
@@ -413,8 +408,8 @@ order: the squares stand up from 160 blocks; fewer triangles a crown; fewer tree
 ### 9.1 The oasis
 
 A desert has dry lakes: the lakes of #353 are chosen without the climate, and where nothing flows in they are flat bare ground with a place, an
-outline and an id (`Lake { dry: true, .. }`). **An oasis is a dry lake with a spring**: in dry land (`wet < 250`), of map level 2 (a pond of 40 to
-150 blocks), and `id % SPRING == 0`. It keeps its water at the lake's own level. The water beside it does the rest (§5): jungle trees at the edge,
+outline and an id (`Lake { dry: true, .. }`). **An oasis is a dry lake with a spring**: in dry land (`wet < 250`), of map level 2 (a pond 35 to 170 blocks
+long), and `id % SPRING == 0`. It keeps its water at the lake's own level. The water beside it does the rest (§5): jungle trees at the edge,
 a ring of dry grass with acacias, sand. In a cold dry land it is a pond with a few woods round it.
 
 How many: *"10 kms zonder goed water soms"* is read as nine desert places in ten with an oasis or a river within 10 km. That is one oasis for
