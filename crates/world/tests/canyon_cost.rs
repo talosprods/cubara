@@ -43,6 +43,8 @@ fn registry() -> BlockRegistry {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                light: None,
+                emits: 0,
             },
         )
     };
