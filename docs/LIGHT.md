@@ -443,12 +443,15 @@ jumps at dusk. All numbers PROVISIONAL; the moon and the night's ambient are fro
 
 | t | Clock | Light | Its colour (linear) | Strength | Ambient low / high | Ambient colour | Haze and sky (linear) |
 |---|---|---|---|---|---|---|---|
-| 0 | 00:00 | moon | (0.35, 0.40, 0.55) | 0.12 | 0.05 / 0.07 | (0.50, 0.62, 1.00) | (0.010, 0.015, 0.035) |
+| 0 | 00:00 | moon | (0.21, 0.38, 0.825) | 0.12 | 0.065 / 0.091 | (0.275, 0.59, 1.50) | (0.008, 0.024, 0.084) |
 | 0.125 | 03:00 | moon | the same | 0.12 | the same | the same | the same |
-| 0.15625 | 03:45 | none | moon before, (1.00, 0.55, 0.30) after | 0 | 0.10 / 0.15 | (0.62, 0.70, 1.00) | (0.110, 0.120, 0.230) |
+| 0.15625 | 03:45 | none | moon before, (1.00, 0.55, 0.30) after | 0 | 0.115 / 0.172 | (0.48, 0.68, 1.25) | (0.099, 0.156, 0.391) |
 | 0.1875 | 04:30 | sun | (1.00, 0.62, 0.36) | 0.35 | 0.18 / 0.27 | (0.88, 0.88, 1.00) | (0.620, 0.380, 0.300) |
 | 0.21875 | 05:15 | sun | (1.00, 0.85, 0.68) | 0.60 | 0.25 / 0.37 | (0.96, 0.97, 1.00) | (0.540, 0.560, 0.620) |
 | 0.25 to 0.5 | 06:00 to 12:00 | sun | white | 0.75 | 0.28 / 0.42 | white | (0.45, 0.62, 0.80) |
+
+**The night is the bluer one of three** (`shots/light`, 2026-12-23): the first table's, one half as bright, and this one, from the same eye. The bluer one shows the outlines best and still looks cold; its ground is one step of 255 brighter than the
+first's, so the difference is the colour. In the darker one the land disappeared. The moon and the night's ambient were #368's before.
 
 So it is really dark for a quarter of the day and twilight for a sixteenth on each side, as #367 says. The direction jumps from moon to sun at 0.15625, where both have strength 0, so nobody sees it.
 With a day of 50 minutes the largest change in one second is **1.74 of 255**, over the sky and six mid-grey faces [M]. On the screen a grey top is 199 at noon, 105 at the start of daylight and 55 at midnight; the night's sky is (25, 33, 53) [M].
@@ -505,8 +508,11 @@ are built on the thread that exists, while the present one is shown; each set is
 
 ### 7.3 Things in the sky
 
-- **First:** the sun and the moon as two square quads at the far depth, and stars as small quads from a hash of the direction, drawn only when the sky is dark. A few thousand pixels.
-- **A colour gradient over the whole sky** touches every sky pixel: 0.01 to 0.05 ms [E], more than some eyes have. It waits for step 12. Its colour at the horizon must be the haze colour, or the end of the land shows.
+- **The sun and the moon are two square quads at the far plane, the stars 2,400 small ones over the whole sphere** (`sky_pass.rs`, `sky.wgsl`), their directions a hash of their number in whole numbers, so every graphics card has the same stars.
+  They go round the axis the sun and the moon go round, once a day. By day none is drawn. Sun 8 degrees across, moon 6, a star three pixels at 1080p: a smaller one blinks as the view turns. What is under the horizon is not drawn, also where the
+  land ends before the horizon does. An eye in water sees none of it, and a picture without an hour has none: `Lighting::default()` has no sky, so no golden from before moves.
+- **A colour gradient over the whole sky** is behind a switch, `--sky-gradient on`: the haze's colour at the horizon, or the end of the land shows; a deeper one straight up; and an orange glow round a low sun. It touches every sky pixel, 0.01 to
+  0.05 ms [E] on the M3, more than some eyes have there; whether it is on by default waits for the numbers (step 12).
 - Drawn after all that is opaque and before the water, in the one scene path (`check-single-render-path.sh`).
 
 ## 8. Shade from the sun
@@ -763,7 +769,7 @@ pub fn share_of_day(tick: f64, seconds: f64) -> f32;   // (START_TICKS / DAY_TIC
 - Drawn as a small instanced model, since the packed vertex knows whole blocks only: `render/src/props.rs` (new). A level-0 job lists its torches.
 - Files: those, `assets/{blocks,items,recipes,textures}`, `world/src/raycast.rs`, `server/src/lib.rs`. After 9; block, recipe and model can start any time. Costs: one draw, only with a torch in sight.
 
-**Step 11. Sun, moon and stars** (§7.3). Files: `render/src/sky_pass.rs`, `shaders/sky.wgsl` (new), `scene.rs`. After 1. Costs: quads only.
+**Step 11. Sun, moon and stars** (§7.3). Files: `render/src/sky_pass.rs`, `shaders/sky.wgsl` (new), `scene.rs`. After 1, and built right behind it: a sky of one flat colour looked like a wall behind the hill. The gradient comes with it, behind its switch. Costs: quads only.
 
 **Step 12. The M3 session** for the forms nobody can argue safe: a sky gradient, the horizon texture. §11.3.
 

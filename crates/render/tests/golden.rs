@@ -6723,7 +6723,7 @@ fn the_sea_does_not_glow_at_night() {
 }
 
 /// The most of its daylight brightness the view under water keeps at
-/// midnight. Chosen, not derived: 0.28 measured, and 0.49 with the tint left
+/// midnight. Chosen, not derived: 0.30 measured, and 0.49 with the tint left
 /// at its daylight colour.
 const NIGHT_SEA: f64 = 0.35;
 
