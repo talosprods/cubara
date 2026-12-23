@@ -3294,7 +3294,7 @@ mod block_tests {
     /// A patch none of whose quads, nor its neighbours', holds water.
     const NO_WATER: [i32; TOPS_SIDE * TOPS_SIDE] = [DRY; TOPS_SIDE * TOPS_SIDE];
     /// A patch about whose ground nothing is known.
-    const PLAIN: [QuadGround; PATCH_QUADS * PATCH_QUADS] =
+    static PLAIN: [QuadGround; PATCH_QUADS * PATCH_QUADS] =
         [QuadGround::PLAIN; PATCH_QUADS * PATCH_QUADS];
 
     /// A patch's tops, apron and all, from a function of the quad.
@@ -3312,7 +3312,7 @@ mod block_tests {
         let stack = Stack::new(4000, false);
         let tops: Vec<i32> = (0..TOPS_SIDE * TOPS_SIDE)
             .map(|at| {
-                if (at % TOPS_SIDE + at / TOPS_SIDE) % 2 == 0 {
+                if (at % TOPS_SIDE + at / TOPS_SIDE).is_multiple_of(2) {
                     3_000
                 } else {
                     0
@@ -4413,7 +4413,7 @@ mod water_tests {
         (x as i64, z as i64)
     }
 
-    const PLAIN: [QuadGround; PATCH_QUADS * PATCH_QUADS] =
+    static PLAIN: [QuadGround; PATCH_QUADS * PATCH_QUADS] =
         [QuadGround::PLAIN; PATCH_QUADS * PATCH_QUADS];
 
     /// A patch's tops or water tops, apron and all, from a function of the
