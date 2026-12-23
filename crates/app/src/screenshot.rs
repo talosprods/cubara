@@ -113,6 +113,7 @@ pub fn run(
     let mut far_params = None;
     let mut far_trees = false;
     let mut palette = cubara_render::materials::Palette::default();
+    let mut water_look = cubara_voxel::WaterLook::GAME;
     let (shot, built) = match view {
         None => {
             let shot = Shot::default();
@@ -180,6 +181,7 @@ pub fn run(
                 crate::far_streaming::far_materials(),
             ));
             palette = v.palette;
+            water_look = v.water_look;
             // Fog where the drawn land ends, as in the game (#491): the
             // far terrain's edge, or the voxels' when none of it is drawn.
             let (fog_start, fog_end) = Lighting::fog_range(crate::streaming::drawn_reach(
@@ -210,7 +212,6 @@ pub fn run(
                     join: (!far.is_empty()).then_some((v.radius * 16) as f32),
                     clock: 0.0,
                 },
-                water_look: v.water_look,
                 ..shot
             };
             (shot, built)
@@ -242,6 +243,7 @@ pub fn run(
         headless::FarTreesShot::game(&trees, &density),
         shot,
         &palette,
+        water_look,
     ) else {
         log::error!("no suitable GPU adapter — cannot render a screenshot");
         return;

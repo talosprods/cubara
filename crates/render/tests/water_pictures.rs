@@ -167,12 +167,19 @@ fn river_pictures() {
             camera: river::camera(eye),
             lighting: cubara_render::Sky::at(0.42).with_sky_gradient(true),
             water: cubara_render::WaterView { clock, ..NO_JOIN },
-            water_look,
             ..Default::default()
         };
         let size = [shot.width, shot.height];
         let _gpu = gpu_lifecycle::lock();
-        let frame = cubara_render::headless::render(river::valley(&registry), shot);
+        let frame = cubara_render::headless::render_with_far_trees_in(
+            river::valley(&registry),
+            &[],
+            None,
+            cubara_render::headless::FarTreesShot::NONE,
+            shot,
+            &Default::default(),
+            water_look,
+        );
         let pixels = frame.expect("pictures asked for, so a GPU").pixels;
         save_sized(&format!("{eye}-{name}"), &pixels, size);
     };

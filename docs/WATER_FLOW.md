@@ -269,9 +269,10 @@ that corner the heights 10, 16 and 21, a hole in the surface.
 
 **D15. Flow and foam are per face, in bits the water vertex has spare.** Direction,
 speed and foam go in word 2; the vertex stage turns and scrolls the tile coordinate;
-face, foam and texture layer reach the fragment stage as one flat `u32` in place of
-today's flat normal. No new texture sample, no new varying, no uniform in the fragment
-stage, a vertex of 16 bytes. *Rejected, measured* (section 8): foam interpolated
+foam, the texture layer and whether the face is a fall's side reach the fragment stage
+in the sixteen bits that a face's light, three half floats in two flat words, leaves
+free. No new texture sample, no new varying, no uniform in the fragment stage, a vertex
+of 16 bytes. *Rejected, measured* (section 8): foam interpolated
 (+14% fragment time on the GTX 1060, and two more live values where the M3 is known to
 mind them); a two-phase flow map (+34%).
 
@@ -823,9 +824,9 @@ light's pull request takes them over.
 **3. Both designs rewrite the water vertex and its shader.** The light gives water one
 light value a face and works tile coordinates out from the position; this design puts
 flow, speed and foam in word 2 and a flat word in the fragment stage (7.3). They fit
-together: the light's 4 + 4 bits ride in the same flat word as face, foam and layer,
-so the count of interpolants does not rise; foam is mixed into the colour *before* the
-light multiplies it, at every level and in the far terrain's per-vertex colour, so an
+together: the light a face gets is worked out in the vertex stage, and its flat words
+have room for foam and layer (D15), so the count of interpolants does not rise; foam is
+mixed into the colour *before* the light multiplies it, at every level and in the far terrain's per-vertex colour, so an
 underground river's foam is as dark as its water. Step L2 and the light's "free the
 bits" step both edit `crates/voxel/src/mesh.rs`, `vertex_decode.wgsl`, `water.wgsl` and
 P3 §5's table: they are not built at the same time, and whichever lands second rebases.
@@ -997,6 +998,10 @@ f  = FLOW[flow_dir]                                   // a table of 10 unit vect
 uv = (dot(p.xz, f), dot(p.xz, perp(f))) - (clock * (speed + 1), 0)      // flow_dir 1..=8
 ```
 
+A diagonal of `FLOW` is 181/256 along each axis and not the root of a half, one part in
+nine thousand short: 4,096 blocks of it, the steps the render anchor moves in, are then
+a whole number of tiles, and a diagonal river does not jump when the anchor moves.
+
 The coordinate comes from the place, not the quad, so neighbouring cells with one
 direction show one unbroken pattern. `flow_dir` 9 takes the tile coordinate its
 position gives, turned so the streaks stand upright, and scrolls down. `flow_dir` 0
@@ -1012,7 +1017,7 @@ mask**. A face wears it when `flow_dir != 0` or `foam != 0`.
 
 ```
 foam   = (bits.foam / 3) * tex.a
-colour = mix(tex.rgb, FOAM_COLOUR, foam * 0.85) * brightness
+colour = mix(tex.rgb, FOAM_COLOUR, foam * 0.85) * light
 alpha  = max(alpha, foam * 0.9)
 ```
 
@@ -1045,7 +1050,7 @@ cell) at speed 0: the foam drifts outward at a block a second.
 scene *behind* the fragment (`water.wgsl:168-173`): right for the sea, whose bed is
 behind it; wrong for a sheet one block thick, which would be solid against the sky and
 change pixel by pixel with what stands behind it. A side face of moving water
-(`flow_dir` 9, already in the flat word) skips that term and takes `fall_alpha`, 0.41 by
+(`flow_dir` 9, one bit of the flat word) skips that term and takes `fall_alpha`, 0.41 by
 default: the pass culls nothing, so front and back face blend to 1 - 0.59 x 0.59 = 0.65,
 the shore's own alpha, before foam.
 
@@ -1153,7 +1158,7 @@ labelled so; the engine's own price is measured in the step named.
 | Two-phase flow (rejected) | 0.160 to 0.161 ms, +34% | measured, same |
 | Water vertex | 0.2 to 0.3 ns, no difference between variants | measured: a million vertices, 8 instances |
 | Second `draw_indexed` | 0.07 to 0.09 microseconds | measured, encode and GPU together |
-| Fragment interpolants | 5 components where main has 7 | from the shaders; the light's bits ride in the flat word (6.8) |
+| Fragment interpolants | 9 components, as many as main | from the shaders: two flat words, seven floats; how a face runs rides in the light's (D15) |
 | A river view: water over 30% of 1080p, 1.5 layers | 0.055 ms of fragments, of which this design adds 0.0014 | estimated from the measured line |
 | A wide river in level 0's ring (24 wide, 320 long, a quad a cell) | 30,720 vertices, 0.49 MB | estimated |
 | A large flood's moving cells | 118,000 top quads, 472,000 vertices | estimated from the measured flood |
@@ -1373,8 +1378,8 @@ leaves the node's previous water drawn), `scene.rs`. Tests T32, T45's first.
 `vertex_decode.wgsl`, `haze.rs`, `water.rs` (`WaterView::clock`, the flow layer),
 `render.rs` (`FrameUniform::water.z`), `materials.rs`,
 `assets/textures/water_flow.png`, P3 §5's bit table. `WaterLook` (12.1) is introduced
-here in `crates/voxel/src/water.rs` with its foam and tile fields, and `--water-look`
-in `crates/app/src/main.rs`; later steps add their fields. The fragment cost is measured
+here in `crates/voxel/src/water.rs` with its foam, tile, speed and fall fields, and
+`--water-look` in `crates/app/src/main.rs`; later steps add their fields. The fragment cost is measured
 again with the fall's alpha in. Tests T33's first two, and every golden that holds only
 still water byte for byte the same.
 *The player sees:* nothing in the world.
@@ -1693,7 +1698,7 @@ Found by the two critics, not blocking, each with what would be done.
 | # | what | what would be done, and when |
 |---|---|---|
 | W1 | Tops before sides fixes sides over tops. It does not order two tops: a fall's flowing lip seen from upstream and above has the pool far below behind it, and a deep pool drawn later replaces the lip. One row of cells | three index ranges (still tops, moving tops, sides): one more `draw_indexed` at the measured 0.08 microseconds; when it is seen |
-| W2 | A diagonal river's streaks jump 0.15 of a tile when the render anchor moves (4,096 x 0.7071 is not a whole tile; `crates/render/src/anchor.rs:45`) | the diagonal entries of `FLOW` become (1, 1); T33's wrap test gains a rebase; in L2 if cheap |
+| W2 | A diagonal river's streaks jump 0.15 of a tile when the render anchor moves (4,096 x 0.7071 is not a whole tile; `crates/render/src/anchor.rs:45`) | done in L2: a diagonal of `FLOW` is 181/256 along each axis (7.3), T33's wrap test asks a rebase, and `the_water_does_not_jump_when_the_anchor_moves` asks it of a frame |
 | W3 | A trench from a brook runs 1 to 7 blocks by a number the player cannot see: 17.7% of river columns give 7, 25% give 1 (7.6) | the variant of choice 9: reach always 0 and the fed cell's *drawn* height capped at its feeder's surface, a rule in `water::cell` only; drawn beside the default once L8 exists |
 | W4 | A fluid batch for a chunk whose level-0 node is not selected asks for a mesh nobody draws, and each batch cancels the chunk's mesh job in flight (`crates/app/src/streaming.rs:2187-2213`): a chunk touched four times a second whose job waits longer than 0.25 s shows no new mesh until the flood stops | 6.3 skips unselected chunks; S5 also takes one snapshot a batch, not a chunk, and does not cancel a job whose snapshot is at most one batch old; L8's bench row records the longest wait |
 | W5 | Every client whose view holds a chunk is sent its water, 64 chunks across, though it is drawn to 10 | an interest radius for water. It would be a second rule for who is told what, so it waits until the ceiling of 62 kB/s is seen to matter |

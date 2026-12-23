@@ -120,10 +120,13 @@ built on the head block 3.1c ([#341](../../issues/341)) lands on:
 | bits              | opaque-vertex owner                                                        | water-vertex owner                  | issue             |
 |-------------------|-----------------------------------------------------------------------------|--------------------------------------|-------------------|
 | word 1 bit 31     | `latent`: a riser with no height until the morph opens it                    | unused                               | #380              |
+| word 2 bits 16–17 | `corner_u`, `corner_v`: which corner of its quad this is (R1's shade)        | `foam`, 0–3                          | #327 / `WATER_FLOW.md` L2 |
+| word 2 bits 18–19 | `ao_width_log2`: the cell's width the shade is scaled by                     | `speed`, 0–3                         | #327 / `WATER_FLOW.md` L2 |
 | word 2 bits 20–21 | `morph_level`: the level whose band moves this vertex                        | `drop_16ths` bits 0–1 (of bits 20–23)| #380 / #341 d2    |
 | word 2 bits 22–23 | `morph_delta` bits 0–1 (of bits 22–31, signed, quarter blocks)              | `drop_16ths` bits 2–3                | #380 / #341 d2    |
-| word 2 bits 24–27 | `morph_delta` bits 2–5                                                       | `flow_dir` (reserved, bits 24–27)    | #380 / #347 d2    |
-| word 2 bits 28–31 | `morph_delta` bits 6–9                                                       | unused                               | #380              |
+| word 2 bits 24–27 | `morph_delta` bits 2–5                                                       | `flow_dir`, 0–9                      | #380 / #347 d2, `WATER_FLOW.md` L2 |
+| word 2 bit 28     | `morph_delta` bit 6                                                          | `push`: drawn 1/16 out of its plane  | #380 / `WATER_FLOW.md` L2 |
+| word 2 bits 29–31 | `morph_delta` bits 7–9                                                       | unused                               | #380              |
 
 **Amended in block 3.1c ([#341](../../issues/341)).** This table was written
 on 2026-11-10 for the season window of [#371](../../issues/371): its kind in
@@ -142,7 +145,10 @@ thirteen, as the table now says (`Vertex::with_morph`, `Vertex::with_latent`;
   water vertex takes no part in the distance morph, and the two meshes go to
   two arenas and two shaders, each reading its own meaning.
   `the_drop_is_in_the_bits_an_opaque_vertex_morphs_with` pins that the two
-  share the range on purpose, so a change to either field is seen.
+  share the range on purpose, so a change to either field is seen. How a
+  water face runs (`WATER_FLOW.md` §7.3) went the same way, into bits 16–19
+  and 24–28; `what_a_water_vertex_carries_does_not_overlap` holds the six
+  fields of a water vertex apart.
 - **For #371: the season window has no home in word 2 any more.** The
   vertex has grown a fourth word since (the colour morph, §9.6), of which
   `mesh.wgsl` reads bits 0–29. Where the window goes is #371's to decide
@@ -6328,6 +6334,23 @@ from its back (`IndexRegions`), each drawn by one direct `draw_indexed` in
 that order, whatever order the nodes came in. A world whose water has no
 walls, as the generated one has none yet, has one draw as before. Two tops
 over one pixel are still unsorted (W1 there).
+
+*Amended by `WATER_FLOW.md` step L2 (D15): water that runs.* A water vertex
+also carries how its face runs -- the way, one of eight over the ground or
+down; one of four speeds; one of four foams (§5's table) -- and
+`FrameUniform::water.z` a clock, the caller's own seconds on screen
+(`WaterView::clock`), started again every 256, where no tile is halfway at
+any speed. A face that runs or foams wears a second tile, `water_flow.png`,
+placed by where the face is in the world and moved downstream by the clock,
+so cells that run one way show one pattern; its colour is the still tile's on
+average (`the_flow_tile_is_the_water_tiles_colour`) and its alpha is where
+foam lies. A side of falling water takes an opacity of its own in place of
+the way through to the bed. All of it is worked out in the vertex stage and
+rides to the fragment stage in the sixteen bits the face's light leaves free:
+no varying more, no texture sample more, no uniform there. Water that stands
+is drawn as it was, to the byte. Nothing makes such faces yet: that is step
+L4. How it looks is `cubara_voxel::WaterLook`, and `--water-look` sets a
+field of it for one run.
 
 The arena has its own origins buffer, not the chunk arena's: a node of
 nothing but water (the sea's surface over a bed that is another node's) has

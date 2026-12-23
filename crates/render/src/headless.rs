@@ -5,7 +5,7 @@
 //! is what makes a committed reference image *evidence*: if this rendered anything
 //! other than what the game renders, a passing golden test would prove nothing.
 
-use cubara_voxel::{Chunk, ChunkCoord, MeshContext};
+use cubara_voxel::{Chunk, ChunkCoord, MeshContext, WaterLook};
 
 use crate::anchor::{self, Anchor};
 use crate::arena::{ChunkArena, MeshedNode, NodeId};
@@ -156,9 +156,6 @@ pub struct Shot {
     /// else a shot shows: a headless shot has no world to ask whether its
     /// eye's cell is water. The default is an eye in the air and no join.
     pub water: crate::water::WaterView,
-    /// How water that runs looks: the game's, unless a picture is made to
-    /// compare another beside it.
-    pub water_look: cubara_voxel::WaterLook,
 }
 
 impl Default for Shot {
@@ -185,7 +182,6 @@ impl Default for Shot {
             lighting: crate::render::Lighting::default(),
             morph: None,
             water: crate::water::WaterView::default(),
-            water_look: cubara_voxel::WaterLook::GAME,
         }
     }
 }
@@ -359,6 +355,7 @@ pub fn render_with_far_trees(
         far_trees,
         shot,
         &crate::materials::Palette::default(),
+        WaterLook::GAME,
     )
 }
 
@@ -372,6 +369,9 @@ pub fn render_with_far_trees(
 /// ([`crate::far::ground_materials_in`]) -- taken from the palette and not
 /// from `far_params.materials`, of which only the soil's depth is read, so
 /// a caller cannot recolour the one and forget the other (#423).
+///
+/// And with the water that runs drawn as `water_look` says: `--water-look`,
+/// for the same kind of choice ([`WaterLook::GAME`] is the game's).
 pub fn render_with_far_trees_in(
     meshed: impl IntoIterator<Item = MeshedNode>,
     far: &[crate::far::FarPatch<'_>],
@@ -379,6 +379,7 @@ pub fn render_with_far_trees_in(
     far_trees: FarTreesShot<'_>,
     shot: Shot,
     palette: &crate::materials::Palette,
+    water_look: WaterLook,
 ) -> Option<Frame> {
     let far_params = far_params.map(|p| crate::far::FarParams {
         materials: crate::far::ground_materials_in(p.materials.soil_depth, palette),
@@ -388,7 +389,7 @@ pub fn render_with_far_trees_in(
     let tree_data: Vec<NodeTrees> = nodes.iter().map(NodeTrees::of).collect();
     render_arena(
         shot,
-        palette,
+        (palette, water_look),
         (far, far_params, crate::far::FarCulling::default()),
         far_trees,
         tree_data,
@@ -421,7 +422,7 @@ pub fn render_with_far_culled(
     let tree_data: Vec<NodeTrees> = nodes.iter().map(NodeTrees::of).collect();
     render_arena(
         shot,
-        &crate::materials::Palette::default(),
+        (&crate::materials::Palette::default(), WaterLook::GAME),
         (far, far_params, culling),
         FarTreesShot::NONE,
         tree_data,
@@ -444,7 +445,7 @@ pub fn render_with_far_culled(
 pub fn render_chunks(chunks: &[(ChunkCoord, Chunk)], shot: Shot) -> Option<Frame> {
     render_arena(
         shot,
-        &crate::materials::Palette::default(),
+        (&crate::materials::Palette::default(), WaterLook::GAME),
         (&[], None, crate::far::FarCulling::default()),
         FarTreesShot::NONE,
         Vec::new(),
@@ -545,11 +546,11 @@ impl NodeTrees {
 /// them. `tree_data` is each node's already-resolved tree positions +
 /// model (issue #332, R2) -- empty for [`render_chunks`], which has no
 /// `cubara_world::mesh::BuiltNode`s to have carried any. `palette` is what
-/// the block textures are loaded under: the default everywhere but
-/// [`render_with_far_trees_in`].
+/// the block textures are loaded under and `water_look` how water that runs
+/// is drawn: the game's everywhere but [`render_with_far_trees_in`].
 fn render_arena(
     shot: Shot,
-    palette: &crate::materials::Palette,
+    (palette, water_look): (&crate::materials::Palette, WaterLook),
     (far, far_params, culling): (
         &[crate::far::FarPatch<'_>],
         Option<crate::far::FarParams>,
@@ -607,7 +608,6 @@ fn render_arena(
         lighting,
         morph,
         water: water_view,
-        water_look,
     } = shot;
     // Slot 0 held: a fixed choice, so a golden reference has a stable
     // selection highlight to compare against.
