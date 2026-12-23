@@ -151,9 +151,14 @@ fn the_bank_at_a_shore_is_over_the_water_and_climbs_from_it() {
     let top = hydro::bed_height(l.h);
     let top_block = top.div_euclid(256);
     let (mut near, mut checked, mut worst_step) = (0, 0, 0);
-    for k in 0..360 {
-        let a = f64::from(k).to_radians();
-        let (dx, dz) = (a.cos(), a.sin());
+    // Rays out from the middle: every direction of a 25 x 25 square of integer steps.
+    for k in 0..25 * 25 {
+        let (ix, iz) = (f64::from(k % 25 - 12), f64::from(k / 25 - 12));
+        if ix == 0.0 && iz == 0.0 {
+            continue;
+        }
+        let norm = (ix * ix + iz * iz).sqrt();
+        let (dx, dz) = (ix / norm, iz / norm);
         // Walk out from the middle to the shore, then 40 blocks beyond.
         let mut x = l.x;
         let mut z = l.z;
