@@ -300,6 +300,174 @@ So: **up to 27 µs a surface chunk and some 50 µs a chunk of rock [C]**, eight 
 **Step 1 measures it first**, with an example that times `Cracks::over` and `shape` over 1,000 chunks round the four gate eyes
 (as `examples/river_cost` does for the rivers), on a laptop. Step 5 adds the `--bench worldgen` and gate rows.
 
-**Triangles.** Cave walls were 23.3% of the quads of a scene in September [R: `BENCHMARKS.md` ⁴⁷]. With a seventh of the open space, and none
+**Triangles.** Cave walls were 23.3% of the quads of a scene in September [R: `BENCHMARKS.md` ⁴⁷]. With an eighth of the open space, and none
 above the main levels, they should be a few percent [E]. Step 5 counts with `examples/geometry_census`, no GPU needed.
 **The peak**, the eye that misses the gate today [R: ¹³⁵], gets nothing added: its rock lies above the main levels.
+
+## 8. How it meets the other designs
+
+### 8.1 Light (`LIGHT.md`, branch `design/light`)
+
+- **Neither waits for the other.** LIGHT's step 7 makes caves dark whatever shape they have; this design reads no light.
+- `land_top` reads `Column::top` (LIGHT §5.1). That is the surface everywhere but under a sinkhole, where it is the ramp's floor: the pit it names already.
+- **Sky light enters a cave at a mouth or a sinkhole and nowhere else.** A closed cave is sky 0 throughout: one value, so its faces merge.
+  LIGHT counted 130 of 308 chunks that need a flood in hills with caves, on made-up land whose caves pierce the ground [M, LIGHT §5.3].
+  With a roof that share falls. Step 5 here counts it on the game's land and hands it to LIGHT's step 7.
+- **Coarse light** (LIGHT §5.4) is weakest in a bent cave mouth at a coarse level. The coarse levels draw only sinkholes: straight, at most 24 deep.
+- Cave water is dark and changes no light (LIGHT §9.2, §9.3). No cave piece emits light: there is no lava in a cave.
+- This design leans on `CAVE_FLOOR` staying at 0.08 until the torch exists: the colours of the layers in a wall are how he reads a cave (§5).
+
+### 8.2 Flowing water (`WATER_FLOW.md`, not in main; #345 to #347)
+
+What the caves need from it:
+
+1. **Generated cave water is the sea's block, a source, and stays as generated until an edit beside it** (#345 decision 3, #346 decision 2).
+   Nothing is simulated at generation or at load.
+2. **Nothing assumes one body of water in a column, or that water sees the sky.** A lake lies under dry ground, and may lie under a river.
+   The column record's `water_top`, `fill16` and `flow` stay the surface water's.
+3. **Water in a bowl stays in the bowl.** Under #345's rules it does: a source stays, and flow needs an open neighbour. Lakes and channels
+   have none (`cave_water_is_held`). If the water design makes water that can run out, it says what feeds a lake, and the caves mark their pools as springs.
+4. **A direction for a generated water cell that is not its column's**: `WorldGen::water_flow_at(x, y, z) -> u8`, the eight directions of
+   #347 decision 2, read by the mesher for a top face of generated water under the ground. Without it a stream looks still. It is still right.
+5. **What happens when a player digs through the seal's one block** is the flow rules' own, within their budget. The caves ask nothing more.
+
+Not asked: waterfalls under the ground, water that rises to a level, a current that pushes.
+
+### 8.3 Rock layers and ores (#570)
+
+- One more field in a rock's file: `cave`, 0 to 4. PROVISIONAL: a third of the kinds 4, a third 2, a third 0 [S: the report's start value].
+  Which kind gets which is chosen with pictures in step 7.
+- The caves ask a block's layer only inside a piece's box, through one function, `rock_number(x, y, z)`. Until #570's layers exist it returns 4.
+- A cave is no surface to a cluster (#570 decision 8 reads the columns' ground). For a column with a sinkhole that ground is its `surface`,
+  not its `top`: a hole 3 wide must not shrink the clusters round it.
+- Steps 1 to 6 do not wait for #570. Step 7 comes after #570's step 2, and goes on in the game with #570's own step 4.
+
+### 8.4 Canyons (§12.21)
+
+- A storey is one height, so a wall shows its mouths in rows, and the rows run on along the wall. Under bare rock the roof is 2 (§4.6).
+- `V` goes through the canyons' ground rule: lifted land has its main levels under its own ground, and the squares on the river keep the
+  river's level. A wall 390 high shows the plateau's levels high up and the river's low down, with the thin deep of the plateau between.
+- **A canyon stays an obstacle.** A mouth is a hole in a wall: he climbs or builds to it. No piece is made to join rim and floor. A chain of
+  ramps and shafts down ten storeys of the deep is possible and rare [E]; step 5 runs `a_canyon_is_an_obstacle` (§12.21.10) with caves on and
+  counts the ways down that pass through a cave.
+- The canyons are off in the game until §12.21.11's step 4. The caves do not wait for them.
+
+### 8.5 The sea, rivers and lakes
+
+- 8 blocks of rock under every bed (the roof), and one block of rock beside any water at its height (the seal). Both exist; `RIVER_SEAL` stays.
+- Lakes above the sea (#354's second part) need nothing new: they come in through the same `Ground::water` the seal reads.
+- A coast's cliff has mouths above the water line. Under it they stay shut behind the seal's block.
+
+### 8.6 The coarse levels and the far land
+
+- **Sinkholes are pits**, so everything that draws pits right draws them: `Column::top`, `cell_top`, the nesting rule, the morph, the far tops.
+- **Nothing else of a cave is drawn beyond level 0.** A closed cave cannot be seen from outside. Today a coarse node asks the noise for every
+  cell within 24 blocks of its ground and draws faces nobody sees.
+- **The gap:** a mouth in a wall shows from level 0's distance, some 100 to 130 blocks, and not from across a wide canyon. Step 8.
+
+### 8.7 Trees and the start
+
+No tree stands on a surface block a sinkhole has carved (`tree_may_grow`, as today). The start keeps away from pits (`pit_near`, as today).
+
+## 9. The caves that exist now
+
+**What goes from the game:** the noise rule (`cave_at`, `CAVE_FREQ`, `CAVE_THRESHOLD`, `CAVE_SEED_MIX`, the cave term of `density_at`), the
+round pits it opens in the ground (#535's complaint), and the flooding of every cave under a wet column.
+
+**What stays, unchanged:** the cell rule and the seal (`level0`), `pit_floor` and `Column::top`, the coarse rule and its two guards
+(`row_is_cave`, `cave_opens_only_where_level_0_does`), `DISTANT_CAVE_DEPTH`, the visibility search. That is the machinery that draws a hole
+in the ground right at every distance, and the sinkholes need all of it.
+
+**Frozen for the tests:** the noise rule moves, to the bit, into `worldgen/test_caves.rs` behind the `test-land` feature, beside
+`test_land.rs`, and is what `WorldGen::over_test_land` answers with. `scripts/check-architecture.sh` gets the same rule for it as for the
+old land, with a fixture under `scripts/selftest/`. Why: that land exists so that the pictures guard the drawing and not the land (its own
+header says so). 70 places in the tests build it [R]. Its noise gives hundreds of pits a square kilometre to test the pit machinery on,
+where the game will have one sinkhole. The game is never built with it, so the game has one cave rule (`ARCHITECTURE.md` rule 5).
+For new pictures the test land can also be made with the cracks; its `V` is then that land's base height, 24.
+
+**Worlds that exist.** `WORLDGEN_VERSION` goes up by one (the lead gives the number). A save of an older version is set aside untouched
+and a new world starts, as at every change of the land (`set_aside_as`; `a_save_of_worldgen_version_4_is_set_aside_untouched`). There is no
+migration: an old world's edits were made round caves that are gone. Version 6 has not shipped [R: §12.20].
+
+**Tests, in three groups.** The first commit of step 5 flips the switch and lists every test that goes red, by group, before any is touched.
+
+| Group | Which | What happens |
+|---|---|---|
+| A. The machinery, on the game's land | Those that build `WorldGen::new` and need many pits or coarse caves: `a_coarse_cell_is_cave_only_where_all_its_ground_is`, `a_cell_over_a_pit_sinks_by_its_share_of_the_depth`, `a_coarse_top_shows_pit_floors_in_the_share_level_0_does`, `a_pits_floor_is_the_first_ground_under_the_carved_surface`, `a_far_top_shows_pit_floors_in_the_share_level_0_does`, `tests/coarse_cave_openings.rs`, the pit tests of `morph.rs`, the cave eyes of `visibility.rs` | Move to `over_test_land`. Their assertions do not change. Each also runs once on a land with sinkholes, found by rule (`places::sinkhole`) |
+| B. The game's caves | `no_cave_opens_into_a_river_or_beside_it`, `a_cave_cell_by_a_river_is_sealed_to_the_depth_and_no_further`, `trees_do_not_grow_on_stone_or_in_caves`, `spawn_is_on_the_surface_not_in_a_cave` (its seed was picked for a noise cave), the flooded caves in `world.rs`'s fixtures | Rewritten for the cracks, at places found by rule (`places::gallery`, `places::mouth`) |
+| C. Pins | The world hashes of `sim/tests/determinism.rs` and `server/tests/survival_replay.rs`; triangle counts in `world.rs` | New values, each with the old one and the reason in the PR |
+
+**Golden pictures.** On the test land none moves: `the_test_land_keeps_its_caves` holds a hash of 200 of its chunks to the value from
+before. The four made on the game's own land (`maps_coast`, `maps_horizon`, `maps_mountains`, `morph_level_1`) may change where a round
+pit shows today; the PR lists each with both pictures and says why the new one is right. New: `cave_gallery`, `cave_mouth_in_a_wall`,
+`sinkhole_from_the_ground`, `sinkhole_from_the_air`, `cave_lake`.
+
+## 10. Building it
+
+```
+1 cracks as data --> 2 galleries and rooms --> 3 ramps, shafts, halls --> 4 sinkholes, every level --> 5 on in the game --> 6 water
+                                                                                                          '--> 7 the rock's number (after #570's step 2)
+                                                                                                          '--> 8 mouths from afar (to be designed)
+```
+
+Each step is one PR. Steps 1 to 4 are behind a switch, `WorldGen::with_cracks`, off in the game, with a flag `--caves cracks` for
+`--screenshot`, `--bench` and `--world <test dir>`. Every new test is seen red once, with a table "injected, caught by" in the PR.
+
+**Step 1. The cracks as data, with pictures and counts.** *Nothing in the game changes.*
+- Sees: the plan of a main level and a section through a hill, as pictures (§11, set 1).
+- Files: `worldgen/cracks.rs` (new: §4.1 to §4.4 and §4.8, `Cracks::over`, `shape` with number 4), `map/maps.rs` (`valley_level`),
+  `crates/world/examples/cave_plan.rs` (new: writes the pictures; prints §5's table from the real rule on the land round the four gate eyes;
+  times `over` and `shape` for 1,000 chunks, §7).
+- Tests: `cracks_are_the_same_from_any_area` (a chunk, a node, one block: the same pieces) catches a draw that depends on the job.
+  `no_piece_leaves_the_cells_round_its_nodes` catches a chunk that misses a piece. `two_cracks_meet_only_at_a_node`.
+  `the_draws_keep_their_shares` (galleries, ramps, rooms over 100,000 cracks) catches a wrong chance or a salt used twice.
+  `nothing_under_the_deep_and_nothing_over_the_main_levels`, also 20,000 blocks down. `a_gallery_can_be_walked` (a box of 0.6 by 1.8 from
+  node to node, at number 4 and at number 0, for 200 galleries) catches a step through a corner and a roof under 2.
+
+**Step 2. Galleries and rooms in the blocks.**
+- Sees, with the flag: a gallery from inside, a room, a mouth in a cliff.
+- Files: `worldgen/caves.rs` (`hollow`, the roof), `worldgen/mod.rs` (`level0`, the seal's test, `over_tile`, the scratch's memo, `with_cracks`),
+  `app` (the flag). With the switch on, no coarse level draws a cave and every column's top is its surface.
+- Tests: `a_block_is_cave_from_every_question` (a chunk, a lone block, `is_solid`, a cold and a warm memo). `the_roof_holds` (8, and 2
+  under bare rock). `no_cave_under_a_bed` and `no_water_stands_beside_a_cave`, on the game's land and the rock world. `a_cave_under_the_sea_is_air`.
+  `the_ground_is_whole` (no column's top is under its surface). Goldens `cave_gallery` and `cave_mouth_in_a_wall`, on the test land made with cracks.
+- Counts, printed in the PR: mouths per km of canyon wall (maps with canyons) and per km² round each gate eye. Fewer than one per 2 km of
+  wall: the lever is a roof of 2 under any column that stands 6 or more above its lowest neighbour, in the same PR.
+
+**Step 3. Ramps, shafts and great halls.**
+- Sees: a way down on foot, a shaft into a room, a hall.
+- Files: `cracks.rs`. Tests: `a_ramp_joins_two_storeys_on_foot`. `a_shaft_ends_in_open_cave`. `a_great_hall_stays_in_reach`.
+  `systems_are_as_long_as_the_sum_says` (the pieces joined into systems over 16 km²: the shares of §5 within bounds set once from what it measures).
+
+**Step 4. Sinkholes, and every level of detail.**
+- Sees: a sinkhole from the ground and from the air, near and far (§11, set 4).
+- Files: `cracks.rs` (the open ramp), `caves.rs` (`row_is_cave` asks `open`), `mod.rs` (`pit_floor_over`), `places.rs` (`sinkhole`).
+- Tests: `sinkholes_are_few` (per km², between bounds set from the count). `a_sinkhole_can_be_walked_in_and_out`. `a_sinkhole_is_dry`.
+  `the_ground_is_whole_but_for_sinkholes`. On a land with sinkholes: `coarse_caves_nest`, `every_level_draws_level_0s_pits`,
+  `no_level_opens_a_cave_through_level_0s_ground`, and the far tops' share test.
+
+**Step 5. On in the game.** *The land is whole and the caves are there.*
+- First commit: the switch on in `WorldGen::new`, and the list of red tests by group (§9). Then `test_caves.rs` and its check, the groups A, B and C,
+  the goldens, `WORLDGEN_VERSION`. The switch and the flag go.
+- Numbers in the PR: `examples/geometry_census` before and after on a valley, a pass, a peak, a river and a canyon; the share of level-0 chunks
+  that hold a face next to both a cave and the open air (for LIGHT's step 7); `a_canyon_is_an_obstacle` with caves on.
+  `--bench worldgen` and `--bench gate`, two runs each before and after: rows "pending (lead)" with the exact commands.
+- Test: `the_test_land_keeps_its_caves`.
+
+**Step 6. Lakes and streams.** A new `WORLDGEN_VERSION`.
+- Sees: a lake in a room, a stream along a gallery from pool to pool.
+- Files: `cracks.rs` (bowls, channels, `Hollow::Water`), `mod.rs` (`water_flow_at`). The stream's look waits for #347; the water does not.
+- Tests: `cave_water_is_held` (under every cave water block and on its four sides: rock or water) catches a bowl that leaks into a shaft.
+  `a_stream_is_one_level_from_pool_to_pool`. `no_lake_over_a_way_down`. `the_river_storey_lies_under_every_bed_near_it`.
+  After #345: `a_fluid_step_leaves_cave_water_alone`. Golden `cave_lake`.
+
+**Step 7. The rock's number.** After #570's step 2; on in the game with #570's step 4.
+- Sees: one gallery, wide in one rock and a slot in the next, the layers as ledges (§11, set 5).
+- Files: `assets/rocks/*.ron` and its reader (`cave`), `cracks.rs` (`rock_number` in `shape`).
+- Tests: `a_gallery_goes_through_every_layer` (on foot, through real layers). `a_cave_is_as_wide_as_its_rock_lets_it`.
+  `the_number_is_the_blocks_own` (a chunk and a lone block agree where a boundary cuts a gallery).
+
+**Step 8. Mouths from afar.** Not designed here. `row_is_cave`'s depth limit is measured from a cell's highest column, so a mouth low in
+a wall is rock at every coarse level. Showing it needs a limit that still nests (§9.4), and that is a design of its own.
+
+**Where one can stop:** after 1 the owner has seen the network. After 5 the game has its caves. 6 and 7 each add one thing.
