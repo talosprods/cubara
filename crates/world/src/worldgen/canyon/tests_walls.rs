@@ -37,7 +37,7 @@ impl Fixture {
     }
 
     /// A generator over these maps.
-    fn gen(&self) -> WorldGen {
+    pub(super) fn gen(&self) -> WorldGen {
         WorldGen::with_maps(SEED ^ CONTINENT_SEED_MIX, self.maps.clone())
     }
 
@@ -59,7 +59,7 @@ impl Fixture {
     /// `n` columns half way up the trunk's walls where the land is lifted by
     /// at least half the lift: from points of the trunk spread along it, out
     /// across it, on either side in turn.
-    fn wall_points(&self, n: usize) -> Vec<[i32; 2]> {
+    pub(super) fn wall_points(&self, n: usize) -> Vec<[i32; 2]> {
         let walls = self.walls();
         let c = self.canyon();
         let trunk: Vec<_> = walls
@@ -105,7 +105,7 @@ impl Fixture {
 impl Fixture {
     /// `n` points of the trunk where the land is lifted by at least half the
     /// lift, spread along it: on the floor.
-    fn floor_points(&self, n: usize) -> Vec<[i32; 2]> {
+    pub(super) fn floor_points(&self, n: usize) -> Vec<[i32; 2]> {
         let walls = self.walls();
         let c = self.canyon();
         let on: Vec<[i32; 2]> = walls
@@ -730,16 +730,29 @@ fn a_job_over_a_canyon_waits_for_its_record() {
         before,
         "a read after prepare made a part"
     );
-    // A far quad wider than a tile reads the lift alone: part 1 is enough.
+    // A far quad of map level 2 reads the lift alone: part 1 is enough.
     let far = Maps::with_canyons(SEED);
     let (fmin, fmax) = ([x - 2048, z - 2048], [x + 2047, z + 2047]);
-    far.prepare(fmin, fmax, 64);
-    assert!(far.ready(fmin, fmax, 64));
+    far.prepare(fmin, fmax, 512);
+    assert!(far.ready(fmin, fmax, 512));
     let (ci, cj) = f.plan.cell;
     assert!(
         far.store().peek_walls(ci, cj, f.k).is_none(),
-        "a far quad made the walls"
+        "a quad of 512 made the walls"
     );
+    // One of map level 3 reads the walls: it waits for them, and here for
+    // nothing else. Over the tile's area its regions are made, as the plain
+    // maps' above, and part 1 is made; only the walls are not.
+    corners(&far);
+    assert!(plain.ready(min, max, 256));
+    assert!(far.store().peek_cell(ci, cj).is_some());
+    assert!(
+        !far.ready(min, max, 256),
+        "a quad of 256 ready without the walls"
+    );
+    far.prepare(min, max, 256);
+    assert!(far.ready(min, max, 256));
+    assert!(far.store().peek_walls(ci, cj, f.k).is_some());
     // Not prepared, a lone column makes the parts, and they are counted.
     let cold = Maps::with_canyons(SEED);
     let before = cold.made_by_others();
@@ -1526,7 +1539,7 @@ impl WalkGround<'_> {
             let tile = view.tile(min, max);
             let patch = f
                 .maps
-                .canyon_patch(min, max, true)
+                .canyon_patch(min, max, true, 0.0)
                 .expect("maps with canyons");
             let mut v = Vec::with_capacity((t * t) as usize);
             for z in z0..z0 + t {
