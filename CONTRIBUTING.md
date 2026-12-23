@@ -30,7 +30,7 @@ to express. Prose is for explaining the check, not for replacing it.
    question. Cubara is built largely by AI agents, which cannot ask — faced with
    an ambiguity they guess, and a plausible wrong guess is expensive. **An issue
    missing its Design decisions or Out of scope section is not ready to assign.**
-2. **A feature branch.** `main` is protected — never commit to it directly. Branch
+2. **A feature branch.** Never commit to `main` directly; GitHub does not stop you. Branch
    off `main` (`feat/…`, `perf/…`, `fix/…`, `docs/…`, `chore/…`).
 3. **A PR.** Open a pull request against `main` using the PR template. Reference the
    issue it closes (`Closes #123`).

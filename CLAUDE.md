@@ -57,6 +57,17 @@ decide, else the design doc's own advice, else how the classic game does it. Wri
 it in the design doc as filled in by us, keep the value in one place so that it is
 easy to change, and go on. He sees it in the result, and his word replaces it.
 
+**What a player would notice of it is written down for him** (2026-12-23: *"zorg
+ervoor dat ze wel genoteerd worden, zodat ik makkelijk de keuzes kan inzien en
+beordelen"*): one plain sentence each under "Choices filled in" in the PR, and to
+the contact session, which keeps his list. It is a list to read, never a form.
+
+**A choice about looks gets a second opinion** (2026-12-23: *"Vraag bij elke design
+keuze qua looks ook gemini wat ie mooier vind en waarom"*). Make two to four
+variants, pictures without text in them, and push them to `shots/<topic>`. The
+contact session asks which is more beautiful and why, twice in opposite order, and
+the answer goes into the PR. What the owner said about looks comes before it.
+
 **You decide how it is built**: crate layout, refactors, test strategy, CI. Act
 on that without asking.
 
