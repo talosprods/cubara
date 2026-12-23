@@ -8,7 +8,7 @@ his word replaces ours.
 **Labels on numbers.** [M] measured for this design on the real ground of a young range (the prototype's height files of seed 1000:
 squares of 4 and 19 km, with and without rock). [C] calculated: the rule of §5 run over that same ground, or a sum over the maps' own
 noise. [R] from this repository, with the place. [E] estimated: nobody has measured it. Heights and distances are in blocks. "§12."
-with a number behind the dot is a section of `PHASE3_ARCHITECTURE.md`; every other § is in this document.
+with a number behind the dot is a section of `PHASE3_ARCHITECTURE.md`; any other § without a file's name is in this document.
 
 ## 1. What the owner said
 
