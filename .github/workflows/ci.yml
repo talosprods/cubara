@@ -14,11 +14,14 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
-  # The game's unit tests that get a runner to themselves (the `game-alone` part
+  # The game's unit tests that get a runner of their own (the `game-alone` part
   # of the test jobs below), by a substring of their names: the `game` part skips
   # exactly what the `game-alone` part runs, because both read this one line. More
-  # than one substring is allowed, separated by spaces.
-  GAME_ALONE: "arena_capacity::"
+  # than one substring is allowed, separated by spaces. The tests that draw take
+  # turns on one lock, so a half takes about as long as its drawing tests in a
+  # row: of the 3,070 seconds they took on 2026-12-23, 1,540 are named here (the
+  # view after a jump, the strip and the late cover, drawn in software).
+  GAME_ALONE: "reload:: strip_standin:: late_cover::"
 
 jobs:
   fmt:
