@@ -7,7 +7,8 @@ his word replaces ours.
 
 **Labels on numbers.** [M] measured for this design on the real ground of a young range (the prototype's height files of seed 1000:
 squares of 4 and 19 km, with and without rock). [C] calculated: the rule of §5 run over that same ground, or a sum over the maps' own
-noise. [R] from this repository, with the place. [E] estimated: nobody has measured it. Heights and distances are in blocks.
+noise. [R] from this repository, with the place. [E] estimated: nobody has measured it. Heights and distances are in blocks. "§12."
+with a number behind the dot is a section of `PHASE3_ARCHITECTURE.md`; every other § is in this document.
 
 ## 1. What the owner said
 
@@ -33,7 +34,7 @@ noise. [R] from this repository, with the place. [E] estimated: nobody has measu
    about every 300 blocks.
 4. **After 400 to 1,500 blocks the valley ends in a wall**, bent like a horseshoe, and the river itself comes over it: a fall of 80 to
    140. Above it lies the next floor. A main valley is a stair of two to eight such floors, up to a bowl under the ridge.
-5. **Some floors are lakes**, from wall to wall, with the fall at the far end dropping into the water.
+5. **Some floors are lakes** between the walls, with a strip of land to walk round and the fall at the far end dropping into the water.
 6. **There is always a way.** Where a floor ends, just above a fall, the walls run out and the old slope comes down to the river. There
    you walk up without digging, or with a few blocks taken away. Straight up beside the fall you have to dig.
 7. **In the hills and the old ranges** there are no such walls. There a river comes down in small falls of 6 to 24, where it steps
@@ -100,8 +101,8 @@ presses the land beside them flat. Everything follows from one function of three
 and the weight of a plateau's ring, whose slopes are a young range's. From 0.3 a river is a main river. That is 13 to 15% of the land
 [C], with 0.6 to 0.7 km of main river on every square kilometre: valleys some 1.6 km apart.
 
-Such a line runs through a node of its map from the middle of one edge to the middle of the next: 2 to 3 km, with a drop of 100 to
-350. **The heights at these two ends never change**, so one piece needs to know nothing of the next. Between the ends the drop is
+Such a line runs through a node of its map from the middle of one edge to the middle of the next: 2 to 3 km, with a drop of 50 to
+400. **The heights at these two ends never change**, so one piece needs to know nothing of the next. Between the ends the drop is
 gathered into steps:
 
 ```rust
@@ -115,7 +116,7 @@ pub struct Stairs {
 }
 ```
 
-`n` is the drop divided by 144, rounded up; `step` is the drop divided by `n`. Under 24 there is no stair. `level(was)` gives, for a
+`n` is the drop divided by 144, rounded up; `step` is the drop divided by `n`, in whole blocks. Under 24 there is no stair. `level(was)` gives, for a
 point of the line whose old height was `was`, the level of the floor it now runs on: `base + step * floor((was - base) / step)`; above
 and below the stair it is `was` itself.
 
@@ -183,8 +184,8 @@ The rule run over the real ground of a young range, with as many main rivers as 
 A floor of a step of 64 or more is a lake if the hash of its node and step says so, one in four; the topmost floor, the bowl where a
 main valley starts, one in two. Only where `LAND.md`'s rule lets a pan hold water (`Lake::wet`, from the climate).
 
-In such a floor the ground under `0.75 * r` is dug below the level `t`: `min(40, (0.75 * r - over) / 2)` deep, so 30 in the middle of
-a full floor. The water stands at `t`. The outer quarter stays dry: a strip of 10 to 30 between water and wall to walk on. The floor
+In such a floor the ground under `0.75 * r` is dug below the level `t`, `(0.75 * r - over) / 2` deep: 30 in the middle of a full floor.
+The water stands at `t`. The outer quarter stays dry: a strip of some 20 to 50 between water and wall to walk on. The floor
 narrows to nothing at its lower end, so the lake ends in a point at the lip, where the river leaves it and falls. The river comes in
 over the head wall. 400 to 1,500 long, 150 to 300 wide.
 
@@ -197,13 +198,13 @@ The voxels hold 1,024 blocks over the player and 1,152 round him; beyond that th
 higher over a place than 1,024 within that distance would be drawn by neither. Today the most is 888 with the rock in [R #385]. The
 rule adds at most 117 to the highest of a square [C]: some 1,005. So 144 for a step and 80 for the rim are what fits, and
 `no_ground_within_the_voxels_reach_is_out_of_their_box` (#385) must hold for the new land. If it does not, `STEP_MOST` goes to 112.
-Walls of 500, as #358 had them, wait for the box that follows the land (#385's second design).
+Walls of 500, as #358 had them, wait for a box that follows the land (the footprint design in #385).
 
 ### 5.6 Where the rule does nothing
 
 - **Old ranges, hills and plains**: `youth` under 0.3. Their valleys stay the open V they are.
-- **Under a lake of the maps.** A node of map level 1 with a lake of level 0 or 1 in it gets no stair, and map level 2 chooses no lake
-  within 512 of a stair's line. A lake keeps its one level.
+- **At a lake of the maps.** A node with a lake of its own map level or a coarser one in it gets no stair, nor a ledge (§6.2), and map
+  level 2 chooses no lake within 512 of a stair's line. A lake keeps its one level.
 - **On land a canyon lifts.** Where the stair is read, a node inside a canyon's rectangle has none. It cannot be decided where the
   stair is made: the canyons are found from the lines of map level 1 themselves.
 - **For a dry river** the rule holds in full, but nothing falls. A dry step is a cliff with a dry bed over it.
@@ -259,8 +260,10 @@ Nothing of it is saved or sent; it is worked out from the seed and the place, li
 layer is softer than at the point before, the river falls. `E` is its height there and `h_out` its height where the piece ends:
 `step = min(24, E - h_out)` whole blocks, and under 6 nothing is made. The stair is `base = E - step`, `n = 1`. Below the fall the
 river runs level until its old line comes down to it, and the land beside it follows as it follows every river
-(`river_ground.rs` never leaves ground near a line higher than so much over it). At most one a piece: 300 blocks on map level 2,
-2 to 3 km on map level 1.
+(`river_ground.rs` never leaves ground near a line higher than so much over it). On that
+stretch the sides climb at least 1 in 4, so the land is whole again within 90 blocks; at a hill's own slope it would take 330, and the
+river is only looked for within 256. At most one a piece: a piece is 300 blocks on map
+level 2, 2 to 3 km on map level 1.
 
 **The slot.** At a wall and at a rim the water must hang free. The line goes on at `foot` from the lip, and its segments from the lip
 to the foot of the wall take a side slope of 6 (`Seg::g`) in place of the river's own. So the wall has a cleft there, about a sixth
@@ -269,8 +272,7 @@ as wide on each side as the fall is high, with the fall at its back.
 **On land a canyon lifted** (step 3b of §12.21.11, which this replaces):
 
 - **A brook that rises on the lifted land** is lifted with it, in full, up to the rim, and falls to the canyon's floor in one drop.
-  §12.21.2 had it come down in a chute as steep as the wall. One fall needs no search for its lift, looks better, and is as little a way
-  down.
+  §12.21.2 had it come down in a chute as steep as the wall. One fall needs no search for its lift and is as little a way down.
 - **A small river from outside** (under `A_SIDE`) is not lifted at all. It runs up to the foot of the front and ends there in a pool,
   where the land over its line first stands 2 blocks higher than it did. It goes on under the ground, unseen; no cave is made for it.
   It comes out of the canyon's wall at the height where it sank, less one block for every 64 of the way, where the wall along its line
@@ -341,7 +343,7 @@ every block of the way, some 80 for a wall of 120. He can dig that stair if he w
 cut lowers no column by more than `deep * (1 + rim / OPEN)`: at most three times what the river itself is lowered there. At the lower end
 that is nothing. So there the old slope, which the climb never makes steeper than a block a block but for one place in 200 [M], comes
 down to the water on both sides. You leave the floor there, walk along the top of the wall, and stand above the fall on the next
-floor, or go on to the ridge.
+floor, or go on to the ridge. With the rock on there are cliffs in that slope, with gaps between them; the table says what they cost.
 
 **Checked on the real range** [C], four squares of 4 km, every floor in them, the least number of blocks to take away from the floor to
 the highest land of its square (the top 0.5%):
@@ -365,11 +367,11 @@ top is in het echt ook niet makkelijk bereikbaar"*.
 
 ## 8. The rock goes on, and first
 
-`LAND.md` says the rock layers in the climb are #570's to switch on, `ROCK_LAYERS.md` that they are the mountains'. **They are the
-mountains', and it is step 1.** It is built and proved (`Maps::with_rock`, §12.15) and off in the game.
+`LAND.md` (#569) leaves it to #570 to switch on the rock layers in the climb, and `ROCK_LAYERS.md` (#570) leaves it to #569. **It is the
+mountains' step 1.** It is built and proved (`Maps::with_rock`, §12.15) and off in the game.
 
 - **What it changes.** The heights stay. A young range goes from one even slope to cliffs with ledges between them and gentler land
-  behind. Plain land hardly changes: 0.04% of it is over 45 degrees [M]. An old range gets low steps.
+  behind. Plain land hardly changes: 0.04% of it is over 45 degrees [M]. An old range gets low steps [E].
 - **How much wall.** `LAND.md` step 5 takes the hardest layers down to 2.2 and holds a young range to 12% over 45 degrees and 2.5% over
   60 (`a_range_has_few_walls`). That holds for the land before §5. The valleys' own walls, 4 to 5% of a young range, are meant and are
   counted apart (`a_range_has_the_floors_and_walls_it_should`).
@@ -410,8 +412,8 @@ anything. Everything follows from the seed and the place.
 - **Why there it may be left out.** On average the cut lowers a young range by 17 to 22 blocks [C]. At that switch two levels may differ
   by 128 in nine cells of ten (§12.7). At 512 they may differ by 32, and one quad in ten is lowered by 64 or more [C]. So map level 2
   must have it.
-- **No ridge moves.** Above a wall the land is, to the bit, what it was. What stands against the sky is not touched by this design at
-  any distance; step 1 changes it once, for all distances together.
+- **No ridge moves.** Above a wall the land is, to the bit, what it was. What stands against the sky from afar is not touched by the
+  valleys at any distance; step 1 changes it once, for all distances together.
 - **The bounds.** `surface_bound` puts its low side 224 deeper where a stair lies within 512 (80 of rim, 144 of step). Without that a
   valley's floor is culled as if it were under the ground.
 
@@ -420,7 +422,7 @@ anything. Everything follows from the seed and the place.
 | What | Budget | How estimated | Measured first in |
 |---|---|---|---|
 | The rock: a column of a tile | 14.6 to 29 ns | measured [R §12.15] | step 1, `--bench worldgen` |
-| The rock: a region of map levels 2 and 3 | 6 to 10 ms | 40 to 75% more in the prototype [R §12.21.8] | step 1 |
+| The rock: a region of map levels 2 and 3 | from 6 to between 8 and 10 ms | 40 to 75% more in the prototype [R §12.21.8] | step 1 |
 | The cut: a column within 512 of a main river | 25 ns; 16 over a young range, 0 elsewhere | a canyon's wall, which looks up the same things, adds under 29 [R]; two columns in three of a young range lie that near | step 3 |
 | So a tile of 32 x 32 in a young range | 46 µs, with rock and valleys | 1,024 x 45 ns | step 3 |
 | A region of map level 1 / 2 / 3 | + 0.1 / 0.4 / 0.3 ms on 14.5 / 5.8 / 6.0 | one stair a node; two table lookups a point; one distance a brook node [E] | steps 2 and 3 |
@@ -436,7 +438,7 @@ squares near a wall ask for each column.
 |---|---|
 | `LAND.md` | Comes first. Its ranges, passes, hills and deltas stay as they are. Its search `check::way_up` is our test. One line on its side: map level 2 chooses no lake within 512 of a stair (§5.6) |
 | `WATER_FLOW.md` | §6 is its step G0. Its L6 can start after our step 2, and steps and side falls come to it later through the same record |
-| `BIOMES.md` | Nothing changes. Walls are bare by its own rule (rock where the ground steps 3 or more), floors are wood, meadow or snow by their warmth. It reads the ground after the cut |
+| `BIOMES.md` | Nothing changes. Walls are bare by its own rule (rock where the ground steps 3 or more), floors are wood, meadow or snow by their warmth. The snow line is its own, so it differs from place to place: where it is 14.5 °C at sea level, summits are white all summer from 2,030 inland and from 1,150 at the coast. It reads the ground after the cut |
 | `SEASONS.md` | Its *"white ledges on dark rock"* gets its ledges. Falls do not freeze; a lake on a floor does, like any lake |
 | `ROCK_LAYERS.md` | §8. The switch of the rock in the climb is ours; which rock shows is its |
 | `CAVES.md` | Its storeys hang on the valley's level `V`: that is the lowered level. Mouths come where the ground steps 9 or more, so caves open in the walls |
@@ -469,7 +471,7 @@ main rivers, the brooks' levels, `river_ground.rs`' new order, the walls through
 within 33 km. *He sees*, in the pictures: a valley from its floor, with the fall at its end.
 *Pictures*, four variants, the ones that matter most: **A** many low steps, narrow (`STEP_MOST` 96, `RIM` 48: floors 140 wide, walls to
 140); **B** this design (144 and 80: 280 wide, walls to 220); **C** high and wide (200 and 100: 340 wide, walls to 300; only with #385's
-second design); **D** as B, with walls of one slope and no ledges. From the floor looking up the valley, from the floor at a side
+footprint design); **D** as B, with walls of one slope and no ledges. From the floor looking up the valley, from the floor at a side
 fall, from the top of the wall, from the air over three floors.
 
 **Step 4. The valleys on, near and far** (§10). Map level 2, `surface_bound`, the voxels' box, the switch gone, `--bench worldgen`, `gate`
@@ -495,6 +497,7 @@ Every one is seen red once before its pull request, with the table "injected, ca
 | 1 | `a_range_has_few_walls`, `a_range_has_a_way_up` (`LAND.md`), now on the game's own maps | the hard layers get their top back; a wall closes a valley |
 | 2 | `a_piece_of_river_keeps_its_ends`: at both ends of every stair the level is the old height | the drop is gathered from the wrong end, or rounding eats a block |
 | 2 | `a_ledge_lies_where_the_rock_gets_softer` | the tilt is read at the wrong place |
+| 2 | `a_ledge_leaves_no_edge_in_the_land`: 100 to 256 blocks beside a lowered river the land is the old land | the sides below a fall are too gentle, and a low cliff runs along the river 256 blocks off |
 | 2 | `a_fall_is_between_two_columns`: at every lip water and ground stand at `top` on one side and at `foot` on the other | a segment is drawn between the two points of a lip, and the fall is a slope again |
 | 2 | `every_reader_finds_the_same_falls`: tile, coarse cell of 16, far quads of 64 and 512; same kinds and heights, places within 34 | a reader works one out for himself |
 | 2 | `water_never_climbs`: along every wet line of 12 regions of map levels 1 to 3, and across their borders | the pass down the tree is left out, or two regions disagree |
