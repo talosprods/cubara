@@ -494,9 +494,10 @@ fn face_light(n: vec3<f32>) -> vec3<f32> {
 
   With white ambient that is today's sum. `water.wgsl`, `far.wgsl`, `trees.wgsl`, `far_trees.wgsl`, `cover.wgsl` and `figure.wgsl` call it too; `trees.wgsl` and `figure.wgsl` have a formula of their own today.
 - **One `struct Frame`**, in a new `frame.wgsl` put in front of every scene shader by `haze.rs`. Today it is declared seven times. `ambient_color` goes last, so no offset moves.
-- **The haze colour is always `frame.fog_color`.** `encode_scene` replaces that field under water already (`scene.rs:1145` ff. [R]), so the mix of the two water colours in the pixel stage goes. That colour is multiplied by `Sky::over_daylight`, or the sea glows at night.
+- **The haze colour is always `frame.fog_color`.** `encode_scene` replaces that field under water already (`scene.rs:1145` ff. [R]), so the mix of the two water colours in the pixel stage goes. That colour is multiplied by `Sky::over_daylight`, or the sea glows at night, and so is the tint laid over the screen (as its pass's blend constant): with the haze alone the sea kept half its daylight brightness at midnight.
+- **The cracks of a block being mined** are drawn by the figures' pipeline, so they take the hour with the face under them. Their colour is halved, so that by day they look as they did.
 - The clear colour is the frame's haze colour, unless a measurement asked for another (`set_clear_color`).
-- **What stays a constant:** the fog's range, depth, viewport, aspect, `ao_floor`, the under-water switch, the water's layer. So `rebuild_needed` compares the fog's range only.
+- **What stays a constant:** the fog's range, depth, viewport, aspect, `ao_floor`, the under-water switch, the water's layer. So `rebuild_needed` compares the fog's range and `ao_floor` only.
 
 **Rejected: constants, with new pipelines for each new hour** (the first draft, and what #368 leaned to). One change is four pipelines. The first use of a set took the M3 38 to 398 ms (⁶⁰ [R]), and one resize in the real window 451 ms (`BENCHMARKS.md:3625` [R]). A sunset needs
 some 330 changes of the sky by 1 of 255 [C], and D3D12 is not measured. *It is the fallback*, if step 1 loses on the M3 (§11.3): then the hours come from **one fixed table of 512 moments, the same every day**. The next moment's four pipelines
@@ -718,9 +719,9 @@ pub fn share_of_day(tick: f64, seconds: f64) -> f32;   // (START_TICKS / DAY_TIC
 ```
 
 - **The client keeps the server's tick.** `game.rs:1183` throws `ServerMessage::Tick` away. Keep it, and run on by the frame's time until the next one.
-- **Flags:** `--time <0..1 or HH:MM>` stops the clock there, in the window, `--screenshot` and `--bench`. `--day-seconds <n>` in the window: `120` shows a whole day in two minutes. Without `--time`, screenshots, benchmarks and tests use `Lighting::default()`.
+- **Flags:** `--time <0..1 or HH:MM>` stops the clock there, in the window, `--screenshot` and `--bench`. `--day-seconds <n>` in the window: `120` shows a whole day in two minutes. Without `--time`, screenshots, benchmarks (one in the window too) and tests use `Lighting::default()`.
 - **What stands and what changes in the tests:**
-  - All goldens stand (they use the default, where the sum is today's) **except `three_players`**, since the figure takes the blocks' light. The PR says so and shows both.
+  - All goldens stand (they use the default, where the sum is today's) **except `three_players`**, since the figure takes the blocks' light, and its sides were lit from the wrong way round: their direction pointed into the body. The PR says so and shows both.
   - `lighting_default_matches…`, `face_light_is_the_mesh_shaders_lighting`, the four `rebuild_tests` and `the_dissolve_shader_is_mesh_wgsl_with_its_five_edits` stand; the first also pins white ambient.
   - `mesh_pipeline_constants_carry…` keeps only what is still a constant; `the_water_shader_declares…` stands and both its lists shrink; `frame_uniform_packs…` grows by 16 bytes at the end; `the_far_terrain_and_the_voxels_are_lit_by_one_function` asks for
     `face_light(` in all seven shaders; `the_water_haze_is_one_text…` keeps the depth scale only.
