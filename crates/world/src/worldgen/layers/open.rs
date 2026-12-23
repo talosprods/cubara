@@ -122,6 +122,12 @@ impl<'a, G: Ground> Open<'a, G> {
         self.ground.column(x, z)
     }
 
+    /// The heights that are kept from the column `low` on.
+    #[cfg(test)]
+    pub(super) fn heights(&self, low: [i32; 2]) -> Heights {
+        self.ground.square(low, STEP)
+    }
+
     /// The ground at place `(i, j)` of the lattice.
     fn height(&mut self, i: i32, j: i32) -> i32 {
         let places = PLACES as i32;

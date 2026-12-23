@@ -19,7 +19,8 @@ type Filled = (Box<[Bed; Chunk::VOLUME]>, Box<[bool; Chunk::VOLUME]>);
 
 fn fill<G: Ground>(l: &Layers, origin: [i32; 3], open: &mut Open<G>) -> Filled {
     let mut beds = Box::new([Bed::default(); Chunk::VOLUME]);
-    let mut ore = Box::new([false; Chunk::VOLUME]);
+    // What was in it is gone.
+    let mut ore = Box::new([true; Chunk::VOLUME]);
     l.fill_with_ore(origin, open, &mut beds, &mut ore);
     (beds, ore)
 }
@@ -129,6 +130,8 @@ fn a_cluster_is_whole_from_every_chunk() {
                 let Some(cluster) = cluster(&l, &mut open, cell) else {
                     continue;
                 };
+                let [x, y, z] = cluster.middle;
+                assert!(y < hills(x, z), "a cluster above the ground");
                 let mut inside = 0;
                 let blocks = blocks(&l, &cluster);
                 for block in &blocks {
@@ -338,6 +341,12 @@ fn the_open_is_the_same_from_every_question() {
     let other = (-8..8)
         .filter(|&k| far.surface_height(k * 40, k * 40) != plain.surface_height(k * 40, k * 40));
     assert!(other.count() > 8);
+    // What is kept for everybody is the world's own ground, whoever asked first.
+    let kept = far.open().expect("a world with layers").heights([-320, 64]);
+    for (k, &height) in kept.iter().enumerate() {
+        let [i, j] = [k % 8, k / 8].map(|v| 32 * v as i32);
+        assert_eq!(height, plain.surface_height(i - 320, j + 64), "{i}, {j}");
+    }
     let ways: [(&str, WorldGen); 3] = [
         ("a tile", world().tiled(area.0, area.1).remembering()),
         ("far quads of 2,048", world().lod(2048, area.0, area.1)),
@@ -372,7 +381,7 @@ fn a_prepared_chunk_reads_its_ore_without_making_a_region() {
         assert!(!maps.ready(min, max, 1));
         // Wider cells show no ore.
         gen.prepare(min, max, 8);
-        assert!(maps.ready(min, max, 8));
+        assert!(maps.ready(min, max, 8) && !maps.ready(min, max, 1));
         let (lo, hi) = Squares::area(min, max);
         assert!(!maps.ready(lo, hi, 8), "the land the ore reads");
         gen.prepare(min, max, 1);
