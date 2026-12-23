@@ -450,7 +450,7 @@ water. That gives the wide wet meadow. A delta is no biome (#365), it has no blo
 | The climate under a chunk | 17 µs if a lone chunk makes its own [M, §12.16] | nearly nothing: squares of 4,096 blocks are kept, 17 x 17 points, 0.43 ms once, 4.6 KB each, 64 at most. An accelerator, never a source (`PHASE3` §3) | step 2 |
 | A node of level 2 | 0.73 to 0.87 ms [M] | 2% more for its ground, 30 µs for its 100 squares of trees; level 3 has 324 squares, 0.1 ms [E] | steps 3 and 1 |
 | A level-0 job in a wood: ground, blocks, mesh | 1.3 ms on plain land, 2.9 along a river [M, §12.21.7] | a quarter more [E] | step 1 |
-| A far patch | 17 to 220 ms on the Windows laptop [M] | 1.7 ms more | step 3 |
+| A far patch | 17 to 220 ms on the Windows laptop [M] | 1.7 ms more for its climate; 1.2 ms for the squares of a wood, at quads of 16 only [E] | steps 3 and 1 |
 | The far terrain on the GPU | | 0.03 ms at the flight eye (#363) | step 3 |
 | A frame in a forest | | 0.35 to 0.5 ms more [E, §8.3] | step 1 |
 | Memory; a tick of the server | | 0.3 MB of climate, 2 KB of colours, no surface is kept; nothing a tick | step 2 |
