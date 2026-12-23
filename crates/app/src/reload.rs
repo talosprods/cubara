@@ -2032,7 +2032,13 @@ mod tests {
             judged > 0,
             "no frame was judged after the eye left its first chunk"
         );
-        // (With the eye outside what the hole kept, the frame is left out: #576.)
+        assert!(
+            fell_back.is_empty(),
+            "the far hole let go of ground it held in {} frames, the first at {:.2} s, with the \
+             eye inside what it kept: it started over without a jump",
+            fell_back.len(),
+            fell_back.first().copied().unwrap_or_default()
+        );
     }
 
     /// [`a_short_jump_back_leaves_no_hole_in_the_far_band`] **on a slow
