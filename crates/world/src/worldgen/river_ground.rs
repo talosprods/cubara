@@ -28,7 +28,8 @@
 
 use std::sync::Arc;
 
-use super::hydro::{Hydro, Near, KM2};
+use super::hydro::{bed_height, lake_floor_depth, Hydro, Near, KM2};
+use super::map::lakes::{Lake, LAKE_REACH};
 use super::map::maps::{Maps, Steep};
 use super::map::node::wet_state;
 use super::map::rivers::river_width;
@@ -54,6 +55,13 @@ pub const BED_ROOT: f64 = 0.35;
 /// Within this many blocks of a wet channel the bank is lifted to
 /// `water + BANK_LIFT` at least.
 pub const LIFT_REACH: f64 = 10.0;
+
+/// How far past its extent ([`LAKE_REACH`] radii) a lake still pulls a column,
+/// blocks: the prototype's `2.2 r + 60`.
+pub const LAKE_PAD: f64 = 60.0;
+/// How far from a lake's shore the bank is lifted to at least the water and 0.3,
+/// blocks (the prototype's 14).
+pub const SHORE_LIFT_REACH: f64 = 14.0;
 
 /// A line segment of a river: from one point of a piece to the next.
 #[derive(Clone, Copy, Debug)]
@@ -103,11 +111,16 @@ impl Seg {
 #[derive(Clone, Debug, Default)]
 pub struct Reach {
     segs: Vec<Seg>,
+    /// The lakes the query found (`Near::lakes`): each pulls the columns within
+    /// [`LAKE_REACH`] of its radii and [`LAKE_PAD`] more, and no others.
+    lakes: Vec<Lake>,
 }
 
 impl Reach {
     /// The segments of `near`'s pieces, replacing what was there.
     pub fn fill(&mut self, near: &Near) {
+        self.lakes.clear();
+        self.lakes.extend_from_slice(near.lakes());
         self.segs.clear();
         for (_, pts) in near.pieces() {
             for w in pts.windows(2) {
@@ -146,7 +159,7 @@ impl Reach {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.segs.is_empty()
+        self.segs.is_empty() && self.lakes.is_empty()
     }
 
     pub fn len(&self) -> usize {
@@ -584,6 +597,57 @@ impl Reach {
     }
 }
 
+impl Reach {
+    /// **The lakes' step of the column** (issue #353 part 3, #354 decision 6, the
+    /// prototype's): after the rivers have carved, a column inside a lake's
+    /// outline is the lake's floor ([`hydro::lake_ground`](super::hydro::lake_ground)
+    /// through [`lake_floor_depth`]) with the lake's water over it, or, in a dry
+    /// lake, a bare flat at its height; a column outside it that holds no river's
+    /// water is lifted to the water and 0.3 within [`SHORE_LIFT_REACH`] of the shore
+    /// and never higher than the bank that climbs from the shore at the steepness
+    /// `sv` (the prototype's `h + 0.4 + 1.2 sv d^2 / (d + 8)`), so the shore is a
+    /// bank and not a wall. **The same function for the single column, the tile and
+    /// the coarse levels' columns**; a lake pulls the columns inside its own reach
+    /// only, so the answer is the same whichever area asked for the lake.
+    ///
+    /// The sea beats a lake: no lake is worked out for a plane under the sea (the
+    /// caller). A lake's water top is [`bed_height`] of its level, so a lake less than
+    /// a block over the sea is drawn at the sea (decision 12).
+    pub fn lakes_step(&self, sv: f64, x: f64, z: f64, r: &mut Raised) {
+        for l in &self.lakes {
+            let reach = LAKE_REACH * l.r + LAKE_PAD;
+            if (x - l.x).abs() >= reach || (z - l.z).abs() >= reach {
+                continue;
+            }
+            let d = l.sdf(x, z);
+            let top = f64::from(bed_height(l.h)) / 256.0;
+            if d < 0.0 {
+                if l.dry {
+                    r.ground = top;
+                    r.water = None;
+                } else {
+                    r.ground = top - lake_floor_depth(-d);
+                    r.water = Some(top);
+                }
+                r.dir = 0;
+                r.dry_bed = false;
+            } else if r.water.is_none() {
+                let mut g = r.ground;
+                if d < SHORE_LIFT_REACH {
+                    g = g.max(top + BANK_LIFT);
+                }
+                let cap = top + 0.4 + 1.2 * sv * d * d / (d + 8.0);
+                r.ground = g.min(cap).max(g.min(top + BANK_LIFT));
+            }
+        }
+    }
+
+    /// The lakes of the reach.
+    pub fn lakes(&self) -> &[Lake] {
+        &self.lakes
+    }
+}
+
 /// The compass direction of `(dx, dz)`, 1 to 8 counter-clockwise from east (the
 /// maps' own order, [`DX`](super::map::node::DX) and `DZ` plus one), 0 for no
 /// direction. By comparison alone: no trigonometry, so every platform agrees.
@@ -728,6 +792,9 @@ struct Grid {
 
 impl Grid {
     fn of(reach: &Reach) -> Self {
+        if reach.segs.is_empty() {
+            return Self::default();
+        }
         let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
         for s in &reach.segs {
             for (x, z) in [(s.x, s.z), (s.x + s.dx * s.len, s.z + s.dz * s.len)] {
@@ -824,7 +891,7 @@ impl Rivers {
             (max[1] - min[1] + 1) as usize,
         );
         if reach.is_empty() {
-            // No line in reach: nothing is allocated or worked out.
+            // No line and no lake in reach: nothing is allocated or worked out.
             return Self {
                 maps: maps.clone(),
                 reach,
@@ -876,6 +943,13 @@ impl Rivers {
             .iter()
             .filter(|s| s.wet)
             .map(|s| s.h.ceil() as i32)
+            .chain(
+                reach
+                    .lakes
+                    .iter()
+                    .filter(|l| !l.dry)
+                    .map(|l| (f64::from(bed_height(l.h)) / 256.0).ceil() as i32),
+            )
             .max()
             .unwrap_or(0);
         Self {
@@ -929,6 +1003,29 @@ impl Rivers {
     /// corner passes through the cell too; the lead's rule said `w / 2`). A narrower river is not drawn at this width at all. Of the
     /// nearest such line, its level at the nearest point.
     pub fn wet_cell(&self, x0: i32, z0: i32, w: i32) -> Option<i32> {
+        self.wet_cell_of_a_river(x0, z0, w)
+            .or_else(|| self.lake_cell(x0, z0, w))
+    }
+
+    /// **A lake's cell**, as a river's is whole or absent: the cell of `w` x `w`
+    /// columns is a lake's when its middle lies inside the outline of a lake that
+    /// holds water, and its water's top block is the lake's ([`bed_height`]). The
+    /// lakes of a reach never overlap rivers (a line is cut at the shore), so a cell
+    /// is a river's or a lake's, never both.
+    fn lake_cell(&self, x0: i32, z0: i32, w: i32) -> Option<i32> {
+        let (mx, mz) = (
+            f64::from(x0) + f64::from(w - 1) / 2.0,
+            f64::from(z0) + f64::from(w - 1) / 2.0,
+        );
+        self.reach
+            .lakes
+            .iter()
+            .filter(|l| !l.dry && l.sdf(mx, mz) < 0.0)
+            .map(|l| (f64::from(bed_height(l.h)) / 256.0).floor() as i32)
+            .max()
+    }
+
+    fn wet_cell_of_a_river(&self, x0: i32, z0: i32, w: i32) -> Option<i32> {
         // For a cell of at most 16 columns (inside one 32-block cell) the segments
         // of that cell's climb are enough: a line that counts is at most
         // `half * sqrt 2` from the middle with a half width of at least `half / 2`,
@@ -1187,14 +1284,29 @@ impl Rivers {
             .rock()
             .map(|stack| (stack, i64::from(steep.tilt(near, 3, fx, fz))));
         let (si, sj) = (x.div_euclid(SUB), z.div_euclid(SUB));
-        let winners = self.winners_for(si, sj, matches!(how, How::FullWinners));
-        let from = match how {
-            How::AllSegments => Pulls::All,
-            _ => Pulls::Only(&winners),
+        let mut r = if self.reach.segs.is_empty() {
+            // Lakes alone in reach: no segment pulls or channels anything.
+            Raised {
+                ground: t,
+                water: None,
+                dir: 0,
+                dry_bed: false,
+                near: f64::MAX,
+                nearest_level: 0.0,
+            }
+        } else {
+            let winners = self.winners_for(si, sj, matches!(how, How::FullWinners));
+            let from = match how {
+                How::AllSegments => Pulls::All,
+                _ => Pulls::Only(&winners),
+            };
+            self.reach
+                .column_with(climb, fx, fz, t, rock, from, self.reads_of(climb, si, sj))
         };
-        let r = self
-            .reach
-            .column_with(climb, fx, fz, t, rock, from, self.reads_of(climb, si, sj));
+        // A plane under the sea is the sea floor: no lake is cut in it.
+        if t >= 0.0 && !self.reach.lakes.is_empty() {
+            self.reach.lakes_step(climb.sv, fx, fz, &mut r);
+        }
         if r.water.is_none() && r.ground.to_bits() == t.to_bits() {
             return None;
         }

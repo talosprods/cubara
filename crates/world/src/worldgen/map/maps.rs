@@ -27,6 +27,7 @@ use std::sync::{Arc, OnceLock, RwLock, Weak};
 use super::basin::Basin;
 use super::cache::{Cache, Lookup, MakerGuard, RegionKey, KEEP};
 use super::fits::{self, Fits};
+use super::lakes::LAKE_REACH;
 use super::ground::{fit_plane, Ground, GroundNode, Made, BOUND_LEVELS};
 use super::land::{LandField, LandSampler, NearSeas};
 use super::level::compute_window;
@@ -39,7 +40,7 @@ use super::{Window, LEVELS, MARGIN, REGION_NODES, SPACING};
 use crate::worldgen::canyon::ground::{ground_alone, Patch};
 use crate::worldgen::canyon::walls::{self as canyon_walls, Walls};
 use crate::worldgen::canyon::{cells_meeting, lifts, CellPlan, Store};
-use crate::worldgen::hydro::Hydro;
+use crate::worldgen::hydro::{bed_height, Hydro};
 
 /// The steepness of the land the maps are made with. #351 changes this one line
 /// (and `steepness.rs`) when ranges land.
@@ -1576,10 +1577,71 @@ impl Maps {
     /// never lowers) and the upper one adds the most `P` lifts the area.
     pub fn surface_bound(&self, min: [i32; 2], max: [i32; 2]) -> (i32, i32) {
         let (lo, hi) = self.ground_bound(min, max);
+        let (lo, hi) = self
+            .lakes_widen(min, max, lo, hi, &|k| Some(self.made(k)))
+            .expect("made on demand");
         let lift = self
             .canyon_lift_bound(min, max, true)
             .expect("made on demand");
         (lo, hi.saturating_add(lift))
+    }
+
+    /// **The bound with the lakes in it** (section 12.19 item 10): the ground's
+    /// `(lo, hi)` taken down to the floor of every lake that can reach the area
+    /// (`lake_ground` lies up to [`LAKE_FLOOR_MAX`] under the water) and up to its
+    /// water's top (the nodes inside a lake stand under its water, so a patch's box
+    /// built on the nodes' top can end under the water). Lakes are those of the
+    /// bound level's regions, which list every lake whose extent touches them; a
+    /// bound level of 0 or 1 (an area over 16 km across) lists no lake of the finer
+    /// levels, so there the low side is taken down by the deepest floor outright.
+    /// Without lakes (`has_lakes` off) the bound is returned as it is, to the bit.
+    fn lakes_widen(
+        &self,
+        min: [i32; 2],
+        max: [i32; 2],
+        lo: i32,
+        hi: i32,
+        get: &dyn Fn(RegionKey) -> Option<Arc<Made>>,
+    ) -> Option<(i32, i32)> {
+        if !self.lakes {
+            return Some((lo, hi));
+        }
+        let level = bound_level(min, max);
+        let size = REGION_NODES as f64 * SPACING[level];
+        let (mut lo, mut hi) = (lo, hi);
+        if level < 2 {
+            lo = lo.saturating_sub(LAKE_FLOOR_MAX);
+        }
+        let (r0, r1) = (
+            [
+                (min[0] as f64 / size).floor() as i64,
+                (min[1] as f64 / size).floor() as i64,
+            ],
+            [
+                (max[0] as f64 / size).floor() as i64,
+                (max[1] as f64 / size).floor() as i64,
+            ],
+        );
+        for rz in r0[1]..=r1[1] {
+            for rx in r0[0]..=r1[0] {
+                let made = get(RegionKey::new(level, rx, rz))?;
+                for l in made.lakes.iter() {
+                    let reach = LAKE_REACH * l.r;
+                    if l.x + reach < f64::from(min[0])
+                        || l.x - reach > f64::from(max[0])
+                        || l.z + reach < f64::from(min[1])
+                        || l.z - reach > f64::from(max[1])
+                    {
+                        continue;
+                    }
+                    let top = bed_height(l.h);
+                    // (A dry lake has no water: its flat is at its top, no floor.)
+                    lo = lo.min(if l.dry { top } else { top - LAKE_FLOOR_MAX });
+                    hi = hi.max(top);
+                }
+            }
+        }
+        Some((lo, hi))
     }
 
     /// [`surface_bound`](Self::surface_bound) of the ground without the
@@ -1603,6 +1665,7 @@ impl Maps {
     pub fn surface_bound_known(&self, min: [i32; 2], max: [i32; 2]) -> Option<(i32, i32)> {
         let (lo, hi, wet) = self.node_range_in(min, max, &|k| self.cache.peek(k))?;
         let (lo, hi) = widen(bound_level(min, max), lo, hi, wet, self.reach);
+        let (lo, hi) = self.lakes_widen(min, max, lo, hi, &|k| self.cache.peek(k))?;
         let lift = self.canyon_lift_bound(min, max, false)?;
         Some((lo, hi.saturating_add(lift)))
     }
@@ -1695,5 +1758,8 @@ fn ceiling(level: usize, reach: f64) -> f64 {
     }
     reach * sum
 }
+/// How far under its water a lake's ground can lie, in 1/256 block: 40 blocks of
+/// depth and half a block more (`hydro::lake_floor_depth` at its cap).
+pub const LAKE_FLOOR_MAX: i32 = 40 * 256 + 128;
 /// The deepest the sea floor goes, in blocks: the field reaches about -1.2.
 pub const SEA_FLOOR_MIN: f64 = -6500.0;
