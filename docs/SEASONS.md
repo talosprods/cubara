@@ -458,7 +458,7 @@ If the numbers of that design move, the tables of §2 and §6 move and no code h
 |---|---|
 | Light (`LIGHT.md`) | Uses its calendar (step 2), four of its nine bits (4), its tops (5) and `coarse_sky` (6). The lamp's level in the vertex keeps snow away. Snow is a picture like any other, so night, shade and lamps fall on it by themselves, in all three modes |
 | Flowing water (`WATER_FLOW.md`) | Water that flows or falls, and a fast river, never freezes. A frozen source still feeds. `water_open` reads as `cubara:water`. Bits 29 and 30 of its word 2 are the seasons'. Its queue and the list of §8.1 stay two: the one is busy for a few ticks, the other waits for days |
-| Rivers and lakes (#352 to #355) | One question: is this water sea or not (`water_kind`). The far terrain says it in two bits of a water face's word 2, not with a kind: 2 to 12 are the rocks (`PHASE3_ARCHITECTURE.md` §12.23.2) |
+| Rivers and lakes (#352 to #355) | One question: is this water sea or not (`water_kind`). The far terrain says it in two bits of a water face's word 2, not with a kind: 2 to 12 are the rocks (`PHASE3_ARCHITECTURE.md` §12.27.2) |
 | Canyons, rock, volcanoes (§12.21, #570, #351); villages | Nothing to do. Ledges turn white, walls stay bare: white stripes on red rock. Lava's light keeps the snow off round it. Roofs turn white, floors stay clear |
 | Caves (`CAVES.md`) | No season under the ground, and no ice there: ice needs the open sky. A sinkhole is open, so its floor turns white |
 
@@ -518,7 +518,7 @@ One PR each, with its rows for `BENCHMARKS.md`. 2, 3 and 4 come after 1, in any 
 **Step 2. The year of the trees.** Sees: woods that turn, each tree its own colour, stand bare and get their leaves back, at every distance; grass that turns to straw. The bits `tree`, the pictures, the block
 files, `trees.wgsl` (3 of the 4 free bits of an instance), `far_trees.wgsl`, `tree_tint`. After 1. The oak first; #364's species bring their own files. Straw is the picture of `BIOMES.md`'s dry grass: whichever comes first draws it.
 
-**Step 3. Ice.** Sees: he walks over the lake, hacks a hole, builds a hut on it, and falls in when he ignores the gaps. `World::ice_at`, physics, the aim ray, mining, `water_open`, `water.wgsl`, two bits of the water vertex, two of a far water face (`PHASE3_ARCHITECTURE.md` §12.23.2). Being slippery is its last
+**Step 3. Ice.** Sees: he walks over the lake, hacks a hole, builds a hut on it, and falls in when he ignores the gaps. `World::ice_at`, physics, the aim ray, mining, `water_open`, `water.wgsl`, two bits of the water vertex, two of a far water face (`PHASE3_ARCHITECTURE.md` §12.27.2). Being slippery is its last
 commit, which can go out alone. After 1; the list of 5, or it brings the list.
 
 **Step 4. Winters that differ** (#372). Sees: `/time add 16` a few times: the same valley with hardly any snow, and deep in it; one year the desert is white. `winter()` in `season.rs`, mixed in by `season_map.rs`, the gate's line. After 1.
