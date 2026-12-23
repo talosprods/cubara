@@ -121,6 +121,7 @@ Not in it: the ground heights of a square, 64 columns at 1.2 to 36 µs each [R],
 ## 2. The canyons
 
 **One stack.** A canyon's walls climb the hard and soft layers of the table; those layers' edges are the edges of beds; the beds are what a player sees. With two stacks a cliff's edge would lie in the middle of a colour.
+The maps climb with the same layers and the same edges, under a lower top for the hard class (`LAND.md` §6.2: 2.2 where the walls keep 2.8). That is one set of edges with two hardnesses, not two stacks: a mountain's ledge ends on a bed's edge too.
 
 **Bands and rock types are the same thing.** The owner found one colour a layer too flat, and that also settles what a rock type is: one band. What changes is only *which* rock a band is.
 Today that is the palette's fixed order. Now it is the deck, so black, yellow and white-blue beds appear on canyon walls too. A wall changes rock 4.3 to 4.8 times per 90 blocks [M]; the canyons' fixed order gave 4.65 and 5.06 [R].
@@ -141,7 +142,7 @@ The roll needs more room because it is up to 4,200 blocks high: over 600 blocks 
 - **A step that is there today goes.** The canyon's tilt is zero outside its listed cells, so a tunnel there would show beds jump. `tilt` is now asked wherever `f < 256`, from the same fold and fault functions, and fades out with `256 - f`.
 - **Waiting.** Chunks within 648 blocks of a canyon's walls wait for that canyon's walls: 72 to 100 ms, once a canyon [R]. `Maps::prepare` gets the wider border.
 
-**The mountains.** Their cliffs do not come from this rock in the game yet; that is #569's, with its own world version. Until then a mountain shows winding layers that do not follow its ledges.
+**The mountains.** Their cliffs do not come from this rock until the rock is in the maps' climb. Step 5 of `LAND.md` owns that switch (§6.2 there), and it goes on with that design's world version. Until then a mountain shows winding layers that do not follow its ledges.
 When #569 comes, a range is treated as a canyon is: `f = 0` at its walls.
 
 ## 3. Coarse levels and the far terrain
@@ -356,7 +357,7 @@ Every PR: the tests are seen red with the mistake named here, and the PR says so
 
 ## 9. Left out, and where this design is weakest
 
-**Left out**: recipes and smelting of the new metals, steel, caves, the nether-like dimension, rock in the mountains' climb (#569), a grain of thin lines inside a bed (the textures' work), coloured cobble, conversion of old worlds.
+**Left out**: recipes and smelting of the new metals, steel, caves, the nether-like dimension, rock in the mountains' climb (step 5 of `LAND.md`, §6.2 there: it owns the switch and the top of the hard layers the maps climb with), a grain of thin lines inside a bed (the textures' work), coloured cobble, conversion of old worlds.
 
 **Weakest**, the worst first:
 
@@ -365,4 +366,4 @@ Every PR: the tests are seen red with the mistake named here, and the PR says so
 3. **Levels 1 to 3 and the far fade are estimates.** Nothing of §3 was drawn. Winding beds are thinner than far quads, and 300 and 1,200 blocks are guesses.
 4. **The cost was measured outside the game**, on flat land, without the ground heights, caves or storage. The comparison with the iron noise is of the same kind on both sides, but the noise was copied by hand.
 5. **Waiting for canyon walls 648 blocks away** makes more jobs wait than today, and reading land 560 blocks round needs more of the maps. Neither was counted.
-6. **Mountains.** Until #569 their layers and their ledges have nothing to do with each other. On a bare mountain that will be seen.
+6. **Mountains.** Until step 5 of `LAND.md` their layers and their ledges have nothing to do with each other. On a bare mountain that will be seen.
