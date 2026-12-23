@@ -425,10 +425,16 @@ fn a_canyons_patches_have_room_for_their_faces() {
 fn a_far_patch_reads_nothing_outside_its_area() {
     use crate::far::{self, PatchKey, PATCH_QUADS};
     const N: i32 = PATCH_QUADS as i32;
+    // Laid out as the tops, the ring with them; empty where no quad has rock.
+    let tilt_at = |p: &far::PatchHeights, i: i32, j: i32| {
+        let at = (j + 1) * (N + 2) + (i + 1);
+        p.tilts.get(at as usize).copied().flatten()
+    };
     let f = fixture(Kind::Wide);
     let gen = f.gen();
     let maps = gen.maps();
     let (min, max) = f.canyon().lifted_area();
+    let mut tilted = 0;
     for level in [5, 8, 9, 10, 11, 12] {
         let mut ring = 0;
         let (lo, hi) = (
@@ -451,9 +457,18 @@ fn a_far_patch_reads_nothing_outside_its_area() {
             for j in 0..N {
                 assert_eq!(patch.top(N, j), beside.top(0, j), "{key:?}, row {j}");
                 assert_eq!(beside.top(-1, j), patch.top(N - 1, j), "{key:?}, row {j}");
+                // And the rock's tilt with it: the wall between the two wears
+                // the lower one's, whichever patch draws it.
+                let ([a, a_ring], [b, b_ring]) = (
+                    [tilt_at(&patch, N - 1, j), tilt_at(&patch, N, j)],
+                    [tilt_at(&beside, 0, j), tilt_at(&beside, -1, j)],
+                );
+                assert_eq!((a, b), (b_ring, a_ring), "{key:?}, row {j}");
+                tilted += usize::from(a.is_some_and(|t| t != 0));
                 ring += 2;
             }
         }
         assert!(ring > 0, "level {level}");
     }
+    assert!(tilted > 0, "no canyon's rock on any edge");
 }
