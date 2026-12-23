@@ -514,8 +514,9 @@ are built on the thread that exists, while the present one is shown; each set is
 - **The sun and the moon are two square quads at the far plane, the stars 2,400 small ones over the whole sphere** (`sky_pass.rs`, `sky.wgsl`), their directions a hash of their number in whole numbers, so every graphics card has the same stars.
   They go round the axis the sun and the moon go round, once a day. By day none is drawn. Sun 8 degrees across, moon 6, a star three pixels at 1080p: a smaller one blinks as the view turns. What is under the horizon is not drawn, also where the
   land ends before the horizon does. An eye in water sees none of it, and a picture without an hour has none: `Lighting::default()` has no sky, so no golden from before moves.
-- **A colour gradient over the whole sky**, on unless `--sky-gradient off`: the haze's colour at the horizon, a deeper one straight up, and an orange glow round a low sun, down to the land. It touches every sky pixel: 0.010 to 0.015 ms on the Windows
-  laptop [M], every gate eye far over 1,000 FPS, so the lead turned it on (2026-12-23). The M3 is not measured (step 12); there the switch is the way back.
+- **A colour gradient over the whole sky**, on unless `--sky-gradient off`: the haze's colour at the horizon, a deeper one straight up, and an orange glow round a low sun, down to the land. It touches every sky pixel: 0.010 to 0.015 ms on the Windows laptop
+  [M], and giving every haze its colour up to another 0.02 (`BENCHMARKS.md` ¹⁴¹). Every gate eye stays far over 1,000 FPS, so it is on
+  (the lead, 2026-12-23). The M3 is not measured (step 12); there the switch is the way back.
 - **The sun keeps its own colours** while the moon has the land's light: its upper half is still up for 48 seconds then.
 - **The outline of the aimed-at block** is black by day and paler than the ground once black would not show on it (`sky.rs`'s `outline_colour`): a contrast of at least 2 on the top of grass and of soil at every minute.
 - Drawn after all that is opaque and before the water, in the one scene path (`check-single-render-path.sh`).
