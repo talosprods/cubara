@@ -113,6 +113,9 @@ A job under the ground so reads the land up to 560 blocks away: `Maps::prepare` 
 Parts [M]: a corner 0.37 to 0.45 µs, 37 corners a chunk (27 of its own); a single block with cold corners 3.3 to 4.4 µs; one distance to the open 0.32 to 0.53 µs.
 Not in it: the ground heights of a square, 64 columns at 1.2 to 36 µs each [R], once for its 256 columns of chunks: 0.3 to 9 µs a column of chunks [C].
 
+**As built (PR 1, the beds without ore)**, by `layers_cost`, two runs in worlds 1000 and 2000 on the same laptop, machine shared [M]: a chunk of the layers 28 to 34 µs (median 27 to 33, p99 46 to 54, each chunk at its fastest of 7), its iron noise 73 to 93 µs, a lone block 2.7 to 3.4 µs, 27 corners a chunk.
+In a busier hour, with everything about twice as slow, the layers took 62 to 68 µs against 169 to 184 for the noise: 0.30 to 0.43 of the noise in every run.
+
 - **Target: a chunk of rock costs no more than today**, at most 60 µs median on that laptop. Step 1 expected 45 to 95.
 - **How it is measured**: `--bench worldgen` times surface chunks only [R]. It gets one more line, a chunk wholly in rock at y -64, *before* the first PR changes anything.
   An ignored release test `crates/world/tests/layers_cost.rs`, made like `canyon_cost.rs`, compares old and new in one run. A test in CI counts corners made per chunk (at most 64), because clocks do not belong in CI.
