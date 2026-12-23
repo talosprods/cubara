@@ -10090,6 +10090,7 @@ Each of these is the design to build from. Where one of them and an older sectio
 | [`ORES_AND_TOOLS.md`](ORES_AND_TOOLS.md) | What each ore is for: the tools, the blast furnace, the suit, the recipes. Its steps 1, 2, 5 and 6 come before the ores go on | #570 |
 | [`VOLCANOES.md`](VOLCANOES.md) | A dark cone whose lava rises and falls | #351 |
 | [`CAVES.md`](CAVES.md) | A network of cracks, streams under the ground, halls | #535 |
+| [`STRUCTURES.md`](STRUCTURES.md) | Villages, ruins, the roads between them, and what emerald is for. Built after the land and the biomes | |
 
 **World versions**, one step each: the canyons 7, the lakes 8, the land with its climate and the start that has a winter 9, the biomes 10. Whoever comes after that takes the next number when
 the pull request goes on, not when the work starts.
