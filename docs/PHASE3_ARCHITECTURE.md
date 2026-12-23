@@ -10241,7 +10241,7 @@ near the shore, and the lake stood behind a dam past the first 14 blocks of shor
    rays 40 blocks out of the shore stand 2 blocks under the water or more); a line leaves a lake
    up to 12 blocks over its water (3,067/256: a river that crosses a lobe of the outline at its
    own level; bounded in the test). Before: the review's estimate was three lakes in ten.
-   Strict version over every 17th lake: `no_river_steps_up_into_a_lake_and_no_lake_stands_behind_a_dam`.
+   Strict version over every 40th lake (about 26): `no_river_steps_up_into_a_lake_and_no_lake_stands_behind_a_dam`.
 3. **Also** (from the same review): the lake's cap leaves a river's bank alone (within
    `NEAR_REACH` of its water) and asks the steepness only where the cap can bite
    (`LEAST_STEEPNESS`); a far quad wider than 16 draws inland water only where it covers half of

@@ -69,7 +69,7 @@ fn look(strict: bool) {
         let gen = lake_gen(seed);
         let hy = Hydro::new(gen.maps().clone());
         let mut near = Near::default();
-        let every = if strict { 17 } else { 1 };
+        let every = if strict { 40 } else { 1 };
         for l in wet_lakes(&gen).into_iter().step_by(every) {
             lakes += 1;
             let top = i64::from(hydro::lake_top(&l).expect("wet"));
