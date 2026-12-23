@@ -66,10 +66,11 @@ draw one `hash(seed ^ CRACK_MIX, ..)` with a salt of its own. No noise, no float
 
 - **Nodes.** The land is cut in cells of `CELL` = 64 blocks. Cell `(i, j)` has one node, at its middle moved by -16 to +16 blocks in `x` and in `z`.
 - **Cracks.** Every node is joined to the node of the cell east of it and to the one south of it. So a crack is an edge of a jittered grid.
-  Its line has four points: the two nodes and the points at one third and two thirds, each moved sideways by -8 to +8 blocks. Three straight
-  stretches, with bends of up to some 30 degrees.
+  Its line has four points: the two nodes and the points at one third and two thirds, each moved across by -8 to +8 blocks (north or
+  south for a crack that runs east, east or west for one that runs south). Three straight stretches, with bends of up to some 30 degrees.
 - **Upright, through everything.** The line is the same at every height. The layers of #570 wind past it; the crack does not ask about them.
-- **Nothing crosses.** A node moves at most 16 blocks and a line at most 8 more, so two cracks meet only at a node.
+- **Nothing crosses.** A line stays within 24 blocks of its row's or its column's middle, so only two cracks of one node come near each
+  other, and those part at the node: of 200,000 nodes drawn, none had two cracks that cross elsewhere [M]. Two cracks meet only at a node.
 
 ### 4.2 How a chunk finds them
 
@@ -77,7 +78,8 @@ Everything a crack carries lies inside the cells of its two nodes, and everythin
 to 48) inside the node's cell and the eight round it. That is a test, `no_piece_leaves_the_cells_round_its_nodes`.
 
 So an area asks the nodes of the cells it touches and of the cells beside those: **9 nodes for a chunk in the middle of a cell, 16 at a corner**,
-and for each the draws of the one or two storeys its heights touch. That is some 40 to 100 hashes, and nothing farther than 128 blocks away is read [C].
+and for each the draws of the one or two storeys its heights touch. That is some 100 to 350 hashes, and nothing farther than 128 blocks
+away is read [C]. Where the chance is 0 for every storey a chunk's heights touch, it stops after one read of `V`.
 The result is a short list of pieces, each with its box, in a fixed order (cell, storey, kind): `Cracks::over(min, max)`.
 
 - A job (a chunk, a node, a far patch's tile) makes its list once, where it takes its tile today (`WorldGen::over_tile`).
@@ -154,16 +156,19 @@ A room's and a hall's radii shrink the same way, down to the gallery that runs t
 - **A mouth in a wall** needs no rule: where a gallery's column has its surface 8 or more above the gallery and the next column's ground is
   under it, the cave's side is open. That takes a step of 9 blocks or more between two columns: a cliff.
 - **On a canyon's bare rock** (`Cover::Bare`, §12.21.2) the roof is 2. A canyon's wall climbs 3 to 4 blocks a column where it is no cliff; with a
-  roof of 8 a gallery would stop two blocks short of the air all along it.
+  roof of 8 a gallery would stop two blocks short of the air all along it. With 2 it opens, as a slot one or two rows high in its outermost
+  column: he takes out a block or two to walk in. In a sheer cliff the mouth is whole.
 - **A sinkhole** is the one piece the roof does not hold: a ramp from a node up to the ground.
   - Where: one node in 96, by a draw that asks nothing of the land. Only for such a node the ground is read. It gets a sinkhole when a
     storey's floor lies 10 to 24 blocks under its ground and it has a gallery or a ramp there.
     About one per km² where the main levels reach the ground [C]; none in mountains above them.
-  - Shape: 3 wide and 3 high, rising one block in two, towards the lowest of the ground at eight points 32 blocks round the node. At most 48
-    blocks long. Where it meets the ground it leaves a hole some 3 wide and 6 to 8 long, with the passage sloping down from one end.
-  - Dry: none where the node's ground is under 12 blocks over the sea, or one of the eight points holds water.
-  - A column whose surface block it carves is a pit, as today: `Column::top` is the ramp's floor there. It is at most 24 deep, which is
-    `DISTANT_CAVE_DEPTH`, so every level that draws pits draws all of it.
+  - Shape: 3 wide and 3 high, rising one block in two from the storey's floor at the node, towards the lowest of the ground at eight points
+    32 blocks round the node. Carved for 48 blocks or until it is out of the ground. Where it comes out it leaves a hole some 3 wide and 6 to
+    8 long, with the passage sloping down from one end.
+  - None where the lowest of the eight points lies above the node's ground (it would not come out), where the node's ground is under 12
+    blocks over the sea, or where one of the eight points holds water.
+  - The columns where it breaks the surface are pits, as today (`Column::top`). All of it lies within `DISTANT_CAVE_DEPTH` (24) of the ground,
+    so the coarse levels' rule reaches all of it.
 
 ### 4.7 Water
 
@@ -178,8 +183,8 @@ A room's and a hall's radii shrink the same way, down to the gallery that runs t
    - **A lake** lies in the bowl of a room or hall: the part of an ellipsoid under the floor row, 2 to 4 deep. Water fills it up to the row
      under the floor row. Every side of that water is the bowl's rock. On storeys whose floor is at least 8 under `V`: one room in three.
      Never at a node with a shaft or a ramp going down from it.
-   - **A stream** runs on **the river storey**: the highest storey whose floor is at least 8 under `V`. There every node with a piece is a pool
-     (a lake as above), and a gallery between two pools has a channel: the row under the floor row, within 12 sixteenths of the line,
+   - **A stream** runs on **the river storey**: the highest storey whose floor is at least 8 under `V`. There every node with a piece and
+     no way down has a room with a lake, a pool, whatever §4.4 drew. A gallery between two pools has a channel: the row under the floor row, within 12 sixteenths of the line,
      wherever the block above it is cave. One level of water from pool to pool, since a storey is one height.
    - **Which way it runs** is for the eye: towards the node whose square has the lower `V`; where they are equal, towards the node with the lower hash.
 
@@ -203,7 +208,7 @@ are smaller. Step 1 counts them on the game's own land.
 | **The floor** | Level along a whole storey. A ramp takes one step in two or three blocks; a jump clears 1.27 [C from `JUMP_SPEED` and gravity] |
 | **A shaft** | A drop of some 25 blocks into the level below. A way down for who builds or brings water; a way up for who stacks blocks |
 | **How much cave** | 13 km of passage per km² on each main level [M]. Open space is some 0.7% of the rock of the main levels [C], against 5.4% of all rock today [M] |
-| **Meeting a cave by digging** | A level tunnel at a main level's height meets a gallery every 120 blocks on average [C]: some three minutes with a stone pick. One shaft in four dug straight down through all four main levels falls into one [C] |
+| **Meeting a cave by digging** | A level tunnel at a main level's height meets a gallery every 120 blocks on average [C]. One shaft in four dug straight down through all four main levels falls into one [C] |
 | **How long a cave is**, walking every passage once at 5 blocks a second | On the main levels a quarter of all passage lies in systems under 370 blocks (1.2 minutes), half under 1,200 (4 minutes), a quarter over 3,800 (13 minutes), a tenth over 9,000 to 10,400 (half an hour). The biggest in 80 km²: 22 to 46 km of passage [M] |
 | **In the deep** | Half of the passage lies in pieces under 230 blocks, a tenth in systems over 1,650 [M]. Short lone passages, found by digging |
 | **Dead ends, rooms, loops** | Of the nodes on the main levels 47% are dead ends, 37% lead on, 16% are rooms where three or four ways meet. A quarter of all passage lies in a system with at least one loop [M] |
@@ -224,8 +229,15 @@ pub const CELL: i32 = 64;            // blocks between nodes
 pub const STOREY: i32 = 32;          // blocks between floors
 pub const STOREY_BASE: i32 = 8;      // a floor row is at STOREY_BASE + STOREY * k
 pub const VALLEY_SQUARE: i32 = 512;  // one valley's level per square
-pub const GALLERY_CHANCE: i32 = 77;  // of 256. PROVISIONAL
-pub const CAVE_ROOF: i32 = 8;        // #535 decision 1
+pub const GALLERY_CHANCE: i32 = 77;  // of 256, on a main level
+pub const MAIN_ABOVE: i32 = 80;      // the main levels: floors from MAIN_BELOW under V up to MAIN_ABOVE over it
+pub const MAIN_BELOW: i32 = 48;
+pub const DEEP_END: i32 = 336;       // no chance from here under V
+pub const RAMP_SHARE: i32 = 10;      // a ramp each way: the gallery's chance / RAMP_SHARE
+pub const SHAFT_CHANCE: i32 = 64;    // of 256; HALL_CHANCE 1 of 1,024; LAKE_CHANCE 85 of 256; SINKHOLE_CHANCE 1 of 96
+pub const SINKHOLE_DEPTH: [i32; 2] = [10, 24];   // a storey's floor under the node's ground
+pub const RIVER_STOREY_UNDER: i32 = 8;           // the river storey's floor lies at least this far under V
+pub const CAVE_ROOF: i32 = 8;        // #535 decision 1. The only one that is not PROVISIONAL
 pub const BARE_ROOF: i32 = 2;        // under a canyon's bare rock
 
 /// One thing a crack has become. Positions in sixteenths of a block.
@@ -283,15 +295,15 @@ above is skipped and the frozen noise answers (§9).
 ## 7. Cost
 
 **What the noise costs today.** Nobody has timed it alone. A level-0 chunk that holds the surface takes 0.05 ms at the median on the M3
-[R: `BENCHMARKS.md`, `--bench worldgen`, quiet runs of 2026-12-16]. Its 256 columns at 0.09 µs are 23 µs of that; the other 27 µs go to
-some 2,048 blocks of ground, 13 ns each, for one cave sample and, low down, one ore sample [C]. A chunk of solid rock asks twice as many.
-So: **up to 27 µs a surface chunk and some 50 µs a chunk of rock [C]**, eight hashed corners for every block of ground.
+[R: `BENCHMARKS.md`, `--bench worldgen`, quiet runs of 2026-12-16]. If its 256 columns cost what a column of the old land costs (0.09 µs),
+27 µs are left for some 2,048 blocks of ground: at most 13 ns each, for one cave sample and, low down, one ore sample [C]. A chunk of solid
+rock asks twice as many. So: **at most 27 µs a surface chunk and some 50 µs a chunk of rock [C]**, eight hashed corners for every block of ground.
 
 **What the cracks cost.**
 
 | Work | Budget | How estimated |
 |---|---|---|
-| A chunk with no piece in reach (six in seven on the main levels, every one elsewhere) | **1 µs** | 40 to 100 hashes at 3 ns and a few box tests [E]. Where the chance is 0, one read of `V` |
+| A chunk with no piece in reach (six in seven on the main levels, every one elsewhere) | **1 µs** | 100 to 350 hashes at 3 ns and a few box tests [E]. Where the chance is 0, one read of `V` |
 | A chunk with a gallery | **15 µs** | 256 columns against three stretches of line, then some 800 blocks: a compare each and the rock's number [E] |
 | The mean chunk of the main levels | **4 µs** | one in seven holds a piece [C from 13 km of passage per km² a storey] |
 | A column | less than today | no cave sample; the pit walk only under a sinkhole |
@@ -316,8 +328,8 @@ above the main levels, they should be a few percent [E]. Step 5 counts with `exa
 - **Neither waits for the other.** LIGHT's step 7 makes caves dark whatever shape they have; this design reads no light.
 - `land_top` reads `Column::top` (LIGHT §5.1). That is the surface everywhere but under a sinkhole, where it is the ramp's floor: the pit it names already.
 - **Sky light enters a cave at a mouth or a sinkhole and nowhere else.** A closed cave is sky 0 throughout: one value, so its faces merge.
-  LIGHT counted 130 of 308 chunks that need a flood in hills with caves, on made-up land whose caves pierce the ground [M, LIGHT §5.3].
-  With a roof that share falls. Step 5 here counts it on the game's land and hands it to LIGHT's step 7.
+  LIGHT counted 130 of 308 chunks that need a flood in hills with caves [M, LIGHT §5.3]. With a roof over every cave that share should
+  fall [E]. Step 5 here counts it on the game's land and hands it to LIGHT's step 7, whose own first commit wants a cave country to count on.
 - **Coarse light** (LIGHT §5.4) is weakest in a bent cave mouth at a coarse level. The coarse levels draw only sinkholes: straight, at most 24 deep.
 - Cave water is dark and changes no light (LIGHT §9.2, §9.3). No cave piece emits light: there is no lava in a cave.
 - This design leans on `CAVE_FLOOR` staying at 0.08 until the torch exists: the colours of the layers in a wall are how he reads a cave (§5).
@@ -386,13 +398,14 @@ in the ground right at every distance, and the sinkholes need all of it.
 **Frozen for the tests:** the noise rule moves, to the bit, into `worldgen/test_caves.rs` behind the `test-land` feature, beside
 `test_land.rs`, and is what `WorldGen::over_test_land` answers with. `scripts/check-architecture.sh` gets the same rule for it as for the
 old land, with a fixture under `scripts/selftest/`. Why: that land exists so that the pictures guard the drawing and not the land (its own
-header says so). 70 places in the tests build it [R]. Its noise gives hundreds of pits a square kilometre to test the pit machinery on,
-where the game will have one sinkhole. The game is never built with it, so the game has one cave rule (`ARCHITECTURE.md` rule 5).
+header says so). 70 places in the tests build it [R]. Its noise opens a pit in about one column in twenty [C from the 5.4%] to test the
+pit machinery on, where the game will have one sinkhole a square kilometre. The game is never built with it, so the game has one cave rule (`ARCHITECTURE.md` rule 5).
 For new pictures the test land can also be made with the cracks; its `V` is then that land's base height, 24.
 
-**Worlds that exist.** `WORLDGEN_VERSION` goes up by one (the lead gives the number). A save of an older version is set aside untouched
-and a new world starts, as at every change of the land (`set_aside_as`; `a_save_of_worldgen_version_4_is_set_aside_untouched`). There is no
-migration: an old world's edits were made round caves that are gone. Version 6 has not shipped [R: §12.20].
+**Worlds that exist.** `WORLDGEN_VERSION` goes up by one in step 5 and again in step 6 (the lead gives the numbers; a step that lands
+beside another change of the land shares its number). A save of an older version is set aside untouched and a new world starts, as at
+every change of the land (`set_aside_as`; `a_save_of_worldgen_version_4_is_set_aside_untouched`). There is no migration: an old world's
+edits were made round caves that are gone.
 
 **Tests, in three groups.** The first commit of step 5 flips the switch and lists every test that goes red, by group, before any is touched.
 
@@ -479,7 +492,8 @@ a wall is rock at every coarse level. Showing it needs a limit that still nests 
 
 ## 11. Pictures before building
 
-Made by the step named, shown to the owner before the next step starts. No text in a picture. Every set from the ground and from the air.
+Made by the step named, shown to the owner before the next step starts. No text in a picture. Every set from the ground and from the
+air, but for set 1, which is a plan and a section made outside the game.
 
 | Set | Step | What is compared | Views |
 |---|---|---|---|
