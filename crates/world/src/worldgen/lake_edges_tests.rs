@@ -179,10 +179,11 @@ fn look_at(strict: bool, seeds: &[u64]) {
             "{dammed_rays} of {rays} rays stand under a dam"
         );
         assert_eq!(dammed_lakes, 0, "a lake stands behind a dam");
-        // A river over a lobe of a lake's outline at its own level leaves it up to
-        // 12 blocks over the water (measured over 1,052 lakes: 3,067/256).
+        // A line leaves a lake held at the lake's level until its own bed is under it
+        // (`Hydro`'s outlet rule): over 1,052 lakes the worst rise on the way out is 0
+        // with the rule and 3,067/256 (12 blocks) without it.
         assert!(
-            leaving <= 3_200,
+            leaving <= 0,
             "a line leaves a lake {leaving}/256 over its water"
         );
     }

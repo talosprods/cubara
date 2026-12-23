@@ -614,24 +614,9 @@ impl Reach {
     /// **The closed basins' water** (§12.26, the prototype's `kind 4`): a column whose
     /// ground is under the water level of the basin of the nearest node (within the
     /// plane's reach) has water at that level. No floor is shaped: the ground is the
-    /// maps' deepened one. Nearest among the nodes that drain to a basin only (the
-    /// prototype's heaviest of all nodes: at a basin's edge, where the ground is
-    /// over the level, the two agree).
-    ///
-    /// **The lakes' step of the column** (issue #353 part 3, #354 decision 6, the
-    /// prototype's): after the rivers have carved, a column inside a lake's
-    /// outline is the lake's floor ([`hydro::lake_ground`](super::hydro::lake_ground)) with the lake's water over it, or, in a dry
-    /// lake, a bare flat at its height; a column outside it that holds no river's
-    /// water is lifted to the water and 0.3 within [`SHORE_LIFT_REACH`] of the shore
-    /// and never higher than the bank that climbs from the shore at the steepness
-    /// `sv` (the prototype's `h + 0.4 + 1.2 sv d^2 / (d + 8)`), so the shore is a
-    /// bank and not a wall. **The same function for the single column, the tile and
-    /// the coarse levels' columns**; a lake pulls the columns inside its own reach
-    /// only, so the answer is the same whichever area asked for the lake.
-    ///
-    /// The sea beats a lake: no lake is worked out for a plane under the sea (the
-    /// caller). A lake's water top is [`bed_height`] of its level, so a lake less than
-    /// a block over the sea is drawn at the sea (decision 12).
+    /// maps' deepened one. The nearest of **all** the nodes decides, a node that holds
+    /// no water included (it has level minus infinity and the column stays dry): so
+    /// water never crosses a divide to the far side of a node that holds none.
     pub fn pools_step(&self, x: f64, z: f64, r: &mut Raised) {
         let mut best: Option<(f64, f64)> = None;
         for p in &self.pools {
@@ -650,6 +635,20 @@ impl Reach {
         }
     }
 
+    /// **The lakes' step of the column** (issue #353 part 3, #354 decision 6, the
+    /// prototype's): after the rivers have carved, a column inside a lake's
+    /// outline is the lake's floor ([`hydro::lake_ground`](super::hydro::lake_ground)) with the lake's water over it, or, in a dry
+    /// lake, a bare flat at its height; a column outside it that holds no river's
+    /// water is lifted to the water and 0.3 within [`SHORE_LIFT_REACH`] of the shore
+    /// and never higher than the bank that climbs from the shore at the steepness
+    /// `sv` (the prototype's `h + 0.4 + 1.2 sv d^2 / (d + 8)`), so the shore is a
+    /// bank and not a wall. **The same function for the single column, the tile and
+    /// the coarse levels' columns**; a lake pulls the columns inside its own reach
+    /// only, so the answer is the same whichever area asked for the lake.
+    ///
+    /// The sea beats a lake: no lake is worked out for a plane under the sea (the
+    /// caller). A lake's water top is [`bed_height`] of its level, so a lake less than
+    /// a block over the sea is drawn at the sea (decision 12).
     pub fn lakes_step(&self, sv: &mut dyn FnMut() -> f64, x: f64, z: f64, r: &mut Raised) {
         for l in &self.lakes {
             let reach = LAKE_REACH * l.r + LAKE_PAD;
