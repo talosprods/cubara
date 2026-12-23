@@ -2982,6 +2982,7 @@ mod r6 {
         seconds: f32,
     ) -> Vec<SwapResidual> {
         let flight = Flight {
+            hour: None,
             start,
             look,
             speed: FLY_SPEED,

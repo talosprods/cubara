@@ -15,6 +15,8 @@ use crate::wire::ServerMessage;
 pub struct Joined {
     pub seed: u64,
     pub you: PlayerId,
+    /// The server's tick at the join.
+    pub tick: u64,
 }
 
 /// Why a join was refused.
@@ -63,6 +65,7 @@ pub fn accept(
         you,
         blocks: theirs_blocks,
         items: theirs_items,
+        tick,
     } = welcome
     else {
         return Err(JoinError::NotAWelcome);
@@ -87,6 +90,7 @@ pub fn accept(
     Ok(Joined {
         seed: *seed,
         you: *you,
+        tick: *tick,
     })
 }
 
@@ -155,6 +159,7 @@ mod tests {
             you: PlayerId(1),
             blocks,
             items,
+            tick: 9,
         }
     }
 
@@ -168,7 +173,8 @@ mod tests {
             accept(&msg, &b, &i),
             Ok(Joined {
                 seed: 42,
-                you: PlayerId(1)
+                you: PlayerId(1),
+                tick: 9,
             })
         );
     }

@@ -1684,6 +1684,7 @@ mod tests {
         Reload {
             overlap: true,
             flight: Flight {
+                hour: None,
                 // 90 over the ground there, as it was over the land the
                 // flight was made for (#350: a fixed 120 is in rock now).
                 start: [

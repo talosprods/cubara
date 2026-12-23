@@ -12,24 +12,6 @@
 // each run padded to the class's size with zero-area faces: at most 17 draws
 // for the whole far terrain, whatever its size.
 
-// Same `Frame` the other pipelines bind (`render.rs`'s `FrameUniform`): one sun,
-// one fog, one camera.
-struct Frame {
-    view_proj: mat4x4<f32>,
-    eye: vec4<f32>,
-    sun_dir: vec4<f32>,
-    sun_color: vec4<f32>,
-    ambient: vec4<f32>,
-    fog_color: vec4<f32>,
-    fog: vec4<f32>,
-    haze: vec4<f32>,
-    // The render anchor (issue #379): every position in this shader, `eye`
-    // included, is relative to it. A vertex's height is the exception --
-    // absolute, so `vs_main` subtracts `anchor.y` -- and the height haze
-    // wants it back.
-    anchor: vec4<f32>,
-};
-
 // One patch: its lowest corner (relative to the render anchor, issue #379),
 // the width of one quad, and how far the walls on its edge hang below the
 // step they show, all in blocks.
@@ -74,7 +56,6 @@ struct Params {
     tree_open: array<array<vec4<f32>, 5>, 8>,
 };
 
-@group(0) @binding(0) var<uniform> frame: Frame;
 @group(1) @binding(0) var<storage, read> patches: array<Patch>;
 @group(1) @binding(1) var<uniform> params: Params;
 @group(1) @binding(2) var<storage, read> faces: array<Face>;
@@ -352,7 +333,7 @@ fn vs_main(
     // Water is its own colour, open to the sky (`far.rs`'s `face_colour`):
     // with the light and the haze below, what `water.wgsl` gives the voxels'
     // water where its alpha has reached 1, at the join.
-    let colour = select(face_colour(dir, word2, kind) * face_open(word2), params.water_color.rgb, water);
+    let colour = select(face_colour(dir, word2, kind) * face_open(word2), params.water_color.rgb * frame.zenith.w, water);
     out.color = shade(sealed, colour, FACE_NORMALS[dir], tint);
     return out;
 }
@@ -407,30 +388,12 @@ fn tree_tint(p: vec3<f32>, wooded: f32, quad: f32) -> vec4<f32> {
     let sx = select(1u, 0u, east);
     let sz = select(4u, 3u, south);
     // How each seen face is lit (`trees.wgsl`'s light).
-    let lit_top = frame.sun_color.rgb * face_brightness(
-        vec3<f32>(0.0, 1.0, 0.0),
-        frame.sun_dir.xyz,
-        frame.ambient.x,
-        frame.ambient.y,
-        frame.sun_color.w,
-    );
-    let lit_x = frame.sun_color.rgb * face_brightness(
-        vec3<f32>(select(-1.0, 1.0, east), 0.0, 0.0),
-        frame.sun_dir.xyz,
-        frame.ambient.x,
-        frame.ambient.y,
-        frame.sun_color.w,
-    );
-    let lit_z = frame.sun_color.rgb * face_brightness(
-        vec3<f32>(0.0, 0.0, select(-1.0, 1.0, south)),
-        frame.sun_dir.xyz,
-        frame.ambient.x,
-        frame.ambient.y,
-        frame.sun_color.w,
-    );
+    let lit_top = face_light(vec3<f32>(0.0, 1.0, 0.0));
+    let lit_x = face_light(vec3<f32>(select(-1.0, 1.0, east), 0.0, 0.0));
+    let lit_z = face_light(vec3<f32>(0.0, 0.0, select(-1.0, 1.0, south)));
     // How much of a face each way the line of sight sees, per block of
     // ground, over `v.y`: the top's is 1, a side's its projected area (not
-    // a light; that is `face_brightness`'s, above) times its shadow's share
+    // a light; that is `face_light`'s, above) times its shadow's share
     // on the top, below. And how far behind it a tree's side hides the
     // ground, per block of its height: the line of sight's run over its rise.
     let fx = abs(v.x) / v.y;
@@ -504,25 +467,17 @@ fn face_open(word2: u32) -> f32 {
 }
 
 // A face of colour `colour` and normal `n` at `p`: lit as `mesh.wgsl` lights
-// a block face (`face.wgsl`'s `face_brightness`, with the terms `mesh.wgsl`
-// gets as pipeline constants read from the frame here -- both are
-// `Lighting`'s), without texture or ambient occlusion; then `tint` over it
+// a block face (`face.wgsl`'s `face_light`), without texture or ambient
+// occlusion; then `tint` over it
 // (`tree_tint`: the trees on a top not drawn one by one, lit colour and
 // share); then the fog.
 fn shade(p: vec3<f32>, colour: vec3<f32>, n: vec3<f32>, tint: vec4<f32>) -> vec3<f32> {
-    let brightness = face_brightness(
-        n,
-        frame.sun_dir.xyz,
-        frame.ambient.x,
-        frame.ambient.y,
-        frame.sun_color.w,
-    );
-    let lit = mix(colour * frame.sun_color.rgb * brightness, tint.rgb, tint.a);
+    let lit = mix(colour * face_light(n), tint.rgb, tint.a);
 
     let dist = distance(p, frame.eye.xyz);
     let edge = select(0.0, smoothstep(frame.fog.x, frame.fog.y, dist), frame.fog.y > frame.fog.x);
     let fog_amount = max(edge, haze_amount(frame.eye.xyz, p, frame.haze, frame.anchor.y));
-    return mix(lit, frame.fog_color.rgb, fog_amount);
+    return mix(lit, haze_colour(frame.eye.xyz, p), fog_amount);
 }
 
 @fragment

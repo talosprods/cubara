@@ -8,16 +8,20 @@
 //! This function mirrors the WGSL line for line; the tests below run on the
 //! CPU, so the model is pinned with no GPU. The shader sources that include
 //! the WGSL are defined here, once, as consts -- with `morph.wgsl`, the
-//! distance morph's factor, which the terrain and the trees share.
+//! distance morph's factor, which the terrain and the trees share. Every
+//! scene shader starts with `frame.wgsl`, the one declaration of the frame's
+//! uniform, and lights with `face.wgsl`'s `face_light`.
 
-/// What a block face is in both pipelines that draw blocks -- its light and
-/// its crack seal (`face.wgsl`), defined once and prepended to each.
+/// A face's light and a block's crack seal (`face.wgsl`), defined once and
+/// prepended to every scene shader.
 #[cfg(test)]
 pub(crate) const FACE_WGSL: &str = include_str!("shaders/face.wgsl");
 /// `haze.wgsl`, `face.wgsl`, `morph.wgsl` and the packed vertex
 /// (`vertex_decode.wgsl`) prepended to `mesh.wgsl`.
 pub(crate) const MESH_WGSL: &str = concat!(
+    include_str!("shaders/frame.wgsl"),
     include_str!("shaders/haze.wgsl"),
+    include_str!("shaders/sky_colour.wgsl"),
     include_str!("shaders/face.wgsl"),
     include_str!("shaders/morph.wgsl"),
     include_str!("shaders/vertex_decode.wgsl"),
@@ -27,7 +31,9 @@ pub(crate) const MESH_WGSL: &str = concat!(
 /// light and the packed vertex prepended, as they are to `mesh.wgsl` -- one
 /// definition of each, read by both (decision 4).
 pub(crate) const WATER_WGSL: &str = concat!(
+    include_str!("shaders/frame.wgsl"),
     include_str!("shaders/haze.wgsl"),
+    include_str!("shaders/sky_colour.wgsl"),
     include_str!("shaders/face.wgsl"),
     include_str!("shaders/vertex_decode.wgsl"),
     include_str!("shaders/water.wgsl")
@@ -70,7 +76,9 @@ const DISSOLVE_EDITS: [(&str, &str); 5] = [
 /// `haze.wgsl`, `face.wgsl` and the far trees' fade by screen size
 /// (`fade.wgsl`, the tint's, issue #433 item 1) prepended to `far.wgsl`.
 pub(crate) const FAR_WGSL: &str = concat!(
+    include_str!("shaders/frame.wgsl"),
     include_str!("shaders/haze.wgsl"),
+    include_str!("shaders/sky_colour.wgsl"),
     include_str!("shaders/face.wgsl"),
     include_str!("shaders/fade.wgsl"),
     include_str!("shaders/far.wgsl")
@@ -78,20 +86,28 @@ pub(crate) const FAR_WGSL: &str = concat!(
 /// `haze.wgsl`, `face.wgsl` and the fade by screen size (`fade.wgsl`)
 /// prepended to `far_trees.wgsl` (issue #433 item 1).
 pub(crate) const FAR_TREES_WGSL: &str = concat!(
+    include_str!("shaders/frame.wgsl"),
     include_str!("shaders/haze.wgsl"),
+    include_str!("shaders/sky_colour.wgsl"),
     include_str!("shaders/face.wgsl"),
     include_str!("shaders/fade.wgsl"),
     include_str!("shaders/far_trees.wgsl")
 );
 /// `haze.wgsl` prepended to `figure.wgsl`.
 pub(crate) const FIGURE_WGSL: &str = concat!(
+    include_str!("shaders/frame.wgsl"),
     include_str!("shaders/haze.wgsl"),
+    include_str!("shaders/sky_colour.wgsl"),
+    include_str!("shaders/face.wgsl"),
     include_str!("shaders/figure.wgsl")
 );
 /// `haze.wgsl` and `morph.wgsl` prepended to `trees.wgsl` (issue #332, R2;
 /// the morph since #433: a tree rides the ground under it).
 pub(crate) const TREES_WGSL: &str = concat!(
+    include_str!("shaders/frame.wgsl"),
     include_str!("shaders/haze.wgsl"),
+    include_str!("shaders/sky_colour.wgsl"),
+    include_str!("shaders/face.wgsl"),
     include_str!("shaders/morph.wgsl"),
     include_str!("shaders/trees.wgsl")
 );
@@ -100,7 +116,9 @@ pub(crate) const TREES_WGSL: &str = concat!(
 /// cover pass of a node drawn late (issue #423, `crate::late`), lit and
 /// placed as the terrain and the trees are.
 pub(crate) const COVER_WGSL: &str = concat!(
+    include_str!("shaders/frame.wgsl"),
     include_str!("shaders/haze.wgsl"),
+    include_str!("shaders/sky_colour.wgsl"),
     include_str!("shaders/face.wgsl"),
     include_str!("shaders/morph.wgsl"),
     include_str!("shaders/cover.wgsl")

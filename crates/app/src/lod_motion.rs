@@ -1211,6 +1211,7 @@ mod tests {
         let _gpu = crate::gpu_lifecycle::lock();
         let (_, start, look, _) = crate::flight::gate_flight_named("low").expect("a gate flight");
         let flight = |morph: bool| Flight {
+            hour: None,
             start,
             look,
             speed: crate::flight::FLY_SPEED,

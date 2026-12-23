@@ -88,6 +88,7 @@ fn at_offset(c: [i32; 3]) -> ChunkCoord {
 /// The gate's low flight, as `--bench flight` flies it.
 fn low_flight() -> Flight {
     Flight {
+        hour: None,
         start: [
             8.0 + 16.0 * OFFSET[0] as f32,
             120.0 + 16.0 * OFFSET[1] as f32,

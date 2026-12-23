@@ -20,6 +20,7 @@ mod arena_capacity;
 mod bench;
 mod caps;
 mod capture;
+mod day;
 #[cfg(test)]
 mod far_census;
 #[cfg(test)]
@@ -166,6 +167,11 @@ struct App {
     /// `--bench walk --window`: the recorder and the walk script, inside this
     /// same loop (Rule 5: no second game loop).
     bench: Option<WindowBench>,
+    /// The hour the frames are lit by (`--time`, `--day-seconds`); `None`
+    /// only for a measuring window without either.
+    hour: Option<day::Hour>,
+    /// `--sky-gradient`.
+    sky_gradient: bool,
     /// `--no-tune`: never start the start-up `--bench tune` child.
     no_tune: bool,
     /// The far terrain's quads this many times as wide on screen as its
@@ -1128,6 +1134,12 @@ impl ApplicationHandler for App {
                     self.far.as_ref().map_or(0.0, |far| far.drawn_to()),
                     std::time::Duration::from_secs_f32(dt.max(0.0)),
                 );
+                // The hour, from the server's clock: into the frame's uniform,
+                // no pipeline built.
+                if let Some(hour) = self.hour {
+                    renderer.set_sky_gradient(self.sky_gradient);
+                    renderer.set_hour(hour.share(self.game.clock_ticks()));
+                }
                 // Whether the eye is under water, and where the water has to
                 // be opaque by (issue #341): the world's and the rings' to say.
                 renderer.set_water_view(streaming.water_view(
@@ -1376,6 +1388,40 @@ fn main() {
     let no_morph = args.iter().any(|a| a == "--no-morph");
     let transition = transition_of(&args);
     let swap_fade = swap_fade_of(&args);
+    // `--time T` (0..1, 0 = midnight, or HH:MM): the clock stopped there, in
+    // the window, `--screenshot` and `--bench`. Without it screenshots and
+    // benchmarks draw `Lighting::default()`. `--day-seconds N`: how long a
+    // day takes in the window (120 shows a whole one in two minutes).
+    // Refused rather than defaulted, like `--size`.
+    let time_flag = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .map(|i| args.get(i + 1).map(String::as_str).unwrap_or(""))
+    };
+    // `--sky-gradient on|off`: the sky from the haze's colour at the horizon
+    // to a deeper one overhead, or the one colour, wherever there is an hour.
+    let sky_gradient = time_flag("--sky-gradient").map_or(cubara_render::sky::GRADIENT, |text| {
+        day::parse_on_off(text).unwrap_or_else(|| {
+            eprintln!("--sky-gradient needs on or off");
+            std::process::exit(2);
+        })
+    });
+    let hour = time_flag("--time").map(|text| {
+        let share = day::parse_time(text).unwrap_or_else(|| {
+            eprintln!("--time needs a share of the day (0 to under 1) or HH:MM, e.g. 19:30");
+            std::process::exit(2);
+        });
+        day::Moment {
+            share,
+            gradient: sky_gradient,
+        }
+    });
+    let day_seconds = time_flag("--day-seconds").map(|text| {
+        day::parse_day_seconds(text).unwrap_or_else(|| {
+            eprintln!("--day-seconds needs a number of seconds above 0, e.g. 120");
+            std::process::exit(2);
+        })
+    });
     // `--ring-schedule 0:10,1:18,2:32,3:64`: the voxel rings' radii, for the
     // window, a benchmark or a flight (issue #492). The game's without the
     // flag; refused rather than defaulted, like `--size`.
@@ -1587,6 +1633,7 @@ fn main() {
                     (far_quad_scale, far_trees),
                     rings,
                     &eyes,
+                    hour,
                 );
                 let (_, line) = bench::gate_line(&tries, 1000.0);
                 log::info!("{line} | {}", bench::eyes_line(&eyes));
@@ -1641,7 +1688,7 @@ fn main() {
                     .unwrap_or(30.0);
                 let fps = flag("--fps").and_then(|t| t.parse().ok()).unwrap_or(60);
                 let fly = args.iter().any(|a| a == "--fly");
-                match flight::walk(seconds, size, fps, fly) {
+                match flight::walk(seconds, size, fps, fly, hour) {
                     Some(report) => {
                         log::info!("{}", report.cold_start.line());
                         log::info!("{}", report.line());
@@ -1674,6 +1721,7 @@ fn main() {
                 });
                 let reload = reload::Reload {
                     flight: flight::Flight {
+                        hour,
                         start: eye.unwrap_or_else(|| {
                             flight::gate_flight_named("low").expect("a gate flight").1
                         }),
@@ -1739,6 +1787,7 @@ fn main() {
                     })
                 });
                 let flight = flight::Flight {
+                    hour,
                     start: eye.unwrap_or(start),
                     look,
                     speed: number("--speed", flight::FLY_SPEED),
@@ -1819,6 +1868,8 @@ fn main() {
                     // rings, whatever `--ring-schedule` says.
                     ring_schedule::Rings::GAME,
                     &bench::GATE_EYES,
+                    // What is written to the settings is chosen as ever.
+                    None,
                 );
                 let far = bench::best_quality(&tries, target_fps as f64)
                     .unwrap_or(far_streaming::FarQuality::Off);
@@ -1869,6 +1920,7 @@ fn main() {
                 far_quad_scale,
                 far_trees,
                 rings,
+                hour,
             },
             overlay,
             gpu_timing,
@@ -1960,7 +2012,7 @@ fn main() {
         // --menu "line one\nline two"`, `\n` unescaped since a shell arg
         // can't carry a real newline).
         let menu = value("--menu").map(|m| m.replace("\\n", "\n"));
-        screenshot::run(path, view, menu, &paths);
+        screenshot::run(path, view, menu, &paths, hour);
         return;
     }
 
@@ -1996,6 +2048,8 @@ fn main() {
         present,
         frame_latency,
         pace: args.iter().any(|a| a == "--pace").then(Pace::new),
+        sky_gradient,
+        hour: day::Hour::of_flags(hour.map(|m| m.share), day_seconds, window_walk),
         ..App::default()
     };
     event_loop.run_app(&mut app).expect("run app");

@@ -58,6 +58,11 @@ cargo run --release -- --screenshot world.png
 # ...seen by a player standing on block column X,Z, at the game's render distance
 cargo run --release -- --screenshot stand.png --stand 120,-40 --look 1,-0.1,0 --size 2560x1440
 
+# The hour: a whole day in two minutes, or the clock stopped (0..1, 0 = midnight,
+# or HH:MM) in the window, --screenshot or --bench
+cargo run --release -- --day-seconds 120
+cargo run --release -- --screenshot dusk.png --stand 120,-40 --time 19:30 --sky-gradient on
+
 # Print GPU adapter capabilities (feature support for GPU-driven rendering)
 cargo run --release -- --caps
 

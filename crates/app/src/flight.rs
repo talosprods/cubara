@@ -663,6 +663,8 @@ pub(crate) const TOLERANCE: u8 = 40;
 /// What to fly.
 #[derive(Clone, Debug)]
 pub struct Flight {
+    /// `--time`: the hour flown in, or `None` for `Lighting::default()`.
+    pub hour: Option<crate::day::Moment>,
     pub start: [f32; 3],
     /// The direction flown, which is also the one looked in.
     pub look: [f32; 3],
@@ -1764,7 +1766,13 @@ impl WalkScript {
 /// With `fly`, F4 first: the same loop with the player spectating, flying
 /// forward through everything at free-fly speed -- the streaming under load,
 /// with the simulation still ticking.
-pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkReport> {
+pub fn walk(
+    seconds: f32,
+    size: (u32, u32),
+    fps: u32,
+    fly: bool,
+    hour: Option<crate::day::Moment>,
+) -> Option<WalkReport> {
     use crate::game::{load_item_registry, load_recipe_book, Game};
     let mut game = Game::new();
     let (mut renderer, assets) = Renderer::offscreen(
@@ -1781,6 +1789,9 @@ pub fn walk(seconds: f32, size: (u32, u32), fps: u32, fly: bool) -> Option<WalkR
         cubara_render::Transition::Morph,
     );
     renderer.set_swap_fade(cubara_render::FADE);
+    if let Some(moment) = hour {
+        moment.set(&mut renderer);
+    }
     let layers = assets.layers;
     let registry = Arc::new(assets.registry);
     let items = load_item_registry();
@@ -1981,6 +1992,9 @@ impl Streamed {
         );
         renderer.set_transition(flight.transition);
         renderer.set_swap_fade(flight.swap_fade);
+        if let Some(moment) = flight.hour {
+            moment.set(&mut renderer);
+        }
         let layers = assets.layers;
         let registry = Arc::new(assets.registry);
         let nodes = NodeStreaming::new(
@@ -3649,6 +3663,7 @@ mod tests {
 
     fn flight() -> Flight {
         Flight {
+            hour: None,
             start: [0.0, 100.0, 0.0],
             look: [3.0, 0.0, 4.0],
             speed: 10.0,
@@ -3742,6 +3757,7 @@ mod tests {
         let (_, start, look, seconds) = gate_flight_named(name)
             .unwrap_or_else(|| panic!("no flight {name:?}: low, high, down, peak or canyon"));
         Flight {
+            hour: None,
             start,
             look,
             speed: FLY_SPEED,
@@ -4457,6 +4473,7 @@ mod tests {
         let _ = env_logger::builder().is_test(true).try_init();
         let (_, start, look, _) = gate_flight_named("low").expect("a gate flight");
         let flight = Flight {
+            hour: None,
             start,
             look,
             speed: FLY_SPEED,
