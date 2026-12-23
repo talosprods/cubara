@@ -89,7 +89,7 @@ The two agreed on 491,520 blocks in 120 chunks [M]. **A calm cell** (all eight `
 
 ### 1.4 The clusters
 
-One candidate per cell of 16 x 16 x 16, from `h3(720, cell)`: kept 160 times in 256, a place in the cell, a size factor of 0.75 to 1.25. It takes the bed at its place. If that rock has no ore, or the place is not under the ground, there is none.
+One candidate per cell of 16 x 16 x 16, from `h3(720, cell)`: kept by the share of §5, a place in the cell, a size factor of 0.75 to 1.25. It takes the bed at its place. If that rock has no ore, or the place is not under the ground, there is none.
 A block is ore if it is **in the same bed** and
 
 `(dx² + dy² + dz² + ds²) * (224 + h3(721, x, y, z) mod 64)/256 <= r²`
@@ -226,13 +226,17 @@ With `d` the distance to the open in blocks, at most 512:
 
 It grows fastest at the surface and slower with distance, and is level at 512 without a corner.
 
+**How many are kept falls with the distance**: `KEEP(d) = 256 - 96 * min(d, 256) / 256` of 256 candidates. All of them at the surface, 5 of 8 from 256 blocks in. The start so has more clusters, still small, and the deep is
+what it was at 5 of 8 everywhere. A candidate under 160 is always kept, so the others only add to those.
+
 | Blocks in | 4 | 30 | 60 | 128 | 256 | 500 | 1,000 |
 |---|---|---|---|---|---|---|---|
 | Radius [C] | 1.3 | 1.6 | 1.9 | 2.4 | 3.3 | 3.9 | 3.9 |
 | Cluster, mean blocks [M] | 6 | 10 | 16 | 34 | 82 | 146 | 146 |
 | Cluster, median / p90 [M] | 5 / 13 | 9 / 19 | 15 / 28 | 29 / 64 | 68 / 154 | 127 / 270 | 126 / 269 |
-| Ore in its own rock [M] | 0.07% | 0.16% | 0.25% | 0.54% | 1.25% | 2.22% | 2.15% |
-| Any ore in all rock [M] | 0.05% | 0.11% | 0.18% | 0.39% | 0.90% | 1.58% | 1.51% |
+| Kept of 256 [C] | 254 | 244 | 233 | 208 | 160 | 160 | 160 |
+| Ore in its own rock [M] | 0.11% | 0.24% | 0.35% | 0.71% | 1.25% | 2.22% | 2.15% |
+| Any ore in all rock [M] | 0.08% | 0.17% | 0.25% | 0.51% | 0.90% | 1.58% | 1.51% |
 
 Today's iron is about 1% of all stone below y 40 [R].
 
@@ -241,18 +245,18 @@ Following is measured: 418 beds with ore, walked from the surface, always down a
 
 | Stretch, blocks deep | Follow one bed: its own ore [M] | Shaft: any ore [C] | Shaft: iron only [C] | Shaft: gold only [C] |
 |---|---|---|---|---|
-| 0 to 60 | 0.3 | 0.6 | 0.1 | 0.07 |
-| 60 to 128 | 0.8 | 1.5 | 0.3 | 0.2 |
-| 128 to 256 | 2.0 | 3.4 | 0.8 | 0.4 |
+| 0 to 60 | 0.5 | 0.9 | 0.2 | 0.1 |
+| 60 to 128 | 1.1 | 2.0 | 0.4 | 0.2 |
+| 128 to 256 | 2.3 | 3.7 | 0.8 | 0.4 |
 | 256 to 400 | 4.8 | 6 | 1.4 | 0.7 |
 | 400 to 600 | 6.0 | 8 | 1.9 | 0.9 |
 
 - **Following a layer is the way to one ore**: about 3 times as much iron as a shaft, 4 to 7 times as much gold.
 - **A shaft gives more ore of any kind.** It passes every rock and goes twice as fast. That is a fact of layers with an ore each, not of these numbers.
-- **A shaft is luck for one ore.** Of 120 shafts of 702 blocks, 64 met iron, 67 coal, 42 gold, 34 diamond, 17 emerald [M]. 61 met any ore within 250 blocks [M].
+- **A shaft is luck for one ore.** Of 120 shafts of 702 blocks, 69 met iron, 69 coal, 43 gold, 36 diamond, 17 emerald [M]. 75 met any ore within 250 blocks [M].
 - **A bed goes on long enough**: half of them were still there after 700 blocks of following, one in ten ended within 150 [M].
-- **The start is thin.** The first minutes down a bed give an ore block about every three minutes. A canyon's wall, a cave or a bare slope is the better start. The lever is the 160 in 256:
-  all candidates kept gives about 1.6 times as much everywhere (0.5, 1.2, 3.2 and 7.0 a minute in the first four rows) [M]. §9 lists it as the first thing to feel in play.
+- **The start is modest.** The first minutes down a bed give an ore block about every two minutes, and a cluster is 5 to 15 blocks. A canyon's wall, a cave or a bare slope is the better start. With 5 of 8 kept at every depth it was
+  every three minutes, which was judged too thin. `the_start_holds_more_clusters_than_the_deep` holds the share: of 20,000 candidates at 4, 128 and 256 or more blocks in, the kept are within 2% of 254, 208 and 160 in 256.
 
 ## 6. Worlds that exist
 
@@ -343,7 +347,7 @@ Every PR: the tests are seen red with the mistake named here, and the PR says so
 | How many small lenses | One per 60 blocks of bed, 6 to 32 thick. The same look as he chose, now that bands add edges | One per 40: busier. None: calm, 14% of beds end instead of a third | `LENS_EVERY` |
 | How common each ore's rock is | Of 26: iron 4, coal 4, copper 3, gold 2, power 2, diamond 2, emerald 1, no ore 8 | Diamond 1; no empty rock at all | `cards` in `ROCKS` |
 | How fast clusters grow | From about 6 blocks at the surface to about 146, level at 512 | Level at 768: 12, 22 and 49 blocks at 60, 128 and 256 instead of 16, 34 and 82 | `layers/clusters.rs` |
-| How many clusters | One per 16-block cell, 5 of 8 kept, the same at every depth | All kept: 1.6 times as much ore; an easier start and a richer deep | `KEEP` |
+| How many clusters | One per 16-block cell; all kept at the surface, falling in a straight line to 5 of 8 from 256 blocks in | 5 of 8 everywhere: an ore block every three minutes at the start; all everywhere: a deep 1.6 times as rich | `KEEP` |
 | Bright or calmer | Bright | Calmer by 35%: more like stone, rocks harder to tell apart | `srgb` in `ROCKS` |
 | The colour of the power ore's rock | Redder than the canyons have it now | As it is: too like the brown rock without ore | `srgb` of `rock_3` |
 | How near a canyon the winding starts | 24 blocks behind the wall, whole at 624 | At once: beds break off at the wall. 1,200: straight rock for longer | `SHUT`, `FADE` |
@@ -360,7 +364,7 @@ Every PR: the tests are seen red with the mistake named here, and the PR says so
 
 **Weakest**, the worst first:
 
-1. **The start may be too poor.** An ore block about every three minutes down a bed near the surface, against 1% iron in all stone today. The numbers are measured; whether it is fun is not. One constant (`KEEP`) mends it.
+1. **Whether the start is fun.** An ore block about every two minutes down a bed near the surface, against 1% iron in all stone today. The numbers are measured; the play is not. `KEEP` and the radius at the surface are the two constants for it.
 2. **A shaft beats a layer for "any ore".** The owner wants players to follow layers. The reward for that is choice, and coloured rock that shows the way. If play shows that everyone digs straight down, cluster size could count distance *along* the bed only. That is another rule, not another number.
 3. **Levels 1 to 3 and the far fade are estimates.** Nothing of §3 was drawn. Winding beds are thinner than far quads, and 300 and 1,200 blocks are guesses.
 4. **The cost was measured outside the game**, on flat land, without the ground heights, caves or storage. The comparison with the iron noise is of the same kind on both sides, but the noise was copied by hand.
