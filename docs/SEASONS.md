@@ -8,9 +8,9 @@ It stands on the climate (`PHASE3_ARCHITECTURE.md` §12.16, as `BIOMES.md` §4 c
 height, zones half as large) and on `LIGHT.md`, whose step 2 is the calendar (#367) and whose step 4 frees bits in the vertex. §11 says how this meets the
 designs made beside it, §14.3 what it changes in the issues.
 
-**Labels on numbers.** [R] from this repository or from a design beside this one, with the place. [C] calculated, from such numbers or with a small sum
-over the climate's own tables and noise (16,000 random places, their heights and coasts drawn at random: good for shares, not for a pin). [E] estimated:
-nobody has measured it. "The M3" is the Apple M3 laptop, the machine with the least room.
+**Labels on numbers.** [R] from this repository or from a design beside this one, with the place. [C] calculated, from such numbers or with a small sum:
+the climate's own noise and tables, the land's own coasts, heights from a rough copy of the maps (28,000 places, 1,600 starts; good for shares, not for a
+pin). [E] estimated: nobody has measured it. "The M3" is the Apple M3 laptop, the machine with the least room.
 A **day** is a day of the game: 50 minutes. A season is 4 days, a year 16, or 13 hours and 20 minutes of play.
 
 ## 1. What the owner said
@@ -30,41 +30,42 @@ A **day** is a day of the game: 50 minutes. A season is 4 days, a year 16, or 13
 
 ### 2.1 One year in one valley
 
-The middle one of all places where a world may start: 30 °C at midsummer, 0 °C at midwinter [C].
+The middle one of all places where a world will start (§11.1): 19 °C at midsummer, 0 °C at midwinter, 100 blocks above the sea [C].
 
 | When | What he sees |
 |---|---|
-| Spring, day 1 | The snow has just gone from the valley. The trees get their leaves back, one a little before the next. On the mountains the white edge stands 150 blocks up |
-| Spring, day 2 to 4 | The edge climbs: 480 blocks, 850, 1,230. On day 3 a new world begins |
-| Summer | Green everywhere. Above some 1,800 blocks the tops stay white all year |
-| Autumn, day 1 to 2 | The leaves turn, each tree its own colour: yellow, orange, red, brown. The white comes down again |
-| Autumn, day 3 | The wood in full colour |
-| Autumn, day 4 | The leaves fall. The grass turns to straw. Snow from 300 blocks up |
-| Winter, day 1 | Snow in the valley, on the grass, the roofs and the bare branches. It fills in over about a quarter of an hour, spot by spot. A quarter of an hour later the lake carries him |
-| Winter, day 2 to 3 | White, up to the horizon. Lakes and rivers are roads |
-| Winter, day 4 | It thaws. Open water between the ice is the sign to get off; then the ground comes through |
+| Spring, day 1 | The last snow goes from the valley. The trees are still bare. The white edge stands just above him |
+| Spring, day 2 | The trees get their leaves back, one a little before the next, and the grass turns green. The edge climbs to 540 blocks above the sea |
+| Spring, day 3 and 4 | All green; **here a new world begins**. The edge climbs on, to 1,000 |
+| Summer | Green everywhere. Above some 1,200 blocks the tops stay white all year |
+| Autumn, day 1 | The first trees turn, each its own colour: yellow, orange, red, brown. The white comes down again |
+| Autumn, day 2 and 3 | The wood in full colour; on day 3 the leaves fall. Snow from 540 blocks up, then from 300 |
+| Autumn, day 4 | Bare trees. The grass turns to straw. Towards the end of the day the first snow reaches the valley |
+| Winter, day 1 | Snow on the grass, the roofs and the bare branches: it filled in over about a quarter of an hour, spot by spot. A quarter of an hour later the lake carries him |
+| Winter, day 2 and 3 | White, up to the horizon. Lakes and rivers are roads |
+| Winter, day 4 | Late in the day open water shows between the ice: the sign to get off. The snow stays until the first morning of spring |
 
-**Higher up winter is longer.** 300 blocks above the valley the snow lies for 5.3 days and the lakes carry for 4.9; at 700 blocks 7.5 and 7.2; at the last trees,
-1,370 blocks above the sea, 11 and 10. All of it is the same from his feet to the horizon: the snow line on a range 40 km away stands where his own slope says it is.
+**Higher up winter is longer.** In the valley the snow lies for 4.2 days and the lake carries for 3.5; 300 blocks above it 7 and 6.4; at the last trees, 730 blocks
+above the sea, 9.5 and 9. All of it is the same from his feet to the horizon: the snow line on a range 40 km away stands where his own slope says it is.
 
 ### 2.2 Every kind of land
 
-The middle place of each, in an ordinary winter, in days of the 16 [C]. "Carries": lakes and rivers bear him.
+In an ordinary winter, in days of the 16 [C]. "55%, 5" means: in 55 of 100 places of that land, and there for 5 days (the middle of them).
 
-| Land (`BIOMES.md` §6) | Midwinter, midsummer | Snow | Bare trees | Carries | What stands out |
-|---|---|--:|---|--:|---|
-| Giant forest | 0, 28 °C | 3.4 | 5.5 | 2.8 | Four clear seasons. Oaks and birches turn and stand bare, the giants between them stay green |
-| Grassland | -3, 31 | 4.4 | 6 | 4 | Green, straw, white |
-| Steppe | -14, 26 | 4.8 | | 7 | The hardest swing. A fifth of it is too dry for snow and stays straw |
-| Taiga | -16, 19 | 8.5 | 9.5, the birches | 8.2 | Half the year white, the spruces green. For 6 days the sea carries too |
-| Tundra | -20, 2 | 16 | | 16 | White. Half of it comes clear for a few days at midsummer: yellow grass and gravel |
-| Alpine meadow | -20, 9 | 11 | | 11 | Green for three or four days at midsummer |
-| Savanna | 16, 31 | 0 | 0 | 0 | The dry grass turns green in the wet half of the year, for six days |
-| Desert | 10, 33 | 0 | 0 | 0 | Once in a long while it lies there white (§6) |
-| Rainforest | 17, 30 | 0 | 0 | 0 | Its seasons are not seen |
+| Land (`BIOMES.md` §7.1) | Midwinter, midsummer | Snow | Bare trees | Lakes and rivers carry | What stands out |
+|---|---|---|---|---|---|
+| Giant forest | 2, 24 °C | 55%, 5 | 71%, 6 | 50%, 4.6 | Oaks and birches turn and stand bare, the giants between them stay green |
+| Grassland | -1, 27 | 67%, 5 | 86%, 6 | 67%, 4.7 | Green, straw, white |
+| Steppe | -14, 22 | 64%, 6 | | 97%, 7.4 | The hardest swing. A third of it is too dry for snow and stays yellow |
+| Taiga | -16, 15 | all, 9 | the birches, 10 | all, 8.4 | Half the year white, the spruces green. For 6 days the sea carries too |
+| Tundra | -21, 1 | all | | all | Over half of it is white all year; the rest shows its yellow grass for some four days |
+| Alpine meadow | -25, 6 | 90%, 12 | | all, 12 | Green for three or four days at midsummer |
+| Savanna | 16, 30 | | | | The dry grass turns green in the wet half of the year, for six days |
+| Desert | 9, 31 | 2%, 1 | | 24%, 3.5 | Once in a long while it lies there white (§6) |
+| Rainforest | 18, 28 | 1% | | | Its seasons are not seen |
 
-A swamp goes with the forest round it. On a mild coast (9 and 21 °C) an ordinary winter brings no snow and no bare trees.
-Of all land 59% is white at midwinter and 4% at midsummer. Of the places where a world may start 61% is white and on 55% the water carries; on 23% the trees stay green [C].
+A swamp goes with the forest round it. On a mild coast (9 and 21 °C) an ordinary winter brings no snow and no bare trees. Of all land 57% is white at midwinter
+and 7% at midsummer [C], as `BIOMES.md` §6.4 has it.
 
 ### 2.3 What he notices in play
 
@@ -83,8 +84,8 @@ Of all land 59% is white at midwinter and 4% at midsummer. Of the places where a
 | What is a season? | A temperature: the climate of the place, less for height, plus the time of the year. Everything seen follows from it (§4) | The snow line then follows height by itself, near and far, in every climate |
 | Derived or stored? | Derived. No snow block, no ice block, nothing saved. Stored are only what a player did: a hole in the ice, a sapling, a leaf that is about to fall (§4.6) | A view of 262 km holds 216,000,000,000 columns [C]. Nobody can store snow for those, and near and far must be the same |
 | How does the world change? | **The vertex stage works the season out, each frame, from one small map of the climate and one date.** No mesh, no far tile and no block is ever made again for it (§5) | Meshing everything again costs as much as loading the world, 8 to 15 seconds of the whole machine [R], and shows as patches jumping to white |
-| How does nothing pop? | One picture turns into the next texel by texel, each texel fading in for about a minute, a whole change taking a quarter of an hour (§5.4) | A change at each 64th of a year, as #370 has it, turns a band of 97 blocks of height white in one frame [C] |
-| What does it cost on the days in between? | Nothing. Where nothing is changing within reach, no map is read (§5.4) | About 40% of the year round the middle start [C] |
+| How does nothing pop? | One picture turns into the next texel by texel, each texel fading in for about a minute, a whole change taking a quarter of an hour (§5.4) | A change at each 64th of a year, as #370 has it, turns a band of 64 blocks of height white in one frame, and of 120 far inland [C] |
+| What does it cost on the days in between? | Nothing. Where nothing is changing within reach, no map is read (§5.4) | Some 30% of the year round the middle start [C] |
 | Years that differ? | One number a winter and a region: how strong this winter is. It is colder and wetter, or milder (§6) | One number gives both of the owner's wishes: how much snow, and snow in the desert once in some fourteen years [C] |
 | Ice? | The water that is there, solid while the place is cold enough, and drawn closed a little later than it carries (§4.5) | What looks closed, carries. Always |
 | Growth? | One moment, worked out when the sapling is planted, in a list of the world that does not care where anybody is (§8) | No chunk has to be loaded, nothing has to be caught up |
@@ -114,9 +115,9 @@ T = t_at(y) + amp * cos        centi-degrees; `t_at` is the climate's own: LAPSE
 W = wet + wet_amp * cos        per-mille
 ```
 
-The winter's number of §6 comes on top. At the middle start's swing of 15 degrees `T` moves at most 0.12 °C a minute: the snow line climbs or falls at
-most 8 blocks a minute. On a plain, where the climate changes 0.05 centi-degrees a block, the edge of the snow is 1,900 blocks wide and comes on at
-4 blocks a second, a little slower than he walks [C].
+The winter's number of §6 comes on top. At the middle start's swing of 10 degrees `T` moves at most 0.08 °C a minute: the snow line climbs or falls at most
+5 blocks a minute, far inland 9. On a plain the cold of winter changes 0.07 centi-degrees a block: there the edge of the snow is 1,400 blocks wide and comes on at
+less than 2 blocks a second, slower than he walks [C].
 
 ### 4.3 What each temperature does
 
@@ -140,13 +141,13 @@ most 8 blocks a minute. On a plain, where the climate changes 0.05 centi-degrees
 
 ### 4.4 Where snow lies
 
-- **On the top of the highest block of a column**, not counting leaves, and never below the land as it was made. So: on the ground, on roofs
-  and walls, on ledges of a canyon, on the ground under a tree. Not on a floor inside a house, not in a cave, not in a hole somebody dug.
+- **On the top of the highest block of a column**, not counting leaves, and never below the land as it was made (in a natural open pit: its floor). So: on the
+  ground, on roofs and walls, on ledges of a canyon, on the ground under a tree. Not on a floor inside a house, not in a cave, not in a hole somebody dug.
 - **On the highest leaves of a tree too.** Snow falls through leaves: the crown is white and the ground under it as well.
 - **On the side of that top block, a white rim**, for blocks whose file names a picture for it: ground with soil under it, and leaves. Rock and
   planks keep clean sides, so a mountain in winter is white ledges on dark rock.
-- **Not where it is too dry.** Snow needs a humidity of 250, and less the colder it is: from -2 °C the need falls, and at -12 °C it is nothing. So a
-  steppe with its hard winter lies white (80% of it) and a desert does not. With one need for both, only 13% of the steppe would be white [C].
+- **Not where it is too dry.** Snow needs a humidity of 250, and less the colder it is: from 0 °C the need falls, and at -10 °C it is nothing. So a
+  steppe with its hard winter lies white (two thirds of it) and a desert does not. With one need for both, only 6% of the steppe would be white [C].
 - **Not next to a lamp**: a block with a lamp's light of 11 or more stays clear, as in the classic game.
 
 ### 4.5 Ice
@@ -157,7 +158,7 @@ blocks), and `T` at its height is under the number of §4.3 for its kind, sea or
 
 - `World::ice_at(pos, &now) -> bool` is the one question. It asks the climate only for a cell of water with air above it.
 - **The picture is a little stricter than the rule.** It is closed at 1.7 °C and carries from 2 °C. The shader and the simulation differ by at most
-  0.04 °C (§5.2). So ice that looks closed always carries, and in a thaw the gaps show for two to five minutes before it stops.
+  0.04 °C (§5.2). So ice that looks closed always carries, and in a thaw the gaps show for two to six minutes before it stops.
 - Closed ice is drawn level with the top of its block, where his feet are. A lake lies two sixteenths lower, a river anywhere in its block; the surface
   rises as it closes.
 - To flowing water a frozen source is still a source: a brook goes on under a closed lake, and a fall stays open.
@@ -198,9 +199,9 @@ One texture of 128 x 128 texels and two layers, four half floats a texel: `t_sl`
 | far | 4,096 blocks: exactly the steps of the rain shadow, so every height is read once | 262 km, the whole view | the far land and its trees |
 
 - **It agrees with the simulation.** The near layer holds the same points as `ClimateView` and mixes them the same way. What differs is rounding: at
-  most 0.04 °C [C]. A row of a vertex shader and a tick of the server can so never disagree about ice that looks closed (§4.5).
-- Between 14 and 16 km a vertex mixes the two layers. They differ by 0.1 °C there, 0.5 in one place of twenty [C]: 7 and 33 blocks of height, and no line.
-- **Who fills it:** `crates/app/src/season_map.rs`, on a worker. 32,768 points at 1.5 us [R §12.16] are 50 ms, at the start and once a year. Walking on moves
+  most 0.04 °C [C]. So the picture and a tick of the server never disagree about ice that looks closed (§4.5).
+- Between 14 and 16 km a vertex mixes the two layers. They differ by 0.3 °C there, 0.9 in one place of twenty [C]: 17 and 60 blocks of height, spread over two kilometres, and no line.
+- **Who fills it:** `crates/app/src/season_map.rs`, on a worker. 32,768 points at 1.5 µs [R §12.16] are 50 ms, at the start and once a year. Walking on moves
   it a row at a time, wrapped round: 128 points, 0.2 ms of a worker, every 256 blocks [C].
 - Both layers need only the map regions of level 0, which are 1,049 km wide and are made before the first chunk [R §12.16]. So the map is there
   before the first picture, and no picture is ever shown without its season.
@@ -212,8 +213,8 @@ Four of the nine free bits, and both fields are in the mesher's merge key:
 
 | Bits | Set for | By |
 |---|---|---|
-| `snow:1` | the top face of §4.4, and that block's sides where its file names a snowed side | the mesher; at levels 1 to 3 where `coarse_sky` is 15 (`LIGHT.md` §5.4) |
-| `tree:3` | the faces of leaves: which of the 8 moments | the mesher, from the tree's square, also where the square stands up as one block (`BIOMES.md` §8.3). A leaf that is an edit: 0, so a wood he planted turns together |
+| `snow:1` | the top face of §4.4, and that block's sides where its file names a snowed side | the mesher, by the walk of `LIGHT.md` §5.1, going on down through leaves; at levels 1 to 3 where `coarse_sky` is 15 (its §5.4) |
+| `tree:3` | the faces of leaves: which of the 8 moments | the mesher, from the tree's square of 8 x 8 (`BIOMES.md` §8.1; until that is built its chunk column), also where the square stands up as one block. A leaf that is an edit: 0, so a wood he planted turns together |
 
 A water vertex needs two of its three last bits (word 2, 29 and 30, `WATER_FLOW.md` §7.3): never freezes, sea, other water.
 
@@ -266,15 +267,9 @@ if cover > 0.0 {                                                        // most 
 - **At full cover the vertex stage hands over the next picture as the only one.** So deep winter costs what summer costs: one sample a pixel.
 - Both triangles of a quad begin at the same corner, so the flat value is one for the whole quad. The bands come from `SEASONS`, in the uniform.
 
-**Three states for the voxels.** Twice a second the CPU looks at the climate over the voxels' box and its heights:
-
-| State | When | What a vertex does |
-|---|---|---|
-| Green | nothing has begun anywhere in the box | nothing at all: one test |
-| At rest | no band of §4.3 is crossed anywhere in the box | the season from one climate, in the uniform. No map is read |
-| Changing | something is on its way | one read of the map, then the same sum |
-
-Going from one state to the next shows nothing: at the moment it happens all three give the same picture.
+**Three states for the voxels.** Twice a second the CPU looks at the climate over the voxels' box and its heights. **Green**: nothing has begun anywhere in the box, and a vertex does one test and
+no more. **At rest**: no band of §4.3 is crossed anywhere in it, and the season comes from one climate in the uniform, no map is read. **Changing**: one read of the map, then the same sum. Going from one
+state to the next shows nothing: at the moment it happens all three give the same picture.
 
 ### 5.5 Far land, trees, water: the same function
 
@@ -296,7 +291,7 @@ Going from one state to the next shows nothing: at the moment it happens all thr
 |---|---|
 | Snow and ice as blocks, set by the tick | 80,000 columns round one player, some 1 MB of edits a winter for each place he visits [E], and none of it where he looks: the coarse levels never see edits. Mods for the classic game that do this are known to lag (#371) |
 | Mesh again at each 64th of a year | 8 to 15 s of the whole machine every 12.5 minutes, and nodes turning white one by one |
-| When-it-turns windows in the vertex (#370, #371) | 13 bits where 9 are free. All of it meshed again every year, because the winters differ. And a window has steps: 97 blocks of height turn in one frame |
+| When-it-turns windows in the vertex (#370, #371) | 13 bits where 9 are free. All of it meshed again every year, because the winters differ. And a window has steps: 64 blocks of height turn in one frame |
 | Working it out per pixel | the pixel stage may not read a uniform: that cost the M3 a third of its frames before [R `BENCHMARKS.md` ⁶⁰] |
 | Leaves drawn as nothing in winter (#371) | the blocks are still there. He would bump into air, and the trunk has no faces inside the crown |
 
@@ -307,12 +302,12 @@ Going from one state to the next shows nothing: at the moment it happens all thr
 pub fn winter(seed: u64, x: i32, z: i32, winter: i32) -> i32;     // points 131,072 blocks apart, smooth between them; shaped as v * |v|
 ```
 
-A strong winter is **colder and wetter**, a mild one warmer and drier: at midwinter up to 8 °C and 500 per-mille. Summer is always the same.
+A strong winter is **colder and wetter**, a mild one warmer and drier: at midwinter up to 8 °C and 700 per-mille. Summer is always the same.
 Most winters are ordinary; one in twenty is stronger than 500, one in twenty milder than -500 [C].
 
 - **The formula of §4.2 stays as it is.** With `d` the cold of this winter: `t - d/2` and `amp + d/2`. At midsummer that is `t + amp` whatever `d` is; at midwinter
   it is `d` colder. The same for the humidity, the other way round.
-- **So the year changes at midsummer and nobody sees it**: there the number has no weight. A quarter of an hour early or late is 0.02 °C [C]. That is when
+- **So the year changes at midsummer and nobody sees it**: there the number has no weight. A quarter of an hour early or late is 0.03 °C at the very most [C]. That is when
   the map of §5.2 is filled again. No mesh knows about it.
 - Everybody computes it. Two players, a restart, a server and its clients: one winter. `winter(seed, x, z, 7)` can be asked in year 1.
 
@@ -320,15 +315,15 @@ What it does [C]:
 
 | Days of snow | A mild winter (-500) | An ordinary one | A strong one (500) |
 |---|---|---|---|
-| The valley of §2.1 | none | 3.2, and ice for 2.6 | 4.8, and ice for 4.4 |
+| The valley of §2.1 | none | 4.2, and ice for 3.5 | 6, and ice for 5.5 |
 | Cool coast (10 °C over the year) | none | none | 4.6, and ice for 3.7 |
-| A cool desert (17 °C over the year) | none | none | 5.3 |
+| A cool desert far inland (17 °C over the year) | none | none, but ice for 4 | 5.3, and ice for 5 |
 
 - **Snow in the desert: 7% of the winters, once in some 14 years, over all desert.** The gate asks for 5 to 10%. It is not spread evenly: the cooler
   half of the desert sees it, in the middle once in nine years, and the hot half never.
-- The days of snow in temperate places vary by a fifth of their mean, year by year (#372 asks for 0.2).
-- #372's other rule holds: at sea level a hot place comes no lower than 0.7 °C in the strongest winter there can be.
-- **The levers, in this order:** the wetness (500), the cold (8 °C), the shape. The test of the gate is #372's: 2,000 desert columns, 10 seeds, 1,000 years.
+- Where a world starts, the length of the snow varies by a third of its mean, year by year (#372 asks for a fifth), and one winter in fourteen brings none there.
+- #372's other rule holds: at sea level a hot place never freezes. The strongest winter there can be ends at 0.1 °C.
+- **The levers, in this order:** the wetness (700), the cold (8 °C), the shape. The test of the gate is #372's: 2,000 desert columns, 10 seeds, 1,000 years.
 
 ## 7. What the player builds, digs and places
 
@@ -428,15 +423,15 @@ At its moment:
 | More quads, from `snow` and `tree` in the merge key | budget: 3% of the vertices at every eye (#371) | step 1, its first commit: `geometry_census`, no GPU |
 | A mesh job | one comparison a top face; the tops come from `LIGHT.md`'s walk. +1% [E] | step 1 |
 | The climate map | 50 ms of a worker at the start and once a year, 0.2 ms every 256 blocks walked, 262 KB [C] | step 1, a line `SEASON:` in `--bench worldgen` |
-| Pictures | some 20 layers more, 1.4 KB each. The array stays within 256 layers, a start-up check | step 2 |
+| Pictures | some 15 layers more, 1.4 KB each. The array stays within 256 layers, a start-up check | step 2 |
 | The server: ice | a temperature for each cell of water a player touches, 50 ns from the kept squares of `BIOMES.md` §11 [E] | step 3 |
 | The server: a log or leaf broken | one flood over the crown, the chunks round it read once: 0.3 to 1 ms [E]. **Budget: 0.5 ms**; lever: keep those chunks between two blows | step 5 |
 | The server: the list | one comparison a tick. A leaf that goes: one edit. A tree: 160 to 650 edits, 1 to 2 ms, one a tick [E] | steps 5 and 6 |
 | Sent, saved | nothing for the seasons; some 30 bytes an entry of the list | |
 
 **Rules written before the numbers.** One build against itself: no `--season`, `--season winter`, and the date on which most faces at that eye are changing (the census names it). Three runs of
-each in turns, as `LIGHT.md` §11.3 does it; "loses" is a mean more than 0.5% lower, or an eye that held 1,000 FPS and no longer does. The laptops measure when they build it. The M3 is the
-owner's own and runs it when it is free; only the rule `seasons` going on by itself in a new world waits for that.
+each in turns, as `LIGHT.md` §11.3 does it; "loses" is a mean more than 0.5% lower, or an eye that held 1,000 FPS and no longer does. The laptops that build it measure. The M3 is the owner's own:
+its row follows when it is free, and nothing waits for it.
 
 - It loses on **the read of the map**: the voxels take the climate from their node's own entry, which grows from 16 to 32 bytes and is read together with the origin; the slope over
   the box comes from the uniform, or squares would show on a hillside. The map stays for the far land.
@@ -456,9 +451,15 @@ owner's own and runs it when it is free; only the rule `seasons` going on by its
 | `LATTICE`, the points of it | | 256 blocks, bilinear between them, one map level |
 | a tree's file | | `deciduous`, `grows_on`, the shape; from here come `grow_ticks`, the chance of a sapling and the leaves' reach |
 | a ground's file | | `season`, the names of §5.3. New for that design: dry grass names green grass for the wet half of the year |
+| **where a world starts**: `Climate::is_temperate` | a height | **new: at midwinter 1 °C or colder.** One more bound on one line: the warm end of its band is no longer 20 °C but the lesser of 20 °C and `amp` + 1 °C |
 
-If its numbers move, the tables of §2 and §6 move and no code here does. Its lines of height (§4.3 there) are drawn where the snow is complete, 2.5 °C; the edge named here is the middle of
-the change, 3 °C, 33 blocks lower. With that one difference both come out the same [C]. By this rule half of the tundra is white all year, and its yellow grass shows for some days at midsummer.
+**Why the start.** Today it is the nearest temperate land to the origin. In nearly half of all worlds that is a coast, where the year swings little, and only 39% start where it ever snows in an ordinary winter.
+In the default world, the one a first start gives, midwinter is some 10 °C there: no snow, no bare tree, ever [C]. With the bound every start is white in winter, the lake carries and the trees go bare. It costs
+distance: half of the starts within 8 km of the origin instead of 2, one in ten beyond 35, the farthest at 84 of the 128 the search walks [C]. The start is worked out and not saved, so it may only move together with
+a `WORLDGEN_VERSION`: in `BIOMES.md`'s step 2, which moves every start already. Until then he finds a winter with `/tp`.
+
+If the numbers of that design move, the tables of §2 and §6 move and no code here does. Its lines of height (its §4.3) are drawn where the snow is complete, 2.5 °C; the edge named here is the middle of the change, 3 °C,
+33 blocks lower. With that one difference both come out the same [C]. Growth does not read its `soak_at`: a sapling wants warmth, ground and room, not water.
 
 ### 11.2 The rest
 
@@ -467,9 +468,8 @@ the change, 3 °C, 33 blocks lower. With that one difference both come out the s
 | Light (`LIGHT.md`) | Uses its calendar (step 2), four of its nine bits (4), its tops (5) and `coarse_sky` (6). The lamp's level in the vertex keeps snow away. Snow is a picture like any other, so night, shade and lamps fall on it by themselves, in all three modes |
 | Flowing water (`WATER_FLOW.md`) | Water that flows or falls, and a fast river, never freezes. A frozen source still feeds. `water_open` reads as `cubara:water`. Bits 29 and 30 of its word 2 are the seasons'. Its queue and the list of §8.1 stay two: the one is busy for a few ticks, the other waits for days |
 | Rivers and lakes (#352 to #355) | One question: is this water sea or not (`water_kind`). The far terrain says it with kind 12 |
-| Canyons, rock layers, volcanoes (§12.21, #570, #351) | Nothing to do. Ledges turn white, walls stay bare: white stripes on red rock. Lava's light keeps the snow off round it |
-| Caves (`CAVES.md`) | No season under the ground, and no ice there: ice needs the open sky |
-| Structures and villages | Roofs turn white by the rule. A house keeps its floor clear |
+| Canyons, rock, volcanoes (§12.21, #570, #351); villages | Nothing to do. Ledges turn white, walls stay bare: white stripes on red rock. Lava's light keeps the snow off round it. Roofs turn white, floors stay clear |
+| Caves (`CAVES.md`) | No season under the ground, and no ice there: ice needs the open sky. A sinkhole is open, so its floor turns white |
 
 ## 12. Pictures, before anything is built
 
@@ -477,7 +477,7 @@ To the owner and to the second opinion on looks (§12.22), without a word in the
 
 | | Question | Variants |
 |---|---|---|
-| 1 | The edge of the snow, on a slope and on a whole range | **A: spot by spot, a narrow edge (1 °C, 70 blocks of height)**; B: a wide one (3 °C); C: whole blocks, one by one |
+| 1 | The edge of the snow, on a slope and on a whole range | **A: spot by spot, a narrow edge (1 °C, 67 blocks of height)**; B: a wide one (3 °C); C: whole blocks, one by one |
 | 2 | Snow in a wood | A: on the tops only; **B: tops and a white rim**; C: half of every side too |
 | 3 | A bare tree, alone against the sky and as a wood | **A: twigs painted on closed blocks**; B: twigs with holes, the sky through them; C: bare branches of wood |
 | 4 | Autumn | A: one colour a species; **B: four colours, mixed**; C: the same, louder than real |
@@ -494,35 +494,24 @@ Each is seen red once, with the defect beside it put in, in the PR of its step.
 |--:|---|---|
 | 1 | `a_year_is_smooth` (1,000 places, every ten seconds of two years: no cover moves more than 3%) | a jump at midsummer, at midwinter, at the change of the year or between two bands |
 | 1 | `the_snow_line_follows_the_lapse_rate` (gate item 5: 1,000 slopes, 8 seeds; half cover within 2 blocks of `(t_sl + amp * cos - 300) * 100 / LAPSE + SEA_LEVEL`) | height or the swing is applied wrongly |
-| 1 | `seasons_are_bit_identical` (a hash over a grid and a year, on three systems) | a float got into the rule |
-| 1 | `the_shader_is_the_rule` (4,096 places and dates drawn off screen, within 0.04 °C); `walking_keeps_the_map_right` (5,000 blocks each way) | the map lies half a texel off, a layer or a row is taken for another |
+| with the start | `every_start_has_a_winter` (1,000 seeds, beside `every_spawn_is_temperate_on_1000_seeds`) | the bound is lost: 39% are left [C] |
+| 1 | `seasons_are_bit_identical` (a hash over a grid and a year, on three systems); `the_shader_is_the_rule` (4,096 places and dates drawn off screen, within 0.04 °C); `walking_keeps_the_map_right` (5,000 blocks each way) | a float got into the rule; the map lies half a texel off, a layer or a row is taken for another |
 | 1 | `near_and_far_show_one_season` (goldens of the join: winter, and a day of change) | the far land has a formula of its own |
 | 1 | `a_season_makes_nothing_again` (a year in 200 frames: 0 mesh jobs, 0 far patches, 2 maps) | the date got into a mesh or a tile |
 | 1 | `no_season_is_todays_picture` (every golden there is); `the_three_states_show_one_picture` | the green state changes a pixel; the season jumps when he walks |
 | 1 | `floors_pits_and_caves_stay_bare`, `roofs_and_the_ground_under_trees_turn_white` | the mask reads the wrong top |
-| 2 | `every_tree_that_turns_is_bare_at_midwinter` (all climates, all eight moments) | leaves jump from orange to green in spring |
-| 2 | `a_tree_keeps_its_moment_at_every_distance` (blocks, model, square, silhouette, far) | one of them hashes another place |
+| 2 | `every_tree_that_turns_is_bare_at_midwinter` (all climates, all eight moments); `a_tree_keeps_its_moment_at_every_distance` (blocks, model, boxes, square, far) | leaves jump from orange to green in spring; one of them hashes another place |
 | 3 | `ice_that_looks_closed_carries` (100,000 places and dates, both kinds of water); `a_frozen_lake_is_walkable_in_winter_and_not_in_summer` (server and prediction) | the margin is swapped or too small; one of them asks another date |
-| 3 | `water_that_flows_or_has_a_roof_does_not_freeze`, `a_swimmer_gets_out_of_closing_ice` | ice where no sky is; a player shut in |
-| 3 | `a_hole_closes_after_a_day_and_no_water_moves`, `what_stands_on_ice_stays_in_spring` | the list forgets it; the flow reads the hole as a drop; a season removes a block |
-| 4 | `midsummer_knows_no_winter` | the winter's number is mixed in wrongly, and the change of the year shows |
-| 4 | `desert_snow_comes_once_in_ten_to_twenty_years` (gate item 5), `the_tropics_almost_never_freeze` | the winter's number is halved: 3.7% [C] |
-| 5 | `a_whole_tree_gives_about_three_saplings` (1,000 trees; a replay gives the same) | the dice are not the world's |
-| 5 | `a_felled_tree_loses_its_crown_and_its_neighbour_keeps_his`, `every_shipped_tree_holds_its_own_leaves`, `placed_leaves_stay` | the reach is short or long; old worlds lose their hedges |
+| 3 | `water_that_flows_or_has_a_roof_does_not_freeze`, `a_swimmer_gets_out_of_closing_ice`, `a_hole_closes_after_a_day_and_no_water_moves`, `what_stands_on_ice_stays_in_spring` | ice where no sky is; a player shut in; the list forgets the hole, or the flow reads it as a drop; a season removes a block |
+| 4 | `midsummer_knows_no_winter`; `desert_snow_comes_once_in_ten_to_twenty_years` (gate item 5), `the_tropics_almost_never_freeze` | the change of the year shows; the winter's number is halved: 4.1% [C] |
+| 5 | `a_whole_tree_gives_about_three_saplings` (1,000 trees; a replay gives the same); `a_felled_tree_loses_its_crown_and_its_neighbour_keeps_his`, `every_shipped_tree_holds_its_own_leaves`, `placed_leaves_stay` | the dice are not the world's; the reach is short or long; old worlds lose their hedges |
 | 6 | `growth_does_not_care_who_is_near`, `a_save_in_between_grows_the_same_tree`; `a_sapling_grows_only_in_season`, `no_room_means_the_next_season`, `time_ages_a_sapling` | the list hangs on what is loaded; the walk over the year counts winter; a tree cuts through a house |
 
 New in `check-architecture.sh`, with a fixture each: a number of §4.3 written in a shader; a scene shader that shows a face without `season_look`.
 
 ## 14. Building it
 
-```
-pictures:    1 snow, near and far --> 2 the year of the trees --> 7 the sixteen pictures
-                    |------------> 3 ice
-                    '------------> 4 winters that differ
-play:        5 saplings and falling leaves --> 6 growth
-```
-
-One PR each, with its rows for `BENCHMARKS.md`. Two machines: one takes 1, 2, 4, the other 5, 6, 3.
+One PR each, with its rows for `BENCHMARKS.md`. 2, 3 and 4 come after 1, in any order; 6 after 5; 7 last. Two machines: one takes 1, 2, 4, the other 5, 6, 3.
 
 ### 14.1 The steps
 
@@ -533,10 +522,10 @@ One PR each, with its rows for `BENCHMARKS.md`. Two machines: one takes 1, 2, 4,
   shaders; `app/src/day.rs`; `server/src/lib.rs` for `/time`; `PHASE3` §5 gets a line that points here.
 - **After** `LIGHT.md` 1, 2 and 4. The rule, the map and the far land need only 1 and 2 and can be built ahead behind `--season`. `LIGHT.md` 5 gives the roofs; if that is not there yet, a top
   counts from the land as it was made, and floors inside a house turn white until it is.
-- **Then** the M3's rule of §10.
+- **Then** the rules of §10.
 
 **Step 2. The year of the trees.** Sees: woods that turn, each tree its own colour, stand bare and get their leaves back, at every distance; grass that turns to straw. The bits `tree`, the pictures, the block
-files, `trees.wgsl` (3 of the 4 free bits of an instance), `far_trees.wgsl`, `tree_tint`. After 1. The oak first; #364's species bring their own files.
+files, `trees.wgsl` (3 of the 4 free bits of an instance), `far_trees.wgsl`, `tree_tint`. After 1. The oak first; #364's species bring their own files. Straw is the picture of `BIOMES.md`'s dry grass: whichever comes first draws it.
 
 **Step 3. Ice.** Sees: he walks over the lake, hacks a hole, builds a hut on it, and falls in when he ignores the gaps. `World::ice_at`, physics, the aim ray, mining, `water_open`, `water.wgsl`, two bits of the water vertex, far kind 12. Being slippery is its last
 commit, which can go out alone. After 1; the list of 5, or it brings the list.
@@ -556,14 +545,15 @@ lines in `check-phase-gate.sh`; 6 passes on his word alone.
 ### 14.2 What moves
 
 - **Goldens**: none in step 1 to 6 but the new ones; without `--season` nothing changes. **Hashes**: the survival replay moves in step 5 (it fells a tree) and is pinned again, said in the PR.
-- **Worlds that exist** load, have seasons at once and keep every block. Their trees drop saplings and lose their leaves by the new rule.
+- **Worlds that exist** load, have seasons at once and keep every block and their start. Their trees drop saplings and lose their leaves by the new rule.
 
 ### 14.3 What this changes in the issues
 
 | Issue | It said | Now | Why |
 |---|---|---|---|
-| #367 | a new world starts on the first morning of spring | on the third: `START_TICKS` 393,750 | On the first a third of the starts lie in snow and 70% have bare trees, on the third none [C]. The issue's own reason was that nobody should start in winter |
-| #370 | snow under 0 °C from a humidity of 200, ice under -2 °C | 3 °C, 250 and less where it is cold, and 2 °C | Under 0 °C only 44% of the starts ever turn white. A fixed need of humidity leaves the steppe bare (§4.4) |
+| #361 | a world starts on the nearest temperate land | that has a winter | §11.1 |
+| #367 | a new world starts on the first morning of spring | on the third: `START_TICKS` 393,750 | On the first two thirds of the starts lie in snow, on the second four in five have bare trees, on the third none [C]. The issue's own reason was that nobody should start in winter |
+| #370 | snow under 0 °C from a humidity of 200, ice under -2 °C | 3 °C, 250 and less where it is cold, and 2 °C | Under 0 °C the valley of §2.1 is white for one day and not for four. A fixed need of humidity leaves the steppe bare (§4.4) |
 | #370, #371 | windows of 64ths of a year, in the vertex, meshed again every year; bare leaves drawn as nothing; nothing to aim at in ice | a temperature, every frame and every tick (§5); the ray stops on ice | §5.6; else his block lands on the bed of the lake |
 | #372 | two linked anomalies, new at the new year | one number, new at midsummer | Simpler, and the change cannot be seen |
 | #374 | leaf decay | the same, worked out when the log goes and not leaf by leaf | One flood instead of one a leaf |
@@ -575,7 +565,8 @@ He left these open and asked for them to be filled in logically. All PROVISIONAL
 
 | What we build | The other way | Where |
 |---|---|---|
-| Winter is white in most of the temperate land: snow lies under 3 °C | only under freezing: then more than half of all worlds start where it never snows | `SEASONS` |
+| Every world starts where winter brings snow, ice and bare trees | the nearest mild land, as now: then six worlds in ten start where it never snows | `Climate::is_temperate` |
+| Snow lies under 3 °C: four days in the valley where you start | only under freezing: one day | `SEASONS` |
 | Snow comes and goes in a quarter of an hour, spot by spot | in one moment | `SEASONS`, the width of a band |
 | Snow is there to look at: it does not slow you down and you cannot dig it up | snow as a block, with snowballs | §4.4 |
 | What you build turns white too, but a floor you dug stays bare | only nature turns white | `snow` in the mesher |
@@ -593,12 +584,12 @@ He left these open and asked for them to be filled in logically. All PROVISIONAL
 | It needs room, not light; without room it tries again next season | it pushes through, or gives up | `server/src/lib.rs` |
 | A whole tree gives about three saplings, a large tree no more than a small one | every leaf the same chance: 26 from a giant | the leaves' files |
 | A felled tree loses its leaves in some forty seconds; leaves you placed stay | leaves stay for ever | `world/src/due.rs` |
-| Your first morning is the third of spring: green, with white mountains | the first, often still in the snow | `START_TICKS` (#367) |
+| Your first morning is the third of spring: green, with white mountains | the first, mostly still in the snow | `START_TICKS` (#367) |
 | Seasons can be switched off for a world | always on | game rule `seasons` |
 
 ## 16. Left out on purpose
 
-- **Cold, warmth, clothes**: the owner, *"geen kou en warmte effecten"*. **Longer nights in winter**: he fixed a quarter of the day as dark.
+- **Longer nights in winter**: the owner fixed a quarter of the day as dark. Cold and warmth for the player: §2.3, 7.
 - **Falling snow, rain, wind**: weather is not in phase 3 (`ROADMAP.md`). Snow comes without a cloud until then.
 - **Snow with a thickness, footprints, snowballs**: they need blocks; §5.6. **Leaves that whirl down or lie on the ground**: for later; nothing here is in their way.
 - **Crops**, until he shapes them. They can use the list of §8.1 and the 6 °C as they are.
@@ -608,9 +599,10 @@ He left these open and asked for them to be filled in logically. All PROVISIONAL
 ## 17. Where this design is weakest
 
 1. **The read in the vertex stage on the M3 is an estimate**, and that machine has 0 to 0.03 ms. There is a rule for it, and step 1 is about nothing else.
-2. **"Nothing on the days in between" holds for 40% of the year** round the middle start: late spring and summer. The other days something changes on some slope within reach, and every vertex pays its read.
+2. **"Nothing on the days in between" holds for 30% of the year** round the middle start: from the third day of spring to the third of summer. The other days something changes on some slope within reach, and every vertex pays its read.
 3. **A bare tree of closed blocks may look like a bush on a pole.** Only a picture can tell (§12, 3).
 4. **A frozen river going down is drawn as a ramp where its water drops a block, and the rule has a step there.** Fast rivers stay open so that these are rare; picture 5 looks at one.
-5. **The shares are from a sum**: the real temperature and humidity, but heights and coasts drawn at random. Step 4's test asks the real land.
+5. **The shares are from a sum**: the real noise of the climate and the coasts, but heights from a rough copy and a coarse search for the start. The tests of step 4 and of the start ask the real land. Nobody has looked at
+   the default world's new start: some 13 to 21 km from today's [C].
 6. **A grown or felled tree is an edit, and the coarse levels do not see edits**: from more than 160 blocks away a planted wood is not there and a felled one still is. That was so before; planting makes it show.
 7. **One cover a quad.** On wide flat quads at levels 2 and 3 a neighbour can be some percent whiter for some minutes. Expected to be too little to see; the golden of a day of change looks for it.
