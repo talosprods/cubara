@@ -39,15 +39,16 @@ A fluid that keeps volume was specified, prototyped and measured, and is rejecte
 
 ## 2. What the player gets
 
-- A player cannot place water yet: there is no bucket and water has no item. Every flow
-  starts by digging next to water the generator made, and ends by closing the breach.
+- A bucket, made of three iron, takes a full block of water from the sea, a lake or a
+  river and places it as a source. Before the bucket is built (step B1), every flow
+  starts by digging next to water the generator made.
 - Dig a bank and the river runs into the trench, up to 7 blocks on the flat, without
   limit downhill. Dig a pit beside a stream and the stream turns to it.
 - Lead water over an edge and it falls as a column, lands, and spreads 7 from where it
-  lands. Close the breach and all of it drains.
+  lands. Close the breach, or take the source back, and all of it drains.
 - A hole in the sea closes, and so does a bay dug into a corner of the shore. A
   straight trench from the sea or a lake is a stream 7 long, as in the classic voxel
-  game, where the player places the sources himself.
+  game, where the player places the sources himself: with the bucket he can.
 - A dam across a river holds: the river stands against it and runs on below it. Take
   the dam out and the river is exactly as it was.
 - A cave opened under the sea gets a falling column and streams on its floor.
@@ -1182,8 +1183,8 @@ ported as fixtures)
 
 ## 10. Build steps
 
-Sixteen steps, each one pull request with its tests seen red first. Three tracks: **G**
-is the generator's falls, **S** the simulation, **L** the look. "With" names what can
+Seventeen steps, each one pull request with its tests seen red first. Tracks: **G** is
+the generator's falls, **S** the simulation, **L** the look, **B** the bucket. "With" names what can
 be built at the same time on another machine.
 
 | step | what | depends on | with |
@@ -1204,9 +1205,44 @@ be built at the same time on another machine.
 | L6 | generated falls are cells (R3); the coarse wall | **G0**, L1, L4, S1, S2 | S3 to S5 |
 | L7 | the far terrain's rivers and falls; the bench's water eyes | L3, L6 | S4 to S7 |
 | L8 | simulated water drawn | L4, S1 | S4 to S7 |
+| B1 | the bucket | S5, L8 | S6, S7, L5, L7 |
 
-The order that gives the player something soonest: L1 to L5 (rivers that slope and
-run), S1 to S5 with L8 (water that flows and is drawn), then G0, L6, L7 (falls).
+### 10.1 The order: what shows first is built first
+
+The owner asked for waterfalls by name, so the steps are built in the order of what a
+player sees, in four stages. Each stage was checked against the table above: every
+step's dependencies lie in its own stage before it, or in an earlier stage.
+
+| stage | steps, in order | what the player has at its end |
+|---|---|---|
+| 1 | L1, L2, L3, then L4 | rivers that visibly run: one sloping surface, streaks moving downstream |
+| 2 | G0, S1, S2, then L6 | waterfalls: sheets of falling water with a white foot, a pale band from far |
+| 3 | S3, S4, S5, then L8 and B1 | water a player lets loose: it flows, is drawn as it flows, and he can carry it in a bucket |
+| 4 | L5, S6, S7, L7 | the breath and the walk by the drawn surface; gate item 4; water across a shard's edge; rivers and falls past the join |
+
+Within a stage, steps that do not depend on each other may be built at the same time on
+another machine (the table's last column); the stages say what is merged first.
+
+Three notes on this order.
+
+- **L2 lands before the light design's step that frees the vertex bits** (its step 4).
+  Both edit `crates/voxel/src/mesh.rs`, `vertex_decode.wgsl`, `water.wgsl` and P3 §5's
+  table (6.8); with L2 first, the light's step rebases onto the water vertex as this
+  document lays it out, and carries its light bits in the same flat word.
+- **Before L6 and before L8, the look variants of 12.1 are drawn to `shots/water`** for
+  a second opinion: for L6 the fall's sheet, foot, lip, alpha and coarse wall (L-b, L-c,
+  L-c2, L-d, L-j), from hand-built falls and from G0's `places.rs` entries; for L8 the
+  sheet's edge and the scroll speeds (L-a, L-h). Each variant from the same eye at the
+  same clock, the default beside it. The default stays unless the owner's word replaces
+  it.
+- **L5 is in stage 4, and that leaves a gap to know about.** From L4 on, a river is
+  drawn at its `fill16`, while the simulation's "under water" still reads the cell
+  (7.1). Once swimming (#343) is merged, a player wading in a shallow river between L4
+  and L5 would lose breath with his head in the air. L5 depends on L4 alone, so it can
+  be built beside stages 2 and 3 on another machine; if #343 merges before L5, L5 moves
+  up to follow it at once.
+
+### 10.2 The steps
 
 **G0. The generator makes falls** (#354 decision 5, with #353's `Drop` records).
 `crates/world/src/worldgen/hydro/`, `river_ground.rs`, `places.rs`. Where a river's
@@ -1357,8 +1393,55 @@ can land before S5.
 *The player sees:* water he lets loose slopes away from where it comes in, pours off
 edges as streaked columns with foam where it lands, and moves the way it flows.
 
+**B1. The bucket** (new issue, under #344). After S5 and L8, when a player's water
+runs and is drawn.
+Files: `assets/items/bucket.ron` and `water_bucket.ron`, `assets/recipes/bucket.ron`,
+their two item textures; `crates/voxel/src/item.rs` (`ItemDef` gains two optional
+fields, defaulted like `tier` and `burn_ticks` so no other item changes:
+`scoops: Option<Scoop { block, into }>` and `pours: Option<Pour { block, leaves }>`);
+`crates/world/src/raycast.rs` (a ray that stops at the first water cell, for a held
+item that scoops; today's ray passes through water); `crates/server/src/lib.rs`
+(`place_held_as`: today the held item places the block of its own name; an item with
+`pours` places `pours.block` and leaves `pours.leaves` in the slot, an item with
+`scoops` takes instead); `crates/sim/src/inventory.rs` (swap one of the held stack for
+another item, the rest staying; the new item to the first free slot, dropped at the
+feet when there is none); `crates/server/src/predict.rs` (the client predicts the block
+and the swap, not the flow).
+
+How it works, with what is in the repository: an item is a RON file under
+`assets/items/` and a recipe one under `assets/recipes/` (as `iron_pick.ron`: a
+pattern, a key, an output); ids come from the names. The recipe is three
+`cubara:iron_ingot` in a V (`"I I"`, `" I "`), giving one `cubara:bucket`, which stacks
+to 16; `cubara:water_bucket` does not stack.
+
+- **Taking.** The player uses an empty bucket on a water cell. It fills only from a
+  full block of standing water: a `Source`, a `Still` cell, or a `River` cell of reach 0
+  (under its column's top, or a top block at least 14 sixteenths full). Not from
+  flowing or falling water, and not from a river's top block that is less full. The
+  server calls `World::edit(pos, air)`: an ordinary edit from outside, so the rules run.
+  A cell taken from the sea or a lake comes back by the two-neighbour rule, a river's
+  by the river rule (D7), a lone source is gone and its flow drains.
+- **Placing.** The player uses a full bucket as he places a block: the open cell on the
+  face he looks at gets `cubara:water` through `World::edit`, and the rules run it as
+  any source. Where the generator has water in that cell, the block is the generator's
+  and the cell is pinned again. The bucket in his hand is empty again.
+
+Tests: `the_bucket_is_three_iron` (the recipe, and no other arrangement);
+`a_bucket_takes_only_a_full_block_of_standing_water` (each of the nine states and a
+river top at every `fill16`: it fills from exactly those above, and the block and the
+inventory are untouched otherwise); `a_placed_source_is_run_by_the_rules` (on flat
+ground: 113 cells within the settle bound, and all gone after it is taken back);
+`a_rivers_top_taken_heals_by_the_river_rule` and `a_block_taken_from_the_sea_comes_back`
+(chunk contents equal the generator's again); `two_buckets_in_a_corner_make_still_water`
+(the two-source rule from placed sources); `a_full_bucket_does_not_stack`, and one
+scooped from a stack of empties leaves the rest; the edit-path test T20 gains both
+actions; two clients see the same pour. Each seen red by removing its line.
+*The player sees:* he makes a bucket from three iron, fills it at the sea, a lake or a
+deep enough river, and pours a spring wherever he likes; it spreads, falls and drains
+by the same rules as all water.
+
 Not in these steps, and named so nobody thinks it forgotten: a player's water beyond
-level 0 (D19); a bucket; currents that push; lava; a lake's level that can be lowered;
+level 0 (D19); currents that push; lava; a lake's level that can be lowered;
 lakes in the blocks (#575, #577), on which T1's lake shores, T13 and T24's lake part
 wait.
 
@@ -1371,10 +1454,10 @@ wait.
   Generated water is pinned in two classes, the untouched world is at rest by test, and
   a fall is cells.
 - "Out of scope: rivers (3.4)": rivers are in the blocks now and the rule says what a
-  river cell is. Still out: currents, buckets, lava.
+  river cell is. A bucket is in (step B1, a new issue). Still out: currents, lava.
 - Scope gains the steps of section 10 that no sub-issue holds. New issues: "the
   generated world's water is at rest and drawn as recorded" (L3, L6), "rivers and falls
-  drawn" (L1, L2, L4, L5, L7), "water crosses a shard's edge" (S7). #354's decision 5
+  drawn" (L1, L2, L4, L5, L7), "water crosses a shard's edge" (S7), "the bucket" (B1). #354's decision 5
   (falls) is named as what L6 and L7 wait for (G0), and #575 and #577 (lakes) as what
   the lake tests wait for.
 - Done-when gains: T1 green on three seeds.
@@ -1444,7 +1527,7 @@ variants named so that they can be drawn side by side, are in 12.1.
 
 | # | the question | what we build | alternatives | where it stands |
 |---|---|---|---|---|
-| 1 | How does a player make water at all? | He cannot place it: there is no bucket and water has no item (`assets/blocks/water.ron`). Every flow starts by digging next to generated water and ends by closing the breach | water in the creative inventory for this block; a bucket now (when it comes it places and takes a source, and nothing here changes) | no item for water |
+| 1 | How does a player make water? | With a bucket made of three iron. It takes a full block of water from the sea, a lake or a river, and places it as a source; the sea and lakes give without end. From a river it fills where the water is a full block: under the top, or where the top block is at least 14 sixteenths full (about one river column in six today, 7.6) | a player cannot place water: no bucket, every flow starts by digging next to generated water (what stands until step B1); the bucket fills from any river cell however shallow (it then places more water than it took); water in the creative inventory only | `assets/recipes/bucket.ron`, `scoops` and `pours` in the two item files |
 | 2 | Does water keep its volume? | No: sources and levels, as in the classic voxel game | one level per lake that a breach lowers, read by every level of detail (a project of its own, not blocked by this). Finite water per cell is not a real alternative: measured, it never rests on open land | the rule itself, `fluid.rs` |
 | 3 | Which classic rules? | All: 7 levels, falling, toward the nearest drop, two sources make a source | the core only (water spreads as a full diamond over every ledge) | `Rules { edge, create }` in `fluid.rs`, both tested on and off |
 | 4 | A dam across a river | It holds; the river stands against it and runs on below it. Nothing changes on either side; the streaks run into the dam with foam against it and out of it below. From beyond 160 blocks the dam is not drawn and the river looks whole | the river running dry below the dam down to the next tributary (kilometres; a record the river's own function would read) | D4; no constant |
@@ -1453,7 +1536,7 @@ variants named so that they can be drawn side by side, are in 12.1.
 | 7 | Water taken out of the sea or a lake | Comes back with two standing neighbours, the classic rule; a leak into an underwater room goes when plugged | from one neighbour on any face (the sea returns faster, and an underwater room is lost at the first leak); never | `HEAL_STILL` |
 | 8 | Water taken out of a river | Comes back with one neighbour, also the one a step upstream: a dam taken out leaves no scar | two, as for the sea (a dam two thick leaves flowing cells for good) | `HEAL_RIVER` |
 | 9 | How far a trench from a river runs | From the top layer, by how full the top block is: 1 to 7 blocks. Two trenches five blocks apart on one brook can run 7 and 2, by a number he cannot see. Where the river is two deep, a trench one layer down runs 7 | always 7, with the trench's water drawn no higher than the brook's (section 15, W3: to be drawn beside this once L8 exists); always 7 as it is (water standing higher in the trench than in the brook) | `REACH` |
-| 10 | Does a trench from water fill with still water? | From a river, never. From the sea or a lake, a straight trench is a stream 7 long; a dug corner of the shore fills, and a bay grows from it. As the classic game: the player makes still water with two sources | a dug cell beside one source becomes a source (a trench of any shape fills; a mine that breaks into water could not be drained again) | `source_like` and the count of 2 in `standing_next` |
+| 10 | Does a trench from water fill with still water? | From a river, never. From the sea or a lake, a straight trench is a stream 7 long; a dug corner of the shore fills, and a bay grows from it. As the classic game: the player makes still water with two sources from his bucket | a dug cell beside one source becomes a source (a trench of any shape fills; a mine that breaks into water could not be drained again) | `source_like` and the count of 2 in `standing_next` |
 | 11 | How fast water runs | One block per 0.25 s, sideways and falling. A very large flood runs slower: beyond 3,840 cells on the move in a quarter second, the rest wait their turn | 0.1 s (livelier, 2.5 times the work a second); slower. A larger budget (smoother floods, more of the frame) | `FLUID_TICK`, `FLUID_BUDGET` |
 | 12 | How far from a player water keeps running | 192 blocks across and 128 up and down: a little more than where flowing water is drawn. Beyond, it waits and goes on when someone comes | 64 blocks (a 40-block fall hangs in mid-air); everywhere (no bottom to the world) | `FLUID_RADIUS_H`, `FLUID_RADIUS_V` |
 | 13 | Water poured off a cliff higher than 128 blocks | The column stops 128 below him, where his near view ends, and goes on when he climbs down | a taller region (the client is told of 8 chunks up and down; both would have to grow) | `FLUID_RADIUS_V` with `VIEW_VERTICAL` |
@@ -1506,9 +1589,6 @@ not built as variants.
 
 Mist, splashes and sound are not looks of this block (row 23). The looks of falls are
 judged after step G0's census, on falls that exist.
-
-Buckets are not in this block. When they come, the classic answer fits with nothing
-changed here: a bucket places and takes a source.
 
 ## 13. What was not done
 
