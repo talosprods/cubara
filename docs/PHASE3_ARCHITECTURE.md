@@ -9799,7 +9799,8 @@ not a jumble; and no grass scattered over the walls, grass on the ledges only, w
 of 12.21.2 already gives (bare cliffs, grass on the benches). B, the calm palette that was in
 use provisionally, is gone from the table.
 
-- **One table** (`cubara_voxel::rock`), read by the world (which colours a layer wears), by the
+- **One table** (`cubara_voxel::rock`: the first eight of `ROCKS`, and `BANDS`; `ROCK_LAYERS.md`
+  §4.1), read by the world (which colours a layer wears), by the
   textures (`texture_art` draws each colour's texture from it) and, through the textures'
   means, by the far terrain: eight colours repeating every 160 blocks of height.
 - **A layer is cut into bands of the palette** (`Stack::colour_at`, built by `rock::bands`).

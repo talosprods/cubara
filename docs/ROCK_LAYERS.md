@@ -380,9 +380,20 @@ Every PR: the tests are seen red with the mistake named here, and the PR says so
 
 **PR 3. The blocks and items.** §4. In the registry, not in the world.
 
-- *Files*: `assets/blocks/` (3 rocks, 6 ores), `assets/items/` (blocks, coal, raw metals, dust, gems), `texture_art.rs` and its pictures, `ROCKS` takes over `PALETTE`'s colours. The present iron ore texture waits for PR 7.
-- *Tests*: `every_rock_texture_averages_to_its_colour_of_the_table` with 11 (a forgotten texture); `every_ore_drops_what_the_table_says_with_its_tool` and nothing one tier lower (a tier off by one); `coal_smelts_eight`.
-- *Goldens*: `item_icons` if it shows every item. The canyons' own pictures change with `rock_3`.
+- *Files*: `assets/blocks/` (3 rocks, 6 ores), `assets/items/` (the ores' blocks, coal, raw metals, dust, gems), `texture_art.rs` and its pictures. `ROCKS` holds the colours that were `PALETTE`'s; the thicknesses of the canyons' bands are `BANDS`. The present iron ore texture waits for PR 7.
+- *The three rocks have no item*, as `rock_1` to `rock_8` have none: they give cobble, and what the coloured rocks are as things to build with is one choice for all eleven (§8). The ores' blocks have one, as `iron_ore` has, so creative mode hands them out.
+- *Filled in*: everything out of an ore lies 30 minutes on the floor, as raw iron does (`Uncommon`). Nothing smelts or uses the new items yet (§9).
+
+| Test | The mistake it catches |
+|---|---|
+| `every_rock_texture_averages_to_its_colour_of_the_table`, with 11 | A forgotten texture, or the generator not run after a colour changed |
+| `every_ores_texture_is_its_rock_with_lumps` | An ore drawn on another rock; lumps too few, or too like their rock |
+| `the_real_assets_define_every_rock` | A rock that is not stone in all but name and texture |
+| `every_ore_drops_what_the_table_says_with_its_tool`, and nothing one tier lower | A tier off by one, another count or item |
+| `coal_smelts_eight` | Another burning time |
+
+- *Block ids move*, because they follow the sorted names: the pinned hash of the survival replay changes with them, its world does not. Saves keep blocks by name.
+- *Goldens*: none. `item_icons` shows nine items by name, not every one, and no golden shows a canyon. The far terrain's colour test draws rock 1, 4, 5 and 8, not `rock_3`. In the game the canyons' dark red is redder.
 
 **PR 4. In the world, behind the switch.** §2 and levels 0 to 3 of §3.
 
