@@ -1536,18 +1536,17 @@ fn asked_after(structural: bool) -> [BTreeSet<Cell>; 2] {
 #[test]
 fn the_dependents_cover_what_next_reads() {
     let mut read = [BTreeSet::new(), BTreeSet::new()];
-    let volumes = (0..120).map(volume);
-    let volumes = volumes.map(|(rest, edits, _)| (rest, edits));
-    let shapes = disturbances()
-        .into_iter()
-        .map(|(_, rest, edits)| (rest, edits));
-    // Right after the edits: at rest there is no river's cell left to heal, and
-    // nobody looks one step up.
-    let edited = shapes.chain(volumes).map(|(mut tank, edits)| {
-        edits.iter().for_each(|&(p, code)| tank.put(p, code));
-        tank
+    let volumes = (0..40).map(|seed| volume(seed).0);
+    let shapes = disturbances().into_iter().map(|(_, rest, _)| rest);
+    // Each as it is, and with the generator's water taken out: at rest no cell of a
+    // river is left to heal, and nobody looks one step up.
+    let tanks = shapes.chain(volumes).flat_map(|tank| {
+        let mut emptied = tank.clone();
+        let water = emptied.cell.iter_mut().filter(|code| pinned(**code));
+        water.for_each(|code| *code = OPEN);
+        [tank, emptied]
     });
-    for tank in edited {
+    for tank in tanks {
         for p in tank.cells() {
             for (stratum, read) in [Stratum::Standing, Stratum::Moving].iter().zip(&mut read) {
                 let view = Watched {
