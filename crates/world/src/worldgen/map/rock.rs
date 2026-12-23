@@ -50,6 +50,11 @@ pub struct Stack {
     /// Whether each layer is of the hard third: in a canyon's wall its face is
     /// vertical ([`up_cliff`](Self::up_cliff), §12.21.2).
     hard: Vec<bool>,
+    /// The colour each layer wears in a giant canyon's rock, an index into
+    /// `cubara_voxel::rock::PALETTE` (§12.21.9): the palette's at the layer's
+    /// middle height, so a colour band is a cliff or a slope of the wall and
+    /// never cuts through one.
+    colour: Vec<u8>,
     /// `R` at each boundary, 1/256 block times 2^16, with `R(0) = 0`.
     r: Vec<i64>,
     /// Where to start looking for the layer of a height ([`Layers`]): no
@@ -180,10 +185,15 @@ impl Stack {
             *v -= r0;
         }
         let (by_w, by_r) = (Layers::new(&b), Layers::new(&r));
+        let colour = b
+            .windows(2)
+            .map(|l| cubara_voxel::rock::colour_at((l[0] + l[1]).div_euclid(2 * 256)) as u8)
+            .collect();
         Self {
             b,
             inv,
             hard,
+            colour,
             r,
             by_w,
             by_r,
@@ -383,6 +393,31 @@ impl Stack {
         }
         let k = self.b.partition_point(|&x| x <= w) - 1;
         self.hard[k].then(|| (self.b[k], self.b[k + 1]))
+    }
+
+    /// **The colour of the rock at height `w` within the stack** (1/256
+    /// block; §12.21.9): its layer's, an index into
+    /// `cubara_voxel::rock::PALETTE`. One lookup. Beyond the stack's ends, the
+    /// end layer's.
+    #[inline]
+    pub fn colour_at(&self, w: i64) -> usize {
+        self.colour[self.layer_of(w)] as usize
+    }
+
+    /// The layer of the height `w` within the stack as `[from, to)` (1/256
+    /// block) and the colour it wears: what a far wall is cut into
+    /// ([`colour_at`](Self::colour_at) for every height of it).
+    pub fn band_at(&self, w: i64) -> (i64, i64, usize) {
+        let k = self.layer_of(w);
+        (self.b[k], self.b[k + 1], self.colour[k] as usize)
+    }
+
+    /// The layer holding `w`, the end layers beyond the stack's ends.
+    #[inline]
+    fn layer_of(&self, w: i64) -> usize {
+        let last = self.b.len() - 1;
+        self.by_w
+            .find(&self.b, w.clamp(self.b[0], self.b[last] - 1))
     }
 
     /// The most blocks a unit of cost buys in any layer: the hardest layer's `H`.
@@ -607,6 +642,40 @@ pub fn fault(seed: u64, x: f64, z: f64, node: f64) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **Each layer wears one colour, the palette's at its middle height**
+    /// (§12.21.9): the bands a far wall is cut into tile the stack, every
+    /// height of a band has its colour, and the stack shows every colour of
+    /// the palette. Beyond its ends, the end layers'.
+    #[test]
+    fn a_layer_wears_the_palettes_colour_at_its_middle_height() {
+        use cubara_voxel::rock;
+        for seed in [1u64, 1000, 4000] {
+            let s = Stack::new(seed, false);
+            let (mut w, mut layers) = (WLO, 0);
+            let mut seen = [false; rock::COLOURS];
+            while w < WHI {
+                let (from, to, colour) = s.band_at(w);
+                assert!(from <= w && w < to, "the band of {w}: {from}..{to}");
+                assert_eq!(colour, rock::colour_at((from + to).div_euclid(2 * 256)));
+                for at in [from, from + 1, (from + to) / 2, to - 1] {
+                    assert_eq!(s.colour_at(at), colour, "seed {seed}, height {at}");
+                    assert_eq!(s.band_at(at), (from, to, colour));
+                }
+                seen[colour] = true;
+                layers += 1;
+                w = to;
+            }
+            assert_eq!(layers, s.layers(), "seed {seed}: the bands are the layers");
+            assert!(
+                seen.iter().all(|s| *s),
+                "seed {seed}: a colour no layer wears"
+            );
+            let (first, last) = (s.band_at(WLO - 1), s.band_at(WHI + 256_000));
+            assert_eq!(s.colour_at(i64::MIN / 2), first.2);
+            assert_eq!(s.colour_at(i64::MAX / 2), last.2);
+        }
+    }
 
     #[test]
     fn the_layers_are_as_thick_and_as_hard_as_they_are_said_to_be() {

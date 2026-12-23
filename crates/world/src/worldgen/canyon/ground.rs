@@ -380,6 +380,22 @@ impl Patch {
         self.parts.len()
     }
 
+    /// **The tilt of a canyon's rock at a column the patch covers**, 1/256
+    /// block (§12.21.9): `None` where no canyon lifts the land, and there rock
+    /// is stone -- the ground rule's own test of whether a column is a
+    /// canyon's ([`column`](Self::column)). The walls' tilt
+    /// ([`Walls::tilt`]: 0 in a cell no piece reaches, where the bands lie
+    /// level), and 0 for a part without its walls (a far quad of 512 or
+    /// wider, which reads the lift alone).
+    #[inline]
+    pub fn rock_tilt(&self, x: i32, z: i32) -> Option<i64> {
+        let part = self
+            .parts
+            .iter()
+            .find(|part| part.canyon().lift_at(x, z) != 0)?;
+        Some(part.walls.as_ref().map_or(0, |walls| walls.tilt(x, z)))
+    }
+
     /// The ground at a column the patch covers, `g` without canyons.
     pub fn ground(&self, g: i32, x: i32, z: i32) -> i32 {
         self.column(g, x, z).0

@@ -276,3 +276,75 @@ fn a_far_patch_stands_on_a_canyons_floor() {
     }
     assert_eq!(looked, 3 * 4 + 3 * 2);
 }
+
+/// **A far patch over a canyon wears the rock's colours** (§12.21.9): every
+/// face that shows stone on land a canyon lifts wears the colour level 0's
+/// blocks wear there, at the tilt of its own quad -- a top its top block's,
+/// a wall one layer's from its foot to its top -- and the walls show several
+/// colours. The cut loses none of a wall, and the same patch of a world
+/// without canyons has no rock at all.
+#[test]
+fn a_far_patch_wears_the_rocks_colours() {
+    use crate::far::{self, FaceDir, PatchKey, PATCH_QUADS};
+    use crate::worldgen::map::maps::Maps;
+    use crate::worldgen::map::rock::Stack;
+    use crate::worldgen::{rock_height, WorldGen, CONTINENT_SEED_MIX};
+    const N: usize = PATCH_QUADS;
+    for kind in [Kind::Wide, Kind::Narrow] {
+        let f = fixture(kind);
+        let gen = f.gen();
+        let plain = WorldGen::with_maps(4000 ^ CONTINENT_SEED_MIX, Maps::new(4000));
+        let stack = Stack::new(f.maps.seed(), false);
+        let (mut rock_faces, mut blocks) = (0, 0u64);
+        let mut seen = [false; cubara_voxel::rock::COLOURS];
+        for [x, z] in f.wall_points(2) {
+            for q in [32i32, 128] {
+                let key = PatchKey::containing(q.trailing_zeros(), i64::from(x), i64::from(z));
+                far::prepare(&gen, key);
+                let patch = far::generate(&gen, key);
+                for face in &patch.faces {
+                    // The quad a face is of: a wall's is the higher one.
+                    let (i, j) = match face.dir {
+                        FaceDir::PosX => (face.i0 - 1, face.j0),
+                        FaceDir::PosZ => (face.i0, face.j0 - 1),
+                        _ => (face.i0, face.j0),
+                    };
+                    let ground = patch.ground[j as usize * N + i as usize];
+                    let stone = u32::from(face.mix[0]) + u32::from(face.mix[1]) < 255;
+                    let Some(tilt) = ground.rock.filter(|_| stone && !face.water) else {
+                        assert_eq!(face.rock, 0, "{kind:?}: {face:?}");
+                        continue;
+                    };
+                    let wears =
+                        |y: i32| stack.colour_at(rock_height(y) - i64::from(tilt)) as u8 + 1;
+                    let foot = face.top - face.rise as i32;
+                    for y in foot.min(face.top - 1)..face.top {
+                        assert_eq!(face.rock, wears(y), "{kind:?}: block {y} of {face:?}");
+                        blocks += 1;
+                    }
+                    rock_faces += 1;
+                    seen[face.rock as usize - 1] = true;
+                }
+                // The cut loses none of a wall.
+                let area = |faces: &[far::Face]| -> u64 {
+                    faces
+                        .iter()
+                        .filter(|f| f.dir != FaceDir::Top)
+                        .map(|f| u64::from(f.rise) * u64::from((f.i1 - f.i0).max(f.j1 - f.j0)))
+                        .sum()
+                };
+                let uncut = far::mesh(key, &patch.tops, &patch.water, &patch.ground);
+                assert_eq!(area(&patch.faces), area(&uncut), "{kind:?}: quads of {q}");
+                // Without canyons: no rock.
+                far::prepare(&plain, key);
+                let flat = far::generate(&plain, key);
+                assert!(flat.ground.iter().all(|g| g.rock.is_none()));
+                assert!(flat.faces.iter().all(|f| f.rock == 0));
+            }
+        }
+        let colours = seen.iter().filter(|s| **s).count();
+        eprintln!("{kind:?}: {rock_faces} faces of rock over {blocks} blocks, {colours} colours");
+        assert!(rock_faces > 500, "{kind:?}: {rock_faces} faces of rock");
+        assert!(colours >= 4, "{kind:?}: {colours} colours in the far walls");
+    }
+}

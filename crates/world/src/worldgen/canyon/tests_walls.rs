@@ -23,7 +23,7 @@ const SEED: u64 = 4000;
 /// One test canyon, in maps that have the canyons.
 pub(super) struct Fixture {
     pub(super) maps: Arc<Maps>,
-    plan: Arc<CellPlan>,
+    pub(super) plan: Arc<CellPlan>,
     k: usize,
 }
 
