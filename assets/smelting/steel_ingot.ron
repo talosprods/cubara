@@ -1,0 +1,8 @@
+// One block of iron makes one steel; 1,600 ticks is what one coal burns (ORES_AND_TOOLS.md 6).
+SmeltRecipe(
+    name:   "cubara:steel_ingot",
+    input:  "cubara:iron_block",
+    output: (item: "cubara:steel_ingot", count: 1),
+    ticks:  1600,
+    at:     BlastFurnace,
+)

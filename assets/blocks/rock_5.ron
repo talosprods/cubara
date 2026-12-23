@@ -13,4 +13,6 @@ Material(
     requires_tier: 1,
     // Ticks of work at speed 1, as stone.
     hardness: Some(135),
+    // Rock: the pick (ORES_AND_TOOLS.md 4.2).
+    tool: Some(Pick),
 )

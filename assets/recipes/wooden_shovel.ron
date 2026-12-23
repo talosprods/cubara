@@ -1,0 +1,10 @@
+Recipe(
+    name:    "cubara:wooden_shovel",
+    pattern: [
+        "M",
+        "S",
+        "S",
+    ],
+    key: { 'M': "cubara:plank", 'S': "cubara:stick" },
+    output: (item: "cubara:wooden_shovel", count: 1),
+)

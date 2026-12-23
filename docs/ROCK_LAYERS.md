@@ -121,6 +121,7 @@ Not in it: the ground heights of a square, 64 columns at 1.2 to 36 µs each [R],
 ## 2. The canyons
 
 **One stack.** A canyon's walls climb the hard and soft layers of the table; those layers' edges are the edges of beds; the beds are what a player sees. With two stacks a cliff's edge would lie in the middle of a colour.
+The maps climb with the same layers and the same edges, under a lower top for the hard class (`LAND.md` §6.2: 2.2 where the walls keep 2.8). That is one set of edges with two hardnesses, not two stacks: a mountain's ledge ends on a bed's edge too.
 
 **Bands and rock types are the same thing.** The owner found one colour a layer too flat, and that also settles what a rock type is: one band. What changes is only *which* rock a band is.
 Today that is the palette's fixed order. Now it is the deck, so black, yellow and white-blue beds appear on canyon walls too. A wall changes rock 4.3 to 4.8 times per 90 blocks [M]; the canyons' fixed order gave 4.65 and 5.06 [R].
@@ -141,7 +142,7 @@ The roll needs more room because it is up to 4,200 blocks high: over 600 blocks 
 - **A step that is there today goes.** The canyon's tilt is zero outside its listed cells, so a tunnel there would show beds jump. `tilt` is now asked wherever `f < 256`, from the same fold and fault functions, and fades out with `256 - f`.
 - **Waiting.** Chunks within 648 blocks of a canyon's walls wait for that canyon's walls: 72 to 100 ms, once a canyon [R]. `Maps::prepare` gets the wider border.
 
-**The mountains.** Their cliffs do not come from this rock in the game yet; that is #569's, with its own world version. Until then a mountain shows winding layers that do not follow its ledges.
+**The mountains.** Their cliffs do not come from this rock until the rock is in the maps' climb. Step 5 of `LAND.md` owns that switch (§6.2 there), and it goes on with that design's world version. Until then a mountain shows winding layers that do not follow its ledges.
 When #569 comes, a range is treated as a canyon is: `f = 0` at its walls.
 
 ## 3. Coarse levels and the far terrain
@@ -199,17 +200,22 @@ The thicknesses of the bands become an array of their own, because they no longe
 
 All rocks are `stone` in another colour, as `rock_1` to `rock_8` are: hardness 135, tier 1, they drop `cobble`. All ores have hardness 210, today's iron ore. A tool of too low a tier breaks the block and gets nothing [R].
 
-| Ore | Tier | Tool today | Drops |
+| Ore | Tier | Its tool | Drops |
 |---|---|---|---|
 | `coal_ore` | 1 | wooden pick | 1 `coal`, `burn_ticks: 1600`: 8 smelts, twice an oak log |
 | `copper_ore` | 2 | stone pick | 1 `raw_copper` |
 | `iron_ore` | 2 | stone pick, as now | 1 `raw_iron`, as now |
-| `gold_ore` | 3 | iron pick, until steel takes its place | 1 `raw_gold` |
+| `gold_ore` | 3 | copper pick | 1 `raw_gold` |
 | `power_ore` | 3 | the same | 4 `power_dust` |
-| `diamond_ore` | 3 | the same | 1 `diamond` |
-| `emerald_ore` | 3 | the same | 1 `emerald` |
+| `diamond_ore` | 4 | steel pick | 1 `diamond` |
+| `emerald_ore` | 4 | the same | 1 `emerald` |
 
 The names `power_ore` and `power_dust` are **PROVISIONAL**: the owner has given it no name. Drops are a fixed count, because `ItemDrop` knows no other.
+
+**There is no iron pick when these ores go on.** The owner wants no iron tools, and a copper pick must have work from the first day. So copper's tools, the blast furnace and steel are built before PR 7: steps 1, 2, 5 and 6 of [`ORES_AND_TOOLS.md`](ORES_AND_TOOLS.md) §13. Its step 2 takes
+the iron pick's recipe away; a pick somebody has keeps digging until it is used up. PR 7 deletes the item, and by its new `WORLDGEN_VERSION` no world it can open holds one.
+
+**A rare ore lies in smaller clusters.** `ROCKS` gets a `size` beside `cards`, by which §5's radius is multiplied: 256 of 256 for coal, copper and iron, 192 for gold and the power ore, 128 for diamond and emerald (`ORES_AND_TOOLS.md` §5.4 has the reason). It is in before PR 7. §5's numbers are for 256.
 
 ### 4.3 Textures
 
@@ -264,7 +270,7 @@ Following is measured: 418 beds with ore, walked from the surface, always down a
 - **A save holds only chunks that somebody changed**, with their blocks by name. All other chunks are made again. A world of the old version, loaded with new rock, would be a patchwork; so it is refused.
 - **What an old save shows**: nothing. The game moves the folder aside untouched and starts a fresh world, as it did at each version before. A build of the old version still opens it. We do not convert: the ground changes everywhere, and the owner has accepted this before.
 - **The switch.** `Maps::with_layers(seed)`: the canyons, and a flag `layers`. `WorldGen::new` reads it, as it reads `with_canyons`. The game's constructor does not call it until the last PR, so nothing before that changes one block or needs a version.
-- **At the switch** the version goes up by one: 8 if the canyons take 7. `assets/ores/iron.ron`, `OreSet` and `with_ores` are deleted in the same PR, because two rules for ore is one too many.
+- **At the switch** the version goes up by one, to the next free number on the day the pull request goes on (`PHASE3_ARCHITECTURE.md` §12.27.1: the canyons 7, the lakes 8, the land 9, the biomes 10). `assets/ores/iron.ron`, `OreSet` and `with_ores` are deleted in the same PR, because two rules for ore is one too many.
 
 ## 7. Build order
 
@@ -332,7 +338,7 @@ Every PR: the tests are seen red with the mistake named here, and the PR says so
 
 **PR 6. Looking.** The game with the switch on, in a world of its own: a canyon, a bare mountain, a tunnel along a bed, a shaft. Bright beside calmer. What is wrong becomes a test first. Numbers of §8 may change here.
 
-**PR 7. On.** The game calls `with_layers`; `WORLDGEN_VERSION` + 1; `iron.ron`, `OreSet` and `with_ores` go; `iron_ore.png` is drawn anew.
+**PR 7. On.** Waits for steps 1, 2, 5 and 6 of `ORES_AND_TOOLS.md` (§4.2). The game calls `with_layers`; `WORLDGEN_VERSION` + 1; `iron.ron`, `OreSet` and `with_ores` go; so do the iron pick's item and picture; `iron_ore.png` is drawn anew.
 
 - *Tests*: `a_save_of_the_version_before_is_set_aside_untouched` (the number was not raised); the simulation's pinned hash moves, and the PR says why.
 - *Goldens*: every picture with bare stone: `iron_ore`, `cave_mouth`, `terrain`, `materials`, the `mountain_*`, `maps_mountains`, `far_mountain_range`, `far_terrain_to_the_horizon`, `lod_boundary`, `morph_level_1`, `ring_edge_288m`. Each is looked at, and the PR explains what changed.
@@ -351,7 +357,7 @@ Every PR: the tests are seen red with the mistake named here, and the PR says so
 | Bright or calmer | Bright | Calmer by 35%: more like stone, rocks harder to tell apart | `srgb` in `ROCKS` |
 | The colour of the power ore's rock | Redder than the canyons have it now | As it is: too like the brown rock without ore | `srgb` of `rock_3` |
 | How near a canyon the winding starts | 24 blocks behind the wall, whole at 624 | At once: beds break off at the wall. 1,200: straight rock for longer | `SHUT`, `FADE` |
-| What each ore needs | Wood for coal, stone for copper and iron, today's iron pick for the rest, until there is steel | Stone for gold too | `requires_tier` in `assets/blocks` |
+| What each ore needs | Wood for coal, stone for copper and iron, copper for gold and the power ore, steel for diamond and emerald | Stone for gold too | `requires_tier` in `assets/blocks` |
 | What the rocks give | Cobble, all of them | Cobble in the rock's colour: building in colour, and 11 more items | `drops` in `assets/blocks` |
 | How long coal burns | 8 smelts, as in the classic game | 4, one log's worth: hardly worth a detour | `burn_ticks` in `coal.ron` |
 | What the power ore gives | 4 dust | 1; a random count, which the drops cannot do yet | `power_ore.ron` |
@@ -360,7 +366,7 @@ Every PR: the tests are seen red with the mistake named here, and the PR says so
 
 ## 9. Left out, and where this design is weakest
 
-**Left out**: recipes and smelting of the new metals, steel, caves, the nether-like dimension, rock in the mountains' climb (#569), a grain of thin lines inside a bed (the textures' work), coloured cobble, conversion of old worlds.
+**Left out**: recipes and smelting of the new metals, steel, caves, the nether-like dimension, rock in the mountains' climb (step 5 of `LAND.md`, §6.2 there: it owns the switch and the top of the hard layers the maps climb with), a grain of thin lines inside a bed (the textures' work), coloured cobble, conversion of old worlds.
 
 **Weakest**, the worst first:
 
@@ -369,4 +375,4 @@ Every PR: the tests are seen red with the mistake named here, and the PR says so
 3. **Levels 1 to 3 and the far fade are estimates.** Nothing of §3 was drawn. Winding beds are thinner than far quads, and 300 and 1,200 blocks are guesses.
 4. **The cost was measured outside the game**, on flat land, without the ground heights, caves or storage. The comparison with the iron noise is of the same kind on both sides, but the noise was copied by hand.
 5. **Waiting for canyon walls 648 blocks away** makes more jobs wait than today, and reading land 560 blocks round needs more of the maps. Neither was counted.
-6. **Mountains.** Until #569 their layers and their ledges have nothing to do with each other. On a bare mountain that will be seen.
+6. **Mountains.** Until step 5 of `LAND.md` their layers and their ledges have nothing to do with each other. On a bare mountain that will be seen.
