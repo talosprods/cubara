@@ -105,7 +105,7 @@ pub struct View {
     /// (`cubara_world::node::schedule_within`).
     pub rings: crate::ring_schedule::Rings,
     /// `--time`: the hour measured, or `None` for `Lighting::default()`.
-    pub hour: Option<f32>,
+    pub hour: Option<crate::day::Moment>,
 }
 
 /// `--gpu-timing off|auto|on`. Found necessary on Metal: attaching
@@ -645,7 +645,7 @@ pub fn run(
         // The hour measured (`--time`), or `Lighting::default()`.
         let at_hour = view
             .hour
-            .map_or_else(Default::default, cubara_render::Sky::at);
+            .map_or_else(Default::default, crate::day::Moment::light);
         let lighting = if fog {
             // With the far terrain, fog belongs at its edge, as in the game.
             let fog_radius = if far.is_some() {
@@ -980,7 +980,7 @@ pub fn try_qualities(
     (far_quad_scale, far_trees): (f64, bool),
     rings: crate::ring_schedule::Rings,
     eyes: &[GateEye],
-    hour: Option<f32>,
+    hour: Option<crate::day::Moment>,
 ) -> Vec<(crate::far_streaming::FarQuality, Vec<(GateEye, Outcome)>)> {
     let view_radius = rings.reach_chunks();
     let mut tries = Vec::new();

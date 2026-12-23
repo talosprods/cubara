@@ -40,6 +40,7 @@ pub mod profiling;
 mod render;
 mod scene;
 pub mod sky;
+mod sky_pass;
 mod text;
 mod trees;
 pub mod ui;
@@ -80,7 +81,7 @@ pub use scene::{
     Encoded, FurnaceGauges, GpuTimestamps, HotbarSlot, HotbarView, Hud, PanelView, SceneFrame,
     SceneRenderer, TreeDraw, WaterFrame,
 };
-pub use sky::Sky;
+pub use sky::{Heavens, Sky};
 pub use text::TextRenderer;
 pub use trees::{
     build_oak_mesh, build_silhouette_mesh, oak_shades, tree_model_meshes, StandInDraw, TreeArena,

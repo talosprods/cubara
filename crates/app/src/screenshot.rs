@@ -93,10 +93,10 @@ pub fn run(
     view: Option<View>,
     menu: Option<String>,
     paths: &crate::paths::SavePaths,
-    hour: Option<f32>,
+    hour: Option<crate::day::Moment>,
 ) {
     // `--time`, or the light every screenshot had.
-    let at_hour = hour.map_or_else(Lighting::default, cubara_render::Sky::at);
+    let at_hour = hour.map_or_else(Lighting::default, crate::day::Moment::light);
     let world = World::new();
     let registry = load_registry();
     let layers = TextureLayers::from_registry(&registry);

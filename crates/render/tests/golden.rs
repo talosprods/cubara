@@ -6726,3 +6726,245 @@ fn the_sea_does_not_glow_at_night() {
 /// midnight. Chosen, not derived: 0.28 measured, and 0.49 with the tint left
 /// at its daylight colour.
 const NIGHT_SEA: f64 = 0.35;
+
+// ---------------------------------------------------------------------
+// What stands in the sky (light step 11, design §7.3)
+// ---------------------------------------------------------------------
+
+/// The empty sky's eye, in the air over nothing.
+const SKY_EYE: glam::DVec3 = glam::DVec3::new(8.0, 40.0, 8.0);
+
+fn sky_picture(look: glam::Vec3, lighting: Lighting) -> Option<Frame> {
+    let shot = Shot {
+        width: 192,
+        height: 128,
+        camera: Some((SKY_EYE, look)),
+        lighting,
+        ..Shot::default()
+    };
+    let _gpu = gpu_lifecycle::lock();
+    headless::render(Vec::<MeshedNode>::new(), shot)
+}
+
+/// The hour `t` without its stars, so what else differs from the haze is the
+/// sun or the moon.
+fn starless(t: f32) -> Lighting {
+    let mut light = cubara_render::Sky::at(t);
+    light.heavens.as_mut().expect("an hour has a sky").stars = 0.0;
+    light
+}
+
+fn screen_colour(c: glam::Vec3) -> [u8; 3] {
+    c.to_array().map(|c| srgb_of(c).round() as u8)
+}
+
+/// The pixels that are not `colour` (to 2 of 255).
+fn unlike(frame: &Frame, colour: [u8; 3]) -> Vec<(u32, u32)> {
+    let w = frame.width;
+    (0..w * frame.height)
+        .filter(|&i| {
+            let px = &frame.pixels[i as usize * 4..][..3];
+            (0..3).any(|c| px[c].abs_diff(colour[c]) > 2)
+        })
+        .map(|i| (i % w, i / w))
+        .collect()
+}
+
+/// **The sun and the moon stand where the light comes from**, one of them at
+/// any hour, and nothing stands where they do not.
+#[test]
+fn the_sun_and_the_moon_stand_where_the_light_comes_from() {
+    for t in [0.18, 0.25, 0.42, 0.6, 0.82, 0.9, 0.0, 0.1] {
+        let light = starless(t);
+        let haze = screen_colour(light.fog_color);
+        let Some(toward) = sky_picture(light.sun_dir, light) else {
+            headless::skip_or_require_gpu("the_sun_and_the_moon_stand_where_the_light_comes_from");
+            return;
+        };
+        let seen = unlike(&toward, haze);
+        assert!(seen.len() > 100, "{t}: {} pixels of a disc", seen.len());
+        for (x, y) in seen {
+            assert!(
+                x.abs_diff(96) < 14 && y.abs_diff(64) < 14,
+                "{t}: something at ({x}, {y}), away from the middle"
+            );
+        }
+        let away = glam::Vec3::new(-light.sun_dir.x, light.sun_dir.y, -light.sun_dir.z);
+        // Near the top of the path away is also toward.
+        if light.sun_dir.y < 0.7 {
+            let away = sky_picture(away, light).expect("a GPU");
+            assert_eq!(unlike(&away, haze), [], "{t}: something on the other side");
+        }
+    }
+}
+
+/// **Stars show in the dark and at no other hour**, and go round with the
+/// night.
+#[test]
+fn stars_show_only_in_the_dark() {
+    let look = glam::Vec3::new(0.0, 0.6, -0.8);
+    let stars = |t: f32| {
+        let light = cubara_render::Sky::at(t);
+        let frame = sky_picture(look, light)?;
+        Some(unlike(&frame, screen_colour(light.fog_color)))
+    };
+    let Some(midnight) = stars(0.0) else {
+        headless::skip_or_require_gpu("stars_show_only_in_the_dark");
+        return;
+    };
+    assert!(midnight.len() > 40, "{} pixels of stars", midnight.len());
+    assert_eq!(stars(0.0).unwrap(), midnight, "the stars are not the same");
+    assert_ne!(stars(0.05).unwrap(), midnight, "the stars stand still");
+    for t in [0.1875, 0.25, 0.5, 0.8125] {
+        assert_eq!(stars(t).unwrap(), [], "stars at {t}");
+    }
+}
+
+/// **The sun goes down behind the horizon**, also where no land stands before
+/// it, and the land covers what is behind it.
+#[test]
+fn nothing_in_the_sky_shows_below_the_horizon_or_through_the_land() {
+    // The sun's middle on the horizon.
+    let light = starless(0.156_4);
+    let level = glam::Vec3::new(1.0, 0.0, 0.0);
+    let Some(rising) = sky_picture(level, light) else {
+        headless::skip_or_require_gpu("nothing_in_the_sky_shows_below_the_horizon");
+        return;
+    };
+    let seen = unlike(&rising, screen_colour(light.fog_color));
+    assert!(seen.len() > 50, "{} pixels of the sun", seen.len());
+    assert!(
+        seen.iter().all(|&(_, y)| y <= 64),
+        "the sun shows under the horizon"
+    );
+
+    // Looking through a floor at the sun over it: from under the floor.
+    let light = cubara_render::Sky::at(0.0);
+    let below = |light| {
+        let shot = Shot {
+            width: 128,
+            height: 128,
+            camera: Some((
+                glam::DVec3::new(8.0, 14.0, 8.0),
+                glam::Vec3::new(0.0, -1.0, 0.001),
+            )),
+            lighting: light,
+            ..Shot::default()
+        };
+        let _gpu = gpu_lifecycle::lock();
+        headless::render([hour_node(true, false, false)], shot).expect("a GPU")
+    };
+    let mut everywhere = light;
+    let heavens = everywhere.heavens.as_mut().unwrap();
+    heavens.gradient = true;
+    // A sky unlike anything else, so that one pixel of it over the floor tells.
+    heavens.zenith = glam::Vec3::X;
+    let (with, without) = (
+        below(everywhere),
+        below(Lighting {
+            heavens: None,
+            ..light
+        }),
+    );
+    let over_the_floor = |f: &Frame| -> Vec<u8> {
+        (40..88)
+            .flat_map(|y: usize| f.pixels[(y * 128 + 40) * 4..(y * 128 + 88) * 4].to_vec())
+            .collect()
+    };
+    assert_eq!(over_the_floor(&with), over_the_floor(&without));
+}
+
+/// **A frame without an hour has an empty sky**, as every picture had, and so
+/// has the view of an eye in water.
+#[test]
+fn without_an_hour_and_under_water_the_sky_is_empty() {
+    let light = Lighting::default();
+    let Some(frame) = sky_picture(glam::Vec3::new(0.4, 0.8, 0.3), light) else {
+        headless::skip_or_require_gpu("without_an_hour_and_under_water_the_sky_is_empty");
+        return;
+    };
+    assert_eq!(unlike(&frame, screen_colour(light.fog_color)), []);
+
+    let night = cubara_render::Sky::at(0.0);
+    let under = |lighting| {
+        let shot = Shot {
+            lighting,
+            ..lake_shot((8.0, 40.0, 8.0), (0.0, 0.9, 0.3), UNDER_WATER)
+        };
+        let _gpu = gpu_lifecycle::lock();
+        headless::render(Vec::<MeshedNode>::new(), shot).expect("a GPU")
+    };
+    let none = Lighting {
+        heavens: None,
+        ..night
+    };
+    assert!(
+        under(night).pixels == under(none).pixels,
+        "a sky under water"
+    );
+}
+
+/// **The gradient is the haze's colour at the horizon**, which is what far
+/// land fades to, and its own colour overhead.
+#[test]
+fn the_gradient_meets_the_haze_at_the_horizon() {
+    for t in [0.0, 0.17, 0.1875, 0.3, 0.5, 0.8125] {
+        let light = starless(t).with_sky_gradient(true);
+        // Away from the sun, whose glow and disc are something else.
+        let look = glam::Vec3::new(-light.sun_dir.x.signum(), 0.0, -0.6);
+        let Some(level) = sky_picture(look, light) else {
+            headless::skip_or_require_gpu("the_gradient_meets_the_haze_at_the_horizon");
+            return;
+        };
+        let haze = screen_colour(light.fog_color);
+        let rows = |f: &Frame, y: u32| {
+            (0..f.width)
+                .map(|x| {
+                    let i = ((y * f.width + x) * 4) as usize;
+                    (0..3)
+                        .map(|c| f.pixels[i + c].abs_diff(haze[c]))
+                        .max()
+                        .unwrap()
+                })
+                .max()
+                .unwrap()
+        };
+        assert!(rows(&level, 65) <= 1, "{t}: under the horizon");
+        assert!(rows(&level, 62) <= 6, "{t}: {} over it", rows(&level, 62));
+        let up = sky_picture(glam::Vec3::new(0.001, 1.0, 0.0), {
+            let mut light = light;
+            // The disc is not what is asked about.
+            light.heavens.as_mut().unwrap().sun = -glam::Vec3::Y;
+            light.heavens.as_mut().unwrap().moon = -glam::Vec3::Y;
+            light
+        })
+        .expect("a GPU");
+        let zenith = screen_colour(light.heavens.unwrap().zenith);
+        let middle = ((64 * up.width + 96) * 4) as usize;
+        for c in 0..3 {
+            assert!(
+                up.pixels[middle + c].abs_diff(zenith[c]) <= 2,
+                "{t}: overhead {:?}, not {zenith:?}",
+                &up.pixels[middle..middle + 3]
+            );
+        }
+    }
+}
+
+/// The night's sky over the far land: the moon, the stars, the horizon low.
+#[test]
+fn the_moon_and_the_stars_over_the_land() {
+    let eye = glam::Vec3::new(-1748.0, 420.0, 3432.0);
+    let look = glam::Vec3::new(0.6, 0.45, 0.35);
+    let frame = range_picture(eye, look, cubara_render::Sky::at(0.93));
+    assert_frame_golden("night_sky", frame);
+}
+
+/// The low sun over the far land, with the gradient and its glow.
+#[test]
+fn the_low_sun_with_the_gradient() {
+    let eye = glam::Vec3::new(-1748.0, 420.0, 3432.0);
+    let look = glam::Vec3::new(-1.0, 0.12, 0.04);
+    let light = cubara_render::Sky::at(0.8125).with_sky_gradient(true);
+    assert_frame_golden("dusk_sky", range_picture(eye, look, light));
+}

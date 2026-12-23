@@ -47,6 +47,8 @@ pub struct Encoded {
     /// The voxel water's one draw was encoded (issue #341): only for a
     /// frame that holds water.
     pub water: bool,
+    /// Draws of the sky (`sky_pass.rs`): none for a frame without an hour.
+    pub sky: u32,
     /// The under-water tint was drawn: only for a frame whose eye is in
     /// water.
     pub tint: bool,
@@ -460,6 +462,8 @@ pub struct SceneRenderer {
     water_layer: u32,
     /// The under-water tint's pipeline (`tint.wgsl`): built once.
     tint_pipeline: wgpu::RenderPipeline,
+    /// The sun, the moon and the stars (`sky_pass.rs`).
+    sky: crate::sky_pass::SkyPass,
     format: wgpu::TextureFormat,
     /// A lighting rebuild in flight on a background thread, if
     /// [`set_lighting`](Self::set_lighting) has kicked one off since the
@@ -685,6 +689,7 @@ impl SceneRenderer {
             water_layout,
             water_layer,
             tint_pipeline,
+            sky: crate::sky_pass::SkyPass::new(device, format, &camera_bgl),
             format,
             lighting_rebuild: None,
             frame_lighting: pipeline_lighting,
@@ -1050,6 +1055,7 @@ impl SceneRenderer {
         }
         queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
         self.frame_lighting = lighting;
+        self.sky.write(queue, view_proj, lighting.heavens);
         self.set_lighting(device, lighting);
     }
 
@@ -1484,6 +1490,14 @@ impl SceneRenderer {
                 pass.set_bind_group(0, &self.camera_bind_group, &[]);
                 pass.set_vertex_buffer(0, self.figure_vertex_buffer.slice(..));
                 pass.draw(0..figure_vertices_count as u32, 0..1);
+            }
+
+            // What stands in the sky, after everything opaque: only pixels
+            // nothing was drawn in are shaded. None for an eye in water,
+            // whose sky is the water's haze, nor for a measurement that asked
+            // for a colour nothing else draws.
+            if !in_water && self.clear.is_none() {
+                encoded.sky = self.sky.encode(&mut pass, &self.camera_bind_group);
             }
 
             // The selected-block outline, same pass so it's depth-tested

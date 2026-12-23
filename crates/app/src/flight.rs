@@ -664,7 +664,7 @@ pub(crate) const TOLERANCE: u8 = 40;
 #[derive(Clone, Debug)]
 pub struct Flight {
     /// `--time`: the hour flown in, or `None` for `Lighting::default()`.
-    pub hour: Option<f32>,
+    pub hour: Option<crate::day::Moment>,
     pub start: [f32; 3],
     /// The direction flown, which is also the one looked in.
     pub look: [f32; 3],
@@ -1771,7 +1771,7 @@ pub fn walk(
     size: (u32, u32),
     fps: u32,
     fly: bool,
-    hour: Option<f32>,
+    hour: Option<crate::day::Moment>,
 ) -> Option<WalkReport> {
     use crate::game::{load_item_registry, load_recipe_book, Game};
     let mut game = Game::new();
@@ -1789,8 +1789,8 @@ pub fn walk(
         cubara_render::Transition::Morph,
     );
     renderer.set_swap_fade(cubara_render::FADE);
-    if let Some(t) = hour {
-        renderer.set_hour(t);
+    if let Some(moment) = hour {
+        moment.set(&mut renderer);
     }
     let layers = assets.layers;
     let registry = Arc::new(assets.registry);
@@ -1992,8 +1992,8 @@ impl Streamed {
         );
         renderer.set_transition(flight.transition);
         renderer.set_swap_fade(flight.swap_fade);
-        if let Some(t) = flight.hour {
-            renderer.set_hour(t);
+        if let Some(moment) = flight.hour {
+            moment.set(&mut renderer);
         }
         let layers = assets.layers;
         let registry = Arc::new(assets.registry);

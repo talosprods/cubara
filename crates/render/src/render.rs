@@ -347,6 +347,9 @@ pub struct Lighting {
     pub fog_end: f32,
     /// The height haze (`haze.rs`); the edge fog above stays as its floor.
     pub haze: crate::haze::Haze,
+    /// The sun, the moon and the stars of the hour ([`crate::sky::Sky::at`]);
+    /// `None`, the default, is a sky with nothing in it.
+    pub heavens: Option<crate::sky::Heavens>,
 }
 
 impl Default for Lighting {
@@ -366,11 +369,20 @@ impl Default for Lighting {
             fog_start: 0.0,
             fog_end: 0.0,
             haze: crate::haze::Haze::default(),
+            heavens: None,
         }
     }
 }
 
 impl Lighting {
+    /// This light with the sky's colour gradient on or off.
+    pub fn with_sky_gradient(mut self, on: bool) -> Self {
+        if let Some(heavens) = &mut self.heavens {
+            heavens.gradient = on;
+        }
+        self
+    }
+
     /// `(fog_start, fog_end)` for a render radius of `radius_blocks`, so fog
     /// dissolves the render-distance ring instead of drawing a hard edge --
     /// `end` a little inside the edge (`- 64.0`, one chunk), `start` at 60%
@@ -966,6 +978,7 @@ pub struct Renderer {
     /// The light of the hour ([`Self::set_hour`]); `None` is
     /// [`Lighting::default`].
     hour: Option<Lighting>,
+    sky_gradient: bool,
     /// The distance morph's bands (issue #380's study), the caller's
     /// ([`set_morph`](Self::set_morph)); off until it says otherwise.
     morph: MorphParams,
@@ -1281,6 +1294,7 @@ impl Renderer {
             // actually reaches.
             fog_reach: FogReach::at_rest(0.0),
             hour: None,
+            sky_gradient: crate::sky::GRADIENT,
             morph: MorphParams::OFF,
             late_bands: MorphParams::OFF,
             morph_eyes: None,
@@ -1671,7 +1685,13 @@ impl Renderer {
     /// uniform: no pipeline is built. Never called, the light is
     /// [`Lighting::default`].
     pub fn set_hour(&mut self, t: f32) {
-        self.hour = Some(crate::sky::Sky::at(t));
+        self.hour = Some(crate::sky::Sky::at(t).with_sky_gradient(self.sky_gradient));
+    }
+
+    /// Whether the hours set from now on have the sky's colour gradient
+    /// ([`crate::sky::GRADIENT`] unless told).
+    pub fn set_sky_gradient(&mut self, on: bool) {
+        self.sky_gradient = on;
     }
 
     /// What the frames from now on are told of their view of the water

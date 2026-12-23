@@ -43,6 +43,35 @@ pub fn parse_day_seconds(text: &str) -> Option<f64> {
     (s.is_finite() && s > 0.0).then_some(s)
 }
 
+/// `--sky-gradient on|off`.
+pub fn parse_on_off(text: &str) -> Option<bool> {
+    match text {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// A moment to draw at, for what has no clock: a screenshot, a benchmark.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moment {
+    /// The share of the day (`--time`).
+    pub share: f32,
+    /// The sky's colour gradient (`--sky-gradient`).
+    pub gradient: bool,
+}
+
+impl Moment {
+    pub fn light(self) -> cubara_render::Lighting {
+        cubara_render::Sky::at(self.share).with_sky_gradient(self.gradient)
+    }
+
+    pub fn set(self, renderer: &mut cubara_render::Renderer) {
+        renderer.set_sky_gradient(self.gradient);
+        renderer.set_hour(self.share);
+    }
+}
+
 /// What the window draws the hour from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hour {

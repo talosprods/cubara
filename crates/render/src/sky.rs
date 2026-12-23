@@ -7,7 +7,7 @@
 //! uniform each frame (`frame.wgsl`): no pipeline is built because time
 //! passes.
 
-use glam::Vec3;
+use glam::{Mat3, Vec3};
 
 use crate::aggregate::face_light;
 use crate::Lighting;
@@ -36,14 +36,65 @@ struct SkyRow {
     ambient_color: Vec3,
     /// The haze and the sky, linear.
     haze: Vec3,
+    /// The sky straight up, linear: what the gradient goes to.
+    zenith: Vec3,
+    /// How strongly a low sun's glow shows in the gradient, 0..1.
+    glow: f32,
+    /// How bright the stars are, 0..1.
+    stars: f32,
 }
 
-const MOON: Vec3 = Vec3::new(0.35, 0.40, 0.55);
-const MOONLIT: Vec3 = Vec3::new(0.50, 0.62, 1.00);
-const NIGHT_HAZE: Vec3 = Vec3::new(0.010, 0.015, 0.035);
+/// Half the sun's and the moon's side, as the tangent of the angle: 8 and 6
+/// degrees across. Chosen, not derived, as every colour here.
+pub const SUN_HALF: f32 = 0.07;
+pub const MOON_HALF: f32 = 0.052;
+
+/// The glow round a low sun, linear.
+pub const GLOW: Vec3 = Vec3::new(1.00, 0.42, 0.14);
+
+/// Whether the sky has a colour gradient when nobody says so.
+pub const GRADIENT: bool = false;
+
+/// What stands in the sky at an hour (`sky_pass.rs` draws it).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Heavens {
+    /// The unit directions toward the sun and the moon, also while they are
+    /// below the horizon.
+    pub sun: Vec3,
+    pub moon: Vec3,
+    pub sun_color: Vec3,
+    pub zenith: Vec3,
+    pub glow: f32,
+    pub stars: f32,
+    /// How far the stars have turned about the path's axis, in radians.
+    pub turned: f32,
+    /// The colour gradient over the whole sky; without it the sky is the
+    /// haze's one colour.
+    pub gradient: bool,
+}
+
+impl Heavens {
+    /// The stars' turn: they go round the axis the sun and the moon go round,
+    /// which is the last column (it does not move).
+    pub fn star_turn(&self) -> Mat3 {
+        let (sin, cos) = self.turned.sin_cos();
+        let (east, up) = (Vec3::X, on_the_path(std::f32::consts::FRAC_PI_2));
+        // From east over the top to west, as the sun.
+        Mat3::from_cols(east * cos + up * sin, up * cos - east * sin, east.cross(up))
+    }
+}
+
+const MOON: Vec3 = Vec3::new(0.21, 0.38, 0.825);
+const MOONLIT: Vec3 = Vec3::new(0.275, 0.59, 1.50);
+const NIGHT_HAZE: Vec3 = Vec3::new(0.008, 0.024, 0.084);
+const NIGHT_ZENITH: Vec3 = Vec3::new(0.003, 0.008, 0.034);
 const DUSK: Vec3 = Vec3::new(1.00, 0.55, 0.30);
 const LOW_SUN: Vec3 = Vec3::new(1.00, 0.62, 0.36);
 const MORNING_SUN: Vec3 = Vec3::new(1.00, 0.85, 0.68);
+
+/// The sun's own face, half of which its light's colour is mixed into: a low
+/// sun is warm, and still stands out of the glow round it.
+const SUN_DISC: Vec3 = Vec3::new(1.00, 0.95, 0.74);
 
 /// The day from midnight to 06:00; 06:00 to noon is the last row, and the
 /// afternoon is the mirror of the morning (`t` and `1 - t` share a row). All
@@ -55,10 +106,13 @@ const DAY: [SkyRow; 6] = [
         light_in: MOON,
         light_out: MOON,
         strength: 0.12,
-        ambient_low: 0.05,
-        ambient_high: 0.07,
+        ambient_low: 0.065,
+        ambient_high: 0.091,
         ambient_color: MOONLIT,
         haze: NIGHT_HAZE,
+        zenith: NIGHT_ZENITH,
+        glow: 0.0,
+        stars: 1.0,
     },
     // 03:00
     SkyRow {
@@ -66,10 +120,13 @@ const DAY: [SkyRow; 6] = [
         light_in: MOON,
         light_out: MOON,
         strength: 0.12,
-        ambient_low: 0.05,
-        ambient_high: 0.07,
+        ambient_low: 0.065,
+        ambient_high: 0.091,
         ambient_color: MOONLIT,
         haze: NIGHT_HAZE,
+        zenith: NIGHT_ZENITH,
+        glow: 0.0,
+        stars: 1.0,
     },
     // 03:45: the moon hands over to the sun, both at strength 0.
     SkyRow {
@@ -77,10 +134,13 @@ const DAY: [SkyRow; 6] = [
         light_in: MOON,
         light_out: DUSK,
         strength: 0.0,
-        ambient_low: 0.10,
-        ambient_high: 0.15,
-        ambient_color: Vec3::new(0.62, 0.70, 1.00),
-        haze: Vec3::new(0.110, 0.120, 0.230),
+        ambient_low: 0.115,
+        ambient_high: 0.172,
+        ambient_color: Vec3::new(0.48, 0.68, 1.25),
+        haze: Vec3::new(0.099, 0.156, 0.391),
+        zenith: Vec3::new(0.028, 0.045, 0.170),
+        glow: 0.75,
+        stars: 0.45,
     },
     // 04:30
     SkyRow {
@@ -92,6 +152,9 @@ const DAY: [SkyRow; 6] = [
         ambient_high: 0.27,
         ambient_color: Vec3::new(0.88, 0.88, 1.00),
         haze: Vec3::new(0.620, 0.380, 0.300),
+        zenith: Vec3::new(0.130, 0.180, 0.420),
+        glow: 1.0,
+        stars: 0.0,
     },
     // 05:15
     SkyRow {
@@ -103,6 +166,9 @@ const DAY: [SkyRow; 6] = [
         ambient_high: 0.37,
         ambient_color: Vec3::new(0.96, 0.97, 1.00),
         haze: Vec3::new(0.540, 0.560, 0.620),
+        zenith: Vec3::new(0.210, 0.360, 0.660),
+        glow: 0.35,
+        stars: 0.0,
     },
     // 06:00 to 12:00: today's light.
     SkyRow {
@@ -114,6 +180,9 @@ const DAY: [SkyRow; 6] = [
         ambient_high: 0.42,
         ambient_color: Vec3::ONE,
         haze: Vec3::new(0.45, 0.62, 0.80),
+        zenith: Vec3::new(0.19, 0.38, 0.72),
+        glow: 0.0,
+        stars: 0.0,
     },
 ];
 
@@ -148,6 +217,16 @@ impl Sky {
             ambient_high: mix(a.ambient_high, b.ambient_high),
             ambient_color: a.ambient_color.lerp(b.ambient_color, k),
             fog_color: on_screen_lerp(a.haze, b.haze, k),
+            heavens: Some(Heavens {
+                sun: on_the_path(sun_angle(t)),
+                moon: on_the_path(moon_angle(t)),
+                sun_color: a.light_out.lerp(b.light_in, k).lerp(SUN_DISC, 0.5),
+                zenith: on_screen_lerp(a.zenith, b.zenith, k),
+                glow: mix(a.glow, b.glow),
+                stars: mix(a.stars, b.stars),
+                turned: std::f32::consts::TAU * t,
+                gradient: GRADIENT,
+            }),
             ..Lighting::default()
         }
     }
@@ -163,12 +242,29 @@ impl Sky {
 /// The unit direction toward the sun while it is up, and toward the moon the
 /// rest of the day: both rise at `+x` and set at `-x` at an even speed.
 fn direction(t: f32) -> Vec3 {
-    let a = if (RISE..=1.0 - RISE).contains(&t) {
-        std::f32::consts::PI * (t - RISE) / (1.0 - 2.0 * RISE)
+    if (RISE..=1.0 - RISE).contains(&t) {
+        on_the_path(sun_angle(t))
     } else {
-        let since_set = if t < RISE { t + 1.0 } else { t } - (1.0 - RISE);
-        std::f32::consts::PI * since_set / (2.0 * RISE)
-    };
+        on_the_path(moon_angle(t))
+    }
+}
+
+/// How far the sun is along its half circle, in radians: 0 where it rises, pi
+/// where it sets, and on under the horizon at the same speed.
+fn sun_angle(t: f32) -> f32 {
+    std::f32::consts::PI * (t - RISE) / (1.0 - 2.0 * RISE)
+}
+
+/// The moon's: from where the sun sets to where it rises, and on under the
+/// horizon. It is quicker, so by day it is held under the land.
+fn moon_angle(t: f32) -> f32 {
+    let from_midnight = if t > 0.5 { t - 1.0 } else { t };
+    let a = std::f32::consts::PI * (from_midnight + RISE) / (2.0 * RISE);
+    a.clamp(-std::f32::consts::FRAC_PI_2, 1.5 * std::f32::consts::PI)
+}
+
+/// The direction at an angle along the path.
+fn on_the_path(a: f32) -> Vec3 {
     let cos_lean = 1.0 / (1.0 + LEAN * LEAN).sqrt();
     Vec3::new(a.cos(), a.sin() * cos_lean, a.sin() * LEAN * cos_lean)
 }
@@ -316,6 +412,6 @@ mod tests {
     fn over_daylight_is_exactly_one_for_the_default_light() {
         assert_eq!(Sky::over_daylight(&Lighting::default()), Vec3::ONE);
         let night = Sky::over_daylight(&Sky::at(0.0));
-        assert!(night.max_element() < 0.2, "{night}");
+        assert!(night.max_element() < 0.25, "{night}");
     }
 }
