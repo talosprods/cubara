@@ -35,10 +35,12 @@ Units: heights in 1/256 block, `i64`, or `i32` inside a cell. `h(salt, a, b)` is
 | Part | Rule |
 |---|---|
 | The table | `Stack::new` as it is: layers of 12 to 150 blocks, from about -5,000 to 9,000, cut into bands of 8 to 52 blocks by `rock::bands`. **The edges do not move by one bit.** In world 1000: 261 layers, 723 beds [M] |
-| Beyond the table | Pages of 78 beds, up and down without end. 26 thicknesses, `8*256 + (THICKNESS[(2j+1)*64/52] - 3072)*36*256/35328`, each three times; order by `h(660, 78*page + q, 7)`. A page is 383,901 units = 1,499.6 blocks [C]. Pages are pure, so a page is made when first asked for and kept |
-| Which rock | A deck of 26 cards (§4) shuffled per 26 beds by `h(662, 26*deck + q, 11)`. Then mended, twice through: a card equal to one of the two before it is swapped with the first card that leaves both places in order. First each deck alone, then again after the last two cards of the deck below, its own last two left alone. Bed 0 is the lowest of the table |
+| Beyond the table | Pages of 78 beds, up and down without end. 26 thicknesses, `8*256 + (THICKNESS[(2j+1)*64/52] - 3072)*36*256/35328`, each three times; order by `h(660, 78*page + q, 7)`. A page is 383,901 units = 1,499.6 blocks [C]. Pages are pure, so a page is made when first asked for and kept, the last 64 of them |
+| Which rock | A deck of 26 cards (§4) shuffled per 26 beds by `h(662, 26*deck + q, 11)`. Then mended: a card equal to one of the two before it is swapped with the first card that leaves both places in order. First each deck alone, twice through; then again after the last two cards of the deck below, its own last two left alone, **until all are in order**, at most 10 times through. Bed 0 is the lowest of the table |
 | Lenses | In a bed of thickness `t`: `q = min(3, (t + ((h(664, bed, 9) & 0xffff)*60*256 >> 16)) / (60*256))`. Lens `m`, with `v = h(665, 4*bed + m, 9)`: at `edge + t*(4m+1)/(4q) + (t*2/(4q)*(v & 0xffff) >> 16)`; opening `o = 6*256 + (THICKNESS[(v >> 16) & 63] - 3072)*26*256/35328`, 6 to 32 blocks; rock from the deck of salt 663 at `4*bed + m`, or `4*bed + 3` if that is the bed's own, or no lens. It is two boundaries: `-o/2` into the lens rock, `+o/2` back |
 | Each boundary moves | Three weights `w`: 12 bits each of `h(661, n, 3)` minus 2048, times 1024, divided (rounding down) by the sum of their sizes. `n` is `8*bed` for its lower edge, `8*bed + 2m + 1` and `+ 2` for lens `m` |
+
+**Why the second mending goes on.** Twice through left two alike among three in a row in 2,030 of 8 million decks, four times through in 15, ten times in none [M]. A deck that twice through put in order comes out the same.
 
 **Why one lens per 60 blocks and not step 1's one per 24.** Step 1 drew whole layers of 12 to 150 blocks. Cut into bands there are already about three
 times as many beds. The density was set by measuring straight down through 3 x 400 columns of 960 blocks [M]:
@@ -273,7 +275,10 @@ Every PR: the tests are seen red with the mistake named here, and the PR says so
 **PR 1. The beds, as pure functions.** §1.1 to §1.3 with `f = g = 256` and `tilt = 0`. Nothing in the game calls it.
 
 - *Files*: `crates/voxel/src/rock.rs` (`ROCKS`, next to `PALETTE`); new `crates/world/src/worldgen/layers/mod.rs` (`Layers::new(&Stack, seed)`, `bed_at`, `rock_at`), `beds.rs` (table, pages, deck, lenses), `winding.rs` (`noise3x3`, `Corner`), `cell.rs` (`fill`, the lone block);
-  `map/hashing.rs` (`hash3`); `map/rock.rs` (gives its band edges to the crate); `crates/world/tests/layers_cost.rs`; an example `rock_cut.rs` that writes a cut as a picture, as `canyon_map.rs` does; the new line of `--bench worldgen`.
+  `map/hashing.rs` (`hash3`); `map/rock.rs` (gives its band edges and its table of thicknesses to the crate); `map/gradient.rs` (gives its fade); the pages are kept in the canyons' `Keep`; `crates/world/tests/layers_cost.rs`; an example `rock_cut.rs` that writes a cut as a picture, as `canyon_map.rs` does; the new line of `--bench worldgen`.
+- *`f`, `g` and `tilt` are not in the code yet*: a corner holds `D` and `F` alone, and the edge of a boundary is `b + o` and its shift. PR 4 brings them in with the canyons, the only place they are not 256, 256 and 0.
+- *`ROCKS` takes the first eight colours from `PALETTE`* until PR 3 turns that round, so `rock_3` is not redder before it. Its three new blocks and the ores are names only until then.
+- *What `bed_at` gives*: a `Bed` (the number of its boundary, `n` of §1.1, and its rock) and the block's height in the stack. `fill` gives the same `Bed` for all blocks of a chunk.
 - *Values to meet*: world 1000 has 723 beds in the table, world 2000 has 716; a page is 383,901 units; the table of §1.1. In world 1000 the corner (96, 64, -200) has `D` 17117 and `F` (-476, 950, -577); the block (100, 64, -200) is `rock_8`, (-4096, -500, 12345) `rock_3`, (77777, -3000, -1234) `rock_9`, (5, -20000, 5) `rock_8` [M]. If one differs, the rule was read differently.
 
 | Test | The mistake it catches |
@@ -282,11 +287,14 @@ Every PR: the tests are seen red with the mistake named here, and the PR says so
 | `the_beds_keep_the_canyons_band_edges` | The table is rebuilt instead of read |
 | `three_beds_in_a_row_differ` (also across decks and pages) | A deck mended against itself only |
 | `layers_run_every_way` (each third at least 20%, overturned 3 to 12%) | A step of the winding left out |
-| `layers_thin_out_and_end` (25 to 42% gone, none under 2 blocks at a cell's corner) | The rule of 2 blocks tested against the nearest instead of the lowest boundary above |
+| `layers_thin_out_and_end` (25 to 42% gone, and the row of §1.1) | The rule of 2 blocks tested against the nearest instead of the lowest boundary above |
 | `no_rock_prefers_a_height` (0.5 to 1.8 per 500 blocks) | No roll |
 | `there_is_no_bottom` (y -20,000, and a page's edge) | The table's end bed used beyond it |
 | `a_table_of_1000_places` (pinned) | Another system, or a later change, moves one block |
-| `a_chunk_makes_few_corners` (at most 64) | The lattice asked per block |
+| `a_chunk_makes_few_corners` (27 without ore; at most 64 with what PR 2 asks round it) | The lattice asked per block, or per cell |
+| `the_places_the_design_names_are_where_it_says` | One of the values above read differently |
+| `a_bed_has_two_blocks_of_room_under_every_boundary_above_it` (the rule asked again at 60,000 corners of every boundary within 120 blocks) | The nearest boundary above instead of the lowest; a list of boundaries cut too short |
+| `a_cell_of_one_bed_is_one_bed_at_every_corner` (cells made by hand: too rare in the world to meet) | A whole cell taken without asking for the 2 blocks |
 
 - *Goldens*: none. *Measured*: `layers_cost`, against §1.5.
 

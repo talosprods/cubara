@@ -287,7 +287,7 @@ fn a_far_patch_stands_on_a_canyons_floor() {
 /// without canyons has no rock at all.
 #[test]
 fn a_far_patch_wears_the_rocks_colours() {
-    use crate::far::{self, FaceDir, PatchKey, PATCH_QUADS};
+    use crate::far::{self, FaceDir, PatchKey};
     use crate::worldgen::map::maps::Maps;
     use crate::worldgen::map::rock::Stack;
     use crate::worldgen::{rock_height, WorldGen, CONTINENT_SEED_MIX};

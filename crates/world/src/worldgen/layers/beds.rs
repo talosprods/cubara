@@ -119,8 +119,8 @@ impl Decks {
     /// above can go by them without asking for this one.
     ///
     /// Alone, twice through is enough: what is left goes right in the second
-    /// round, which goes on until all is in order. In 8 million decks that took
-    /// fewer than [`ROUNDS`] times through.
+    /// round, which goes on until all is in order. In 8 million decks that never
+    /// took more than [`ROUNDS`] times through.
     fn deal(salt: u64, deck: i64) -> [u8; DECK] {
         let below = Self::shuffled(salt, deck - 1);
         let mut cards = Self::shuffled(salt, deck);

@@ -178,7 +178,7 @@ fn three_beds_in_a_row_differ() {
             .iter()
             .position(|b| b.bed.boundary % deck == 0)
             .expect("the first of a deck");
-        for cards in laid[whole..].chunks_exact(DECK) {
+        for cards in laid[whole..].as_chunks::<DECK>().0 {
             for (k, rock) in ROCKS.iter().enumerate() {
                 let n = cards.iter().filter(|b| usize::from(b.bed.rock) == k);
                 assert_eq!(n.count(), rock.cards, "seed {seed}: {}", rock.block);
@@ -328,7 +328,7 @@ fn a_bed_has_two_blocks_of_room_under_every_boundary_above_it() {
                 thin += usize::from(own >= 0);
                 // The boundary next above is not the lowest above: beds cross.
                 let lowest = above().map(|a| a.1).max();
-                crossed += usize::from(own >= 0 && above().last().map(|a| a.1) != lowest);
+                crossed += usize::from(own >= 0 && above().next_back().map(|a| a.1) != lowest);
             }
             assert_eq!(first, Some(bed.boundary), "seed {seed}, {block:?}");
         }
