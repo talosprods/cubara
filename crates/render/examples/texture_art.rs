@@ -181,14 +181,29 @@ fn pick(head: [u8; 3], light: [u8; 3], dark: [u8; 3]) -> Vec<Rgba> {
     // The head runs across the handle's top along (1, 1), and its two ends
     // curl back towards the handle -- along (-1, 1) -- which is what makes it
     // a crescent rather than a straight bar.
-    for t in -5i32..=5 {
-        let curl = ((t as f32 / 5.0).powi(2) * 2.5).round() as i32;
-        let (x, y) = (10 + t - curl, 5 + t + curl);
+    // A closed crescent: three pixels thick in the middle and two at the
+    // points, with no pixel of the spine left to the outline's dark. The spine
+    // steps diagonally, so each step also fills the corner it cuts.
+    let spine: Vec<(i32, i32, i32)> = (-5i32..=5)
+        .map(|t| {
+            let curl = ((t as f32 / 5.0).powi(2) * 2.5).round() as i32;
+            (10 + t - curl, 5 + t + curl, t)
+        })
+        .collect();
+    for (i, &(x, y, t)) in spine.iter().enumerate() {
         let tip = t.abs() >= 4;
         s.set(x, y, if tip { dark } else { light });
-        s.set(x - 1, y + 1, if tip { dark } else { head });
-        if t.abs() <= 2 {
+        s.set(x, y + 1, head);
+        if !tip {
+            s.set(x - 1, y + 1, head);
             s.set(x - 1, y + 2, dark);
+        } else {
+            s.set(x, y + 1, dark);
+        }
+        if let Some(&(nx, ny, _)) = spine.get(i + 1) {
+            // The corner between this step and the next.
+            s.set(nx, y, light);
+            s.set(x, ny, head);
         }
     }
     s.outlined()
@@ -541,6 +556,39 @@ fn rock(colour: usize) -> Vec<Rgba> {
         .collect()
 }
 
+/// A sapling: a thin trunk and a small crown of leaves on a transparent tile.
+/// The block draws it as two crossed pictures; the item shows it flat.
+fn sapling() -> Vec<Rgba> {
+    let mut s = Sprite::new();
+    const LEAF: [u8; 3] = [76, 140, 52];
+    const LEAF_LIGHT: [u8; 3] = [112, 176, 72];
+    const LEAF_DARK: [u8; 3] = [48, 98, 40];
+    // The trunk, from the ground up.
+    for y in 9..16 {
+        s.set(7, y, WOOD_LIGHT);
+        s.set(8, y, WOOD_DARK);
+    }
+    // The crown: a rough round of leaves, lit at the top, shaded below.
+    for y in 2..10 {
+        let half = match y {
+            2 | 9 => 2,
+            3 | 8 => 4,
+            _ => 5,
+        };
+        for x in (8 - half)..(8 + half) {
+            let c = if y <= 4 && (x + y) % 3 != 0 {
+                LEAF_LIGHT
+            } else if y >= 7 && (x + y) % 2 == 0 {
+                LEAF_DARK
+            } else {
+                LEAF
+            };
+            s.set(x, y, c);
+        }
+    }
+    s.0.to_vec()
+}
+
 fn main() {
     // `TEXTURE_OUT` writes elsewhere, for the variants of `shots/tools`.
     let dir = std::env::var_os("TEXTURE_OUT")
@@ -553,6 +601,7 @@ fn main() {
 
     // Item icons: sprites on a transparent tile, named `item_<item>` so no
     // block can ever pick one up as a face texture by accident.
+    save(&dir, "oak_sapling", &sapling());
     save(&dir, "item_stick", &stick());
     save(
         &dir,
