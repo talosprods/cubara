@@ -63,7 +63,9 @@ impl TextureLayers {
 /// [`build`] and [`TextureLayers::from_registry`] take it from here.
 fn layer_names(registry: &BlockRegistry) -> Vec<&str> {
     let mut names = registry.texture_names();
-    names.extend(FlowTile::textures());
+    for tile in FlowTile::textures() {
+        names.push(tile);
+    }
     names
 }
 

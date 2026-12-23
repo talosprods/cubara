@@ -7311,6 +7311,52 @@ fn the_gradient_meets_the_haze_at_the_horizon() {
     }
 }
 
+#[path = "common/river.rs"]
+mod river;
+
+/// The hand-built river of `common/river.rs` from one of its eyes, `clock`
+/// seconds after its water began to run.
+fn river_frame(eye: &str, nodes: Vec<MeshedNode>, clock: f64) -> Option<Frame> {
+    let shot = Shot {
+        width: 960,
+        height: 540,
+        camera: river::camera(eye),
+        water: cubara_render::WaterView {
+            clock,
+            ..Default::default()
+        },
+        ..Shot::default()
+    };
+    let _gpu = gpu_lifecycle::lock();
+    headless::render(nodes, shot)
+}
+
+/// `docs/WATER_FLOW.md` section 7.3: a river that slopes, with streaks the
+/// way it runs, across the grid and along it, foam on its rapids, a fall with
+/// a white foot, and the pool still around it.
+#[test]
+fn a_river_runs_down_its_valley() {
+    let nodes = || river::valley(&real_registry());
+    assert_frame_golden("river_valley", river_frame("valley", nodes(), 0.0));
+    assert_frame_golden("river_from_its_bank", river_frame("river", nodes(), 0.5));
+}
+
+/// `docs/WATER_FLOW.md` T32: a fall is seen before the water behind it,
+/// whichever of the nodes they are in came first.
+#[test]
+fn a_fall_before_the_sea() {
+    let nodes = river::valley(&real_registry());
+    let mut backwards = river::valley(&real_registry());
+    backwards.reverse();
+    let frame = river_frame("fall", nodes, 0.5);
+    let other = river_frame("fall", backwards, 0.5);
+    if let (Some(frame), Some(other)) = (&frame, &other) {
+        let diff = headless::compare(&frame.pixels, &other.pixels, 0);
+        assert_eq!(diff.differing_fraction, 0.0, "the nodes' order shows");
+    }
+    assert_frame_golden("fall_before_the_sea", frame);
+}
+
 /// The night's sky over the far land: the moon, the stars, the horizon low.
 #[test]
 fn the_moon_and_the_stars_over_the_land() {

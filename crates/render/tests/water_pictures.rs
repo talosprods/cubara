@@ -10,6 +10,8 @@ mod gpu_lifecycle;
 #[path = "common/pool.rs"]
 mod pool;
 use pool::*;
+#[path = "common/river.rs"]
+mod river;
 
 const W: u32 = 640;
 const H: u32 = 360;
@@ -74,6 +76,10 @@ fn sea(id: [i32; 3], origin: [i32; 3]) -> cubara_render::MeshedNode {
 }
 
 fn save(name: &str, pixels: &[u8]) {
+    save_sized(name, pixels, [W, H]);
+}
+
+fn save_sized(name: &str, pixels: &[u8], [w, h]: [u32; 2]) {
     let Some(dir) = std::env::var_os("CUBARA_WATER_FRAMES") else {
         return;
     };
@@ -82,8 +88,8 @@ fn save(name: &str, pixels: &[u8]) {
     image::save_buffer(
         dir.join(format!("{name}.png")),
         pixels,
-        W,
-        H,
+        w,
+        h,
         image::ExtendedColorType::Rgba8,
     )
     .expect("write the frame");
@@ -140,6 +146,55 @@ fn deep_water_pictures() {
             });
             let frame = sea_frame(&mut renderer, camera);
             save(&format!("{name}-{}", depth.min(300)), &frame);
+        }
+    }
+}
+
+/// The hand-built river (`common/river.rs`) from each of its eyes, in the
+/// game's look and in the variants of `docs/WATER_FLOW.md` section 12.1 a
+/// river shows: `<eye>-<variant>`, all at one clock. And the game's look a
+/// quarter second at a time, `<eye>-at-<clock>`, to see it run.
+#[test]
+fn river_pictures() {
+    if std::env::var_os("CUBARA_WATER_FRAMES").is_none() {
+        return;
+    }
+    let look = |text: &str| cubara_voxel::WaterLook::parse(text).expect("a look");
+    let game = cubara_voxel::WaterLook::GAME;
+    let registry = cubara_render::load_registry();
+    let draw = |eye: &str, name: &str, water_look, clock: f64| {
+        let shot = cubara_render::Shot {
+            camera: river::camera(eye),
+            lighting: cubara_render::Sky::at(0.42).with_sky_gradient(true),
+            water: cubara_render::WaterView { clock, ..NO_JOIN },
+            water_look,
+            ..Default::default()
+        };
+        let size = [shot.width, shot.height];
+        let _gpu = gpu_lifecycle::lock();
+        let frame = cubara_render::headless::render(river::valley(&registry), shot);
+        let pixels = frame.expect("pictures asked for, so a GPU").pixels;
+        save_sized(&format!("{eye}-{name}"), &pixels, size);
+    };
+    for (eye, ..) in river::EYES {
+        for (name, look) in [
+            ("game", game),
+            ("streaks-strong", look("tile=strong")),
+            ("streaks-none", look("tile=still")),
+            ("foam-bluer", look("foam_mix=0.6")),
+            ("foam-solid", look("foam_mix=1,foam_alpha=1")),
+            ("fall-thicker", look("fall_alpha=0.65")),
+            ("fall-as-the-sea", look("fall_alpha=sea")),
+        ] {
+            draw(eye, name, look, 0.5);
+        }
+        for quarter in 0..4 {
+            draw(
+                eye,
+                &format!("at-{}", quarter * 25),
+                game,
+                f64::from(quarter) * 0.25,
+            );
         }
     }
 }

@@ -186,7 +186,8 @@ mod tests {
             assert!(((x * x + z * z).sqrt() - 1.0).abs() < 2.0e-4, "{d}");
             let on = FLOW[d % 8 + 1];
             let turned = [x * on[0] + z * on[1], x * on[1] - z * on[0]];
-            assert!(turned.iter().all(|c| (c - 0.7071).abs() < 1.0e-3), "{d}");
+            let half = std::f32::consts::FRAC_1_SQRT_2;
+            assert!(turned.iter().all(|c| (c - half).abs() < 1.0e-3), "{d}");
             let across = FLOW[(d + 3) % 8 + 1];
             assert_eq!([across[0] + x, across[1] + z], [0.0, 0.0], "{d}");
         }
