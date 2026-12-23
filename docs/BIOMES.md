@@ -381,7 +381,7 @@ Drawn that way a wood cannot be paid for:
 | to 160 blocks: blocks | 230 | 69,000 | 69,000 |
 | 160 to 288, level 1: models | 520 | 156,000 | 156,000 |
 | 288 to 512, level 2: models; **now three boxes** | 1,620 | 486,000 | **26,000** |
-| 512 to 1,024, level 3: silhouettes; **now squares** | 7,110 | 1,280,000 | **36,000** |
+| 512 to 1,024, level 3: silhouettes; **now squares** | 7,110 | 1,280,000 | **43,000** |
 | Today, one tree in 48 squares, all of it together | 300 | 39,000 | |
 
 A wood is a place whose share, grove counted in, is at least 200 in 1,000. In a wood:
@@ -391,17 +391,17 @@ A wood is a place whose share, grove counted in, is at least 200 in 1,000. In a 
 2. **From level 3 on, a square that holds a tree is drawn as ground that reaches to the top of its crown, made of its leaves.** A cell of level 3 is one
    square. That is one change in one function, the top of a cell (`cell_top`), and everything that is made for hills then works for a wood: merging, morph, the
    late cover, the far terrain. The ground under it is not drawn at all. Below the crown its sides are leaves in deep shade.
-3. **A far quad of 16 or more stands as high as the mean of that wood's trees**, where the share is 300 or more. The share and not the draws, or one quad
-   in eight would drop to the ground by chance. So beyond a kilometre a forest costs what a hill costs, and nobody ever lists millions of trees.
+3. **A far quad of 16 looks at its four squares**: as high as the mean of their trees where two or more hold one, else ground. **Wider quads read the wood's
+   share** (300 or more: they stand up, at the mean height of its kinds, in the mixed colour of its leaves). Not the draws, or one in eight would drop to the
+   ground by chance. So beyond two kilometres a forest costs what a hill costs, and nobody ever lists millions of trees.
 
-It is the same tree everywhere: the square's own, with its own height and colour. Trees outside a wood stay trees.
+It is the same tree everywhere, with its own height and colour, and a tree outside a wood stays a tree. **No tree jumps**: trees of levels 1 and 2 move with the
+ground under them already, by the morph's factor (`trees.wgsl`). The same factor now also takes every corner of a tree to its place in the next form: a round
+crown to its boxes, the boxes to the square. At a ring both forms are one.
 
-**No tree jumps.** Trees of levels 1 and 2 move with the ground under them already, by the morph's factor (`trees.wgsl`). The same factor now also takes every
-corner of a tree to its place in the next form: a round crown to its boxes, the boxes to the square. At a ring both forms are one.
-
-In the middle of a forest a frame of 1.0 ms becomes 1.3 to 1.4 ms on the M3 [E: 155,000 more triangles that face the eye at 1.6 to 2.2 ns and
+In the middle of a forest a frame of 1.0 ms becomes 1.35 to 1.5 ms on the M3 [E: 170,000 more triangles that face the eye at 1.6 to 2.2 ns and
 93,000 that do not at 1.0 ns, its costs of `PHASE3` §9.8]. **This is the largest risk of this document, so it is built and measured first**
-(step 1), with oaks alone. The levers, in this order: the three boxes from 160 blocks (that alone gives 1.15 to 1.2 ms [E]); fewer triangles a crown;
+(step 1), with oaks alone. The levers, in this order: the three boxes from 160 blocks (that alone gives 1.2 to 1.25 ms [E]); fewer triangles a crown;
 fewer trees.
 
 ## 9. Special places
@@ -435,8 +435,8 @@ water. That gives the wide wet meadow. A delta is no biome (#365), it has no blo
   lower id), and the bare rock among them goes into the share of stone a face carries already (`mix`). So a range turns greyer as it gets steeper,
   and no quad of 100 blocks stands out as a speck.
 - **Room for the id.** A face stays three words. In the second word `top` goes from 18 to 14 bits (-8,192 to 8,191; the world spans -6,500 to
-  4,096) and `rise` from 14 to 13 (8,191; a taller wall is two faces). That frees **5 bits: 32 surfaces**. In use: 25, namely ten biomes, two patches, three
-  beds, two beaches, rock, volcano and the leaves of six trees. The registry refuses the 33rd.
+  4,096) and `rise` from 14 to 13 (8,191; a taller wall is two faces). That frees **5 bits: 32 surfaces**. In use: 29, namely ten biomes, two patches, three
+  beds, two beaches, rock, volcano, the leaves of six trees and the mixed leaves of four woods. The registry refuses the 33rd.
 - **Colours.** `far.wgsl` has one set of four colours for the whole world (top, side, soil, stone). It becomes a table of 32 rows, 2 KB, read in the
   vertex stage where the four are read now. The pixel stage reads no uniform: that cost the M3 a quarter of its frames once (`BENCHMARKS.md` ⁶⁰).
 - **The climate of a patch** is one `ClimateView`. Its points lie 256 blocks apart, or a quad apart where quads are wider: at most 33 x 33 points, 1.6 ms.
@@ -448,12 +448,12 @@ water. That gives the wide wet meadow. A delta is no biome (#365), it has no blo
 |---|---|---|---|
 | A chunk that holds the surface | 0.05 ms [M] | 5 µs more for its ground (one question; 256 columns at 20 ns where a border runs), 5 for its trees (16 squares at 0.3 µs) [E] | steps 3 and 1, `--bench worldgen` |
 | The climate under a chunk | 17 µs if a lone chunk makes its own [M, §12.16] | nearly nothing: squares of 4,096 blocks are kept, 17 x 17 points, 0.43 ms once, 4.6 KB each, 64 at most. An accelerator, never a source (`PHASE3` §3) | step 2 |
-| A node of level 2 | 0.73 to 0.87 ms [M] | 2% more | step 3 |
+| A node of level 2 | 0.73 to 0.87 ms [M] | 2% more for its ground, 30 µs for its 100 squares of trees; level 3 has 324 squares, 0.1 ms [E] | steps 3 and 1 |
+| A level-0 job in a wood: ground, blocks, mesh | 1.3 ms on plain land, 2.9 along a river [M, §12.21.7] | a quarter more [E] | step 1 |
 | A far patch | 17 to 220 ms on the Windows laptop [M] | 1.7 ms more | step 3 |
 | The far terrain on the GPU | | 0.03 ms at the flight eye (#363) | step 3 |
-| A forest all round | | 0.3 to 0.4 ms [E, §8.3] | step 1 |
-| Memory | | 0.3 MB of climate, 2 KB of colours. No column keeps its surface: it is asked | step 2 |
-| A tick of the server | | nothing. The seasons ask `t_at` where something grows or freezes | |
+| A frame in a forest | | 0.35 to 0.5 ms more [E, §8.3] | step 1 |
+| Memory; a tick of the server | | 0.3 MB of climate, 2 KB of colours, no surface is kept; nothing a tick | step 2 |
 
 **Rules written before the numbers.** Step 1 benches one build with the wood off and on, three runs each in turns, on the M3, at an eye of its own: 40 blocks above a
 giant forest that fills the view. The gate's eyes keep their bar of 1,000. The wood eye is reported beside them with a floor of 750 FPS at Medium (chosen, not derived).
@@ -529,9 +529,9 @@ Each step is one PR. Every new test is seen red once, with a table "injected, ca
 | Step | Test | Goes red when |
 |---|---|---|
 | 1 | `one_tree_from_every_question` (a chunk, its neighbours, one block, levels 1 to 3, a far patch) | a crown is cut off at a chunk's edge, or a level grows another tree |
-| 1 | `a_wood_stands_as_high_as_its_trees` (level 3 and quads of 8: to the block) | a wood sinks or jumps at 512 or 1,024 blocks |
+| 1 | `a_wood_stands_as_high_as_its_trees` (level 3 and quads of 8: to the block; of 16: the mean) | a wood sinks or jumps at 512 or 1,024 blocks |
 | 1 | `a_tree_ends_as_its_next_form` (the harness of `PHASE3` §9.7, at 288 and 512) | a tree jumps at a ring |
-| 1 | `a_far_wood_costs_what_its_hill_costs` (at most 1.1 times the faces) | trees are listed one by one again far away |
+| 1 | `a_far_wood_costs_what_its_hill_costs` (quads of 32 and wider: at most 1.1 times the faces) | trees are listed one by one again far away |
 | 2 | `biomes_are_large` (half of all ground lies in stretches of 15 km or more; 20 expected) | the scale changes, or height eats it up |
 | 2 | `every_biome_occurs` (0.5% of the land in each of 8 worlds; the swamp from step 6) | a point of the table is swallowed by its neighbours |
 | 2 | `the_lines_on_a_mountain` (the table of §4.3, to 10 blocks) | the fall is written down twice, or the swing grows with height again |
@@ -558,7 +558,7 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 
 | What the player gets | It could also be | Where it stands |
 |---|---|---|
-| One land is over an hour's walk wide, and most kinds lie within two hours of the start | twice as wide, as built | four constants in `climate.rs` |
+| One land is over an hour's walk wide, and most kinds lie within some two hours of the start | twice as wide, as built | four constants in `climate.rs` |
 | Every 100 blocks up it gets one and a half degrees colder | 0.65, as in reality: mountains green to the top | `LAPSE` |
 | In a mild land the tops are white all year from 2,000 blocks, near the sea from 1,150 | only the very highest tops are white | follows from `LAPSE` |
 | Above the trees comes meadow with rock, then snow | bare rock at once | `alpine_meadow.ron` |
