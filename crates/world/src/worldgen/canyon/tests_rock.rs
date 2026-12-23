@@ -165,12 +165,17 @@ fn a_chunk_over_a_wall_holds_the_rock() {
 #[test]
 fn outside_a_canyon_rock_is_stone() {
     let blocks = blocks();
+    // The column's blocks from its top down 40: none of rock, from a job's
+    // patch and for the block alone; how many are stone.
     let stone_under = |gen: &WorldGen, x: i32, z: i32| {
         let top = gen.surface_height(x, z);
+        let tile = gen.tiled([x - 2, z - 2], [x + 2, z + 2]);
         let mut stone = 0;
         for y in top - 40..=top {
             assert_eq!(gen.rock_colour(x, y, z), None, "({x}, {y}, {z})");
+            assert_eq!(tile.rock_colour(x, y, z), None, "({x}, {y}, {z}) of a tile");
             let block = gen.block_at(x, y, z, blocks);
+            assert_eq!(tile.block_at(x, y, z, blocks), block, "({x}, {y}, {z})");
             assert!(
                 !block.is_some_and(|b| blocks.rock.contains(&b)),
                 "rock at ({x}, {y}, {z})"

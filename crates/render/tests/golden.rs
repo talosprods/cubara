@@ -3803,25 +3803,32 @@ fn far_shading_is_the_face_reference() {
     };
     // The last: a top over a pit, wearing its floor.
     const PIT: usize = 8;
-    let cases: [(FarDir, u32); 9] = [
-        (FarDir::Top, 0),
-        (FarDir::PosX, 1),
-        (FarDir::PosX, 3),
-        (FarDir::PosX, 24),
-        (FarDir::NegX, 3),
-        (FarDir::PosZ, 3),
-        (FarDir::NegZ, 3),
-        (FarDir::NegZ, 24),
-        (FarDir::Top, 0),
+    // The last four: a giant canyon's rock (§12.21.9), whose stone is drawn
+    // in its layer's colour -- the first and the last colour of the palette
+    // and two between, on walls and on a bare top.
+    let cases: [(FarDir, u32, u8); 13] = [
+        (FarDir::Top, 0, 0),
+        (FarDir::PosX, 1, 0),
+        (FarDir::PosX, 3, 0),
+        (FarDir::PosX, 24, 0),
+        (FarDir::NegX, 3, 0),
+        (FarDir::PosZ, 3, 0),
+        (FarDir::NegZ, 3, 0),
+        (FarDir::NegZ, 24, 0),
+        (FarDir::Top, 0, 0),
+        (FarDir::PosX, 24, 1),
+        (FarDir::NegZ, 24, 8),
+        (FarDir::NegX, 3, 5),
+        (FarDir::Top, 0, 4),
     ];
     let mut colours = Vec::new();
-    for (case, (dir, rise)) in cases.into_iter().enumerate() {
+    for (case, (dir, rise, rock)) in cases.into_iter().enumerate() {
         // What the face carries, by case: a wall of one block the surface
         // block's side, of three mostly soil, of 24 mostly stone and half
         // shut in; the top the surface block's top and a little shut in, or
         // a pit's floor of stone.
         let (mix, open) = match (dir, rise) {
-            (FarDir::Top, _) if case == PIT => ([0, 0], 140),
+            (FarDir::Top, _) if case == PIT || rock != 0 => ([0, 0], 140),
             (FarDir::Top, _) => ([255, 0], 140),
             (_, 1) => ([255, 0], 255),
             (_, 3) => ([60, 150], 255),
@@ -3842,7 +3849,7 @@ fn far_shading_is_the_face_reference() {
                 open,
                 trees: 0,
                 water: false,
-                rock: 0,
+                rock,
             },
             FarDir::PosX | FarDir::NegX => FarFace {
                 dir,
@@ -3857,7 +3864,7 @@ fn far_shading_is_the_face_reference() {
                 open,
                 trees: 0,
                 water: false,
-                rock: 0,
+                rock,
             },
             FarDir::PosZ | FarDir::NegZ => FarFace {
                 dir,
@@ -3872,7 +3879,7 @@ fn far_shading_is_the_face_reference() {
                 open,
                 trees: 0,
                 water: false,
-                rock: 0,
+                rock,
             },
         };
         let patch = FarPatch {
@@ -3932,6 +3939,17 @@ fn far_shading_is_the_face_reference() {
     assert!(apart(5, 6), "+z and -z: {colours:?}");
     assert!(apart(1, 3), "a step of 1 and of 24: {colours:?}");
     assert!(apart(6, 7), "a step of 3 and of 24: {colours:?}");
+    // The rock is not the stone, and one colour of it not another.
+    assert!(apart(3, 9), "stone and rock on +x: {colours:?}");
+    assert!(apart(7, 10), "stone and rock on -z: {colours:?}");
+    assert!(
+        apart(PIT, 12),
+        "a pit's floor of stone and a top of rock: {colours:?}"
+    );
+    assert!(
+        apart(4, 11),
+        "soil over stone and over rock on -x: {colours:?}"
+    );
 }
 
 /// **A run's padding draws nothing.** Runs of faces are drawn by size class,

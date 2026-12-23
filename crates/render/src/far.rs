@@ -2159,6 +2159,15 @@ mod tests {
             soil: Some([0x59, 0x3c, 0x25]),
         };
         assert_eq!(ground_materials(3.0), ground_materials_in(3.0, &plain));
+        // A canyon's rock: each colour the mean of its own texture, as the
+        // stone is of its, and no two alike.
+        let rock = ground_materials(3.0).rock;
+        for (k, colour) in cubara_voxel::rock::PALETTE.iter().enumerate() {
+            let mean = crate::materials::mean_color(colour.texture).expect("the rock's texture");
+            assert_eq!(rock[k], Vec3::from(mean), "{}", colour.texture);
+            assert!(rock[..k].iter().all(|other| other.distance(rock[k]) > 0.02));
+            assert!(rock[k].distance(ground_materials(3.0).stone) > 0.02);
+        }
         let before = ground_materials_in(3.0, &plain);
         let after = ground_materials_in(3.0, &palette);
         let mean = |name| Vec3::from(mean_color_in(name, &palette).expect("a texture"));

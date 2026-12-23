@@ -95,7 +95,12 @@ impl TerrainBlocks {
             soil: id("cubara:soil"),
             stone: id("cubara:stone"),
             water: id("cubara:water"),
-            rock: cubara_voxel::rock::PALETTE.map(|colour| id(colour.block)),
+            // A registry without the rock's blocks (a test's, of a few
+            // materials) has plain stone in their place: a canyon's wall is
+            // stone there. The game's own has all eight
+            // (`the_real_assets_define_every_colour_of_the_rock`).
+            rock: cubara_voxel::rock::PALETTE
+                .map(|colour| registry.id_of(colour.block).unwrap_or(id("cubara:stone"))),
         }
     }
 

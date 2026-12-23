@@ -302,6 +302,17 @@ fn a_far_patch_wears_the_rocks_colours() {
                 let key = PatchKey::containing(q.trailing_zeros(), i64::from(x), i64::from(z));
                 far::prepare(&gen, key);
                 let patch = far::generate(&gen, key);
+                // A quad's rock is the rock at its middle column.
+                let [ox, oz] = key.origin();
+                for (at, ground) in patch.ground.iter().enumerate() {
+                    let middle = |o: i64, k: usize| (o + k as i64 * i64::from(q)) as i32 + q / 2;
+                    let (mx, mz) = (middle(ox, at % N), middle(oz, at / N));
+                    assert_eq!(
+                        ground.rock,
+                        gen.rock_tilt(mx, mz).map(|tilt| tilt as i32),
+                        "{kind:?}: the quad at {mx} {mz}"
+                    );
+                }
                 for face in &patch.faces {
                     // The quad a face is of: a wall's is the higher one.
                     let (i, j) = match face.dir {
