@@ -314,7 +314,8 @@ fn a_cold_cell() {
     let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
     let (mut cells, mut walls) = (Vec::new(), Vec::new());
     for (ci, cj) in (-1..=1).flat_map(|j| (-1..=1).map(move |i| (i, j))) {
-        let maps = Maps::with_canyons(cubara_world::DEFAULT_SEED);
+        let gen = WorldGen::new(cubara_world::DEFAULT_SEED);
+        let maps = gen.maps();
         let t = Instant::now();
         let plan = maps.canyon_cell(ci, cj).expect("maps with canyons");
         cells.push(ms(t));
