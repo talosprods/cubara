@@ -272,7 +272,7 @@ The names `power_ore` and `power_dust` are **PROVISIONAL**: the owner has given 
 **There is no iron pick when these ores go on.** The owner wants no iron tools, and a copper pick must have work from the first day. So copper's tools, the blast furnace and steel are built before PR 7: steps 1, 2, 5 and 6 of [`ORES_AND_TOOLS.md`](ORES_AND_TOOLS.md) §13. Its step 2 takes
 the iron pick's recipe away; a pick somebody has keeps digging until it is used up. PR 7 deletes the item, and by its new `WORLDGEN_VERSION` no world it can open holds one.
 
-**A rare ore lies in smaller clusters.** `ROCKS` gets a `size` beside `cards`, by which §5's radius is multiplied: 256 of 256 for coal, copper and iron, 192 for gold and the power ore, 128 for diamond and emerald (`ORES_AND_TOOLS.md` §5.4 has the reason). It is in before PR 7. §5's numbers are for 256.
+**A rare ore lies in smaller clusters.** `ROCKS` has a `size` beside `cards`, by which §5's radius is multiplied: 256 of 256 for coal, copper and iron, 192 for gold and the power ore, 128 for diamond and emerald (`ORES_AND_TOOLS.md` §5.4 has the reason). §5's numbers are for 256.
 
 ### 4.3 Textures
 
@@ -418,7 +418,8 @@ A test that holds a recorded value of the world has `every_system`, `pinned` or 
 | `coal_smelts_eight` | Another burning time |
 
 - *Block ids move*, because they follow the sorted names: the pinned hash of the survival replay changes with them, its world does not. Saves keep blocks by name.
-- *Goldens*: none. `item_icons` shows nine items by name, not every one, and no golden shows a canyon. The far terrain's colour test draws rock 1, 4, 5 and 8, not `rock_3`. In the game the canyons' dark red is redder.
+- *Every one of the nine blocks is for the pick* (`tool: Some(Pick)`, `ORES_AND_TOOLS.md` §4.2): without it no pick gets anything out of them.
+- *Goldens*: `canyon_from_the_rim` is taken again, for the redder `rock_3`: 1.55% of its pixels change, by 19 of 255 at most, all in the dark red bands. The old picture would have passed: only 0.01% change by more than the tolerance of 12, so this golden does not guard a rock's colour. `every_rock_texture_averages_to_its_colour_of_the_table` does. No other golden shows a canyon, and `item_icons` shows nine items by name, not every one.
 
 **PR 4. In the world, behind the switch.** §2 and levels 0 to 3 of §3.
 
@@ -457,12 +458,16 @@ A test that holds a recorded value of the world has `every_system`, `pinned` or 
 | How many small lenses | One per 60 blocks of bed, 6 to 32 thick. The same look as he chose, now that bands add edges | One per 40: busier. None: calm, 14% of beds end instead of a third | `LENS_EVERY` |
 | How common each ore's rock is | Of 26: iron 4, coal 4, copper 3, gold 2, power 2, diamond 2, emerald 1, no ore 8 | Diamond 1; no empty rock at all | `cards` in `ROCKS` |
 | How fast clusters grow | From about 6 blocks at the surface to about 146, level at 512 | Level at 768: 12, 22 and 49 blocks at 60, 128 and 256 instead of 16, 34 and 82 | `layers/clusters.rs` |
-| How many clusters | One per 16-block cell; all kept at the surface, falling in a straight line to 5 of 8 from 256 blocks in | 5 of 8 everywhere: an ore block every three minutes at the start; all everywhere: a deep 1.6 times as rich | `KEEP` |
+| How many clusters | One per 16-block cell; all kept at the surface, falling in a straight line to 5 of 8 from 256 blocks in | 5 of 8 everywhere: an ore block every three minutes at the start; all everywhere: a deep 1.6 times as rich | `FEWEST`, `FEWEST_AT` |
+| How large the clusters of a rare ore are | A quarter smaller across for gold and the power ore, half as large across for diamond and emerald | One size for all: 120 diamonds in one find | `size` in `ROCKS` |
+| How thin a layer may get before it ends | 3 blocks | 2: nearly twice as many loose blocks in steep rock | `THIN` in `layers/cell.rs` |
 | Bright or calmer | Bright | Calmer by 35%: more like stone, rocks harder to tell apart | `srgb` in `ROCKS` |
 | The colour of the power ore's rock | Redder than the canyons have it now | As it is: too like the brown rock without ore | `srgb` of `rock_3` |
 | How near a canyon the winding starts | 24 blocks behind the wall, whole at 624 | At once: beds break off at the wall. 1,200: straight rock for longer | `SHUT`, `FADE` |
 | What each ore needs | Wood for coal, stone for copper and iron, copper for gold and the power ore, steel for diamond and emerald | Stone for gold too | `requires_tier` in `assets/blocks` |
 | What the rocks give | Cobble, all of them | Cobble in the rock's colour: building in colour, and 11 more items | `drops` in `assets/blocks` |
+| How long what comes out of an ore lies on the floor | 30 minutes, as raw iron | 5 minutes, as cobble | `rarity` in `assets/items` |
+| Whether a player can hold the new rocks | No: they give cobble, as the eight of the canyons do. The six ore blocks can be had in creative | An item for all eleven | `assets/items` |
 | How long coal burns | 8 smelts, as in the classic game | 4, one log's worth: hardly worth a detour | `burn_ticks` in `coal.ron` |
 | What the power ore gives | 4 dust | 1; a random count, which the drops cannot do yet | `power_ore.ron` |
 | What a far mountain looks like | Its layers fade into one warm colour between 300 and 1,200 blocks. Canyon walls keep their bands | Bands to the horizon: they flicker when a level swaps | `ROCK_FADE` in `far.wgsl` |

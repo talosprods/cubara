@@ -677,7 +677,13 @@ fn main() {
     save(&dir, "iron_block", &iron_block());
     save(&dir, "blast_furnace_top", &blast_furnace_top());
     save(&dir, "blast_furnace_side", &blast_furnace_side());
-    save(&dir, "item_raw_iron", &raw_iron());
+    let raw_iron = [
+        [118, 74, 40],
+        [163, 110, 62],
+        [196, 142, 88],
+        [128, 118, 112],
+    ];
+    save(&dir, "item_raw_iron", &nugget(0x0012_0A1E, raw_iron));
     let raw_copper = [[150, 62, 24], [196, 92, 44], [226, 128, 74], [92, 132, 108]];
     save(&dir, "item_raw_copper", &nugget(0x0012_0A1F, raw_copper));
     let raw_gold = [
