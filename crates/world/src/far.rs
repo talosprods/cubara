@@ -4228,27 +4228,46 @@ mod block_tests {
                 let inside = if line == 0 { 0 } else { N - 1 };
                 let outside = if line == 0 { -1 } else { N * q };
                 for k in 0..N {
-                    let wall = p
+                    // One face, or in a canyon's rock one a band, from the
+                    // top down; only the lowest is the edge's and hangs a skirt.
+                    let mut wall: Vec<&Face> = p
                         .faces
                         .iter()
-                        .find(|f| {
-                            f.border && f.dir == dir && {
-                                let (at, run) = if along_x {
-                                    (f.i0, f.j0..f.j1)
-                                } else {
-                                    (f.j0, f.i0..f.i1)
-                                };
-                                at == line && run.contains(&(k as u8))
-                            }
+                        .filter(|f| {
+                            let (at, run) = if along_x {
+                                (f.i0, f.j0..f.j1)
+                            } else {
+                                (f.j0, f.i0..f.i1)
+                            };
+                            f.dir == dir && at == line && run.contains(&(k as u8))
                         })
-                        .unwrap_or_else(|| panic!("{:?}: no wall on edge {dir:?} at {k}", p.key));
+                        .collect();
+                    wall.sort_by_key(|f| -f.top);
+                    let (Some(highest), Some(lowest)) = (wall.first(), wall.last()) else {
+                        panic!("{:?}: no wall on edge {dir:?} at {k}", p.key);
+                    };
+                    for w in wall.windows(2) {
+                        let under = w[0].top - w[0].rise as i32;
+                        assert_eq!(
+                            (w[1].top, w[0].border),
+                            (under, false),
+                            "{:?}: {w:?}",
+                            p.key
+                        );
+                    }
+                    assert!(lowest.border, "{:?}: {lowest:?}", p.key);
                     let (mine, wet) = if along_x {
                         p.stands(inside as i32, k as i32)
                     } else {
                         p.stands(k as i32, inside as i32)
                     };
-                    assert_eq!((wall.top, wall.water), (mine, wet), "{:?}: {wall:?}", p.key);
-                    let foot = wall.bottom(skirt_of(p));
+                    assert_eq!(
+                        (highest.top, highest.water),
+                        (mine, wet),
+                        "{:?}: {wall:?}",
+                        p.key
+                    );
+                    let foot = lowest.bottom(skirt_of(p));
                     // Along this quad's edge, every neighbour beyond it.
                     let mut s = 0;
                     while s < q {
