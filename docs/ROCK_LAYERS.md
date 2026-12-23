@@ -388,6 +388,7 @@ Every PR: the tests are seen red with the mistake named here, and the PR says so
 |---|---|
 | `every_rock_texture_averages_to_its_colour_of_the_table`, with 11 | A forgotten texture, or the generator not run after a colour changed |
 | `every_ores_texture_is_its_rock_with_lumps` | An ore drawn on another rock; lumps too few, or too like their rock |
+| `every_colour_of_a_canyon_is_the_block_of_its_rock` | The canyons' colours read one rock on |
 | `the_real_assets_define_every_rock` | A rock that is not stone in all but name and texture |
 | `every_ore_drops_what_the_table_says_with_its_tool`, and nothing one tier lower | A tier off by one, another count or item |
 | `coal_smelts_eight` | Another burning time |
