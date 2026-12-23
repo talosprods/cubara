@@ -909,12 +909,13 @@ impl Game {
     /// the server's to save, and the window closing or F5 must not be able to
     /// panic through `server()`. Guarded here rather than at each call site so
     /// no future caller has to remember it.
-    pub fn save(&self) {
+    pub fn save(&mut self) {
         if !self.hosting() {
             log::info!("not saving: this client has joined somebody else's world");
             return;
         }
-        self.server().save_to(&self.paths.world);
+        let dir = self.paths.world.clone();
+        self.server_mut().save_to(&dir);
     }
 
     /// Replace this game's world with the one on disk, if there is one (#179).
@@ -1832,11 +1833,13 @@ impl Game {
         if !self.hosting() {
             return None;
         }
-        if !self.server().save_to(dir) {
+        // Where it was really written: beside `dir` when another world is in the
+        // way there, and that other one is not the world to move aside.
+        let Some(written) = self.server_mut().save_to(dir) else {
             log::error!("new world refused: the current one could not be saved");
             return None;
-        }
-        let kept = match cubara_server::set_aside_as(dir, label) {
+        };
+        let kept = match cubara_server::set_aside_as(&written, label) {
             Ok(kept) => kept,
             Err(e) => {
                 log::error!("new world refused: could not keep the current one ({e})");
@@ -1845,7 +1848,7 @@ impl Game {
         };
         log::info!("kept the old world as {}", kept.display());
         self.server_mut().new_world(seed);
-        self.server().save_to(dir);
+        self.server_mut().save_to(dir);
         // The replica is rebuilt, the same way a load rebuilds it: terrain
         // from the seed, and nothing else, since a fresh world has no edits.
         self.world = Arc::new(World::with_maps(
@@ -4530,8 +4533,8 @@ mod tests {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
         }
-        let old = game_with_assets();
-        old.server().save_to(&dir);
+        let mut old = game_with_assets();
+        old.server_mut().save_to(&dir);
         let level = dir.join("level.ron");
         let text = std::fs::read_to_string(&level).unwrap();
         let version = format!("worldgen_version: {}", cubara_world::WORLDGEN_VERSION);
@@ -4559,7 +4562,7 @@ mod tests {
         );
         // The fresh world's save goes where the old one was, and touches the
         // kept one not at all.
-        game.server().save_to(&dir);
+        game.server_mut().save_to(&dir);
         assert!(dir.join("level.ron").exists());
         assert_eq!(
             std::fs::read_to_string(kept.join("level.ron")).unwrap(),
@@ -4593,7 +4596,7 @@ mod tests {
         for n in ["", "-unloaded-1"] {
             let _ = std::fs::remove_dir_all(root.join(format!("cubara-version-4-world{n}")));
         }
-        game_with_assets().server().save_to(&dir);
+        game_with_assets().server_mut().save_to(&dir);
         let level = dir.join("level.ron");
         let text = std::fs::read_to_string(&level).unwrap();
         let version = format!("worldgen_version: {}", cubara_world::WORLDGEN_VERSION);
@@ -4803,6 +4806,31 @@ mod tests {
 
     /// Two presses, the second confirming; anything else the menu does in
     /// between forgets the first.
+    /// **New World keeps both** when an old world is in the way and will not
+    /// move: that one, and the world played beside it.
+    #[test]
+    fn new_world_beside_an_old_one_loses_neither() {
+        let root = scratch_dir("new-world-beside");
+        // `<name>-new-1-o-1` is a name, `<name>-unloaded-1` is too long for one.
+        let dir = root.join("w".repeat(245));
+        game_with_assets().server_mut().save_to(&dir);
+        let level = |dir: &std::path::Path| std::fs::read_to_string(dir.join("level.ron")).unwrap();
+        let version = format!("worldgen_version: {}", cubara_world::WORLDGEN_VERSION);
+        let old = level(&dir).replacen(&version, "worldgen_version: 4", 1);
+        std::fs::write(dir.join("level.ron"), &old).unwrap();
+
+        let mut game = game_with_assets();
+        assert!(!game.load_from(&dir));
+        let seed = game.server().world.seed();
+        let kept = game.new_world_in(&dir, 4242, "o").expect("a new world");
+        assert_eq!(level(&dir), old, "the old world was touched");
+        assert!(level(&kept).contains(&format!("seed: {seed}")));
+        let new = game.server_mut().save_to(&dir).expect("saved");
+        assert!(new != dir && new != kept);
+        assert!(level(&new).contains("seed: 4242"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn new_world_takes_two_presses_in_the_pause_menu() {
         let mut game = game_with_assets();
