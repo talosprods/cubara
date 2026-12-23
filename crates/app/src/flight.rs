@@ -744,10 +744,62 @@ pub fn gate_flights_over(gen: &cubara_world::WorldGen, [x, z]: [f32; 2]) -> [Gat
     ]
 }
 
-/// The gate's flight called `name` over the game's own land, or `None`.
+/// The gate's flight called `name` over the game's own land, or `None`; and
+/// `canyon`, [`along_a_canyon`], which is not one of the gate's.
 pub fn gate_flight_named(name: &str) -> Option<GateFlight> {
     let gen = cubara_world::WorldGen::new(World::new().seed());
+    if name == "canyon" {
+        return along_a_canyon(&gen);
+    }
     gate_flights(&gen).into_iter().find(|f| f.0 == name)
+}
+
+/// How long the flight [`along_a_canyon`] takes, seconds, and how high over
+/// the canyon's floor it flies.
+const CANYON_SECONDS: f32 = 20.0;
+const CANYON_OVER_FLOOR: f32 = 60.0;
+
+/// **A flight between a canyon's walls** (#348): over the floor of a canyon
+/// of the cells round the start, straight along its line or beside it, the
+/// first stretch that stays clear of the rock and has a wall within 160 blocks
+/// all the way. What a late swap shows here is a wall of hundreds of blocks,
+/// near. `None` for a
+/// land without canyons. Deterministic for a seed.
+pub fn along_a_canyon(gen: &cubara_world::WorldGen) -> Option<GateFlight> {
+    let length = CANYON_SECONDS * FLY_SPEED;
+    let ground = |p: glam::Vec2| gen.surface_height(p.x.floor() as i32, p.y.floor() as i32) as f32;
+    for (ci, cj) in (-1..=1).flat_map(|j| (-1..=1).map(move |i| (i, j))) {
+        let Some(plan) = gen.maps().canyon_cell(ci, cj) else {
+            continue;
+        };
+        for canyon in &plan.canyons {
+            let at = |p: &[f64; 2]| glam::Vec2::new(p[0] as f32, p[1] as f32);
+            for (k, from) in canyon.stretch.iter().enumerate().step_by(4) {
+                let from = at(from);
+                let far = |p: &&[f64; 2]| at(p).distance(from) >= length;
+                let Some(to) = canyon.stretch[k..].iter().find(far).map(at) else {
+                    break;
+                };
+                let along = (to - from).normalize();
+                let y = ground(from) + CANYON_OVER_FLOOR;
+                // The line winds: try lines beside it, the nearest first.
+                let beside = (0..=16).map(|n| if n % 2 == 0 { n / 2 } else { -(n + 1) / 2 });
+                for start in beside.map(|n| from + along.perp() * (n * 16) as f32) {
+                    let fits = (0..=(length / 16.0) as i32).all(|step| {
+                        let p = start + along * (step * 16) as f32;
+                        let side = |d: i32| ground(p + along.perp() * (d * 16) as f32);
+                        (-1..=1).all(|d| side(d) + 20.0 < y)
+                            && (2..=10).any(|d| side(d) > y + 32.0 || side(-d) > y + 32.0)
+                    });
+                    if fits {
+                        let look = [along.x, 0.0, along.y];
+                        return Some(("canyon", [start.x, y, start.y], look, CANYON_SECONDS));
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 /// How far from spawn [`toward_peak`] looks for a mountain, in blocks.
@@ -3509,7 +3561,8 @@ mod tests {
     #[test]
     fn no_gate_flight_enters_the_ground() {
         let gen = cubara_world::WorldGen::new(World::new().seed());
-        for (name, start, look, seconds) in gate_flights(&gen) {
+        let canyon = along_a_canyon(&gen).expect("a canyon near the start");
+        for (name, start, look, seconds) in gate_flights(&gen).into_iter().chain([canyon]) {
             let flight = Flight {
                 start,
                 look,
@@ -3702,7 +3755,7 @@ mod tests {
     /// binary.
     fn gate_flight(name: &str) -> Flight {
         let (_, start, look, seconds) = gate_flight_named(name)
-            .unwrap_or_else(|| panic!("no gate flight {name:?}: low, high, down or peak"));
+            .unwrap_or_else(|| panic!("no flight {name:?}: low, high, down, peak or canyon"));
         Flight {
             hour: None,
             start,
@@ -4044,7 +4097,8 @@ mod tests {
         let _gpu = crate::gpu_lifecycle::lock();
         let _ = env_logger::builder().is_test(true).try_init();
         // `CUBARA_SLOW_FLIGHT=high|down|peak`: another of the gate's four
-        // flights (the low one by default).
+        // flights (the low one by default); `canyon`: between a canyon's
+        // walls.
         let name = std::env::var("CUBARA_SLOW_FLIGHT").unwrap_or_else(|_| "low".into());
         let mut flight = gate_flight(&name);
         // `CUBARA_SLOW_TRANSITION=dither`: the same flight as `--transition

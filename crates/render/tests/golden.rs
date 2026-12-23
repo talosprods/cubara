@@ -3804,7 +3804,7 @@ fn far_shading_is_the_face_reference() {
     // The last: a top over a pit, wearing its floor.
     const PIT: usize = 8;
     // The last four: a giant canyon's rock (§12.21.9), whose stone is drawn
-    // in its layer's colour -- the first and the last colour of the palette
+    // in its band's colour -- the first and the last colour of the palette
     // and two between, on walls and on a bare top.
     let cases: [(FarDir, u32, u8); 13] = [
         (FarDir::Top, 0, 0),

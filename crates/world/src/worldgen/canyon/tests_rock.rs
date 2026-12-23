@@ -1,10 +1,11 @@
 //! The colours of a canyon's rock (§12.21.9): stone in other colours, the
-//! block of its layer's colour wherever a canyon lifts the land.
+//! block of its band's colour wherever a canyon lifts the land.
 
 use super::tests_walls::fixture;
 use super::*;
 use crate::worldgen::map::maps::Maps;
 use crate::worldgen::map::rock::Stack;
+use crate::worldgen::ores::OreGen;
 use crate::worldgen::{OreSet, TerrainBlocks, WorldGen, CONTINENT_SEED_MIX, SEA_LEVEL};
 use cubara_voxel::{rock, BlockId, Chunk};
 
@@ -29,19 +30,20 @@ fn wears(stack: &Stack, tilt: i64, y: i32) -> usize {
     stack.colour_at(i64::from(y - SEA_LEVEL) * 256 + 128 - tilt)
 }
 
-/// **Where a canyon lifts the land, stone is the rock of its layer's colour**,
+/// **Where a canyon lifts the land, stone is the rock of its band's colour**,
 /// at every block of the wall and under it: the colour of the stack at the
 /// block's middle height under the column's tilt, the same from a job's patch
 /// and for the block alone, and never plain stone. Each wall shows several
 /// colours, and across a range the tilt moves them.
 #[test]
-fn a_canyons_stone_is_the_rock_of_its_layers_colour() {
+fn a_canyons_stone_is_the_rock_of_its_bands_colour() {
     let blocks = blocks();
     for kind in [Kind::Wide, Kind::Narrow] {
         let f = fixture(kind);
         let (gen, walls, c) = (f.gen(), f.walls(), f.canyon());
         let stack = Stack::new(f.maps.seed(), false);
         let (mut rock_blocks, mut tilted, mut moved) = (0, 0, 0);
+        let (mut columns, mut bands) = (0u32, 0u32);
         let mut seen = [0u32; rock::COLOURS];
         for [px, pz] in f.wall_points(24) {
             let tile = gen.tiled([px - 4, pz - 4], [px + 4, pz + 4]);
@@ -50,6 +52,11 @@ fn a_canyons_stone_is_the_rock_of_its_layers_colour() {
                 let tilt = walls.tilt(x, z);
                 tilted += u32::from(tilt != 0);
                 let top = gen.surface_height(x, z);
+                columns += 1;
+                bands += 1
+                    + (top - 89..=top)
+                        .filter(|&y| wears(&stack, tilt, y) != wears(&stack, tilt, y - 1))
+                        .count() as u32;
                 for y in top - 90..=top {
                     let alone = gen.block_at(x, y, z, blocks);
                     assert_eq!(
@@ -77,6 +84,11 @@ fn a_canyons_stone_is_the_rock_of_its_layers_colour() {
             "{kind:?}: {rock_blocks} blocks of rock"
         );
         assert!(colours >= 3, "{kind:?}: {colours} colours on the walls");
+        // The owner's word on the picture with one colour a layer was that it
+        // is too flat: 90 blocks of wall wear five bands or so, not three.
+        let shown = f64::from(bands) / f64::from(columns);
+        eprintln!("{kind:?}: {shown:.2} bands in 90 blocks of wall");
+        assert!(shown >= 4.5, "{kind:?}: {shown} bands in 90 blocks of wall");
         // The wide canyon lies on plain land, where the rock is level; the
         // narrow one crosses a range, whose folds tilt it.
         if kind == Kind::Narrow {
@@ -157,6 +169,105 @@ fn a_chunk_over_a_wall_holds_the_rock() {
         rock_blocks > 1_000,
         "{rock_blocks} blocks of rock in the chunks"
     );
+}
+
+/// **A canyon's rock holds the ores stone holds**: at every block under its
+/// walls an ore of stone is there exactly where it would be if all rock were
+/// stone, and the rest wears its band's colour. The same from a job's chunk.
+#[test]
+fn a_canyons_rock_holds_the_ores_of_stone() {
+    let iron = BlockId(30);
+    let mut coloured = blocks();
+    coloured.ores.push(OreGen {
+        block: iron,
+        replaces: coloured.stone,
+        max_y: i32::MAX,
+        threshold_milli: 700,
+        freq_milli: 350,
+        seed_mix: 1,
+    });
+    let stone = TerrainBlocks {
+        rock: TerrainBlocks::plain_rock(coloured.stone),
+        ..coloured
+    };
+    let f = fixture(Kind::Narrow);
+    let gen = f.gen();
+    let n = Chunk::SIZE as i32;
+    let (mut ores, mut rocks) = (0, 0);
+    for [px, pz] in f.wall_points(6) {
+        let top = gen.surface_height(px, pz);
+        let origin = [px, top - 40, pz].map(|v| v.div_euclid(n) * n);
+        let (chunk, want) = (
+            gen.generate(origin, 1, coloured),
+            gen.generate(origin, 1, stone),
+        );
+        for i in 0..Chunk::SIZE.pow(3) {
+            let at = [i % 16, i / 16 % 16, i / 256];
+            let [x, y, z] = std::array::from_fn(|a| origin[a] + at[a] as i32);
+            let (have, want) = (
+                chunk.get(at[0], at[1], at[2]),
+                want.get(at[0], at[1], at[2]),
+            );
+            let alone = gen.block_at(x, y, z, coloured).unwrap_or(BlockId::AIR);
+            assert_eq!(have, alone, "({x}, {y}, {z})");
+            if want == coloured.stone {
+                let colour = gen.rock_colour(x, y, z);
+                let rock = colour.map_or(coloured.stone, |c| coloured.rock[c]);
+                assert_eq!(have, rock, "({x}, {y}, {z})");
+                rocks += u32::from(colour.is_some());
+            } else {
+                assert_eq!(have, want, "({x}, {y}, {z})");
+                ores += u32::from(have == iron && gen.rock_colour(x, y, z).is_some());
+            }
+        }
+    }
+    eprintln!("{ores} blocks of ore in {rocks} of rock");
+    assert!(ores > 100 && rocks > 10_000, "{ores} ores, {rocks} rocks");
+}
+
+/// **A coarse cell of a wall wears the colour of its own height**: under the
+/// cell that holds the top, a cell of rock is one of the colours level 0
+/// wears in the rows the cell covers, at every width the voxels are drawn at.
+/// Where none of a cell's columns shows a riser in its rows it takes what
+/// another height of the wall shows, soil or stone, but not that height's
+/// colour.
+#[test]
+fn a_coarse_cell_wears_the_colour_of_its_own_height() {
+    let blocks = blocks();
+    let n = Chunk::SIZE as i32;
+    for kind in [Kind::Wide, Kind::Narrow] {
+        let f = fixture(kind);
+        let gen = f.gen();
+        for step in [2, 4, 8] {
+            let (mut cells, wide) = (0, n * step);
+            for [px, pz] in f.wall_points(8) {
+                let top = gen.surface_height(px, pz);
+                let origin = [px, top - wide / 2, pz].map(|v| v.div_euclid(wide) * wide);
+                let chunk = gen.generate(origin, step, blocks);
+                for i in 0..Chunk::SIZE.pow(3) {
+                    let at = [i % 16, i / 16 % 16, i / 256];
+                    let block = chunk.get(at[0], at[1], at[2]);
+                    let under =
+                        at[1] + 1 < 16 && chunk.get(at[0], at[1] + 1, at[2]) != BlockId::AIR;
+                    if !under || !blocks.rock.contains(&block) {
+                        continue;
+                    }
+                    let [x, y, z] = std::array::from_fn(|a| origin[a] + at[a] as i32 * step);
+                    let colours: Vec<_> = (y..y + step)
+                        .filter_map(|row| gen.rock_colour(x, row, z))
+                        .map(|colour| blocks.rock[colour])
+                        .collect();
+                    assert!(
+                        colours.contains(&block),
+                        "{kind:?}, cells of {step}: {block:?} at ({x}, {y}, {z}), where level 0 has {colours:?}"
+                    );
+                    cells += 1;
+                }
+            }
+            eprintln!("{kind:?}: {cells} cells of rock {step} wide");
+            assert!(cells > 1_000, "{kind:?}: {cells} cells of {step}");
+        }
+    }
 }
 
 /// **Outside a canyon's lifted land rock is stone**, right up to its edge, and

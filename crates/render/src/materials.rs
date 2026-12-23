@@ -541,17 +541,15 @@ mod tests {
                     .sum::<f64>()
                     / texels
             });
-            for c in 0..3 {
+            for (c, (&got, &said)) in mean.iter().zip(&colour.srgb).enumerate() {
                 assert!(
-                    (mean[c] - colour.srgb[c] as f64).abs() <= 2.0,
-                    "{}: channel {c} averages {:.1}, the table says {}",
-                    colour.texture,
-                    mean[c],
-                    colour.srgb[c]
+                    (got - said as f64).abs() <= 2.0,
+                    "{}: channel {c} averages {got:.1}, the table says {said}",
+                    colour.texture
                 );
             }
             // Calm: no texel strays more than a tenth from the colour.
-            for texel in tile.chunks_exact(4) {
+            for texel in tile.as_chunks::<4>().0 {
                 assert_eq!(texel[3], 255, "{}: opaque", colour.texture);
                 for c in 0..3 {
                     let off = (texel[c] as f64 - colour.srgb[c] as f64).abs();

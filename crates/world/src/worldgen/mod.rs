@@ -70,7 +70,7 @@ pub struct TerrainBlocks {
     /// **The rock of a giant canyon** (`docs/PHASE3_ARCHITECTURE.md`
     /// §12.21.9): stone in other colours, one block for each colour of
     /// `cubara_voxel::rock::PALETTE`. Where a canyon lifts the land, stone is
-    /// the block of its layer's colour ([`WorldGen::stone_at`]); everywhere
+    /// the block of its band's colour ([`WorldGen::stone_at`]); everywhere
     /// else, and in a world without canyons, none of these is ever placed.
     /// [`plain_rock`](Self::plain_rock) for a world whose rock is all stone.
     pub rock: [BlockId; cubara_voxel::rock::COLOURS],
@@ -798,7 +798,10 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 /// **6** (block 3.4, issue #354): the ground climbs from the river lines, a
 /// channel is cut in it with the river's water in it, and no cave opens under
 /// or beside a river.
-pub const WORLDGEN_VERSION: u32 = 6;
+///
+/// **7** (block 3.3, issue #348): the giant canyons. The land round a chosen
+/// river is lifted and cut by walls of rock, in its layers' colours.
+pub const WORLDGEN_VERSION: u32 = 7;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
 /// ([`WorldGen::cell_top`]; issue #423). **A measurement switch, not a
@@ -946,7 +949,7 @@ pub const fn maps_seed(seed: u64) -> u64 {
 
 impl WorldGen {
     pub fn new(seed: u64) -> Self {
-        Self::with_maps(seed, map::maps::Maps::new(maps_seed(seed)))
+        Self::with_maps(seed, map::maps::Maps::with_canyons(maps_seed(seed)))
     }
 
     /// This seed's generator over `maps` made by someone else: **one set of
@@ -1779,16 +1782,16 @@ impl WorldGen {
                     for &n in &c.beside {
                         let tall = (c.top - n).max(0) as u64;
                         if pick < tall {
-                            let depth = pick as i32;
-                            return Some(self.material_at(
-                                x,
-                                c.top - depth,
-                                z,
-                                c.surface,
-                                c.cover,
-                                c.water().is_some(),
-                                blocks,
-                            ));
+                            let at = c.top - pick as i32;
+                            let wet = c.water().is_some();
+                            // What level 0 shows there; but a canyon's rock
+                            // in the colour of the cell's own row, not of a
+                            // block elsewhere on the riser.
+                            return Some(match self.layer_at(c.surface, c.cover, wet, at) {
+                                GroundLayer::Surface => blocks.grass,
+                                GroundLayer::Soil => blocks.soil,
+                                GroundLayer::Stone => self.stone_or_ore([x, at, z], row, blocks),
+                            });
                         }
                         pick -= tall;
                     }
@@ -2923,13 +2926,26 @@ impl WorldGen {
         match self.layer_at(surface, cover, wet, y) {
             GroundLayer::Surface => blocks.grass,
             GroundLayer::Soil => blocks.soil,
-            GroundLayer::Stone => self.ore_or(x, y, z, self.stone_at(x, y, z, blocks), blocks.ores),
+            GroundLayer::Stone => self.stone_or_ore([x, y, z], y, blocks),
+        }
+    }
+
+    /// Deep material: an ore where one replaces plain stone at the block, else
+    /// the stone of the height `rock_y` ([`stone_at`](Self::stone_at)), the
+    /// block's own for every block of level 0. The ore is asked of **plain
+    /// stone**: a canyon's rock is stone in another colour, so it holds the
+    /// ores stone holds.
+    #[inline]
+    fn stone_or_ore(&self, [x, y, z]: [i32; 3], rock_y: i32, blocks: TerrainBlocks) -> BlockId {
+        match self.ore_or(x, y, z, blocks.stone, blocks.ores) {
+            stone if stone == blocks.stone => self.stone_at(x, rock_y, z, blocks),
+            ore => ore,
         }
     }
 
     /// **The stone of the block `(x, y, z)`** (§12.21.9): where a giant
-    /// canyon lifts the land, the rock of its layer's colour -- stone in
-    /// another colour, the layer read at the block's middle height under the
+    /// canyon lifts the land, the rock of its band's colour -- stone in
+    /// another colour, the band read at the block's middle height under the
     /// column's tilt, so a colour band is a cliff or a slope of the wall --
     /// and plain stone everywhere else, and in a world without canyons. The
     /// one place that says which block the rock is: every level of detail

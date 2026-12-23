@@ -1,0 +1,848 @@
+# The light engine
+
+**Status: the design to build from.** The owner asked for a light engine on 23 December 2026 and wants the open gaps filled logically,
+not asked (`PHASE3_ARCHITECTURE.md` §12.22.8 and §12.22.9). So nothing here waits for an answer. A value he did not give is marked
+**PROVISIONAL**, stands in one place in the code, and is in the table of §13. He sees the result, and his word replaces ours.
+
+`ROADMAP.md` still lists "shadows, light sources" under *Not in phase 3*. The first PR that builds one of them (step 3) changes that line,
+and quotes him.
+
+**Labels on numbers.** [M] measured for this design with a small stand-alone program, on a laptop that was busy.
+[R] from this repository, with the place. [S] from a source, with the link. [C] calculated from the others.
+[E] estimated: nobody has measured it. "The M3" is the Apple M3 laptop, the machine with the least room.
+
+## 1. What the owner said
+
+- 2026-12-23: *"een light engine en goede fluid simulation voor het water zouden nice zijn"*.
+- Time (`PROPOSAL_CLIMATE.md` §0): a day of 40 to 60 minutes, *"met een kwart van die tijd echt donker"*.
+- Night: *"schaduwen en contouren zijn gaaf, maar het moet niet welkom voelen om naar buiten te gaan"*.
+- Shadows: *"schaduwen komen op een gegeven moment wel"*.
+- Coal is fuel (§12.22.6). A volcano is *"gewoon vooral een donkere berg met lava"*, in the world from the start (§12.22.4).
+- The game is under the ground: *"het idee is dat de speler de grond in verdwijnt"* (§12.22.5). So caves without a lamp must stay playable.
+- Pipelines (`BENCHMARKS.md` ⁶¹): no table of light prepared at start-up, and nothing that stutters.
+- Where he said "as in the classic voxel game", that game's rule is used.
+- 2026-12-23, on this design: *"voor licht: kijk vooral wat goed werkt qua performance ook. we hoeven niet ray tracing opnieuw uit te vinden. lijkt me ook goed om het op te splisten in twee modi."*
+  The one: *"de klassieke [classic voxel game] modus, met een lichtniveau per blok die relatief makkelijk te berekenen is"*. The other: *"de shaders/ray tracing optie die meer performance kost, maar er wel
+  uitziet als een moderne game. afhankelijk van de gpu kan je dan een modus kiezen (of wellicht een halve modus ertussen)."* So: §1.1.
+
+### 1.1 Three modes, and this document is the first
+
+| Mode | What it is | Where it is designed |
+|---|---|---|
+| **Classic** | One level a block, sky and lamps: everything in this document. The gate and the M3 are measured in it | here, steps 1 to 11 and 14 to 16 |
+| **In between** | Classic, with real shadows from the sun | `LIGHT_MODERN.md`, built first after classic, since modern needs the same shadows |
+| **Modern** | For a strong GPU: those shadows, water that reflects, softer indirect light, and ray tracing where the card has it | `LIGHT_MODERN.md`: known techniques only, measured before one is chosen |
+
+In every mode:
+- **The rules read the level a block** (§4), never the picture. Two players in different modes play in one and the same world.
+- **One scene path** (`ARCHITECTURE.md` rule 5). A mode turns passes on, it is not a second renderer.
+- **A mode that is off costs nothing**: no extra vertex input, no texture, no pipeline built.
+- The game picks the mode that suits the GPU; the player can change it in the settings.
+
+## 2. What the player gets
+
+1. **The sun moves.** Morning, day, dusk, a dark blue night with ridges in moonlight, on near land, far land, water, trees and players at once.
+2. **Caves are dark.** Daylight fades from the mouth over 14 blocks. Dig a hole in the roof and light falls in.
+3. **Shade** under trees, roofs and overhangs.
+4. **Lamps.** A burning furnace glows. A torch lights a room, softly, round corners. Lava glows, also on a mountain far away.
+5. **A sun, a moon and stars** in the sky.
+6. **Mountains throw shadows** over the valley in the evening, if the M3 can pay for it. Last of all, the lights of a base from afar.
+
+A chunk is never drawn with half its light, and the hour never makes the game stutter.
+
+## 3. The decisions in one table
+
+| Question | Decision | What settled it |
+|---|---|---|
+| What is light? | Two integers a cell, sky and block, 0 to 15, a pure function of the blocks. Not saved, not sent (§4) | A proof that there is one answer; 27.6 and 37 million cells compared, 0 differ [M] |
+| How is it solved? | From nothing, per chunk, with bit operations. No "take light away" step (§5) | 0.11 ms a channel [M]: cheap enough never to patch |
+| How does the hour reach the shaders? | **One uniform, written each frame, read in the vertex stage.** No pipeline is ever built for the hour (§7.2) | A rebuild makes four pipelines at 38 to 451 ms each the first time [R], some 330 times in one sunset [C]. The vertex stage reads that uniform already |
+| How does light reach the pixel? | Sun, ambient and haze in the three flat words the face's normal uses today. Sky light in the smooth corner shade that is there (§6.3, §7.2) | Reading `mesh.wgsl`: the same number of inputs, less work a pixel |
+| Where is a corner's light kept? | In the 16-byte vertex, in bits that can be worked out from others (§6.2) | Reading `quad_corners`, `push_latent_riser`, `watertight.rs`: 22 bits are redundant; the tile rule tried on 2.2 million corners, 0 wrong [M] |
+| Lamps? | A second pipeline, only for nodes a lamp reaches (§6.4) | `arena.rs` already draws a second list that way for dissolves |
+| "Noon is today's light" or "60 degrees at noon"? | Neither. Today's light is **late morning**, 10:04; the sun tops out at 73.3 degrees (§7.1) | Arithmetic: today's sun leans east, a symmetric path has no lean at noon |
+| Shade from a moving sun? | Straight down first. Mountains later, from a small texture (§8) | A window of sun per point was wrong for 4 to 14% of the points among trees [M], and it fixes one sun path for ever |
+| Tops of columns far above the player? | One small message for each column somebody changed (§9.1) | Natural tops are a function the client has; only edits beyond its reach are unknown |
+| Water? | Takes one level a block. Near and far use the same sum (§9.2) | The classic game's rule [S] |
+| Running water against "relight = remesh"? | Water in place of air changes light **only** if it moves the top of its column (§9.3) | The rule in §4: air and water cost the same step |
+| Torches beyond the finest level? | Faded out by 128 blocks. Later, points of light take over in the same band (§9.4) | `world.rs` `node_at`: coarse nodes never see edits |
+
+## 4. What light is
+
+### 4.1 The rule
+
+```rust
+// crates/voxel/src/registry.rs
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize)]
+pub enum LightPass { Clear, Dim, Opaque }
+
+pub struct Material {
+    /* ... */
+    /// Absent: Opaque for a solid block, Clear for one that is not.
+    #[serde(default)] pub light: Option<LightPass>,
+    /// 0..=15. More is a load error.
+    #[serde(default)] pub emits: u8,
+}
+```
+
+Shipped: `water` and `oak_leaves` say `light: Some(Dim)`. Flowing water's blocks (#345) say the same. Everything else keeps its default.
+
+```
+sky_top(x, z) = the highest y whose block is not Clear
+
+source_sky(p)   = 15 if p.y > sky_top(p.x, p.z), else 0
+source_block(p) = emits(block at p)
+
+L(p) = source(p)                                               if p is Opaque
+L(p) = max(source(p), max over the 6 neighbours n of L(n) - 1, 0)    otherwise
+```
+
+So `Dim` and `Clear` differ in one thing: a `Dim` block ends the free fall of daylight. From there each block costs one.
+That is the classic game's rule for water and leaves (the classic game's wiki, page Light [S]).
+
+**There is exactly one answer.** Say `A` and `B` both obey the rule and differ. Take the differing cell with the highest value,
+in `A`. It is above its source, so it came from a neighbour one higher. There `A` and `B` agree, so `B` has it too. Contradiction.
+The proof needs every step to cost at least 1. "15 falls down for free" as a *step* breaks it: a closed shaft of 15s feeds itself.
+That is where stuck light comes from. Here the free fall is a *source*, so it cannot happen.
+
+Two things follow. Order, threads and history cannot matter (`ARCHITECTURE.md` Rule 1). And light is checked without a
+second solver: it is right if and only if every cell obeys its own line.
+
+Light belongs to a world. A later world may have no sky: then `source_sky` is 0 and it has no `Sky`. Neither may be a global.
+
+### 4.2 What is simulation and what is picture
+
+| Simulation: integers, no GPU | Picture: client only, `f32` |
+|---|---|
+| `sky_top`, sky light, block light, `light_at` | sun, moon, colours, the brightness curve |
+| the calendar (#367) | corner smoothing, haze, mountain shadow |
+
+```rust
+// crates/world/src/light.rs
+pub struct Light { pub sky: u8, pub block: u8 }
+impl Light {
+    /// What a rule compares with. `night_loss`: 0 by day, 11 at midnight.
+    pub fn level(self, night_loss: u8) -> u8 { self.block.max(self.sky.saturating_sub(night_loss)) }
+}
+```
+
+15 counts as 4 at midnight in the classic game (the classic game's wiki, page Light [S]), so the loss is 11.
+**The server solves no light until a rule asks.** Nothing asks today: no monsters, no crops.
+So the two new fields stay out of the registry's fingerprint, which hashes names only and says why (`fingerprint.rs` [R]).
+
+### 4.3 Lamp levels
+
+Torch 14 ([S: the classic game's wiki, page Torch]), burning furnace 13 ([S: the classic game's wiki, page Furnace]), lava 15
+([S: the classic game's wiki, page Lava]). One lamp colour for all; coloured light is left out (§12).
+
+## 5. Working it out
+
+### 5.1 `sky_top`, with no ceiling and no floor
+
+```rust
+// crates/world/src/light.rs
+/// The tops of one chunk column, 1 KB. A pure function of the snapshot, worked out by whoever asks, cached.
+pub struct SkyTops([i32; 256]);
+pub fn sky_tops(world: &WorldSnapshot, column: [i32; 2]) -> SkyTops;
+```
+
+For each column of the 16 x 16:
+
+```
+y = told(x, z)                                  if the server has told this client one (§9.1), and stop
+y = max(land_top(x, z), the highest edit in the column that is not Clear)
+while the block at y is Clear: y = y - 1        // only where an edit took the top away
+```
+
+- `land_top`: the highest of the ground the sky sees (`Column::top`, the pit's floor under an open pit), the water's top and the leaves
+  above it (`trees_near`). `pit_floor` gives up after 256 blocks (`worldgen/mod.rs:220` [R]); the last line goes on from there.
+- The walk is as long as the shaft somebody dug: 3,000 look-ups for a shaft of 3,000, under 1 ms [E], off the main thread.
+- A roof 500 blocks up shades the ground; light comes in from the sides. Deep down there is no source, so 0.
+- **`World::set_block` does not change.** It stays one map insert. Keeping tops up to date in it would ask the land for every block the server
+  changes: 4,096 cold columns at 36 us are 148 ms in one fluid step, and a tick has 16.7 [C from `BENCHMARKS.md` ¹³⁹].
+
+### 5.2 What a chunk is to light
+
+```rust
+/// One *generated* chunk, without edits: a pure function of seed and place, so an entry is never stale.
+pub enum LightFacts {
+    Uniform(LightPass),
+    Mixed { opaque: Box<[u16; 256]>, emitters: Box<[(u16, u8)]> },   // 512 B + emitters
+}
+pub struct FactsCache { /* ChunkCoord -> Arc<OnceLock<LightFacts>>, at most 12,288, the farthest dropped first */ }
+```
+
+Edits are laid on top at use, from the snapshot. A chunk wholly above every top, or certainly rock, is `Uniform` without being generated and is
+not stored. An accelerator by the cache rule (`PHASE3` §3): switched off, every result is the same.
+
+Level 0 is up to 6,480 chunks, with the shell round it 9,040 [C from the selection's rules], so 1.40 times; the shell is generated only where a flood is needed.
+Without the cache one solve would generate 26 chunks, 1.3 ms at 0.05 ms each [C from ¹³⁶].
+
+### 5.3 The solver
+
+Light goes at most 14 steps. A face reads one cell past its chunk. So a chunk needs 15 cells round it: 46. **Take the 27 chunks as they are,
+48 x 48 x 48**, so a row is three `u16` side by side in one `u64`, with no shifting across chunks.
+
+```rust
+// crates/voxel/src/light.rs -- no world, no GPU
+pub const BOX: usize = 48;
+pub type Rows = [u64; BOX * BOX];                 // row [y * 48 + z], bit x
+
+pub struct LightInput { pub open: Rows, pub sky: Rows, pub emitters: Vec<(u32 /* cell */, u8)> }
+
+/// The chunk and one cell round it: 18^3, cells from -1 to 16. It speaks of open cells only.
+pub enum Channel { Uniform(u8), Cells(Box<[u8; 18 * 18 * 18]>) }
+pub struct ChunkLight { pub sky: Channel, pub block: Channel }
+
+pub fn solve(open: &Rows, sources: impl Fn(u8) -> Option<&Rows>, work: &mut Work) -> Channel;
+```
+
+`P` is the set of cells with light `l` or more. From 15 down to 1:
+
+```
+P = sources of 15 or more
+for l in 15, 14 .. 1:
+    add P into four bit planes            // how many rounds a cell is in = its light
+    S = P<<1 | P>>1 | P[z-1] | P[z+1] | P[y-1] | P[y+1]
+    P = P | (S & open) | sources of l - 1
+```
+
+`open` = not `Opaque`. An opaque lamp (the furnace) is a source although it is not open. A row at the box's `z` edge touches the next layer's
+first row by accident. That is 15 steps from what is read, so it adds 0.
+
+**Skipped, decided before any neighbour is generated:**
+1. Every open cell of the 18^3 is above its `sky_top`: sky is `Uniform(15)`.
+2. No column of the 48 x 48 has its `sky_top` below the box's top: sky is `Uniform(0)`.
+3. No lamp in the 27 chunks: block is `Uniform(0)`.
+
+A `Uniform` says nothing about rock, where a solved channel holds 0. So tests compare open cells only.
+
+| [M] | Result |
+|---|---|
+| Bit solver, 48^3, one channel | 113 to 116 us mean, 159 to 178 worst |
+| Bit solver, 46^3, another program | 48 to 52 us median, 76 to 102 at p99 |
+| A queue flood on the same boxes | 61 to 819 us median: it has a bad case, the bits do not |
+| Cells that differ from a queue flood | 0 of 27.6 million, 0 of 37 million |
+| Chunks with faces that need a flood | hills with caves 130 of 308; steep 209 of 530; no caves 10 of 150 |
+
+The two bit solvers differ by a factor of two and nobody has found out why; the budget uses the slow one.
+
+### 5.4 Coarse levels: a formula, not a solve
+
+A coarse cell is `w = 2^level` blocks wide and one block high. `T` is its drawn top, `W` its water's top (`Column::water_top`), or `T` where there is none.
+
+```
+fall(cell, y)     = 15                    if y > T and y > W
+                  = max(0, 14 - (W - y))  if y > T and y <= W       // in the water: 14, 13, 12 ...
+                  = 0                     if y <= T
+side(cell, y)     = max over cells n with w * steps(cell, n) <= 14 of fall(n, y) - w * steps(cell, n), at least 0
+coarse_sky(cell, y) = max over k >= 0 of side(cell, y + k) - k, while the cell is open from y to y + k
+coarse_block      = 0; a face of a block that emits keeps its own light (§6.4)
+```
+
+`steps` counts cells sideways, along x plus along z. For a cell above its own drawn top `fall` is the answer and no neighbour is read.
+The rest is asked only under a drawn top: cave mouths and overhangs. *Tested bound:* at most 5% of a coarse node's faces ask, on a canyon too [E]; and
+a coarse job may take 10% longer, no more. Asking for a whole level-1 node would read 2.8 times today's cells [C].
+
+**It is a guess at a real solve, wrong in both directions.** Too bright behind a rock in a cave mouth. Too dark where a way in bends down more than once.
+Of 2,251 cells in made-up tunnels, 204 are darker than a flood, 75 of them by four levels or more [M]; without the `k` it is 609 and 393. The test of step 6
+runs on coarse nodes with caves and holds the error to a bound, set once from what it measures. *If the picture shows it:* solve inside the node only, with the tops of
+the ring round it as sources; no neighbour is generated for that.
+
+**Trees are left out of the ground's light:** ground in the shade of a wood brightens over level 0's band, 96 to 128 blocks. The lever is a loss per tree in `fall`.
+
+### 5.5 An edit
+
+```rust
+/// Chunks whose light can differ. Ascending, no doubles.
+pub fn chunks_lit_by_edit(old: (LightPass, u8), new: (LightPass, u8), pos: [i32; 3], tops: (i32, i32)) -> Vec<ChunkCoord>
+```
+
+1. Whether it is `Opaque` changed, or `emits` changed: chunks within 14 steps of `pos` and one cell more for the corners. At most 15 of the 27 [M, every position tried].
+2. `sky_top` moved from `a` to `b`: chunks within 14 steps sideways of the column, for the rows from `min(a, b) - 15` to `max(a, b) + 15`. Light goes on falling below the lower end:
+   a hole over a lake lights the water under its surface. At most 7 a layer [M], and only those that stand at level 0.
+3. Otherwise none.
+
+`chunks_affected_by_edit` is asked for first, as today. The rest follow as *relight* jobs, nearest first:
+
+```rust
+pub struct MeshJob { /* ... */ pub shown_light: Option<u64> }   // None: mesh whatever comes out
+```
+
+The job works out the light, hashes the 18^3 of both channels to 64 bits, and compares. Equal: it answers "unchanged", with no mesh and no
+upload. Else it meshes as always. The client keeps 8 bytes a level-0 node. The old mesh stays drawn until the new one is there.
+
+**`None` is sticky.** `Streaming::invalidate` cancels a node's job and asks again (`streaming.rs:2200` [R]). A relight that replaces a job still in flight with
+`None` is itself `None`. Else a block broken in the dark, followed a tick later by a torch behind rock, stays on the screen: the light did not change, but the blocks did.
+
+| Edit | Cells that change [M] | Chunks that look different [M] | Worker time [C] |
+|---|---|---|---|
+| Break or place a block on open ground | 1 | 1 | 1 job, as today |
+| Torch on the ground | 1,932 | 10 | 15 jobs, about 20 ms, 4 ms on five workers |
+| Hole in the roof of a hall 101 high | 42,522 | 28 | between the lines above and below |
+| Worst: a shaft opened down all of level 0 | | up to 133 | 175 ms, 35 ms on five workers |
+
+From 0.9 to 1.2 ms a level-0 job (the **M3**, in a test beside other work, `PHASE3` §12.21.7 [R]; the slowest laptop has no number yet) and 0.11 ms a channel.
+Never on the main thread. A torch's light may reach neighbouring chunks a few milliseconds apart. Nobody sees that, so there is no all-at-once commit.
+
+## 6. From a cell to the pixel
+
+### 6.1 The light of a corner
+
+At each corner of a face four cells touch on the air side: the front cell `f`, two sides `a` and `b`, the diagonal `c`.
+
+```
+use f always; a and b if not Opaque; c if not Opaque and not (a and b both Opaque)
+corner = the mean of those used, rounded half up to a whole level
+```
+
+These are the cells `vertex_ao` already reads. `MaskCell` gains `sky`, `parent_sky` and `block`, each `[u8; 4]`, so faces merge only where the light is equal, by
+the same `==` that keeps shade apart. Whole levels merge better than finer ones: +7.9% quads against +12.5% on the same land [M].
+`push_quad` cuts a quad along the diagonal its **shade times light** asks for, not the shade alone, or a round pool of light looks like a pinwheel.
+
+What it does to level 0's quads, on two made-up lands with one kind of rock: **+1.8% to +2.9%** in one, **+7.9%** in the other, with far more caves and trees [M].
+With torches everywhere +10 to +26%. The game's own land, with rivers, canyons and rock layers, is not measured: step 7 does that before any shader reads the light.
+
+### 6.2 The vertex: 22 bits that can be worked out
+
+All 128 bits are used today (`crates/voxel/src/mesh.rs:183` [R]). Two things in it are redundant.
+
+- **`u` and `v`, 16 bits.** One tile is one block and the sampler repeats. So a tile coordinate is a position with a sign, up to a whole number of tiles:
+
+| Face | u | v |
+|---|---|---|
+| +x | -z | -y |
+| -x | +z | -y |
+| +z | +x | -y |
+| -z | -x | -y |
+| +y, -y | +z | +x |
+
+  Checked over all quads of a 16 x 16 slice, six faces and five cell sizes: 2,219,520 corners, 0 wrong [M]. The position is the one **before** the morph, as today.
+  One exception: a **latent riser** (all four corners in one row until the morph opens it) has `v = -(y + morph_delta)`, a whole number there.
+  The watertight pass puts vertices on whole positions only, so the rule holds for them.
+- **Positions, 6 bits.** They run from 0 to 128 and take 10 bits each. 8 are enough.
+
+```text
+word 0:  x:8  y:8  z:8  sky:4  parent_sky:4
+word 1:  tex_layer:12  face:3  latent:1  ao:2  block:4  glow:1  free:9
+word 2:  as today (water: node_index, drop)
+word 3:  as today
+```
+
+- `sky`, `block`: 0..=15. `glow`: this face is of a block that emits, and `block` is its own light (§6.4).
+- **`parent_sky`: what the parent level shows here, for every vertex**, worked out by `coarse_sky` one level up. It needs no parent *face*. That matters: a column with a tree, a cave
+  mouth or a placed block on it, and the eight round it, do not morph and have no parent look (`morph.rs:22` [R]); neither has a cave's floor, wall or ceiling. Those are the places where light varies.
+  - The row it is asked at: `y`, but at least the parent's drawn top + 1 where the face's front cell stands above its own column's ground. Else level ground beside a tree would be asked for *inside* the parent's hill.
+  - Between the parent's corners the parent draws a straight line of *curve values*. So take that line's value and store **the level whose curve value is nearest**, not the mean level:
+    half way between 15 and 11 the mean level is 34% too dark, the nearest one 7% too bright [M]. The same for vertices the watertight pass inserts.
+  - Level 3 has no parent level: it repeats `sky`.
+- **`morph_level` is stamped on every vertex**, also on faces that do not move. Today those hold 0 and would read level 0's band on a level-1 node.
+- **Water** uses the same words 0 and 1. Its light is one value a face, from the front cell, and is in `WaterCell`'s merge key.
+- **`CoverVertex`** builds its words through `Vertex::new` today, with the face's *extent* in the tile fields. It gets a packer of its own, which keeps today's bits. Its rise needs 10 of 16, so its sky goes in the 6 left over.
+
+**9 bits stay free.** The seasons (#371) asked for 13 and lost their place before (`PHASE3` §5 [R]). Light does not take what they need: there were 0 free bits before it.
+#371 decides: fewer bits, a table a node, or the fifth word.
+
+**Why not the others:**
+
+| | Fifth vertex word | 3D light texture a node, read per pixel | **Freed bits** |
+|---|---|---|---|
+| The M3's tightest eyes | 4 more bytes on every coarse vertex. The step from 12 to 16 read 0 to -0.5% [R `mesh.rs`] | 0.04 to 0.06 ms [E] | same bytes, same inputs |
+| GPU memory, on a machine with 8 GB | +25% of the vertex arena | about 60 MB [C] | 0 |
+| Coarse cells, `2^L` wide and one high | fine | do not fit a cube of texels | fine |
+| If it is wrong | one PR | a subsystem to remove | one PR: move the light to a fifth word |
+
+**The fifth word is the fallback**: if #371 needs more than 9 bits, light moves there. Nothing in the simulation or the shader's sums changes.
+
+### 6.3 The shader: sky light in the slot that is there
+
+`ao` is one smooth value worked out per vertex, and the pixel multiplies by it. Sky light is a factor too. So:
+
+```wgsl
+// light.wgsl. 0.8 of the brightness on screen a level: 0.8^2.2 in the linear light the shader works in.
+fn sky_curve(level: f32) -> f32 { return select(exp2(-0.70823 * (15.0 - level)), 1.0, level >= 15.0); }
+
+// mesh.wgsl, vs_main, after `lit_ao`; `light` is the face's light at this hour (§7.2), `morph` the factor of the vertex's place and level
+let sky   = mix(sky_curve(own_sky), sky_curve(parent_sky), morph);
+let hour  = max(light.r, max(light.g, light.b));
+let floor = CAVE_FLOOR / max(hour, 0.01);           // so the darkest cave is as bright at noon as at midnight
+let seen  = max(sky, min(floor, 1.0));
+out.ao_haze.x = lit_ao * seen;
+out.ao_haze.y = max(haze * sky, moving_fog);        // or a black cave wall glows blue; the moving edge fog and the under-water branch stay as they are
+```
+
+`morph` here is `morph_factor` of the place itself, **not** the colour morph's factor, which is 0 on faces without a parent.
+
+- **Nothing is added between the stages and nothing per pixel.** About 20 operations a vertex are added. On the quiet M3 an extra compare, select and multiply in this very
+  vertex stage read -0.1 and -0.2% (¹²⁸), a test per node -0.3 to -0.4% (¹²⁶ [R]). So budget 0.004 ms for this step and for step 4 each, and measure them apart (§11.3).
+- With all levels 15 the sum is what step 1 left. The far terrain is always 15 and does not change.
+- `0.8 a level` is the classic game's old rule ([S: the classic game's wiki, page Light]), read as brightness on screen.
+- `CAVE_FLOOR`: **0.08 until the torch is in the game (step 10), then 0.005**. At 0.08 textures of 0.5, 0.3 and 0.15 show at 56, 43 and 29 of 255 in the open; at 0.02 they would be 25, 18 and 10, too alike to follow a rock layer by its colour, which is how he digs before he can make a lamp. At 0.005 the brightest of them is 8, and 3 in a corner [M].
+- `water.wgsl`: its light is whole for a face, so the sky, the floor and the lamp are multiplied into the flat `light` in the vertex stage. No input is added.
+
+**Trees too.** Level 0 draws a tree as blocks, levels 1 and up as a model with its own shade (`PHASE3` §9.7). With light on the blocks only, each trunk would be 2.7 times brighter beyond level 0: a lone oak's trunk
+sides get 0.375 of the light, the undersides of its leaves 0.69, their sides 0.98 [M]. So the light is solved once on the model's own lattice, a tree on level ground, and baked in: `TreeVertex.open` becomes `shade = mix(ao_floor, 1, open) * sky_curve(sky)`,
+in `trees.rs`, and the same for the silhouette's and the far trees' mean colours (`tree_open` in `far.wgsl`, `far_trees.wgsl`). No new input. The tree check of `lod_consistency` reads the light on both sides.
+
+### 6.4 Lamps, and things that glow
+
+A lamp must stay bright when the sun is gone, so it cannot ride in a factor of the sun. It needs one more smooth value. One such value once cost the M3
+from 1,708–1,749 to 1,390–1,408 FPS (⁶⁰ [R], an old, lighter scene). So only those pay who have a lamp:
+
+- `mesh.wgsl` gets a second pair of entry points, `vs_lamp` and `fs_lamp`. Position and everything else come from the same function; `clip_pos` is `@invariant`.
+- A node with block light in a corner, or with a face of a block that emits, is marked `lamp`. `arena.prepare` puts it in a third list, beside `visible` and `dissolving`, and
+  `encode_draws` draws each list with its pipeline. No lamp: an empty list, no draw, no pipeline bound.
+- The under-water pipeline is always built with the lamp: no gate eye is under water. Dissolving nodes need none: lamps have faded out where swaps happen (§9.4).
+
+```wgsl
+// vs_lamp. Lamps add what daylight leaves room for: nothing at noon, all of it at night and in caves.
+let room  = 1.0 - clamp(hour * seen, 0.0, 1.0);
+let level = sky_curve(block) * select(0.0, 1.0, block > 0.0);
+out.lamp  = room * select(level * lit_ao * (1.0 - morph), level, glow);
+// fs_lamp
+let lit = tex.rgb * (light * in.ao_haze.x + LAMP_COLOUR * in.lamp);
+```
+
+**A block that emits is drawn at least as bright as its own light, at every level** (`glow`). Lava in a volcano is land, not an edit: it is there at every distance, and a coarse node of it is in the lamp list. The slope round it
+gets no light from it beyond level 0; nobody will miss that at first. In the far terrain lava is **face kind 13** of `FarFace`; the rocks use 2 to 12 (`PHASE3_ARCHITECTURE.md` §12.23.2). `far.wgsl` works out colours per vertex already, so there it costs nothing.
+
+`LAMP_COLOUR` is `(1.0, 0.72, 0.42)`. Cost where lamps are: that one value, on those nodes. Reported at an extra eye, not a gate.
+
+## 7. The sun, the moon, the sky
+
+### 7.1 One table and one path
+
+```rust
+// crates/render/src/sky.rs
+pub struct Sky;
+impl Sky {
+    /// `t`: the share of the day, 0..1, 0 = midnight.
+    pub fn at(t: f32) -> Lighting;
+    /// 10:04 in the morning: where today's fixed sun stands on the path.
+    pub const REFERENCE: f32 = 0.419_931_6;
+    /// What the hour does to a colour that is written down for daylight (the water's haze): a colour a channel, exactly 1 for `Lighting::default()`.
+    pub fn over_daylight(now: &Lighting) -> Vec3;      // face_light(up, now) / face_light(up, default)
+}
+```
+
+`Sky::at` takes a plain number, because `cubara-render` may not know `cubara-sim` (Rule 3).
+
+**The path.** The sun rises at +x and sets at -x, at an even speed, over a half circle that leans to +z by `atan(0.3)` = 16.7 degrees:
+
+```
+RISE = 0.15625                         // the middle of #367's morning twilight
+a    = PI * (t - RISE) / (1 - 2*RISE)                 while the sun is up: RISE <= t <= 1 - RISE
+a    = PI * ((t or t + 1) - (1 - RISE)) / (2*RISE)    for the moon, the rest of the day
+direction = (cos a, sin a * cos(lean), sin a * sin(lean))
+```
+
+Its top is **73.3 degrees** at noon. At `REFERENCE` the sun is 63.4 degrees up, at `(0.358, 0.894, 0.268)`: today's sun, to 1e-4 [M].
+
+**The table.** One row a moment; the afternoon is its mirror (`t` and `1 - t` have the same row). Straight lines between the rows, except the haze, which goes in a straight line on *screen* brightness (sRGB). In linear light the sky
+jumps at dusk. All numbers PROVISIONAL; the moon and the night's ambient are from #368.
+
+| t | Clock | Light | Its colour (linear) | Strength | Ambient low / high | Ambient colour | Haze and sky (linear) |
+|---|---|---|---|---|---|---|---|
+| 0 | 00:00 | moon | (0.35, 0.40, 0.55) | 0.12 | 0.05 / 0.07 | (0.50, 0.62, 1.00) | (0.010, 0.015, 0.035) |
+| 0.125 | 03:00 | moon | the same | 0.12 | the same | the same | the same |
+| 0.15625 | 03:45 | none | moon before, (1.00, 0.55, 0.30) after | 0 | 0.10 / 0.15 | (0.62, 0.70, 1.00) | (0.110, 0.120, 0.230) |
+| 0.1875 | 04:30 | sun | (1.00, 0.62, 0.36) | 0.35 | 0.18 / 0.27 | (0.88, 0.88, 1.00) | (0.620, 0.380, 0.300) |
+| 0.21875 | 05:15 | sun | (1.00, 0.85, 0.68) | 0.60 | 0.25 / 0.37 | (0.96, 0.97, 1.00) | (0.540, 0.560, 0.620) |
+| 0.25 to 0.5 | 06:00 to 12:00 | sun | white | 0.75 | 0.28 / 0.42 | white | (0.45, 0.62, 0.80) |
+
+So it is really dark for a quarter of the day and twilight for a sixteenth on each side, as #367 says. The direction jumps from moon to sun at 0.15625, where both have strength 0, so nobody sees it.
+With a day of 50 minutes the largest change in one second is **1.74 of 255**, over the sky and six mid-grey faces [M]. On the screen a grey top is 199 at noon, 105 at the start of daylight and 55 at midnight; the night's sky is (25, 33, 53) [M].
+
+**Three sentences of #368 and #366 change, in the PR of step 1:**
+- *"Noon is today's light"* and *"60 degrees at noon"* cannot both hold: a path from +x to -x has no lean to the east at its top, and today's sun leans east. New: late morning is today's light, noon stands at 73.3. Rejected: turning the path until its
+  top is today's sun (it would rise 53 degrees off +x), and 60 degrees with every golden made anew.
+- *The A/B between constants and a uniform, and the rebuild at every half degree*: gone (§7.2).
+- *"No channel more than 2 of 255 between two minutes"*: between two **seconds**. A night that falls in three minutes cannot meet the old one.
+
+The rest of #368 holds, also "the sun is below the horizon in the dark and in the lower half of twilight".
+
+### 7.2 How the hour reaches the shaders
+
+**By the frame's uniform, read in the vertex stage.** `set_camera` writes the whole uniform every frame already. No pipeline is built, ever, because time passes. The light glides; nothing can stutter or lag.
+
+```wgsl
+struct VsOut {                                       // today                      new
+    @location(0) @interpolate(flat) light_haze: vec3<u32>,   // normal: vec3<f32>          light and haze colour, six half floats
+    @location(1) ao_haze: vec3<f32>,                         // the same
+    @location(2) uv: vec2<f32>,                              // the same
+    @location(3) @interpolate(flat) layers: u32,             // the same
+}
+// vs_main
+let light = face_light(n);                           // face.wgsl
+let hz    = frame.fog_color.rgb;
+out.light_haze = vec3<u32>(pack2x16float(light.rg), pack2x16float(vec2(light.b, hz.r)), pack2x16float(hz.gb));
+// fs_main
+let lit = tex.rgb * light * in.ao_haze.x;
+return vec4(mix(lit, haze_rgb, fog_amount), 1.0);
+```
+
+- **The same inputs, nine words, at the same rates.** The pixel loses `face_brightness` and gains an unpack. It still cannot see a uniform: that alone once cost the M3 a third of its frames (⁶⁰ [R]), and the group stays visible to the vertex stage only (`render.rs:2491` [R]).
+  The vertex gains one `face_light`, a few operations; budget 0.004 ms (§11.3). Half floats are at most 0.05 of 255 off [M]; the goldens allow 12.
+- **Shade gets its own colour**: warm sun, blue shade. `Lighting` gains `ambient_color: Vec3`, white by default. One formula, in `face.wgsl`, twinned by `aggregate::face_light`:
+
+```wgsl
+fn face_light(n: vec3<f32>) -> vec3<f32> {
+    let ambient = mix(frame.ambient.x, frame.ambient.y, n.y * 0.5 + 0.5);
+    return frame.ambient_color.rgb * ambient + frame.sun_color.rgb * (max(dot(n, frame.sun_dir.xyz), 0.0) * frame.sun_color.w);
+}
+```
+
+  With white ambient that is today's sum. `water.wgsl`, `far.wgsl`, `trees.wgsl`, `far_trees.wgsl`, `cover.wgsl` and `figure.wgsl` call it too; `trees.wgsl` and `figure.wgsl` have a formula of their own today.
+- **One `struct Frame`**, in a new `frame.wgsl` put in front of every scene shader by `haze.rs`. Today it is declared seven times. `ambient_color` goes last, so no offset moves.
+- **The haze colour is always `frame.fog_color`.** `encode_scene` replaces that field under water already (`scene.rs:1145` ff. [R]), so the mix of the two water colours in the pixel stage goes. That colour is multiplied by `Sky::over_daylight`, or the sea glows at night.
+- The clear colour is the frame's haze colour, unless a measurement asked for another (`set_clear_color`).
+- **What stays a constant:** the fog's range, depth, viewport, aspect, `ao_floor`, the under-water switch, the water's layer. So `rebuild_needed` compares the fog's range only.
+
+**Rejected: constants, with new pipelines for each new hour** (the first draft, and what #368 leaned to). One change is four pipelines. The first use of a set took the M3 38 to 398 ms (⁶⁰ [R]), and one resize in the real window 451 ms (`BENCHMARKS.md:3625` [R]). A sunset needs
+some 330 changes of the sky by 1 of 255 [C], and D3D12 is not measured. *It is the fallback*, if step 1 loses on the M3 (§11.3): then the hours come from **one fixed table of 512 moments, the same every day**. The next moment's four pipelines
+are built on the thread that exists, while the present one is shown; each set is new to a machine once; nothing is built at start-up.
+
+### 7.3 Things in the sky
+
+- **First:** the sun and the moon as two square quads at the far depth, and stars as small quads from a hash of the direction, drawn only when the sky is dark. A few thousand pixels.
+- **A colour gradient over the whole sky** touches every sky pixel: 0.01 to 0.05 ms [E], more than some eyes have. It waits for step 12. Its colour at the horizon must be the haze colour, or the end of the land shows.
+- Drawn after all that is opaque and before the water, in the one scene path (`check-single-render-path.sh`).
+
+## 8. Shade from the sun
+
+**First: straight down.** Under a roof or a tree the sky level is lower, at every hour, as in the classic game.
+
+**Later, mountains (step 13):** a texture that says how high the skyline stands to the east and to the west.
+
+```rust
+// crates/world/src/horizon.rs: three nested squares round the eye, 256 x 256 texels of 16, 64 and 256 blocks
+struct HorizonTexel { east: u8, west: u8, east_dist: u8, west_dist: u8 }   // angles, 0..90 degrees in 255 steps; log2 of blocks
+struct GroundTexel(f16);                                                   // the ground's height, relative to the square's base
+```
+
+- **Angles, not "the hour the sun appears".** Hours would bake today's path in. With angles a lower winter sun is only another number to compare with.
+- **Made on a worker,** row by row along x, from the far terrain's own heights. One sweep each way keeps the hull of what is behind, so a row costs its length
+  ([method](https://diglib.eg.org/handle/10.2312/CGF.v29i2pp723-731) [S]). A pure function of the seed; edits are not in it. 65,536 heights at 0.41 to 0.62 us [R ¹³⁶ ¹³⁹, cached]: 27 to 41 ms a square, then only new rows [C].
+- **Read per vertex** by every scene shader, before the light is packed:
+
+```
+sun     = atan2(s.y, |s.x|)                              // the sun's height seen along x
+skyline = atan(tan(angle) - (y - ground) / distance)     // so the top of a cliff is lit while its foot is dark
+shade   = smoothstep(-1 deg, +1 deg, sun - skyline)      // times the sun's part of face_light
+```
+
+- The light of a block face is flat, so there the shade goes in the smooth `ao` slot, as the share it leaves of the whole light. The same sample tells how much sky is open, which can darken a canyon's floor.
+- **Its limits:** the sun leans sideways while the texture looks along x, so a shadow's direction is off by up to 17 degrees at 45 degrees of sun. A merged face has light at its corners only, so an
+  edge smears over a big flat quad. It is for ridges, not for houses.
+- **Its price:** two texture reads a vertex, 0.02 to 0.05 ms [E]. More than the tightest eye has, so it waits for step 12.
+
+**Not built: a "window of sun" per point** (from which angle to which angle the sun is seen). Among trees 4 to 14% of the points were wrong [M], since leaves have gaps; it needs more bits a corner; and it holds for one path only.
+**A shadow map belongs to the other modes (§1.1), not to classic.** Sharp shadows need a position and a sample a pixel, the very thing ⁶⁰ warns for on the M3. Where such shadows are on, they take the place of this section's ridges near the player.
+
+## 9. The awkward places
+
+### 9.1 What a client must be told of far tops
+
+A client gets edits within 64 chunks sideways and 8 up and down (`crates/server/src/view.rs` [R]). Natural tops it works out itself. Unknown to it is only this: somebody built a roof, or dug a shaft, 200 blocks above. So:
+
+```rust
+Effect::SkyTop { x: i32, z: i32, y: i32 }        // 12 bytes and the tag
+```
+
+- **On entering:** when a chunk column comes into a player's view, one for **every column in it that holds an edit**, in order of (x, z), *also when its top is the land's again*. `EditMap` never forgets a position, so a roof that went
+  while he was away is told too. Leaving out the equal ones would leave him in its shade for ever.
+- **On a change:** the server marks the chunk column of an edit dirty: one insert in a set. Once every 15 ticks a worker takes the dirty columns and one snapshot, works out `sky_tops`, and compares with what it said last. What differs is sent.
+  It keeps the land's part of a chunk column's tops, 1 KB, so 4,096 changed cells in known columns cost at most 1.8 ms of a worker [C from ¹³⁹], and none of the tick.
+- **On the client:** `told: HashMap<[i32; 2], i32>`. An edit the client applies moves its own entry by §5.1's rule at once: something not Clear above the top raises it, Clear at the top walks down. So light reacts the moment he digs; the server's next value corrects it.
+- It is no part of the simulation, so when it arrives may differ from run to run. The hash does not see it.
+- `VIEW_VERTICAL` goes from 8 to **10**: level 0 reaches 9 chunks up or down from the eye's own [C from `node.rs` `select_nodes`], and one more for a lamp just outside. A `const` assertion ties it to the schedule.
+
+### 9.2 Water
+
+- Sky and lamps lose one level a block of water, as the classic game: a bed 15 blocks down gets none. Today a bed is lit to the bottom.
+- Near and far agree: `15 - depth` is what the solver gives under open water and what `fall` gives (§5.4).
+- A level-0 chunk with a sea bed in it is not skipped by §5.3: it takes a solve, 0.11 ms. If a wide lake shows in the cold start, the lever is `15 - depth` by row where all the columns of the box have open water and no roof.
+- Water's own surface: one level a face, 15 in the open. So a wide sea stays one quad a node. An underground lake is dark.
+- From step 14 the haze under water is also multiplied by `sky_curve` of the eye's own cell.
+
+### 9.3 Running water
+
+The fluid design wants flow every 15 ticks and up to 4,096 cells a tick (#345, #346). The fear: each step relights everything round it. It does not:
+
+- **`Clear` and `Dim` cost the same step.** So water in place of air changes light only through `sky_top`. If the column's top does not move, nothing changes, and
+  `chunks_lit_by_edit` returns nothing. All water under a roof, in a cave or under the sea's surface is in this case. This is exact, not a guess.
+- In the open the top moves by a block or a few. The chunk itself is remeshed by the flow anyway. Its neighbours are solved and nearly all answer "unchanged".
+- Edits of one fluid step are gathered: a chunk is lit at most once a step, 4 times a second.
+- A flow over 40 chunks with 80 round them: 80 x 0.25 ms four times a second, 80 ms a second, 8% of one worker [E].
+- **For the fluid design:** all flowing ids carry the same `light` class. A flow that dries up again and again at a column's top is the bad case; the fluid's own budget bounds it.
+- The server's tick does not get a look-up more (§5.1, §9.1).
+
+### 9.4 Lamps far away
+
+Coarse levels draw no edits. The torch's light fades over 96 to 128 blocks, level 0's morph band (`morph.rs`), and is 0 when level 1 takes over. A house itself is still drawn a little farther, to 160 blocks, without the lamp's light: that is the price of one
+band for everything, and step 16 fills it: each lamp the client knows of, up to 1,024 blocks away, as a point of light in one draw, fading in over the same band.
+
+### 9.5 Players, items, the hand
+
+They take the light of the cell they are in: `light_at` for the client, run as a job of the mesh pool, kept for the few chunks that hold figures, eased over 0.1 s. `figure.wgsl` gets two values a vertex, sky and lamp. Only figures pay.
+
+## 10. Budgets, saves, tests
+
+### 10.1 Frame time on the M3
+
+**What we know.** The gate's eyes are valley, pass, peak and flight. **The M3 has not run them on the new land** [R ¹³⁷ ¹³⁸], so these are old numbers and the first M3 job is a run of plain `main` (§11.3).
+
+| Eye | FPS at Medium [R] | To spare | Land, footnote |
+|---|---|---|---|
+| hill, only with `--old-eyes` | 1,005 to 1,011, once 993 | 0.00 to 0.011 ms | old, ¹³⁰ ¹³¹ |
+| ground, only with `--old-eyes` | 1,030 | 0.029 ms | old, ¹³¹ |
+| valley, pass | 1,213, 1,292 | 0.18, 0.23 ms | old, ¹³⁵ |
+| peak at (-9980, 243, 12481) | 757 to 760 | none | old, ¹³⁵ |
+| peak at (-16384, 448) | not measured | ? | new, ¹³⁷ |
+
+| Step | Per pixel | Per vertex | More vertices | Budget |
+|---|---|---|---|---|
+| 1 the hour | less than today | one `face_light` | 0 | 0.004 ms, *likely a gain* [E] |
+| 4 bits | 0 | the tile from the position | 0 | 0.004 ms |
+| 7 dark caves | 0 | about 20 operations | level 0: +2 to +8% [M, made-up land] | 0.004 ms, and the vertices, below |
+| 9 lamps | 0 without one | 0 without one | 0 | 0 at the gate's eyes: an empty list draws nothing |
+| 11 sun, moon, stars | 0 | 0 | a few quads | counted |
+| gradient, mountains | yes | yes | 0 | **not known: step 12** |
+
+**What +7.9% on level 0 costs** [C]. The old ground eye has 591,866 triangles there (`PHASE3:1532` [R]), so 94,700 vertices more. A vertex off screen costs 0.4 ns; a triangle on screen 1.6 to 2.2 ns (`PHASE3:2320` [R]). About a fifth of what can be reached is in view (`BENCHMARKS.md:127` [R]).
+
+| Eye | All of it in view | A fifth in view | To spare |
+|---|---|---|---|
+| ground (old) | 0.075 to 0.103 ms | 0.015 to 0.021 ms | 0.029 ms |
+| the tour's peak at (-960, 244, -3335), 610,010 triangles | 0.077 to 0.106 ms | 0.015 to 0.021 ms | not measured there |
+
+So it fits in the likely case and takes most of the room. That is why step 7 counts first. **More than +3% on level 0 of the game's own land: faces merge on light in steps of two levels**, in the same PR.
+
+### 10.2 The rest
+
+| What | Budget |
+|---|---|
+| A level-0 mesh job | +0.11 ms a channel that needs a flood [M]; budget +20% on the mean job, measured in step 7 on the slowest laptop too |
+| A coarse mesh job | +10% at most, on a canyon with rivers (§5.4), a test counts the faces that ask |
+| Cold start | +10%, measured with `node_burst_report` and the flight's first load |
+| `FactsCache` | at most 12,288 entries: 6 MB [C] |
+| `SkyTops` | 1 KB a chunk column, 23 x 23: 0.5 MB [C] |
+| Solver's work space | 10 planes of 18 KB, 0.2 MB a worker [C], used again |
+| GPU memory | 0 extra bytes a vertex; mountains 1.2 MB [C] |
+| Saved for light | nothing. The date, a lit furnace and a torch are saved, as data and blocks |
+| Sent for light | `SkyTop`, 12 bytes an edited column |
+| The server's tick | one insert in a set an edit |
+
+### 10.3 Tests, and the mistake each one catches
+
+Each is seen red once, with the defect beside it put in, in the PR that brings it (`CLAUDE.md`).
+
+| Test | Goes red when |
+|---|---|
+| `reference_is_todays_light` (`Sky::at(REFERENCE)` against the default, 1e-4) | the table or the path drifted |
+| `the_sky_changes_smoothly` (every second of a 50-minute day: the sky and six grey faces, 2 of 255) | a jump from sun to moon; the haze in linear light |
+| `the_sun_is_down_exactly_in_the_dark` (#368) | the path and #367's shares do not fit |
+| `a_new_hour_builds_no_pipeline` (a day in 100 frames; counts pipelines) | a colour went back into a constant |
+| `every_scene_shader_shows_one_hour` (white voxel, far face, tree, cover, figure, water in one picture, at noon, dusk, midnight) | one shader keeps a formula or a colour of its own |
+| `night_is_dark_but_readable`, `dusk_at_the_valley_eye` (goldens; ridge edges above a bound, red without the moon) | night is black, or grey |
+| `the_sea_does_not_glow_at_night` (golden, eye under water) | the haze keeps its day colour |
+| `the_client_follows_the_servers_clock` (a client that joins at tick 100,000; no message for a second) | the tick is thrown away, or stands still between messages |
+| `every_cell_obeys_its_own_line` (open cells, §4.1, random boxes) | a shift, a carry or an edge row is wrong |
+| `the_solver_is_the_flood_fill` (a queue flood kept in the test) | the line and the solver share one mistake |
+| `light_forgets_history` (1,000 random edits; equal to a world given the end state) | a removed torch leaves light behind |
+| `neighbours_agree_on_shared_cells` (open cells) | the box is one cell too small |
+| `a_cold_and_a_warm_cache_give_one_light`, `one_thread_and_eight_give_one_mesh` | an edited chunk got into `FactsCache`; anything depends on order |
+| `a_roof_far_above_shades`, `a_hole_in_it_lights`, `tops_after_loading_are_the_tops_before` | `sky_tops` misses an edit, or never comes down |
+| `an_edit_names_every_chunk_whose_light_changed` (all chunks, before and after; a hole over a lake too) | the reach is short, above all along a column |
+| `water_under_a_roof_relights_nothing`, `stone_for_cobble_relights_nothing` | every flow relights 27 chunks |
+| `a_relight_that_changes_nothing_uploads_nothing` | the hash misses or is never compared |
+| `an_edit_survives_the_relight_that_replaces_its_job` | the block stays on the screen after it is broken |
+| `the_tile_is_the_tile_it_was` (derived against the old stored one, every vertex of nodes of four levels, latent risers and inserted vertices too) | a sign is wrong; a texture lies on its side |
+| `every_shader_unpacks_what_the_cpu_packs` (extends the test beside `own_openness`) | one shader still reads the old bits |
+| `full_light_is_todays_picture` (all goldens after step 4; level 15 everywhere) | the curve is not exactly 1 at 15 |
+| `a_cave_is_dark_and_its_mouth_is_not` (golden) | light leaks through rock, or the haze lights the wall |
+| `the_darkest_cave_is_one_at_noon_and_midnight` | the floor is multiplied by the hour |
+| `coarse_light_is_near_a_solve` (coarse nodes **with caves**; a bound for too dark and one for too bright) | a term or a step width is wrong |
+| `few_coarse_faces_ask_sideways` (a canyon) | a coarse job reads three times its cells |
+| `the_bed_is_one_brightness_near_and_far` | near and far count depth from another block |
+| `a_level_swap_changes_no_light` (in `lod_consistency`; day, night, a wood, a cave mouth, a lake, **a house of placed blocks with a torch**) | the parent's light is missing where nothing morphs |
+| `a_tree_is_the_same_tree_at_every_distance` (exists; now reads light) | a model's shade differs from its blocks' |
+| `a_torch_lights_across_a_chunk_corner` (golden, where eight chunks meet), `a_torch_fades_before_the_swap` | one neighbour is not relit; the glow pops at 128 blocks |
+| `no_lamp_no_second_draw` (counts draws and pipelines at the gate's eyes) | everybody pays for lamps |
+| `lava_glows_at_every_level` (levels 0 to 3 and the far kind, at midnight) | a volcano is black at night |
+| `a_client_under_a_far_roof_sees_the_servers_tops` (enter; dig; **the roof goes while he is away**) | `SkyTop` is not sent, or only where it differs from the land |
+| `a_furnace_that_burned_in_an_old_save_glows`, `a_furnace_keeps_its_goods_when_it_lights` | the block follows the event, not the state; swapping it drops what is in it |
+| `the_skyline_is_the_ray_march`, `a_ridge_shades_at_dusk_not_at_noon` | the hull is wrong, or east and west are swapped |
+
+New checks in `check-architecture.sh`, each with a fixture: a scene shader that works out a face's brightness without `face_light`; a second `struct Frame`; `sky_curve` written twice; a simulation crate that names `Sky` or `Lighting`.
+
+## 11. Building it
+
+```
+render:        1 the hour ------ 11 sun, moon, stars -----------------.
+sim:           2 calendar                                              |
+voxel, world:  3 solver --- 5 tops and facts --- 8 tops far above      +--> 12 M3 session --> 13 mountains
+voxel, render: 4 free the bits ------------+                           |
+world:         6 coarse light (after 3) ---+--> 7 dark caves --> 9 lamps --> 10 torch --> 16 points of light
+                                                      '--> 14 figures     '--> 15 lava
+```
+
+Each step is one PR and adds its rows to `BENCHMARKS.md`.
+
+### 11.1 Two machines
+
+| | One machine: what is drawn | The other: what is worked out |
+|---|---|---|
+| First | 1 the hour | 3 solver, then 5 tops and facts |
+| Then | 4 free the bits | 6 coarse light, 2 calendar |
+| Then | 7 dark caves | 8 tops far above, the torch's block, recipe and model |
+| Then | 9 lamps, 10 torch | 11 sun, moon and stars (they meet in `scene.rs`: 11 lands second), 14 figures |
+
+1 and 4 both change `mesh.wgsl` and `water.wgsl`, so they are not built at the same time. 2 changes one function of 1.
+
+### 11.2 The steps
+
+**Step 1. The hour.** *The first thing he sees. Nothing has to be there before it.*
+- **Sees:** the day going by. Dusk, a dark blue night with moonlit ridges, dawn; near land, far land, water, trees and players together.
+- **`crates/render/src/sky.rs`** (new): §7.1, with the table as `const DAY: [SkyRow; 6]`. `Lighting` gains `ambient_color`; its unused field `time_of_day` goes.
+- **Shaders:** §7.2. `frame.wgsl` (new), `face.wgsl`, `mesh`, `water`, `far`, `trees`, `far_trees`, `cover`, `figure`. `haze.rs` joins them. `render.rs`, `scene.rs`, `water.rs`, `aggregate.rs` follow.
+- **`Renderer::set_hour(t: f32)`**: keeps `Sky::at(t)`; the frame's `Lighting` is that with the fog's range laid on top (`render.rs:2254`, where `..Default::default()` stands). Never called: `Lighting::default()`.
+- **`crates/app/src/day.rs`** (new), until step 2 replaces it:
+
+```rust
+pub const DAY_TICKS: u64 = 180_000;          // 50 minutes, #367's default
+/// Tick 0 is the end of the first morning's twilight, 04:30 (#367), not midnight.
+pub const START_TICKS: u64 = 33_750;
+/// `seconds`: how long a day takes; 3000 unless `--day-seconds` says otherwise.
+pub fn share_of_day(tick: f64, seconds: f64) -> f32;   // (START_TICKS / DAY_TICKS + tick / 60 / seconds) mod 1
+```
+
+- **The client keeps the server's tick.** `game.rs:1183` throws `ServerMessage::Tick` away. Keep it, and run on by the frame's time until the next one.
+- **Flags:** `--time <0..1 or HH:MM>` stops the clock there, in the window, `--screenshot` and `--bench`. `--day-seconds <n>` in the window: `120` shows a whole day in two minutes. Without `--time`, screenshots, benchmarks and tests use `Lighting::default()`.
+- **What stands and what changes in the tests:**
+  - All goldens stand (they use the default, where the sum is today's) **except `three_players`**, since the figure takes the blocks' light. The PR says so and shows both.
+  - `lighting_default_matches…`, `face_light_is_the_mesh_shaders_lighting`, the four `rebuild_tests` and `the_dissolve_shader_is_mesh_wgsl_with_its_five_edits` stand; the first also pins white ambient.
+  - `mesh_pipeline_constants_carry…` keeps only what is still a constant; `the_water_shader_declares…` stands and both its lists shrink; `frame_uniform_packs…` grows by 16 bytes at the end; `the_far_terrain_and_the_voxels_are_lit_by_one_function` asks for
+    `face_light(` in all seven shaders; `the_water_haze_is_one_text…` keeps the depth scale only.
+  - Test pictures that ask for a black sun to get a black world (`golden.rs:5518`) set `ambient_color` to zero too.
+  - New: the first eight rows of §10.3.
+- **Before it:** the three sentences of §7.1 in #368 and #366. **Beside it:** 2, 3, 5, 6.
+- **Costs:** §10.1. Measure on a laptop: the gate before and after, and a walk with `--day-seconds 60`, p99 against a still hour. Pictures at 04:30, 10:04, 19:30 and midnight for the owner; they do not hold the PR (#368).
+
+**Step 2. The calendar** (#367, unchanged). Sees: `/time set night`, a date that survives a restart. Files: `sim/src/{calendar,save,hash,lib}.rs`, `server/src/{lib,wire}.rs`, `day.rs` becomes a call. After: nothing; if 1 is not there, `/time` only tells the hour. Costs: 8 bytes a client on change.
+
+**Step 3. The solver and the two block fields.** Sees: nothing. Files: `voxel/src/light.rs` (new), `voxel/src/registry.rs`, `assets/blocks/{water,oak_leaves}.ron`, the line in `ROADMAP.md`. Costs: nothing calls it.
+
+**Step 4. Free the bits.** Sees: nothing, and that is the test: no golden moves.
+- The tile from the position before the morph; positions in 8 bits; `ao` and `latent` moved; the light fields packed as full; `CoverVertex`'s own packer.
+- Files: `voxel/src/{mesh,voxel,watertight,late_cover}.rs`, `render/src/trees.rs`, `shaders/{vertex_decode,mesh,water,cover}.wgsl`. After 1. Costs: 0 bytes. Useful alone: #371 gets room.
+
+**Step 5. Tops and facts.** Sees: nothing. `sky_tops`, `LightFacts`, `FactsCache`, `light_at`, `chunks_lit_by_edit`. Files: `world/src/light.rs` (new). After 3. Costs: nothing calls it; `set_block` is not touched.
+
+**Step 6. Light of the coarse levels.** Sees: nothing. `fall`, `side`, `coarse_sky`, and the test against a true solve. Files: `world/src/coarse_light.rs` (new). After 3.
+
+**Step 7. Caves are dark.** *The biggest change to how the game feels.*
+- Sees: dark caves at every distance, shade under trees and roofs, light falling in through a hole, deep water going dark.
+- **First commit: count.** Light in `MaskCell`, and `geometry_census` on the game's own land: valley, pass, peak, a river, a canyon, a cave country, with a switch for the merge key. No GPU needed. More than +3%: §10.1's lever.
+- Then corner light, the diagonal, `parent_sky` and the morph level on every vertex, §6.3's shader lines, the light in the tree models, the relight jobs.
+- Files: `voxel/src/{voxel,parent,watertight,late_cover}.rs`, `world/src/mesh.rs`, `shaders/{light (new),mesh,water,cover,trees,far,far_trees}.wgsl`, `render/src/{trees,far_trees}.rs`, `app/src/{game,streaming,arena_capacity}.rs`.
+- A flag `--light off` (level 15 everywhere, light out of the merge key) stays in the build, so one build can be measured against itself.
+- After 4, 5, 6. Costs: §10.1 and §10.2; the arena must still hold the worst selection. Goldens with caves, trees or lakes change; the PR lists each and says why the new one is right.
+
+**Step 8. Tops far above** (§9.1). Sees: a friend's roof 200 blocks up shades the ground below, on every screen. Files: `server/src/{lib,view,wire,join}.rs`, `app/src/game.rs`. After 5; seen after 7.
+
+**Step 9. The furnace glows, and what glows shines.** Sees: warm light round a burning furnace, on walls and ground, at night and in a cave.
+- §6.4: the lamp's pipeline, its list, `glow`. `cubara:furnace_lit` (13). For every furnace that ticks, the block follows `burning > 0`, so one that burned in an old save glows too. Its goods stay by position; it breaks and drops as a furnace.
+  Lighting up is now an edit, so the world's hash moves: a replay with a furnace gets a new pinned hash, said in the PR.
+- Files: `assets/blocks/furnace_lit.ron` and a texture, `server/src/lib.rs`, `render/src/{arena,scene,render}.rs`, `mesh.wgsl`, `water.wgsl`. After 7. Costs: 0 without a lamp; with one, a smooth value on the nodes it reaches.
+
+**Step 10. The torch.** Sees: it in his hand and on the wall. `CAVE_FLOOR` goes to its last value in this PR.
+- Level 14, not solid, on a floor or one of four walls: five ids. It falls when its support goes. Recipe: one coal or one charcoal above one stick gives four, as the classic game ([S: the classic game's wiki, page Torch]). Coal comes with #570. Charcoal is a log
+  smelted in the furnace. This step takes charcoal, so it does not wait for #570: steps 7, 9 and 10 follow each other with nothing between them. Wood as the only fuel (`PHASE2` §7) is over since §12.22.6.
+- Drawn as a small instanced model, since the packed vertex knows whole blocks only: `render/src/props.rs` (new). A level-0 job lists its torches.
+- Files: those, `assets/{blocks,items,recipes,textures}`, `world/src/raycast.rs`, `server/src/lib.rs`. After 9; block, recipe and model can start any time. Costs: one draw, only with a torch in sight.
+
+**Step 11. Sun, moon and stars** (§7.3). Files: `render/src/sky_pass.rs`, `shaders/sky.wgsl` (new), `scene.rs`. After 1. Costs: quads only.
+
+**Step 12. The M3 session** for the forms nobody can argue safe: a sky gradient, the horizon texture. §11.3.
+
+**Step 13. Mountains throw shadows** (§8). Sees: the evening shadow crossing the valley. Files: `world/src/horizon.rs`, `app/src/horizon_stream.rs`, `render/src/horizon.rs` (new), the scene shaders. After 12.
+
+**Step 14. Figures, items, the hand, and the haze under water, in local light** (§9.5, §9.2). Sees: a friend in a dark cave is dark. Files: `render/src/{figure,water}.rs`, `figure.wgsl`, `app/src/game.rs`. After 7; the lamp's value after 9.
+
+**Step 15. Lava.** With whichever brings the block, the volcano or the fluid: `emits: 15`, `glow` at every level, far kind 13. After 9.
+
+**Step 16. Points of light from afar** (§9.4). Files: `render/src/far_lamps.rs` (new), `app/src/game.rs`. After 10.
+
+**Not a step here:** sharp shadows from the sun; they come with the mode in between, after step 10 (§1.1). `light_at` on the server, the day monsters or crops ask.
+
+**Where one can stop:** after 1 and 2 there is a real night. After 7 caves are worth being afraid of. After 10 there is a reason to make light. Each is whole.
+
+### 11.3 The M3, and the rules written before the numbers
+
+A session on the M3 may measure whenever `CLAUDE.md`'s conditions hold: the machine idle, on mains, nothing compiled for five minutes, no agents. Nothing in steps 1 to 11 waits for it; the PR says "M3: not measured" and the row follows.
+
+**First of all: `--bench gate` on plain `main`, at the new eyes and with `--old-eyes`.** Without it there is nothing to compare with.
+
+Three runs of each side, taken in turns, all written down. **Loses** = the mean of three is lower by more than 0.5%, or an eye that held 1,000 no longer does.
+Each step is compared with the commit just before it, or with its own switch. Never `main` of today with `main` of weeks ago: the land changes in between.
+
+| Compare | Does not lose | Loses |
+|---|---|---|
+| Step 1 with the commit before it | keep it | the fallback of §7.2: constants from 512 fixed moments a day |
+| Step 1: a dusk with `--day-seconds 120`, p99 against a still hour | keep it | it must be something else than light, since nothing is built: find it |
+| Step 4 with the commit before it | keep it | stored tiles come back and light goes in a fifth word, measured in the same session. If that loses too: whichever loses less, and the report says so |
+| Step 7, `--light on` with `off` | keep it | merge on light in steps of two levels; then no corner shade where all is dark (§12). If neither helps: the report, with what it costs, and the gate is the owner's |
+| A sky gradient | on | off at the qualities where it loses; the flat haze colour there |
+| The horizon texture, read by all levels | build step 13 | try levels 2, 3 and the far land only; then one sample. If both lose: a setting, off on that machine |
+
+An eye that is under the gate before light may not get lower, by the same 0.5%. Light does not repair it and must not hide it.
+**If nobody can measure for weeks:** steps 1 to 11 and 14 to 16 go on; the gradient and step 13 wait.
+
+## 12. Left out of the classic mode, and why
+
+| Left out | Why |
+|---|---|
+| Light stored in chunks, saves or messages | 0.11 ms makes it again. A stored value can be stale |
+| Queues that add and take away light | faster for one lamp, slower for a roof, and the source of light bugs. See a well-known open light engine's notes [S] |
+| Coloured lamps | three times the solve and more broken merges. All lamps here are fire |
+| No corner shade where all four corners are dark | -16.5% quads on one land with one kind of rock [M], but while caves stay readable the missing shade is seen. The second lever, not the first |
+| A true solve for coarse cave mouths | a few pixels beyond 128 blocks for 26 more chunks a node |
+| Lava's light on the slopes beyond level 0 | the lava itself shines; the glow round it is a few pixels |
+| Shadow maps, soft shadow edges, bounced light, reflections, rays | each costs pixels: they are the other two modes (§1.1) |
+| Glare, an eye that adapts, flickering torches | not asked, and each costs pixels |
+| All chunks of one edit on one frame | a few milliseconds nobody sees |
+
+## 13. Gaps filled
+
+He left these open and asked for them to be filled logically. All PROVISIONAL. The rows can go into `PHASE3` §12.22.9 as they are.
+
+| What he left open | What we build | Why | Where to change it |
+|---|---|---|---|
+| When | Day and night first, then caves, lamps, the torch, mountain shadows | He asked for the light engine; the first step shows something within a day | §11 |
+| How the day looks | §7.1's table | His words on the night; #368's moon; pictures decide | `DAY` in `sky.rs` |
+| Where the sun stands at noon | 73.3 degrees; today's light is 10:04 | The only even path through the sun he knows | `LEAN`, `RISE` in `sky.rs` |
+| Length of a day | 50 minutes | The middle of his 40 to 60; #367 | `day_ticks` (`DAY_TICKS` until step 2) |
+| The hour a new world starts | 04:30, first daylight | He starts with a whole day before him; #367 | `START_TICKS` |
+| How dark a cave is without a lamp | Dark but readable until the torch exists; then nearly black | He digs for half an hour before he meets anything | `CAVE_FLOOR` in `light.wgsl` |
+| How fast light fades | 0.8 a level on screen, 15 levels | The classic game | `sky_curve` in `light.wgsl` and its CPU twin |
+| Deep water | One level darker a block, black at 15 | The classic game | `light: Dim` in `water.ron` |
+| Strength of lamps | Torch 14, burning furnace 13, lava 15 | The classic game | `emits` in each block's file |
+| Colour of lamps | One warm colour (1.0, 0.72, 0.42) | All lamps are fire | `LAMP_COLOUR` in `light.wgsl` |
+| What a torch is made of | One coal or charcoal and one stick give four | §12.22.6: coal is fuel; the classic game | `assets/recipes/torch.ron` |
+| Where a torch stands | On the floor or a wall; falls without support | The classic game | `server/src/lib.rs` |
+| How much a night takes off the sky's light, for rules | 11 levels | The classic game | `NIGHT_LOSS`, when a rule asks |
+| Which shadows | In classic under things, mountains later; sharp ones in the other modes | *"op een gegeven moment"*; the M3's room | step 13, §1.1 |
+| Lamps from afar | Yes, as points of light, last | A base at night is something to walk home to | step 16 |
+| Lava from afar | Glows at every distance | His volcano is a dark mountain with lava | far kind 13 |
+| Other worlds | A world may have no sky | §12.22.6: the code may not assume one world | `source_sky` |
+
+## 14. Where this design is weakest
+
+1. **Step 1 on the M3 is an argument, not a number.** Same inputs, less work a pixel. But paper has been wrong on that machine before. There is a rule for it.
+2. **Quad counts come from made-up land**, and the two differ by a factor of four. Step 7 counts first.
+3. **The coarse formula** has no trees, and is wrong both ways inside bent cave mouths. `a_level_swap_changes_no_light` tests the swap, not the slope of the band.
+4. **Nine bits for the seasons** are fewer than the thirteen #371 wanted.
+5. **Rounded light.** Between two parent corners the blend can still be 11% too dark or 7% too bright, and 20% off in the worst corner [C]. The swap test holds that bound; nobody has seen it on a screen.
+6. **Relight = remesh** is counted for running water, not tried. The fluid design should be laid beside §9.3 before either is built.
+7. **The table's dusk colours** are written by reason, not by eye. The pictures of step 1 will change them.
