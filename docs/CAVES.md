@@ -28,7 +28,7 @@ openings §12.22.9 allows. Decisions 2 to 5 of #535 were replaced by the giant c
 
 ## 2. What the player gets
 
-1. **Whole land.** No round pits. The ground is closed, but for a sloping hole now and then that he can walk into (about one a square kilometre
+1. **Whole land.** No round pits. The ground is closed, but for a sloping hole now and then that he can walk into (about two a square kilometre
    of low land), and the mouths in cliffs.
 2. **Mouths in walls.** In a canyon wall and in a cliff: dark openings in rows at the same height, 32 blocks above each other.
 3. **Galleries he can walk.** Three to six blocks wide, three to five high, with a level floor. They wind, fork and meet. Where three
@@ -125,7 +125,7 @@ A ramp is drawn only where the storey below has a chance of its own. At a node, 
 | `a >= 3` | **Room**: half an ellipsoid on the floor, 5 to 11 blocks in radius each way, 4 to 9 high |
 | `a = 2` | one in four a small room, radius 4 to 6; else the galleries simply meet |
 | `a = 1` | **A dead end**: one in two ends in a chamber of radius 3 to 5, the others taper out |
-| `a >= 2`, one draw in 1,024 | **Great hall** instead of the room: radius 20 to 44, 14 to 24 high. About one per 2 to 3 km² where all four main levels are there [C] |
+| `a >= 2`, one draw in 96 | **Great hall** instead of the room: radius 20 to 44, 14 to 24 high. About one per 500 by 500 blocks where all four main levels are there [C] |
 | `a >= 1` here and on the storey below, one draw in 4 | **Shaft**: a well of radius 2 or 3 from this floor down into the room or gallery below |
 
 **The cross-section of a gallery.** Row `t` counts up from the floor row, 0 to `h - 1`. A block is in the gallery when its row is one of those and its
@@ -159,9 +159,9 @@ A room's and a hall's radii shrink the same way, down to the gallery that runs t
   roof of 8 a gallery would stop two blocks short of the air all along it. With 2 it opens, as a slot one or two rows high in its outermost
   column: he takes out a block or two to walk in. In a sheer cliff the mouth is whole.
 - **A sinkhole** is the one piece the roof does not hold: a ramp from a node up to the ground.
-  - Where: one node in 96, by a draw that asks nothing of the land. Only for such a node the ground is read. It gets a sinkhole when a
+  - Where: one node in 48, by a draw that asks nothing of the land. Only for such a node the ground is read. It gets a sinkhole when a
     storey's floor lies 10 to 24 blocks under its ground and it has a gallery or a ramp there.
-    About one per km² where the main levels reach the ground [C]; none in mountains above them.
+    About two per km² where the main levels reach the ground [C]; none in mountains above them.
   - Shape: 3 wide and 3 high, rising one block in two from the storey's floor at the node, towards the lowest of the ground at eight points
     32 blocks round the node. Carved for 48 blocks or until it is out of the ground. Where it comes out it leaves a hole some 3 wide and 6 to
     8 long, with the passage sloping down from one end.
@@ -234,7 +234,7 @@ pub const MAIN_ABOVE: i32 = 80;      // the main levels: floors from MAIN_BELOW 
 pub const MAIN_BELOW: i32 = 48;
 pub const DEEP_END: i32 = 336;       // no chance from here under V
 pub const RAMP_SHARE: i32 = 10;      // a ramp each way: the gallery's chance / RAMP_SHARE
-pub const SHAFT_CHANCE: i32 = 64;    // of 256; HALL_CHANCE 1 of 1,024; LAKE_CHANCE 85 of 256; SINKHOLE_CHANCE 1 of 96
+pub const SHAFT_CHANCE: i32 = 64;    // of 256; HALL_CHANCE 1 of 96; LAKE_CHANCE 85 of 256; SINKHOLE_CHANCE 1 of 48
 pub const SINKHOLE_DEPTH: [i32; 2] = [10, 24];   // a storey's floor under the node's ground
 pub const RIVER_STOREY_UNDER: i32 = 8;           // the river storey's floor lies at least this far under V
 pub const CAVE_ROOF: i32 = 8;        // #535 decision 1. The only one that is not PROVISIONAL
@@ -309,7 +309,7 @@ rock asks twice as many. So: **at most 27 µs a surface chunk and some 50 µs a 
 | A column | less than today | no cave sample; the pit walk only under a sinkhole |
 | A coarse node | less than today | `open` is a box test; today one noise sample a cell |
 | A block asked alone | **30 ns** with the memo warm | one probe and a box test [E]; today one noise sample, some 10 ns [C] |
-| A sinkhole's node | **0.3 ms**, once | 9 reads of the ground at up to 36 µs for a cold column [R: `BENCHMARKS.md`, the river rows]. 2.5 such nodes a km²; the scratch keeps the last 16 |
+| A sinkhole's node | **0.3 ms**, once | 9 reads of the ground at up to 36 µs for a cold column [R: `BENCHMARKS.md`, the river rows]. 5 such nodes a km²; the scratch keeps the last 16 |
 | `valley_level` | **1 µs** a square, once | a few reads of the minima kept per region [R: `Maps::node_range_in`]. It may make a level-3 region the tile needs anyway |
 | Memory | a few hundred bytes a job; 16 lists in the scratch | |
 
@@ -399,7 +399,7 @@ in the ground right at every distance, and the sinkholes need all of it.
 `test_land.rs`, and is what `WorldGen::over_test_land` answers with. `scripts/check-architecture.sh` gets the same rule for it as for the
 old land, with a fixture under `scripts/selftest/`. Why: that land exists so that the pictures guard the drawing and not the land (its own
 header says so). 70 places in the tests build it [R]. Its noise opens a pit in about one column in twenty [C from the 5.4%] to test the
-pit machinery on, where the game will have one sinkhole a square kilometre. The game is never built with it, so the game has one cave rule (`ARCHITECTURE.md` rule 5).
+pit machinery on, where the game will have two sinkholes a square kilometre. The game is never built with it, so the game has one cave rule (`ARCHITECTURE.md` rule 5).
 For new pictures the test land can also be made with the cracks; its `V` is then that land's base height, 24.
 
 **Worlds that exist.** `WORLDGEN_VERSION` goes up by one in step 5 and again in step 6 (the lead gives the numbers; a step that lands
@@ -519,9 +519,9 @@ All PROVISIONAL. Each is one value in one place, changed without touching the re
 | 7 | Under the main levels the caves thin out and stop some 340 blocks under the valley | Stop at 200. Or never stop: a thin deep without end | `DEEP_END` |
 | 8 | You walk upright everywhere: at least 2 high and 1 wide, mostly 3 to 5 high and 3 to 6 wide | The real sizes (most passages under 2.4 m [S]) with places to crawl. The game has no crawling | the sizes in `cracks.rs` |
 | 9 | Floors are level. Sloping passages join the levels on foot; shafts are drops | Galleries that climb and fall along their length | `RAMP_SHARE`, `SHAFT_CHANCE` |
-| 10 | Where three or more passages meet there is a room, and rarely a great hall, one per 2 to 3 km² | No halls. Or halls as a place of their own, with their own rules | `ROOM_*`, `HALL_CHANCE` |
+| 10 | Where three or more passages meet there is a room, and now and then a great hall, one per 500 by 500 blocks | No halls. Or halls as a place of their own, with their own rules | `ROOM_*`, `HALL_CHANCE` |
 | 11 | The rock decides how wide a cave is, and never closes it. A third of the rocks leaves it whole, a third halves it, a third leaves a slot | A rock that closes caves: he said a cave goes through every layer. Or no effect at all | `cave` in `assets/rocks/*.ron` |
-| 12 | The ground has no holes, but for a sloping one you can walk into, about one a square kilometre of low land | None: the only ways in are cliffs and digging. Or four times as many. Or open shafts you can fall into | `SINKHOLE_CHANCE`, `SINKHOLE_DEPTH` |
+| 12 | The ground has no holes, but for a sloping one you can walk into, about two a square kilometre of low land | None: the only ways in are cliffs and digging. Or twice as many. Or open shafts you can fall into | `SINKHOLE_CHANCE`, `SINKHOLE_DEPTH` |
 | 13 | A canyon's rock wall shows cave mouths in rows | Roof 8 there too: mouths only in sheer cliffs | `BARE_ROOF` |
 | 14 | A cave under the sea is dry | Flooded, as today | `level0` |
 | 15 | Low rooms hold lakes, one in three. One level under the valley floor has streams in its galleries. Deeper it is dry | A water table: everything under the river's level under water. Or no water | `LAKE_CHANCE`, `RIVER_STOREY_UNDER` |
@@ -547,7 +547,7 @@ All PROVISIONAL. Each is one value in one place, changed without touching the re
 
 ## 14. Where this design is weakest
 
-1. **Ways in may be too few.** Until the canyons are on (§12.21.11, step 4) the ways in are natural cliffs and one sinkhole a square kilometre
+1. **Ways in may be too few.** Until the canyons are on (§12.21.11, step 4) the ways in are natural cliffs and two sinkholes a square kilometre
    of low land. A player may walk a long time over closed ground. Steps 2 and 4 count the ways in round the gate eyes and the start. The
    levers: `SINKHOLE_CHANCE`, and a roof of 2 under any steep column. How many are enough is the owner's to see (set 4).
 2. **The grid may show.** Every crack runs roughly east or south, and nodes lie some 64 apart. Inside a cave the bends hide it; on a map a
