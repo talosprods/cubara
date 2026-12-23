@@ -641,11 +641,6 @@ impl Reach {
             }
         }
     }
-
-    /// The lakes of the reach.
-    pub fn lakes(&self) -> &[Lake] {
-        &self.lakes
-    }
 }
 
 /// The compass direction of `(dx, dz)`, 1 to 8 counter-clockwise from east (the
@@ -1351,7 +1346,10 @@ mod tests {
                 dir: 1,
             })
             .collect();
-        Reach { segs }
+        Reach {
+            segs,
+            lakes: Vec::new(),
+        }
     }
 
     #[test]
@@ -1472,5 +1470,83 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A lake of radius 1,000 at the origin whose water stands at 30 blocks, level 0,
+    /// pointing along +x.
+    fn a_lake(dry: bool) -> Reach {
+        Reach {
+            segs: Vec::new(),
+            lakes: vec![Lake {
+                x: 0.0,
+                z: 0.0,
+                r: 1000.0,
+                ux: 1.0,
+                uz: 0.0,
+                h: 30 * 256,
+                id: 7,
+                level: 0,
+                dry,
+            }],
+        }
+    }
+
+    fn plane(ground: f64) -> Raised {
+        Raised {
+            ground,
+            water: None,
+            dir: 0,
+            dry_bed: false,
+            near: f64::MAX,
+            nearest_level: 0.0,
+        }
+    }
+
+    /// The prototype's rule at a lake, number by number: inside, the floor
+    /// `0.12` a block from the shore and half a block more, under the water; a dry
+    /// lake a flat at its height; outside, a bank at the water and 0.3 within 14
+    /// blocks of the shore, and no higher than the bank that climbs from it.
+    #[test]
+    fn a_lake_cuts_its_floor_lifts_its_bank_and_caps_the_land() {
+        let l = a_lake(false);
+        let lake = l.lakes[0];
+        // Inside, 100 blocks from the shore, on the axis.
+        let x = (0..2000)
+            .map(f64::from)
+            .find(|&x| lake.sdf(x, 0.0) > -100.0)
+            .unwrap();
+        let mut r = plane(35.0);
+        l.lakes_step(0.1, x, 0.0, &mut r);
+        let d = -lake.sdf(x, 0.0);
+        assert_eq!(r.water, Some(30.0));
+        assert!((r.ground - (30.0 - (0.12 * d).min(40.0) - 0.5)).abs() < 1e-12);
+        // A dry lake: bare and flat at its height, no water.
+        let dry = a_lake(true);
+        let mut r = plane(35.0);
+        dry.lakes_step(0.1, x, 0.0, &mut r);
+        assert_eq!((r.water, r.ground), (None, 30.0));
+        // Just outside: ground under the water is lifted to the water and 0.3, 5
+        // blocks out; land far over the cap is cut down to it.
+        let out = (0..4000)
+            .map(f64::from)
+            .find(|&x| lake.sdf(x, 0.0) > 5.0)
+            .unwrap();
+        let d = lake.sdf(out, 0.0);
+        let mut r = plane(25.0);
+        l.lakes_step(0.1, out, 0.0, &mut r);
+        assert!((r.ground - 30.3).abs() < 1e-12, "{}", r.ground);
+        let mut r = plane(500.0);
+        l.lakes_step(0.1, out, 0.0, &mut r);
+        let cap = 30.0 + 0.4 + 1.2 * 0.1 * d * d / (d + 8.0);
+        assert!((r.ground - cap).abs() < 1e-12, "{} against {cap}", r.ground);
+        // A column that holds a river's water is left alone outside the outline.
+        let mut r = plane(25.0);
+        r.water = Some(24.0);
+        l.lakes_step(0.1, out, 0.0, &mut r);
+        assert_eq!((r.ground, r.water), (25.0, Some(24.0)));
+        // Well out of the lake's reach nothing happens, to the bit.
+        let mut r = plane(500.0);
+        l.lakes_step(0.1, 9000.0, 0.0, &mut r);
+        assert_eq!(r.ground.to_bits(), 500.0f64.to_bits());
     }
 }

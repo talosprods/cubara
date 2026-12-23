@@ -10095,3 +10095,52 @@ always did).
    the prototype's chance unchanged and marked PROVISIONAL: the owner decided that inland
    water follows humidity (#569). The climb never reads the climate, so that is not a change of
    this function alone; #569 settles it.
+
+### 12.24 Lakes in the blocks (#353 part 2 and #354 decision 6; behind the switch)
+
+The empty place §12.20 leaves in the column function, filled. Still behind
+`Maps::with_lakes`: the game's maps have no lakes, so nothing in the game changes.
+
+1. **One step after the rivers** (`Reach::lakes_step`, `river_ground.rs`; the prototype's
+   `column` loop over `c.lakes`). `Rivers` carries the lakes of the same `Near` query as
+   the lines (`Near::lakes`, so a lake is the record the maps made) and a column is worked
+   out in the order plane, rivers, lakes:
+   - **inside the outline** the ground is `hydro::lake_ground` (`0.12` a block from the shore
+     under the water, at most 40, and half a block more) and the water stands at
+     `lake_top` (decision 12 applies: a lake under a block over the sea is drawn at the sea);
+     a **dry lake** is bare ground flat at its height, no water (its cover is the land's
+     own: what a salt flat is made of is #365's, §12.22.9);
+   - **outside**, where no river's water stands: the ground is lifted to the water and 0.3
+     within 14 blocks of the shore, and held to `top + 0.4 + 1.2 sv d^2 / (d + 8)` (`sv` the
+     steepness of the 32-block cell, `d` the distance from the shore), so the shore is a bank
+     and not a wall; the cap never takes it under `top + 0.3`.
+   - a plane under the sea is the sea floor: no lake is cut in it (the sea beats a lake, as in
+     the prototype).
+   A lake pulls the columns within `LAKE_REACH` radii and `LAKE_PAD` (60) blocks of its middle
+   and no others (the prototype's `2.2 r + 60`), so the answer is the same whichever area
+   asked for the lake. Lakes alone in reach (no line) make the same `Rivers`, with no segment
+   work (`Grid::of` for no segment; the winners are not asked).
+2. **Every level.** The single column (`lone_rivers`), the tile and a coarse cell read the
+   same `Rivers`; `Rivers::wet_cell` gives a lake's cell like a river's (the cell's middle
+   inside a lake that holds water: whole or absent, its water at the lake's top, its
+   ground a block under it); `highest_water` takes in the lakes' tops, so `water_bound` holds
+   them. Far quads wider than 16 are the next step.
+3. **The bound** (`Maps::lakes_widen`, in `surface_bound` and `surface_bound_known`): the low
+   side takes in the floor of every lake the bound level's regions list that reaches the
+   area (`LAKE_FLOOR_MAX` under its top, 40.5 blocks), a dry lake its flat; the high side
+   its water's top (the nodes inside a lake stand under its water: on the big lake of seed
+   1000 the box's top was half a block under the water). For a bound level of 0 or 1 (areas
+   over 16 km across) the regions list no lake of the finer levels, so the low side goes
+   down by the deepest floor outright. A closed basin's own water, when it is drawn, must
+   feed the box's `lowest_water` as well: measured basins lie under the sea (§12.23 item 4).
+4. **Proof** (`lake_block_tests.rs`, `river_ground::tests`, seeds 1000 to 3000 on the game's
+   land with the lakes on): water at the lake's top and the floor in every sampled column of
+   the biggest lake of seed 1000 (and 20 blocks deep at most); a dry lake's columns bare and
+   flat; the lone column, the tile and the coarse cell agree; no wall at the shore (the
+   largest step of the ground between two columns beyond it is 2 blocks, 360 rays);
+   the bound holds the floor and the water of squares of 63 to 4,095 blocks (the closest a
+   column came to the low side: 112/256 block). The rule itself number by number
+   (`a_lake_cuts_its_floor_lifts_its_bank_and_caps_the_land`).
+   Seen red: no lakes step (3 tests of the 6), the bound not widened (the bound test); the
+   bank's lift taken out survives the land tests, since on the maps' own land the plane
+   stands at the water or over it at the shore, and is held by the unit test of the rule.

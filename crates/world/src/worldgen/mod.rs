@@ -3321,6 +3321,9 @@ impl WorldGen {
 mod climate_tests;
 
 #[cfg(test)]
+mod lake_block_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     /// **A cell asked for on its own fits its ground once**, a summit and the
     /// cells it is judged against too, and has the top, the envelope and the
