@@ -1087,6 +1087,29 @@ impl WorldGen {
         }
     }
 
+    /// **The way to the open** for the ore of a job (`docs/ROCK_LAYERS.md` §1.4):
+    /// `None` in a world whose rock does not lie in layers. The ground is read a
+    /// column at a time and never from this generator's own area, which may be a
+    /// far quad's, so every generator of the world gives the same ore.
+    pub fn open(&self) -> Option<layers::Open<'_, impl Fn(i32, i32) -> i32>> {
+        let squares = self.maps.layers()?;
+        let alone = WorldGen {
+            seed: self.seed,
+            maps: self.maps.clone(),
+            lod: None,
+            tile: None,
+            rivers: None,
+            scratch: self.scratch.clone(),
+            canyon: None,
+            rock: None,
+            columns: None,
+            #[cfg(feature = "test-land")]
+            test_land: self.test_land,
+        };
+        let ground = move |x, z| alone.surface_height(x, z);
+        Some(layers::Open::new(squares, ground))
+    }
+
     /// How many fits this generator's tile holds, `None` without a tile: what
     /// the tests count a chunk's or a node's ground by.
     pub fn tile_fits(&self) -> Option<usize> {
