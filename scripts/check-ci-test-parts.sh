@@ -27,7 +27,8 @@
 #   8. the Test step no longer under `shell: bash`, which is what gives it
 #      `pipefail`: cargo is piped into `tee`, and a failed test would pass;
 #   9. Windows or the Mac given another part than `differs`, or `differs` not
-#      running what `rest` runs, or the step with the game's saves gone;
+#      running what `rest` runs, or the step with the game's saves gone, or the
+#      one with the world's recorded results;
 #  10. a step of `rest` (Clippy, the build, the goldens' numbers) that `differs`
 #      has lost;
 #  11. one of the three runners gone from the matrix;
@@ -38,7 +39,7 @@
 #   ./scripts/check-ci-test-parts.sh             # the workflow in this tree
 #   ./scripts/check-ci-test-parts.sh --selftest  # each of the above, injected
 #
-# The self-test is this check seen to fail: it writes the workflow twenty
+# The self-test is this check seen to fail: it writes the workflow twenty-one
 # times with one defect each and requires every one to be refused for that defect,
 # then requires the real file to pass (CLAUDE.md, "A test that has never been
 # seen to fail is not yet evidence"). It then runs the Test step's own script
@@ -140,6 +141,8 @@ findings_of() {
     done < <(grep -E '^[[:space:]]*if:.*matrix\.part' "$wf")
     grep -qE '^[[:space:]]*cargo test -p cubara -- game:: settings::' "$wf" ||
         echo "no step runs the game's saves on Windows and the Mac"
+    grep -qE '^[[:space:]]*cargo test -p cubara-world -- every_system pinned bit_identical( |$)' "$wf" ||
+        echo "no step runs the world's recorded results on Windows and the Mac"
 
     # Tests stay out for a push, and only `main` is pushed to.
     while IFS= read -r guard; do
@@ -346,6 +349,9 @@ if [ "${1:-}" = "--selftest" ]; then
     selftest_one "the game's saves tested on Linux alone" \
         '/^[[:space:]]*cargo test -p cubara -- game:: settings::/d' \
         "no step runs the game's saves on Windows and the Mac" || bad=1
+    selftest_one "the world's recorded results on Linux alone" \
+        '/^[[:space:]]*cargo test -p cubara-world -- every_system/d' \
+        "no step runs the world's recorded results on Windows and the Mac" || bad=1
     selftest_one "Clippy lost on Windows and the Mac" \
         "/^      - name: Clippy\$/{n;s/ \|\| matrix\.part == 'differs'//;}" \
         "a step runs in the part 'rest' and not in 'differs': if: matrix.part == 'rest'" || bad=1

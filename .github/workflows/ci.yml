@@ -77,8 +77,8 @@ jobs:
   # function that every system has its own version of (`sin`, `exp`, `powf`). So
   # the whole suite runs once, on Linux, where there are runners enough. Windows
   # and the Mac run what can differ there: the build, the drawing (each has its
-  # own graphics backend), the files of a save, the network, and the simulation's
-  # pinned results.
+  # own graphics backend), the files of a save, the network, and the pinned
+  # results of the simulation and of the generated world.
   #
   # Before this every test ran on all three. What that found in the five weeks up
   # to it: three tests went red on the Mac alone (one a timing flake, mended in
@@ -100,7 +100,8 @@ jobs:
   #   runs the tests whose names hold a substring of `GAME_ALONE` (above),
   #   `game` skips exactly those. A new test of the game lands in `game`.
   # - `differs`: what Windows and the Mac run, in one job each: what `rest` runs,
-  #   and of the game's package its saves, its settings and its connection.
+  #   of the game's package its saves, its settings and its connection, and of
+  #   the world's package its recorded results.
   #
   # Packages are selected by cargo and the one split by name reads one variable,
   # so Linux's four parts are the suite by construction; what is left to get
@@ -276,6 +277,20 @@ jobs:
           cargo test -p cubara -- game:: settings:: 2>&1 | tee saves.log
           if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' saves.log; then
             echo "::error::no test of the game's saves ran"; exit 1
+          fi
+      # Every player's machine makes the land itself, and the server sends only what
+      # was changed in it: another system must make the same land to the bit, or two
+      # players in one world stand on different ground. The tests that hold a
+      # recorded result of it say so in their name, and `check-architecture.sh`
+      # holds every such result to one of these three words. (#582 left them to
+      # Linux alone for an evening.)
+      - name: The generated world, on this system
+        if: matrix.part == 'differs' && github.event_name != 'push'
+        shell: bash
+        run: |
+          cargo test -p cubara-world -- every_system pinned bit_identical 2>&1 | tee land.log
+          if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' land.log; then
+            echo "::error::no recorded result of the world was checked"; exit 1
           fi
       # The top-rule switch's guard (#467, #475): `the_switch_reaches_every_cell_top`
       # can fail only in a `top-rule-max` build -- in the default build the rule
