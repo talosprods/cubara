@@ -105,10 +105,11 @@ pub struct WaterLook {
     /// How opaque foam is, 0 to 1: it lifts the water's own opacity and never
     /// lowers it.
     pub foam_alpha: f32,
-    /// How opaque one face of falling water is, whatever stands behind it.
-    /// `None` is the sea's rule, by the way the view runs through to what is
-    /// behind: right for a sea over its bed, and for a sheet a block thick
-    /// solid against the sky.
+    /// How opaque a sheet of falling water is, whatever stands behind it: the
+    /// one side of it that is seen, since its inside is not drawn. `None` is
+    /// the sea's rule, by the way the view runs through to what is behind:
+    /// right for a sea over its bed, and for a sheet a block thick solid
+    /// against the sky.
     pub fall_alpha: Option<f32>,
 }
 
@@ -119,8 +120,7 @@ impl WaterLook {
         tile: FlowTile::Streaks,
         foam_mix: 0.85,
         foam_alpha: 0.9,
-        // Nothing is culled, so the front and the back of a sheet together
-        // are 1 - 0.59 x 0.59 = 0.65, the opacity of the sea's shore.
+        // The sea's at its shore.
         fall_alpha: Some(0.65),
     };
 
