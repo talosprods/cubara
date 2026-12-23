@@ -131,6 +131,7 @@ fn radius_64_world_load_settles_within_budget() {
                     oak: None,
                     ores: OreSet::EMPTY,
                     grass: stone,
+                    rock: TerrainBlocks::plain_rock(stone),
                     soil: stone,
                     stone,
                     // An id this registry does not hold: not solid, so the

@@ -29,7 +29,7 @@ impl OreSet {
     /// [`TerrainBlocks::with_oak`] tolerates missing data: a world missing its
     /// fifth ore is a worse world, not a broken one, and a data file should
     /// not be able to crash the game at startup.
-    pub(super) fn push(&mut self, ore: OreGen) {
+    pub(crate) fn push(&mut self, ore: OreGen) {
         if let Some(slot) = self.ores.iter_mut().find(|s| s.is_none()) {
             *slot = Some(ore);
         }

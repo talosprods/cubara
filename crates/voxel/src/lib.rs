@@ -20,6 +20,7 @@ pub mod ore;
 pub mod parent;
 pub mod recipe;
 pub mod registry;
+pub mod rock;
 pub mod smelt;
 pub mod storage;
 pub mod structure;

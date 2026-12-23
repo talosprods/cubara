@@ -10,7 +10,7 @@ use super::tests::cells_of;
 use super::walls::{self, Climb, WallPoint, Walls, A_SIDE, BANK, TERMS, THIN, TRUNK_AREA};
 use super::*;
 use crate::worldgen::hydro::{Hydro, Near};
-use crate::worldgen::map::hashing::ASKED;
+use crate::worldgen::map::hashing::{hash, ASKED};
 use crate::worldgen::map::maps::Maps;
 use crate::worldgen::map::rock::Stack;
 use crate::worldgen::{Cover, WorldGen, CONTINENT_SEED_MIX};
@@ -23,7 +23,7 @@ const SEED: u64 = 4000;
 /// One test canyon, in maps that have the canyons.
 pub(super) struct Fixture {
     pub(super) maps: Arc<Maps>,
-    plan: Arc<CellPlan>,
+    pub(super) plan: Arc<CellPlan>,
     k: usize,
 }
 
@@ -135,6 +135,60 @@ pub(super) fn fixture(kind: Kind) -> Fixture {
         .expect("a test canyon of each kind");
     Fixture { maps, plan, k }
 }
+
+/// **A canyon is the same on every system**: 1,000 places in it and round it, in
+/// two worlds, the height of the ground there and the rock at three depths. The
+/// other tests hold each system to its own rules; this one holds them to each
+/// other. It moves with any change to a canyon's shape or its rock, and such a
+/// change is a new `WORLDGEN_VERSION`.
+#[test]
+fn a_canyon_is_pinned_at_1000_places() {
+    let mut got = Vec::new();
+    for seed in PINNED.map(|(seed, _)| seed) {
+        let maps = Maps::with_canyons(seed);
+        let (ci, cj) = cells_of(&maps)[0];
+        let plan = maps.canyon_cell(ci, cj).expect("maps with canyons");
+        let gen = WorldGen::with_maps(seed ^ CONTINENT_SEED_MIX, maps.clone());
+        let walls = maps.canyon_walls(&plan, 0);
+        let (min, max) = plan.canyons[0].lifted_area();
+        let (mut h, mut lifted, mut cut) = (0, 0, 0);
+        // Round points of its rivers, up to 300 blocks off, so on its floors,
+        // on its walls and out on the land; a tenth anywhere in its bounds.
+        let pieces = walls.pieces();
+        for i in 0..1000 {
+            let r = |salt: u64, n: i64| (hash(salt, i, seed as i64) >> 20) as i64 % n;
+            let at = if i % 10 == 0 {
+                [0, 1].map(|a| min[a] + r(1 + a as u64, i64::from(max[a] - min[a])) as i32)
+            } else {
+                let points = walls.points_of(&pieces[r(3, pieces.len() as i64) as usize]);
+                let p = points[r(4, points.len() as i64) as usize];
+                [
+                    p.x.floor() as i32 + r(5, 601) as i32 - 300,
+                    p.z.floor() as i32 + r(6, 601) as i32 - 300,
+                ]
+            };
+            let [x, z] = at;
+            let top = gen.surface_height(x, z);
+            let plateau = maps.ground(x, z) + plan.canyons[0].lift_at(x, z);
+            lifted += u32::from(plan.canyons[0].lift_at(x, z) != 0);
+            cut += u32::from(maps.canyon_ground(maps.ground(x, z), x, z) < plateau);
+            h = hash(h, i64::from(top), i);
+            for deep in [1, 20, 90] {
+                let rock = gen.rock_colour(x, top - deep, z);
+                h = hash(h, rock.map_or(-1, |k| k as i64), deep.into());
+            }
+        }
+        eprintln!("{seed}: {h:#x}, {lifted} places lifted, {cut} cut");
+        assert!(
+            lifted > 500 && cut > 200,
+            "{seed}: {lifted} lifted, {cut} cut"
+        );
+        got.push((seed, h));
+    }
+    assert_eq!(got, PINNED, "a canyon moved");
+}
+
+const PINNED: [(u64, u64); 2] = [(4000, 0x976f668d00dcc7f2), (1000, 0x1c2c6c80e4e8f422)];
 
 /// The area a map-level-3 river node drains, in cells of 32 x 32 blocks.
 fn area_of(maps: &Maps, (gx, gz): (i64, i64)) -> i64 {

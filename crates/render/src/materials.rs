@@ -111,7 +111,7 @@ fn solid_tile(color: [u8; 3]) -> Vec<u8> {
 /// a mip -- averages in the wrong space and comes out visibly darker than the
 /// surface it is standing in for, which reads as the terrain dimming with
 /// distance. Decode to linear, average there, re-encode.
-fn srgb_to_linear(b: u8) -> f32 {
+pub(crate) fn srgb_to_linear(b: u8) -> f32 {
     let c = b as f32 / 255.0;
     if c <= 0.04045 {
         c / 12.92
@@ -519,6 +519,57 @@ pub fn water_layer(registry: &BlockRegistry, layers: &TextureLayers) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **The rock's textures are the table's colours** (`cubara_voxel::rock`,
+    /// `docs/PHASE3_ARCHITECTURE.md` §12.21.9): each colour has its texture,
+    /// whose mean is that colour to within two steps of 255 a channel, so
+    /// what the far terrain draws a canyon's rock with (the mean) is what the
+    /// table says, and no two colours look alike. `texture_art` draws them.
+    #[test]
+    fn every_rock_texture_averages_to_its_colour_of_the_table() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/textures");
+        let mut means = Vec::new();
+        for colour in cubara_voxel::rock::PALETTE {
+            let tile = load_tile(&dir, colour.texture, &Palette::default())
+                .unwrap_or_else(|| panic!("no texture {}", colour.texture));
+            let texels = tile.len() as f64 / 4.0;
+            let mean: [f64; 3] = [0, 1, 2].map(|c| {
+                tile.iter()
+                    .skip(c)
+                    .step_by(4)
+                    .map(|v| *v as f64)
+                    .sum::<f64>()
+                    / texels
+            });
+            for (c, (&got, &said)) in mean.iter().zip(&colour.srgb).enumerate() {
+                assert!(
+                    (got - said as f64).abs() <= 2.0,
+                    "{}: channel {c} averages {got:.1}, the table says {said}",
+                    colour.texture
+                );
+            }
+            // Calm: no texel strays more than a tenth from the colour.
+            for texel in tile.as_chunks::<4>().0 {
+                assert_eq!(texel[3], 255, "{}: opaque", colour.texture);
+                for c in 0..3 {
+                    let off = (texel[c] as f64 - colour.srgb[c] as f64).abs();
+                    assert!(
+                        off <= 0.1 * colour.srgb[c] as f64 + 1.0,
+                        "{}: {texel:?}",
+                        colour.texture
+                    );
+                }
+            }
+            let linear = mean_color(colour.texture).expect("the far terrain's colour");
+            means.push(linear);
+        }
+        for (i, a) in means.iter().enumerate() {
+            for b in &means[..i] {
+                let apart = (0..3).map(|c| (a[c] - b[c]).abs()).fold(0.0, f32::max);
+                assert!(apart > 0.02, "two colours of rock look alike: {a:?} {b:?}");
+            }
+        }
+    }
 
     /// The water pipeline samples the water block's own texture, whichever
     /// layer the registry's order gives it.

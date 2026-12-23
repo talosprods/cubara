@@ -1217,6 +1217,7 @@ mod tests {
             grass: BlockId::STONE,
             soil: BlockId::STONE,
             stone: BlockId::STONE,
+            rock: TerrainBlocks::plain_rock(BlockId::STONE),
             water: cubara_voxel::BlockId(u16::MAX),
         }
     }
@@ -1291,6 +1292,7 @@ mod tests {
             oak: None,
             ores: OreSet::EMPTY,
             grass: stone,
+            rock: TerrainBlocks::plain_rock(stone),
             soil: stone,
             stone,
             water: BlockId(u16::MAX),
@@ -1356,6 +1358,7 @@ mod tests {
             grass: BlockId(4),
             soil: BlockId(4),
             stone: BlockId(3),
+            rock: TerrainBlocks::plain_rock(BlockId(3)),
             water: cubara_voxel::BlockId(u16::MAX),
         };
         // Deliberately none of the three above: an edit is not drawn from the
@@ -1803,6 +1806,7 @@ mod tests {
             grass: BlockId(1),
             soil: BlockId(2),
             stone: BlockId(3),
+            rock: TerrainBlocks::plain_rock(BlockId(3)),
             water: cubara_voxel::BlockId(u16::MAX),
         }
     }
@@ -1986,6 +1990,7 @@ mod tests {
             grass: BlockId(1),
             soil: BlockId(2),
             stone: BlockId(3),
+            rock: TerrainBlocks::plain_rock(BlockId(3)),
             water: cubara_voxel::BlockId(u16::MAX),
         }
     }

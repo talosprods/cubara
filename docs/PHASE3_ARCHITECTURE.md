@@ -2275,7 +2275,7 @@ buffer to being drawn; and `no_sky_shows_through_the_far_terrain` (from the
 shared-corner branch, where it was seen red) that the far terrain drawn so
 is still watertight from above. Runs are now some tiles of a group -- up to
 580 a frame at x2.7, where whole patches made about 100 -- so the size
-classes start at 4 faces (`far::CLASS_FACES`, 21 classes), and the far
+classes start at 4 faces (`far::CLASS_FACES`, 25 classes), and the far
 terrain is 17 to 19 draws a frame where it was 4 to 5. The cull costs the
 main thread about 0.035 ms a frame at x2.7 (census timing, not a quiet
 machine).
@@ -8768,8 +8768,8 @@ drawn nor carved at that width. Far quads wider than 16 still read the uncarved 
 frozen) has no river: its columns, its cells and its bounds are the old land's whole,
 so the pictures on it do not move with the rivers.
 
-**With the giant canyons** (§12.21; only maps made with `Maps::with_canyons` have them, and the
-game's have none until §12.21.11's 4). `ground_at` adds the canyons' lift after the rivers have
+**With the giant canyons** (§12.21; maps made with `Maps::with_canyons` have them, as the game's
+do since worldgen 7). `ground_at` adds the canyons' lift after the rivers have
 carved, as §12.21.1 asks: the rivers' ground is the canyons' `G`. What the surface wears
 (`Cover`) comes with it into the column record, beside the water's fill and flow (the packed
 column: fill in bits 49 to 53, flow 54 to 57, cover 58 and 59), and `layer_at` reads both, a
@@ -8980,9 +8980,10 @@ first version) and the unit tests of `river_ground.rs`.
 
 ### 12.21 Giant canyons: the land lifted round a river (designed, 2026-12-21)
 
-*Designed. Built so far, behind `Maps::with_canyons` and off in the game: where the canyons go
-and `P` (12.21.11, 1a), part 3 of the record with the ground rule (1b), the walls in rock and
-their cover (2), the side canyons' lift (3a), and the far quads of map level 3 (4a).
+*In the game since worldgen 7 (12.21.11, 4c): where the canyons go and `P` (1a), part 3 of the
+record with the ground rule (1b), the walls in rock and their cover (2), the side canyons' lift
+(3a), the far quads of map level 3 (4a), and the rock's colours in the blocks and the far faces
+(4b). Not built: the water's lift (3b), and the cut in quads of 512 and wider (12.21.11).
 It carries out the owner's decision of 2026-12-16 and
 replaces the cracks of #535 (its decisions 2 to 5). #535's first decision, caves stay under
 the ground, is what takes the random round pits away; it is its own work and not in this
@@ -9602,6 +9603,25 @@ level-0 jobs puts the canyon's rule at 7.7% of a job and the mesher at 63%, and 
 with a plain wall measured 1.28x (wide) and 1.14x (narrow): what is over is the walls' faces, as
 with 1b, not the rule, and the rule made free would give back some 0.03x.
 
+**Measured with the canyons in the game** (the rock in its coloured bands; the same test, on the
+Windows laptop, 2026-12-23, with other work on the machine):
+
+| Test canyon | Level 0 | Level 1 | Level 2 | Level 3 |
+|---|---|---|---|---|
+| wide, on plain land | 1.10x (3.0x the vertices a job) | 0.97x (2.0x) | 1.04x (0.9x) | 1.02x (0.9x) |
+| narrow, across a range | 0.93x (3.6x) | 0.80x (2.0x) | 0.77x (1.5x) | 0.98x (1.0x) |
+
+Another machine than the tables above, so these are read against 1.25 and not against those.
+A far patch over a canyon costs 1.1 to 2.1 times the same patch without it (quads of 32 to 256).
+
+**The far terrain settles as fast as without canyons: 35 s** (`far_trees::tests::
+a_patchs_trees_come_and_go_with_it`, the whole far selection from a cold start on the same
+laptop). First it took 194 s. The top of a quad in the ring round a patch reads the ring round
+*that* quad, two quads out, and a patch's area ended half a quad out; a column outside it is
+answered alone, and beside a canyon that is by the canyon's whole walls, made with the hundred
+regions of land under them, for patches of canyons hundreds of kilometres away. The area now
+holds every column a patch reads, and `a_far_patch_reads_nothing_outside_its_area` keeps it so.
+
 **Measured with PR 2b** (the cover: bare rock on the cliffs, grass straight on the rock on the
 benches; the same test and machine, two runs, both shown):
 
@@ -9768,27 +9788,74 @@ nodes, has not been looked at.
 #### 12.21.9 Colours
 
 The walls show the stack's layers as blocks: **stone in other colours**, the same as stone in
-everything else (drops, hardness, the tool it needs). Each layer of the stack wears one colour,
-so a colour band and a cliff or a bench always coincide.
+everything else (drops, hardness, the tool it needs). Each layer of the stack is filled with
+whole bands of colour, so the edge of a cliff or a bench is always the edge of a band.
 
-- **One table**, read by the world (which colour a layer wears) and by the textures (what each
-  colour looks like), holds both palettes and the one line that picks one:
-  - **A** (bright, the first trial pictures): eight colours repeating every 160 blocks of
-    height;
-  - **B** (calm, the film's): fourteen colours counted down from the canyon's rim, pale at the
-    top, red in the middle, grey at the foot.
-- **B is in use, PROVISIONAL**, until the owner answers; A is that one line.
-- A layer wears its palette's colour at its middle height: for A that height, for B its depth
-  under the canyon's reference height (one height per canyon, in part 1).
-- **The rock blocks are a fixed set**, one for each colour of the longer palette (fourteen),
-  always registered. Switching the palette changes colours and which colour a layer wears,
-  never a block id. Saves keep blocks by name (`PHASE2_ARCHITECTURE.md` §8.1); new names change
-  the registry's fingerprint, so a client needs the same assets, as with any new block. No
-  block has a tint today: the textures get one from the table.
-- Outside the boxes rock stays stone. Inside a box every block of the stack below the cover is
-  coloured, underground and in a cave's wall too: the rock is the rock.
-- Every level shows it as level 0 does (§9.3, §9.4): a coarse riser wears one of the faces level
-  0 shows there, and a far quad's rock carries the colour of the rock of its faces.
+**The owner chose the colours on 2026-12-22**, from one picture of the two palettes, A above
+B: *"ik vind b iets te flats. meer kleurvariatie van a mag wel. tbh vind ik het gras erdoorheen
+ook een beetje vaag. het hoeft niet rommelig, maar vind die kleurlagen juist wel leuk staan."*
+So: **palette A**, the bright one of the first trial pictures, for its variety; in clean bands,
+not a jumble; and no grass scattered over the walls, grass on the ledges only, which the cover
+of 12.21.2 already gives (bare cliffs, grass on the benches). B, the calm palette that was in
+use provisionally, is gone from the table.
+
+- **One table** (`cubara_voxel::rock`), read by the world (which colours a layer wears), by the
+  textures (`texture_art` draws each colour's texture from it) and, through the textures'
+  means, by the far terrain: eight colours repeating every 160 blocks of height.
+- **A layer is cut into bands of the palette** (`Stack::colour_at`, built by `rock::bands`).
+  From the bottom of the stack up, each layer is laid with the palette's colours in their order,
+  going on where the layer under it stopped: as many as come nearest its thickness, stretched or
+  squeezed together to fill it. Thick bands lie beside thin ones as in the palette, two that touch
+  never look alike, and there are about eight to 160 blocks. The cut runs along the layer, so the
+  bands follow the tilt. Hardness and the climb know nothing of it. (4b gave each layer one
+  colour. That made three to five bands on a wall, as many as palette B, of which he said *"iets te
+  flats"*.)
+- **The rock blocks are a fixed set, one for each colour**: `cubara:rock_1` to `cubara:rock_8`,
+  always registered, each `stone.ron` under another name and texture. (Fourteen while B, the
+  longer palette, was in the table.) Changing a colour in the table changes a texture and no
+  block id. Saves keep blocks by name (`PHASE2_ARCHITECTURE.md` §8.1); new names change the
+  registry's fingerprint, so a client needs the same assets, as with any new block. No block
+  has a tint: each colour has its own texture, a calm grain whose mean is the table's colour
+  (`every_rock_texture_averages_to_its_colour_of_the_table`).
+- **Where**: at every column a canyon lifts (`Canyon::lift_at` above 0, the ground rule's own
+  test of whether a column is a canyon's), every block of stone below the cover is the rock of
+  its layer's colour, underground and in a cave's wall too: the rock is the rock. Everywhere
+  else, and in a world without canyons, rock stays stone and none of the eight is ever placed.
+  As built this is the lifted land, not the box's rectangle: the two differ by the rim of the
+  box where `P` is 0.
+- **A canyon's rock holds the ores stone holds**: a block of deep ground is asked for its ore as
+  plain stone, and takes the band's colour only where it is none (`WorldGen::stone_or_ore`). 4b
+  asked with the coloured rock, which no ore replaces: no iron lay under a canyon's land.
+- **Which layer a block is in**: the stack's at the block's middle height under the column's
+  tilt (`WorldGen::rock_colour`), the tilt the walls climb with (`Walls::tilt`, 12.21.4). That
+  tilt is kept only where a piece's list reaches the column's cell; in the cells beyond, deep
+  inside the plateau, it reads 0, so there the bands lie level and step by the tilt at the
+  edge of the lists' cells. No wall is there to show it; a tunnel dug through that edge would.
+- **Every level shows it as level 0 does** (§9.3, §9.4). A coarse cell is the block level 0
+  has at its place (`material_at`, the one rule). Where none of a cell's columns shows a riser in
+  its rows, the cell takes what another height of its riser shows, grass, soil or stone, but the
+  rock's colour of its own row: 4b took that height's colour too, one cell in a hundred at level
+  1 and one in ten at level 3 (reckoned). A far patch keeps the tilt at the middle column of
+  each quad and of the ring round them (`far::PatchHeights::tilts`); a quad's top wears its top
+  block's colour, and **its walls are cut at the bands' edges**, one face a band
+  (`far::mesh_rock`), so a far cliff shows the bands the blocks show. **A wall is cut at the
+  tilt of the lower of its two quads**, the land it stands on: the middle of the higher one can
+  lie behind the rim, in the cells whose tilt reads 0. A face carries the colour with the water flag, in
+  four bits (`FarFace::pack`: 0 ground, 1 water, 2 to 9 rock), and `far.wgsl` draws
+  the stone's share of its mix in the mean of that colour's texture. A face that shows no
+  stone, grass on the plateau, carries none and merges as it did.
+- **A patch over a wall has more faces than one of a top a quad and a wall a line** (3,136).
+  The most measured over the walls and floors of the test canyons is 5,694 (quads of 32 across
+  the narrow one; 3,711 while each layer had one colour). The renderer refused more than 3,136, so
+  the first picture with canyons on stopped the game. Now the limit is `far::PATCH_MAX_FACES`,
+  16,384, the most that 16-bit indices reach, and a patch that would still go over it draws its
+  walls whole, each in the colour of its top block. Four classes of runs came with it (5,793 to
+  16,384 faces); a class with nothing in it costs no draw.
+
+**How many bands a wall shows, measured** (`a_canyons_stone_is_the_rock_of_its_bands_colour`, 72
+columns of each test canyon's walls): 90 blocks of wall wear 4.65 bands on the wide one and 5.06
+on the narrow one. With one colour a layer that was three. The trial picture he chose from had
+eight to 160 blocks, which is 4.5 to 90.
 
 #### 12.21.10 Pinned by tests (each one seen red before it lands)
 
@@ -9835,7 +9902,10 @@ so a colour band and a cliff or a bench always coincide.
 | A square whose corners differ reads its middle's winner | `a_square_reads_its_middle_where_its_corners_differ` |
 | A square whose corners settle the floor or the lifted land holds it at every column | `a_squares_class_holds_for_every_column` (winding lines of every steepness and floor, every third one lifted; every column of every such square; a lifted floor is never the floor's class) |
 | A tie goes to the lower index, whatever order a list is in | `a_tie_goes_to_the_lower_index` |
-| The colours are one table | `every_rock_block_wears_its_layers_colour` (and switching the palette changes no block id) |
+| The colours are one table | `a_layer_is_cut_into_bands_of_the_palette` (the stack: every edge of a layer ends a band, no two alike touch, all colours, thick beside thin, seven to nine to 160 blocks); `every_rock_texture_averages_to_its_colour_of_the_table` (the textures, and so the far terrain's colours) |
+| Where a canyon lifts the land, stone is the rock of its band's colour; elsewhere it is stone | `a_canyons_stone_is_the_rock_of_its_bands_colour` (6,069 and 6,111 blocks on the walls, from a job's patch and for the block alone, at the column's tilt: 1,957 blocks of the narrow canyon wear another colour than level rock would give); `a_chunk_over_a_wall_holds_the_rock` (level 0's chunk and a coarse one); `outside_a_canyon_rock_is_stone` (round the lifted land, and the same columns without canyons) |
+| A far wall is cut at the bands' edges, each face in its band's colour | `a_wall_of_rock_is_cut_at_its_layers_edges` (the mesher: every block of a cliff under one face of its colour, as many faces as layers, the skirt on the lowest only, nothing lost, and the plain mesh where no stone shows); `a_far_patch_wears_the_rocks_colours` (`far::generate` over both canyons: 2,656 and 3,352 faces of rock, every block of each in the face's colour at its quad's tilt); `a_face_wears_the_mix_it_carries` (the colour in the face's words and in `far.wgsl`'s lines) |
+| No patch has more faces than the renderer takes | `a_canyons_patches_have_room_for_their_faces` (every width of a far quad over the walls and floors of both test canyons: at most half the limit); `a_patch_of_towers_draws_its_walls_whole` (land that would go over it); `the_renderer_and_the_world_agree_on_the_patch_size` (one limit in both crates) |
 
 #### 12.21.11 The pull requests, in order
 
@@ -9854,7 +9924,8 @@ Behind a switch (`Maps::with_canyons`), off in the game, until the last one:
    lifted land (`g = s`: chutes, no way down), and the water lifted with the lines, which comes
    with §12.20.
 4. **The far terrain and the near blocks**, in three: (a) the lines' terms in the far quads of
-   map level 3, 32 to 511 wide (12.21.5); (b) the colours as blocks (12.21.9); (c) the canyons on
+   map level 3, 32 to 511 wide (12.21.5); (b) the colours as blocks, and in the far terrain's
+   faces (12.21.9); (c) the canyons on
    in the game: `WORLDGEN_VERSION` up by one, and every golden that shows a canyon listed with
    what changed and why. Parts 1 and 2 of the record, the lines of map levels 1 and 2 for the
    quads of 512 and wider, come after (c): until then such a quad, from some 33 km, draws the
@@ -9876,14 +9947,12 @@ canyon first, and 3b's water waits for §12.20 anyway.
 - In a range: the full lift (proposed: a deeper gorge, and the peaks within `half` stand `U`
   higher), or a lift that shrinks with the range weight (a shallower gorge there, and none where
   the range is full) (12.21.3).
-- Colours: A or B (B is in use until he answers).
 - How cut up the plateau may be: every big line from outside is a side canyon as deep as the
   canyon itself, a way in at the river's level rather than a way down. The score prefers few;
   the pictures show how many. `A_SIDE` (30 km², 12.21.2) is that number now: 2 to 6 lines enter
   a test canyon.
 - Where the water of a smaller line from outside goes at the front, whose bed is lifted with the
   land (12.21.2); proposed: it sinks at the foot of the front.
-- Whether the canyons go on in the game before the colours are settled (the last PR).
 - When the land gets the rock layers (12.21.8); that it does is settled.
 - How bare a wall is (12.21.2): with C the rule gives the narrow kind 91% bare rock and the
   wide kind 85%, the rest green ledges, where the trial showed him about 80%. The pictures of
@@ -10067,5 +10136,48 @@ change. He sees it in the result, and his word replaces ours.
 | How deep caves go | A few hundred blocks under the lowest level |
 | Volcanoes: how large and how many | A steep dark cone, as on earth. Rare, one constant |
 | How the breath's bubbles look | As in #568 |
+| How a canyon's wall wears the colours | In bands of 8 to 52 blocks, thick beside thin, about eight to 160 blocks of rock, every edge of a cliff or bench the edge of a band (`rock::bands`, 12.21.9). The other choice: one colour a rock layer, three to five bands on a wall |
+| Where a canyon's wall is green | On the ledges only; a cliff is bare. His *"gras erdoorheen ook een beetje vaag"* (12.21.9) |
 | Whether the later dimension's higher tier does something in this world | Tiers and worlds stay open lists in the code |
 
+### 12.27 The designs of 23 December 2026, and what they share
+
+#### 12.27.1 Where each design is
+
+Each of these is the design to build from. Where one of them and an older section here differ, the newer document holds.
+
+| Document | What it designs | Issues |
+|---|---|---|
+| [`LIGHT.md`](LIGHT.md) | Day and night, light a block, lamps: the classic mode | #366 to #368 |
+| [`LIGHT_MODERN.md`](LIGHT_MODERN.md) | The two modes above it. Its measurement comes after the torch | |
+| [`WATER_FLOW.md`](WATER_FLOW.md) | Rivers that visibly run, waterfalls, water a player lets loose, the bucket | #345 |
+| [`LAND.md`](LAND.md) | Winding seas, islands, passes, deltas | #569 |
+| [`BIOMES.md`](BIOMES.md) | The real temperature, ten biomes, their grounds and trees | #360 to #365 |
+| [`SEASONS.md`](SEASONS.md) | Snow, ice, the year of the trees, saplings and growth | #370 to #375 |
+| [`ROCK_LAYERS.md`](ROCK_LAYERS.md) | Winding layers with an ore in each | #570 |
+| [`VOLCANOES.md`](VOLCANOES.md) | A dark cone whose lava rises and falls | #351 |
+| [`CAVES.md`](CAVES.md) | A network of cracks, streams under the ground, halls | #535 |
+
+**World versions**, one step each: the canyons 7, the lakes 8, the land with its climate and the start that has a winter 9, the biomes 10. Whoever comes after that takes the next number when
+the pull request goes on, not when the work starts.
+
+#### 12.27.2 The three words of a far face
+
+Five of these designs wanted the same spare bits of `FarFace`. This table is the one place that hands them out. **Who needs a bit changes this table in the same pull request.**
+
+| Word | Bits | |
+|---|---|---|
+| 0 | `i0:6 j0:6 i1:6 j1:6 dir:3 border:1 kind:4` | `border` on a top, where it means nothing today: this rock winds (`ROCK_LAYERS.md` §3) |
+| 1 | `top:18 rise:14` | From `BIOMES.md` step 4 on `top:14 rise:13 surface:5` |
+| 2 | by what the face is, below | |
+
+| Word 2 | 0 to 7 | 8 to 15 | 16 to 23 | 24 to 31 |
+|---|---|---|---|---|
+| A top of ground or rock | `mix[0]` | `mix[1]` | `open` | `trees` |
+| A wall | `mix[0]` | `mix[1]` | `open` | `winds:5` (`ROCK_LAYERS.md`), `fall:3`, the streak of a narrow waterfall (`WATER_FLOW.md` §7.4) |
+| Water, kind 1 | `fill16:4 foam:2` (`WATER_FLOW.md` §7.4), `ice:2` (`SEASONS.md`): 0 the sea, 1 a lake or a slow river, 2 never freezes | free | `open` | free |
+| Lava, kind 13 | free | free | `open` | free |
+
+- **`kind`**: 0 ground whose stone is plain, 1 water, 2 to 12 the eleven rocks, 13 lava, 14 basalt, 15 ash. **The sixteen are used up.** The next kind of ground is a `surface`, not a kind.
+- **`kind` and `surface` are both read.** `kind` is the colour of the face's stone, `surface` the colour of its ground, and `mix` says how much of each shows. So `surface` needs no rock and no volcano of its own: 27 of the 32 are in use.
+- `top` in 14 bits is -8,192 to 8,191. The land spans -6,500 to 4,096, and a volcano adds 1,500 at most. A step taller than 8,191 is two faces.

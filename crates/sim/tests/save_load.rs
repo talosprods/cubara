@@ -432,6 +432,9 @@ fn saving_the_same_world_twice_produces_byte_identical_files() {
 // now (see `KNOWN_FIXTURE_HASH`'s note). Nothing else moved it: with the
 // breath left out of the digest the old value 0x38af_bf85_1f2c_56a2 still
 // came out. Updated by hand, not re-blessed.
+// Issue #348, `WORLDGEN_VERSION` 7 (the giant canyons): the same hand edit of
+// `level.ron`, 6 to 7, and the hash did not move: no canyon lies near the
+// fixture's region.
 const FIXTURE_HASH: u64 = 0xd64a_4681_38f8_02d7;
 
 fn fixture_dir() -> PathBuf {
