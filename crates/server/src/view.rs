@@ -202,6 +202,55 @@ impl ClientView {
         !before.perceives(pos)
     }
 
+    /// [`newly_visible`](Self::newly_visible) as boxes of chunks, each from its
+    /// lowest corner to one past its highest, that do not overlap: for what is
+    /// filed by place, and can be fetched instead of walked. The whole view when
+    /// there is no `previous`.
+    pub fn newly_visible_boxes(
+        &self,
+        previous: Option<ChunkCoord>,
+    ) -> Vec<(ChunkCoord, ChunkCoord)> {
+        // From where to where, on each axis.
+        let around = |c: ChunkCoord| {
+            [
+                [c.x - self.radius, c.x + self.radius + 1],
+                [c.y - self.vertical, c.y + self.vertical + 1],
+                [c.z - self.radius, c.z + self.radius + 1],
+            ]
+        };
+        let Some(mut rest) = self.centre.map(around) else {
+            return Vec::new();
+        };
+        let mut boxes = Vec::new();
+        match previous.map(around) {
+            None => boxes.push(rest),
+            // What sticks out of the old view on one axis after another; what is
+            // left at the end was in sight already.
+            Some(before) => {
+                for axis in 0..3 {
+                    let ([from, to], [old_from, old_to]) = (rest[axis], before[axis]);
+                    for part in [[from, to.min(old_from)], [from.max(old_to), to]] {
+                        if part[0] < part[1] {
+                            let mut slab = rest;
+                            slab[axis] = part;
+                            boxes.push(slab);
+                        }
+                    }
+                    rest[axis] = [from.max(old_from), to.min(old_to)];
+                    if rest[axis][0] >= rest[axis][1] {
+                        break;
+                    }
+                }
+            }
+        }
+        let corner =
+            |b: [[i32; 2]; 3], end: usize| ChunkCoord::new(b[0][end], b[1][end], b[2][end]);
+        boxes
+            .into_iter()
+            .map(|b| (corner(b, 0), corner(b, 1)))
+            .collect()
+    }
+
     /// Queue an effect. Callers route; this does not decide.
     pub fn push(&mut self, effect: Effect) {
         self.pending.push(effect);
@@ -289,6 +338,47 @@ mod tests {
             !v.newly_visible(previous, block(kept)),
             "a chunk that was already in view must not be re-sent"
         );
+    }
+
+    /// The boxes and the question about one block are the same answer: every chunk
+    /// that has come into sight is in one box, and in one only, for a step, a step
+    /// aslant, a jump, and the first look.
+    #[test]
+    fn the_boxes_that_come_into_sight_are_what_is_newly_visible() {
+        let steps = [
+            [1, 0, 0],
+            [0, 0, -1],
+            [0, 1, 0],
+            [-2, 1, 3],
+            [4, -2, 0],
+            [9, 0, 0],
+            [0, 5, 0],
+            [40, -7, 3],
+        ];
+        for step in steps.map(Some).into_iter().chain([None]) {
+            let mut v = ClientView::with_radius(4, 2);
+            let now = at(-3, 6, 1);
+            let before = step.map(|[x, y, z]| at(now.x - x, now.y - y, now.z - z));
+            v.recentre(now);
+            let boxes = v.newly_visible_boxes(before);
+            let mut gained = 0;
+            for x in -20..20 {
+                for y in -5..18 {
+                    for z in -20..20 {
+                        let inside = boxes.iter().filter(|(lo, hi)| {
+                            (lo.x..hi.x).contains(&x)
+                                && (lo.y..hi.y).contains(&y)
+                                && (lo.z..hi.z).contains(&z)
+                        });
+                        let wanted = v.newly_visible(before, at(x, y, z).world_block());
+                        assert_eq!(inside.count(), usize::from(wanted), "{step:?}: {x} {y} {z}");
+                        gained += usize::from(wanted);
+                    }
+                }
+            }
+            assert!(gained >= 45, "{step:?} brings {gained} chunks into sight");
+        }
+        assert!(ClientView::new().newly_visible_boxes(None).is_empty());
     }
 
     #[test]

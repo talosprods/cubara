@@ -36,7 +36,8 @@ pub use block_entity::{BlockEntities, Furnace, FurnaceOutcome, SmeltCtx, TimedPr
 pub use chunk_state::{ChunkState, ChunkStates, Woken};
 pub use raycast::{raycast, RayHit};
 pub use world::{
-    simulation_box, EditMap, RegionEdits, RegionKey, World, WorldSnapshot, DEFAULT_SEED,
+    placed_edits, simulation_box, ChunkEdits, EditMap, RegionEdits, RegionKey, World,
+    WorldSnapshot, DEFAULT_SEED,
 };
 pub use worldgen::canyon;
 pub use worldgen::climate;

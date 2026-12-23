@@ -702,21 +702,24 @@ pub struct Window<'a> { origin: ChunkCoord, chunks: [Option<&'a FluidChunk>; 27]
 ### 6.5 The overlay
 
 - `EditMap` gains `remove` and `clear_chunk`, for load, for a shard's install (which
-  must replace, not merge) and nothing else (D13).
-- **Backfill walks regions, not the world.** Today `refresh_view` walks every edit in
-  the world on every chunk a player crosses, on the ground that "the world holds a
-  handful of edits" (repository: `crates/server/src/lib.rs:1515-1526`). One large flood
-  is 118,328 entries. The walk becomes a range over the regions the newly visible slab
-  overlaps (`EditMap::any_in_box` already ranges so), and what it finds is sent as
-  `Effect::Edits` batches, as a join's snapshot is.
-- **The copy, measured before anything is built on it.** `EditMap` shares each
-  512-block region's map behind one `Arc`, and `insert` copies the whole region map
-  when a snapshot holds it (repository: `world.rs:90-93`). The server holds few
-  snapshots; the *client* holds one per mesh job and writes each batch on the frame
-  thread. A region with 100,000 water cells would copy about 100,000 entries on each
-  such write (estimated: several milliseconds). Step S3 measures it on a client applying
-  a flood's batches while re-meshing, against CPU per frame; if it is over 0.25 ms a
-  frame, the share moves from the region to the chunk.
+  must replace, not merge) and nothing else (D13). Both go through
+  `World::load_chunk_edits`, which clears the chunk before it writes.
+- **Backfill fetches, it does not walk the world.** Before S3 `refresh_view` walked
+  every edit in the world on every chunk a player crossed, on the ground that "the world
+  holds a handful of edits". One large flood is 118,328 entries. Now the slab that comes
+  into view is a few boxes of chunks (`ClientView::newly_visible_boxes`), the overlay
+  finds the edited chunks in a box from the regions the box overlaps
+  (`EditMap::chunks_in`), and each goes as one `Effect::Edits` batch, as in a join's
+  snapshot.
+- **The copy, measured before anything was built on it.** The overlay shared each
+  512-block region's edits as one map behind one `Arc`, and `insert` copied the whole
+  region when a snapshot held it. The server holds few snapshots; the *client* holds one
+  per mesh job and writes each batch on the frame thread. Measured in S3 (release build,
+  GitHub's Linux machine, 100,000 water cells in one region, a snapshot held, the 256
+  cells of one tick written): 0.48 ms, worst 2.8, where the limit was 0.25. With each
+  chunk's edits a sorted list behind an `Arc` of its own: 0.04 ms, worst 0.06. So the
+  share moved from the region to the chunk. What a client's frame pays while a flood
+  runs is a bench row of S5, when there are floods.
 
 ### 6.6 Saved, hashed, sent, shared
 
@@ -1341,13 +1344,13 @@ moves is asked (6.3). Tests T2 to T17, T40, T42; T6, T8, T9 and T11 on nine shap
 1,000 seeded volumes, a hundred times as many by hand (`CUBARA_FLUID_VOLUMES`).
 *The player sees:* nothing.
 
-**S3. The overlay and the one road** (#346). `crates/world/src/world.rs`:
-`EditMap::remove` and `clear_chunk`. `crates/server/src/wire.rs`, `lib.rs`, the
-client's effect path in `crates/app`: `Effect::Edits`; backfill walks regions and sends
-batches; a join's snapshot sends batches. The copy of 6.5 measured on a client applying
-100,000 cells' batches in one region while re-meshing, and the `Arc` moved from the
-region to the chunk if it costs over 0.25 ms a frame. Tests: batches round-trip; a
-backfill of 100,000 entries in another region costs nothing; a `BENCHMARKS.md` row.
+**S3. The overlay and the one road** (#346), *built*. `crates/world/src/world.rs`:
+`EditMap` by region and by chunk, `remove`, `clear_chunk` and `chunks_in`.
+`crates/server/src/wire.rs`, `lib.rs`, `view.rs`, the client's effect path in
+`crates/app`: `Effect::Edits`, and `Effect::edits`, which reads a single edit and a batch
+alike; backfill and a join's snapshot send batches of what they fetch (6.5). Tests:
+batches round-trip and reach the replica whole; a flood of 100,000 entries in another
+region costs a walking player nothing; a write copies its own chunk's edits only.
 *The player sees:* nothing.
 
 **S4. The world** (#346). `crates/world/src/world.rs`, `crates/sim/src/save.rs`,
