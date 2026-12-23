@@ -110,9 +110,13 @@ becomes sources" reads falling cells and is out.
 
 **D4. Generated water is pinned, in two classes.** A water cell whose block is
 the one the generator has there (with or without an overlay entry saying so, D13) is never changed by the rule and never
-scheduled for its own sake; it only feeds its neighbours. Its class is read from the
-column record, not stored: `Still` (sea, lake: the column's `flow` is 0) or `River(f)`
-(the column's `flow` is not 0), where `f` says how far its water reaches (D6).
+scheduled for its own sake; it only feeds its neighbours. Its class is read, not
+stored, from the one function that says what generated water stands in a cell,
+`WorldGen::generated_water(x, y, z)` (7.1): above the column's bed that is the column
+record's water, below it the cave's. `Still` where its `flow` is 0 (the sea, a lake, a
+pool or a drowned cave under the ground) or `River(f)` where it is not (a river, and a
+stream in a cave, which has its own direction there), where `f` says how far its water
+reaches (D6).
 *Rejected:* every generated water cell a plain source (#344 decision 4). Measured on a
 river with one-block steps and a fall of 5: one touch, and 948 water cells become 1,109
 under rule (b) and 1,139 under rule (c), with 21 new sources (the classic prototype,
@@ -181,7 +185,8 @@ cell there is full, reach 0) and `Falling` in rows `w + 1` to `n - 1`. That is e
 what `next` gives there (section 4.4), so the fall is at rest, looks the same before and
 after anyone touches it, and a player's fall and a generated one are the same cells.
 It moves generated blocks: one `WORLDGEN_VERSION`. **It waits for the generator to make
-falls at all** (step G0): on main a river's level is a line with a slope, and no two
+falls at all** (step G0; where a river falls is `MOUNTAINS.md`'s to say, in its section
+"Where a river falls"): on main a river's level is a line with a slope, and no two
 neighbouring river columns in 18,844 stand two rows apart (measured, as in D7).
 *Rejected:* a bare wall of water at the lip, grown into a curtain by the first nearby
 edit (the fall would change when someone places a torch beside it).
@@ -205,18 +210,21 @@ first critic, 4,327 ns a cell against 914 for an array. *Rejected:* `World` as t
 **D11. Water runs where level 0 can be drawn round a player, and waits beyond.** Cells
 due in a chunk outside the fluid region are parked with that chunk and resume when a
 player comes near. No catch-up code: moving water ends in the same state whenever it
-resumes. The region is 12 chunks horizontally and 8 vertically round a player's chunk.
+resumes. The region is 12 chunks horizontally and 10 vertically round a player's chunk.
 *Reason for a region:* the world has no bottom and caves at any depth; a breach could
 otherwise run for thousands of blocks where nobody is, each new chunk at the
 generator's cold price. *Reason for the numbers:* flowing water is drawn only at
 level 0 (D19). Level 0's ring is 10 chunks (repository: `crates/world/src/node.rs:258`),
 a coarser node that reaches inside the ring is split, so level 0 reaches 10 or 11 chunks
-horizontally (`node.rs:262-275`), and vertically the rings are squashed by 2, so it
-reaches 8 chunks (`node.rs:290-330`, `crates/app/src/streaming.rs:47`). With 12 and 8 no
-parked front ever stands inside what is drawn, and 8 is also the height a client is
-told about (`VIEW_VERTICAL`, `crates/server/src/view.rs:95`). *What it costs, said
-plainly:* a column poured off a cliff higher than 128 blocks parks 128 below the
-player, where level 0 ends; he sees it go on when he climbs down. And where standing
+horizontally (`node.rs:262-275`). Vertically the rings are squashed by 2
+(`crates/app/src/streaming.rs:47`): a level-1 node splits while its nearer row is 8
+chunks or less from the eye's, and its farther row comes with it, so level 0 reaches 9
+chunks (`node.rs:290-330`). With 12 and 10 no parked front ever stands inside what is
+drawn, and 10 is also the height a client is told about (`VIEW_VERTICAL`: 9 for
+level 0 and one more, `LIGHT.md` §9.1; whichever of the two designs lands first raises
+it from 8, `crates/server/src/view.rs:95`). *What it costs, said
+plainly:* a column poured off a cliff higher than 160 blocks parks 160 below the
+player, a chunk beyond where level 0 ends; he sees it go on when he climbs down. And where standing
 water is still being made when its cells park (the latch of section 5), the outcome
 depends on where players stood. *Rejected:* water flows in every chunk state (#346
 decision 4: unbounded); parking only at unloaded chunks (nothing enters `Unloaded` yet:
@@ -292,10 +300,10 @@ later it erases the fall. The pass cannot write depth (it reads depth as a textu
 **D19. Flowing water made by a player is drawn at level 0 only.** Coarse nodes and the
 far terrain are made from the generator alone and do not read the edit overlay
 (repository: `crates/world/src/world.rs`, `coarse_nodes_do_not_reflect_edits`), so a
-player's water is seen to 160 blocks across and 128 up and down, as a player's tower
+player's water is seen to 160 blocks across and 144 up and down, as a player's tower
 is. Generated falls are the generator's and are drawn at every distance. *Rejected for
 this block:* carrying edits into coarse nodes. It is a change to the far terrain that
-every kind of edit would want, and belongs in a design of its own; a column cut off 128
+every kind of edit would want, and belongs in a design of its own; a column cut off 160
 blocks below its maker is its first customer.
 
 **D20. The water's work fits the frame: 256 moving cells a tick, on one thread, and
@@ -334,7 +342,7 @@ overlay and the column record:
 | code | name | what it is |
 |---|---|---|
 | 0 | `Open` | air |
-| 1 | `Solid` | any other block that is not water |
+| 1 | `Solid` | any other block that is not water; and any cell a volcano's lava holds at the tick of the step (`holds`, `VOLCANOES.md` §6.4), whatever block is there |
 | 2 | `Source` | `cubara:water` in the overlay where the generator has none |
 | 3 | `Still` | generated sea or lake water, untouched: pinned |
 | 8 to 14 | `River(f)`, `f = code - 8` | generated river water, untouched: pinned; reach `f` (D6) |
@@ -344,13 +352,27 @@ overlay and the column record:
 `Flowing` and `Falling` may be the generator's own (a fall's curtain, D8) or an edit;
 the rule treats both alike.
 
+`cubara:water_open`, the hole a player hacks in the ice (`SEASONS.md` §7), has the code
+of the `cubara:water` it stands for: `gen(p)` where the generator has water, `Source`
+where it has none. So nothing flows when a hole is made or closes.
+
+**Lava is rock to water.** A stream's `cubara:lava` is a block that is not water. The
+lava in a volcano's pipe is no block: a level worked out from the tick, which holds the
+air and the water cells under it. A cell it holds reads `Solid`, so water runs over
+lava and never into it, and a water block the lava has risen over is water again when
+the level has gone by. The generator puts no water where lava is (`VOLCANOES.md` §5.2
+and §5.3), so D5 stands. The level moves without an edit, and that asks no cell
+(section 13). Test, in whichever lands second of step S5 and that design's level:
+`water_runs_over_lava_and_never_into_it` (a source beside a full pipe, and one over a
+stream; seen red with `holds` left out of the code).
+
 ```
 water(c)        c >= 2
 standing(c)     Source, Still or River(_)
 pinned(c)       Still or River(_)
 source_like(c)  Source or Still            // what the two-source rule counts
 feed(c)         0 for Source, Still, Falling;  f for River(f);  d for Flowing(d)
-gen(p)          the code the generator alone gives at p
+gen(p)          the code the generator alone gives at p: the class of generated_water(p) (D4), else Solid or Open
 ```
 
 ### 4.2 The rule, in two functions
@@ -484,8 +506,8 @@ for the levels). So
     steps <= S' + 9 * L + 1
     ticks <= FLUID_TICK * steps + ceil(moving cells asked / FLUID_BUDGET)
 
-Inside one fluid region `L` is at most 272 (17 chunks of 16), so a disturbance that
-stays in the region settles within `S' + 2,449` steps, plus the ticks its cells wait
+Inside one fluid region `L` is at most 336 (21 chunks of 16), so a disturbance that
+stays in the region settles within `S' + 3,025` steps, plus the ticks its cells wait
 for the budget. Measured (the classic prototype,
 rerun): worst 52 steps (13 s) for a lake let down a staircase slope, worst 36 over
 1,000 random volumes; the tighter `S' + 8 * (H + 1)` was asserted on every disturbance
@@ -528,7 +550,7 @@ pub const FLUID_BUDGET: usize = 256;     // moving cells asked per tick, at most
 pub const STANDING_CAP: usize = 4096;    // standing cells asked per tick; a guard, not a budget
 pub const PARK_CAP: usize = 4096;        // entries moved to or from `parked` per tick
 pub const FLUID_RADIUS_H: i32 = 12;      // chunks round a player, x and z
-pub const FLUID_RADIUS_V: i32 = 8;       // chunks round a player, y
+pub const FLUID_RADIUS_V: i32 = 10;      // chunks round a player, y
 pub const HEAL_STILL: u8 = 2;
 pub const HEAL_RIVER: u8 = 1;
 pub const REACH: [u8; 17] = [6, 6, 6, 6, 6, 5, 5, 4, 4, 3, 2, 2, 1, 1, 0, 0, 0];  // by fill16; [0] unused
@@ -637,7 +659,13 @@ pub struct Window<'a> { origin: ChunkCoord, chunks: [Option<&'a FluidChunk>; 27]
 ```
 
 - A chunk's codes are built once from `World::chunk_at` (the overlay applied),
-  `World::unedited_chunk` and the 256 column records (`flow`, `fill16`).
+  `World::unedited_chunk` and, for the class of its generated water,
+  `WorldGen::generated_water`: the 256 column records above the beds (`flow`,
+  `fill16`), the cave's pieces below them.
+- The byte is the code without the lava. A window over a chunk within reach of a
+  volcano's pipe asks `holds` first, once the tick's level is known
+  (`World::lava_near`); a chunk more than 500 blocks from every pipe's axis asks
+  nothing. So the cache needs no entry dropped when the level moves.
 - **One owner.** The cache is the server's, and the server alone keeps it right, in one
   place: from what `World::edit` and `World::edit_fluid` return. `crates/world` cannot
   see it (Rule 3) and does not try. Every other writer (`set_block`, `load_chunk_edits`,
@@ -676,15 +704,17 @@ pub struct Window<'a> { origin: ChunkCoord, chunks: [Option<&'a FluidChunk>; 27]
 
 - **Saved.** Moving cells are blocks in the overlay, written with their chunks.
   `level.ron` gains `fluid_ready`, `fluid_standing: Vec<(u64, [i32; 3])>` and
-  `fluid_parked: Vec<(bool, [i32; 3])>`, sorted. `FORMAT_VERSION` 6 to 7 (repository:
-  `crates/sim/src/save.rs:52`); older saves load with all three empty.
+  `fluid_parked: Vec<(bool, [i32; 3])>`, sorted. `FORMAT_VERSION` goes up by one, to the
+  next free number on the day the pull request goes on (`PHASE3_ARCHITECTURE.md`
+  §12.27.4; repository: `crates/sim/src/save.rs:52`); older saves load with all three
+  empty.
 - **Hashed.** `WorldHash` folds the three sets, whole, in order. Not "the entries
   inside the hash region" (#346 decision 6): that region is the furnaces' radius and
   the fluid region is larger. The gate's replay also compares chunk contents over the
   fluid region, or water outside the furnaces' radius is not checked at all.
 - **Sent.** `Effect::Edits` batches, 15 bytes a chunk and 4 a cell (D21), to every
   client that perceives the chunk, as any edit. The fluid region's height is the
-  view's (`FLUID_RADIUS_V == VIEW_VERTICAL`, asserted at compile time beside the two
+  view's (`FLUID_RADIUS_V == VIEW_VERTICAL`, 10 chunks, asserted at compile time beside the two
   assertions `view.rs:108-115` already holds), so no water moves where a client near
   it is not told.
 - **Shards (Rule 8).** A shard carries the queue entries of its chunks, and its install
@@ -731,15 +761,18 @@ All run in the classic prototype unless marked.
   column lands, spreads up to 7 toward the nearest drop, falls again (measured: six
   breaches, 52 flowing and 63 falling cells, each settled within 23 steps). The sea
   loses nothing.
-- **Waterfalls.** Generated: D8, after step G0. A player's: any water led over an edge.
-  The same cells.
+- **Waterfalls.** Generated: D8, after step G0, where `MOUNTAINS.md` ("Where a river
+  falls") puts them. A player's: any water led over an edge. The same cells.
 - **Lakes** are not in the blocks on main; they come with #575 and #577. Everything
   said of a lake here is said of the rule on the prototype's lake, and the tests that
   need a real one (T1's lake shores, T13, T24's trench from a lake) are ordered after
   #575.
 - **Underground rivers and flooded caves** are generated water like any other: pinned,
   at rest if the generator seals or floods what faces them (test T1 names the place if
-  it does not).
+  it does not). Their class and their direction come from `WorldGen::generated_water`,
+  which below a column's bed answers with the cave's water (`CAVES.md` §4.7): a pool
+  and a drowned cave are `Still`, a stream is a `River` with its own direction. Nothing
+  here assumes one body of water in a column, or that water sees the sky.
 
 ### 6.8 What the light can count on
 
@@ -766,7 +799,7 @@ While water is on the move it holds in some places and not in others:
 | **a falling column draining in the open** | **falls one block every step, for as many steps as the fall is high** | the one chunk holding the front and its neighbours are asked 4 times a second while it drains: at the light's own 0.25 ms a chunk, at most 27 x 0.25 ms x 4 = 27 ms a second per fall, for `H / 4` seconds (estimated from the light design's number) |
 | a hole in the sea healing, a dam's cells healing | moves once per column | as a sheet |
 | a river's sloping top, a tapering edge | never: sixteenths are drawn, the row does not change | nothing |
-| a generated fall | part of the generated world: the lower column's water top is the lip's row (`fall_top`, R3), not the pool's | the light's `land_top` must read `fall_top` where it is set; no cost per frame |
+| a generated fall | part of the generated world: the lower column's water top is the lip's row (`fall_top`, R3; where falls lie: `MOUNTAINS.md`, "Where a river falls"), not the pool's | the light's `land_top` must read `fall_top` where it is set; no cost per frame |
 | water parked outside the fluid region | does not move | nothing |
 
 What the rule does not do: no cell dries up and comes back again and again. A cell
@@ -778,7 +811,7 @@ fluid budget bounds it at 256 moving cells asked a tick (the light design assume
 
 Two numbers for the light's own budget: a large flood changed 773 cells a step
 (measured, the 792-block lake over open terraces, nearly all of them column tops), and
-all of it lies within 192 blocks across and 128 up and down of a player.
+all of it lies within 192 blocks across and 160 up and down of a player.
 
 One thing the light must not assume: that a chunk is touched once per fluid step. A
 step's cells are spread over its 15 ticks (D20), so a chunk under a wide front gets a
@@ -807,20 +840,35 @@ there, and `crates/world` depends on it, not the other way round):
 ```rust
 // crates/voxel/src/water.rs
 pub struct WaterCell { pub level16: u8 /* 1..=16 */, pub flow: u8 /* 0..=9 */, pub speed: u8 /* 0..=3 */ }
+pub struct GenWater { pub top: i32, pub fill16: u8, pub flow: u8 /* 0..=8 */, pub rapid: u8 /* 0..=3 */ }
 pub trait WaterView {
     fn block(&self, p: [i32; 3]) -> BlockId;
-    /// The column record's water fields where the cell is untouched generated water.
-    fn column(&self, x: i32, z: i32) -> Option<ColumnWater>;   // water_top, fill16, flow, rapid
+    /// What the generator has in the cell, where it is untouched generated water:
+    /// `WorldGen::generated_water`.
+    fn generated(&self, p: [i32; 3]) -> Option<GenWater>;
 }
 pub fn cell(view: &impl WaterView, p: [i32; 3]) -> Option<WaterCell>;
 pub fn surface_at(view: &impl WaterView, p: [i32; 3], fx: u8, fz: u8) -> Option<i32>;  // absolute sixteenths
 ```
 
+**One function says what generated water stands in a cell**:
+`WorldGen::generated_water(x, y, z) -> Option<GenWater>`, in `crates/world`. Above the
+column's bed it answers from the column record (`water_top`, `fill16`, `flow`, and
+`rapid` of R4), for every cell from the bed up to the water's top. Below the bed it
+answers from the cave there (`CAVES.md` §4.7 and §8.2): a pool in a bowl and a drowned
+cave with their own `top` and `flow` 0, a stream on the river storey with its own
+`top`, `fill16` and direction, `rapid` 0. The rule's class of a cell (D4, `gen`), the
+mesher's level and flow, and the eye, the breath and the walk (step L5) all read this
+one answer, so a lake under dry ground, or a stream under a river, is no special case
+anywhere. The column record's `water_top`, `fill16` and `flow` stay the surface
+water's. A chunk's job has both halves at hand: its 256 column records, and the cave's
+pieces in its scratch.
+
 | water | `level16` | `flow` | `speed` |
 |---|---|---|---|
 | any cell with water above it | 16 | as below | as below |
 | generated still water, top cell | 14 | 0 | 0 |
-| generated river, top cell | `fill16` | the column's `flow`, 1 to 8 | by `rapid`: 0, 1, 2, 2 |
+| generated river or cave stream, top cell | `fill16` | its `flow`, 1 to 8: the column's above the bed, the stream's own below it | by `rapid`: 0, 1, 2, 2 |
 | a source (an edit) | 14 | 0 | 0 |
 | `Flowing(1..=7)` | 12, 10, 9, 7, 5, 4, 2 | the compass direction of the sum below; 0 if it is zero | 0 |
 | `Falling` | 16 | 9 | 3 |
@@ -861,7 +909,8 @@ What the generator must change in the column record, each with a test:
   water is the higher of its own level and the still water's drawn one; today a line
   ending at the sea's level gives `fill16 = 1` in the sea's own block, 13 sixteenths
   under the sea it runs into.
-- **R3. A fall is cells:** D8, after step G0 gives the river line its falls. The column record gains the lip's row and level
+- **R3. A fall is cells:** D8, after step G0 gives the river line its falls (which record holds one, on which map level, and how
+  often: `MOUNTAINS.md`, "Where a river falls"). The column record gains the lip's row and level
   (`fall_top: Option<i32>`, `fall_lip: u8`), and
   `no_generated_water_faces_air_below_its_top` is told that a curtain's cells face the
   air.
@@ -1004,7 +1053,7 @@ the shore's own alpha, before foam.
 
 | distance | what draws it | what the player sees |
 |---|---|---|
-| 2 to 160 (128 up and down) | falling cells, foam 2, scrolling down at 4 blocks a second | a pale streaked sheet, the rock behind showing through, a white foot drifting out over the pool |
+| 2 to 160 (144 up and down) | falling cells, foam 2, scrolling down at 4 blocks a second | a pale streaked sheet, the rock behind showing through, a white foot drifting out over the pool |
 | 160 to 1,024 | levels 1 to 3: the riser between two wet coarse columns at a recorded fall, with `push` and foam 2 | the same pale band over the rock |
 | past 1,024 | the far terrain's wall between two wet quads (already a water face: `crates/world/src/far.rs:1326-1345`), foam 2 at a recorded fall; tops at their `fill16` | a pale band, still |
 | a river too narrow for the cell | the cell's rock riser tinted toward foam by `fall_share`, the river's width over the cell's | a faint pale streak on the cliff |
@@ -1087,8 +1136,8 @@ labelled so; the engine's own price is measured in the step named.
 | An edit near water | 175 + 9 cells scheduled; the codes of up to 8 chunks built if not cached | arithmetic; the build **not measured**, S5 |
 | Cache build | one `chunk_at`, one `unedited_chunk`, 256 column records a chunk | **not measured**; S5's bench row "cache builds a tick, worst", with a limit |
 | Settle, worst seen | 52 steps (13 s) without a budget | measured, a lake down a staircase slope |
-| Settle, bound | `S' + 9 L + 1` steps and `ceil(asked / 256)` ticks more, `L <= 272` in one region | section 5 |
-| Fluid region | 25 x 25 x 17 = 10,625 chunks | arithmetic; the cost is the moving front, not the region |
+| Settle, bound | `S' + 9 L + 1` steps and `ceil(asked / 256)` ticks more, `L <= 336` in one region | section 5 |
+| Fluid region | 25 x 25 x 21 = 13,125 chunks | arithmetic; the cost is the moving front, not the region |
 | Cache | 12 KB a chunk | arithmetic; the cap sized in S5 |
 | Sent per changed cell | 4 bytes in a batch, 15 as an `Effect::Edit` | proposed; repository: `wire.rs:409-413` |
 | Sent, large flood | 773 cells a step: 3.1 kB a step, 12 kB/s, to each client that perceives it | measured cells (118,328 over 153 steps), arithmetic bytes |
@@ -1190,7 +1239,7 @@ be built at the same time on another machine.
 
 | step | what | depends on | with |
 |---|---|---|---|
-| G0 | the generator makes falls; a census | nothing here (#354 decision 5, #353's drops) | everything but L6, L7 |
+| G0 | the generator makes falls; a census | nothing here: `MOUNTAINS.md`, "Where a river falls" | everything but L6, L7 |
 | S1 | the nine block ids | nothing | L1, L3, S3, G0 |
 | S2 | the rule module | S1 | L1 to L5, S3, G0 |
 | S3 | the overlay: clear and remove; the copy measured on a client; backfill by region; `Effect::Edits` | nothing | S1, S2, L1 to L5, G0 |
@@ -1243,11 +1292,13 @@ Three notes on this order.
 
 # 10.2 The steps
 
-**G0. The generator makes falls** (#354 decision 5, with #353's `Drop` records).
+**G0. The generator makes falls** (#354 decision 5).
 `crates/world/src/worldgen/hydro/`, `river_ground.rs`, `places.rs`. Where a river's
 line crosses a drop, its level falls by a whole number of blocks at one point instead
 of over a slope, so neighbouring columns stand two rows or more apart. It is not this
-design's to say where falls lie; it is this design's to say that nothing about falls
+design's to say where falls lie: `MOUNTAINS.md` says it, in its section "Where a river
+falls" (which record holds a fall, on which map level it is made, and how often one
+comes), and G0 builds that. It is this design's to say that nothing about falls
 can be built or judged before it, and what it must hand over: a `places.rs` entry for a
 fall of each river width, and a census in its pull request (falls per kilometre of
 river, by height and by river width, on three seeds; rapids by class). Until L6, a fall
@@ -1282,7 +1333,7 @@ backfill of 100,000 entries in another region costs nothing; a `BENCHMARKS.md` r
 `hash.rs`, `crates/server/src/lib.rs` (every edit path moved onto `World::edit`):
 `World` holds the `FluidQueue` behind an `Arc`; `impl FluidView for World` (the slow
 path, for tests); `World::edit` and `edit_fluid`, each returning the change; the three
-saved vectors and `FORMAT_VERSION` 7; the whole queue in the hash. Tests T19, T20, and
+saved vectors and the next free `FORMAT_VERSION` (6.6); the whole queue in the hash. Tests T19, T20, and
 T41's first.
 *The player sees:* nothing yet (nothing steps the queue).
 
@@ -1358,7 +1409,7 @@ wading in a river.
 **L6. Generated falls are cells, and the coarse wall.** After G0.
 `crates/world/src/worldgen/mod.rs` (`level0` and `block_of` give the curtain from
 `beside(x, z)`, which already holds the four neighbours' grounds;
-`WorldGen::fluid_code_at`), `river_ground.rs`, `crates/world/src/morph.rs` (fall
+`WorldGen::generated_water`, whose class is a cell's code, D4), `river_ground.rs`, `crates/world/src/morph.rs` (fall
 columns swap, 7.2), `crates/voxel/src/voxel.rs` (foot and lip foam, falling sides),
 `aniso.rs` (the wall between wet columns at a recorded fall, `push`), `water.wgsl`.
 Tests T1, T31, T34's R3 (with a fall of two upstream neighbours and a cascade of three
@@ -1440,7 +1491,7 @@ river, and pours a spring wherever he likes; it spreads, falls and drains
 by the same rules as all water.
 
 Not in these steps, and named so nobody thinks it forgotten: a player's water beyond
-level 0 (D19); currents that push; lava; a lake's level that can be lowered;
+level 0 (D19); currents that push; lava as a fluid (to water it is rock, 4.1); a lake's level that can be lowered;
 lakes in the blocks (#575, #577), on which T1's lake shores, T13 and T24's lake part
 wait.
 
@@ -1537,13 +1588,13 @@ variants named so that they can be drawn side by side, are in 12.1.
 | 9 | How far a trench from a river runs | From the top layer, by how full the top block is: 1 to 7 blocks. Two trenches five blocks apart on one brook can run 7 and 2, by a number he cannot see. Where the river is two deep, a trench one layer down runs 7 | always 7, with the trench's water drawn no higher than the brook's (section 15, W3: to be drawn beside this once L8 exists); always 7 as it is (water standing higher in the trench than in the brook) | `REACH` |
 | 10 | Does a trench from water fill with still water? | From a river, never. From the sea or a lake, a straight trench is a stream 7 long; a dug corner of the shore fills, and a bay grows from it. As the classic game: the player makes still water with two sources from his bucket | a dug cell beside one source becomes a source (a trench of any shape fills; a mine that breaks into water could not be drained again) | `source_like` and the count of 2 in `standing_next` |
 | 11 | How fast water runs | One block per 0.25 s, sideways and falling. A very large flood runs slower: beyond 3,840 cells on the move in a quarter second, the rest wait their turn | 0.1 s (livelier, 2.5 times the work a second); slower. A larger budget (smoother floods, more of the frame) | `FLUID_TICK`, `FLUID_BUDGET` |
-| 12 | How far from a player water keeps running | 192 blocks across and 128 up and down: a little more than where flowing water is drawn. Beyond, it waits and goes on when someone comes | 64 blocks (a 40-block fall hangs in mid-air); everywhere (no bottom to the world) | `FLUID_RADIUS_H`, `FLUID_RADIUS_V` |
-| 13 | Water poured off a cliff higher than 128 blocks | The column stops 128 below him, where his near view ends, and goes on when he climbs down | a taller region (the client is told of 8 chunks up and down; both would have to grow) | `FLUID_RADIUS_V` with `VIEW_VERTICAL` |
+| 12 | How far from a player water keeps running | 192 blocks across and 160 up and down: a little more than where flowing water is drawn. Beyond, it waits and goes on when someone comes | 64 blocks (a 40-block fall hangs in mid-air); everywhere (no bottom to the world) | `FLUID_RADIUS_H`, `FLUID_RADIUS_V` |
+| 13 | Water poured off a cliff higher than 160 blocks | The column stops 160 below him, just past where his near view ends, and goes on when he climbs down | a taller region (the client is told of 10 chunks up and down; both would have to grow) | `FLUID_RADIUS_V` with `VIEW_VERTICAL` |
 | 14 | A generated waterfall | Has its sheet of falling water from the start, the same cells a player's fall has (after the generator makes falls at all, step G0) | a bare wall of water that grows a sheet when first touched | D8, `worldgen/mod.rs` |
 | 15 | A source or a fall over a lake | The water ends at the lake's surface; no ring of flowing water on it | the ring (it would also spread every river's upper stretch over its lower one) | "no film" in `moving_next` |
 | 16 | Water that is no longer sent somewhere | Withdraws: dig a pit beside a stream and its other arms dry up. In the classic game they would stay | push-and-keep (the result depends on the order of updates) | D2 |
 | 17 | A hole dug beside a lake | Gets a sloping flow, not a level pool (row 10) | a dug cell beside a source becomes a source | one line in `standing_next`, left out |
-| 18 | A player's water from far | Seen to 160 blocks across and 128 up and down, as anything a player builds; a generated fall is seen as far as its river | edits carried into the far terrain (a design of its own) | D19 |
+| 18 | A player's water from far | Seen to 160 blocks across and 144 up and down, as anything a player builds; a generated fall is seen as far as its river | edits carried into the far terrain (a design of its own) | D19 |
 | 19 | Walking in flowing water | A film under half a block deep is walked through like wet ground; from half a block it slows and you can swim | any water slows and floats you, as in the classic game (a film 2 sixteenths high would lift a player a block above it) | `WADE_DEPTH_16THS` |
 | 20 | Breath in a river and inside a fall | By the drawn surface: head above the water you see, you breathe. Inside a fall's sheet you are under water | by the cell, as today (drowning with the head out of a shallow river) | `surface_at`, read by `crates/sim` |
 | 21 | Does falling into moving water break a fall? | Yes, where it is at least a block deep, standing or moving | only standing water; any water however thin, as in the classic game | the same depth test as today, on `surface_at` |
@@ -1551,7 +1602,7 @@ variants named so that they can be drawn side by side, are in 12.1.
 | 23 | Mist, splashes, sound | None | drops thrown up at a fall's foot (needs a particle system, which the engine does not have: its own block) | not built |
 | 24 | Does water push the player, items, boats? | Not yet; the direction it would push is fixed now (7.1) | a push in this block | `water::cell` |
 | 25 | What does water wash away? | Nothing: it enters air only | plants and torches broken and dropped, as in the classic game, when such blocks exist | `Open` in the cell codes |
-| 26 | Water over a shaft without a bottom | Falls to 128 blocks below a player, waits, and goes on when he follows | a depth cap (a tall cliff's fall would hang in the air) | `FLUID_RADIUS_V` |
+| 26 | Water over a shaft without a bottom | Falls to 160 blocks below a player, waits, and goes on when he follows | a depth cap (a tall cliff's fall would hang in the air) | `FLUID_RADIUS_V` |
 | 27 | An old world after falls are built | It does not load into the new generator: the old world is moved aside and a fresh one starts, as at every change of the generator | keeping old worlds across generator versions (not this design's; already his choice) | `WORLDGEN_VERSION` |
 
 ### 12.1 Looks, with their variants
@@ -1601,6 +1652,12 @@ judged after step G0's census, on falls that exist.
   the test. The reach table was run in a copy of the prototype with the table as a
   switch (one line in `river_code`), not in the prototype as kept. The step-up heal is
   specified from the first critic's failing case and has not been run.
+- **Water beside a volcano's lava is not asked when the level moves.** The lava's level
+  rises and falls with the tick and makes no edit, and the rule asks a cell only after
+  an edit beside it. So water a player poured into a crater keeps the shape it had while
+  the lava under it sinks away, until something beside it changes. What asks those
+  cells (the level's own passing, at most a layer in 60 ticks) is not designed here,
+  nor in `VOLCANOES.md` (its §11).
 - T1 on the engine's real rivers runs first in step L6, and there is no generated fall
   or lake in the blocks to run it on today.
 - The shard seam (S7) is specified from the repository's pattern for items; nothing of
@@ -1619,7 +1676,7 @@ judged after step G0's census, on falls that exist.
 | 4 | A river top's reach: `min(6, (16 - fill16) / 2)` against a table from the drawn heights | the table, capped at 6 | arithmetic over all 16 fills against "never higher beside the brook"; the cap from `river_ground.rs` and the count that 85% of river columns are one block deep. Run in a copy of the classic prototype with the table as a switch: at rest, the same bytes in every order, a trench from a top block of 6 gives levels 6 and 7. The prototype as kept still holds the formula |
 | 5 | Does a full river cell count for the two-source rule? | Never | the classic prototype rerun: 21 sources made on one river when they count; the design that counted them relied on the blind rule of point 3 |
 | 6 | Where water runs: a region round players with parked cells, against everywhere with parking at unloaded chunks | the region | the repository: nothing enters `Unloaded` (`chunk_state.rs`), the server has no loaded-chunk grid, the world has no bottom |
-| 7 | The region's radius: 8 chunks, against 4 chunks and 64 blocks below | 12 chunks across, 8 up and down | the repository: what level 0 can draw (`node.rs:258-330`, the squash of 2 in `streaming.rs:47`) and what a client is told of (`view.rs:95`). The first draft's 10 on every axis was neither |
+| 7 | The region's radius: 8 chunks, against 4 chunks and 64 blocks below | 12 chunks across, 10 up and down | the repository: what level 0 can draw (`node.rs:258-330`, the squash of 2 in `streaming.rs:47`: 10 or 11 chunks across, 9 up and down) and what a client is told of (`VIEW_VERTICAL`, 10). The first draft's 10 on every axis was neither |
 | 8 | A player's fall from far: at every distance, level 0 only, or "where a coarse cell picks its column" | level 0 only | the repository: `coarse_nodes_do_not_reflect_edits`; no coarse cell picks an edit |
 | 9 | The corner rule: by rows, by rows with a taper, by joined absolute heights | absolute heights cut into runs round each corner, with the taper on a solid floor | the three rules written out over a river's block boundary, a lip and a shore; then the second critic's case (tops at 0, 16, 16, 32 round one corner) showed "joined to this cell" gives one corner three heights, and the rule became a function of the corner |
 | 10 | Which way water runs: three functions with three signatures, two of them in a crate the mesher cannot reach | one, `water::cell` in `crates/voxel`, 0 to 9 | the crates' manifests: `crates/world` depends on `crates/voxel` |
