@@ -1,0 +1,11 @@
+// Tier 4.
+Recipe(
+    name:    "cubara:steel_pick",
+    pattern: [
+        "MMM",
+        " S ",
+        " S ",
+    ],
+    key: { 'M': "cubara:steel_ingot", 'S': "cubara:stick" },
+    output: (item: "cubara:steel_pick", count: 1),
+)

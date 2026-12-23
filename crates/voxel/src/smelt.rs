@@ -15,6 +15,29 @@ use serde::Deserialize;
 
 use crate::item::{ItemId, ItemRegistry};
 use crate::recipe::RecipeOutputDef;
+use crate::registry::Interact;
+
+/// Which furnace a smelting recipe is for (`docs/ORES_AND_TOOLS.md` §6). A
+/// recipe that says nothing is for the furnace, so every older file stands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
+pub enum Station {
+    #[default]
+    Furnace,
+    BlastFurnace,
+}
+
+impl Station {
+    /// The station a block with this `interact` is, if it is one. Asked of the
+    /// block at a furnace's position, so a placed block decides what its entity
+    /// smelts.
+    pub fn of(interact: Interact) -> Option<Station> {
+        match interact {
+            Interact::Furnace => Some(Station::Furnace),
+            Interact::BlastFurnace => Some(Station::BlastFurnace),
+            _ => None,
+        }
+    }
+}
 
 /// One smelting recipe, as authored.
 #[derive(Debug, Clone, Deserialize)]
@@ -26,6 +49,9 @@ pub struct SmeltRecipeDef {
     pub output: RecipeOutputDef,
     /// How many ticks one item takes to smelt.
     pub ticks: u32,
+    /// Which furnace makes it. Absent: the furnace.
+    #[serde(default)]
+    pub at: Station,
 }
 
 /// A smelting recipe, resolved to ids.
@@ -55,8 +81,8 @@ pub enum SmeltError {
         item: String,
         file: PathBuf,
     },
-    /// Two recipes consuming the same input: which one wins would depend on
-    /// file order, and file order is platform-defined.
+    /// Two recipes consuming the same input in the same furnace: which one wins
+    /// would depend on file order, and file order is platform-defined.
     DuplicateInput {
         input: String,
         first: PathBuf,
@@ -105,7 +131,7 @@ impl std::error::Error for SmeltError {}
 /// what is in the input slot, is there anything to make?*
 #[derive(Debug, Default)]
 pub struct SmeltBook {
-    by_input: HashMap<ItemId, SmeltRecipe>,
+    by_input: HashMap<(Station, ItemId), SmeltRecipe>,
 }
 
 impl SmeltBook {
@@ -141,8 +167,8 @@ impl SmeltBook {
         defs: Vec<(PathBuf, SmeltRecipeDef)>,
         items: &ItemRegistry,
     ) -> Result<Self, SmeltError> {
-        let mut by_input: HashMap<ItemId, SmeltRecipe> = HashMap::new();
-        let mut files: HashMap<ItemId, PathBuf> = HashMap::new();
+        let mut by_input: HashMap<(Station, ItemId), SmeltRecipe> = HashMap::new();
+        let mut files: HashMap<(Station, ItemId), PathBuf> = HashMap::new();
 
         for (file, def) in defs {
             if def.ticks == 0 {
@@ -160,16 +186,16 @@ impl SmeltBook {
             };
             let input = resolve(&def.input)?;
             let output = resolve(&def.output.item)?;
-            if let Some(first) = files.get(&input) {
+            if let Some(first) = files.get(&(def.at, input)) {
                 return Err(SmeltError::DuplicateInput {
                     input: def.input,
                     first: first.clone(),
                     second: file,
                 });
             }
-            files.insert(input, file);
+            files.insert((def.at, input), file);
             by_input.insert(
-                input,
+                (def.at, input),
                 SmeltRecipe {
                     input,
                     output,
@@ -181,9 +207,11 @@ impl SmeltBook {
         Ok(Self { by_input })
     }
 
-    /// The recipe consuming `input`, if any.
-    pub fn for_input(&self, input: ItemId) -> Option<SmeltRecipe> {
-        self.by_input.get(&input).copied()
+    /// The recipe consuming `input` in the furnace `at`, if any. The two
+    /// furnaces do not share a book: a block of iron is nothing to the one and
+    /// steel to the other.
+    pub fn for_input(&self, at: Station, input: ItemId) -> Option<SmeltRecipe> {
+        self.by_input.get(&(at, input)).copied()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -206,6 +234,7 @@ mod tests {
                     durability: None,
                     tier: 0,
                     speed: None,
+                    tool: None,
                     burn_ticks: None,
                     rarity: Rarity::Common,
                 },
@@ -230,6 +259,7 @@ mod tests {
                     count: 1,
                 },
                 ticks,
+                at: Station::Furnace,
             },
         )
     }
@@ -248,12 +278,12 @@ mod tests {
         )
         .expect("valid");
         let r = book
-            .for_input(items.id_of("cubara:raw_iron").unwrap())
+            .for_input(Station::Furnace, items.id_of("cubara:raw_iron").unwrap())
             .expect("found");
         assert_eq!(r.output, items.id_of("cubara:iron_ingot").unwrap());
         assert_eq!(r.ticks, 200);
         assert!(book
-            .for_input(items.id_of("cubara:oak_log").unwrap())
+            .for_input(Station::Furnace, items.id_of("cubara:oak_log").unwrap())
             .is_none());
     }
 
@@ -311,7 +341,66 @@ mod tests {
         let items = ItemRegistry::load(&root.join("assets/items")).expect("assets/items");
         let book = SmeltBook::load(&root.join("assets/smelting"), &items).expect("assets/smelting");
         let raw = items.id_of("cubara:raw_iron").expect("raw iron exists");
-        let r = book.for_input(raw).expect("raw iron smelts");
+        let r = book
+            .for_input(Station::Furnace, raw)
+            .expect("raw iron smelts");
         assert_eq!(items.name_of(r.output), Some("cubara:iron_ingot"));
+        // The blast furnace melts it in half the time.
+        let blast = book
+            .for_input(Station::BlastFurnace, raw)
+            .expect("raw iron melts in the blast furnace");
+        assert_eq!((r.ticks, blast.ticks), (200, 100));
+    }
+
+    #[test]
+    fn iron_becomes_steel_only_in_the_blast_furnace() {
+        // One book for both would make a block of iron steel in the plain
+        // furnace, and cobble stone in the blast furnace.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let items = ItemRegistry::load(&root.join("assets/items")).expect("assets/items");
+        let book = SmeltBook::load(&root.join("assets/smelting"), &items).expect("assets/smelting");
+        let id = |n: &str| items.id_of(n).unwrap_or_else(|| panic!("no item {n}"));
+        let block = id("cubara:iron_block");
+        assert!(book.for_input(Station::Furnace, block).is_none());
+        let steel = book
+            .for_input(Station::BlastFurnace, block)
+            .expect("a block of iron becomes steel");
+        assert_eq!(steel.output, id("cubara:steel_ingot"));
+        assert_eq!((steel.count, steel.ticks), (1, 1600));
+
+        let cobble = id("cubara:cobble");
+        assert_eq!(
+            book.for_input(Station::Furnace, cobble).map(|r| r.output),
+            Some(id("cubara:stone"))
+        );
+        assert!(
+            book.for_input(Station::BlastFurnace, cobble).is_none(),
+            "nothing but metal goes in the blast furnace"
+        );
+    }
+
+    #[test]
+    fn one_input_may_have_a_recipe_in_each_furnace_but_not_two_in_one() {
+        let items = items();
+        let mut blast = def("b", "cubara:raw_iron", "cubara:iron_ingot", 100);
+        blast.1.at = Station::BlastFurnace;
+        let both = SmeltBook::from_defs(
+            vec![
+                def("a", "cubara:raw_iron", "cubara:iron_ingot", 200),
+                blast.clone(),
+            ],
+            &items,
+        )
+        .expect("one in each furnace is fine");
+        let raw = items.id_of("cubara:raw_iron").unwrap();
+        assert_eq!(both.for_input(Station::Furnace, raw).unwrap().ticks, 200);
+        assert_eq!(
+            both.for_input(Station::BlastFurnace, raw).unwrap().ticks,
+            100
+        );
+        assert!(matches!(
+            SmeltBook::from_defs(vec![blast.clone(), blast], &items),
+            Err(SmeltError::DuplicateInput { .. })
+        ));
     }
 }

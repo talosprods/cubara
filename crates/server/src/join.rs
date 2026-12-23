@@ -113,6 +113,7 @@ mod tests {
                             durability: None,
                             tier: 0,
                             speed: None,
+                            tool: None,
                             burn_ticks: None,
                             rarity: Rarity::Common,
                         },
@@ -139,6 +140,7 @@ mod tests {
                             drops: DropRule::SameName,
                             requires_tier: 0,
                             hardness: Some(1),
+                            tool: None,
                             interact: Interact::None,
                         },
                     )

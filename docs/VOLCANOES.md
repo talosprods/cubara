@@ -87,10 +87,10 @@ land they stand in. The notch is the way in on foot, and from that side one sees
 | | |
 |---|---|
 | Rivers | None that drains 30 km² or more (§12.21's `A_SIDE`) comes in from outside: such a place is refused. A smaller brook ends at the foot. A column the cone raises holds no river water, by the canyons' rule (`lifted_at`) |
-| Lakes, basins | None under the cone: refused |
+| Lakes, basins | A closed basin under the cone refuses the place: the canyons' own test of map level 1 (`canyon::basin_free`, its half for basins; the sea has the row below). A lake refuses nothing: the cone wins, and a lake whose pan comes within 1.3 R of the middle holds no water and is a flat dry pan (`LAND.md` §5.5) |
 | Canyons | A place whose 1.3 R touches a canyon's box is refused. The canyons are asked for also while they are off in the game, so a volcano does not move the day they go on |
 | Sea | Allowed, if the crater's floor comes 200 or more above it. Raised columns above sea level hold no water, below it they do |
-| Caves | None in the cone's own rock: round pits (#535) would make it a sponge |
+| Caves | None in the cone's own rock and none in the neck: the cracks refuse all rock above the old land and the neck (`CAVES.md` §4.9). The pipe itself is a piece of the caves' one rule for a hollow (§5.2) |
 | The far view's hole (#385) | Needs less than 1,024 up within 1,152 blocks. The steepest cone rises about 770, with ribs 810 [C]. The property test is run on volcanoes as well |
 
 ## 4. The place
@@ -104,11 +104,14 @@ Cells of 64 km, those of the canyons (`canyon::CELL`). For a cell: with chance `
 
 1. `Hv = 700 + 800 * lo01(hash)`, `R = Hv / (0.33 + 0.05 * hi01(hash))`.
 2. The candidates are the nodes of map level 1 (one per 2,048 blocks) at least four from the cell's edge. So a volcano lies whole in its cell (at most 7,500 blocks
-   from the centre to the end of the function against 8,192 [C]), a column asks one cell, and the start of the world, a corner of cells, never lies on one.
+   from the centre to the end of the function against 8,192 [C]), a column asks one cell.
 3. Score: `lo01(hash of the node) + 1.5 * foot * (0.3 + 0.7 * age)`, with `foot = min(m / 0.15, 1) * (1 - fade(0.35, 0.70, m))`, `m` and `age` from
    `RangeSteepness::range_and_age`.
-4. In order of score, the first that passes: `h0 + 0.85 Hv >= 200`; from 1.3 R to 2 R the cone is under the land; no sink, lake or basin inside; the upper half
-   stands free of the land; the rows on rivers and canyons of §3.3. None passes: no volcano.
+4. In order of score, the first that passes: `h0 + 0.85 Hv >= 200`; from 1.3 R to 2 R the cone is under the land; no closed basin inside (`canyon::basin_free`'s test
+   for basins, §3.3; a lake does not refuse); the upper half stands free of the land; the rows on rivers and canyons of §3.3. None passes: no volcano.
+
+**The start of the world never lies on one.** A world starts on the nearest gentle temperate land round the origin, which may lie tens of kilometres out, not at the origin itself. That one
+search (`SEASONS.md` §11.1) refuses every column within 1.3 R of a cone's middle, so nobody wakes on bare basalt or beside a stream of lava.
 
 ### 4.2 What that gives
 
@@ -118,8 +121,8 @@ Cells of 64 km, those of the canyons (`canyon::CELL`). For a cell: with chance `
 | Of the places on land, those in or beside a range | 67% [M] |
 | **Volcanoes per 64 x 64 km cell of land**, at chance 0.5 | **0.57** (canyons: about 1.3 [R] §12.21) |
 | In cells that are mostly sea | 0.25 a cell: volcanic islands [M] |
-| Nearest one to the start of the world | half of the worlds within 28 km, nine in ten within 56 km; one in ten within 18 km [M]. **An hour and a half on foot** [C] |
-| Nearest a foot can come to the start | 10 km in these eight worlds [M]; 4 km by the rule [C] |
+| Nearest one to the origin, round which the start is searched | half of the worlds within 28 km, nine in ten within 56 km; one in ten within 18 km [M]. **An hour and a half on foot** [C] |
+| Nearest a foot can come to the origin | 10 km in these eight worlds [M]; 4 km by the rule [C]. The start itself may lie at a foot, never within 1.3 R of a middle (§4.1) |
 | Cost of deciding a cell | 0.45 to 0.69 ms on one thread, once map level 1 is there [M]; about 20 ms where the canyons of the cell still have to be decided [M], as today |
 
 He called them rare, and an hour and a half is rare on foot. But the far terrain reaches 262 km ([R] `FAR_VIEW_RADIUS`), so a player *sees* one long before he gets
@@ -145,13 +148,15 @@ Kept: 256 cells' decisions and 4 lattices.
 Basalt and ash are stone in all else: hardness 135, a pick of tier 1, each drops itself. Basalt differs from the rock that holds coal in #570 (72, 70, 76) by 13 in Lab,
 basalt from ash by 24, ash from the reddest rock colour by 20 or 15 [C]; about 2 is the least one can see [E]. So nobody will take the one for the other, and nobody
 looks for coal in a volcano: **no ore in the cone's rock**. It is new rock on top of the old layers.
+The three blocks, their files and their colours are this design's. `BIOMES.md` §7.2 reads them and makes none.
 
 **How it joins the layers of #570.** Above the old land (`land < y <= cone`) the block is the cone's: bands parallel to the flank,
 `band = floor((cone(x, z) - y + 12 noise(S_BAND, x / 96, z / 96)) / 10)`, ash where the hash of the band's number is under 0.3, else basalt. Below the old land #570's rocks and
 ores go on as if there were no volcano, cut only by the neck. The question is asked in one place, in front of `WorldGen::stone_at` (#570).
 
 **What the surface wears** (`Cover`): `Bare` for `t < 0.55`; to 0.70 `Bare` or `Land` in patches of 32 blocks, turning over evenly; beyond that the land's own cover,
-so grass and trees climb the foot. The snow and the biomes of #360 come on top later, from the height.
+so grass and trees climb the foot. `BIOMES.md` §7.2 rule 4 reads this `Cover::Bare`: a bare column is bare basalt in every climate, so the cone is dark in a jungle as
+on a cold coast, and where the cover is the land's the biome's ground lies on the basalt. Snow lies on it by the height, as anywhere.
 
 **From afar.** `FarFace` has 4 bits for its kind: 0 ground, 1 water, 2 to 12 the rocks of #570, 13 lava. **Basalt takes 14, ash 15** (`PHASE3_ARCHITECTURE.md` §12.27.2). A bare cone is
 dark to the edge of the far terrain. A quad takes the kind at its middle; where it is wider than 40 blocks the bands would flicker, so there it is always basalt.
@@ -171,10 +176,13 @@ dark to the edge of the far terrain. A quad takes the kind at its middle; where 
   two and a half turns** [C].
 - **Chambers.** From 40 under the foot down, one per 384 blocks: an ellipsoid 30 to 54 in radius and 16 to 28 in half height, beside the pipe and open to it. The ledge breaks off
   there and goes on below.
-- **Side tubes.** Two from each chamber: radius 3 to 5, five pieces of 64 blocks, never steeper than 1 in 4. They end in rock. A cave of today that they cross is open to them. Tubes were not in the prototype. When
-  #535 and §12.22.7 bring the network of cracks, a tube's end is where the two join, in that issue.
-- **The neck.** All rock within 10 blocks of the pipe, and 6 of a chamber or tube, is basalt, and in it no cave and no water. So sea, river and cave water never meet the lava, and
-  nobody has to say what lava does with water.
+- **Side tubes.** Two from each chamber: radius 3 to 5, five pieces of 64 blocks, never steeper than 1 in 4. They end blind, in the neck's basalt: no crack comes within 6
+  blocks of a tube, so a tube joins no gallery. Who digs on from its end may find one. Tubes were not in the prototype.
+- **The neck.** All rock within 10 blocks of the pipe, and 6 of a chamber or tube, is basalt, and in it no cave and no water. So sea, river and cave water never meet the
+  lava in the pipe. The cracks of the caves refuse the neck, and with it all rock above the old land (`land < y`): their shape answers rock there (`CAVES.md` §4.9).
+- **One rule for a hollow.** The pipe, its chambers and its tubes are a piece of the caves' one rule (`hollow`, `CAVES.md` §4.9), beside the cracks' own pieces: its shape
+  answers air, and the pipe is `open`, a piece with no roof over it. So `pit_floor_over` walks down it, and the crater is open to the sky for `Column::top`, for the light's
+  tops and for every coarse level, as a sinkhole is. Whichever of the two designs lands first asks the pipe in front of its own cave rule; the second moves it into `hollow`.
 
 The generator says **air** in all of this. A chunk whose box lies more than 500 blocks from the axis asks nothing. A pipe with its chambers, 1,900 deep, is 1.34 to 1.50 million
 cells, a layer of it 650 in the middle case and up to 8,700 through a chamber [M].
@@ -184,6 +192,10 @@ cells, a layer of it 650 in the middle case and up to 8,700 through a chamber [M
 One to three streams run from a vent at `t = 0.12` to 0.25 down a gully to `t = 0.35` to 0.60, 6 to 12 wide, narrowing. They are blocks: `cubara:lava` for the top two of the
 surface. They never change. Without them a volcano with its lava low would be a dark mountain and no more, and he asked for one with lava. From about 1.5 km the far quads are
 wider than a stream and it is gone [C]; the plume of §8 takes over.
+
+**A stream ends above water.** No lava block lies in a column that holds water, nor in one with water beside it (four ways) at the height of its lava or above: the
+stream stops one column short. On the lowest cone that may stand in the sea the water line lies at `t = 0.15` to 0.23 [C], so there the streams end above the shore, and
+one that would start under water is not there at all. Lava and water do not touch in the made land.
 
 ## 6. The lava's level
 
@@ -283,7 +295,7 @@ server's. `LIGHT.md` step 1 keeps it as well; whichever PR is first does it.
 | Creative, spectator | Unharmed | The rule in `take_damage` |
 | Dropped items | Gone on touch. This also ends the fall of what is dropped in the pipe | `Entities::tick` gets `is_lava` |
 | Blocks | Nothing. No fire, no melting | |
-| Water | They never meet in the made land (§5.2). Water a player lets into the pipe later is #345's to settle; until then the block there stays | |
+| Water | They never meet in the made land: the neck keeps water from the pipe (§5.2) and a stream ends above water (§5.3). To water a player pours, lava is rock: the flow rule's `Solid` asks `holds` (`WATER_FLOW.md` §4.1). It runs over a stream and stands on the lava in the pipe; a water block the rising lava reaches is not asked while the lava holds its cell, and is water again when the level has gone by | `holds`, asked by the code of a cell |
 
 No burning after he is out, no armour, no bucket of lava, no lava as fuel. Each is a mechanic of its own and none was asked for.
 
@@ -317,8 +329,8 @@ One switch, `Maps::with_volcanoes`, off in the game until PR 7, as the canyons a
 | `outside_a_volcano_the_land_is_the_same_to_the_bit` | the cone, or its cache, leaks into the maps |
 | `a_volcano_never_lowers_the_land` | `min` for `max`, or the crater dug into the land |
 | `the_cone_is_under_the_land_at_its_edge` (200 volcanoes, the whole ring) | a cliff in a circle at 1.5 R |
-| `every_volcano_lies_whole_in_its_cell`, and off the start | cut off along a cell's border |
-| `no_big_river_and_no_lake_lies_under_a_cone` | a river that ends against a mountain, a lake on a slope |
+| `every_volcano_lies_whole_in_its_cell` | cut off along a cell's border |
+| `no_big_river_and_no_basin_lies_under_a_cone`, `a_lake_under_a_cone_is_a_dry_pan` (no water in any column of a lake whose pan comes within 1.3 R) | a river that ends against a mountain, a lake on a slope |
 | `surface_bound_holds`, with volcanoes | the top left out of the far view |
 | `tile_column_and_far_quad_give_one_cone` | a jump where the levels meet |
 | `the_same_volcano_whatever_is_asked_first` | an order that slips into the plan |
@@ -330,7 +342,10 @@ Goldens: none. Measured: a cell's plan, a lattice, a level-0 column on and off a
 After #570's block colours are in. Tests: `the_cone_is_dark_near_and_far` (one colour at every level; catches a far cone in the land's green), `old_layers_go_on_under_a_cone` (block for
 block equal below the old land; catches bands that run too deep), `no_ore_in_the_cone`. Goldens: one new, a cone from 6 km. Measured: faces a node on a flank.
 
-**PR 3. The pipe.** `volcano/pipe.rs`: `open(x, y, z) -> bool`, `neck(..)`; hooked into `level0`. Tests: `no_fall_is_longer_than_312`, and 256 from the crater (100 pipes, 4,000 deep; catches knots on one side),
+**PR 3. The pipe.** `volcano/pipe.rs`: `open(x, y, z) -> bool`, `neck(..)`; a piece of `hollow` (`CAVES.md` §4.9), or in front of `cave_at` in `level0` until the caves' step 5 is in. Tests:
+`a_crater_is_open_to_the_sky` (`Column::top` of every column of the pipe's mouth is the floor the sky sees, from a column, from `row_is_cave` and in a far quad, with the cracks off
+and on; catches a pit walk that asks the cracks alone), `no_gallery_enters_the_neck` (no cave block of the cracks within 10 blocks of the pipe, 6 of a chamber or a tube, or above the
+old land under a cone; 100 pipes), `no_fall_is_longer_than_312`, and 256 from the crater (100 pipes, 4,000 deep; catches knots on one side),
 `the_pipe_is_one_open_way` (flood fill from the crater to -3,000; catches knots too far apart or a neck across it), `chunks_agree_on_the_pipe_in_any_order`, also at -20,000 (catches a sum
 over the depth), `no_water_and_no_cave_touches_the_neck` (in the sea too), `the_ledge_is_there_and_has_gaps`. Goldens: one new, down the pipe. Measured: a chunk with pipe, and one 600 blocks away.
 
@@ -350,13 +365,15 @@ tick into the prediction (`game.rs`, `predict.rs`).
 Measured: `Sim::tick` with a player in the pipe and one far away.
 
 **PR 5. The lava you see.** `render/src/lava.rs`, `shaders/lava.wgsl`, the mask and the faces of §6.5, `cubara:lava` and the streams, far kind 13. Until this is in, PR 4 would be invisible death, so
-both stay behind the switch. Tests: `the_sheet_is_drawn_where_the_sim_burns` (mask against `holds`, 500 layers), `lava_stands_as_a_wall_at_a_tunnel`, `no_pipeline_is_made_after_start`.
+both stay behind the switch. Tests: `no_lava_touches_water` (every lava block of the streams of 200 cones, 50 of them in the sea: no water in its column or beside it; catches a stream that runs on under the sea),
+`the_sheet_is_drawn_where_the_sim_burns` (mask against `holds`, 500 layers), `lava_stands_as_a_wall_at_a_tunnel`, `no_pipeline_is_made_after_start`.
 Goldens: three new (the crater high, the pipe low, a stream). Measured: frame time beside the crater.
 
 **PR 6. Light and plume.** With or after `LIGHT.md` step 15. `render/src/plume.rs`, the lava's cells in the light jobs. Tests: `lava_glows_at_every_level` (there already in `LIGHT.md`),
 `the_light_moves_with_the_level` (catches a job's key without the level), `the_plume_follows_the_level`. Goldens: one at night. Measured: a worker's time while it rises, against §6.5.
 
-**PR 7. On in the game.** The next `WORLDGEN_VERSION`; every golden whose land holds a volcano, each named and explained. Measured: the gate, `BENCHMARKS.md`, and a flight past a volcano. Then
+**PR 7. On in the game.** The next `WORLDGEN_VERSION`; every golden whose land holds a volcano, each named and explained. The start's search refuses the cones (§4.1):
+`no_start_lies_on_a_cone`, 1,000 seeds, beside `every_spawn_is_temperate_on_1000_seeds`. Measured: the gate, `BENCHMARKS.md`, and a flight past a volcano. Then
 play it: walk to one, go down, and wait for the lava.
 
 After PR 2 there are dark mountains, and one can stop there. PR 3 to 5 belong together. 6 can wait for the light.
@@ -387,8 +404,9 @@ the cone (§3.1); an ore only volcanoes have (he said no); monsters; sound (the 
 
 **Weakest, worst first:**
 1. **The rhythm has never been played.** 150 minutes is long for who arrives at the wrong moment, and the plume only helps who understands it. The numbers are cheap to change, the feeling is not computed.
-2. **Two questions for one cell.** Whatever is built later (placing, a map, monsters, #345's water) must ask `holds` too, or lava is air to it. The test in PR 5 guards picture and
-   simulation, nothing guards the next feature.
+2. **Two questions for one cell.** Whatever is built later (placing, a map, monsters) must ask `holds` too, or lava is air to it. The flow rule's `Solid` asks it (§7). Not designed:
+   what asks a player's water again when the level passes it, since the flow rule asks a cell only after an edit beside it. The test in PR 5 guards picture and simulation,
+   nothing guards the next feature.
 3. **Lava that stands as a wall** before a tunnel, and a room that fills through its walls, are not how lava behaves. It is the price of nothing being saved.
 4. **Logging in inside the lava** kills. The mildest repair, if it turns out to matter: wake at the spawn.
 5. **From 1.5 km to the crater's edge** coarse quads blunt the rim and can hide the lake; caves are drawn 24 deep only at coarse levels ([R] `DISTANT_CAVE_DEPTH`), so the pipe is a dark dent until one is near.

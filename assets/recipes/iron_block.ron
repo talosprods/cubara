@@ -1,0 +1,11 @@
+// Nine to a block and back again without loss.
+Recipe(
+    name:    "cubara:iron_block",
+    pattern: [
+        "MMM",
+        "MMM",
+        "MMM",
+    ],
+    key: { 'M': "cubara:iron_ingot" },
+    output: (item: "cubara:iron_block", count: 1),
+)

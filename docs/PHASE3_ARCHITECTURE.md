@@ -9278,9 +9278,11 @@ side (as #535 allows a cliff to).
   node, where
   - the river drains at least `A_TRUNK` where the stretch starts: 250 km^2, a river some 10
     blocks wide (chosen; the score below still takes the largest river that fits);
-  - the box is on land, at least 3 km from every coast, and holds no lake or closed basin (a
-    volcano's crater is one, §12.4): their water stands where the maps put it, and a lift
-    under it would tip it.
+  - the box is on land, at least 3 km from every coast, and holds no closed basin (a
+    volcano's crater is one, §12.4): a basin's water stands where the maps put it, and a lift
+    under it would tip it. `basin_free` asks it of the nodes of map level 1 under the lifted
+    land. **A lake refuses no canyon.** The lift wins: a lake whose pan meets the lifted land
+    holds no water and stays as a dry flat pan (`LAND.md` §5.5).
 
   Any landscape may hold one: plain land, a range, a plateau and its ring (the owner,
   2026-12-21; until then this rule kept ranges and rings out, so that the layers would lie
@@ -9887,7 +9889,7 @@ eight to 160 blocks, which is 4.5 to 90.
 | The record is a pure function: two caches, any order, any part first | `a_canyon_is_the_same_from_every_question`; part 3 by `a_canyons_walls_are_the_same_from_every_question` (asked directly, by a lone column, by a job's `prepare`) |
 | The bounds hold, with and without part 1 | `the_bound_holds_over_a_canyon` |
 | A job waits for its part; the tick makes none in a flight | `a_job_over_a_canyon_waits_for_its_record`, and the existing count of regions made by others |
-| How many, which kind, where | `canyons_are_rare_and_large` (eight seeds: 1 to 2 per 64 x 64 km of land on average; both kinds; none near a coast, on a lake or a basin; some across a range, so nothing keeps ranges out) |
+| How many, which kind, where | `canyons_are_rare_and_large` (eight seeds: 1 to 2 per 64 x 64 km of land on average; both kinds; none near a coast or on a closed basin; some across a range, so nothing keeps ranges out) |
 | Where one goes: inside its cell, down a large wet river, on land, over no basin; `P` is 1 on the stretch, a smoothstep across the front and 0 beyond | `everything_of_a_canyon_lies_inside_its_cell`, `a_stretch_runs_down_a_large_wet_river`, `the_conditions_hold_between_the_samples_too` (the land four times finer than the planner looks; every level-1 node under the lifted land), `p_is_one_on_the_stretch_and_nothing_beyond_the_front` |
 | An obstacle: few ways down | `a_canyon_is_an_obstacle` (release; from the trunk's floor where the land is lifted in full, a walk with no step up of more than one block: the squares of 512 blocks in which it comes to the rim, at most 2 per 10 km of wall, chosen and PROVISIONAL. With PR 2 none in 68 km of the narrow canyon's wall and 54 of the wide one's; red at 18.9 with sloping hard faces at `s` 1.5 to 2; with C at `s` 3 to 4, none in either) |
 | How wide a canyon is at a point: its floor either side and a wall at `s` to the highest the lifted land can stand; linear between points; a piece's widest | `a_points_width_is_its_canyon_rim_to_rim` (every point of both records, 9,675 and 7,745; the trunk at least 128 across at the full lift; a line a quad drops is shallower than the patch's skirt of four quads) |
@@ -10124,7 +10126,7 @@ change. He sees it in the result, and his word replaces ours.
 | How long a day and a season last | A day of 50 minutes, four days a season. A new world starts on a spring morning (#367) |
 | How a sapling grows | All at once after two to three days of growing season, if there is room; if not, it tries again in the next one (#375) |
 | The steel ratio | One steel from one iron block. He leans to it: *"ijzer makkelijk te krijgen is, maar dan wel de 9 ratio"* |
-| Which recipes take copper, iron or steel | Tools: copper, then steel, then diamond. Rails: copper with the power ore. The rest keeps iron until the recipes are gone through |
+| Which recipes take copper, iron or steel | Gone through one by one in [`ORES_AND_TOOLS.md`](ORES_AND_TOOLS.md) §9. Copper: the first tools, and what touches water, ticks or carries a signal (bucket, rails). Iron: what is heavy, shuts or points. Steel: what cuts or stops a blow |
 | How fast clusters grow along a layer | *"niet al te snel"*: fast at first and slower with the distance, no step a player would notice |
 | A bottom to the world | None |
 | What else changes with depth | Nothing but the size of the clusters |
@@ -10152,11 +10154,14 @@ Each of these is the design to build from. Where one of them and an older sectio
 | [`LIGHT_MODERN.md`](LIGHT_MODERN.md) | The two modes above it. Its measurement comes after the torch | |
 | [`WATER_FLOW.md`](WATER_FLOW.md) | Rivers that visibly run, waterfalls, water a player lets loose, the bucket | #345 |
 | [`LAND.md`](LAND.md) | Winding seas, islands, passes, deltas | #569 |
+| [`MOUNTAINS.md`](MOUNTAINS.md) | Valleys with rock walls, lakes and a way up; where a river falls, anywhere (the record `Fall`) | #357 to #359 |
 | [`BIOMES.md`](BIOMES.md) | The real temperature, ten biomes, their grounds and trees | #360 to #365 |
 | [`SEASONS.md`](SEASONS.md) | Snow, ice, the year of the trees, saplings and growth | #370 to #375 |
 | [`ROCK_LAYERS.md`](ROCK_LAYERS.md) | Winding layers with an ore in each | #570 |
+| [`ORES_AND_TOOLS.md`](ORES_AND_TOOLS.md) | What each ore is for: the tools, the blast furnace, the suit, the recipes. Its steps 1, 2, 5 and 6 come before the ores go on | #570 |
 | [`VOLCANOES.md`](VOLCANOES.md) | A dark cone whose lava rises and falls | #351 |
 | [`CAVES.md`](CAVES.md) | A network of cracks, streams under the ground, halls | #535 |
+| [`STRUCTURES.md`](STRUCTURES.md) | Villages, ruins, the roads between them, and what emerald is for. Built after the land and the biomes | |
 
 **World versions**, one step each: the canyons 7, the lakes 8, the land with its climate and the start that has a winter 9, the biomes 10. Whoever comes after that takes the next number when
 the pull request goes on, not when the work starts.
@@ -10181,3 +10186,86 @@ Five of these designs wanted the same spare bits of `FarFace`. This table is the
 - **`kind`**: 0 ground whose stone is plain, 1 water, 2 to 12 the eleven rocks, 13 lava, 14 basalt, 15 ash. **The sixteen are used up.** The next kind of ground is a `surface`, not a kind.
 - **`kind` and `surface` are both read.** `kind` is the colour of the face's stone, `surface` the colour of its ground, and `mix` says how much of each shows. So `surface` needs no rock and no volcano of its own: 27 of the 32 are in use.
 - `top` in 14 bits is -8,192 to 8,191. The land spans -6,500 to 4,096, and a volcano adds 1,500 at most. A step taller than 8,191 is two faces.
+
+#### 12.27.3 What all of it may cost together
+
+Every design has budgets of its own, each against the commit before its step. This section adds them up and says what the sum may be.
+
+**The baseline is fixed: `main` at `aaef30cd`, world version 6**, the last commit before a step of these designs is on `main`.
+
+**Every step reports two differences**, in its pull request and in its `BENCHMARKS.md` row: against the row before it, and against the baseline. The first is the step's own verdict, and it is
+measured as `LIGHT.md` §11.3 has it: the commit just before and the step, in one session, in turns. The second is what the sums below are held against. Where it decides something, the
+baseline's build is run in that same session and not read from an old row.
+
+| What | Measured with | All steps together, against the baseline |
+|---|---|---|
+| Making a level-0 chunk | `--bench worldgen`: a chunk that holds the surface, and the chunk wholly in rock that `ROCK_LAYERS.md` §1.5 adds | no more |
+| A level-0 job: ground, blocks, mesh | the job `canyon_cost.rs` times (§12.21.7) | 1.5 times |
+| A level-2 node | `--bench worldgen` | 1.35 times |
+| The cold start | `--bench walk` without `--world`, and `node_burst_report` | 1.25 times |
+| The work of a frame, at p99, in flight | `--bench flight` and the gate's flights: their frame work | twice |
+| The gate | as it stands in `ROADMAP.md` | met on every machine where it is met at the baseline |
+
+**The step that goes over a sum finds the time**, in its own work or in an earlier step's, before it is on in the game. No sum moves for a step, and the gate is not a design's to move.
+
+**The M3's numbers below are estimates until that machine has measured them.** It has not run the gate's eyes on the land of today (`BENCHMARKS.md` ¹³⁷ ¹³⁸), and most of what the designs
+give for it is worked out from a laptop's numbers. The laptops that build a step measure it; the M3's row follows when the machine is free.
+
+**What the designs ask for.** Their own budgets and estimates, labelled as each document labels them: [M] measured, [E] estimated, [C] computed, [B] a budget set before any number. A blank is
+not said.
+
+| | A chunk made | A level-0 job | A level-2 node | The cold start | A frame | Memory |
+|---|---|---|---|---|---|---|
+| The baseline, as the designs cite it | 50 µs with the surface, on the M3 [M]; 73 to 84 µs of iron noise in a chunk of rock, on a laptop [M] | 1.3 ms on plain land, 2.9 ms along a river, on the M3 [M] | 0.73 to 0.87 ms, on the M3 [M] | | spare at the M3's gate eyes on the old land: valley 0.18 ms, pass 0.23 ms, the peak none | |
+| The canyons (§12.21, version 7) | | 1.25 times inside one [B]; 1.08 to 1.26 [M] | 0.96 to 1.04 times [M] | | | |
+| `LAND.md` | a region of the maps costs what it did [M] | | | | | |
+| `LIGHT.md` | 0 | +20% on the mean job [B]; 0.11 ms a flood [M] | +10% at most [B] | +10% [B] | 0.012 ms in three steps [B], and 0.015 to 0.021 ms for 8% more vertices at level 0 [C] | 8 MB |
+| `SEASONS.md` | 0 | +1% [E] | | 50 ms of one worker | 0.02 ms and 3% more vertices [B] | 0.3 MB |
+| `BIOMES.md` | +10 µs [E] | +25% in a wood [E] | +2%, and 30 µs in a wood [E] | 2.9 ms a far patch, on 17 to 220 [E] | 0.03 ms for the far land; in a forest 0.35 to 0.5 ms on 1.0 [E] | 0.3 MB |
+| `ROCK_LAYERS.md` | 43 to 57 µs a chunk of rock, where the noise took 73 to 84 [M]; its target is no more than today | | +0.24 ms [E]; +0.08 at level 1, +0.8 at level 3 | | | 1.1 KB a chunk of rock |
+| `CAVES.md` | 4 µs at the mean, where the noise took up to 27 [C]; its target is no slower | | less: a box test where the noise was sampled | | fewer cave walls [E] | a few hundred bytes a job |
+| `WATER_FLOW.md` | 0 | | 0 | | +2.5% on water's pixels [M, a laptop]; the server's fluid tick under 0.5 ms at p99 while water moves [B] | 12 MB more for the water's vertices; 12 KB a cached chunk, the cap not yet sized |
+| `VOLCANOES.md` | | the canyons' 1.25 times is its bound | | 0.45 to 0.69 ms for a cell's plan, once [M] | nothing at the gate's eyes; the lava's light 16 to 21 ms of a worker a second while it moves beside a player [C] | |
+
+`LIGHT_MODERN.md` adds nothing in the classic mode. `STRUCTURES.md` is not in the table; its designer adds its row.
+
+**Added up.** A share of a job multiplies with the shares before it.
+
+| Sum | What the designs' own numbers come to | May be | |
+|---|---|---|---|
+| A chunk made | 50 + 10 µs from `BIOMES.md`: 1.2 times, until the noise caves leave in `CAVES.md`'s step 5 and give back up to 23 µs [C] | no more | **Over between those two steps**, if both estimates hold |
+| A level-0 job | 1.20 x 1.01 = 1.21 on open land. In a wood x 1.25 = 1.52. In a canyon 1.52 without a wood and 1.89 with one | 1.5 | **Over in a wood by a hair, and well over in a canyon** |
+| A level-2 node | 1.10 x 1.02 x 1.28 to 1.33 = 1.43 to 1.49, and 1.55 in a wood | 1.35 | **Over.** The rock's third is most of it |
+| The cold start | 1.10 from the light. Nobody has counted the rock's dearer coarse nodes or the biomes' far patches as a start | 1.25 | **Not known** |
+| A frame at p99 in flight | the mean at the M3's old flight eye, 0.106 ms (¹³¹), plus 0.012, 0.02 and 0.03: 1.6 times. No design estimates a p99 | twice | Inside for the mean; the p99 is not known |
+| The gate | some 0.08 to 0.09 ms at an eye with far land in view: under half of the room at the valley and the pass | met where it is met | Fits at the valley and the pass [E]. The peak does not meet it at the baseline |
+
+So, with everything on, **two sums are over by the designs' own estimates before anything is measured: the level-0 job where a wood or a canyon is, and the level-2 node.** The light and
+the wood have to give on the first, the rock on the second.
+
+**The first lever for each**, as the designs name them:
+
+| Sum | First lever | Named in |
+|---|---|---|
+| A chunk made | the rock's whole-cell test, then rows as vectors, then corners kept between neighbouring chunks | `ROCK_LAYERS.md` §1.5. `BIOMES.md` names none for its 10 µs |
+| A level-0 job | faces merge on light in steps of two levels; in a wood, fewer triangles a crown | `LIGHT.md` §10.1; `BIOMES.md` §8.3 |
+| A level-2 node | the rock's corners kept per node, asked along the surface only | `ROCK_LAYERS.md` §3 |
+| The cold start | over open water a level-0 chunk takes `15 - depth` by row and no solve; then the rock's corners per node | `LIGHT.md` §9.2; `ROCK_LAYERS.md` §3 |
+| A frame at p99 in flight | while nothing changes, the voxels go through pipelines with the season compiled out; a wood's three boxes from 160 blocks | `SEASONS.md` §10; `BIOMES.md` §8.3 |
+
+#### 12.27.4 The save's version, the random streams, the hole in the ice
+
+Three things more than one design touches, each with one owner.
+
+- **`FORMAT_VERSION`** (`crates/sim/src/save.rs`) is 6. `WATER_FLOW.md` saves its queues, `SEASONS.md` its list, and `LIGHT.md`'s calendar the date. **Each takes the next free number on
+  the day its pull request goes on**, as the world versions of §12.27.1 do, and no document names the number. A field that loads with a default from an older save needs none
+  (§9.32's breath did not). An older save loads with the new state empty.
+- **One file holds every salt of the generator's random streams**: `crates/world/src/worldgen/salts.rs`, each a named constant, and no stream takes its salt from anywhere else.
+  Today they are spread out: numbers added to the seed where a hash is called (some forty places in `crates/world/src`), named `SALT_` constants in `climate.rs` and `canyon/mod.rs`,
+  and constants mixed into the seed (`CAVE_SEED_MIX`, `ORE_SEED_MIX`, `CONTINENT_SEED_MIX`). The designs add more: the rock's, the cracks', the volcanoes', the villages'. Two streams
+  that share a salt draw the same numbers, and nothing shows it but a pattern in the land.
+  The first pull request of these designs that adds a stream makes the file and moves the constants that exist into it, bit for bit: every pin of the land stays as it is, and that is
+  the proof. With it come `no_two_salts_are_equal` (two places that must draw the same stream name the same constant, which is one entry; a salt that takes a range, as the maps' level
+  does, holds the whole range) and a rule in `scripts/check-architecture.sh`, with its fixture, against a number added to a seed anywhere else in the generator.
+- **`cubara:water_open`**, the hole a player hacks in the ice, is `SEASONS.md`'s block (its §7). What the flow rule makes of it is one line in `WATER_FLOW.md` §4.1: the code of
+  the water it stands for. Nothing else knows the block by name: what asks "is this water" asks the block's class.

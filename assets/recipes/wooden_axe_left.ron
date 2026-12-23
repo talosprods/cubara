@@ -1,0 +1,11 @@
+// The axe for the other hand.
+Recipe(
+    name:    "cubara:wooden_axe_left",
+    pattern: [
+        "MM",
+        "SM",
+        "S ",
+    ],
+    key: { 'M': "cubara:plank", 'S': "cubara:stick" },
+    output: (item: "cubara:wooden_axe", count: 1),
+)

@@ -14,4 +14,7 @@ Material(
     // 2.25 s bare-handed, 1.1 s with a wooden pick. Absent would mean unbreakable, so every shipped
     // block declares one.
     hardness: Some(135),
+    // Which tool works at its own speed and tier here (ORES_AND_TOOLS.md 4.2);
+    // any other tool is as good as a hand.
+    tool: Some(Pick),
 )

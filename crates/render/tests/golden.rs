@@ -1793,6 +1793,90 @@ fn items_show_their_icons() {
 }
 
 #[test]
+fn metal_icons_tell_steel_from_iron() {
+    // Steel beside iron (`ORES_AND_TOOLS.md` section 14): nobody may take one for
+    // the other, so the two sit side by side as bar and pick, then the steel
+    // axe and shovel, the block of iron, and the blast furnace beside the furnace.
+    let names = [
+        "item_iron_ingot",
+        "item_steel_ingot",
+        "item_iron_pick",
+        "item_steel_pick",
+        "item_steel_axe",
+        "item_steel_shovel",
+        "iron_block",
+        "blast_furnace_side",
+        "furnace_side",
+    ];
+    let icons: Vec<Option<Vec<u8>>> = names
+        .iter()
+        .map(|n| Some(cubara_render::load_icon(n).unwrap_or_else(|| panic!("no art {n}"))))
+        .collect();
+    let mut hotbar = [None; 9];
+    for (i, slot) in hotbar.iter_mut().enumerate() {
+        *slot = Some(HotbarSlot {
+            // A swatch colour nothing in the art uses, so falling back to it
+            // would be obvious in the image.
+            color: [1.0, 0.0, 1.0],
+            count: [3, 3, 1, 1, 1, 1, 5, 1, 1][i],
+            icon: Some(i as u32),
+        });
+    }
+
+    let world = old_land();
+    let shot = Shot {
+        water: Default::default(),
+        morph: None,
+        width: 960,
+        height: 540,
+        region_radius: 2,
+        orbit_t: 0.0,
+        camera: None,
+        anchor: None,
+        players: Vec::new(),
+        highlighted_block: None,
+        cracking: None,
+        hotbar: Some(hotbar),
+        panel: None,
+        health: None,
+        breath: None,
+        crosshair: false,
+        tooltip: None,
+        gauges: None,
+        icons,
+        menu: None,
+        lighting: Lighting::default(),
+    };
+    // Nine icons against nine magenta swatches differ in well under the
+    // golden's 0.5% of a 960x540 frame, so compare against the swatches on
+    // the same adapter as well: only the icons can make that pass or fail.
+    let with = render_world(&world, shot.clone());
+    let without = render_world(
+        &world,
+        Shot {
+            icons: Vec::new(),
+            menu: None,
+            lighting: Lighting::default(),
+            ..shot.clone()
+        },
+    );
+    if let (Some(a), Some(b)) = (with, without) {
+        let magenta = |p: &[u8]| p[0] > 200 && p[1] < 60 && p[2] > 200;
+        let left = a.pixels.chunks(4).filter(|p| magenta(p)).count();
+        let before = b.pixels.chunks(4).filter(|p| magenta(p)).count();
+        assert!(
+            before > 5000,
+            "the swatch fallback drew no magenta ({before})"
+        );
+        assert_eq!(
+            left, 0,
+            "{left} magenta pixels: an icon fell back to its swatch"
+        );
+    }
+    assert_golden("metal_icons", &world, shot);
+}
+
+#[test]
 fn the_hotbar_shows_slots_counts_and_the_held_one() {
     // Block 2.1e's own bar. Three things have to be visible, and a golden is
     // the only automated way to say so: nine slots along the bottom, the held
