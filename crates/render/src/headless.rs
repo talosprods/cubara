@@ -156,6 +156,9 @@ pub struct Shot {
     /// else a shot shows: a headless shot has no world to ask whether its
     /// eye's cell is water. The default is an eye in the air and no join.
     pub water: crate::water::WaterView,
+    /// How water that runs looks: the game's, unless a picture is made to
+    /// compare another beside it.
+    pub water_look: cubara_voxel::WaterLook,
 }
 
 impl Default for Shot {
@@ -182,6 +185,7 @@ impl Default for Shot {
             lighting: crate::render::Lighting::default(),
             morph: None,
             water: crate::water::WaterView::default(),
+            water_look: cubara_voxel::WaterLook::GAME,
         }
     }
 }
@@ -603,6 +607,7 @@ fn render_arena(
         lighting,
         morph,
         water: water_view,
+        water_look,
     } = shot;
     // Slot 0 held: a fixed choice, so a golden reference has a stable
     // selection highlight to compare against.
@@ -712,7 +717,7 @@ fn render_arena(
         &tex_view,
         &tex_sampler,
         tree_models,
-        mesh_assets.water_layer(),
+        mesh_assets.water_paint(water_look),
     );
     // Fog off: a golden test wants the same pixels every run, and this
     // crate's headless callers have no render-radius concept of their own

@@ -541,6 +541,84 @@ fn rock(colour: usize) -> Vec<Rgba> {
         .collect()
 }
 
+/// Noise along a row that comes round again at the tile's edge: a value every
+/// `step` texels, smooth between them, each row's set off by its own.
+fn along(seed: u32, x: usize, row: usize, step: usize) -> f32 {
+    let at = (x + hash(seed ^ 0x0FF5, row as u32, 0) as usize) % N;
+    let t = (at % step) as f32 / step as f32;
+    let knot = at / step;
+    let [a, b] = [knot, (knot + 1) % (N / step)].map(|k| unit(seed, k as u32, row as u32));
+    a + (b - a) * (t * t * (3.0 - 2.0 * t))
+}
+
+/// Streaks along x, a texel or two wide. Each row is three quarters evened
+/// out, so none stands out: a river of the tile would show it as a band a
+/// block apart.
+fn streaks(seed: u32) -> Vec<f32> {
+    let mut out = Vec::with_capacity(N * N);
+    for y in 0..N {
+        let row: [f32; N] = std::array::from_fn(|x| {
+            along(seed, x, y, 8) * 0.7
+                + along(seed ^ 0x71, x, y, 4) * 0.3
+                + along(seed ^ 0x55, x, y / 2, 8) * 0.35
+                + unit(seed ^ 0xAA, x as u32, y as u32) * 0.06
+        });
+        let mean = row.iter().sum::<f32>() / N as f32;
+        out.extend(row.map(|v| v - mean * 0.75));
+    }
+    out
+}
+
+/// Where each value stands among all of them, the lowest at 0.
+fn ranks(values: &[f32]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..values.len()).collect();
+    order.sort_by(|&a, &b| values[a].total_cmp(&values[b]).then(a.cmp(&b)));
+    let mut rank = vec![0; values.len()];
+    for (place, i) in order.into_iter().enumerate() {
+        rank[i] = place;
+    }
+    rank
+}
+
+/// The tile of water that runs (`docs/WATER_FLOW.md` 7.3): streaks along x,
+/// which the shader turns downstream, and in its alpha where foam lies, more
+/// of it on the light streaks than beside them.
+///
+/// `tones` are its colours from dark to light, each with how many of the 256
+/// texels it has: a count and not a threshold, so that the tile's mean is
+/// known beforehand. It is the still water's, because a river is the colour
+/// of the lake it runs into (`the_flow_tile_is_the_water_tiles_colour`).
+fn water_flow(tones: [([u8; 3], usize); 4]) -> Vec<Rgba> {
+    // Of the first 600 seeds the one with long streaks that shows the least
+    // of the tile coming round again.
+    const SEED: u32 = 128;
+    let light = streaks(SEED);
+    let other = streaks(SEED ^ 0xF0A);
+    let foam: Vec<f32> = light
+        .iter()
+        .zip(&other)
+        .map(|(l, o)| l * 0.6 + o * 0.4)
+        .collect();
+    let tones: Vec<[u8; 3]> = tones
+        .into_iter()
+        .flat_map(|(tone, texels)| std::iter::repeat_n(tone, texels))
+        .collect();
+    ranks(&light)
+        .into_iter()
+        .zip(ranks(&foam))
+        .map(|(tone, foam)| {
+            let [r, g, b] = tones[tone];
+            let foam = match foam {
+                0..132 => 0,
+                132..160 => 90,
+                160..196 => 180,
+                _ => 255,
+            };
+            [r, g, b, foam]
+        })
+        .collect()
+}
+
 fn main() {
     // `TEXTURE_OUT` writes elsewhere, for the variants of `shots/tools`.
     let dir = std::env::var_os("TEXTURE_OUT")
@@ -586,4 +664,27 @@ fn main() {
     save(&dir, "blast_furnace_top", &blast_furnace_top());
     save(&dir, "blast_furnace_side", &blast_furnace_side());
     save(&dir, "item_raw_iron", &raw_iron());
+
+    // Water that runs, and the same with more contrast (`--water-look
+    // tile=strong`).
+    save(
+        &dir,
+        "water_flow",
+        &water_flow([
+            ([35, 91, 155], 66),
+            ([43, 101, 168], 104),
+            ([53, 112, 179], 62),
+            ([72, 134, 200], 24),
+        ]),
+    );
+    save(
+        &dir,
+        "water_flow_strong",
+        &water_flow([
+            ([24, 77, 143], 72),
+            ([36, 95, 164], 100),
+            ([54, 119, 188], 58),
+            ([92, 157, 218], 26),
+        ]),
+    );
 }

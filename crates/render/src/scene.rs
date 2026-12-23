@@ -389,7 +389,7 @@ fn build_uw_pipelines(
     mesh: (&wgpu::ShaderModule, &wgpu::PipelineLayout),
     water: (&wgpu::ShaderModule, &wgpu::PipelineLayout),
     constants: &[(&'static str, f64)],
-    water_layer: u32,
+    paint: water::WaterPaint,
 ) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
     (
         build_mesh_pipeline_from_module(
@@ -404,7 +404,7 @@ fn build_uw_pipelines(
             format,
             water.0,
             water.1,
-            &water::with_haze(&water::pipeline_constants(constants, water_layer)),
+            &water::with_haze(&water::pipeline_constants(constants, paint)),
         ),
     )
 }
@@ -457,9 +457,9 @@ pub struct SceneRenderer {
     water_uw: wgpu::RenderPipeline,
     water_shader: wgpu::ShaderModule,
     water_layout: wgpu::PipelineLayout,
-    /// The water block's layer of the block texture array: a constant of
-    /// the water pipeline.
-    water_layer: u32,
+    /// The water's texture layers and how it looks where it runs: constants
+    /// of the water pipelines.
+    water_paint: water::WaterPaint,
     /// The under-water tint's pipeline (`tint.wgsl`): built once.
     tint_pipeline: wgpu::RenderPipeline,
     /// The mean colour of the water's texture, linear: what its share of the
@@ -548,9 +548,9 @@ impl SceneRenderer {
     /// [`crate::render::load_mesh_assets`] — `SceneRenderer` only binds it,
     /// it doesn't know about the registry that produced it. `tree_models`
     /// is the same story (issue #332, R2): built by the caller
-    /// ([`crate::render::load_tree_models`]), bound here. `water_layer` is
-    /// the layer of that array the water is drawn with
-    /// ([`crate::MeshAssets::water_layer`]).
+    /// ([`crate::render::load_tree_models`]), bound here. `water_paint` is
+    /// the layers of that array the water is drawn with
+    /// ([`crate::MeshAssets::water_layers`]) and how it looks where it runs.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         device: &wgpu::Device,
@@ -561,7 +561,7 @@ impl SceneRenderer {
         texture_view: &wgpu::TextureView,
         texture_sampler: &wgpu::Sampler,
         tree_models: TreeModels,
-        water_layer: u32,
+        water_paint: water::WaterPaint,
     ) -> Self {
         let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("camera-uniform"),
@@ -667,7 +667,7 @@ impl SceneRenderer {
             format,
             &water_shader,
             &water_layout,
-            &water::pipeline_constants(&constants, water_layer),
+            &water::pipeline_constants(&constants, water_paint),
         );
         let tint_pipeline = water::build_tint_pipeline(device, format);
         let (mesh_uw, water_uw) = build_uw_pipelines(
@@ -676,7 +676,7 @@ impl SceneRenderer {
             (&mesh_shader, &mesh_layout),
             (&water_shader, &water_layout),
             &constants,
-            water_layer,
+            water_paint,
         );
 
         Self {
@@ -690,7 +690,7 @@ impl SceneRenderer {
             water_pipeline,
             water_shader,
             water_layout,
-            water_layer,
+            water_paint,
             tint_pipeline,
             water_mean: crate::materials::mean_color("water")
                 .map_or(glam::Vec3::ZERO, glam::Vec3::from),
@@ -848,7 +848,7 @@ impl SceneRenderer {
                 self.format,
                 &self.water_shader,
                 &self.water_layout,
-                &water::pipeline_constants(&constants, self.water_layer),
+                &water::pipeline_constants(&constants, self.water_paint),
             );
             self.rebuild_uw_pipelines(device, &constants);
             self.lighting_rebuild = None;
@@ -863,10 +863,35 @@ impl SceneRenderer {
             (&self.mesh_shader, &self.mesh_layout),
             (&self.water_shader, &self.water_layout),
             constants,
-            self.water_layer,
+            self.water_paint,
         );
         self.mesh_uw = mesh_uw;
         self.water_uw = water_uw;
+    }
+
+    /// Draw moving water with `look` from now on. The two water pipelines are
+    /// built anew here and now, a few milliseconds: for `--water-look` before
+    /// the first frame, not for a frame in play.
+    pub fn set_water_look(&mut self, device: &wgpu::Device, look: cubara_voxel::WaterLook) {
+        if self.water_paint.look == look {
+            return;
+        }
+        self.water_paint.look = look;
+        // What is being built in the background has the old look in it.
+        self.lighting_rebuild = None;
+        let constants = mesh_pipeline_constants(&self.pipeline_lighting, self.width, self.height);
+        let water = water::pipeline_constants(&constants, self.water_paint);
+        let build = |constants: &[(&'static str, f64)]| {
+            water::build_water_pipeline_from_module(
+                device,
+                self.format,
+                &self.water_shader,
+                &self.water_layout,
+                constants,
+            )
+        };
+        let pipelines = (build(&water), build(&water::with_haze(&water)));
+        (self.water_pipeline, self.water_uw) = pipelines;
     }
 
     pub fn aspect(&self) -> f32 {
@@ -922,7 +947,7 @@ impl SceneRenderer {
         let (width, height) = (self.width, self.height);
         let water_shader = self.water_shader.clone();
         let water_layout = self.water_layout.clone();
-        let water_layer = self.water_layer;
+        let water_paint = self.water_paint;
         std::thread::spawn(move || {
             let constants = mesh_pipeline_constants(&lighting, width, height);
             let mesh =
@@ -932,7 +957,7 @@ impl SceneRenderer {
                 format,
                 &water_shader,
                 &water_layout,
-                &water::pipeline_constants(&constants, water_layer),
+                &water::pipeline_constants(&constants, water_paint),
             );
             let (mesh_uw, water_uw) = build_uw_pipelines(
                 &device,
@@ -940,7 +965,7 @@ impl SceneRenderer {
                 (&shader, &layout),
                 (&water_shader, &water_layout),
                 &constants,
-                water_layer,
+                water_paint,
             );
             let dissolve = dissolve.map(|d| {
                 DissolvePipelines::build(
@@ -1196,9 +1221,10 @@ impl SceneRenderer {
         }
         // What the frame's water asks of the uniform (issue #341), over what
         // `set_camera` wrote: where the water turns opaque toward the far
-        // terrain, and, with the eye in water, the haze of water in place of
-        // the air's. Fields the vertex stages read, so the eye can cross the
-        // surface on any frame with no pipeline rebuilt (decision 5).
+        // terrain, how far the water that runs has run, and, with the eye in
+        // water, the haze of water in place of the air's. Fields the vertex
+        // stages read, so the eye can cross the surface on any frame with no
+        // pipeline rebuilt (decision 5).
         if let Some(w) = &water {
             debug_assert_eq!(
                 w.arena.anchor(),
@@ -1208,7 +1234,7 @@ impl SceneRenderer {
             queue.write_buffer(
                 &self.camera_buffer,
                 FrameUniform::WATER_OFFSET,
-                bytemuck::bytes_of(&water::join_uniform(w.view.join)),
+                bytemuck::bytes_of(&water::frame_uniform(&w.view)),
             );
             if w.view.under_water {
                 queue.write_buffer(

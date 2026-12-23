@@ -197,6 +197,12 @@ struct App {
     /// `--far-trees off`: bare far ground, as before issue #433 item 1 --
     /// the same binary drawn both ways, to look at or measure.
     no_far_trees: bool,
+    /// How water that runs looks: the game's, or `--water-look`'s.
+    water_look: cubara_voxel::WaterLook,
+    /// How long this window has drawn, in seconds, frame by frame: what moves
+    /// the water that runs (`WaterView::clock`). Time on screen and nobody
+    /// else's: no part of the world, never saved or sent.
+    water_clock: f64,
     /// `--present fifo|fiforelaxed|mailbox|immediate`: asked for when the
     /// surface offers it.
     present: Option<wgpu::PresentMode>,
@@ -716,6 +722,7 @@ impl ApplicationHandler for App {
         }
         renderer.set_transition(self.transition);
         renderer.set_swap_fade(self.swap_fade);
+        renderer.set_water_look(self.water_look);
         log::info!(
             "frame cap {cap:?}: the window presents {:?}",
             renderer.present_mode()
@@ -1141,13 +1148,18 @@ impl ApplicationHandler for App {
                     renderer.set_hour(hour.share(self.game.clock_ticks()));
                 }
                 // Whether the eye is under water, and where the water has to
-                // be opaque by (issue #341): the world's and the rings' to say.
-                renderer.set_water_view(streaming.water_view(
-                    self.game.world(),
-                    self.game.terrain(),
-                    camera.eye,
-                    self.far.is_some(),
-                ));
+                // be opaque by (issue #341): the world's and the rings' to
+                // say. How far the water that runs has run: this window's.
+                self.water_clock += f64::from(dt.max(0.0));
+                renderer.set_water_view(cubara_render::WaterView {
+                    clock: self.water_clock,
+                    ..streaming.water_view(
+                        self.game.world(),
+                        self.game.terrain(),
+                        camera.eye,
+                        self.far.is_some(),
+                    )
+                });
                 // Spectating hides the play HUD (#305): no hotbar, hearts or
                 // crosshair. The outline and cracks go too, because the sim
                 // gives a spectator no target and the server no swing.
@@ -1459,6 +1471,16 @@ fn main() {
             }
         },
     };
+    // `--water-look FIELD=VALUE[,...]`: how water that runs looks, in place
+    // of the game's own (`cubara_voxel::WaterLook`), in the window, a
+    // screenshot from an eye or `--bench RADIUS` -- to compare looks, and to
+    // measure what one costs. Refused rather than defaulted, like `--size`.
+    let water_look = time_flag("--water-look").map_or(cubara_voxel::WaterLook::GAME, |text| {
+        cubara_voxel::WaterLook::parse(text).unwrap_or_else(|e| {
+            eprintln!("--water-look: {e}, e.g. --water-look tile=strong,foam_mix=0.6");
+            std::process::exit(2);
+        })
+    });
     let present = args.iter().position(|a| a == "--present").map(|i| {
         args.get(i + 1)
             .and_then(|m| present::parse_present(m))
@@ -1920,6 +1942,7 @@ fn main() {
                 far_trees,
                 rings,
                 hour,
+                water_look,
             },
             overlay,
             gpu_timing,
@@ -2005,6 +2028,7 @@ fn main() {
             far_quad_scale,
             far_trees,
             palette,
+            water_look,
         });
         // Static overlay text -- the pause menu or console, for a review
         // screenshot of `Hud::menu` with no window (`--screenshot menu.png
@@ -2044,6 +2068,7 @@ fn main() {
         swap_fade,
         rings,
         no_far_trees: !far_trees,
+        water_look,
         present,
         frame_latency,
         pace: args.iter().any(|a| a == "--pace").then(Pace::new),

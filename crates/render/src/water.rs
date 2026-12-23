@@ -52,6 +52,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
+use cubara_voxel::water::{FlowTile, WaterLook, CLOCK_SECONDS};
 use cubara_voxel::{Face, Mesh, Vertex};
 
 use crate::anchor::{self, Anchor};
@@ -193,22 +194,61 @@ pub fn alpha_through(distance: f32, join: Option<f32>, path: Option<f32>) -> f32
     }
 }
 
+/// The layers of water's textures in the block texture array
+/// ([`crate::MeshAssets::water_layers`]): the water block's own, and one for
+/// each tile water can run in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaterLayers {
+    pub still: u32,
+    pub streaks: u32,
+    pub strong: u32,
+}
+
+/// What the water's pipelines are built with beside the scene's constants:
+/// the layers of its textures, and how moving water looks. Fixed for as long
+/// as a renderer draws with it, like the light's fog and unlike the clock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterPaint {
+    pub layers: WaterLayers,
+    pub look: WaterLook,
+}
+
 /// `water.wgsl`'s pipeline constants: `mesh` is the mesh pipeline's
 /// ([`crate::render::mesh_pipeline_constants`]) -- the same light, fog and
 /// viewport -- less the ambient-occlusion floor, which water has none of,
-/// and with the water's own: its texture layer and its alpha.
+/// and with the water's own: its texture layers, its alpha, and how it looks
+/// where it runs.
 pub fn pipeline_constants(
     mesh: &[(&'static str, f64)],
-    water_layer: u32,
+    WaterPaint { layers, look }: WaterPaint,
 ) -> Vec<(&'static str, f64)> {
+    // The still tile says nowhere where foam lies: beside it foam keeps the
+    // streaks'.
+    let (flow_layer, foam_layer) = match look.tile {
+        FlowTile::Streaks => (layers.streaks, layers.streaks),
+        FlowTile::Strong => (layers.strong, layers.strong),
+        FlowTile::Still => (layers.still, layers.streaks),
+    };
+    // Four bits a speed, the slowest lowest.
+    let speeds = look.speeds.iter().rev().fold(0u32, |all, s| {
+        debug_assert!(*s < 16, "a speed is four bits");
+        (all << 4) | u32::from(*s)
+    });
     mesh.iter()
         .copied()
         .filter(|(name, _)| *name != "ao_floor")
         .chain([
-            ("water_layer", water_layer as f64),
+            ("water_layer", layers.still as f64),
             ("water_alpha", WATER_ALPHA as f64),
             ("water_sight", UNDER_WATER_SIGHT as f64),
             ("uw_haze", 0.0),
+            ("flow_layer", flow_layer as f64),
+            ("foam_layer", foam_layer as f64),
+            ("flow_speeds", speeds as f64),
+            ("foam_mix", look.foam_mix as f64),
+            ("foam_alpha", look.foam_alpha as f64),
+            // 0 asks for the sea's rule: no sheet of water is that clear.
+            ("fall_alpha", look.fall_alpha.unwrap_or(0.0) as f64),
         ])
         .collect()
 }
@@ -228,6 +268,20 @@ pub struct WaterView {
     /// blocks, or `None` for a frame with no far terrain to meet: the water
     /// is opaque from there on, as the far terrain's is ([`join_uniform`]).
     pub join: Option<f32>,
+    /// How long the water has been running, in seconds, from any moment on:
+    /// what moves the tiles of water that runs. The caller's own time on
+    /// screen, no part of the world: two frames with one clock are the same
+    /// frame, and a picture without a clock is drawn at 0.
+    pub clock: f64,
+}
+
+/// `FrameUniform::water` for a frame that sees the water as `view` says: the
+/// far terrain's join ([`join_uniform`]) and the clock of the running water,
+/// which starts again every [`CLOCK_SECONDS`] so that an `f32` still counts
+/// it in parts of a texel after a day.
+pub fn frame_uniform(view: &WaterView) -> [f32; 4] {
+    let [start, end, ..] = join_uniform(view.join);
+    [start, end, view.clock.rem_euclid(CLOCK_SECONDS) as f32, 0.0]
 }
 
 /// A node's water, as the mesher made it, and what the arena needs to know
@@ -306,7 +360,7 @@ const PARTS: usize = 2;
 /// [`Mesh::face_indices`], which a mesh nobody grouped has not.
 fn tops_and_sides(mesh: &Mesh) -> [Vec<u32>; PARTS] {
     let mut parts: [Vec<u32>; PARTS] = Default::default();
-    for triangle in mesh.indices.chunks_exact(3) {
+    for triangle in mesh.indices.as_chunks::<3>().0 {
         let top = mesh.vertices[triangle[0] as usize].face() == Face::PosY;
         parts[if top { TOPS } else { SIDES }].extend_from_slice(triangle);
     }
@@ -1164,10 +1218,9 @@ mod tests {
                 .into_iter()
                 .flat_map(|r| &self.0[r.start as usize..r.end as usize]);
             let indices: Vec<u32> = indices.copied().collect();
-            let triangles = indices.chunks(3).map(|t| [t[0], t[1], t[2]]);
+            let mut triangles = indices.as_chunks::<3>().0.to_vec();
+            triangles.retain(|t| !(t[0] == t[1] && t[1] == t[2]));
             triangles
-                .filter(|t| !(t[0] == t[1] && t[1] == t[2]))
-                .collect()
         }
 
         fn triangles(&self, ledger: &Ledger) -> usize {
@@ -1585,7 +1638,8 @@ mod tests {
     fn the_water_shader_declares_the_constants_its_pipeline_is_given() {
         let lighting = crate::render::Lighting::default();
         let mesh = crate::render::mesh_pipeline_constants(&lighting, 1280, 720);
-        let given: BTreeSet<&str> = pipeline_constants(&mesh, 3).iter().map(|c| c.0).collect();
+        let constants = pipeline_constants(&mesh, PAINT);
+        let given: BTreeSet<&str> = constants.iter().map(|c| c.0).collect();
         let declared: BTreeSet<&str> = crate::haze::WATER_WGSL
             .lines()
             .filter_map(|line| line.strip_prefix("override "))
@@ -1593,11 +1647,130 @@ mod tests {
             .collect();
         assert_eq!(given, declared);
         assert!(!given.contains("ao_floor"));
-        let layer = pipeline_constants(&mesh, 3)
-            .iter()
-            .find(|c| c.0 == "water_layer")
-            .map(|c| c.1);
-        assert_eq!(layer, Some(3.0));
+    }
+
+    const PAINT: WaterPaint = WaterPaint {
+        layers: WaterLayers {
+            still: 3,
+            streaks: 5,
+            strong: 6,
+        },
+        look: WaterLook::GAME,
+    };
+
+    /// Each field of the look reaches the constant the shader reads it from,
+    /// and the shader's own defaults are the game's look.
+    #[test]
+    fn a_waters_look_reaches_its_pipeline() {
+        let constant = |look: WaterLook, name: &str| {
+            let constants = pipeline_constants(&[], WaterPaint { look, ..PAINT });
+            let found: Vec<f64> = constants
+                .iter()
+                .filter(|c| c.0 == name)
+                .map(|c| c.1)
+                .collect();
+            assert_eq!(found.len(), 1, "{name}");
+            found[0]
+        };
+        let game = WaterLook::GAME;
+        assert_eq!(constant(game, "water_layer"), 3.0);
+        for (tile, flow, foam) in [
+            (FlowTile::Streaks, 5.0, 5.0),
+            (FlowTile::Strong, 6.0, 6.0),
+            (FlowTile::Still, 3.0, 5.0),
+        ] {
+            let look = WaterLook { tile, ..game };
+            assert_eq!(constant(look, "flow_layer"), flow, "{tile:?}");
+            assert_eq!(constant(look, "foam_layer"), foam, "{tile:?}");
+        }
+        let look = WaterLook {
+            speeds: [1, 2, 3, 15],
+            foam_mix: 0.25,
+            foam_alpha: 0.5,
+            fall_alpha: None,
+            ..game
+        };
+        assert_eq!(constant(look, "flow_speeds"), f64::from(0xF321));
+        assert_eq!(constant(look, "foam_mix"), 0.25);
+        assert_eq!(constant(look, "foam_alpha"), 0.5);
+        assert_eq!(constant(look, "fall_alpha"), 0.0);
+
+        let source = include_str!("shaders/water.wgsl");
+        for (name, written) in [
+            ("flow_speeds", "0x4321u"),
+            ("foam_mix", "0.85"),
+            ("foam_alpha", "0.9"),
+            ("fall_alpha", "0.41"),
+        ] {
+            let value = match written.strip_prefix("0x") {
+                Some(hex) => i64::from_str_radix(hex.trim_end_matches('u'), 16).unwrap() as f64,
+                None => f64::from(written.parse::<f32>().unwrap()),
+            };
+            assert_eq!(constant(game, name), value, "{name}");
+            let line = source
+                .lines()
+                .find(|l| l.starts_with(&format!("override {name}:")));
+            assert!(
+                line.is_some_and(|l| l.ends_with(&format!("= {written};"))),
+                "{name}"
+            );
+        }
+    }
+
+    /// The shader's table of the ways water runs is the one the mesher picks
+    /// from, number for number.
+    #[test]
+    fn the_shader_runs_the_ways_the_mesher_names() {
+        let source = include_str!("shaders/water.wgsl");
+        let table = source.split("const FLOW = ").nth(1).expect("the table");
+        let table = table.split(");\n").next().expect("its end");
+        let numbers: Vec<f32> = table
+            .split(['(', ')', ',', '<', '>', ' ', '\n'])
+            .filter_map(|word| word.parse().ok())
+            .collect();
+        // The first number is the array's length.
+        assert_eq!(numbers[0], 10.0);
+        let ways = numbers[1..].as_chunks::<2>().0;
+        assert_eq!(ways, cubara_voxel::water::FLOW);
+        let falling = cubara_voxel::water::FALLING;
+        assert!(source.contains(&format!("const FALLING: u32 = {falling}u;")));
+    }
+
+    /// `docs/WATER_FLOW.md` T33, the renderer's half: the clock a frame is
+    /// given is the caller's, started again where no tile is halfway, and it
+    /// goes beside the join without moving it.
+    #[test]
+    fn the_clock_starts_again_where_no_tile_is_halfway() {
+        let view = |clock| WaterView {
+            join: Some(1024.0),
+            clock,
+            ..WaterView::default()
+        };
+        assert_eq!(frame_uniform(&view(0.0)), join_uniform(Some(1024.0)));
+        assert_eq!(frame_uniform(&WaterView::default()), [0.0; 4]);
+        // A day in, the water is where it is in the first minutes.
+        let day = 24.0 * 3600.0;
+        for seconds in [0.25, 3.5, 255.75] {
+            let first = frame_uniform(&view(seconds));
+            assert_eq!(first, [512.0, 1024.0, seconds as f32, 0.0]);
+            let wraps = (day / CLOCK_SECONDS).ceil() * CLOCK_SECONDS;
+            assert_eq!(frame_uniform(&view(wraps + seconds)), first);
+        }
+        // The frames on either side of the start again: at every speed the
+        // tile is as far on as the time between them says, whole tiles left
+        // out.
+        let frame = 1.0 / 128.0;
+        let [before, after] =
+            [0.0, frame].map(|t| frame_uniform(&view(CLOCK_SECONDS - frame / 2.0 + t))[2]);
+        assert!(after < before, "it started again between the two");
+        for speed in 1..16 {
+            let ran = f64::from(after - before) * f64::from(speed);
+            let step = f64::from(speed) * frame;
+            assert!(
+                (ran - step).rem_euclid(1.0).abs() < 1.0e-6,
+                "{speed}: {ran}"
+            );
+        }
     }
 
     /// The water's haze goes from the surface's colour to the deep one, as
@@ -1638,11 +1811,47 @@ mod tests {
             assert_eq!(source.matches("struct VsIn").count(), 1, "{name}");
             assert_eq!(source.matches("fn vertex_local_pos(").count(), 1, "{name}");
         }
-        // And the drop is read where `Vertex::with_drop` packs it.
-        let v = Vertex::new(1, 2, 3, 3, cubara_voxel::Face::PosY, 0, 0, 0).with_drop(5);
-        let words: [u32; 4] = bytemuck::cast(v);
-        assert_eq!((words[2] >> 20) & 0xF, 5);
-        assert!(include_str!("shaders/water.wgsl").contains("(in.packed2 >> 20u) & 0xFu"));
+        // And what only a water vertex carries is read where `Vertex` packs
+        // it: the drop, the way and the speed it runs, its foam, its push.
+        let still = Vertex::new(1, 2, 3, 3, Face::PosY, 0, 0, 0);
+        for (read, v, value) in [
+            (
+                "let drop = f32((in.packed2 >> 20u) & 0xFu) / 16.0;",
+                still.with_drop(5),
+                5,
+            ),
+            (
+                "let flow_dir = (in.packed2 >> 24u) & 0xFu;",
+                still.with_flow(9, 0),
+                9,
+            ),
+            (
+                "let speed = (in.packed2 >> 18u) & 0x3u;",
+                still.with_flow(0, 2),
+                2,
+            ),
+            (
+                "let foam = (in.packed2 >> 16u) & 0x3u;",
+                still.with_foam(3),
+                3,
+            ),
+            (
+                "let push = f32((in.packed2 >> 28u) & 0x1u) / 16.0;",
+                still.with_push(true),
+                1,
+            ),
+        ] {
+            let source = include_str!("shaders/water.wgsl");
+            assert_eq!(source.matches(read).count(), 1, "{read}");
+            let number = |after: &str| {
+                let text = read.split(after).nth(1).expect("written as the others");
+                let text = text.trim_start_matches("0x");
+                let end = text.find('u').expect("a u32");
+                u32::from_str_radix(&text[..end], if after == ">> " { 10 } else { 16 }).unwrap()
+            };
+            let words: [u32; 4] = bytemuck::cast(v);
+            assert_eq!((words[2] >> number(">> ")) & number("& "), value, "{read}");
+        }
     }
 
     /// Issue #465 (the merge with the veil): a veiled node's water is

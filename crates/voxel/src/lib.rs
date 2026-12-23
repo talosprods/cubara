@@ -26,6 +26,7 @@ pub mod storage;
 pub mod structure;
 pub mod tree_shape;
 pub mod voxel;
+pub mod water;
 pub mod watertight;
 
 pub use angle::Angle;
@@ -57,4 +58,5 @@ pub use tree_shape::{tree_bounds, tree_part_at, TreePart};
 pub use voxel::{
     face_ao_of, riser_map, Beside, Chunk, MeshContext, MorphColumns, WATER_SURFACE_DROP_16THS,
 };
+pub use water::{FlowTile, WaterLook};
 pub use watertight::{watertight, Split};

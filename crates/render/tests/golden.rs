@@ -6008,6 +6008,7 @@ const UNDER_WATER: cubara_render::WaterView = cubara_render::WaterView {
     under_water: true,
     depth: 0.6,
     join: None,
+    clock: 0.0,
 };
 
 /// Whether the world's block at `eye` is water: the scenes below that say

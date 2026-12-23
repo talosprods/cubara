@@ -504,10 +504,11 @@ pub struct FrameUniform {
     /// level's morph on its own. `[0].w` is the metric's vertical squash,
     /// `[1].w` its vertical shift ([`MorphParams::shift`]).
     morph_eye: [[f32; 4]; 4],
-    /// [`crate::water::join_uniform`]: the distances between which the
-    /// voxel water turns opaque toward the far terrain (issue #341). Only
-    /// `water.wgsl` reads it; all zero, "no join", until a frame with water
-    /// writes it ([`crate::scene::WaterFrame`]).
+    /// [`crate::water::frame_uniform`]: the distances between which the
+    /// voxel water turns opaque toward the far terrain (issue #341), and the
+    /// clock of the water that runs. Only `water.wgsl` reads it; all zero,
+    /// "no join" and the clock at its start, until a frame with water writes
+    /// it ([`crate::scene::WaterFrame`]).
     water: [f32; 4],
     /// [`Lighting::ambient_color`].
     ambient_color: [f32; 4],
@@ -1246,7 +1247,7 @@ impl Renderer {
             &tex_view,
             &tex_sampler,
             tree_models,
-            mesh_assets.water_layer(),
+            mesh_assets.water_paint(cubara_voxel::WaterLook::GAME),
         );
 
         let aspect = width as f32 / height as f32;
@@ -1727,6 +1728,13 @@ impl Renderer {
     /// (Rule 3).
     pub fn set_water_view(&mut self, view: crate::water::WaterView) {
         self.water_view = view;
+    }
+
+    /// Draw moving water with `look` from the next frame on, instead of the
+    /// game's: `--water-look`'s, or a picture's to compare. Builds pipelines,
+    /// so not for a frame in play.
+    pub fn set_water_look(&mut self, look: cubara_voxel::WaterLook) {
+        self.scene.set_water_look(&self.device, look);
     }
 
     /// Make the arena over for a selection that needs `capacity` -- the

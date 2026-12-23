@@ -12,19 +12,22 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use cubara_voxel::water::{FlowTile, WaterLook};
 use cubara_voxel::BlockRegistry;
+
+use crate::water::{WaterLayers, WaterPaint};
 
 const TILE_SIZE: u32 = 16;
 const TEXTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Mip levels per tile: 16×16 down to 1×1 inclusive.
 const MIP_LEVELS: u32 = TILE_SIZE.ilog2() + 1;
 
-/// Maps a texture *name* (as authored in a material's `faces`) to its
-/// texture-array layer. Keyed by name rather than `BlockId` because face
-/// selection already happened by the time this is consulted -- the mesher
-/// resolves a quad's `(BlockId, Face)` to a texture name via the registry's
-/// `Sided`/`All` data (block 1.4b), and this is the last step, turning that
-/// name into a GPU layer index.
+/// Maps a texture *name* (as authored in a material's `faces`, or one of the
+/// tiles water runs in) to its texture-array layer. Keyed by name rather than
+/// `BlockId` because face selection already happened by the time this is
+/// consulted -- the mesher resolves a quad's `(BlockId, Face)` to a texture
+/// name via the registry's `Sided`/`All` data (block 1.4b), and this is the
+/// last step, turning that name into a GPU layer index.
 pub struct TextureLayers {
     layer_of: HashMap<String, u32>,
 }
@@ -36,14 +39,14 @@ impl TextureLayers {
 
     /// The same deterministic name → layer mapping [`build`] produces,
     /// without needing a GPU device to get it. `build`'s own mapping is a
-    /// pure function of `registry.texture_names()`'s sorted order (see its
-    /// doc comment) with no GPU calls mixed in, so this and a `build`'s
-    /// worth of texture array agree on every layer number by construction —
-    /// for a caller that needs to resolve `tex_layer` per quad (mesh a node)
-    /// before, or entirely without, building the actual texture array: e.g.
-    /// `cubara-app`'s mesh-worker pool (which must stay `wgpu`-free,
-    /// `ARCHITECTURE.md` §1), or a headless test meshing ahead of a separate
-    /// `render_arena` call that builds its own array later.
+    /// pure function of [`layer_names`] with no GPU calls mixed in, so
+    /// this and a `build`'s worth of texture array agree on every layer
+    /// number by construction — for a caller that needs to resolve
+    /// `tex_layer` per quad (mesh a node) before, or entirely without,
+    /// building the actual texture array: e.g. `cubara-app`'s mesh-worker
+    /// pool (which must stay `wgpu`-free, `ARCHITECTURE.md` §1), or a
+    /// headless test meshing ahead of a separate `render_arena` call that
+    /// builds its own array later.
     pub fn from_registry(registry: &BlockRegistry) -> Self {
         Self {
             layer_of: name_to_layer(registry),
@@ -51,15 +54,21 @@ impl TextureLayers {
     }
 }
 
-/// Every texture name the registry references, mapped to its layer, in the
-/// same sorted order [`BlockRegistry::texture_names`] returns — deterministic,
-/// so the mapping doesn't depend on `HashMap` iteration order anywhere
-/// upstream. The one place this number is decided; both [`build`] and
-/// [`TextureLayers::from_registry`] call this rather than each computing
-/// their own copy.
+/// Every texture the array holds, in the order of its layers: the ones the
+/// registry references, in the sorted order [`BlockRegistry::texture_names`]
+/// returns — deterministic, so the mapping doesn't depend on `HashMap`
+/// iteration order anywhere upstream — and after them, so that no block's
+/// layer moves for them, the tiles water runs in, which no block names
+/// (`cubara_voxel::water`). The one place the order is decided; both
+/// [`build`] and [`TextureLayers::from_registry`] take it from here.
+fn layer_names(registry: &BlockRegistry) -> Vec<&str> {
+    let mut names = registry.texture_names();
+    names.extend(FlowTile::textures());
+    names
+}
+
 fn name_to_layer(registry: &BlockRegistry) -> HashMap<String, u32> {
-    registry
-        .texture_names()
+    layer_names(registry)
         .iter()
         .enumerate()
         .map(|(i, &n)| (n.to_string(), i as u32))
@@ -320,12 +329,10 @@ fn read_tile(textures_dir: &Path, name: &str) -> Option<Vec<u8>> {
 }
 
 /// Build the texture array (view + sampler) and the texture-name -> layer
-/// table from `registry`. Every texture name the registry references gets
-/// its own layer, in the same sorted order [`BlockRegistry::texture_names`]
-/// returns — deterministic, so the mapping doesn't depend on `HashMap`
-/// iteration order anywhere upstream. `textures_dir` is where each name's
-/// `.png` lives (`assets/textures/` for the real app; see [`load_tile`]),
-/// and `palette` what recolours them (the default: nothing).
+/// table from `registry`. Every texture gets its own layer, in the order of
+/// [`layer_names`]. `textures_dir` is where each name's `.png` lives
+/// (`assets/textures/` for the real app; see [`load_tile`]), and `palette`
+/// what recolours them (the default: nothing).
 pub fn build(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -333,10 +340,8 @@ pub fn build(
     textures_dir: &Path,
     palette: &Palette,
 ) -> (wgpu::TextureView, wgpu::Sampler, TextureLayers) {
-    let names = registry.texture_names();
-    // A texture array needs at least one layer even in the (never-happens-in-
-    // phase-1) case of a registry with no materials at all.
-    let layer_count = names.len().max(1) as u32;
+    let names = layer_names(registry);
+    let layer_count = names.len() as u32;
 
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("block-texture-array"),
@@ -391,9 +396,6 @@ pub fn build(
         }
     };
 
-    if names.is_empty() {
-        write_layer(0, solid_tile([255, 255, 255]));
-    }
     for (layer, &name) in names.iter().enumerate() {
         let pixels = load_tile(textures_dir, name, palette)
             .unwrap_or_else(|| solid_tile(placeholder_color(name)));
@@ -495,14 +497,23 @@ pub struct MeshAssets {
 }
 
 impl MeshAssets {
-    /// The layer of the block texture array the voxel water is drawn with
-    /// ([`water_layer`]).
-    pub fn water_layer(&self) -> u32 {
-        water_layer(&self.registry, &self.layers)
+    /// What the voxel water is drawn with: its layers of the block texture
+    /// array, and `look` where it runs.
+    pub fn water_paint(&self, look: WaterLook) -> WaterPaint {
+        let layer = |tile: FlowTile| match tile.texture() {
+            Some(name) => self.layers.layer_of(name),
+            None => water_layer(&self.registry, &self.layers),
+        };
+        let layers = WaterLayers {
+            still: layer(FlowTile::Still),
+            streaks: layer(FlowTile::Streaks),
+            strong: layer(FlowTile::Strong),
+        };
+        WaterPaint { layers, look }
     }
 }
 
-/// The layer of the block texture array the voxel water is drawn with
+/// The layer of the block texture array still water is drawn with
 /// (issue #341): the texture of the registry's water block, the first by id
 /// if there are several. A constant of the water pipeline rather than a
 /// field of each water vertex, whose layer field is left for the ice of #371
@@ -582,6 +593,58 @@ mod tests {
         // Not the fallback an unknown name gets, and not another block's.
         assert_ne!(layer, 0, "the water's layer fell back to layer 0");
         assert_ne!(layer, layers.layer_of("stone"));
+    }
+
+    /// The tiles water runs in are in the array, each in a layer of its own,
+    /// after every block's: a block's layer is what it was without them.
+    #[test]
+    fn the_tiles_water_runs_in_come_after_every_blocks() {
+        let registry = crate::render::load_registry();
+        let layers = TextureLayers::from_registry(&registry);
+        let blocks = registry.texture_names();
+        for (layer, name) in (0..).zip(&blocks) {
+            assert_eq!(layers.layer_of(name), layer, "{name}");
+        }
+        let assets = MeshAssets { registry, layers };
+        let WaterLayers {
+            still,
+            streaks,
+            strong,
+        } = assets.water_paint(WaterLook::GAME).layers;
+        assert_eq!(still, water_layer(&assets.registry, &assets.layers));
+        let after = assets.registry.texture_names().len() as u32;
+        assert_eq!([streaks, strong], [after, after + 1]);
+    }
+
+    /// `docs/WATER_FLOW.md` T33: a river is the colour of the lake it runs
+    /// into. The tiles water runs in average to the still water's colour, to
+    /// a step of an 8-bit colour, so the water changes neither where it
+    /// starts to move nor with distance -- and so do their mips, which is
+    /// what a river far away is drawn with.
+    #[test]
+    fn the_flow_tile_is_the_water_tiles_colour() {
+        let still = encoded(mean_color("water").expect("water.png ships"));
+        for name in FlowTile::textures() {
+            let mean = encoded(mean_color(name).unwrap_or_else(|| panic!("no texture {name}")));
+            for c in 0..3 {
+                assert!(
+                    mean[c].abs_diff(still[c]) <= 1,
+                    "{name} averages {mean:?}, still water {still:?}"
+                );
+            }
+            // Its alpha is where foam lies: some of it, not all, and a mip
+            // keeps the share.
+            let chain = mip_chain(load_icon(name).expect("a tile"));
+            let share = |tile: &[u8]| {
+                let texels = tile.as_chunks::<4>().0;
+                texels.iter().map(|t| f32::from(t[3])).sum::<f32>() / 255.0 / texels.len() as f32
+            };
+            let foam = share(&chain[0]);
+            assert!((0.2..0.8).contains(&foam), "{name}: foam covers {foam}");
+            for mip in &chain {
+                assert!((share(mip) - foam).abs() < 0.01, "{name}: a mip's foam");
+            }
+        }
     }
 
     #[test]

@@ -44,6 +44,8 @@ pub struct View {
     /// `--dirt-color RRGGBB` (issue #493): the ground recoloured, at every
     /// level of detail alike, to compare candidates. The default is the game.
     pub palette: cubara_render::materials::Palette,
+    /// How water that runs looks: the game's, or `--water-look`'s.
+    pub water_look: cubara_voxel::WaterLook,
 }
 
 /// The eye of a player standing on block column `(x, z)` (`--stand X,Z`):
@@ -206,7 +208,9 @@ pub fn run(
                         world.block_at(x, y, z, blocks) == blocks.water
                     }),
                     join: (!far.is_empty()).then_some((v.radius * 16) as f32),
+                    clock: 0.0,
                 },
+                water_look: v.water_look,
                 ..shot
             };
             (shot, built)
