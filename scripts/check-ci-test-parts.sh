@@ -30,12 +30,15 @@
 #      running what `rest` runs, or the step with the game's saves gone;
 #  10. a step of `rest` (Clippy, the build, the goldens' numbers) that `differs`
 #      has lost;
-#  11. one of the three runners gone from the matrix.
+#  11. one of the three runners gone from the matrix;
+#  12. tests left out for another reason than a push to `main`, whose tree a
+#      round has tested already: a step that asks for another event, a push
+#      to any other branch, or no round for a pull request at all.
 #
 #   ./scripts/check-ci-test-parts.sh             # the workflow in this tree
 #   ./scripts/check-ci-test-parts.sh --selftest  # each of the above, injected
 #
-# The self-test is this check seen to fail: it writes the workflow sixteen
+# The self-test is this check seen to fail: it writes the workflow twenty
 # times with one defect each and requires every one to be refused for that defect,
 # then requires the real file to pass (CLAUDE.md, "A test that has never been
 # seen to fail is not yet evidence"). It then runs the Test step's own script
@@ -137,6 +140,18 @@ findings_of() {
     done < <(grep -E '^[[:space:]]*if:.*matrix\.part' "$wf")
     grep -qE '^[[:space:]]*cargo test -p cubara -- game:: settings::' "$wf" ||
         echo "no step runs the game's saves on Windows and the Mac"
+
+    # Tests stay out for a push, and only `main` is pushed to.
+    while IFS= read -r guard; do
+        case "$guard" in
+        *"github.event_name != 'push'"* | *'"${{ github.event_name }}" = push ]'*) ;;
+        *) echo "a step asks for an event that is not a push: $(echo "$guard" | sed -E 's/^[[:space:]]*//')" ;;
+        esac
+    done < <(grep -F 'github.event_name' "$wf")
+    [ "$(awk '/^  push:/ { getline; print; exit }' "$wf" | tr -d ' ')" = "branches:[main]" ] ||
+        echo "the workflow runs on a push to more than 'main': that tree would go untested"
+    grep -qE '^  pull_request:' "$wf" ||
+        echo "a pull request gets no round"
 
     # The packages: `rest` is the workspace less exactly the packages the other
     # parts run, and `differs` is what `rest` is.
@@ -251,7 +266,8 @@ selftest_one() {
 }
 
 # The Test step's script as the runner gets it, for the part `$1`: the lines
-# of its `run: |`, less their indent, with the one expression it holds filled in.
+# of its `run: |`, less their indent, with the two expressions it holds filled in
+# (the event is a pull request's, unless `EVENT` says another).
 step_script() {
     awk '
         /^      - name: Test$/ { found = 1; next }
@@ -259,7 +275,8 @@ step_script() {
         on && /^          / { print substr($0, 11); next }
         on && /^$/ { print ""; next }
         on { exit }
-    ' "$WORKFLOW" | sed "s/[$][{][{] matrix[.]part [}][}]/$1/g"
+    ' "$WORKFLOW" | sed -e "s/[$][{][{] matrix[.]part [}][}]/$1/g" \
+        -e "s/[$][{][{] github[.]event_name [}][}]/${EVENT:-pull_request}/g"
 }
 
 # The step run for the part `$1` with GAME_ALONE `$2`, by a `cargo` that prints
@@ -359,6 +376,15 @@ if [ "${1:-}" = "--selftest" ]; then
     selftest_one "the smoke test's step gone" \
         '/^[[:space:]]*run: cargo test -p cubara-world --test radius_64_smoke/d' \
         "the radius-64 smoke test is skipped, and no step runs it" || bad=1
+    selftest_one "the tests run on main and not on a pull request" \
+        's/"[$][{][{] github[.]event_name [}][}]" = push \]/"${{ github.event_name }}" = pull_request ]/' \
+        "a step asks for an event that is not a push" || bad=1
+    selftest_one "a push to any branch, untested" \
+        '/^  push:$/{n;s/\[main\]/["**"]/;}' \
+        "the workflow runs on a push to more than 'main'" || bad=1
+    selftest_one "no round for a pull request" \
+        '/^  pull_request:$/d' \
+        "a pull request gets no round" || bad=1
     if ! check "$WORKFLOW"; then
         echo "  ✗ the real workflow is refused"
         bad=1
@@ -390,6 +416,10 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 580 filtered out; fi
         "test --no-fail-fast -p cubara-world -- --skip radius_64_world_load_settles_within_budget --show-output" || bad=1
     selftest_step "refused: a name in GAME_ALONE that no test has" game-alone "arena_capacity:: gone::" "$ran" fails \
         "test --no-fail-fast -p cubara -- arena_capacity:: gone:: --show-output" || bad=1
+    EVENT=push selftest_step "on main: built, and not tested again" world "arena_capacity::" "$none" 0 \
+        "test --no-run -p cubara-world -- --skip radius_64_world_load_settles_within_budget" || bad=1
+    EVENT=push selftest_step "refused: on main, a build that failed" game "arena_capacity::" "$none" fails \
+        "test --no-run -p cubara -- --skip arena_capacity::" 101 || bad=1
     selftest_step "refused: a part the step names no tests for" extra "arena_capacity::" "$ran" fails "-" || bad=1
     [ "$bad" = 0 ] || {
         echo "CI test parts self-test FAILED."

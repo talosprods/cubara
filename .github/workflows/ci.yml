@@ -108,6 +108,13 @@ jobs:
   # `architecture rules` job) holds the matrix, the `case` in the Test step and
   # every `matrix.part == '...'` to each other. The `rest` and `differs` parts
   # keep the name the job had, so the three checks of that name still stand.
+  #
+  # On `main` itself the same jobs build and run no test. A pull request lands only
+  # with `main` inside it, so the tree `main` gets is the one that round tested,
+  # byte for byte (the landing compares the two after every merge). Until
+  # 2026-12-23 every landing ran the whole suite a second time on that tree, and
+  # held a Mac the next pull request was waiting for. What `main`'s run is still
+  # for is the cache: a pull request can restore `main`'s and no other's.
   check:
     name: ${{ (matrix.part == 'rest' || matrix.part == 'differs') && 'clippy + build + test' || format('test, {0}', matrix.part) }} (${{ matrix.os }})
     strategy:
@@ -232,6 +239,11 @@ jobs:
             game-alone) set -- -p cubara -- "${alone[@]}" ;;
             *) echo "::error::the part '${{ matrix.part }}' has no tests named here"; exit 1 ;;
           esac
+          # `main`'s own run: built for the cache, not tested again (the comment on the job).
+          if [ "${{ github.event_name }}" = push ]; then
+            cargo test --no-run "$@"
+            exit 0
+          fi
           cargo test --no-fail-fast "$@" --show-output 2>&1 | tee test.log
           if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' test.log; then
             echo "::error::the part '${{ matrix.part }}' ran no test"; exit 1
@@ -250,7 +262,7 @@ jobs:
       # second time here until 2026-12-16, 5 to 10 minutes on every runner. No
       # such line at all fails the step.
       - name: Golden image deltas
-        if: (matrix.part == 'rest' || matrix.part == 'differs') && (success() || failure())
+        if: (matrix.part == 'rest' || matrix.part == 'differs') && github.event_name != 'push' && (success() || failure())
         shell: bash
         run: grep '^golden ' test.log
       # Of the game's own package, the part that touches the system: a world saved,
@@ -258,7 +270,7 @@ jobs:
       # to a server. The rest of that package is the same code on the same numbers,
       # and Linux runs it.
       - name: The game's saves and connection, on this system
-        if: matrix.part == 'differs'
+        if: matrix.part == 'differs' && github.event_name != 'push'
         shell: bash
         run: |
           cargo test -p cubara -- game:: settings:: 2>&1 | tee saves.log
@@ -275,7 +287,7 @@ jobs:
       # fails the step if the filter stops matching the test (a rename would
       # otherwise run nothing, green).
       - name: Top-rule switch reaches every coarse top (max build)
-        if: matrix.part == 'world' && matrix.os == 'ubuntu-latest'
+        if: matrix.part == 'world' && matrix.os == 'ubuntu-latest' && github.event_name != 'push'
         shell: bash
         run: |
           cargo test -p cubara-world --lib --features top-rule-max the_switch_reaches 2>&1 | tee switch.log
@@ -292,5 +304,5 @@ jobs:
       # answer in the log. That is how the current budget was derived (#138).
       # This is the only place this test runs -- see the skip above.
       - name: Radius-64 world-load smoke test
-        if: matrix.part == 'world'
+        if: matrix.part == 'world' && github.event_name != 'push'
         run: cargo test -p cubara-world --test radius_64_smoke -- --nocapture
