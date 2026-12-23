@@ -2691,6 +2691,42 @@ mod tests {
         }
     }
 
+    /// **The spawn search never lands in a lake** (#353 with the lakes switched on): the
+    /// search for open surface started in the middle of each of the biggest wet lakes
+    /// of seed 1000 ends on a dry column outside the lake's outline, not in its water.
+    /// `spawn_is_never_under_water` (the integration test) holds the rule for the
+    /// spawns themselves; this one makes the search start where the water is.
+    #[test]
+    fn the_spawn_search_started_in_a_lake_ends_on_the_shore() {
+        use cubara_world::map::cache::RegionKey;
+        let mut server = Server::new();
+        server.open(std::path::Path::new("/nonexistent-so-a-fresh-world"));
+        server.new_world(1000);
+        let terrain = server.terrain.expect("assets are loaded");
+        let maps = server.world.maps().clone();
+        let mut lakes: Vec<_> = (-1..=1)
+            .flat_map(|rz| (-1..=1).map(move |rx| (rx, rz)))
+            .flat_map(|(rx, rz)| maps.made(RegionKey::new(0, rx, rz)).lakes.to_vec())
+            .filter(|l| !l.dry && maps.ground(l.x as i32, l.z as i32) >= 256)
+            .collect();
+        lakes.sort_by(|a, b| b.r.total_cmp(&a.r).then(a.id.cmp(&b.id)));
+        lakes.dedup_by_key(|l| l.id);
+        assert!(lakes.len() >= 3, "{} wet lakes", lakes.len());
+        for l in lakes.iter().take(3) {
+            let (cx, cz) = (l.x as i32, l.z as i32);
+            assert!(
+                server.world.column(cx, cz).water_top.is_some(),
+                "the middle of the lake is water"
+            );
+            let at = server
+                .open_surface_near(cx, cz, terrain, false)
+                .expect("a surface within the search radius, or the world has none");
+            let (x, z) = (at.x.to_f32().floor() as i32, at.z.to_f32().floor() as i32);
+            assert_eq!(server.world.column(x, z).water_top, None, "({x}, {z})");
+            assert!(l.sdf(f64::from(x), f64::from(z)) >= 0.0, "inside the lake");
+        }
+    }
+
     /// **The spawn's candidate test gives the answer of the fine ground**
     /// (#361 decision 5): `is_temperate_land` asks the climate's noise alone,
     /// then the climate with the coarse ground and `SPAWN_TEMPERATE_MARGIN`,

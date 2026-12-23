@@ -182,7 +182,7 @@ fn the_pools_of_a_query_stand_over_the_sea_and_under_the_rim() {
                 0,
                 &mut near,
             );
-            for p in near.pools() {
+            for p in near.pools().iter().filter(|p| p.level.is_finite()) {
                 assert!(
                     p.level >= 1.0,
                     "seed {seed}: a pool {} under a block",

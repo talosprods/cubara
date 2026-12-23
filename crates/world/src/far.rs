@@ -4594,7 +4594,23 @@ mod water_tests {
                             WorldGen::sample_columns(x0, z0, q as i32, top_samples(key))
                                 .map(|(x, z)| gen.column(x, z))
                                 .collect();
-                        let record = columns.iter().filter_map(|c| c.water_top).max();
+                        // The sea, whatever the samples; inland water (over the sea) in a
+                        // sampled quad only where half of its samples hold it
+                        // (`cell_top_and_water_sampled`, the review's point 3).
+                        let sampled = top_samples(key) < q as i32;
+                        let inland = columns
+                            .iter()
+                            .filter(|c| c.water_top.is_some_and(|w| w > crate::worldgen::SEA_LEVEL))
+                            .count();
+                        let record = columns
+                            .iter()
+                            .filter_map(|c| c.water_top)
+                            .filter(|&w| {
+                                !sampled
+                                    || w <= crate::worldgen::SEA_LEVEL
+                                    || inland * 2 >= columns.len()
+                            })
+                            .max();
                         let top = quad_top(&gen, key, i, j);
                         let want = record.filter(|&w| top - 1 < w);
                         let at = format!("level {level} quad ({i}, {j}) of {key:?}");
