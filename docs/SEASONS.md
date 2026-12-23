@@ -85,7 +85,7 @@ Of all land, 54% is white at midwinter; of the places where a world may start, 6
 | How does the world change? | **The vertex stage works the season out, each frame, from one small map of the climate and one date.** No mesh, no far tile and no block is ever made again for it (§5) | Meshing everything again costs as much as loading the world, 8 to 15 seconds of the whole machine [R], and shows as patches jumping to white |
 | How does nothing pop? | One picture turns into the next texel by texel, each texel fading in for half a minute, a whole change taking 8 to 15 minutes (§5.4) | A change at each 64th of a year, as #370 has it, turns a band of 196 blocks of height white in one frame [C] |
 | What does it cost on the days in between? | Nothing. Where nothing is changing within reach, no map is read (§5.4) | About 40% of the year round the start [C] |
-| Years that differ? | One number a winter and a region: how strong this winter is. It is colder and wetter, or milder (§6) | One number gives both of the owner's wishes: how much snow, and snow in the desert once in some twelve years [C] |
+| Years that differ? | One number a winter and a region: how strong this winter is. It is colder and wetter, or milder (§6) | One number gives both of the owner's wishes: how much snow, and snow in the desert once in some fourteen years [C] |
 | Ice? | The water that is there, solid while the place is cold enough, and drawn closed a little later than it carries (§4.5) | What looks closed, carries. Always |
 | Growth? | One moment, worked out when the sapling is planted, in a list of the world that does not care where anybody is (§8) | No chunk has to be loaded, nothing has to be caught up |
 
@@ -307,7 +307,8 @@ Going from one state to the next shows nothing: at the moment it happens all thr
 pub fn winter(seed: u64, x: i32, z: i32, winter: i32) -> i32;     // points 131,072 blocks apart, smooth between them; shaped as v * |v|
 ```
 
-A strong winter is **colder and wetter**, a mild one warmer and drier: at midwinter up to 8 °C colder and 300 per-mille wetter. Summer is always the same.
+A strong winter is **colder and wetter**, a mild one warmer and drier: at midwinter up to 8 °C and 400 per-mille. Summer is always the same.
+Most winters are ordinary; one in twenty is stronger than 500, one in twenty milder than -500 [C].
 
 - **The formula of §4.2 stays as it is.** With `d` the cold of this winter: `t - d/2` and `amp + d/2`. At midsummer that is `t + amp` whatever `d` is; at midwinter
   it is `d` colder. The same for the humidity, the other way round.
@@ -317,15 +318,103 @@ A strong winter is **colder and wetter**, a mild one warmer and drier: at midwin
 
 What it does [C, small sums over the climate's tables]:
 
-| | Ordinary winters | A strong one | A mild one |
+| Days of snow | A mild winter (-500) | An ordinary one | A strong one (500) |
 |---|---|---|---|
-| Snow in the valley of §2.1 | 3.7 days | 5.7 days, ice for 4.5 | 1.5 days, no ice |
-| Mild coast | none | 3.7 days | none |
-| A cool desert, not the driest | none | 5 days | none |
+| The valley of §2.1 | none | 3.7, and ice for a day | 5.3, and ice for four days |
+| Mild coast | none | none | 3.7 |
+| A cool desert that is not the driest (humidity 150) | none | none | 4.9 |
 
-- **Snow in the desert: 8% of the winters, once in some 12 years, over all desert.** The gate asks for 5 to 10%. It is not spread evenly: a cool
-  desert sees it every fourth to tenth winter, and 4 in 10 places never, most of them in the hot deserts.
-- The length of the snow in temperate places varies by 0.23 of its mean (#372 asks for 0.2).
-- #372's other rule holds with room: a hot place at sea level comes no lower than 5 °C in the strongest winter.
-- **The levers, in this order:** the wetness (300), the cold (8 °C), the shape. The test of the gate is #372's: 2,000 desert columns, 10 seeds, 1,000 years.
+- **Snow in the desert: 7% of the winters, once in some 14 years, over all desert.** The gate asks for 5 to 10%. It is not spread evenly: half of the
+  cool desert sees it every sixth to twenty-fifth winter, and the hot desert never.
+- The days of snow in temperate places vary by a quarter of their mean, year by year (#372 asks for 0.2).
+- #372's other rule holds: at sea level a hot place comes no lower than 0.4 °C in the strongest winter there can be.
+- **The levers, in this order:** the wetness (400), the cold (8 °C), the shape. The test of the gate is #372's: 2,000 desert columns, 10 seeds, 1,000 years.
+
+
+## 7. What the player builds, digs and places
+
+| He | In winter | When spring comes |
+|---|---|---|
+| puts a block on snowy ground | It stands on the ground; snow is not in its way. Its top is as white as the place at once | The white goes. The block stays |
+| digs | The snow goes with the block. The floor and the sides of the hole are bare, so he sees what he digs. Filled up to its old height it is white again | |
+| builds a roof | The roof turns white, the floor under it clears | |
+| sets a torch | Clear ground for three blocks round it: his path, his door | |
+| looks at ice | The ray stops on it, as on a block. Placing puts the block on top | The ice goes from under it. **The block stays where it is, above the water**, as in the classic game. A season never moves or takes anything he made |
+| breaks ice | A hole: 0.75 seconds with the bare hand, faster with a pick. It yields nothing | |
+| falls on ice | As on ground, with the same damage | |
+| stands on it in a thaw | It has shown gaps for three minutes. Then he is in the water, and what lies on the ice falls in too | |
+| swims where it closes | Up is always free: he climbs out on top. Under a closed lake he has 15 seconds of breath, and he can hack through from below | |
+
+**A hole is a block**: `cubara:water_open`, water in everything but one thing: it does not freeze. So it is seen, sent and saved like any other block. It
+closes again after a day, by the list of §8.1. Everything that asks "is this water" asks the class of the block and not one id; running
+water brings more ids anyway.
+
+**The sides of the simulation that must know about ice**: `Sim::step_player` (walking), `tick_entities` (things that lie on it), the aim ray, and mining, which
+takes `ICE_HARDNESS` for a cell that is ice. A frozen cell stays water for whoever is inside it, so he can swim up and out. `World` gets
+the date handed in (`&SeasonNow`); it keeps none (`ARCHITECTURE.md` rule 2).
+
+## 8. Growth
+
+### 8.1 One list of things that will happen
+
+```rust
+// crates/world/src/due.rs: the world's, not a chunk's. Ordered, saved, hashed.
+pub enum What { Grow { species: SpeciesId }, Fall, Close }       // a sapling becomes a tree; a leaf without a trunk goes; a hole in the ice closes
+pub struct DueList { at: BTreeMap<[i32; 3], (u64, What)>, order: BTreeSet<(u64, [i32; 3])> }
+```
+
+- One entry a place. The moment is counted in calendar time, `tick + time_offset`, so `/time` lets a sapling age too.
+- `Server::tick_world` looks at the first entry: one comparison a tick when nothing is due. A tick takes at most one tree and eight leaves; the rest wait their turn, in order.
+- **Chunks that are not loaded do not matter.** What stands at a place is a function of the seed and the edits (`World::block_at`), for any place at any
+  time. So a tree 10 km from everybody grows at its moment, in the tick it would have grown in with him beside it. Nothing sleeps, nothing is caught up. While no
+  server runs, the clock stands still, and so does the wood.
+
+### 8.2 Saplings
+
+- A leaf that is broken, or falls (§8.4), leaves a sapling 1 time in 20, rolled with the world's own dice (`Sim::roll`). An oak has some 60 leaves, so about three a tree [C].
+- One a species, a block and an item of one name: two crossed pictures, not solid. It is planted on the blocks its species grows on (`places_on`), with air above. When the
+  ground under it goes, it drops as an item.
+- Drawn in the small pass of `LIGHT.md` step 10 for torches (`render/src/props.rs`): whichever comes first makes it. The cut-out stays out of the pass of the terrain.
+
+### 8.3 A sapling becomes a tree
+
+**The moment is worked out once, when it is planted.**
+
+```
+need  = 2 to 3 days, its own number from a hash of the seed, the place and the tick (species file: grow_ticks: (360000, 540000))
+walk on from now in 64ths of a year: a step counts where T is 6 °C or more, with each winter's own strength (§6)
+the moment is where `need` is full; at most eight years ahead, else it never grows here
+```
+
+That is some 10 sums in summer, 512 at the very most. So: planted on the third day of spring, a tree by the end of spring or the first day of summer. Planted on
+the last day of autumn, a tree in the middle of the next spring. In polar land and high above the tree line, never.
+
+At its moment:
+
+1. Its height comes from the hash. **There is room** if every cell of the trunk and the crown is air, a plant or leaves.
+2. Room: the whole tree at once, as edits, through the one door for edits, so that water and light notice. Leaves of a neighbour stay his.
+3. No room: **the next try is in the next season**, on its first day with 6 °C, at a moment and with a height of its own again. So a sapling in a cellar waits for ever and costs four looks a year.
+
+### 8.4 Leaves without a trunk fall
+
+- When a log goes, every leaf within 6 steps of it, from leaf to leaf, gets a moment 5 to 45 seconds later. When a leaf goes, so do the leaves beside it.
+- At that moment: is there still a log within 6 steps, through leaves? Then it stays. Otherwise it goes, with its chance of a sapling.
+- So a felled tree loses its crown in some forty seconds, in the same order on every machine, whether he waits for it or walks away.
+- **Leaves he placed himself stay for ever.** They are a block of their own, `cubara:oak_leaves_placed`, with the same look; the item names it (`places`). In a world from before
+  this, every leaf that is an edit was placed by a player, so loading renames them.
+- A species with a wide crown names a longer reach in its file. A test holds every shipped tree together.
+
+## 9. Players, saves, commands
+
+- **Several players.** Each machine works the season out from the server's tick, the offset and the rules (#367's `Effect::Calendar`). Nothing is sent for it. A hole, a grown
+  tree and a fallen leaf are edits like any other. The list of §8.1 is the server's alone.
+- **Whether ice carries is the server's to say.** The client predicts with the same function; a few ticks apart in the second a lake closes, and the usual correction does the rest.
+- **Shards**: an entry belongs to whoever has its chunk, and goes along when that is handed over.
+- **Saved** in `level.ron`: the list, with names and not ids. `FORMAT_VERSION` goes up by one; an old world loads with an empty list. **`WORLDGEN_VERSION` stays**: nothing the land
+  is made of changes, so every world that exists has seasons from the first start.
+- **`/time set spring|summer|autumn|winter`**: on to the first morning of the next such season. **`/time add <days>`**. Never back (#367). `/time` alone also says where the snow lies:
+  `Day 2 of winter, year 3, 14:32. Snow here from 40 blocks up.`
+- **The game rule `seasons`**, on unless switched off. Off: for the temperature it is always the first day of summer. The calendar and the sun run on, trees grow all year where it is warm enough.
+- **`--season spring|summer|autumn|winter|<0..64>`** holds the date for the window, `--screenshot` and `--bench`, beside `LIGHT.md`'s `--time`. **Without it a screenshot, a bench and a test have no
+  season at all**: the state "green" of §5.4, today's picture to the bit. That is why no golden image moves.
 
