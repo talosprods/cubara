@@ -402,7 +402,7 @@ Only what the ore is for, so that its place is kept. No rules here.
 | Canyons, `PHASE3` §12.21 | A canyon's wall is a map: its bands are the beds, 0.02 to 0.12% of it is ore [M]. And it is where a suit earns its price |
 | Rivers and lakes | Only the bucket |
 | [`LAND.md`](LAND.md) | Nothing in the generator. Steep land makes §4.4 matter |
-| [`CAVES.md`](CAVES.md) | A gallery 200 blocks in shows the clusters of 200 blocks in. A straight tunnel meets one about every 120 blocks: the shortest way to a large cluster |
+| [`CAVES.md`](CAVES.md) | A gallery 200 blocks in shows the clusters of 200 blocks in. A level tunnel at its height meets one about every 120 blocks [C]: the shortest way to a large cluster |
 | [`VOLCANOES.md`](VOLCANOES.md) | No ore in the cone. Basalt is for the pick. No suit helps against lava, and there is no bucket of it |
 | [`BIOMES.md`](BIOMES.md) | Sand, gravel, mud and podzol name the shovel, the new logs the axe; planks of every tree through its group |
 | [`SEASONS.md`](SEASONS.md) | Nothing changes: a hole in the ice stays work for the hand. Ten hours of play end with the first snow |
@@ -430,7 +430,7 @@ pub enum Station { #[default] Furnace, BlastFurnace }        // SmeltRecipeDef {
 ```
 
 - `work` is the only place that knows the rule of §4.2. `tick_mining_for` takes the speed from it, `break_at_as` the tier (`crates/server/src/lib.rs`).
-- **The blast furnace is today's `Furnace` entity.** Which book it reads is asked of the block at its position, in `advance_furnace`. So the save, the hash and the wire keep their form, and a chunk that slept catches up as now.
+- **The blast furnace is today's `Furnace` entity.** Which recipes it knows is asked of the block at its position (`interact`, so the burning twin answers the same), in `advance_furnace`. So the save, the hash and the wire keep their form, and a chunk that slept catches up as now.
 - A metal is never an enum. Tier, speed, points and colour are data, and the only list of metals is the file names.
 
 ### 12.2 Save, hash, wire
@@ -454,9 +454,9 @@ The number is the next one free when the pull request goes on. A new field reads
 
 | What | Budget | How known | Measured first |
 |---|---|---|---|
-| `size` in the generator | one multiplication a cluster; smaller clusters ask fewer blocks. No difference in `layers_cost` (28 to 34 µs a chunk [M]) | [C] | the PR that adds it |
+| `size` in the generator | one multiplication a cluster; smaller clusters ask fewer blocks. No difference in `layers_cost` (43 to 57 µs a chunk with its ore [M]) | [C] | the PR that adds it |
 | A furnace a tick | one look at the block under it more: 0.2 µs, so 20 µs for a hundred, of a tick's 16,700 | [E] | step 2 |
-| A chest a tick | nothing: the loop walks furnaces only | by construction | step 3, by a count |
+| A chest a tick | one comparison: what does not burn is passed over. A chest is not published unless somebody clicked in it | by construction | step 3, a tick with 1,000 chests |
 | A suit on a player | at most 6 boxes more in the figures' one draw | [E] | step 4 |
 | Pictures | 11 block faces of 1.4 KB; icons as today's | [C] | |
 | A frame | no new pass, no pipeline | by construction | the goldens |
@@ -474,7 +474,7 @@ after RL 7:               7 compass and clock (the clock after LIGHT 2)    8 lan
 
 **1 to 4 wait for no other design and can start now.** 5 and 6 are built beside RL 4 to 6. **RL 7 waits for 1, 2, 5 and 6 and for `size`.** So copper, its tools and the steel furnace are there before the first new ore is, no
 tool of iron can be made from step 2 on, and there is no day on which a metal lies in the ground without a use. Every pull request shows its tests red with the mistake named here. Every step that adds names moves the pinned
-hash of `crates/server/tests/survival_replay.rs`; steps 3 and 4 also move `crates/sim/tests/determinism.rs`, because the digest grows. The PR says which.
+hash of `crates/server/tests/survival_replay.rs`; step 4 also moves `crates/sim/tests/determinism.rs`, because a player's digest grows. The PR says so.
 
 **Step 1. Every tool its own work.** *Sees: an axe that fells a tree and a shovel that opens the ground, of wood and of stone. A pick is for rock now.*
 - §4.2 and §12.1: `ToolKind`, `tool` in every block file and tool file, `ItemRegistry::work`, read in `tick_mining_for` and `break_at_as`. Four items (axe and shovel, wood and stone), six recipes, four pictures in `texture_art.rs`.
@@ -504,7 +504,7 @@ hash of `crates/server/tests/survival_replay.rs`; steps 3 and 4 also move `crate
 | `from_a_bare_hand_to_a_steel_pick` (a second script in the manner of `survival_replay.rs`, whose own stays as it is: 32 ore, 3 stone, the fuel, all through real actions) | a step that cannot be made in the game, however right the files are |
 
 **Step 3. A chest.** *Sees: the bag can be emptied at home.*
-- `BlockEntity { Furnace, Chest }` in `crates/world/src/block_entity.rs`, 27 places that keep a tool's wear; `Action::ClickChest { pos, slot, right }` with the click rules of `Crafting::exchange` and the reach check of `click_furnace_as`; a panel of three rows; broken, it spills what is in it, as a furnace does.
+- `BlockEntity { Furnace, Chest }` in `crates/world/src/{block_entity,world}.rs`, 27 places that keep a tool's wear; `Action::ClickChest { pos, slot, right }` with the click rules of `Crafting::exchange` and the reach check of `click_furnace_as`; a panel of three rows; broken, it spills what is in it, as a furnace does.
 - Waits for: nothing. `docs/STRUCTURES.md` step 11 fills it with loot later. Files: those, `crates/sim/src/{save,hash}.rs`, `crates/server/src/{lib,wire}.rs`, `crates/render/src/panel.rs`, `crates/app/src/main.rs`.
 
 | Test | The mistake it catches |
