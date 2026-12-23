@@ -1160,7 +1160,7 @@ pub struct Face {
     /// would the ground (`a_fading_wood_keeps_its_colour_out_to_20_km`).
     pub water: bool,
     /// **The colour of the face's stone** (§12.21.9): 0 for plain stone, else
-    /// one more than the index into `cubara_voxel::rock::PALETTE` of the
+    /// one more than the index into `cubara_voxel::rock::ROCKS` of the
     /// canyon's rock the face shows -- the layer of its top block for a top,
     /// and for a wall the one layer it lies in ([`mesh_rock`] cuts a wall at
     /// the bands' edges). Always 0 for a face that shows no stone, and for

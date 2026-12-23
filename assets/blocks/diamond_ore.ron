@@ -1,0 +1,14 @@
+// Diamond ore: clusters of it lie in the beds of rock_11
+// (docs/ROCK_LAYERS.md 4.2). No world holds it yet.
+Material(
+    name:   "cubara:diamond_ore",
+    solid:  true,
+    faces:  All("diamond_ore"),
+    shapes: [Full],
+    drops:  Item((item: "cubara:diamond", count: 1)),
+    // 0 hand, 1 wood, 2 stone, 3 iron: an iron pick, until there is steel. A lower
+    // one breaks the block and gets nothing.
+    requires_tier: 3,
+    // Ticks of work at speed 1, as iron ore.
+    hardness: Some(210),
+)

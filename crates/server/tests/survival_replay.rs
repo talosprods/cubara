@@ -164,7 +164,13 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // them. The script still passes every station
 // (`every_station_of_the_loop_actually_ran`); one thing in it did change in
 // play, and not in what it holds at the end: a pick is a hand on a log now.
-const KNOWN_SURVIVAL_HASH: u64 = 0xCB77_4ECA_F5E6_7630;
+//
+// Updated for #570 (the rocks and ores of the layers, `0xCB77_4ECA_F5E6_7630`
+// before it): **the world is the same, its block and item ids moved**, as for
+// #348. The assets gained nine blocks and twelve items, none of them in this
+// world. Taking those files away again gives the old value back, with every line
+// of code as it is now.
+const KNOWN_SURVIVAL_HASH: u64 = 0x3B8D_77C3_E5C9_924B;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so

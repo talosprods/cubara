@@ -70,7 +70,7 @@ pub struct TerrainBlocks {
     pub ores: OreSet,
     /// **The rock of a giant canyon** (`docs/PHASE3_ARCHITECTURE.md`
     /// §12.21.9): stone in other colours, one block for each colour of
-    /// `cubara_voxel::rock::PALETTE`. Where a canyon lifts the land, stone is
+    /// a canyon, the first of `cubara_voxel::rock::ROCKS`. Where a canyon lifts the land, stone is
     /// the block of its band's colour ([`WorldGen::stone_at`]); everywhere
     /// else, and in a world without canyons, none of these is ever placed.
     /// [`plain_rock`](Self::plain_rock) for a world whose rock is all stone.
@@ -99,9 +99,11 @@ impl TerrainBlocks {
             // A registry without the rock's blocks (a test's, of a few
             // materials) has plain stone in their place: a canyon's wall is
             // stone there. The game's own has all eight
-            // (`the_real_assets_define_every_colour_of_the_rock`).
-            rock: cubara_voxel::rock::PALETTE
-                .map(|colour| registry.id_of(colour.block).unwrap_or(id("cubara:stone"))),
+            // (`the_real_assets_define_every_rock`).
+            rock: std::array::from_fn(|k| {
+                let block = cubara_voxel::rock::ROCKS[k].block;
+                registry.id_of(block).unwrap_or(id("cubara:stone"))
+            }),
         }
     }
 
@@ -2992,7 +2994,7 @@ impl WorldGen {
     }
 
     /// The colour of the rock at the block `(x, y, z)`, an index into
-    /// `cubara_voxel::rock::PALETTE`; `None` where no canyon lifts the land.
+    /// `cubara_voxel::rock::ROCKS`; `None` where no canyon lifts the land.
     #[inline]
     pub fn rock_colour(&self, x: i32, y: i32, z: i32) -> Option<usize> {
         let rock = self.rock.as_ref()?;
