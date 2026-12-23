@@ -532,6 +532,8 @@ fn build_header(
 /// -- a bigger change with a real cost, and not this block's.
 #[derive(Debug)]
 pub struct SavePlan {
+    /// The world's folder.
+    dir: std::path::PathBuf,
     /// Written in order, each atomically.
     files: Vec<(std::path::PathBuf, Vec<u8>)>,
     /// Removed after the writes: players who left, and debris from an
@@ -555,6 +557,11 @@ impl SavePlan {
             }
         }
         Ok(())
+    }
+
+    /// The folder the world is written in.
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     /// How many files this will write. For tests and for logging.
@@ -594,7 +601,11 @@ pub fn plan_save(
     let text = ron::ser::to_string_pretty(&header, ron::ser::PrettyConfig::default())
         .map_err(SaveError::Ron)?;
     files.push((dir.join("level.ron"), text.into_bytes()));
-    Ok(SavePlan { files, remove })
+    Ok(SavePlan {
+        dir: dir.to_path_buf(),
+        files,
+        remove,
+    })
 }
 
 /// The directory holding one file per player (version 6).

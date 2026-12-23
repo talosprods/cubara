@@ -31,6 +31,7 @@ pub mod assets;
 pub mod clock;
 pub mod coordinator;
 pub mod headless;
+mod homes;
 pub mod join;
 pub mod net;
 pub mod others;
@@ -38,6 +39,8 @@ pub mod predict;
 pub mod shard;
 pub mod view;
 pub mod wire;
+
+pub use homes::set_aside_as;
 
 use cubara_sim::{InputFrame, Player, PlayerId, PlayerInputs, PlayerState, Sim, SlotRef};
 use cubara_voxel::{Angle, BlockRegistry, ChunkCoord, ItemRegistry, RecipeBook, SmeltBook};
@@ -231,6 +234,8 @@ pub struct Server {
     /// chunks were last recomputed. The memo that skips the recompute keys off
     /// the player's chunk, which does not move when an assignment does.
     assigned_changed: bool,
+    /// Which folders this server's world may be saved in.
+    homes: homes::Homes,
 }
 
 /// What a client asks the world to do (`docs/RESEARCH_MULTIPLAYER.md` §8.3).
@@ -523,6 +528,7 @@ impl Server {
             recipes: None,
             smelting: None,
             sim_centre: None,
+            homes: homes::Homes::default(),
             views: BTreeMap::new(),
             mining: BTreeMap::new(),
             assigned: std::collections::BTreeSet::new(),
@@ -1179,12 +1185,6 @@ impl Server {
         region
     }
 
-    /// Write the world to disk (#179).
-    ///
-    /// Best-effort and non-fatal: a failed save is logged, not a crash. Losing
-    /// a session is bad; losing it *and* taking the process down with it is
-    /// worse, and it may be shutting down precisely because something is
-    /// already wrong.
     /// Work out everything a save would write, without writing it (block 2.15).
     ///
     /// `None` when there are no assets yet, which is the same condition
@@ -1195,13 +1195,20 @@ impl Server {
     /// The point of the split is that the returned plan borrows nothing, so the
     /// caller can hand it to another thread and let the tick carry on. The disk
     /// is the part of a save whose latency is unbounded.
-    pub fn plan_save(&self, dir: &std::path::Path) -> Option<cubara_sim::SavePlan> {
+    ///
+    /// **The plan never writes over a world this session neither loaded nor
+    /// wrote** ([`homes`]). One found in `dir` is moved aside; if that fails, the
+    /// plan is for a new folder beside it ([`SavePlan::dir`]).
+    ///
+    /// [`SavePlan::dir`]: cubara_sim::SavePlan::dir
+    pub fn plan_save(&mut self, dir: &std::path::Path) -> Option<cubara_sim::SavePlan> {
         let (registry, items, blocks) = (
             self.blocks_registry.as_deref()?,
             self.items.as_ref()?,
             self.terrain?,
         );
-        match cubara_sim::plan_save(dir, &self.sim, &self.world, registry, items, blocks) {
+        let dir = self.homes.of(dir);
+        match cubara_sim::plan_save(&dir, &self.sim, &self.world, registry, items, blocks) {
             Ok(plan) => Some(plan),
             Err(e) => {
                 log::error!("could not prepare the world for saving: {e}");
@@ -1210,25 +1217,27 @@ impl Server {
         }
     }
 
+    /// Write the world to disk (#179), in `dir` unless
+    /// [`plan_save`](Self::plan_save) has to choose another folder.
     ///
-    /// Returns whether the world was written, for the one caller that must not
+    /// Best-effort and non-fatal: a failed save is logged, not a crash. Losing
+    /// a session is bad; losing it *and* taking the process down with it is
+    /// worse, and it may be shutting down precisely because something is
+    /// already wrong.
+    ///
+    /// Returns where the world was written, for the one caller that must not
     /// carry on if it was not (the client's New World, keeping the old one).
-    pub fn save_to(&self, dir: &std::path::Path) -> bool {
-        let (Some(registry), Some(items), Some(blocks)) = (
-            self.blocks_registry.as_deref(),
-            self.items.as_ref(),
-            self.terrain,
-        ) else {
-            return false;
-        };
-        match cubara_sim::save_world(dir, &self.sim, &self.world, registry, items, blocks) {
+    pub fn save_to(&mut self, dir: &std::path::Path) -> Option<std::path::PathBuf> {
+        let plan = self.plan_save(dir)?;
+        let written = plan.dir().to_path_buf();
+        match plan.commit() {
             Ok(()) => {
-                log::info!("world saved to {}", dir.display());
-                true
+                log::info!("world saved to {}", written.display());
+                Some(written)
             }
             Err(e) => {
                 log::error!("could not save the world: {e}");
-                false
+                None
             }
         }
     }
@@ -1278,6 +1287,7 @@ impl Server {
                 // The simulation radius is recomputed from scratch: the saved
                 // world has no chunk lifecycle (§11), by design.
                 self.sim_centre = None;
+                self.homes.loaded(dir);
                 log::info!("world loaded from {}", dir.display());
                 true
             }
@@ -1286,14 +1296,15 @@ impl Server {
                 // fresh world is saved to `dir` when the game closes, and a
                 // world someone played must never be lost to a generator
                 // change -- it can be loaded again by a build that reads it.
-                match set_aside(dir) {
+                match set_aside_as(dir, "unloaded") {
                     Ok(kept) => log::error!(
                         "could not load {}: {e} -- kept it as {} and starting a fresh world",
                         dir.display(),
                         kept.display()
                     ),
                     Err(io) => log::error!(
-                        "could not load {}: {e}, nor move it aside ({io}) -- starting a fresh world",
+                        "could not load {}: {e}, nor move it aside ({io}) -- starting a fresh \
+                         world, which will not be saved over it",
                         dir.display()
                     ),
                 }
@@ -1350,31 +1361,6 @@ impl Server {
             }
         }
     }
-}
-
-/// Rename a save that could not be loaded to the first free
-/// `<name>-unloaded-<n>` beside it, and return where it went.
-fn set_aside(dir: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
-    set_aside_as(dir, "unloaded")
-}
-
-/// Rename the save at `dir` to the first free `<name>-<label>-<n>` beside it,
-/// and return where it went.
-///
-/// Never over anything: a name already taken, by a world kept earlier the
-/// same way, moves on to the next `n`. A world someone played is only ever
-/// moved, never written over or removed.
-pub fn set_aside_as(dir: &std::path::Path, label: &str) -> std::io::Result<std::path::PathBuf> {
-    let name = dir
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "world".to_string());
-    let kept = (1..)
-        .map(|n| dir.with_file_name(format!("{name}-{label}-{n}")))
-        .find(|p| !p.exists())
-        .expect("some suffix is free");
-    std::fs::rename(dir, &kept)?;
-    Ok(kept)
 }
 
 impl Default for Server {
@@ -2064,6 +2050,7 @@ impl Server {
             grass: cubara_voxel::BlockId::AIR,
             soil: cubara_voxel::BlockId::AIR,
             stone: cubara_voxel::BlockId::AIR,
+            rock: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
             water: cubara_voxel::BlockId::AIR,
         })
     }

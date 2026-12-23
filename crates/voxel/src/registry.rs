@@ -915,6 +915,55 @@ mod tests {
         }
     }
 
+    /// **The game's assets hold every colour of a canyon's rock**
+    /// (`crate::rock`, `docs/PHASE3_ARCHITECTURE.md` §12.21.9), each a block
+    /// of its own that is stone in everything but its name and its texture:
+    /// what it drops, the tool it needs, how hard it is.
+    #[test]
+    fn the_real_assets_define_every_colour_of_the_rock() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let registry = BlockRegistry::load(&root.join("blocks")).unwrap();
+        registry.validate_textures(&root.join("textures")).unwrap();
+        let stone = registry.id_of("cubara:stone").unwrap();
+        let mut ids = vec![stone];
+        for colour in crate::rock::PALETTE {
+            let id = registry
+                .id_of(colour.block)
+                .unwrap_or_else(|| panic!("assets/blocks defines no {}", colour.block));
+            assert!(!ids.contains(&id), "{}: a block of its own", colour.block);
+            ids.push(id);
+            assert_eq!(
+                registry
+                    .texture_names()
+                    .iter()
+                    .filter(|t| **t == colour.texture)
+                    .count(),
+                1
+            );
+            for face in [
+                Face::PosX,
+                Face::NegX,
+                Face::PosY,
+                Face::NegY,
+                Face::PosZ,
+                Face::NegZ,
+            ] {
+                assert_eq!(registry.texture_for_face(id, face), Some(colour.texture));
+            }
+            assert!(registry.is_solid(id));
+            assert_eq!(
+                registry.drops(id),
+                registry.drops(stone),
+                "{}",
+                colour.block
+            );
+            assert_eq!(registry.requires_tier(id), registry.requires_tier(stone));
+            assert_eq!(registry.hardness(id), registry.hardness(stone));
+            assert_eq!(registry.render_pass(id), registry.render_pass(stone));
+            assert_eq!(registry.interact(id), registry.interact(stone));
+        }
+    }
+
     #[test]
     fn ids_covers_every_entry_in_ascending_order() {
         let registry = BlockRegistry::from_materials(vec![stone(), grass(), soil()]).unwrap();

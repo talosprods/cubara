@@ -50,23 +50,29 @@ Every check of a PR is green before it merges (GitHub Actions,
 `.github/workflows/ci.yml`):
 
 - `rustfmt` and `architecture rules`
-- the suite, on `macos-latest` (Metal backend), `windows-latest` (DX12/Vulkan
-  backend) and `ubuntu-latest` (lavapipe). One runner took two to three hours
-  over it, so on Windows and Ubuntu it runs as four jobs:
-  - `clippy + build + test (<runner>)` — Clippy, the build of the whole
+- the whole suite, once, on `ubuntu-latest` (lavapipe), as four jobs:
+  - `clippy + build + test (ubuntu-latest)` — Clippy, the build of the whole
     workspace, and the tests of every package but the two below
-  - `test, world (<runner>)` — the `cubara-world` package
-  - `test, game (<runner>)` and `test, game-alone (<runner>)` — the game's own
-    tests; the second runs the few the workflow's `GAME_ALONE` names, which
-    need a runner to themselves
+  - `test, world (ubuntu-latest)` — the `cubara-world` package
+  - `test, game (ubuntu-latest)` and `test, game-alone (ubuntu-latest)` — the
+    game's own tests; the second runs the few the workflow's `GAME_ALONE`
+    names, which need a runner to themselves
+- what can differ on another system, in one job each:
+  `clippy + build + test (windows-latest)` (DX12/Vulkan backend) and
+  `clippy + build + test (macos-latest)` (Metal backend) — Clippy, the build,
+  the drawing, the network, the simulation's pinned results, and the game's
+  saves
 
-  Which tests a job runs is cargo's package selection and that one name, so the
-  four are the suite; `scripts/check-ci-test-parts.sh` holds the workflow's
-  lists to each other.
+  The code is the same on all three. A test that draws nothing and touches no
+  file and no socket proves nothing new on the second system, so it runs on
+  Linux only; the workflow has the numbers behind this. A new test whose result
+  can differ per system belongs in a package those two jobs run.
 
-  On macOS it is still the one job, `clippy + build + test (macos-latest)`:
-  hosted macOS runners are scarce, and a job that waits fifteen minutes for
-  one is cancelled. That job is the one a PR waits for.
+  Which tests a job runs is cargo's package selection and a few names;
+  `scripts/check-ci-test-parts.sh` holds the workflow's lists to each other.
+
+  GitHub often has no Mac to give. Then that job's tests may run on a Mac of our
+  own, on exactly the tree that merges, and the PR says so.
 
 Run them locally before pushing:
 

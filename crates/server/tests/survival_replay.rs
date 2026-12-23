@@ -149,7 +149,15 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // the breath left out of the digest and the water rules in place the old
 // value still came out, so the script's player ends where it did, holding
 // what it held, as hurt as it was.
-const KNOWN_SURVIVAL_HASH: u64 = 0x10C6_9F2F_C6D0_6A71;
+//
+// Updated for #348 (the canyons' rock, `0x10C6_9F2F_C6D0_6A71` before it):
+// **the world is the same, its block ids moved.** The assets gained the
+// eight blocks `cubara:rock_1` to `cubara:rock_8`, ids follow the sorted
+// names, so soil, stone and water each got a higher id, and the digest folds
+// ids. None of the eight is in this world: it has no canyons. Taking the
+// eight block files away again gives the old value back, with every line of
+// code as it is now.
+const KNOWN_SURVIVAL_HASH: u64 = 0xAD94_2D58_9D39_44AD;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so

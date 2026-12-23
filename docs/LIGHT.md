@@ -31,7 +31,7 @@ and quotes him.
 |---|---|---|
 | **Classic** | One level a block, sky and lamps: everything in this document. The gate and the M3 are measured in it | here, steps 1 to 11 and 14 to 16 |
 | **In between** | Classic, with real shadows from the sun | `LIGHT_MODERN.md`, built first after classic, since modern needs the same shadows |
-| **Modern** | For a strong GPU: those shadows, water that reflects, softer indirect light, and ray tracing where the card has it | `LIGHT_MODERN.md` (to be written): known techniques only, measured before one is chosen |
+| **Modern** | For a strong GPU: those shadows, water that reflects, softer indirect light, and ray tracing where the card has it | `LIGHT_MODERN.md`: known techniques only, measured before one is chosen |
 
 In every mode:
 - **The rules read the level a block** (§4), never the picture. Two players in different modes play in one and the same world.

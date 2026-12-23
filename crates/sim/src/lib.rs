@@ -354,6 +354,7 @@ mod tests {
             grass: cubara_voxel::BlockId::STONE,
             soil: cubara_voxel::BlockId::STONE,
             stone: cubara_voxel::BlockId::STONE,
+            rock: TerrainBlocks::plain_rock(cubara_voxel::BlockId::STONE),
             water: cubara_voxel::BlockId(u16::MAX),
         }
     }

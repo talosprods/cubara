@@ -3,8 +3,8 @@
 #
 # `.github/workflows/ci.yml` runs the suite as several jobs on a runner (its
 # `check` job, one for each `part` of the matrix), because one runner took two
-# to three hours over it; a runner there are too few of runs the one part `all`
-# instead, the whole suite in one job. Which tests a part runs is decided in
+# to three hours over it; Windows and the Mac run the one part
+# `differs`, what can differ on their system, in one job each. Which tests a part runs is decided in
 # that file's Test step, by cargo's own package selection and one split by
 # name, so the parts are the suite by construction -- as long as the file's own
 # lists agree with each other. This holds them to each other. What it catches,
@@ -26,10 +26,10 @@
 #   7. the radius-64 smoke test skipped with no step left that runs it;
 #   8. the Test step no longer under `shell: bash`, which is what gives it
 #      `pipefail`: cargo is piped into `tee`, and a failed test would pass;
-#   9. a runner outside the list given a part that is only a piece of the
-#      suite, or the `all` part leaving a package out;
-#  10. a step that one kind of runner has and the other has lost: a guard that
-#      names a part of the split and not `all`, or the other way round;
+#   9. Windows or the Mac given another part than `differs`, or `differs` not
+#      running what `rest` runs, or the step with the game's saves gone;
+#  10. a step of `rest` (Clippy, the build, the goldens' numbers) that `differs`
+#      has lost;
 #  11. one of the three runners gone from the matrix.
 #
 #   ./scripts/check-ci-test-parts.sh             # the workflow in this tree
@@ -75,11 +75,11 @@ findings_of() {
 
     local p
     for p in $included; do
-        [ "$p" = all ] ||
-            echo "a runner outside the list runs only the part '$p': the one job of such a runner is 'all', the whole suite"
+        [ "$p" = differs ] ||
+            echo "a runner outside the list runs the part '$p': Windows and the Mac run 'differs'"
     done
-    if echo "$split" | grep -qx all; then
-        echo "'all' is the whole suite in one job, and here it is one of the parts a runner is split into"
+    if echo "$split" | grep -qx differs; then
+        echo "'differs' is what 'rest' runs, and here it is one of the parts the suite is split into"
     fi
 
     # The three runners, each in the list or outside it.
@@ -122,48 +122,34 @@ findings_of() {
             echo "a step is guarded by the part '$p', which the matrix does not have: it never runs"
     done
 
-    # A step both kinds of runner have: a guard on a part of the split and no
-    # runner (`matrix.os`) has to name `all` too, and the other way round, or
-    # the step is lost on one kind with every job green.
-    local guard has_split
-    if [ -n "$included" ]; then
-        while IFS= read -r guard; do
-            case "$guard" in *matrix.os*) continue ;; esac
-            has_split=no
-            for p in $split; do
-                case "$guard" in *"matrix.part == '$p'"*) has_split=yes ;; esac
-            done
-            case "$guard" in
-            *"matrix.part == 'all'"*)
-                [ "$has_split" = yes ] ||
-                    echo "a step runs in the part 'all' and in no part of the split: $(echo "$guard" | sed -E 's/^[[:space:]]*//')"
-                ;;
-            *)
-                [ "$has_split" = no ] ||
-                    echo "a step runs in a part of the split and not in the part 'all': $(echo "$guard" | sed -E 's/^[[:space:]]*//')"
-                ;;
-            esac
-        done < <(grep -E '^[[:space:]]*if:.*matrix\.part' "$wf")
-    fi
+    # What `rest` has beside its tests (Clippy, the build, the goldens' numbers)
+    # `differs` has too: a guard that names the one and no runner (`matrix.os`)
+    # names the other, or that step is lost on Windows and the Mac.
+    local guard
+    while IFS= read -r guard; do
+        case "$guard" in *matrix.os*) continue ;; esac
+        case "$guard" in
+        *"matrix.part == 'differs'"*) ;;
+        *"matrix.part == 'rest'"*)
+            echo "a step runs in the part 'rest' and not in 'differs': $(echo "$guard" | sed -E 's/^[[:space:]]*//')"
+            ;;
+        esac
+    done < <(grep -E '^[[:space:]]*if:.*matrix\.part' "$wf")
+    grep -qE '^[[:space:]]*cargo test -p cubara -- game:: settings::' "$wf" ||
+        echo "no step runs the game's saves on Windows and the Mac"
 
-    # The packages: `all` is the workspace, and `rest` is the workspace less
-    # exactly the packages the other parts run.
-    local all_line
-    all_line=$(echo "$block" | grep -E '^[[:space:]]*all\)')
-    if [ -n "$all_line" ]; then
-        echo "$all_line" | grep -q -- '--workspace' ||
-            echo "the 'all' part does not run the workspace"
-        for p in $(echo "$all_line" | grep -oE -- '(--exclude|-p) [a-z0-9_-]+' | sed -E 's/^(--exclude|-p) //'); do
-            echo "the 'all' part is not the whole workspace: it names the package '$p'"
-        done
-    fi
+    # The packages: `rest` is the workspace less exactly the packages the other
+    # parts run, and `differs` is what `rest` is.
+    arm_args() { echo "$block" | sed -nE "s/^[[:space:]]*$1\)[[:space:]]+(set -- .*)/\1/p"; }
+    [ "$(arm_args differs)" = "$(arm_args rest)" ] ||
+        echo "the 'differs' part does not run what 'rest' runs"
     local rest_line excluded selected
     rest_line=$(echo "$block" | grep -E '^[[:space:]]*rest\)')
     if ! echo "$rest_line" | grep -q -- '--workspace'; then
         echo "the 'rest' part does not run the workspace"
     fi
     excluded=$(echo "$rest_line" | grep -oE -- '--exclude [a-z0-9_-]+' | sed 's/--exclude //' | sort -u)
-    selected=$(echo "$block" | grep -vE '^[[:space:]]*(rest|all)\)' | grep -oE -- '-p [a-z0-9_-]+' | sed 's/-p //' | sort -u)
+    selected=$(echo "$block" | grep -vE '^[[:space:]]*(rest|differs)\)' | grep -oE -- '-p [a-z0-9_-]+' | sed 's/-p //' | sort -u)
     for p in $excluded; do
         echo "$selected" | grep -qx "$p" ||
             echo "the 'rest' part leaves out the package '$p', and no other part runs it"
@@ -334,20 +320,23 @@ if [ "${1:-}" = "--selftest" ]; then
     selftest_one "a step guarded by a part that does not exist" \
         "s/matrix\.part == 'world' && matrix\.os/matrix.part == 'wrold' \&\& matrix.os/" \
         "guarded by the part 'wrold', which the matrix does not have" || bad=1
-    selftest_one "the one-job runner given a piece of the suite" \
-        's/^([[:space:]]*part: )all$/\1rest/' \
-        "a runner outside the list runs only the part 'rest'" || bad=1
-    selftest_one "the 'all' part leaving a package out" \
-        's/^([[:space:]]*all\)[[:space:]]+set -- --workspace )/\1--exclude cubara-sim /' \
-        "the 'all' part is not the whole workspace: it names the package 'cubara-sim'" || bad=1
-    selftest_one "Clippy lost on the one-job runner" \
-        "/^      - name: Clippy\$/{n;s/ \|\| matrix\.part == 'all'//;}" \
-        "a step runs in a part of the split and not in the part 'all': if: matrix.part == 'rest'" || bad=1
-    selftest_one "the smoke test lost on the one-job runner" \
-        "/^      - name: Radius-64 world-load smoke test\$/{n;s/ \|\| matrix\.part == 'all'//;}" \
-        "the part 'all' skips the radius-64 smoke test, and the step that runs it leaves that part out" || bad=1
+    selftest_one "Windows and the Mac given another part" \
+        's/^([[:space:]]*part: )differs$/\1world/' \
+        "a runner outside the list runs the part 'world'" || bad=1
+    selftest_one "the 'differs' part leaving a package out" \
+        's/^([[:space:]]*differs\)[[:space:]]+set -- --workspace )/\1--exclude cubara-sim /' \
+        "the 'differs' part does not run what 'rest' runs" || bad=1
+    selftest_one "the game's saves tested on Linux alone" \
+        '/^[[:space:]]*cargo test -p cubara -- game:: settings::/d' \
+        "no step runs the game's saves on Windows and the Mac" || bad=1
+    selftest_one "Clippy lost on Windows and the Mac" \
+        "/^      - name: Clippy\$/{n;s/ \|\| matrix\.part == 'differs'//;}" \
+        "a step runs in the part 'rest' and not in 'differs': if: matrix.part == 'rest'" || bad=1
+    selftest_one "the smoke test's step given to another part" \
+        "/^      - name: Radius-64 world-load smoke test\$/{n;s/'world'/'game'/;}" \
+        "the part 'world' skips the radius-64 smoke test, and the step that runs it leaves that part out" || bad=1
     selftest_one "a runner gone from the matrix" \
-        '/^[[:space:]]*-[[:space:]]*os: macos-latest$/,/^[[:space:]]*part: all$/d' \
+        '/^[[:space:]]*-[[:space:]]*os: macos-latest$/,/^[[:space:]]*part: differs$/d' \
         "the matrix runs nothing on 'macos-latest'" || bad=1
     selftest_one "a package left out of 'rest' that no part runs" \
         's/--exclude cubara-world --exclude cubara /--exclude cubara-world --exclude cubara --exclude cubara-sim /' \
@@ -381,8 +370,8 @@ if [ "${1:-}" = "--selftest" ]; then
     ran='test arena_capacity::tests::one ... ok
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 580 filtered out; finished in 1.00s'
     none='test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 581 filtered out; finished in 0.00s'
-    selftest_step "all: the workspace, less the smoke test" all "arena_capacity::" "$ran" 0 \
-        "test --no-fail-fast --workspace -- --skip radius_64_world_load_settles_within_budget --show-output" || bad=1
+    selftest_step "differs: what 'rest' runs" differs "arena_capacity::" "$ran" 0 \
+        "test --no-fail-fast --workspace --exclude cubara-world --exclude cubara -- --show-output" || bad=1
     selftest_step "rest: the workspace less the two packages with jobs of their own" rest "arena_capacity::" "$ran" 0 \
         "test --no-fail-fast --workspace --exclude cubara-world --exclude cubara -- --show-output" || bad=1
     selftest_step "world: its package, less the smoke test" world "arena_capacity::" "$ran" 0 \
