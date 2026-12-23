@@ -201,6 +201,9 @@ impl fmt::Display for RecipeError {
 
 impl std::error::Error for RecipeError {}
 
+/// Width, height and cells of a trimmed pattern: what `find` compares.
+type TrimmedShape = (usize, usize, Vec<Option<ItemId>>);
+
 /// Every recipe that exists.
 #[derive(Debug, Default, Clone)]
 pub struct RecipeBook {
@@ -247,8 +250,7 @@ impl RecipeBook {
         items: &ItemRegistry,
     ) -> Result<Self, RecipeError> {
         let mut seen: HashMap<String, PathBuf> = HashMap::new();
-        let mut shapes: HashMap<(usize, usize, Vec<Option<ItemId>>), (String, PathBuf)> =
-            HashMap::new();
+        let mut shapes: HashMap<TrimmedShape, (String, PathBuf)> = HashMap::new();
         let mut recipes = Vec::with_capacity(defs.len());
 
         for (file, def) in defs {
