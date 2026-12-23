@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use cubara_voxel::rock::{DECK, ROCKS};
 
-use super::Bed;
+use super::{Bed, NUMBERS};
 use crate::worldgen::canyon::keep::Keep;
 use crate::worldgen::map::hashing::hash;
 use crate::worldgen::map::rock::{Stack, THICKNESS};
@@ -85,9 +85,6 @@ impl Boundary {
     }
 }
 
-/// The most times a deck is gone through to put it in order.
-const ROUNDS: usize = 10;
-
 /// A shuffled deck of the rocks for every [`DECK`] beds, as indices into
 /// [`ROCKS`]: any three in a row differ, also across two decks.
 struct Decks {
@@ -118,13 +115,12 @@ impl Decks {
     /// cards of the deck below. Its own last two stay as they were, so the deck
     /// above can go by them without asking for this one.
     ///
-    /// Alone, twice through is enough: what is left goes right in the second
-    /// round, which goes on until all is in order. In 8 million decks that never
-    /// took more than [`ROUNDS`] times through.
+    /// Alone, twice through is enough: what is left goes right the second time,
+    /// which goes on for as long as a card finds a swap.
     fn deal(salt: u64, deck: i64) -> [u8; DECK] {
         let below = Self::shuffled(salt, deck - 1);
         let mut cards = Self::shuffled(salt, deck);
-        Self::mend(&mut cards, &below[DECK - 2..], DECK - 2, ROUNDS);
+        Self::mend_all(&mut cards, &below[DECK - 2..], DECK - 2);
         cards
     }
 
@@ -138,15 +134,25 @@ impl Decks {
         let mut order: [usize; DECK] = std::array::from_fn(|q| q);
         order.sort_by_key(|&q| (hash(salt, DECK as i64 * deck + q as i64, 11), q));
         let mut cards = order.map(|q| sorted[q]);
-        Self::mend(&mut cards, &[], DECK, 2);
+        for _ in 0..2 {
+            Self::mend(&mut cards, &[], DECK);
+        }
         cards
+    }
+
+    /// [`mend`](Self::mend) for as long as it finds a swap.
+    fn mend_all(cards: &mut [u8; DECK], below: &[u8], free: usize) {
+        while Self::mend(cards, below, free) {}
     }
 
     /// Swap each card that equals one of the two before it with the first card
     /// that leaves both places in order. `below` lies under the first card, and
-    /// only the first `free` cards may move. At most `rounds` times through: some
-    /// cards find a swap only once others have found theirs.
-    fn mend(cards: &mut [u8; DECK], below: &[u8], free: usize, rounds: usize) {
+    /// only the first `free` cards may move.
+    ///
+    /// Whether any were swapped: some cards find a swap only once others have
+    /// found theirs. Every swap leaves fewer cards out of order, so asking again
+    /// comes to an end.
+    fn mend(cards: &mut [u8; DECK], below: &[u8], free: usize) -> bool {
         let in_order = |cards: &[u8; DECK], k: usize| {
             (1..=2).all(|back| {
                 let before = if back <= k {
@@ -159,20 +165,21 @@ impl Decks {
         };
         // A card counts in its own place and in the two after it.
         let around = |k: usize| k..(k + 3).min(DECK);
-        for _ in 0..rounds {
-            for i in 0..free {
-                if in_order(cards, i) {
-                    continue;
+        let mut swapped = false;
+        for i in 0..free {
+            if in_order(cards, i) {
+                continue;
+            }
+            for j in 0..free {
+                cards.swap(i, j);
+                if around(i).chain(around(j)).all(|k| in_order(cards, k)) {
+                    swapped = true;
+                    break;
                 }
-                for j in 0..free {
-                    cards.swap(i, j);
-                    if around(i).chain(around(j)).all(|k| in_order(cards, k)) {
-                        break;
-                    }
-                    cards.swap(i, j);
-                }
+                cards.swap(i, j);
             }
         }
+        swapped
     }
 }
 
@@ -198,7 +205,8 @@ fn lay(seed: u64, first: i64, edges: &[i64]) -> Vec<Boundary> {
     for (bed, edge) in (first..).zip(edges.windows(2)) {
         let (from, thick) = (edge[0], edge[1] - edge[0]);
         let rock = rocks.card(bed);
-        out.push(boundary(8 * bed, rock, from, 0));
+        let own = i64::from(NUMBERS) * bed;
+        out.push(boundary(own, rock, from, 0));
         // A bed of `LENS_EVERY` holds one lens, one of half that every other time.
         let chance = (hash(salted(LENS_COUNT), bed, 9) & 0xffff) as i64;
         let lenses = ((thick + ((chance * LENS_EVERY) >> 16)) / LENS_EVERY).min(LENS_MOST);
@@ -214,7 +222,7 @@ fn lay(seed: u64, first: i64, edges: &[i64]) -> Vec<Boundary> {
                 + thick * (4 * m + 1) / (4 * lenses)
                 + ((thick * 2 / (4 * lenses) * (h & 0xffff) as i64) >> 16);
             let half = thickness(LENS_THICK, (h >> 16) as usize & 63) / 2;
-            let number = 8 * bed + 2 * m + 1;
+            let number = own + 2 * m + 1;
             out.push(boundary(number, other, at, -half));
             out.push(boundary(number + 1, rock, at, half));
         }
@@ -342,5 +350,71 @@ impl Iterator for Down<'_> {
         }
         self.left -= 1;
         Some(self.section.boundaries()[self.left])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The deck unshuffled, but for iron's rock and coal's lying in turn at its
+    /// start: far worse than a shuffle leaves one.
+    fn iron_and_coal() -> [u8; DECK] {
+        let (iron, coal) = (1u8, 8u8);
+        let start = [iron, coal].repeat(4);
+        let rest = ROCKS.iter().enumerate().flat_map(|(rock, r)| {
+            let rock = rock as u8;
+            let left = r.cards - start.iter().filter(|&&s| s == rock).count();
+            std::iter::repeat_n(rock, left)
+        });
+        let cards: Vec<u8> = start.iter().copied().chain(rest).collect();
+        cards.try_into().expect("a deck")
+    }
+
+    /// **A deck is mended until it is right**, however often that is through, and
+    /// one that cannot be made right comes to an end too.
+    #[test]
+    fn mending_goes_on_for_as_long_as_it_helps() {
+        let below = [1, 8];
+        let wrong = |cards: &[u8]| {
+            let all = [&below, cards].concat();
+            let alike = |three: &&[u8]| three[2] == three[0] || three[2] == three[1];
+            all.windows(3).filter(alike).count()
+        };
+        let mut cards = iron_and_coal();
+        for _ in 0..4 {
+            Decks::mend(&mut cards, &below, DECK);
+            assert!(wrong(&cards) > 0, "{cards:?}");
+        }
+        let mut cards = iron_and_coal();
+        Decks::mend_all(&mut cards, &below, DECK);
+        assert_eq!(wrong(&cards), 0, "{cards:?}");
+        let sorted = |mut cards: [u8; DECK]| {
+            cards.sort_unstable();
+            cards
+        };
+        assert_eq!(sorted(cards), sorted(iron_and_coal()), "the same cards");
+
+        // Its last two cards are alike and may not move.
+        let mut stuck = iron_and_coal();
+        Decks::mend_all(&mut stuck, &below, DECK - 2);
+        assert!(wrong(&stuck) > 0);
+        assert_eq!(stuck[DECK - 2..], iron_and_coal()[DECK - 2..]);
+    }
+
+    /// **No boundary is ever farther from its place than the list is read
+    /// ahead**: with the noises at their most, and hardly farther than that.
+    #[test]
+    fn a_boundary_reaches_as_far_as_the_list_is_read() {
+        let beds = Beds::new(&Stack::new(1000, false), 1000);
+        let far = |b: &Boundary| {
+            let shifts = |sign: i32| b.weights.map(|w| sign * 1024 * w.signum());
+            let moved = [-1, 1].map(|sign| (b.edge(&shifts(sign)) - b.at).abs());
+            moved[0].max(moved[1])
+        };
+        let all = beds.down_from(20_000 * 256).take(40_000);
+        let most = all.map(|b| far(&b)).max().expect("boundaries");
+        assert!(most <= REACH, "{most} of {REACH}");
+        assert_eq!(most, 14_356);
     }
 }

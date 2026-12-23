@@ -66,11 +66,14 @@ pub(super) struct Corners<'a> {
     /// The boundaries a cell can lie on, the highest first: kept here to be
     /// filled again for each cell.
     near: Vec<(Bed, Over)>,
-    /// How many corners were made, and how many cells were one bed whole.
+    /// How many corners were made, how many cells were one bed whole, and how
+    /// many boundaries the rows of the others had to go by.
     #[cfg(test)]
     pub(super) made: usize,
     #[cfg(test)]
     pub(super) whole: usize,
+    #[cfg(test)]
+    pub(super) looked_at: usize,
 }
 
 impl<'a> Corners<'a> {
@@ -88,6 +91,8 @@ impl<'a> Corners<'a> {
             made: 0,
             #[cfg(test)]
             whole: 0,
+            #[cfg(test)]
+            looked_at: 0,
         }
     }
 
@@ -159,6 +164,10 @@ impl<'a> Corners<'a> {
             let mut above = [Above::<PARTS>::NOTHING; CELL as usize];
             let mut found = [None; CELL as usize];
             for (bed, over) in &self.near {
+                #[cfg(test)]
+                {
+                    self.looked_at += 1;
+                }
                 // Along a row the height over a boundary changes by a fixed step.
                 let end = |x: usize| {
                     (over[x] * (CELL - y) + over[x + 2] * y) * (CELL - z)
@@ -185,7 +194,7 @@ impl<'a> Corners<'a> {
     }
 
     /// The bed the whole cell lies in, if its corners show that it lies in one.
-    /// If not, `near` holds every boundary its blocks need.
+    /// If not, `near` holds every boundary its blocks need, and few others.
     fn one_bed(&mut self, corners: &[Corner; 8], heights: &[i64; 8]) -> Option<Bed> {
         self.near.clear();
         let lowest = *heights.iter().min().expect("eight");
@@ -204,7 +213,11 @@ impl<'a> Corners<'a> {
                 }
                 clear = over.iter().all(|&v| v < 0);
             }
-            self.near.push((boundary.bed, over));
+            // Over 2 blocks above the whole cell, it holds none of it and takes
+            // no room from the beds under it.
+            if over.iter().any(|&v| v > -THIN) {
+                self.near.push((boundary.bed, over));
+            }
             if is_last(&boundary, lowest) {
                 break;
             }

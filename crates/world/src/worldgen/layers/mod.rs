@@ -22,16 +22,34 @@ use self::beds::Beds;
 use self::cell::Corners;
 use crate::worldgen::map::rock::Stack;
 
-/// The bed a block lies in.
+/// How many boundaries' numbers one bed has room for: its own, and two for each
+/// lens in it.
+const NUMBERS: i32 = 8;
+
+/// The bed a block lies in: its rock, and the boundary it lies on.
+///
+/// Two of them being equal asks for one boundary. Whether two blocks lie in one
+/// bed is [`is_same_bed`](Self::is_same_bed).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Bed {
-    /// The boundary the bed begins on, which is one bed's alone: 8 times the
-    /// number of the bed, 0 for the lowest of the canyons' stack; in a bed with
-    /// lenses, 1 and 2 more for the first lens and the rest of the bed above it,
-    /// and so on.
+    /// The boundary the block lies on: [`NUMBERS`] times the number of the bed, 0
+    /// for the lowest of the canyons' stack; in a bed with lenses, 1 and 2 more
+    /// for the first lens and the rest of the bed above it, and so on. One bed can
+    /// so lie on several.
     pub boundary: i32,
     /// Its rock, an index into [`ROCKS`](cubara_voxel::rock::ROCKS).
     pub rock: u8,
+}
+
+impl Bed {
+    /// Whether this is the same bed as `other`: of one number and one rock. Where
+    /// a lens ends, the rest of the bed above it lies straight on the part under
+    /// it, and that is no edge.
+    #[inline]
+    pub fn is_same_bed(self, other: Bed) -> bool {
+        let number = |bed: Bed| bed.boundary.div_euclid(NUMBERS);
+        self.rock == other.rock && number(self) == number(other)
+    }
 }
 
 /// The rock layers of one seed.

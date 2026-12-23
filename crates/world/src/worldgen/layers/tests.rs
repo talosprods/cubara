@@ -12,14 +12,12 @@ use cubara_voxel::Chunk;
 use super::beds::Boundary;
 use super::cell::Corners;
 use super::winding::Corner;
-use super::{Bed, Layers};
-use crate::worldgen::map::hashing::hash;
+use super::{Bed, Layers, NUMBERS};
+use crate::worldgen::map::hashing::{hash, ASKED};
 use crate::worldgen::map::rock::Stack;
 use crate::worldgen::rock_height;
 
 const SEEDS: [u64; 3] = [1000, 2000, 3000];
-/// How many boundaries' numbers one bed has room for.
-const NUMBERS: i32 = 8;
 
 fn layers(seed: u64) -> Layers {
     Layers::new(&Stack::new(seed, false), seed)
@@ -74,8 +72,7 @@ fn the_places_the_design_names_are_where_it_says() {
 /// in the table, in the pages and across their edges.
 #[test]
 fn a_block_is_in_the_same_layer_from_every_question() {
-    let mut whole = 0;
-    let mut chunks = 0;
+    let (mut whole, mut chunks, mut looked_at) = (0, 0, 0);
     for seed in [1000u64, 2000] {
         let l = layers(seed);
         let mut origins: Vec<[i32; 3]> = (0..40)
@@ -103,6 +100,7 @@ fn a_block_is_in_the_same_layer_from_every_question() {
             let mut chunk = Corners::new(&l, origin, highest);
             chunk.fill_chunk(origin, &mut beds);
             whole += chunk.whole;
+            looked_at += chunk.looked_at;
             chunks += 1;
             let mut asked = [Bed::default(); Chunk::VOLUME];
             l.fill(origin, &mut asked);
@@ -120,6 +118,10 @@ fn a_block_is_in_the_same_layer_from_every_question() {
     // Both ways through a cell were taken: whole, and block by block.
     let share = whole as f64 / (8 * chunks) as f64;
     assert!((0.25..0.45).contains(&share), "{share} of the cells whole");
+    // A row goes by the few boundaries near its cell, not by all that could be.
+    let rows = 64 * (8 * chunks - whole);
+    let each = looked_at as f64 / rows as f64;
+    assert!((1.0..3.0).contains(&each), "{each} boundaries a row");
 }
 
 /// The table is the stack it was given, to the bit: the edges of a canyon's
@@ -127,12 +129,18 @@ fn a_block_is_in_the_same_layer_from_every_question() {
 /// so a table made again from the seed would differ.
 #[test]
 fn the_beds_keep_the_canyons_band_edges() {
-    for (seed, count) in [(1000u64, 723), (2000, 716)] {
+    for (seed, count, pinned) in [
+        (1000u64, 723, 0x1ef6_6c03_6b09_3720u64),
+        (2000, 716, 0x4e57_665b_5236_35f1),
+    ] {
         let stack = Stack::new(seed, false);
         let l = Layers::new(&stack, seed + 1);
         let edges = stack.band_edges();
         let (bottom, top) = (edges[0], edges[edges.len() - 1]);
         assert_eq!(edges.len() - 1, count, "seed {seed}");
+        // Pinned to the bit: the beds go by them, and so do the canyons.
+        let all = edges.iter().fold(0, |sum, &edge| hash(sum, edge, 0));
+        assert_eq!(all, pinned, "seed {seed}: {all:#x}");
         let laid = beds(&boundaries(&l, bottom, top - 1));
         assert_eq!(laid.len(), count);
         for (k, bed) in laid.iter().enumerate() {
@@ -198,6 +206,33 @@ fn three_beds_in_a_row_differ() {
         }
         assert!(lenses > laid.len() / 5, "seed {seed}: {lenses} lenses");
     }
+}
+
+/// **A bed goes on where a lens in it ends.** There the part above the lens lies
+/// straight on the part under it: another boundary, and no edge. The lens is
+/// another bed, and so are the beds above and below, whatever their rock.
+#[test]
+fn a_bed_is_one_bed_above_and_below_a_lens_that_ends() {
+    let l = layers(1000);
+    let mut closed = 0;
+    for i in 0..400 {
+        let (x, z) = columns(hash(1000, i, 79));
+        let mut column = Corners::new(&l, [x, -900, z], [x, 59, z]);
+        let beds: Vec<Bed> = (-900..60).map(|y| column.bed_at([x, y, z]).0).collect();
+        for two in beds.windows(2) {
+            let [under, over] = [two[0], two[1]];
+            let bed = |b: Bed| b.boundary.div_euclid(NUMBERS);
+            let one = bed(under) == bed(over) && under.rock == over.rock;
+            assert_eq!(under.is_same_bed(over), one, "{under:?} {over:?}");
+            closed += usize::from(one && under.boundary != over.boundary);
+        }
+    }
+    assert!(closed > 50, "{closed} lenses that end");
+    let bed = |boundary: i32, rock: u8| Bed { boundary, rock };
+    assert!(bed(-16, 3).is_same_bed(bed(-14, 3)), "round a lens");
+    assert!(!bed(-16, 3).is_same_bed(bed(-15, 4)), "a lens");
+    assert!(!bed(-16, 3).is_same_bed(bed(-17, 3)), "the bed below");
+    assert!(!bed(0, 3).is_same_bed(bed(-2, 3)), "across bed 0");
 }
 
 /// The bedding runs level, slanting and upright, each at least a fifth of it, and
@@ -462,13 +497,17 @@ fn a_table_of_1000_places() {
 /// cell. (The design's budget is 64, with what the ore will ask round it.)
 #[test]
 fn a_chunk_makes_few_corners() {
+    // Five noises of eight hashes: three folds, the roll and the shifts.
+    const HASHES: u64 = 5 * 8;
     let l = layers(1000);
     let mut beds = [Bed::default(); Chunk::VOLUME];
     for i in 0..50 {
         let (x, z) = columns(hash(1000, i, 77));
         let origin = [x & !15, -16 * i as i32, z & !15];
-        let mut chunk = Corners::new(&l, origin, origin.map(|v| v + 15));
-        chunk.fill_chunk(origin, &mut beds);
-        assert_eq!(chunk.made, 27, "{origin:?}");
+        // Once over first: a page of beds not asked before is made of hashes too.
+        l.fill(origin, &mut beds);
+        let before = ASKED.get();
+        l.fill(origin, &mut beds);
+        assert_eq!(ASKED.get() - before, 27 * HASHES, "{origin:?}");
     }
 }
