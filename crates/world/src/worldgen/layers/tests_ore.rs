@@ -6,7 +6,7 @@ use cubara_voxel::Chunk;
 use super::cell::{Corners, MADE};
 use super::clusters::{kept, place, radius, Cluster, REACH};
 use super::open::{Open, Squares, FAR};
-use super::tests::{columns, layers};
+use super::tests::{columns, layers, EDGE_OF_THE_WORLD};
 use super::{Bed, Layers};
 use crate::worldgen::canyon::tests_walls::fixture_with_layers;
 use crate::worldgen::canyon::Kind;
@@ -119,13 +119,17 @@ fn a_cluster_is_whole_from_every_chunk() {
     // Hills whose slope runs through the chunks, and rock from the surface to far
     // below: clusters of every size, none two alike.
     let hills = |x: i32, z: i32| 40 + (x.rem_euclid(600) - 300).abs() / 2 + z.rem_euclid(97) / 8;
-    let (mut ore_blocks, mut across) = (0, 0);
+    let (mut ore_blocks, mut at_edge, mut across) = (0, 0, 0);
     for seed in [1000u64, 2000] {
         let l = layers(seed);
-        for i in 0..60 {
+        // From above the hills to far under them, and in a row from the edge.
+        let origins = (0..60).map(|i| {
             let (x, z) = columns(hash(seed, i, 92));
-            // From above the hills to far under them.
-            let origin = [x & !15, 160 - 16 * i as i32, z & !15];
+            [x & !15, 160 - 16 * i as i32, z & !15]
+        });
+        let [x, y, z] = EDGE_OF_THE_WORLD;
+        let edge = (0..12).map(|i| [x - 16 * i, y, z]);
+        for origin in origins.chain(edge) {
             let squares = Squares::default();
             let mut open = Open::new(&squares, hills);
             let (beds, ore) = fill(&l, origin, &mut open);
@@ -151,6 +155,9 @@ fn a_cluster_is_whole_from_every_chunk() {
                 across += usize::from(inside > 0 && inside < blocks.len());
             }
             assert!(whole[..] == ore[..], "seed {seed}, {origin:?}");
+            if origin[2] == z {
+                at_edge += ore.iter().filter(|&&o| o).count();
+            }
             // Alone, each with a way to the open of its own.
             let squares = Squares::default();
             for i in (0..Chunk::VOLUME).rev() {
@@ -167,6 +174,7 @@ fn a_cluster_is_whole_from_every_chunk() {
         }
     }
     assert!(ore_blocks > 2000, "{ore_blocks} blocks of ore");
+    assert!(at_edge > 100, "{at_edge} of them at the edge");
     assert!(across > 50, "{across} clusters cut by a chunk's side");
 }
 

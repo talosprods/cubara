@@ -38,6 +38,10 @@ fn beds(boundaries: &[Boundary]) -> Vec<Boundary> {
     boundaries.iter().filter(bed).copied().collect()
 }
 
+/// A chunk 30 million blocks out: there a place times 256 does not fit in an `i32`,
+/// and an `f32` does not know one block from the next.
+pub(super) const EDGE_OF_THE_WORLD: [i32; 3] = [30_000_000, -64, -30_000_000];
+
 /// Two places within 32,768 blocks of the middle of the world.
 pub(super) fn columns(h: u64) -> (i32, i32) {
     let at = |h: u64| (h & 0xffff) as i32 - 32_768;
@@ -94,6 +98,7 @@ fn a_block_is_in_the_same_layer_from_every_question() {
             assert!(near(y) < 32 * 256, "seed {seed}: no block near {edge}");
             origins.extend([y - 16, y, y + 16].map(|y| [x & !15, y & !15, z & !15]));
         }
+        origins.push(EDGE_OF_THE_WORLD);
         let mut beds = [Bed::default(); Chunk::VOLUME];
         for origin in origins {
             let highest = origin.map(|v| v + 15);
@@ -230,24 +235,11 @@ fn three_beds_in_a_row_differ() {
 
 /// **A bed goes on where a lens in it ends.** There the part above the lens lies
 /// straight on the part under it: another boundary, and no edge. The lens is
-/// another bed, and so are the beds above and below, whatever their rock.
+/// another bed, and so are the beds above and below, whatever their rock. (That
+/// lenses do end in the world, and ore goes on past them, is
+/// `an_ore_never_leaves_its_layer`'s.)
 #[test]
 fn a_bed_is_one_bed_above_and_below_a_lens_that_ends() {
-    let l = layers(1000);
-    let mut closed = 0;
-    for i in 0..400 {
-        let (x, z) = columns(hash(1000, i, 79));
-        let mut column = Corners::new(&l, [x, -900, z], [x, 59, z]);
-        let beds: Vec<Bed> = (-900..60).map(|y| column.bed_at([x, y, z]).0).collect();
-        for two in beds.windows(2) {
-            let [under, over] = [two[0], two[1]];
-            let bed = |b: Bed| b.boundary.div_euclid(NUMBERS);
-            let one = bed(under) == bed(over) && under.rock == over.rock;
-            assert_eq!(under.is_same_bed(over), one, "{under:?} {over:?}");
-            closed += usize::from(one && under.boundary != over.boundary);
-        }
-    }
-    assert!(closed > 50, "{closed} lenses that end");
     let bed = |boundary: i32, rock: u8| Bed { boundary, rock };
     assert!(bed(-16, 3).is_same_bed(bed(-14, 3)), "round a lens");
     assert!(!bed(-16, 3).is_same_bed(bed(-15, 4)), "a lens");
