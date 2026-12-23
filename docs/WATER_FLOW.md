@@ -245,9 +245,10 @@ client is told by the road every changed block takes: the live batch if he sees 
 chunk, the backfill of the chunk's entries when it comes into view. So the overlay may
 hold an entry equal to the generator, and such an entry means nothing: the rule reads
 blocks, and a water block equal to the generator's is pinned whether an entry says so
-or not. Such entries are dropped where the repository already drops them, at load
-(`load_chunk_edits` keeps only what differs), and from step S6 at a shard's install,
-which clears a chunk's entries before writing. The world hash folds chunk contents, not
+or not. Such entries are dropped at load and at a shard's install: both go through
+`load_chunk_edits`, which clears the chunk and keeps only what differs from the
+generator. (A chunk whose last entry went while a shard was elsewhere is not in what
+comes back; step S6 clears it.) The world hash folds chunk contents, not
 entries (repository: `crates/sim/src/hash.rs:350`), so it does not see them. *Rejected:*
 removing the entry at once on the server (the first draft). The server's replication is
 built on an overlay that only grows: a client who saw a pool, was out of view while it
@@ -1165,7 +1166,7 @@ labelled so; the engine's own price is measured in the step named.
 | Sent, ceiling | 256 cells a tick: 1 kB a tick, 62 kB/s a client, plus 15 bytes a chunk | arithmetic from the budget |
 | Who is sent it | every client whose view holds the chunk: 64 chunks across (`view.rs:87`), though it is drawn to 10 | repository; a narrower interest for water is in section 15 |
 | A join or a backfill beside a settled large flood | 118,328 cells: 0.47 MB as batches (1.8 MB as single edits) | arithmetic from the measured cells |
-| The backfill walk | the entries of the regions the new slab overlaps, not of the world | S5; today's walk over every edit is estimated at 10 to 20 ms per chunk crossed with a million entries (the first critic) |
+| Backfill | the edited chunks of the slab that comes into view, looked up in the regions it overlaps | built in S3, and a test holds it; the walk over every edit it replaced was estimated at 10 to 20 ms per chunk crossed with a million entries (the first critic) |
 | The overlay after a drained flood | its cells stay as entries until the next load: 118,328 for the large flood, a few MB | measured cells, estimated bytes (D13) |
 | Save | the queues; 25,460 entries are about 0.5 MB as text | measured peak, estimated bytes |
 | Water fragment, main | 0.120 ms a full 1080p layer, 0.058 ns a pixel | measured: look prototype, GTX 1060, 64 blended layers, 30 frames, 3 rounds |
@@ -1562,7 +1563,8 @@ wait.
 - Decision 2: `World::edit` schedules the cells of 4.5, not 7, after a cheap test that
   anything near can be wet; it returns the change, and the server keeps its cache.
 - Decision 3: one `Effect::Edits` batch per chunk (block ids), not one `Effect::Edit`
-  per cell; backfill and join send batches too, and backfill walks regions.
+  per cell; backfill and join send batches too, and backfill looks the edited chunks up
+  by place (6.5).
 - Decision 4 (water flows in every chunk state) is replaced by the fluid region and
   parking (D11, 6.2).
 - Decision 5: `fluid_ready`, `fluid_standing` and `fluid_parked`.
@@ -1574,8 +1576,8 @@ wait.
   cells a tick on one thread, the fluid tick's p99 under 0.5 ms; the cache build and
   CPU per frame while a flood runs are in the bench row.
 - New: a drained cell is an ordinary edit (D13); `EditMap::remove` and `clear_chunk`
-  for load and install; the per-region `Arc` measured on a client (6.5); the queue
-  behind its own `Arc`; clients never schedule.
+  for load and install; the overlay shares a chunk's edits and no longer a region's, by
+  measurement (6.5); the queue behind its own `Arc`; clients never schedule.
 - Done-when: "the queue is empty by tick 6,000" becomes "`ready` and `standing` are
   empty, and `parked` is empty inside the fluid region"; the script keeps a scripted
   player in place, gains a dam on a real river and a breach under the real sea, and
@@ -1670,9 +1672,10 @@ judged after step G0's census, on falls that exist.
 
 - Nothing was measured on the M3. The water pass's GPU time there has never been taken.
 - No price in section 8 is the engine's: the rule's price through the window, the cache
-  build, the pre-test, the overlay's copy on a client and a flooding chunk's re-mesh
-  time are measured in steps S3, S5 and L8, each with a limit that changes the design
-  if it is missed.
+  build, the pre-test, and on a client the frame that writes a flood's batches and a
+  flooding chunk's re-mesh time are measured in steps S5 and L8, each with a limit that
+  changes the design if it is missed. The overlay's copy was measured in S3, on a
+  machine of GitHub's and not on a player's (6.5).
 - The classic prototype is a dense array with a made-up river and a made-up lake. It
   holds one queue, not two; the first critic measured why two are needed, and T40 is
   the test. The reach table was run in a copy of the prototype with the table as a
